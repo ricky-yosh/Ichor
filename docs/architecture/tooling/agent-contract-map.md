@@ -34,4 +34,6 @@ The focused proposal pages define stable `AG-*` IDs only for observable CLI and 
 
 23 interface-specific additions; 167 unique planned contract IDs total. The baseline domain and interface tests share oracles rather than duplicate evidence.
 
+The subsequent [reactive canvas acceptance map](canvas-contract-map.md) routes GUI-specific checks to these owner fixtures; the agent-interface baseline count remains unchanged.
+
 Until Blood/toolchain and a runner exist, every ID here is **specified / unimplemented**. No benchmark or conformance pass is claimed.
