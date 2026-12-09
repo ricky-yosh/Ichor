@@ -12,3 +12,20 @@ The [project README](../../README.md) names Blood as the intended language for I
 | Type metadata, code generation, and module support | How components and plugins publish schemas and register operations |
 
 When evidence arrives, add its source, version or date, and what it establishes. [First platform experiment](../open-questions/tooling/platform-access.md)
+
+## Proposed qualification probes
+
+These are future evidence-collection tasks, not claims about Blood. Record compiler/runtime version, flags, target, expected and observed behavior, and reproducible commands when the toolchain exists.
+
+| Gate | Minimal experiment | Unblocks |
+| --- | --- | --- |
+| B-01 Toolchain | Compile, test, link, package and debug a minimal program on the first target; repeat in CI | Target Q1 and build metadata |
+| B-02 Layout and ownership | Inspect alignment, layout, move/borrow/copy semantics and cleanup across allocations and foreign handles | ECS storage, resource ownership |
+| B-03 FFI | Call a small foreign library with structs, error handling, callbacks, allocator pairing and explicit teardown | Native backend adapter evaluation |
+| B-04 Concurrency | Exercise supported tasks/threads, synchronization, cancellation, thread affinity and data visibility | Scheduler and audio/device policies |
+| B-05 Schema | Register types with stable IDs, inspect fields or supply explicit generated/manual descriptors, serialize and migrate a sample | Asset/scene schema and typed tool discovery |
+| B-06 Module lifecycle | Register a module, reject missing dependency, initialize and unwind partial failure; establish whether dynamic loading is supported | Plugin model and reload strategy |
+| B-07 Platform devices | Probe clock resolution, files, window, graphics and audio interop, sockets and lifecycle | Platform Q2 and initial service adapters |
+| B-08 Profiling and numeric behavior | Measure timer overhead, check numeric modes, reproducibility across optimization settings, trace a representative workload | Performance, determinism and replay tiers |
+
+If a feature is absent, evaluate a narrower supported contract or an explicit manual adapter; do not silently invent language semantics. Dynamic loading, garbage collection, ownership enforcement, reflection, WASM and native console targets remain unknown.
