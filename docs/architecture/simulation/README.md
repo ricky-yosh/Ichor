@@ -1,0 +1,12 @@
+# Simulation and device services
+
+These services consume scheduled world data and device events. Each exposes commands and diagnostics to development tools.
+
+| Capability | Scope |
+| --- | --- |
+| [Physics](physics.md) | Bodies, queries, contacts, fixed ticks, and transform ownership |
+| [Audio](audio.md) | Buses, streaming, spatial sound, and the device callback |
+| [Input](input.md) | Raw events, action mapping, rebinding, and replay |
+| [Networking](networking.md) | Transport, authority, replication, prediction, and reconciliation |
+
+**Integration question.** A network correction may rewind a simulation tick. Decide which inputs and physics state must be reproducible and which presentation effects can be regenerated.

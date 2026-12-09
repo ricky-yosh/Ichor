@@ -1,0 +1,18 @@
+# Authoring and debugging a shared engine session
+
+**Agreed direction.** The backend owns session state. The CLI offers the full development workflow headlessly, the GUI presents that state visually, and a separate development-only debug CLI exposes explicit diagnostic overrides. Performance-critical engine calls stay inside the runtime. [Engine control decision](../../decisions-made/engine-control.md)
+
+| Workflow | Proposed observable result |
+| --- | --- |
+| Create | Create a project, register a game system, import a scene, and place an object. Return IDs, build diagnostics, and changed files. |
+| Inspect and edit | Discover available operations and types, query selected fields, apply an edit, and see its revision arrive in the GUI. |
+| Test | Start an isolated session, supply input, advance controlled time, and assert on state or captured output. Return failures as data. |
+| Debug | Pause at a tick, dump selected state, apply a named override, step, and compare observations. Include the override in the session trace. |
+
+**Protocol design to evaluate.** Describe parameter, result, and error schemas once and expose the available methods at runtime. OpenRPC provides a discoverable schema format. Bevy Remote demonstrates world queries, mutation, and reflection over JSON-RPC. Compare schema generation from registered operations with maintaining an explicit versioned contract before choosing tooling. [OpenRPC](https://open-rpc.org/) · [Bevy Remote](https://docs.rs/bevy/latest/bevy/remote/index.html)
+
+**Build boundary.** Give the backend responsibility for enabling debug operations in development. A release-build check should verify that a raw request cannot invoke a development-only override. Keep render buffers and audio streams local and expose captures and summaries on demand.
+
+**Open design questions.** Which edits affect project files, which affect a play session, and when can a developer deliberately copy changes between them? How should clients resume after a missed event or retry an edit after a lost response? [Shared-session design exercise](../../open-questions/tooling/shared-session.md)
+
+[Read the comparative subsystem research](../../research/subsystems/tools/control.md)

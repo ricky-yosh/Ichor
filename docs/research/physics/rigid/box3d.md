@@ -1,0 +1,7 @@
+# Box3D as a 3D challenger to Jolt
+
+**Candidate, reviewed December 8, 2026.** Box3D is Erin Catto’s early-stage 3D rigid-body engine. Its portable C17 library and C API make it worth testing as a Blood integration candidate. Upstream documents convex and mesh collision, continuous collision detection, shape casts, a character mover, several joint types, and recording and replay. Its stated desktop support is 64-bit Windows, Linux, and macOS. A working Blood binding and Ichor-level replay guarantees remain unverified. [Upstream README](https://github.com/erincatto/box3d) · [Public API example](https://github.com/erincatto/box3d/blob/main/docs/hello.md)
+
+**Compare with Jolt.** Pin revisions and use the same 3D stack, joint chain, high-speed collision, and query-with-body-churn fixtures. Compare penetration, drift, missed hits, p95/p99 tick time, peak memory, and first divergent replay tick at matched quality. Include an Apple Silicon CPU run. Track API changes across upstream revisions and the adapter work each requires. The C surface is a reason to investigate integration cost, not a measurement of it. [Shared fixtures](../evaluation/fixtures.md) · [Benchmark protocol](../evaluation/benchmark.md)
+
+A successful comparison would show that one game fixture can switch adapters without source changes, with any unsupported capability reported before the run. [Ichor physics backend boundary](../../../decisions-made/physics-backends.md)
