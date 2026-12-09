@@ -131,7 +131,7 @@ are observations, not substitutes for the target revision. A client that
 subscribes after the watermark applies events strictly by stream sequence and
 checks target revisions for gaps. If the cursor is unknown or expired, the
 service returns `cursor.expired` and the client must snapshot, then subscribe
-from the new stream watermark. It must not guess or silently skip. A
+from the new stream watermark. It must not guess or silently skip. Snapshot acquisition returns consistent watermarks for the independent transaction and observation streams plus a retained catch-up window or equivalent resume token. Clients discard buffered entries at or below each watermark, then resume strictly above it, including events arriving while swapping projections. If retention expires during catch-up, resnapshot before claiming live. A separately registered lifecycle/job stream follows the same cursor principle; it does not impose a common sequence on independent streams. See the proposed [GUI event projection](canvas-events.md). A
 checkpoint is created only at a declared safe scheduler point and has no
 observation cursor; restoring one must emit a new transaction/event rather than
 rewinding revisions.

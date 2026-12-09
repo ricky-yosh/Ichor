@@ -1,0 +1,210 @@
+# Reactive blank-canvas GUI experience
+
+**Status: proposal.** This is a human-facing presentation of the shared typed
+GUI/CLI authority described in [`agent-interface.md`](agent-interface.md). It
+does not introduce an editor runtime, a second project/world store, a visual
+scripting language, or an embedded chatbot. Engine implementation, rendering,
+layout, and Blood bindings remain out of scope.
+
+## Product shape
+
+The first screen is intentionally an empty canvas, not a dashboard full of
+panels. A project becomes legible through a few progressively revealed lenses:
+
+| Concept | Interaction model | Strength | Cost / risk |
+| --- | --- | --- | --- |
+| **Quiet Canvas** (recommended default) | Canvas at center; a narrow context rail appears only after selection; command bar is summonable | Lowest visual noise; spatial work feels direct; good for a new user | Hidden affordances need strong focus cues and onboarding |
+| **Split Lens** | Canvas plus persistent outline/inspector columns, each collapsible | Discoverable for scene editing and inspection; efficient for expert comparison | More chrome competes with the work; narrow screens need responsive collapse |
+| **Orbit/Timeline** | Canvas is the hub; a bottom timeline and radial context actions open for simulation/debug | Makes time, selection, and jobs visible without modal dialogs | Radial actions can be hard to learn and keyboard users may prefer linear lists |
+
+The recommendation is Quiet Canvas as the default **layout preset**, with Follow as the initial presentation preference after explicit connection; quiet/distraction mode is a separate opt-out. Split Lens is a saved workspace preset
+and Orbit/Timeline as a simulation preset. Presets change presentation only;
+they never change operation permissions or backend state.
+
+### Blank-canvas states
+
+The canvas has a finite state machine rather than an empty void:
+
+1. **Welcome** — one sentence, one Copy prompt affordance plus three project/session actions, and a keyboard hint.
+2. **Connected** — project/session identity, current revision, and an honest
+   “nothing selected” state.
+3. **Working** — a bounded progress strip for a job or transaction; the canvas
+   remains usable for reads.
+4. **Stale** — a visible revision badge and a resnapshot action; never silently
+   repaint a selected object as current.
+5. **Unavailable** — capability, device, or artifact limitation with a legal
+   next action; “not available” is not rendered as an empty scene.
+
+The canvas should show coordinate axes, grid, and selection bounds only when
+the active view needs them. The first frame is calm: no decorative scene,
+animated demo, unsolicited telemetry, or persistent assistant panel.
+
+## Core interaction flows
+
+### First open: from blank to useful
+
+1. The user chooses **Open project**, **Create from template**, or **Connect to
+   running session**. The welcome card states which operation will occur and
+   the project path/identity before confirmation.
+2. The GUI reads a bounded snapshot and operation catalog. It displays project
+   identity, revision, content generation, and session status in the status
+   strip; it does not infer a default world from stale local context.
+3. An optional nonblocking first-run walkthrough highlights canvas, command bar, copy onboarding prompt, and status
+   strip in four steps. Every step is skippable (one Skip action), replayable from Help, and usable with keyboard focus; it does not open or persist panels, and skipping keeps focus on the previous control.
+4. Selecting an object reveals a context rail with inspect, frame, rename, and
+   edit actions that are available in the current capability set. A mutation
+   preview names target, expected revision, fields, and resulting operation.
+5. Commit returns transaction/revision evidence. The canvas animates selection
+   feedback only after the accepted result arrives; lost acknowledgements offer
+   **Reconcile**, not a blind retry.
+
+Suggested welcome copy and first-class **Copy prompt** buttons (plain text, never credentials):
+
+> Start with one clear surface. Open a project or connect an external AI agent. Use the command bar to find any tool.
+
+**Copy prompt — connect and inspect**
+
+> You are collaborating with me in Ichor. In the local project, discover the available Ichor Agent CLI commands and typed schemas; confirm project/session identity before making changes. First report what is connected and what you can inspect. Use bounded structured output and explicit revision/observation preconditions. Do not guess paths, credentials, or capabilities.
+
+**Copy prompt — create a first scene**
+
+> Help me create a simple original 2D scene in Ichor. Discover the CLI and confirm the intended project. Use normal authoring operations, plan and validate an atomic batch, then apply only within the task I authorize. Report the accepted transaction and resulting revision; request a pinned preview if available. If a conflict occurs, stop and read the latest state before proposing another edit.
+
+The welcome surface offers plain text preview and copy, plus manual Open/Create/Connect; it does not send text, launch a process, configure credentials or attach a debug capability automatically. Copy feedback is a quiet status message. Context-tailored prompts include only authorized project/session identifiers explicitly selected by the user; no token, private path, secret or full catalog is embedded.
+
+### Command bar: verbs, not conversation
+
+`/` or `Ctrl/Cmd-K` opens a command bar. It is a typed action launcher backed
+by the discoverable catalog, not a chat box. It supports operation names,
+project nouns, recent safe actions, and parameter forms; it must show required
+capabilities, target, expected revision, and whether an action reads, edits, or
+starts a job. It never invents an operation or silently fills a stale target.
+
+Example command-bar copy:
+
+> Search actions — “inspect selected”, “frame camera”, “capture preview”…
+
+On selecting an edit:
+
+> Rename `Door` → `Front Door`  ·  edits project revision 41  ·  Review changes
+
+External AI agents are independent clients using the same CLI/RPC contract. The baseline is copy/paste into the user’s chosen external agent, not launching or embedding it. A future optional configured launch would be a deliberate user action and needs its own permission model. The GUI sends
+no hidden transcript or implicit authority. A handoff card should say:
+
+> Copy this bounded task brief into your chosen agent. The brief names the selected project/session and revision, and asks the agent to discover its actual permitted operations. You can inspect accepted work here or ask for a plan first.
+
+Copying text grants no authorization and creates no network handoff; clipboard text itself cannot be revoked. The backend separately authenticates the agent client. An authorized agent may execute normal CLI transactions without a GUI review requirement. The GUI displays accepted changes and optional read-only plan previews; human mutations still use the same validation and explicit submit boundary.
+
+### Inspect, edit, and recover
+
+1. Click, keyboard-select, or use the outline to establish a persistent target.
+2. The inspector displays only selected fields by default, with an affordance
+   to request a bounded projection. Unknown, inaccessible, and omitted values
+   remain distinct.
+3. Edit mode shows a draft diff and validation result. **Apply** is disabled
+   until required fields and target revision are known.
+4. After another client changes the target, the inspector marks the draft
+   stale, preserves the user’s uncommitted values locally, and offers reread,
+   compare, or discard. It never merges by guessing.
+5. Undo names the caller’s most recent eligible transaction and preconditions; an agent edit is inspectable but not implicitly undoable by another client. A conflicting undo
+   reports conflict instead of rewinding unrelated work.
+
+### Run, capture, and diagnose
+
+A contextual run strip, manually opened or revealed during a qualifying run, groups permitted run, pause, step, capture, replay, and job status. It is absent at first launch; development-only controls require the discovered backend capability. A
+job opens a compact progress popover with queued/running/terminal state,
+manifest, input revision, and cancel semantics. Detailed logs and artifacts
+open in a separate result view. A capture labelled historical/stale stays
+labelled stale even if the canvas has advanced.
+
+## Text wireframes
+
+### Quiet Canvas / welcome
+
+```text
+┌ ICHOR · No project open · / Actions                         ? Help  ◐ A11y ┐
+│                                                                          │
+│                         [ empty canvas ]                                │
+│                                                                          │
+│               Start with a project or connect to a session.              │
+│                                                                          │
+│             [ Copy agent prompt ] [ Open project ] [ Create ] [ Connect ]             │
+│                                                                          │
+├ Status: disconnected                                      Shortcuts: /  │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+### Selected object / review boundary
+
+```text
+┌ Project P · rev 41 · content cg-7 · ● connected       / Actions    ? ┐
+│ Outline ▸             canvas: selected Door                            │
+│  Scene                 ┌──────────────────────────────┐                 │
+│   ▾ Room               │             ◇ Door           │  Context rail   │
+│     Door  ◉            │                              │  Door           │
+│                        └──────────────────────────────┘  [Inspect]      │
+│                                                     [Frame] [Rename]     │
+│                                                     [Edit…]              │
+├ Draft: Door → Front Door · expected rev 41 · [Review diff] [Apply]      │
+└ status: ready · selection target door-17 · revision 41                  ┘
+```
+
+### Command bar and external handoff
+
+```text
+┌──────────────────────────────────────────────────────────────────────────┐
+│ /  inspect selected                                                     × │
+│    Inspect selected object     read · target Door                        │
+│    Capture preview             job · needs renderer                       │
+│    Copy external-agent task brief                                 │
+├──────────────────────────────────────────────────────────────────────────┤
+│ Agent handoff: selected Door, rev 41, allowed catalog (12 ops)            │
+│ [Copy bounded task brief] [Cancel]                │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+## Accessibility and reduced distraction
+
+The GUI exposes a semantic tree for canvas objects, selection, landmarks,
+status, progress, errors, and operation outcomes. Keyboard navigation must
+have a visible focus ring, a linear order matching the visual order, escape to
+close transient surfaces, and a documented shortcut map. Canvas interactions
+have equivalent outline/list actions; color is never the only stale, selected,
+error, or capability signal. Names and roles are localized strings separate
+from object IDs, while diagnostics preserve stable IDs.
+
+Reduced-distraction mode hides nonessential grid, animation, minimap, hover
+previews, decorative transitions, and noncritical notifications. It keeps
+focus, selection, revision, errors, progress, and confirmation affordances.
+Respect OS reduced-motion, high-contrast, font scaling, pointer-size, and
+screen-reader settings. A “focus canvas” command must not trap keyboard focus;
+the command bar and status strip remain reachable. Audio cues are optional and
+never the sole notification channel.
+
+## Measurement plan and proposed contract checks
+
+Use the existing headless UI fixture/oracles (`SVC-UI-001`, semantic focus and
+input events) and the agent UX harness definitions; GUI metrics measure
+presentation and task outcomes, not model quality. Each study records build,
+catalog, project/content revisions, input method, accessibility settings,
+viewport, preset, and task fixture. Report median/p90/p95, success,
+unsupported/incomplete, and recovery separately; do not collapse them into a
+single “ease” score.
+
+| ID | Proposed measurable assertion |
+| --- | --- |
+| `GUI-UX-001` | With a fresh GUI profile and one existing authorized project/session fixture, at least 29 of 30 runs reach a connected inspectable canvas within 3 user activations: (1) Open or Connect, (2) select the named existing target, (3) confirm displayed project/session identity. Typing/search and optional walkthrough actions are reported separately; disabled walkthrough is the threshold fixture. Unavailable is separately classified; no run creates a hidden project/session. |
+| `GUI-UX-002` | For a supported deterministic edit, at least 29 of 30 runs show target, expected revision, diff, and accepted resulting revision before/after commit; stale drafts remain uncommitted. |
+| `GUI-UX-003` | Injected stale revision, lost acknowledgement, capability absence, and expired artifact cases show a stable code/status plus one legal next action in all 30 runs per injected case; no silent retry or current-artifact substitution occurs. |
+| `GUI-UX-004` | Command-bar discovery finds a registered read/edit/job operation in p95 ≤ 2 seconds interaction time and ≤ 4 keystrokes after opening for a preregistered short alias fixture, while exposing capability and effect before invocation. |
+| `GUI-UX-005` | Keyboard-only and screen-reader semantic flows complete open → select → inspect → review → cancel in at least 29 of 30 runs with no focus trap; every canvas-only action has a semantic equivalent. |
+| `GUI-UX-006` | Reduced-distraction mode removes declared nonessential surfaces and motion while preserving 100% of required focus, revision, error, progress, and confirmation signals in an accessibility snapshot. |
+| `GUI-UX-007` | Copy onboarding/brief emits exactly the previewed text and explicitly selected context, no secrets or hidden transcript; zero automatic process launches, connection changes or engine mutations in fixture runs. Agent transactions are separately authenticated and reflected without a GUI gate. |
+| `GUI-UX-008` | Quiet Canvas, Split Lens, and Orbit/Timeline render the same committed revisions, transactions, job states, and artifact freshness for the same fixture; preset changes never create divergent authority. |
+
+### Open decisions
+
+Review the proposed Quiet Canvas default and Follow preference; decide exact canvas semantic-tree granularity,
+whether command-bar recents are local or project-scoped, handoff packaging for
+external agents, and the first viewport/accessibility matrix. Keep thresholds
+provisional until fixtures, input devices, and a baseline client are pinned.
