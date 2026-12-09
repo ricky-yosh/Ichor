@@ -52,10 +52,10 @@ stream unchanged. This is an in-process state guarantee; persistence and
 recovery of an accepted edit are specified separately below and do not require
 a write-ahead log for a volatile session. For persisted project targets, recovery must present one logical commit: state, revision, event record and durable result binding all before or all after the commit. A crash before commit recovers the previous state with a non-committed outcome; after commit recovers the accepted outcome and event even if the response was lost. Do not expose partial persistence; the storage/transaction mechanism remains open.
 
-Every session pins a content revision: an immutable catalog/manifest identity,
+Every session pins a ContentGeneration (catalog publication revision plus immutable product manifest identity; not an individual asset content_revision):
 derived-product hashes, importer/schema versions, and migration set. A session
-open or reset fails if the requested content revision cannot be resolved. A
-reimport or catalog update creates a new content revision and cannot change
+open or reset fails if the requested ContentGeneration cannot be resolved. A
+reimport or catalog update creates a new ContentGeneration and cannot change
 the meaning of an existing session implicitly; clients must explicitly reload,
 restart, or opt into a documented migration.
 
@@ -183,15 +183,16 @@ Example (abbreviated):
 
 ```json
 {"jsonrpc":"2.0","id":7,"method":"edit.apply","params":{
-  "target":"session","expected_revision":41,"idempotency_key":"gui-88",
-  "command":{"op":"set","object_id":"door-17","path":"transform.angle","value":90}
+  "target":"world","world_id":"w4","expected_revision":41,"idempotency_key":"gui-88",
+  "expected_observation":{"epoch":"e4","session_incarnation":"sess-9","world_incarnation":"w4","sequence":183,"tick":90,"phase":"maintenance","safe_point_id":"sp-7"},
+  "command":{"op":"set","object_id":"live:w4:e17:g2","path":"transform.angle","value":90}
 }}
 ```
 
 ```json
 {"jsonrpc":"2.0","id":7,"result":{
-  "transaction_id":"tx-203","revision":42,"changed":["door-17.transform.angle"],
-  "cursor":{"generation":"g7","sequence":184,"target":"session","revision":42}
+  "transaction_id":"tx-203","revision":42,"changed":["live:w4:e17:g2.transform.angle"],
+  "cursor":{"generation":"g7","sequence":184,"target":"world","world_id":"w4","revision":42}
 }}
 ```
 

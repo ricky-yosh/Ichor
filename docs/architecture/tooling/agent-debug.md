@@ -1,0 +1,230 @@
+# Agent debugging and diagnostics
+
+**Status: proposed development tooling.** This page fills the agent-facing
+debugging gaps in the shared control design. It does not introduce a second
+state protocol or redefine test/replay semantics. The normal agent CLI remains
+the safe, reproducible interface for creating, building, running, testing,
+inspecting, capturing, and replaying a project. A separate development-only
+debug CLI adds explicitly authorized intervention and bounded diagnostics.
+
+The backend remains authoritative. Both CLIs use the typed, discoverable
+JSON-RPC service, session revisions, observation cursors, idempotency, and
+structured errors defined by [shared session design](session-design.md). The
+debug CLI is an additional client and capability profile, not a privileged
+replacement for validation or transactions.
+
+## Boundary: normal CLI versus debug CLI
+
+| Interface | Intended use | Allowed effects | Build policy |
+| --- | --- | --- | --- |
+| `ichor agent` | Reproducible project work and verification | Reads, ordinary edits, headless runs, scripted input, checkpoints/replay, captures and reports | Available wherever the normal engine service is available; no debug override capability required |
+| `ichor debug` | Diagnose a live development session | Everything the normal CLI can do, plus named pause/step/dump/trace/profiling operations and approved overrides | Development build only; handlers are not registered in a shipping build, and raw requests are rejected even if a caller guesses the method name |
+
+Illustrative CLI aliases map session pause/step to debug.pause/debug.step, attach to session.open, and world override to the named debug.override operation. Normal run/test commands map to discovered verification operations. Both commands use the same backend methods and return a stable discriminated
+JSON result/error inside the JSON-RPC response. The examples below abbreviate the outer JSON-RPC envelope and omit full manifest/ID fields for readability; the referenced job/run manifest is the immutable provenance, not a mutable path.
+
+```console
+$ ichor agent run start --json --fixture-manifest fixtures/door-lock.json
+{"kind":"run_result","status":"passed","run_id":"run-204","ticks":120,
+ "state_hash":"sha256:7c8e…","artifacts":["out/run-204/manifest.json"],
+ "provenance":{"manifest":"fixtures/door-lock.json","renderer":"none"}}
+
+$ ichor debug session pause --json --session play-17 --phase after_simulation --idempotency-key dbg-pause
+{"kind":"debug_result","status":"accepted","operation":"debug.pause",
+ "tick":480,"phase":"after_simulation","revision":87,"observation":"obs-902"}
+```
+
+The debug CLI may bypass a gameplay rule (for example, teleporting an actor
+through a locked door) only after capability and precondition checks. It never
+bypasses type or schema validation, object identity/generation checks, memory
+safety, access control, transaction atomicity, or content/build pinning. Every
+override includes a reason, target/object, expected observation, trace ID and
+resulting tick/phase. It is an explicit replay input and an auditable event;
+it does not rewrite history or decrement a revision.
+
+Normal tests must run without debug capabilities. A debug override is not a way
+to make a failing test pass: a test that requires one declares a separate
+development diagnostic scenario and reports the override in its manifest.
+`debug.step` is a development control operation, whereas an agent test uses
+the verification runner's fixed-clock stepping (`VER-RUN-002`). Both consume
+exactly one fixed simulation tick when invoked, but only the debug operation
+changes a paused live session.
+
+## Headless simulation and visual checks
+
+Headless means no GUI, not necessarily no renderer. The agent CLI selects
+`none` rendering for simulation-only tests, `null` for render-graph validation,
+or a declared offscreen renderer for visual checks. It supplies a
+project/content generation, build and capability
+profile, seed/RNG registry, fixed clock, assigned input frames, and external
+results (or an explicit unsupported declaration). The result is a verification
+bundle, not a human-readable success string alone:
+
+```console
+$ ichor agent test run --json --fixture-manifest fixtures/door-lock.json \
+    --artifact out/door-run
+{"kind":"test_result","status":"passed","run_id":"run-204",
+ "clock":"fixed/60hz","renderer":"none","events":14,
+ "state_hash":"sha256:7c8e…","artifacts":["out/door-run/ticks.jsonl"]}
+```
+
+The rendering mode is explicit: `none` omits presentation entirely,
+`null` validates the render graph without a device, and `offscreen` performs a
+declared capture path. A fixture that requires a renderer must not silently
+downgrade to `none` or `null`; it returns a capability/incomplete result.
+
+Visual checks are a separately named oracle. A capture records camera,
+viewport, color space, frame/tick, content/shader generations, temporal-history
+policy and comparison policy. A mismatch reports the first differing frame and
+retains the image diff; it must not be collapsed into a simulation failure:
+
+```console
+$ ichor agent test run --json --fixture-manifest fixtures/scene-opening.json \
+    --capture scene-opening --compare baselines/scene-opening --artifact out/visual
+{"kind":"test_result","status":"failed","failure":"visual_mismatch",
+ "first_frame":37,"simulation":"passed","visual":"failed",
+ "diff_artifact":"out/visual/frame-0037.diff.png"}
+```
+
+The existing `VER-RUN-*`, `VER-REPLAY-*`, `VER-VIS-*`, and `VER-ART-*`
+contracts own these semantics. The debug CLI may request a bounded capture or
+diagnostic overlay, but the overlay is recorded as instrumentation and cannot
+be mistaken for the baseline image.
+
+A replay launch uses the immutable run manifest, not the current project:
+
+```console
+$ ichor agent replay start --json --manifest manifest:run-204 --idempotency-key replay-204
+{"status":"queued","operation":"replay.start","job_id":"replay-205","manifest_ref":"manifest:run-204"}
+$ ichor agent job get --json --job replay-205
+{"status":"failed","operation":"job.get","job_id":"replay-205","code":"replay.diverged","first_divergent_tick":71,"diff_ref":"artifact:state-diff-71","manifest_ref":"manifest:replay-205"}
+```
+
+## Debug controls and replay
+
+Illustrative commands (names and wire shapes remain subject to the exported
+operation catalog):
+
+```console
+$ ichor debug session attach --json --session play-17
+{"kind":"debug_result","status":"attached","session":"play-17"}
+$ ichor debug session pause --json --session play-17 --phase after_simulation --idempotency-key dbg-pause
+{"kind":"debug_result","status":"accepted","operation":"debug.pause",
+ "paused":true,"tick":480,"phase":"after_simulation","revision":87,"observation":"obs-902"}
+$ ichor debug session step --json --session play-17 --count 1 --idempotency-key dbg-step
+{"kind":"debug_result","status":"accepted","operation":"debug.step",
+ "advanced":1,"observation":"obs-903","tick":481,"phase":"after_simulation","trace_id":"tr-55"}
+$ ichor debug world override --json --session play-17 --op teleport \
+    --object player-1 --x 12 --y 4 --reason "reproduce locked-door escape" \
+    --expected-revision 87 --expected-observation obs-902 --idempotency-key dbg-57
+{"kind":"error","code":"conflict.stale_observation",
+ "message":"world changed before debug override","retry":"snapshot_then_resubmit",
+ "expected_observation":"obs-902","current_observation":"obs-903",
+ "trace_id":"tr-56"}
+```
+
+The observation token shorthand in these examples is an opaque reference to the full, bound safe-point tuple (world/session incarnation, epoch, sequence, tick, phase and safe-point ID), not a replacement for the tuple or authorization. The caller must snapshot and resubmit with the current full observation
+precondition (epoch, sequence, tick, phase, and safe-point ID), preserving the
+same intended operation but using a new idempotency key. This example is an
+explicit rejection, not a successful bypass. After an authorized resnapshot at the paused maintenance safe point (token obs-904, revision 87), an accepted dev diagnostic edit would report the full reached state and audit linkage (illustrative):
+
+```console
+$ ichor debug world override --json --session play-17 --op teleport --object live:w4:e17:g2 --x 12 --y 4 --reason "inspect door animation after transition" --expected-revision 87 --expected-observation obs-904 --idempotency-key dbg-58
+{"kind":"debug_result","status":"accepted","operation":"debug.override.teleport","session":"play-17","target":"world:w4","revision":88,"tick":481,"phase":"maintenance","observation":{"epoch":"e4","sequence":905,"safe_point_id":"sp-11","world_incarnation":"w4","session_incarnation":"sess-9","tick":481,"phase":"maintenance"},"transaction_id":"tx-d58","trace_id":"tr-58","replay_input_ref":"trace:tr-58","manifest_ref":"manifest:dev-17"}
+```
+
+The actual accepted operation and replay token are defined by the catalog and recorded session manifest; a debug trace never upgrades a normal gameplay test to passed.
+
+Pause takes effect at a scheduler barrier; it cannot expose a half-applied
+system batch. While paused, simulation time and input consumption do not move
+unless an explicit operation queues input. A repeated request with the same
+scoped idempotency key is control-idempotent and never advances extra ticks.
+Checkpoint restore starts a new observation lineage and never reuses an old
+cursor. Replay records accepted overrides, undo/redo, clock/input boundaries,
+RNG and external results using the existing verification contract.
+
+Errors are stable discriminated data, not prose-only exit text:
+
+```json
+{"kind":"error","code":"conflict.stale_observation",
+ "message":"world changed before debug override","target":"world",
+ "expected":{"epoch":"e4","sequence":902,"tick":480,"phase":"after_simulation","safe_point_id":"sp-9"},
+ "current":{"epoch":"e4","sequence":903,"tick":481,"phase":"after_simulation","safe_point_id":"sp-9"},
+ "trace_id":"tr-57","retry":"snapshot_then_resubmit"}
+```
+
+## Diagnostics and profiling
+
+Diagnostics are opt-in, bounded, versioned and listed in the run manifest.
+Correctness runs default to low-intrusion mode. A diagnostic request declares
+its duration or tick range, sampling rate, categories and maximum artifact
+size. The service reports whether collection can perturb scheduling/allocation
+and labels the result `instrumented`; it never presents instrumented timing as
+an uninstrumented performance claim.
+
+Useful development-only operations include:
+
+- `debug.dump`: selected semantic state, ECS/query results, scheduler phase,
+  render graph, capabilities and recent typed errors; never raw durable ECS
+  layout or unbounded memory.
+- `debug.trace`: bounded event/safe-point trace with first-failure context,
+  command IDs, revisions, observation lineage and replay join key.
+- `debug.profile`: CPU/GPU pass timing, allocations, frame/tick latency and
+  counters when the target exposes them; returns unavailable capability rather
+  than fabricated zeros.
+- `debug.capture`: offscreen image, graph/resource diagnostics or debug
+  geometry, with provenance that distinguishes it from a visual baseline.
+
+Each diagnostic artifact carries engine/build/schema/content/backend/profile
+identity, target and session incarnation, tick/phase, observation sequence,
+trace ID, sampling configuration, wall-clock timestamps (for audit only), and
+the exact error/capability status. Sensitive values are filtered according to
+the caller's authorized projection. Retention and upload are explicit; a
+summary must link to raw artifacts so later analysis does not depend on one
+score.
+
+## Contract IDs and reuse
+
+The following are the only new agent-specific gaps proposed here. Existing
+session and verification IDs remain the canonical tests for pause/step,
+capabilities, retries, replay, visual comparison, artifacts and profiling;
+these IDs test only the CLI-specific boundary and diagnostics follow-up:
+
+| ID | Minimum assertion |
+| --- | --- |
+| `AG-DEBUG-001` | `ichor agent` and `ichor debug` route through the same discovered operation catalog; a release package contains no debug handlers and cannot fall back to normal operations or guessed raw requests to perform an intervention. |
+| `AG-DIAG-001` | A machine-readable debug/diagnostic response identifies its operation, status/error, session/build/content provenance and artifact references; requesting a bounded diagnostic returns a follow-up handle or an explicit unavailable/incomplete result rather than silently dropping it. |
+| `AG-DIAG-002` | Diagnostic collection is opt-in and bounded by the requested tick/time/category/size limits; its response labels instrumentation/perturbation and preserves authorized redaction and raw-artifact retrieval metadata. |
+
+Existing IDs remain the canonical acceptance checks and must be reused rather
+than duplicated: `SES-DISC-001`, `SES-TYPE-002`, `SES-READ-003`,
+`SES-RETRY-006`, `SES-DEBUG-011`, `SES-DEBUG-015`, `SES-VERIFY-016`,
+`SES-OBS-017`, `VER-RUN-001–003`, `VER-REPLAY-001–005`, `VER-OBS-001–002`,
+`VER-VIS-001–003`, `VER-ART-001–002`, and `PERF-01–06`. Their owning pages
+define the fixture, oracle and incomplete/unsupported rules; this page only
+routes the agent CLI and debug/diagnostic surface to them.
+
+## Primary references and caveats
+
+- [Engine control decision](../../decisions-made/engine-control.md) — shared
+  JSON-RPC authority and development-only debug capability.
+- [Control research](../../research/subsystems/tools/control.md) — typed
+  operation catalog, headless workflow and transport boundary.
+- [Shared session design](session-design.md) — revisions, observation
+  preconditions, pause/step, retries, capability denial and trace semantics.
+- [Verification and replay](verification-design.md) — fixed clock, replay,
+  visual capture, artifacts and perturbation policy.
+- [Contract audit](../contract-audit.md) and [audit verdict](../audit-verdict.md)
+  — canonical fixture ownership, existing IDs and incomplete evidence rules.
+- [Architecture evidence register](../../research/architecture-evidence.md) —
+  primary-source notes for JSON-RPC/remote control, headless CLI and profiling
+  precedent.
+
+These are design proposals, not implemented CLI behavior or determinism,
+visual-equivalence or performance guarantees. The audit reports all contracts
+as specified/unimplemented and no CI runner exists yet. OpenRPC/Bevy Remote,
+Godot command-line behavior and benchmark guidance are precedent only; they do
+not establish Blood ABI support, renderer/device equivalence, replay portability
+or Ichor performance. Blood reflection, serialization, process/worker,
+offscreen-rendering and target capabilities must be measured before selecting
+wire/code-generation or profiling implementations.
