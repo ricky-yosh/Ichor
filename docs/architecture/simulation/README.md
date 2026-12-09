@@ -9,4 +9,6 @@ These services consume scheduled world data and device events. Each exposes comm
 | [Input](input.md) | Raw events, action mapping, rebinding, and replay |
 | [Networking](networking.md) | Transport, authority, replication, prediction, and reconciliation |
 
+[Runtime service integration workflow](integration-workflow.md)
+
 **Integration question.** A network correction may rewind a simulation tick. Decide which inputs and physics state must be reproducible and which presentation effects can be regenerated.

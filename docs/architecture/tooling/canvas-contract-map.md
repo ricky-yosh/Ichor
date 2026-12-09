@@ -28,4 +28,6 @@ Provisional experience metrics (not measured): fixed 30 supported runs per task/
 
 Parallel Luna research covered concepts/onboarding, layout/windows, typed events, primary sources and static mockups. Independent reviews challenged layout/authority, event ordering and authorization, focus/undo semantics, source-link provenance, and the mockup interaction language. Confirmed gaps were revised: copy-only onboarding (no external launch or implicit GUI approval), local layout ownership and monitor recovery, event stream separation/revocation and bounded Follow mode, caller-scoped undo, command bar action review, and original static visuals showing separate windows. Source claims remain bounded to retrieved documentation; no toolkit or Blood binding is selected. A fresh final Luna review found two remaining wording/measurement ambiguities (default preset and first-launch action count); these were clarified in the experience proposal. It found no other material consistency issue.
 
+The [end-to-end audit](../end-to-end-audit.md) routes the 205 baseline contracts through representative product workflows and adds integration checks only for residual gaps. The historical baseline count here is unchanged.
+
 These checks define design readiness for review, not implementation readiness; all remain unrun.

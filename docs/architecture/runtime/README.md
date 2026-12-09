@@ -11,4 +11,6 @@
 
 [ECS storage and identity deep dive](ecs-design.md) · [Execution and composition deep dive](execution-design.md)
 
+[Code-first project workflow](code-workflow.md)
+
 **Design first.** Trace a component from registration through inspection, editing, save, and reload. This tests the proposed runtime boundary before we choose an ECS implementation. [Object identity and ownership](../identity-and-ownership.md)
