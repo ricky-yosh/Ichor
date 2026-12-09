@@ -1,0 +1,201 @@
+# Progress and evidence ledger
+
+**Status: documentation-only design.** This page defines how progress may be
+reported; it is not evidence that Ichor, Blood, a target platform, or any
+contract is implemented or passing. A design page, a review, a proposed test,
+or a claimed count is not an execution result.
+
+## What a status means
+
+Keep three dimensions independent: implementation stage, verification outcome,
+and blocker. Do not collapse them into a percentage or pretend that a blocked
+check makes the implementation absent.
+
+| Dimension | Values and meaning |
+| --- | --- |
+| Implementation stage | `planned` means the work is identified, even if no fixture has been registered yet (the current baseline may be only a contract or design). `implemented` means the relevant code, fixture, or automation exists in a named revision. |
+| Run outcome | `pass`, `fail`, `incomplete`, `unsupported`, `not_applicable`, or `skipped`. `fail` means the assertion ran and contradicted its oracle; `skipped` means it did not run and is never a pass. |
+| Blocker | `none`, or a typed reason such as missing toolchain, capability, input, device, threshold, fixture, or owner decision. A blocker may coexist with `implemented` when verification cannot run. |
+
+The report derives an effective status from these dimensions. For example,
+`planned + no fixture + blocker:none` is still planned; `implemented + no run`
+is implemented but unverified; `implemented + blocker:missing-device` is
+implemented and blocked for verification; and `implemented + pass` is
+`verified` only when all mandatory scope fields and every required assertion
+pass. A run failure is not relabelled blocked, and a skipped lane is not
+silently treated as passing. A broader target, backend, version, or profile
+is never qualified by a narrower verified tuple.
+
+| Effective status | Derivation |
+| --- | --- |
+| planned | No reviewed implementation reference; may have a design or registered fixture. |
+| implemented | Reviewed implementation reference exists for the scope; no complete, compatible passing evidence yet. Failed run remains visible as fail. |
+| verified | Implemented, all required applicable assertions/repetitions pass for the exact current claim tuple, artifacts retrievable, no unresolved required gate. |
+| blocked | A named missing prerequisite prevents implementation or verification; retain underlying planned/implemented stage, blocker owner and next action. Does not hide a recorded failure. |
+
+For a capability or milestone, report required counts and missing/failed/stale/blocked IDs alongside the label. An empty required set cannot qualify a capability; an explicitly excluded capability is shown as excluded/unsupported rather than verified.
+
+The smallest claimable unit is a contract × fixture × profile. The capability registry is deliberately static requirements routing, not a runtime ledger; join it to future fixture manifests and implementation references plus immutable run records. Do not add status cells to the registry. An implementation claim requires a reviewed source revision/path and the contract scope it implements; a fixture or runner alone does not imply the engine behavior exists. A subsystem, release,
+or project summary may aggregate only its child records and must retain the
+most restrictive result. “All tests pass” is invalid unless the report names
+the complete applicable set and proves that set was run.
+
+## Scope is part of the claim
+
+Evidence is valid only for its immutable claim tuple:
+
+`(contract/fixture ID, fixture revision, project/source revision, engine and
+toolchain revisions, content/build inputs, target profile, device/driver,
+adapter/backend revision, capability declarations, seed/clock policy,
+threshold/comparison rule, runner mode)`.
+
+A **profile** names the target and its declared quality/capability envelope:
+for example, a particular desktop device and driver, headless server mode, or
+native versus remote canvas. It includes required and optional capabilities,
+not merely a platform name. A result for one profile cannot qualify another;
+an adapter extension cannot establish portable equivalence. If a required
+profile field, input, threshold, or measurement lane is missing, the outcome
+is `incomplete` (and the item may be `blocked` pending it).
+
+The report must preserve the exact fixture manifest, source/content hashes,
+configuration, environment fingerprint, logs, measurements, and artifacts.
+Results are reproducible references, not assertions based on the current
+checkout or a screenshot with no provenance.
+
+## Optional and unsupported capability
+
+The manifest declares each capability as `required`, `optional`, or
+`excluded`. A missing required capability blocks the claim. An optional
+capability may produce an explicit fallback and still pass the narrower
+profile, but the report must state the fallback and cannot advertise the
+optional behavior. `unsupported` means the profile deliberately does not
+provide that capability; it is not a successful substitute for a required
+test and cannot be used to claim general support. `not_applicable` is allowed
+only when the manifest explains why the assertion is outside this profile.
+
+Examples include network correction, streaming, hot reload, native windows,
+GPU timing, and visual capture. These are separate lanes until a profile
+declares them required and the corresponding evidence exists. A narrower
+vertical slice may pass while the full general-purpose claim remains
+`planned` or `blocked`.
+
+## Evidence record
+
+Automation should emit one immutable JSON record per contract/fixture/profile attempt (a runner may emit several records sharing a run ID) and a summary linking them. A fixture manifest must first name the exact contract IDs, definition digests, profile ID/revision and required/optional/excluded lanes, initial/expected state and assertions, dependencies, inputs, runner command and expected artifacts. A release/milestone gate manifest locks its complete required fixture set before execution; do not derive required coverage from which runs happen to exist. No actual fixture manifest is registered here. The following is the minimum shape; additional
+tool-specific fields are permitted under `metrics` and `artifacts`.
+
+```json
+{
+  "schema": "ichor.evidence/v1",
+  "record_id": "example-only/VER-REPLAY-001/attempt-1",
+  "run_id": "example-only",
+  "contract_definition_digest": "sha256:...",
+  "item_id": "VER-REPLAY-001",
+  "fixture": {"id": "room-v1", "revision": "sha256:..."},
+  "implementation_stage": "implemented",
+  "blocker": null,
+  "outcome": "pass",
+  "claim": {"scope": "headless", "profile": "example-headless", "profile_revision": "sha256:...",
+            "required_capabilities": ["fixed_clock"],
+            "optional_capabilities": ["offscreen_capture"], "excluded_capabilities": ["native_window"],
+            "selected_fallbacks": []},
+  "inputs": {"project_revision": "git:...", "engine_revision": "git:...",
+             "fixture_revision": "sha256:...", "build_config": "debug-q1",
+             "toolchain": "blood:...", "backend": "...", "adapter_revision": "git:...",
+             "build_artifact": "sha256:...",
+             "content": ["sha256:..."], "seed": 7, "clock": "fixed:60hz"},
+  "environment": {"device": "...", "driver": "...", "os": "...", "fingerprint": "sha256:..."},
+  "comparison": {"rule": "exact semantic events", "threshold": "manifest:..."},
+  "runner": {"mode": "ci", "job": "...", "command": "...", "started_at": "...", "ended_at": "..."},
+  "artifacts": [{"kind": "log", "uri": "...", "sha256": "..."},
+                {"kind": "manifest", "uri": "...", "sha256": "..."}],
+  "metrics": {},
+  "owner": "team-or-handle",
+  "supersedes": null,
+  "notes": ""
+}
+```
+
+`verified` is derived only when the record has `outcome: pass`, complete
+mandatory provenance (including device/driver where the profile requires it),
+and all required assertions pass. A report must retain negative results and
+typed diagnostics, including no-change assertions, expected rejections, and
+the distinction between `fail` and `skipped`. Never manufacture a pass from a
+green process exit code when the runner skipped a required lane. The JSON above
+is illustrative schema documentation only; it does not imply that this
+automation exists.
+
+## Stale results and historical passes
+
+A historical pass remains useful evidence for the exact tuple that produced
+it. Run records are immutable: if source, fixture, toolchain, content, device,
+adapter, threshold, or profile inputs change, do not edit the old record. The report derives current or stale (and unavailable when retained artifacts expire or cannot be verified) by
+comparing that record's immutable claim tuple with the current manifest. A
+stale pass is still a pass for its historical tuple, but it does not satisfy a
+current claim. The summary must show both the last verified revision and the current status
+(`planned`, `implemented`, `blocked`, or awaiting rerun). A pinned export or
+replay may intentionally finish with a stale marker; it must never masquerade
+as the current artifact.
+
+## CI and report workflow
+
+The intended automation is:
+
+1. **Register.** Land the versioned manifest before execution: IDs, fixture
+   revisions, profiles, capabilities, inputs, thresholds, owner, and expected
+   artifacts. Changes to a fixture or threshold create a new revision.
+2. **Run.** Resolve the manifest without silently changing seed, quality,
+   workload, profile, or fallback. Capture logs and artifacts even on failure.
+3. **Validate.** A report checker rejects missing provenance, undeclared
+   capabilities, skipped required lanes, mutable artifact references, and
+   contradictory statuses. It emits the record schema above.
+4. **Publish.** Store records immutably and generate a human-readable report
+   grouped by item, scope/profile, outcome, derived freshness, implementation
+   stage, and blocker. Link the exact job, manifest, log, and artifact hashes.
+5. **Gate.** Required CI checks consume only current records for the declared
+   profile. `fail`, `incomplete`, stale evidence, missing thresholds, and
+   required `unsupported` cells fail or block that gate. Optional lanes are
+   displayed separately and never inflate the pass count.
+6. **Refresh.** Run on relevant changes and on a scheduled cadence for
+   environment-sensitive evidence. Derive supersession/staleness in the
+   report; never rewrite or mutate history. A summary may report “last
+   verified” while clearly showing that no current run exists.
+
+This workflow is proposed; there is currently no implication that a CI runner,
+report store, or executable contract suite exists. Until one does, entries
+remain `planned` or `implemented` according to the definitions above.
+
+## Human and agent maintenance
+
+The owner maintains the manifest and interpretation; humans review scope,
+thresholds, blockers, and changes to claims. Agents may generate records,
+diagnostics, and summaries through the same schema, but may not promote an
+item merely because code was edited, a command exited zero, or a design review
+approved it. Every generated record must identify the runner and source
+revision. Historical records are append-only: corrections supersede a record
+and explain the correction; they do not erase a failure or alter its inputs.
+
+Store authored fixture/profile/milestone-gate manifests with implementation when available; store bulky logs/captures outside Git in a retention-managed evidence location, retaining immutable manifest and content-hash references. Raw JUnit/XML or equivalent reports are inputs, not the complete Ichor evidence record. A missing/expired required artifact makes the current claim incomplete even if an old CI badge was green. For overlapping attempts of the same immutable tuple, keep failures and retries; a later pass can satisfy a predeclared rerun policy but cannot silently erase flakiness or replace a required repetition.
+
+Reviewers should ask: what exact claim passed, on which profile, with which
+required capabilities, and can another runner retrieve the evidence? If any
+answer is missing, retain `incomplete`/`blocked` rather than implying progress.
+
+## Decisions and probes
+
+Evidence supports a decision; it does not silently make one. Link records to
+the relevant question, decision record, contract ID, or decision-queue exit
+condition. An accepted decision remains authoritative until a new decision
+record supersedes it. A proposed design or a passing third-party comparison
+does not select a dependency or backend by implication.
+
+Blood qualification probes `B-01`–`B-08` are their own evidence lane. A probe
+may unblock a language/toolchain claim or block an implementation choice, but
+conceptual engine contracts do not count as probe results. Record the actual
+compiler, ABI, ownership, module, device, and runtime observations with the
+same provenance rules. Until those probes and the relevant target evidence
+run, keep native reload, ABI/FFI, packaging, concurrency, and platform claims
+explicitly `planned` or `blocked`.
+
+This ledger is a reporting contract, not a promise that any optional feature,
+platform, backend, or release profile will be supported.
