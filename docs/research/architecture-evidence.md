@@ -20,3 +20,22 @@ This supplements [prior subsystem research](subsystems/README.md), not replaces 
 | Performance | [Google Benchmark 1.9.1 user guide](https://github.com/google/benchmark/blob/v1.9.1/docs/user_guide.md), [variance guide](https://github.com/google/benchmark/blob/v1.9.1/docs/reducing_variance.md) | Structured report formats and discussion of repetitions, frequency, scheduling and cache noise motivate recorded environments and distributions. Microbenchmarks don't predict whole-engine performance. |
 
 Other links in the deep dives are inherited research or unverified evaluation leads; confirm exact version, license, target support and relevant details before using them to approve a dependency. Nothing in the register constitutes a Blood probe or an executable contract test.
+
+## Agent-oriented transaction precedent: Sculta
+
+Retrieved the maintainers' [README](https://github.com/wrong-nebula/sculta/blob/main/README.md) (blob `5f02f72ccb0407d20ade1bc140165fb61304cd7a`), [API reference](https://github.com/wrong-nebula/sculta/blob/main/docs/reference/apis.md) (blob `f14a117dda84918896e6cc0f92f7f20987be973b`), and [agent integration guide](https://github.com/wrong-nebula/sculta/blob/main/AGENTS.md) (blob `0e3a06fae7a9a2e45ed81b8afe3f09cc98030ccb`) during the adversarial audit. The API reference identifies version 0.4.6.
+
+- The documented strict evaluation rolls back a failed geometric operation or invariant check, including persistent scalar state. This motivates validating Ichor authoring transactions before publication, not copying the geometry model or claiming rollback of arbitrary effects.
+- The agent guide documents revision-linked render/export staleness (`sync:`) and compact delta-first observations. Useful inspiration for explicitly labelled last-good or stale previews and artifact manifests; a game engine also needs simulation tick, content generation, target/configuration and presentation history.
+- Grouped evaluation, validation and optional outputs reduce tool round trips, but a successful edit and a failed asynchronous export have different outcomes. Ichor should return separate status and provenance rather than imply an irreversible effect was rolled back.
+- A small modeling engine is not a precedent for renderer, ECS, scheduling or Blood selection. Its benchmark claims and implementation guarantees were not reproduced; neither its DSL, Rust implementation, MCP, nor its tool count are Ichor requirements.
+
+## Cross-subsystem evidence retrieved for the audit
+
+| Retrieved source | Narrow supported inference |
+| --- | --- |
+| [SDL 3.2.0 events header](https://github.com/libsdl-org/SDL/blob/release-3.2.0/include/SDL3/SDL_events.h#L250-L370) | Event timestamps are nanoseconds from SDL's clock; device identity and removal are explicit. Timestamps alone do not define simulation tick assignment. |
+| [SDL 3.2.0 audio header](https://github.com/libsdl-org/SDL/blob/release-3.2.0/include/SDL3/SDL_audio.h#L20-L80) | Audio streams, device-driven mixing, optional callbacks and default-device migration illustrate a different lifetime and clock from fixed simulation. |
+| [Godot 4.3 AnimationTree](https://github.com/godotengine/godot-docs/blob/4.3/tutorials/animation/animation_tree.rst) (blob `bd9fb8d00e7d471b205174610fa5303462fa02da`) | Reusable clips separate from playback graph; blending and state machines are useful precedents, not a transform-authority contract. |
+| [Godot 4.3 UI navigation](https://github.com/godotengine/godot-docs/blob/4.3/tutorials/ui/gui_navigation.rst) (blob `dbac7f48675b219b7fea6cd0e70a4e9593d42278`) | Focus changes, explicit neighbors, keyboard/controller support and hidden-element focus loss motivate semantic UI tests; this does not prove accessibility compliance. |
+| [Godot 4.3 high-level multiplayer](https://github.com/godotengine/godot-docs/blob/4.3/tutorials/networking/high_level_multiplayer.rst) (blob `00dcd395c9a3a8410f9f3a724f3000ffd6c70ccf`) | Distinguishes high/low-level API and target-dependent transport availability; no proof of Ichor replication or rollback. |

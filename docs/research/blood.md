@@ -15,7 +15,7 @@ When evidence arrives, add its source, version or date, and what it establishes.
 
 ## Proposed qualification probes
 
-These are future evidence-collection tasks, not claims about Blood. Record compiler/runtime version, flags, target, expected and observed behavior, and reproducible commands when the toolchain exists.
+These are future evidence-collection tasks, not claims about Blood. Record compiler/runtime version, flags, target, expected and observed behavior, and reproducible commands when the toolchain exists. Each probe produces a machine-readable result with the stable gate ID, status (`pass`, `fail`, `unsupported`, or `incomplete`), prerequisite IDs, environment fingerprint, command, expected behavior, observed behavior, and retained logs/artifacts. `unsupported` means the language or target explicitly lacks the capability; `incomplete` means evidence is missing and cannot qualify a dependent gate.
 
 | Gate | Minimal experiment | Unblocks |
 | --- | --- | --- |
@@ -29,3 +29,5 @@ These are future evidence-collection tasks, not claims about Blood. Record compi
 | B-08 Profiling and numeric behavior | Measure timer overhead, check numeric modes, reproducibility across optimization settings, trace a representative workload | Performance, determinism and replay tiers |
 
 If a feature is absent, evaluate a narrower supported contract or an explicit manual adapter; do not silently invent language semantics. Dynamic loading, garbage collection, ownership enforcement, reflection, WASM and native console targets remain unknown.
+
+The [platform qualification ladder](../architecture/delivery/qualification-design.md) consumes these probes explicitly: B-01 is required for Q1; B-02 through B-06 are prerequisites for the corresponding Q3 storage, adapter, scheduler, schema, and module claims; B-07 is required for Q2; and B-08 supplies the evidence policy for performance and replay claims. A probe marked `unsupported` can only qualify a profile that declares that capability absent and supplies an approved fallback; `incomplete` never qualifies a profile.
