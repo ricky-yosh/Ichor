@@ -29,12 +29,14 @@ trace, or compatibility statement should cite the ID it exercises.
 | `EXE-SCHED-001` | Systems register into named schedules and public semantic sets. A graph dump includes stable system/set IDs, phase, access, dependencies, and the reason for every edge. |
 | `EXE-SCHED-002` | Declared read/write conflicts cannot overlap. An undeclared conflicting access is a diagnostic or a rejected registration, never an accepted basis for correctness. Unconstrained order is reported as unspecified, not inferred from registration order. |
 | `EXE-SCHED-003` | Fixed simulation, frame/update, extraction/presentation, and maintenance/tooling are distinct handoff contexts. A system cannot observe a later context's writes during the current context. |
-| `EXE-BARRIER-001` | Structural changes and external commands are queued and applied only at named safe points. A command has an operation identifier, input revision/tick, phase, validation result, and deterministic application order; stale or invalid commands are rejected with a typed error. Retryable tool commands deduplicate at the same boundary using the [session contract](../tooling/session-design.md), including lost replies. Content generation changes publish through an explicit revisioned safe-point operation. |
+| `EXE-SCHED-004` | A system whose world access cannot be enforced at runtime (opaque/native/foreign) is rejected or placed on an exclusive scheduler lane that excludes every other world-accessing system and joins in-flight work before entry; declarations alone do not permit concurrent execution. The lane and reason are visible in graph diagnostics. |
+| `EXE-BARRIER-001` | Structural changes and external commands are queued and applied only at named safe points. A command has an operation identifier, target-level input revision, world epoch/observation sequence/tick/safe-point ID/phase precondition when state-dependent, validation result, and deterministic application order; stale or invalid commands are rejected with a typed error. Retryable tool commands deduplicate at the same boundary using the [session contract](../tooling/session-design.md), including lost replies. Content generation changes publish through an explicit revisioned safe-point operation. |
 | `EXE-CONCUR-001` | The scheduler uses an execution abstraction that can run a serial reference executor and a parallel executor against the same command log. A conformance run pins one backend/build and compares observable state/events under a declared numeric and event-order policy; a mismatch fails with the first divergent tick. Different backend trajectories are a separate portability test. |
 | `EXE-DET-001` | Deterministic mode documents its scope (same build/machine, cross-platform, or network lockstep). It controls input order, command order, random seeds, and reductions; fixed `dt` alone is not advertised as determinism. |
 | `EXE-PLUGIN-001` | A plugin manifest declares identity/version, API compatibility, trust class, capabilities, dependencies, registration phase, and whether it is restart-only or reloadable. Conflicts and unsatisfied dependencies fail before activation. |
 | `EXE-PLUGIN-002` | Lifecycle is `discover → load → register → validate → activate → run → quiesce → deactivate → unload`. Each transition is observable and idempotent where meaningful; runtime systems cannot run before activation or after quiesce. |
 | `EXE-PLUGIN-003` | Deactivation first stops new work, reaches a scheduler safe point, cancels callbacks/tasks, removes registrations, and releases owned resources. Failed registration rolls back in reverse order; no live handle points into an unloaded module. |
+| `EXE-PLUGIN-004` | Plugin provenance and trust verification are explicit policy inputs; a manifest's trust-class/capability claims are not themselves authorization. Unverified modules cannot receive trusted/native capabilities. |
 | `EXE-BACKEND-001` | A service declares required/optional capabilities before world start. The selected backend reports supported dimensions/features and unmet requirements; optional fallback occurs only when the project declared it. |
 | `EXE-BACKEND-002` | The engine-facing adapter owns stable handles, units, command timing, query/result semantics, errors, and event visibility. Backend-specific IDs never cross the public boundary. The same fixture runs against every adapter. |
 | `EXE-BACKEND-003` | Extra features use a discoverable, versioned namespace with typed operations and an explicit portability requirement. Core code cannot silently depend on an extension. |
@@ -43,9 +45,11 @@ trace, or compatibility statement should cite the ID it exercises.
 
 ## Schedules and time
 
+The exported safe-point catalog is versioned; the exact phase topology is still proposed. Replays pin the catalog identity and reject unavailable/incompatible phase IDs rather than mapping unknown names by guesswork.
+
 The runtime constructs a dependency graph within each named schedule. Access
 metadata (inferred where Blood permits, explicit otherwise) supplies conflict
-constraints; conflict detection alone does not define semantic execution order. Explicit ordering is reserved for actual dataflow or a documented semantic
+constraints; conflict detection alone does not define semantic execution order. Opaque/native systems whose access cannot be enforced run with global exclusion from all world-accessing systems (or registration is rejected), so an explicit declaration is never the sole safety mechanism. Explicit ordering is reserved for actual dataflow or a documented semantic
 requirement. Independent systems may run as tasks, and a system may partition
 disjoint query batches as data-parallel work. Exclusive systems are an explicit
 escape hatch and remain visible in the graph.
@@ -65,8 +69,7 @@ transforms before its fixed tick and publishes simulated poses/events after it;
 rendering interpolates published snapshots. Backend callbacks are translated into
 queued events rather than running arbitrary game code on backend worker threads.
 
-Pause stops simulation advancement while permitting explicitly marked UI/tool
-work. Time scale affects simulation time, not monotonic measurement. The overload
+Pause stops simulation advancement while permitting explicitly marked UI/tool work at a maintenance barrier. Authoritative tool writes advance the named target revision and observation sequence even when the simulation tick is unchanged; accepted commands are traced at that safe point, not retroactively inserted into a tick. Time scale affects simulation time, not monotonic measurement. The overload
 policy (catch up, drop, or slow down) is configuration and appears in the trace;
 it is not hidden in a platform loop.
 
@@ -87,6 +90,11 @@ guest-instance reload, and native unload are separate guarantees. Native unload
 is not promised until callback cancellation, ABI, and ownership experiments prove
 it safe.
 
+Manifest trust class and capabilities are proposed metadata, not proof of
+authorization. Signature/provenance and approval policy remain open, but the
+host must enforce the selected policy before activation and must not grant trusted
+or native capabilities to an unverified module.
+
 ## Replaceable backend boundary
 
 The service registry selects a backend after capability negotiation and before
@@ -102,7 +110,7 @@ checkpoint/replay compatibility are separate future contracts. Exact replay pins
 backend and version. This preserves the agreed direction that game code targets
 Ichor's physics API rather than a solver API.
 
-The same shape applies to rendering, audio, networking, and asset import: common
+The registration and capability-negotiation shape applies to rendering, audio, networking, and asset import, but hot interfaces, clocks, threading, queueing and failure/lifetime policies are service-specific (see [service contracts](../service-contracts.md)): common
 semantics and capability negotiation at the engine boundary; backend-owned hot
 implementation; namespaced extensions for non-portable features.
 

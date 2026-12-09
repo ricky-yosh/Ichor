@@ -26,18 +26,22 @@ Prefer a build-time declared capability profile plus actual runtime capability n
 
 Keep results scoped to a profile revision, toolchain and adapter versions, device/driver, build flags and fixture revision. A headless server profile needn't provide a presentation device; a rendered offscreen test profile needs a working GPU or explicitly qualified software adapter. Required missing capabilities fail before gameplay; optional fallbacks must be declared and observable.
 
+Qualification status is separate from adapter portability: `qualified` means the declared profile passed all required gates; `qualified-single-adapter` means it passed with one adapter and makes no multi-adapter portability claim; `incomplete` means required evidence or a required lane is unavailable; `unsupported` is valid only for a capability explicitly excluded by the profile and must be observable; `failed` means a required check ran and did not pass. A missing comparison must never be converted into a pass.
+
+The Blood prerequisites are the stable probes [B-01–B-08](../../research/blood.md#proposed-qualification-probes). B-01 is required for Q1, B-07 for Q2, and B-02–B-06 plus B-08 are required for the Q3/Q4 claims that depend on ownership, FFI, concurrency, schemas, modules, profiling, or numeric behavior. Record each probe result and artifact in the profile manifest; an `incomplete` prerequisite blocks the dependent qualification claim.
+
 ## Future contract tests
 
 | ID | Check |
 | --- | --- |
 | QUAL-01 | Export fails with an actionable report when a required capability or toolchain is missing; no artifact is claimed qualified. |
 | QUAL-02 | Runtime negotiates device capabilities against the package manifest and names the selected optional fallback. |
-| QUAL-03 | For a profile with multiple qualified adapters, the same portable fixture runs on each and backend-specific capabilities are independently tested; a single-adapter profile still passes the portable fixture and records that comparison as unavailable. |
+| QUAL-03 | For a profile with multiple declared adapters, the same portable fixture runs on each and backend-specific capabilities are independently tested. A single-adapter profile may be `qualified-single-adapter` only after the portable fixture passes; it cannot claim adapter portability, and an unavailable comparison is recorded as `incomplete` for any portability claim. |
 | QUAL-04 | Headless package executes a fixed-tick test without a display/audio device; source assets excluded by its profile are not demanded. |
 | QUAL-05 | Inject a supported device-loss/reset event; verify renderer/audio resources recreate or fail gracefully, report the loss, and never expose stale handles. |
 | QUAL-06 | Exercise orderly shutdown and partial-initialization unwind; verify adapters release resources, cancel callbacks, and leave no live service handles. |
 | QUAL-07 | Interrupt and resume each supported lifecycle transition; verify resources recreate or fail gracefully without stale handles. |
-| QUAL-08 | Build twice from recorded inputs; compare the normalized runnable artifact/package manifest and artifact/content hashes, document permitted nondeterministic packaging metadata separately, and report every differing input. |
+| QUAL-08 | Build twice from the same recorded inputs and compare a declared normalized runnable artifact/package manifest plus artifact/content hashes. The profile manifest lists the exact permitted nondeterministic fields; any other difference is `failed`, and missing inputs or unverifiable differences are `incomplete`, not pass. |
 | QUAL-09 | For a release profile, install, update, rollback/update-failure, and uninstall the artifact; verify launch, retained user data policy, and absence of undeclared files. Record the supported driver/OS matrix and its results. |
 
 **Unresolved:** first target/device class, mobile lifecycle minimums, portable capability baseline, platform adapter ownership, signing and release policy, maintenance budget. See [target-device question](../../open-questions/scope/target-device.md). Advance profiles only when the corresponding Blood gate and tests pass.

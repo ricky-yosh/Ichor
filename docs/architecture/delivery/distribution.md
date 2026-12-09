@@ -1,6 +1,21 @@
 # Build, export, and distribution
 
-An export is a reproducible transformation from a project revision, engine version, target profile, and build configuration into a runnable artifact plus a manifest. It should report exactly which inputs, toolchain versions, asset products, and settings were used.
+An export is a reproducible transformation from one immutable input tuple into a
+runnable artifact plus a manifest. The tuple is
+`(project_snapshot, content_generation, engine_revision, target_profile,
+build_configuration, toolchain_environment, importer/codec implementation
+digests)`. `project_snapshot` identifies the authored source/configuration and
+`content_generation` identifies the complete catalog/product manifest selected for
+the build; neither may be resolved from mutable “current” state after the build
+starts. The export manifest records this tuple, exact product hashes, dependency
+closure, normalized package-entry hashes, and permitted nondeterministic metadata.
+Validate each product’s recorded source hash, recipe and dependency closure against the pinned project snapshot, not just membership of the pinned generation. An export must fail if any selected product is absent, invalid, incompatible, or
+from another generation. A source record may be stale relative to the active
+catalog while its exact product remains valid for export only when that product is
+explicitly included by the pinned generation; the exporter must not silently select
+a different revision.
+
+Record preview/export provenance at request and completion: immutable input tuple (plus world incarnation, observation/tick and render history for live previews), job/artifact ID and content hash. Compare against the currently requested inputs and mark current, stale (historical but valid), unavailable or failed explicitly. A current-only export validates the tuple at start and publication and rejects an intervening change; an explicitly pinned historical export may complete with a stale marker. Neither silently refreshes to a different tuple. GUI and CLI show the same provenance/status; failed or stale jobs never masquerade as the current artifact.
 
 ```text
 project + engine + target profile
@@ -10,16 +25,30 @@ project + engine + target profile
  runnable artifact + manifest + symbols
 ```
 
-The same build/export operation should be available to the GUI, regular CLI, and agent JSON-RPC tools. GUI progress and logs reflect shared authoritative build state; automation must not need GUI interaction. Development builds can retain source maps/symbols, reloadable assets, and diagnostics. Release builds should apply target-specific optimization, asset packaging, permissions/entitlements, signing, and validation where relevant. Keep debug symbols and build manifests separable from the distributable while retaining a way to reproduce and diagnose a release.
+The same build/export operation should be available to the GUI, regular CLI, and agent JSON-RPC tools. GUI progress and logs reflect shared authoritative build state; automation must not need GUI interaction. Package assembly always writes a fresh staging tree, validates that every staged file is manifest-listed and every manifest entry exists with the expected hash, then atomically publishes the artifact (for example by rename/swap). Failure, cancellation, or crash **before** the commit point publishes no new artifact and leaves the previous publication intact. A commit completed before reply loss remains valid; recovery reports the committed artifact identity, not a failed rollback. A stage or prior artifact is never silently presented as the next successful output. Development builds can retain source maps/symbols, reloadable assets, and diagnostics. Release builds should apply target-specific optimization, asset packaging, permissions/entitlements, signing, and validation where relevant. Keep debug symbols and build manifests separable from the distributable while retaining a way to reproduce and diagnose a release.
 
 Distribution is broader than creating an executable: desktop archives/installers, web hosting bundles, mobile packages, and console submission artifacts have distinct conventions. Ichor should provide export profiles and validation hooks, while store accounts, signing identities, and console SDK credentials remain user-controlled inputs. Engine packaging must preserve third-party license notices and dependency provenance.
 
-## Decisions now
+## Recommendations for review (not approved decisions)
 
 - Define export as a deterministic, inspectable, target-specific build graph with a machine-readable manifest and structured diagnostics.
 - Provide development and release profiles, reproducible toolchain/configuration capture, and build steps callable outside the GUI.
 - Separate project-level export configuration from the underlying build-system implementation. Preserve a path for custom toolchain backends and platform packaging hooks.
 - Make outputs explicit: runnable payload, asset bundle(s), manifest, symbols/diagnostics as separate artifacts, and signing/package metadata as target requires.
+- Treat the package manifest as the closure authority: undeclared files are an export error, and removed inputs must remove their prior package entries.
+- Require the normalized reproducibility and undeclared-file checks from `QUAL-008` and `QUAL-009` as export conformance checks, not only as later platform qualification evidence; link the resulting IDs and artifacts from the export result.
+
+## Export contracts
+
+These stable IDs apply to GUI, CLI, and headless/RPC exports:
+
+- `EXPORT-001` — resolve and record the immutable input tuple, including project snapshot, content generation, engine/target/build revisions, toolchain environment, and importer/codec implementation digests; reject mutable or mixed-generation inputs.
+- `EXPORT-002` — assemble in a fresh staging tree, validate exact manifest closure and hashes, and atomically publish only after all validation/signing steps succeed; failed or interrupted builds before publication leave the previously published artifact unchanged; crash after commit resolves to the committed identity.
+- `EXPORT-003` — build twice from the same tuple and pass `QUAL-008`’s normalized artifact/package-manifest comparison, recording every permitted nondeterministic field and differing input.
+- `EXPORT-004` — remove an input and rebuild; pass `QUAL-009`’s absence-of-undeclared-files check and prove no stale output from the prior artifact remains.
+- `EXPORT-005` — fail before publication on a stale product outside the pinned generation, a missing/incompatible product, incomplete dependency closure, schema/migration incompatibility, or content-generation mismatch, with structured diagnostics naming the input and revision.
+
+- EXPORT-006 — start a current-only export of revision N, edit/reimport while packaging and assert stale rejection/no replacement; repeat as explicitly pinned historical export and assert artifact tuple N, a stale marker versus current N+1, and no mixed bytes. A failed job and a previously valid artifact are individually labelled.
 
 ## Evaluate
 

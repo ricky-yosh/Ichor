@@ -22,8 +22,8 @@ ECS is composition and query, not the sole ownership model. A parent-child trans
 ## Proposed storage and ownership model
 
 1. **Dense hot data.** Store component values in a data-oriented layout suitable for dense query iteration. The first implementation should be allowed to use archetype/table, sparse-set, or a hybrid behind the same query contract. Storage locations and row indices are private and are never serialized or exposed as identity.
-2. **Stable handles.** A live handle contains (or resolves through) a world identity, entity slot/index, and generation/version. Destroying an entity invalidates outstanding handles; reusing a slot cannot make an old handle target the new entity.
-3. **Relationships.** Keep parent/child hierarchy and general typed links queryable, with explicit deletion and ownership policies. Relationship targets are handles at runtime and persistent IDs in authored data; a relationship must not become a dangling integer after load or deletion.
+2. **Stable handles.** A live handle contains (or resolves through) a world identity, entity slot/index, and generation/version. The world identity includes a non-reused world incarnation/epoch (including across session restart, or an opaque session token is used). Destroying an entity invalidates outstanding handles; reusing a slot cannot make an old handle target the new entity.
+3. **Relationships.** Keep parent/child hierarchy and general typed links queryable. Each relationship kind declares its ownership/deletion policy (detach, cascade with deterministic order, or reject), cycle policy, and cross-world policy. Relationship targets are handles at runtime and persistent IDs in authored data; a relationship must not become a dangling integer after load or deletion.
 4. **Resources.** World-scoped resources are typed, singleton-like services/state and are distinct from entities. They participate in scheduler access declarations and snapshots according to their descriptor.
 5. **Structural commands.** Spawn/despawn and add/remove component operations are deferred commands. They are applied at named scheduler barriers, with deterministic command ordering within a transaction. Ordinary field writes use the world mutation API and are validated before commit.
 6. **Reflection as a companion API.** Registered descriptors expose stable type/field identities, value constraints, relationship kinds, and supported operations. Typed Blood APIs remain the normal game API; descriptors power inspectors, JSON-RPC, validation, serialization, and agent discovery.
@@ -36,22 +36,22 @@ Identity is a lifetime contract, not one integer namespace.
 
 | Identity | Owner and lifetime | Contract |
 | --- | --- | --- |
-| `RuntimeEntityHandle` | One world instance | Opaque, generational, world-scoped; stale or foreign handles fail with a structured error. Never a durable scene/save key. |
+| `RuntimeEntityHandle` | One world incarnation | Opaque, generational, world-scoped; stale, foreign, or prior-incarnation handles fail with a structured error. Never a durable scene/save key. |
 | `PersistentObjectId` | Authored project/scene | Survives rename, reparent, move, save, and reload. Duplication allocates a new ID. Paths/names are selectors only. |
 | `AssetId` | Project asset catalog | Stable across asset moves/renames; content/import revision is separate. |
 | `NetworkEntityId` | Replication session/authority | Maps peer-visible entities and authority; need not equal either local handle or authored ID. |
-| `SessionRevision` | Authoritative edit session | Identifies the state read by a mutation. It detects stale writes; it does not identify an object. |
+| `SessionRevision` (target revision) | Authoritative target/session | Identifies the state read by a mutation for the named project, session, or world target. It detects stale writes; it does not identify an object or simulation observation tick. |
 | `ComponentTypeId` / `FieldId` | Schema/type registry | Stable semantic IDs for descriptors and durable data; source spelling and storage layout may change. |
 
-Scene instantiation produces an explicit mapping from `(scene instance ID, source PersistentObjectId)` to one or more live handles. Runtime-spawned objects may have no authored source. Nested instances and override layers must preserve the source identity while making each placement addressable.
+Scene instantiation produces an explicit mapping from `(scene instance ID, source PersistentObjectId, placement/override ID)` to exactly one live handle for that placement. Runtime-spawned objects may have no authored source. Nested instances and override layers must preserve the source identity while making each placement addressable; lookup of all placements returns a deterministic ordered set.
 
 ## Mutation, query, and schedule contract
 
 Queries express required, optional, and excluded components plus relationship/resource access. A query result is valid only for the access scope in which it was obtained; structural changes are not performed through an iteration unless the scheduler explicitly supplies a safe command buffer. Systems declare or expose read/write access so scheduling can derive conflict edges. The scheduler's named sets and barriers remain the integration surface ([scheduling](scheduling.md)).
 
-Reads and mutations return contextual identity and the observed `SessionRevision`. A mutation includes the target identity, expected revision (when conflict detection is requested), and typed values. Validation occurs before a commit; failure reports missing/foreign/stale/invalid/conflict details and leaves the transaction unchanged. External edits enter at a synchronization point rather than racing a system.
+Reads and mutations return contextual identity and the observed target-level `SessionRevision`. A mutation includes the target identity, expected revision (when conflict detection is requested), and typed values. A state-dependent live-world write also includes a safe-point observation precondition (world epoch, observation sequence, simulation tick, safe-point ID, and scheduler phase); it is rejected as stale if the observation no longer holds. Validation occurs before a commit; failure reports missing/foreign/stale/invalid/conflict details and leaves the transaction unchanged. External edits enter at a synchronization point rather than racing a system.
 
-Change events identify semantic entity/component/field changes, not storage moves. Event ordering is defined for deterministic stepping and replay; whether it is globally ordered or ordered per barrier remains open.
+Change events identify semantic entity/component/field changes, not storage moves. The proposed ordering domain is explicit per target and safe-point/barrier; events in one domain have a total sequence, while cross-domain order is not implied. Deterministic stepping and replay must record the domain and sequence rather than infer order from worker completion.
 
 ## Storage options and emerging approaches
 
@@ -71,9 +71,9 @@ These IDs are proposed contract IDs for headless tests, RPC conformance, and fut
 
 | ID | Contract and minimum test |
 | --- | --- |
-| `ECS-WORLD-001` | A handle from world A is rejected by world B; a destroyed handle is rejected after slot reuse. |
+| `ECS-WORLD-001` | A handle from world A is rejected by world B; a destroyed handle is rejected after slot reuse; a handle from a prior world incarnation is rejected after restart/recreation. |
 | `ECS-ID-001` | Rename, reparent, save, reload, and file move preserve `PersistentObjectId`; duplicate allocates a distinct ID. |
-| `ECS-ID-002` | Two scene instances resolve the same source object to distinct live handles, and the mapping is discoverable. |
+| `ECS-ID-002` | Two scene placements resolve the same source object to distinct live handles, and `(instance, source, placement)` lookup is unique and discoverable. |
 | `ECS-ID-003` | Runtime handle values are absent from durable scene data; load remaps references through persistent IDs. |
 | `ECS-ID-004` | Asset move preserves `AssetId`; reimport changes content revision without changing the reference. |
 | `ECS-COMP-001` | Registering a component exposes stable type/field descriptors, constraints, and queryability to typed code and JSON-RPC. |
@@ -83,6 +83,10 @@ These IDs are proposed contract IDs for headless tests, RPC conformance, and fut
 | `ECS-MUT-001` | Invalid typed writes and invalid references produce structured diagnostics and no partial transaction. |
 | `ECS-MUT-002` | A mutation with an old expected `SessionRevision` returns stale/conflict and does not overwrite newer state. |
 | `ECS-SCHED-001` | Conflicting system access is ordered or rejected; independent systems may run in parallel without changing contract-visible results. |
+| `ECS-SCHED-002` | Opaque/native systems without enforceable runtime access tracking run on an exclusive scheduler lane (or are rejected); a declaration alone cannot authorize concurrent world mutation. |
+| `ECS-REL-001` | A relationship descriptor declares deletion, cascade order, cycle, and cross-world policy; deletion follows it without unresolved targets. |
+| `ECS-OBS-001` | A state-dependent live-world write with an old world epoch/observation sequence/tick/safe-point/phase precondition is rejected at its safe point and does not partially commit. |
+| `ECS-EVENT-001` | Events carry an explicit target/barrier ordering domain and sequence; replay never relies on incidental worker completion order. |
 | `ECS-CHANGE-001` | A component value change reports semantic identity and field, not a table row or storage address. |
 | `ECS-SNAP-001` | A diagnostic snapshot can round-trip semantic state while allowing different live handles after reload. |
 
@@ -91,9 +95,9 @@ These IDs are proposed contract IDs for headless tests, RPC conformance, and fut
 - Choose archetype, sparse-set, or hybrid only after benchmark workloads and Blood integration tests.
 - Decide whether handles are a compact `(world, index, generation)` value or an opaque token resolved by a session service; both must satisfy `ECS-WORLD-001`.
 - Decide whether edit mode and play mode share a world or use an explicit clone; define promotion and conflict behavior either way.
-- Specify generic relationship query syntax, hierarchy transform ownership, and deletion policies.
+- Specify generic relationship query syntax, hierarchy transform ownership, and concrete relationship deletion/cascade/cycle/cross-world policies.
 - Select object-level revisions, field revisions, or explicit transactions with merge rules.
-- Define deterministic iteration/event ordering and the strength of replay guarantees (same machine, same build, cross-platform, or network lockstep).
+- Define deterministic iteration ordering and replay guarantees (same machine, same build, cross-platform, or network lockstep); retain explicit per-target/barrier event ordering domains.
 - Determine whether descriptors come from Blood reflection, generated metadata, or explicit registration, and how plugins migrate component schemas.
 - Define durable ID encoding, collision handling, network remapping, and unknown-field preservation with serialization/networking designs.
 

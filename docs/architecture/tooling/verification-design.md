@@ -29,7 +29,7 @@ The minimum state machine is:
 4. **Checkpoint:** at requested ticks, persist an engine-owned snapshot plus manifest/content references; backend-native snapshots are separately typed and are not presumed portable.
 5. **Finish:** emit summary, raw per-tick records, replay inputs, captures, errors, and first-divergence details.
 
-Variable wall-clock pacing may be used for interactive preview, but it is not the test clock. A paused run must not silently consume input or advance simulation time. `debug.step` means exactly one fixed simulation tick, consumes that tick's input once, and reports the resulting observation; it is not render-frame stepping. Repeating pause or step requests is idempotent at the control level and never advances more than the requested number of ticks. Any debug override is named, capability-gated, validated by the engine, and recorded as an event in the trace with its target revision, tick, phase, reason, and trace ID. Undo and redo are compensating commands that receive the same treatment; they do not decrement a revision or rewrite replay history.
+Variable wall-clock pacing may be used for interactive preview, but it is not the test clock. A paused run must not silently consume input or advance simulation time. `debug.step` means exactly one fixed simulation tick, consumes that tick's input once, and reports the resulting observation; it is not render-frame stepping. Retrying pause or step with the same scoped idempotency key is idempotent at the control level and never advances more than the requested number of ticks. Any debug override is named, capability-gated, validated by the engine, and recorded as an event in the trace with its target revision, tick, phase, reason, and trace ID. Undo and redo are compensating commands that receive the same treatment; they do not decrement a revision or rewrite replay history.
 
 ## Recommendations
 
@@ -43,6 +43,50 @@ Variable wall-clock pacing may be used for interactive preview, but it is not th
 
 Replay records the ordered input/action frames, simulation tick numbers, target revisions and phases, clock advances, every declared RNG stream's exact initial state at tick 0 (or a reproducible derivation plus algorithm/version), external-result payloads, approved tool/undo/redo commands, and pinned content/build generations. It does not record arbitrary memory or assume raw ECS layout is durable. Stable IDs are sorted with an explicit canonicalization policy; event membership is canonicalized separately from event order, because order can be semantically observable. Missing, malformed, or mismatched replay inputs are failures, not opportunities to continue with a default RNG, live clock, or current external result.
 
+The recorded per-tick action frames are authoritative for replay; source device
+timestamps are retained for audit and validation only. Their assignment follows
+the proposed policy in [Input](../simulation/input.md), including its policy
+version, sequence numbers, and late-input errors. Replay must not reassign
+events using wall time, accumulator state, or current device input.
+
+Event order is split into two classes. Semantic events carry an explicit ordering domain (target and safe point) and stable local sequence; compare each domain’s semantic order and cross-domain membership separately unless a declared causal order connects domains. Never require a total merge order for independent domains. Incidental worker completion order is diagnostic
+only, is not part of the replay oracle, and must not affect authoritative state.
+If a backend exposes completion order as gameplay-visible, it must first publish
+a deterministic semantic order or the run is classified unsupported.
+
+RNG streams form a manifest registry keyed by stable stream ID. Each stream
+declares owner, algorithm/version, seed derivation or exact initial state, and
+whether dynamic creation is allowed. Dynamic streams must be created through a
+recorded registry operation before consumption; undeclared creation, algorithm
+mismatch, missing state, or consumption outside the declared owner is a replay
+failure. Checkpoints include every live stream state, registry cursor, and
+creation history needed to continue without reseeding.
+
+Content pinning is exact: a replay records the immutable `ContentGeneration`
+(catalog revision plus manifest identity) and, for every resolved product, its
+asset ID, product/derived hash, product revision, importer/schema/toolchain
+identity, and target profile. A generation is not interchangeable with a
+mutable catalog revision or an individual product revision. Replay fails if
+the generation or any required product is unavailable or differs; it may not
+substitute a newer generation. Existing handles may remain pinned to an older
+product, but a replay must name that product explicitly.
+
+Replay phases use the runtime's named handoff contexts; the following labels are illustrative for the proposed versioned safe-point catalog. Pin the catalog ID/version and reject incompatible IDs before applying commands. `before_input` maps to
+the input-ingest safe point before fixed ticks; `after_simulation` maps to the
+fixed-tick publication safe point; `after_presentation` maps to immutable
+extraction/capture completion. Maintenance/tooling operations use an explicit
+`maintenance` phase and never inherit `after_presentation`. Every record also
+has a scheduler safe-point ID, simulation tick (or tick range), observation
+sequence when applicable, target revision, and phase. A command cannot be
+replayed by matching a tick alone.
+
+External results are either recorded with consumed tick, phase, schema/version,
+payload hash, and payload, or declared `unsupported` in the manifest. A replay
+requiring an unavailable, malformed, mismatched, or unsupported result fails
+closed before consuming the dependent tick; it never falls back to live
+clock/device/network state. “Unsupported” is a distinct result class, not a
+passing replay.
+
 Report three claims separately:
 
 | Claim | Required comparison | Permitted wording before evidence |
@@ -55,7 +99,15 @@ For every replay, record canonical state hash per tick, the first divergent tick
 
 Snapshot/restore tests must cover tick 0 and representative early, mid, and late ticks (the physics benchmark proposes 0, 60, 300, and 600). Continue from each snapshot and compare state and ordered events with an uninterrupted run. Classify checkpoints as **portable engine** (schema/migrations and backend-independent state), **pinned runtime** (engine/build/backend/content generation required), or **backend-native** (only the exact backend/runtime may restore it). A restore from an incompatible class or missing generation must fail before advancing. A snapshot format is portable only when its schema, migrations, references, RNG streams, external-input cursor, and backend assumptions are explicitly documented.
 
-Target-revision cursors and observation cursors are distinct. The former resumes committed state-change transactions; the latter resumes the ordered per-tick state/event observations used by replay and diagnostics. A checkpoint and a resnapshot report both watermarks (when available), and a client must not use a target revision as a substitute for an observation tick/sequence.
+Portable checkpoints include semantic world state, schema/migrations, persistent
+references, exact content-generation/product references (or embedded products
+under an explicitly documented retention policy), RNG registry/state,
+assigned-input cursor, external-result cursor, and backend-independent
+assumptions. If any referenced generation/product has been evicted, restore
+fails before advancing unless the checkpoint embeds the exact product, or an explicitly requested migration produces a new checkpoint/claim (not exact replay). Publishing
+a newer generation does not silently rewrite a checkpoint.
+
+Target-revision cursors and observation cursors are distinct. The former resumes committed state-change transactions; the latter resumes the ordered per-tick state/event observations used by replay and diagnostics. Checkpoint restore creates a new world/observation lineage; for continuation comparison, map persistent identities and checkpoint-relative operation/observation order to the reference run. Do not compare live handle bits, absolute transport sequences or target revisions across independent lineages. Validate monotonicity and command-to-phase correspondence within each lineage. A checkpoint may preserve both watermarks as provenance, not as resumable cursors after restore; a resnapshot reports active watermarks, and a client must not use a target revision as a substitute for an observation tick/sequence.
 
 ## Visual verification
 
@@ -77,7 +129,7 @@ These IDs are intended to become discoverable operations and conformance tests. 
 | ID | Contract and minimum assertion |
 | --- | --- |
 | `VER-RUN-001` | A headless run with a declared project, seed, clock, and capability set returns structured results and never requires a GUI/window. |
-| `VER-RUN-002` | The runner advances exactly one requested fixed tick; no tick advances while paused; input is consumed at the documented tick boundary; each observation identifies target revision, simulation tick, and phase. |
+| `VER-RUN-002` | The runner advances exactly one requested fixed tick; no tick advances while paused except one explicit step; input is consumed at the documented tick boundary; each observation identifies target revision, simulation tick, and phase. |
 | `VER-RUN-003` | Missing required capability fails before simulation start with a typed diagnostic naming the requirement and backend. |
 | `VER-REPLAY-001` | Recording then replaying the same-build corpus produces per-tick hashes/events or fails at the first divergence with a state/event diff and stable failure classification. |
 | `VER-REPLAY-002` | Replaying from a portable, pinned-runtime, or backend-native checkpoint succeeds only under that class’s compatibility rules; incompatible/missing checkpoints fail before advancing. |
@@ -90,7 +142,7 @@ These IDs are intended to become discoverable operations and conformance tests. 
 | `VER-VIS-002` | A visual mismatch identifies first differing frame and diff artifact; baseline replacement requires a manifest/reason update. |
 | `VER-VIS-003` | Exact, thresholded, and semantic/region comparisons are distinct result classes and do not collapse into one pass/fail score. |
 | `VER-ART-001` | A result bundle contains manifest, command/replay log, per-tick JSONL/CSV, summary, errors, hashes, and capture references. |
-| `VER-ART-002` | A result can be reproduced from recorded hashes and declared source/backend/build revisions, or reports the missing input as a gap. |
+| `VER-ART-002` | A result can be reproduced from retained or content-addressably retrievable exact inputs verified against recorded hashes and declared source/backend/build revisions; delete a required input and assert incomplete/failure, never substitution or success. |
 
 ## Evidence and tradeoffs
 
@@ -119,6 +171,14 @@ Blood gates include reflection/type metadata, generated schemas, stable serializ
 ## Verification plan
 
 Start with a small corpus: scripted input, one fixed-step physics fixture, one checkpoint/restore case, one debug-override rejection case, and one offscreen image. Run each in same-process and fresh-process modes, then add a second target only when the runtime can reproduce the manifest. Use the physics [fixture specifications](../../research/physics/evaluation/fixtures.md) and [benchmark reporting protocol](../../research/physics/evaluation/benchmark.md) for backend-neutral cases. Publish raw artifacts and gaps; do not select a backend or claim cross-platform determinism from a single passing scene.
+
+Expand that corpus with timestamp-boundary and late-input cases; duplicate-
+timestamp ordering; pause/step, time-scale, and bounded catch-up/drop cases;
+semantic-versus-incidental event-order perturbation; dynamic RNG stream
+creation and checkpoint continuation; external-result missing/unsupported/
+malformed cases; and asset generation/product publication, eviction, and
+stale-handle cases. Each fixture runs same-process and fresh-process with
+first-failure artifacts.
 
 ## Source notes
 

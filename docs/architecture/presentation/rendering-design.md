@@ -20,10 +20,15 @@ poses, camera state, visibility/layer state, and per-object motion data. The
 renderer owns GPU resources, residency, uploads, history textures, and device
 loss recovery. No game or tool code receives a backend resource handle by
 default. Extraction records the source world/session revision, simulation tick,
-fixed-tick endpoints used for interpolation, and the content generation of each
-referenced asset. Those generations are pinned for the snapshot: an asynchronous
-load or hot reload may prepare a later generation, but cannot silently change the
-one resolved by an already extracted snapshot.
+fixed-tick endpoints used for interpolation, the interpolation factor and
+discontinuity/reset reason, and the content generation of each referenced asset.
+Those generations are pinned for the snapshot: extraction acquires an immutable
+generation lease (or equivalent content-addressed retention token), held until
+the submission fence signals. An asynchronous load or hot reload may prepare a
+later generation, but cannot silently change the one resolved by an already
+extracted snapshot. If an endpoint is unavailable, the snapshot records the
+declared fallback (hold, extrapolate, or reset) rather than leaving the pose
+undefined.
 
 Every submission has an observable completion fence (or an equivalent backend
 lifetime token). Snapshot-referenced assets, transient graph resources, and
@@ -33,10 +38,13 @@ On device loss, the renderer marks affected fences/resources invalid, emits a
 structured diagnostic, discards backend handles and temporal history, and
 rebuilds from the still-valid snapshot/asset generations before presenting again.
 
-A graph is a typed set of passes and resources. A pass declares reads, writes,
-load/store behavior, queue preference, and an optional ordering edge. Compilation
-validates hazards, inserts required transitions/resolves, allocates transient
-resources, and emits a capture description. Established pipelines (forward,
+A graph is a typed set of passes and resources. A resource is explicitly
+transient, persistent, imported, or temporal-history; imported and history
+resources declare acquire/release and invalidation ownership. A pass declares
+reads, writes, load/store behavior, queue preference, and an optional ordering
+edge. Compilation validates hazards, inserts required transitions/resolves and
+queue ownership transfers, allocates transient resources, and emits a capture
+description. Established pipelines (forward,
 clustered forward, deferred) remain renderer choices; custom material shaders
 and pass extensions are seams, not a promise that every pass is user-authored.
 Opaque, transparent, 2D, UI, and post-processing ordering must be explicit.
@@ -48,6 +56,8 @@ and active pipeline. UI/text defaults to display resolution; pixel-art can opt
 into integer/nearest-neighbor scaling; 3D render scale is independently
 configurable.
 
+Resident GPU resource identity must distinguish resolved product hash/revision, device generation and compatible representation; reimport or cache eviction cannot replace resources behind an in-flight generation lease. Test replacement of the same asset ID with different bytes between extraction and completion; old submission uses old resource and new extraction sees new product (or reports unavailable).
+
 ## Shader portability boundary
 
 Treat shader source as an authored asset with a stable Ichor interface, not as a
@@ -58,7 +68,11 @@ selects a qualified artifact for a target and rejects a missing or incompatible
 variant before submission. Binding layouts and numeric/color conventions are
 engine-owned and versioned.
 
-There are three broad strategies, each intentionally still open:
+There are three broad strategies, each intentionally still open. A qualified
+shader fixture also declares its input data, output comparison metric, numeric
+precision/color conversion rules, and tolerance profile. The profile is selected
+per target/backend and recorded in diagnostics; “equivalent” without that
+profile is not a passing result.
 
 | Strategy | Established benefit | Cost or risk |
 | --- | --- | --- |
@@ -110,17 +124,17 @@ signatures.
 | ID | Contract | Minimum assertion |
 | --- | --- | --- |
 | RENDER-SNAP-001 | Snapshot isolation | A frame observes one immutable snapshot revision; simulation mutation after extraction cannot alter it. |
-| RENDER-SNAP-002 | Extraction provenance and asset pinning | A snapshot records source world/session revision, simulation tick and interpolation endpoints, and resolved asset content generations; later asset reloads cannot alter that snapshot's resolved content. |
+| RENDER-SNAP-002 | Extraction provenance and asset pinning | A snapshot records source world/session revision, simulation tick, interpolation endpoints/factor and discontinuity policy, and resolved asset content generations; generation leases remain held through the fence and later reloads cannot alter that snapshot's resolved content. |
 | RENDER-GRAPH-001 | Graph validity | Cycles, undeclared reads/writes, incompatible formats, and missing producers fail before GPU submission with pass/resource names. |
-| RENDER-GRAPH-002 | Lifetime and capture | Compiled graph reports pass order, resource lifetimes, barriers/resolves, transient allocation, and per-pass timings when available. Resources remain valid through the submission completion fence. |
+| RENDER-GRAPH-002 | Lifetime and capture | Compiled graph reports pass order, resource classes/ownership, lifetimes, barriers/transfers/resolves, transient allocation, and per-pass timings when available. Resources and generation leases remain valid through the submission completion fence. |
 | RENDER-LIFETIME-001 | Quiescence and device loss | Renderer shutdown reaches a safe point after in-flight fences signal or are safely cancelled; device loss invalidates handles/history, emits a diagnostic, and permits rebuild without use-after-free. |
 | RENDER-SHADER-001 | Qualified variants | Every submitted shader identifies source/artifact/toolchain versions, target capability requirements, bindings, and reflection; unsupported variants fail diagnostically. |
-| RENDER-SHADER-002 | Semantic portability | A shader fixture produces equivalent results within a documented tolerance across each qualified target/backend; precision and color differences are reported. |
+| RENDER-SHADER-002 | Semantic portability | A shader fixture carries an explicit input/output metric, precision/color rules, and tolerance profile; each qualified target/backend reports pass/fail plus precision and color differences against that profile. |
 | RENDER-COORD-001 | Frame conventions | Captures expose coordinate, depth, units, color/alpha, internal/output dimensions, jitter, and pipeline metadata. |
 | RENDER-AA-001 | History protocol | Temporal passes receive documented jitter/depth/motion conventions and reset on every declared invalidation reason. |
 | RENDER-AA-002 | Reconstruction fallback | Removing an optional temporal/neural capability still yields a valid configured fallback and an explicit capability diagnostic. |
 | RENDER-CAPTURE-001 | Reproducible capture | Fixed snapshot revision, asset versions, settings, dimensions, and frame sequence produce a comparable capture plus changed-region/tolerance results. |
-| RENDER-HEADLESS-001 | Presentation omission | A simulation-only run has no window/GPU requirement; graph, capability, shader-variant, and device-support diagnostics remain queryable even when GPU execution is unavailable. |
+| RENDER-HEADLESS-001 | Presentation modes | `none`, `null`, `offscreen`, and `windowed` have the declared resource and diagnostic behavior; a simulation-only `none`/`null` run has no window/GPU requirement and remains queryable at its mode's diagnostic level. |
 
 ## Evaluation and unresolved choices
 

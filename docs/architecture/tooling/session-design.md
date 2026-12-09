@@ -44,12 +44,28 @@ boundary must name every affected target and use an explicit multi-target
 transaction contract; until that contract exists, the service rejects such a
 request before changing any target.
 
+Atomicity includes validation and publication within that target: the service
+must validate the complete command, prepare all derived changes and event data,
+and publish them together at the commit point. A failed validation, preparation,
+or publication leaves the target state, revision, visible products, and event
+stream unchanged. This is an in-process state guarantee; persistence and
+recovery of an accepted edit are specified separately below and do not require
+a write-ahead log for a volatile session. For persisted project targets, recovery must present one logical commit: state, revision, event record and durable result binding all before or all after the commit. A crash before commit recovers the previous state with a non-committed outcome; after commit recovers the accepted outcome and event even if the response was lost. Do not expose partial persistence; the storage/transaction mechanism remains open.
+
 Every session pins a content revision: an immutable catalog/manifest identity,
 derived-product hashes, importer/schema versions, and migration set. A session
 open or reset fails if the requested content revision cannot be resolved. A
 reimport or catalog update creates a new content revision and cannot change
 the meaning of an existing session implicitly; clients must explicitly reload,
 restart, or opt into a documented migration.
+
+Previews and exports must carry provenance for the project revision and pinned
+`ContentGeneration` they observed. An export explicitly pinned to historical
+inputs may proceed and must label its artifact with those revisions as stale
+relative to the current project. A current-input export must fail with
+`stale_preview` if either changes before packaging; it must not silently refresh
+or produce a mixed-generation artifact. The build/export contract is defined in
+[delivery/distribution](../delivery/distribution.md).
 
 ## Protocol shape
 
@@ -102,7 +118,9 @@ The minimal query surface is:
 - `session.checkpoint` — persist a named, engine-owned restore artifact with
   content/build/schema references and a simulation position. This is distinct
   from the read-only observation snapshot and may be restored only when its
-  compatibility contract is satisfied.
+  compatibility contract is satisfied. Restoring starts a new observation
+  epoch; it never reuses the checkpoint's observation cursor, even when the
+  checkpoint reports both watermarks for provenance.
 - `state.get` — read typed fields by object ID, with object/field revisions.
 - `session.subscribe` — request ordered changes from a cursor; delivery may be
   a JSON-RPC notification or an equivalent transport stream.
@@ -121,22 +139,39 @@ rewinding revisions.
 ### Mutations and retries
 
 `edit.apply` takes a target, command, `expected_revision` (or an explicitly
-declared unconditional policy), and client-supplied `idempotency_key`. On
+declared unconditional policy), and client-supplied `idempotency_key`. For a
+`world`/live-session target, a caller provides an
+`expected_observation` containing the world/session observation epoch, sequence,
+tick, phase, and safe-point ID. This precondition is mandatory for
+state-dependent live edits unless the operation explicitly declares an
+unconditional policy; the command is accepted only at a safe point where that
+observation still matches. Target revision orders transactions, while this
+precondition prevents a preview from silently editing over simulation changes
+that occurred after it.
+On
 success it returns the transaction ID, resulting revision, changed object/field
 versions, and events or an event cursor. A key is scoped to the authenticated
-client identity and session, and is bound to the operation, target, and
-canonical payload hash. Repeating the same key with the same binding returns
+principal, client-instance/key epoch, and target; volatile targets additionally bind the session incarnation, while persisted project targets bind a stable project identity and durable outcome policy independent of process/session incarnation. The key is bound to the operation and canonical payload hash. Repeating the same key with
+the same binding returns
 the original result without applying twice; reusing it with a different
 binding returns `idempotency.reused`.
 
 The service records idempotency entries for at least the event-retention and
 retry window, reports their expiry explicitly, and documents whether entries
-survive restart. An expired or unavailable entry returns `outcome.unknown` and
-never executes the command automatically. While an identical request is in flight, later requests join
-or receive `idempotency.in_flight` and must not execute independently. If a
-restart occurs before the outcome is durably recorded, a retry receives
-`outcome.unknown` and the client must reconcile from the transaction/event
-log or snapshot rather than blindly resubmit. Expired keys return an explicit unknown/expired outcome and must not execute as new requests; scoped key epochs and retention bounds make this detectable.
+survive restart. For persisted project edits, the accepted transaction and its
+idempotency outcome must be durably recoverable according to the project
+persistence policy. Volatile session/world edits are scoped to a session
+incarnation; after restart that incarnation is gone, and a retry returns
+`outcome.unknown`/`session.restarted` without executing automatically. An
+persisted project outcome must be queryable by its transaction/key binding even
+after the normal event cursor expires. An expired or unavailable entry never
+executes the command automatically. While
+an identical request is in flight, later requests join or receive
+`idempotency.in_flight` and must not execute independently. Clients reconcile
+an unknown result through the transaction query, retained event log, or a
+snapshot tagged with the same session incarnation for volatile targets; persisted project outcomes are queried with the original stable project/client/key binding across service restart. Expired keys return an
+explicit unknown/expired outcome and must not execute as new requests; scoped
+key epochs and retention bounds make this detectable.
 
 An expected-revision mismatch returns `conflict.stale_revision`, including the
 current revision and a machine-readable list of changed paths where available.
@@ -156,7 +191,7 @@ Example (abbreviated):
 ```json
 {"jsonrpc":"2.0","id":7,"result":{
   "transaction_id":"tx-203","revision":42,"changed":["door-17.transform.angle"],
-  "cursor":{"target":"session","revision":42}
+  "cursor":{"generation":"g7","sequence":184,"target":"session","revision":42}
 }}
 ```
 
@@ -165,8 +200,12 @@ Example (abbreviated):
 Every committed transaction emits one ordered `state.changed` record containing
 stream generation/sequence, target, target revision, transaction ID, origin
 client, operation ID, and typed change data (or a redacted summary when the
-client lacks read permission). A client must apply a transaction once, in
-stream order, while checking target-revision continuity. Events are
+client lacks read permission). The event also identifies the authorized
+projection it represents. A client must apply a transaction once, in stream
+order, while checking target-revision continuity. A client receiving a redacted
+change must invalidate the affected projection and resnapshot its authorized
+view; it must not invent a value or claim convergence with an unreadable
+projection. Events are
 notifications, not acknowledgements: the mutation response is authoritative
 for the caller, and reconnect recovery uses the cursor/snapshot protocol.
 
@@ -187,8 +226,12 @@ the same API without starting a GUI.
    prior revision, resulting revision, and simulation tick/phase when one
    exists. Inverse data must be sufficient for delete, create, rename, and
    nested-value edits; retaining only “set old value” is unsafe for identity
-   and reference changes. The trace ID is also the join key for replay and
-   debug verification artifacts.
+   and reference changes. For identity-affecting operations, the inverse also
+   records object generations and the affected reference graph (including
+   incoming references), and checks those preconditions at commit. If an object
+   was deleted, renamed, recreated, or a dependent reference changed, undo
+   returns `conflict.undo` rather than restoring a value onto the wrong object.
+   The trace ID is also the join key for replay and debug verification artifacts.
 3. `edit.undo` means “undo my most recent eligible transaction in this target,”
    not “decrement the global revision.” It submits a new compensating
    transaction. The inverse is checked against the current state; if another
@@ -264,17 +307,23 @@ protocol tests, not a promise that the current repository already passes them.
 | `SES-READ-003` | `session.snapshot` is internally consistent and reports one revision/watermark; `state.get` reports object/field revisions. |
 | `SES-EVENT-004` | Two accepted transactions produce strictly increasing target revisions and ordered stream sequences; duplicate delivery does not duplicate applied state, and tick/phase metadata does not substitute for revision. |
 | `SES-CONFLICT-005` | Two writes based on revision `N`: exactly one commits at `N+1`; the other returns `conflict.stale_revision` with current revision and changed paths. |
-| `SES-RETRY-006` | Retrying a timed-out mutation with the same scoped idempotency key returns the original transaction/result and changes state once; in-flight duplicates join/reject, expired/unavailable keys return `outcome.unknown` without execution, payload reuse is rejected, and restart ambiguity is explicit. |
+| `SES-OBS-017` | A world edit carrying an old observation sequence/tick/phase is rejected at the scheduler barrier after simulation changes, even when the target revision is unchanged; a matching observation commits once. |
+| `SES-RETRY-006` | Retrying a timed-out mutation with the same principal, client-instance/key epoch, session incarnation, and idempotency key returns the original transaction/result and changes state once; in-flight duplicates join/reject, expired/unavailable keys return `outcome.unknown` without execution, payload reuse is rejected, and a restarted volatile session returns `session.restarted` without executing. |
 | `SES-RESUME-007` | A reconnecting client resumes from a retained cursor; an expired cursor receives `cursor.expired` and must snapshot before resubscribing. |
 | `SES-SCOPE-008` | A request naming `project` cannot mutate `session`/`world` implicitly; promotion is an explicit, validated operation, and every session reports/pins its catalog/content revision. |
 | `SES-UNDO-009` | Undo creates a new revision/event and restores the caller's prior value when untouched; it returns `conflict.undo` when another client changed the affected path. |
+| `SES-UNDO-REF-018` | Undo of delete/create/rename with changed object generation or incoming/outgoing reference graph returns `conflict.undo` and never redirects a reference to a recreated object. |
 | `SES-REDO-010` | Redo creates a new revision only after a successful undo with valid preconditions; a new edit clears that client's redo chain. |
 | `SES-DEBUG-011` | A development capability permits a named override and trace record; the same raw request in a shipping build is rejected and changes nothing. |
-| `SES-CONVERGE-012` | GUI and CLI observing the same target converge to the snapshot at the latest revision after accepted edits, conflict recovery, and reconnect. |
+| `SES-CONVERGE-012` | GUI and CLI observing the same authorized projection converge to its snapshot at the latest revision after accepted edits, conflict recovery, reconnect, and redacted events; an unreadable change is represented as invalidated/unknown rather than fabricated. |
 | `SES-CATALOG-013` | Generated OpenRPC, CLI help, and client types match the exported operation catalog; CI detects an incompatible schema change without a version bump. |
 | `SES-CHECKPOINT-014` | An observation snapshot cannot be mistaken for a restore checkpoint; restoring a compatible checkpoint emits a new event/revision and rejects mismatched content/build/schema references. |
 | `SES-DEBUG-015` | Pause occurs at a scheduler barrier, consumes no input while paused, and `debug.step` advances exactly one fixed tick with traceable reached-phase results. |
 | `SES-VERIFY-016` | Discovery exposes a versioned verification catalog with contract IDs, artifact schemas, capabilities, and the pinned engine/content revisions. |
+| `SES-ATOMIC-019` | Inject validation, derived-product preparation, and precommit event-publication failures in one target; no state, revision, published products or event changes are observable. For persisted targets inject process loss at each persistence boundary; recover either entirely old state/outcome or entirely committed state, revision, event and durable outcome; retry of the latter cannot duplicate. |
+| `SES-PREVIEW-020` | Change the project revision or content generation after preview and before export; a historical pinned export may proceed only with stale provenance labels, while a current-input export rejects with `stale_preview` and never silently refreshes or emits a mixed-generation artifact. |
+| `SES-CURSOR-021` | A mutation result contains stream generation and sequence; reconnecting with that cursor resumes exactly once, and restoring a checkpoint requires a new observation epoch/cursor. |
+| `SES-REDACT-022` | A client lacking field permission receives a projection-tagged redaction, invalidates and resnapshots its authorized view, and never fabricates convergence from the redacted event. |
 
 ## Unresolved choices
 

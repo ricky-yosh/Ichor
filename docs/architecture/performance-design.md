@@ -22,23 +22,25 @@ Every target profile sets a fixed simulation rate, presentation goal, memory cei
 
 | Budget | Report | Fixture |
 | --- | --- | --- |
-| CPU simulation | Tick p50/p95/p99, catch-up count, system critical path, jobs/worker saturation | 2D crowded room and 3D animated environment |
-| CPU presentation/GPU | Frame p50/p95/p99, missed deadlines, GPU pass timings, render scale, upload stalls | Fixed camera plus scripted movement; identical quality tier |
+| CPU simulation | Tick p50/p95/p99, catch-up count, system critical path, jobs/worker saturation | A preregistered fixture ID and revision (scene scale is profile input) |
+| CPU presentation/GPU | Frame p50/p95/p99, missed deadlines, GPU pass timings, render scale, upload stalls | A preregistered capture fixture ID/revision with fixed camera and scripted movement |
 | Memory | Peak and steady working set, allocations/tick, resident textures/buffers, streaming churn | Load, traverse, unload, repeat |
-| Latency | Input-to-simulation tick and input-to-present when measurable; tool edit acknowledgement and visibility separately | Recorded input and edit streams |
-| Content/tools | Cold/warm import and load, cache hit rate, package size, edit/undo throughput | Shared assets, dependency fan-out and large scene |
-| Headless | Ticks/s, real-time deadline misses and state digest correctness | Same scripted input with rendering disabled |
+| Latency | Input-to-simulation tick and input-to-present, plus tool edit acknowledgement and visibility separately; each lane declares its timestamp source and calibration | Preregistered recorded input/edit stream and target profile |
+| Content/tools | Cold/warm import and load, cache hit rate, package size, edit/undo throughput | A preregistered content fixture ID/revision |
+| Headless | Ticks/s, real-time deadline misses and state digest correctness | A preregistered headless fixture ID/revision with the same scripted input |
 
-Run release builds with fixed seeds, asset versions, quality settings, device/driver, warm-up, repeat count and clock policy recorded. Compare distributions, not one best run; report confidence/noise and exclude warmup by an explicit policy. Track both baseline and worst-case scenarios (streaming transition, burst spawn, shader warmup). Never hide regressions by silently changing quality or test workload. No numerical budgets beyond illustrative timing math until target and workload sizes are agreed.
+Each profile must preregister fixture ID/revision, seed, asset versions, quality settings, device/driver, warm-up, repeat count, clock policy, required measurement lanes, and the acceptance thresholds or baseline revision before a run. Compare distributions, not one best run; report confidence/noise and exclude warmup by an explicit policy. Track baseline and worst-case scenarios (streaming transition, burst spawn, shader warmup). A required lane that cannot be measured is `incomplete`; a capability explicitly excluded by the profile is `unsupported` and cannot support a broader claim. Never hide regressions by silently changing quality or workload. No numerical budgets beyond illustrative timing math are implied until target and workload sizes are approved.
+
+The preregistration record is the falsifiable test input: it names every fixture and revision, metric definition/unit, clock domain and calibration, sample policy, baseline/variance rule, threshold (or explicitly “threshold pending,” which blocks qualification), and allowed fallback/unsupported lanes. Fixture revisions and threshold records are immutable once a comparison starts.
 
 ## Future contract tests
 
 | ID | Check |
 | --- | --- |
 | PERF-01 | A benchmark report includes configuration, fixture version, build ID, adapter versions, device and raw samples. |
-| PERF-02 | Identical workload and settings compare against a pinned baseline using documented variance and regression thresholds. |
-| PERF-03 | Timing distinguishes simulation, render extraction/submission and GPU completion; every timestamp records its clock domain, calibration/resolution, queue/device, and availability. Unsupported measurements are marked unavailable and excluded from cross-adapter regression comparisons. |
-| PERF-04 | Repeated load/unload settles within the agreed steady-state memory bound; resource counts return to baseline except declared caches. |
+| PERF-02 | Identical preregistered workload, settings, target/profile, hardware/adapter/driver and compatible environment compare against a pinned compatible baseline using thresholds and variance rules recorded before execution; pending thresholds produce `incomplete`, not pass. |
+| PERF-03 | Timing distinguishes simulation, render extraction/submission and GPU completion; every timestamp records clock domain, calibration/resolution, queue/device, and availability. Required unavailable measurements are `incomplete`; profile-declared unsupported lanes are excluded and the resulting claim is scoped accordingly. |
+| PERF-04 | Repeated load/unload settles within the preregistered steady-state memory bound; resource counts return to baseline except caches declared in that record. |
 | PERF-05 | Enabling telemetry preserves simulation contract and reports capture overhead; expensive capture is bounded and opt-in. |
 | PERF-06 | A quality fallback names the changed setting and is reported separately from baseline quality results. |
 

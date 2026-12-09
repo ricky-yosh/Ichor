@@ -18,7 +18,7 @@ target-specific, validated distribution content
 
 Project and scene data are durable semantic documents; derived data is disposable and reproducible; runtime handles are process-local; cooked packages are versioned delivery artifacts. A source path is organization metadata, not an authored reference. References use stable asset IDs and persistent object IDs. A rename or move changes path metadata while preserving identity; a copy receives a new identity unless the author explicitly chooses to share one.
 
-An importer declares source and output types, settings schema, dependencies, target capabilities, and its importer version. A derived-product key is a canonical digest of source content, importer version, normalized settings, dependency product versions, target profile, and the pinned toolchain/codec environment. The resulting manifest records IDs, hashes, dependency closure, schema/content versions, diagnostics, provenance, and environment fingerprint. A build is reproducible from those declared inputs in the declared environment; a cache is an optimization, never the source of truth.
+An importer declares source and output types, settings schema, dependencies, target capabilities, and its importer version. Its immutable implementation/worker digest is part of the identity; a version bump is still required for intentional schema or semantic changes. Dependency discovery is a deterministic first phase (or an explicitly recorded two-phase import), before the cache key for the final product is looked up. A derived-product key is a canonical digest of source content, importer identity and implementation digest, normalized settings, the complete observed dependency product keys, target profile, and the pinned toolchain/codec environment. The resulting manifest records IDs, hashes, dependency closure, diagnostics, provenance, and environment fingerprint. A build is reproducible from those declared inputs in the declared environment; a cache is an optimization, never the source of truth.
 
 ## Proposed contracts
 
@@ -38,6 +38,14 @@ content_revision: monotonic catalog/product publication revision
 state: absent | discovered | importing | valid | stale | failed
 diagnostics: structured severity, code, path/field, message
 ```
+
+`state` is evaluated against the current source and active catalog. A `stale` record
+does not invalidate an immutable product already referenced by a pinned
+`ContentGeneration`; that product remains valid for sessions and exports which pin
+that generation. A new generation must either contain a newly validated product or
+retain the prior product with a diagnostic. Product validity and source freshness
+must therefore be reported separately, rather than treating `stale` as a reason to
+silently substitute another revision.
 
 Each interactive, headless, or server session resolves assets against a pinned
 `ContentGeneration` (a catalog revision plus its product manifest). Import and
@@ -70,7 +78,7 @@ Source scenes/prefabs should be reviewable and mergeable, normally canonical tex
 preconditions -> transformed document + warnings
 ```
 
-Migrations are ordered, registered with the owning type/module, and run before live-world mutation. A missing owner, missing migration edge, unsupported version, or failed precondition is a typed error; it must not fall back to an unrelated migration or partially mutate the live world. Validation checks duplicate IDs, missing/unsupported references, type/range constraints, and required data. Loading is transactional where practical, or reports exactly what was applied. Source documents must retain unknown optional fields (including their stable field IDs and values) when round-tripping; cooked products may reject or discard them according to their declared format policy. Unknown required fields are an explicit error. Removed field identifiers are never silently reused.
+Migrations are ordered, registered with the owning type/module, and run before live-world mutation. A missing owner, missing migration edge, unsupported version, or failed precondition is a typed error; it must not fall back to an unrelated migration or partially mutate the live world. Validation checks duplicate IDs, missing/unsupported references, type/range constraints, and required data. Loading is transactional where practical, or reports exactly what was applied. Source documents must retain unknown optional fields (including their stable field IDs and values) when round-tripping; cooked products may reject or discard them according to their declared format policy. Unknown required fields are an explicit error. Removed field identifiers are never silently reused. Source and save documents may be migrated through registered edges; derived products are never rewritten in place: an old product is either deterministically re-cooked from its source or rejected as incompatible. Catalogs and published packages are immutable generations, so migration produces a new generation/package and failure leaves the prior one usable. Migration publication is transactional and must recover after a process crash without exposing a half-migrated product.
 
 ## Invalidation, cooking, and hot reload
 
@@ -94,6 +102,8 @@ Primary sources support the shape of these contracts, not a single implementatio
 
 The principal choices remain: sidecar/file-centric metadata versus a generated catalog versus a hybrid; text source plus generated binary versus a container/database; eager loading versus streaming/eviction; and strict replacement versus state-preserving hot reload. File-centric sources are Git-friendly and inspectable but need rescan/index recovery. Catalogs accelerate dependency and remote-content operations but add generated-state invalidation. Text improves diffs and agent editing but needs canonicalization and external handling for large binary data. Binary improves load cost but weakens inspection and compatibility diagnostics. Streaming and hot reload depend on target memory, resource lifetime, and synchronization capabilities.
 
+Each generation entry records the source hash and dependency closure actually used to derive its product, plus importer/toolchain identity. A generation intended for a project snapshot must prove compatibility against that snapshot’s expected source hashes, recipes and transitive dependencies; unchanged products can be reused only if that closure matches. A missing, partial, ambiguous, cancelled or failed dependency scan never yields a final cache lookup/hit or published product; retain last-good and report which discovery failed.
+
 ## Agent-test IDs
 
 The following stable IDs describe acceptance tests and should be callable headlessly, with structured diagnostics and no GUI requirement:
@@ -103,19 +113,25 @@ The following stable IDs describe acceptance tests and should be callable headle
 - `CONTENT-003` — rename/move an asset and prove its stable ID and scene references survive while path metadata changes.
 - `CONTENT-004` — duplicate an asset and prove the duplicate has a new ID unless explicit sharing is requested.
 - `CONTENT-005` — remove or hide a previously declared dependency and report a structured missing-reference diagnostic without mutating the last valid product; separately exercise an importer that intentionally removes the dependency and verify the new graph and descendant invalidation.
-- `CONTENT-006` — run import twice in clean processes with the same target profile, toolchain/codec versions, locale/normalization policy, canonical settings, and filesystem-ordering policy; compare deterministic derived bytes, manifests, environment fingerprints, and diagnostics. Report cross-environment differences rather than treating them as equal.
+- `CONTENT-006` — run import twice in clean processes with the same target profile, toolchain/codec versions, locale/normalization policy, canonical settings, filesystem-ordering policy, importer implementation digests, and dependency-scan results; compare deterministic derived bytes, manifests, environment fingerprints, and diagnostics. Report cross-environment differences rather than treating them as equal.
 - `CONTENT-007` — build and cold-load a cooked package without the source tree, window, GPU, or audio device.
 - `CONTENT-008` — change importer settings/version and show cache-key/product invalidation and provenance.
 - `CONTENT-009` — hot-reload a valid product, observe a safe-point publication and catalog/session revision, verify new resolutions use the replacement, existing handles remain pinned to the prior revision until released/refreshed, and a failed reload retains the previous revision.
 - `CONTENT-010` — exercise each reload policy (preserve, reconstruct, restart, refuse) and report instance state explicitly.
 - `CONTENT-011` — migrate a fixture across a field rename, removed field, missing optional field, unknown optional field, and unknown required field; verify source round-trip retention, idempotence, and diagnostics.
 - `CONTENT-015` — run with a missing owner module, missing migration edge, unsupported version, and failed precondition; verify a typed failure, no live-world mutation, and preservation of the last valid document/product.
-- `CONTENT-016` — crash, timeout, cancel, and emit malformed output from an importer; verify isolation/cleanup, structured diagnostics, and unchanged last-valid product/catalog revision.
+- `CONTENT-016` — crash, timeout, cancel, and emit malformed output from an importer or dependency scanner, including incomplete output/unreadable dependency; verify isolation/cleanup, structured diagnostics, and unchanged last-valid product/catalog revision.
 - `CONTENT-017` — queue a world/tool command against an asset revision, publish a replacement before its barrier, and verify revision pinning yields either the pinned product or an explicit stale/retry result; verify the publication event carries the new revision.
 - `CONTENT-018` — resolve an old asset handle after reload and verify it never silently changes value; exercise explicit refresh and eviction/unavailable behavior.
 - `CONTENT-012` — resolve forward and cyclic persistent references after the complete ID table is known; reject duplicate IDs transactionally.
 - `CONTENT-013` — case-sensitive path and Unicode-normalization fixture across target profiles; no silent aliasing.
 - `CONTENT-014` — drop filesystem events, restart, rescan, and converge to the same graph as event-driven processing.
+- `CONTENT-019` — change an importer implementation without changing its declared version and verify the implementation digest changes the cache key; add/remove a dependency and verify the deterministic scan discovers it before final cache lookup and invalidates descendants.
+- `CONTENT-020` — mark a source stale while an older generation is pinned; verify the pinned product remains loadable and no newer product is substituted implicitly, then publish a complete replacement generation or publish nothing.
+- `CONTENT-021` — migrate a source and a cooked product across schema versions, interrupt before publication, and verify no partial product/catalog is visible; verify incompatible cooked data is rejected or re-cooked rather than migrated in place.
+- `CONTENT-022` — build twice from the same immutable export inputs and compare normalized package entries, manifest closure, and hashes; remove an input and verify no undeclared output from the previous build remains.
+
+- CONTENT-023 — reimport a changed source with a failed scan; assert no cache hit/publication and last-good remains only historical. Pair the new project snapshot with a retained old product and assert current export rejects; unchanged compatible source/dependency closure may reuse products.
 
 ## Unresolved choices and evidence gaps
 
