@@ -10,9 +10,9 @@ Ichor’s design starts with a Blood application whose developer chooses and com
 | Import source content, adapt to a target, package a playable build | [Assets, platforms, and distribution](delivery/README.md) |
 | Author, inspect, test, and debug with a person or agent | [Tooling and shared sessions](tooling/README.md) |
 
-**Detailed proposals:** [Prioritized decision queue](decision-queue.md) · [Performance budgets](performance-design.md). These refine existing research without approving new dependencies.
+**Detailed proposals:** [Prioritized decision queue](decision-queue.md) · [Performance budgets](performance-design.md). These refine existing research without approving new dependencies. Read the [audit verdict](audit-verdict.md) and [contract inventory](contract-audit.md) before approving choices.
 
-[See the subsystem dependency map](dependencies.md) for what each subsystem consumes and provides.
+[Cross-subsystem boundary contracts](service-contracts.md) · [See the subsystem dependency map](dependencies.md) for what each subsystem consumes and provides.
 
 **How the pieces meet.** Consider an animated door. An importer turns its authored model and clip into loadable assets. A scene refers to those assets by identity. An input action or network command requests that the door open. Game code changes the world at a scheduled point. Animation samples the clip, rendering consumes a pose, and audio consumes a sound event. A headless test can inspect the door and advance time through the same backend the editor uses.
 
