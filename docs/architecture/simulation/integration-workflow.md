@@ -1,0 +1,125 @@
+# Cross-domain simulation integration workflow
+
+**Proposed workflow; specified/unimplemented.** The 205 planned checks are
+already owned by their domain fixtures: 144 engine contracts, 23 agent
+interface additions, and 38 reactive-canvas checks. This page does not create
+a second domain suite. It adds the missing end-to-end runner that proves the
+published handoffs between those owners. No check below has been executed;
+there is no runner or CI job yet.
+
+## What the existing checks do not prove
+
+`SVC-*` checks prove a service's boundary in isolation. `PHYS-TRANSFORM-001`
+proves the physics handoff metadata, for example, but does not prove that the
+same transform is consumed by animation, rendering, audio and replication in
+the declared phase. `VER-*` proves a replay artifact and `GUI-*` proves a
+presentation observable; neither proves the complete causal chain. The
+following are the actual cross-domain gaps:
+
+| Gap | Existing owner checks to reuse | Integration oracle that is missing |
+| --- | --- | --- |
+| Input assignment through gameplay and simulation | Input contract, `SVC-INPUT-001`, `VER-REPLAY-*`, `EXE-TIME-*` | One frame-stamped action is assigned once, consumed by gameplay/physics, and appears with the same tick/phase provenance in observations, replication and presentation. Pause, focus loss, late input and explicit step must not create a second edge. |
+| Physics/animation/render authority | `PHYS-TRANSFORM-001`, `SVC-ANIM-002`, render snapshot contracts | A kinematic animation-to-physics handoff and a simulated pose-to-render handoff have exactly one transform writer per phase; interpolation metadata, correction reset and root-motion events agree across all consumers. |
+| Network correction and side effects | `SVC-NET-002`, `VER-REPLAY-*`, physics snapshot and audio offline checks | A duplicate/lost/reordered packet causes the declared correction/rewind, replays only rewindable systems, and does not duplicate committed external intents within the declared rollback boundary. Each replayable intent carries stable causal ID, owner, tick and phase; the owner must declare a commit/defer point, deduplication scope and retention or explicitly mark the effect outside supported rollback. Network transport retransmissions are not duplicate gameplay commands; physical/audio output cannot be undone. Test logical intent and receiver semantics rather than claiming exactly-once delivery to an external device. Local UI/presentation may regenerate; device output is observed through diagnostics, not asserted as exact-once. |
+| Event-to-audio/UI boundary | `SVC-AUDIO-*`, `SVC-UI-001`, input and animation event contracts | A semantic gameplay/animation event is delivered once to audio and UI under focus/visibility changes; presentation-only replay can regenerate it while external effects retain an idempotency/provenance marker. |
+| Content generation and live consumers | `CONTENT-009–018`, `ECS-ID-*`, render and animation asset checks | A generation adoption at a safe point is observed by newly acquired consumers; an in-flight consumer may retain an explicitly leased old immutable publication. No consumer may silently read an unleased or mixed generation. |
+| Headless/tool parity | `VER-RUN-*`, `SES-*`, `AG-*`, `GUI-*` | The same scripted scenario through headless, CLI/RPC and GUI produces the same semantic state/events; GUI artifacts add observations but cannot mutate hidden state or alter tick assignment. |
+
+## Canonical workflow
+
+Every run uses one versioned manifest. It names the project/content
+generations, world and session identities, target profile, service capability
+set, fixed clock and tick phases, input assignment policy, network delivery
+script, backend versions, seed, and expected event/error predicates. The
+runner launches an isolated headless session and records a causal trace with
+`(domain, target, revision, tick, phase, sequence)` on every cross-domain
+observation. Each observation also carries `content_generation` and a
+`generation_lease` (or `none`), plus an effect class: `simulation`,
+`presentation`, `local_ui`, `external_intent`, or `device_output`. This makes
+an intentionally retained old resource distinguishable from an accidental
+mixed-generation read, and avoids claiming that device output has simulation
+exact-once semantics.
+
+1. Load and validate the manifest. Missing required capability, fixture,
+   baseline or Blood prerequisite is `incomplete`, never pass.
+2. Start the world with a known content generation and register only input, physics, animation, audio, network and UI adapters declared in the fixture profile; an unneeded service is explicitly disabled, not a missing required capability. Capture the initial
+   semantic snapshot; no device or GUI is required for simulation-only lanes; device/capture/network lanes declare additional required capabilities.
+3. Inject only timestamped/assigned input frames and the declared packet
+   script at safe boundaries. Advance one fixed tick at a time. The runner
+   records scheduler barriers, authority changes, semantic events, snapshots,
+   side-effect intents and artifact provenance.
+4. Trigger the scenario's correction, focus/device loss, content adoption or
+   device reconnect. Assert the declared no-duplicate/no-stale/no-hidden-
+   mutation predicates, then continue to a stable terminal tick. A correction
+   may regenerate local UI/presentation state from the corrected trace; it
+   must not be treated as an external effect replay.
+5. Run the exact recording through the authoritative backend via headless/CLI verification; attach GUI and other permitted clients as observers and issue the same typed control operations where supported. They do not independently implement replay. Compare canonical state and semantic events first; compare audio
+   offline samples, layout snapshots and rendered captures only under their
+   owner-declared tolerances.
+6. Emit one bundle containing the manifest, capability profile, raw causal
+   trace, first divergence, per-owner fixture results, and retrieved artifacts.
+   A domain failure and a transport/presentation failure are linked to one
+   observation, not counted as two independent passes.
+
+## Missing end-to-end checks
+
+These are the only new checks proposed by this page. They are integration
+oracles, not replacements for the existing IDs; each must cite the owner
+fixture IDs in its manifest.
+
+| ID | Scenario and pass condition |
+| --- | --- |
+| `E2E-RUN-001` | **Input-to-simulation trace.** Inject duplicate-timestamp actions, a focus loss, a paused-step frame and a late event. The assigned frame is consumed exactly once at the declared tick; gameplay/physics, observation and replay traces agree; network input agrees only in an explicitly networked lane. Controlled late input returns the declared late-input error/no mutation per input.md; any different interactive late/drop policy is separately versioned and tested. No stuck action. |
+| `E2E-RUN-002` | **Animation/physics/presentation authority.** Run authored root motion into a kinematic body, hand off to simulated motion, then apply a correction. Every phase has one transform authority; physics, animation events, render interpolation/discontinuity carry matching tick/provenance, including replicated pose only in the declared networked lane; no duplicate root-motion event is emitted. |
+| `E2E-RUN-003` | **Correction and external effects.** Deliver duplicate, lost and reordered packets around a rollback/correction. A profile that declares rollback support must converge under its declared replay subset and must not duplicate committed external intents within the declared rollback boundary. Each replayable intent carries stable causal ID, owner, tick and phase; the owner must declare a commit/defer point, deduplication scope and retention or explicitly mark the effect outside supported rollback. Network transport retransmissions are not duplicate gameplay commands; physical/audio output cannot be undone. Test logical intent and receiver semantics rather than claiming exactly-once delivery to an external device. Local UI/presentation may regenerate from the corrected trace. A profile without rollback is an explicit `unsupported` result (with the required diagnostic), never a passing conformance result. Audio device output is not an exact-once oracle; test idempotent audio intent/command identity and device-loss diagnostics, with exact sample comparison only in the pinned offline backend. |
+| `E2E-RUN-004` | **Semantic event fan-out.** Cause one gameplay/animation event while UI focus changes and an audio device reconnects. The offline audio intent and agent observation each carry one event identity; a local UI may consume and regenerate its presentation state, but must not turn the event into a second gameplay action. Device reconnect, dropped/virtualized voice and UI focus outcomes are explicit diagnostics, not claims of device-output exactness. |
+| `E2E-RUN-005` | **Generation adoption.** Publish a new content generation while the fixture’s declared active consumers are in flight (physics/animation/render/audio as applicable); register required/optional consumers and lease windows before execution. Use an explicit offline audio lane when audio intent is required without a device. New acquisitions use the new generation at the declared safe point; an in-flight consumer may continue using an explicitly leased old immutable publication until release. The trace must show lease identity and expiry, reject unleased access, and never silently combine fields from generations. A simultaneous switch across services is not required unless the profile explicitly declares that barrier. |
+| `E2E-RUN-006` | **Client parity and recovery.** Execute one authoritative backend replay with CLI and authorized GUI observers, and exercise typed normal controls (debug interventions are a separate recorded dev lane), including reconnect, cursor resnapshot and authorization revocation. Semantic state/events and rejection codes converge; GUI layout/capture differences remain presentation artifacts and cannot alter simulation state. |
+
+The checks remain unimplemented until the owner fixtures have manifests and a
+runner. Do not infer pass from a successful single-domain check or from a
+design review.
+
+## Primary-source comparison and integration implications
+
+| Area | Established precedent | Emerging/specialized precedent | Boundary implication |
+| --- | --- | --- | --- |
+| Input | [SDL 3.2 events header](../../research/architecture-evidence.md#cross-subsystem-evidence-retrieved-for-the-audit) records nanosecond timestamps and device removal; Godot's serializable `InputMap` is documented in [input research](../../research/subsystems/devices/input.md#reference-architectures-and-candidates). | Browser/device providers and platform remapping services | Keep provider events separate from Ichor action frames; test assignment and focus/disconnect semantics at the simulation boundary. Timestamps alone do not define tick assignment. |
+| Networking | [Godot 4.3 high-level multiplayer](../../research/architecture-evidence.md#cross-subsystem-evidence-retrieved-for-the-audit) distinguishes high/low-level APIs and target-dependent transport. | Lightyear prediction/interpolation, GGRS rollback, WebTransport datagrams (evaluation leads in [networking research](../../research/subsystems/simulation/networking.md#reusable-prior-art)) | Authority, schema and delivery policy belong above transport; rollback remains opt-in and must account for non-rewindable side effects. |
+| Physics | [Jolt 5.2 architecture](../../research/architecture-evidence.md#architecture-design-evidence-register) records body lifecycle and synchronization boundaries; comparative capability evidence for Rapier/Box2D is in [physics research](../../research/subsystems/simulation/physics.md#candidate-evidence). | NeDO/tinyNeDO neural/GPU deformables | Use engine identity, phase and snapshot contracts across unlike solvers; do not treat backend determinism as whole-game determinism. |
+| Animation | [Godot 4.3 AnimationTree](../../research/architecture-evidence.md#cross-subsystem-evidence-retrieved-for-the-audit) supports reusable clips separated from playback graphs; [glTF 2.0 evidence](../../research/architecture-evidence.md#architecture-design-evidence-register) is interchange only. | Procedural, GPU and learned/custom nodes | Interchange is not playback semantics; publish scheduled pose/events and explicit physics/root-motion authority. |
+| Audio | [SDL 3.2 audio header](../../research/architecture-evidence.md#cross-subsystem-evidence-retrieved-for-the-audit) shows device-driven mixing and device migration distinct from fixed simulation time; miniaudio/CPAL/Kira are evaluation leads in [audio research](../../research/subsystems/devices/audio.md#reference-architectures-and-reusable-implementations). | Kira automation and FMOD/Wwise authoring workflows | Keep real-time callback isolated; use null/offline audio for E2E causality and distinguish intent from device output. |
+| UI | [Godot 4.3 UI navigation](../../research/architecture-evidence.md#cross-subsystem-evidence-retrieved-for-the-audit) records focus/neighbors/hidden-element behavior; Slate, ImGui, Taffy and AccessKit remain comparison leads in [UI research](../../research/subsystems/presentation/ui.md#prior-art-and-design-implications). | AccessKit accessibility bridge and hybrid authored/tool UI | UI is a client of authoritative state; semantic actions/focus must be testable without pixels and must obey input consumption. |
+
+Additional retrieved excerpts for Lightyear, GGRS, ozz-animation and miniaudio are recorded with file blob identities in the [integration evidence register](../../research/architecture-evidence.md#end-to-end-integration-evidence). These sources establish useful patterns, not Ichor compatibility or Blood
+support. Candidate library selection remains behind the adapter contracts.
+
+## Blood experiments: now versus defer
+
+Run the existing B-01–B-08 probes as evidence artifacts; do not invent a
+synthetic Blood result in an E2E run.
+
+| Probe | Run now when a toolchain is available | Defer until target/profile evidence exists |
+| --- | --- | --- |
+| B-01, B-07 | Minimal build/package plus window, audio, clock, filesystem and socket lifecycle smoke tests; establish the first runnable headless/device profile. | Claims for web/mobile/console or a portable device matrix. |
+| B-02, B-03 | Layout/ownership and one foreign callback/allocator teardown path; these gate adapter and asset lifetime experiments. | Backend choice, ABI stability and per-tick FFI calls. |
+| B-04 | Thread/task affinity, cancellation, synchronization and visibility probes; exercise the audio callback boundary and scheduler handoff. | Parallel solver, audio-thread guarantees and lock-free performance claims. |
+| B-05, B-06 | Stable schema descriptors/migration and module registration/unwind probes; use them to validate manifest/catalog assumptions. | Reflection/codegen promises, hot reload and third-party plugin ABI. |
+| B-08 | Timer/numeric/reproducibility probe and a tiny fixed-tick replay trace; establish what “same build” means. | Cross-platform determinism, rollback guarantees and performance budgets. |
+
+After the probes, implement the E2E runner in the least capable serial
+headless profile first. Add parallel, device, renderer, native audio and
+network transports only as explicit capability profiles; a missing profile is
+`unsupported`/`incomplete`, not evidence that the cross-domain contract holds.
+
+## Open decisions before implementation
+
+- Which networking profile is the first required one: authoritative snapshot,
+  peer-hosted, or rollback, and which side effects are rewindable?
+- What exact transform/root-motion authority is required for animation,
+  physics and rendering in each phase?
+- Which audio events are committed external effects versus replayable intent?
+- What content-generation adoption point is shared by world, render, animation
+  and audio consumers?
+- Which semantic UI actions consume input, and how are focus/device-loss
+  transitions represented in the replay trace?
