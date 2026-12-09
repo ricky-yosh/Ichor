@@ -11,3 +11,5 @@
 | Building a game | [Blood platform access](tooling/platform-access.md) · [Loading assets](tooling/assets.md) |
 
 When a choice is agreed, write down the reasoning in [decisions made](../decisions-made/README.md). Replace its entry here with the next unresolved question and link the original question to its answer.
+
+The [prioritized architecture decision queue](../architecture/decision-queue.md) organizes expanded proposals and evidence gates; the identity decision above remains pending.

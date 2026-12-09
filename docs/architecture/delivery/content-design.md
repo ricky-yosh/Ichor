@@ -1,0 +1,131 @@
+# Content design: assets, serialization, and iteration
+
+This page turns the asset and serialization research into a delivery contract. It follows authored content from a source file to an inspected editor result, a hot-reloaded development session, and a reproducible cooked package. It intentionally does not choose a codec, database, watcher, or Blood-specific implementation.
+
+## Lifecycle and boundaries
+
+The content graph has four distinct products:
+
+```text
+authored source + project metadata
+        ↓ discover / import / validate
+versioned derived products + dependency graph
+        ↓ load / upload / stream
+runtime asset handles and scene data
+        ↓ cook / package / manifest
+target-specific, validated distribution content
+```
+
+Project and scene data are durable semantic documents; derived data is disposable and reproducible; runtime handles are process-local; cooked packages are versioned delivery artifacts. A source path is organization metadata, not an authored reference. References use stable asset IDs and persistent object IDs. A rename or move changes path metadata while preserving identity; a copy receives a new identity unless the author explicitly chooses to share one.
+
+An importer declares source and output types, settings schema, dependencies, target capabilities, and its importer version. A derived-product key is a canonical digest of source content, importer version, normalized settings, dependency product versions, target profile, and the pinned toolchain/codec environment. The resulting manifest records IDs, hashes, dependency closure, schema/content versions, diagnostics, provenance, and environment fingerprint. A build is reproducible from those declared inputs in the declared environment; a cache is an optimization, never the source of truth.
+
+## Proposed contracts
+
+These are language-neutral contracts suitable for CLI, RPC, GUI, and headless jobs. They are deliberately semantic rather than raw ECS memory.
+
+`AssetRecord`
+
+```text
+asset_id: stable project identity
+path: human-readable project-relative path (not a reference)
+source_hash: content identity of authored input
+type: registered source/output type
+importer: name + version + canonical settings
+dependencies: asset_id + observed product/version
+products: target profile + derived hash + schema version + environment fingerprint
+content_revision: monotonic catalog/product publication revision
+state: absent | discovered | importing | valid | stale | failed
+diagnostics: structured severity, code, path/field, message
+```
+
+Each interactive, headless, or server session resolves assets against a pinned
+`ContentGeneration` (a catalog revision plus its product manifest). Import and
+validation may prepare later generations, but they do not change what a running
+session sees. Publishing a generation is an explicit, revisioned operation at a
+scheduler-safe point; the operation either makes the complete manifest/product
+set visible or publishes nothing. A session may opt into a later generation only
+through that operation, so a command and the asset state it observed have an
+unambiguous consistency boundary.
+
+`AssetHandle<T>` exposes typed state, failure, residency, cancellation, and a product/content revision. A handle pins one product revision: after a successful reload, new resolutions use the replacement while existing handles continue to observe the old revision until released or explicitly refreshed. Eviction may move a handle to a documented unavailable state, but it must not silently change its value. Callers must not persist handles; they persist `asset_id` and resolve it through the active catalog/manifest, never through a host filesystem path.
+
+`SerializedDocument`
+
+```text
+format_id + schema_version
+type/field stable IDs (independent of source spelling and storage layout)
+persistent object IDs and asset references
+canonical ordering and encoding
+unknown-field policy
+diagnostics and migration history
+```
+
+Source scenes/prefabs should be reviewable and mergeable, normally canonical text or structured text with external binary assets. Cooked content should use a versioned binary/index representation optimized for target loading. Saves are game-owned durable schemas. Replay, network, and diagnostic snapshots are separate protocols with their own compatibility promises; none should imply compatibility with project files or raw ECS layout.
+
+`Migration`
+
+```text
+(format_id, from_version, to_version) -> deterministic transform
+preconditions -> transformed document + warnings
+```
+
+Migrations are ordered, registered with the owning type/module, and run before live-world mutation. A missing owner, missing migration edge, unsupported version, or failed precondition is a typed error; it must not fall back to an unrelated migration or partially mutate the live world. Validation checks duplicate IDs, missing/unsupported references, type/range constraints, and required data. Loading is transactional where practical, or reports exactly what was applied. Source documents must retain unknown optional fields (including their stable field IDs and values) when round-tripping; cooked products may reject or discard them according to their declared format policy. Unknown required fields are an explicit error. Removed field identifiers are never silently reused.
+
+## Invalidation, cooking, and hot reload
+
+Dependency edges are discovered during import and stored with the derived product. A source/settings/importer change marks that node stale and invalidates only affected descendants. If a previously declared dependency is missing, the dependent remains on its last valid product and reports a structured missing-reference diagnostic. If the importer intentionally removes a dependency and successfully produces a new product, descendants are invalidated/rebuilt according to the new graph. The system must rescan and hash on startup because filesystem events can be dropped; watchers are latency optimization, not correctness. Explicit refresh/reimport and a clean rebuild are required escape hatches.
+
+Hot reload is a development capability with bounded guarantees, not an implicit promise of native code unloading. The safe sequence is: observe change; debounce/coalesce; import and validate into an isolated product; compare dependency/content revisions; publish a replacement as an explicit content-catalog operation at a scheduler-safe point; atomically make the new content revision visible; report failures while retaining the last valid product. A world/session that queues a command against an asset pins the observed content revision; if that revision is no longer available at application, the command is stale and must be rejected or retried explicitly. The publication and resulting world-visible event carry the catalog/session revision used by tools and traces. Existing runtime instances need a per-type policy: preserve instance state, reconstruct from serialized state, restart the owning scene, or refuse reload. GPU/audio/backend resources are retired only after no in-flight use remains. A failed import must not replace a valid product.
+
+Importers are extension code and have an explicit trust class. Trusted importers may run in-process only under the plugin lifecycle/ownership contract; untrusted or merely crash-prone importers run in an isolated worker/process with bounded time, memory, and cancellation where the target permits. A crash, timeout, cancellation, malformed output, or capability violation yields a structured diagnostic, discards the isolated product, and leaves the last valid product/catalog revision unchanged. Importer registration and product publication are separate transactions.
+
+Data reload, script-instance reload, and native/plugin unload are separate capabilities. Code reload additionally requires callback cancellation, system deregistration, resource ownership, state migration, and rollback; it is out of the initial asset contract. Shipping builds load validated cooked products and do not require source files, GUI services, or development watchers.
+
+## Evidence and trade-offs
+
+Primary sources support the shape of these contracts, not a single implementation:
+
+- Godot documents ordinary project files plus imported outputs and checksum-triggered reimport ([filesystem](https://docs.godotengine.org/en/stable/tutorials/scripting/filesystem.html), [import process](https://docs.godotengine.org/en/stable/tutorials/assets_pipeline/import_process.html)). This supports transparent sources and derived caches, while leaving stale sidecar metadata and external moves as risks.
+- Bevy documents dependency-aware asset processing and hot reload, and its 0.12 release notes call out migration gaps ([asset processing](https://bevy.org/news/bevy-0-12/)). This supports incremental invalidation but is evidence that migrations require explicit coverage and should not be inferred from reload support.
+- Unity Addressables documents catalogs, dependency closure, remote catalogs, and content updates ([overview](https://docs.unity3d.com/Packages/com.unity.addressables@1.21/manual/AddressableAssetsOverview.html)). Catalogs make lookup and patching explicit, at the cost of index lifecycle and recovery complexity.
+- Godot resources demonstrate a text-friendly authoring/resource model ([resources](https://docs.godotengine.org/en/stable/tutorials/scripting/resources.html)); Protobuf documents field-number evolution and reservation rules ([schema evolution](https://protobuf.dev/programming-guides/proto3/)); FlatBuffers documents schema evolution for compact buffers ([evolution](https://flatbuffers.dev/evolution/)). These support separate human-facing and runtime formats, not a decision to adopt any of them.
+- Khronos defines glTF as a 3D interchange/runtime delivery format ([glTF](https://www.khronos.org/gltf/)) and KTX documents platform-aware texture trade-offs ([KTX guide](https://github.com/KhronosGroup/3D-Formats-Guidelines/blob/main/KTXDeveloperGuide.md)). Neither defines Ichor scene semantics, migration, or all asset types.
+
+The principal choices remain: sidecar/file-centric metadata versus a generated catalog versus a hybrid; text source plus generated binary versus a container/database; eager loading versus streaming/eviction; and strict replacement versus state-preserving hot reload. File-centric sources are Git-friendly and inspectable but need rescan/index recovery. Catalogs accelerate dependency and remote-content operations but add generated-state invalidation. Text improves diffs and agent editing but needs canonicalization and external handling for large binary data. Binary improves load cost but weakens inspection and compatibility diagnostics. Streaming and hot reload depend on target memory, resource lifetime, and synchronization capabilities.
+
+## Agent-test IDs
+
+The following stable IDs describe acceptance tests and should be callable headlessly, with structured diagnostics and no GUI requirement:
+
+- `CONTENT-001` — create a fixture texture, import and inspect its typed record, product hash, and manifest entry.
+- `CONTENT-002` — edit a source and prove only the changed asset and transitive dependants invalidate; unchanged product hashes remain equal.
+- `CONTENT-003` — rename/move an asset and prove its stable ID and scene references survive while path metadata changes.
+- `CONTENT-004` — duplicate an asset and prove the duplicate has a new ID unless explicit sharing is requested.
+- `CONTENT-005` — remove or hide a previously declared dependency and report a structured missing-reference diagnostic without mutating the last valid product; separately exercise an importer that intentionally removes the dependency and verify the new graph and descendant invalidation.
+- `CONTENT-006` — run import twice in clean processes with the same target profile, toolchain/codec versions, locale/normalization policy, canonical settings, and filesystem-ordering policy; compare deterministic derived bytes, manifests, environment fingerprints, and diagnostics. Report cross-environment differences rather than treating them as equal.
+- `CONTENT-007` — build and cold-load a cooked package without the source tree, window, GPU, or audio device.
+- `CONTENT-008` — change importer settings/version and show cache-key/product invalidation and provenance.
+- `CONTENT-009` — hot-reload a valid product, observe a safe-point publication and catalog/session revision, verify new resolutions use the replacement, existing handles remain pinned to the prior revision until released/refreshed, and a failed reload retains the previous revision.
+- `CONTENT-010` — exercise each reload policy (preserve, reconstruct, restart, refuse) and report instance state explicitly.
+- `CONTENT-011` — migrate a fixture across a field rename, removed field, missing optional field, unknown optional field, and unknown required field; verify source round-trip retention, idempotence, and diagnostics.
+- `CONTENT-015` — run with a missing owner module, missing migration edge, unsupported version, and failed precondition; verify a typed failure, no live-world mutation, and preservation of the last valid document/product.
+- `CONTENT-016` — crash, timeout, cancel, and emit malformed output from an importer; verify isolation/cleanup, structured diagnostics, and unchanged last-valid product/catalog revision.
+- `CONTENT-017` — queue a world/tool command against an asset revision, publish a replacement before its barrier, and verify revision pinning yields either the pinned product or an explicit stale/retry result; verify the publication event carries the new revision.
+- `CONTENT-018` — resolve an old asset handle after reload and verify it never silently changes value; exercise explicit refresh and eviction/unavailable behavior.
+- `CONTENT-012` — resolve forward and cyclic persistent references after the complete ID table is known; reject duplicate IDs transactionally.
+- `CONTENT-013` — case-sensitive path and Unicode-normalization fixture across target profiles; no silent aliasing.
+- `CONTENT-014` — drop filesystem events, restart, rescan, and converge to the same graph as event-driven processing.
+
+## Unresolved choices and evidence gaps
+
+- Select the source/catalog ownership model and which metadata/cache files are source-controlled.
+- Define default async, streaming, eviction, cancellation, and memory-budget semantics per target profile.
+- Decide compatibility windows for old scenes, saves, cooked packages, mods, peers, and replays; define signature/trust policy for remote content.
+- Specify format-specific unknown-field retention, whether migrations may be lossy, and the dry-run/backup UX. Source-document round-tripping requires retention; cooked products may declare a different policy.
+- Qualify importer and codec licenses, isolation/sandboxing, crash/timeout/cancellation limits, and target support; compare decoded memory, quality, CPU cost, and package size.
+- Verify Blood's filesystem/watchers, async/task and threading, reflection/code generation, ABI/FFI ownership, dynamic loading, and target packaging before selecting libraries or promising native reload. No Blood-specific implementation claim is made here; current evidence establishes requirements and tests only.
+
+[Asset pipeline research](../../research/subsystems/content/assets.md) · [Serialization research](../../research/subsystems/content/serialization.md) · [Distribution](distribution.md) · [Runtime serialization](../runtime/serialization.md)
+
+For primary excerpts retrieved after drafting and the scope of those checks, see the [architecture evidence register](../../research/architecture-evidence.md).

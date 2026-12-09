@@ -8,4 +8,6 @@ Follow a project from authored files to a playable build. Each operation should 
 | [Platforms](platforms.md) | Device capabilities, backend adapters, and target-specific limitations |
 | [Build, export, and distribution](distribution.md) | Reproducible jobs, target packages, diagnostics, and release checks |
 
+[Content lifecycle deep dive](content-design.md) · [Platform qualification](qualification-design.md)
+
 **Integration question.** Changing one texture should identify its dependent assets, rebuild the affected output, and produce a package with a traceable content version.
