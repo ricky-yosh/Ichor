@@ -9,7 +9,7 @@
 | Test | Start an isolated session, supply input, advance controlled time, and assert on state or captured output. Return failures as data. |
 | Debug | Pause at a tick, dump selected state, apply a named override, step, and compare observations. Include the override in the session trace. |
 
-[Shared-session protocol and transaction deep dive](session-design.md) · [Verification and replay deep dive](verification-design.md)
+[Agent-native interface proposal](agent-interface.md) · [Shared-session protocol and transaction deep dive](session-design.md) · [Verification and replay deep dive](verification-design.md)
 
 **Protocol design to evaluate.** Describe parameter, result, and error schemas once and expose the available methods at runtime. OpenRPC provides a discoverable schema format. Bevy Remote demonstrates world queries, mutation, and reflection over JSON-RPC. Compare schema generation from registered operations with maintaining an explicit versioned contract before choosing tooling. [OpenRPC](https://open-rpc.org/) · [Bevy Remote](https://docs.rs/bevy/latest/bevy/remote/index.html)
 
