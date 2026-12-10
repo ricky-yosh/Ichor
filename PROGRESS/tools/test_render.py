@@ -18,6 +18,7 @@ class RenderTests(unittest.TestCase):
             root = Path(directory)
             shutil.copytree(ROOT / "docs", root / "docs")
             shutil.copytree(ROOT / "PROGRESS", root / "PROGRESS")
+            shutil.copy2(ROOT / "README.md", root / "README.md")
             renderer = root / "PROGRESS/tools/render.py"
             cmd = [sys.executable, str(renderer)]
             subprocess.run(cmd + ["--check"], check=True, capture_output=True)
