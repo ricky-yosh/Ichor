@@ -26,7 +26,7 @@ The architecture queue is a review agenda, not approval: [`decision-queue.md`](.
 | --- | --- | --- |
 | Identity/ECS, execution, shared authoring | Pending review | [`decision-queue.md` P0.1–P0.3](../docs/architecture/decision-queue.md); identity, phase/barrier, and session choices require their cited contract traces and open-question resolutions. |
 | Code/build lifecycle, content/publication | Pending review | [`decision-queue.md` P0.4–P0.5](../docs/architecture/decision-queue.md); implementation claims wait for the relevant Blood gates and pinned publication/content evidence. |
-| Frontend/canvas, verification, rendering | Pending review | [`decision-queue.md` P1.1–P1.3](../docs/architecture/decision-queue.md); qualify native/remote profiles and replay/render traces separately. |
+| Frontend/canvas, verification, rendering | Pending review | [`decision-queue.md` P1.1–P1.3](../docs/architecture/decision-queue.md); P1.2a headless replay evidence at M5; P1.2b visual capture at M6 for presentation profiles. Qualify native/remote profiles separately. |
 | Targets/performance and runtime integration | Pending review | [`decision-queue.md` P1.4–P1.5](../docs/architecture/decision-queue.md); target, workload, thresholds, and service capability profiles are not selected. |
 | Backend/library/dependency choices | Deferred | Compare candidates only after required capability coverage, fixtures, and Blood evidence are approved; see [`qualification-design.md`](../docs/architecture/delivery/qualification-design.md). |
 | Asset/update/save policy and optional richer profiles | Design may proceed; implementation deferred | [`decision-queue.md` parallel decisions](../docs/architecture/decision-queue.md) and the linked delivery workflows. |

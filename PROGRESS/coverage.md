@@ -15,7 +15,7 @@ structure, established the following documentation coverage:
 | Non-counting capability groupings | 30 | Registry |
 | Additional scoped candidates | 45 | 39 scope-review and 6 profile-evidence candidates |
 | Accepted direction decisions | 4 | Canonical decision index |
-| Architecture decision queue items | 11 | P0/P1/P2 |
+| Architecture decision queue items | 12 | P0/P1/P2 |
 | Blood qualification probes | 8 | B-01–08 |
 | Target qualification levels | 5 | Q0–Q4 |
 | Subsystem dependency relationships | 16 | Canonical dependency table |

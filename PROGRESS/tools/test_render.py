@@ -63,6 +63,32 @@ class RenderTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("duplicate gate IDs in milestones", result.stderr)
 
+    def test_headless_verification_does_not_require_visual_decision(self):
+        gates = json.loads((ROOT / "PROGRESS/gates.json").read_text(encoding="utf-8"))
+        milestones = {gate["id"]: gate for gate in gates["milestones"]}
+        decisions = {decision["id"] for decision in gates["decisions"]}
+        self.assertTrue({"P1.2a", "P1.2b"} <= decisions)
+        self.assertIn("P1.2a", milestones["M5"]["decision_refs"])
+        self.assertIn("P1.2b", milestones["M6"]["decision_refs"])
+        self.assertIn("M5", milestones["M6"]["requires"])
+        self.assertNotIn("M6", milestones["M7"]["requires"])
+        for mid in ("M0", "M1", "M2", "M3", "M4", "M5", "M7"):
+            self.assertNotIn("P1.2b", milestones[mid]["decision_refs"])
+        self.assertIn("E2E-RUN-006", milestones["M6"]["candidate_contracts"])
+        self.assertFalse(any(cid.startswith("VER-VIS-")
+                             for cid in milestones["M5"]["candidate_contracts"]))
+
+    def test_conceptual_milestone_does_not_require_toolchain(self):
+        gates = json.loads((ROOT / "PROGRESS/gates.json").read_text(encoding="utf-8"))
+        milestones = {gate["id"]: gate for gate in gates["milestones"]}
+        self.assertIn("D-TARGET-DEVICE", milestones["M0"]["decision_refs"])
+        self.assertEqual(milestones["M0"]["qualification_refs"], [])
+        self.assertEqual(milestones["M0"]["required_probes"], [])
+        self.assertEqual(milestones["M0"]["claim_specific_probes"], [])
+        self.assertEqual(milestones["M1"]["qualification_refs"], ["Q0", "Q1"])
+        self.assertIn("B-01", milestones["M1"]["required_probes"])
+        self.assertIn("M0", milestones["M1"]["requires"])
+
     def test_export_qualification_references_resolve(self):
         registry = json.loads((ROOT / "PROGRESS/capabilities.json").read_text(encoding="utf-8"))
         known = {contract_id for row in registry["capabilities"]
