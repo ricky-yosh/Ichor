@@ -9,7 +9,7 @@ if not __debug__:
     raise SystemExit("Run without Python optimization; validation is mandatory.")
 
 root = Path(__file__).resolve().parents[2]
-data = json.loads((root / "PROGRESS/capabilities.json").read_text())
+data = json.loads((root / "PROGRESS/capabilities.json").read_text(encoding="utf-8"))
 definitions = collections.defaultdict(list)
 indexes = {"docs/architecture/contract-audit.md", "docs/architecture/audit-verdict.md",
            "docs/architecture/decision-queue.md", "docs/architecture/tooling/agent-contract-map.md",
@@ -19,7 +19,7 @@ for path in sorted((root / "docs/architecture").rglob("*.md")):
     relative = path.relative_to(root).as_posix()
     if relative in indexes:
         continue
-    source_lines = path.read_text().splitlines()
+    source_lines = path.read_text(encoding="utf-8").splitlines()
     for index, line in enumerate(source_lines):
         match = re.match(pattern, line)
         if relative == "docs/architecture/service-contracts.md" and not match:
@@ -100,7 +100,13 @@ out = "\n".join(lines)
 target = root / "PROGRESS/matrix.md"
 import sys
 # Gate routing and conditional dependency consistency (not readiness).
-gates = json.loads((root / "PROGRESS/gates.json").read_text())
+gates = json.loads((root / "PROGRESS/gates.json").read_text(encoding="utf-8"))
+# Check every gate category before collapsing entries into a dictionary
+# or set, so conflicting duplicates cannot disappear during validation.
+for section in ("milestones", "decisions", "accepted_decisions",
+                "parallel_decisions", "blood", "qualification"):
+    ids = [gate["id"] for gate in gates[section]]
+    assert len(ids) == len(set(ids)), f"duplicate gate IDs in {section}"
 milestones = {g["id"]: g for g in gates["milestones"]}
 assert set(milestones) == {f"M{i}" for i in range(9)}
 probes = {g["id"] for g in gates["blood"]}
@@ -112,7 +118,6 @@ assert {g["id"] for g in gates["decisions"]} == {
     "P1.1", "P1.2", "P1.3", "P1.4", "P1.5", "P2"}
 decision_ids = set()
 for section in ("decisions", "accepted_decisions", "parallel_decisions", "blood", "qualification"):
-    assert len({g["id"] for g in gates[section]}) == len(gates[section])
     for gate in gates[section]:
         assert (root / gate["source"]).is_file()
         if section.endswith("decisions"):
@@ -138,14 +143,14 @@ for level in gates["qualification"]:
 for relation in gates["integration_relations"]:
     assert relation["consumer"] in owners and set(relation["consumes"]) <= set(owners)
 relations = gates["subsystem_dependencies"]
-canonical = (root / relations["source"]).read_text().splitlines()
+canonical = (root / relations["source"]).read_text(encoding="utf-8").splitlines()
 expected = [{"subsystem": a.strip(), "consumes": b.strip(), "provides": c.strip()}
             for a,b,c in [line.strip("|").split("|") for line in canonical if line.startswith("| ")][2:]]
 assert relations["relations"] == expected
 print("9 milestone candidates, 8 Blood gates, 5 qualification levels, 11 queue decisions; no gate manifest")
 
 if "--check" in sys.argv:
-    assert target.read_text() == out, "matrix drift; regenerate"
+    assert target.read_text(encoding="utf-8") == out, "matrix drift; regenerate"
 else:
-    target.write_text(out)
+    target.write_text(out, encoding="utf-8")
 print(f"{len(groups)} groups, {len(owners)} uniquely owned checks, {len(rows)-len(owners)} uncontracted scope candidates")
