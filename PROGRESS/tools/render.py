@@ -11,16 +11,18 @@ if not __debug__:
 root = Path(__file__).resolve().parents[2]
 data = json.loads((root / "PROGRESS/capabilities.json").read_text())
 definitions = collections.defaultdict(list)
-indexes = {"contract-audit.md", "audit-verdict.md", "decision-queue.md",
-           "agent-contract-map.md", "canvas-contract-map.md", "end-to-end-audit.md"}
+indexes = {"docs/architecture/contract-audit.md", "docs/architecture/audit-verdict.md",
+           "docs/architecture/decision-queue.md", "docs/architecture/tooling/agent-contract-map.md",
+           "docs/architecture/tooling/canvas-contract-map.md", "docs/architecture/end-to-end-audit.md"}
 pattern = r"(?:\|\s*|-\s+)`?((?:E2E|[A-Z]+)(?:-[A-Z]+)*-\d+)\b"
 for path in sorted((root / "docs/architecture").rglob("*.md")):
-    if path.name in indexes:
+    relative = path.relative_to(root).as_posix()
+    if relative in indexes:
         continue
     for line in path.read_text().splitlines():
         match = re.match(pattern, line)
-        if path.name == "service-contracts.md" and not match:
-            match = re.search(r"`(SVC-[A-Z]+-\d+)`:", line)
+        if relative == "docs/architecture/service-contracts.md" and not match:
+            match = re.match(r"^\|[^|]+\|\s*`(SVC-[A-Z]+-\d+)`:", line)
         if match and not match[1].startswith("B-"):
             definitions[match[1]].append((path.relative_to(root).as_posix(), line))
 assert all(len(items) == 1 for items in definitions.values())
@@ -39,7 +41,9 @@ for row in rows:
             owners[key] += 1
     else:
         assert row["kind"] == "uncontracted" and not row["contract_ids"]
-        assert (root / row["scope_source"]).is_file()
+        source_path = Path(row["scope_source"])
+        assert not source_path.is_absolute() and ".." not in source_path.parts
+        assert (root / source_path).is_file()
 assert set(owners) == set(definitions)
 assert all(n == 1 for n in owners.values())
 assert len(owners) == data["expected_contract_count"]
@@ -71,12 +75,6 @@ for group in groups.values():
 out = "\n".join(lines)
 target = root / "PROGRESS/matrix.md"
 import sys
-if "--check" in sys.argv:
-    assert target.read_text() == out, "matrix drift; regenerate"
-else:
-    target.write_text(out)
-print(f"{len(groups)} groups, {len(owners)} uniquely owned checks, {len(rows)-len(owners)} uncontracted scope candidates")
-
 # Gate routing and conditional dependency consistency (not readiness).
 gates = json.loads((root / "PROGRESS/gates.json").read_text())
 milestones = {g["id"]: g for g in gates["milestones"]}
@@ -121,3 +119,10 @@ expected = [{"subsystem": a.strip(), "consumes": b.strip(), "provides": c.strip(
             for a,b,c in [line.strip("|").split("|") for line in canonical if line.startswith("| ")][2:]]
 assert relations["relations"] == expected
 print("9 milestone candidates, 8 Blood gates, 5 qualification levels, 11 queue decisions; no gate manifest")
+
+if "--check" in sys.argv:
+    assert target.read_text() == out, "matrix drift; regenerate"
+else:
+    target.write_text(out)
+print(f"{len(groups)} groups, {len(owners)} uniquely owned checks, {len(rows)-len(owners)} uncontracted scope candidates")
+
