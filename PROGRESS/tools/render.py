@@ -19,12 +19,36 @@ for path in sorted((root / "docs/architecture").rglob("*.md")):
     relative = path.relative_to(root).as_posix()
     if relative in indexes:
         continue
-    for line in path.read_text().splitlines():
+    source_lines = path.read_text().splitlines()
+    for index, line in enumerate(source_lines):
         match = re.match(pattern, line)
         if relative == "docs/architecture/service-contracts.md" and not match:
             match = re.match(r"^\|[^|]+\|\s*`(SVC-[A-Z]+-\d+)`:", line)
         if match and not match[1].startswith("B-"):
-            definitions[match[1]].append((path.relative_to(root).as_posix(), line))
+            # Bullet definitions may span indented paragraphs. Table rows
+            # are single-line definitions in the canonical Markdown format.
+            definition = [line]
+            if line.startswith("-"):
+                end = index + 1
+                while end < len(source_lines):
+                    continuation = source_lines[end]
+                    if continuation.startswith(("  ", "\t")):
+                        definition.append(continuation)
+                    elif not continuation.strip():
+                        # A blank line belongs to the item only if followed
+                        # by another indented continuation.
+                        next_content = end + 1
+                        while next_content < len(source_lines) and not source_lines[next_content].strip():
+                            next_content += 1
+                        if next_content == len(source_lines) or not source_lines[next_content].startswith(("  ", "\t")):
+                            break
+                        definition.extend(source_lines[end:next_content])
+                        end = next_content
+                        continue
+                    else:
+                        break
+                    end += 1
+            definitions[match[1]].append((relative, "\n".join(definition)))
 assert all(len(items) == 1 for items in definitions.values())
 groups = {g["id"]: g for g in data["groups"]}
 assert len(groups) == len(data["groups"])
