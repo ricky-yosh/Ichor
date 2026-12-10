@@ -96,8 +96,16 @@ consumer may request a narrower field set and bounded rate, but cannot change
 `retain` to `latest` for a non-coalescible event. `latest` delivery must state
 which summary reducer is used; it must not imply a numeric maximum/minimum or
 endpoint unless that reducer is explicitly declared. A loss or sampling
-summary carries count and covered cursor range, and the consumer can request
-catch-up when exact retained events are required.
+summary carries a positive count and inclusive covered cursor range
+(`delivery.covered_range.first_sequence`, `last_sequence`, and `count`),
+where the envelope sequence equals the last sequence and count equals
+`last_sequence - first_sequence + 1`. Exact delivery has no covered range and
+covers only its own sequence. The authoritative producer may summarize only a
+contiguous run of eligible events in one stream kind/generation, semantic
+domain, target, projection, authorization epoch and coalescing key. It must
+not cover intervening retained events, redactions, conflicts, errors, terminal
+jobs or lifecycle boundaries. The consumer can request exact retained events
+when required; if unavailable, use snapshot recovery.
 
 ## Reactive projection pipeline
 
@@ -119,10 +127,26 @@ observation watermarks, and projection authorization epoch. Applying an event
 twice is a no-op only when its event_id, complete stream identity, target and authorized canonical payload digest match. Conflicting event IDs sharing a cursor are also a duplicate mismatch.
 If the same event ID arrives with different payload, target, stream, or
 authorization, reject it with `event.duplicate_mismatch` and enter
-`needs_snapshot`; never silently deduplicate by ID alone. A gap, wrong
+`needs_snapshot`; never silently deduplicate by ID alone. An uncovered gap, wrong
 generation, target-revision discontinuity, invalid schema, or authorization
 mismatch also transitions the projection to `needs_snapshot`; it does not
 guess intermediate values.
+
+For a summary, validate its schema, authorized identity, declared reducer,
+loss policy, count, and range before applying anything. With last-applied
+sequence `N`, accept a new summary only if its first sequence is `N + 1`
+and its last sequence equals the envelope sequence. Apply the declared
+summary reducer once, record the range and count, and atomically advance
+only that stream's cursor to the last sequence along with its applicable
+watermark. This does not claim the omitted samples were individually
+rendered or recoverable. An identical replay of an already-applied summary
+is a no-op only under the duplicate identity/digest rule (the range and
+count are part of that digest). An uncovered gap, overlapping or malformed
+range, conflicting replay or non-coalescible summary is rejected without
+cursor/state advancement and enters `needs_snapshot` for that stream.
+Resume from the last applied cursor must supply exact events or a valid
+summary beginning strictly above that cursor; it must not silently trim an
+overlapping summary.
 
 Snapshot catch-up is an atomic protocol: request a snapshot with the three
 cursor watermarks (or the expired cursor diagnostics), receive a consistent authorized state plus replacement watermarks for each stream and a resume token or retained catch-up window. Swap the projection, discard buffered events at/below each watermark and resume/catch up all events above it (including those arriving during the swap). If retention expires during handoff, repeat snapshot recovery; never claim live until the barrier and catch-up succeed. Retention expiry is per stream, not inferred from a
@@ -346,11 +370,11 @@ artifact are registered as required by `contract-audit.md`.
 
 | ID | Contract |
 | --- | --- |
-| `GUI-EVENT-001` | Feed duplicate, reordered, and gapped events on each distinct transaction/observation/lifecycle stream; the reducer applies each event once, rejects gaps with per-stream `needs_snapshot`, and never substitutes tick/phase for revision. |
+| `GUI-EVENT-001` | Feed duplicate, reordered, and gapped events on each distinct transaction/observation/lifecycle stream; the reducer applies each event once, rejects uncovered gaps with per-stream `needs_snapshot`, and never substitutes tick/phase for revision. |
 | `GUI-EVENT-002` | Verify required envelope fields, complete target/incarnation identity, stream kind/generation, schema, projection, authorization epoch, and delivery policy; a wrong-target/generation/projection event is rejected without changing panel state. |
 | `GUI-EVENT-003` | Request snapshot catch-up after a per-stream gap/expiry and assert an atomic replacement with all stream watermarks; resume delivers neither duplicates nor skipped post-watermark events. |
 | `GUI-EVENT-004` | Deliver the same event ID with altered payload/target/authorization and require `event.duplicate_mismatch`, snapshot recovery, and no partial application. |
-| `GUI-EVENT-005` | Apply `latest` observation coalescing and a burst of committed transactions; delivery bounds hold, declared count/range summaries are exact, and no extrema/endpoint is inferred without a registered reducer. |
+| `GUI-EVENT-005` | Apply `latest` observation and job-progress coalescing and a burst of committed transactions; delivery bounds hold, declared count/range summaries are exact, and no extrema/endpoint is inferred without a registered reducer. Starting at cursor N, accept an authorized summary covering N+1..N+3 with count 3, advance only that stream to N+3, accept exact N+4, and replay the identical summary without changing state/cursor. Separately reject a summary starting beyond N+1, overlapping the cursor, with wrong count/end/generation/authorization, or covering a retained terminal/error/lifecycle event: no partial application or advancement, and per-stream snapshot recovery. Verify retained transactions and terminal outcomes still apply exactly once. |
 | `GUI-EVENT-006` | Race a local pending edit with an accepted remote edit, stale conflict, lost response, and idempotent retry; GUI never labels an unresolved intent authoritative and reconciles exactly once by transaction/key. |
 | `GUI-EVENT-007` | Disconnect during events and reconnect with retained per-stream cursors; panel resumes exactly once. Expire one cursor and require an atomic snapshot barrier before returning to `live`. |
 | `GUI-EVENT-008` | Deliver a projection-tagged redacted change and revoke permission; values become invalidated/unknown, sensitive cache and queued old-epoch deliveries/activations are purged, and no fabricated convergence or delta animation occurs. |

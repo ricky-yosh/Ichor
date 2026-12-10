@@ -89,6 +89,18 @@ class RenderTests(unittest.TestCase):
         self.assertIn("B-01", milestones["M1"]["required_probes"])
         self.assertIn("M0", milestones["M1"]["requires"])
 
+    def test_qualification_input_approval_precedes_result_signoff(self):
+        gates = json.loads((ROOT / "PROGRESS/gates.json").read_text(encoding="utf-8"))
+        milestones = {gate["id"]: gate for gate in gates["milestones"]}
+        decisions = {decision["id"] for decision in gates["decisions"]}
+        self.assertTrue({"P1.4a", "P1.4b"} <= decisions)
+        self.assertIn("P1.4a", milestones["M7"]["decision_refs"])
+        self.assertNotIn("P1.4b", milestones["M7"]["decision_refs"])
+        self.assertIn("P1.4b", milestones["M8"]["decision_refs"])
+        self.assertIn("M7", milestones["M8"]["requires"])
+        for mid in ("M0", "M1", "M2", "M3", "M4", "M5", "M6"):
+            self.assertNotIn("P1.4b", milestones[mid]["decision_refs"])
+
     def test_export_qualification_references_resolve(self):
         registry = json.loads((ROOT / "PROGRESS/capabilities.json").read_text(encoding="utf-8"))
         known = {contract_id for row in registry["capabilities"]

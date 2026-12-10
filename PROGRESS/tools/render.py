@@ -115,7 +115,7 @@ assert probes == {f"B-{i:02}" for i in range(1, 9)}
 assert qlevels == {f"Q{i}" for i in range(5)}
 assert {g["id"] for g in gates["decisions"]} == {
     "P0.1", "P0.2", "P0.3", "P0.4", "P0.5",
-    "P1.1", "P1.2a", "P1.2b", "P1.3", "P1.4", "P1.5", "P2"}
+    "P1.1", "P1.2a", "P1.2b", "P1.3", "P1.4a", "P1.4b", "P1.5", "P2"}
 decision_ids = set()
 for section in ("decisions", "accepted_decisions", "parallel_decisions", "blood", "qualification"):
     for gate in gates[section]:
@@ -147,7 +147,7 @@ canonical = (root / relations["source"]).read_text(encoding="utf-8").splitlines(
 expected = [{"subsystem": a.strip(), "consumes": b.strip(), "provides": c.strip()}
             for a,b,c in [line.strip("|").split("|") for line in canonical if line.startswith("| ")][2:]]
 assert relations["relations"] == expected
-print("9 milestone candidates, 8 Blood gates, 5 qualification levels, 12 queue decisions; no gate manifest")
+print("9 milestone candidates, 8 Blood gates, 5 qualification levels, 13 queue decisions; no gate manifest")
 
 if "--check" in sys.argv:
     assert target.read_text(encoding="utf-8") == out, "matrix drift; regenerate"
