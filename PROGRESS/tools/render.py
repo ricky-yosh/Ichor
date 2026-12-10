@@ -125,4 +125,3 @@ if "--check" in sys.argv:
 else:
     target.write_text(out)
 print(f"{len(groups)} groups, {len(owners)} uniquely owned checks, {len(rows)-len(owners)} uncontracted scope candidates")
-
