@@ -1,0 +1,52 @@
+# Coverage audit
+
+**Architecture baseline: 1d82dd3. Tracking revision: this checkout.**
+The earlier audit's 205 owner checks plus 18 end-to-end additions are the
+223 definitions in this inventory. Counts in older audit documents refer to
+their historical snapshots, not extra current contracts.
+
+Five independent domain audits (runtime, presentation, delivery, gates and
+traceability), followed by two independent reviews of the revised tracking
+structure, established the following documentation coverage:
+
+| Inventory | Count | Evidence |
+| --- | ---: | --- |
+| Canonical acceptance IDs | 223 | Exact owner leaves; definition digest in matrix |
+| Non-counting capability groupings | 30 | Registry |
+| Additional scoped candidates | 45 | 39 scope-review and 6 profile-evidence candidates |
+| Accepted direction decisions | 4 | Canonical decision index |
+| Architecture decision queue items | 11 | P0/P1/P2 |
+| Blood qualification probes | 8 | B-01–08 |
+| Target qualification levels | 5 | Q0–Q4 |
+| Subsystem dependency relationships | 16 | Canonical dependency table |
+| Milestone candidates | 9 | M0–M8 |
+| Engine implementation or verification claims supported | 0 | No registered manifests, implementation or run records |
+
+The audits located breadth gaps in physics feature conformance, input mapping,
+animation graphs, audio mixing/streaming, networking, player UI and text,
+rendering/AA, scripting, tool surface exposure, content custody/variants,
+platform coverage, budgets, navigation, procedural worlds and release policy.
+The registry now exposes these separately rather than treating boundary tests
+as comprehensive feature support. The candidate set is a review inventory,
+not a claim of complete approved product scope. Cross-owner integration
+relations in the gate index are illustrative; the exact source references
+remain in the end-to-end owner tables.
+
+Research/design artifacts exist, but they do not establish implementation
+feasibility. Decisions and gate manifests remain unapproved. First select the
+reference games and target/device, identity and execution model, authoring
+authority, source/build and content policies. Resolve transport, schema,
+compatibility, physics units/tolerance, replay, optional service profiles,
+render history/quality, asset provenance, save/update policy and measurable
+workload budgets. No library or adapter is selected.
+
+Blood is the critical external blocker: B-01 needs a real compiler, runtime and
+repeatable build on the first target. B-02 ownership, B-03 native ABI, B-04
+concurrency, B-05 schemas, B-06 modules, B-07 host services and B-08
+numeric/timing/profiling remain incomplete. Use claim-scoped prerequisites;
+do not infer support from candidate research. No Q-level or milestone is
+qualified. The next defensible evidence is a pinned B-01 run and reviewed
+profile/fixture manifest, not a subjective progress percentage.
+
+Reproduce the audit inventory using `python PROGRESS/tools/render.py --check`.
+This checks documentation routing and consistency only, not engine behavior.

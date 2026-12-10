@@ -4,25 +4,25 @@
 
 ## Dependency DAG
 
-A row's prerequisites are incoming directed edges; the table is the graph's single authored representation. Entry means preparation/implementation work may proceed subject to relevant decisions and available mechanisms. Exit means the named, preregistered gate fixture set has current passing evidence; unregistered required fixtures are incomplete. A primary milestone in the registry identifies where a capability is integrated/assessed, **not** a requirement to finish every family member before later stages can start. Work and independent probes can overlap; do not make an implementation feature depend on later evidence of that same feature.
+The machine-readable gates.json is the authored graph; the table summarizes the profile-dependent sequence. Entry means preparation/implementation work may proceed subject to relevant decisions and available mechanisms. Exit means the named, preregistered gate fixture set has current passing evidence; unregistered required fixtures are incomplete. A primary milestone in the registry identifies where a capability is integrated/assessed, **not** a requirement to finish every family member before later stages can start. Work and independent probes can overlap; do not make an implementation feature depend on later evidence of that same feature.
 
 | ID | Gate / first scope | Prerequisites | Exit evidence (required for this milestone's declared profile) |
 | --- | --- | --- | --- |
 | M0 | Conceptual architecture and evidence plan | — | Approve scope, identity/execution/source/content/session contracts needed for the first slice; register initial profile, fixture oracles and result rules. Documentation review only; no engine pass. |
-| M1 | Blood and first boot | M0 + accessible Blood toolchain | B-01 minimal compile/link/run/clean process and CI-like probe, source-mapped diagnostic; record B-02/B-05 early ownership/schema evidence needed by M2. No engine portability claim. |
+| M1 | Blood and first boot | M0 + accessible Blood toolchain | B-01 minimal compile/link/run/clean process and CI-like probe, source-mapped diagnostic; record B-02/B-05 early ownership/schema evidence separately, not as M1 exit requirements. No engine portability claim. |
 | M2 | Headless core | M1; applicable B-02/B-04/B-05/B-06 (B-03 if using FFI) | World/scoped handle, type registry, fixed-clock tick, safe-point mutation, scheduler and failed lifecycle cleanup fixtures in a declared serial headless profile. CAP-ECS/EXEC are primary here; broader parallel/native adapters remain separate lanes. |
 | M3 | Shared authoring and headless control | M2; B-05 and required local transport path from B-07 | Typed catalog, project/world distinction, atomic edit with conflict/retry/reconnect/undo, normal headless CLI and gated basic debug step; job identity and authorized artifacts. CAP-SESSION/AGENT-DISC/AGENT-EDIT/DEBUG/JOBS. GUI not required. |
-| M4 | Source, content and package pipeline | M3; applicable B-01/B-02/B-03/B-05/B-06/B-07 | Code/source snapshot, candidate build/catalog activation or explicit restart, asset import/typed product/generation and cold package load without source. CAP-CODE-FLOW/CONTENT/ASSET-FLOW; early EXPORT fixtures shared with M7. Optional hot reload/source-level debugger require their own profile evidence. |
-| M5 | Integrated gameplay and simulation verification | M4; B-04/B-08 and profile-required B-07 services | Representative 2D and 3D headless simulation fixtures; input/animation/physics authority and semantic event/replay/save oracles for required services. CAP-PHYS/INPUT/ANIM/AUDIO/NET/UI/SCRIPT/VERIFY/RUN-FLOW. Register separate optional network rollback, device audio or other lanes. Visual/native viewport fixtures wait for M6; network-disabled profiles cannot claim multiplayer. |
-| M6 | Presentation and reactive GUI | M4, M5; B-03 if using native FFI, B-05/B-07/B-08 | Required 2D/3D render, resource/history/fence and offscreen/native viewport/capture fixtures, shared session convergence, personal layout, command bar and bounded Follow. CAP-RENDER/FRONTEND/GUI-CMD/GUI-UX/GUI-LAYOUT/GUI-EVENT. Remote/headless/none are distinct declared profiles. |
-| M7 | Target and release-candidate qualification | M4, M5, M6; profile-required B-01–08 | CAP-QUAL/PERF/EXPORT/AGENT-UX: Q1–Q4 scope, preregistered performance and UX budgets, exact package closure, reproducible build, install/update/uninstall/lifecycle and release debug exclusion. Consume M4 export owner fixtures when compatible; rerun against the release tuple if stale or profile differs. |
+| M4 | Source, content and package pipeline | M3; applicable B-01/B-02/B-03/B-04/B-05/B-06/B-07/B-08 (B-08 for deterministic claims) | Code/source snapshot, candidate build/catalog activation or explicit restart, asset import/typed product/generation and cold package load without source. CAP-CODE-FLOW/CONTENT/ASSET-FLOW; early EXPORT fixtures shared with M7. Optional hot reload/source-level debugger require their own profile evidence. |
+| M5 | Integrated gameplay and simulation verification | M4; B-04; B-03/B-07/B-08 for applicable mechanisms and deterministic claims | Representative 2D and 3D headless simulation fixtures; input/animation/physics authority and semantic event/replay/save oracles for required services. CAP-PHYS/INPUT/ANIM/AUDIO/NET/UI/SCRIPT/VERIFY/RUN-FLOW. Register separate optional network rollback, device audio or other lanes. Visual/native viewport fixtures wait for M6; network-disabled profiles cannot claim multiplayer. |
+| M6 | Presentation and reactive GUI | M4, M5; B-03/B-05/B-07/B-08 for applicable claims | Required 2D/3D render, resource/history/fence and offscreen/native viewport/capture fixtures, shared session convergence, personal layout, command bar and bounded Follow. CAP-RENDER/FRONTEND/GUI-CMD/GUI-UX/GUI-LAYOUT/GUI-EVENT. Remote/headless/none are distinct declared profiles. |
+| M7 | Target and release-candidate qualification | M4, M5; M6 only for presentation profiles; profile-required B-01–08 | CAP-QUAL/PERF/EXPORT/AGENT-UX: Q1–Q4 scope, preregistered performance and UX budgets, exact package closure, reproducible build, install/update/uninstall/lifecycle and release debug exclusion. Consume M4 export owner fixtures when compatible; rerun against the release tuple if stale or profile differs. |
 | M8 | Product release decision | M7 | CAP-PRODUCT save migration/update recovery, 2D and 3D representative source-to-update workflows, all applicable required owner checks for the approved release profile. Explicit human release approval; no required fail/incomplete/skipped/stale/unsupported result. |
 
-Dependency edges are exactly the M-ID references in the prerequisite column (probe and approval gates are external prerequisites). M0 to M8 is acyclic; M6's dependency on M5 is **simulation-only evidence**, so visual verification cannot form a cycle. M7 consumes prior package/contract results or reruns them with the same owner/oracle, not a second independent test family.
+Dependency edges are specified in gates.json (probe and approval gates are external prerequisites). M0 to M8 is acyclic; M6's dependency on M5 is **simulation-only evidence**, so visual verification cannot form a cycle. M7 consumes prior package/contract results or reruns them with the same owner/oracle, not a second independent test family.
 
 ## Gate manifests and automation
 
-Before any milestone is claimed ready/complete, approve a versioned milestone gate manifest naming the exact applicable capability/contract and fixture IDs (including representative [game fixtures](../docs/architecture/game-development-workflows.md#representative-profile-fixtures-proposed-registrations)), profile, required/optional/excluded lanes, decision refs, B/Q prerequisites and required artifacts. The manifest resolves the registry selectors to exact IDs and records the source revision. This document deliberately does not invent registered fixtures, thresholds or target profiles before Blood evidence. Missing gate manifest = planned/incomplete; a milestone cannot advance merely because its chapter or issue is finished.
+Before any milestone is claimed ready/complete, approve a versioned milestone gate manifest naming the exact applicable capability/contract and fixture IDs (including representative [game fixtures](../docs/architecture/game-development-workflows.md#representative-profile-fixtures-proposed-registrations)), profile, required/optional/excluded lanes, decision refs, B/Q prerequisites and required artifacts. The manifest resolves the registry explicit IDs to fixture registrations and records the source revision. This document deliberately does not invent registered fixtures, thresholds or target profiles before Blood evidence. Missing gate manifest = planned/incomplete; a milestone cannot advance merely because its chapter or issue is finished.
 
 A negative fixture passes only when the prescribed rejection and unchanged-state/error oracle pass. A required unsupported capability blocks the gate. An excluded or optional unsupported lane is reported independently and cannot qualify that capability. A narrower gate can pass without claiming general support. See [evidence](evidence.md) for sample result schema, freshness and aggregation rules.
 
@@ -31,3 +31,24 @@ A negative fixture passes only when the prescribed rejection and unchanged-state
 Prepare any probe's design now; dependent experiments require a real compiler/runtime and their stated mechanism prerequisites. First establish B-01 on the candidate target, then independent B-02–06 where applicable, B-07 services and B-08 numeric/timing, as specified in the [Blood experiment plan](../docs/research/blood-experiment-plan.md). The M-row states consuming gates for particular claims; unsupported mechanisms require a declared, separately verified fallback. No blanket assumption that a probe passed for another target or build.
 
 M8 is a decision, not automatic publication. Q1–Q4 evidence applies to the selected target/profile, not the entire future engine scope. Register supported release/upgrade and save compatibility policy, exact build/content closure, licenses/signing, release fixture manifests and retained artifacts. If a release intentionally excludes a capability, state the exclusion and keep the broader capability planned; do not call that capability verified or erase its contract IDs.
+
+## Machine-readable proposed gates
+
+[gates.json](gates.json) enumerates the exact candidate contract sets by primary
+checkpoint, the 11 queue decisions and open question records, all eight Blood
+probes, all five qualification levels, and subsystem contract consumption
+relations. These relations are integration interfaces, not hard scheduling
+edges. Only milestone `requires` and applicable `conditional_requires` are
+milestone prerequisites. M5 simulation evidence for M6 is scoped to the
+viewport's required simulation contracts, not every optional service. M7 may
+qualify a headless profile without M6.
+
+Candidate contract sets are not registered required fixtures; each manifest
+must resolve every candidate to required, optional, or explicitly excluded,
+with rationale. Missing manifests cannot pass. Each required contract/fixture
+pair must have a current compatible pass record and required artifacts; approval
+records identify reviewer, timestamp, decision and exact manifest/profile
+digest. B-07 applies to the selected service/transport, B-03 to FFI/native
+claims, B-08 to deterministic/numeric/performance claims. Q3/Q4 use only the
+mechanisms claimed in the selected profile; unsupported required mechanisms
+block rather than silently narrow the profile. No gates are approved or passed.

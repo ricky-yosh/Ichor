@@ -13,7 +13,7 @@ check makes the implementation absent.
 
 | Dimension | Values and meaning |
 | --- | --- |
-| Implementation stage | `planned` means the work is identified, even if no fixture has been registered yet (the current baseline may be only a contract or design). `implemented` means the relevant code, fixture, or automation exists in a named revision. |
+| Implementation stage | `planned` means the work is identified, even if no fixture has been registered yet (the current baseline may be only a contract or design). `implemented` means the relevant engine behavior has reviewed implementation code in a named revision. |
 | Run outcome | `pass`, `fail`, `incomplete`, `unsupported`, `not_applicable`, or `skipped`. `fail` means the assertion ran and contradicted its oracle; `skipped` means it did not run and is never a pass. |
 | Blocker | `none`, or a typed reason such as missing toolchain, capability, input, device, threshold, fixture, or owner decision. A blocker may coexist with `implemented` when verification cannot run. |
 
@@ -91,9 +91,17 @@ tool-specific fields are permitted under `metrics` and `artifacts`.
   "run_id": "example-only",
   "contract_definition_digest": "sha256:...",
   "item_id": "VER-REPLAY-001",
+  "item_kind": "contract",
+  "gate_manifest_digest": "sha256:...",
+  "owner_source": "docs/architecture/tooling/verification-design.md",
+  "implementation_ref": {"revision": "git:...", "path": "example-only"},
+  "fixture_manifest_digest": "sha256:...",
+  "profile_manifest_digest": "sha256:...",
+  "attempt": 1,
+  "assertions": [{"id": "example-oracle", "outcome": "pass"}],
   "fixture": {"id": "room-v1", "revision": "sha256:..."},
   "implementation_stage": "implemented",
-  "blocker": null,
+  "blocker": "none",
   "outcome": "pass",
   "claim": {"scope": "headless", "profile": "example-headless", "profile_revision": "sha256:...",
             "required_capabilities": ["fixed_clock"],
@@ -104,11 +112,11 @@ tool-specific fields are permitted under `metrics` and `artifacts`.
              "toolchain": "blood:...", "backend": "...", "adapter_revision": "git:...",
              "build_artifact": "sha256:...",
              "content": ["sha256:..."], "seed": 7, "clock": "fixed:60hz"},
-  "environment": {"device": "...", "driver": "...", "os": "...", "fingerprint": "sha256:..."},
+  "environment": {"locale": "C", "timezone": "UTC", "device": "...", "driver": "...", "os": "...", "fingerprint": "sha256:..."},
   "comparison": {"rule": "exact semantic events", "threshold": "manifest:..."},
-  "runner": {"mode": "ci", "job": "...", "command": "...", "started_at": "...", "ended_at": "..."},
-  "artifacts": [{"kind": "log", "uri": "...", "sha256": "..."},
-                {"kind": "manifest", "uri": "...", "sha256": "..."}],
+  "runner": {"lock_digest": "sha256:...", "mode": "ci", "job": "...", "command": "...", "started_at": "...", "ended_at": "..."},
+  "artifacts": [{"kind": "log", "retention_verified": true, "uri": "...", "sha256": "..."},
+                {"kind": "manifest", "retention_verified": true, "uri": "...", "sha256": "..."}],
   "metrics": {},
   "owner": "team-or-handle",
   "supersedes": null,
@@ -199,3 +207,16 @@ explicitly `planned` or `blocked`.
 
 This ledger is a reporting contract, not a promise that any optional feature,
 platform, backend, or release profile will be supported.
+
+Gate manifests must lock exact candidate dispositions, prerequisite assertion
+IDs, the complete required fixture set and required repetition counts. Every
+attempt identifies its gate manifest digest, owner/definition digest, reviewed
+implementation reference (revision/path), fixture/profile manifest digests,
+runner and toolchain lock, environment fingerprint including locale/timezone,
+attempt sequence, individual assertion results, artifact hashes and retention
+verification. For non-engine evidence distinguish decision, Blood and
+qualification records from contract results; never count approval/probe
+evidence as an engine contract pass. Missing required assertions, repetitions
+or artifacts are incomplete. A gate approval references the exact manifest and
+profile digests, reviewer, timestamp and decision; a stale approval cannot pass
+a changed gate.
