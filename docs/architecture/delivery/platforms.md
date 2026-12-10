@@ -13,7 +13,7 @@ Keep target families open: desktop, web, mobile, and consoles are all part of th
 - **Web:** Emscripten documents distinct constraints for filesystems, graphics, audio, threading, networking, and asynchronous execution ([porting guide](https://emscripten.org/docs/porting/)). Treat browser support as a platform with explicit constraints, not a transparent native build.
 - **Build systems:** CMake's presets offer shareable configuration for local and CI builds ([reference](https://cmake.org/cmake/help/latest/manual/cmake-presets.7.html)); evaluate it as an implementation backend. The public Ichor project/build model should remain language- and backend-aware.
 
-## Decisions now
+## Recommendations for review (not approved decisions)
 
 - Use platform profiles/capabilities and backend adapters; expose platform compatibility and missing capabilities to the build system and agent tools.
 - Make platform-specific project configuration explicit and versioned, so the same project can be built reproducibly for multiple targets.

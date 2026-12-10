@@ -23,4 +23,4 @@ Read each row left to right. Dependencies are contracts a subsystem consumes. A 
 
 **Two boundaries worth tracing.** Animation can drive a kinematic body while physics drives a ragdoll. The schedule needs an explicit transform owner in each phase. Tooling can register plugin-defined commands while plugins contribute new commands to discovery. A minimal registration interface breaks that dependency cycle during startup.
 
-[Subsystem research](README.md) · [Decision order](design-sequence.md)
+[Cross-subsystem boundary contracts](service-contracts.md) · [Subsystem architecture](README.md) · [Decision order](design-sequence.md)

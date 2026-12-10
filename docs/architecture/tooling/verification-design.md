@@ -1,0 +1,187 @@
+# Headless simulation and visual verification
+
+**Status: proposed architecture, not an implementation or a determinism guarantee.** This page defines the contract that should let a person or agent run a game without a GUI, replay a run, inspect a divergence, and compare visual output. It complements the [tooling architecture](README.md), [scheduler direction](../runtime/scheduling.md), and [physics backend boundary](../../decisions-made/physics-backends.md).
+
+## Boundary and goals
+
+The engine service remains authoritative. A headless runner is a client of the same typed operations used by the GUI and normal CLI; it is not a second simulation implementation. The runner must be able to:
+
+- create or load an isolated session and select a fixed, controllable clock;
+- inject timestamped action frames and approved external results at a simulation boundary;
+- advance one tick or a bounded batch of ticks, query selected state, and collect ordered events;
+- save and restore an engine-owned snapshot, then continue from the same tick;
+- capture null-render, offscreen-render, and (where supported) audio summaries without requiring a window;
+- emit machine-readable results, artifacts, and first-divergence diagnostics.
+
+Headless means “no GUI,” not necessarily “no renderer.” A simulation-only run may use a null renderer; visual regression needs the same render path or a declared offscreen path. Renderer, audio mixer, physics solver, and other hot loops stay inside the runtime. Tools request bounded captures and diagnostics rather than issuing per-body or per-draw calls.
+
+The approved physics boundary is unchanged: Ichor owns world/body handles, units, command timing, query results, errors, capability negotiation, and event semantics; a backend owns hot simulation data and solving. Contact order, resting poses, and tuning may vary within the declared contract. Exact replay requires pinning the backend and version unless a stronger guarantee has been measured.
+
+## Run model
+
+Every run has a manifest with a schema version, pinned project/content generations (not only mutable content hashes), engine and backend revisions, build flags, target/hardware identity, capability set, initial snapshot hash, fixed-step policy, seed and RNG stream/state policy, and declared clock/input/external-event streams. The run is isolated from interactive editor state unless the caller explicitly supplies a portable project snapshot. A replay must fail closed when a pinned generation, backend, capability, schema, or required external-result payload is unavailable or incompatible; it must not silently substitute current content.
+
+The minimum state machine is:
+
+1. **Prepare:** resolve the project, capabilities, backend, and initial snapshot; fail before tick 0 on unmet required capability.
+2. **Drive:** apply commands only at documented synchronization boundaries, inject the frame for tick *n*, advance exactly one fixed tick, and publish state/events for *n*. Every record carries both the target/session revision and simulation tick plus a phase (`before_input`, `after_simulation`, or `after_presentation`); revisions order transactions and ticks order simulation, and neither is interchangeable.
+3. **Observe:** canonicalize selected state and ordered events, optionally render/capture, and append hashes and metrics.
+4. **Checkpoint:** at requested ticks, persist an engine-owned snapshot plus manifest/content references; backend-native snapshots are separately typed and are not presumed portable.
+5. **Finish:** emit summary, raw per-tick records, replay inputs, captures, errors, and first-divergence details.
+
+Variable wall-clock pacing may be used for interactive preview, but it is not the test clock. A paused run must not silently consume input or advance simulation time. `debug.step` means exactly one fixed simulation tick, consumes that tick's input once, and reports the resulting observation; it is not render-frame stepping. Retrying pause or step with the same scoped idempotency key is idempotent at the control level and never advances more than the requested number of ticks. Any debug override is named, capability-gated, validated by the engine, and recorded as an event in the trace with its target revision, tick, phase, reason, and trace ID. Undo and redo are compensating commands that receive the same treatment; they do not decrement a revision or rewrite replay history.
+
+## Recommendations
+
+- Define the headless/replay operation and artifact contracts before selecting a transport, renderer, or physics dependency.
+- Make the fixed clock, input boundary, snapshot format, canonicalization policy, and comparison thresholds explicit in manifests; do not infer them from backend defaults.
+- Keep state/event verification, visual verification, and performance measurement separate, then correlate them through shared tick IDs and hashes.
+- Start with a small, versioned corpus and require first-divergence artifacts in CI before expanding to cross-platform or multiplayer claims.
+- Treat diagnostic traces as opt-in evidence with a recorded perturbation mode; preserve raw artifacts so later analysis does not depend on a summary score.
+
+## Replay and determinism contract
+
+Replay records the ordered input/action frames, simulation tick numbers, target revisions and phases, clock advances, every declared RNG stream's exact initial state at tick 0 (or a reproducible derivation plus algorithm/version), external-result payloads, approved tool/undo/redo commands, and pinned content/build generations. It does not record arbitrary memory or assume raw ECS layout is durable. Stable IDs are sorted with an explicit canonicalization policy; event membership is canonicalized separately from event order, because order can be semantically observable. Missing, malformed, or mismatched replay inputs are failures, not opportunities to continue with a default RNG, live clock, or current external result.
+
+The recorded per-tick action frames are authoritative for replay; source device
+timestamps are retained for audit and validation only. Their assignment follows
+the proposed policy in [Input](../simulation/input.md), including its policy
+version, sequence numbers, and late-input errors. Replay must not reassign
+events using wall time, accumulator state, or current device input.
+
+Event order is split into two classes. Semantic events carry an explicit ordering domain (target and safe point) and stable local sequence; compare each domain’s semantic order and cross-domain membership separately unless a declared causal order connects domains. Never require a total merge order for independent domains. Incidental worker completion order is diagnostic
+only, is not part of the replay oracle, and must not affect authoritative state.
+If a backend exposes completion order as gameplay-visible, it must first publish
+a deterministic semantic order or the run is classified unsupported.
+
+RNG streams form a manifest registry keyed by stable stream ID. Each stream
+declares owner, algorithm/version, seed derivation or exact initial state, and
+whether dynamic creation is allowed. Dynamic streams must be created through a
+recorded registry operation before consumption; undeclared creation, algorithm
+mismatch, missing state, or consumption outside the declared owner is a replay
+failure. Checkpoints include every live stream state, registry cursor, and
+creation history needed to continue without reseeding.
+
+Content pinning is exact: a replay records the immutable `ContentGeneration`
+(catalog revision plus manifest identity) and, for every resolved product, its
+asset ID, product/derived hash, product revision, importer/schema/toolchain
+identity, and target profile. A generation is not interchangeable with a
+mutable catalog revision or an individual product revision. Replay fails if
+the generation or any required product is unavailable or differs; it may not
+substitute a newer generation. Existing handles may remain pinned to an older
+product, but a replay must name that product explicitly.
+
+Replay phases use the runtime's named handoff contexts; the following labels are illustrative for the proposed versioned safe-point catalog. Pin the catalog ID/version and reject incompatible IDs before applying commands. `before_input` maps to
+the input-ingest safe point before fixed ticks; `after_simulation` maps to the
+fixed-tick publication safe point; `after_presentation` maps to immutable
+extraction/capture completion. Maintenance/tooling operations use an explicit
+`maintenance` phase and never inherit `after_presentation`. Every record also
+has a scheduler safe-point ID, simulation tick (or tick range), observation
+sequence when applicable, target revision, and phase. A command cannot be
+replayed by matching a tick alone.
+
+External results are either recorded with consumed tick, phase, schema/version,
+payload hash, and payload, or declared `unsupported` in the manifest. A replay
+requiring an unavailable, malformed, mismatched, or unsupported result fails
+closed before consuming the dependent tick; it never falls back to live
+clock/device/network state. “Unsupported” is a distinct result class, not a
+passing replay.
+
+Report three claims separately:
+
+| Claim | Required comparison | Permitted wording before evidence |
+| --- | --- | --- |
+| Same-process stepping | repeat the same session and command stream | “repeatable under this run” |
+| Same-build fresh-process | replay in isolated processes on one target | “same-build deterministic” only if hashes and ordered events pass the declared test |
+| Cross-target/build | replay across architecture, compiler, backend, or platform | “tolerance-compatible for this corpus”; never call it bitwise deterministic without evidence |
+
+For every replay, record canonical state hash per tick, the first divergent tick, state diff, event diff, and whether divergence is input, RNG stream, external result, capability, schedule, backend, content generation, or presentation. Divergence, missing inputs, and incompatible checkpoints fail the replay result with a stable error and preserve the first-failure artifact; a report must not be marked passing merely because later ticks reconverge. Compare raw-bit hashes only where the manifest promises identical representation; use declared numeric tolerances otherwise. A visual match is not simulation correctness, and a state hash match is not proof that pixels match.
+
+Snapshot/restore tests must cover tick 0 and representative early, mid, and late ticks (the physics benchmark proposes 0, 60, 300, and 600). Continue from each snapshot and compare state and ordered events with an uninterrupted run. Classify checkpoints as **portable engine** (schema/migrations and backend-independent state), **pinned runtime** (engine/build/backend/content generation required), or **backend-native** (only the exact backend/runtime may restore it). A restore from an incompatible class or missing generation must fail before advancing. A snapshot format is portable only when its schema, migrations, references, RNG streams, external-input cursor, and backend assumptions are explicitly documented.
+
+Portable checkpoints include semantic world state, schema/migrations, persistent
+references, exact content-generation/product references (or embedded products
+under an explicitly documented retention policy), RNG registry/state,
+assigned-input cursor, external-result cursor, and backend-independent
+assumptions. If any referenced generation/product has been evicted, restore
+fails before advancing unless the checkpoint embeds the exact product, or an explicitly requested migration produces a new checkpoint/claim (not exact replay). Publishing
+a newer generation does not silently rewrite a checkpoint.
+
+Target-revision cursors and observation cursors are distinct. The former resumes committed state-change transactions; the latter resumes the ordered per-tick state/event observations used by replay and diagnostics. Checkpoint restore creates a new world/observation lineage; for continuation comparison, map persistent identities and checkpoint-relative operation/observation order to the reference run. Do not compare live handle bits, absolute transport sequences or target revisions across independent lineages. Validate monotonicity and command-to-phase correspondence within each lineage. A checkpoint may preserve both watermarks as provenance, not as resumable cursors after restore; a resnapshot reports active watermarks, and a client must not use a target revision as a substitute for an observation tick/sequence.
+
+## Visual verification
+
+Visual verification is a second, named oracle. Each capture manifest fixes the camera/view, viewport, render scale, color space, output format, asset/shader/content generations, platform/backend, frame and simulation tick, capture timing, and temporal-history policy (motion vectors, accumulation, temporal AA, exposure, and prior-frame dependencies). Prefer deterministic offscreen capture with a fixed camera and no UI/editor chrome. A temporal effect must either replay the required history from the beginning/checkpoint or be disabled and declared; comparing an isolated frame without its history is invalid. If a platform cannot promise identical pixels, compare a declared perceptual or geometric metric and retain the image diff; do not hide a platform-specific mismatch behind a single score.
+
+Use layered checks:
+
+- **Exact image:** byte/hash equality for a pinned renderer, build, device, and capture format.
+- **Pixel tolerance:** per-channel absolute/relative threshold plus allowed changed-pixel count, with alpha/color-space rules explicit.
+- **Region/semantic checks:** masks for intentional variability and assertions for bounds, labels, object IDs, or depth/normal regions where image comparison is too brittle.
+- **Sequence checks:** compare frame/tick alignment and report the first differing frame, not only an aggregate animation score.
+
+Baseline updates require a reason, manifest change, and reviewable diff. Captures must include the baseline hash and comparison configuration. Keep golden images and structured simulation artifacts together so an image-only failure can be correlated with state, event, asset, or shader changes. Audio verification follows the same separation: compare command/event traces first, and compare offline-rendered samples only under a declared device/format policy.
+
+## Testable contract IDs
+
+These IDs are intended to become discoverable operations and conformance tests. Schemas, revisions, and error codes should be generated from one typed definition when Blood metadata/code generation permits it.
+
+| ID | Contract and minimum assertion |
+| --- | --- |
+| `VER-RUN-001` | A headless run with a declared project, seed, clock, and capability set returns structured results and never requires a GUI/window. |
+| `VER-RUN-002` | The runner advances exactly one requested fixed tick; no tick advances while paused except one explicit step; input is consumed at the documented tick boundary; each observation identifies target revision, simulation tick, and phase. |
+| `VER-RUN-003` | Missing required capability fails before simulation start with a typed diagnostic naming the requirement and backend. |
+| `VER-REPLAY-001` | Recording then replaying the same-build corpus produces per-tick hashes/events or fails at the first divergence with a state/event diff and stable failure classification. |
+| `VER-REPLAY-002` | Replaying from a portable, pinned-runtime, or backend-native checkpoint succeeds only under that class’s compatibility rules; incompatible/missing checkpoints fail before advancing. |
+| `VER-REPLAY-003` | An approved debug override, undo, or redo is present in the trace with revision/tick/phase; `debug.step` advances exactly one fixed tick; the same raw debug request is rejected in a release build. |
+| `VER-REPLAY-004` | Cross-platform results are classified as bitwise, tolerance-compatible, or unsupported; no stronger claim is inferred from fixed timestep alone. |
+| `VER-REPLAY-005` | A replay pins content generations and all RNG/external-input streams; missing or mismatched inputs fail rather than falling back to live state. |
+| `VER-OBS-001` | Canonical state uses stable object keys and an explicit numeric policy; event membership and event order are both preserved. |
+| `VER-OBS-002` | A lost/expired observation cursor (separate from the target-revision change cursor) has an explicit resnapshot path and cannot silently produce stale state. |
+| `VER-VIS-001` | A capture records tick/frame, camera, viewport, color space, asset/shader generations, temporal-history policy, and comparison policy. |
+| `VER-VIS-002` | A visual mismatch identifies first differing frame and diff artifact; baseline replacement requires a manifest/reason update. |
+| `VER-VIS-003` | Exact, thresholded, and semantic/region comparisons are distinct result classes and do not collapse into one pass/fail score. |
+| `VER-ART-001` | A result bundle contains manifest, command/replay log, per-tick JSONL/CSV, summary, errors, hashes, and capture references. |
+| `VER-ART-002` | A result can be reproduced from retained or content-addressably retrievable exact inputs verified against recorded hashes and declared source/backend/build revisions; delete a required input and assert incomplete/failure, never substitution or success. |
+
+## Evidence and tradeoffs
+
+| Area | Evidence level | What it establishes | Limit/gap |
+| --- | --- | --- | --- |
+| Shared typed control, discovery, revisions, reconnect | **Established design evidence** in [engine control research](../../research/subsystems/tools/control.md) and [engine control decision](../../decisions-made/engine-control.md) | One authoritative service can serve CLI, GUI, and agents; stale writes and cursor recovery are contract concerns. | No Ichor implementation or Blood ABI has been validated. |
+| Fixed-step, replay inputs, canonical hashes, first-divergence reporting | **Proposed protocol/design rationale** in the [physics benchmark](../../research/physics/evaluation/benchmark.md) and input/scheduling pages | A fair protocol should record inputs, seeds, revisions, raw per-tick artifacts, and distinct same-build/cross-platform claims. | The benchmark is a plan, not an Ichor result; no Ichor runs, cross-platform measurements, or final tolerances exist. |
+| Offscreen/null rendering as separate headless modes | **Established architectural recommendation** in the existing tooling research | Simulation tests need not launch a GUI; visual tests need a declared render path. | Actual renderer/device capture equivalence is unverified. |
+| OpenRPC and Bevy Remote | **Unpinned external primary documentation** ([OpenRPC](https://spec.open-rpc.org/), [Bevy Remote](https://docs.rs/bevy_remote/latest/bevy_remote/)) | Their published protocol/reflection patterns are candidate prior art for discoverability and typed queries. | Links were not independently retrieved or pinned here; they do not define Ichor’s state transactions, replay guarantees, visual diff semantics, or Blood bindings. |
+| Origin Engine headless/probe/replay | **Emerging implementation precedent** (repository claims, not independent validation) | A shared schema, headless host, command channel, captures, and replay can be designed together. | Different language/runtime/product; claims and current revision need re-checking before adoption. |
+| Physics backend determinism and benchmark numbers | **Candidate-specific upstream claims and proposed benchmark protocol**; see Jolt, Rapier, Box2D, and benchmark links | Backend guarantees/settings must be pinned and measured rather than generalized. | Upstream docs and published timings were not reproduced by Ichor; source revisions, licenses, devices, and build modes remain gaps. |
+
+The principal tradeoff is observability versus perturbation. Per-tick state dumps and debug geometry improve diagnosis but can change scheduling, allocation, or timing. Therefore diagnostics are opt-in, bounded, versioned, and their presence is recorded in the manifest; correctness runs must have a low-intrusion mode. A second tradeoff is portability versus fidelity: engine-authored snapshots and tolerance-based state are portable candidates, while backend-native snapshots and exact pixels are higher-fidelity but narrower artifacts.
+
+## Unresolved choices and Blood gates
+
+- What is the canonical operation/schema source: authored contract with generated runtime registration, runtime registration exported to a versioned catalog, or a hybrid?
+- Which numeric canonicalization and tolerance policy is appropriate per subsystem, and which state is authoritative for a hash?
+- Are snapshots portable across backend versions, or only within a pinned backend/build? Can live migration ever be supported?
+- Which renderer/offscreen path is supported on each target, and what color-management policy applies to visual baselines?
+- Which external inputs (network packets, clocks, OS/device results, GPU readbacks) must be recorded, mocked, or declared nondeterministic?
+- What capture retention, baseline approval, artifact size, and privacy policy applies to CI and agent runs?
+
+Blood gates include reflection/type metadata, generated schemas, stable serialization, clock/input control, process/worker support, threading/atomics, target-specific offscreen rendering, and native ABI/FFI. These gates affect implementation and the strength of claims, not the requirement for headless operation, replay artifacts, or explicit verification contracts.
+
+## Verification plan
+
+Start with a small corpus: scripted input, one fixed-step physics fixture, one checkpoint/restore case, one debug-override rejection case, and one offscreen image. Run each in same-process and fresh-process modes, then add a second target only when the runtime can reproduce the manifest. Use the physics [fixture specifications](../../research/physics/evaluation/fixtures.md) and [benchmark reporting protocol](../../research/physics/evaluation/benchmark.md) for backend-neutral cases. Publish raw artifacts and gaps; do not select a backend or claim cross-platform determinism from a single passing scene.
+
+Expand that corpus with timestamp-boundary and late-input cases; duplicate-
+timestamp ordering; pause/step, time-scale, and bounded catch-up/drop cases;
+semantic-versus-incidental event-order perturbation; dynamic RNG stream
+creation and checkpoint continuation; external-result missing/unsupported/
+malformed cases; and asset generation/product publication, eviction, and
+stale-handle cases. Each fixture runs same-process and fresh-process with
+first-failure artifacts.
+
+## Source notes
+
+The external links and summaries here are inherited from the repository’s research pages and should be rechecked against pinned revisions before a decision. In particular, OpenRPC/Bevy Remote document protocol/reflection patterns, while Origin Engine, Jolt, Rapier, Box2D, and published neural/GPU timings provide precedent or candidate-specific evidence rather than independent validation of Ichor. No network or runtime reproduction was performed while drafting this proposal.
+
+For primary excerpts retrieved after drafting and the scope of those checks, see the [architecture evidence register](../../research/architecture-evidence.md).

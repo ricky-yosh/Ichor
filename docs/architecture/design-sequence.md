@@ -11,3 +11,5 @@
 **First design review.** Decide [what an object reference identifies](../open-questions/scope/object-identity.md). Then define type registration and migration, followed by scheduler ownership and session edit semantics. See the [dependency map](dependencies.md) for downstream consumers.
 
 The sequence describes dependencies between decisions. All subsystem families remain in product scope. [Blood evidence](../research/blood.md)
+
+The [prioritized decision queue](decision-queue.md) expands these stages into reviewable proposals and future contract tests.

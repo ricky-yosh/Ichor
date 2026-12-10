@@ -6,7 +6,24 @@
 
 Ichor is a general-purpose 2D/3D engine, so both dimensions remain first-class scope. The physics service should cover independent worlds, fixed-step simulation, static/dynamic/kinematic bodies, collider shapes and compounds, joints, collision layers, sensor/contact events, ray/shape queries, character controllers, sleeping, CCD, determinism controls, and runtime debug visualization. Physics is optional and replaceable; the engine owns world/body identity, scheduling boundaries, event/query semantics, serialization boundaries, backend adapters, and asset-to-collider workflows. Backends own hot simulation data and collision/constraint solving.
 
-Define one transform authority and phase for each body: authored/game transforms enter before a physics tick; simulated poses return after it; rendering interpolates physics snapshots. Keep per-body iteration and stepping internal to the runtime; tools operate through batched, typed commands at synchronization boundaries.
+Define one transform authority and phase for each body: authored/game transforms enter before a physics tick; simulated poses return after it; rendering interpolates physics snapshots. Each presentation snapshot carries the source tick pair, interpolation factor, and a discontinuity reason when interpolation must reset (teleport, correction/rewind, spawn/despawn, scene load, or missing history). The runtime defines hold/reset behavior for the first sample, a paused world, catch-up ticks, and an unavailable endpoint; it does not leave extrapolation implicit. Keep per-body iteration and stepping internal to the runtime; tools operate through batched, typed commands at synchronization boundaries.
+
+## Fixture-profile contracts
+
+These IDs define falsifiable adapter behavior without selecting a global unit
+system, numeric precision, or tolerance. Every fixture supplies a profile that
+names its dimension, coordinate/unit convention, numeric representation,
+time-step policy, comparison tolerances, event-order policy, and required
+capabilities. Results record the profile and backend/version.
+
+| ID | Contract | Minimum assertion |
+| --- | --- | --- |
+| `PHYS-CAP-001` | Capability negotiation | A required capability or fixture-profile field that the selected adapter cannot satisfy fails before tick 0 with the capability, profile, and backend named; optional fallbacks are explicit. |
+| `PHYS-OBS-001` | Observation boundary | Queries identify the published tick/phase they observe; commands applied at a safe point cannot appear in an earlier query, and contact/sensor events identify their visibility tick. |
+| `PHYS-HANDLE-001` | Handle lifetime | A destroyed or world-mismatched body handle is rejected with a typed error and cannot alias a later body. |
+| `PHYS-EVENT-001` | Contact event semantics | Given a fixture profile's contact ordering and tolerance policy, each adapter matches the fixture’s predeclared begin/stay/end oracle (for invariant cases); trajectory-dependent membership is compared only under the declared profile/tolerance, not assumed identical across solvers; unspecified ordering is reported as unordered rather than compared accidentally. |
+| `PHYS-TRANSFORM-001` | Transform handoff | Authored transforms are consumed only at the declared pre-tick phase and simulated poses are published only at the declared post-tick phase; interpolation metadata and discontinuity reasons are present for rendering. |
+| `PHYS-SNAPSHOT-001` | Snapshot classification | Portable engine snapshots, pinned-runtime snapshots, and backend-native snapshots declare their class and reject restore when profile, schema, capability, or backend/version requirements are absent. |
 
 ## Dependencies
 
@@ -24,7 +41,7 @@ Decisions depend on world identity/lifetime, math and unit conventions, fixed-st
 - Can a project host multiple isolated worlds, and can worlds stream or migrate without invalidating stable game-facing IDs?
 - What determinism guarantees are required: repeatable same-build runs, cross-platform runs, or network lockstep?
 - Can multiple backends or specialized solvers coexist in one project? How do they exchange contacts and state?
-- How do transforms, scale, parented bodies, character controllers, animation, and physics interact?
+- How do transforms, scale, parented bodies, character controllers, animation, and physics interact? Fixture profiles must make any chosen convention explicit before comparison.
 - Which snapshots are portable saves, and which are backend/version-specific replay artifacts?
 - How can users add backends without putting per-tick operations across the eventual Blood interop boundary?
 

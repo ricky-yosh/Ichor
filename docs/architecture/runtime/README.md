@@ -9,4 +9,8 @@
 | [Serialization](serialization.md) | Scene references, schema versions, migrations, and game-owned save data |
 | [Scripting and extensibility](scripting-and-extensibility.md) | Registration and lifecycle contracts for game code, engine plugins, and optional mods |
 
+[ECS storage and identity deep dive](ecs-design.md) · [Execution and composition deep dive](execution-design.md)
+
+[Code-first project workflow](code-workflow.md)
+
 **Design first.** Trace a component from registration through inspection, editing, save, and reload. This tests the proposed runtime boundary before we choose an ECS implementation. [Object identity and ownership](../identity-and-ownership.md)
