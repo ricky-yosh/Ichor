@@ -12,6 +12,11 @@ the authorized stream even when the inspector is closed. It applies the
 transaction. CLI output, a plan or a lost acknowledgement cannot trigger a
 second cue. No agent command chooses a panel, camera or animation.
 
+For an earlier edit, the proposed [history lookup](agent-discovery.md#committed-edit-lookup)
+answers who changed an object and which authorized edits accompanied it.
+Illustrative CLI form for a scope permitted to see revision 41 is
+`ichor agent history inspect --project p-demo --scene scene-main --object mira-17 --after-revision 41 --expand-transaction --json`.
+
 ## Surface map
 
 | Surface | Responsibilities | Explicit boundary |

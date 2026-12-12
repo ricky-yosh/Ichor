@@ -204,6 +204,70 @@ field is represented as `{ "state":"redacted" }`; an unavailable field is
 successful complete read. Large collections use stable item IDs and a
 server-issued cursor, not array offsets that shift during edits.
 
+## Committed edit lookup
+
+**Proposed M3 read.** Expose `history.inspect` through the normal CLI and
+JSON-RPC over the [session's retained committed edits](session-design.md#concurrent-edits-undo-and-redo).
+For example, an agent asks which edits touched Mira since its last check.
+An authorized result might show a designer moved X from 2 to 8 and changed
+a camera anchor in the same transaction.
+
+- Supply the stable project target, scene and persistent object ID (plus
+  placement when needed), optional field IDs and either an exclusive visible
+  starting revision or an exclusive transaction cursor from an authorized
+  project read or the last completed lookup. Bind this opaque start cursor
+  to caller, authorization epoch, target, projection and stream generation.
+  This cursor is distinct from page continuation and simulation checkpoints.
+  Never match a reused name. Reject out-of-scope starts without confirming hidden revisions.
+- Freeze an upper transaction watermark at the first read. Return matches in
+  commit order with scoped transaction references, affected paths and a
+  server-authenticated, policy-approved actor label or `unknown`. Ignore
+  caller-supplied names. Include each before/after value only when retained
+  and authorized for that historical version under current permissions.
+  On a visible path use the same unavailable marker for withheld and
+  unretained historical endpoints to conceal the reason.
+- Optional expansion includes permitted sibling changes only for a visible
+  match. Authorize matches, siblings, values and attribution **before** sorting,
+  counting, constructing metadata or paging. Omit hidden rows entirely.
+  Expose only revisions intentionally visible to this scope. Never expose
+  raw sequence gaps, hidden sibling counts, global totals or raw actor IDs.
+- Apply row and byte limits to expanded output too. Group by transaction,
+  continuing oversized groups with the same reference. Return an explicit
+  size error if one projected row cannot fit. Issue opaque `next` only for
+  more authorized rows. Bind it like [selective reads](#selective-consistent-reads)
+  to the caller, authorization epoch, target, filter, expansion, projection,
+  limits, catalog, stream generation and fixed interval. Reauthorize every
+  page. Reject changed scope without data or metadata. Return a scoped
+  cursor for the next poll only after the last complete page, even if empty.
+- If retention or a stream reset prevents proving coverage, return
+  `history.incomplete` without a new cursor or a claim of no changes. Discard
+  partial pages and establish a fresh authorized baseline. An unavailable
+  value alone does not imply missing transactions.
+
+This reads existing journal entries only. `session.subscribe` handles delivery
+and reconnect, `state.inspect` reads one retained state, and [Activity](canvas-events.md#showing-an-accepted-edit)
+replays visual comparisons. Undo and Redo write compensating transactions
+that can themselves appear here. Exclude simulation ticks, runtime observations,
+drafts and rejected attempts.
+
+### Scoped history fixture
+
+Run CLI and RPC from equivalent scoped start cursors with one row per page
+and identical permissions that hide global revisions.
+In both runs expose two X writes by authorized actors, with an authorized
+anchor edit in the second transaction. Allow the first change (2 → 8) and the final value 10, but deny access
+to the second write's before value in both. In one run only, interleave a hidden write of a private X value
+and add a hidden sibling to the second transaction. With expansion off then
+on, require identical visible rows, counts, continuation presence per page,
+expanded siblings and exposed metadata after normalizing opaque tokens while preserving their equality relationships.
+Require the visible 2 → 8 and unavailable → 10, two rows without expansion
+and three with it. Neither the private
+value nor its author may surface. Narrow access after page one to exclude
+the second transaction. Retry both the original start cursor and the continuation. Require rejection
+without rows, metadata or tokens. A fresh authorized read must exclude the
+revoked transaction. Separately expire retention and require
+`history.incomplete`. Verify zero mutations throughout.
+
 ## Errors and compatibility
 
 Discovery/read failures are JSON-RPC errors with an integer protocol `code` and
@@ -246,8 +310,8 @@ reject an incompatible major version explicitly.
 | `AG-DISC-003` | A retained `since` request with matching catalog ID/digest returns an applicable add/change/remove delta; another catalog, digest, or expired base returns `catalog.revision_unavailable` and never guesses a rename. |
 | `AG-DISC-004` | CLI `--json` and JSON-RPC produce equivalent compact presentation data, pagination cursors, errors, and catalog metadata; transport/schema authority remains `SES-CATALOG-013`. |
 | `AG-READ-001` | `state.inspect` returns only requested objects/paths and reports one consistent target revision or observation watermark across all pages; snapshot consistency remains `SES-READ-003`. |
-| `AG-READ-002` | A redacted field, unavailable field, and omitted field remain distinguishable; an unauthorized read cannot infer hidden schema or values. |
-| `AG-READ-003` | A collection read paginates by a cursor bound to target, snapshot/observation identity, paths, projection, limits, catalog digest, and authorization, and returns read.snapshot_expired rather than mixing pages after the watermark expires; mismatched or unauthorized cursor reuse rejects without revealing hidden projection metadata. |
+| `AG-READ-002` | In `state.inspect`, a redacted field, unavailable field, and omitted field remain distinguishable; an unauthorized read cannot infer hidden schema or values. Compare historical values and authorized transaction expansion using the [scoped history fixture](#scoped-history-fixture). |
+| `AG-READ-003` | A collection read paginates by a cursor bound to target, snapshot/observation identity, paths, projection, limits, catalog digest, and authorization, and returns read.snapshot_expired rather than mixing pages after the watermark expires; mismatched or unauthorized cursor reuse rejects without revealing hidden projection metadata. Apply the [scoped history fixture](#scoped-history-fixture) to committed edits with the history-specific retention result. |
 | `AG-READ-004` | An exact live read either returns its retained immutable observation or returns read.snapshot_expired/stale for the complete epoch/incarnation/sequence/tick/phase/safe-point binding; no silent substitution. State-dependent mutation preconditions remain SES-OBS-017. |
 
 ## Open choices

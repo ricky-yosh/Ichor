@@ -217,6 +217,10 @@ the same API without starting a GUI.
 
 ## Concurrent edits, undo, and redo
 
+The [read-only authoring audit](agent-discovery.md#committed-edit-lookup)
+uses retained committed transactions within their existing retention window.
+A transaction reference conveys no permission to undo or inspect hidden changes.
+
 ### Recommended semantics
 
 1. Commands are validated and committed atomically at one revision. Object and
