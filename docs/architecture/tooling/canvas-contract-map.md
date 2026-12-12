@@ -31,9 +31,11 @@ isolated authored scene with one character and a second unrelated target.
 Record the authorized transaction trace and GUI frame, overlay, focus and
 layout traces. Run under both proposed Follow defaults with explicit on/off
 controls. Start each positive case with Follow enabled, a free comparison
-slot and unused reveal budget. These are subcases of existing M6 checks.
+slot and unused reveal budget. Record separate outcomes for each
+case under the named M6 checks. The journey success rate cannot waive a
+privacy, draft preservation or frame safety failure.
 
-- **GUI-UX-002.** Commit X from 2 to 8 by CLI. At the first presented frame
+- **GUI-UX-002.** Commit X from 2 to 8 by CLI. At the first compatible frame
   after reduction require one origin ghost and destination outline in the
   visible viewport, one X highlight in the visible inspector, both when both
   are visible and zero unrelated highlights or edge cards. With only the
@@ -60,7 +62,31 @@ slot and unused reveal budget. These are subcases of existing M6 checks.
   the first fresh eligible commit produces exactly one. With Follow disabled
   require zero automatic cues and an inspectable Activity entry. Revoke
   access while pinned and require zero remaining protected values in the
-  window, accessibility tree and replay.
+  window, accessibility tree and replay. Restore the saved layout after
+  revocation and require zero comparison values in storage or restored views.
+- **E2E-UI-003 · Frame compatibility.** Delay the destination frame and
+  independently change target, content generation, camera, view or surface
+  lease. Require zero misplaced ghosts, stale labelling and permitted text.
+  Restore a matching frame before expiry and check both projected positions.
+  Repeat after expiry or a newer commit and require no old overlay. Compare
+  saved scene and game capture with feedback disabled. Neither contains the
+  ghost. Record reduction, first compatible frame and presentation times
+  separately so renderer delay remains visible.
+- **GUI-UX-002 · Existing views.** With X visible only in a personal window,
+  require one local delta and no transient panel. Dismiss the cue and check
+  that the window, selection and draft remain. A human Undo cannot silently
+  target the agent's move. After another client writes X require `conflict.undo`
+  for the original writer and no new comparison. In an uncontested run
+  require one accepted update per Undo and Redo, each at its own revision.
+- **GUI-EVENT-010 · Slot and recovery.** Hold by keyboard as for hover.
+  With a pinned detached card, require an unrelated hidden edit in Activity
+  only. Dismiss and confirm a fresh eligible edit can use the freed slot.
+  Exhaust the reveal budget separately and require Activity only. Interrupt
+  a burst by a human edit, reset or disconnect. Never bridge the boundary.
+  On reset or disconnect clear live feedback even when detached. Replay
+  2 → 8 after X reaches 10 and require historical revision labels with X
+  still 10. Expire the detail and require unavailable feedback without a
+  reconstructed comparison.
 
 ## Review record
 

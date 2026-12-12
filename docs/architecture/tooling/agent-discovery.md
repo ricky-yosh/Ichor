@@ -244,6 +244,10 @@ a camera anchor in the same transaction.
   partial pages and establish a fresh authorized baseline. An unavailable
   value alone does not imply missing transactions.
 
+For a scope mismatch, withhold even revision hints allowed by the general
+error guidance. Only report a reset as `history.incomplete` after verifying
+the caller and scope. A denied caller cannot probe stream changes.
+
 This reads existing journal entries only. `session.subscribe` handles delivery
 and reconnect, `state.inspect` reads one retained state, and [Activity](canvas-events.md#showing-an-accepted-edit)
 replays visual comparisons. Undo and Redo write compensating transactions
@@ -267,6 +271,35 @@ the second transaction. Retry both the original start cursor and the continuatio
 without rows, metadata or tokens. A fresh authorized read must exclude the
 revoked transaction. Separately expire retention and require
 `history.incomplete`. Verify zero mutations throughout.
+
+Run these additional cases through both clients. Compare normalized results
+and verify that reads never advance the project revision or undo stack.
+
+- **AG-READ-002 · Identity and attribution.** Start before renaming Mira,
+  edit X after the rename, delete her and reuse the name on another object.
+  Query only X at the original ID and placement with expansion off. Require only the
+  original matching X edit, even with another placement present. Forge the
+  writer label and require the authenticated label or `unknown` under policy.
+  Drop only the retained before value and require the same unavailable marker
+  as for a denied endpoint, with complete transaction coverage.
+- **AG-READ-002 · Journal membership.** Commit 2 → 8, then let that client
+  Undo and Redo. Expect three distinct ordered transactions ending at 8,
+  2 and 8 under [SES-UNDO-009 and SES-REDO-010](session-design.md).
+  Interleave a draft, tick, observation and rejected write. None adds a row.
+- **AG-READ-003 · Boundaries.** Start at the first write by visible revision
+  and equivalent start cursor separately. Exclude that write. Split the
+  expanded second transaction by byte limit, preserving its reference.
+  Append a third write between pages. Require each authorized path once,
+  no poll cursor until the final page and no final `next`. The next poll
+  returns only the third write, then an empty poll still yields a cursor.
+  Repeat with hidden siblings and require identical page boundaries. Below
+  one visible row's size require an explicit error without truncation.
+- **AG-READ-003 · Recovery.** Swap caller, target, filter, expansion, catalog digest, limits
+  or projection individually on continuation. Reject each without results,
+  metadata or tokens. Reject a page token used as a start and make a hidden
+  start indistinguishable from an unknown out-of-scope one. Reset the stream
+  between pages. As with retention loss, require `history.incomplete`, no
+  replacement cursor and a fresh authorized baseline after discarding partials.
 
 ## Errors and compatibility
 

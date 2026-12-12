@@ -303,10 +303,18 @@ Use the same object identity, transform space and units on both sides.
 
 | What the person can see | Feedback |
 | --- | --- |
-| Destination in the viewport | Draw Mira at 8 immediately. Leave a faint read-only ghost at 2 and briefly outline the destination. Clip the ghost if its origin is outside the view. The ghost cannot be picked, edited, serialized or included in game captures. |
+| Destination in the viewport | Show committed 8 on the first compatible frame. Leave a faint read-only ghost at 2 and briefly outline the destination. Clip the ghost if its origin is outside the view. The ghost cannot be picked, edited, serialized or included in game captures. |
 | X field in an open inspector | Highlight just X with `2 → 8`. Leave Y and Z alone. If the person is typing 5, preserve the draft, caret, selection and base revision. Show committed 8 alongside and offer conflict review before resubmission. |
 | Both | Use both local cues for the same transaction, with one Activity entry and no edge preview. |
 | Destination offscreen with no visible X field, tool closed, or another page active | Use a single edge preview labelled with actor, target and revisions. Frame both poses in an independent miniature view or show the numeric delta. Keep the main camera fixed. |
+
+For a viewport comparison, check [frame provenance](frontend-integration.md)
+before drawing. Require the accepted destination revision, matching target,
+content generation, view, camera projection and valid surface lease. Project
+both authorized poses through that same view. If the frame lags or the origin
+geometry is incompatible, label stale output and suppress the ghost. Use a
+permitted text delta until a compatible frame arrives within the cue lifetime.
+Never revive expired or superseded cues for a late frame.
 
 Use the previous continuous authorized projection or retained revision-bound
 detail for the before value. Never infer it from a draft, current reread or
@@ -316,8 +324,15 @@ Rejected work gets a diagnostic. Neither produces a committed comparison.
 
 **Starting UX proposal.** Fade the cue about two seconds after the last
 eligible edit on the presentation clock. Hover or keyboard engagement holds
-it, with the remaining time resuming on release. Pin keeps the comparison until dismissed. Pop out moves the same preview
-to a personal window. Neither pin nor pop-out navigates the editor. During
+it, with the remaining time resuming on release. Pin holds the comparison until dismissal or invalidation.
+Pop out moves the same preview
+to a personal window. Both share one workspace slot across windows.
+Dismissal clears only
+the comparison and releases its slot. It never closes an existing inspector
+or viewport. Holding a comparison does not pin its host panel.
+[Layout pinning](canvas-layout.md#docking-tabbing-floating-and-pinning)
+may persist panel placement but never comparison values. Reauthorize any
+retained detail before showing it again. During
 a burst, merge consecutive edits to the same scoped object and property from
 first origin to latest destination. Apply and retain every transaction first.
 Never merge across a gap, authorization change or unrelated human edit.
