@@ -114,6 +114,10 @@ it does not clone assets, entities, jobs, subscriptions, or edit history.
 
 ## Docking, tabbing, floating, and pinning
 
+[Pin Activity](canvas-experience.md#agent-activity) keeps one live filtered
+panel. The optional [one-change inspection](canvas-events.md#explicit-inspection)
+is transient. Neither operation invokes duplicate-view creation.
+
 - **Docking:** a drag proposes a destination and preview; commit validates the
   destination, minimum sizes, host support, and focus transfer. The source
   remains intact if commit fails.
@@ -244,7 +248,7 @@ contracts; they do not replace backend authority or replay verification.
 | ID | Minimum assertion |
 | --- | --- |
 | `GUI-LAYOUT-001` | Validated layout trees have unique IDs, one parent per node, no cycles/orphans, valid active tabs, finite ratios/bounds, and panel minimum sizes; an invalid transaction has no partial effect. |
-| `GUI-LAYOUT-002` | Dock, tab reorder, split, undock, pin/unpin, close, move-window, and duplicate each commit as one local reducer command with monotonic layout revision and crash recovery from command sequence/last-known-good state, without changing project/session/world revision. |
+| `GUI-LAYOUT-002` | Dock, tab reorder, split, undock, pin/unpin, close, move-window, and duplicate each commit as one local reducer command with monotonic layout revision and crash recovery from command sequence/last-known-good state, without changing project/session/world revision. Include [Activity pin and optional pop-out cases](canvas-contract-map.md#character-comparison-fixture). |
 | `GUI-LAYOUT-003` | Duplicating a view creates a distinct view ID and independent selection/camera/filter/focus/subscription cursor while preserving the referenced target identity; it never duplicates an entity, asset, job, or edit history. |
 | `GUI-LAYOUT-004` | A view receiving a change event applies it once; an expired/lost cursor performs an authorized snapshot and cannot claim convergence from stale data or a different world incarnation. |
 | `GUI-LAYOUT-005` | Focus traversal, tab activation, close/hide, permission loss, and recovery produce declared semantic focus transitions and a legal fallback; visual focus without semantic delivery fails. |
