@@ -200,12 +200,10 @@ Activation policy:
 - Explicit user selection wins over an inferred activation and cancels its
   pending focus request.
 - The default canvas uses the **Quiet Canvas** layout preset (blank contextual
-  region, no displacement of personal panels). After an explicit session
-  connection, `Follow` is the default preference for that session. A
-  qualifying authorized event may auto-reveal the contextual panel without
-  stealing keyboard focus; a paused/disabled Follow preference suppresses
-  auto-open and uses a passive badge instead. Explicit selection may still
-  open/focus according to the user's focus preference.
+  region, no displacement of personal panels). For edits use the
+  [comparison rule](#showing-an-accepted-edit). Other qualifying activity,
+  such as a build, may reveal a contextual panel under Follow. Explicit
+  selection can open a tool according to the user's focus preference.
 - A panel may open or focus only if the object identity and authorized
   projection are present. An event affecting an unreadable object produces a
   redacted history entry, not an inspector for an inferred object.
@@ -273,8 +271,8 @@ The visual layer has three categories:
    projection and labelled by its revision/observation watermark.
 2. **Transient feedback:** pulse, highlight, spinner, toast, progress ring,
    and focus transition. These can animate locally and may be interrupted.
-3. **Speculative/pending feedback:** a clearly marked intent preview or
-   ghost. It must never be presented as committed state and must disappear on
+3. **Speculative/pending feedback:** a labelled intent marker distinct from the
+   committed comparison. It must never be presented as committed state and must disappear on
    rejection, disconnect expiry, or redaction.
 
 An event may trigger a pulse around an object, but animation samples only
@@ -288,6 +286,63 @@ reissued by repaint or reconnect.
 Animation and physics handoff remains owned by the service contract:
 exactly one declared authority writes a transform during a phase; the panel
 can display the published value or a diagnostic, but cannot become the writer.
+
+## Showing an accepted edit
+
+**Show the change where the person can already see it.** After reducing a
+fresh authorized CLI or agent transaction, update the committed projection
+immediately. With Follow enabled, briefly emphasize only the affected object
+or field. If neither is visible in the active workspace, offer one small live
+before/after comparison at the edge. Never switch page or tool, scroll, frame
+the target, move the editor camera, change selection or take keyboard focus.
+No inspector needs to be open. The backend supplies typed facts. Visibility,
+placement and motion are GUI decisions.
+
+Suppose the agent moves Mira from X = 2 to X = 8 in the authored scene.
+Use the same object identity, transform space and units on both sides.
+
+| What the person can see | Feedback |
+| --- | --- |
+| Destination in the viewport | Draw Mira at 8 immediately. Leave a faint read-only ghost at 2 and briefly outline the destination. Clip the ghost if its origin is outside the view. The ghost cannot be picked, edited, serialized or included in game captures. |
+| X field in an open inspector | Highlight just X with `2 → 8`. Leave Y and Z alone. If the person is typing 5, preserve the draft, caret, selection and base revision. Show committed 8 alongside and offer conflict review before resubmission. |
+| Both | Use both local cues for the same transaction, with one Activity entry and no edge preview. |
+| Destination offscreen with no visible X field, tool closed, or another page active | Use a single edge preview labelled with actor, target and revisions. Frame both poses in an independent miniature view or show the numeric delta. Keep the main camera fixed. |
+
+Use the previous continuous authorized projection or retained revision-bound
+detail for the before value. Never infer it from a draft, current reread or
+simulation sample. With missing detail show only the permitted change summary
+and mark the comparison unavailable. Pending work gets a pending marker.
+Rejected work gets a diagnostic. Neither produces a committed comparison.
+
+**Starting UX proposal.** Fade the cue about two seconds after the last
+eligible edit on the presentation clock. Hover or keyboard engagement holds
+it, with the remaining time resuming on release. Pin keeps the comparison until dismissed. Pop out moves the same preview
+to a personal window. Neither pin nor pop-out navigates the editor. During
+a burst, merge consecutive edits to the same scoped object and property from
+first origin to latest destination. Apply and retain every transaction first.
+Never merge across a gap, authorization change or unrelated human edit.
+Update a visible comparison in place on each commit without restarting the
+pulse or spending another reveal. While the single workspace slot is occupied,
+even briefly, route unrelated hidden edits to Activity without replacing or
+stacking cards. Do the same if the reveal budget is exhausted.
+
+Activity can replay a retained comparison as **historical** with its original
+revisions, without resubmitting an edit or changing the current projection.
+Invalidate stale live cues on reset or disconnect. Recheck access before
+replay and purge revoked details even in pinned or detached views. Catch up
+quietly to the live watermark without animating backlog. Only subsequent
+fresh commits qualify.
+
+This is editorial feedback. Fade the overlay, never tween the authoritative
+transform, spawn an entity, advance time, play a walk cycle, run physics or
+emit gameplay effects. Simulation movement alone creates no edit cue.
+Reduced motion uses immediate static outlines and an accessible text delta
+with no animated fade. Quiet or paused Follow keeps the committed state and
+Activity available without automatic comparisons.
+
+**Open UX choices.** Test automatic Follow after explicit connection against
+opt-in Follow. Measure cue duration, hold behavior and burst window before
+selecting defaults. The proposed timing is a fixture setting.
 
 ## Activity history and distraction policy
 
@@ -309,12 +364,12 @@ Canvas is a layout preset rather than an event-loss policy:
 | Policy | Default behavior |
 | --- | --- |
 | `quiet-canvas` | Blank contextual region and no personal-panel displacement; events remain retained and inspectable. |
-| `normal` | Focus on explicit selection, pulse changed visible fields, and show bounded toasts for actionable errors. Contextual auto-reveal remains off unless Follow is enabled. |
-| `follow` | Start with blank context; auto-reveal qualifying panels without focus steal. Pausing Follow suppresses auto-open and leaves a badge. |
+| `normal` | Focus on explicit selection, update committed values and show bounded toasts for actionable errors. Contextual auto-reveal remains off unless Follow is enabled. |
+| `follow` | Use the [edit comparison rule](#showing-an-accepted-edit) for commits and bounded contextual reveals for other qualifying events. Pausing Follow suppresses auto-open and leaves a badge. |
 | `attention` | Permit diagnostics panel activation for conflicts/denials/job failures, respecting accessibility focus settings. |
 | `replay` | Deterministic, timestamped feedback for verification capture; no wall-clock animation or random jitter. |
 
-Proposed starting presentation budget (not measured product guarantees): at most 2 automatic panel reveals per rolling 5 seconds in each workspace, at most 3 concurrently auto-revealed panels workspace-wide, at most 1 pulse per panel per 500 ms, and at most 1 noncritical toast per 5 seconds. Merge overflow into an activity badge and offer explicit expansion; always preserve required history/provenance and existing user views. Reuse a matching open panel rather than opening another. If no eligible space exists, do not resize or displace personal panels. Dismiss a transient only after its job/transaction group settles and an idle grace period (illustrative 5 s); hold while focused, hovered, edited, pinned or containing unresolved actionable error. Pausing Follow cancels pending reveals; resume starts from the current watermark, not a burst of missed presentations. Motion duration hypothesis 120–200 ms, no large forced camera movement; reduced motion replaces travel with immediate semantic state and non-motion cues.
+Proposed starting presentation budget (not measured product guarantees): at most 2 automatic panel reveals per rolling 5 seconds in each workspace, at most 3 concurrently auto-revealed panels workspace-wide, at most 1 pulse per panel per 500 ms, and at most 1 noncritical toast per 5 seconds. Merge overflow into an activity badge and offer explicit expansion; always preserve required history/provenance and existing user views. Reuse a matching open panel rather than opening another. If no eligible space exists, do not resize or displace personal panels. The edge comparison counts toward the reveal budget and has its own lifetime above. Dismiss other transient panels only after their job/transaction group settles and an idle grace period (illustrative 5 s); hold while focused, hovered, edited, pinned or containing unresolved actionable error. Pausing Follow cancels pending reveals; resume starts from the current watermark, not a burst of missed presentations. Motion duration hypothesis 120–200 ms for the pulse itself, with no forced camera movement; reduced motion replaces travel with immediate semantic state and non-motion cues.
 
 Rate-limit pulses/toasts by category and context. Do not flash on every
 coalesced observation or steal keyboard focus from text entry. Reduced-motion
@@ -329,7 +384,7 @@ same authorized summary and do not expose redacted details.
 The GUI receives `state.changed` for `tx-203` at revision 42. It applies the
 change once, reconciles a pending intent only when its transaction or
 idempotency binding matches, updates the inspector, adds one history entry,
-and emits a bounded pulse. A duplicate notification does nothing. A different
+and uses the [edit comparison rule](#showing-an-accepted-edit). A duplicate notification does nothing. A different
 client's edit at revision 43 updates the projection and history; it does not
 reconcile an unrelated `gui-88` intent or replay the first pulse as an
 authoritative value.
@@ -379,7 +434,7 @@ artifact are registered as required by `contract-audit.md`.
 | `GUI-EVENT-007` | Disconnect during events and reconnect with retained per-stream cursors; panel resumes exactly once. Expire one cursor and require an atomic snapshot barrier before returning to `live`. |
 | `GUI-EVENT-008` | Deliver a projection-tagged redacted change and revoke permission; values become invalidated/unknown, sensitive cache and queued old-epoch deliveries/activations are purged, and no fabricated convergence or delta animation occurs. |
 | `GUI-EVENT-009` | Emit versioned contextual activations, an explicit user selection, object deletion, and recreated generation; unknown versions are diagnosed, inferred activation is deduped, explicit context wins, and the recreated identity is never focused as the deleted one. |
-| `GUI-EVENT-010` | Inject 100 accepted edits, 1,000 supersedable observations and 5 terminal outcomes in 10 s at a fixed declared presentation clock. Assert the registered reveal/concurrent-panel/pulse/toast bounds, no personal geometry or focus displacement, and exact authoritative final projection/terminal history. Repeat with Follow paused, resumed, quiet/distraction mode, and reduced-motion; no queued reveal storm or large motion. Replay feedback is deterministic under its declared clock. |
+| `GUI-EVENT-010` | Inject 100 accepted edits, 1,000 supersedable observations and 5 terminal outcomes in 10 s at a fixed declared presentation clock. Assert the registered reveal/concurrent-panel/pulse/toast bounds, no personal geometry or focus displacement, and exact authoritative final projection/terminal history. Repeat with Follow paused, resumed, quiet/distraction mode, and reduced-motion; no queued reveal storm or large motion. Replay feedback is deterministic under its declared clock. Run the [character comparison fixture](canvas-contract-map.md#character-comparison-fixture) for burst, lifetime and recovery assertions. |
 | `GUI-EVENT-011` | Compare activity history with the source event streams under coalescing and bounded retention; retain boundaries, conflicts, denials, redactions, lifecycle barriers, and terminal outcomes while excluding unauthorized payloads and emitting eviction/resync barriers. |
 | `GUI-EVENT-012` | Replace a projection on snapshot, world reset, rewind, device loss, and animation/physics handoff; presentation history resets without moving authoritative state or reissuing external effects. |
 | `GUI-EVENT-013` | Attempt panel-driven direct state mutation and stale optimistic commit; only typed catalog operations can change authority, with expected revision/observation and idempotency enforced. |

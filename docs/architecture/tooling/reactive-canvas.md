@@ -4,9 +4,15 @@
 
 ## Design intent
 
-The initial workspace contains a blank canvas, a quiet command affordance, connection status, and copyable onboarding prompts. No permanent crowded toolbar, hierarchy, inspector, console or asset browser occupies the canvas. As the external agent uses Ichor, meaningful accepted work becomes visible through context-specific panels: a scene preview when creating entities, a focused property diff for a material change, a compact build card when exporting, a trace or comparison when testing. The human sees **what actually happened**, not an invented agent thought process.
+The initial workspace contains a blank canvas, a quiet command affordance, connection status, and copyable onboarding prompts. No permanent crowded toolbar, hierarchy, inspector, console or asset browser occupies the canvas. A person can follow an agent moving a character even with the scene closed.
+The [accepted edit rule](canvas-events.md#showing-an-accepted-edit) puts the
+comparison in the viewport or coordinate field when visible and at the edge
+when the person is working elsewhere. Builds and tests can surface their own
+status cards.
 
-Every tool is intentionally reachable through a single command bar. The initial presentation preference is Follow: after an explicit project/session connection, qualifying authorized events reveal contextual panels without focus stealing. Follow can be paused, scoped to a chosen session/client, or disabled; user intent always wins. A person can establish a fully manual persistent workspace, pin panels, stop following, or reduce motion without losing access to any engine feature. Empty canvas is the initial default, not a ban on conventional organization when preferred.
+The command bar reaches every tool. Follow can be scoped to a session or
+client, paused or disabled. Its starting preference remains open. People can
+keep a manual workspace, pin panels or reduce motion independently.
 
 ## Architecture and ownership
 
@@ -74,7 +80,7 @@ Undo in a panel means an eligible compensating transaction scoped to project/ses
 ## Integrated review traces
 
 1. **First launch:** no project panels open; copy onboarding prompt for external agent; verify no secret/token in clipboard. Manually open a tool via command bar. No embedded chat is required.
-2. **Agent creates a 2D scene:** subscribe to accepted transactions, open a relevant scene preview and compact entity inspector, animate at most the configured reveal budget, group bursts, expose provenance and actual committed edits. GUI and CLI reach the same authorized projection.
+2. **Agent creates a 2D scene:** subscribe to accepted transactions, observe a move with the scene closed, then explicitly open the viewport and inspector and compare local feedback on the next move. GUI and CLI reach the same authorized projection.
 3. **Human takes over:** pin inspector, edit field using current revision and observation, show pending/accepted/conflict. A racing agent edit does not overwrite the human's uncommitted input; user can refresh/retry or discard, and undo emits a compensating transaction.
 4. **Agent tests/exports:** current preview becomes stale after another edit; diagnostic/build card links to exact source tuple and artifacts. Failed/cancelled jobs never masquerade as successful output. A human selects recent activity to inspect historical results without editing or resetting state.
 5. **Multi-window:** pin and dock two views, duplicate one with independent camera, detach a preview to another monitor, disconnect monitor and restore accessible placement. Transient agent panels never overwrite saved personal geometry. Quiet mode suppresses auto-reveal while preserving activity and manual tools.

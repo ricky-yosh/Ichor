@@ -2,6 +2,16 @@
 
 **Proposed, not an implementation or approval.** The [engine control decision](../../decisions-made/engine-control.md) already commits Ichor to one discoverable typed JSON-RPC authority for GUI and CLI, plus a separate development-only debug CLI. The design below adds an agent-oriented user experience without requiring a new service, language, editor or dependency. Games are Blood code; declarative scene/content edits are complementary data, not a compulsory visual editor or replacement gameplay DSL.
 
+## From a CLI edit to the open canvas
+
+An agent reads Mira at X = 2 and submits X = 8 against the project revision.
+The backend validates and publishes a typed committed change with actor,
+target, changed path, revision and transaction identity. The GUI consumes
+the authorized stream even when the inspector is closed. It applies the
+[shared comparison rule](canvas-events.md#showing-an-accepted-edit) once per
+transaction. CLI output, a plan or a lost acknowledgement cannot trigger a
+second cue. No agent command chooses a panel, camera or animation.
+
 ## Surface map
 
 | Surface | Responsibilities | Explicit boundary |

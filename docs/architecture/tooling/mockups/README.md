@@ -12,7 +12,7 @@ Static, accessible SVG concepts for the proposed GUI. These are original visual 
 
 ![Scene with recent committed changes and focused inspector](02-reactive-scene.svg)
 
-[Open original SVG](02-reactive-scene.svg). The working indicator is factual job/transaction activity, not an agent thought transcript. Preview and inspector reveal on authorized events; “Pause following” affects presentation only.
+[Open original SVG](02-reactive-scene.svg). The working indicator is factual job/transaction activity, not an agent thought transcript. The person has already opened the preview and inspector. For hidden targets see the [edit comparison rule](../canvas-events.md#showing-an-accepted-edit). “Pause following” affects presentation only.
 
 ## 3. Personal docking — Split Lens
 
