@@ -190,7 +190,7 @@ a widget command.
   "context": {"target": "world:w4", "object_id": "live:w4:e17:g2"},
   "source": {"stream": {"kind": "transaction", "generation": "g7", "sequence": 184},
              "kind": "state.changed", "reason": "committed-object-change"},
-  "mode": "reveal-without-focus",
+  "mode": "update-visible-only",
   "freshness": {"revision": 42, "projection": "world.inspect/v3"}
 }
 ```
@@ -289,75 +289,82 @@ can display the published value or a diagnostic, but cannot become the writer.
 
 ## Showing an accepted edit
 
-**Show the change where the person can already see it.** After reducing a
-fresh authorized CLI or agent transaction, update the committed projection
-immediately. With Follow enabled, briefly emphasize only the affected object
-or field. If neither is visible in the active workspace, offer one small live
-before/after comparison at the edge. Never switch page or tool, scroll, frame
-the target, move the editor camera, change selection or take keyboard focus.
-No inspector needs to be open. The backend supplies typed facts. Visibility,
-placement and motion are GUI decisions.
+The agent submits a typed CLI/RPC operation. Only after the GUI applies a
+fresh authorized commit does the GUI decide how to emphasize it. Update the
+committed projection and record one Activity entry per transaction even
+when Follow is off. Pending work gets a pending marker, rejection a diagnostic.
+Neither creates a committed comparison. No edit opens a panel, switches tools,
+scrolls, changes selection, moves a camera or takes focus automatically.
 
-Suppose the agent moves Mira from X = 2 to X = 8 in the authored scene.
-Use the same object identity, transform space and units on both sides.
+With Follow enabled, suppose Mira moves from X = 2 to X = 8.
 
-| What the person can see | Feedback |
+| Visible in this workspace | Feedback |
 | --- | --- |
-| Destination in the viewport | Show committed 8 on the first compatible frame. Leave a faint read-only ghost at 2 and briefly outline the destination. Clip the ghost if its origin is outside the view. The ghost cannot be picked, edited, serialized or included in game captures. |
-| X field in an open inspector | Highlight just X with `2 → 8`. Leave Y and Z alone. If the person is typing 5, preserve the draft, caret, selection and base revision. Show committed 8 alongside and offer conflict review before resubmission. |
-| Both | Use both local cues for the same transaction, with one Activity entry and no edge preview. |
-| Destination offscreen with no visible X field, tool closed, or another page active | Use a single edge preview labelled with actor, target and revisions. Frame both poses in an independent miniature view or show the numeric delta. Keep the main camera fixed. |
+| Destination in the viewport | Briefly animate an outline at 8 on the first compatible frame. Fade a faint noninteractive ghost at 2, clipped to the view. |
+| X field | Pulse only X with `2 → 8`. Preserve draft 5, caret, selection and base revision. Show committed 8 alongside and require conflict review before resubmission. |
+| Both | Apply both local cues for the same transaction. |
+| Neither | Use a quiet indicator in reserved space in the top command bar, even on another page. Never open a preview, edge card or window. |
 
-For a viewport comparison, check [frame provenance](frontend-integration.md)
-before drawing. Require the accepted destination revision, matching target,
-content generation, view, camera projection and valid surface lease. Project
-both authorized poses through that same view. If the frame lags or the origin
-geometry is incompatible, label stale output and suppress the ghost. Use a
-permitted text delta until a compatible frame arrives within the cue lifetime.
-Never revive expired or superseded cues for a late frame.
+For that last case, an already open, pinned [Agent Activity](canvas-experience.md#agent-activity)
+panel may also show a tiny read-only delta in the matching visible row.
+Honor the live filter. If there is no reserved room, omit the delta. Keep
+row heights, scroll anchor, panel geometry, search text, caret and input
+composition intact. Never auto-scroll to a match or cover the active editor.
 
-Use the previous continuous authorized projection or retained revision-bound
-detail for the before value. Never infer it from a draft, current reread or
-simulation sample. With missing detail show only the permitted change summary
-and mark the comparison unavailable. Pending work gets a pending marker.
-Rejected work gets a diagnostic. Neither produces a committed comparison.
+Use only the previous continuous authorized projection or retained detail
+bound to the original revisions. Never infer a before value from a draft,
+current reread or simulation sample. Check [frame provenance](frontend-integration.md)
+against the current destination frame, target and surface lease. Both poses
+need the same object identity, compatible geometry, content generation,
+coordinate space and units, projected through one current camera and view.
+Require a current frame for the accepted live revision and matching view,
+camera and projection. Suppress ghosts for deleted or recreated targets.
+Label stale output and suppress incompatible ghosts. Use authorized text
+instead, or mark details unavailable. A late frame cannot revive an expired
+or superseded cue.
 
-**Starting UX proposal.** Fade the cue about two seconds after the last
-eligible edit on the presentation clock. Hover or keyboard engagement holds
-it, with the remaining time resuming on release. Pin holds the comparison until dismissal or invalidation.
-Pop out moves the same preview
-to a personal window. Both share one workspace slot across windows.
-Dismissal clears only
-the comparison and releases its slot. It never closes an existing inspector
-or viewport. Holding a comparison does not pin its host panel.
-[Layout pinning](canvas-layout.md#docking-tabbing-floating-and-pinning)
-may persist panel placement but never comparison values. Reauthorize any
-retained detail before showing it again. During
-a burst, merge consecutive edits to the same scoped object and property from
-first origin to latest destination. Apply and retain every transaction first.
-Never merge across a gap, authorization change or unrelated human edit.
-Update a visible comparison in place on each commit without restarting the
-pulse or spending another reveal. While the single workspace slot is occupied,
-even briefly, route unrelated hidden edits to Activity without replacing or
-stacking cards. Do the same if the reveal budget is exhausted.
+### Explicit inspection
 
-Activity can replay a retained comparison as **historical** with its original
-revisions, without resubmitting an edit or changing the current projection.
-Invalidate stale live cues on reset or disconnect. Recheck access before
-replay and purge revoked details even in pinned or detached views. Catch up
-quietly to the live watermark without animating backlog. Only subsequent
-fresh commits qualify.
+**Show in Scene / Show on Map** reuses the canonical view for the target
+or opens it once if closed. Repeated requests reuse it. Keep its camera
+fixed and use text when the move is outside the view. Reauthorize the row
+and label replay **historical** with its original revisions. On a compatible
+current frame draw the retained origin ghost and destination marker as
+overlays, even if Mira is now at 10. Keep the current object at 10. Apply
+the same compatibility and text fallback rules as for live feedback.
+Expired detail cannot be reconstructed from the current object. If only
+the authorized summary remains, mark the comparison unavailable. Remove
+expired details from open inspections too.
 
-This is editorial feedback. Fade the overlay, never tween the authoritative
-transform, spawn an entity, advance time, play a walk cycle, run physics or
-emit gameplay effects. Simulation movement alone creates no edit cue.
-Reduced motion uses immediate static outlines and an accessible text delta
-with no animated fade. Quiet or paused Follow keeps the committed state and
-Activity available without automatic comparisons.
+If supported, only a human request opens a detached, read-only inspection
+of one change. Dismissing it leaves Activity and the scene intact. It is
+transient, with no automatic layout pin or editable viewport. Creating a
+[duplicate view](canvas-layout.md#docking-tabbing-floating-and-pinning)
+is a separate advanced layout command where supported. Replay never
+repurposes a duplicate or changes its camera or overlays.
 
-**Open UX choices.** Test automatic Follow after explicit connection against
-opt-in Follow. Measure cue duration, hold behavior and burst window before
-selecting defaults. The proposed timing is a fixture setting.
+All comparisons are scoped design previews. Exclude overlays from picking,
+serialization and game captures. Never interpolate authoritative transforms,
+spawn entities, step simulation, play animation or emit gameplay effects.
+Simulation alone creates no cue. Replay sends no edit. Undo and Redo remain
+[caller-scoped compensating operations](session-design.md#concurrent-edits-undo-and-redo).
+
+### Timing and recovery
+
+For the fixture, fade emphasis about two seconds after the last eligible
+edit on the presentation clock. Merge consecutive changes to the same
+scoped property from first origin to latest destination only for display.
+Apply and record every commit first. Update the cue without restarting its
+pulse. Never merge across gaps, permission changes or unrelated human edits.
+Clear live cues on reset or disconnect. Resume quietly to the live watermark.
+Only subsequent fresh commits qualify. Purge revoked detail everywhere,
+including detached views and accessibility output. Recheck scope on restore.
+
+Reduced motion uses immediate static outlines and accessible text without
+pulses or fades. Quiet or paused Follow keeps committed state and Activity
+available without automatic emphasis. Compare opt-in Follow with automatic
+Follow after explicit connection. Duration and burst window remain open.
+Neither preference permits automatic offscreen windows.
 
 ## Activity history and distraction policy
 
@@ -384,7 +391,7 @@ Canvas is a layout preset rather than an event-loss policy:
 | `attention` | Permit diagnostics panel activation for conflicts/denials/job failures, respecting accessibility focus settings. |
 | `replay` | Deterministic, timestamped feedback for verification capture; no wall-clock animation or random jitter. |
 
-Proposed starting presentation budget (not measured product guarantees): at most 2 automatic panel reveals per rolling 5 seconds in each workspace, at most 3 concurrently auto-revealed panels workspace-wide, at most 1 pulse per panel per 500 ms, and at most 1 noncritical toast per 5 seconds. Merge overflow into an activity badge and offer explicit expansion; always preserve required history/provenance and existing user views. Reuse a matching open panel rather than opening another. If no eligible space exists, do not resize or displace personal panels. The edge comparison counts toward the reveal budget and has its own lifetime above. Dismiss other transient panels only after their job/transaction group settles and an idle grace period (illustrative 5 s); hold while focused, hovered, edited, pinned or containing unresolved actionable error. Pausing Follow cancels pending reveals; resume starts from the current watermark, not a burst of missed presentations. Motion duration hypothesis 120–200 ms for the pulse itself, with no forced camera movement; reduced motion replaces travel with immediate semantic state and non-motion cues.
+Proposed starting presentation budget (not measured product guarantees): at most 2 automatic panel reveals per rolling 5 seconds in each workspace, at most 3 concurrently auto-revealed panels workspace-wide, at most 1 pulse per panel per 500 ms, and at most 1 noncritical toast per 5 seconds. Merge overflow into an activity badge and offer explicit expansion; always preserve required history/provenance and existing user views. Reuse a matching open panel rather than opening another. If no eligible space exists, do not resize or displace personal panels. Edit cues consume no panel reveals. Dismiss transient job panels only after their job/transaction group settles and an idle grace period (illustrative 5 s); hold while focused, hovered, edited, pinned or containing unresolved actionable error. Pausing Follow cancels pending reveals; resume starts from the current watermark, not a burst of missed presentations. Motion duration hypothesis 120–200 ms for the pulse itself, with no forced camera movement; reduced motion replaces travel with immediate semantic state and non-motion cues.
 
 Rate-limit pulses/toasts by category and context. Do not flash on every
 coalesced observation or steal keyboard focus from text entry. Reduced-motion
@@ -461,8 +468,8 @@ artifact are registered as required by `contract-audit.md`.
   use JSON-RPC notifications or a separate equivalent stream.
 - Retention budgets for activity summaries, redacted metadata, and renderer
   caches, including secure eviction requirements.
-- The initial panel catalog and which event categories are allowed to auto-
-  activate under each product mode.
+- The initial panel catalog and which non-edit events can activate panels
+  under each product mode.
 - Accessibility platform mappings for semantic focus and announcements,
   after the input/UI service contract is measured.
 - Whether deterministic replay captures visual policy decisions or only the

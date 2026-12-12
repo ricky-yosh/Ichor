@@ -2,6 +2,10 @@
 
 Static, accessible SVG concepts for the proposed GUI. These are original visual wireframes, not implementation specifications. They contain native text and shapes, no scripts or external assets. The text, timing and geometry are illustrative.
 
+Follow the [Agent Activity walkthrough](../canvas-experience.md#agent-activity)
+for interaction details. The top search stays visible. A floating Activity
+list is a personal layout choice, separate from a one-change pop-out.
+
 ## 1. Quiet Canvas — first launch
 
 ![Blank workspace with copyable external-agent onboarding](01-calm-start.svg)

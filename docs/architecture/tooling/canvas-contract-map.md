@@ -15,7 +15,7 @@ Register fixture ID/version, project/content/profile/catalog identity, capabilit
 
 | Fixture hypothesis | Script and oracle |
 | --- | --- |
-| First launch / onboarding | Fresh local profile, disconnected, blank canvas with command affordance and copy prompts only. Copy/paste fixture compares pre-shown bytes, checks no secret/hidden context and zero network/process/engine mutation. Open an existing authorized project by three explicit actions; no permanent run strip/panels. |
+| First launch / onboarding | Fresh local profile, disconnected, blank canvas with top search, connection status and copy prompts. Copy/paste fixture compares pre-shown bytes, checks no secret/hidden context and zero network/process/engine mutation. Open an existing authorized project by three explicit actions; no permanent run strip/panels. |
 | Reactive burst | Connected Follow preference, 100 accepted edits, 1,000 supersedable observations and five job outcomes over 10 s virtual presentation time. Compare backend oracle and authorized projection; check reveal/pulse/toast budgets, no focus steal, held draft/pin geometry unchanged. |
 | Human and agent conflict | Two concurrent clients and a selected object. GUI reads, types draft, CLI commits, GUI submits old revision; conflict, no effect and draft preserved. Reread and explicitly reapply; verify resulting event and caller-scoped undo with dependent reference conditions. |
 | Reconnect / permission change | Duplicate, malformed duplicate, gapped transaction and observation streams, session reset, auth revocation mid-queue, cursor expiry. No hidden details or fabricated state; catch-up/resnapshot then converge. No auto-reveal burst from history. |
@@ -30,40 +30,45 @@ Use the [shared rule](canvas-events.md#showing-an-accepted-edit) on an
 isolated authored scene with one character and a second unrelated target.
 Record the authorized transaction trace and GUI frame, overlay, focus and
 layout traces. Run under both proposed Follow defaults with explicit on/off
-controls. Start each positive case with Follow enabled, a free comparison
-slot and unused reveal budget. Record separate outcomes for each
-case under the named M6 checks. The journey success rate cannot waive a
-privacy, draft preservation or frame safety failure.
+controls. Start positive feedback cases with Follow enabled. Record separate
+outcomes under each M6 check. Journey success rates cannot waive privacy,
+input preservation or frame safety failures.
 
-- **GUI-UX-002.** Commit X from 2 to 8 by CLI. At the first compatible frame
-  after reduction require one origin ghost and destination outline in the
-  visible viewport, one X highlight in the visible inspector, both when both
-  are visible and zero unrelated highlights or edge cards. With only the
-  destination in view, require its outline and zero visible origin ghosts. With neither visible, test a
-  closed inspector, offscreen destination and another active page separately.
-  Require exactly one edge comparison under Follow. In every case assert zero
-  automatic changes to page, scroll offsets, camera, selection or focus.
-  Repeat with draft 5 selected. Preserve bytes, caret and base revision,
-  reject stale submit and keep committed 8 visible alongside. With authorized
-  current X but no retained origin, require an unavailable comparison label,
-  zero ghosts and no fabricated before value.
-- **GUI-EVENT-010.** With the target offscreen and a two-second fixture
-  lifetime, send X = 4, 6, 8 from 2 at 0, 100 and 200 ms. Present a frame
-  after each reduction. Require three ordered commits and one reveal of the
-  same card showing 2 → 4, 2 → 6, then 2 → 8. No gameplay poses change. Begin dismissal at 2200 ms
-  within one frame. Repeat with hover held past expiry, then release and verify the
-  remaining timer resumes. In a fresh run pin through a second target edit,
-  pop out and dismiss. Require one held view, no duplicate,
-  zero after dismissal. Replay from Activity with zero mutations, simulation
-  steps or gameplay events. Hit-testing the origin must never return a ghost.
-- **GUI-EVENT-010 with GUI-UX-006.** Require zero animated edit cues in reduced
-  motion and a readable static delta. Pending, rejected, duplicate, simulation-only
-  and reconnect catch-up inputs create zero new comparisons. After catch-up
-  the first fresh eligible commit produces exactly one. With Follow disabled
-  require zero automatic cues and an inspectable Activity entry. Revoke
-  access while pinned and require zero remaining protected values in the
-  window, accessibility tree and replay. Restore the saved layout after
-  revocation and require zero comparison values in storage or restored views.
+- **GUI-CMD-001 and GUI-LAYOUT-002 · Search and pin.** From Quiet Canvas,
+  click the visible top search, type Agent Activity and choose the result.
+  Repeat by shortcut and Enter. Require one panel ID, no dedicated button
+  dependency and zero engine writes. Filter by agent and pin. Send two
+  matching edits around a different actor's edit. Require two live matches,
+  unchanged filter and placement, no frozen transaction. Unpin and close.
+- **GUI-UX-002 · Visible edit.** Commit X from 2 to 8 by CLI and repeat by
+  RPC. At the first compatible frame require an origin ghost and destination
+  outline in the visible viewport, an X-only highlight in the visible
+  inspector, both when both are visible, one Activity entry and no offscreen
+  indicator. Require zero automatic panel or window opens.
+  Clip an out-of-view origin. Hit-testing never returns the ghost.
+  With draft 5 selected, preserve bytes, selection, caret and base revision,
+  reject stale submit and keep committed 8 visible alongside.
+- **GUI-UX-002 · Offscreen edit.** With the X inspector closed, test a closed
+  scene, an out-of-view destination and another active page separately. Require a quiet command-bar cue and zero new
+  panels or windows. Repeat with Activity closed, unpinned, pinned and
+  filtered out. Only an already pinned, visible matching row with spare
+  room may add the optional read-only delta. Test a narrow row with no spare
+  room and require no delta. Across visible and offscreen cases compare
+  page, geometry, scroll, focus, selection and camera before and after. Type through the commit
+  in search and in a draft. Require uninterrupted composition, unchanged
+  caret visibility and exactly the intended input.
+- **GUI-EVENT-010 · Burst.** Send X = 4, 6, 8 from 2 at 0, 100 and 200 ms.
+  Present after each reduction. Require three ordered commits, one visible
+  field pulse showing 2 → 4, 2 → 6, then 2 → 8 and no gameplay changes.
+  With a two-second fixture lifetime begin dismissal at 2200 ms within one
+  frame. Repeat offscreen and require one updated indicator, zero reveals.
+- **GUI-EVENT-010 and GUI-UX-006 · Recovery.** Reduced motion produces
+  readable static feedback and zero animation. Pending, rejected, duplicate,
+  simulation-only and catch-up inputs produce no new comparisons. Interrupt
+  a burst with a human edit, reset or disconnect. Never bridge the boundary.
+  Clear live cues on reset or disconnect. Require no backlog cues and one cue for the
+  first fresh eligible commit. With Follow disabled or paused
+  require zero automatic emphasis and inspectable committed Activity.
 - **E2E-UI-003 · Frame compatibility.** Delay the destination frame and
   independently change target, content generation, camera, view or surface
   lease. Require zero misplaced ghosts, stale labelling and permitted text.
@@ -73,20 +78,30 @@ privacy, draft preservation or frame safety failure.
   ghost. Record reduction, first compatible frame and presentation times
   separately so renderer delay remains visible.
 - **GUI-UX-002 · Existing views.** With X visible only in a personal window,
-  require one local delta and no transient panel. Dismiss the cue and check
+  require one local delta and no transient panel. Let the emphasis expire and check
   that the window, selection and draft remain. A human Undo cannot silently
   target the agent's move. After another client writes X require `conflict.undo`
   for the original writer and no new comparison. In an uncontested run
   require one accepted update per Undo and Redo, each at its own revision.
-- **GUI-EVENT-010 · Slot and recovery.** Hold by keyboard as for hover.
-  With a pinned detached card, require an unrelated hidden edit in Activity
-  only. Dismiss and confirm a fresh eligible edit can use the freed slot.
-  Exhaust the reveal budget separately and require Activity only. Interrupt
-  a burst by a human edit, reset or disconnect. Never bridge the boundary.
-  On reset or disconnect clear live feedback even when detached. Replay
-  2 → 8 after X reaches 10 and require historical revision labels with X
-  still 10. Expire the detail and require unavailable feedback without a
-  reconstructed comparison.
+- **GUI-EVENT-010 and E2E-UI-003 · Replay.** After X reaches 10, choose
+  Show in Scene twice for 2 → 8. Repeat for Show on Map. Require one
+  canonical view ID, zero opens if present or one if closed, no recenter,
+  historical labels and original revisions. With both poses in view require
+  the retained ghost and destination marker, current X still 10 and zero
+  writes, simulation steps or gameplay events. Where duplication is supported,
+  repeat both starting states with a human-created duplicate open (GUI-LAYOUT-003). Its ID,
+  camera and overlays must remain untouched. Change geometry or transform
+  space independently, then test out-of-view poses. Require text without
+  misleading ghosts. Expire detail during inspection and require unavailable
+  status on both the open inspection and a new request.
+- **GUI-LAYOUT-006 and GUI-EVENT-010 · Optional pop-out.** If supported,
+  explicitly detach one change, then commit another. Require one read-only
+  inspection still showing the chosen transaction, no new editable scene
+  or durable pin. Dismiss and verify the existing scene and live Activity
+  survive. Repeat with access revoked while detached. Require zero protected
+  detail in the row, overlay, window, accessibility tree or replay. Restore
+  layout and verify no comparison values persisted. Run revocation checks
+  on the main views even when detachment is unsupported.
 
 ## Review record
 

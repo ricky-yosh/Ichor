@@ -13,7 +13,7 @@ panels. A project becomes legible through a few progressively revealed lenses:
 
 | Concept | Interaction model | Strength | Cost / risk |
 | --- | --- | --- | --- |
-| **Quiet Canvas** (recommended default) | Canvas at center; a narrow context rail appears only after selection; command bar is summonable | Lowest visual noise; spatial work feels direct; good for a new user | Hidden affordances need strong focus cues and onboarding |
+| **Quiet Canvas** (recommended default) | Canvas at center; a narrow context rail appears only after selection; command search stays visible at the top | Lowest visual noise; spatial work feels direct; good for a new user | Hidden affordances need strong focus cues and onboarding |
 | **Split Lens** | Canvas plus persistent outline/inspector columns, each collapsible | Discoverable for scene editing and inspection; efficient for expert comparison | More chrome competes with the work; narrow screens need responsive collapse |
 | **Orbit/Timeline** | Canvas is the hub; a bottom timeline and radial context actions open for simulation/debug | Makes time, selection, and jobs visible without modal dialogs | Radial actions can be hard to learn and keyboard users may prefer linear lists |
 
@@ -74,7 +74,7 @@ The welcome surface offers plain text preview and copy, plus manual Open/Create/
 
 ### Command bar: verbs, not conversation
 
-`/` or `Ctrl/Cmd-K` opens a command bar. It is a typed action launcher backed
+Click the top search or focus it with `Ctrl/Cmd-K` or `/` outside text entry. It is a typed action launcher backed
 by the discoverable catalog, not a chat box. It supports operation names,
 project nouns, recent safe actions, and parameter forms; it must show required
 capabilities, target, expected revision, and whether an action reads, edits, or
@@ -93,12 +93,24 @@ no hidden transcript or implicit authority. A handoff card should say:
 
 > Copy this bounded task brief into your chosen agent. The brief names the selected project/session and revision, and asks the agent to discover its actual permitted operations. You can inspect accepted work here or ask for a plan first.
 
-If the agent changes a character’s X coordinate while you work on another
-page, the [edit comparison](canvas-events.md#showing-an-accepted-edit) lets
-you check the move without leaving your task. Pin it for reference, dismiss
-it or pop it out. Revisit it from Activity while the details are retained.
-
 Copying text grants no authorization and creates no network handoff; clipboard text itself cannot be revoked. The backend separately authenticates the agent client. An authorized agent may execute normal CLI transactions without a GUI review requirement. The GUI displays accepted changes and optional read-only plan previews; human mutations still use the same validation and explicit submit boundary.
+
+### Agent Activity
+
+1. Type **Agent Activity** in the visible top search and choose the result
+   with Enter or a click. Open one Activity panel in this workspace. Choosing
+   it again focuses that same panel, even if docked elsewhere. No dedicated
+   Activity button is needed.
+2. Filter to the agent and optionally choose **Pin Activity**. This keeps
+   the filtered list live as new transactions arrive. It never freezes a row
+   or saves comparison values. Unpin to release the placement.
+3. Keep typing in another tool while the agent moves Mira from X = 2 to 8.
+   Once the GUI applies the commit, see the [local emphasis or quiet search-bar
+   cue](canvas-events.md#showing-an-accepted-edit). No window opens.
+4. Choose **Show in Scene** (**Show on Map** for a map) on the row to inspect
+   the retained move in the canonical view. An optional **Pop out change**
+   inspects only that transaction in a separate read-only window. Neither
+   action changes the project or runs the game.
 
 ### Inspect, edit, and recover
 
@@ -127,7 +139,7 @@ labelled stale even if the canvas has advanced.
 ### Quiet Canvas / welcome
 
 ```text
-┌ ICHOR · No project open · / Actions                         ? Help  ◐ A11y ┐
+┌ ICHOR · No project open · / Search                          ? Help  ◐ A11y ┐
 │                                                                          │
 │                         [ empty canvas ]                                │
 │                                                                          │
@@ -142,7 +154,7 @@ labelled stale even if the canvas has advanced.
 ### Selected object / review boundary
 
 ```text
-┌ Project P · rev 41 · content cg-7 · ● connected       / Actions    ? ┐
+┌ Project P · rev 41 · content cg-7 · ● connected       / Search     ? ┐
 │ Outline ▸             canvas: selected Door                            │
 │  Scene                 ┌──────────────────────────────┐                 │
 │   ▾ Room               │             ◇ Door           │  Context rail   │
@@ -201,7 +213,7 @@ single “ease” score.
 | `GUI-UX-001` | With a fresh GUI profile and one existing authorized project/session fixture, at least 29 of 30 runs reach a connected inspectable canvas within 3 user activations: (1) Open or Connect, (2) select the named existing target, (3) confirm displayed project/session identity. Typing/search and optional walkthrough actions are reported separately; disabled walkthrough is the threshold fixture. Unavailable is separately classified; no run creates a hidden project/session. |
 | `GUI-UX-002` | For a supported deterministic edit, at least 29 of 30 runs show target, expected revision, diff, and accepted resulting revision before/after commit; stale drafts remain uncommitted. Use the [character comparison fixture](canvas-contract-map.md#character-comparison-fixture) for visible and hidden targets, draft and focus checks. |
 | `GUI-UX-003` | Injected stale revision, lost acknowledgement, capability absence, and expired artifact cases show a stable code/status plus one legal next action in all 30 runs per injected case; no silent retry or current-artifact substitution occurs. |
-| `GUI-UX-004` | Command-bar discovery finds a registered read/edit/job operation in p95 ≤ 2 seconds interaction time and ≤ 4 keystrokes after opening for a preregistered short alias fixture, while exposing capability and effect before invocation. |
+| `GUI-UX-004` | Command-bar discovery finds a registered read/edit/job operation in p95 ≤ 2 seconds interaction time and ≤ 4 keystrokes after focusing search for a preregistered short alias fixture, while exposing capability and effect before invocation. |
 | `GUI-UX-005` | Keyboard-only and screen-reader semantic flows complete open → select → inspect → review → cancel in at least 29 of 30 runs with no focus trap; every canvas-only action has a semantic equivalent. |
 | `GUI-UX-006` | Reduced-distraction mode removes declared nonessential surfaces and motion while preserving 100% of required focus, revision, error, progress, and confirmation signals in an accessibility snapshot. |
 | `GUI-UX-007` | Copy onboarding/brief emits exactly the previewed text and explicitly selected context, no secrets or hidden transcript; zero automatic process launches, connection changes or engine mutations in fixture runs. Agent transactions are separately authenticated and reflected without a GUI gate. |

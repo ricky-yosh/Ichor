@@ -4,10 +4,10 @@
 
 ## Design intent
 
-The initial workspace contains a blank canvas, a quiet command affordance, connection status, and copyable onboarding prompts. No permanent crowded toolbar, hierarchy, inspector, console or asset browser occupies the canvas. A person can follow an agent moving a character even with the scene closed.
+The initial workspace contains a blank canvas, a visible command search at the top, connection status, and copyable onboarding prompts. No permanent crowded toolbar, hierarchy, inspector, console or asset browser occupies the canvas. A person can follow an agent moving a character even with the scene closed.
 The [accepted edit rule](canvas-events.md#showing-an-accepted-edit) puts the
-comparison in the viewport or coordinate field when visible and at the edge
-when the person is working elsewhere. Builds and tests can surface their own
+emphasis on the visible object or field. For an offscreen edit it uses a
+quiet cue in the command bar and leaves closed panels closed. Builds and tests can surface their own
 status cards.
 
 The command bar reaches every tool. Follow can be scoped to a session or
@@ -46,7 +46,7 @@ Do not drive the canvas from every RPC or simulation tick. Presentation reacts t
 
 ## Command bar
 
-The command bar opens on a visible affordance and a configurable keyboard shortcut; neither keyboard-only nor mouse-only access is required. It lists all **available** editor tools registered for the current target/profile, including plugin-provided tools, and displays optional unavailable tools with an authorized reason when useful without leaking hidden operations. Discover the tool's operation/schema/effects from the same catalog as the CLI, plus GUI-local panel descriptors; do not invent a second game API.
+Click the visible top search or focus it with the configurable shortcut. Both pointer and keyboard paths reach the same results. It lists all **available** editor tools registered for the current target/profile, including plugin-provided tools, and displays optional unavailable tools with an authorized reason when useful without leaking hidden operations. Discover the tool's operation/schema/effects from the same catalog as the CLI, plus GUI-local panel descriptors; do not invent a second game API.
 
 | Search result | Default action |
 | --- | --- |
@@ -58,7 +58,7 @@ The command bar opens on a visible affordance and a configurable keyboard shortc
 
 Search ranks exact tool name/alias, category and project context, then recent usage; no agent transcript required. Results explain disabled states and keyboard navigation. Enter on a search hit opens/focuses a tool or prepares a typed operation; it must not implicitly perform an irreversible or rule-bypassing action. Explicit submit is a separate user action. All invoked engine mutations carry the canonical revision/observation/idempotency rules and return actionable conflict or validation results.
 
-The command bar includes “Copy agent onboarding”, “Pause following”, “Resume following”, “Show activity”, “Restore personal layout”, “New panel window” and “Reduce motion”; names illustrative. Every contextual panel has a stable tool identity and can be opened manually regardless of whether it currently appears.
+The command bar includes “Copy agent onboarding”, “Pause following”, “Resume following”, “Agent Activity”, “Restore personal layout”, “New panel window” and “Reduce motion”; names illustrative. Every contextual panel has a stable tool identity and can be opened manually regardless of whether it currently appears.
 
 ## Editing together
 
@@ -80,7 +80,7 @@ Undo in a panel means an eligible compensating transaction scoped to project/ses
 ## Integrated review traces
 
 1. **First launch:** no project panels open; copy onboarding prompt for external agent; verify no secret/token in clipboard. Manually open a tool via command bar. No embedded chat is required.
-2. **Agent creates a 2D scene:** subscribe to accepted transactions, observe a move with the scene closed, then explicitly open the viewport and inspector and compare local feedback on the next move. GUI and CLI reach the same authorized projection.
+2. **Agent creates a 2D scene:** use the [Agent Activity walkthrough](canvas-experience.md#agent-activity), observe the command-bar cue with the scene closed, then explicitly show the move in the scene and compare local feedback on the next move. GUI and CLI reach the same authorized projection.
 3. **Human takes over:** pin inspector, edit field using current revision and observation, show pending/accepted/conflict. A racing agent edit does not overwrite the human's uncommitted input; user can refresh/retry or discard, and undo emits a compensating transaction.
 4. **Agent tests/exports:** current preview becomes stale after another edit; diagnostic/build card links to exact source tuple and artifacts. Failed/cancelled jobs never masquerade as successful output. A human selects recent activity to inspect historical results without editing or resetting state.
 5. **Multi-window:** pin and dock two views, duplicate one with independent camera, detach a preview to another monitor, disconnect monitor and restore accessible placement. Transient agent panels never overwrite saved personal geometry. Quiet mode suppresses auto-reveal while preserving activity and manual tools.
@@ -89,7 +89,7 @@ Undo in a panel means an eligible compensating transaction scoped to project/ses
 
 | ID | Acceptance (proposed) |
 | --- | --- |
-| GUI-CMD-001 | For each available registered tool in a versioned fixture catalog, find it by canonical name and declared alias using the command bar, open the correct panel/action form with the same capability scope. Missing or unauthorized commands are not actionable; no panel is required to be permanently visible. |
+| GUI-CMD-001 | For each available registered tool in a versioned fixture catalog, find it by canonical name and declared alias using the command bar, open the correct panel/action form with the same capability scope. Missing or unauthorized commands are not actionable; no panel is required to be permanently visible. Run the [Agent Activity search and reuse case](canvas-contract-map.md#character-comparison-fixture). |
 | GUI-CMD-002 | Search/keyboard selection alone cannot trigger an engine mutation. Submit a typed action, inject stale project revision or world observation, and verify the same canonical SES conflict/no-change oracle as CLI; after authorized refresh and explicit resubmit both views converge. |
 | GUI-CMD-003 | A plugin catalog change updates discoverable entries without silently closing a user-pinned panel or invoking a removed tool; unavailable stale panel reports reason and offers manual recovery. Reuse SES-CATALOG-013 and AG-DISC-003. |
 
