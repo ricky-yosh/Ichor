@@ -170,6 +170,8 @@ Blood gates include reflection/type metadata, generated schemas, stable serializ
 
 ## Verification plan
 
+The planned [Tear scene-edit pilot](tear-scene-edits.md) generates authoring sequences against the real headless backend. Its replay token reproduces test actions. Engine replay owns simulation inputs and ticks.
+
 Start with a small corpus: scripted input, one fixed-step physics fixture, one checkpoint/restore case, one debug-override rejection case, and one offscreen image. Run each in same-process and fresh-process modes, then add a second target only when the runtime can reproduce the manifest. Use the physics [fixture specifications](../../research/physics/evaluation/fixtures.md) and [benchmark reporting protocol](../../research/physics/evaluation/benchmark.md) for backend-neutral cases. Publish raw artifacts and gaps; do not select a backend or claim cross-platform determinism from a single passing scene.
 
 Expand that corpus with timestamp-boundary and late-input cases; duplicate-
