@@ -191,6 +191,8 @@ it never decrements an authoring revision or rewrites the original batch.
 
 ## Authoring-specific contracts
 
+The planned [Tear pilot](tear-scene-edits.md) checks plan purity, stale writes and batch failure through the normal CLI.
+
 These are the only new contract IDs on this page. Existing SES/ECS/CONTENT/
 EXPORT IDs remain the canonical owners of shared behavior.
 

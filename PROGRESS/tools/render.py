@@ -79,7 +79,13 @@ lines = ["# Capability and readiness matrix", "",
          f"**{len(owners)} proposed checks, {len(rows)-len(owners)} uncontracted scope candidates, 0 verified.**",
          "", "Groups are non-counting rollups. Scope candidates are not approved requirements or passing checks.", ""]
 for group in groups.values():
-    lines.extend([f"## {group['id']} — {group['name']}", "",
+    lines.extend([f"## {group['id']} — {group['name']}", ""])
+    if pilot := group.get("pilot"):
+        assert (root / pilot["source"]).is_file()
+        assert pilot["status"] == "planned"
+        lines.extend([f"[{pilot['name']}](../{pilot['source']}) · {pilot['status']} "
+                      f"· execution blocked by {pilot['blocked_by']}.", ""])
+    lines.extend([
                   "| Leaf | Owner / design source | Milestone | State |",
                   "| --- | --- | --- | --- |"])
     for row in rows:

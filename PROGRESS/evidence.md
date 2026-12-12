@@ -81,6 +81,8 @@ vertical slice may pass while the full general-purpose claim remains
 
 ## Evidence record
 
+For the planned [Tear pilot](../docs/architecture/tooling/tear-scene-edits.md), retain minimized actions, the model replay token and pinned tool versions with the failure record.
+
 Automation should emit one immutable JSON record per contract/fixture/profile attempt (a runner may emit several records sharing a run ID) and a summary linking them. A fixture manifest must first name the exact contract IDs, definition digests, profile ID/revision and required/optional/excluded lanes, initial/expected state and assertions, dependencies, inputs, runner command and expected artifacts. A release/milestone gate manifest locks its complete required fixture set before execution; do not derive required coverage from which runs happen to exist. No actual fixture manifest is registered here. The following is the minimum shape; additional
 tool-specific fields are permitted under `metrics` and `artifacts`.
 
