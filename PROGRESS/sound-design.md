@@ -51,9 +51,12 @@ local transport and applicable device lifecycle, B-08 timing and numeric
 comparison. Require B-03 for foreign codecs, callbacks or DSP and B-06 for
 module registration or reload claims. No native binding is assumed.
 
-After the [scene-edit pilot](../docs/architecture/tooling/tear-scene-edits.md)
-qualifies the real CLI harness, consider separate model tests for rejected cue
-batches and stale edits under the [evidence rules](evidence.md#evidence-record).
-Use offline audio and device fixtures for listening and signal checks.
+The [scene-edit pilot](../docs/architecture/tooling/tear-scene-edits.md)
+does not cover sound. Rejected cue batches and stale edits are candidates
+for a separate model. Once the harness is verified, follow the
+[Tear policy](../AGENTS.md#model-based-testing) for changes to any covered
+workflow. Run its relevant tests and retain the
+[regression evidence](evidence.md#evidence-record) for failures.
+Use offline audio and device fixtures for signal and listening checks.
 
 [Next · Register exact fixtures and artifacts](evidence.md)
