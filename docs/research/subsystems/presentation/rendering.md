@@ -4,6 +4,8 @@
 
 > This is a capability and boundary map. No graphics backend or pipeline is selected.
 
+Next, compare [native 2D lighting, optional 3D passes and progressive preview](lighting.md).
+
 ## Capability map
 
 The renderer should support 2D sprites/tilemaps and vector primitives; 3D meshes, materials, cameras, lighting, shadows, and environment; text and UI compositing; render-to-texture and post-processing; multi-camera/layer ordering; resize, DPI and color-space handling; resource streaming; and debug visualization. A renderer should expose a coherent view of both 2D and 3D rather than treating one as a separate product.

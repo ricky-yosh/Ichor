@@ -4,13 +4,21 @@ Ichor needs one 2D/3D presentation system for sprites, tilemaps, vector primitiv
 
 The architectural direction is a render-world snapshot plus a render graph: gameplay state is extracted at defined synchronization points; graph passes declare resource reads/writes and dependencies; renderer-owned caches manage GPU resources. Projects need established pipeline choices and supported customization seams for shaders and passes. The editor and agents should inspect graph structure, renderer capabilities, shader diagnostics, captures, and timings through typed APIs, with GPU submission and resource lifetimes internal to the runtime.
 
-Presentation has four explicit modes: `none` (no graph compilation or GPU/window
-requirement), `null` (graph and capability validation without GPU execution),
-`offscreen` (GPU execution and capture without a visible window), and `windowed`
-(presentation to a platform surface). A mode declares which diagnostics remain
+## Presentation modes
+
+Use `none` for no graph compilation or GPU/window requirement, `null` for
+graph and capability validation without GPU execution, `offscreen` for
+rendering and capture without a visible window, and `windowed` for a
+platform surface. An offscreen profile needs a working GPU or an explicitly
+qualified software renderer. Record the actual adapter for the capture.
+A mode declares which diagnostics remain
 available; in particular, `none` still exposes configuration and capability
 status, while `null` also exposes graph and shader-variant diagnostics. A
 simulation-only run must select `none` or `null` rather than relying on an
 ambiguous meaning of “headless.”
+
+Compare [lighting experiments](../../research/subsystems/presentation/lighting.md)
+against a pinned capture profile. A progressive preview, a gameplay frame
+and an offline reference have different cost and quality goals.
 
 Backend, graph library, shader toolchain, and pipeline defaults remain undecided until targets and Blood's native interop/toolchain capabilities are known. See [rendering research](../../research/subsystems/presentation/rendering.md) for options, prior art, dependencies, and open questions.

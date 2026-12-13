@@ -8,7 +8,8 @@
 | --- | --- |
 | Which rigid-body backends fit game features and target devices? | [Box3D versus Jolt](rigid/box3d.md) · [Jolt and Rapier](rigid/jolt-rapier.md) · [PhysX and Bullet](rigid/physx-bullet.md) · [Havok and Box2D](rigid/havok-box2d.md) |
 | Can a GPU or multiphysics system handle the workload end to end? | [Newton, Warp, and MuJoCo paths](multiphysics/gpu-solvers.md) · [Coupling and classical alternatives](multiphysics/coupling.md) |
-| What does the learned component actually predict? | [Original NeDO and WrongNebula tinyNeDO](neural/nedo.md) · [NeRD and other methods](neural/other-methods.md) |
+| What does the learned component actually predict? | [NeDO, tinyNeDO and experimental Newton integration](neural/nedo.md) · [NeRD and other methods](neural/other-methods.md) |
+| Which stage could change independently? | [Rigid constraints, character movement and a cosmetic cape](evaluation/stages.md) |
 | What evidence would justify a choice? | [Independent review](evaluation/review.md) · [Standalone benchmark](evaluation/benchmark.md) · [Blood and agent tooling](evaluation/blood-and-tooling.md) |
 
 All configurations use the [agreed backend boundary](../../decisions-made/physics-backends.md).

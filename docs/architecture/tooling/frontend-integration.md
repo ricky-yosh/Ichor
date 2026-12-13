@@ -128,9 +128,8 @@ declares that capability. Remote mode may show a streamed frame or a backend
 offscreen capture artifact, but must label transport latency, source
 provenance, stale status, and unsupported controls. A remote frontend cannot pretend that local pointer coordinates or frame timing are authoritative simulation input; input goes through the declared input/UI service and assigned-frame policy. Host-local editor camera navigation sends view parameters through a qualified presentation channel, not gameplay actions; an authored or in-game camera change is a normal typed engine mutation.
 
-`none`, `null`, `offscreen`, and `windowed` presentation modes remain distinct.
-Headless simulation does not require a native window or GPU; offscreen visual
-verification may require a renderer but no interactive window. Existing
+Use the declared [presentation mode](../presentation/rendering.md#presentation-modes).
+Simulation-only evidence cannot qualify an offscreen capture. Existing
 `RENDER-SNAP-*`, `RENDER-LIFETIME-001`, `RENDER-COORD-001`,
 `RENDER-HEADLESS-001`, and `VER-VIS-*` are the owner contracts.
 

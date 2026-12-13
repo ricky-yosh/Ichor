@@ -24,7 +24,11 @@ Prefer a build-time declared capability profile plus actual runtime capability n
 | Q3 engine contract | Required adapter contracts, 2D/3D fixtures, headless command path, content import/cook/load, device loss and shutdown |
 | Q4 product | Representative hardware performance budgets, install/update/uninstall, suspend/resume where applicable, release packaging, supported driver/OS matrix and documented limitations |
 
-Keep results scoped to a profile revision, toolchain and adapter versions, device/driver, build flags and fixture revision. A headless server profile needn't provide a presentation device; a rendered offscreen test profile needs a working GPU or explicitly qualified software adapter. Required missing capabilities fail before gameplay; optional fallbacks must be declared and observable.
+Scope results to the profile revision, toolchain and adapter versions,
+device/driver, build flags and fixture revision. Declare the
+[presentation mode](../presentation/rendering.md#presentation-modes).
+Reject missing required capabilities before gameplay. Declare and report
+any optional fallback.
 
 Use [run outcomes](../../../PROGRESS/evidence.md#what-a-status-means) for
 individual checks. A target is `qualified` only after all required gates

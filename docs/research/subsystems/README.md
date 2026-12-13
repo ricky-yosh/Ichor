@@ -6,7 +6,7 @@ Start with the row that owns your question. Each note compares approaches, links
 | --- | --- | --- |
 | Core | [World, ECS, and identity](core/world-identity.md) · [Scheduler and concurrency](core/scheduler.md) · [Scripting and extensions](core/extensions.md) | Who owns data, who can change it, and when? |
 | Content | [Content map](content/README.md) · [Serialization](content/serialization.md) · [Asset pipeline](content/assets.md) | Which identities and schemas survive a build or format change? |
-| Presentation | [Rendering](presentation/rendering.md) · [Anti-aliasing](presentation/anti-aliasing.md) · [Animation](presentation/animation.md) · [UI](presentation/ui.md) | Which data and clocks does each stage need to produce a frame? |
+| Presentation | [Rendering](presentation/rendering.md) · [Lighting experiments](presentation/lighting.md) · [Anti-aliasing](presentation/anti-aliasing.md) · [Animation](presentation/animation.md) · [UI](presentation/ui.md) | Which data and clocks does each stage need to produce a frame? |
 | Devices | [Input](devices/input.md) · [Audio](devices/audio.md) | How do device events and real-time callbacks cross simulation boundaries? |
 | Simulation | [Physics](simulation/physics.md) · [Networking](simulation/networking.md) | Which state can be captured, replayed, or reconciled? |
 | Delivery | [Platforms](delivery/platforms.md) · [Distribution](delivery/distribution.md) | What can a target run, and what evidence qualifies its build? |

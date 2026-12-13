@@ -22,10 +22,28 @@ This makes NeDO materially different from a one-shot learned motion predictor: a
 
 WrongNebula's tinyNeDO is a very recent independent implementation/port. Its public README describes a smaller multilevel/V-cycle variant, 100% GPU WebGPU implementation, a Three.js adapter, and native Metal, CUDA, Vulkan, Unity, Godot, Unreal, and Slang targets. It advertises cloth, rods, tetrahedral soft bodies, ABD rigid objects, Planar-DAT contact, and GPU-to-GPU two-way coupling. Treat these as project claims and prototype evidence, not independent validation or parity with the original paper. [Repository and license](https://github.com/wrong-nebula/tinyNeDO)
 
-- **Apple portability:** repo-published native Metal numbers cover Apple M1; its listed end-to-end workload is cloth with hinges, wind, a sphere and capsule, 2 substeps × 8 solver iterations. It reports 4.97 ms for 1,089 vertices, 7.98 ms for 4,096, 33.31 ms for 16,384, and 144.74 ms for 65,536. This is encouraging evidence that a Metal-specific GPU port is possible on Apple Silicon. It is not evidence that the original NeDO PyTorch/CUDA implementation runs on macOS, nor that browser WebGPU performance is equal to native Metal. [Raw M1 measurements](https://raw.githubusercontent.com/wrong-nebula/tinyNeDO/main/native/metal/metal_benchmark.json) · [tinyNeDO backend table](https://github.com/wrong-nebula/tinyNeDO#benchmarks)
+- **Apple M1, upstream measurements.** For 1,089 vertices the [Metal benchmark](https://github.com/wrong-nebula/tinyNeDO/blob/f75915d/native/metal/metal_benchmark.json) shows one forward pass improving from 0.251 to 0.232 ms with matrix instructions while the physics step worsens from 4.97 to 5.66 ms. At 4,096 vertices the step improves from 9.03 to 7.98 ms. The [workload](https://github.com/wrong-nebula/tinyNeDO/blob/f75915d/README.md) uses two substeps of eight iterations with cloth, wind, hinges, sphere and capsule. These timings exclude a complete Ichor frame.
+- **Coverage.** The [conformance suite](https://github.com/wrong-nebula/tinyNeDO/blob/f75915d/conformance/README.md) permits native Metal and CUDA variants without self-contact to skip affected trajectories. WebGPU over Metal is a distinct path. Kernel parity and repeated runs on one device cannot establish cross-device replay.
 - **Other reported measurements:** README benchmark tables report CUDA T4, Vulkan Xe2/RTX 4090, GPU numerical parity against a PyTorch FP32 reference, and browser scenes. E.g. the native M1 16K-vertex workload is 33.31 ms, while CUDA T4 is 8.68 ms under the listed workload. The repo itself notes version/precision-specific parity numbers; these are not accuracy or physical validation metrics. Its page claims 59.9–60 FPS for numerous small showcase scenes, but scene sizes range from hundreds to a few thousand vertices. These figures cannot be compared directly with original NeDO's 45K-triangle cloth experiment without matching setup and quality criteria. [tinyNeDO benchmarks and scene table](https://github.com/wrong-nebula/tinyNeDO#benchmarks)
-- **Coupling evidence:** README exposes a two-way rigid/deformable showcase and says GPU reactions avoid readback. This is a meaningful demo target for later validation. The primary material reviewed here does not provide an independently reviewed benchmark or error/stability analysis for momentum conservation, contact impulses, arbitrary rigid-body stacks, or sustained two-way coupling. Do not treat “zero-readback” as equivalent to correct or stable coupling.
+- **Coupling evidence.** The [WebGPU coupling shader](https://github.com/wrong-nebula/tinyNeDO/blob/f75915d/shaders/rigid_couple.wgsl#L77-L161) evaluates sphere and oriented-box distances per vertex and accumulates clamped reaction forces and torques. This demonstrates a two-way path. Avoiding readback does not establish momentum conservation, stack stability or general shape support.
 - **Maturity / reproducibility:** repo was created Dec 7, 2026; source, tests, conformance assets and an Apache-2.0 license are present, but it has no tagged releases. An issue reports the web-only demo working on one Android 11 / Mali-G76 device only after enabling experimental GPU flags in Cromite. That is useful evidence of a possible browser path, not a supported mobile matrix. [issue #1](https://github.com/wrong-nebula/tinyNeDO/issues/1) · [repo](https://github.com/wrong-nebula/tinyNeDO)
+
+## Experimental Newton integration
+
+At review, [Newton-Neural PR #8](https://github.com/newton-physics/newton-neural/pull/8)
+was open. Its [SolverNeDO](https://github.com/AnkaChan/newton-neural/blob/64911417bcb9b3fcd5105087c52ba47da4ac3733/newton_neural/_src/solvers/solver_nedo.py)
+inherits VBD step setup, detection, truncation and finalization. Learned rigid
+and particle updates replace the per-color block solve. With an external
+rigid solver, that solver advances bodies. Tendons are unsupported.
+
+[Examples](https://github.com/AnkaChan/newton-neural/tree/64911417bcb9b3fcd5105087c52ba47da4ac3733/newton_neural/examples)
+include joint chains, cloth on free boxes and a gripper lifting a soft cube.
+[Tests](https://github.com/AnkaChan/newton-neural/blob/64911417bcb9b3fcd5105087c52ba47da4ac3733/newton_neural/tests/test_nedo.py)
+exercise self-contact and joint behavior. This is source evidence only.
+Ichor has no reproduced coupling or replay results. [Warp's macOS wheels](https://github.com/NVIDIA/warp#installing)
+provide CPU execution without Metal acceleration.
+
+Next, isolate [cosmetic cloth and free two-way contact](../evaluation/stages.md#one-way-cosmetic-cape).
 
 ## What this means for Ichor
 
