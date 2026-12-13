@@ -2,53 +2,21 @@
 import collections
 import hashlib
 import json
-import re
+import sys
 from pathlib import Path
+
+from contract_definitions import INDEXES, parse_definitions
 
 if not __debug__:
     raise SystemExit("Run without Python optimization; validation is mandatory.")
 
 root = Path(__file__).resolve().parents[2]
 data = json.loads((root / "PROGRESS/capabilities.json").read_text(encoding="utf-8"))
-definitions = collections.defaultdict(list)
-indexes = {"docs/architecture/contract-audit.md", "docs/architecture/audit-verdict.md",
-           "docs/architecture/decision-queue.md", "docs/architecture/tooling/agent-contract-map.md",
-           "docs/architecture/tooling/canvas-contract-map.md", "docs/architecture/end-to-end-audit.md"}
-pattern = r"(?:\|\s*|-\s+)`?((?:E2E|[A-Z]+)(?:-[A-Z]+)*-\d+)\b"
-for path in sorted((root / "docs/architecture").rglob("*.md")):
-    relative = path.relative_to(root).as_posix()
-    if relative in indexes:
-        continue
-    source_lines = path.read_text(encoding="utf-8").splitlines()
-    for index, line in enumerate(source_lines):
-        match = re.match(pattern, line)
-        if relative == "docs/architecture/service-contracts.md" and not match:
-            match = re.match(r"^\|[^|]+\|\s*`(SVC-[A-Z]+-\d+)`:", line)
-        if match and not match[1].startswith("B-"):
-            # Bullet definitions may span indented paragraphs. Table rows
-            # are single-line definitions in the canonical Markdown format.
-            definition = [line]
-            if line.startswith("-"):
-                end = index + 1
-                while end < len(source_lines):
-                    continuation = source_lines[end]
-                    if continuation.startswith(("  ", "\t")):
-                        definition.append(continuation)
-                    elif not continuation.strip():
-                        # A blank line belongs to the item only if followed
-                        # by another indented continuation.
-                        next_content = end + 1
-                        while next_content < len(source_lines) and not source_lines[next_content].strip():
-                            next_content += 1
-                        if next_content == len(source_lines) or not source_lines[next_content].startswith(("  ", "\t")):
-                            break
-                        definition.extend(source_lines[end:next_content])
-                        end = next_content
-                        continue
-                    else:
-                        break
-                    end += 1
-            definitions[match[1]].append((relative, "\n".join(definition)))
+definitions = parse_definitions(
+    (path.relative_to(root).as_posix(), path.read_text(encoding="utf-8"))
+    for path in (root / "docs/architecture").rglob("*.md")
+    if path.relative_to(root).as_posix() not in INDEXES
+)
 assert all(len(items) == 1 for items in definitions.values())
 groups = {g["id"]: g for g in data["groups"]}
 assert len(groups) == len(data["groups"])
@@ -104,7 +72,6 @@ for group in groups.values():
     lines.append("")
 out = "\n".join(lines)
 target = root / "PROGRESS/matrix.md"
-import sys
 # Gate routing and conditional dependency consistency (not readiness).
 gates = json.loads((root / "PROGRESS/gates.json").read_text(encoding="utf-8"))
 # Check every gate category before collapsing entries into a dictionary
