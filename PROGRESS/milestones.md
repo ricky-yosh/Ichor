@@ -20,6 +20,11 @@ The machine-readable gates.json is the authored graph; the table summarizes the 
 
 Dependency edges are specified in gates.json (probe and approval gates are external prerequisites). M0 to M8 is acyclic; M6's dependency on M5 is **simulation-only evidence**, so visual verification cannot form a cycle. M7 consumes prior package/contract results or reruns them with the same owner/oracle, not a second independent test family.
 
+Review [save and update policy](../docs/architecture/game-development-workflows.md#product-capabilities-surfaced-by-the-traces)
+when designing schemas at M4 and before testing supported updates at M7.
+M8 compares the recovered gameplay state. A package or install pass alone
+cannot qualify save compatibility.
+
 Use the [control fixtures by profile](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile)
 for M3 headless work, M4 publication and M6 GUI convergence.
 

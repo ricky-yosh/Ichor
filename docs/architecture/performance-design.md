@@ -18,7 +18,12 @@ Prefer traceable aggregate metrics and opt-in detailed captures over continuous 
 
 ## Reference budget worksheet
 
-Every target profile sets a fixed simulation rate, presentation goal, memory ceiling, content/scene scale and quality tier. For illustration only, 60 Hz presentation has 16.67 ms per frame, and 60 simulation ticks/s has 16.67 ms per tick. They are different deadlines: concurrent CPU/GPU stages and multiple catch-up ticks cannot be represented by summing all timings. A throughput target is not a latency guarantee.
+Pin the simulation clock, memory ceiling and workload for each profile.
+Set presentation goals and quality tiers where rendering is required.
+A simulation-only profile records the headless measurements below and
+excludes display metrics explicitly. For example, a 60 Hz frame and a
+60 ticks/s simulation each have 16.67 ms deadlines. Measure each separately
+because concurrent CPU/GPU work and catch-up ticks can overlap.
 
 | Budget | Report | Fixture |
 | --- | --- | --- |

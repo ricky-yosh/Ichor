@@ -1,20 +1,14 @@
 # Game development workflows
 
-This is a complete reference workflow for building two representative games with
-Ichor: a 2D room-based roguelike and a 3D third-person action game. It is a
-workflow description, not an implementation plan or a claim that the contracts
-already run. Both games use the same engine services, project/session model,
+These workflows use the [two reference genres](../decisions-made/game-targets.md)
+to review the proposed engine. Both games use the same engine services, project/session model,
 headless runner, GUI, and export path; they differ in content, camera,
 presentation, and fixture scale.
 
-The incoming audited contract inventory plans **205 baseline checks**: 144 audited engine
-checks, 23 agent-interface checks (167 before GUI), and 38 GUI checks.
-The final integration pass adds 18 narrowly scoped cross-owner checks for 223 planned checks in total; see the [end-to-end audit](end-to-end-audit.md). The families and ranges named below are references to the canonical source tables,
-not a reduced acceptance list. A workflow is qualified only when every
-applicable required check in those tables has a registered fixture and result;
-the examples here are representative validation slices, not a scope cutoff.
-All checks are currently specified/unimplemented unless their source says
-otherwise; design review is not execution evidence.
+The [end-to-end audit](end-to-end-audit.md) records the historical baseline.
+Use the [generated matrix](../../PROGRESS/matrix.md) for current owners.
+Qualify each workflow only against registered, passing fixtures for all
+required checks in its profile.
 
 ## Shared lifecycle: empty project to playable prototype
 
@@ -160,18 +154,17 @@ and budgets; Blood ABI/compiler and build backend; identity and collaboration
 policy; scheduler phase topology and native trust/unload; physics units and
 adapter tolerances; renderer/shader/backend selection; save/replay/content
 compatibility windows; signing, remote-content trust, patching, and retention.
-Run the Blood probes `B-01–08` before treating any implementation or target
-claim as supported. Register fixture manifests, thresholds, capabilities,
-inputs, and artifact-retention rules before execution. A required missing
-capability, baseline, threshold, or input is `incomplete` (or the declared
-negative-test rejection), never an implicit pass. See the [audit verdict](audit-verdict.md),
-[contract inventory](contract-audit.md), [agent contract map](tooling/agent-contract-map.md),
-and [canvas contract map](tooling/canvas-contract-map.md) for the complete
-205-ID trace and canonical ownership.
+Use the [milestone graph](../../PROGRESS/milestones.md) and
+[qualification ladder](delivery/qualification-design.md#qualification-ladder)
+to identify required Blood probes for each claim. Register thresholds, inputs,
+capabilities and artifact retention before execution. Apply the
+[evidence rules](../../PROGRESS/evidence.md) to missing and unsupported cases.
 
 ## Representative profile fixtures (proposed registrations)
 
-These are fixture specifications to preregister after engine contracts and Blood evidence exist, not additional IDs or an approved feature cut. Each fixture must freeze actual source/content hashes, target mode, deterministic seed/clock, tolerances, capability list, package/profile and expected events before execution.
+Draft the scenarios at M0. Before execution, register actual source/content
+hashes, target mode, seed and clock policy, tolerances, capabilities, package,
+profile and expected events. The fixture names add no contract IDs.
 
 | Fixture ID | Required observable trace |
 | --- | --- |
@@ -189,6 +182,13 @@ The examples intentionally exercise more than a renderer and ECS. Some game-faci
 
 | ID | New cross-release integration assertion |
 | --- | --- |
-| E2E-PROD-001 | In each declared reference release profile, create a save in version A, preserve it through install/update to B, load via the declared supported migration and compare expected progression/persistent references; inject a failed migration/interrupted update and verify original save and last-good installation remain recoverable. Missing profile or declared support is incomplete, or explicitly unsupported without claiming compatibility. Reuse CONTENT-011/015/021, QUAL-09 and VER-REPLAY-002 for their distinct semantic oracles; do not compare live handles or silently rewrite exact replay. |
+| E2E-PROD-001 | Pin the supported A→B versions, progression values, persistent references and original save hash for each reference release profile. Update to B and check the migrated game values against the fixture. Separately interrupt the update and fail the migration. In each case recover the original save by hash and the last-good installation under the declared recovery policy. A missing policy or untested migration cannot qualify compatibility. |
+
+Keep the evidence separate. [CONTENT-011/015/021](delivery/content-design.md#agent-test-ids)
+cover schema and product handling. [QUAL-09](delivery/qualification-design.md#future-contract-tests)
+checks the installation lifecycle. [VER-REPLAY-002](tooling/verification-design.md#testable-contract-ids)
+checks checkpoint compatibility. None establishes game progression after
+migration. Compare persistent references without relying on live handles
+or rewriting a pinned replay.
 
 For commercial release review, separately define package licensing/notices, signing entitlements and update trust, user-data retention, localization/accessibility expectations, crash-report opt-in and diagnostic symbol retention. These are product requirements/qualification evidence, not a mandate for one storefront or online service.

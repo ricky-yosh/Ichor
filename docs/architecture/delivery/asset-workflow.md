@@ -1,9 +1,9 @@
 # End-to-end asset workflow audit
 
 **Status: review input, not an implementation plan.** This document audits the
-asset path against the existing contract inventory (the inventory currently
-describes the 205 baseline contracts across runtime, tooling, content, export, service, and
-qualification surfaces). It does not replace the semantic owners in
+asset path against the [205-check historical baseline](../end-to-end-audit.md).
+The [current inventory](../../../PROGRESS/matrix.md) includes both
+end-to-end asset checks. It preserves the semantic owners in
 [`content-design.md`](content-design.md), [`distribution.md`](distribution.md),
 or the contract-audit fixture rules.
 
@@ -35,7 +35,7 @@ that the current source snapshot is exportable.
 | Dependency discovery and invalidation | `CONTENT-002/005/019/023`, `CONTENT-014` | Strong coverage. The important negative is scan failure before cache lookup: no cache hit, publication, or current export. `CONTENT-023` is the owner. |
 | Last-good, generations, hot reload and stale handles | `CONTENT-009/010/016–018/020`, `EXE-BARRIER-001`, `RENDER-LIFETIME-001` | Covered with explicit safe point and lease semantics. Resource retirement (GPU/audio) remains adapter evidence, not an importer-only assertion. |
 | Schema/migration and cooked compatibility | `CONTENT-011/015/021`, runtime serialization contracts | Covered for transactional migration and rejection. The workflow still needs a package cold-load fixture that exercises a migrated product, not only a document/product in isolation. |
-| Deterministic derived data and package closure | `CONTENT-006/022`, `EXPORT-001–005`, `QUAL-08/09` | Covered. Normalize timestamps/order/archives before comparison and record permitted nondeterminism; byte equality alone is not a portable claim. |
+| Deterministic derived data and package closure | `CONTENT-006/022`, `EXPORT-001–005`, `QUAL-08/09` | Normalize only fields permitted by the pinned profile. Separate [package closure](distribution.md#export-contracts) from the installed-file check at qualification. |
 | Concurrent edit/reimport/export | `CONTENT-020/023`, `EXPORT-006`, `SES-PREVIEW-020` | Covered as separate tests. No single fixture currently proves that a source change during import and packaging cannot produce mixed-generation bytes. |
 | Runtime package loading and capability absence | `CONTENT-007`, `QUAL-04`, `EXE-BACKEND-001`, `VER-RUN-003` | Covered at the contract level. The package test must verify all selected entries and transitive dependencies, not merely that the executable starts. |
 | CLI/RPC/GUI authority and job recovery | `AG-JOB-001`, `SES-RETRY-006`, `EXE-OBS-001`, `VER-ART-001/002` | Covered. Import, build, and export should report one job/artifact identity and distinguish accepted, committed, stale, failed, and incomplete outcomes. |
@@ -65,7 +65,8 @@ the table above and must fail if any required prerequisite is incomplete.
   result records the input tuple, generation, manifest closure, product hashes,
   runtime resolution, and retrievable artifact bundle. Reuse
   `CONTENT-001–004/006/007/019/022`, `EXPORT-001–003`, `QUAL-04`, and
-  `VER-ART-001/002`.
+  `VER-ART-001/002`. Include the paired inputs below and prove the exported
+  generated product came from the adopted digest with required notices.
 
 - `E2E-ASSET-002` — Start the same pinned export while changing/reimporting the
   source, then inject a dependency-scan failure, importer failure, cancellation,
@@ -74,7 +75,9 @@ the table above and must fail if any required prerequisite is incomplete.
   after commit, recovery identifies the committed artifact. A current-only job
   rejects stale input; an explicitly pinned historical job completes with a
   stale marker and remains entirely on `G1`. Reuse `CONTENT-016/020/023`,
-  `EXPORT-002/005/006`, `SES-RETRY-006`, and `AG-JOB-001`.
+  `EXPORT-002/005/006`, `SES-RETRY-006`, and `AG-JOB-001`. For the paired
+  inputs below, try a corrupt generated candidate and one lacking required
+  rights. Neither may replace the adopted source or last-good publication.
 
 For either workflow, the fixture must also exercise at least one generated
 source (external tool, AI-assisted output, or deterministic procedural output)
