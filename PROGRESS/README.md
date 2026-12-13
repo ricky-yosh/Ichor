@@ -47,3 +47,39 @@ python PROGRESS/tools/render.py --check
 ```
 
 The documentation-only renderer does not execute engine tests. The second command fails on matrix drift. Review parser conventions and inventory changes together; no runtime evidence is created.
+
+## Inspect canonical contract changes in pull requests
+
+The **Ichor contract projection** GitHub Actions report compares the pull
+request's merge base with its head. It lists added, modified and removed
+canonical contract IDs in the job summary and saves the full comparison, with
+both definition texts, as the `ichor-canonical-contracts` artifact. Download and
+unzip it, then open `canonical-contracts.html` in your browser. The self-contained
+page does not require a server; `canonical-contracts.json` is available for tools.
+The matrix hash can tell you that a definition changed; this report shows which
+one changed, even when the visible matrix row has not moved. It uses the same
+parser as the matrix generator. It does not interpret surrounding prose, decide
+readiness, or validate that the engine satisfies the contract.
+
+CI runs the Projections 0.5.0 CLI with the **base branch revision's** definition
+for both snapshots, a read-only token and no persisted credentials. It reads
+Markdown from the compared revisions without running their scripts. The report
+starts after the workflow and extractor reach the target branch. It is not a
+required merge check and does not post a PR comment.
+
+To try the local historical control with [Projections 0.5.0](https://github.com/githubnext/projections/releases/tag/v0.5.0)
+installed, run the following from a checkout containing the reviewed projection
+definition. The `--trust` flag permits that local extractor to run; inspect the
+definition and its source before using it.
+
+```sh
+output="$(mktemp -d)"
+projections compare 215bc6e4a72f9cfc54c3cb701f9b28e0a725408e..8d18e89130371e911f9b38a96a3c59a4c6b91d4b \
+  -p canonical-contracts --definition-revision working-tree --trust \
+  --html "$output/canonical-contracts.html" --json \
+  > "$output/canonical-contracts.json"
+python3 -B .github/projections/canonical-contracts/summary.py "$output/canonical-contracts.json"
+```
+
+This compares the mainline before and after PR #6 landed. It should report only
+`SVC-UI-001` modified, with no definitions added or removed.
