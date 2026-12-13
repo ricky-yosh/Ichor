@@ -6,6 +6,7 @@
 
 | Need | Canonical location |
 | --- | --- |
+| Which decisions are missing, stale or still open | [Repository readiness audit](readiness-audit.md) |
 | What capabilities exist and which requirements/tests cover them | [Capability registry](capabilities.json) · [baseline matrix](matrix.md) |
 | What implementation work depends on what | [Milestone dependency map](milestones.md) · [gate registry](gates.json) |
 | Which architecture choices are approved; what Blood must establish | [Decision and probe index](decisions.md) |
@@ -16,14 +17,18 @@
 ## One source of truth per concern
 
 - Product scope and actual contract text stay in [architecture and decisions](../docs/README.md). A `CAP-*` requirement identifies a capability and its primary contract-owner document and exact ID; it does not copy the assertions.
-- The [registry](capabilities.json) is the one maintained requirements-to-contract routing table. Each contracted leaf owns one explicit ID from its owner file, not mentions/examples. The 45 additional scope and profile-evidence candidates own no IDs and require review before becoming acceptance contracts. New or moved IDs must be reviewed and mapped exactly once; cross-domain fixtures may reference the same IDs without counting additional owner contracts.
+- The [registry](capabilities.json) routes each contracted leaf to one explicit ID in its owner file. Additional scope and profile-evidence candidates own no contract IDs and require review before promotion. Map new or moved IDs exactly once. Cross-domain fixtures can reuse an ID without counting it again.
 - Milestones refer to capabilities and progressively scoped fixture gates, not independently maintained feature percentages or dates.
 - Decisions remain in [accepted decisions](../docs/decisions-made/README.md) and [decision queue](../docs/architecture/decision-queue.md); Blood probes remain in [research](../docs/research/blood.md).
 - Future implementation, fixture manifests and immutable runner records are evidence sources. Generate status from records for the exact profile and build, never manually mark a whole capability passing.
 
 ### Baseline status
 
-All 223 contracted leaves across 30 non-counting groups are `planned`; the 223 checks are specified/unimplemented. No fixture manifest, runner result or verified profile is registered here. Implementation eligibility is blocked by absent B-01/toolchain evidence and unresolved dependent choices (design preparation can proceed); unresolved evidence is a blocker for dependent work, not a failed engine test. No percentage or release date is implied.
+The [generated matrix](matrix.md) reports current counts. All contract leaves
+are planned. No fixture manifest, runner result or verified profile is
+registered. M0 design review can proceed. M1 needs an accessible toolchain
+and B-01 evidence to exit. [Later stages](milestones.md) depend on the
+decisions and probes needed by each profile.
 
 ## Traceability and future automation
 

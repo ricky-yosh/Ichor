@@ -5,6 +5,9 @@ The earlier audit's 205 owner checks plus 18 end-to-end additions are the
 223 definitions in this inventory. Counts in older audit documents refer to
 their historical snapshots, not extra current contracts.
 
+See the [readiness findings](readiness-audit.md) for the source comparison,
+corrections and open questions since that baseline.
+
 Five independent domain audits (runtime, presentation, delivery, gates and
 traceability), followed by two independent reviews of the revised tracking
 structure, established the following documentation coverage:
@@ -32,9 +35,10 @@ not a claim of complete approved product scope. Cross-owner integration
 relations in the gate index are illustrative; the exact source references
 remain in the end-to-end owner tables.
 
-Research/design artifacts exist, but they do not establish implementation
-feasibility. Decisions and gate manifests remain unapproved. First select the
-reference games and target/device, identity and execution model, authoring
+The [accepted directions](../docs/decisions-made/README.md) include the two
+reference genres. The queue and gate manifests remain unapproved. First select
+the [prototype scene](../docs/open-questions/scope/first-game.md) and target/device,
+then review identity and execution, authoring
 authority, source/build and content policies. Resolve transport, schema,
 compatibility, physics units/tolerance, replay, optional service profiles,
 render history/quality, asset provenance, save/update policy and measurable

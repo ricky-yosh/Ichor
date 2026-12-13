@@ -16,7 +16,10 @@ These are the project choices recorded in [`docs/decisions-made/README.md`](../d
 | One JSON-RPC interface for CLI, debug CLI, and GUI | [`engine-control.md`](../docs/decisions-made/engine-control.md) | Control boundary and framing; Ichor revisions, transactions, sessions, and capabilities remain defined by the linked contracts. |
 | Game code targets Ichor’s physics API | [`physics-backends.md`](../docs/decisions-made/physics-backends.md) | Swappable physics boundary; concrete backend, conventions, tolerances, and required capability profile remain open. |
 
-The audit explicitly confirms that these decisions are unchanged: [`audit-verdict.md`](../docs/architecture/audit-verdict.md).
+The [earlier audit](../docs/architecture/audit-verdict.md) reviewed these
+directions. The separate [development and CI testing policy](../AGENTS.md)
+routes the [M3 Tear pilot](../docs/architecture/tooling/tear-scene-edits.md)
+without choosing an engine dependency.
 
 ## Pending decisions
 

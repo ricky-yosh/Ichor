@@ -1,0 +1,34 @@
+# Documentation and implementation readiness
+
+**13 December 2026 · Documentation review.** Start with [the current matrix](matrix.md)
+and [milestone gates](milestones.md). A reviewed proposal supplies no runtime
+evidence. The [decision index](../docs/decisions-made/README.md) and
+[agent guidance](../AGENTS.md) define agreed direction and test policy.
+
+## Source comparison
+
+The starting branch `codex/player-ui-actions` at `e7c3935` and GitHub
+[`main` at `8d18e89`](https://github.com/ricky-yosh/Ichor/commit/8d18e89130371e911f9b38a96a3c59a4c6b91d4b)
+had the same tree (`cc2cc1b`). Local `origin/main` still pointed at `215bc6e`.
+The six PRs visible at review were merged. No open PR appeared.
+
+| Evidence | What it establishes |
+| --- | --- |
+| [#1](https://github.com/ricky-yosh/Ichor/pull/1) and [#2](https://github.com/ricky-yosh/Ichor/pull/2), including review fixes | Scope, control and physics boundaries, proposed engine contracts and the original 223-check tracking baseline. Preserve the M5/M6 and pre-run/post-run approval splits. |
+| [#3](https://github.com/ricky-yosh/Ichor/pull/3) and [#4](https://github.com/ricky-yosh/Ichor/pull/4) | Development-only model testing policy and [planned CLI pilot](../docs/architecture/tooling/tear-scene-edits.md). No runner or execution evidence. |
+| [#5](https://github.com/ricky-yosh/Ichor/pull/5) and [#6](https://github.com/ricky-yosh/Ichor/pull/6) | [Editor feedback](../docs/architecture/tooling/canvas-events.md#showing-an-accepted-edit) and [player controls](../docs/architecture/presentation/ui.md) have separate proposed tests. |
+
+The available chat includes the sound-authoring request and commit instruction,
+lighting and player UI research requests, and the panel and zoom requests.
+The workspace brief *Ichor editor panels — evidence and prototype cases*
+(13 December, including “Zoom Panel / Restore Layout”) is research. Separate
+project chat history and a Campaign GM repository were unavailable for this
+review. No approval is inferred from a recommendation, branch or missing chat.
+
+## Findings
+
+| Classification | Evidence and disposition |
+| --- | --- |
+| Contradictory or stale | The starting [coverage review](coverage.md) asked for reference games already named in [game targets](../docs/decisions-made/game-targets.md). Corrected the remaining question to [which scene first](../docs/open-questions/scope/first-game.md). |
+| Missing acceptance coverage | Seven [open questions](../docs/open-questions/README.md) had records but no milestone references in [the graph](gates.json). Routed scope, ownership, identity and time to M0, shared editing to M3, assets to M4 and platform access to M6/M7. Clarified internal M2 checks versus M3 client tests. |
+| Still open | [M0](milestones.md#dependency-dag) needs a first scenario, intended target, scoped P0 reviews and a signed-off evidence plan. [Blood probes](../docs/research/blood.md) and target qualifications remain incomplete. |

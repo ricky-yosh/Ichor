@@ -4,6 +4,7 @@ Ichor is a code-first, composable 2D and 3D engine built in Blood. Humans and ag
 
 | If you want to… | Open |
 | --- | --- |
+| Check the current plan against decisions, branches and proposed tests | [Readiness findings](../PROGRESS/readiness-audit.md) · [Implementation matrix](../PROGRESS/matrix.md) |
 | Compare implementations and inspect the evidence | [Subsystem research guide](research/subsystems/README.md) · [Primary-source evidence register](research/architecture-evidence.md) |
 | Review complete game-development integration and readiness | [End-to-end architecture audit](architecture/end-to-end-audit.md) |
 | Explore the agent-first reactive canvas GUI | [Reactive canvas design](architecture/tooling/reactive-canvas.md) |
