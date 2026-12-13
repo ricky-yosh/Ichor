@@ -1,6 +1,6 @@
 # UI
 
-**Recommendation for review.** Compare retained game UI and immediate-mode tool panels using keyboard navigation, accessibility semantics, and a headless interaction test.
+**Recommendation for review.** Compare retained, immediate and data-driven game controls on the [same inventory and world terminal](player-ui.md).
 
 ## Two UI products, one engine state
 
@@ -13,8 +13,8 @@ The GUI must not be required to operate the engine. The backend owns authoritati
 | Style | Strengths | Costs / fit |
 | --- | --- | --- |
 | Retained-mode tree | Natural for authored layouts, persistent hierarchy, accessibility and visual editing | Requires reconciliation, ownership and serialization rules; dynamic game UI can be cumbersome if every change is object mutation |
-| Immediate-mode UI | Directly expresses dynamic tools and debug panels; Dear ImGui is a common C++ tool library with minimal dependencies ([official repository](https://github.com/ocornut/imgui)) | Better suited to developer tooling than polished, localized, accessible player UI; state and layout need deliberate treatment |
-| Hybrid | Retained/authored screen and widget data for games; immediate or declarative panels for tooling; both backed by shared layout/render/input primitives | More architecture than choosing one model; avoid duplicate font, input and accessibility stacks |
+| Immediate-mode UI | Compose controls from current game data and expose semantics each pass | Keep stable IDs and focus across rebuilds. Repeated evaluation must never repeat a game action. |
+| Hybrid | Bind authored layout and style assets to typed actions in code | Track which source owns each property and invalidate stale bindings. |
 
 ## Prior art and design implications
 
