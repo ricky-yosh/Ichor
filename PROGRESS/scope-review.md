@@ -1,0 +1,86 @@
+# What would close a coverage gap?
+
+The [matrix](matrix.md) distinguishes **scope review** from **missing profile
+evidence**. These are review questions for its existing gap IDs. They add no
+contracts, deadlines, approved features or results. Each ID points to its
+design source in the matrix. Use it to choose a representative case.
+Agree the expected observations, adverse
+case, tolerances and profile first. Reuse an owner check where it already
+tests that behavior. Otherwise review a new assertion in the domain document
+before changing [routing](README.md#one-source-of-truth-per-concern).
+
+## Scope review
+
+### Control, persistence and extension points
+
+| Registry reference | Small comparison to consider |
+| --- | --- |
+| GAP-AGENT-SURFACE | With a plugin present, absent and unauthorized, compare [discovery and reads](../docs/architecture/tooling/agent-discovery.md) for a camera, frame and pose. Check omissions, stale references and typed rejection. Discovery alone cannot prove the renderer or animation ran. |
+| GAP-SCRIPT-MODULE | Load a [game module](../docs/architecture/runtime/code-workflow.md) against matching and incompatible dependency versions. Compare activated catalogs and unchanged last-good state after rejection. |
+| GAP-SCRIPT-MOD | If untrusted extensions are in scope, test a denied operation and unload with pending work. Check that the [host](../docs/architecture/runtime/execution-design.md#plugin-lifecycle-and-ownership) revokes access and leaves no registered command or callback. |
+| GAP-SAVE-SCHEMA | Pick two schema versions and a declared compatibility window. Compare a dry run, a lossy case and interrupted migration against the [save recovery case](../docs/architecture/game-development-workflows.md#product-capabilities-surfaced-by-the-traces). |
+| GAP-ASSET-CUSTODY | Trace an adopted digest and its attribution from [quarantine to package](../docs/architecture/delivery/asset-workflow.md#added-end-to-end-assertions). Test denied adoption and later regeneration without mutating the original. |
+| GAP-ASSET-VARIANTS | Rebuild after changing one target setting. Compare cache invalidation, quality loss, memory, load time and fallback identity using the [variant experiment](../docs/architecture/delivery/asset-workflow.md#asset-provenance-and-optimization-experiments). |
+
+### Simulation and devices
+
+| Registry reference | Small comparison to consider |
+| --- | --- |
+| GAP-PHYS-BODIES | Run the [stack and fast-body cases](../docs/research/physics/evaluation/fixtures.md) in each supported dimension. Count missed impacts, layer errors, unwanted wakes and compound-shape drift. |
+| GAP-PHYS-JOINTS | Sweep mass ratio on the [joint fixtures](../docs/research/physics/evaluation/fixtures.md). Compare maximum stretch, constraint failures and tick cost separately for 2D and 3D. |
+| GAP-PHYS-QUERY | Extend the [filtered-ray case](../docs/architecture/simulation/physics.md#fixture-profile-contracts) with shape casts, a sensor and a moving platform. Compare expected hit IDs, overlap boundaries and grounding ticks. |
+| GAP-PHYS-DEBUG | Enable debug drawing for the same recorded commands. Compare body IDs and visible contacts with the published tick. Check the declared replay tolerance with drawing on and off. |
+| GAP-INPUT-LAYERS | Trace one press across [device, normalized and assigned events](../docs/architecture/simulation/input.md). Recover its source and order even when a modal consumes the action. |
+| GAP-INPUT-MAPS | Remap a chord across contexts and sweep values either side of a dead zone. Compare the mapped action sequence before and after reloading settings. |
+| GAP-INPUT-DEVICES | Compare a recorded device trace with controlled injection. Disconnect while held, then reconnect and check the first eligible input frame. |
+| GAP-ANIM-CLIPS | Sample pinned [sprite and skeletal clips](../docs/architecture/presentation/animation.md) before and after retargeting. Compare frame or pose, clip events and unsupported rig diagnostics. |
+| GAP-ANIM-GRAPH | Drive a transition through a loop and additive layer. Check weights, pose, event count and reproducibility at the boundary. Declare which procedural inputs were recorded. |
+| GAP-ANIM-TOOLS | Scrub through a root-motion transition twice. Compare the sampled pose to playback and check that inspection emits no gameplay events. |
+| GAP-AUDIO-GRAPH | Exceed a declared voice limit on two buses. Compare admitted, stolen and virtualized voices and the [offline output](../docs/architecture/service-contracts.md). |
+| GAP-AUDIO-SPATIAL | Move one emitter past a listener with a pinned listener pose. Compare channel gains and attenuation against the selected model. A dry [cue comparison](../docs/architecture/tooling/sound-design/checks.md) covers a different signal. |
+| GAP-AUDIO-STREAM | Delay and exhaust a stream, refill it, then stop. Compare the declared underrun policy, bounded memory and release of leases. Check [device behavior](../docs/architecture/simulation/audio.md) separately. |
+| GAP-NET-SESSION | For a supported [network profile](../docs/architecture/simulation/networking.md), join, disconnect, reconnect and shut down. Check channel guarantees and stale peer identities. |
+| GAP-NET-SCHEMA | Change interest and ownership between peers, then issue a stale write and incompatible replication update. Compare the authorized visible set and authoritative state. |
+| GAP-NET-PREDICT | Replay a delayed packet trace. Measure correction error, event duplication and divergence from the reference authority under the [declared correction policy](../docs/architecture/simulation/integration-workflow.md). |
+
+### Presentation and player controls
+
+| Registry reference | Small comparison to consider |
+| --- | --- |
+| GAP-UI-LAYOUT | Reopen the [inventory](../docs/architecture/presentation/ui.md) from its source or layout asset. Compare logical control IDs within the new instance, enabled states and bindings. Reject a stale activation from the old instance. |
+| GAP-UI-TEXT | Combine missing glyphs, bidirectional text, scaling and composition. Inspect shaping and fallback in [rendered captures](../docs/architecture/presentation/ui.md#evidence-by-profile), and check caret and committed input separately. |
+| GAP-UI-DEVICE | Repeat the [same interaction](../docs/architecture/presentation/ui.md#evidence-by-profile) at two display scales on a real device. Compare touch, controller and spoken navigation, action count and restored focus. |
+| GAP-RENDER-2D | Pan a camera past layered sprites, tiles and vector edges. Compare order, seams and pixel stability using the [2D room](../docs/research/subsystems/presentation/lighting.md#native-2d-first). |
+| GAP-RENDER-3D | Move a light and occluder through a material test scene. Compare shadow stability, leaks, reflections and [whole-frame costs](../docs/research/subsystems/presentation/lighting.md#optional-3d-gameplay-paths) under matched settings. |
+| GAP-RENDER-CAM | Give two cameras disjoint masks and debug overlays. Resize one and check routing, viewport bounds and history isolation in both. |
+| GAP-RENDER-STREAM | Evict a product while a custom pass still uses it. Inspect [leases and fences](../docs/architecture/presentation/rendering-design.md#testable-contracts), memory recovery and unavailable-resource diagnostics. |
+| GAP-RENDER-POST | Put a bright scene behind a translucent HUD. Compare the declared order of post-processing, color conversion and UI blending against a reference. |
+| GAP-AA-METHODS | Compare moving silhouettes and pixel art at fixed internal and output sizes. Record edge stability, blur and cost per [supported method](../docs/architecture/presentation/anti-aliasing.md). |
+| GAP-AA-PROFILES | Switch one camera's reconstruction mode during transparency and UI motion. Compare ghosting, overlay isolation, mask behavior and per-view history invalidation. |
+
+### Workload and release policy
+
+| Registry reference | Small comparison to consider |
+| --- | --- |
+| GAP-PERF-WORKLOAD | Repeat cold and warm traversal across a streaming boundary. Record shader compilation, stalls, frame or tick tails and peak residency under the [same workload](../docs/architecture/performance-design.md). |
+| GAP-EXPORT-TRUST | Change one signed file and one required notice separately. Compare [package validation](../docs/architecture/delivery/distribution.md) and publication behavior under the platform's trust policy. |
+| GAP-EXPORT-UPDATE | Extend [QUAL-09](../docs/architecture/delivery/qualification-design.md#future-contract-tests) with an interrupted delta and an untrusted update. Check last-good launch, saved data and redacted diagnostics. |
+| GAP-NAV | If [navigation](../docs/architecture/game-development-workflows.md#product-capabilities-surfaced-by-the-traces) becomes an engine service, block and reopen a route. Compare reachability, replanning and unreachable diagnostics against a small known map. |
+| GAP-WORLD | For an engine-owned generator, replay the [room seed](../docs/architecture/game-development-workflows.md#representative-profile-fixtures-proposed-registrations) after an edit. Compare stable IDs, topology and persisted changes. Distinguish game-owned generation. |
+| GAP-STREAM | Cross a [world loading boundary](../docs/architecture/game-development-workflows.md#product-capabilities-surfaced-by-the-traces) twice with a pending edit. Check object identity, duplicate effects, unloaded references and peak memory. |
+| GAP-RELEASE | Exercise opt-out, opt-in and retention expiry with synthetic diagnostics. Inspect outgoing data, retained symbols and deletion under the proposed [release policy](../docs/architecture/game-development-workflows.md#product-capabilities-surfaced-by-the-traces). |
+
+## Missing profile evidence
+
+Use the [qualification ladder](../docs/architecture/delivery/qualification-design.md#qualification-ladder)
+and [decision queue](../docs/architecture/decision-queue.md). These examples
+do not select a target. Missing access leaves the affected claim incomplete.
+
+| Registry reference | Evidence needed if selected |
+| --- | --- |
+| GAP-PROFILE-DESKTOP | Pin OS, devices, driver and adapters. Replay the required window, device-loss, install and update cases on that combination. |
+| GAP-PROFILE-HEADLESS | Cold-load the selected server package without a display or audio device. Run the pinned tick trace and inspect its declared diagnostic surface. |
+| GAP-PROFILE-WEB | Pin browser, host and supported capabilities. Exercise load, storage failure and context loss under actual host restrictions. |
+| GAP-PROFILE-MOBILE | Pin OS and device class. Exercise touch, interruptions, suspension, resource recovery and budget measurements on hardware. |
+| GAP-PROFILE-CONSOLE | Obtain authorized SDK and hardware access. Exercise package and lifecycle requirements for the selected target. Record only evidence allowed by its terms. |
+| GAP-PERF-BUDGET | Complete the [budget worksheet](../docs/architecture/performance-design.md#reference-budget-worksheet) before the run. Retain comparable samples and evidence for P1.4b signoff. |
