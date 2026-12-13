@@ -223,3 +223,5 @@ distribution docs, then register the fixture manifest and expected thresholds.
 The deliverable is ready for implementation only when the required Blood gates,
 the two E2E assertions, and all reused owner tests have executable runners and
 retrievable artifacts; the documentation itself is not evidence of a pass.
+
+[Sound sources, rights and cooked cues](../tooling/sound-design/assets.md)

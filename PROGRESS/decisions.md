@@ -33,6 +33,7 @@ The architecture queue is a review agenda, not approval: [`decision-queue.md`](.
 | Targets/performance and runtime integration | Pending review | [`decision-queue.md` P1.4–P1.5](../docs/architecture/decision-queue.md); P1.4a approves target, workload and thresholds before M7; P1.4b reviews the resulting evidence before M8. Service capability profiles are not selected. |
 | Backend/library/dependency choices | Deferred | Compare candidates only after required capability coverage, fixtures, and Blood evidence are approved; see [`qualification-design.md`](../docs/architecture/delivery/qualification-design.md). |
 | Asset/update/save policy and optional richer profiles | Design may proceed; implementation deferred | [`decision-queue.md` parallel decisions](../docs/architecture/decision-queue.md) and the linked delivery workflows. |
+| Sound authoring and audition | Open for profiles that include it | [D-SOUND-DESIGN](sound-design.md#open-decisions) |
 
 The review baseline is therefore “approved product direction and boundaries,
 pending implementation architecture and platform qualification,” not an

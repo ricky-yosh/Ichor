@@ -20,3 +20,5 @@
 **Open design questions.** Which edits affect project files, which affect a play session, and when can a developer deliberately copy changes between them? How should clients resume after a missed event or retry an edit after a lost response? [Shared-session design exercise](../../open-questions/tooling/shared-session.md)
 
 [Read the comparative subsystem research](../../research/subsystems/tools/control.md)
+
+[Sound design workspace and agent workflows](sound-design/README.md)
