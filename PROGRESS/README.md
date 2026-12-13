@@ -1,13 +1,16 @@
 # Ichor progress
 
-**Design and tracking baseline — not implementation evidence.** Start here when working on Ichor. At `1d82dd3`, the architecture has 223 proposed acceptance contracts and no executed engine tests, approved target profile, or available Blood toolchain evidence. The product goal remains a full, general-purpose 2D/3D code-first Blood engine; the milestone order is a path to evidence, not a feature cut or deadline.
+**Design review in progress.** The [current matrix](matrix.md) lists the
+proposed checks for the [full engine](../README.md). The
+[coverage audit](coverage.md) distinguishes the original inventory from
+later additions. Milestones organize the evidence needed for each profile.
 
 ## Where to look
 
 | Need | Canonical location |
 | --- | --- |
 | Which decisions are missing, stale or still open | [Repository readiness audit](readiness-audit.md) |
-| What capabilities exist and which requirements/tests cover them | [Capability registry](capabilities.json) · [baseline matrix](matrix.md) |
+| Which capabilities are planned and which checks cover them | [Capability registry](capabilities.json) · [generated matrix](matrix.md) |
 | What to measure before promoting an uncontracted candidate | [Scope and profile review](scope-review.md) |
 | What implementation work depends on what | [Milestone dependency map](milestones.md) · [gate registry](gates.json) |
 | How the first audition differs from full sound authoring | [Sound plan and Blood gates](sound-design.md) |
@@ -51,6 +54,12 @@ From the repository root:
 ```sh
 python PROGRESS/tools/render.py
 python PROGRESS/tools/render.py --check
+python PROGRESS/tools/test_render.py
 ```
 
-The documentation-only renderer does not execute engine tests. The second command fails on matrix drift. Review parser conventions and inventory changes together; no runtime evidence is created.
+The first command rebuilds the matrix. For a read-only review run just the
+last two commands. They check for matrix drift and exercise the documentation
+validator. The renderer also compares the dependency rows in `gates.json`
+with the [subsystem map](../docs/architecture/dependencies.md). Update
+the map first and refresh those rows from it before rendering. These
+checks supply no runtime evidence.

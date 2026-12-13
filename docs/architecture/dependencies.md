@@ -1,6 +1,10 @@
 # Subsystem dependency map
 
-Read each row left to right. Dependencies are contracts a subsystem consumes. A headless build can supply a clock and recorded input while omitting a window, GPU, and audio device.
+Read each row left to right. Dependencies are contracts a subsystem consumes
+for the selected profile. Scope the device paths using the
+[presentation modes](presentation/rendering.md#presentation-modes),
+[audio service checks](service-contracts.md) and
+[player UI checks](presentation/ui.md#evidence-by-profile).
 
 | Subsystem | Depends on | Provides |
 | --- | --- | --- |
@@ -13,9 +17,9 @@ Read each row left to right. Dependencies are contracts a subsystem consumes. A 
 | Input | Platform events or test input, clocks | Actions and timestamped input for UI and simulation |
 | Physics | World transforms, fixed-step schedule, collision assets | Contacts, queries, updated body poses |
 | Animation | Clips, rigs, clocks, world properties | Sampled poses, root motion, events |
-| Rendering | Platform GPU adapter, assets, extracted scene and poses | 2D/3D frames and captures |
-| Audio | Decoded or streamed assets, device clock, world events | Mixed output, diagnostics |
-| UI | Input, layout, fonts and image assets, rendering | Interaction, focus, draw data, accessibility semantics |
+| Rendering | Presentation mode, assets, extracted scene and poses as needed, GPU or qualified software path for offscreen capture | Mode diagnostics, 2D/3D frames and captures where supported |
+| Audio | World events, decoded or streamed assets and sample timing for mixing, device clock for live output | Command diagnostics, offline mix or device output |
+| UI | Input and logical controls, layout, fonts, images and rendering for visual output | Interaction, focus and accessibility semantics, draw data for visual profiles |
 | Networking | Transport, tick policy, identity mapping, serialization | Replication and reconciliation |
 | Scripting | Type and operation contracts, module lifecycle, schedule | Game-defined behavior and extension hooks |
 | Tooling | Discoverable schemas, session authority, revisions, scheduler | Headless authoring, tests, diagnostics, synchronized GUI |
