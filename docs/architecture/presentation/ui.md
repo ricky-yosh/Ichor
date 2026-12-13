@@ -2,9 +2,14 @@
 
 Ichor needs player-facing UI and developer-facing tools, backed by shared text, layout, rendering, and input foundations where practical. Game UI must support localization, accessibility, focus/navigation, and multiple input devices. Editor UI adds inspectors, asset tools, timelines, logs, and session controls; see the proposed [reactive canvas](../tooling/reactive-canvas.md) for how these tools appear without permanently populated panels. Game UI and personal developer layouts remain separate responsibilities.
 
-The engine session remains authoritative; GUI and agents operate it through the same typed services. Every UI tree, property, semantic action, and testable state should be discoverable and operable headlessly. Visual editing is optional for building and operating a game.
+In a controlled game run, expose the authorized semantic tree and actions
+through the shared session. Keep private editor layout and drafts local to
+the [editor](../tooling/canvas-layout.md#personal-independence-and-collaboration-boundaries).
+Game tests do not require an editor window.
 
-See [UI subsystem research](../../research/subsystems/presentation/ui.md) for prior art, implementation options, tradeoffs, Blood gates, and open questions.
+Compare the [inventory authoring options](../../research/subsystems/presentation/player-ui.md)
+and [UI foundations](../../research/subsystems/presentation/ui.md). No widget
+model, toolkit or Blood binding is selected.
 
 ## Player controls
 
@@ -72,10 +77,14 @@ cancellation. Route non-pointer input only to the active interaction.
 On close or removal, discard capture and stale actions and restore the
 previous eligible focus target, otherwise the declared fallback or no focus.
 
-Keep the M5 semantic checks independent of a GPU. Check visible occlusion,
-pointer alignment and text reflow at 200% with long and right-to-left labels
-in [M6 rendered captures](../../../PROGRESS/matrix.md#cap-render--render-boundary-shader-temporal-and-capture-contracts)
-paired with action traces. Separately test each claimed platform with a live
-screen reader. Verify spoken selection, quantity, activation and focus return
-for the overlay and an accessible terminal interaction. Neither snapshots nor
-captures qualify that device path.
+## Evidence by profile
+
+Use the same authored inventory for these proposed
+[SVC-UI-001](../service-contracts.md) cases. Register each separately if
+included in a profile. They do not close the broader text and device gaps.
+
+| Stage | Compare |
+| --- | --- |
+| M5 semantic | Record action IDs, focus, input frames, polling and authoritative game state for the overlay and terminal. Use declared hit geometry for the occlusion cases without requiring a GPU. |
+| M6 rendered | Pair [captures](rendering-design.md#testable-contracts) with action traces. Verify visible occlusion, pointer alignment and text reflow at 200% with long and right-to-left labels. |
+| M7 device | On each claimed platform record OS, assistive technology and input route. With a live screen reader, verify spoken selection, quantity, activation and focus return on the overlay and accessible terminal. Neither semantic snapshots nor captures qualify this path. |

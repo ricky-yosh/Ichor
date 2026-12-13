@@ -1,11 +1,9 @@
 # Cross-domain simulation integration workflow
 
-**Proposed workflow; specified/unimplemented.** The 205 planned checks are
-already owned by their domain fixtures: 144 engine contracts, 23 agent
-interface additions, and 38 reactive-canvas checks. This page does not create
-a second domain suite. It adds the missing end-to-end runner that proves the
-published handoffs between those owners. No check below has been executed;
-there is no runner or CI job yet.
+**Proposed workflow.** These six cases extend the
+[historical baseline](../end-to-end-audit.md) by checking handoffs between
+services. The [matrix](../../../PROGRESS/matrix.md) assigns simulation cases
+to M5 and the GUI observer case to M6. No runner or result exists.
 
 ## What the existing checks do not prove
 
@@ -69,7 +67,7 @@ fixture IDs in its manifest.
 
 | ID | Scenario and pass condition |
 | --- | --- |
-| `E2E-RUN-001` | **Input-to-simulation trace.** Inject duplicate-timestamp actions, a focus loss, a paused-step frame and a late event. The assigned frame is consumed exactly once at the declared tick; gameplay/physics, observation and replay traces agree; network input agrees only in an explicitly networked lane. Controlled late input returns the declared late-input error/no mutation per input.md; any different interactive late/drop policy is separately versioned and tested. No stuck action. |
+| `E2E-RUN-001` | **Input-to-simulation trace.** Test events just before and exactly at the [tick boundary](input.md#tick-assignment-and-replay), tied timestamps, focus loss, pause/step, time-scale changes and bounded catch-up. Compare assigned ticks and order to the policy, consume each frame once and compare gameplay, physics, observation and replay traces. Require no stuck action. Controlled late input must return the declared error without mutation. Test interactive late/drop policies and network input only in their declared lanes. |
 | `E2E-RUN-002` | **Animation/physics/presentation authority.** Run authored root motion into a kinematic body, hand off to simulated motion, then apply a correction. Every phase has one transform authority; physics, animation events, render interpolation/discontinuity carry matching tick/provenance, including replicated pose only in the declared networked lane; no duplicate root-motion event is emitted. |
 | `E2E-RUN-003` | **Correction and external effects.** Deliver duplicate, lost and reordered packets around a rollback/correction. A profile that declares rollback support must converge under its declared replay subset and must not duplicate committed external intents within the declared rollback boundary. Each replayable intent carries stable causal ID, owner, tick and phase; the owner must declare a commit/defer point, deduplication scope and retention or explicitly mark the effect outside supported rollback. Network transport retransmissions are not duplicate gameplay commands; physical/audio output cannot be undone. Test logical intent and receiver semantics rather than claiming exactly-once delivery to an external device. Local UI/presentation may regenerate from the corrected trace. A profile without rollback is an explicit `unsupported` result (with the required diagnostic), never a passing conformance result. Audio device output is not an exact-once oracle; test idempotent audio intent/command identity and device-loss diagnostics, with exact sample comparison only in the pinned offline backend. |
 | `E2E-RUN-004` | **Semantic event fan-out.** Cause one gameplay/animation event while UI focus changes and an audio device reconnects. The offline audio intent and agent observation each carry one event identity; a local UI may consume and regenerate its presentation state, but must not turn the event into a second gameplay action. Device reconnect, dropped/virtualized voice and UI focus outcomes are explicit diagnostics, not claims of device-output exactness. |

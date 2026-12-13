@@ -222,15 +222,15 @@ not a frontend-specific substitute for descriptor or session tests.
 
 Existing contracts already cover most pieces: `SES-DISC-001`, `SES-READ-003`,
 `SES-EVENT-004`, `SES-RESUME-007`, `SES-OBS-017`, `SES-ATOMIC-019`,
-`SES-CURSOR-021`, `SES-REDACT-022`; `SVC-UI-001`; `GUI-CMD-*`,
-`GUI-UX-*`, `GUI-LAYOUT-*`, `GUI-EVENT-*`; `RENDER-*`; and `VER-VIS-*`.
-Those IDs remain canonical and should be reused by fixtures. No `E2E-UI-*`
-family currently exists in the inventory. The following are the only new gaps
-identified here, each intentionally spanning already-owned contracts:
+`SES-CURSOR-021`, `SES-REDACT-022`, `GUI-CMD-*`, `GUI-UX-*`, `GUI-LAYOUT-*`,
+`GUI-EVENT-*`, `RENDER-*` and `VER-VIS-*`. The four proposed
+[M6 frontend checks](../../../PROGRESS/matrix.md) exercise their integration.
+Use the editor's focus and session fixtures here. The
+[inventory](../presentation/ui.md#evidence-by-profile) tests player controls.
 
-| ID | Missing cross-layer assertion | Reuses |
+| ID | Proposed cross-layer assertion | Reuses |
 | --- | --- | --- |
-| `E2E-UI-001` | Local frontend opens a named session, receives a typed descriptor/catalog, renders an authorized native viewport, and shows project/session identity; no hidden fallback target or second authority appears. | `SES-DISC-001`, `SES-READ-003`, `RENDER-HEADLESS-001`, `RENDER-SNAP-001/002`, `RENDER-LIFETIME-001`, `SVC-UI-001` |
+| `E2E-UI-001` | Local frontend opens a named session, receives a typed descriptor/catalog, renders an authorized native viewport, and shows project/session identity. No hidden fallback target or second authority appears. | `SES-DISC-001`, `SES-READ-003`, `RENDER-HEADLESS-001`, `RENDER-SNAP-001/002`, `RENDER-LIFETIME-001`, `GUI-UX-001` |
 | `E2E-UI-002` | On an explicitly qualified remote profile, authenticate and negotiate scope, lose a reply during a typed edit, reconnect with old and new credentials/authorization epochs, and verify secure denial or exact outcome reconciliation without duplicated mutation or wrong local fallback. | `SES-CONFLICT-005`, `SES-RETRY-006`, `SES-REDACT-022`, `GUI-EVENT-014` |
 | `E2E-UI-003` | A viewport frame and capture job retain pinned revision/content/camera/history provenance while another client edits; UI labels historical/stale output and never substitutes current bytes or state. Check [comparison frame compatibility](canvas-contract-map.md#character-comparison-fixture) on the same presentation path. | `RENDER-SNAP-002`, `RENDER-CAPTURE-001`, `SES-PREVIEW-020`, `VER-VIS-001` |
 | `E2E-UI-004` | Two native surface leases for independent views of the same backend world; detach one to a second window, resize/recreate after monitor loss while a frame is in flight, quiesce old surface/resources and keep the other rendering. No invalid resource use, hidden world change, or lost view identity. | `GUI-LAYOUT-003/008`, `RENDER-LIFETIME-001` |
@@ -238,9 +238,10 @@ identified here, each intentionally spanning already-owned contracts:
 Existing GUI-EVENT-001–014 and GUI-LAYOUT-013 already own event recovery and last-window/pending-intent behavior; execute them as prerequisites rather than introduce duplicate IDs. Each E2E fixture must register the required capabilities, exact target and
 incarnation, schema/catalog/content/build versions, transport mode, native or
 offscreen mode, accessibility settings, camera/viewport, clocks, expected
-events/errors, no-change assertions, and artifact references. Missing required Blood/device evidence is incomplete; a capability explicitly excluded by the profile is unsupported for that fixture (never pass for native/remote coverage). If a required check runs and fails, classify failed. Simulation-only/headless remains a valid separate profile. These checks are proposed additions
-to the contract inventory only after the frontend integration direction is
-approved; they do not replace the existing owner checks.
+events/errors, no-change assertions and artifact references. Apply the
+[evidence rules](../../../PROGRESS/evidence.md#optional-and-unsupported-capability).
+Missing Blood or device evidence is incomplete. A simulation-only profile
+cannot qualify either native or remote presentation.
 
 ## Open gates
 

@@ -7,7 +7,8 @@ Follow world data from simulation to a visible frame. The editor and the game ca
 | [Rendering](rendering.md) | 2D and 3D passes, graphics backends, and frame capture |
 | [Anti-aliasing and reconstruction](anti-aliasing.md) | Spatial, multisample, temporal AA, and temporal upscaling tradeoffs |
 | [Animation](animation.md) | Clip sampling, blending, procedural tracks, and pose ownership |
-| [UI](ui.md) | Game screens, editor panels, input focus, accessibility, and layout |
+| [Player UI](ui.md) | HUDs, menus, world controls, gameplay input, focus and accessibility |
+| [Editor workspace](../tooling/reactive-canvas.md) | Authoring tools, personal panels and session feedback |
 
 [Rendering, shader portability and reconstruction deep dive](rendering-design.md)
 
