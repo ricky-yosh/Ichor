@@ -53,7 +53,7 @@ The documentation-only renderer does not execute engine tests. The second comman
 The **Ichor contract projection** GitHub Actions report compares the pull
 request's merge base with its head. It lists added, modified and removed
 canonical contract IDs in the job summary and saves the full comparison, with
-both definition texts, as the `ichor-canonical-contracts` artifact. Download and
+both definition texts, as an artifact with the `ichor-canonical-contracts` prefix. Download and
 unzip it, then open `canonical-contracts.html` in your browser. The self-contained
 page does not require a server; `canonical-contracts.json` is available for tools.
 The matrix hash can tell you that a definition changed; this report shows which
@@ -64,8 +64,19 @@ readiness, or validate that the engine satisfies the contract.
 CI runs the Projections 0.5.0 CLI with the **base branch revision's** definition
 for both snapshots, a read-only token and no persisted credentials. It reads
 Markdown from the compared revisions without running their scripts. The report
-starts after the workflow and extractor reach the target branch. It is not a
-required merge check and does not post a PR comment.
+starts after the workflow and extractor reach the target branch.
+
+A separate default-branch workflow creates or updates one GitHub Actions bot
+comment for eligible same-repository PRs against the default branch. It shows
+counts and links to the Actions run and artifact. The publisher checks the
+current PR head and reads only the bounded counts in the artifact name. It
+skips ambiguous runs and leaves the previous comment in place if a current
+report is unavailable. Artifacts expire after 14 days. Use this command to simulate publication locally with
+in-memory GitHub responses.
+
+```sh
+python3 -B -m unittest -v PROGRESS/tools/test_projection_comment.py
+```
 
 To try the local historical control with [Projections 0.5.0](https://github.com/githubnext/projections/releases/tag/v0.5.0)
 installed, run the following from a checkout containing the reviewed projection

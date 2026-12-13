@@ -1,4 +1,4 @@
-"""Render fixed Markdown and ID-only PR data from a saved comparison."""
+"""Render fixed Markdown and bounded artifact counts from a saved comparison."""
 import json
 import re
 import sys
@@ -8,7 +8,7 @@ CONTRACT_ID = re.compile(r"(?:E2E|[A-Z]+)(?:-[A-Z]+)*-\d+", re.ASCII)
 MAX_REPORT_BYTES = 4 * 1024 * 1024
 
 
-def summarize(document):
+def contract_changes(document):
     if document["format"] != "projections.comparison" or document["version"] != 0:
         raise ValueError("unsupported saved comparison")
     changes = {status: set() for status in ("added", "modified", "removed")}
@@ -20,6 +20,11 @@ def summarize(document):
             raise ValueError("unexpected canonical contract change")
         changes[status].add(contract_id)
 
+    return changes
+
+
+def summarize(document):
+    changes = contract_changes(document)
     lines = [
         "## Ichor canonical contract changes",
         "",
@@ -41,4 +46,10 @@ if __name__ == "__main__":
     path = Path(sys.argv[1])
     if path.stat().st_size > MAX_REPORT_BYTES:
         raise SystemExit("comparison exceeds the 4 MiB artifact budget")
-    print(summarize(json.loads(path.read_text(encoding="utf-8"))))
+    document = json.loads(path.read_text(encoding="utf-8"))
+    print(summarize(document))
+    if len(sys.argv) == 3:
+        added, modified, removed = map(len, contract_changes(document).values())
+        Path(sys.argv[2]).write_text(
+            f"a{added}-m{modified}-r{removed}\n", encoding="ascii"
+        )
