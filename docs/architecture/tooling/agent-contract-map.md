@@ -32,7 +32,20 @@ The focused proposal pages define stable `AG-*` IDs only for observable CLI and 
 | AG-UX-001–005 | [UX benchmark](agent-ux.md#new-contract-gaps-only-this-page) | The registered owner manifests; tokens, round trips, diagnosis, provenance and comparable correctness |
 
 
-23 interface-specific additions; 167 unique planned contract IDs total. The baseline domain and interface tests share oracles rather than duplicate evidence.
+At `42560b6` the 23 interface additions brought the baseline to 167
+planned IDs. See the [matrix](../../../PROGRESS/matrix.md) for current owners.
+
+## Control fixtures by profile
+
+| Stage | Required observations for the indicated claim |
+| --- | --- |
+| M3 headless | Use two authorized headless clients. Exercise [retry, stale writes, resnapshot and redaction](session-design.md#testable-contract-ids), CLI/RPC parity and [retained history](agent-discovery.md#scoped-history-fixture). For [AG-JOB-001](agent-interface.md#interface-only-job-contract) assess only job identity and lost-acknowledgement reconciliation on a supported headless job. The [Tear pilot](tear-scene-edits.md) covers only its specified edit cases. |
+| M4 content | Run both AG-JOB-001 cancellation cases on each supported import and build job. Exercise pinned versus current exports with the [asset fixtures](../delivery/asset-workflow.md#added-end-to-end-assertions). Retain the distinct edit, job and artifact outcomes. |
+| M6 presentation | Run both AG-JOB-001 cancellation cases for capture, compare capture provenance under [E2E-UI-003](frontend-integration.md) and verify terminal-state parity for each included job kind with a real GUI and CLI. Require SES-CONVERGE-012. A headless run leaves these observations unverified. |
+
+Register separate fixtures per claim under the [evidence rules](../../../PROGRESS/evidence.md).
+The primary milestone identifies the first assessment. It cannot qualify
+later fixtures or turn a missing job implementation into a pass.
 
 The subsequent [reactive canvas acceptance map](canvas-contract-map.md) routes GUI-specific checks to these owner fixtures; the agent-interface baseline count remains unchanged.
 

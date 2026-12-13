@@ -20,6 +20,9 @@ The machine-readable gates.json is the authored graph; the table summarizes the 
 
 Dependency edges are specified in gates.json (probe and approval gates are external prerequisites). M0 to M8 is acyclic; M6's dependency on M5 is **simulation-only evidence**, so visual verification cannot form a cycle. M7 consumes prior package/contract results or reruns them with the same owner/oracle, not a second independent test family.
 
+Use the [control fixtures by profile](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile)
+for M3 headless work, M4 publication and M6 GUI convergence.
+
 The [sound design plan](sound-design.md) routes six checks across M4–M7.
 Resolve `D-SOUND-DESIGN` only for included sound workflows. A device-free
 run cannot qualify listening.

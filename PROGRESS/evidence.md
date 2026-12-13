@@ -86,6 +86,12 @@ For the planned [Tear pilot](../docs/architecture/tooling/tear-scene-edits.md), 
 Automation should emit one immutable JSON record per contract/fixture/profile attempt (a runner may emit several records sharing a run ID) and a summary linking them. A fixture manifest must first name the exact contract IDs, definition digests, profile ID/revision and required/optional/excluded lanes, initial/expected state and assertions, dependencies, inputs, runner command and expected artifacts. A release/milestone gate manifest locks its complete required fixture set before execution; do not derive required coverage from which runs happen to exist. No actual fixture manifest is registered here. The following is the minimum shape; additional
 tool-specific fields are permitted under `metrics` and `artifacts`.
 
+The [matrix](matrix.md) digest covers extracted owner definitions. It does
+not follow links into fixture instructions or hash every prerequisite.
+Pin the actual cases, linked procedure revisions and expected outputs in the
+fixture manifest. A changed procedure requires review and a new fixture
+revision even if the inventory digest is unchanged.
+
 ```json
 {
   "schema": "ichor.evidence/v1",

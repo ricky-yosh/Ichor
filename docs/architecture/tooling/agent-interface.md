@@ -59,7 +59,7 @@ A transferred file is an explicitly requested local output, not arbitrary server
 
 | ID | Acceptance |
 | --- | --- |
-| AG-JOB-001 | Start a pinned import/build/capture job, lose its acknowledgement, query/retry without duplicating the accepted job, observe the same terminal state in GUI and CLI. Request cancellation before publication and after commit; assert the former never publishes when cancellation wins, the latter never falsely reports rollback. Reuse SES-RETRY-006 and EXPORT-002 for commit semantics. |
+| AG-JOB-001 | Start a pinned job, lose its acknowledgement and reconcile via CLI and JSON-RPC without duplicating the job. For import/build/capture, cancel before publication and after commit. If cancellation wins, nothing publishes. A committed result never reports rollback. Compare the same job ID, terminal state and authorized artifact references in GUI and CLI in the presentation fixture. Reuse SES-RETRY-006 and EXPORT-002. |
 | AG-JOB-002 | A successful edit followed by a failed preview reports both outcomes separately; retrieve the retained authorized artifact by its exact identity/hash or receive explicit unavailable/expired without a silent replacement. Reuse SES-PREVIEW-020 and VER-ART-002. |
 
 ## Progressive documentation
@@ -71,7 +71,7 @@ A transferred file is an explicitly requested local output, not arbitrary server
 | Run isolated tests and debug running games | [Simulation and debug](agent-debug.md) |
 | Measure tokens, round trips, reliability and developer outcomes | [Agent UX evaluation](agent-ux.md) |
 | Compare primary sources and limits | [Agent interface research](../../research/agent-interface.md) |
-| Contract routing across all 144 existing IDs | [Agent contract map](agent-contract-map.md) |
+| Agent fixtures and the current inventory | [Agent contract map](agent-contract-map.md) · [Matrix](../../../PROGRESS/matrix.md) |
 | Canonical concurrency, revision, cursor and retry rules | [Session protocol](session-design.md) |
 
 ## Starting a code-first project
