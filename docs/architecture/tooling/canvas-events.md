@@ -171,6 +171,14 @@ trigger an authoritative animation.
 
 ## Contextual panel activation
 
+An edit uses [commit feedback](#showing-an-accepted-edit) only. A human
+opening a tool through [command search](canvas-experience.md#command-bar-verbs-not-conversation)
+can deliberately reveal and focus an existing compatible view. Neither an
+external instruction to “show” a panel nor a CLI transaction substitutes
+for that action. The [per-job reveal alternative](../../research/editor-panels.md#edits-and-explicit-requests)
+remains open for non-edit results. See the current
+[presentation policies](#activity-history-and-distraction-policy).
+
 Panel activation is a GUI-local request derived from a typed event and current
 context. It is not an engine event and must not be replayed as a mutation.
 Backend events contain no authoritative panel command or agent-supplied

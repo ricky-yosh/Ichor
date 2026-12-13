@@ -22,6 +22,10 @@
 
 **Parallel evidence lane:** [Blood probes](../research/blood.md) B-01 through B-08. Approving conceptual semantics doesn't prove Blood implementation feasibility. Once a compiler exists, gather evidence for ownership, concurrency, ABI, schema registration, modules and devices before committing implementation architecture. Platform/device and workload selection can proceed alongside P0 reviews; it gates actual performance claims.
 
+For P1.1, review [panel discovery and restore options](../research/editor-panels.md)
+and the [proposed zoom case](tooling/canvas-contract-map.md#zoom-round-trip).
+Follow's initial setting and stricter job-reveal policy remain open.
+
 ## End-to-end acceptance fixtures
 
 These are proposed design traces, not implementation work or a change to the approved game scope.

@@ -3,7 +3,9 @@
 **Architecture baseline: 1d82dd3. Tracking revision: this checkout.**
 The earlier audit's 205 owner checks plus 18 end-to-end additions gave the
 original 223. The [matrix](matrix.md) includes subsequent changes, including
-six [sound design checks](sound-design.md). Historical snapshots do not add
+six [sound design checks](sound-design.md) and the
+[editor zoom case](../docs/architecture/tooling/canvas-contract-map.md#zoom-round-trip).
+Historical snapshots do not add
 extra owners.
 
 See the [readiness findings](readiness-audit.md) for the source comparison,
@@ -14,7 +16,7 @@ baseline. The table below describes the current documentation inventory.
 
 | Inventory | Count | Evidence |
 | --- | ---: | --- |
-| Canonical acceptance IDs | 229 | Exact owner leaves and definition digest in the [matrix](matrix.md) |
+| Canonical acceptance IDs | 230 | Exact owner leaves and definition digest in the [matrix](matrix.md) |
 | Non-counting capability groupings | 31 | [Registry](capabilities.json) |
 | Additional scoped candidates | 45 | 39 scope-review and 6 profile-evidence candidates |
 | Accepted direction decisions | 4 | Canonical decision index |

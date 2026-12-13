@@ -221,6 +221,10 @@ single “ease” score.
 
 ### Open decisions
 
+Compare [panel discovery, personal layouts and temporary job results](../../research/editor-panels.md)
+before choosing defaults. The [zoom fixture](canvas-contract-map.md#zoom-round-trip)
+keeps its shortcut provisional.
+
 Review the proposed Quiet Canvas default and Follow preference; decide exact canvas semantic-tree granularity,
 whether command-bar recents are local or project-scoped, handoff packaging for
 external agents, and the first viewport/accessibility matrix. Keep thresholds

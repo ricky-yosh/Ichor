@@ -1,0 +1,72 @@
+# Editor panels and command search
+
+**Research for P1.1, 13 December 2026.** These are the Ichor comparisons
+from the panel brief. Defaults and toolkit choices remain open. Start with
+the [canvas proposal](../architecture/tooling/reactive-canvas.md) and
+[accepted-edit feedback](../architecture/tooling/canvas-events.md#showing-an-accepted-edit).
+
+## Discover a tool and keep a useful view
+
+[VS Code’s command palette](https://github.com/microsoft/vscode-docs/blob/4a7b499a600f8cce47dc8703749005c84cf3d8f6/docs/editing/getting-started/userinterface.md#L325-L339) finds actions.
+[Godot’s Inspector](https://github.com/godotengine/godot-docs/blob/a272665d44635ec24da0d73835198b3273c58053/tutorials/editor/inspector_dock.rst#L6-L51) filters properties of a selection.
+Ask a newcomer to brighten a selected light without naming the Inspector.
+Compare the [top search and selection rail](../architecture/tooling/canvas-experience.md#first-open-from-blank-to-useful)
+with search alone and persistent columns. Count wrong targets, completion,
+time to the right field and canvas space. Known-alias timing alone cannot
+answer this. Check that inspecting the light does not frame or edit it.
+
+Try reusing a visible compatible Inspector, then revealing its existing tab
+on a human request. Never discard a draft. Compare offering a read-only peek
+with asking to open a second view when the first is busy. A target lock,
+as in [Unity’s property editors](https://github.com/Unity-Technologies/UnityCsReference/blob/8e8c216c04ca7eea8b7433e800926be39317fd4d/Editor/Mono/Inspector/Core/PropertyEditor.cs#L3111-L3147), could
+keep two lights available for comparison. [Pinning and floating](../architecture/tooling/canvas-layout.md#docking-tabbing-floating-and-pinning)
+already have distinct meanings. Side-by-side cameras justify an explicit
+duplicate. [Agent Activity](../architecture/tooling/canvas-experience.md#agent-activity)
+remains a single live list.
+
+## Return to a workspace
+
+[VS Code](https://github.com/microsoft/vscode-docs/blob/4a7b499a600f8cce47dc8703749005c84cf3d8f6/docs/configure/custom-layout.md#L60-L65) remembers arrangements.
+[Godot](https://github.com/godotengine/godot-docs/blob/a272665d44635ec24da0d73835198b3273c58053/tutorials/editor/customizing_editor.rst#L80-L125) also saves named layouts.
+Compare [personal recovery](../architecture/tooling/canvas-layout.md#persistence-migration-and-diagnostics)
+alone with a named **Debug** template. Save Scene, Debugger and Log, move
+Log, then restart. Expect the last working arrangement. Explicitly loading
+Debug should recall the saved copy without running a game. Test monitor
+loss, compatible view reuse and cancelling a switch that would hide a draft.
+Only **Update Debug** would replace the template. Project scoping and
+crash recovery of draft contents need separate decisions.
+
+[tmux](https://github.com/tmux/tmux/blob/3.5a/tmux.1#L3232-L3235) toggles a pane within a window.
+[WezTerm](https://github.com/wezterm/wezterm/blob/e404ea204a8094a27deae186d66c922ba6bb1b72/docs/config/lua/keyassignment/TogglePaneZoomState.md#L5-L7) restores the
+previous splits. Test [Zoom Panel / Restore Layout](../architecture/tooling/canvas-layout.md#zoom-panel--restore-layout)
+with an accessible remappable shortcut. The brief suggests
+`Ctrl/Cmd+Shift+Enter`. Check conflicts with text composition and existing
+commands before choosing a binding.
+
+## Edits and explicit requests
+
+Ordinary “change the light” work follows the [edit rule](../architecture/tooling/canvas-events.md#showing-an-accepted-edit).
+“Show me the Inspector” can direct the user to **Inspect selected**.
+An external agent has no authority to operate the GUI. A future suggestion
+could offer a local **Show** action subject to current access.
+
+[VS Code tasks](https://github.com/microsoft/vscode-docs/blob/4a7b499a600f8cce47dc8703749005c84cf3d8f6/docs/debugtest/tasks.md#L287-L304) separate reveal, focus and
+reuse. Compare the [current Follow and Attention proposal](../architecture/tooling/canvas-events.md#activity-history-and-distraction-policy)
+with a stricter **Show results when ready** option for jobs. Bind a one-time
+request to person, workspace, session, job, result kind and expiry. Compare
+no request, approval, cancellation and permission loss. With the stricter
+option only a current approval can reveal one temporary read-only result
+in spare space. Reuse a visible match, otherwise fall back to a badge when
+space is unavailable. Require no tab switch, window creation, resize or focus
+change. Pause, disconnect or changed context cancels pending reveals. These
+are alternatives to test, independent of the initial Follow preference.
+
+## What still needs a prototype
+
+Rune exposes a [split tree](https://github.com/anomalyco/rune/blob/b443c77ec957f0b401152e629067f7f82e307930/crates/rune-headless/src/dock.rs#L1-L11)
+and an [application-owned dock](https://github.com/anomalyco/rune/blob/b443c77ec957f0b401152e629067f7f82e307930/crates/rune-kit-core/src/shell/dock.rs#L66-L93). The application
+supplies tab grouping and persistence policy. Verify keyboard docking,
+focus and input composition, screen readers, mixed DPI, viewport detachment
+and restore on each claimed platform. The [Blood probes](blood.md) must
+establish builds, lifetime and callback rules, affinity, schemas and native
+surfaces. No Blood/Rune binding or editor behavior has been verified.

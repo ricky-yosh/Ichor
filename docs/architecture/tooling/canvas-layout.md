@@ -136,6 +136,28 @@ is transient. Neither operation invokes duplicate-view creation.
   serializable view-state projection. Sensitive fields and ephemeral cursors
   are excluded; the new view obtains its own snapshot/cursor.
 
+## Zoom Panel / Restore Layout
+
+**Requested prototype, unverified.** Only a person can toggle this local
+view through command search or a configurable shortcut. **Zoom Panel**
+gives the selected panel the current window's work area. Keep search and
+status reachable. Hide the other panels in place and preserve their drafts.
+The view ID, camera, selection and other windows stay intact. Floating moves
+a view to another window. OS full screen changes the window's display mode.
+
+**Restore Layout** ends zoom and reveals the same tabs, active tabs, splits
+and sizes. It does not load a preset. Neither toggle commits a layout
+transaction, changes the autosaved or named layout, or calls the engine.
+With the same host dimensions and tree, restoration is exact. If a display
+disappears or access changes, apply [normal recovery](#multiple-windows-monitor-loss-and-recovery)
+and [profile isolation](#personal-independence-and-collaboration-boundaries)
+before showing surviving views. Never restore revoked content.
+
+Agent activity cannot toggle zoom, retarget the view or displace it. Apply
+the [existing edit rule](canvas-events.md#showing-an-accepted-edit) to the
+currently visible area. Keep closed or hidden views hidden. See the
+[precedents and unresolved choices](../../research/editor-panels.md).
+
 ## Transient versus pinned surfaces
 
 Every transient has an invocation ID, owner window, anchor/focus path,
@@ -242,8 +264,8 @@ visible.
 
 ## Proposed contract checks
 
-These checks are additions to existing `SES-*`, `VER-*`, `SVC-UI-*`, and input
-contracts; they do not replace backend authority or replay verification.
+These editor checks reuse session, input and verification observations.
+They do not test player-facing widgets.
 
 | ID | Minimum assertion |
 | --- | --- |
@@ -260,6 +282,7 @@ contracts; they do not replace backend authority or replay verification.
 | `GUI-LAYOUT-011` | A captured layout diagnostic contains schema/build/profile/layout revision, repair/focus/cursor health and error references while excluding credentials and unauthorized content. |
 | `GUI-LAYOUT-012` | Principal activation tears down old private subscriptions/transients before rendering the new profile; reconnect restores stale views only after an authorized snapshot matches identity, incarnation, content generation, and projection. |
 | `GUI-LAYOUT-013` | Closing the last window preserves session ownership/pending-edit semantics and recoverable layout data; explicit session close reports pending work and does not infer commit from window closure. |
+| `GUI-LAYOUT-014` | Run the [zoom round trip](canvas-contract-map.md#zoom-round-trip) by search and shortcut. Compare view IDs, tab order, active tabs, splits and sizes before and after. Require zero layout writes or engine mutations from the toggles. A fresh offscreen commit must leave zoom, focus, selection and camera unchanged. |
 
 ## Evidence and open gates
 

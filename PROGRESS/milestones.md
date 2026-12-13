@@ -20,6 +20,9 @@ The machine-readable gates.json is the authored graph; the table summarizes the 
 
 Dependency edges are specified in gates.json (probe and approval gates are external prerequisites). M0 to M8 is acyclic; M6's dependency on M5 is **simulation-only evidence**, so visual verification cannot form a cycle. M7 consumes prior package/contract results or reruns them with the same owner/oracle, not a second independent test family.
 
+M6 includes the proposed [editor Zoom Panel / Restore Layout case](../docs/architecture/tooling/canvas-contract-map.md#zoom-round-trip).
+It does not approve the [open panel options](../docs/research/editor-panels.md).
+
 The [player inventory](../docs/architecture/presentation/ui.md#evidence-by-profile)
 has a proposed M5 semantic check. Its rendered and live device cases are
 proposed follow-ups for M6 and M7. Broader text and device coverage remains
