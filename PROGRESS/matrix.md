@@ -4,7 +4,7 @@
 
 Contract definition digest: `sha256:c99e24f5ee8dee74513bc6247a8cf906cd09442db328b5cead0a6077de6e143c`.
 
-**230 proposed checks, 45 uncontracted scope candidates, 0 verified.**
+**230 proposed checks, 47 uncontracted scope candidates, 0 verified.**
 
 Groups are non-counting rollups. Scope candidates are not approved requirements or passing checks.
 
@@ -128,6 +128,7 @@ Groups are non-counting rollups. Scope candidates are not approved requirements 
 | CAP-RENDER-SNAP-002 | [RENDER-SNAP-002](../docs/architecture/presentation/rendering-design.md) | M6 | planned |
 | GAP-RENDER-2D | [Sprites, tilemaps, vector primitives and layers](../docs/research/subsystems/presentation/rendering.md) | M6 | scope review / missing contract |
 | GAP-RENDER-3D | [Meshes, materials, lighting, shadows and environments](../docs/research/subsystems/presentation/rendering.md) | M6 | scope review / missing contract |
+| GAP-RENDER-HAIR-MOTION | [Visible hair motion, follower contact and simulation detail transitions](../docs/architecture/simulation/hair/continuity.md) | M6 | scope review / missing contract |
 | GAP-RENDER-CAM | [Multi-camera/layer ordering and debug visualization](../docs/research/subsystems/presentation/rendering.md) | M6 | scope review / missing contract |
 | GAP-RENDER-STREAM | [Streaming/residency and extensible passes/materials](../docs/research/subsystems/presentation/rendering.md) | M6 | scope review / missing contract |
 | GAP-RENDER-POST | [Post-processing and UI compositing](../docs/research/subsystems/presentation/rendering.md) | M6 | scope review / missing contract |
@@ -147,6 +148,7 @@ Groups are non-counting rollups. Scope candidates are not approved requirements 
 | GAP-PHYS-BODIES | [2D/3D bodies, compounds, collision layers, sleeping and CCD](../docs/research/subsystems/simulation/physics.md) | M5 | scope review / missing contract |
 | GAP-PHYS-JOINTS | [Joints and constraints](../docs/research/subsystems/simulation/physics.md) | M5 | scope review / missing contract |
 | GAP-PHYS-QUERY | [Sensors, ray/shape queries and controllers](../docs/research/subsystems/simulation/physics.md) | M5 | scope review / missing contract |
+| GAP-PHYS-HAIR | [3D hair guide dynamics, curl and braid recovery, body and self-contact](../docs/architecture/simulation/hair/motion.md) | M5 | scope review / missing contract |
 | GAP-PHYS-DEBUG | [Debug visualization and determinism controls](../docs/research/subsystems/simulation/physics.md) | M5 | scope review / missing contract |
 
 ## CAP-INPUT — Input assignment and device/focus behavior

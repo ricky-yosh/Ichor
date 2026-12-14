@@ -17,7 +17,7 @@ baseline. The table below describes the current documentation inventory.
 | --- | ---: | --- |
 | Canonical acceptance IDs | 230 | Exact owner leaves and definition digest in the [matrix](matrix.md) |
 | Non-counting capability groupings | 31 | [Registry](capabilities.json) |
-| Additional scoped candidates | 45 | 39 [scope questions](scope-review.md#scope-review) and 6 [profile evidence gaps](scope-review.md#missing-profile-evidence) |
+| Additional scoped candidates | 47 | 41 [scope questions](scope-review.md#scope-review) and 6 [profile evidence gaps](scope-review.md#missing-profile-evidence) |
 | Accepted direction decisions | 4 | [Canonical decision index](../docs/decisions-made/README.md) |
 | Architecture decision queue items | 13 | [P0/P1/P2](../docs/architecture/decision-queue.md) |
 | Parallel decision references | 16 | [Gate registry](gates.json) |

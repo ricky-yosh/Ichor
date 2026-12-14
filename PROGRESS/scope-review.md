@@ -29,6 +29,7 @@ before changing [routing](README.md#one-source-of-truth-per-concern).
 | GAP-PHYS-BODIES | Run the [stack and fast-body cases](../docs/research/physics/evaluation/fixtures.md) in each supported dimension. Count missed impacts, layer errors, unwanted wakes and compound-shape drift. |
 | GAP-PHYS-JOINTS | Sweep mass ratio on the [joint fixtures](../docs/research/physics/evaluation/fixtures.md). Compare maximum stretch, constraint failures and tick cost separately for 2D and 3D. |
 | GAP-PHYS-QUERY | Extend the [filtered-ray case](../docs/architecture/simulation/physics.md#fixture-profile-contracts) with shape casts, a sensor and a moving platform. Compare expected hit IDs, overlap boundaries and grounding ticks. |
+| GAP-PHYS-HAIR | Run the [turn and shoulder cases](../docs/research/physics/hair/fixtures.md) on guide chains and framed rods. Test rest curl, braid order, body and self-contact, reset and gameplay isolation. |
 | GAP-PHYS-DEBUG | Enable debug drawing for the same recorded commands. Compare body IDs and visible contacts with the published tick. Check the declared replay tolerance with drawing on and off. |
 | GAP-INPUT-LAYERS | Trace one press across [device, normalized and assigned events](../docs/architecture/simulation/input.md). Recover its source and order even when a modal consumes the action. |
 | GAP-INPUT-MAPS | Remap a chord across contexts and sweep values either side of a dead zone. Compare the mapped action sequence before and after reloading settings. |
@@ -52,6 +53,7 @@ before changing [routing](README.md#one-source-of-truth-per-concern).
 | GAP-UI-DEVICE | Repeat the [same interaction](../docs/architecture/presentation/ui.md#evidence-by-profile) at two display scales on a real device. Compare touch, controller and spoken navigation, action count and restored focus. |
 | GAP-RENDER-2D | Pan a camera past layered sprites, tiles and vector edges. Compare order, seams and pixel stability using the [2D room](../docs/research/subsystems/presentation/lighting.md#native-2d-first). |
 | GAP-RENDER-3D | Move a light and occluder through a material test scene. Compare shadow stability, leaks, reflections and [whole-frame costs](../docs/research/subsystems/presentation/lighting.md#optional-3d-gameplay-paths) under matched settings. |
+| GAP-RENDER-HAIR-MOTION | Compare [visible follower contact and motion](../docs/research/physics/hair/checks.md) across camera cuts and crowd switches with an uninterrupted control. Measure worst-frame cost and overlapping buffers. |
 | GAP-RENDER-CAM | Give two cameras disjoint masks and debug overlays. Resize one and check routing, viewport bounds and history isolation in both. |
 | GAP-RENDER-STREAM | Evict a product while a custom pass still uses it. Inspect [leases and fences](../docs/architecture/presentation/rendering-design.md#testable-contracts), memory recovery and unavailable-resource diagnostics. |
 | GAP-RENDER-POST | Put a bright scene behind a translucent HUD. Compare the declared order of post-processing, color conversion and UI blending against a reference. |

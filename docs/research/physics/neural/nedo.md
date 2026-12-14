@@ -20,6 +20,9 @@ This makes NeDO materially different from a one-shot learned motion predictor: a
 
 ## tinyNeDO: useful port, claims to validate
 
+For hair, the [rod preset audit](../hair/learned.md) traces active contact
+passes and compares actual buffer sizes with the published scene table.
+
 WrongNebula's tinyNeDO is a very recent independent implementation/port. Its public README describes a smaller multilevel/V-cycle variant, 100% GPU WebGPU implementation, a Three.js adapter, and native Metal, CUDA, Vulkan, Unity, Godot, Unreal, and Slang targets. It advertises cloth, rods, tetrahedral soft bodies, ABD rigid objects, Planar-DAT contact, and GPU-to-GPU two-way coupling. Treat these as project claims and prototype evidence, not independent validation or parity with the original paper. [Repository and license](https://github.com/wrong-nebula/tinyNeDO)
 
 - **Apple M1, upstream measurements.** For 1,089 vertices the [Metal benchmark](https://github.com/wrong-nebula/tinyNeDO/blob/f75915d/native/metal/metal_benchmark.json) shows one forward pass improving from 0.251 to 0.232 ms with matrix instructions while the physics step worsens from 4.97 to 5.66 ms. At 4,096 vertices the step improves from 9.03 to 7.98 ms. The [workload](https://github.com/wrong-nebula/tinyNeDO/blob/f75915d/README.md) uses two substeps of eight iterations with cloth, wind, hinges, sphere and capsule. These timings exclude a complete Ichor frame.

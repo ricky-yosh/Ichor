@@ -23,6 +23,9 @@ Dependency edges are specified in gates.json (probe and approval gates are exter
 M6 includes the proposed [editor Zoom Panel / Restore Layout case](../docs/architecture/tooling/canvas-contract-map.md#zoom-round-trip).
 It does not approve the [open panel options](../docs/research/editor-panels.md).
 
+The proposed [3D hair motion sequence](hair-motion.md) connects M5 guide
+physics with M6 follower and crowd checks, M7 device costs and M8 restore.
+
 The [player inventory](../docs/architecture/presentation/ui.md#evidence-by-profile)
 has a proposed M5 semantic check. Its rendered and live device cases are
 proposed follow-ups for M6 and M7. Broader text and device coverage remains

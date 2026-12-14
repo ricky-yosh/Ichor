@@ -14,6 +14,7 @@ later additions. Milestones organize the evidence needed for each profile.
 | What to measure before promoting an uncontracted candidate | [Scope and profile review](scope-review.md) |
 | What implementation work depends on what | [Milestone dependency map](milestones.md) · [gate registry](gates.json) |
 | How the first audition differs from full sound authoring | [Sound plan and Blood gates](sound-design.md) |
+| How to qualify 3D hair motion from one lock to a crowd | [Hair motion sequence and evidence gaps](hair-motion.md) |
 | Which architecture choices are approved; what Blood must establish | [Decision and probe index](decisions.md) |
 | How to report implemented/verified/blocked work and qualify a release | [Evidence and maintenance workflow](evidence.md) |
 | What was independently audited and what remains | [Coverage audit](coverage.md) |
