@@ -63,7 +63,9 @@ class ProjectionCommentTests(unittest.TestCase):
         [(method, path, data)] = self.writes
         self.assertEqual((method, path), ("POST", COMMENTS))
         self.assertIn("Added **0** · Modified **1** · Removed **0**", data["body"])
+        self.assertIn("[Files changed](https://github.com/ricky-yosh/Ichor/pull/6/files)", data["body"])
         self.assertIn("/actions/runs/70/artifacts/80", data["body"])
+        self.assertNotIn("Open interactive report", data["body"])
 
     def test_update_to_zero_and_skip_an_identical_retry(self):
         self.artifact["name"] = "ichor-canonical-contracts-v1-pr6-try2-a0-m0-r0"

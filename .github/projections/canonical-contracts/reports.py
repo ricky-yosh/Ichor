@@ -111,7 +111,7 @@ def build(directory, records):
 
 def comment(key, record, now):
     validate(key, record)
-    body = publish.render(REPO, record["run"], record["artifact"], record["counts"])
+    body = publish.render(REPO, key, record["run"], record["artifact"], record["counts"])
     if now >= datetime.fromisoformat(record["expires"]):
         body = re.sub(r"\[HTML and JSON artifact\]\([^)]+\)", "Artifact expired", body)
     label = ("Interactive report expired" if record["groups"] is None else

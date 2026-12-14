@@ -105,6 +105,8 @@ class RetentionTests(unittest.TestCase):
         self.assertIn("[Open interactive report](https://ricky-yosh.github.io/Ichor/projections/pr-9/)", live)
         self.assertIn("/artifacts/3", live)
         gone = reports.comment("9", expired["9"], end)
+        for body in (live, gone):
+            self.assertEqual(body.count("[Files changed](https://github.com/ricky-yosh/Ichor/pull/9/files)"), 1)
         self.assertIn("Interactive report expired", gone)
         self.assertIn("Added **1**", gone)
         self.assertNotIn("/artifacts/", gone)

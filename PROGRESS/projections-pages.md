@@ -1,98 +1,97 @@
 # Projections Pages pilot
 
-**Off. Campaign GM goes first.** Review the GM pilot before opting Ichor in.
-The [artifact and sticky comment](README.md#inspect-canonical-contract-changes-in-pull-requests)
-continue independently. This is CI tooling with no engine verification claim.
+**Off pending explicit Ichor approval.** [Campaign GM’s viewer](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/13)
+and [pilot](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/14)
+informed this design. Ichor has [offline checks](projections-viewer-checks.md)
+only. Merging this workflow never sets either opt-in or enables Pages.
 
-## Public surface
+After a successful deployment the [sticky comment](README.md#inspect-canonical-contract-changes-in-pull-requests)
+links **Open interactive report** to
+`https://ricky-yosh.github.io/Ichor/projections/pr-<number>/`. **Changes**
+filters the graph. **All** (compact **Settings → Show → Everything**)
+shows the full graph. Selecting a card highlights it. The standalone viewer
+has no workbench Details panel or card-to-diff link. Use **Files changed**
+for the current PR text. Newer counts and the 14-day ZIP can coexist with
+an older page, identified by its report head.
 
-The proposed **Open interactive report** link for PR 9 is
-`https://ricky-yosh.github.io/Ichor/projections/pr-9/`.
-Each page contains the project label and coverage note, expandable Added,
-Modified and Removed groups, counts and changed contract IDs. The PR number
-is in the URL. The root contains a generic message. Assume anyone can read,
-enumerate or copy these pages. Search indexing hints provide no privacy.
+## What becomes public
 
-[PR 9](https://github.com/ricky-yosh/Ichor/pull/9) at `224302f` adds
-`SUPPORT-001` and `SUPPORT-002`, modifies `AG-DEBUG-001`, `AG-DIAG-001`,
-`AG-DIAG-002` and `SES-DEBUG-011`, and removes none. A local reproduction
-with the checksum-pinned Projections 0.5.0 binary found **223 before and
-225 after entities** in the gzip/base64 document inside the HTML. The
-decoded document matched the saved JSON, including 219 unchanged contracts,
-definition text, owners, file evidence and extraction provenance.
-`changesOnly` changes the view. The full 14-day Actions ZIP stays separate.
+Assume anyone can enumerate, cache or copy pages. The root is a fixed
+message. Each full HTML file contains the pinned scripts and a compressed
+[comparison](../.github/projections/canonical-contracts/viewer.py).
 
-The [publisher](../.github/workflows/contract-projection-pages.yml) never
-opens that ZIP. It validates the same-repository workflow, attempt, artifact,
-PR association, default base and current head. A read-only job applies the
-[shared parser](tools/contract_definitions.py) to Git blobs at the original
-merge base and head. It compares counts with the artifact name. Missing
-original base, ambiguous association, invalid data or unreviewed ID families
-leave the previous report intact. The [pinned renderer](../.github/projections/canonical-contracts/preview.py)
-accepts only listed families and two or three ASCII digits. No definitions,
-unchanged IDs, owner paths, commit metadata, PR HTML, scripts or external
-assets enter the site. Review changes to the allowlist and update the
-workflow checksum together.
+- **Both complete snapshots** include added, removed, modified and unchanged
+  contracts, even on a zero-change PR. Each entry has the ID as ID and label,
+  kind `contract`, an approved repository-relative owner path and **full
+  definition text**. This includes Markdown, links and indented bullet
+  continuations. Owner moves affect comparison. Text supplies the snippets.
+  Any names or secrets written inside a definition would be public too.
+  Validation limits structure and size. It cannot judge sensitivity.
+- The comparison includes statuses, IDs, order and steps, full merge-base
+  and head SHAs as commits and refs, graph and definition digests, schema,
+  projection, extractor, renderer, version, comparator and attribution
+  metadata, and a notice naming `before.json` and `after.json` with short SHAs.
+  There are no relationship edges, ZIP evidence arrays, extraction commands,
+  author or branch fields, general file contents or linked documents.
+- The [parser](tools/contract_definitions.py) supplies one definition per ID.
+  Each side must have 1–1,000 entries within 512 KiB, approved owners and
+  [ID families](../.github/projections/canonical-contracts/preview.py) with
+  two or three ASCII digits. Text is bounded to 8,192 printable characters
+  or line feeds per entry. These checks apply to every entry on both sides.
+  Legacy records stay ID-only until a newer eligible comparison replaces them.
 
-## Retention and recovery
+## Trust and retention
 
-The isolated staging job alone has Contents write permission to update
-`reports.json` on a dedicated `projections-state` branch. The token's scope
-is repository-wide. Protect main and restrict state writers. **Git history
-is public too.** It retains sanitized changed IDs and counts, PR numbers,
-base and head SHAs, source run IDs, sequence and attempt, artifact IDs and
-expiry, and publisher run/attempt. Removing a page does not erase that
-history, prior downloads or caches. The sticky comment includes counts,
-report head, links to the run and available artifact, and ordering metadata.
+The [publisher](../.github/workflows/contract-projection-pages.yml) runs
+from trusted main. It checks repository and workflow identity, same-repo
+open PR against main, current head, attempt, original base and artifact
+metadata. The independent ZIP comment can use a unique commit association
+when the run omits its PR list. Pages requires the run's linked base.
+A read-only job re-extracts from Git blobs, checks counts and renders saved
+snapshots in isolation. It verifies the binary, HTML shell and entire decoded
+document. No submitted HTML, ZIP contents or PR code enter the publisher.
 
-The sticky comment and Pages workflows share a serialized queue. Staging
-checks the previous deployment attempt before promoting its inventory.
-A skipped deployment preserves the prior successful set. A delayed older run
-cannot replace a newer run, even on rerun. Ignore the stale update as
-a whole, leaving unrelated pruning to the next reconciliation. Each
-deployment recreates all retained reports. Only the deployment job has
-Pages write and OIDC. Only the comment jobs write PR comments. A newer
-artifact can coexist with a previously published page identified by its head.
+Only staging writes `projections-state:reports.json`, with a repository-wide
+Contents grant. Restrict writers and protect main. Public Git history retains
+PR numbers, changed IDs and counts, source run/order/attempt, artifact ID and
+expiry, publisher run/attempt, base and head SHAs and, for new graphs, merge
+base and snapshot digest. It stores no definition text. Every deployment
+rebuilds all retained pages. Stale runs cannot replace newer ones. Only deploy
+gets Pages write and OIDC. After approval it rechecks the site, inventory,
+upload, source and new expirations. Only comment writers share a comment lock.
 
-At 04:17 UTC daily and during eligible updates, reconcile GitHub PR state.
-Retain open PRs and prune at the first successful reconciliation at least
-30 days after `closed_at`, including merges. Reopening before expiry cancels
-pruning, including during environment approval. After deployment, mark
-the link expired and keep counts. Retry failed notifications on the next
-reconciliation. If the PR reopened after removal, finish the expiry notice
-without blocking other PRs. Restoring the page needs a fresh comparison
-on an open PR. Recheck eligibility after environment approval.
-Monitor scheduled runs for delays or inactivity shutdown.
+Eligible updates and the daily 04:17 UTC sweep keep open PRs and remove
+closed or merged pages on the first successful reconciliation at least
+30 days after `closed_at`. Reopening before removal cancels expiry. After a
+successful removal the bot marks the link expired and keeps counts. Failed
+comments retry even if reopened. Restoring a removed page needs a fresh
+eligible comparison. Pruning cannot erase history, downloads or caches.
 
-## Future operator checklist
+## Future pilot and recovery
 
-1. After GM review, recheck site ownership. At inspection GitHub reported
-   `has_pages: false` and the Pages API returned 404. This workflow assumes
-   exclusive ownership of a new project site. If a site now exists, stop
-   and integrate the report subtree into its full build before opting in.
-2. Provision the dedicated orphan state branch with only `reports.json`
-   containing `{"live":{},"pending":null}`. Protect the `github-pages`
-   environment for main, select GitHub Actions as the Pages source and
-   review the public exposure above. No workflow enables Pages.
-3. Only with approval set the repository variable `ICHOR_PROJECTIONS_PAGES`
-   to `enabled`. Dispatch **Ichor projection previews** on main with an
-   eligible projection run ID, or leave it blank to reconcile. Verify two
-   PRs, fallback links, stale rejection and cleanup. Use a fresh dispatch after a skipped deployment or a failed
-   guard with a skipped **Publish aggregate** step.
-   Recovery stops on ambiguous submission, cancellation, missing job history
-   or invalid inventory. Check the live site against both saved inventories
-   before restoring the confirmed set as `live` with `pending` null. If the
-   deployment succeeded, reconcile comments before dropping expiry records.
-4. Disabling the variable stops new deployments **and cleanup**. It does
-   not unpublish an existing site. Check in-flight runs separately and
-   coordinate removal if needed.
-
-Run these offline checks from the repository root.
-
-```sh
-python3 -B -m unittest discover -s PROGRESS/tools
-python3 -B PROGRESS/tools/render.py --check
-```
-
-[Pages deployment requirements](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages)
-· [GitHub concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
+1. Recheck ownership, variables and queued runs. At review the public repo
+   reported `has_pages: false` and Pages returned 404. This build owns the
+   whole project site. If another site exists, first integrate the reports
+   subtree into its build. Never replace its root.
+2. With separate approval, initialize a missing dedicated orphan state branch
+   with `reports.json` containing `{"live":{},"pending":null}`. Preserve any
+   existing state. Protect the `github-pages` environment for main and use
+   [Actions as the Pages source](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages).
+3. Approve the full public inventory before setting **both** repository
+   variables `ICHOR_PROJECTIONS_PAGES=enabled` and
+   `ICHOR_PROJECTIONS_VIEWER=public-contracts-v1`. This covers **all**
+   eligible PRs. Use a fresh synthetic PR, inspect the aggregate before
+   approval and verify anonymous delivery, both scopes, fallback and a second
+   coexisting PR. Dispatch **Ichor projection previews** on main with an
+   eligible open PR run ID to backfill, or blank to reconcile.
+4. Monitor sweeps. Invalid data, missing retained commits or a failed pin
+   stop the aggregate, including cleanup. Restore access or repair the
+   confirmed inventory before retrying. Use a fresh dispatch after a skipped
+   deployment or a failed guard with **Publish aggregate** skipped. Partial
+   reruns cannot reuse another attempt's upload. For ambiguous failure,
+   cancellation or missing job history, compare the site with both inventories.
+   Restore only the confirmed set as `live` with `pending` null and reconcile
+   expiry notices before discarding their records.
+5. Removing either switch stops future publications **and sweeps**. Inspect
+   queued and in-flight runs separately. Turning off publication leaves
+   already deployed pages online.
