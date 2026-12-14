@@ -40,6 +40,15 @@ planned IDs. See the [matrix](../../../PROGRESS/matrix.md) for current owners.
 
 ## Control fixtures by profile
 
+For [AG-JOB-001](agent-interface.md#interface-only-job-contract), check
+identity and lost replies on a supported headless job at M3. Keep M3 as
+the single primary entry. In later profile manifests reuse the cancellation
+and publication cases with [E2E-ASSET-002](../delivery/asset-workflow.md)
+for import and build at M4 and [E2E-UI-003](frontend-integration.md)
+for capture at M6. Compare terminal results between CLI and GUI alongside
+[SES-CONVERGE-012](session-design.md#testable-contract-ids). Two headless
+clients at M3 can exercise the protocol but cannot prove GUI convergence.
+
 For [Debug](../../../PROGRESS/matrix.md#cap-debug--development-debug-cli-and-diagnostics)
 and [local diagnostics](../../../PROGRESS/matrix.md#cap-support--local-app-diagnostics-and-support-reports),
 stage these proposed fixtures separately. All are unverified.

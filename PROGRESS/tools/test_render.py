@@ -75,6 +75,12 @@ class RenderTests(unittest.TestCase):
         for mid in ("M0", "M1", "M2", "M3", "M4", "M5", "M7"):
             self.assertNotIn("P1.2b", milestones[mid]["decision_refs"])
         self.assertIn("E2E-RUN-006", milestones["M6"]["candidate_contracts"])
+        self.assertIn("SES-CONVERGE-012", milestones["M6"]["candidate_contracts"])
+        self.assertIn("SVC-UI-001", milestones["M5"]["candidate_contracts"])
+        startup = next(edge for edge in gates["integration_relations"]
+                       if edge["consumer"] == "E2E-UI-001")
+        self.assertIn("GUI-UX-001", startup["consumes"])
+        self.assertNotIn("SVC-UI-001", startup["consumes"])
         self.assertFalse(any(cid.startswith("VER-VIS-")
                              for cid in milestones["M5"]["candidate_contracts"]))
 
