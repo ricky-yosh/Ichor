@@ -38,14 +38,17 @@ Before adding any new test, compare its oracle to the existing owner. A combined
 
 ## Residual integration gaps and new contract routing
 
-After auditing the 205 baseline IDs and independent challenge, retain just 18 cross-layer assertions. The total planned inventory is **223**. Existing exact-event and last-window GUI checks remain owner oracles; no duplicate IDs added for those. All new checks are specified/unimplemented and use the same fixture preregistration rules.
+This review added 18 cross-layer assertions to 205 baseline IDs, bringing
+the inventory at `1d82dd3` to 223. Existing exact-event and last-window GUI
+checks kept their owners. See the [current matrix](../../PROGRESS/matrix.md)
+for later additions. All of these checks still need executable fixtures.
 
 | New IDs | Gap and scope | Owner and proof |
 | --- | --- | --- |
 | E2E-CODE-001–005 | Source adoption, candidate vs active catalog/build, restart vs optional hot reload, exact-build debugging, code/package closure | [Code workflow](runtime/code-workflow.md#residual-end-to-end-contracts); reuse SES/AG/EXE/EXPORT/QUAL. |
 | E2E-ASSET-001–002 | Immutable generated/adopted source through optimized product and package, concurrent edit/import/export failure | [Asset workflow](delivery/asset-workflow.md#added-end-to-end-assertions); reuse CONTENT/EXPORT/AG-JOB. |
 | E2E-RUN-001–006 | Assigned actions, transform ownership, rollback intent boundary, event fan-out, generation leases, client observation of authoritative replay | [Runtime integration](simulation/integration-workflow.md#missing-end-to-end-checks); reuse SVC/EXE/PHYS/VER/GUI. |
-| E2E-UI-001–004 | Backend semantic presentation descriptor/native rendering handoff, optional authenticated remote control, frame/capture provenance, native multi-window surface lease/recovery | [Frontend integration](tooling/frontend-integration.md#contract-routing-and-genuinely-missing-end-to-end-ui-checks); reuse SES/RENDER/GUI/AG. |
+| E2E-UI-001–004 | Backend semantic presentation descriptor/native rendering handoff, optional authenticated remote control, frame/capture provenance, native multi-window surface lease/recovery | [Frontend integration](tooling/frontend-integration.md#contract-routing-and-end-to-end-ui-checks); reuse SES/RENDER/GUI/AG. |
 | E2E-PROD-001 | Cross-release gameplay save/progression migration and failed-update recovery distinct from replay checkpoints | [Game workflow](game-development-workflows.md#product-capabilities-surfaced-by-the-traces); reuse CONTENT/QUAL/VER. |
 
 The design still needs requirements review for navigation/AI, game-specific procedural world editing, streaming, localization/accessibility platform mappings, character movement and hosting, and release service policies. These are open product/engine responsibilities, not dropped scope or selected dependencies. [Reference fixtures](game-development-workflows.md#representative-profile-fixtures-proposed-registrations) make a passing vertical slice narrower than a full general-purpose claim.

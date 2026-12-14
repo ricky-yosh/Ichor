@@ -1,9 +1,10 @@
 # Tear pilot for authored scene edits
 
 **M3 · Planned · Execution blocked.** [Agent guidance](../../../AGENTS.md)
-names Tear for development and CI. At `fc10568`, `git grep -n -w Tear fc10568`
-finds that guidance alone. The [tracked tree](https://github.com/ricky-yosh/Ichor/tree/fc10568e7d066965e53bd07cf87b139d09e8439b)
-has no Ichor executable, adapter, fixture registration, CI invocation or run.
+names Tear for development and CI. The [merged tree](https://github.com/ricky-yosh/Ichor/tree/59d9bf9e8a425ddc5bbc9ec0540709a2bccc9586)
+contains the [planned pilot](../../../PROGRESS/matrix.md#cap-agent-edit--agent-authoring-and-atomic-batch-workflow)
+but no Ichor executable, host adapter, registered fixture, Tear CI invocation
+or run evidence.
 Wiring requires a working CLI harness. Verification requires retained [evidence](../../../PROGRESS/evidence.md) for the exact build and profile.
 
 ## Why this boundary

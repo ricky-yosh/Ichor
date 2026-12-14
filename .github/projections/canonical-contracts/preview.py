@@ -1,4 +1,4 @@
-"""Build the public, script-free view from trusted parsing of Git objects."""
+"""Read canonical Git blobs and preserve the original ID-only view for legacy records."""
 from pathlib import Path
 import re
 import subprocess
@@ -47,6 +47,17 @@ def git(*args):
                                    timeout=30, stderr=subprocess.DEVNULL)
 
 
+def ensure_commit(sha):
+    """A retained head may no longer be reachable from a branch after a force push."""
+    check(SHA.fullmatch(sha))
+    try:
+        git("cat-file", "-e", sha + "^{commit}")
+    except subprocess.CalledProcessError:
+        # Only used by the trusted read-only job, with its fixed Ichor origin.
+        git("fetch", "--no-recurse-submodules", "--no-tags", "--no-write-fetch-head",
+            "origin", sha)
+
+
 def snapshot(sha):
     check(SHA.fullmatch(sha))
     # No checkout, clean/smudge filters, submodules or code from either revision.
@@ -71,14 +82,14 @@ def snapshot(sha):
 
 def compare(base, head, counts):
     check(SHA.fullmatch(base) and SHA.fullmatch(head))
-    before = snapshot(git("merge-base", base, head).decode().strip())
-    after = snapshot(head)
+    merge = git("merge-base", base, head).decode().strip()
+    before, after = snapshot(merge), snapshot(head)
     groups = [sorted(after.keys() - before.keys()),
               sorted(k for k in before.keys() & after.keys() if before[k] != after[k]),
               sorted(before.keys() - after.keys())]
     validate(groups)
     check(tuple(map(len, groups)) == tuple(counts))
-    return groups
+    return merge, before, after, groups
 
 
 def render(groups):

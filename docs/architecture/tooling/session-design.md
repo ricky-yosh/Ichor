@@ -286,14 +286,18 @@ build. First prove a named override and a [one-shot fault](agent-debug.md#dispos
 work with development authority and leave distinct trace records. With only
 ordinary authority on that build require `capability.denied`.
 
-On the packaged production backend, verify ordinary reads work and discovery
+On the production backend, verify ordinary reads work and discovery
 omits Debug. Send each request **directly over JSON-RPC**, with a request ID
 and fresh target preconditions. Require explicit rejection before dispatch.
 Malformed input, stale state, timeouts and a missing CLI command prove nothing.
 Compare before/after snapshots, revisions, live clock and observation, product
 digests, pending jobs and transaction cursor. Require no committed event or
 intervention. Run the matching valid operation next to expose a latent fault.
-Keep rejection diagnostics separate from application state.
+Keep rejection diagnostics separate from application state. At M3 use a
+production-configured backend build. At M7 repeat against the exact
+[release package](../delivery/distribution.md#release-closure) for a profile
+that ships the backend. A game without a control endpoint needs package
+exclusion evidence and cannot stand in for this RPC fixture.
 
 ## Evidence and tradeoffs
 

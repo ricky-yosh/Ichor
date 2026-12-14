@@ -34,9 +34,10 @@ relations in the gate index are illustrative; the exact source references
 remain in the end-to-end owner tables.
 
 Research/design artifacts exist, but they do not establish implementation
-feasibility. Decisions and gate manifests remain unapproved. First select the
-reference games and target/device, identity and execution model, authoring
-authority, source/build and content policies. Resolve transport, schema,
+feasibility. The [reference games](../docs/decisions-made/game-targets.md) are agreed.
+Choose the [first scene](../docs/open-questions/scope/first-game.md) and
+target/device, then review identity, execution, authoring authority,
+source/build and content policies. Gate manifests remain unapproved. Resolve transport, schema,
 compatibility, physics units/tolerance, replay, optional service profiles,
 render history/quality, asset provenance, save/update policy and measurable
 workload budgets. No library or adapter is selected.

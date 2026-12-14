@@ -60,9 +60,11 @@ project or an arbitrary path. Verify its initial semantic digest and discard
 the copy on failure or teardown. Repeat the seed on a clean target and compare
 counts, relationships and values independently of live IDs.
 
-For a failure ordinary inputs cannot reach, offer only a named intervention
-such as `fail-next-dependency-scan`. Bind it to the authorized test run,
-target, operation attempt and phase. Reject unknown names, wrong targets
+For a failure ordinary inputs cannot reach, use a named intervention.
+For example, `fail-next-batch-precommit` targets one `author.batch.apply`
+after preparation and before commit. The separate import case targets
+`fail-next-dependency-scan`. These are proposed fixture names. Bind each
+to the authorized test run, target, operation attempt and phase. Reject unknown names, wrong targets
 and non-disposable projects. No arbitrary writes or validation switches.
 Record arming and consumption in the private test trace. Retrying the
 setup request cannot rearm a fault. Clear unused faults on cancellation,

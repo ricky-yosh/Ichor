@@ -1,10 +1,12 @@
 """Pure retention rules and the trusted bridge to the existing sticky comment."""
 from datetime import datetime, timedelta
+import hashlib
 from pathlib import Path
 import re
 
 import preview
 import publish
+import viewer
 
 REPO = "ricky-yosh/Ichor"
 REPO_ID = 1486600250
@@ -13,16 +15,26 @@ KEYS = {"base", "sha", "sequence", "run", "attempt", "artifact", "expires", "gro
 
 
 def validate(number, record):
-    preview.check(re.fullmatch("[1-9][0-9]{0,9}", number) and set(record) == KEYS)
+    preview.check(re.fullmatch("[1-9][0-9]{0,9}", number))
+    preview.check(set(record) in (KEYS, KEYS | {"merge", "graph_digest"}))
+    if "merge" in record:
+        preview.check(preview.SHA.fullmatch(record["merge"]))
+        preview.check(re.fullmatch("[a-f0-9]{64}", record["graph_digest"]))
     preview.check(preview.SHA.fullmatch(record["sha"]) and preview.SHA.fullmatch(record["base"]))
     for key in ("sequence", "run", "attempt", "artifact"):
         preview.check(publish.positive_id(record[key]))
     preview.check(datetime.fromisoformat(record["expires"]).tzinfo is not None)
     counts = record["counts"]
-    preview.check(len(counts) == 3 and all(type(n) is int and 0 <= n <= 1000 for n in counts))
+    preview.check(type(counts) is list and len(counts) == 3 and all(type(n) is int and 0 <= n <= 1000 for n in counts))
     if record["groups"] is not None:
         preview.validate(record["groups"])
         preview.check(list(map(len, record["groups"])) == counts)
+
+
+def graph_digest(left, right):
+    # Bind unchanged and removed entries as well as changed IDs. Never put
+    # the definitions themselves in the retention branch or a job output.
+    return hashlib.sha256(viewer.canonical([left, right])).hexdigest()
 
 
 def candidate(api, event):
@@ -31,9 +43,11 @@ def candidate(api, event):
                   and repo["default_branch"] == "main")
     number, artifact, counts, base = publish.identify(api, event, for_pages=True)
     run = event["workflow_run"]
-    groups = preview.compare(base, run["head_sha"], counts)
+    merge, left, right, groups = preview.compare(base, run["head_sha"], counts)
+    viewer.expected(merge, run["head_sha"], left, right, groups)
     key = str(number)
-    record = dict(base=base, sequence=run["run_number"], sha=run["head_sha"],
+    record = dict(base=base, merge=merge, graph_digest=graph_digest(left, right),
+                  sequence=run["run_number"], sha=run["head_sha"],
                   run=run["id"], attempt=run["run_attempt"],
                   artifact=artifact["id"], expires=artifact["expires_at"],
                   counts=list(counts), groups=groups)
@@ -66,6 +80,8 @@ def plan(api, records, now, incoming=None):
     if incoming:
         key, record = incoming
         validate(key, record)
+        # Only retention can create an expiry, never a comparison.
+        preview.check(record["groups"] is not None)
         if key not in result or order(record) > order(result[key]):
             result[key] = record
     return result
@@ -80,12 +96,22 @@ def build(directory, records):
         if record["groups"] is not None:
             dest = path / "projections" / f"pr-{key}"
             dest.mkdir(parents=True)
-            (dest / "index.html").write_text(preview.render(record["groups"]), encoding="utf-8")
+            if "merge" not in record:
+                # A new opt-in must never backfill prose for an older report.
+                html = preview.render(record["groups"]).encode()
+            else:
+                merge, head = record["merge"], record["sha"]
+                preview.ensure_commit(merge)
+                preview.ensure_commit(head)
+                left, right = preview.snapshot(merge), preview.snapshot(head)
+                preview.check(graph_digest(left, right) == record["graph_digest"])
+                html = viewer.render(merge, head, left, right, record["groups"])
+            (dest / "index.html").write_bytes(html)
 
 
 def comment(key, record, now):
     validate(key, record)
-    body = publish.render(REPO, record["run"], record["artifact"], record["counts"])
+    body = publish.render(REPO, key, record["run"], record["artifact"], record["counts"])
     if now >= datetime.fromisoformat(record["expires"]):
         body = re.sub(r"\[HTML and JSON artifact\]\([^)]+\)", "Artifact expired", body)
     label = ("Interactive report expired" if record["groups"] is None else

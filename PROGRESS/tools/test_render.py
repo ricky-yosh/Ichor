@@ -75,6 +75,12 @@ class RenderTests(unittest.TestCase):
         for mid in ("M0", "M1", "M2", "M3", "M4", "M5", "M7"):
             self.assertNotIn("P1.2b", milestones[mid]["decision_refs"])
         self.assertIn("E2E-RUN-006", milestones["M6"]["candidate_contracts"])
+        self.assertIn("SES-CONVERGE-012", milestones["M6"]["candidate_contracts"])
+        self.assertIn("SVC-UI-001", milestones["M5"]["candidate_contracts"])
+        startup = next(edge for edge in gates["integration_relations"]
+                       if edge["consumer"] == "E2E-UI-001")
+        self.assertIn("GUI-UX-001", startup["consumes"])
+        self.assertNotIn("SVC-UI-001", startup["consumes"])
         self.assertFalse(any(cid.startswith("VER-VIS-")
                              for cid in milestones["M5"]["candidate_contracts"]))
 
@@ -89,6 +95,18 @@ class RenderTests(unittest.TestCase):
         self.assertIn("B-01", milestones["M1"]["required_probes"])
         self.assertIn("M0", milestones["M1"]["requires"])
 
+    def test_open_questions_reach_a_milestone_review(self):
+        gates = json.loads((ROOT / "PROGRESS/gates.json").read_text(encoding="utf-8"))
+        questions = {path.relative_to(ROOT).as_posix()
+                     for path in (ROOT / "docs/open-questions").rglob("*.md")
+                     if path.name != "README.md"}
+        routed = {ref for gate in gates["milestones"] for ref in gate["decision_refs"]}
+        sources = set()
+        for decision in gates["parallel_decisions"]:
+            self.assertIn(decision["id"], routed)
+            sources.add(decision["source"])
+        self.assertEqual(questions, {s for s in sources if s.startswith("docs/open-questions/")})
+
     def test_qualification_input_approval_precedes_result_signoff(self):
         gates = json.loads((ROOT / "PROGRESS/gates.json").read_text(encoding="utf-8"))
         milestones = {gate["id"]: gate for gate in gates["milestones"]}
@@ -100,6 +118,14 @@ class RenderTests(unittest.TestCase):
         self.assertIn("M7", milestones["M8"]["requires"])
         for mid in ("M0", "M1", "M2", "M3", "M4", "M5", "M6"):
             self.assertNotIn("P1.4b", milestones[mid]["decision_refs"])
+
+    def test_support_profiles_reuse_headless_owners(self):
+        gates = json.loads((ROOT / "PROGRESS/gates.json").read_text(encoding="utf-8"))
+        milestones = {gate["id"]: gate for gate in gates["milestones"]}
+        owners = {"AG-DEBUG-001", "SES-DEBUG-011", "SUPPORT-001", "SUPPORT-002"}
+        self.assertLessEqual(owners, set(milestones["M3"]["candidate_contracts"]))
+        for mid in ("M3", "M7"):
+            self.assertIn("D-LOCAL-DIAGNOSTICS", milestones[mid]["decision_refs"])
 
     def test_export_qualification_references_resolve(self):
         registry = json.loads((ROOT / "PROGRESS/capabilities.json").read_text(encoding="utf-8"))

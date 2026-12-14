@@ -1,11 +1,9 @@
 # Cross-domain simulation integration workflow
 
-**Proposed workflow; specified/unimplemented.** The 205 planned checks are
-already owned by their domain fixtures: 144 engine contracts, 23 agent
-interface additions, and 38 reactive-canvas checks. This page does not create
-a second domain suite. It adds the missing end-to-end runner that proves the
-published handoffs between those owners. No check below has been executed;
-there is no runner or CI job yet.
+**Proposed workflow.** These six cases extend the
+[historical baseline](../end-to-end-audit.md) by checking handoffs between
+services. The [matrix](../../../PROGRESS/matrix.md) assigns simulation cases
+to M5 and the GUI observer case to M6. No runner or result exists.
 
 ## What the existing checks do not prove
 

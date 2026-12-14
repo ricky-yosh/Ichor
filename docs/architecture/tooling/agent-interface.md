@@ -68,10 +68,11 @@ A transferred file is an explicitly requested local output, not arbitrary server
 | --- | --- |
 | Find the minimum commands and schemas, inspect state | [Discovery and inspection](agent-discovery.md) |
 | Author scenes/assets/components and edit safely | [Authoring transactions](agent-authoring.md) |
+| Preview a local support report without Debug | [Copy Diagnostics](copy-diagnostics.md) |
 | Run isolated tests and debug running games | [Simulation and debug](agent-debug.md) |
 | Measure tokens, round trips, reliability and developer outcomes | [Agent UX evaluation](agent-ux.md) |
 | Compare primary sources and limits | [Agent interface research](../../research/agent-interface.md) |
-| Contract routing across all 144 existing IDs | [Agent contract map](agent-contract-map.md) |
+| Route agent checks to their owners | [Agent contract map](agent-contract-map.md) |
 | Canonical concurrency, revision, cursor and retry rules | [Session protocol](session-design.md) |
 
 ## Starting a code-first project

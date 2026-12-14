@@ -31,7 +31,7 @@ def positive_id(value):
     return type(value) is int and 0 < value < 2**53
 
 
-def render(repo, run_id, artifact_id, counts):
+def render(repo, number, run_id, artifact_id, counts):
     added, modified, removed = counts
     summary = f"Added **{added}** · Modified **{modified}** · Removed **{removed}**."
     if not any(counts):
@@ -39,6 +39,7 @@ def render(repo, run_id, artifact_id, counts):
     run_url = f"https://github.com/{repo}/actions/runs/{run_id}"
     return (
         f"{MARKER}\n**Canonical architecture contract definitions in `docs/architecture/*.md` (recursive)** · {summary}\n\n"
+        f"[Files changed](https://github.com/{repo}/pull/{number}/files) · "
         f"[HTML and JSON artifact]({run_url}/artifacts/{artifact_id}) · "
         f"[Actions run]({run_url})"
     )
@@ -118,7 +119,11 @@ def identify(api, event, *, for_pages=False):
         links = latest_run["pull_requests"]
         require(len(links) == 1 and latest_run["run_number"] == run["run_number"],
                 "Artifact only. Cannot establish the original comparison base.")
-        return (*result, links[0]["base"]["sha"])
+        base = links[0]["base"]["sha"]
+        require(SHA.fullmatch(base) and (not run["pull_requests"] or
+                run["pull_requests"][0]["base"]["sha"] == base),
+                "Artifact only. Original comparison base changed.")
+        return (*result, base)
     return result
 
 
@@ -126,7 +131,7 @@ def publish(api, repo, event):
     number, artifact, counts = identify(api, event)
     run_id = event["workflow_run"]["id"]
     run = event["workflow_run"]
-    body = render(repo, run_id, artifact["id"], counts)
+    body = render(repo, number, run_id, artifact["id"], counts)
     # Production runs have a monotonic run_number, independent of reruns.
     if "run_number" in run:
         body += version(run["run_number"], run["run_attempt"])

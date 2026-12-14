@@ -5,6 +5,13 @@
 Copy Diagnostics later. No Debug capability, open project or network is
 needed. Shipped games have a separate [release policy question](../game-development-workflows.md#product-capabilities-surfaced-by-the-traces).
 
+## Recording policy
+
+**Open.** Choose the local recording default and retention limits for the
+app profile before qualification. See the [tradeoffs](../../research/debug-and-diagnostics.md#recording-policy).
+Pin those settings in the fixture. Run recovery with recording enabled.
+The user's decision to export a report is separate from local recording.
+
 ## What survives restart
 
 For selected operations, record start and outcome locally. Allow only the

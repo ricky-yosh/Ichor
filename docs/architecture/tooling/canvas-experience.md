@@ -200,9 +200,9 @@ never the sole notification channel.
 
 ## Measurement plan and proposed contract checks
 
-Use the existing headless UI fixture/oracles (`SVC-UI-001`, semantic focus and
-input events) and the agent UX harness definitions; GUI metrics measure
-presentation and task outcomes, not model quality. Each study records build,
+Reuse semantic focus and input observation techniques from
+[player UI](../presentation/ui.md) and the agent UX harness. Measure editor
+tasks under the GUI contracts independently of gameplay actions. Each study records build,
 catalog, project/content revisions, input method, accessibility settings,
 viewport, preset, and task fixture. Report median/p90/p95, success,
 unsupported/incomplete, and recovery separately; do not collapse them into a

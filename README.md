@@ -1,7 +1,12 @@
 # Ichor
-Game Engine created with Blood. Games are built with Blood, powered by Ichor
 
-Ichor is a code-first, general-purpose 2D and 3D game engine designed for people and AI agents to develop games together.
+Ichor is a planned, general-purpose 2D and 3D game engine. The design is
+code-first, with **Blood** for the engine and its games. People and AI agents
+will work together through a [shared backend](docs/decisions-made/engine-control.md).
+
+This repository contains the engine design, proposed acceptance checks and
+documentation tools. [Blood qualification](docs/research/blood.md) and
+engine verification are still pending.
 
 [Explore the engine design docs](docs/README.md)
 

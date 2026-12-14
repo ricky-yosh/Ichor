@@ -62,7 +62,10 @@ by comparing the reopened data, head and assets and checking for no
 [Physical projector evidence](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/aad8acafb94333c4c14e9f3c5971f911448b8ca5/docs/architecture/display.md)
 is separate. The scale and report are proposals for comparison only.
 
-**Decision needed.** The recording default and retention limits remain open.
+## Recording policy
+
+The [Ichor recording policy](../architecture/tooling/copy-diagnostics.md#recording-policy)
+remains open.
 Enabling minimal local records by default can capture a first failure.
 Opt-in avoids writing records before consent but may require reproducing
 the problem. Defer fixture archives and extra fault names until needed.
