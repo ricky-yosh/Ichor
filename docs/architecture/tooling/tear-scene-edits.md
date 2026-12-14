@@ -45,8 +45,14 @@ generation and transaction cursor, with zero committed events. Exclude request I
 and diagnostics. Missing reads, stream gaps or timeouts make evidence incomplete.
 
 Require all cases, including a valid pair that fails after preparation but before
-commit. Apply the same no-change check. This case stays blocked until an external
-test fixture can trigger and confirm that fault. Plan rejection alone cannot
+commit. Apply the same no-change check. In a **separate development case** the
+[Tear host](https://github.com/anomalyco/tear/blob/75c3f47dec1b02584140ee106148832420140ce3/web/book/src/content/docs/mbt/hosts.mdx#L51-L64)
+can use [Debug setup](agent-debug.md#disposable-test-setup) to arm a one-shot
+precommit failure for that apply. Use the ordinary CLI for the valid pair and
+all observations of application state. Require the phase witness in the test
+trace and one commit in a clean, unarmed control. Repeat setup for each shrink
+and replay. Keep the normal cases independent of Debug. The fault case stays
+blocked until the harness can prove the hit. Plan rejection alone cannot
 establish rollback. Coverage samples
 [SES-TYPE-002, SES-CONFLICT-005 and SES-ATOMIC-019](session-design.md) and
 [AG-EDIT-001 and the revision case of AG-EDIT-005](agent-authoring.md).
@@ -56,7 +62,8 @@ Generation changes, crash recovery and full fault coverage remain separate.
 
 Save the [shrunk failure](https://github.com/anomalyco/tear/blob/0261c0888f33ab2eee27bf56910f56ae65d57de7/web/book/src/content/docs/mbt/failures.mdx)
 with test ID, assertion identity, minimized actions, model replay token, seed, exact command,
-redacted requests/replies, snapshots and cursor deltas. Pin fixture and model hashes,
+redacted requests/replies, snapshots and cursor deltas. For the fault case
+also retain its name, phase and consumption record. Pin fixture and model hashes,
 Tear/host versions, Ichor CLI/backend build, Blood toolchain and profile. Restore
 those inputs and replay on a clean copy using the emitted
 [CLI command](https://github.com/anomalyco/tear/blob/0261c0888f33ab2eee27bf56910f56ae65d57de7/web/book/src/content/docs/reference/cli.mdx)
