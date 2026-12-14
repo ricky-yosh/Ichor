@@ -21,6 +21,10 @@ Compare [lighting experiments](../../research/subsystems/presentation/lighting.m
 against a pinned capture profile. A progressive preview, a gameplay frame
 and an offline reference have different cost and quality goals.
 
+The [visibility and geometry proposal](geometry/README.md) derives
+per-view draws from the snapshot and separates detail residency from
+gameplay activation.
+
 The [atmosphere proposal](atmosphere/README.md) connects weather, sun and
 sky lighting, distance haze and shadowed volumes to the same graph.
 

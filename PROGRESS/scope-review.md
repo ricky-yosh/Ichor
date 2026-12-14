@@ -60,6 +60,9 @@ before changing [routing](README.md#one-source-of-truth-per-concern).
 | GAP-RENDER-SKY | In the [same valley](../docs/research/atmosphere/valley.md) compare the sun, sky fill, terrain color and contrast at noon and sunset with an independent reference. |
 | GAP-RENDER-FOG | Test a [moving lamp](../docs/research/atmosphere/doorway.md), blocker, glass, particles and cut. Check history, depth, single application and HUD isolation. |
 | GAP-RENDER-CLOUDS | Move a [weather front](../docs/research/atmosphere/front.md) over two receiver heights and terrain. Compare projection, transitions, traversal and worst-frame cost. |
+| GAP-RENDER-VISIBILITY | Compare [street views](../docs/research/geometry/street.md) and [native layers](../docs/research/geometry/variants.md) against exhaustive drawing. Check mirror pixels, off-camera shadows and first-frame reveals. |
+| GAP-RENDER-LOD | Compare [matched vegetation](../docs/research/geometry/ridge.md), mesh levels, instancing and impostors against fine coverage. Vary mesh, hair, shading and simulation independently. |
+| GAP-RENDER-VIRTUAL | Fly the [same gallery](../docs/research/geometry/flight.md) with conventional and clustered detail. Delay pages at a cut. Check seams, recovery, memory and worst-frame cost. |
 | GAP-RENDER-CAM | Give two cameras disjoint masks and debug overlays. Resize one and check routing, viewport bounds and history isolation in both. |
 | GAP-RENDER-STREAM | Evict a product while a custom pass still uses it. Inspect [leases and fences](../docs/architecture/presentation/rendering-design.md#testable-contracts), memory recovery and unavailable-resource diagnostics. |
 | GAP-RENDER-POST | Put a bright scene behind a translucent HUD. Compare the declared order of post-processing, color conversion and UI blending against a reference. |

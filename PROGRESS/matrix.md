@@ -4,7 +4,7 @@
 
 Contract definition digest: `sha256:c99e24f5ee8dee74513bc6247a8cf906cd09442db328b5cead0a6077de6e143c`.
 
-**230 proposed checks, 53 uncontracted scope candidates, 0 verified.**
+**230 proposed checks, 56 uncontracted scope candidates, 0 verified.**
 
 Groups are non-counting rollups. Scope candidates are not approved requirements or passing checks.
 
@@ -134,6 +134,9 @@ Groups are non-counting rollups. Scope candidates are not approved requirements 
 | GAP-RENDER-SKY | [Coupled daylight, sky lighting and distant aerial perspective](../docs/architecture/presentation/atmosphere/graph.md) | M6 | scope review / missing contract |
 | GAP-RENDER-FOG | [Local fog, shadowed shafts and transparent depth composition](../docs/architecture/presentation/atmosphere/media.md) | M6 | scope review / missing contract |
 | GAP-RENDER-CLOUDS | [Cloud layers, traversable volumes and moving weather shadows](../docs/architecture/presentation/atmosphere/clouds.md) | M6 | scope review / missing contract |
+| GAP-RENDER-VISIBILITY | [Per-view rejection, terrain horizons and off-camera contributions](../docs/architecture/presentation/geometry/visibility.md) | M6 | scope review / missing contract |
+| GAP-RENDER-LOD | [Projected mesh detail, bounded instancing and stable impostor transitions](../docs/architecture/presentation/geometry/lod.md) | M6 | scope review / missing contract |
+| GAP-RENDER-VIRTUAL | [Cluster selection, page residency and conventional fallback](../docs/architecture/presentation/geometry/virtual.md) | M6 | scope review / missing contract |
 | GAP-RENDER-CAM | [Multi-camera/layer ordering and debug visualization](../docs/research/subsystems/presentation/rendering.md) | M6 | scope review / missing contract |
 | GAP-RENDER-STREAM | [Streaming/residency and extensible passes/materials](../docs/research/subsystems/presentation/rendering.md) | M6 | scope review / missing contract |
 | GAP-RENDER-POST | [Post-processing and UI compositing](../docs/research/subsystems/presentation/rendering.md) | M6 | scope review / missing contract |
