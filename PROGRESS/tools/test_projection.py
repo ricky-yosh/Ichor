@@ -41,6 +41,41 @@ class ProjectionTests(unittest.TestCase):
             self.assertIn("Fresh press.", entry["data"]["definition"])
             self.assertEqual(entry["data"]["owner"], "docs/architecture/service-contracts.md")
 
+    def test_projection_matches_registry_and_preview_allowlist(self):
+        registry = json.loads((ROOT / "PROGRESS/capabilities.json").read_text(encoding="utf-8"))
+        owners = [(key, row["contract_source"]) for row in registry["capabilities"]
+                  for key in row["contract_ids"]]
+        paths = [doc.relative_to(ROOT).as_posix() for doc in (ROOT / "docs/architecture").rglob("*.md")]
+        with tempfile.TemporaryDirectory() as directory:
+            request = self.request(Path(directory), paths)
+            request["repository"]["root"] = str(ROOT)
+            entries = extract(request)["entities"]
+        self.assertCountEqual([(e["id"], e["data"]["owner"]) for e in entries], owners)
+        projection_module("preview").validate([[e["id"] for e in entries], [], []])
+
+    def test_scope_ignores_index_mentions_blood_probes_and_linked_prose(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            docs = {
+                "docs/architecture/tooling/check.md": (
+                    "- `AG-DEBUG-001` [case](case.md)\n  second line\n\n"
+                    "  final paragraph\n\nOutside the item.\n- B-01 Toolchain"),
+                "docs/architecture/tooling/case.md": "See AG-DEBUG-001.",
+                "docs/architecture/tooling/agent-contract-map.md": "| AG-DEBUG-001 | index |",
+                "PROGRESS/matrix.md": "| AG-DEBUG-001 | generated |",
+                "docs/research/fixture.md": "- RESEARCH-001 example",
+            }
+            for path, body in docs.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(body, encoding="utf-8")
+            request = self.request(root, list(docs))
+            [entry] = extract(request)["entities"]
+            self.assertEqual(entry["id"], "AG-DEBUG-001")
+            self.assertEqual(entry["data"]["definition"],
+                             "- `AG-DEBUG-001` [case](case.md)\n  second line\n\n  final paragraph")
+            (root / "docs/architecture/tooling/case.md").write_text("New steps.", encoding="utf-8")
+            self.assertEqual(extract(request)["entities"], [entry])
+
     def test_duplicate_canonical_identity_fails(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

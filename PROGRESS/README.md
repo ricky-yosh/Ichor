@@ -56,29 +56,38 @@ The documentation-only renderer does not execute engine tests. The second comman
 [Interactive Pages previews](projections-pages.md) are off pending the
 Campaign GM pilot. The current ZIP contains both full snapshots.
 
-The **Ichor contract projection** GitHub Actions report compares the pull
-request's merge base with its head. It lists added, modified and removed
-canonical contract IDs in the job summary and saves the full comparison, with
-both definition texts, as an artifact with the `ichor-canonical-contracts` prefix. Download and
-unzip it, then open `canonical-contracts.html` in your browser. The self-contained
-page does not require a server; `canonical-contracts.json` is available for tools.
-The matrix hash can tell you that a definition changed; this report shows which
-one changed, even when the visible matrix row has not moved. It uses the same
-parser as the matrix generator. It does not interpret surrounding prose, decide
-readiness, or validate that the engine satisfies the contract.
+The **Ichor contract projection** compares the PR merge base to its head.
+The summary gives counts and up to 20 IDs per change type. The
+[shared parser](tools/contract_definitions.py) reads Markdown under
+`docs/architecture/` recursively. It recognizes ID-leading table rows and
+bullets (including indented continuations), plus the service table's
+second-column IDs. The six listed indexes and `B-*` probes are excluded.
+It compares the owner path and definition text for each ID. A moved owner
+can count as a modification. The parser includes links in a definition
+but does not follow them. It ignores surrounding prose, registry routing
+and engine results.
+
+The `ichor-canonical-contracts` artifact includes self-contained
+`canonical-contracts.html` and the comparison in `canonical-contracts.json`.
+Both contain PR-supplied text, including unchanged entries. Treat the ZIP
+as untrusted input. Inspect JSON as data before opening trusted reports
+locally in a browser.
 
 CI runs the Projections 0.5.0 CLI with the **base branch revision's** definition
 for both snapshots, a read-only token and no persisted credentials. It reads
-Markdown from the compared revisions without running their scripts. The report
-starts after the workflow and extractor reach the target branch.
+Markdown from the compared revisions. The PR job itself is untrusted.
+The [Pages publisher](projections-pages.md) uses its own trusted main
+revision and never consumes the artifact contents.
 
 A separate default-branch workflow creates or updates one GitHub Actions bot
 comment for eligible same-repository PRs against the default branch. It shows
 counts and links to the Actions run and artifact. The publisher checks the
-current PR head and reads only the bounded counts in the artifact name. It
+current PR head and reads the PR number, attempt and bounded counts from
+the artifact name. These inline counts alone do not authorize a page. It
 skips ambiguous runs and leaves the previous comment in place if a current
-report is unavailable. Artifacts expire after 14 days. Use this command to simulate publication locally with
-in-memory GitHub responses.
+report is unavailable. Artifacts expire after 14 days. Without a Pages
+refresh, a sticky comment can outlive the ZIP. The Actions run link remains.
+Simulate the publisher locally with in-memory GitHub responses.
 
 ```sh
 python3 -B -m unittest -v PROGRESS/tools/test_projection_comment.py

@@ -6,20 +6,22 @@ continue independently. This is CI tooling with no engine verification claim.
 
 ## Public surface
 
-The proposed **Open interactive report** link for PR 9 is
+The stable path is `/Ichor/projections/pr-<number>/`. An example
+**Open interactive report** link for PR 9 would be
 `https://ricky-yosh.github.io/Ichor/projections/pr-9/`.
 Each page contains the project label and coverage note, expandable Added,
 Modified and Removed groups, counts and changed contract IDs. The PR number
 is in the URL. The root contains a generic message. Assume anyone can read,
 enumerate or copy these pages. Search indexing hints provide no privacy.
 
-[PR 9](https://github.com/ricky-yosh/Ichor/pull/9) at `224302f` adds
+The [PR 9](https://github.com/ricky-yosh/Ichor/pull/9) merge (`6d51196` to `59d9bf9`) adds
 `SUPPORT-001` and `SUPPORT-002`, modifies `AG-DEBUG-001`, `AG-DIAG-001`,
 `AG-DIAG-002` and `SES-DEBUG-011`, and removes none. A local reproduction
 with the checksum-pinned Projections 0.5.0 binary found **223 before and
 225 after entities** in the gzip/base64 document inside the HTML. The
-decoded document matched the saved JSON, including 219 unchanged contracts,
-definition text, owners, file evidence and extraction provenance.
+merged tree has 26 owner files. The decoded document matched the saved
+JSON, including 219 unchanged contracts, definition text, owners, file
+evidence and extraction provenance.
 `changesOnly` changes the view. The full 14-day Actions ZIP stays separate.
 
 The [publisher](../.github/workflows/contract-projection-pages.yml) never
@@ -28,7 +30,9 @@ PR association, default base and current head. A read-only job applies the
 [shared parser](tools/contract_definitions.py) to Git blobs at the original
 merge base and head. It compares counts with the artifact name. Missing
 original base, ambiguous association, invalid data or unreviewed ID families
-leave the previous report intact. The [pinned renderer](../.github/projections/canonical-contracts/preview.py)
+leave the previous report intact. An artifact-only comment can still use
+a unique commit association when the run omits its PR list. Pages needs
+the original base SHA from the run. The [pinned renderer](../.github/projections/canonical-contracts/preview.py)
 accepts only listed families and two or three ASCII digits. No definitions,
 unchanged IDs, owner paths, commit metadata, PR HTML, scripts or external
 assets enter the site. Review changes to the allowlist and update the
@@ -45,7 +49,7 @@ expiry, and publisher run/attempt. Removing a page does not erase that
 history, prior downloads or caches. The sticky comment includes counts,
 report head, links to the run and available artifact, and ordering metadata.
 
-The workflows share a serialized queue. Staging checks the previous
+The sticky comment and Pages workflows share a serialized queue. Staging checks the previous
 deployment job's exact attempt before promoting its pending inventory.
 Failed builds preserve the prior successful set. A delayed older run
 cannot replace a newer run, even on rerun. Each deployment recreates all
@@ -72,8 +76,10 @@ needs a new report. Monitor scheduled runs for delays or inactivity shutdown.
    review the public exposure above. No workflow enables Pages.
 3. Only with approval set the repository variable `ICHOR_PROJECTIONS_PAGES`
    to `enabled`. Dispatch **Ichor projection previews** on main with an
-   eligible projection run ID, or leave it blank to reconcile. Verify two
-   PRs, fallback links, stale rejection and cleanup. Use a fresh dispatch
+   eligible projection run ID for an open PR with an available artifact,
+   or leave it blank to reconcile existing records. The merged PR 9 is
+   historical evidence only. Verify two PRs, fallback links, stale rejection
+   and cleanup. Use a fresh dispatch
    after a failure. A cancelled deployment, missing job history or invalid
    inventory requires checking the live site against the saved inventories
    before restoring the confirmed set as `live` with `pending` null.
