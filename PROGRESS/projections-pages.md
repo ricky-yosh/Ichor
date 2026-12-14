@@ -49,20 +49,24 @@ expiry, and publisher run/attempt. Removing a page does not erase that
 history, prior downloads or caches. The sticky comment includes counts,
 report head, links to the run and available artifact, and ordering metadata.
 
-The sticky comment and Pages workflows share a serialized queue. Staging checks the previous
-deployment job's exact attempt before promoting its pending inventory.
+The sticky comment and Pages workflows share a serialized queue. Staging
+checks the previous deployment attempt before promoting its inventory.
 Failed builds preserve the prior successful set. A delayed older run
-cannot replace a newer run, even on rerun. Each deployment recreates all
-retained reports. Only the deployment job has Pages write and OIDC. Only
-the comment jobs write PR comments. A newer artifact can coexist with a
+cannot replace a newer run, even on rerun. Ignore the stale update as
+a whole, leaving unrelated pruning to the next reconciliation. Each
+deployment recreates all retained reports. Only the deployment job has
+Pages write and OIDC. Only the comment jobs write PR comments. A newer artifact can coexist with a
 previously published page identified by its head.
 
 At 04:17 UTC daily and during eligible updates, reconcile GitHub PR state.
 Retain open PRs and prune at the first successful reconciliation at least
 30 days after `closed_at`, including merges. Reopening before expiry cancels
-pruning. After deployment, mark the link expired and keep counts. Retry
-failed notifications on the next reconciliation. Reopening after expiry
-needs a new report. Monitor scheduled runs for delays or inactivity shutdown.
+pruning, including during environment approval. After deployment, mark
+the link expired and keep counts. Retry failed notifications on the next
+reconciliation. If the PR reopened after removal, finish the expiry notice
+without blocking other PRs. Restoring the page needs a fresh comparison
+on an open PR. Recheck eligibility after environment approval.
+Monitor scheduled runs for delays or inactivity shutdown.
 
 ## Future operator checklist
 

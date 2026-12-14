@@ -92,6 +92,61 @@ class PipelineTests(unittest.TestCase):
         self.stage(16)
         self.assertEqual(set(self.state["pending"]["records"]), {"10"})
 
+    def test_reopen_after_deployed_expiry_does_not_block_comment_retry(self):
+        self.stage(70, ("9", self.record))
+        self.finish(70)
+        self.stage(71, ("10", self.record))
+        self.finish(71)
+        pages.notify(self.api, [71, 1], self.now)
+        self.closed["9"] = self.now.isoformat()
+        self.now += timedelta(days=30)
+        expired = self.stage(72)
+        pages.guard(self.api, [72, 1], {}, self.now)
+        self.assertFalse((expired / "projections/pr-9").exists())
+
+        def partial(method, path, data=None):
+            if method == "PATCH" and path == "/issues/comments/9":
+                raise OSError("comment unavailable")
+            return self.api(method, path, data)
+
+        with self.assertRaisesRegex(RuntimeError, "PRs 9$"):
+            pages.notify(partial, [72, 1], self.now)
+        self.finish(72, comment="failure")
+        self.assertIn("Open interactive report", self.comments["9"]["body"])
+        self.assertIn("Artifact expired", self.comments["10"]["body"])
+
+        # The removal already deployed. A reopened PR needs a fresh comparison.
+        self.closed.clear()
+        retry = self.stage(73)
+        pages.guard(self.api, [73, 1], {}, self.now)
+        pages.notify(self.api, [73, 1], self.now)
+        self.finish(73)
+        self.assertFalse((retry / "projections/pr-9").exists())
+        retained = "projections/pr-10/index.html"
+        self.assertEqual((retry / retained).read_bytes(), (expired / retained).read_bytes())
+        self.assertIn("Interactive report expired", self.comments["9"]["body"])
+        self.assertIn("Added **1**", self.comments["9"]["body"])
+        self.assertIn("Open interactive report", self.comments["10"]["body"])
+        self.stage(74)
+        self.assertEqual(set(self.state["pending"]["records"]), {"10"})
+
+    def test_stale_update_cannot_stage_an_unrelated_expiry(self):
+        self.stage(80, ("9", self.record))
+        self.finish(80)
+        self.stage(81, ("10", self.record))
+        self.finish(81)
+        self.closed["9"] = self.now.isoformat()
+        self.now += timedelta(days=30)
+        old = dict(self.record, sequence=2, attempt=9)
+        before = json.dumps(self.state)
+        self.assertFalse(pages.stage(self.api, [82, 1], ("10", old),
+                                     Path(self.tmp.name, "82"), self.now))
+        self.assertEqual(json.dumps(self.state), before)
+        current = self.stage(83)
+        pages.guard(self.api, [83, 1], {}, self.now)
+        self.assertFalse((current / "projections/pr-9").exists())
+        self.assertTrue((current / "projections/pr-10/index.html").exists())
+
     def test_reject_unconfirmed_or_replaced_state(self):
         self.stage(20, ("9", self.record))
         self.finish(20, "cancelled")
@@ -118,6 +173,9 @@ class PipelineTests(unittest.TestCase):
             self.stage(41, ("../9", self.record))
         with self.assertRaises(ValueError):
             self.stage(42, ("9", dict(self.record, groups=[["SECRET-00"], [], []])))
+        with self.assertRaises(ValueError):
+            pages.stage(self.api, [44, 1], ("9", dict(self.record, sequence=4, groups=None)),
+                        Path(self.tmp.name, "44"), self.now)
         self.assertFalse(pages.stage(self.api, [43, 1], ("9", dict(self.record, sequence=2)),
                                      self.tmp.name, self.now))
         self.assertEqual(json.dumps(self.state), original)
