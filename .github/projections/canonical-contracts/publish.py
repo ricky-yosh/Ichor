@@ -118,7 +118,11 @@ def identify(api, event, *, for_pages=False):
         links = latest_run["pull_requests"]
         require(len(links) == 1 and latest_run["run_number"] == run["run_number"],
                 "Artifact only. Cannot establish the original comparison base.")
-        return (*result, links[0]["base"]["sha"])
+        base = links[0]["base"]["sha"]
+        require(SHA.fullmatch(base) and (not run["pull_requests"] or
+                run["pull_requests"][0]["base"]["sha"] == base),
+                "Artifact only. Original comparison base changed.")
+        return (*result, base)
     return result
 
 

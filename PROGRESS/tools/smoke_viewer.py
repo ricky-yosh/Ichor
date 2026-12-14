@@ -36,8 +36,10 @@ def smoke(browser, html, width):
             page.get_by_role("menuitemradio", name="Everything" if all_entries else "Changes").click()
 
     expect(cards).to_have_count(3, timeout=30000)
+    expect(modified).to_contain_text("Silver Airlock")
     expect(modified).to_contain_text("Amber Airlock")
     modified.click()
+    expect(modified).to_have_attribute("aria-pressed", "true")
     scope(True)
     expect(cards).to_have_count(5)
     expect(graph.get_by_role("button", name=re.compile("^Inspect SVC-UI-001"))).to_have_count(1)

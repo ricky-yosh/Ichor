@@ -18,7 +18,7 @@ class PublicViewTests(unittest.TestCase):
         after = dict(both, **{"SUPPORT-001": ["<script>"], "QUAL-01": ["new"]})
         with patch.object(preview, "snapshot", side_effect=[before, after]), \
                 patch.object(preview, "git", return_value=b"a" * 40):
-            groups = preview.compare("a"*40, "b"*40, (1, 1, 1))
+            _, _, _, groups = preview.compare("a"*40, "b"*40, (1, 1, 1))
         self.assertEqual(groups, [["SUPPORT-001"], ["QUAL-01"], ["AG-DEBUG-001"]])
         page = preview.render(groups)
         for forbidden in ("SECRET", "private", "removed text", "<script", "https://"):
@@ -53,7 +53,7 @@ class PublicViewTests(unittest.TestCase):
             bad = commit()
             real = preview.git
             with patch.object(preview, "git", lambda *args: real("-C", directory, *args)):
-                self.assertEqual(preview.compare(before, after, (0, 1, 0)),
+                self.assertEqual(preview.compare(before, after, (0, 1, 0))[3],
                                  [[], ["QUAL-01"], []])
                 with self.assertRaises(ValueError):
                     preview.compare(before, after, (0, 0, 0))

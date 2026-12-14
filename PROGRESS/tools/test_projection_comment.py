@@ -108,6 +108,21 @@ class ProjectionCommentTests(unittest.TestCase):
         self.event["workflow_run"]["pull_requests"] = [dict(pr, base=dict(pr["base"], ref="other"))]
         self.assert_skips("Missing or ambiguous pull request")
 
+    def test_pages_needs_original_base_even_when_artifact_can_use_commit_association(self):
+        self.event["workflow_run"]["run_number"] = self.responses[RUN]["run_number"] = 10
+        self.assertEqual(publisher.identify(self.api, self.event)[0], 6)
+        with self.assertRaisesRegex(publisher.Skip, "original comparison base"):
+            publisher.identify(self.api, self.event, for_pages=True)
+        pr = self.responses["/pulls/6"]
+        linked = dict(pr, base=dict(pr["base"], sha="c" * 40))
+        self.responses[RUN]["pull_requests"] = [linked]
+        self.assertEqual(publisher.identify(self.api, self.event, for_pages=True)[3], "c" * 40)
+        self.event["workflow_run"]["pull_requests"] = [dict(pr, base=dict(pr["base"], sha="d" * 40))]
+        self.assertEqual(publisher.identify(self.api, self.event)[0], 6)
+        with self.assertRaisesRegex(publisher.Skip, "Original comparison base changed"):
+            publisher.identify(self.api, self.event, for_pages=True)
+        self.assertEqual(self.writes, [])
+
     def test_closed_pr_cannot_be_backfilled_after_pruning(self):
         run = self.event["workflow_run"]
         pr = self.responses["/pulls/6"]
@@ -129,10 +144,6 @@ class ProjectionCommentTests(unittest.TestCase):
         self.assert_skips("association is no longer current")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class OrderTests(unittest.TestCase):
     def test_newer_counts_and_last_published_link_survive(self):
         old = publisher.MARKER + "\nNew counts" + publisher.version(4, 1)
@@ -152,3 +163,7 @@ class OrderTests(unittest.TestCase):
         latest = publisher.MARKER + "\nLatest" + publisher.version(5, 1)
         publisher.sticky(api, 1, latest, lambda: True)
         self.assertEqual(comment["body"], latest + publisher.FOOTER + "Page")
+
+
+if __name__ == "__main__":
+    unittest.main()

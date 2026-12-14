@@ -1,6 +1,7 @@
 """Offline controls for the upstream viewer. Never open a submitted artifact."""
 import base64
 import gzip
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -69,6 +70,18 @@ class ViewerTests(unittest.TestCase):
             ("docs/architecture/service-contracts.md", "- UNREVIEWED-777 hidden")]
         with self.assertRaises(ValueError):
             viewer.expected(MERGE, HEAD, left, right, GROUPS)
+
+    def test_publisher_checksums_and_both_workflow_pins(self):
+        inputs = [f".github/projections/canonical-contracts/{name}.py"
+                  for name in ("pages", "preview", "publish", "reports", "viewer")]
+        inputs.append("PROGRESS/tools/contract_definitions.py")
+        checksums = (ROOT / ".github/projections/pages.sha256").read_text().splitlines()
+        self.assertEqual(checksums, [
+            f"{hashlib.sha256((ROOT / name).read_bytes()).hexdigest()}  {name}" for name in inputs])
+        for workflow in ("contract-projection", "contract-projection-pages"):
+            text = (ROOT / f".github/workflows/{workflow}.yml").read_text()
+            self.assertIn(viewer.BINARY_SHA256, text)
+            self.assertIn("/v0.5.0/gh-projections-linux-amd64", text)
 
     def test_owner_allowlist_covers_registry(self):
         registry = json.loads((ROOT / "PROGRESS/capabilities.json").read_text(encoding="utf-8"))
