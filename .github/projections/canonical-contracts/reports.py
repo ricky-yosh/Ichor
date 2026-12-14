@@ -9,12 +9,12 @@ import publish
 REPO = "ricky-yosh/Ichor"
 REPO_ID = 1486600250
 ROOT = "https://ricky-yosh.github.io/Ichor"
-KEYS = {"sha", "sequence", "run", "attempt", "artifact", "expires", "groups", "counts"}
+KEYS = {"base", "sha", "sequence", "run", "attempt", "artifact", "expires", "groups", "counts"}
 
 
 def validate(number, record):
     preview.check(re.fullmatch("[1-9][0-9]{0,9}", number) and set(record) == KEYS)
-    preview.check(preview.SHA.fullmatch(record["sha"]))
+    preview.check(preview.SHA.fullmatch(record["sha"]) and preview.SHA.fullmatch(record["base"]))
     for key in ("sequence", "run", "attempt", "artifact"):
         preview.check(publish.positive_id(record[key]))
     preview.check(datetime.fromisoformat(record["expires"]).tzinfo is not None)
@@ -33,7 +33,8 @@ def candidate(api, event):
     run = event["workflow_run"]
     groups = preview.compare(base, run["head_sha"], counts)
     key = str(number)
-    record = dict(sequence=run["run_number"], sha=run["head_sha"], run=run["id"], attempt=run["run_attempt"],
+    record = dict(base=base, sequence=run["run_number"], sha=run["head_sha"],
+                  run=run["id"], attempt=run["run_attempt"],
                   artifact=artifact["id"], expires=artifact["expires_at"],
                   counts=list(counts), groups=groups)
     validate(key, record)
@@ -45,6 +46,10 @@ def order(record):
     return record["sequence"], record["attempt"]
 
 
+def expired(pr, now):
+    return now >= datetime.fromisoformat(pr["closed_at"]) + timedelta(days=30)
+
+
 def plan(api, records, now, incoming=None):
     result = {}
     for key, record in records.items():
@@ -52,8 +57,7 @@ def plan(api, records, now, incoming=None):
         pr = api("GET", f"/pulls/{key}")
         preview.check(pr["number"] == int(key) and pr["base"]["repo"]["id"] == REPO_ID)
         if pr["state"] == "closed":
-            closed = datetime.fromisoformat(pr["closed_at"])
-            if now >= closed + timedelta(days=30):
+            if expired(pr, now):
                 # Retain only the information needed to retry the expiry comment.
                 record = dict(record, groups=None)
         else:

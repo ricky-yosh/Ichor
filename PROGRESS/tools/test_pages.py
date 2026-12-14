@@ -69,7 +69,7 @@ class RetentionTests(unittest.TestCase):
     now = datetime(2026, 12, 10, tzinfo=timezone.utc)
 
     def setUp(self):
-        self.one = dict(sha="a"*40, run=9, sequence=5, attempt=1, artifact=3,
+        self.one = dict(base="d"*40, sha="a"*40, run=9, sequence=5, attempt=1, artifact=3,
                         expires=(self.now + timedelta(days=14)).isoformat(),
                         counts=[1, 0, 0], groups=[["QUAL-01"], [], []])
         self.two = dict(self.one, sha="b"*40, groups=[["QUAL-02"], [], []])
