@@ -59,3 +59,55 @@ class PublicViewTests(unittest.TestCase):
                     preview.compare(before, after, (0, 0, 0))
                 with self.assertRaises(ValueError):
                     preview.snapshot(bad)
+
+
+from datetime import datetime, timedelta, timezone
+import reports
+
+
+class RetentionTests(unittest.TestCase):
+    now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+
+    def setUp(self):
+        self.one = dict(sha="a"*40, run=9, sequence=5, attempt=1, artifact=3,
+                        expires=(self.now + timedelta(days=14)).isoformat(),
+                        counts=[1, 0, 0], groups=[["QUAL-01"], [], []])
+        self.two = dict(self.one, sha="b"*40, groups=[["QUAL-02"], [], []])
+        self.closed = {}
+
+    def api(self, method, path):
+        key = path.split("/")[-1]
+        return {"number": int(key), "base": {"repo": {"id": reports.REPO_ID}},
+                "state": "closed" if key in self.closed else "open",
+                "closed_at": self.closed.get(key)}
+
+    def test_coexist_stale_rejection_and_expiry(self):
+        initial = reports.plan(self.api, {"9": self.one}, self.now, ("10", self.two))
+        older = dict(self.one, sequence=4, attempt=7)
+        self.assertEqual(reports.plan(self.api, initial, self.now, ("9", older)), initial)
+        bad = dict(self.one, sequence=6, groups=[["<img>"], [], []])
+        with self.assertRaises(ValueError):
+            reports.plan(self.api, initial, self.now, ("9", bad))
+        self.closed["9"] = self.now.isoformat()
+        end = self.now + timedelta(days=30)
+        self.assertEqual(reports.plan(self.api, initial, end-timedelta(seconds=1)), initial)
+        expired = reports.plan(self.api, initial, end)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            reports.build(root/"both", initial)
+            reports.build(root/"pruned", expired)
+            first = "projections/pr-9/index.html"
+            second = "projections/pr-10/index.html"
+            self.assertIn("QUAL-01", (root/"both"/first).read_text())
+            self.assertFalse((root/"pruned"/first).exists())
+            self.assertEqual((root/"both"/second).read_bytes(), (root/"pruned"/second).read_bytes())
+        live = reports.comment("9", self.one, self.now)
+        self.assertIn("[Open interactive report](https://ricky-yosh.github.io/Ichor/projections/pr-9/)", live)
+        self.assertIn("/artifacts/3", live)
+        gone = reports.comment("9", expired["9"], end)
+        self.assertIn("Interactive report expired", gone)
+        self.assertIn("Added **1**", gone)
+        self.assertNotIn("/artifacts/", gone)
+        self.assertNotIn("github.io", gone)
+        self.closed.clear()
+        self.assertEqual(reports.plan(self.api, initial, end), initial)

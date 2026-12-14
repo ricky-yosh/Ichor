@@ -38,13 +38,13 @@ def render(repo, run_id, artifact_id, counts):
         summary = "No canonical contract changes. " + summary
     run_url = f"https://github.com/{repo}/actions/runs/{run_id}"
     return (
-        f"{MARKER}\n**Canonical contracts** · {summary}\n\n"
+        f"{MARKER}\n**Canonical architecture contract definitions in `docs/architecture/*.md` (recursive)** · {summary}\n\n"
         f"[HTML and JSON artifact]({run_url}/artifacts/{artifact_id}) · "
         f"[Actions run]({run_url})"
     )
 
 
-def publish(api, repo, event):
+def identify(api, event, *, for_pages=False):
     run = event["workflow_run"]
     repo_id = event["repository"]["id"]
     run_id, attempt, sha = run["id"], run["run_attempt"], run["head_sha"]
@@ -106,6 +106,48 @@ def publish(api, repo, event):
             and matches[0]["base"]["ref"] == default_branch and consistent_link(run),
             "Missing or ambiguous pull request association.")
 
+    latest_run = api("GET", run_path)
+    require(valid_run(latest_run) and consistent_link(latest_run),
+            "Source run attempt or pull request association is no longer current.")
+    pr = api("GET", f"/pulls/{number}")
+    require(pr["number"] == number and pr["state"] == "open" and matching_head(pr)
+            and pr["base"]["ref"] == default_branch,
+            "Pull request is closed, retargeted or stale.")
+    result = (number, artifact, tuple(map(int, match.groups()[2:])))
+    if for_pages:
+        links = latest_run["pull_requests"]
+        require(len(links) == 1 and latest_run["run_number"] == run["run_number"],
+                "Artifact only. Cannot establish the original comparison base.")
+        return (*result, links[0]["base"]["sha"])
+    return result
+
+
+def publish(api, repo, event):
+    number, artifact, counts = identify(api, event)
+    run_id = event["workflow_run"]["id"]
+    run = event["workflow_run"]
+    body = render(repo, run_id, artifact["id"], counts)
+    # Production runs have a monotonic run_number, independent of reruns.
+    if "run_number" in run:
+        body += version(run["run_number"], run["run_attempt"])
+    return sticky(api, number, body, lambda: identify(api, event))
+
+
+VERSION = re.compile(r"\n<!-- ichor-run:(\d+)/(\d+) -->")
+FOOTER = "\n\n<!-- ichor-pages -->\n"
+
+
+def version(sequence, attempt):
+    require(positive_id(sequence) and positive_id(attempt), "Invalid order.")
+    return f"\n<!-- ichor-run:{sequence}/{attempt} -->"
+
+
+def rank(body):
+    match = VERSION.search(body)
+    return tuple(map(int, match.groups())) if match else (0, 0)
+
+
+def sticky(api, number, body, recheck=None):
     issue_path = f"/issues/{number}/comments"
     owned = []
     for page in range(1, 11):
@@ -122,17 +164,20 @@ def publish(api, repo, event):
         raise Skip("Incomplete comment list.")
     require(len(owned) <= 1, "Ambiguous bot comments.")
 
-    body = render(repo, run_id, artifact["id"], tuple(map(int, match.groups()[2:])))
-    latest_run = api("GET", run_path)
-    require(valid_run(latest_run) and consistent_link(latest_run),
-            "Source run attempt or pull request association is no longer current.")
-    pr = api("GET", f"/pulls/{number}")
-    require(pr["number"] == number and pr["state"] == "open" and matching_head(pr)
-            and pr["base"]["ref"] == default_branch,
-            "Pull request is closed, retargeted or stale.")
+    if recheck:
+        recheck()
     if owned:
         comment = owned[0]
         require(positive_id(comment["id"]), "Invalid bot comment ID.")
+        old = comment["body"]
+        if recheck:
+            if rank(old) >= rank(body) and rank(old) != (0, 0):
+                return "Already current."
+            if FOOTER in old:
+                body += FOOTER + old.split(FOOTER, 1)[1]
+        elif rank(old) > rank(body):
+            # Preserve a newer artifact-only result when refreshing an older page.
+            body = old.split(FOOTER, 1)[0] + FOOTER + body.split(FOOTER, 1)[1]
         if comment["body"] == body:
             return "Already current."
         api("PATCH", f"/issues/comments/{comment['id']}", {"body": body})
@@ -149,6 +194,10 @@ def main():
         event = json.load(file)
     require(event["repository"]["full_name"] == repo, "Repository mismatch.")
 
+    print(publish(client(repo), repo, event))
+
+
+def client(repo):
     # API calls have no reason to follow redirects with the write credential.
     class NoRedirect(HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -173,7 +222,7 @@ def main():
         require(len(raw) <= 8 * 1024 * 1024, "GitHub response exceeds the size limit.")
         return json.loads(raw)
 
-    print(publish(api, repo, event))
+    return api
 
 
 if __name__ == "__main__":
