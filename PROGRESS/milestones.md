@@ -28,6 +28,9 @@ physics with M6 follower and crowd checks, M7 device costs and M8 restore.
 The [character shading checklist](character-shading.md) reuses those poses
 for M6 hair and skin comparisons and M7 device trials.
 
+The [atmosphere checklist](atmosphere.md) separates M5 observer rules from
+M6 sky, fog and cloud comparisons and M7 whole-frame measurements.
+
 The [player inventory](../docs/architecture/presentation/ui.md#evidence-by-profile)
 has a proposed M5 semantic check. Its rendered and live device cases are
 proposed follow-ups for M6 and M7. Broader text and device coverage remains

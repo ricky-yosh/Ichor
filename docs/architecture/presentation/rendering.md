@@ -21,6 +21,9 @@ Compare [lighting experiments](../../research/subsystems/presentation/lighting.m
 against a pinned capture profile. A progressive preview, a gameplay frame
 and an offline reference have different cost and quality goals.
 
+The [atmosphere proposal](atmosphere/README.md) connects weather, sun and
+sky lighting, distance haze and shadowed volumes to the same graph.
+
 The [character shading proposal](character-shading/README.md) applies the
 snapshot and graph boundaries to hair visibility and skin diffusion.
 

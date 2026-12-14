@@ -31,6 +31,7 @@ before changing [routing](README.md#one-source-of-truth-per-concern).
 | GAP-PHYS-QUERY | Extend the [filtered-ray case](../docs/architecture/simulation/physics.md#fixture-profile-contracts) with shape casts, a sensor and a moving platform. Compare expected hit IDs, overlap boundaries and grounding ticks. |
 | GAP-PHYS-HAIR | Run the [turn and shoulder cases](../docs/research/physics/hair/fixtures.md) on guide chains and framed rods. Test rest curl, braid order, body and self-contact, reset and gameplay isolation. |
 | GAP-PHYS-DEBUG | Enable debug drawing for the same recorded commands. Compare body IDs and visible contacts with the published tick. Check the declared replay tolerance with drawing on and off. |
+| GAP-RUN-WEATHER | Replay [two observers](../docs/research/atmosphere/fixtures.md#concealment-control) across a fog threshold and a restore. Compare 2D and 3D targeting, permitted views and optional replication with visual fog disabled. |
 | GAP-INPUT-LAYERS | Trace one press across [device, normalized and assigned events](../docs/architecture/simulation/input.md). Recover its source and order even when a modal consumes the action. |
 | GAP-INPUT-MAPS | Remap a chord across contexts and sweep values either side of a dead zone. Compare the mapped action sequence before and after reloading settings. |
 | GAP-INPUT-DEVICES | Compare a recorded device trace with controlled injection. Disconnect while held, then reconnect and check the first eligible input frame. |
@@ -56,6 +57,9 @@ before changing [routing](README.md#one-source-of-truth-per-concern).
 | GAP-RENDER-HAIR-MOTION | Compare [visible follower contact and motion](../docs/research/physics/hair/checks.md) across camera cuts and crowd switches with an uninterrupted control. Measure worst-frame cost and overlapping buffers. |
 | GAP-RENDER-HAIR-SHADING | Compare [hair lighting and visibility](character-shading.md#m6-review-checklist) on cards and strands at fixed poses. Check highlights, transmission, self-shadowing, edge flicker and overflow. |
 | GAP-RENDER-SKIN | Compare [skin responses](../docs/research/character-shading/checks.md) per tone and patch. Test a lit and blocked ear, a moving hair shadow, frame edges and occlusion. |
+| GAP-RENDER-SKY | In the [same valley](../docs/research/atmosphere/valley.md) compare the sun, sky fill, terrain color and contrast at noon and sunset with an independent reference. |
+| GAP-RENDER-FOG | Test a [moving lamp](../docs/research/atmosphere/doorway.md), blocker, glass, particles and cut. Check history, depth, single application and HUD isolation. |
+| GAP-RENDER-CLOUDS | Move a [weather front](../docs/research/atmosphere/front.md) over two receiver heights and terrain. Compare projection, transitions, traversal and worst-frame cost. |
 | GAP-RENDER-CAM | Give two cameras disjoint masks and debug overlays. Resize one and check routing, viewport bounds and history isolation in both. |
 | GAP-RENDER-STREAM | Evict a product while a custom pass still uses it. Inspect [leases and fences](../docs/architecture/presentation/rendering-design.md#testable-contracts), memory recovery and unavailable-resource diagnostics. |
 | GAP-RENDER-POST | Put a bright scene behind a translucent HUD. Compare the declared order of post-processing, color conversion and UI blending against a reference. |
