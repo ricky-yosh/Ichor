@@ -50,6 +50,9 @@ The documentation-only renderer does not execute engine tests. The second comman
 
 ## Inspect canonical contract changes in pull requests
 
+[Interactive Pages previews](projections-pages.md) are off pending the
+Campaign GM pilot. The current ZIP contains both full snapshots.
+
 The **Ichor contract projection** GitHub Actions report compares the pull
 request's merge base with its head. It lists added, modified and removed
 canonical contract IDs in the job summary and saves the full comparison, with

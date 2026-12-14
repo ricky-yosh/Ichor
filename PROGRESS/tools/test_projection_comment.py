@@ -120,3 +120,24 @@ class ProjectionCommentTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OrderTests(unittest.TestCase):
+    def test_newer_counts_and_last_published_link_survive(self):
+        old = publisher.MARKER + "\nNew counts" + publisher.version(4, 1)
+        comment = {"id": 4, "body": old, "user": {"id": publisher.BOT_ID,
+                   "login": "github-actions[bot]", "type": "Bot"}}
+
+        def api(method, path, data=None):
+            if method == "GET":
+                return [comment]
+            comment["body"] = data["body"]
+
+        older = publisher.MARKER + "\nOld" + publisher.version(3, 2)
+        publisher.sticky(api, 1, older, lambda: True)
+        self.assertEqual(comment["body"], old)
+        publisher.sticky(api, 1, older + publisher.FOOTER + "Page")
+        self.assertEqual(comment["body"], old + publisher.FOOTER + "Page")
+        latest = publisher.MARKER + "\nLatest" + publisher.version(5, 1)
+        publisher.sticky(api, 1, latest, lambda: True)
+        self.assertEqual(comment["body"], latest + publisher.FOOTER + "Page")
