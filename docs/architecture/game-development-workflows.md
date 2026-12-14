@@ -178,6 +178,11 @@ Navigation, inventory/combat rules and world generation are initially game code;
 
 The examples intentionally exercise more than a renderer and ECS. Some game-facing capabilities still lack a dedicated contract definition: gameplay save/progression and release migration policy; navigation/pathfinding and AI behavior authoring; procedural world and tile/terrain editing; text/localization/accessibility across player-facing platforms; character controllers, streaming and lifecycle; game-specific networking/session hosting; and game release/update diagnostics. Treat these as requirement questions under the existing engine boundary and reference genres. They are not assumptions that one engine library supplies them. A minimal vertical slice can use game-authored systems and explicit simpler adapters; the long-term feature scope is not narrowed by that sequencing.
 
+The [world streaming proposal](runtime/streaming/README.md) follows 2D
+chunks and 3D cells through travel, eviction and return. Its
+[three fixtures](../research/streaming/fixtures.md) keep gameplay
+admission separate from the view's detail level.
+
 **Save versus replay.** A player's save is a versioned semantic game-owned document with persistent IDs and declared content references; it is not necessarily a pinned full-runtime checkpoint or a replay log. A release may declare that a save from an earlier supported version is migrated to a new compatible generation, with an explicit migration and backup policy. Exact replay still pins the original build, content and dependencies. Unsupported or missing migration must report an actionable error without destroying the original save.
 
 | ID | New cross-release integration assertion |

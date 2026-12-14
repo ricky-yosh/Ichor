@@ -34,6 +34,10 @@ M6 sky, fog and cloud comparisons and M7 whole-frame measurements.
 The [visibility and geometry checklist](geometry.md) links M4 fallback
 assets to M6 per-view comparisons, M7 stalls and M8 region handoff.
 
+The [world streaming checklist](streaming.md) carries the region handoff
+through M5 admission and save checks, M6 view readiness, M7 pressure
+and M8 recovery in a packaged world.
+
 The [player inventory](../docs/architecture/presentation/ui.md#evidence-by-profile)
 has a proposed M5 semantic check. Its rendered and live device cases are
 proposed follow-ups for M6 and M7. Broader text and device coverage remains

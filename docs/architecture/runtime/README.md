@@ -5,6 +5,7 @@
 | Capability | What it supplies to other subsystems |
 | --- | --- |
 | [World state and ECS](world-and-ecs.md) | Entity identity, component queries, relationships, type descriptions, and change tracking |
+| [World streaming](streaming/README.md) | 2D chunks, 3D cells, playable boundaries, residency and persistent changes |
 | [Scheduling](scheduling.md) | Execution order, read/write conflicts, controlled clocks, and a point to apply pending edits |
 | [Serialization](serialization.md) | Scene references, schema versions, migrations, and game-owned save data |
 | [Scripting and extensibility](scripting-and-extensibility.md) | Registration and lifecycle contracts for game code, engine plugins, and optional mods |

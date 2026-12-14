@@ -9,4 +9,7 @@ How it describes that schema, including whether it uses reflected or explicit
 descriptors, remains open. So do the source format and compatibility windows
 for mods, peers and old saves.
 
+The [streamed cell proposal](streaming/persistence.md) follows a
+persistent edit through retirement and a cold return.
+
 [Detailed research, alternatives, dependencies, and evidence](../../research/subsystems/content/serialization.md) · [World and ECS](world-and-ecs.md) · [Asset pipeline](../delivery/assets.md)

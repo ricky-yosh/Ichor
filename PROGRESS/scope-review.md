@@ -78,7 +78,7 @@ before changing [routing](README.md#one-source-of-truth-per-concern).
 | GAP-EXPORT-UPDATE | Extend [QUAL-09](../docs/architecture/delivery/qualification-design.md#future-contract-tests) with an interrupted delta and an untrusted update. Check last-good launch, saved data and redacted diagnostics. |
 | GAP-NAV | If [navigation](../docs/architecture/game-development-workflows.md#product-capabilities-surfaced-by-the-traces) becomes an engine service, block and reopen a route. Compare reachability, replanning and unreachable diagnostics against a small known map. |
 | GAP-WORLD | For an engine-owned generator, replay the [room seed](../docs/architecture/game-development-workflows.md#representative-profile-fixtures-proposed-registrations) after an edit. Compare stable IDs, topology and persisted changes. Distinguish game-owned generation. |
-| GAP-STREAM | Cross a [world loading boundary](../docs/architecture/game-development-workflows.md#product-capabilities-surfaced-by-the-traces) twice with a pending edit. Check object identity, duplicate effects, unloaded references and peak memory. |
+| GAP-STREAM | Run the [streaming checklist](streaming.md#lifecycle-checklist) for native chunks and 3D cells. Cross at speed, redirect a teleport and unload with a pending edit. Check first playable tick, visual readiness, peak memory, identity and effects on return. |
 | GAP-RELEASE | Exercise opt-out, opt-in and retention expiry with synthetic diagnostics. Inspect outgoing data, retained symbols and deletion under the proposed [release policy](../docs/architecture/game-development-workflows.md#product-capabilities-surfaced-by-the-traces). |
 
 ## Missing profile evidence

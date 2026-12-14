@@ -18,6 +18,7 @@ later additions. Milestones organize the evidence needed for each profile.
 | What a portrait and a crowd must demonstrate | [Character shading checklist](character-shading.md) |
 | How weather, gameplay visibility and lighting stay consistent | [Atmosphere checklist](atmosphere.md) |
 | How to detect missing objects, detail changes and geometry stalls | [Visibility and geometry checklist](geometry.md) |
+| When a chunk can be drawn, played and safely unloaded | [World streaming checklist](streaming.md) |
 | Which architecture choices are approved; what Blood must establish | [Decision and probe index](decisions.md) |
 | How to report implemented/verified/blocked work and qualify a release | [Evidence and maintenance workflow](evidence.md) |
 | What was independently audited and what remains | [Coverage audit](coverage.md) |

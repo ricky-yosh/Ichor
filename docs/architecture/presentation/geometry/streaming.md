@@ -1,9 +1,10 @@
-# Boundary with future world streaming
+# Boundary with world streaming
 
 [Target](README.md) · [Snapshot leases](../rendering-design.md) · [Pressure test](../../../research/geometry/flight.md)
 
-**Proposed handoff.** World streaming owns region activation, simulation
-lifetime and persistence. Rendering owns asset detail residency.
+**Proposed handoff.** [World streaming](../../runtime/streaming/README.md)
+owns region activation, simulation lifetime and persistence. Rendering
+owns asset detail residency.
 Page misses never change gameplay admission or despawn an entity.
 A GPU request cannot activate a gameplay cell.
 
@@ -16,8 +17,9 @@ A GPU request cannot activate a gameplay cell.
 
 Require a validated drawable base before presenting a region. Hold the
 last valid generation on failed replacement while still authorized.
-If no base exists, report blocked readiness to the caller. The later
-world pass decides admission, scheduling and storage policy.
+If no base exists, report blocked readiness to the caller. See the
+[admission and memory proposal](../../runtime/streaming/residency.md)
+for protected sets and pressure handling.
 
 Combine requests by product and generation. Reserve coarse coverage for
 all admitted views. Limit requests per view, age deferred work and report

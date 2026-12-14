@@ -437,7 +437,7 @@ Groups are non-counting rollups. Scope candidates are not approved requirements 
 | CAP-E2E-PROD-001 | [E2E-PROD-001](../docs/architecture/game-development-workflows.md) | M8 | planned |
 | GAP-NAV | [Navigation/pathfinding and AI behavior authoring](../docs/architecture/game-development-workflows.md) | M8 | scope review / missing contract |
 | GAP-WORLD | [Procedural world and terrain authoring](../docs/architecture/game-development-workflows.md) | M8 | scope review / missing contract |
-| GAP-STREAM | [World streaming/lifecycle](../docs/architecture/game-development-workflows.md) | M8 | scope review / missing contract |
+| GAP-STREAM | [2D and 3D world streaming, safe activation and edit recovery after eviction](../docs/architecture/runtime/streaming/README.md) | M8 | scope review / missing contract |
 | GAP-RELEASE | [Product release crash opt-in, user data and symbol retention policy](../docs/architecture/game-development-workflows.md) | M8 | scope review / missing contract |
 
 ## CAP-SOUND — Sound design, audition and game bindings
