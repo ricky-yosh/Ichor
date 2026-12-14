@@ -108,6 +108,17 @@ class ProjectionCommentTests(unittest.TestCase):
         self.event["workflow_run"]["pull_requests"] = [dict(pr, base=dict(pr["base"], ref="other"))]
         self.assert_skips("Missing or ambiguous pull request")
 
+    def test_closed_pr_cannot_be_backfilled_after_pruning(self):
+        run = self.event["workflow_run"]
+        pr = self.responses["/pulls/6"]
+        linked = dict(pr, base=dict(pr["base"], sha="c" * 40))
+        run.update(run_number=10, pull_requests=[linked])
+        self.responses[RUN] = dict(run)
+        self.responses["/pulls/6"] = dict(pr, state="closed")
+        with self.assertRaisesRegex(publisher.Skip, "closed, retargeted or stale"):
+            publisher.identify(self.api, self.event, for_pages=True)
+        self.assertEqual(self.writes, [])
+
     def test_skip_stale_head(self):
         pr = self.responses["/pulls/6"]
         self.responses["/pulls/6"] = dict(pr, head=dict(pr["head"], sha="b" * 40))

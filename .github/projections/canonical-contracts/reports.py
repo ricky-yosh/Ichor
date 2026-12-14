@@ -66,6 +66,8 @@ def plan(api, records, now, incoming=None):
     if incoming:
         key, record = incoming
         validate(key, record)
+        # Only retention can create an expiry, never a comparison.
+        preview.check(record["groups"] is not None)
         if key not in result or order(record) > order(result[key]):
             result[key] = record
     return result

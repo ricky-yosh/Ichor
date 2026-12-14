@@ -44,10 +44,14 @@ def resolved(api, state):
     deploy, = [j for j in jobs if j["name"] == "Deploy retained reports"]
     check(deploy["status"] == "completed")
     if deploy["conclusion"] != "success":
-        # No deployment was submitted, or GitHub reported a failed deployment.
-        # A cancellation during submission is ambiguous and requires inspection.
-        check(deploy["conclusion"] in ("failure", "skipped"))
-        return state["live"]
+        # Job failure alone does not prove that Pages stayed unchanged.
+        # A failed guard leaves an explicit skipped publish step.
+        publication = [s["conclusion"] for s in deploy.get("steps", [])
+                       if s["name"] == "Publish aggregate"]
+        if deploy["conclusion"] == "skipped" or (
+                deploy["conclusion"] == "failure" and publication == ["skipped"]):
+            return state["live"]
+        raise ValueError("Inspect the Pages site and pending inventory before retrying.")
     notified = any(j["name"] == "Refresh report links" and j["conclusion"] == "success"
                    for j in jobs)
     return {k: v for k, v in pending["records"].items()
@@ -79,9 +83,12 @@ def stage(api, publisher, incoming, directory, now):
     sha, state = load(api)
     live = resolved(api, state)
     records = reports.plan(api, live, now, incoming)
-    if incoming and records == live:
-        print("Stale or duplicate comparison.")
-        return False
+    if incoming:
+        # An unrelated PR can be due for pruning even when this run is stale.
+        key = incoming[0]
+        if key in live and reports.order(records[key]) == reports.order(live[key]):
+            print("Stale or duplicate comparison.")
+            return False
     if not records:
         if state["pending"] is not None:
             save(api, sha, dict(live={}, pending=None))
@@ -92,18 +99,18 @@ def stage(api, publisher, incoming, directory, now):
     return True
 
 
-def current(api, publisher):
+def current_state(api, publisher):
     _, state = load(api)
-    pending = state["pending"]
-    check(pending["publisher"] == publisher)
-    return pending
+    check(state["pending"]["publisher"] == publisher)
+    return state
 
 
 def guard(api, publisher, event, now):
     site = api("GET", "/pages")
     check(site["build_type"] == "workflow" and not site["cname"]
           and site["html_url"].rstrip("/") == reports.ROOT)
-    pending = current(api, publisher)
+    state = current_state(api, publisher)
+    pending = state["pending"]
     key = pending["key"]
     if key is not None:
         record = pending["records"][key]
@@ -114,16 +121,17 @@ def guard(api, publisher, event, now):
               and run["id"] == record["run"] and run["run_attempt"] == record["attempt"])
         check(str(number) == key and artifact["id"] == record["artifact"]
               and list(counts) == record["counts"])
-    # A PR reopened during environment approval must keep its previous page.
+    # Recheck only new removals. An expiry already in the live inventory
+    # represents a deployed removal awaiting a comment retry, even if reopened.
     for key, record in pending["records"].items():
-        if record["groups"] is None:
+        if record["groups"] is None and state["live"][key]["groups"] is not None:
             pr = api("GET", f"/pulls/{key}")
             check(pr["state"] == "closed" and reports.expired(pr, now))
 
 
 def notify(api, publisher, now):
     failed = []
-    for key, record in current(api, publisher)["records"].items():
+    for key, record in current_state(api, publisher)["pending"]["records"].items():
         try:
             publish.sticky(api, int(key), reports.comment(key, record, now))
         except Exception:
