@@ -38,7 +38,10 @@ Before adding any new test, compare its oracle to the existing owner. A combined
 
 ## Residual integration gaps and new contract routing
 
-After auditing the 205 baseline IDs and independent challenge, retain just 18 cross-layer assertions. The total planned inventory is **223**. Existing exact-event and last-window GUI checks remain owner oracles; no duplicate IDs added for those. All new checks are specified/unimplemented and use the same fixture preregistration rules.
+This review added 18 cross-layer assertions to 205 baseline IDs, bringing
+the inventory at `1d82dd3` to 223. Existing exact-event and last-window GUI
+checks kept their owners. See the [current matrix](../../PROGRESS/matrix.md)
+for later additions. All of these checks still need executable fixtures.
 
 | New IDs | Gap and scope | Owner and proof |
 | --- | --- | --- |

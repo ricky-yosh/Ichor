@@ -89,6 +89,18 @@ class RenderTests(unittest.TestCase):
         self.assertIn("B-01", milestones["M1"]["required_probes"])
         self.assertIn("M0", milestones["M1"]["requires"])
 
+    def test_open_questions_reach_a_milestone_review(self):
+        gates = json.loads((ROOT / "PROGRESS/gates.json").read_text(encoding="utf-8"))
+        questions = {path.relative_to(ROOT).as_posix()
+                     for path in (ROOT / "docs/open-questions").rglob("*.md")
+                     if path.name != "README.md"}
+        routed = {ref for gate in gates["milestones"] for ref in gate["decision_refs"]}
+        sources = set()
+        for decision in gates["parallel_decisions"]:
+            self.assertIn(decision["id"], routed)
+            sources.add(decision["source"])
+        self.assertEqual(questions, {s for s in sources if s.startswith("docs/open-questions/")})
+
     def test_qualification_input_approval_precedes_result_signoff(self):
         gates = json.loads((ROOT / "PROGRESS/gates.json").read_text(encoding="utf-8"))
         milestones = {gate["id"]: gate for gate in gates["milestones"]}

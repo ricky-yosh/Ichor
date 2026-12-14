@@ -4,13 +4,13 @@
 
 ## Dependency DAG
 
-The machine-readable gates.json is the authored graph; the table summarizes the profile-dependent sequence. Entry means preparation/implementation work may proceed subject to relevant decisions and available mechanisms. Exit means the named, preregistered gate fixture set has current passing evidence; unregistered required fixtures are incomplete. A primary milestone in the registry identifies where a capability is integrated/assessed, **not** a requirement to finish every family member before later stages can start. Work and independent probes can overlap; do not make an implementation feature depend on later evidence of that same feature.
+The [gate registry](gates.json) is the authored graph; the table summarizes the profile-dependent sequence. Entry means preparation/implementation work may proceed subject to relevant decisions and available mechanisms. Exit means the named, preregistered gate fixture set has current passing evidence; unregistered required fixtures are incomplete. A primary milestone in the registry identifies where a capability is integrated/assessed, **not** a requirement to finish every family member before later stages can start. Work and independent probes can overlap; do not make an implementation feature depend on later evidence of that same feature.
 
 | ID | Gate / first scope | Prerequisites | Exit evidence (required for this milestone's declared profile) |
 | --- | --- | --- | --- |
 | M0 | Conceptual architecture and evidence plan | — | Approve scope, identity/execution/source/content/session contracts needed for the first slice; register an intended target/device and initial profile, fixture oracles and result rules. Documentation review only; no SDK or toolchain availability, Q0 qualification, or engine pass required. |
-| M1 | Blood and first boot | M0 + accessible Blood toolchain | Q0 candidate evidence (SDK access, ABI and toolchain availability), then Q1 with B-01 minimal compile/link/run/clean process and CI-like probe, source-mapped diagnostic; record B-02/B-05 early ownership/schema evidence separately, not as M1 exit requirements. No engine portability claim. |
-| M2 | Headless core | M1; applicable B-02/B-04/B-05/B-06 (B-03 if using FFI) | World/scoped handle, type registry, fixed-clock tick, safe-point mutation, scheduler and failed lifecycle cleanup fixtures in a declared serial headless profile. CAP-ECS/EXEC are primary here; broader parallel/native adapters remain separate lanes. |
+| M1 | Blood and first boot | M0 + accessible Blood toolchain | Establish [Q0 and Q1](../docs/architecture/delivery/qualification-design.md#qualification-ladder). Retain the [B-01](../docs/research/blood-experiment-plan.md) clean build and launch, source diagnostics, normalized package manifest comparison and CI-like repeat. Early B-02/B-05 results are separate. No engine portability claim. |
+| M2 | Headless core | M1 and B-02/B-04/B-05/B-06 for the declared profile. B-03 for FFI and B-08 for numeric or determinism claims. | Test scoped handles, types, ticks, safe-point mutation, scheduling and failed cleanup in the serial headless core. Exercise [ECS-MUT-002 and ECS-OBS-001](../docs/architecture/runtime/ecs-design.md#testable-contracts) internally. M3 exercises the same rejection rules through CLI/RPC. A serial B-04 result leaves parallel execution unqualified. |
 | M3 | Shared authoring and headless control | M2; B-05 and required local transport path from B-07 | Typed catalog, project/world distinction, atomic edit with conflict/retry/reconnect/undo, [scoped history cases under AG-READ-002/003](../docs/architecture/tooling/agent-discovery.md#scoped-history-fixture), normal headless CLI and gated basic debug step; job identity and authorized artifacts. CAP-SESSION/AGENT-DISC/AGENT-EDIT/DEBUG/JOBS/SUPPORT. GUI not required. See [Debug and report checks by profile](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile). |
 | M4 | Source, content and package pipeline | M3; applicable B-01/B-02/B-03/B-04/B-05/B-06/B-07/B-08 (B-08 for deterministic claims) | Code/source snapshot, candidate build/catalog activation or explicit restart, asset import/typed product/generation and cold package load without source. CAP-CODE-FLOW/CONTENT/ASSET-FLOW; early EXPORT fixtures shared with M7. Optional hot reload/source-level debugger require their own profile evidence. |
 | M5 | Integrated gameplay and simulation verification | M4; B-04; B-03/B-07/B-08 for applicable mechanisms and deterministic claims | Representative 2D and 3D headless simulation fixtures; input/animation/physics authority and semantic event/replay/save oracles for required services. CAP-PHYS/INPUT/ANIM/AUDIO/NET/UI/SCRIPT/VERIFY/RUN-FLOW. Register separate optional network rollback, device audio or other lanes. P1.2a is the headless verification decision; P1.2b visual capture and GUI client-parity fixtures wait for M6; network-disabled profiles cannot claim multiplayer. |
@@ -42,6 +42,12 @@ edges. Only milestone `requires` and applicable `conditional_requires` are
 milestone prerequisites. M5 simulation evidence for M6 is scoped to the
 viewport's required simulation contracts, not every optional service. M7 may
 qualify a headless profile without M6. The M0 target-selection decision does not establish SDK or toolchain availability; Q0 and Q1 are M1 qualifications.
+
+Decision references route [open questions](../docs/open-questions/README.md)
+to the reviews that need them. Resolve the applicable scope at each gate.
+For example, review save compatibility when defining the content schema,
+then check the release and migration policy against the selected product.
+A reference alone does not record approval.
 
 Candidate contract sets are not registered required fixtures; each manifest
 must resolve every candidate to required, optional, or explicitly excluded,

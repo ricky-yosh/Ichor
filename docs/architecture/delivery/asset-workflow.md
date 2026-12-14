@@ -1,9 +1,9 @@
 # End-to-end asset workflow audit
 
 **Status: review input, not an implementation plan.** This document audits the
-asset path against the existing contract inventory (the inventory currently
-describes the 205 baseline contracts across runtime, tooling, content, export, service, and
-qualification surfaces). It does not replace the semantic owners in
+asset path against the [205-check historical baseline](../end-to-end-audit.md).
+The [current inventory](../../../PROGRESS/matrix.md) includes both
+end-to-end asset checks. It preserves the semantic owners in
 [`content-design.md`](content-design.md), [`distribution.md`](distribution.md),
 or the contract-audit fixture rules.
 

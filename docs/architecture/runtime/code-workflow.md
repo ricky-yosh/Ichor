@@ -108,5 +108,5 @@ at [`project-layout.md`](https://github.com/rust-lang/cargo/blob/d73d2caf9e41a39
 (release commit `d73d2caf9e41a39daf2a8d6ce60ec80bf354d2a7`, Cargo 0.86.0 tag).
 The existing Origin Engine link is a moving `main` ref, not a pinned blob;
 use it only as an unpinned shape precedent. None of these sources establishes
-Blood reload or ABI support; those remain incomplete until B-01–B-08 produce
-reproducible evidence.
+Blood reload or ABI support. Require reproducible results from the
+[applicable probes](../../research/blood-experiment-plan.md) for each claim.

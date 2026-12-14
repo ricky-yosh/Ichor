@@ -1,6 +1,9 @@
 # Ichor progress
 
-**Design and tracking baseline — not implementation evidence.** Start here when working on Ichor. At `1d82dd3`, the architecture has 223 proposed acceptance contracts and no executed engine tests, approved target profile, or available Blood toolchain evidence. The product goal remains a full, general-purpose 2D/3D code-first Blood engine; the milestone order is a path to evidence, not a feature cut or deadline.
+Start with the [generated matrix](matrix.md) for the current inventory and
+[coverage audit](coverage.md) for the original baseline. The milestones
+sequence evidence for the full code-first 2D and 3D engine. They set no
+deadline or feature cut.
 
 ## Where to look
 
@@ -16,14 +19,14 @@
 ## One source of truth per concern
 
 - Product scope and actual contract text stay in [architecture and decisions](../docs/README.md). A `CAP-*` requirement identifies a capability and its primary contract-owner document and exact ID; it does not copy the assertions.
-- The [registry](capabilities.json) is the one maintained requirements-to-contract routing table. Each contracted leaf owns one explicit ID from its owner file, not mentions/examples. The 45 additional scope and profile-evidence candidates own no IDs and require review before becoming acceptance contracts. New or moved IDs must be reviewed and mapped exactly once; cross-domain fixtures may reference the same IDs without counting additional owner contracts.
+- The [registry](capabilities.json) is the one maintained requirements-to-contract routing table. Each contracted leaf owns one explicit ID from its owner file, not mentions/examples. Additional scope and profile-evidence candidates own no IDs and require review before becoming acceptance contracts. New or moved IDs must be reviewed and mapped exactly once; cross-domain fixtures may reference the same IDs without counting additional owner contracts.
 - Milestones refer to capabilities and progressively scoped fixture gates, not independently maintained feature percentages or dates.
 - Decisions remain in [accepted decisions](../docs/decisions-made/README.md) and [decision queue](../docs/architecture/decision-queue.md); Blood probes remain in [research](../docs/research/blood.md).
 - Future implementation, fixture manifests and immutable runner records are evidence sources. Generate status from records for the exact profile and build, never manually mark a whole capability passing.
 
 ### Baseline status
 
-All 225 contracted leaves across 31 groups are `planned`. See [Debug setup and Copy Diagnostics](../docs/research/debug-and-diagnostics.md) for the latest proposals. No fixture manifest, runner result or verified profile is registered here. Implementation eligibility is blocked by absent B-01/toolchain evidence and unresolved dependent choices (design preparation can proceed); unresolved evidence is a blocker for dependent work, not a failed engine test. No percentage or release date is implied.
+All contracted leaves are `planned`. See [Debug setup and Copy Diagnostics](../docs/research/debug-and-diagnostics.md) for the latest proposals. No fixture manifest, runner result or verified profile is registered here. Implementation eligibility is blocked by absent B-01/toolchain evidence and unresolved dependent choices (design preparation can proceed); unresolved evidence is a blocker for dependent work, not a failed engine test. No percentage or release date is implied.
 
 ## Traceability and future automation
 
