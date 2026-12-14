@@ -53,8 +53,10 @@ The documentation-only renderer does not execute engine tests. The second comman
 
 ## Inspect canonical contract changes in pull requests
 
-[Interactive Pages previews](projections-pages.md) are off pending the
-Campaign GM pilot. The current ZIP contains both full snapshots.
+[Interactive Pages previews](projections-pages.md) are off pending Ichor
+approval. The ZIP and proposed full viewer each contain both snapshots.
+**Files changed** opens the current PR diff, which may be ahead of the
+last published report head.
 
 The **Ichor contract projection** compares the PR merge base to its head.
 The summary gives counts and up to 20 IDs per change type. The
@@ -70,8 +72,8 @@ and engine results.
 The `ichor-canonical-contracts` artifact includes self-contained
 `canonical-contracts.html` and the comparison in `canonical-contracts.json`.
 Both contain PR-supplied text, including unchanged entries. Treat the ZIP
-as untrusted input. Inspect JSON as data before opening trusted reports
-locally in a browser.
+as untrusted input. Inspect JSON as data. Open only locally rebuilt or
+otherwise trusted HTML in a browser.
 
 CI runs the Projections 0.5.0 CLI with the **base branch revision's** definition
 for both snapshots, a read-only token and no persisted credentials. It reads
@@ -81,7 +83,7 @@ revision and never consumes the artifact contents.
 
 A separate default-branch workflow creates or updates one GitHub Actions bot
 comment for eligible same-repository PRs against the default branch. It shows
-counts and links to the Actions run and artifact. The publisher checks the
+counts and links to the diff, Actions run and artifact. The publisher checks the
 current PR head and reads the PR number, attempt and bounded counts from
 the artifact name. These inline counts alone do not authorize a page. It
 skips ambiguous runs and leaves the previous comment in place if a current
