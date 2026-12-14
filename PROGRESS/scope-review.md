@@ -54,6 +54,8 @@ before changing [routing](README.md#one-source-of-truth-per-concern).
 | GAP-RENDER-2D | Pan a camera past layered sprites, tiles and vector edges. Compare order, seams and pixel stability using the [2D room](../docs/research/subsystems/presentation/lighting.md#native-2d-first). |
 | GAP-RENDER-3D | Move a light and occluder through a material test scene. Compare shadow stability, leaks, reflections and [whole-frame costs](../docs/research/subsystems/presentation/lighting.md#optional-3d-gameplay-paths) under matched settings. |
 | GAP-RENDER-HAIR-MOTION | Compare [visible follower contact and motion](../docs/research/physics/hair/checks.md) across camera cuts and crowd switches with an uninterrupted control. Measure worst-frame cost and overlapping buffers. |
+| GAP-RENDER-HAIR-SHADING | Compare [hair lighting and visibility](character-shading.md#m6-review-checklist) on cards and strands at fixed poses. Check highlights, transmission, self-shadowing, edge flicker and overflow. |
+| GAP-RENDER-SKIN | Compare [skin responses](../docs/research/character-shading/checks.md) per tone and patch. Test a lit and blocked ear, a moving hair shadow, frame edges and occlusion. |
 | GAP-RENDER-CAM | Give two cameras disjoint masks and debug overlays. Resize one and check routing, viewport bounds and history isolation in both. |
 | GAP-RENDER-STREAM | Evict a product while a custom pass still uses it. Inspect [leases and fences](../docs/architecture/presentation/rendering-design.md#testable-contracts), memory recovery and unavailable-resource diagnostics. |
 | GAP-RENDER-POST | Put a bright scene behind a translucent HUD. Compare the declared order of post-processing, color conversion and UI blending against a reference. |

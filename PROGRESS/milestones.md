@@ -25,6 +25,8 @@ It does not approve the [open panel options](../docs/research/editor-panels.md).
 
 The proposed [3D hair motion sequence](hair-motion.md) connects M5 guide
 physics with M6 follower and crowd checks, M7 device costs and M8 restore.
+The [character shading checklist](character-shading.md) reuses those poses
+for M6 hair and skin comparisons and M7 device trials.
 
 The [player inventory](../docs/architecture/presentation/ui.md#evidence-by-profile)
 has a proposed M5 semantic check. Its rendered and live device cases are

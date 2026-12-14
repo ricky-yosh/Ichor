@@ -21,4 +21,7 @@ Compare [lighting experiments](../../research/subsystems/presentation/lighting.m
 against a pinned capture profile. A progressive preview, a gameplay frame
 and an offline reference have different cost and quality goals.
 
+The [character shading proposal](character-shading/README.md) applies the
+snapshot and graph boundaries to hair visibility and skin diffusion.
+
 Backend, graph library, shader toolchain, and pipeline defaults remain undecided until targets and Blood's native interop/toolchain capabilities are known. See [rendering research](../../research/subsystems/presentation/rendering.md) for options, prior art, dependencies, and open questions.

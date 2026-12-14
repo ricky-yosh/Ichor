@@ -5,6 +5,7 @@
 > This is a capability and boundary map. No graphics backend or pipeline is selected.
 
 Next, compare [native 2D lighting, optional 3D passes and progressive preview](lighting.md).
+For close-ups and crowds, see [hair and skin comparisons](../../character-shading/README.md).
 
 ## Capability map
 
