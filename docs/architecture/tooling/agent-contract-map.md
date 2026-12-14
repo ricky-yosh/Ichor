@@ -54,13 +54,17 @@ and [local diagnostics](../../../PROGRESS/matrix.md#cap-support--local-app-diagn
 stage these proposed fixtures separately. All are unverified.
 
 - M3 tests [disposable setup](agent-debug.md#disposable-test-setup) and
-  direct rejection on a release build. For [SUPPORT-001/002](copy-diagnostics.md#acceptance),
+  the [direct rejection](session-design.md#release-rejection) case on a production-configured backend. For [SUPPORT-001/002](copy-diagnostics.md#acceptance),
   trigger a stale edit through the regular CLI without Debug. Match
   `conflict.stale_revision` across locales and restart. Deny a second scope.
 - M4 adds the [failed import](copy-diagnostics.md#failed-import). M6 checks
   GUI preview, cancel and clipboard parity on a real host.
-- M7 repeats [release rejection](session-design.md#release-rejection) and
-  the ordinary support path on the packaged profile, without test hooks.
+- M7 checks [release closure](../delivery/distribution.md#release-closure).
+  For the packaged app and backend, register repeat runs of the M3 owners
+  AG-DEBUG-001, SES-DEBUG-011 and SUPPORT-001/002 in the M7 profile
+  manifest. Keep their sole primary entry at M3. Repeat direct rejection
+  and the ordinary stale-edit report without test hooks. A development
+  run cannot qualify the release build.
   Require [Blood](../../research/blood-experiment-plan.md) B-01 builds,
   B-05 schemas and applicable B-07 filesystem and transport evidence.
   Add a clipboard probe for GUI profiles. No Rune binding is assumed.

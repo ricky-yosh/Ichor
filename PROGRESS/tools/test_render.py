@@ -119,6 +119,14 @@ class RenderTests(unittest.TestCase):
         for mid in ("M0", "M1", "M2", "M3", "M4", "M5", "M6"):
             self.assertNotIn("P1.4b", milestones[mid]["decision_refs"])
 
+    def test_support_profiles_reuse_headless_owners(self):
+        gates = json.loads((ROOT / "PROGRESS/gates.json").read_text(encoding="utf-8"))
+        milestones = {gate["id"]: gate for gate in gates["milestones"]}
+        owners = {"AG-DEBUG-001", "SES-DEBUG-011", "SUPPORT-001", "SUPPORT-002"}
+        self.assertLessEqual(owners, set(milestones["M3"]["candidate_contracts"]))
+        for mid in ("M3", "M7"):
+            self.assertIn("D-LOCAL-DIAGNOSTICS", milestones[mid]["decision_refs"])
+
     def test_export_qualification_references_resolve(self):
         registry = json.loads((ROOT / "PROGRESS/capabilities.json").read_text(encoding="utf-8"))
         known = {contract_id for row in registry["capabilities"]

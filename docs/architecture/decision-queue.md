@@ -20,6 +20,10 @@
 
 **Parallel decisions:** [Asset-generation/optimization and package workflow](delivery/asset-workflow.md), [game release/update and save compatibility](game-development-workflows.md) need explicit availability, quality, retention and migration policies before product qualification. These can be designed now; profile-specific implementation waits for evidence.
 
+Review the [local diagnostics policy](tooling/copy-diagnostics.md#recording-policy)
+for the app and backend alongside shared authoring. Shipped-game crash
+reporting remains a separate product question.
+
 **Parallel evidence lane:** [Blood probes](../research/blood.md) B-01 through B-08. Approving conceptual semantics doesn't prove Blood implementation feasibility. Once a compiler exists, gather evidence for ownership, concurrency, ABI, schema registration, modules and devices before committing implementation architecture. Platform/device and workload selection can proceed alongside P0 reviews; it gates actual performance claims.
 
 ## End-to-end acceptance fixtures

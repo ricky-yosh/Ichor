@@ -36,7 +36,10 @@ Distribution is broader than creating an executable: desktop archives/installers
 - Separate project-level export configuration from the underlying build-system implementation. Preserve a path for custom toolchain backends and platform packaging hooks.
 - Make outputs explicit: runnable payload, asset bundle(s), manifest, symbols/diagnostics as separate artifacts, and signing/package metadata as target requires.
 - Treat the package manifest as the closure authority: undeclared files are an export error, and removed inputs must remove their prior package entries.
-- Require the normalized reproducibility and undeclared-file checks from `QUAL-08` and `QUAL-09` as export conformance checks, not only as later platform qualification evidence; link the resulting IDs and artifacts from the export result.
+- Apply the [QUAL-08 and QUAL-09](qualification-design.md#future-contract-tests)
+  reproducibility and undeclared-file checks to package output. Link the
+  evidence from the export result. Qualifying an installed product also
+  requires lifecycle tests on the target.
 
 ## Export contracts
 
@@ -45,10 +48,24 @@ These stable IDs apply to GUI, CLI, and headless/RPC exports:
 - `EXPORT-001` — resolve and record the immutable input tuple, including project snapshot, content generation, engine/target/build revisions, toolchain environment, and importer/codec implementation digests; reject mutable or mixed-generation inputs.
 - `EXPORT-002` — assemble in a fresh staging tree, validate exact manifest closure and hashes, and atomically publish only after all validation/signing steps succeed; failed or interrupted builds before publication leave the previously published artifact unchanged; crash after commit resolves to the committed identity.
 - `EXPORT-003` — build twice from the same tuple and pass `QUAL-08`’s normalized artifact/package-manifest comparison, recording every permitted nondeterministic field and differing input.
-- `EXPORT-004` — remove an input and rebuild; pass `QUAL-09`’s absence-of-undeclared-files check and prove no stale output from the prior artifact remains.
+- `EXPORT-004` — remove an input and rebuild. Compare the entire staged tree and published package to the new manifest. Require no stale or undeclared files, applying the file check from `QUAL-09` to export output. Record install, update and uninstall evidence separately.
 - `EXPORT-005` — fail before publication on a stale product outside the pinned generation, a missing/incompatible product, incomplete dependency closure, schema/migration incompatibility, or content-generation mismatch, with structured diagnostics naming the input and revision.
 
 - EXPORT-006 — start a current-only export of revision N, edit/reimport while packaging and assert stale rejection/no replacement; repeat as explicitly pinned historical export and assert artifact tuple N, a stale marker versus current N+1, and no mixed bytes. A failed job and a previously valid artifact are individually labelled.
+
+## Release closure
+
+For [E2E-CODE-005](../runtime/code-workflow.md), inspect the release
+manifest, actual payload and registered operations. Even a manifest-listed
+dependency can be development-only. Exclude the Debug client, development
+handlers and fault hooks, [Tear and its host](../../../AGENTS.md#model-based-testing)
+and test fixtures. Keep test traces and development artifacts separate.
+
+For a release backend, also run [AG-DEBUG-001](../tooling/agent-debug.md#contract-ids-and-reuse)
+and [SES-DEBUG-011](../tooling/session-design.md#release-rejection).
+A missing CLI command alone cannot establish rejection. The app's
+[ordinary diagnostics](../tooling/copy-diagnostics.md#acceptance) require
+no Debug authority. They imply no shipped-game logging policy.
 
 ## Evaluate
 

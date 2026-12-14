@@ -135,8 +135,9 @@ changes; neither client may silently retry or reveal unauthorized state.
 3. Build twice and compare normalized package entries, then run target
    qualification: capability negotiation, headless launch, device/lifecycle
    recovery, install/update/rollback/uninstall (`EXPORT-003–004`, `QUAL-01–09`).
-   Retain symbols, manifests, diagnostics, licenses, and provenance separately
-   from the distributable.
+   Check [release closure](delivery/distribution.md#release-closure).
+   Ship required license notices. Retain symbols, manifests, diagnostics and
+   provenance separately from the distributable.
 4. Ship platform-specific profiles (desktop, web, mobile, server, or console
    as actually qualified). State the exact OS/device/driver, adapter, build,
    and fixture scope; do not infer portability from one adapter or an absent
