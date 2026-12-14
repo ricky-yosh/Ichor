@@ -20,19 +20,45 @@
 
 ## Interface-only additions
 
-The focused proposal pages define stable `AG-*` IDs only for observable CLI and agent UX gaps. Their thresholds and fixtures are preregistered before any acceptance run. Preserve the baseline IDs and report unsupported/incomplete separately. The following links are the canonical definitions:
+The focused proposals cover CLI and agent UX gaps (`AG-*`) and local app
+reports (`SUPPORT-*`). Preregister thresholds and fixtures before acceptance
+runs. Preserve baseline IDs and report unsupported and incomplete separately.
 
 | New ID(s) | Canonical specification | Shared fixture and new assertion |
 | --- | --- | --- |
 | AG-DISC-001–004 | [Discovery](agent-discovery.md#new-testable-contract-ids) | SES-DISC/CATALOG; compact projection, budget, delta and CLI equivalence |
 | AG-READ-001–004 | [Selective inspection](agent-discovery.md#new-testable-contract-ids) | [Committed history cases for 002–003](agent-discovery.md#scoped-history-fixture), SES-READ/OBS/REDACT, selective pagination, scope/epoch binding and no silent substitution |
 | AG-EDIT-001–005 | [Authoring](agent-authoring.md#authoring-specific-contracts) | SES-ATOMIC/CONFLICT and ECS/CONTENT; symbolic batch planning, canonical dependency ordering, convenience command mapping and reference-only generation rules |
-| AG-DEBUG-001, AG-DIAG-001–002 | [Debug](agent-debug.md#contract-ids-and-reuse) | SES-DEBUG/VERIFY, VER and PERF; client routing, diagnostic follow-up and bounded output |
+| AG-DEBUG-001, AG-DIAG-001–002 | [Debug](agent-debug.md#contract-ids-and-reuse) | SES-DEBUG/VERIFY, VER and PERF. Disposable setup, client routing and bounded development instrumentation. |
+| SUPPORT-001–002 | [Copy Diagnostics](copy-diagnostics.md#acceptance) | Ordinary app failures, bounded recovery and user-reviewed local export. Independent of Debug. |
 | AG-JOB-001–002 | [Job lifecycle](agent-interface.md#interface-only-job-contract) | SES-RETRY, EXPORT-002, VER-ART; job identity across retries/cancellation and separate transaction/job/artifact outcomes |
 | AG-UX-001–005 | [UX benchmark](agent-ux.md#new-contract-gaps-only-this-page) | The registered owner manifests; tokens, round trips, diagnosis, provenance and comparable correctness |
 
 
-23 interface-specific additions; 167 unique planned contract IDs total. The baseline domain and interface tests share oracles rather than duplicate evidence.
+At `42560b6` the 23 interface additions brought the baseline to 167
+planned IDs. See the [matrix](../../../PROGRESS/matrix.md) for current owners.
+
+## Control fixtures by profile
+
+For [Debug](../../../PROGRESS/matrix.md#cap-debug--development-debug-cli-and-diagnostics)
+and [local diagnostics](../../../PROGRESS/matrix.md#cap-support--local-app-diagnostics-and-support-reports),
+stage these proposed fixtures separately. All are unverified.
+
+- M3 tests [disposable setup](agent-debug.md#disposable-test-setup) and
+  direct rejection on a release build. For [SUPPORT-001/002](copy-diagnostics.md#acceptance),
+  trigger a stale edit through the regular CLI without Debug. Match
+  `conflict.stale_revision` across locales and restart. Deny a second scope.
+- M4 adds the [failed import](copy-diagnostics.md#failed-import). M6 checks
+  GUI preview, cancel and clipboard parity on a real host.
+- M7 repeats [release rejection](session-design.md#release-rejection) and
+  the ordinary support path on the packaged profile, without test hooks.
+  Require [Blood](../../research/blood-experiment-plan.md) B-01 builds,
+  B-05 schemas and applicable B-07 filesystem and transport evidence.
+  Add a clipboard probe for GUI profiles. No Rune binding is assumed.
+
+Register separate fixtures per claim under the [evidence rules](../../../PROGRESS/evidence.md).
+The primary milestone identifies the first assessment. It cannot qualify
+later fixtures or turn a missing implementation into a pass.
 
 The subsequent [reactive canvas acceptance map](canvas-contract-map.md) routes GUI-specific checks to these owner fixtures; the agent-interface baseline count remains unchanged.
 

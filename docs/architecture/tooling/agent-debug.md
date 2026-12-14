@@ -18,9 +18,9 @@ replacement for validation or transactions.
 | Interface | Intended use | Allowed effects | Build policy |
 | --- | --- | --- | --- |
 | `ichor agent` | Reproducible project work and verification | Reads, ordinary edits, headless runs, scripted input, checkpoints/replay, captures and reports | Available wherever the normal engine service is available; no debug override capability required |
-| `ichor debug` | Diagnose a live development session | Everything the normal CLI can do, plus named pause/step/dump/trace/profiling operations and approved overrides | Development build only; handlers are not registered in a shipping build, and raw requests are rejected even if a caller guesses the method name |
+| `ichor debug` | Prepare disposable tests or diagnose a live development session | Ordinary calls retain their checks. Named setup, pause/step, instrumentation and overrides require explicit development capabilities. | Development only. Shipping builds exclude the client surface and handlers. |
 
-Illustrative CLI aliases map session pause/step to debug.pause/debug.step, attach to session.open, and world override to the named debug.override operation. Normal run/test commands map to discovered verification operations. Both commands use the same backend methods and return a stable discriminated
+Illustrative CLI aliases map session pause/step to debug.pause/debug.step, attach to session.open, and world override to the named debug.override operation. Normal run/test commands map to discovered verification operations. Both clients use one catalog filtered by build and authority and return a stable discriminated
 JSON result/error inside the JSON-RPC response. The examples below abbreviate the outer JSON-RPC envelope and omit full manifest/ID fields for readability; the referenced job/run manifest is the immutable provenance, not a mutable path.
 
 ```console
@@ -49,6 +49,30 @@ development diagnostic scenario and reports the override in its manifest.
 the verification runner's fixed-clock stepping (`VER-RUN-002`). Both consume
 exactly one fixed simulation tick when invoked, but only the debug operation
 changes a paused live session.
+
+## Disposable test setup
+
+**Proposed fixture for [AG-DEBUG-001](#contract-ids-and-reuse) · [Matrix](../../../PROGRESS/matrix.md#cap-debug--development-debug-cli-and-diagnostics).** Keep the
+ordinary CLI free of privileged setup. Debug can orchestrate validated
+[authoring batches](agent-authoring.md#operation-family) for a pinned recipe,
+seed and size. Require a fresh backend-owned scratch target, never the active
+project or an arbitrary path. Verify its initial semantic digest and discard
+the copy on failure or teardown. Repeat the seed on a clean target and compare
+counts, relationships and values independently of live IDs.
+
+For a failure ordinary inputs cannot reach, offer only a named intervention
+such as `fail-next-dependency-scan`. Bind it to the authorized test run,
+target, operation attempt and phase. Reject unknown names, wrong targets
+and non-disposable projects. No arbitrary writes or validation switches.
+Record arming and consumption in the private test trace. Retrying the
+setup request cannot rearm a fault. Clear unused faults on cancellation,
+expiry, restart or teardown.
+Require one witnessed hit, an unaffected sibling target and a successful
+unarmed control. Missing proof of the hit leaves the case incomplete.
+
+See the [Tear rollback case](tear-scene-edits.md#one-trial),
+[large-scene import](copy-diagnostics.md#failed-import) and
+[fixture comparisons](../../research/debug-and-diagnostics.md).
 
 ## Headless simulation and visual checks
 
@@ -155,7 +179,9 @@ Errors are stable discriminated data, not prose-only exit text:
 
 ## Diagnostics and profiling
 
-Diagnostics are opt-in, bounded, versioned and listed in the run manifest.
+Development instrumentation is opt-in, bounded, versioned and listed in the run manifest.
+The normal CLI's [Copy Diagnostics](copy-diagnostics.md) uses a separate local
+record and never packages these artifacts.
 Correctness runs default to low-intrusion mode. A diagnostic request declares
 its duration or tick range, sampling rate, categories and maximum artifact
 size. The service reports whether collection can perturb scheduling/allocation
@@ -192,9 +218,9 @@ these IDs test only the CLI-specific boundary and diagnostics follow-up:
 
 | ID | Minimum assertion |
 | --- | --- |
-| `AG-DEBUG-001` | `ichor agent` and `ichor debug` route through the same discovered operation catalog; a release package contains no debug handlers and cannot fall back to normal operations or guessed raw requests to perform an intervention. |
-| `AG-DIAG-001` | A machine-readable debug/diagnostic response identifies its operation, status/error, session/build/content provenance and artifact references; requesting a bounded diagnostic returns a follow-up handle or an explicit unavailable/incomplete result rather than silently dropping it. |
-| `AG-DIAG-002` | Diagnostic collection is opt-in and bounded by the requested tick/time/category/size limits; its response labels instrumentation/perturbation and preserves authorized redaction and raw-artifact retrieval metadata. |
+| `AG-DEBUG-001` | Compare each CLI with its authorized view of one catalog. Only authorized Debug can arm the [disposable fixture](#disposable-test-setup). Inspect the release package and registration for absence of Debug tooling, handlers and fault hooks. Rule out ordinary command fallback and run the [direct request test](session-design.md#release-rejection) on the packaged backend. |
+| `AG-DIAG-001` | A machine-readable development diagnostic identifies its operation, status/error, session/build/content provenance and artifact references. Requesting a bounded diagnostic returns a follow-up handle or an explicit unavailable/incomplete result. |
+| `AG-DIAG-002` | Development instrumentation is opt-in and bounded by the requested tick/time/category/size limits. Its response labels instrumentation and perturbation and preserves authorized redaction and raw-artifact retrieval metadata. |
 
 Existing IDs remain the canonical acceptance checks and must be reused rather
 than duplicated: `SES-DISC-001`, `SES-TYPE-002`, `SES-READ-003`,

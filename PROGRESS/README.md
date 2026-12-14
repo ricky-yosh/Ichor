@@ -23,7 +23,7 @@
 
 ### Baseline status
 
-All 223 contracted leaves across 30 non-counting groups are `planned`; the 223 checks are specified/unimplemented. No fixture manifest, runner result or verified profile is registered here. Implementation eligibility is blocked by absent B-01/toolchain evidence and unresolved dependent choices (design preparation can proceed); unresolved evidence is a blocker for dependent work, not a failed engine test. No percentage or release date is implied.
+All 225 contracted leaves across 31 groups are `planned`. See [Debug setup and Copy Diagnostics](../docs/research/debug-and-diagnostics.md) for the latest proposals. No fixture manifest, runner result or verified profile is registered here. Implementation eligibility is blocked by absent B-01/toolchain evidence and unresolved dependent choices (design preparation can proceed); unresolved evidence is a blocker for dependent work, not a failed engine test. No percentage or release date is implied.
 
 ## Traceability and future automation
 

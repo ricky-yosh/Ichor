@@ -21,9 +21,9 @@ Illustrative CLI form for a scope permitted to see revision 41 is
 
 | Surface | Responsibilities | Explicit boundary |
 | --- | --- | --- |
-| Agent CLI (illustrative `ichor agent`) | Project/game workflows, selective queries, validated normal authoring, ordinary headless tests, captures, builds and result inspection | Same authoring and test invariants as GUI; no rule-bypassing operations |
+| Agent CLI (illustrative `ichor agent`) | Project/game workflows, selective queries, validated authoring, ordinary headless tests, captures, builds, result inspection and [local support reports](copy-diagnostics.md) | Same checks as the GUI. No privileged setup or overrides. |
 | GUI | Human authoring, presentation, inspection, diagnostics, same queries/transactions | Does not maintain another writable project/world authority |
-| Debug CLI (illustrative `ichor debug`) | Development-only live-session controls, scoped diagnostics, named overrides, pause/step | Backend capability/build gate; not a generic memory editor or production control channel |
+| Debug CLI (illustrative `ichor debug`) | [Disposable test setup](agent-debug.md#disposable-test-setup), live-session controls, scoped diagnostics, named overrides, pause/step | The development backend checks capabilities. No generic memory editor or production control channel. |
 | Engine backend | Identity, revisions, content generation, validation, job and simulation state, operation catalog, permissions, event streams | Hot simulation/render/audio loops stay local; no per-frame tool RPC |
 
 All operations permitted to a given client are discoverable through the shared catalog; no GUI click is necessary for normal authoring or test workflows. The executable layout, command names, transports, exact schemas and Blood bindings remain open. The two CLI surfaces can be separate binaries or distinct command entry points with release packaging independently excluding debug handlers and tooling.

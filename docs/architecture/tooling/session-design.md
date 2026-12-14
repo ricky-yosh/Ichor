@@ -278,6 +278,23 @@ capabilities, artifact schemas, and the engine/content revisions under test.
 Verification operations return that catalog version and never infer a replay
 guarantee from a fixed timestep alone.
 
+### Release rejection
+
+**Proposed fixture for [SES-DEBUG-011](../../../PROGRESS/matrix.md#cap-session--typed-authority-transactions-permissions-undo-and-observation) and [AG-DEBUG-001](agent-debug.md#contract-ids-and-reuse).**
+Use isolated idle targets and a working authenticated connection in each
+build. First prove a named override and a [one-shot fault](agent-debug.md#disposable-test-setup)
+work with development authority and leave distinct trace records. With only
+ordinary authority on that build require `capability.denied`.
+
+On the packaged production backend, verify ordinary reads work and discovery
+omits Debug. Send each request **directly over JSON-RPC**, with a request ID
+and fresh target preconditions. Require explicit rejection before dispatch.
+Malformed input, stale state, timeouts and a missing CLI command prove nothing.
+Compare before/after snapshots, revisions, live clock and observation, product
+digests, pending jobs and transaction cursor. Require no committed event or
+intervention. Run the matching valid operation next to expose a latent fault.
+Keep rejection diagnostics separate from application state.
+
 ## Evidence and tradeoffs
 
 | Evidence | What it supports | Limit / implication |
@@ -319,7 +336,7 @@ protocol tests, not a promise that the current repository already passes them.
 | `SES-UNDO-009` | Undo creates a new revision/event and restores the caller's prior value when untouched; it returns `conflict.undo` when another client changed the affected path. |
 | `SES-UNDO-REF-018` | Undo of delete/create/rename with changed object generation or incoming/outgoing reference graph returns `conflict.undo` and never redirects a reference to a recreated object. |
 | `SES-REDO-010` | Redo creates a new revision only after a successful undo with valid preconditions; a new edit clears that client's redo chain. |
-| `SES-DEBUG-011` | A development capability permits a named override and trace record; the same raw request in a shipping build is rejected and changes nothing. |
+| `SES-DEBUG-011` | Run the [release rejection fixture](#release-rejection). A named development intervention succeeds with a trace only under its capability. The equivalent raw request in production fails without changing state or arming a later effect. |
 | `SES-CONVERGE-012` | GUI and CLI observing the same authorized projection converge to its snapshot at the latest revision after accepted edits, conflict recovery, reconnect, and redacted events; an unreadable change is represented as invalidated/unknown rather than fabricated. |
 | `SES-CATALOG-013` | Generated OpenRPC, CLI help, and client types match the exported operation catalog; CI detects an incompatible schema change without a version bump. |
 | `SES-CHECKPOINT-014` | An observation snapshot cannot be mistaken for a restore checkpoint; restoring a compatible checkpoint emits a new event/revision and rejects mismatched content/build/schema references. |

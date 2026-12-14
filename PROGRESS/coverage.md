@@ -1,8 +1,9 @@
 # Coverage audit
 
 **Architecture baseline: 1d82dd3. Tracking revision: this checkout.**
-The earlier audit's 205 owner checks plus 18 end-to-end additions are the
-223 definitions in this inventory. Counts in older audit documents refer to
+The earlier audit's 205 owner checks plus 18 end-to-end additions gave
+the original 223. The [matrix](matrix.md) adds two proposed
+[local diagnostics checks](../docs/architecture/tooling/copy-diagnostics.md#acceptance). Counts in older audit documents refer to
 their historical snapshots, not extra current contracts.
 
 Five independent domain audits (runtime, presentation, delivery, gates and
@@ -11,8 +12,8 @@ structure, established the following documentation coverage:
 
 | Inventory | Count | Evidence |
 | --- | ---: | --- |
-| Canonical acceptance IDs | 223 | Exact owner leaves; definition digest in matrix |
-| Non-counting capability groupings | 30 | Registry |
+| Canonical acceptance IDs | 225 | Exact owner leaves; definition digest in matrix |
+| Non-counting capability groupings | 31 | Registry |
 | Additional scoped candidates | 45 | 39 scope-review and 6 profile-evidence candidates |
 | Accepted direction decisions | 4 | Canonical decision index |
 | Architecture decision queue items | 13 | P0/P1/P2 |
