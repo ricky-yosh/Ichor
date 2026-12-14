@@ -44,10 +44,14 @@ def resolved(api, state):
     deploy, = [j for j in jobs if j["name"] == "Deploy retained reports"]
     check(deploy["status"] == "completed")
     if deploy["conclusion"] != "success":
-        # No deployment was submitted, or GitHub reported a failed deployment.
-        # A cancellation during submission is ambiguous and requires inspection.
-        check(deploy["conclusion"] in ("failure", "skipped"))
-        return state["live"]
+        # Job failure alone does not prove that Pages stayed unchanged.
+        # A failed guard leaves an explicit skipped publish step.
+        publication = [s["conclusion"] for s in deploy.get("steps", [])
+                       if s["name"] == "Publish aggregate"]
+        if deploy["conclusion"] == "skipped" or (
+                deploy["conclusion"] == "failure" and publication == ["skipped"]):
+            return state["live"]
+        raise ValueError("Inspect the Pages site and pending inventory before retrying.")
     notified = any(j["name"] == "Refresh report links" and j["conclusion"] == "success"
                    for j in jobs)
     return {k: v for k, v in pending["records"].items()

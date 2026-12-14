@@ -2,6 +2,7 @@
 import base64
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -59,11 +60,41 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(pages.stage(self.api, [run, 1], incoming, dest, self.now))
         return dest
 
-    def finish(self, run, deployment="success", comment="success"):
+    def finish(self, run, deployment="success", comment="success", publish_step=None):
+        steps = [] if publish_step is None else [
+            dict(name="Publish aggregate", conclusion=publish_step)]
         self.jobs[f"/actions/runs/{run}/attempts/1/jobs?per_page=100"] = {
             "total_count": 2, "jobs": [
-                dict(name="Deploy retained reports", status="completed", conclusion=deployment),
+                dict(name="Deploy retained reports", status="completed", conclusion=deployment, steps=steps),
                 dict(name="Refresh report links", status="completed", conclusion=comment)]}
+
+    def test_publisher_requires_expected_repository_main_and_current_revision(self):
+        event = Path(self.tmp.name, "event.json")
+        repo = dict(full_name=reports.REPO, id=reports.REPO_ID, default_branch="main")
+        env = dict(GITHUB_REPOSITORY=reports.REPO, GITHUB_REF="refs/heads/main",
+                   GITHUB_SHA="a"*40, GITHUB_EVENT_PATH=str(event))
+        for metadata, context in [
+            (dict(repo, id=reports.REPO_ID + 1), env),
+            (dict(repo, default_branch="other"), env),
+            (repo, dict(env, GITHUB_REF="refs/heads/other")),
+            (repo, dict(env, GITHUB_REPOSITORY="other/Ichor")),
+        ]:
+            event.write_text(json.dumps({"repository": metadata}), encoding="utf-8")
+            with self.subTest(repo=metadata, context=context), patch.dict(os.environ, context, clear=True), \
+                    patch.object(publish, "client") as client:
+                with self.assertRaises(ValueError):
+                    pages.main("stage")
+                client.assert_not_called()
+
+        event.write_text(json.dumps({"repository": repo}), encoding="utf-8")
+        for job in ("stage", "guard"):
+            with self.subTest(job=job), patch.dict(os.environ, env, clear=True), \
+                    patch.object(publish, "client") as client:
+                api = client.return_value
+                api.return_value = {"object": {"sha": "b"*40}}
+                with self.assertRaises(ValueError):
+                    pages.main(job)
+                api.assert_called_once_with("GET", "/git/ref/heads/main")
 
     def test_failed_deploy_recovery_and_expiry_retry(self):
         self.stage(11, ("9", self.record))
@@ -73,7 +104,7 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("Open interactive report", self.comments["9"]["body"])
         bad = dict(self.record, sequence=4, groups=[["QUAL-02"], [], []])
         self.stage(12, ("9", bad))
-        self.finish(12, "failure", "skipped")
+        self.finish(12, "failure", "skipped", publish_step="skipped")
         site = self.stage(13, ("10", bad))
         self.assertIn("QUAL-01", (site/"projections/pr-9/index.html").read_text())
         self.finish(13)
@@ -147,6 +178,19 @@ class PipelineTests(unittest.TestCase):
         self.assertFalse((current / "projections/pr-9").exists())
         self.assertTrue((current / "projections/pr-10/index.html").exists())
 
+    def test_ambiguous_deploy_failure_preserves_pending_inventory(self):
+        self.stage(90, ("9", self.record))
+        pending = json.dumps(self.state)
+        for step in ("failure", "success", None):
+            with self.subTest(publish_step=step):
+                self.finish(90, deployment="failure", comment="skipped", publish_step=step)
+                with self.assertRaisesRegex(ValueError, "Inspect"):
+                    self.stage(91)
+                self.assertEqual(json.dumps(self.state), pending)
+                self.assertFalse(self.comments)
+        self.finish(90, deployment="skipped", comment="skipped")
+        self.assertEqual(pages.resolved(self.api, self.state), {})
+
     def test_reject_unconfirmed_or_replaced_state(self):
         self.stage(20, ("9", self.record))
         self.finish(20, "cancelled")
@@ -199,7 +243,7 @@ class PipelineTests(unittest.TestCase):
         self.closed.clear()
         with self.assertRaises(ValueError):
             pages.guard(self.api, [61, 1], {}, self.now)
-        self.finish(61, deployment="failure", comment="skipped")
+        self.finish(61, deployment="failure", comment="skipped", publish_step="skipped")
         dest = self.stage(62)
         self.assertTrue((dest/"projections/pr-9/index.html").exists())
         self.finish(62)

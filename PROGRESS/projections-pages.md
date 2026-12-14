@@ -24,13 +24,17 @@ JSON, including 219 unchanged contracts, definition text, owners, file
 evidence and extraction provenance.
 `changesOnly` changes the view. The full 14-day Actions ZIP stays separate.
 
-The [publisher](../.github/workflows/contract-projection-pages.yml) never
-opens that ZIP. It validates the same-repository workflow, attempt, artifact,
-PR association, default base and current head. A read-only job applies the
-[shared parser](tools/contract_definitions.py) to Git blobs at the original
-merge base and head. It compares counts with the artifact name. Missing
-original base, ambiguous association, invalid data or unreviewed ID families
-leave the previous report intact. An artifact-only comment can still use
+The [workflow](../.github/workflows/contract-projection-pages.yml) gates
+preparation and deployment on the repository variable. The
+[publisher](../.github/projections/canonical-contracts/pages.py) checks
+repository identity and the main ref. Staging and the predeploy guard
+also require the publisher revision to match the current main tip.
+The publisher never opens the ZIP. It validates the same-repository
+workflow, attempt, artifact, PR association, default base and current head.
+A read-only job applies the [shared parser](tools/contract_definitions.py)
+to Git blobs at the original merge base and head. It compares counts with
+the artifact name. Missing original base, ambiguous association, invalid
+data or unreviewed ID families leave the previous report intact. An artifact-only comment can still use
 a unique commit association when the run omits its PR list. Pages needs
 the original base SHA from the run. The [pinned renderer](../.github/projections/canonical-contracts/preview.py)
 accepts only listed families and two or three ASCII digits. No definitions,
@@ -51,12 +55,12 @@ report head, links to the run and available artifact, and ordering metadata.
 
 The sticky comment and Pages workflows share a serialized queue. Staging
 checks the previous deployment attempt before promoting its inventory.
-Failed builds preserve the prior successful set. A delayed older run
+A skipped deployment preserves the prior successful set. A delayed older run
 cannot replace a newer run, even on rerun. Ignore the stale update as
 a whole, leaving unrelated pruning to the next reconciliation. Each
 deployment recreates all retained reports. Only the deployment job has
-Pages write and OIDC. Only the comment jobs write PR comments. A newer artifact can coexist with a
-previously published page identified by its head.
+Pages write and OIDC. Only the comment jobs write PR comments. A newer
+artifact can coexist with a previously published page identified by its head.
 
 At 04:17 UTC daily and during eligible updates, reconcile GitHub PR state.
 Retain open PRs and prune at the first successful reconciliation at least
@@ -83,12 +87,15 @@ Monitor scheduled runs for delays or inactivity shutdown.
    eligible projection run ID for an open PR with an available artifact,
    or leave it blank to reconcile existing records. The merged PR 9 is
    historical evidence only. Verify two PRs, fallback links, stale rejection
-   and cleanup. Use a fresh dispatch
-   after a failure. A cancelled deployment, missing job history or invalid
-   inventory requires checking the live site against the saved inventories
-   before restoring the confirmed set as `live` with `pending` null.
+   and cleanup. Use a fresh dispatch after a skipped deployment or a failed
+   guard with a skipped **Publish aggregate** step.
+   Recovery stops on ambiguous submission, cancellation, missing job history
+   or invalid inventory. Check the live site against both saved inventories
+   before restoring the confirmed set as `live` with `pending` null. If the
+   deployment succeeded, reconcile comments before dropping expiry records.
 4. Disabling the variable stops new deployments **and cleanup**. It does
-   not unpublish an existing site. Coordinate removal separately.
+   not unpublish an existing site. Check in-flight runs separately and
+   coordinate removal if needed.
 
 Run these offline checks from the repository root.
 
