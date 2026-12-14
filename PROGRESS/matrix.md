@@ -4,7 +4,7 @@
 
 Contract definition digest: `sha256:c99e24f5ee8dee74513bc6247a8cf906cd09442db328b5cead0a6077de6e143c`.
 
-**230 proposed checks, 56 uncontracted scope candidates, 0 verified.**
+**230 proposed checks, 59 uncontracted scope candidates, 0 verified.**
 
 Groups are non-counting rollups. Scope candidates are not approved requirements or passing checks.
 
@@ -137,6 +137,8 @@ Groups are non-counting rollups. Scope candidates are not approved requirements 
 | GAP-RENDER-VISIBILITY | [Per-view rejection, terrain horizons and off-camera contributions](../docs/architecture/presentation/geometry/visibility.md) | M6 | scope review / missing contract |
 | GAP-RENDER-LOD | [Projected mesh detail, bounded instancing and stable impostor transitions](../docs/architecture/presentation/geometry/lod.md) | M6 | scope review / missing contract |
 | GAP-RENDER-VIRTUAL | [Cluster selection, page residency and conventional fallback](../docs/architecture/presentation/geometry/virtual.md) | M6 | scope review / missing contract |
+| GAP-RENDER-WATER | [Shorelines, rivers, lakes, oceans and underwater light across streamed views](../docs/architecture/presentation/surfaces/water.md) | M6 | scope review / missing contract |
+| GAP-RENDER-DECALS | [Projected and attached marks, material order and cue survival across reload](../docs/architecture/presentation/surfaces/decals.md) | M6 | scope review / missing contract |
 | GAP-RENDER-CAM | [Multi-camera/layer ordering and debug visualization](../docs/research/subsystems/presentation/rendering.md) | M6 | scope review / missing contract |
 | GAP-RENDER-STREAM | [Streaming/residency and extensible passes/materials](../docs/research/subsystems/presentation/rendering.md) | M6 | scope review / missing contract |
 | GAP-RENDER-POST | [Post-processing and UI compositing](../docs/research/subsystems/presentation/rendering.md) | M6 | scope review / missing contract |
@@ -420,6 +422,7 @@ Groups are non-counting rollups. Scope candidates are not approved requirements 
 | CAP-E2E-RUN-005 | [E2E-RUN-005](../docs/architecture/simulation/integration-workflow.md) | M5 | planned |
 | CAP-E2E-RUN-006 | [E2E-RUN-006](../docs/architecture/simulation/integration-workflow.md) | M6 | planned |
 | GAP-RUN-WEATHER | [Weather evolution and gameplay concealment independent of graphics settings](../docs/architecture/simulation/weather.md) | M5 | scope review / missing contract |
+| GAP-RUN-WATER | [Playable water boundaries, swimming, currents and buoyancy](../docs/architecture/simulation/water.md) | M5 | scope review / missing contract |
 
 ## CAP-FRONTEND — Thin frontend native viewport and optional remote control
 

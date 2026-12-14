@@ -38,6 +38,9 @@ The [world streaming checklist](streaming.md) carries the region handoff
 through M5 admission and save checks, M6 view readiness, M7 pressure
 and M8 recovery in a packaged world.
 
+The [water and decals checklist](surfaces.md) links M5 gameplay and
+saved marks with M6 surface comparisons, M7 pressure and M8 recovery.
+
 The [player inventory](../docs/architecture/presentation/ui.md#evidence-by-profile)
 has a proposed M5 semantic check. Its rendered and live device cases are
 proposed follow-ups for M6 and M7. Broader text and device coverage remains

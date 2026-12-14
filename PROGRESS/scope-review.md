@@ -32,6 +32,7 @@ before changing [routing](README.md#one-source-of-truth-per-concern).
 | GAP-PHYS-HAIR | Run the [turn and shoulder cases](../docs/research/physics/hair/fixtures.md) on guide chains and framed rods. Test rest curl, braid order, body and self-contact, reset and gameplay isolation. |
 | GAP-PHYS-DEBUG | Enable debug drawing for the same recorded commands. Compare body IDs and visible contacts with the published tick. Check the declared replay tolerance with drawing on and off. |
 | GAP-RUN-WEATHER | Replay [two observers](../docs/research/atmosphere/fixtures.md#concealment-control) across a fog threshold and a restore. Compare 2D and 3D targeting, permitted views and optional replication with visual fog disabled. |
+| GAP-RUN-WATER | Cross a [streaming shoreline](../docs/research/surfaces/shoreline.md) without a renderer. Compare swim thresholds, buoyancy and delayed activation across replay and restore. |
 | GAP-INPUT-LAYERS | Trace one press across [device, normalized and assigned events](../docs/architecture/simulation/input.md). Recover its source and order even when a modal consumes the action. |
 | GAP-INPUT-MAPS | Remap a chord across contexts and sweep values either side of a dead zone. Compare the mapped action sequence before and after reloading settings. |
 | GAP-INPUT-DEVICES | Compare a recorded device trace with controlled injection. Disconnect while held, then reconnect and check the first eligible input frame. |
@@ -63,6 +64,8 @@ before changing [routing](README.md#one-source-of-truth-per-concern).
 | GAP-RENDER-VISIBILITY | Compare [street views](../docs/research/geometry/street.md) and [native layers](../docs/research/geometry/variants.md) against exhaustive drawing. Check mirror pixels, off-camera shadows and first-frame reveals. |
 | GAP-RENDER-LOD | Compare [matched vegetation](../docs/research/geometry/ridge.md), mesh levels, instancing and impostors against fine coverage. Vary mesh, hair, shading and simulation independently. |
 | GAP-RENDER-VIRTUAL | Fly the [same gallery](../docs/research/geometry/flight.md) with conventional and clustered detail. Delay pages at a cut. Check seams, recovery, memory and worst-frame cost. |
+| GAP-RENDER-WATER | Cross the [waterline](../docs/research/surfaces/shore-checks.md) during refinement. Check reflection misses, refraction, foam, light paths and native layers. |
+| GAP-RENDER-DECALS | [Paint a seam and gate](../docs/research/surfaces/marks.md). Check channel order, moving bindings, saved and temporary marks, required cues and overload across reload. |
 | GAP-RENDER-CAM | Give two cameras disjoint masks and debug overlays. Resize one and check routing, viewport bounds and history isolation in both. |
 | GAP-RENDER-STREAM | Evict a product while a custom pass still uses it. Inspect [leases and fences](../docs/architecture/presentation/rendering-design.md#testable-contracts), memory recovery and unavailable-resource diagnostics. |
 | GAP-RENDER-POST | Put a bright scene behind a translucent HUD. Compare the declared order of post-processing, color conversion and UI blending against a reference. |

@@ -7,6 +7,7 @@ Follow world data from simulation to a visible frame. The editor and the game ca
 | [Rendering](rendering.md) | 2D and 3D passes, graphics backends, and frame capture |
 | [Visibility and geometry detail](geometry/README.md) | Per-view culling, conventional levels and optional virtualized geometry |
 | [Atmosphere and weather](atmosphere/README.md) | Daylight, haze, local fog and cloud lighting from 2D layers to fly-through volumes |
+| [Water and decals](surfaces/README.md) | Banks, oceans, underwater light and marks on streamed and moving surfaces |
 | [Character shading](character-shading/README.md) | Hair and skin from dialogue close-ups to lower-end crowds |
 | [Anti-aliasing and reconstruction](anti-aliasing.md) | Spatial, multisample, temporal AA, and temporal upscaling tradeoffs |
 | [Animation](animation.md) | Clip sampling, blending, procedural tracks, and pose ownership |

@@ -28,6 +28,9 @@ gameplay activation.
 The [atmosphere proposal](atmosphere/README.md) connects weather, sun and
 sky lighting, distance haze and shadowed volumes to the same graph.
 
+The [water and decals proposal](surfaces/README.md) uses those views
+for light across a waterline and material changes on streamed receivers.
+
 The [character shading proposal](character-shading/README.md) applies the
 snapshot and graph boundaries to hair visibility and skin diffusion.
 

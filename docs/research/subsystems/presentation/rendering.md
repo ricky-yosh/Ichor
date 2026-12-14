@@ -8,6 +8,7 @@ Next, compare [native 2D lighting, optional 3D passes and progressive preview](l
 For close-ups and crowds, see [hair and skin comparisons](../../character-shading/README.md).
 For culling, mesh levels and virtualized detail, see [geometry comparisons](../../geometry/README.md).
 For skies, fog and weather fronts, see [atmosphere comparisons](../../atmosphere/README.md).
+For shores, oceans and moving marks, see [water and decal comparisons](../../surfaces/README.md).
 
 ## Capability map
 
