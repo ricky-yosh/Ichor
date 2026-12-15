@@ -5,6 +5,9 @@ These services consume scheduled world data and device events. Each exposes comm
 | Capability | Scope |
 | --- | --- |
 | [Physics](physics.md) | Bodies, queries, contacts, fixed ticks, and transform ownership |
+| [3D hair motion proposal](hair/README.md) | Scalp binding, guide motion, contact, recovery and crowd transitions |
+| [Weather and visibility](weather.md) | Fixed-tick weather and observer rules across presentation settings |
+| [Water rules](water.md) | Wet boundaries, currents, swimming and buoyancy at the fixed tick |
 | [Audio](audio.md) | Buses, streaming, spatial sound, and the device callback |
 | [Input](input.md) | Raw events, action mapping, rebinding, and replay |
 | [Networking](networking.md) | Transport, authority, replication, prediction, and reconciliation |

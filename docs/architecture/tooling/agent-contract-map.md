@@ -40,21 +40,20 @@ planned IDs. See the [matrix](../../../PROGRESS/matrix.md) for current owners.
 
 ## Control fixtures by profile
 
-For [AG-JOB-001](agent-interface.md#interface-only-job-contract), check
-identity and lost replies on a supported headless job at M3. Keep M3 as
-the single primary entry. In later profile manifests reuse the cancellation
-and publication cases with [E2E-ASSET-002](../delivery/asset-workflow.md)
-for import and build at M4 and [E2E-UI-003](frontend-integration.md)
-for capture at M6. Compare terminal results between CLI and GUI alongside
-[SES-CONVERGE-012](session-design.md#testable-contract-ids). Two headless
-clients at M3 can exercise the protocol but cannot prove GUI convergence.
+| Stage | Required observations for the indicated claim |
+| --- | --- |
+| M3 headless | Use two authorized headless clients. Exercise [retry, stale writes, resnapshot and redaction](session-design.md#testable-contract-ids), CLI/RPC parity and [retained history](agent-discovery.md#scoped-history-fixture). For [AG-JOB-001](agent-interface.md#interface-only-job-contract) assess only job identity and lost-acknowledgement reconciliation on a supported headless job. The [Tear pilot](tear-scene-edits.md) covers only its specified edit cases. |
+| M4 content | Run both AG-JOB-001 cancellation cases on each supported import and build job with [E2E-ASSET-002](../delivery/asset-workflow.md). Exercise pinned versus current exports with the [asset fixtures](../delivery/asset-workflow.md#added-end-to-end-assertions). Retain the distinct edit, job and artifact outcomes. |
+| M6 presentation | Run both AG-JOB-001 cancellation cases for capture, compare capture provenance under [E2E-UI-003](frontend-integration.md) and verify terminal-state parity for each included job kind with a real GUI and CLI. Require [SES-CONVERGE-012](session-design.md#testable-contract-ids). A headless run leaves these observations unverified. |
 
 For [Debug](../../../PROGRESS/matrix.md#cap-debug--development-debug-cli-and-diagnostics)
 and [local diagnostics](../../../PROGRESS/matrix.md#cap-support--local-app-diagnostics-and-support-reports),
 stage these proposed fixtures separately. All are unverified.
 
 - M3 tests [disposable setup](agent-debug.md#disposable-test-setup) and
-  the [direct rejection](session-design.md#release-rejection) case on a production-configured backend. For [SUPPORT-001/002](copy-diagnostics.md#acceptance),
+  [direct rejection](session-design.md#release-rejection) on a
+  production-configured backend. For the CLI part of
+  [SUPPORT-001/002](copy-diagnostics.md#acceptance),
   trigger a stale edit through the regular CLI without Debug. Match
   `conflict.stale_revision` across locales and restart. Deny a second scope.
 - M4 adds the [failed import](copy-diagnostics.md#failed-import). M6 checks

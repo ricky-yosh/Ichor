@@ -4,7 +4,7 @@
 
 ## Dependency DAG
 
-The [gate registry](gates.json) is the authored graph; the table summarizes the profile-dependent sequence. Entry means preparation/implementation work may proceed subject to relevant decisions and available mechanisms. Exit means the named, preregistered gate fixture set has current passing evidence; unregistered required fixtures are incomplete. A primary milestone in the registry identifies where a capability is integrated/assessed, **not** a requirement to finish every family member before later stages can start. Work and independent probes can overlap; do not make an implementation feature depend on later evidence of that same feature.
+The [gate registry](gates.json) is the authored graph; the table summarizes the profile-dependent sequence. Entry means preparation/implementation work may proceed subject to relevant decisions and available mechanisms. For M0, exit means approval of the first design manifest. For execution gates, require current passing evidence for the named, preregistered fixtures. Unregistered required fixtures are incomplete. A primary milestone in the registry identifies where a capability is integrated/assessed, **not** a requirement to finish every family member before later stages can start. Work and independent probes can overlap; do not make an implementation feature depend on later evidence of that same feature.
 
 | ID | Gate / first scope | Prerequisites | Exit evidence (required for this milestone's declared profile) |
 | --- | --- | --- | --- |
@@ -20,9 +20,63 @@ The [gate registry](gates.json) is the authored graph; the table summarizes the 
 
 Dependency edges are specified in gates.json (probe and approval gates are external prerequisites). M0 to M8 is acyclic; M6's dependency on M5 is **simulation-only evidence**, so visual verification cannot form a cycle. M7 consumes prior package/contract results or reruns them with the same owner/oracle, not a second independent test family.
 
+M6 includes the proposed [editor Zoom Panel / Restore Layout case](../docs/architecture/tooling/canvas-contract-map.md#zoom-round-trip).
+It does not approve the [open panel options](../docs/research/editor-panels.md).
+
+The proposed [3D hair motion sequence](hair-motion.md) connects M5 guide
+physics with M6 follower and crowd checks, M7 device costs and M8 restore.
+The [character shading checklist](character-shading.md) reuses those poses
+for M6 hair and skin comparisons and M7 device trials.
+
+The [atmosphere checklist](atmosphere.md) separates M5 observer rules from
+M6 sky, fog and cloud comparisons and M7 whole-frame measurements.
+
+The [visibility and geometry checklist](geometry.md) links M4 fallback
+assets to M6 per-view comparisons, M7 stalls and M8 region handoff.
+
+The [world streaming checklist](streaming.md) carries the region handoff
+through M5 admission and save checks, M6 view readiness, M7 pressure
+and M8 recovery in a packaged world.
+
+The [water and decals checklist](surfaces.md) links M5 gameplay and
+saved marks with M6 surface comparisons, M7 pressure and M8 recovery.
+The [checks before presets](surfaces.md#checks-before-presets) use the
+same sequence for warnings, route visibility and lighting, then measure
+combined cost under the pinned target profile.
+
+The [preview checklist](presets.md) connects M3 inspection and M4
+product variants to M5 matched replays, M6 live switches and M7
+comparison of Final with the target package. Repeat recovery in M8.
+
+The [player inventory](../docs/architecture/presentation/ui.md#evidence-by-profile)
+has a proposed M5 semantic check. Its rendered and live device cases are
+proposed follow-ups for M6 and M7. Broader text and device coverage remains
+uncontracted. No fixture is registered. Editor convergence has its own owners.
+
+Review [save and update policy](../docs/architecture/game-development-workflows.md#product-capabilities-surfaced-by-the-traces)
+when designing schemas at M4 and before testing supported updates at M7.
+M8 compares the recovered gameplay state. A package or install pass alone
+cannot qualify save compatibility.
+
+Use the [control fixtures by profile](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile)
+for M3 headless work including [local diagnostics](matrix.md#cap-support--local-app-diagnostics-and-support-reports),
+M4 publication, M6 GUI convergence and M7 release rejection.
+
+The [sound design plan](sound-design.md) routes six checks across M4–M7.
+Resolve `D-SOUND-DESIGN` only for included sound workflows. A device-free
+run cannot qualify listening.
+
 ## Gate manifests and automation
 
-Before any milestone is claimed ready/complete, approve a versioned milestone gate manifest naming the exact applicable capability/contract and fixture IDs (including representative [game fixtures](../docs/architecture/game-development-workflows.md#representative-profile-fixtures-proposed-registrations)), profile, required/optional/excluded lanes, decision refs, B/Q prerequisites and required artifacts. The manifest resolves the registry explicit IDs to fixture registrations and records the source revision. This document deliberately does not invent registered fixtures, thresholds or target profiles before Blood evidence. Missing gate manifest = planned/incomplete; a milestone cannot advance merely because its chapter or issue is finished.
+The graph's `decision_refs` route the relevant questions to a review.
+Record the disposition for the selected scope. A reference alone grants no
+approval and does not require features outside that profile. At M0, record the first scenario, intended target, applicable P0 decisions,
+fixture oracles and result rules. Bind reviewer approval to the exact
+manifest digest. M1 reviews the toolchain and qualification artifacts.
+Neither has engine contract candidates to count as passing. Missing
+approval or probe evidence still blocks the corresponding exit.
+
+Before any milestone is claimed ready/complete, approve a versioned milestone gate manifest naming the exact applicable capability/contract and fixture IDs (including representative [game fixtures](../docs/architecture/game-development-workflows.md#representative-profile-fixtures-proposed-registrations)), profile, required/optional/excluded lanes, decision refs, B/Q prerequisites and required artifacts. The manifest resolves the registry explicit IDs to fixture registrations and records the source revision. The M0 plan can name intended fixtures before Blood is available. Execution results and measured thresholds belong to later reviews. A missing manifest leaves the gate incomplete.
 
 A negative fixture passes only when the prescribed rejection and unchanged-state/error oracle pass. A required unsupported capability blocks the gate. An excluded or optional unsupported lane is reported independently and cannot qualify that capability. A narrower gate can pass without claiming general support. See [evidence](evidence.md) for sample result schema, freshness and aggregation rules.
 

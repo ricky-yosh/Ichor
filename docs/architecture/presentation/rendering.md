@@ -17,4 +17,25 @@ status, while `null` also exposes graph and shader-variant diagnostics. A
 simulation-only run must select `none` or `null` rather than relying on an
 ambiguous meaning of “headless.”
 
+[Preview presets](presets/README.md) resolve the target and overrides
+before extraction. The graph receives typed settings for each view.
+The presentation mode determines which results can be observed.
+
+Compare [lighting experiments](../../research/subsystems/presentation/lighting.md)
+against a pinned capture profile. A progressive preview, a gameplay frame
+and an offline reference have different cost and quality goals.
+
+The [visibility and geometry proposal](geometry/README.md) derives
+per-view draws from the snapshot and separates detail residency from
+gameplay activation.
+
+The [atmosphere proposal](atmosphere/README.md) connects weather, sun and
+sky lighting, distance haze and shadowed volumes to the same graph.
+
+The [water and decals proposal](surfaces/README.md) uses those views
+for light across a waterline and material changes on streamed receivers.
+
+The [character shading proposal](character-shading/README.md) applies the
+snapshot and graph boundaries to hair visibility and skin diffusion.
+
 Backend, graph library, shader toolchain, and pipeline defaults remain undecided until targets and Blood's native interop/toolchain capabilities are known. See [rendering research](../../research/subsystems/presentation/rendering.md) for options, prior art, dependencies, and open questions.

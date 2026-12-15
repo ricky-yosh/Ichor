@@ -1,43 +1,44 @@
 # Coverage audit
 
 **Architecture baseline: 1d82dd3. Tracking revision: this checkout.**
-The earlier audit's 205 owner checks plus 18 end-to-end additions gave
-the original 223. The [matrix](matrix.md) adds two proposed
-[local diagnostics checks](../docs/architecture/tooling/copy-diagnostics.md#acceptance). Counts in older audit documents refer to
-their historical snapshots, not extra current contracts.
+The earlier audit's 205 owner checks plus 18 end-to-end additions gave the
+original 223. The [matrix](matrix.md) includes subsequent changes, including
+six [sound design checks](sound-design.md), the
+[editor zoom case](../docs/architecture/tooling/canvas-contract-map.md#zoom-round-trip)
+and two [local diagnostics checks](../docs/architecture/tooling/copy-diagnostics.md#acceptance).
+Historical snapshots do not add extra owners.
 
-Five independent domain audits (runtime, presentation, delivery, gates and
-traceability), followed by two independent reviews of the revised tracking
-structure, established the following documentation coverage:
+See the [readiness findings](readiness-audit.md) for the source comparison,
+corrections and open questions since that baseline.
+
+The original five domain audits and two reviews covered the tracking
+baseline. The table below describes the current documentation inventory.
 
 | Inventory | Count | Evidence |
 | --- | ---: | --- |
-| Canonical acceptance IDs | 225 | Exact owner leaves; definition digest in matrix |
-| Non-counting capability groupings | 31 | Registry |
-| Additional scoped candidates | 45 | 39 scope-review and 6 profile-evidence candidates |
-| Accepted direction decisions | 4 | Canonical decision index |
-| Architecture decision queue items | 13 | P0/P1/P2 |
-| Blood qualification probes | 8 | B-01–08 |
-| Target qualification levels | 5 | Q0–Q4 |
-| Subsystem dependency relationships | 16 | Canonical dependency table |
-| Milestone candidates | 9 | M0–M8 |
+| Canonical acceptance IDs | 232 | Exact owner leaves and definition digest in the [matrix](matrix.md) |
+| Non-counting capability groupings | 32 | [Registry](capabilities.json) |
+| Additional scoped candidates | 62 | 56 [scope questions](scope-review.md#scope-review) and 6 [profile evidence gaps](scope-review.md#missing-profile-evidence) |
+| Accepted direction decisions | 4 | [Canonical decision index](../docs/decisions-made/README.md) |
+| Architecture decision queue items | 13 | [P0/P1/P2](../docs/architecture/decision-queue.md) |
+| Parallel decision references | 17 | [Gate registry](gates.json) |
+| Blood qualification probes | 8 | [B-01–08](../docs/research/blood.md) |
+| Target qualification levels | 5 | [Q0–Q4](../docs/architecture/delivery/qualification-design.md#qualification-ladder) |
+| Subsystem dependency relationships | 16 | [Canonical dependency table](../docs/architecture/dependencies.md) |
+| Milestone candidates | 9 | [M0–M8](milestones.md) |
 | Engine implementation or verification claims supported | 0 | No registered manifests, implementation or run records |
 
-The audits located breadth gaps in physics feature conformance, input mapping,
-animation graphs, audio mixing/streaming, networking, player UI and text,
-rendering/AA, scripting, tool surface exposure, content custody/variants,
-platform coverage, budgets, navigation, procedural worlds and release policy.
-The registry now exposes these separately rather than treating boundary tests
-as comprehensive feature support. The candidate set is a review inventory,
-not a claim of complete approved product scope. Cross-owner integration
-relations in the gate index are illustrative; the exact source references
-remain in the end-to-end owner tables.
+Each [candidate comparison](scope-review.md) identifies evidence beyond the
+existing boundary checks. For example, a cue can play correctly offline
+while streaming still loses samples on a device. Inclusion grants no approval.
+Cross-owner relations in the gate registry are examples. The end-to-end
+owner tables give the exact source references.
 
-Research/design artifacts exist, but they do not establish implementation
-feasibility. The [reference games](../docs/decisions-made/game-targets.md) are agreed.
-Choose the [first scene](../docs/open-questions/scope/first-game.md) and
-target/device, then review identity, execution, authoring authority,
-source/build and content policies. Gate manifests remain unapproved. Resolve transport, schema,
+The [accepted directions](../docs/decisions-made/README.md) include the two
+reference genres. The queue and gate manifests remain unapproved. First select
+the [prototype scene](../docs/open-questions/scope/first-game.md) and target/device,
+then review identity and execution, authoring authority, source/build and
+content policies. Resolve transport, schema,
 compatibility, physics units/tolerance, replay, optional service profiles,
 render history/quality, asset provenance, save/update policy and measurable
 workload budgets. No library or adapter is selected.

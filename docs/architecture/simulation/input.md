@@ -23,4 +23,6 @@ policy/version. Replay uses the recorded per-tick frames as authoritative and
 may validate them against source events, but must not consult a live clock or
 re-run device sampling to decide tick membership. This policy must be tested at
 interval boundaries, with duplicate timestamps, late events, pause/step,
-time-scale changes, and bounded catch-up/drop behavior.
+time-scale changes, and bounded catch-up/drop behavior. Use
+[E2E-RUN-001](integration-workflow.md) for this trace and
+[SVC-INPUT-001](../service-contracts.md) for the neutral transition.

@@ -162,7 +162,7 @@ survive restart. For persisted project edits, the accepted transaction and its
 idempotency outcome must be durably recoverable according to the project
 persistence policy. Volatile session/world edits are scoped to a session
 incarnation; after restart that incarnation is gone, and a retry returns
-`outcome.unknown`/`session.restarted` without executing automatically. An
+`session.restarted` without executing automatically. A
 persisted project outcome must be queryable by its transaction/key binding even
 after the normal event cursor expires. An expired or unavailable entry never
 executes the command automatically. While
@@ -174,7 +174,8 @@ explicit unknown/expired outcome and must not execute as new requests; scoped
 key epochs and retention bounds make this detectable.
 
 An expected-revision mismatch returns `conflict.stale_revision`, including the
-current revision and a machine-readable list of changed paths where available.
+current revision and the available changed paths within the caller's
+authorized projection. Unreadable paths must stay redacted.
 The service never silently overwrites a newer value. A client may reread and
 submit a new command; automatic merge is allowed only where the operation
 schema declares deterministic field-level merge semantics.
@@ -332,9 +333,9 @@ protocol tests, not a promise that the current repository already passes them.
 | `SES-TYPE-002` | Valid parameters produce a typed result; malformed parameters and unknown object/path return stable structured errors without state change. |
 | `SES-READ-003` | `session.snapshot` is internally consistent and reports one revision/watermark; `state.get` reports object/field revisions. |
 | `SES-EVENT-004` | Two accepted transactions produce strictly increasing target revisions and ordered stream sequences; duplicate delivery does not duplicate applied state, and tick/phase metadata does not substitute for revision. |
-| `SES-CONFLICT-005` | Two writes based on revision `N`: exactly one commits at `N+1`; the other returns `conflict.stale_revision` with current revision and changed paths. |
+| `SES-CONFLICT-005` | Submit two strict writes to the same field at revision N. Exactly one commits at N+1. Require `conflict.stale_revision` and current revision for the other. Check the changed paths for a fully authorized caller with retained history. Repeat with a restricted projection and verify no hidden path or value leaks. |
 | `SES-OBS-017` | A world edit carrying an old observation sequence/tick/phase is rejected at the scheduler barrier after simulation changes, even when the target revision is unchanged; a matching observation commits once. |
-| `SES-RETRY-006` | Retrying a timed-out mutation with the same principal, client-instance/key epoch, session incarnation, and idempotency key returns the original transaction/result and changes state once; in-flight duplicates join/reject, expired/unavailable keys return `outcome.unknown` without execution, payload reuse is rejected, and a restarted volatile session returns `session.restarted` without executing. |
+| `SES-RETRY-006` | Lose the reply after commit and retry with the [original binding](#mutations-and-retries). Expect the same transaction and one effect. After backend restart, recover a retained persisted project outcome by stable project identity even after event cursor expiry. A retry against the previous volatile session returns `session.restarted` without execution. Join or reject in-flight duplicates, reject changed payloads, and return `outcome.unknown` for expired or unavailable keys without executing. |
 | `SES-RESUME-007` | A reconnecting client resumes from a retained cursor; an expired cursor receives `cursor.expired` and must snapshot before resubscribing. |
 | `SES-SCOPE-008` | A request naming `project` cannot mutate `session`/`world` implicitly; promotion is an explicit, validated operation, and every session reports/pins its catalog/content revision. |
 | `SES-UNDO-009` | Undo creates a new revision/event and restores the caller's prior value when untouched; it returns `conflict.undo` when another client changed the affected path. |
@@ -348,7 +349,7 @@ protocol tests, not a promise that the current repository already passes them.
 | `SES-VERIFY-016` | Discovery exposes a versioned verification catalog with contract IDs, artifact schemas, capabilities, and the pinned engine/content revisions. |
 | `SES-ATOMIC-019` | Inject validation, derived-product preparation, and precommit event-publication failures in one target; no state, revision, published products or event changes are observable. For persisted targets inject process loss at each persistence boundary; recover either entirely old state/outcome or entirely committed state, revision, event and durable outcome; retry of the latter cannot duplicate. |
 | `SES-PREVIEW-020` | Change the project revision or content generation after preview and before export; a historical pinned export may proceed only with stale provenance labels, while a current-input export rejects with `stale_preview` and never silently refreshes or emits a mixed-generation artifact. |
-| `SES-CURSOR-021` | A mutation result contains stream generation and sequence; reconnecting with that cursor resumes exactly once, and restoring a checkpoint requires a new observation epoch/cursor. |
+| `SES-CURSOR-021` | A mutation result contains stream generation and sequence. Resume from the retained cursor, inject duplicate deliveries and verify each subsequent transaction affects the projection once. Cursor expiry follows SES-RESUME-007. Restoring a checkpoint requires a new observation epoch and cursor. |
 | `SES-REDACT-022` | A client lacking field permission receives a projection-tagged redaction, invalidates and resnapshots its authorized view, and never fabricates convergence from the redacted event. |
 
 ## Unresolved choices

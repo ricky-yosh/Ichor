@@ -16,7 +16,10 @@ These are the project choices recorded in [`docs/decisions-made/README.md`](../d
 | One JSON-RPC interface for CLI, debug CLI, and GUI | [`engine-control.md`](../docs/decisions-made/engine-control.md) | Control boundary and framing; Ichor revisions, transactions, sessions, and capabilities remain defined by the linked contracts. |
 | Game code targets Ichor’s physics API | [`physics-backends.md`](../docs/decisions-made/physics-backends.md) | Swappable physics boundary; concrete backend, conventions, tolerances, and required capability profile remain open. |
 
-The audit explicitly confirms that these decisions are unchanged: [`audit-verdict.md`](../docs/architecture/audit-verdict.md).
+The [earlier audit](../docs/architecture/audit-verdict.md) reviewed these
+directions. The separate [development and CI testing policy](../AGENTS.md)
+routes the [M3 Tear pilot](../docs/architecture/tooling/tear-scene-edits.md)
+without choosing an engine dependency.
 
 ## Pending decisions
 
@@ -31,6 +34,7 @@ The architecture queue is a review agenda, not approval: [`decision-queue.md`](.
 | Local app recording and retention | Open for support profiles | [D-LOCAL-DIAGNOSTICS](../docs/architecture/tooling/copy-diagnostics.md#recording-policy) |
 | Backend/library/dependency choices | Deferred | Compare candidates only after required capability coverage, fixtures, and Blood evidence are approved; see [`qualification-design.md`](../docs/architecture/delivery/qualification-design.md). |
 | Asset/update/save policy and optional richer profiles | Design may proceed; implementation deferred | [`decision-queue.md` parallel decisions](../docs/architecture/decision-queue.md) and the linked delivery workflows. |
+| Sound authoring and audition | Open for profiles that include it | [D-SOUND-DESIGN](sound-design.md#open-decisions) |
 
 The review baseline is therefore “approved product direction and boundaries,
 pending implementation architecture and platform qualification,” not an

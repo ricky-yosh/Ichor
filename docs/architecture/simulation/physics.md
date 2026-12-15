@@ -16,10 +16,19 @@ names its dimension, coordinate/unit convention, numeric representation,
 time-step policy, comparison tolerances, event-order policy, and required
 capabilities. Results record the profile and backend/version.
 
+For the [agreed portability test](../../decisions-made/physics-backends.md),
+run capability negotiation for each adapter named in the fixture profile.
+For each supported dimension load the same scene in a fresh world and run
+the filter, handle and contact checks. Record unmet requirements under
+PHYS-CAP-001 without silently dropping an adapter from the comparison.
+Use [EXE-BACKEND-001–004](../runtime/execution-design.md#contract-index)
+for configuration, fallback and versioned extensions. A single adapter
+result cannot establish [portability](../delivery/qualification-design.md#future-contract-tests).
+
 | ID | Contract | Minimum assertion |
 | --- | --- | --- |
 | `PHYS-CAP-001` | Capability negotiation | A required capability or fixture-profile field that the selected adapter cannot satisfy fails before tick 0 with the capability, profile, and backend named; optional fallbacks are explicit. |
-| `PHYS-OBS-001` | Observation boundary | Queries identify the published tick/phase they observe; commands applied at a safe point cannot appear in an earlier query, and contact/sensor events identify their visibility tick. |
+| `PHYS-OBS-001` | Observation and filtering | Put two separated bodies on one ray, excluding only the nearer body by layer. Require the farther body's Ichor handle, then include both and require the nearer one for the closest hit. Record the published tick and phase. A safe-point change cannot affect an earlier query. Contact and sensor events identify their visibility tick. |
 | `PHYS-HANDLE-001` | Handle lifetime | A destroyed or world-mismatched body handle is rejected with a typed error and cannot alias a later body. |
 | `PHYS-EVENT-001` | Contact event semantics | Given a fixture profile's contact ordering and tolerance policy, each adapter matches the fixture’s predeclared begin/stay/end oracle (for invariant cases); trajectory-dependent membership is compared only under the declared profile/tolerance, not assumed identical across solvers; unspecified ordering is reported as unordered rather than compared accidentally. |
 | `PHYS-TRANSFORM-001` | Transform handoff | Authored transforms are consumed only at the declared pre-tick phase and simulated poses are published only at the declared post-tick phase; interpolation metadata and discontinuity reasons are present for rendering. |
@@ -30,6 +39,10 @@ capabilities. Results record the profile and backend/version.
 Decisions depend on world identity/lifetime, math and unit conventions, fixed-step scheduling and concurrency, transform/presentation rules, persistence/replay, and Blood's eventual ABI/platform/build support. See [the detailed research and evaluation plan](../../research/subsystems/simulation/physics.md).
 
 ## Recommendations (not approved decisions)
+
+Compare [individual solver stages](../../research/physics/evaluation/stages.md)
+separately from the portable adapter checks. Benchmark results cannot
+qualify a backend on an untested dimension or coupling mode.
 
 - Define Ichor's public physics service contract and headless replay/testing surface before selecting dependencies.
 - Evaluate 2D and 3D backends independently; do not require one solver to cover rigid bodies and every deformable/particle workload.

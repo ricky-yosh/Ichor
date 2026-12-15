@@ -1,12 +1,15 @@
 # Reactive canvas acceptance and review plan
 
-**Proposal, specified/unimplemented.** The completed Agent CLI design at `42560b6` defines 167 contract IDs (144 prior architecture + 23 agent-interface additions). This GUI proposal adds 38 IDs for 205 total planned checks. The existing [engine audit](../contract-audit.md) and [agent contract map](agent-contract-map.md) remain the owners of domain/wire invariants. A GUI check exercises those same fixture oracles plus an observable presentation invariant, not a second implementation of project semantics.
+**Proposed and unrun.** The initial canvas review added 38 checks to the
+167-ID baseline at `42560b6`. See the [current matrix](../../../PROGRESS/matrix.md)
+for later additions. Reuse the domain and wire invariants from the
+[engine audit](../contract-audit.md) and [agent map](agent-contract-map.md).
 
 | New checks | Canonical source | Shared oracle and new GUI observable |
 | --- | --- | --- |
 | GUI-CMD-001–003 | [Command bar](reactive-canvas.md#interface-acceptance) | SES-DISC/CATALOG/CONFLICT and AG-DISC; every available tool has a manual path, search opens/reviews without mutation, plugin removal produces recoverable stale view. |
-| GUI-UX-001–008 | [Experience](canvas-experience.md#measurement-plan-and-proposed-contract-checks) | SVC-UI, AG-UX and SES; calm first launch, copy-only onboarding, explicit draft review, focus and accessibility, presets and mode parity. |
-| GUI-LAYOUT-001–013 | [Layout](canvas-layout.md#proposed-contract-checks) | SES projection checks and local layout fixture; tree validity, independent view/window IDs, pin/persistence, focus, monitor recovery, profile/preset isolation and diagnostics. |
+| GUI-UX-001–008 | [Experience](canvas-experience.md#measurement-plan-and-proposed-contract-checks) | AG-UX and SES, with editor-specific focus and accessibility observations. Check calm first launch, copy-only onboarding, explicit draft review, presets and mode parity. |
+| GUI-LAYOUT-001–014 | [Layout](canvas-layout.md#proposed-contract-checks) | SES projections and local layout fixtures for tree validity, independent views, persistence, focus, monitor recovery, profile isolation, diagnostics and [zoom](#zoom-round-trip). |
 | GUI-EVENT-001–014 | [Events](canvas-events.md#contract-checks) | SES event/observation streams, VER and AG-JOB/DISC; ordered projection, separate cursors, stale/revoked/pending states, bounded auto-reveal, history and render feedback. |
 
 ## Fixture and metric registration
@@ -102,6 +105,26 @@ input preservation or frame safety failures.
   detail in the row, overlay, window, accessibility tree or replay. Restore
   layout and verify no comparison values persisted. Run revocation checks
   on the main views even when detachment is unsupported.
+
+## Zoom round trip
+
+Proposed M6 fixture for [GUI-LAYOUT-014](canvas-layout.md#zoom-panel--restore-layout).
+
+1. Start with a focused Scene, a split containing two tabs and an unfinished
+   Inspector draft. Record the tree, geometry, focus, camera, selection,
+   saved profile digest and layout revision. Observe a second window when
+   supported. Keep Mira outside both the normal and enlarged view.
+2. Zoom Scene via search. With Follow on, deliver the [offscreen move](#character-comparison-fixture).
+   Require one Activity entry and the cue in reserved command-bar space.
+   Verify uninterrupted Scene
+   focus, fixed camera, unchanged selection, no other window change and
+   no panel reveal. Count the agent's transaction separately from the toggles.
+3. Restore and compare the recorded state, including the intact draft and
+   saved digest. Repeat via shortcut with Follow off and quiet history.
+   During text composition, exercise a candidate shortcut that conflicts
+   with the input method. Check for lost characters or an accidental toggle
+   before accepting the binding. Test monitor loss and revocation separately
+   under GUI-LAYOUT-008/012.
 
 ## Review record
 

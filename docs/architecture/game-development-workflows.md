@@ -179,10 +179,22 @@ Navigation, inventory/combat rules and world generation are initially game code;
 
 The examples intentionally exercise more than a renderer and ECS. Some game-facing capabilities still lack a dedicated contract definition: gameplay save/progression and release migration policy; navigation/pathfinding and AI behavior authoring; procedural world and tile/terrain editing; text/localization/accessibility across player-facing platforms; character controllers, streaming and lifecycle; game-specific networking/session hosting; and game release/update diagnostics. Treat these as requirement questions under the existing engine boundary and reference genres. They are not assumptions that one engine library supplies them. A minimal vertical slice can use game-authored systems and explicit simpler adapters; the long-term feature scope is not narrowed by that sequencing.
 
+The [world streaming proposal](runtime/streaming/README.md) follows 2D
+chunks and 3D cells through travel, eviction and return. Its
+[three fixtures](../research/streaming/fixtures.md) keep gameplay
+admission separate from the view's detail level.
+
 **Save versus replay.** A player's save is a versioned semantic game-owned document with persistent IDs and declared content references; it is not necessarily a pinned full-runtime checkpoint or a replay log. A release may declare that a save from an earlier supported version is migrated to a new compatible generation, with an explicit migration and backup policy. Exact replay still pins the original build, content and dependencies. Unsupported or missing migration must report an actionable error without destroying the original save.
 
 | ID | New cross-release integration assertion |
 | --- | --- |
-| E2E-PROD-001 | In each declared reference release profile, create a save in version A, preserve it through install/update to B, load via the declared supported migration and compare expected progression/persistent references; inject a failed migration/interrupted update and verify original save and last-good installation remain recoverable. Missing profile or declared support is incomplete, or explicitly unsupported without claiming compatibility. Reuse CONTENT-011/015/021, QUAL-09 and VER-REPLAY-002 for their distinct semantic oracles; do not compare live handles or silently rewrite exact replay. |
+| E2E-PROD-001 | Pin the supported A→B versions, progression values, persistent references and original save hash for each reference release profile. Update to B and check the migrated game values against the fixture. Separately interrupt the update and fail the migration. In each case recover the original save by hash and the last-good installation under the declared recovery policy. A missing policy or untested migration cannot qualify compatibility. |
+
+Keep the evidence separate. [CONTENT-011/015/021](delivery/content-design.md#agent-test-ids)
+cover schema and product handling. [QUAL-09](delivery/qualification-design.md#future-contract-tests)
+checks the installation lifecycle. [VER-REPLAY-002](tooling/verification-design.md#testable-contract-ids)
+checks checkpoint compatibility. None establishes game progression after
+migration. Compare persistent references without relying on live handles
+or rewriting a pinned replay.
 
 For commercial release review, separately define package licensing/notices, signing entitlements and update trust, user-data retention, localization/accessibility expectations, crash-report opt-in and diagnostic symbol retention. These are product requirements/qualification evidence, not a mandate for one storefront or online service.

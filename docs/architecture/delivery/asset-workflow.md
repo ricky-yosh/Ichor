@@ -65,7 +65,8 @@ the table above and must fail if any required prerequisite is incomplete.
   result records the input tuple, generation, manifest closure, product hashes,
   runtime resolution, and retrievable artifact bundle. Reuse
   `CONTENT-001–004/006/007/019/022`, `EXPORT-001–003`, `QUAL-04`, and
-  `VER-ART-001/002`.
+  `VER-ART-001/002`. Include the paired inputs below and prove the exported
+  generated product came from the adopted digest with required notices.
 
 - `E2E-ASSET-002` — Start the same pinned export while changing/reimporting the
   source, then inject a dependency-scan failure, importer failure, cancellation,
@@ -74,7 +75,9 @@ the table above and must fail if any required prerequisite is incomplete.
   after commit, recovery identifies the committed artifact. A current-only job
   rejects stale input; an explicitly pinned historical job completes with a
   stale marker and remains entirely on `G1`. Reuse `CONTENT-016/020/023`,
-  `EXPORT-002/005/006`, `SES-RETRY-006`, and `AG-JOB-001`.
+  `EXPORT-002/005/006`, `SES-RETRY-006`, and `AG-JOB-001`. For the paired
+  inputs below, try a corrupt generated candidate and one lacking required
+  rights. Neither may replace the adopted source or last-good publication.
 
 For either workflow, the fixture must also exercise at least one generated
 source (external tool, AI-assisted output, or deterministic procedural output)
@@ -223,3 +226,5 @@ distribution docs, then register the fixture manifest and expected thresholds.
 The deliverable is ready for implementation only when the required Blood gates,
 the two E2E assertions, and all reused owner tests have executable runners and
 retrievable artifacts; the documentation itself is not evidence of a pass.
+
+[Sound sources, rights and cooked cues](../tooling/sound-design/assets.md)

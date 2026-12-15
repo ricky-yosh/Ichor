@@ -9,8 +9,20 @@ deadline or feature cut.
 
 | Need | Canonical location |
 | --- | --- |
-| What capabilities exist and which requirements/tests cover them | [Capability registry](capabilities.json) · [baseline matrix](matrix.md) |
+| Which decisions are missing, stale or still open | [Repository readiness audit](readiness-audit.md) |
+| Which capabilities are planned and which checks cover them | [Capability registry](capabilities.json) · [generated matrix](matrix.md) |
+| What to measure before promoting an uncontracted candidate | [Scope and profile review](scope-review.md) |
 | What implementation work depends on what | [Milestone dependency map](milestones.md) · [gate registry](gates.json) |
+| How to seed disposable tests and preview a local report | [Debug CLI and Copy Diagnostics](../docs/research/debug-and-diagnostics.md) |
+| How the first audition differs from full sound authoring | [Sound plan and Blood gates](sound-design.md) |
+| How to qualify 3D hair motion from one lock to a crowd | [Hair motion sequence and evidence gaps](hair-motion.md) |
+| What a portrait and a crowd must demonstrate | [Character shading checklist](character-shading.md) |
+| How weather, gameplay visibility and lighting stay consistent | [Atmosphere checklist](atmosphere.md) |
+| How to detect missing objects, detail changes and geometry stalls | [Visibility and geometry checklist](geometry.md) |
+| When a chunk can be drawn, played and safely unloaded | [World streaming checklist](streaming.md) |
+| How swimming, paint and critical cues survive visual changes | [Water and decals checklist](surfaces.md) |
+| What every graphics preset must preserve | [Workloads, warnings, lighting and rubble](surfaces.md#checks-before-presets) |
+| How to compare Fast Preview, Balanced and a platform's Final | [Preview preset checklist](presets.md) |
 | Which architecture choices are approved; what Blood must establish | [Decision and probe index](decisions.md) |
 | How to report implemented/verified/blocked work and qualify a release | [Evidence and maintenance workflow](evidence.md) |
 | What was independently audited and what remains | [Coverage audit](coverage.md) |
@@ -19,14 +31,18 @@ deadline or feature cut.
 ## One source of truth per concern
 
 - Product scope and actual contract text stay in [architecture and decisions](../docs/README.md). A `CAP-*` requirement identifies a capability and its primary contract-owner document and exact ID; it does not copy the assertions.
-- The [registry](capabilities.json) is the one maintained requirements-to-contract routing table. Each contracted leaf owns one explicit ID from its owner file, not mentions/examples. Additional scope and profile-evidence candidates own no IDs and require review before becoming acceptance contracts. New or moved IDs must be reviewed and mapped exactly once; cross-domain fixtures may reference the same IDs without counting additional owner contracts.
+- The [registry](capabilities.json) routes each contracted leaf to one explicit ID in its owner file. Additional scope and profile-evidence candidates own no contract IDs and require review before promotion. Map new or moved IDs exactly once. Cross-domain fixtures can reuse an ID without counting it again.
 - Milestones refer to capabilities and progressively scoped fixture gates, not independently maintained feature percentages or dates.
 - Decisions remain in [accepted decisions](../docs/decisions-made/README.md) and [decision queue](../docs/architecture/decision-queue.md); Blood probes remain in [research](../docs/research/blood.md).
 - Future implementation, fixture manifests and immutable runner records are evidence sources. Generate status from records for the exact profile and build, never manually mark a whole capability passing.
 
 ### Baseline status
 
-All contracted leaves are `planned`. See [Debug setup and Copy Diagnostics](../docs/research/debug-and-diagnostics.md) for the latest proposals. No fixture manifest, runner result or verified profile is registered here. Implementation eligibility is blocked by absent B-01/toolchain evidence and unresolved dependent choices (design preparation can proceed); unresolved evidence is a blocker for dependent work, not a failed engine test. No percentage or release date is implied.
+The [generated matrix](matrix.md) reports current counts. All contract leaves
+are planned. No fixture manifest, runner result or verified profile is
+registered. M0 design review can proceed. M1 needs an accessible toolchain
+and B-01 evidence to exit. [Later stages](milestones.md) depend on the
+decisions and probes needed by each profile.
 
 ## Traceability and future automation
 
@@ -47,9 +63,15 @@ From the repository root:
 ```sh
 python PROGRESS/tools/render.py
 python PROGRESS/tools/render.py --check
+python PROGRESS/tools/test_render.py
 ```
 
-The documentation-only renderer does not execute engine tests. The second command fails on matrix drift. Review parser conventions and inventory changes together; no runtime evidence is created.
+The first command rebuilds the matrix. For a read-only review run just the
+last two commands. They check for matrix drift and exercise the documentation
+validator. The renderer also compares the dependency rows in `gates.json`
+with the [subsystem map](../docs/architecture/dependencies.md). Update
+the map first and refresh those rows from it before rendering. These
+checks supply no runtime evidence.
 
 ## Inspect canonical contract changes in pull requests
 
