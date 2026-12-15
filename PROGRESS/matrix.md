@@ -4,7 +4,7 @@
 
 Contract definition digest: `sha256:3d74505aa6fc8ae2e96489af6936c0e57aee5ee69ef12a71622d227b7546c342`.
 
-**232 proposed checks, 62 uncontracted scope candidates, 0 verified.**
+**232 proposed checks, 65 uncontracted scope candidates, 0 verified.**
 
 Groups are non-counting rollups. Scope candidates are not approved requirements or passing checks.
 
@@ -163,6 +163,8 @@ Groups are non-counting rollups. Scope candidates are not approved requirements 
 | GAP-PHYS-QUERY | [Sensors, ray/shape queries and controllers](../docs/research/subsystems/simulation/physics.md) | M5 | scope review / missing contract |
 | GAP-PHYS-HAIR | [3D hair guide dynamics, curl and braid recovery, body and self-contact](../docs/architecture/simulation/hair/motion.md) | M5 | scope review / missing contract |
 | GAP-PHYS-DEBUG | [Debug visualization and determinism controls](../docs/research/subsystems/simulation/physics.md) | M5 | scope review / missing contract |
+| GAP-PHYS-FRACTURE | [Authored and runtime fracture, repeated cuts and collision replacement in 2D and 3D](../docs/architecture/simulation/destruction/fracture.md) | M5 | scope review / missing contract |
+| GAP-PHYS-SUPPORT | [Progressive damage, clustered structures and redistributed loads](../docs/architecture/simulation/destruction/support.md) | M5 | scope review / missing contract |
 
 ## CAP-INPUT — Input assignment and device/focus behavior
 
@@ -431,6 +433,7 @@ Groups are non-counting rollups. Scope candidates are not approved requirements 
 | CAP-E2E-RUN-004 | [E2E-RUN-004](../docs/architecture/simulation/integration-workflow.md) | M5 | planned |
 | CAP-E2E-RUN-005 | [E2E-RUN-005](../docs/architecture/simulation/integration-workflow.md) | M5 | planned |
 | CAP-E2E-RUN-006 | [E2E-RUN-006](../docs/architecture/simulation/integration-workflow.md) | M6 | planned |
+| GAP-RUN-RUBBLE | [Persistent rubble, collision and navigation through streaming and restore](../docs/architecture/simulation/destruction/rubble.md) | M5 | scope review / missing contract |
 | GAP-RUN-WEATHER | [Weather evolution and gameplay concealment independent of graphics settings](../docs/architecture/simulation/weather.md) | M5 | scope review / missing contract |
 | GAP-RUN-WATER | [Playable water boundaries, swimming, currents and buoyancy](../docs/architecture/simulation/water.md) | M5 | scope review / missing contract |
 

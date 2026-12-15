@@ -9,6 +9,7 @@ and the following scope reviews for the behavior under test.
 | --- | --- | --- |
 | [Visibility](../geometry/README.md) | Grassy ridge versus flat ground, camera versus shadow and reflection views | M6 `GAP-RENDER-VISIBILITY` and `GAP-RENDER-LOD` |
 | [Guide motion](../physics/hair/README.md) and [character shading](../character-shading/README.md) | Separate guide contact from moving hair, face and armor under the same light | M5 `GAP-PHYS-HAIR`, M6 `GAP-RENDER-HAIR-MOTION`, `GAP-RENDER-HAIR-SHADING` and `GAP-RENDER-SKIN` |
+| [Destruction](destruction.md) | [Wall, gallery and district](destruction-scenes.md) | M5 [simulation](../../architecture/simulation/destruction/README.md) covers `GAP-PHYS-FRACTURE`, `GAP-PHYS-SUPPORT` and `GAP-RUN-RUBBLE`. M6 [visible openings](../../../PROGRESS/destruction.md#m6-visible-rubble) use `GAP-RENDER-RUBBLE`. |
 | [Streaming](../streaming/README.md) | Cross a boundary and supersede a delayed request | M6 `GAP-RENDER-STREAM` covers residency. M8 `GAP-STREAM` covers world streaming. `GAP-WORLD` covers authoring. |
 | [Fog](../atmosphere/doorway.md) | Move a lamp behind glass, then cut the camera | M6 `GAP-RENDER-FOG` covers local volumes. M5 `GAP-RUN-WEATHER` covers gameplay concealment. |
 | [Water and decals](../../../PROGRESS/surfaces.md#scope-checklist) | Cross a shoreline and restore a marked gate across a seam | M5 `GAP-RUN-WATER` covers gameplay. M6 `GAP-RENDER-WATER` and `GAP-RENDER-DECALS` cover the visuals. |

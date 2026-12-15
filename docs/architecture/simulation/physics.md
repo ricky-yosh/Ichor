@@ -2,6 +2,9 @@
 
 [Physics backend boundary and compatibility guarantees](../../decisions-made/physics-backends.md) · [Compare the full physics architecture options and benchmark plan](../../research/physics/README.md)
 
+The [destruction proposal](destruction/README.md) applies these boundaries
+to changing compounds, support loss and persistent collision.
+
 ## Capability map
 
 Ichor is a general-purpose 2D/3D engine, so both dimensions remain first-class scope. The physics service should cover independent worlds, fixed-step simulation, static/dynamic/kinematic bodies, collider shapes and compounds, joints, collision layers, sensor/contact events, ray/shape queries, character controllers, sleeping, CCD, determinism controls, and runtime debug visualization. Physics is optional and replaceable; the engine owns world/body identity, scheduling boundaries, event/query semantics, serialization boundaries, backend adapters, and asset-to-collider workflows. Backends own hot simulation data and collision/constraint solving.

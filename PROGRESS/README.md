@@ -15,6 +15,7 @@ deadline or feature cut.
 | What implementation work depends on what | [Milestone dependency map](milestones.md) · [gate registry](gates.json) |
 | How to seed disposable tests and preview a local report | [Debug CLI and Copy Diagnostics](../docs/research/debug-and-diagnostics.md) |
 | How the first audition differs from full sound authoring | [Sound plan and Blood gates](sound-design.md) |
+| How to test a break, support failure and persistent rubble | [Destruction sequence and evidence gaps](destruction.md) |
 | How to qualify 3D hair motion from one lock to a crowd | [Hair motion sequence and evidence gaps](hair-motion.md) |
 | What a portrait and a crowd must demonstrate | [Character shading checklist](character-shading.md) |
 | How weather, gameplay visibility and lighting stay consistent | [Atmosphere checklist](atmosphere.md) |

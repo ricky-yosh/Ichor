@@ -20,6 +20,10 @@ The [gate registry](gates.json) is the authored graph; the table summarizes the 
 
 Dependency edges are specified in gates.json (probe and approval gates are external prerequisites). M0 to M8 is acyclic; M6's dependency on M5 is **simulation-only evidence**, so visual verification cannot form a cycle. M7 consumes prior package/contract results or reruns them with the same owner/oracle, not a second independent test family.
 
+The [destruction sequence](destruction.md) proposes M5 headless checks for
+a wall, a loaded structure and persistent rubble. Presentation, target cost
+and update recovery use the corresponding M6–M8 evidence.
+
 M6 includes the proposed [editor Zoom Panel / Restore Layout case](../docs/architecture/tooling/canvas-contract-map.md#zoom-round-trip).
 It does not approve the [open panel options](../docs/research/editor-panels.md).
 

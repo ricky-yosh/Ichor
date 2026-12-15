@@ -48,9 +48,10 @@ gaps in `37f044f`. These execution checks remain open for the
   Use `CAP-RENDER-AA-002` only for a configured reconstruction fallback
   and its diagnostic when optional support is removed.
 - [ ] **Passage.** M5 compares [routes](../docs/research/surfaces/rubble.md)
-  with `GAP-PHYS-BODIES` and `CAP-PHYS-OBS-001`. M6 checks
-  [visible openings](../docs/research/surfaces/openings.md) under
-  `GAP-RENDER-RUBBLE` and `GAP-RENDER-LOD`. M8 repeats after streaming
+  with `GAP-RUN-RUBBLE`, `GAP-PHYS-BODIES` and `CAP-PHYS-OBS-001`.
+  M6 checks [visible openings](../docs/research/surfaces/openings.md)
+  under `GAP-RENDER-RUBBLE` and `GAP-RENDER-LOD` using the
+  [destruction captures](destruction.md#m6-visible-rubble). M8 repeats after streaming
   and restore for `GAP-STREAM` and applicable `GAP-NAV` profiles.
 
 Review source claims and arithmetic now. [Blood probes](../docs/research/blood-experiment-plan.md)
