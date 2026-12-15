@@ -20,6 +20,13 @@ reference frames or captured poses are registered in Ichor.
   curve products per style for the **same** rig. Register six or more
   calibrated reflectance sets, profile fits, origin, license and permitted
   uses. Include artist-approved references for each look.
+- Fit a curved reflective metal armor plate beside the jaw on the same
+  rig. Keep part of the plate visible below a moving lock. Register its
+  rights, mesh, binding, normal map, conductor reflectance and roughness
+  map with polished and brushed patches. Use the [portrait rig](#portrait-rig)
+  and [reference pair](scoring.md#reference-pair) for the dialogue sweep.
+  Archive the key and environment tracks, neutral-patch exposure, white
+  balance, tone curve, lock trace and plate masks with the metal inputs.
 
 ## Portrait rig
 

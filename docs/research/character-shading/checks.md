@@ -35,6 +35,26 @@ isolate the shadow and compare per-lock light transmittance.
   differently colored foreground occluder with identical shadowing and
   indirect light. Reject foreign diffuse samples, crop halos and leaks.
 
+## Dialogue under one light
+
+Apply the skin and hair limits above to the **same frames** as the
+armor check on both paths. Register visible cheek, lock and plate masks
+and highlight windows per finish during ticks 30–180. On each scored
+frame use the same reference-visible interior pixels for both images.
+For each pixel take `max(0, Y_key_on − Y_key_off)` in linear luminance
+with only the key toggled. For each finish use its reference mean
+response as `r` in the [relative error](scoring.md#samples-and-arithmetic)
+of the two means. Zero reference response makes that window incomplete.
+Fail on error above 10%, a missing required highlight or a response-weighted
+centroid more than two output pixels from the reference (Euclidean distance).
+
+Compare reference IDs, depths and skin diffusion masks at the crossing
+over ticks 60–120, including each pixel's first reveal. Fail on diffusion
+into metal, reversed lock order or a stale reflection. As a control, hold
+the reference reflection fixed while its unoccluded centroid moves over
+two pixels and require the comparison to flag that frame. Missing
+reference coverage or separate exposures make the comparison incomplete.
+
 ## Motion
 
 At each matched pixel compute signed coverage error against that frame's

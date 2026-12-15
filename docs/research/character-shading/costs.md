@@ -27,7 +27,8 @@ GPU and memory caps per target. Pending caps block qualification.
   separately. Repeat with live simulation to price the integrated frame.
 - Record CPU submission, whole-frame GPU time, presentation intervals
   and missed presents. Time deformation, shadow production, skin lighting,
-  diffusion, hair visibility, shading, compositing and reconstruction.
+  diffusion, hair visibility, shading, armor reflections, compositing
+  and reconstruction. Keep the armor in both dialogue runs.
   Include transfers and waits. Calibrate queues and report overlap.
   Summing pass times double-counts concurrent work.
 - Report p50/p95/p99 and maxima. Compare median run p95 against the

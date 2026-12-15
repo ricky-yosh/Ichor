@@ -12,9 +12,12 @@ and variant requirements before evaluating a candidate.
    pixels. Use the candidate's geometry at the same instant.
 2. Judge the intended look against the original groom and closed skin
    mesh with fitted multi-bounce [fiber](hair.md) and [skin](skin.md)
-   transport. Match angle and color patches independently of the test
-   views. Record fit residuals. Start at 256 samples per pixel. Double
-   each reference's samples with independent phases or seeds until each
+   transport. Include the [armor](inputs.md#source-controls) and its
+   calibrated metal response in the dialogue reference. Match angle
+   and color patches independently of the test views. Record fit residuals
+   per material, including each metal finish. Start at 256 samples per
+   pixel. Double samples for each reference, including the key-off metal
+   control, with independent phases or seeds until each
    metric changes by less than a quarter of its tolerance twice running.
    Confirm categorical decisions in both repeats.
 

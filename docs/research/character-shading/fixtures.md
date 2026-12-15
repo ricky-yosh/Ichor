@@ -15,8 +15,14 @@ with the intended post-processing stack.
    30, sweep to 90° at 180, hold through 210, reach 180° at 360 and
    hold. Use smoothstep. Repeat with a narrow key, then a warm environment.
    Compare dark, pale and dyed grooms, sparse bangs and dense curls.
-   Record the part, temples, pale interior, cheek, freckles, forehead
-   highlight and cast fringe shadow.
+   Keep the face, moving hair and reflective metal armor **in one frame**
+   under the same key and environment. Lock exposure, white balance and
+   tone curve for the entire sweep across both paths in each comparison
+   (for example, cards versus strands). Track the part, temples, pale
+   interior, cheek, freckles, forehead highlight, fringe shadow and
+   [reflection crossing the plate](checks.md#dialogue-under-one-light).
+   Replay a pinned guide trace over a marked plate patch. Show it clear
+   at 60, covered by the lock at 90 and clear again at 120.
 2. **Transmission and crop.** Repeat with at least six characterized
    skin reflectances spanning lightness and undertone on identical geometry.
    Vary only reflectance first, then use individually fitted materials.
