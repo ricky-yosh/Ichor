@@ -9,6 +9,7 @@ and the following scope reviews for the behavior under test.
 | --- | --- | --- |
 | [Visibility](../geometry/README.md) | Grassy ridge versus flat ground, camera versus shadow and reflection views | M6 `GAP-RENDER-VISIBILITY` and `GAP-RENDER-LOD` |
 | [Guide motion](../physics/hair/README.md) and [character shading](../character-shading/README.md) | Separate guide contact from moving hair, face and armor under the same light | M5 `GAP-PHYS-HAIR`, M6 `GAP-RENDER-HAIR-MOTION`, `GAP-RENDER-HAIR-SHADING` and `GAP-RENDER-SKIN` |
+| [Particles](particles.md) | Edit one impact, replay its contacts and vary overlap | M6 `GAP-RENDER-PARTICLES` covers authoring, CPU/GPU execution, collision and overdraw. [Warning survival](../surfaces/cues.md) remains `GAP-RENDER-CUES`. |
 | [Destruction](destruction.md) | [Wall, gallery and district](destruction-scenes.md) | M5 [simulation](../../architecture/simulation/destruction/README.md) covers `GAP-PHYS-FRACTURE`, `GAP-PHYS-SUPPORT` and `GAP-RUN-RUBBLE`. M6 [visible openings](../../../PROGRESS/destruction.md#m6-visible-rubble) use `GAP-RENDER-RUBBLE`. |
 | [Streaming](../streaming/README.md) | Cross a boundary and supersede a delayed request | M6 `GAP-RENDER-STREAM` covers residency. M8 `GAP-STREAM` covers world streaming. `GAP-WORLD` covers authoring. |
 | [Fog](../atmosphere/doorway.md) | Move a lamp behind glass, then cut the camera | M6 `GAP-RENDER-FOG` covers local volumes. M5 `GAP-RUN-WEATHER` covers gameplay concealment. |

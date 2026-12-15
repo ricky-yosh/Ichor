@@ -48,6 +48,10 @@ The [checks before presets](surfaces.md#checks-before-presets) use the
 same sequence for warnings, route visibility and lighting, then measure
 combined cost under the pinned target profile.
 
+The [particle proposal](../docs/research/rendering-simulation/particles.md#proposed-checks)
+connects M3–M4 emitter edits and publication to M5 gameplay replay, M6
+CPU/GPU execution and collision comparisons, and M7 overdraw costs.
+
 The [preview checklist](presets.md) connects M3 inspection and M4
 product variants to M5 matched replays, M6 live switches and M7
 comparison of Final with the target package. Repeat recovery in M8.

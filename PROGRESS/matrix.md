@@ -4,7 +4,7 @@
 
 Contract definition digest: `sha256:3d74505aa6fc8ae2e96489af6936c0e57aee5ee69ef12a71622d227b7546c342`.
 
-**232 proposed checks, 65 uncontracted scope candidates, 0 verified.**
+**232 proposed checks, 66 uncontracted scope candidates, 0 verified.**
 
 Groups are non-counting rollups. Scope candidates are not approved requirements or passing checks.
 
@@ -139,6 +139,7 @@ Groups are non-counting rollups. Scope candidates are not approved requirements 
 | GAP-RENDER-VIRTUAL | [Cluster selection, page residency and conventional fallback](../docs/architecture/presentation/geometry/virtual.md) | M6 | scope review / missing contract |
 | GAP-RENDER-WATER | [Shorelines, rivers, lakes, oceans and underwater light across streamed views](../docs/architecture/presentation/surfaces/water.md) | M6 | scope review / missing contract |
 | GAP-RENDER-DECALS | [Projected and attached marks, material order and cue survival across reload](../docs/architecture/presentation/surfaces/decals.md) | M6 | scope review / missing contract |
+| GAP-RENDER-PARTICLES | [2D and 3D particle authoring, CPU/GPU execution, collision and transparent overdraw](../docs/research/rendering-simulation/particles.md) | M6 | scope review / missing contract |
 | GAP-RENDER-CUES | [Required particle cues and readable fallbacks under overload](../docs/research/surfaces/cues.md) | M6 | scope review / missing contract |
 | GAP-RENDER-RUBBLE | [Visible rubble openings against collision and route guidance](../docs/research/surfaces/openings.md) | M6 | scope review / missing contract |
 | GAP-RENDER-PRESETS | [Typed preview settings, gameplay parity and platform-specific Final](../docs/architecture/presentation/presets/README.md) | M6 | scope review / missing contract |

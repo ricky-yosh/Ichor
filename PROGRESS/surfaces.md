@@ -38,6 +38,11 @@ gaps in `37f044f`. These execution checks remain open for the
   under `GAP-PERF-WORKLOAD`. Apply P1.4a before M7. For `GAP-PERF-BUDGET`
   retain total timings, peak backing, latency and variance with
   `CAP-PERF-01` and `CAP-PERF-02` alongside the M7 checks above.
+- [ ] **Particle systems.** For `GAP-RENDER-PARTICLES` follow the
+  [emitter checks](../docs/research/rendering-simulation/particles.md#proposed-checks).
+  Use `CAP-AG-EDIT-005` for stale edits, `CAP-VER-REPLAY-001` for outcomes
+  and `CAP-RENDER-CAPTURE-001` for matched M6 views. Measure M7 overdraw
+  and frame costs separately from warning recognition.
 - [ ] **Warnings.** M5 checks hits via `CAP-VER-REPLAY-001` and event
   identity alongside `CAP-E2E-RUN-004`. For `GAP-RENDER-CUES` exercise [overload](../docs/research/surfaces/cues.md)
   and [readability](../docs/research/surfaces/readability.md) in M6.

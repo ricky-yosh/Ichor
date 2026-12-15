@@ -22,6 +22,7 @@ deadline or feature cut.
 | How to detect missing objects, detail changes and geometry stalls | [Visibility and geometry checklist](geometry.md) |
 | When a chunk can be drawn, played and safely unloaded | [World streaming checklist](streaming.md) |
 | How swimming, paint and critical cues survive visual changes | [Water and decals checklist](surfaces.md) |
+| How to compare particle execution and overdraw | [Emitter and collision checks](../docs/research/rendering-simulation/particles.md#proposed-checks) |
 | What every graphics preset must preserve | [Workloads, warnings, lighting and rubble](surfaces.md#checks-before-presets) |
 | How to compare Fast Preview, Balanced and a platform's Final | [Preview preset checklist](presets.md) |
 | Which architecture choices are approved; what Blood must establish | [Decision and probe index](decisions.md) |
