@@ -12,6 +12,8 @@ Start with the row that owns your question. Each note compares approaches, links
 | Delivery | [Platforms](delivery/platforms.md) · [Distribution](delivery/distribution.md) | What can a target run, and what evidence qualifies its build? |
 | Tools | [CLI, debug CLI, RPC, and GUI](tools/control.md) | How do humans and agents discover, run, and observe the same operation? |
 
+For cases that cross subsystem boundaries see the [rendering and simulation comparisons](../rendering-simulation/README.md).
+
 For shipped game controls, compare the [player inventory approaches](presentation/player-ui.md)
 with the [same activation and focus cases](../../architecture/presentation/ui.md#one-press-one-intended-action).
 

@@ -11,7 +11,7 @@ No fixture, contract, profile or budget is approved by this proposal.
 | M3 | Inspect a volume and ordered marks through the CLI. Reject a stale rebind. | `CAP-AG-READ-001`, `CAP-AG-EDIT-005` |
 | M4 | Cook shared banks, receiver mappings and coarse cues. Replace a generation, including broken inputs and save compatibility review. | `CAP-CONTENT-009`, `GAP-ASSET-VARIANTS`, `GAP-SAVE-SCHEMA` |
 | M5 | Run both [tracks](#scope-checklist) headlessly. Compare forces, event order, moved ownership and replay across generation changes. | `GAP-PHYS-QUERY`, `CAP-PHYS-TRANSFORM-001`, `CAP-VER-REPLAY-001`, `CAP-E2E-RUN-005` |
-| M6 | Compare CLI captures with GUI views, graph order, masks, history resets and visual fallbacks. | `CAP-RENDER-SNAP-002`, `CAP-RENDER-GRAPH-002`, `CAP-RENDER-AA-001`, `CAP-VER-VIS-001`, `CAP-VER-VIS-002`, `CAP-VER-VIS-003` |
+| M6 | Compare CLI captures with GUI views, graph order, masks, history resets and visual fallbacks. | `CAP-RENDER-SNAP-002`, `CAP-RENDER-GRAPH-002`, `CAP-RENDER-AA-001`, `CAP-RENDER-AA-002`, `CAP-RENDER-CAPTURE-001`, `CAP-VER-VIS-001`, `CAP-VER-VIS-002`, `CAP-VER-VIS-003` |
 | M7 | Price the [individual passes](../docs/research/surfaces/costs.md) and [combined switch](../docs/research/surfaces/quality.md#combined-stress-test) on real devices. | `GAP-PERF-WORKLOAD`, `GAP-PERF-BUDGET`, `CAP-PERF-03`, `CAP-PERF-04`, `CAP-PERF-06` |
 | M8 | Reopen a packaged world after eviction, a supported update and failed migration. | `GAP-STREAM`, `CAP-E2E-PROD-001` |
 
@@ -43,8 +43,10 @@ gaps in `37f044f`. These execution checks remain open for the
   and [readability](../docs/research/surfaces/readability.md) in M6.
   Repeat on actual displays at M7.
 - [ ] **Lighting.** At M6 run the [light checks](../docs/research/surfaces/light-checks.md)
-  for `GAP-RENDER-2D` and `GAP-RENDER-3D`. Keep history and capture
-  evidence under `CAP-RENDER-AA-002` and `CAP-RENDER-CAPTURE-001`.
+  for `GAP-RENDER-2D` and `GAP-RENDER-3D`. Map [history resets](../docs/architecture/presentation/rendering-design.md#testable-contracts)
+  to `CAP-RENDER-AA-001` and pinned captures to `CAP-RENDER-CAPTURE-001`.
+  Use `CAP-RENDER-AA-002` only for a configured reconstruction fallback
+  and its diagnostic when optional support is removed.
 - [ ] **Passage.** M5 compares [routes](../docs/research/surfaces/rubble.md)
   with `GAP-PHYS-BODIES` and `CAP-PHYS-OBS-001`. M6 checks
   [visible openings](../docs/research/surfaces/openings.md) under

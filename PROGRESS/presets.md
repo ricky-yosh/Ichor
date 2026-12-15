@@ -22,7 +22,8 @@ existing checks where they apply.
   [overload and concealment](../docs/research/presets/warnings.md) and
   [all switch directions](../docs/research/presets/switches.md). Apply
   [surface checks](surfaces.md#checks-before-presets), `CAP-E2E-RUN-006`,
-  `CAP-RENDER-SHADER-001`, `CAP-RENDER-AA-002` and `CAP-VER-VIS-002`.
+  `CAP-RENDER-SHADER-001` and `CAP-VER-VIS-002`. Separate history resets
+  (`CAP-RENDER-AA-001`) from reconstruction fallback (`CAP-RENDER-AA-002`).
 - [ ] **M7** Approve [workloads and limits](../docs/research/presets/measurement.md)
   at [P1.4a](../docs/architecture/decision-queue.md) first. Measure
   `GAP-PERF-WORKLOAD` and `GAP-PERF-BUDGET` with `CAP-PERF-01` through

@@ -31,7 +31,10 @@ Never drop low-signal samples to obtain a pass.
   indirect changes require p95 absolute error ≤5% in both vacated and newly lit
   masks by the second displayed frame and thereafter. Compare reflection
   misses to a current probe. Reject a retained silhouette, forbidden
-  contribution or stale sample after a reset. Check the uncut view too.
+  contribution or stale sample after a reset. At the cut on closure,
+  check [RENDER-AA-001](../../architecture/presentation/rendering-design.md#testable-contracts).
+  Record the reason and first new history sample. Fail if the cut view
+  reuses prior history or the uncut control loses its valid history.
 
 A moving lamp result cannot qualify an unsupported moving blocker.
 Require at least 64 interior samples per patch and a reference response
