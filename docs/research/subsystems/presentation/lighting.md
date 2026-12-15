@@ -6,6 +6,8 @@ Can we see the spill through the opening without light leaking through the wall?
 
 These are proposed comparisons. Upstream examples show techniques we can
 inspect. Ichor has no measurements or selected lighting stack.
+The [two-room trace](../../surfaces/light-room.md) and [rejection rules](../../surfaces/light-checks.md)
+define proposed controls for leakage, flicker and stale lighting.
 
 ## Native 2D first
 

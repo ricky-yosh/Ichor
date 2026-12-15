@@ -40,6 +40,9 @@ and M8 recovery in a packaged world.
 
 The [water and decals checklist](surfaces.md) links M5 gameplay and
 saved marks with M6 surface comparisons, M7 pressure and M8 recovery.
+The [checks before presets](surfaces.md#checks-before-presets) use the
+same sequence for warnings, route visibility and lighting, then measure
+combined cost under the pinned target profile.
 
 The [player inventory](../docs/architecture/presentation/ui.md#evidence-by-profile)
 has a proposed M5 semantic check. Its rendered and live device cases are

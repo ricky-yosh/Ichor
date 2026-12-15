@@ -53,8 +53,8 @@ before changing [routing](README.md#one-source-of-truth-per-concern).
 | GAP-UI-LAYOUT | Reopen the [inventory](../docs/architecture/presentation/ui.md) from its source or layout asset. Compare logical control IDs within the new instance, enabled states and bindings. Reject a stale activation from the old instance. |
 | GAP-UI-TEXT | Combine missing glyphs, bidirectional text, scaling and composition. Inspect shaping and fallback in [rendered captures](../docs/architecture/presentation/ui.md#evidence-by-profile), and check caret and committed input separately. |
 | GAP-UI-DEVICE | Repeat the [same interaction](../docs/architecture/presentation/ui.md#evidence-by-profile) at two display scales on a real device. Compare touch, controller and spoken navigation, action count and restored focus. |
-| GAP-RENDER-2D | Pan a camera past layered sprites, tiles and vector edges. Compare order, seams and pixel stability using the [2D room](../docs/research/subsystems/presentation/lighting.md#native-2d-first). |
-| GAP-RENDER-3D | Move a light and occluder through a material test scene. Compare shadow stability, leaks, reflections and [whole-frame costs](../docs/research/subsystems/presentation/lighting.md#optional-3d-gameplay-paths) under matched settings. |
+| GAP-RENDER-2D | Pan a camera past layered sprites, tiles and vector edges. Compare order, seams and pixel stability using the [2D room](../docs/research/subsystems/presentation/lighting.md#native-2d-first). Check the [sealed wall and pan](../docs/research/surfaces/light-room.md) in native layers. |
+| GAP-RENDER-3D | Move a light and occluder through a material test scene. Compare shadow stability, leaks, reflections and [whole-frame costs](../docs/research/subsystems/presentation/lighting.md#optional-3d-gameplay-paths) under matched settings. Apply the [moving lamp and door limits](../docs/research/surfaces/light-checks.md). |
 | GAP-RENDER-HAIR-MOTION | Compare [visible follower contact and motion](../docs/research/physics/hair/checks.md) across camera cuts and crowd switches with an uninterrupted control. Measure worst-frame cost and overlapping buffers. |
 | GAP-RENDER-HAIR-SHADING | Compare [hair lighting and visibility](character-shading.md#m6-review-checklist) on cards and strands at fixed poses. Check highlights, transmission, self-shadowing, edge flicker and overflow. |
 | GAP-RENDER-SKIN | Compare [skin responses](../docs/research/character-shading/checks.md) per tone and patch. Test a lit and blocked ear, a moving hair shadow, frame edges and occlusion. |
@@ -66,6 +66,8 @@ before changing [routing](README.md#one-source-of-truth-per-concern).
 | GAP-RENDER-VIRTUAL | Fly the [same gallery](../docs/research/geometry/flight.md) with conventional and clustered detail. Delay pages at a cut. Check seams, recovery, memory and worst-frame cost. |
 | GAP-RENDER-WATER | Cross the [waterline](../docs/research/surfaces/shore-checks.md) during refinement. Check reflection misses, refraction, foam, light paths and native layers. |
 | GAP-RENDER-DECALS | [Paint a seam and gate](../docs/research/surfaces/marks.md). Check channel order, moving bindings, saved and temporary marks, required cues and overload across reload. |
+| GAP-RENDER-CUES | [Exhaust the particle pool](../docs/research/surfaces/cues.md). Check the warning, first response and [safe-side choice](../docs/research/surfaces/readability.md) across execution changes. |
+| GAP-RENDER-RUBBLE | [Simplify a blocked route](../docs/research/surfaces/openings.md). Compare actual openings with sweeps, movement and navigation through partial clearance and reload. |
 | GAP-RENDER-CAM | Give two cameras disjoint masks and debug overlays. Resize one and check routing, viewport bounds and history isolation in both. |
 | GAP-RENDER-STREAM | Evict a product while a custom pass still uses it. Inspect [leases and fences](../docs/architecture/presentation/rendering-design.md#testable-contracts), memory recovery and unavailable-resource diagnostics. |
 | GAP-RENDER-POST | Put a bright scene behind a translucent HUD. Compare the declared order of post-processing, color conversion and UI blending against a reference. |
@@ -76,7 +78,7 @@ before changing [routing](README.md#one-source-of-truth-per-concern).
 
 | Registry reference | Small comparison to consider |
 | --- | --- |
-| GAP-PERF-WORKLOAD | Repeat cold and warm traversal across a streaming boundary. Record shader compilation, stalls, frame or tick tails and peak residency under the [same workload](../docs/architecture/performance-design.md). |
+| GAP-PERF-WORKLOAD | Repeat cold and warm traversal across a streaming boundary. Record shader compilation, stalls, frame or tick tails and peak residency under the [same workload](../docs/architecture/performance-design.md). Measure [ordinary traces](../docs/research/surfaces/devices.md) and [concurrent demand](../docs/research/surfaces/combined.md) separately. |
 | GAP-EXPORT-TRUST | Change one signed file and one required notice separately. Compare [package validation](../docs/architecture/delivery/distribution.md) and publication behavior under the platform's trust policy. |
 | GAP-EXPORT-UPDATE | Extend [QUAL-09](../docs/architecture/delivery/qualification-design.md#future-contract-tests) with an interrupted delta and an untrusted update. Check last-good launch, saved data and redacted diagnostics. |
 | GAP-NAV | If [navigation](../docs/architecture/game-development-workflows.md#product-capabilities-surfaced-by-the-traces) becomes an engine service, block and reopen a route. Compare reachability, replanning and unreachable diagnostics against a small known map. |
@@ -97,4 +99,4 @@ do not select a target. Missing access leaves the affected claim incomplete.
 | GAP-PROFILE-WEB | Pin browser, host and supported capabilities. Exercise load, storage failure and context loss under actual host restrictions. |
 | GAP-PROFILE-MOBILE | Pin OS and device class. Exercise touch, interruptions, suspension, resource recovery and budget measurements on hardware. |
 | GAP-PROFILE-CONSOLE | Obtain authorized SDK and hardware access. Exercise package and lifecycle requirements for the selected target. Record only evidence allowed by its terms. |
-| GAP-PERF-BUDGET | Complete the [budget worksheet](../docs/architecture/performance-design.md#reference-budget-worksheet) before the run. Retain comparable samples and evidence for P1.4b signoff. |
+| GAP-PERF-BUDGET | Complete the [budget worksheet](../docs/architecture/performance-design.md#reference-budget-worksheet) and review [trial limits](../docs/research/surfaces/measurement.md) before the run. Retain comparable samples and evidence for P1.4b signoff. |

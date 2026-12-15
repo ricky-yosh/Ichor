@@ -41,4 +41,4 @@ run. Separate the submission spike from steady-state drawing.
   settled bytes, residency and process footprint. Fail a peak over cap
   or undeclared growth after ten cycles.
 
-[Next · Compare settings together](quality.md)
+[Next · Measure the combined frame separately](measurement.md) · [Quality controls](quality.md)

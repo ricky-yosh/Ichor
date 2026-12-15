@@ -1,9 +1,9 @@
-# Water and decals evidence sequence
+# Water, decals and checks before presets
 
 [Shipping target](../docs/architecture/presentation/surfaces/README.md) · [Research](../docs/research/surfaces/README.md) · [Scope review](scope-review.md) · [Matrix](matrix.md)
 
-**Proposed and unverified.** Three scope questions use existing
-cross-service checks. No fixture, contract, profile or budget is approved.
+**Proposed and unverified.** The checks below reuse existing owners.
+No fixture, contract, profile or budget is approved by this proposal.
 
 | Stage | Evidence to seek | Matrix connections |
 | --- | --- | --- |
@@ -26,8 +26,29 @@ cross-service checks. No fixture, contract, profile or budget is approved.
   compares static projections with moving and deforming attachments.
   Check [return and overload](../docs/research/surfaces/mark-checks.md)
   in 2D and 3D against `GAP-RENDER-LOD` and `GAP-RENDER-STREAM`.
-- [ ] Review the [priority gaps](../docs/research/surfaces/audit.md)
-  before assigning global settings.
+
+## Checks before presets
+
+The [four designs](../docs/research/surfaces/audit.md) close the planning
+gaps in `37f044f`. These execution checks remain open.
+
+- [ ] **Workloads.** Review [devices](../docs/research/surfaces/devices.md)
+  and preregister the [floodgate](../docs/research/surfaces/combined.md)
+  under `GAP-PERF-WORKLOAD`. Apply P1.4a before M7. For `GAP-PERF-BUDGET`
+  retain total timings, peak backing, latency and variance with
+  `CAP-PERF-01` and `CAP-PERF-02` alongside the M7 checks above.
+- [ ] **Warnings.** M5 checks hits via `CAP-VER-REPLAY-001` and event
+  identity alongside `CAP-E2E-RUN-004`. For `GAP-RENDER-CUES` exercise [overload](../docs/research/surfaces/cues.md)
+  and [readability](../docs/research/surfaces/readability.md) in M6.
+  Repeat on actual displays at M7.
+- [ ] **Lighting.** At M6 run the [light checks](../docs/research/surfaces/light-checks.md)
+  for `GAP-RENDER-2D` and `GAP-RENDER-3D`. Keep history and capture
+  evidence under `CAP-RENDER-AA-002` and `CAP-RENDER-CAPTURE-001`.
+- [ ] **Passage.** M5 compares [routes](../docs/research/surfaces/rubble.md)
+  with `GAP-PHYS-BODIES` and `CAP-PHYS-OBS-001`. M6 checks
+  [visible openings](../docs/research/surfaces/openings.md) under
+  `GAP-RENDER-RUBBLE` and `GAP-RENDER-LOD`. M8 repeats after streaming
+  and restore for `GAP-STREAM` and applicable `GAP-NAV` profiles.
 
 Review source claims and arithmetic now. [Blood probes](../docs/research/blood-experiment-plan.md)
 cover build and ownership (B-01/02), applicable ABI, scheduling, schemas

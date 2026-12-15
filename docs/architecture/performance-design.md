@@ -18,6 +18,11 @@ Prefer traceable aggregate metrics and opt-in detailed captures over continuous 
 
 ## Reference budget worksheet
 
+The [candidate devices and workloads](../research/surfaces/devices.md)
+apply this worksheet to two ordinary games and a [combined stress scene](../research/surfaces/combined.md).
+The [trial limits](../research/surfaces/measurement.md) await prototype
+measurements and profile review.
+
 Pin the simulation clock, memory ceiling and workload for each profile.
 Set presentation goals and quality tiers where rendering is required.
 A simulation-only profile records the headless measurements below and

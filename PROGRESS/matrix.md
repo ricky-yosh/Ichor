@@ -4,7 +4,7 @@
 
 Contract definition digest: `sha256:c99e24f5ee8dee74513bc6247a8cf906cd09442db328b5cead0a6077de6e143c`.
 
-**230 proposed checks, 59 uncontracted scope candidates, 0 verified.**
+**230 proposed checks, 61 uncontracted scope candidates, 0 verified.**
 
 Groups are non-counting rollups. Scope candidates are not approved requirements or passing checks.
 
@@ -126,8 +126,8 @@ Groups are non-counting rollups. Scope candidates are not approved requirements 
 | CAP-RENDER-SHADER-002 | [RENDER-SHADER-002](../docs/architecture/presentation/rendering-design.md) | M6 | planned |
 | CAP-RENDER-SNAP-001 | [RENDER-SNAP-001](../docs/architecture/presentation/rendering-design.md) | M6 | planned |
 | CAP-RENDER-SNAP-002 | [RENDER-SNAP-002](../docs/architecture/presentation/rendering-design.md) | M6 | planned |
-| GAP-RENDER-2D | [Sprites, tilemaps, vector primitives and layers](../docs/research/subsystems/presentation/rendering.md) | M6 | scope review / missing contract |
-| GAP-RENDER-3D | [Meshes, materials, lighting, shadows and environments](../docs/research/subsystems/presentation/rendering.md) | M6 | scope review / missing contract |
+| GAP-RENDER-2D | [Sprites, tilemaps, vector primitives, layers and 2D lighting stability](../docs/research/subsystems/presentation/rendering.md) | M6 | scope review / missing contract |
+| GAP-RENDER-3D | [Meshes, materials, lighting updates, shadow stability and environments](../docs/research/subsystems/presentation/rendering.md) | M6 | scope review / missing contract |
 | GAP-RENDER-HAIR-MOTION | [Visible hair motion, follower contact and simulation detail transitions](../docs/architecture/simulation/hair/continuity.md) | M6 | scope review / missing contract |
 | GAP-RENDER-HAIR-SHADING | [Hair fiber shading, light visibility and moving coverage](../docs/architecture/presentation/character-shading/hair.md) | M6 | scope review / missing contract |
 | GAP-RENDER-SKIN | [Skin diffusion, thin transmission and tone preservation](../docs/architecture/presentation/character-shading/skin.md) | M6 | scope review / missing contract |
@@ -139,6 +139,8 @@ Groups are non-counting rollups. Scope candidates are not approved requirements 
 | GAP-RENDER-VIRTUAL | [Cluster selection, page residency and conventional fallback](../docs/architecture/presentation/geometry/virtual.md) | M6 | scope review / missing contract |
 | GAP-RENDER-WATER | [Shorelines, rivers, lakes, oceans and underwater light across streamed views](../docs/architecture/presentation/surfaces/water.md) | M6 | scope review / missing contract |
 | GAP-RENDER-DECALS | [Projected and attached marks, material order and cue survival across reload](../docs/architecture/presentation/surfaces/decals.md) | M6 | scope review / missing contract |
+| GAP-RENDER-CUES | [Required particle cues and readable fallbacks under overload](../docs/research/surfaces/cues.md) | M6 | scope review / missing contract |
+| GAP-RENDER-RUBBLE | [Visible rubble openings against collision and route guidance](../docs/research/surfaces/openings.md) | M6 | scope review / missing contract |
 | GAP-RENDER-CAM | [Multi-camera/layer ordering and debug visualization](../docs/research/subsystems/presentation/rendering.md) | M6 | scope review / missing contract |
 | GAP-RENDER-STREAM | [Streaming/residency and extensible passes/materials](../docs/research/subsystems/presentation/rendering.md) | M6 | scope review / missing contract |
 | GAP-RENDER-POST | [Post-processing and UI compositing](../docs/research/subsystems/presentation/rendering.md) | M6 | scope review / missing contract |
@@ -248,7 +250,7 @@ Groups are non-counting rollups. Scope candidates are not approved requirements 
 | CAP-PERF-05 | [PERF-05](../docs/architecture/performance-design.md) | M7 | planned |
 | CAP-PERF-06 | [PERF-06](../docs/architecture/performance-design.md) | M7 | planned |
 | GAP-PERF-BUDGET | [Approved profile CPU/GPU/memory/latency/content budgets, baselines and variance](../docs/architecture/performance-design.md) | M7 | profile evidence missing |
-| GAP-PERF-WORKLOAD | [Streaming, shader warm-up and scale workloads](../docs/architecture/performance-design.md) | M7 | scope review / missing contract |
+| GAP-PERF-WORKLOAD | [2D and 3D workloads, shader warm-up, streaming and combined frame pressure](../docs/architecture/performance-design.md) | M7 | scope review / missing contract |
 
 ## CAP-QUAL — Generic target qualification contracts
 

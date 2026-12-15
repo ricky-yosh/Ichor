@@ -13,7 +13,7 @@ costs and tests are unverified.
 
 Use the [shore crossing](shoreline.md) and [painted gate](marks.md) with
 the same [device protocol](costs.md). Carry [controls and invariants](quality.md)
-and the [prioritized gap audit](audit.md) into the quality discussion.
+and the [four acceptance proposals](audit.md) into the quality discussion.
 No preset, renderer or library is selected.
 
-[Next · Read the water evidence](water.md)
+[Water evidence](water.md) · [Combined trial](combined.md) · [Why these checks](evidence.md)
