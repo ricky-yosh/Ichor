@@ -68,6 +68,7 @@ before changing [routing](README.md#one-source-of-truth-per-concern).
 | GAP-RENDER-DECALS | [Paint a seam and gate](../docs/research/surfaces/marks.md). Check channel order, moving bindings, saved and temporary marks, required cues and overload across reload. |
 | GAP-RENDER-CUES | [Exhaust the particle pool](../docs/research/surfaces/cues.md). Check the warning, first response and [safe-side choice](../docs/research/surfaces/readability.md) across execution changes. |
 | GAP-RENDER-RUBBLE | [Simplify a blocked route](../docs/research/surfaces/openings.md). Compare actual openings with sweeps, movement and navigation through partial clearance and reload. |
+| GAP-RENDER-PRESETS | [Compare all three previews](presets.md) from the same inputs. Reject an unsupported Final, inspect effective fields and [switch under load](../docs/research/presets/switches.md) without losing or leaking a warning. |
 | GAP-RENDER-CAM | Give two cameras disjoint masks and debug overlays. Resize one and check routing, viewport bounds and history isolation in both. |
 | GAP-RENDER-STREAM | Evict a product while a custom pass still uses it. Inspect [leases and fences](../docs/architecture/presentation/rendering-design.md#testable-contracts), memory recovery and unavailable-resource diagnostics. |
 | GAP-RENDER-POST | Put a bright scene behind a translucent HUD. Compare the declared order of post-processing, color conversion and UI blending against a reference. |
@@ -78,7 +79,7 @@ before changing [routing](README.md#one-source-of-truth-per-concern).
 
 | Registry reference | Small comparison to consider |
 | --- | --- |
-| GAP-PERF-WORKLOAD | Repeat cold and warm traversal across a streaming boundary. Record shader compilation, stalls, frame or tick tails and peak residency under the [same workload](../docs/architecture/performance-design.md). Measure [ordinary traces](../docs/research/surfaces/devices.md) and [concurrent demand](../docs/research/surfaces/combined.md) separately. |
+| GAP-PERF-WORKLOAD | Repeat cold and warm traversal across a streaming boundary. Record shader compilation, stalls, frame or tick tails and peak residency under the [same workload](../docs/architecture/performance-design.md). Measure [ordinary traces](../docs/research/surfaces/devices.md) and [concurrent demand](../docs/research/surfaces/combined.md) separately. Compare [time to playable](../docs/research/presets/measurement.md) across tiers. |
 | GAP-EXPORT-TRUST | Change one signed file and one required notice separately. Compare [package validation](../docs/architecture/delivery/distribution.md) and publication behavior under the platform's trust policy. |
 | GAP-EXPORT-UPDATE | Extend [QUAL-09](../docs/architecture/delivery/qualification-design.md#future-contract-tests) with an interrupted delta and an untrusted update. Check last-good launch, saved data and redacted diagnostics. |
 | GAP-NAV | If [navigation](../docs/architecture/game-development-workflows.md#product-capabilities-surfaced-by-the-traces) becomes an engine service, block and reopen a route. Compare reachability, replanning and unreachable diagnostics against a small known map. |

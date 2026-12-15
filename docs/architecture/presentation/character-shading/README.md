@@ -40,12 +40,12 @@ without changing the skin model or hair simulation.
   Require a declared cheaper product or report unsupported. Never silently
   recolor an asset to hide missing lighting.
 
-The later **Fast Preview / Balanced / Final** comparison should vary
+The [preview comparison](../presets/matrix.md) varies
 representation and density, coverage and reconstruction, fiber lobes,
 inter-fiber scatter, shadow layers and resolution, diffusion scale and
 tap count, transmission and history. Preserve authored distances in
 millimetres when changing pixel density. Measure combinations before
-assigning any preset or backend.
+approving a target configuration.
 
 **2D transfer.** Reuse color metadata, coverage-preserving sprite mips,
 painted flow or thickness masks and moving-edge tests. Layered sprites

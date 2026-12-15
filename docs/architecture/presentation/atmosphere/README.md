@@ -39,6 +39,6 @@ separately. Passing a distant panorama covers only that case.
 Start with an authored sky, consistent sun and ambient curves, distance
 haze, height fog and a [moving cloud layer](clouds.md). Compare each upgrade
 against [the same three scenes](../../../research/atmosphere/fixtures.md).
-No renderer or graphics preset is selected.
+The [preview presets](../presets/matrix.md) propose combinations for testing.
 
 [Next · Resolve gameplay visibility](../../simulation/weather.md) · [Schedule light and air](graph.md)

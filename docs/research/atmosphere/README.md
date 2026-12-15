@@ -25,7 +25,7 @@ one game establishes neither target coverage nor a Blood binding.
 | Render scale, history, overlap and switch policy | Check the [first changed frame](scoring.md) and [old plus new memory](costs.md). |
 
 Test a spatial path without history. Register exact combinations before
-timing them. Leave preset assignments for the later quality review.
+timing them. Test the [proposed combinations](../../architecture/presentation/presets/matrix.md) together too.
 
 Keep game time, authoritative visibility, physical distances, authored
 front paths and view permissions fixed. Compare one knob at a time and

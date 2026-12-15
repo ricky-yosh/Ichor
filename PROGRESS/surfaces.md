@@ -30,7 +30,8 @@ No fixture, contract, profile or budget is approved by this proposal.
 ## Checks before presets
 
 The [four designs](../docs/research/surfaces/audit.md) close the planning
-gaps in `37f044f`. These execution checks remain open.
+gaps in `37f044f`. These execution checks remain open for the
+[three preview presets](presets.md).
 
 - [ ] **Workloads.** Review [devices](../docs/research/surfaces/devices.md)
   and preregister the [floodgate](../docs/research/surfaces/combined.md)

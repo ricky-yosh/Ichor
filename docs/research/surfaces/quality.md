@@ -1,9 +1,9 @@
-# Inputs for the later quality comparison
+# What the preview presets must preserve
 
 [Research](README.md) · [Four checks](audit.md) · [Scope](../../../PROGRESS/surfaces.md)
 
-**Fast Preview, Balanced and Final remain unassigned.** Vary one
-setting at a time before combining paths. Record requested and
+Use the [proposed presets](../../architecture/presentation/presets/README.md).
+Vary one setting at a time before combining paths. Record requested and
 effective values, unsupported cases, reason for fallback and the first
 frame using the replacement. Keep inspection and preview choices out
 of projects, saves and replay inputs unless explicitly authored.
@@ -24,9 +24,9 @@ after the same gameplay, visual and recognition checks pass. No setting
 earns credit for removing required work. If no option fits, record the
 unsupported use case and the failed limit.
 
-For each device hand the preset review the effective combinations
-tested, measured transitions in both directions, preserved cues,
-unsupported lighting cases and usable rubble proxies by actor size.
+For each device record the [effective combinations](../presets/measurement.md),
+measured transitions in both directions, preserved cues, unsupported
+lighting cases and usable rubble proxies by actor size.
 Keep preview overrides separate from changes to game rules.
 
 [Next · Check readiness](audit.md)

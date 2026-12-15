@@ -44,6 +44,10 @@ The [checks before presets](surfaces.md#checks-before-presets) use the
 same sequence for warnings, route visibility and lighting, then measure
 combined cost under the pinned target profile.
 
+The [preview checklist](presets.md) connects M3 inspection and M4
+product variants to M5 matched replays, M6 live switches and M7
+comparison of Final with the target package. Repeat recovery in M8.
+
 The [player inventory](../docs/architecture/presentation/ui.md#evidence-by-profile)
 has a proposed M5 semantic check. Its rendered and live device cases are
 proposed follow-ups for M6 and M7. Broader text and device coverage remains

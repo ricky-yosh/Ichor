@@ -4,7 +4,7 @@
 
 Contract definition digest: `sha256:c99e24f5ee8dee74513bc6247a8cf906cd09442db328b5cead0a6077de6e143c`.
 
-**230 proposed checks, 61 uncontracted scope candidates, 0 verified.**
+**230 proposed checks, 62 uncontracted scope candidates, 0 verified.**
 
 Groups are non-counting rollups. Scope candidates are not approved requirements or passing checks.
 
@@ -141,6 +141,7 @@ Groups are non-counting rollups. Scope candidates are not approved requirements 
 | GAP-RENDER-DECALS | [Projected and attached marks, material order and cue survival across reload](../docs/architecture/presentation/surfaces/decals.md) | M6 | scope review / missing contract |
 | GAP-RENDER-CUES | [Required particle cues and readable fallbacks under overload](../docs/research/surfaces/cues.md) | M6 | scope review / missing contract |
 | GAP-RENDER-RUBBLE | [Visible rubble openings against collision and route guidance](../docs/research/surfaces/openings.md) | M6 | scope review / missing contract |
+| GAP-RENDER-PRESETS | [Typed preview settings, gameplay parity and platform-specific Final](../docs/architecture/presentation/presets/README.md) | M6 | scope review / missing contract |
 | GAP-RENDER-CAM | [Multi-camera/layer ordering and debug visualization](../docs/research/subsystems/presentation/rendering.md) | M6 | scope review / missing contract |
 | GAP-RENDER-STREAM | [Streaming/residency and extensible passes/materials](../docs/research/subsystems/presentation/rendering.md) | M6 | scope review / missing contract |
 | GAP-RENDER-POST | [Post-processing and UI compositing](../docs/research/subsystems/presentation/rendering.md) | M6 | scope review / missing contract |

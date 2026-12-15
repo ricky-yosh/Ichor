@@ -17,6 +17,10 @@ status, while `null` also exposes graph and shader-variant diagnostics. A
 simulation-only run must select `none` or `null` rather than relying on an
 ambiguous meaning of “headless.”
 
+[Preview presets](presets/README.md) resolve the target and overrides
+before extraction. The graph receives typed settings for each view.
+The presentation mode determines which results can be observed.
+
 Compare [lighting experiments](../../research/subsystems/presentation/lighting.md)
 against a pinned capture profile. A progressive preview, a gameplay frame
 and an offline reference have different cost and quality goals.

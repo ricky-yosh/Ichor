@@ -37,8 +37,8 @@ through the same tools as the artist. **Proposed, unverified.**
   [resident clusters before paging](virtual.md) on dense static assets.
 
 Vary error, range, instance granularity, occlusion effort, transition
-reserve, shadow detail and cache size independently in the later
-**Fast Preview / Balanced / Final** study. No preset, backend or minimum
-device is settled here.
+reserve, shadow detail and cache size independently in the
+[three preview presets](../presets/matrix.md). Measure each combination
+before approving a backend or minimum device.
 
 [Next · When may a view discard work?](visibility.md)

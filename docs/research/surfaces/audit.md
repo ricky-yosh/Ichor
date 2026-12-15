@@ -37,4 +37,4 @@ and [what the player can see](openings.md). Test real proxy transitions,
 save recovery and delayed updates. Carry forward only reductions that
 preserve the opening for each actor and disclose any temporary closure.
 
-[Next · Run the shared comparison](combined.md)
+[Next · Run the shared comparison](combined.md) · [Compare the presets](../presets/README.md)

@@ -40,7 +40,7 @@ compression, storage and adapter implementations replaceable.
 
 Use [conventional LOD and distant proxies](../../presentation/geometry/lod.md)
 with the [renderer handoff](../../presentation/geometry/streaming.md)
-from `e81151c`. Geometry paging is optional. Reserve the three global
-quality tiers for the later comparison.
+from `e81151c`. Geometry paging is optional. The [preview presets](../../presentation/presets/README.md)
+can vary refinement demand while preserving gameplay admission.
 
 [Next · Divide the world and request it](partition.md) · [Inspect a stalled request](inspection.md)
