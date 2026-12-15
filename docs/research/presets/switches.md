@@ -6,7 +6,9 @@
 keeps the source preset. Also compare the destination with a steady
 run after its declared transition. Pin every script event, including
 the surface changes at 100 and 108. Use variants allowed by each
-recipe. A forced override or fault run supplies no package match.
+recipe. A forced field override or fault run supplies no package match.
+A [one-off Final selection](../../architecture/presentation/presets/inspection.md#workspace-restart-and-one-off-final)
+can match the unchanged recipe.
 
 ## Exercise the boundary
 

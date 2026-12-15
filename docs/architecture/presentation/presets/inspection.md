@@ -31,9 +31,49 @@ content revisions and retry by operation ID. Use [session rules](../../tooling/s
 for conflicts and [resnapshot](../../tooling/session-design.md#events-and-convergence)
 on gaps. Keep private drafts and focus intact.
 
-A personal default only seeds a request. Live overrides belong to the
-authorized preview session. Neither changes game saves, project history
-or packaged defaults. Changing a shipping recipe is a separate reviewed
-project edit. Filter all diagnostics by permission.
+## Workspace selection
+
+Save the requested preset and, for Final, the target identifier in the
+user's local application settings outside the project checkout. Key the
+preference by [personal profile](../../tooling/canvas-layout.md#personal-independence-and-collaboration-boundaries)
+and workspace ID. Only an explicit workspace selection updates it.
+The backend reloads this shared record after restart and resolves it
+against current capabilities for either client. The CLI can inspect it
+with the editor closed.
+
+Show the saved choice, [winning request and source](resolution.md#choose-the-preset-first)
+and active plan separately in both clients. Live field overrides expire
+with their view or session. Neither selecting a preset nor running a
+preview changes game saves, project history or shipping configuration.
+Editing a shipping recipe requires a separate reviewed project edit.
+Filter all diagnostics by permission.
+
+## Workspace restart and one-off Final
+
+**Proposed acceptance test.** Start with a fresh workspace and a
+supported shipping target. Confirm Balanced with no saved choice.
+Record the project's shipping configuration digest and revision.
+Use the same personal profile and workspace throughout.
+
+1. Select **Fast Preview** for the workspace in the editor. Wait for
+   the preference to be saved. Close the editor and restart the backend.
+2. With the editor closed, inspect the same workspace through a fresh
+   CLI process without overrides. Require Fast Preview as the saved
+   and requested preset, with the workspace as its source. Record the
+   preference revision.
+3. Select **Final** for the named target in one CLI benchmark without
+   field overrides. Require the invocation as the request source and
+   a presented frame matching the pinned shipping recipe. The saved
+   choice must still be Fast Preview.
+4. After the run exits, use a new CLI process without overrides and
+   reopen the editor. Both must resolve Fast Preview from the workspace.
+   Check that the preference revision stayed fixed during and after the
+   run and the shipping digest and revision stayed fixed throughout.
+
+Repeat step 3 with a session shadow size different from the recipe,
+then separately with a view override equal to the recipe size. In both
+cases require a conflict naming the field and its source. Inspect the
+unchanged plan and override before exit. No Final frame may be published.
+Repeat step 4 after each rejection.
 
 [Next · Test the resolver](../../../research/presets/negotiation.md)

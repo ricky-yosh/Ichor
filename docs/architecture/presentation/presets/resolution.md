@@ -7,7 +7,20 @@ revisions, preset table version, target recipe, actual adapter and
 capabilities, observer, view, output, budget and override revision.
 The same inputs produce the same plan and diagnostic order.
 
-## Resolve in this order
+## Choose the preset first
+
+An explicit preset for this invocation wins over the
+[saved workspace choice](inspection.md#workspace-selection).
+Use **Balanced** when neither is set. Report an invalid or unsupported
+choice without switching presets. A one-off CLI, CI or benchmark
+selection expires on success, failure or cancellation. It never writes
+the workspace preference or the project's shipping configuration.
+
+Selecting **Final** for one run names a shipping variant. It leaves
+every recipe field intact. Supplying a shadow size, for example, is
+a separate field override subject to the rules below.
+
+## Resolve settings in this order
 
 1. Establish applicability and hard constraints. Game rules, cue and
    visibility requirements, asset compatibility and target limits bind
@@ -21,8 +34,11 @@ The same inputs produce the same plan and diagnostic order.
    Clearing an override exposes its predecessor.
 3. For Final instead load the complete [shipping recipe](../../../research/presets/targets.md)
    for the named variant. A missing target or field blocks resolution.
-   Reject active preview overrides. Offer to clear them explicitly or
-   continue as a customized preview without the Final label.
+   Reject the entire Final request if any preview field override
+   applies to this view, even one equal to the recipe value. Identify
+   the field and its source. Keep the active plan and overrides intact.
+   Offer an explicit clear and retry or a separate customized preview
+   without the Final label.
 4. Solve coupled settings together. Check shader variants, depth,
    motion vectors, history, compatible assets and simultaneous memory
    on the actual device. Validate any substitute against the same

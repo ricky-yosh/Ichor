@@ -17,7 +17,8 @@ existing checks where they apply.
 - [ ] **M5** Compare [matched actions](../docs/research/presets/replay.md)
   and committed outcomes with `CAP-VER-REPLAY-001`, `CAP-E2E-RUN-004`,
   `GAP-RUN-WATER` and `GAP-RUN-WEATHER`.
-- [ ] **M6** Compare the active plan in both clients, then test
+- [ ] **M6** Check [workspace restart and one-off Final](../docs/architecture/presentation/presets/inspection.md#workspace-restart-and-one-off-final).
+  Compare the active plan in both clients, then test
   [overload and concealment](../docs/research/presets/warnings.md) and
   [all switch directions](../docs/research/presets/switches.md). Apply
   [surface checks](surfaces.md#checks-before-presets), `CAP-E2E-RUN-006`,

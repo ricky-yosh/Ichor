@@ -16,7 +16,8 @@ one game, one simulation clock and the same authored inputs.
 The backend [resolves](resolution.md) a request into typed settings for
 the participating systems. The preset name belongs in the request and
 evidence. Each consumer receives only its settings and dependencies.
-Changing a view never authorizes a gameplay change.
+Changing a view never authorizes a gameplay change. A [one-run selection](resolution.md#choose-the-preset-first)
+takes precedence over the [saved workspace choice](inspection.md#workspace-selection).
 
 Use the [3D matrix](matrix.md) and [native 2D matrix](native-2d.md) as
 starting hypotheses. No combination, minimum device or performance
