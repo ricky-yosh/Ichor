@@ -9,6 +9,10 @@ IPC and surfaces, B-08 profiling and numeric fidelity. Add B-03 for a
 native adapter and B-06 for reloadable code. Verify the actual transport
 and libraries on each target.
 
+For the separate transform-body experiment, use the [matched process
+fixtures and qualification steps](transforms/retest.md). Keep JSON-RPC
+fixed there. The three arms below belong to the original codec study.
+
 ## Freeze one experiment per profile
 
 Use the [performance rules](../../architecture/performance-design.md).

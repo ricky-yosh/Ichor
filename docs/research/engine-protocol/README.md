@@ -6,6 +6,10 @@ Keep JSON as the initial stream encoding too. Reduce update volume first.
 The best candidates for a negotiated binary encoding are a still-saturated
 inspector projection or an unavoidable large snapshot transfer.
 
+The [transform follow-up](transforms/README.md) compares matched JSON,
+CBOR, typed arrays and a versioned packed layout across two processes.
+It keeps commands and retained events on the original control path.
+
 | Local option | What changes | Verdict |
 | --- | --- | --- |
 | JSON-RPC 2.0 and JSON events | One readable path for discovery, edits, errors, retries and subscriptions | Default. Batch rows, patch known bases and [resume retained cursors](delivery.md) first. |
@@ -37,5 +41,5 @@ pin a device, stream, allowed delivery policy and budgets. Enable only if
 These thresholds were proposed after the proxy. No stream is qualified
 here. Batching and patches were the more consistent wins in that trace.
 
-[Local proxy results](results.md) · [Published evidence](evidence.md) ·
+[Original proxy results](results.md) · [Published evidence](evidence.md) ·
 [Method and limits](method.md) · [Rerun the proxy](proxy/README.md)
