@@ -1,33 +1,45 @@
-# Character Control · per-character locomotion
+# Character Control · who makes the next step?
 
 **Research candidate [GAP-PHYS-LOCOMOTION](../../../../PROGRESS/scope-review.md).**
-No approval, implementation, dependency or Ichor measurements. Start with
-the [third-person character](../../../architecture/game-development-workflows.md#3d-third-person-action-game).
+A trained controller can produce the walk and recover from a fall without
+playing a walk cycle. A responsive stop, convincing landing and reliable
+restart on Ichor's rigs remain open. No approval, dependency or runtime result.
 
-**Keep conventional control as the default.** A movement controller with
-authored starts, turns and stops, foot IK and powered ragdoll recovery
-gives designers direct control over timing. Prefer it for precise jumps,
-scripted beats, large crowds and profiles with strict replay or CPU limits.
-Qualify those limits even on the conventional path.
+## Two learned methods to test first
 
-**First learned experiment.** Let an individual 3D humanoid opt into learned
-balance corrections on a powered body. Keep the authored motion target and
-get-up routine. A companion jostled on rough steps is a plausible use
-when the direction of a stumble or fall affects play.
-Measure whether learning prevents more falls than tuned rules on the
-**same body**, then price the whole character against the default.
-If full-body contact matters and the rules work as well, keep the rules.
-Defer learned get-up and broader goal control until each adds a measurable
-benefit. Keep native 2D movement and one-way platforms on their own fixtures.
+These are the first two research priorities after establishing A and B.
+The order favors testing the full capability over the cheapest prototype.
 
-| Question | Next |
-| --- | --- |
-| What do the Unity product, papers and example code establish? | [Evidence and limits](evidence.md) |
-| Who selects the controller, drives the joints and handles failure? | [Per-character control](control.md) |
-| Which data travel across rigs or solvers? | [Training and transfer](transfer.md) |
-| How do we isolate policy quality from extra simulation? | [Matched trials](fixtures.md) |
-| What would earn another prototype or disqualify a profile? | [Qualification and replay](checks.md) |
+1. **ReLoco-style direct control (D).** Test the harder question first.
+   One policy reads intent and body state and drives joints through walking,
+   falling, getting up and resuming the latest command. The authors report
+   this on a robot. Try the training method on a game humanoid with explicit
+   stop and turn examples. Budget for new training and simulator calibration.
+   Assume no reusable weights or released trainer.
+2. **DReCon-style corrections (C).** Keep a motion-matched performance,
+   learn only the changes to joint targets and keep authored get-up.
+   This tests what learning adds when artists still control the gait.
+   Compare with the same powered body following rules (B).
 
-The [physics backend decision](../../../decisions-made/physics-backends.md)
-still applies. Jolt is a 3D comparison baseline. DeepWoc is a Unity
-reference only. No engine, model format or inference provider is selected.
+These span different runtime choices. [AMP and MimicKit](evidence.md)
+inform the direct trial, but their available examples leave gaps in
+stopping or self-initiated recovery. DeepWoc remains a Unity reference.
+
+## Which character?
+
+- **Player.** Start with conventional movement, clips and foot IK (A).
+  Try C when physical reactions matter and the gait must stay authored.
+  Prefer D only if it also meets the player's stop, turn, foot-plant and
+  replay limits and improves recovery over the simpler options.
+- **NPC.** Keep A for crowds. For a companion jostled on steps, start with B
+  if body contact matters. D is the most interesting challenger when a
+  stumble, fall and return to a changed destination should flow together.
+  Qualify the actual roster. Keep B if the policy adds no measurable benefit.
+
+[Methods and evidence](evidence.md) · [Controller boundary](control.md) ·
+[Balance and stepping](balance.md) · [Training and transfer](transfer.md) ·
+[Four-way trials](fixtures.md) · [Scoring](scoring.md) · [Qualification](checks.md)
+
+Per-character choice for the [3D action game](../../../architecture/game-development-workflows.md#3d-third-person-action-game).
+[Jolt is a comparison baseline](../../../decisions-made/physics-backends.md).
+Native 2D movement and one-way platforms keep their [own trials](../evaluation/stages.md).

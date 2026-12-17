@@ -1,57 +1,62 @@
-# Can a character take a shove and keep moving?
+# Four controllers, one course
 
-**Proposed trials, unrun.** Extend the [step and platform fixture](../evaluation/fixtures.md).
-Use one 1.8 m, 75 kg humanoid, identical mesh, clips, root start, surface
-materials, collision scene, camera and recorded action frames.
+**Proposed, unrun.** Extend the [step and platform fixture](../evaluation/fixtures.md).
+Use the same 1.8 m, 75 kg humanoid, skeleton, visible mesh, starting pose,
+camera, materials, collision scene, commands and clock. Pin hashes of all
+inputs and record the actual script. Give each method access to the same
+licensed motion pool. Record which examples it learns from or plays.
 
-| Arm | Controller | What can the comparison tell us? |
+| Arm | Travel and recovery | Fair comparison |
 | --- | --- | --- |
-| A · conventional game | Tuned capsule movement, authored start/turn/stop blends, stride and pelvis adjustment, foot probes and planted-foot IK. Knockdown uses [powered recovery](control.md#recovery-and-failure). | Price of the whole feature over normal play. Freeze knockdown thresholds and peer collision rules. A capsule cannot demonstrate full-body balance. |
-| B · conventional physical | Powered rig following the same clips. Use support, centre-of-mass error and velocity to adjust torso lean and swing-foot placement through joint targets. | How far do tuned balance rules get? |
-| C · learned physical | Replace B's balance corrections with a frozen policy. Keep B's reference generator, action limits and get-up. | Only B against C isolates learning. Later change just get-up in a separate trial. |
+| A · conventional | Tuned capsule, authored starts, stops, turns, stride/pelvis adjustment and planted-foot IK. On scripted knockdown switch to powered ragdoll and authored get-up. | Product baseline for input, visible feet, task success and cost. Freeze peer and knockdown rules. |
+| B · powered rules | Track the authored gait. Use support, torso lean and [step placement](balance.md). Select airborne and get-up targets by rule. | Strong physical baseline. Freeze the best qualifying rule on development scenes. |
+| C · learned corrections | Keep B's reference generator, observation horizon, available correction joints, airborne and get-up routines. Replace only its balance corrections with a trained policy. | B versus C isolates learned feedback. |
+| D · fully learned | Read intent and body state. Generate all joint targets, including landing, rising and resuming movement. No animation reference or recovery cue. | Compare complete physical controllers B/C/D. Removing the reference and changing the policy together cannot isolate a single cause. |
 
-**Give B a fair chance.** Use the clip's stance phase and confirmed support.
-During swing, shift the next foot target by bounded gains on horizontal
-centre-of-mass displacement from the support foot and velocity error.
-Project onto a reachable, walkable patch with the shared probes. Adjust
-torso lean, clear the toe and change support on touchdown. Both B and C
-use the same airborne targets and enter recovery on confirmed knockdown.
+For B/C/D match bodies, inertia, friction, self-collision, gains, torque,
+probes, observation delay, solver and iterations. No root assist. Start
+with 60 Hz gameplay in all arms, 30 Hz powered targets and 120 Hz physics.
+Record holds. Rerun changed rates on every compatible arm, report gaps
+and charge extra world steps. Preserve A's native movement path.
 
-Allow each working arm two developer-days of tuning on shared development
-scenes. Save the sweep, chosen parameters, selection metric, data and
-separate training compute. Freeze before revealing the held-out cases.
-Flag an untuned or broken baseline as incomplete.
-
-For B/C lock body shapes, inertia, self-collision, friction, gains, torque,
-sensor access and delay, solver, iterations and substeps. No root assist.
-Start with 60 Hz gameplay, 30 Hz corrections and 120 Hz physics for both.
-Record target holds. Any other rate needs a matched rerun and compatible
-training. Charge extra world steps to the whole scene. A uses its native
-movement path at the same gameplay rate.
+Allow two developer-days of tuning per working arm on shared development
+scenes. Preregister common C/D limits on examples, accelerator hours and
+training attempts. Record data preparation, developer time, compute,
+elapsed time and cost to retrain separately from runtime rankings. Freeze
+all profiles before revealing test cases. A broken baseline is incomplete.
 
 ## Paired scripts
 
-Use fresh starts, ten seconds each. Save traces and pin the script,
-terrain and input IDs and hashes in each manifest.
-Cross five hidden bump layouts with two sides, two impulses (75 or
-112.5 N·s) and five offsets from tick 180 (−12, −6, 0, 6, 12). Pair each
-of the 100 scripts with a no-shove control. Log actual stance at impact.
-Repeat start/stop tests at both control tick parities across the same five
-gait offsets.
+Use fresh starts and ten-second trials unless specified. Keep the whole
+fall and recovery in one continuous run. No respawn, pose reset, hidden
+assist or early episode termination. Pair each shove with a no-shove run.
+Freeze matched held-out variations of approach distance and stride phase
+on stairs, and limb arrangement and yaw for each down start. Size these
+sets for the [decision margins](scoring.md#promotion-questions) in advance.
+Repeated replays of one pose add no independent evidence.
 
-**Match the shove.** Replay each script's world-space impulse vector at
-the same pelvis-local point and tick in B and C. Give A's motor the same
-initial centre-of-mass velocity change at that tick (impulse / 75 kg,
-1 or 1.5 m/s toward the scripted side). Verify before contact resolution.
-Report angular response and A's scripted knockdowns separately. Compare
-physical falls only between B and C.
+| Case | Script |
+| --- | --- |
+| Start, brake, turn | From idle request 1.5 m/s at tick 60. At 180 separately issue zero and hold, a 90° left/right turn or a 180° reversal at speed. Also turn at 180, stop at 210 and restart against the old direction at 240. Repeat one tick later and at varied stride phases. |
+| Uneven slope | Walk uphill at 1.5 m/s on a 12° grade with ±4 cm undulations. Preserve the 100 cases from five hidden bump layouts × two sides × 75 or 112.5 N·s × offsets −12, −6, 0, 6, 12 from tick 180. Separately descend and cross the slope, braking or turning at tick 180. |
+| Stairs and edges | Ascend and descend eight 0.18 m risers with 0.30 m treads. Pair an open recovery step with a blocked one. Repeat the 0.2 m step and 1 m/s platform. Log toe catches, misgrounding, slip and progress. |
+| Fall and resume | At 30 ticks after a severe shove keep moving, request a 90° turn or stop. Separately start prone, supine and on one side on the same ragdoll. Request walking or standing. Repeat beneath an obstruction that clears at tick 180. Allow 15 s and check premature standing and second falls. |
+| Multiple characters | Run 1, 8 and 32 in isolated lanes, then crossing paths. Use uniform arms and fixed mixed rosters. Shove one. Check peer contacts, deadlock and unaffected isolated actors. |
 
-| Case | Stimulus | Observe |
-| --- | --- | --- |
-| Uneven slope | Walk uphill at 1.5 m/s on a 12° grade with ±4 cm undulations. Shove before physics at tick 180 in the centre case. | Forward progress, lateral displacement, corrective steps, falls and time back on course. |
-| Down already | Start face up, then face down on the same ragdoll in all arms. Request 1.5 m/s forward. Repeat under an obstruction that clears at tick 180. | No clipping upright, snap or extra root impulse. Measure time from clearance to stable walking, retries and secondary falls. |
-| Stop and restart | On flat ground command 1.5 m/s at tick 60, stop at 180, restart at 240 facing a 90° turn. | Ticks to first response and 90% speed, stopping distance, heading error, planted-foot slide. |
-| Stairs | Ascend and descend eight 0.18 m risers with 0.30 m treads. Repeat the common 0.2 m step and 1 m/s platform. | Completion, grounding errors, missed or floating steps, toe catches and drift. |
-| Multiple characters | Run 1, 8 and 32 in separate lanes, then cross paths. Test uniform arms and a fixed mixed roster. Shove one actor. | CPU scaling, deadlock, peer penetration, actual contact partners and unintended changes to isolated actors. |
+**Disturbances.** In B/C/D apply identical world impulse vectors once at
+the same pelvis-local point and tick before physics. Give A's motor the
+matching linear COM velocity change only (impulse / 75 kg). Verify before
+contact resolution. A cannot match angular impulse or articulated impact.
+Log stance and rotation. Keep A's scripted knockdowns separate from
+physical falls. Compare all four on the shared down starts.
 
-[Scoring, replay and Apple Silicon costs](checks.md) · [Evidence](evidence.md)
+Repeat both sides and five timings on flat ground and a narrow landing.
+Use 18.75 N·s for a small bump. For the severe challenge, repeat 150,
+225 and 300 N·s with the next foothold open and blocked. Freeze all
+levels and score them equally across all arms. Never select cases by
+one controller's failures. Label a case “no feasible step predicted”
+only if the [timing and reach checks](balance.md) reject every candidate.
+Record actual falls and unexpected saves. If no falls occur, mark
+post-impact recovery untested. Never disable motors to force a fall or
+assume an impulse proves inevitability.
+[Score avoidance, impact and recovery separately](scoring.md).

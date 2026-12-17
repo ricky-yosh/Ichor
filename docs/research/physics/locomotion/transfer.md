@@ -5,27 +5,45 @@ Ichor would own the intent, rig and drive descriptions, observation and
 action schemas, profile selection, state and traces. Retain the option to
 replace both the offline trainer and the [runtime evaluator](control.md).
 
-**Offline.** Retarget licensed clips to one physical rig. Train against a
-specified simulator with steering, starts, stops and disturbances. Reward
-progress and tracking, penalize slips and extreme drives, and train getting
-up separately if claimed. Record data and weight provenance, distribution
-rights, reference controller, simulator and version, reward and termination
-rules, seeds, randomized ranges and held-out cases. Keep trainers, source
-datasets and training-only observations out of the game.
+## Which motions play at runtime?
+
+| [Arm](fixtures.md) | Offline | During play |
+| --- | --- | --- |
+| A / B | Author or retarget clips, tune IK or drives, contact rules and get-ups. | Sample authored motion and recovery clips. A drives the travel motor. B drives the articulated rig. |
+| C | Train corrections around B's motion generator under perturbations. | Search or sample the same motion library, evaluate the policy and correct joint targets. Retain recovery clips. |
+| D | Train on intent changes, hard stops, idle, pushes, falls and rising from varied poses. Use retargeted motion as examples of style and recovery. | The policy produces the walk and recovery. Ship its weights, normalization and rig profile. No pose sequence, discriminator, teacher or externally timed recovery prompt is needed in the proposed direct trial. |
+
+For D include zero-speed holds, reversals, blocked headroom and changed
+commands while down. Reward timely braking and task resumption. Penalize
+sliding, excessive drives and hard impacts. Keep fallen episodes alive.
+Training-only posture labels can select rewards. Withhold those labels at
+inference. This extends the [published evidence](sources.md).
+
+Record rights for examples and weights, simulator version, reward and
+termination rules, seeds, randomized ranges and held-out cases. Keep
+trainers, datasets and privileged state out of the package.
 
 If traversal clips are scarce, [PARC](https://xbpeng.github.io/projects/PARC/index.html)
 demonstrates expanding a dataset with generated moves corrected by a
 physics tracker. Defer this extra training loop until missing terrain
 examples explain a measured failure. Keep test layouts out of augmentation.
 
-**Inference.** Package only permitted runtime assets. Bind the model digest,
-runner build and provider, operator set, precision, observation order,
-normalizers, reference source and horizon, joint frames, units,
+## When to retrain
+
+Bind the model digest, runner build and provider, operator set,
+precision, observation order,
+normalizers, reference source and horizon (none for D), joint frames, units,
 target scaling, gains, limits, history reset, control period and physics
 substeps to the tested rig and adapter profile. Pin any required reference
 clips or motion database too. Check recorded input/output vectors through
 the target runner before closed-loop tests. Matching outputs on a frozen
 input cannot establish that the body will balance.
+
+A/B need retargeting and tuning. For C, changing the clip library or
+reference generator also changes the errors the policy was trained to
+correct. For D, qualify stopping, falling and rising along with walking
+after every dynamics change. Try the frozen weights first on supported
+variants. Recalibration, fine-tuning and retraining are distinct results.
 
 | Change | Reuse first | What could invalidate the policy? |
 | --- | --- | --- |

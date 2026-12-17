@@ -162,7 +162,7 @@ Groups are non-counting rollups. Scope candidates are not approved requirements 
 | GAP-PHYS-BODIES | [2D/3D bodies, compounds, collision layers, sleeping and CCD](../docs/research/subsystems/simulation/physics.md) | M5 | scope review / missing contract |
 | GAP-PHYS-JOINTS | [Joints and constraints](../docs/research/subsystems/simulation/physics.md) | M5 | scope review / missing contract |
 | GAP-PHYS-QUERY | [Sensors, ray/shape queries and controllers](../docs/research/subsystems/simulation/physics.md) | M5 | scope review / missing contract |
-| GAP-PHYS-LOCOMOTION | [Character Control — optional learned locomotion per 3D character](../docs/research/physics/locomotion/README.md) | M5 | scope review / missing contract |
+| GAP-PHYS-LOCOMOTION | [Character Control — per-character 3D trial of clips and IK, powered rules, learned corrections and fully learned locomotion (optional, unverified)](../docs/research/physics/locomotion/README.md) | M5 | scope review / missing contract |
 | GAP-PHYS-HAIR | [3D hair guide dynamics, curl and braid recovery, body and self-contact](../docs/architecture/simulation/hair/motion.md) | M5 | scope review / missing contract |
 | GAP-PHYS-DEBUG | [Debug visualization and determinism controls](../docs/research/subsystems/simulation/physics.md) | M5 | scope review / missing contract |
 | GAP-PHYS-FRACTURE | [Authored and runtime fracture, repeated cuts and collision replacement in 2D and 3D](../docs/architecture/simulation/destruction/fracture.md) | M5 | scope review / missing contract |
