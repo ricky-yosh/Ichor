@@ -7,14 +7,14 @@ These are Linux proxy measurements. No Ichor stream has passed the
 [production switch criteria](../README.md#when-to-enable-a-binary-stream).
 
 Keep the [shared JSON-RPC interface](../../../decisions-made/engine-control.md).
-Negotiate any other encoding per read-only projection.
+The [session boundary](../../../architecture/tooling/session-design.md#control-and-preview-data) limits negotiation to the dense preview body.
 
 | Traffic | Starting choice | When to reconsider |
 | --- | --- | --- |
-| Edit, undo, redo and history | Retained JSON-RPC facts. Keep the associated small view readable. | Only reconsider the display data if that view grows. Transactions remain exact. |
-| A few changed fields on many entities | Batched JSON columns, one field mask per entity. | Try ordinary CBOR when compact JSON still misses a measured byte or latency budget. |
+| Edit, undo, redo and history | Retained JSON-RPC facts. Keep the associated small view readable. | Never switch authoritative traffic or use a preview as a receipt. |
+| A few changed fields on many entities | Batched JSON columns, one field mask per entity. | Narrow the fields or reduce preview rate first. Keep sparse updates readable. |
 | Sustained dense motion | First candidate for a binary trial. Compare standard CBOR typed arrays with ordinary CBOR. | Require a real viewer to need this many exact values and a repeatable benefit after reducing scope and rate. |
-| Reconnect | Resume retained history first. Stage any full replacement off the UI thread. | Reuse the binary reader only if actual catch-up latency or memory justifies it. |
+| Reconnect | Resume retained history first. Stage any full replacement off the UI thread. | Use bounded JSON staging. Binary snapshots are comparison controls only. |
 
 **Keep the custom layout experimental.** Typed CBOR and the private v1
 layout carry the same four fixed-width columns. The custom header saves

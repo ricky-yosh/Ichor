@@ -72,6 +72,21 @@ Operation metadata carries target, side-effect class, required capabilities,
 retry policy, and structured error references as required by
 `session-design.md`.
 
+### Example catalog entries for review
+
+Illustrative schemas, unregistered. Discover by capability in both clients.
+Mutations use the [shared preconditions and retry rules](session-design.md#mutations-and-retries).
+
+| Proposed operation | Input and result |
+| --- | --- |
+| `presentation.inspect` | Personal workspace ID and optional target and view IDs → saved preset and preference revision, [requested and effective plans](../presentation/presets/inspection.md) where available. |
+| `presentation.workspace.set` | Personal workspace ID, expected preference revision, preset enum and target ID for Final → new preference revision. No project or panel write. |
+| `preview.capture` | Existing [job proposal](agent-interface.md#long-running-work-and-artifact-retrieval) with optional [one-run selection](../presentation/presets/resolution.md#choose-the-preset-first) → pinned plan and capture job or refusal. No preference write. |
+| `author.component.set` / `state.inspect` | For the optional [Character Control trial](../../research/physics/locomotion/control.md), set the locomotion field on a prefab or placement with mode, policy reference and fallback as applicable. Return the edit revision. Inspect the spawned instance for effective mode, generation and reason. |
+
+Check filtering and CLI/RPC parity with AG-DISC-001/004. For
+`state.inspect`, also check AG-READ-001. Discovery grants no authority.
+
 ## CLI and JSON-RPC flow
 
 The normal agent CLI and development debug CLI are thin clients of the same
@@ -285,7 +300,10 @@ and verify that reads never advance the project revision or undo stack.
 - **AG-READ-002 · Journal membership.** Commit 2 → 8, then let that client
   Undo and Redo. Expect three distinct ordered transactions ending at 8,
   2 and 8 under [SES-UNDO-009 and SES-REDO-010](session-design.md).
-  Interleave a draft, tick, observation and rejected write. None adds a row.
+  Repeat with the [authorized second client](session-design.md#reversing-an-agent-edit)
+  performing both operations. Verify attribution and links to the first edit.
+  Interleave a draft, tick, observation, denied reversal and rejected write.
+  None adds a row.
 - **AG-READ-003 · Boundaries.** Start at the first write by visible revision
   and equivalent start cursor separately. Exclude that write. Split the
   expanded second transaction by byte limit, preserving its reference.
@@ -319,7 +337,7 @@ reject an incompatible major version explicitly.
 ## Evidence and caveats
 
 - [JSON-RPC 2.0 specification](https://www.jsonrpc.org/specification) is
-  primary evidence for request/response/error framing only; it does not define
+  primary evidence for request, response and error messages only; it does not define
   catalogs, pagination, deltas, permissions, or snapshot consistency.
 - [OpenRPC specification](https://spec.open-rpc.org/) is primary evidence for
   a machine-readable JSON-RPC method description and `$ref`-style schemas; it

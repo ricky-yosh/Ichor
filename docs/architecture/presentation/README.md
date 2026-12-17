@@ -11,6 +11,7 @@ Follow world data from simulation to a visible frame. The editor and the game ca
 | [Water and decals](surfaces/README.md) | Banks, oceans, underwater light and marks on streamed and moving surfaces |
 | [Character shading](character-shading/README.md) | Hair and skin from dialogue close-ups to lower-end crowds |
 | [Anti-aliasing and reconstruction](anti-aliasing.md) | Spatial, multisample, temporal AA, and temporal upscaling tradeoffs |
+| [Particles and VFX candidate](../../research/rendering-simulation/particles.md) | Emitter authoring, CPU and GPU paths, contact, overdraw and protected cues |
 | [Animation](animation.md) | Clip sampling, blending, procedural tracks, and pose ownership |
 | [Player UI](ui.md) | HUDs, menus, world controls, gameplay input, focus and accessibility |
 | [Editor workspace](../tooling/reactive-canvas.md) | Authoring tools, personal panels and session feedback |

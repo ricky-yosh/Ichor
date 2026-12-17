@@ -1,12 +1,20 @@
-# How do a person and an agent edit one running session?
+# Which shared-session policies still need review?
 
-**First design exercise.** An agent reads a light’s brightness. A person adjusts it in the GUI. The agent then submits an edit based on its earlier read. Sketch what each client sends and what each user sees.
+[One backend and JSON-RPC control](../../decisions-made/engine-control.md)
+are agreed. Review the [proposed session protocol](../../architecture/tooling/session-design.md)
+at [P0.3](../../architecture/decision-queue.md). Use two CLI clients at M3
+before repeating with the editor at M6.
 
-| Question | Candidate to evaluate |
-| --- | --- |
-| How does the agent find the light and learn what it can change? | Expose stable object IDs, available operations, and machine-readable parameter descriptions. Give the CLI a JSON output mode. |
-| How does the backend handle the stale edit? | Return an object revision on read. Accept an edit against that revision or return a structured conflict so the client can reread. |
-| How does the GUI see an accepted CLI edit? | Publish a change with the new revision. Allow a reconnecting client to read current state. |
-| Which rules can a debug session bypass? | Have the backend enable named development operations. A teleport can bypass movement rules while still requiring a valid object and destination. |
+- Read a light, change it from the other client, submit the stale edit,
+  then lose an acknowledgement and reconnect. Which revision granularity,
+  retention window and retry binding meet the [session checks](../../architecture/tooling/session-design.md#testable-contract-ids)?
+- [Inspect and reverse an agent edit](../../architecture/tooling/session-design.md#concurrent-edits-undo-and-redo).
+  Who can grant that authority, how long do inverses survive, and what
+  happens when the author disconnects?
+- Which live changes may become persistent project edits, with what
+  explicit approval and provenance? Which named overrides belong only to
+  [disposable Debug targets](../../architecture/tooling/agent-debug.md#disposable-test-setup)?
 
-**Done when** the example covers success, conflict, and reconnect, and both clients can explain the final value. Transport and Blood bindings can be evaluated separately. [Shared engine control decision](../../decisions-made/engine-control.md)
+Review transport, schemas and Blood support separately. A [dense preview
+experiment](../../research/engine-protocol/transforms/README.md) cannot
+change the command or history contract.

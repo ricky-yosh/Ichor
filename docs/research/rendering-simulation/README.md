@@ -7,6 +7,7 @@ and the following scope reviews for the behavior under test.
 
 | Read next | First comparison | Proposed scope |
 | --- | --- | --- |
+| [Character Control](../physics/locomotion/README.md) | Compare authored, powered and both learned methods on the same course | M5 `GAP-PHYS-LOCOMOTION` stays optional. A visual switch cannot change the controller. |
 | [Visibility](../geometry/README.md) | Grassy ridge versus flat ground, camera versus shadow and reflection views | M6 `GAP-RENDER-VISIBILITY` and `GAP-RENDER-LOD` |
 | [Guide motion](../physics/hair/README.md) and [character shading](../character-shading/README.md) | Separate guide contact from moving hair, face and armor under the same light | M5 `GAP-PHYS-HAIR`, M6 `GAP-RENDER-HAIR-MOTION`, `GAP-RENDER-HAIR-SHADING` and `GAP-RENDER-SKIN` |
 | [Particles](particles.md) | Edit one impact, replay its contacts and vary overlap | M6 `GAP-RENDER-PARTICLES` covers authoring, CPU/GPU execution, collision and overdraw. [Warning survival](../surfaces/cues.md) remains `GAP-RENDER-CUES`. |
@@ -15,6 +16,7 @@ and the following scope reviews for the behavior under test.
 | [Fog](../atmosphere/doorway.md) | Move a lamp behind glass, then cut the camera | M6 `GAP-RENDER-FOG` covers local volumes. M5 `GAP-RUN-WEATHER` covers gameplay concealment. |
 | [Water and decals](../../../PROGRESS/surfaces.md#scope-checklist) | Cross a shoreline and restore a marked gate across a seam | M5 `GAP-RUN-WATER` covers gameplay. M6 `GAP-RENDER-WATER` and `GAP-RENDER-DECALS` cover the visuals. |
 
+Use [matched preview replays](../presets/replay.md) across systems.
 The [earlier ranking](adjacent.md) explains which risks motivated these tests.
 
 ## What we can specify now

@@ -105,8 +105,8 @@ Copying text grants no authorization and creates no network handoff; clipboard t
    the filtered list live as new transactions arrive. It never freezes a row
    or saves comparison values. Unpin to release the placement.
 3. Keep typing in another tool while the agent moves Mira from X = 2 to 8.
-   Once the GUI applies the commit, see the [local emphasis or quiet search-bar
-   cue](canvas-events.md#showing-an-accepted-edit). No window opens.
+   Activity updates. With Follow enabled, see the [local emphasis or quiet
+   search-bar cue](canvas-events.md#showing-an-accepted-edit). No window opens.
 4. Choose **Show in Scene** (**Show on Map** for a map) on the row to inspect
    the retained move in the canonical view. An optional **Pop out change**
    inspects only that transaction in a separate read-only window. Neither
@@ -123,8 +123,9 @@ Copying text grants no authorization and creates no network handoff; clipboard t
 4. After another client changes the target, the inspector marks the draft
    stale, preserves the user’s uncommitted values locally, and offers reread,
    compare, or discard. It never merges by guessing.
-5. Undo names the caller’s most recent eligible transaction and preconditions; an agent edit is inspectable but not implicitly undoable by another client. A conflicting undo
-   reports conflict instead of rewinding unrelated work.
+5. Use ordinary Undo for your own work. To [undo an agent change](session-design.md#reversing-an-agent-edit),
+   review the selected transaction, submit explicitly, then inspect Redo.
+   A denial or conflict preserves the current state.
 
 ### Run, capture, and diagnose
 
@@ -211,7 +212,7 @@ single “ease” score.
 | ID | Proposed measurable assertion |
 | --- | --- |
 | `GUI-UX-001` | With a fresh GUI profile and one existing authorized project/session fixture, at least 29 of 30 runs reach a connected inspectable canvas within 3 user activations: (1) Open or Connect, (2) select the named existing target, (3) confirm displayed project/session identity. Typing/search and optional walkthrough actions are reported separately; disabled walkthrough is the threshold fixture. Unavailable is separately classified; no run creates a hidden project/session. |
-| `GUI-UX-002` | For a supported deterministic edit, at least 29 of 30 runs show target, expected revision, diff, and accepted resulting revision before/after commit; stale drafts remain uncommitted. Use the [character comparison fixture](canvas-contract-map.md#character-comparison-fixture) for visible and hidden targets, draft and focus checks. |
+| `GUI-UX-002` | For a supported deterministic edit, at least 29 of 30 runs show target, expected revision, diff, and accepted resulting revision before/after commit; stale drafts remain uncommitted. Use the [character comparison fixture](canvas-contract-map.md#character-comparison-fixture) for visible and hidden targets, draft and focus checks, and authorized agent Undo and Redo. |
 | `GUI-UX-003` | Injected stale revision, lost acknowledgement, capability absence, and expired artifact cases show a stable code/status plus one legal next action in all 30 runs per injected case; no silent retry or current-artifact substitution occurs. |
 | `GUI-UX-004` | Command-bar discovery finds a registered read/edit/job operation in p95 ≤ 2 seconds interaction time and ≤ 4 keystrokes after focusing search for a preregistered short alias fixture, while exposing capability and effect before invocation. |
 | `GUI-UX-005` | Keyboard-only and screen-reader semantic flows complete open → select → inspect → review → cancel in at least 29 of 30 runs with no focus trap; every canvas-only action has a semantic equivalent. |

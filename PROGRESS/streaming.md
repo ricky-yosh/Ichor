@@ -15,7 +15,7 @@ No service contract, profile, backend or runtime result has been added.
 | M4 | Cold-load paired chunks, shared borders and proxies. Fail a generation swap without losing the old product. | `CAP-CONTENT-007`, `CAP-CONTENT-009`, `CAP-CONTENT-012`, `CAP-CONTENT-018`, `GAP-ASSET-VARIANTS` |
 | M5 | Run all three gameplay cases headlessly. Check admission, live handles, first-step contacts, save changes and replay. | `CAP-PHYS-HANDLE-001`, `CAP-PHYS-TRANSFORM-001`, `CAP-VER-REPLAY-001`, `CAP-E2E-RUN-005` |
 | M6 | Add conventional [geometry](geometry.md), visual cuts, fences and editor parity. | `GAP-RENDER-LOD`, `GAP-RENDER-STREAM`, `CAP-RENDER-SNAP-002`, `CAP-RENDER-GRAPH-002`, `CAP-VER-VIS-002`, `CAP-E2E-RUN-006` |
-| M7 | Run [native comparisons](../docs/research/streaming/costs.md) including Apple Silicon. | `GAP-PERF-WORKLOAD`, `GAP-PERF-BUDGET`, `CAP-PERF-03`, `CAP-PERF-04` |
+| M7 | Run [native comparisons](../docs/research/streaming/costs.md) on the selected hardware. Apple Silicon is a proposed trial. | `GAP-PERF-WORKLOAD`, `GAP-PERF-BUDGET`, `CAP-PERF-03`, `CAP-PERF-04` |
 | M8 | Repeat in packaged worlds through restart, migration and recovery. Qualify required navigation and generation separately. | `GAP-STREAM`, `GAP-NAV`, `GAP-WORLD`, `CAP-E2E-PROD-001` |
 
 ## Lifecycle checklist

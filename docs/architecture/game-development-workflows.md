@@ -84,8 +84,9 @@ Import meshes, textures, animations, and audio through target-profile recipes;
 retain source-to-product provenance and dependency closure. A character prefab
 separates authored skeleton/clip identity from runtime pose and physics handles.
 
-At runtime, input drives a camera-relative locomotion and action state machine;
-animation samples the authoritative state, physics owns body simulation, and
+In the conventional fixture, input drives a camera-relative locomotion and
+action state machine. Animation samples the authoritative state, physics
+owns body simulation and
 render extraction consumes poses/transforms at the declared handoff. Networking
 (if enabled) replicates semantic state and correction events, never raw ECS
 layout. The representative service checks include `SVC-NET-001–002` in addition
@@ -106,20 +107,28 @@ pinned-runtime versus backend-native snapshots (`PHYS-SNAPSHOT-001`,
 separate claims. Measure CPU/GPU, memory, streaming, and input-to-present lanes
 under a declared quality tier (`PERF-01–06`); a missing lane is incomplete.
 
+Compare [other controllers](simulation/physics.md#character-control) separately.
+A fully learned trial must demonstrate movement and recovery without the
+fixture's locomotion clips driving the joints.
+
 ## Shared GUI and agent collaboration
 
-The runtime is authoritative. The agent JSON interface, CLI, and reactive
-canvas GUI discover the same typed catalog, inspect authorized projections, and
-submit the same canonical edits. A useful daily loop is: inspect a bounded
-snapshot; plan a symbolic batch; review the diff/diagnostics; commit at a safe
-point; launch a test/capture job; inspect its artifact; then explicitly adopt a new content generation via the named session/world reload/reset or supported migration operation. GUI feedback is a projection of backend revisions, not
-a second source of truth. Use `AG-READ-001–004`, `AG-EDIT-001–005`,
+The runtime is authoritative. The CLI and later canvas GUI use the same
+[JSON-RPC catalog](tooling/session-design.md#control-and-preview-data),
+authorized projections and canonical edits. Start by inspecting a bounded
+snapshot. Plan a symbolic batch, review the diff and diagnostics, then
+commit at a safe point. Launch a test or capture job, inspect its artifact,
+then explicitly adopt a new content generation via the named session or
+world reload, reset or supported migration. GUI feedback reflects backend
+revisions. Use `AG-READ-001–004`, `AG-EDIT-001–005`,
 `AG-JOB-001–002`, `AG-DEBUG-001`, `AG-DIAG-001–002`, and `SES-READ-003`,
 `SES-EVENT-004`, `SES-CURSOR-021`, `SES-REDACT-022` for this loop.
+[Inspect and reverse eligible work](tooling/session-design.md#reversing-an-agent-edit)
+with `SES-UNDO-009` and `SES-REDO-010`.
 
 The GUI adds observable presentation checks while reusing those semantic
 oracles: command-bar parity (`GUI-CMD-001–003`), first-launch/accessibility and
-mode parity (`GUI-UX-001–008`), layout/window recovery (`GUI-LAYOUT-001–013`),
+mode parity (`GUI-UX-001–008`), layout/window recovery and [zoom](tooling/canvas-contract-map.md#zoom-round-trip) (`GUI-LAYOUT-001–014`),
 and event projection/reconnect/history (`GUI-EVENT-001–014`). Human and agent
 clients must converge after stale edits, reconnect, cursor expiry, or permission
 changes; neither client may silently retry or reveal unauthorized state.

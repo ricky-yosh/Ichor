@@ -12,6 +12,8 @@ and libraries on each target.
 For the separate transform-body experiment, use the [matched process
 fixtures and qualification steps](transforms/retest.md). Keep JSON-RPC
 fixed there. The three arms below belong to the original codec study.
+Binary command, sparse and reconnect arms are lab controls only. Qualify
+only the dense live preview body against [tuned JSON](transforms/retest.md).
 
 ## Freeze one experiment per profile
 

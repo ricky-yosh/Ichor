@@ -18,13 +18,13 @@ baseline. The table below describes the current documentation inventory.
 | --- | ---: | --- |
 | Canonical acceptance IDs | 232 | Exact owner leaves and definition digest in the [matrix](matrix.md) |
 | Non-counting capability groupings | 32 | [Registry](capabilities.json) |
-| Additional scoped candidates | 66 | 60 [scope questions](scope-review.md#scope-review), including three for [destruction](destruction.md) and one for [particles](../docs/research/rendering-simulation/particles.md), and 6 [profile evidence gaps](scope-review.md#missing-profile-evidence) |
-| Accepted direction decisions | 4 | [Canonical decision index](../docs/decisions-made/README.md) |
+| Additional scoped candidates | 68 | 62 [scope questions](scope-review.md#scope-review), including [Character Control](../docs/research/physics/locomotion/README.md) and [dense previews](../docs/research/engine-protocol/transforms/README.md), and 6 [profile evidence gaps](scope-review.md#missing-profile-evidence) |
+| Accepted direction decisions | 5 | [Canonical decision index](../docs/decisions-made/README.md) |
 | Architecture decision queue items | 13 | [P0/P1/P2](../docs/architecture/decision-queue.md) |
 | Parallel decision references | 17 | [Gate registry](gates.json) |
 | Blood qualification probes | 8 | [B-01–08](../docs/research/blood.md) |
 | Target qualification levels | 5 | [Q0–Q4](../docs/architecture/delivery/qualification-design.md#qualification-ladder) |
-| Subsystem dependency relationships | 16 | [Canonical dependency table](../docs/architecture/dependencies.md) |
+| Subsystem dependency relationships | 24 | [Canonical dependency table](../docs/architecture/dependencies.md) |
 | Milestone candidates | 9 | [M0–M8](milestones.md) |
 | Engine implementation or verification claims supported | 0 | No registered manifests, implementation or run records |
 

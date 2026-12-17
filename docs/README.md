@@ -2,7 +2,10 @@
 
 Ichor's [project direction](../README.md) is a code-first, composable 2D and
 3D engine with shared development capabilities for people and agents.
-**Start with the [full engine architecture](architecture/README.md).**
+**Start with the [full engine architecture](architecture/README.md)** and
+[decision-to-check guide](../PROGRESS/decisions.md#approved-decisions).
+Follow [game code](architecture/runtime/code-workflow.md) through the
+[headless tools](architecture/tooling/README.md) before the editor.
 
 | If you want to… | Open |
 | --- | --- |
@@ -10,9 +13,11 @@ Ichor's [project direction](../README.md) is a code-first, composable 2D and
 | Check the plan against previous decisions and branches | [Readiness findings](../PROGRESS/readiness-audit.md) |
 | Compare implementations and inspect the evidence | [Subsystem research guide](research/subsystems/README.md) · [Primary-source evidence register](research/architecture-evidence.md) |
 | Review complete game-development integration and readiness | [End-to-end architecture audit](architecture/end-to-end-audit.md) |
-| Explore the agent-first reactive canvas GUI | [Reactive canvas design](architecture/tooling/reactive-canvas.md) |
+| Locate a module or its integration boundary | [Module map](architecture/dependencies.md) · [Service checks](architecture/service-contracts.md) |
 | Author and audition sounds without starting a game | [Sound design proposal](architecture/tooling/sound-design/README.md) |
-| Design agent and debug CLI workflows | [Agent-native interface](architecture/tooling/agent-interface.md) |
+| Design agent and Debug CLI workflows | [Agent-native interface](architecture/tooling/agent-interface.md) · [Control and preview data](architecture/tooling/session-design.md#control-and-preview-data) |
+| Inspect and undo agent edits in the later GUI | [Reactive canvas](architecture/tooling/reactive-canvas.md) · [Shared history](architecture/tooling/session-design.md#concurrent-edits-undo-and-redo) |
+| Review preview settings and optional motion controllers | [Visual presets](architecture/presentation/presets/README.md) · [Character Control trial](research/physics/locomotion/README.md) |
 | Review audit verdict and test coverage | [Adversarial audit](architecture/audit-verdict.md) · [Contract inventory](architecture/contract-audit.md) |
 | Review detailed proposals and acceptance criteria | [Prioritized decision queue](architecture/decision-queue.md) |
 | Decide what to design next | [Design sequence and Blood dependencies](architecture/design-sequence.md) |

@@ -1,9 +1,9 @@
 # Character Control · who makes the next step?
 
 **Research candidate [GAP-PHYS-LOCOMOTION](../../../../PROGRESS/scope-review.md).**
-A trained controller can produce the walk and recover from a fall without
-playing a walk cycle. A responsive stop, convincing landing and reliable
-restart on Ichor's rigs remain open. No approval, dependency or runtime result.
+Published [robot trials](evidence.md) report learned walking and recovery
+without runtime walk clips. A responsive stop, convincing landing and
+reliable restart on Ichor's rigs remain open. No approval, dependency or runtime result.
 
 ## Two learned methods to test first
 
@@ -16,7 +16,7 @@ The order favors testing the full capability over the cheapest prototype.
    this on a robot. Try the training method on a game humanoid with explicit
    stop and turn examples. Budget for new training and simulator calibration.
    Assume no reusable weights or released trainer.
-2. **DReCon-style corrections (C).** Keep a motion-matched performance,
+2. **DReCon-style learned balance and motion corrections (C).** Keep a motion-matched performance,
    learn only the changes to joint targets and keep authored get-up.
    This tests what learning adds when artists still control the gait.
    Compare with the same powered body following rules (B).
@@ -40,6 +40,7 @@ stopping or self-initiated recovery. DeepWoc remains a Unity reference.
 [Balance and stepping](balance.md) · [Training and transfer](transfer.md) ·
 [Four-way trials](fixtures.md) · [Scoring](scoring.md) · [Qualification](checks.md)
 
-Per-character choice for the [3D action game](../../../architecture/game-development-workflows.md#3d-third-person-action-game).
+If qualified, [Character Control](../../../architecture/simulation/physics.md#character-control)
+would expose per-character choice for the [3D action game](../../../architecture/game-development-workflows.md#3d-third-person-action-game).
 [Jolt is a comparison baseline](../../../decisions-made/physics-backends.md).
 Native 2D movement and one-way platforms keep their [own trials](../evaluation/stages.md).

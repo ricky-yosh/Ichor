@@ -2,27 +2,32 @@
 
 [Design](../docs/architecture/presentation/presets/README.md) · [Trials](../docs/research/presets/README.md) · [Scope](scope-review.md) · [Matrix](matrix.md)
 
-**Proposed, unverified.** `GAP-RENDER-PRESETS` tracks the cross-system
-decision without adding an acceptance contract. These steps reuse
-existing checks where they apply.
+[Workspace and gameplay policy](../docs/architecture/presentation/presets/README.md)
+is agreed. `GAP-RENDER-PRESETS` tracks the uncontracted design and
+unverified comparisons. Reuse checks only for their own assertions.
 
 - [ ] **M0–M2** Review the [3D](../docs/architecture/presentation/presets/matrix.md)
   and [native 2D](../docs/architecture/presentation/presets/native-2d.md)
-  settings, resolve example requests on paper and pin gameplay inputs.
+  proposals. Trace [precedence and Final refusal](../docs/architecture/presentation/presets/resolution.md) on paper and pin gameplay inputs.
   After boot check fixed ticks and barriers with `CAP-EXE-TIME-001`.
-- [ ] **M3–M4** Prototype [inspection](../docs/architecture/presentation/presets/inspection.md)
+- [ ] **M3–M4** Check [workspace persistence headlessly](../docs/architecture/presentation/presets/inspection.md#workspace-selection)
   and [refusal](../docs/research/presets/negotiation.md) for agents and
-  people. Pin variants and product generations. Use `CAP-AG-READ-001`,
-  `CAP-SES-READ-003`, `GAP-ASSET-VARIANTS` and `CAP-CONTENT-009`.
+  people. Check discovery and CLI parity (`CAP-AG-DISC-001`,
+  `CAP-AG-DISC-004`) and stale choices (`CAP-SES-CONFLICT-005`).
+  Pin scene inputs with `CAP-AG-READ-001` and `CAP-SES-READ-003`,
+  then variants and generations with `GAP-ASSET-VARIANTS` and
+  `CAP-CONTENT-009`.
 - [ ] **M5** Compare [matched actions](../docs/research/presets/replay.md)
   and committed outcomes with `CAP-VER-REPLAY-001`, `CAP-E2E-RUN-004`,
   `GAP-RUN-WATER` and `GAP-RUN-WEATHER`.
 - [ ] **M6** Check [workspace restart and one-off Final](../docs/architecture/presentation/presets/inspection.md#workspace-restart-and-one-off-final).
   Compare the active plan in both clients, then test
   [overload and concealment](../docs/research/presets/warnings.md) and
-  [all switch directions](../docs/research/presets/switches.md). Apply
+  [all switch directions](../docs/research/presets/switches.md), including
+  controller continuity where applicable. Apply
   [surface checks](surfaces.md#checks-before-presets), `CAP-E2E-RUN-006`,
-  `CAP-RENDER-SHADER-001` and `CAP-VER-VIS-002`. Separate history resets
+  `CAP-RENDER-SHADER-001`, `CAP-RENDER-CAPTURE-001` and
+  `CAP-VER-VIS-001` and `CAP-VER-VIS-002` for provenance and diffs. Separate history resets
   (`CAP-RENDER-AA-001`) from reconstruction fallback (`CAP-RENDER-AA-002`).
 - [ ] **M7** Approve [workloads and limits](../docs/research/presets/measurement.md)
   at [P1.4a](../docs/architecture/decision-queue.md) first. Measure

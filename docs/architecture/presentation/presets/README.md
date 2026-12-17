@@ -2,8 +2,18 @@
 
 [Presentation](../README.md) · [Production references](../../../research/presets/README.md) · [Progress](../../../../PROGRESS/presets.md)
 
-**Proposed design.** Choose what the developer needs to see. Keep
-one game, one simulation clock and the same authored inputs.
+**Accepted direction.** Fast Preview, Balanced and Final are
+[personal workspace choices](inspection.md#workspace-selection) shared
+by the editor and CLI across restarts. [One-run requests](resolution.md#choose-the-preset-first)
+expire. Neither changes the project's shipping configuration. Final must
+match the named target or report why it cannot.
+
+Reduce appearance work only. Keep input, simulation clock, controller
+and physics authority, collision, navigation, water rules, gameplay
+visibility and outcomes invariant. [Required cues](../../../research/presets/warnings.md)
+must still warn eligible players without revealing hidden hazards.
+
+**Proposed implementations and trial devices**
 
 | Request | What the developer gets |
 | --- | --- |
@@ -11,13 +21,13 @@ one game, one simulation clock and the same authored inputs.
 | **Balanced** | Start here for everyday editing. Keep material response, shadows, contacts and motion representative while leaving room for an edit and a second view. |
 | **Final** | Rehearse the named shipping configuration, including its omissions, adaptive limits and platform-specific assets. The shipped Mac build might use cheaper hair than Balanced. |
 
-## One decision at the boundary
+## Proposed resolver
 
 The backend [resolves](resolution.md) a request into typed settings for
 the participating systems. The preset name belongs in the request and
 evidence. Each consumer receives only its settings and dependencies.
-Changing a view never authorizes a gameplay change. A [one-run selection](resolution.md#choose-the-preset-first)
-takes precedence over the [saved workspace choice](inspection.md#workspace-selection).
+Test the [restart and one-off case](inspection.md#workspace-restart-and-one-off-final)
+before comparing [matched gameplay](../../../research/presets/replay.md).
 
 Use the [3D matrix](matrix.md) and [native 2D matrix](native-2d.md) as
 starting hypotheses. No combination, minimum device or performance

@@ -107,7 +107,11 @@ assumptions. If any referenced generation/product has been evicted, restore
 fails before advancing unless the checkpoint embeds the exact product, or an explicitly requested migration produces a new checkpoint/claim (not exact replay). Publishing
 a newer generation does not silently rewrite a checkpoint.
 
-Target-revision cursors and observation cursors are distinct. The former resumes committed state-change transactions; the latter resumes the ordered per-tick state/event observations used by replay and diagnostics. Checkpoint restore creates a new world/observation lineage; for continuation comparison, map persistent identities and checkpoint-relative operation/observation order to the reference run. Do not compare live handle bits, absolute transport sequences or target revisions across independent lineages. Validate monotonicity and command-to-phase correspondence within each lineage. A checkpoint may preserve both watermarks as provenance, not as resumable cursors after restore; a resnapshot reports active watermarks, and a client must not use a target revision as a substitute for an observation tick/sequence.
+The [transaction stream cursor](session-design.md#session-lifecycle-and-state-reads)
+resumes committed changes. It is distinct from the target revision and
+the observation cursor. Replay requires exact ordered observations.
+[Transient preview summaries](session-design.md#control-and-preview-data)
+cannot replace replay evidence. Checkpoint restore creates a new world/observation lineage; for continuation comparison, map persistent identities and checkpoint-relative operation/observation order to the reference run. Do not compare live handle bits, absolute transport sequences or target revisions across independent lineages. Validate monotonicity and command-to-phase correspondence within each lineage. A checkpoint may preserve both watermarks as provenance, not as resumable cursors after restore; a resnapshot reports active watermarks, and a client must not use a target revision as a substitute for an observation tick/sequence.
 
 ## Visual verification
 
@@ -137,8 +141,8 @@ These IDs are intended to become discoverable operations and conformance tests. 
 | `VER-REPLAY-004` | Cross-platform results are classified as bitwise, tolerance-compatible, or unsupported; no stronger claim is inferred from fixed timestep alone. |
 | `VER-REPLAY-005` | A replay pins content generations and all RNG/external-input streams; missing or mismatched inputs fail rather than falling back to live state. |
 | `VER-OBS-001` | Canonical state uses stable object keys and an explicit numeric policy; event membership and event order are both preserved. |
-| `VER-OBS-002` | A lost/expired observation cursor (separate from the target-revision change cursor) has an explicit resnapshot path and cannot silently produce stale state. |
-| `VER-VIS-001` | A capture records tick/frame, camera, viewport, color space, asset/shader generations, temporal-history policy, and comparison policy. |
+| `VER-OBS-002` | A lost/expired observation cursor (separate from the transaction cursor) has an explicit resnapshot path and cannot silently produce stale state. |
+| `VER-VIS-001` | A capture records tick/frame, camera, viewport, color space, asset/shader generations, temporal-history policy and comparison policy. For [preset trials](../presentation/presets/inspection.md) bind requested and effective settings, target recipe when applicable and active plan revision. A requested but inactive Final cannot count as a Final capture. |
 | `VER-VIS-002` | A visual mismatch identifies first differing frame and diff artifact; baseline replacement requires a manifest/reason update. |
 | `VER-VIS-003` | Exact, thresholded, and semantic/region comparisons are distinct result classes and do not collapse into one pass/fail score. |
 | `VER-ART-001` | A result bundle contains manifest, command/replay log, per-tick JSONL/CSV, summary, errors, hashes, and capture references. |

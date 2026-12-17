@@ -6,13 +6,13 @@
 | --- | --- | --- |
 | P0.1 | [Identity and ECS](runtime/ecs-design.md): distinguish authored, asset, instance and live identity; specify storage-independent lifetimes | [`ECS-*`](runtime/ecs-design.md#testable-contracts): rename, duplicate, nested instantiation, delete/recreate and restart traces; approve [identity question](../open-questions/scope/object-identity.md) |
 | P0.2 | [Execution and composition](runtime/execution-design.md): establish owners, tick phases, barriers, plugin dependency and adapter contracts | [`EXE-*`](runtime/execution-design.md#contract-index): trace conflicting jobs, pause/step, initialization failure and teardown against both reference genres |
-| P0.3 | [Shared authoring](tooling/session-design.md) and [Agent/Debug CLI](tooling/agent-interface.md): define revision, transactions, discovery, subscriptions, retry and undo semantics | [`SES-DISC-001`, `SES-CONFLICT-005`, `SES-RETRY-006`, `SES-RESUME-007`, `SES-UNDO-009`, `SES-CONVERGE-012`](tooling/session-design.md#testable-contract-ids): two clients concurrently edit an object, lose a reply, reconnect, and converge without duplicate mutation |
+| P0.3 | [Shared authoring](tooling/session-design.md) and [Agent/Debug CLI](tooling/agent-interface.md): define revision, transactions, discovery, subscriptions, retry and undo semantics | [`SES-DISC-001`, `SES-CONFLICT-005`, `SES-RETRY-006`, `SES-RESUME-007`, `SES-UNDO-009`, `SES-REDO-010`, `SES-CURSOR-021`](tooling/session-design.md#testable-contract-ids) cover two clients, concurrent edits, a lost reply, reconnect, permission to reverse another writer's work and history under load. GUI convergence (`SES-CONVERGE-012`) follows at M6. |
 | P0.4 | [Code-first source/build lifecycle](runtime/code-workflow.md): define project snapshot/candidate/active catalog, restart and optional reload/debug tiers | E2E-CODE-001–005 conceptual traces; [Blood experiments](../research/blood-experiment-plan.md) B-01/B-05/B-06 gate implementation. |
 | P0.5 | [Content](delivery/content-design.md): schema ownership, persisted identity, import/cook, migration and reload boundaries | [`CONTENT-*`](delivery/content-design.md#agent-test-ids): trace rename/reimport, unknown component, old scene, failed reload and [pinned/stale export](delivery/distribution.md) |
 | P1.1 | [Thin frontend](tooling/frontend-integration.md) and [reactive canvas](tooling/reactive-canvas.md): semantic descriptors, local layout, backend-native viewport authority | E2E-UI-001–004; qualify native surface/remote profiles separately; GUI event and layout fixtures remain owners. |
 | P1.2a | [Headless verification](tooling/verification-design.md): choose replay scope, checkpoints and debug provenance | [`VER-REPLAY-001/002`, `VER-ART-001`](tooling/verification-design.md#testable-contract-ids): replay headlessly and report first divergent tick and retained artifacts; no renderer or capture prerequisite (M5). |
 | P1.2b | [Visual verification](tooling/verification-design.md): choose visual comparison and capture provenance for presentation profiles | [`VER-VIS-001/002`](tooling/verification-design.md#testable-contract-ids): capture the same fixture offscreen, report capture tolerance and provenance; depends on headless replay evidence and applicable presentation capability (M6), not required by a headless-only profile. |
-| P1.3 | [Rendering](presentation/rendering-design.md): define shader interface, graph boundary, frame history and capability tiers | [`RENDER-*`](presentation/rendering-design.md#testable-contracts): 2D/3D frame traces, resize/camera cut/reset, fallback and validation matrix |
+| P1.3 | [Rendering](presentation/rendering-design.md) including shader interface, graph boundary, frame history and [preview resolution](presentation/presets/resolution.md) | [`RENDER-*`](presentation/rendering-design.md#testable-contracts): 2D/3D frame traces, resize/camera cut/reset and fallback matrix. Review [workspace precedence and refusal](presentation/presets/inspection.md#workspace-restart-and-one-off-final) and [gameplay parity](../../PROGRESS/presets.md) separately. |
 | P1.4a | [Target profile and performance budgets](performance-design.md): approve target/device, workload envelope and acceptance policy before qualification | Before M7 runs, approve and pin profile, minimum device, fixture revisions, workload/settings, metric definitions, measurement lanes, thresholds or compatible baseline and variance rules, and allowed fallbacks. No qualification or performance result is required for this approval; pending thresholds block qualification. |
 | P1.4b | [Target qualification signoff](delivery/qualification-design.md): review the results against the preregistered profile and budgets | After M7 and before M8 release approval, review current applicable [`QUAL-01`–`QUAL-09`](delivery/qualification-design.md#future-contract-tests) and [`PERF-01`–`PERF-06`](performance-design.md#future-contract-tests) evidence for the pinned profile. Record acceptance or rejection, limitations and exact evidence/manifest digests; never change thresholds retroactively to accept a run. |
 | P1.5 | [Runtime service integration](simulation/integration-workflow.md): action/pose/event/lease and optional network correction boundaries | E2E-RUN-001–005 as applicable to the simulation profile at M5; trace no duplicate external intent and explicit unsupported rollback. E2E-RUN-006 client parity requires authorized GUI observers and is assessed at M6 for applicable presentation profiles, not a headless prerequisite. |
@@ -28,7 +28,14 @@ reporting remains a separate product question.
 
 For P1.1, review [panel discovery and restore options](../research/editor-panels.md)
 and the [proposed zoom case](tooling/canvas-contract-map.md#zoom-round-trip).
-Follow's initial setting and stricter job-reveal policy remain open.
+Follow's initial setting, named layouts, shortcuts and stricter job-reveal
+policy remain open. Preserve [human control](../decisions-made/engine-control.md)
+under every option.
+
+If assessing [dense previews](tooling/session-design.md#control-and-preview-data)
+at P1.1 or [optional locomotion](simulation/physics.md#character-control)
+at P1.5, keep the comparison separate from the required baseline.
+P1.4a must pin applicable variants and budgets before device runs.
 
 ## End-to-end acceptance fixtures
 

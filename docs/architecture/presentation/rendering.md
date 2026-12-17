@@ -2,7 +2,7 @@
 
 Ichor needs one 2D/3D presentation system for sprites, tilemaps, vector primitives, meshes, materials, cameras, lighting, shadows, text, UI compositing, render-to-texture, post-processing, multi-camera/layer ordering, DPI/color-space handling, streaming, and debug visualization.
 
-The architectural direction is a render-world snapshot plus a render graph: gameplay state is extracted at defined synchronization points; graph passes declare resource reads/writes and dependencies; renderer-owned caches manage GPU resources. Projects need established pipeline choices and supported customization seams for shaders and passes. The editor and agents should inspect graph structure, renderer capabilities, shader diagnostics, captures, and timings through typed APIs, with GPU submission and resource lifetimes internal to the runtime.
+The proposed implementation uses a render-world snapshot and render graph. Gameplay state is extracted at defined synchronization points; graph passes declare resource reads/writes and dependencies; renderer-owned caches manage GPU resources. Projects need established pipeline choices and supported customization seams for shaders and passes. The editor and agents should inspect graph structure, renderer capabilities, shader diagnostics, captures, and timings through typed APIs, with GPU submission and resource lifetimes internal to the runtime.
 
 ## Presentation modes
 
@@ -37,5 +37,10 @@ for light across a waterline and material changes on streamed receivers.
 
 The [character shading proposal](character-shading/README.md) applies the
 snapshot and graph boundaries to hair visibility and skin diffusion.
+
+The [particle proposal](../../research/rendering-simulation/particles.md)
+compares CPU and GPU presentation. Simulation retains authoritative hits
+and visibility permissions. Apply [cue checks](../../research/presets/warnings.md)
+even when cosmetic work is exhausted.
 
 Backend, graph library, shader toolchain, and pipeline defaults remain undecided until targets and Blood's native interop/toolchain capabilities are known. See [rendering research](../../research/subsystems/presentation/rendering.md) for options, prior art, dependencies, and open questions.

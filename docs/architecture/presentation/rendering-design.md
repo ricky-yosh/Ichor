@@ -7,7 +7,10 @@ and the eventual distribution matrix ([Blood evidence](../../research/blood.md))
 
 ## Design
 
-The frame boundary is:
+The graph consumes [typed per-view settings](presets/resolution.md),
+independent of the preset name. Respect the simulation's
+[gameplay visibility decisions](../simulation/weather.md#who-can-know-about-an-enemy).
+Test [matched gameplay](../../../PROGRESS/presets.md) separately from capture fidelity.
 
 ```text
 simulation safe point -> render-world snapshot -> graph compilation -> GPU execution

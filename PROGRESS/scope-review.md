@@ -15,6 +15,7 @@ before changing [routing](README.md#one-source-of-truth-per-concern).
 
 | Registry reference | Small comparison to consider |
 | --- | --- |
+| GAP-SESSION-PREVIEW | Only for dense transient transform previews, compare [typed CBOR and batched JSON](../docs/research/engine-protocol/transforms/retest.md). Stall a viewer during edits and undo/redo. Require exact [history and recovery](../docs/research/engine-protocol/conformance.md), readable inspection and real viewer gains. |
 | GAP-AGENT-SURFACE | With a plugin present, absent and unauthorized, compare [discovery and reads](../docs/architecture/tooling/agent-discovery.md) for a camera, frame and pose. Check omissions, stale references and typed rejection. Discovery alone cannot prove the renderer or animation ran. |
 | GAP-SCRIPT-MODULE | Load a [game module](../docs/architecture/runtime/code-workflow.md) against matching and incompatible dependency versions. Compare activated catalogs and unchanged last-good state after rejection. |
 | GAP-SCRIPT-MOD | If untrusted extensions are in scope, test a denied operation and unload with pending work. Check that the [host](../docs/architecture/runtime/execution-design.md#plugin-lifecycle-and-ownership) revokes access and leaves no registered command or callback. |
@@ -73,7 +74,7 @@ before changing [routing](README.md#one-source-of-truth-per-concern).
 | GAP-RENDER-PARTICLES | [Edit and reload an emitter](../docs/research/rendering-simulation/particles.md#proposed-checks). Compare CPU/GPU execution, visible and hidden contacts and [transparent overdraw](../docs/research/rendering-simulation/particles.md#m7-overdraw-and-execution-cost) in 2D and 3D. Require unchanged headless outcomes. |
 | GAP-RENDER-CUES | [Exhaust the particle pool](../docs/research/surfaces/cues.md). Check the warning, first response and [safe-side choice](../docs/research/surfaces/readability.md) across execution changes. |
 | GAP-RENDER-RUBBLE | [Simplify a blocked route](../docs/research/surfaces/openings.md). Compare [destruction captures](destruction.md#m6-visible-rubble) with sweeps, movement and navigation through partial clearance and reload. |
-| GAP-RENDER-PRESETS | [Compare all three previews](presets.md) from the same inputs. Reject an unsupported Final, inspect effective fields and [switch under load](../docs/research/presets/switches.md) without losing or leaking a warning. |
+| GAP-RENDER-PRESETS | Check [workspace restart and one-run isolation](../docs/architecture/presentation/presets/inspection.md#workspace-restart-and-one-off-final). [Compare all three previews](presets.md) from the same inputs. Reject an unsupported Final, inspect effective fields and [switch under load](../docs/research/presets/switches.md) without losing or leaking a warning. |
 | GAP-RENDER-CAM | Give two cameras disjoint masks and debug overlays. Resize one and check routing, viewport bounds and history isolation in both. |
 | GAP-RENDER-STREAM | Evict a product while a custom pass still uses it. Inspect [leases and fences](../docs/architecture/presentation/rendering-design.md#testable-contracts), memory recovery and unavailable-resource diagnostics. |
 | GAP-RENDER-POST | Put a bright scene behind a translucent HUD. Compare the declared order of post-processing, color conversion and UI blending against a reference. |

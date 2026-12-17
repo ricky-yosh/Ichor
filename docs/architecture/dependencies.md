@@ -1,7 +1,8 @@
 # Subsystem dependency map
 
-Read each row left to right. Dependencies are contracts a subsystem consumes
-for the selected profile. Scope the device paths using the
+This is the proposed module list for the [full engine](../decisions-made/game-targets.md).
+Read across for each selected capability. These are interfaces, not a
+startup order or a list of required packages. Scope the device paths using the
 [presentation modes](presentation/rendering.md#presentation-modes),
 [audio service checks](service-contracts.md) and
 [player UI checks](presentation/ui.md#evidence-by-profile).
@@ -14,17 +15,39 @@ for the selected profile. Scope the device paths using the
 | Serialization | Type schemas, persistent IDs, migrations | Scene and save data, reference remapping |
 | Platforms | Host capabilities and target SDKs | Files, windows, timers, devices, jobs, sockets |
 | Assets | Platform I/O, format handlers, asset identity | Loaded handles, dependency graph, cooked content |
+| World streaming | Persistent edits, cell generations, gameplay dependencies and residency limits | Playable 2D chunks and 3D cells, distinct proxy and detail readiness |
 | Input | Platform events or test input, clocks | Actions and timestamped input for UI and simulation |
-| Physics | World transforms, fixed-step schedule, collision assets | Contacts, queries, updated body poses |
+| Character Control | Intent, published body state, rig and controller capabilities | Motor or joint targets, inspectable per-character state |
+| Physics | World transforms, drives, fixed-step schedule, collision assets | Backend-resolved contacts, constraints, queries and body poses |
+| Gameplay environment | Authored rules, fixed ticks, world state | Water boundaries, observer permissions and required cue events |
 | Animation | Clips, rigs, clocks, world properties | Sampled poses, root motion, events |
-| Rendering | Presentation mode, assets, extracted scene and poses as needed, GPU or qualified software path for offscreen capture | Mode diagnostics, 2D/3D frames and captures where supported |
+| Preview settings | Workspace or one-run request, shipping recipe, capabilities and gameplay constraints | Inspectable typed settings for each view |
+| Rendering | Mode, view settings, assets, extracted scene and poses, qualified adapter for capture | Replaceable passes, 2D/3D frames, captures and diagnostics where supported |
 | Audio | World events, decoded or streamed assets and sample timing for mixing, device clock for live output | Command diagnostics, offline mix or device output |
-| UI | Input and logical controls, layout, fonts, images and rendering for visual output | Interaction, focus and accessibility semantics, draw data for visual profiles |
+| Player UI | Input and logical controls, layout, fonts, images and rendering for visual output | Interaction, focus and accessibility semantics, draw data for visual profiles |
 | Networking | Transport, tick policy, identity mapping, serialization | Replication and reconciliation |
 | Scripting | Type and operation contracts, module lifecycle, schedule | Game-defined behavior and extension hooks |
-| Tooling | Discoverable schemas, session authority, revisions, scheduler | Headless authoring, tests, diagnostics, synchronized GUI |
+| Shared backend | Discoverable schemas, permissions, revisions, scheduler | Typed JSON-RPC operations, jobs, ordered edits, history and authorized views |
+| Regular CLI | Backend catalog and session | Headless authoring, inspection, undo and redo, tests and support reports |
+| Debug CLI | Development build, backend capabilities and scoped targets | Named setup, faults and live controls excluded from release |
+| Editor | Same backend, authorized live changes, personal layout | Synchronized inspectors, Activity and user-controlled views |
+| Verification | Versioned fixtures, inputs, profiles and runtime observations | Headless replay, separate visual checks and retained evidence |
 | Distribution | Compiler and target SDK, assets, plugin manifest, build settings | Validated target packages and build reports |
 
-**Two boundaries worth tracing.** Animation can drive a kinematic body while physics drives a ragdoll. The schedule needs an explicit transform owner in each phase. Tooling can register plugin-defined commands while plugins contribute new commands to discovery. A minimal registration interface breaks that dependency cycle during startup.
+## Follow the boundaries
+
+- [Shared controls](tooling/README.md) precede the [editor](tooling/reactive-canvas.md).
+  Keep [Debug](tooling/agent-debug.md) out of [release packages](delivery/distribution.md#release-closure).
+  The [typed CBOR trial](tooling/session-design.md#control-and-preview-data)
+  is limited to dense previews.
+- [Character Control](simulation/physics.md#character-control) has two optional
+  learned candidates. Maintain one [transform owner](service-contracts.md)
+  per phase, including animation and ragdoll handoffs.
+- [Streaming](runtime/streaming/README.md) gates play. [Simulation](simulation/README.md)
+  owns interactions. [Presentation](presentation/README.md) consumes
+  published data under the [preview policy](presentation/presets/README.md).
+
+Register the minimal extension interface before discovering plugin commands
+to avoid a startup cycle. See [execution](runtime/execution-design.md).
 
 [Cross-subsystem boundary contracts](service-contracts.md) · [Subsystem architecture](README.md) · [Decision order](design-sequence.md)

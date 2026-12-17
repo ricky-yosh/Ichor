@@ -181,7 +181,7 @@ the required observation precondition. The service may expose field-level
 merge only when the operation schema declares deterministic merge semantics;
 an agent must not infer that disjoint JSON paths are mergeable.
 
-Undo and redo are the session compensating-transaction operations
+Undo and redo, including [explicit reversal of an agent edit](session-design.md#reversing-an-agent-edit), use the session operations
 `edit.undo`/`edit.redo`. Authoring records enough semantic inverse information
 for created/deleted objects, hierarchy, components, asset references, and
 incoming/outgoing references, but does not redefine the conflict rules.

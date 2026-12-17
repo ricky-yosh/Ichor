@@ -29,6 +29,12 @@ can match the unchanged recipe.
   run. In native runs require a usable shortcut by 360. Check every
   [visible opening](../surfaces/openings.md).
 
+- **Character Control, if under test.** Repeat a switch mid-recovery
+  for each [trial configuration](../physics/locomotion/checks.md).
+  Compare with the same controller held at one visual tier. Fail on a
+  change of controller, model, fallback, drive cadence, authoritative pose
+  or contact outcome. Include two different controllers in one world.
+
 ## Try to break publication
 
 Start a slow rebuild, request a different plan, finish the first last.

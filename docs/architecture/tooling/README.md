@@ -5,11 +5,14 @@
 | Workflow | Proposed observable result |
 | --- | --- |
 | Create | Create a project, register a game system, import a scene, and place an object. Return IDs, build diagnostics, and changed files. |
-| Inspect and edit | Discover available operations and types, query selected fields, apply an edit, and see its revision arrive in the GUI. |
+| Inspect and edit | Query selected fields, commit, inspect, undo and redo through the backend. Check [live feedback](canvas-events.md#showing-an-accepted-edit) in the editor later. |
 | Test | Start an isolated session, supply input, advance controlled time, and assert on state or captured output. Return failures as data. |
 | Debug | Pause at a tick, dump selected state, apply a named override, step, and compare observations. Include the override in the session trace. |
 
-[Reactive canvas GUI proposal](reactive-canvas.md) · [Agent-native interface proposal](agent-interface.md) · [Shared-session protocol and transaction deep dive](session-design.md) · [Verification and replay deep dive](verification-design.md)
+Start with [regular CLI and Debug CLI](agent-interface.md) on the Blood
+backend. Check [session transactions](session-design.md) and [replay](verification-design.md)
+headlessly. The [reactive canvas](reactive-canvas.md) adds a client at
+[M6](../../../PROGRESS/milestones.md#dependency-dag).
 
 [Thin frontend integration and native viewport](frontend-integration.md)
 
@@ -21,7 +24,8 @@ CLI can offer [Copy Diagnostics](copy-diagnostics.md) without Debug.
 [Compare the options and evidence](../../research/debug-and-diagnostics.md).
 Keep render buffers and audio streams local and expose captures and summaries on demand.
 
-**Open design questions.** Which edits affect project files, which affect a play session, and when can a developer deliberately copy changes between them? How should clients resume after a missed event or retry an edit after a lost response? [Shared-session design exercise](../../open-questions/tooling/shared-session.md)
+**Still open.** Review [scope, permissions and recovery policy](../../open-questions/tooling/shared-session.md).
+Keep [experimental preview delivery](session-design.md#control-and-preview-data) separate from command transport.
 
 [Read the comparative subsystem research](../../research/subsystems/tools/control.md)
 

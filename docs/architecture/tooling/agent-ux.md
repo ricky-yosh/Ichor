@@ -27,7 +27,7 @@ separate studies.
 | Discovery and schemas | [`SES-TYPE-002`, `SES-CATALOG-013`](session-design.md#testable-contract-ids): use `control.discover`, operation/version, parameter/result/error schemas, capability filtering, and catalog drift checks. Do not count a hand-written agent API as a new contract. |
 | Reads, revisions, and recovery | [`SES-DISC-001`, `SES-READ-003`, `SES-OBS-017`, `SES-RESUME-007`, `SES-CURSOR-021`](session-design.md#testable-contract-ids), plus [`VER-OBS-002`](verification-design.md#testable-contract-ids) and the snapshot/observation-cursor rules in [`session-design.md`](session-design.md#session-lifecycle-and-state-reads). Measure recovery using the existing cursor-expired/resnapshot behavior. |
 | Mutations and retries | [`SES-CONFLICT-005`, `SES-RETRY-006`, `SES-ATOMIC-019`, `SES-SCOPE-008`]: use expected revision/observation, scoped idempotency, atomic no-change failure, and explicit unknown outcomes. Do not treat a retry workaround as UX behavior. |
-| Undo, debug, and convergence | [`SES-UNDO-009`, `SES-UNDO-REF-018`, `SES-DEBUG-011`, `SES-DEBUG-015`, `SES-CONVERGE-012`, `SES-REDACT-022`]: count accepted compensating operations and authorized projections, with the existing trace and redaction semantics. |
+| Undo, redo, debug and convergence | [`SES-UNDO-009`, `SES-UNDO-REF-018`, `SES-REDO-010`, `SES-DEBUG-011`, `SES-DEBUG-015`, `SES-CONVERGE-012`, `SES-REDACT-022`](session-design.md#testable-contract-ids) govern compensating operations, trace and redaction. |
 | Replay and visual evidence | [`VER-RUN-001–003`, `VER-REPLAY-001–005`, `VER-OBS-001–002`, `VER-VIS-001–003`, `VER-ART-001–002`]: use the existing manifest, fixed clock, first divergence, visual comparison classes, and retrievable result bundle. |
 | Runtime and service diagnostics | [`EXE-BACKEND-001–004`, `EXE-OBS-001`, `SVC-*`, `CONTENT-001–023`, `EXPORT-001–006`]: capability absence, content generation, typed service errors, and export provenance remain authoritative. |
 | Runtime performance | [`PERF-01–06`](../performance-design.md#future-contract-tests): reuse preregistration, repeated distributions, environment/clock metadata, required-lane `incomplete`, profile-declared `unsupported`, and quality-matched comparisons. Agent UX does not turn a missing threshold into a pass. |
@@ -42,7 +42,8 @@ agent receives the same operation catalog and result/error schemas available
 to other clients. A harness records every request, response, event, retry,
 cursor, token count, byte count, wall-clock interval, and final artifact
 references. Count tokens with the declared tokenizer, not a character/4
-estimate; report input and output separately and retain raw messages.
+estimate. Report input and output separately. Retain raw messages only in
+access-controlled fixture evidence. Exclude them from [app diagnostics](copy-diagnostics.md#what-survives-restart).
 
 Measure the following per task and report median, p90, p95, p99, max, success
 rate, and incomplete/unsupported rate over 30 fresh-process runs per task/variant initially; preregister N before running (larger N for product confidence claims). For a rate threshold q, require at least ceil(N × q) successes (e.g. 98% at N=30 requires 30/30); report exact counts and a binomial 95% interval separately, not an unearned confidence guarantee.

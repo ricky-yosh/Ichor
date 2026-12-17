@@ -5,7 +5,7 @@ research input, not a dependency recommendation or implementation plan. Retrieve
 
 ## JSON-RPC 2.0
 
-The [official specification](https://www.jsonrpc.org/specification) is the approved framing reference; the authoritative decision already adopts it. Direct HTTP retrieval was not verified in this pass. BRP source and OpenRPC below corroborate the request/result/error shape, but neither changes the specification. JSON-RPC request IDs correlate requests, not transactions; a transport batch is not an atomic mutation or guaranteed execution order. Ichor-specific revisions, idempotency, job and observation cursors are separate.
+The [official specification](https://www.jsonrpc.org/specification) defines the [agreed JSON-RPC messages](../decisions-made/engine-control.md). Transport framing stays open. Direct HTTP retrieval was not verified in this pass. BRP source and OpenRPC below corroborate the request/result/error shape, but neither changes the specification. JSON-RPC request IDs correlate requests, not transactions; a transport batch is not an atomic mutation or guaranteed execution order. Ichor-specific revisions, idempotency, job and observation cursors are separate.
 
 ## Bevy Remote Protocol (BRP)
 

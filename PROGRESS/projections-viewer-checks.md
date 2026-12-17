@@ -17,6 +17,11 @@ python3 -B -m unittest discover -s PROGRESS/tools
 python3 -B PROGRESS/tools/smoke_viewer.py
 ```
 
+The [registry blocker](projections-pages.md) currently fails
+`test_projection_matches_registry_and_preview_allowlist` and
+`test_owner_allowlist_covers_registry`. Preserve both checks. A successful
+matrix validation cannot authorize public disclosure.
+
 Require the binary-dependent tests to run without skips. The [fixture](tools/test_viewer.py)
 changes `RENDER-SNAP-777` from Silver Airlock to Amber Airlock, adds
 `SUPPORT-778` and removes `QUAL-09`. The [browser test](tools/smoke_viewer.py)

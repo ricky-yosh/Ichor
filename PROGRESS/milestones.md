@@ -1,6 +1,9 @@
 # Implementation milestone dependency graph
 
-**Proposed sequence; no milestone is claimed complete.** The scope and contract oracles remain canonical in the [end-to-end audit](../docs/architecture/end-to-end-audit.md); the [capability registry](capabilities.json) maps every current contract to its owner. The graph stages representative first evidence, then expands coverage to the approved release profile. It is not a deadline, feature cut, dependency selection, or second status ledger.
+**Proposed sequence for the full engine.** [Product decisions](decisions.md#approved-decisions)
+define the direction. [Architecture owners](../docs/architecture/README.md)
+define proposed checks, mapped by the [registry](capabilities.json).
+Milestones stage evidence without cutting scope. None has passed.
 
 ## Dependency DAG
 
@@ -11,7 +14,7 @@ The [gate registry](gates.json) is the authored graph; the table summarizes the 
 | M0 | Conceptual architecture and evidence plan | — | Approve scope, identity/execution/source/content/session contracts needed for the first slice; register an intended target/device and initial profile, fixture oracles and result rules. Documentation review only; no SDK or toolchain availability, Q0 qualification, or engine pass required. |
 | M1 | Blood and first boot | M0 + accessible Blood toolchain | Establish [Q0 and Q1](../docs/architecture/delivery/qualification-design.md#qualification-ladder). Retain the [B-01](../docs/research/blood-experiment-plan.md) clean build and launch, source diagnostics, normalized package manifest comparison and CI-like repeat. Early B-02/B-05 results are separate. No engine portability claim. |
 | M2 | Headless core | M1 and B-02/B-04/B-05/B-06 for the declared profile. B-03 for FFI and B-08 for numeric or determinism claims. | Test scoped handles, types, ticks, safe-point mutation, scheduling and failed cleanup in the serial headless core. Exercise [ECS-MUT-002 and ECS-OBS-001](../docs/architecture/runtime/ecs-design.md#testable-contracts) internally. M3 exercises the same rejection rules through CLI/RPC. A serial B-04 result leaves parallel execution unqualified. |
-| M3 | Shared authoring and headless control | M2; B-05 and required local transport path from B-07 | Typed catalog, project/world distinction, atomic edit with conflict/retry/reconnect/undo, [scoped history cases under AG-READ-002/003](../docs/architecture/tooling/agent-discovery.md#scoped-history-fixture), normal headless CLI and gated basic debug step; job identity and authorized artifacts. CAP-SESSION/AGENT-DISC/AGENT-EDIT/DEBUG/JOBS/SUPPORT. GUI not required. See [Debug and report checks by profile](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile). |
+| M3 | Shared authoring and headless control | M2; B-05 and required local transport path from B-07 | Regular CLI and separate development-only Debug CLI on the Blood backend, without a GUI. Test JSON-RPC discovery, project/world isolation, atomic edits, conflict, retry, reconnect, [inspect, undo and redo](../docs/architecture/tooling/agent-discovery.md#scoped-history-fixture), job identity and authorized artifacts. Require [Debug rejection and report checks](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile). CAP-SESSION/AGENT-DISC/AGENT-EDIT/DEBUG/JOBS/SUPPORT. |
 | M4 | Source, content and package pipeline | M3; applicable B-01/B-02/B-03/B-04/B-05/B-06/B-07/B-08 (B-08 for deterministic claims) | Code/source snapshot, candidate build/catalog activation or explicit restart, asset import/typed product/generation and cold package load without source. CAP-CODE-FLOW/CONTENT/ASSET-FLOW; early EXPORT fixtures shared with M7. Optional hot reload/source-level debugger require their own profile evidence. |
 | M5 | Integrated gameplay and simulation verification | M4; B-04; B-03/B-07/B-08 for applicable mechanisms and deterministic claims | Representative 2D and 3D headless simulation fixtures; input/animation/physics authority and semantic event/replay/save oracles for required services. CAP-PHYS/INPUT/ANIM/AUDIO/NET/UI/SCRIPT/VERIFY/RUN-FLOW. Separate [player controls, captures and live device evidence](../docs/architecture/presentation/ui.md#evidence-by-profile). Register separate optional network rollback, device audio or other lanes. P1.2a is the headless verification decision; P1.2b visual capture and GUI client-parity fixtures wait for M6; network-disabled profiles cannot claim multiplayer. |
 | M6 | Presentation and reactive GUI | M4, M5; B-03/B-05/B-07/B-08 for applicable claims | P1.2b visual verification uses the headless replay evidence from P1.2a; required 2D/3D render, resource/history/fence and offscreen/native viewport/capture fixtures, [GUI/CLI convergence and job parity](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile), personal layout, command bar and bounded Follow including [Activity search, pin and comparison cases under GUI-CMD-001, GUI-LAYOUT-002/003/006, GUI-UX-002/006, GUI-EVENT-010 and E2E-UI-003](../docs/architecture/tooling/canvas-contract-map.md#character-comparison-fixture). CAP-RENDER/FRONTEND/GUI-CMD/GUI-UX/GUI-LAYOUT/GUI-EVENT. Remote/headless/none are distinct declared profiles. |
@@ -19,6 +22,21 @@ The [gate registry](gates.json) is the authored graph; the table summarizes the 
 | M8 | Product release decision | M7; P1.4b qualification signoff on M7 evidence | CAP-PRODUCT save migration/update recovery, 2D and 3D representative source-to-update workflows, all applicable required owner checks for the approved release profile. Explicit human release approval; no required fail/incomplete/skipped/stale/unsupported result. |
 
 Dependency edges are specified in gates.json (probe and approval gates are external prerequisites). M0 to M8 is acyclic; M6's dependency on M5 is **simulation-only evidence**, so visual verification cannot form a cycle. M7 consumes prior package/contract results or reruns them with the same owner/oracle, not a second independent test family.
+
+## Cross-stage checks
+
+- **Shared control.** M3 checks ordered edits with two headless clients
+  (`SES-CURSOR-021`, `SES-UNDO-009`, `SES-REDO-010`). M6 adds
+  [live editor recovery](../docs/architecture/tooling/canvas-contract-map.md#character-comparison-fixture)
+  without disturbing layout, drafts, focus, selection or camera.
+  `GAP-SESSION-PREVIEW` is optional. Only [dense transform previews](../docs/research/engine-protocol/transforms/retest.md)
+  enter a typed CBOR comparison at M6, with device cost at M7. The
+  [JSON-RPC path](../docs/architecture/tooling/session-design.md#control-and-preview-data)
+  stands on its own.
+- **Character Control.** `GAP-PHYS-LOCOMOTION` proposes [four matched arms](../docs/research/physics/locomotion/checks.md).
+  Compare per-character choice, fallback and replay at M5, visible motion
+  and editor parity at M6, CPU cost and package closure at M7. Both
+  learned arms remain optional research.
 
 The [destruction sequence](destruction.md) proposes M5 headless checks for
 a wall, a loaded structure and persistent rubble. Presentation, target cost
@@ -76,7 +94,7 @@ run cannot qualify listening.
 
 ## Gate manifests and automation
 
-The graph's `decision_refs` route the relevant questions to a review.
+The graph's `decision_refs` point to accepted constraints and open questions for each review.
 Record the disposition for the selected scope. A reference alone grants no
 approval and does not require features outside that profile. At M0, record the first scenario, intended target, applicable P0 decisions,
 fixture oracles and result rules. Bind reviewer approval to the exact

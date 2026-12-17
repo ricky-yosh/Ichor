@@ -2,10 +2,10 @@
 
 **Proposed and unrun.** The initial canvas review added 38 checks to the
 167-ID baseline at `42560b6`. See the [current matrix](../../../PROGRESS/matrix.md)
-for later additions. Reuse the domain and wire invariants from the
+for later additions including [GUI-LAYOUT-014](#zoom-round-trip). Reuse the domain and wire invariants from the
 [engine audit](../contract-audit.md) and [agent map](agent-contract-map.md).
 
-| New checks | Canonical source | Shared oracle and new GUI observable |
+| Proposed checks | Canonical source | Shared oracle and new GUI observable |
 | --- | --- | --- |
 | GUI-CMD-001–003 | [Command bar](reactive-canvas.md#interface-acceptance) | SES-DISC/CATALOG/CONFLICT and AG-DISC; every available tool has a manual path, search opens/reviews without mutation, plugin removal produces recoverable stale view. |
 | GUI-UX-001–008 | [Experience](canvas-experience.md#measurement-plan-and-proposed-contract-checks) | AG-UX and SES, with editor-specific focus and accessibility observations. Check calm first launch, copy-only onboarding, explicit draft review, presets and mode parity. |
@@ -19,7 +19,7 @@ Register fixture ID/version, project/content/profile/catalog identity, capabilit
 | Fixture hypothesis | Script and oracle |
 | --- | --- |
 | First launch / onboarding | Fresh local profile, disconnected, blank canvas with top search, connection status and copy prompts. Copy/paste fixture compares pre-shown bytes, checks no secret/hidden context and zero network/process/engine mutation. Open an existing authorized project by three explicit actions; no permanent run strip/panels. |
-| Reactive burst | Connected Follow preference, 100 accepted edits, 1,000 supersedable observations and five job outcomes over 10 s virtual presentation time. Compare backend oracle and authorized projection; check reveal/pulse/toast budgets, no focus steal, held draft/pin geometry unchanged. |
+| Reactive burst | Connected Follow preference, 100 accepted edits, 1,000 supersedable preview observations and five job outcomes over 10 s virtual presentation time. Compare backend oracle and authorized projection; check reveal/pulse/toast budgets, no focus steal, held draft/pin geometry unchanged. |
 | Human and agent conflict | Two concurrent clients and a selected object. GUI reads, types draft, CLI commits, GUI submits old revision; conflict, no effect and draft preserved. Reread and explicitly reapply; verify resulting event and caller-scoped undo with dependent reference conditions. |
 | Reconnect / permission change | Duplicate, malformed duplicate, gapped transaction and observation streams, session reset, auth revocation mid-queue, cursor expiry. No hidden details or fabricated state; catch-up/resnapshot then converge. No auto-reveal burst from history. |
 | Personal layout | Two profiles on same project, duplicate overview/detail cameras, dock/tab/pin and detach preview to monitor B. Toggle Follow/quiet, lose B, change DPI, close last window with pending edit, reopen. Assert local state isolation, recoverable view and focus, unchanged engine revisions (except explicit edits), no silent retry. |
@@ -71,7 +71,9 @@ input preservation or frame safety failures.
   a burst with a human edit, reset or disconnect. Never bridge the boundary.
   Clear live cues on reset or disconnect. Require no backlog cues and one cue for the
   first fresh eligible commit. With Follow disabled or paused
-  require zero automatic emphasis and inspectable committed Activity.
+  repeat visible and offscreen edits with Activity closed and pinned.
+  Require zero automatic emphasis, updated committed state and one
+  inspectable Activity entry per transaction, with unchanged personal layout.
 - **E2E-UI-003 · Frame compatibility.** Delay the destination frame and
   independently change target, content generation, camera, view or surface
   lease. Require zero misplaced ghosts, stale labelling and permitted text.
@@ -84,8 +86,12 @@ input preservation or frame safety failures.
   require one local delta and no transient panel. Let the emphasis expire and check
   that the window, selection and draft remain. A human Undo cannot silently
   target the agent's move. After another client writes X require `conflict.undo`
-  for the original writer and no new comparison. In an uncontested run
-  require one accepted update per Undo and Redo, each at its own revision.
+  for the original writer and no new comparison. In a clean run select
+  the agent's move. Inspection alone makes zero writes. Repeat the
+  [two-client Undo and Redo cases](session-design.md#reversing-an-agent-edit)
+  from M3. Both clients see 8 → 2 → 8 and one Activity entry per commit
+  for an authorized reversal. A denial, stale inverse or revoked Redo
+  adds no commit. Preserve personal layout, focus and any unrelated draft.
 - **GUI-EVENT-010 and E2E-UI-003 · Replay.** After X reaches 10, choose
   Show in Scene twice for 2 → 8. Repeat for Show on Map. Require one
   canonical view ID, zero opens if present or one if closed, no recenter,

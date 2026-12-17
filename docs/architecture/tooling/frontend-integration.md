@@ -84,7 +84,7 @@ as a side effect of repaint. This is the concrete integration point for
 
 ## Local and remote frontend transports
 
-Transport is an adapter behind the same JSON-RPC-shaped service contract. The
+Transport is an adapter behind the same [JSON-RPC service](session-design.md#control-and-preview-data). The
 first implementation may use an embedded call boundary, a local subprocess
 stdio channel, or a local socket; selection is a Blood/platform question, not
 a semantic fork. Remote access is optional, not a first-target requirement. It adds authenticated encrypted transport, authorization, explicit exposure policy, latency, reconnect, and artifact-transfer constraints, but must not
@@ -139,8 +139,9 @@ Capture controls are a typed operation form, not a camera screenshot shortcut.
 The UI displays the selected target, revision, content/asset generations,
 camera and viewport, render mode, frame/tick sequence, and temporal-history
 requirements before submit. `capture.start` (illustrative) returns a job ID and
-pinned input manifest. Progress is coalescible; terminal success, failure,
-cancellation, artifact reference, hash, media type, and provenance are not.
+pinned input manifest. Apply each job fact. [Combine only progress repaints](canvas-events.md#coalescing-concurrency-and-disconnect).
+Preserve terminal success, failure, cancellation, artifact reference, hash,
+media type and provenance.
 
 The frontend must distinguish:
 

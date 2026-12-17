@@ -8,7 +8,8 @@
 
 1. Under [PHYS-CAP-001, PHYS-HANDLE-001 and PHYS-SNAPSHOT-001](../../../architecture/simulation/physics.md#fixture-profile-contracts)
    and [SVC-INPUT-001, SVC-ANIM-001 and SVC-ANIM-002](../../../architecture/service-contracts.md),
-   override one of two instances. Try stale edits, missing weights, a wrong
+   discover the [candidate fields](../../../architecture/tooling/agent-discovery.md#example-catalog-entries-for-review)
+   and override one of two instances. Try stale edits, missing weights, a wrong
    rig and unavailable motors. Check typed rejection or explicit fallback,
    no stale handles or shared histories, one transform writer and input
    release on focus loss.
@@ -38,10 +39,11 @@
 
 Check editor/CLI agreement on revision, requested/effective mode, action
 source and reason. Capture [foot plants and response](scoring.md) with the
-same camera. Measure input to first displayed response separately.
+same camera. Test a [visual switch during recovery](../../presets/switches.md#exercise-the-boundary).
+Measure input to first displayed response separately.
 
 Use [30 fresh-process timings and 100 replays](../evaluation/benchmark.md)
-on each [8 GB M1 Air and 16 GB M2 mini](../../surfaces/devices.md).
+on the proposed [8 GB M1 Air and 16 GB M2 mini](../../surfaces/devices.md).
 Run native arm64 release CPU inference. Separate GPU and Neural Engine
 trials. Log OS, threads, SIMD, power and thermals. Time cold load, sensing,
 motion search, rules, inference, animation/IK, adapter, physics and waits.

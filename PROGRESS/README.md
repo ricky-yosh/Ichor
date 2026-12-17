@@ -1,7 +1,7 @@
 # Ichor progress
 
-Start with the [generated matrix](matrix.md) for the current inventory and
-[coverage audit](coverage.md) for the original baseline. The milestones
+Start with the [decision-to-check guide](decisions.md#approved-decisions),
+[generated matrix](matrix.md) and [coverage audit](coverage.md). The milestones
 sequence evidence for the full code-first 2D and 3D engine. They set no
 deadline or feature cut.
 
@@ -13,6 +13,8 @@ deadline or feature cut.
 | Which capabilities are planned and which checks cover them | [Capability registry](capabilities.json) · [generated matrix](matrix.md) |
 | What to measure before promoting an uncontracted candidate | [Scope and profile review](scope-review.md) |
 | What implementation work depends on what | [Milestone dependency map](milestones.md) · [gate registry](gates.json) |
+| How the headless backend and CLIs lead to the editor | [Module map](../docs/architecture/dependencies.md) · [Control fixtures](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile) · [Live editing](../docs/architecture/tooling/canvas-contract-map.md#character-comparison-fixture) |
+| Which traffic warrants a codec trial | [JSON-RPC boundary](../docs/architecture/tooling/session-design.md#control-and-preview-data) · [Dense preview candidate](../docs/research/engine-protocol/transforms/README.md) |
 | How to seed disposable tests and preview a local report | [Debug CLI and Copy Diagnostics](../docs/research/debug-and-diagnostics.md) |
 | How the first audition differs from full sound authoring | [Sound plan and Blood gates](sound-design.md) |
 | How to test a break, support failure and persistent rubble | [Destruction sequence and evidence gaps](destruction.md) |
@@ -79,7 +81,9 @@ checks supply no runtime evidence.
 ## Inspect canonical contract changes in pull requests
 
 [Interactive Pages previews](projections-pages.md) are off pending Ichor
-approval. The ZIP and proposed full viewer each contain both snapshots.
+approval. The [sound disclosure blocker](projections-pages.md) also
+prevents the full offline Projections suite from passing. The ZIP and
+proposed full viewer each contain both snapshots.
 **Files changed** opens the current PR diff, which may be ahead of the
 last published report head.
 

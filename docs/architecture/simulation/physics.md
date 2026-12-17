@@ -11,6 +11,21 @@ Ichor is a general-purpose 2D/3D engine, so both dimensions remain first-class s
 
 Define one transform authority and phase for each body: authored/game transforms enter before a physics tick; simulated poses return after it; rendering interpolates physics snapshots. Each presentation snapshot carries the source tick pair, interpolation factor, and a discontinuity reason when interpolation must reset (teleport, correction/rewind, spawn/despawn, scene load, or missing history). The runtime defines hold/reset behavior for the first sample, a paused world, catch-up ticks, and an unavailable endpoint; it does not leave extrapolation implicit. Keep per-body iteration and stepping internal to the runtime; tools operate through batched, typed commands at synchronization boundaries.
 
+## Character Control
+
+Game code supplies intent. The controller proposes movement or drive
+targets. The adapter resolves collisions, contacts and constraints.
+[Animation and physics](../service-contracts.md) hand off one pose writer
+per phase. Preserve separate [native 2D movement trials](../../research/physics/evaluation/stages.md).
+
+The [four-way 3D trial](../../research/physics/locomotion/README.md)
+compares clips and IK, powered rules, learned balance corrections on
+authored motion and fully learned joint control. Both learned paths are
+optional research. Neither is an engine dependency or shipping default.
+Only after [qualification](../../research/physics/locomotion/checks.md)
+could a game select one per character with an explicit fallback policy.
+Visual presets cannot select or replace an authoritative controller.
+
 ## Fixture-profile contracts
 
 These IDs define falsifiable adapter behavior without selecting a global unit

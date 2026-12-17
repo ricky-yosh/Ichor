@@ -4,8 +4,8 @@
 
 **Scope.** Ichor is a general-purpose 2D/3D engine whose complete development workflow must be usable by a person or an agent. The GUI is one client of shared engine/project state; it is not the authority and is not required for agent work. This note extends the agreed direction in [engine control](../../../decisions-made/engine-control.md).
 
-For measured tradeoffs at the local boundary, see the
-[JSON-RPC, CBOR and split-stream comparison](../../engine-protocol/README.md).
+For local proxy measurements, see the [codec comparison](../../engine-protocol/README.md)
+and [dense preview follow-up](../../engine-protocol/transforms/README.md).
 
 ## Capability map
 

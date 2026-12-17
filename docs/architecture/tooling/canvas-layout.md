@@ -187,6 +187,10 @@ state. Backend event streams may update every client's authorized projection,
 but never overwrite another user's layout, selection, focus, camera, or
 transient state.
 
+[Saved graphics settings](../presentation/presets/inspection.md#workspace-selection)
+belong to a separate backend preference shared with the user's CLI.
+Layout recovery, team presets and Zoom never update that preference.
+
 Sharing is opt-in and explicit: publish a sanitized team preset, import it as
 a local transaction, or share a named view/bookmark through a typed operation.
 Team presets carry author, schema, source project/content-generation scope,
@@ -196,9 +200,8 @@ an explicit partial import that drops target-bound view state and records every
 repair. Applying a preset repairs unsupported leaves locally; it does not grant
 capabilities or mutate project state. Personal changes are never broadcast as
 collaboration edits. Project edits made from a panel still use target revision,
-observation preconditions, idempotency, per-client intent undo, and redacted
-projection rules in the
-[session protocol](session-design.md).
+observation preconditions, idempotency, [undo authorization](session-design.md#reversing-an-agent-edit)
+and redacted projection rules in the [session protocol](session-design.md).
 
 ## Multiple windows, monitor loss, and recovery
 

@@ -12,7 +12,7 @@ delay even when two logical lanes share one socket.
 | --- | --- | --- |
 | Edit, undo and redo | Combine writes to the socket or repaint once after applying all events | Keep each accepted transaction, revision, inverse and history entry. Check retries and conflicts individually. |
 | Inspect moving entities | Share one envelope for rows at the same safe point. Send absolute changed fields against a confirmed base | Same incarnation, field versions and projection. Preserve clears. A missing base needs exact catch-up or a fresh view. |
-| Slow visual subscriber | Producer replaces a queued, eligible run with a declared reducer | No merging across retained facts, errors, redactions, authorization changes, resets or terminal outcomes. |
+| Slow visual subscriber | Producer combines only superseded transient preview samples using a declared reducer | No merging across retained facts, errors, redactions, authorization changes, resets or terminal outcomes. |
 | Reconnect | Resume above each retained cursor first. Transfer a snapshot only when needed | Never bridge a real gap with a fabricated visual summary. |
 
 ## A lost field is a real error

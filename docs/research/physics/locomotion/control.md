@@ -2,13 +2,13 @@
 
 **Proposed interface, unverified.** In **Character Control → Locomotion**,
 inherit a prefab choice or set an instance override. Choose conventional
-movement (A, default), powered rules (B), learned corrections (C) or a
+movement (A, trial baseline), powered rules (B), learned corrections (C) or a
 direct policy (D). These are proposed choices, independent of visual detail.
 A learned request names a [pinned policy profile](transfer.md) and either
 requires it or explicitly allows a named conventional fallback. Characters
 can differ inside one world. The world's physics backend stays fixed.
 
-The editor and CLI would share [typed operations](../../../decisions-made/engine-control.md).
+The editor and CLI would share [typed operations](../../../architecture/tooling/agent-discovery.md#example-catalog-entries-for-review).
 Inspect the character ID, request and source, effective controller, rig,
 policy generation, capability mismatch or fallback reason, last control tick,
 support contacts, drive saturation, reference source (or none) and any

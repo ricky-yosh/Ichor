@@ -1,10 +1,10 @@
 # Does Ichor need binary streams?
 
-**Research proposal · no Ichor timings.** Keep the [agreed typed JSON-RPC
-interface](../../decisions-made/engine-control.md) for the CLI and editor.
-Keep JSON as the initial stream encoding too. Reduce update volume first.
-The best candidates for a negotiated binary encoding are a still-saturated
-inspector projection or an unavoidable large snapshot transfer.
+**Research, no Ichor timings.** The [control boundary](../../architecture/tooling/session-design.md#control-and-preview-data)
+keeps typed JSON-RPC for commands. Start with JSON for all deliveries.
+Only **dense live transform previews** warrant a typed CBOR trial.
+The earlier broad inspector and snapshot hypotheses remain comparison
+cases, outside the adoption shortlist.
 
 The [transform follow-up](transforms/README.md) compares matched JSON,
 CBOR, typed arrays and a versioned packed layout across two processes.
@@ -14,7 +14,7 @@ It keeps commands and retained events on the original control path.
 | --- | --- | --- |
 | JSON-RPC 2.0 and JSON events | One readable path for discovery, edits, errors, retries and subscriptions | Default. Batch rows, patch known bases and [resume retained cursors](delivery.md) first. |
 | CBOR everywhere | Re-encode identical keys and values, including commands. Requires a private RPC mapping and new decoders for every client | Defer. Small savings per command, no dependable latency win and poorer tool interoperability. |
-| Split | JSON-RPC for control and exact edits. Opt in to CBOR per visual stream or snapshot body | First binary trial if necessary. Adds negotiation, compatibility tests and typed inspection. |
+| Split | Keep JSON control and recovery. Negotiate RFC 8746 typed arrays only for dense transient transform samples. | Unqualified. Test negotiation, compatibility and typed inspection before any choice. |
 
 This covers local engine ↔ editor/CLI traffic. Leave engine hot loops,
 multiplayer and stored assets outside the protocol.
@@ -22,7 +22,7 @@ multiplayer and stored assets outside the protocol.
 ## When to enable a binary stream
 
 Proposed decision rule for a future [Blood trial](blood.md). Before testing,
-pin a device, stream, allowed delivery policy and budgets. Enable only if
+pin a device, eligible preview stream, delivery policy and budgets. Consider adoption only if
 **all** of these hold.
 
 1. Tuned JSON repeatedly misses a specific budget. Tracing implicates

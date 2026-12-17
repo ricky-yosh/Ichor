@@ -1,11 +1,11 @@
 # What is this view actually using?
 
-[Resolver](resolution.md) · [Shared catalog](../../tooling/agent-discovery.md#cli-and-json-rpc-flow) · [Inspection tests](../../../research/presets/negotiation.md)
+[Resolver](resolution.md) · [Candidate catalog entries](../../tooling/agent-discovery.md#example-catalog-entries-for-review) · [Inspection tests](../../../research/presets/negotiation.md)
 
 **Proposed projection.** The editor's preset selector and the normal
 agent CLI read the same backend record. Discover available operations
 first. An illustrative read, subject to catalog registration, is
-`ichor agent presentation inspect --json --target world:w4 --view v2`.
+`ichor agent presentation inspect --json --workspace w-demo --target world:w4 --view v2`.
 
 Show requested and effective values side by side. Pin observation
 watermark, view, request sequence, plan revision, target and adapter,
@@ -48,6 +48,11 @@ preview changes game saves, project history or shipping configuration.
 Editing a shipping recipe requires a separate reviewed project edit.
 Filter all diagnostics by permission.
 
+**M3 headless check.** With two normal clients read the same preference
+revision. Set Fast Preview once. Reject the other client's stale write.
+Restart the backend and compare the saved value and revision without a
+view. A preference read cannot establish rendering support.
+
 ## Workspace restart and one-off Final
 
 **Proposed acceptance test.** Start with a fresh workspace and a
@@ -74,6 +79,8 @@ Repeat step 3 with a session shadow size different from the recipe,
 then separately with a view override equal to the recipe size. In both
 cases require a conflict naming the field and its source. Inspect the
 unchanged plan and override before exit. No Final frame may be published.
-Repeat step 4 after each rejection.
+Repeat step 4 after each rejection and after cancelling a pending run.
+Switching [layout](../../tooling/canvas-layout.md) or inspecting a second
+personal profile must neither copy nor overwrite the first preference.
 
 [Next · Test the resolver](../../../research/presets/negotiation.md)

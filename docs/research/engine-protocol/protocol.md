@@ -2,7 +2,9 @@
 
 [Recommendation](README.md) · [Session rules](../../architecture/tooling/session-design.md) · [Proof required](blood.md)
 
-**Proposed optional stream profile.** Keep control, errors, capability
+**Experimental profiles.** The original tag-free comparison and snapshot
+arms below are controls. Only the [separately negotiated typed-array profile](transforms/layout.md#identical-payload-meaning)
+for dense live previews is a current candidate. Keep control, errors, capability
 discovery and retained facts on JSON-RPC. Request IDs, target revisions,
 stream cursors and observation epochs have different jobs. A binary
 delivery never acknowledges a write.
@@ -31,7 +33,7 @@ delivery never acknowledges a write.
 ## One typed meaning
 
 Generate readers and inspection from the [shared catalog](../../architecture/tooling/session-design.md#typed-discoverable-contract).
-A first trial uses text keys, definite containers, strict UTF-8, unique
+The original CBOR control uses text keys, definite containers, strict UTF-8, unique
 keys checked before map construction and no tags. Follow [I-JSON, section 2](https://www.rfc-editor.org/rfc/rfc7493.html#section-2)
 for the common subset. Keep wider exact integers and opaque IDs as
 schema-defined strings on both paths. Require finite, range-checked

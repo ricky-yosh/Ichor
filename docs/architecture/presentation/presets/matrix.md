@@ -21,8 +21,8 @@ All choices await [comparison](../../../research/presets/replay.md).
 | [Destruction](../../../research/surfaces/openings.md) | Coarse rubble, omit decorative shards | More shards, dust and close rubble detail | Bounded debris with baked distant rubble meshes |
 | [Marks](../surfaces/marks.md) | Masked patches and protected cues | More material channels and overlap | Capped projectors and local gate attachments |
 
-Keep guide motion, mesh error, shading and simulation independently
-tunable. Preserve physical units, skin tones and authored shape. Apply
+Tune cosmetic guide motion, mesh error and shading independently.
+Keep [authoritative motion](README.md) outside every preset. Preserve physical units, skin tones and authored shape. Apply
 [gameplay and visibility constraints](../../../research/surfaces/quality.md)
 before spending anything on decoration. A required mirror on the
 [floodgate](../../../research/presets/replay.md) supersedes a probe preference.

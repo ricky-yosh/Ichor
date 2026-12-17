@@ -29,10 +29,10 @@ accessibility, and presentation policy must be declared separately.
 4. **Authorization is part of the projection identity.** A redacted event is
    not a partial value. Unknown, inaccessible, invalidated, and unchanged are
    distinct states.
-5. **Coalescing is bounded and typed.** Dropping intermediate presentation
-   work is allowed only when the event domain declares that it is coalescible;
-   transaction boundaries, errors, redactions, conflicts, and lifecycle
-   transitions are never silently dropped.
+5. **Coalescing is bounded and typed.** Only superseded transient preview
+   observations can be summarized in delivery. Keep transactions, job
+   events, errors, redactions, conflicts and lifecycle transitions exact.
+   Combining local repaints after reduction is independent of delivery.
 6. **Disconnect is visible.** A disconnected panel may retain its last known
    snapshot as stale, but must not imply currentness. Reconnect uses cursor
    resume or snapshot recovery from the session protocol.
@@ -85,8 +85,8 @@ are:
 | Domain | Authority and default handling |
 | --- | --- |
 | `state.changed` | Committed transaction; apply once in stream order and check target-revision continuity. |
-| `observation.changed` | Safe-point simulation observation; update runtime read models, never project-edit history. Intermediate samples may be coalesced by policy. |
-| `job.progress` / `job.terminal` | Engine-owned job state; progress is coalescible, terminal outcomes and artifact provenance are not. |
+| `observation.changed` | Safe-point simulation observation; update runtime read models, never project-edit history. Only superseded preview samples qualify for a declared summary. |
+| `job.progress` / `job.terminal` | Apply each emitted job fact. Repaint a progress bar once after a burst. Retain terminal outcomes and artifact provenance. |
 | `diagnostic.emitted` | Typed warning/error/capability result; retain ordering and severity. Never merge away a denial, conflict, or atomic-failure diagnostic. |
 | `session.lifecycle` | Connect, disconnect, resume, cursor-expired, snapshot-required, reset, and generation changes. Never coalesce across lifecycle boundaries. |
 | `ui.semantic` | Focus, activation, visibility, input-device, and accessibility events from the UI service. State changes remain typed facts; visual emphasis is policy. |
@@ -207,16 +207,18 @@ Activation policy:
 
 - Explicit user selection wins over an inferred activation and cancels its
   pending focus request.
-- The default canvas uses the **Quiet Canvas** layout preset (blank contextual
-  region, no displacement of personal panels). For edits use the
+- The proposed **Quiet Canvas** layout leaves the contextual region
+  empty and never displaces personal panels. For edits use the
   [comparison rule](#showing-an-accepted-edit). Other qualifying activity,
   such as a build, may reveal a contextual panel under Follow. Explicit
   selection can open a tool according to the user's focus preference.
 - A panel may open or focus only if the object identity and authorized
   projection are present. An event affecting an unreadable object produces a
   redacted history entry, not an inspector for an inferred object.
-- Repeated events for the same context coalesce into one reveal/update request while
-  retaining the latest source cursor. A conflict, denial, error, disconnect,
+- Deduplicate local reveal requests for the same context after applying
+  each event. Keep its latest source cursor and every committed Activity
+  entry under [bounded retention](#activity-history-and-distraction-policy).
+  A conflict, denial, error, disconnect,
   or terminal job event is retained separately and may open a diagnostics
   panel only when that policy is enabled.
 - Activation does not imply selection mutation in the world. Selection is a
@@ -228,7 +230,7 @@ Activation policy:
 ## Coalescing, concurrency, and disconnect
 
 Coalescing occurs per `(domain, target, projection, coalescing_key)` and only
-between reducer safe points. A `latest` observation can replace queued
+between reducer safe points. A `latest` transient preview can replace queued
 intermediate samples, but the reducer advances the observation watermark and
 records the sample count. A visual pulse can collapse to one pulse with a
 count badge; activity history still records the declared summary. State
@@ -304,7 +306,12 @@ when Follow is off. Pending work gets a pending marker, rejection a diagnostic.
 Neither creates a committed comparison. No edit opens a panel, switches tools,
 scrolls, changes selection, moves a camera or takes focus automatically.
 
-With Follow enabled, suppose Mira moves from X = 2 to X = 8.
+With Follow **off or paused**, a visible value updates in place and
+an offscreen edit remains inspectable. A pinned Activity panel stays live
+under its filter. Neither case draws attention or opens a panel. Pinning
+never turns Follow on.
+
+With Follow **enabled**, suppose Mira moves from X = 2 to X = 8.
 
 | Visible in this workspace | Feedback |
 | --- | --- |
@@ -354,8 +361,9 @@ repurposes a duplicate or changes its camera or overlays.
 All comparisons are scoped design previews. Exclude overlays from picking,
 serialization and game captures. Never interpolate authoritative transforms,
 spawn entities, step simulation, play animation or emit gameplay effects.
-Simulation alone creates no cue. Replay sends no edit. Undo and Redo remain
-[caller-scoped compensating operations](session-design.md#concurrent-edits-undo-and-redo).
+Simulation alone creates no cue. Replay sends no edit. Ordinary Undo
+targets the caller's work. [Explicitly reversing an agent edit](session-design.md#reversing-an-agent-edit)
+requires separate authorization. Redo stays with the caller who undid it.
 
 ### Timing and recovery
 
@@ -369,8 +377,7 @@ Only subsequent fresh commits qualify. Purge revoked detail everywhere,
 including detached views and accessibility output. Recheck scope on restore.
 
 Reduced motion uses immediate static outlines and accessible text without
-pulses or fades. Quiet or paused Follow keeps committed state and Activity
-available without automatic emphasis. Compare opt-in Follow with automatic
+pulses or fades. Compare opt-in Follow with automatic
 Follow after explicit connection. Duration and burst window remain open.
 Neither preference permits automatic offscreen windows.
 
@@ -388,15 +395,15 @@ never imply that bounded history is complete. History entries link to a
 snapshot/detail request rather than embedding unauthorized or unbounded
 payloads.
 
-Visual feedback follows a user-configurable distraction policy, while Quiet
-Canvas is a layout preset rather than an event-loss policy:
+Users control distraction independently of the Quiet Canvas layout.
+Every policy preserves [personal views](canvas-layout.md) and focus.
 
 | Policy | Default behavior |
 | --- | --- |
-| `quiet-canvas` | Blank contextual region and no personal-panel displacement; events remain retained and inspectable. |
+| `quiet` | Suppress automatic emphasis. Keep state and Activity live in every layout. |
 | `normal` | Focus on explicit selection, update committed values and show bounded toasts for actionable errors. Contextual auto-reveal remains off unless Follow is enabled. |
 | `follow` | Use the [edit comparison rule](#showing-an-accepted-edit) for commits and bounded contextual reveals for other qualifying events. Pausing Follow suppresses auto-open and leaves a badge. |
-| `attention` | Permit diagnostics panel activation for conflicts/denials/job failures, respecting accessibility focus settings. |
+| `attention` | If explicitly enabled, surface diagnostics for conflicts, denials and job failures without taking focus or displacing a view. |
 | `replay` | Deterministic, timestamped feedback for verification capture; no wall-clock animation or random jitter. |
 
 Proposed starting presentation budget (not measured product guarantees): at most 2 automatic panel reveals per rolling 5 seconds in each workspace, at most 3 concurrently auto-revealed panels workspace-wide, at most 1 pulse per panel per 500 ms, and at most 1 noncritical toast per 5 seconds. Merge overflow into an activity badge and offer explicit expansion; always preserve required history/provenance and existing user views. Reuse a matching open panel rather than opening another. If no eligible space exists, do not resize or displace personal panels. Edit cues consume no panel reveals. Dismiss transient job panels only after their job/transaction group settles and an idle grace period (illustrative 5 s); hold while focused, hovered, edited, pinned or containing unresolved actionable error. Pausing Follow cancels pending reveals; resume starts from the current watermark, not a burst of missed presentations. Motion duration hypothesis 120–200 ms for the pulse itself, with no forced camera movement; reduced motion replaces travel with immediate semantic state and non-motion cues.
@@ -447,11 +454,9 @@ a new generation is not treated as the same selection.
 
 ## Contract checks
 
-The following checks are unique to this canvas-event projection layer. They
-reuse the canonical session/ECS/service fixtures and must be added to the
-versioned contract inventory when this design is approved. A check is not
-evidence until its fixture, required capabilities, expected events, and
-artifact are registered as required by `contract-audit.md`.
+The [matrix](../../../PROGRESS/matrix.md) lists these proposed checks.
+Reuse the session, ECS and service fixtures. Require [registered evidence](../../../PROGRESS/evidence.md)
+before claiming any result.
 
 | ID | Contract |
 | --- | --- |
@@ -459,12 +464,12 @@ artifact are registered as required by `contract-audit.md`.
 | `GUI-EVENT-002` | Verify required envelope fields, complete target/incarnation identity, stream kind/generation, schema, projection, authorization epoch, and delivery policy; a wrong-target/generation/projection event is rejected without changing panel state. |
 | `GUI-EVENT-003` | Request snapshot catch-up after a per-stream gap/expiry and assert an atomic replacement with all stream watermarks; resume delivers neither duplicates nor skipped post-watermark events. |
 | `GUI-EVENT-004` | Deliver the same event ID with altered payload/target/authorization and require `event.duplicate_mismatch`, snapshot recovery, and no partial application. |
-| `GUI-EVENT-005` | Apply `latest` observation and job-progress coalescing and a burst of committed transactions; delivery bounds hold, declared count/range summaries are exact, and no extrema/endpoint is inferred without a registered reducer. Starting at cursor N, accept an authorized summary covering N+1..N+3 with count 3, advance only that stream to N+3, accept exact N+4, and replay the identical summary without changing state/cursor. Separately reject a summary starting beyond N+1, overlapping the cursor, with wrong count/end/generation/authorization, or covering a retained terminal/error/lifecycle event: no partial application or advancement, and per-stream snapshot recovery. Verify retained transactions and terminal outcomes still apply exactly once. |
+| `GUI-EVENT-005` | Apply `latest` only to transient previews. Reject summaries of retained observations, edits, undo, redo or job facts. Combine only repaints for job progress and committed bursts after exact application. Delivery bounds hold, declared count/range summaries are exact, and no extrema/endpoint is inferred without a registered reducer. Starting at cursor N, accept an authorized summary covering N+1..N+3 with count 3, advance only that stream to N+3, accept exact N+4, and replay the identical summary without changing state/cursor. Separately reject a summary starting beyond N+1, overlapping the cursor, with wrong count/end/generation/authorization, or covering a retained terminal/error/lifecycle event: no partial application or advancement, and per-stream snapshot recovery. Verify retained transactions and terminal outcomes still apply exactly once. |
 | `GUI-EVENT-006` | Race a local pending edit with an accepted remote edit, stale conflict, lost response, and idempotent retry; GUI never labels an unresolved intent authoritative and reconciles exactly once by transaction/key. |
 | `GUI-EVENT-007` | Disconnect during events and reconnect with retained per-stream cursors; panel resumes exactly once. Expire one cursor and require an atomic snapshot barrier before returning to `live`. |
 | `GUI-EVENT-008` | Deliver a projection-tagged redacted change and revoke permission; values become invalidated/unknown, sensitive cache and queued old-epoch deliveries/activations are purged, and no fabricated convergence or delta animation occurs. |
 | `GUI-EVENT-009` | Emit versioned contextual activations, an explicit user selection, object deletion, and recreated generation; unknown versions are diagnosed, inferred activation is deduped, explicit context wins, and the recreated identity is never focused as the deleted one. |
-| `GUI-EVENT-010` | Inject 100 accepted edits, 1,000 supersedable observations and 5 terminal outcomes in 10 s at a fixed declared presentation clock. Assert the registered reveal/concurrent-panel/pulse/toast bounds, no personal geometry or focus displacement, and exact authoritative final projection/terminal history. Repeat with Follow paused, resumed, quiet/distraction mode, and reduced-motion; no queued reveal storm or large motion. Replay feedback is deterministic under its declared clock. Run the [character comparison fixture](canvas-contract-map.md#character-comparison-fixture) for burst, lifetime and recovery assertions. |
+| `GUI-EVENT-010` | Inject 100 accepted edits, 1,000 supersedable preview observations and 5 terminal outcomes in 10 s at a fixed declared presentation clock. Assert the registered reveal/concurrent-panel/pulse/toast bounds, no personal geometry or focus displacement, and exact authoritative final projection/terminal history. Repeat with Follow paused, resumed, quiet/distraction mode, and reduced-motion; no queued reveal storm or large motion. Replay feedback is deterministic under its declared clock. Run the [character comparison fixture](canvas-contract-map.md#character-comparison-fixture) for burst, lifetime and recovery assertions. |
 | `GUI-EVENT-011` | Compare activity history with the source event streams under coalescing and bounded retention; retain boundaries, conflicts, denials, redactions, lifecycle barriers, and terminal outcomes while excluding unauthorized payloads and emitting eviction/resync barriers. |
 | `GUI-EVENT-012` | Replace a projection on snapshot, world reset, rewind, device loss, and animation/physics handoff; presentation history resets without moving authoritative state or reissuing external effects. |
 | `GUI-EVENT-013` | Attempt panel-driven direct state mutation and stale optimistic commit; only typed catalog operations can change authority, with expected revision/observation and idempotency enforced. |

@@ -21,6 +21,25 @@ cursor, or take a fresh snapshot when retention has expired. Optimistic
 revision checks make stale writes explicit conflicts. Undo and redo are
 first-class compensating transactions, never silent rewrites of history.
 
+## Control and preview data
+
+Keep commands on [typed JSON-RPC](../../decisions-made/engine-control.md).
+Start with JSON for events, sparse deltas, snapshots and catch-up. Retain
+each edit, undo, redo and audit fact in order under its retention policy.
+Never infer success from a preview. Preserve readable CLI output and
+[authorized inspection](../../research/engine-protocol/protocol.md#inspect-without-recording-the-payload)
+without recording raw payloads in production diagnostics.
+
+Only superseded, transient preview samples may be combined in delivery,
+with [explicit cursor coverage](canvas-events.md#reactive-projection-pipeline).
+Batch exact records first. For dense read-only transform previews alone,
+[typed CBOR](../../research/engine-protocol/transforms/README.md) is an
+unqualified experiment. Compare with tuned JSON under identical permissions,
+delivery and load. Require negotiated versions, a clean JSON recovery path,
+[negative controls](../../research/engine-protocol/conformance.md) and a
+[measured Blood and viewer benefit](../../research/engine-protocol/transforms/retest.md).
+Proxy timings grant no support.
+
 ## Scope and vocabulary
 
 | Term | Meaning |
@@ -75,7 +94,7 @@ Each registered operation has an ID, version, parameter schema, result schema,
 structured error schemas, target scope, side-effect class, required
 capabilities, and concurrency/retry policy. The catalog is published as an
 OpenRPC document (or a compatible export) and is also returned by
-`control.discover`. JSON-RPC 2.0 supplies request/response/error framing; it
+`control.discover`. JSON-RPC 2.0 defines request, response and error messages. It
 does not define discovery, subscriptions, revisions, or retries, so those are
 Ichor contract extensions.
 
@@ -129,11 +148,11 @@ A snapshot is self-consistent at one target revision and safe-point observation;
 also reports simulation tick, scheduler phase, and paused/running state; those
 are observations, not substitutes for the target revision. A client that
 subscribes after the watermark applies events strictly by stream sequence and
-checks target revisions for gaps. A validated, explicitly coalescible delivery summary may advance its own stream cursor across a contiguous covered range as defined in [canvas events](canvas-events.md#reactive-projection-pipeline); uncovered gaps still require recovery and transaction boundaries are never skipped. If the cursor is unknown or expired, the
+checks target revisions for gaps. A validated transient preview summary may advance its own stream cursor across a contiguous covered range as defined in [canvas events](canvas-events.md#reactive-projection-pipeline); uncovered gaps still require recovery and transaction boundaries are never skipped. If the cursor is unknown or expired, the
 service returns `cursor.expired` and the client must snapshot, then subscribe
 from the new stream watermark. It must not guess or silently skip. Snapshot acquisition returns consistent watermarks for the independent transaction and observation streams plus a retained catch-up window or equivalent resume token. Clients discard buffered entries at or below each watermark, then resume strictly above it, including events arriving while swapping projections. If retention expires during catch-up, resnapshot before claiming live. A separately registered lifecycle/job stream follows the same cursor principle; it does not impose a common sequence on independent streams. See the proposed [GUI event projection](canvas-events.md). A
 checkpoint is created only at a declared safe scheduler point and has no
-observation cursor; restoring one must emit a new transaction/event rather than
+resumable observation cursor; restoring one must emit a new transaction/event rather than
 rewinding revisions.
 
 ### Mutations and retries
@@ -238,7 +257,7 @@ A transaction reference conveys no permission to undo or inspect hidden changes.
    was deleted, renamed, recreated, or a dependent reference changed, undo
    returns `conflict.undo` rather than restoring a value onto the wrong object.
    The trace ID is also the join key for replay and debug verification artifacts.
-3. `edit.undo` means “undo my most recent eligible transaction in this target,”
+3. Without a selection, `edit.undo` means “undo my most recent eligible transaction in this target,”
    not “decrement the global revision.” It submits a new compensating
    transaction. The inverse is checked against the current state; if another
    client changed the affected paths, return `conflict.undo` with the paths
@@ -250,10 +269,25 @@ A transaction reference conveys no permission to undo or inspect hidden changes.
 5. Undo/redo history is scoped to a target and session lifetime unless the project explicitly persists it. Replay records accepted compensating commands and resolved inverse data; restoring a checkpoint resets the undo chain unless it contains compatible history explicitly. Closing/reopening a session must not imply
    that a live-world inverse is valid for a different world instance.
 
-This per-client intent model avoids a person undoing an agent's unrelated
-change while preserving a single shared revision stream. A global collaborative
-undo stack is a viable alternative, but would need explicit UX and ownership
-rules and is not recommended as the default.
+### Reversing an agent edit
+
+[Human control](../../decisions-made/engine-control.md) includes authorized
+Undo and Redo of eligible agent work. The following mechanism is proposed.
+A person selects a retained agent transaction, inspects its effects, then
+requests Undo for that exact ID and target. Ordinary Undo stays caller-scoped.
+At commit, require separate authority to reverse another writer's work,
+access to review and change the whole transaction, a retained inverse that
+is still eligible and the usual revision, identity and dependency checks. Never undo only the visible
+part of a batch. Deny or report unavailable without leaking hidden changes.
+
+On success attribute the new transaction to the person, link the original
+and place Redo on that person's chain. Recheck permissions and preconditions
+on Redo. Preserve the original audit record and other clients' histories.
+Concurrent reversals of the same edit can apply its inverse only once.
+A denied, expired or conflicting attempt leaves the target, revision
+and both history chains intact.
+[Reading history](agent-discovery.md#committed-edit-lookup) or
+replaying a comparison never submits either operation.
 
 ## Debug CLI boundary
 
@@ -304,7 +338,7 @@ exclusion evidence and cannot stand in for this RPC fixture.
 
 | Evidence | What it supports | Limit / implication |
 | --- | --- | --- |
-| JSON-RPC 2.0 specification ([link](https://www.jsonrpc.org/specification)) | Stable request/response/error framing and transport independence | It does not specify discovery, streams, revisioning, authorization, or idempotency; Ichor must define those. |
+| JSON-RPC 2.0 specification ([link](https://www.jsonrpc.org/specification)) | Standard request, response and error messages and transport independence | It does not specify discovery, streams, revisioning, authorization, or idempotency; Ichor must define those. |
 | OpenRPC specification ([link](https://spec.open-rpc.org/)) | A machine-readable method catalog suitable for docs and generated clients | Schema does not capture all stateful effects or compatibility policy; add Ichor metadata and contract tests. |
 | Bevy Remote documentation ([link](https://docs.rs/bevy_remote/latest/bevy_remote/)) | Prior art for `rpc.discover`, reflected typed world queries/mutation, custom methods, and transport separation | ECS reflection is not a project/session transaction or concurrency design; do not expose arbitrary component mutation as the authoring API. |
 | Ichor control research and shared-session question | Establishes backend authority, stable IDs, stale-write conflict, reconnect/resnapshot, headless workflow, and dev-only gating | These are project design notes, not implementation evidence; Blood integration and performance remain untested. |
@@ -338,9 +372,9 @@ protocol tests, not a promise that the current repository already passes them.
 | `SES-RETRY-006` | Lose the reply after commit and retry with the [original binding](#mutations-and-retries). Expect the same transaction and one effect. After backend restart, recover a retained persisted project outcome by stable project identity even after event cursor expiry. A retry against the previous volatile session returns `session.restarted` without execution. Join or reject in-flight duplicates, reject changed payloads, and return `outcome.unknown` for expired or unavailable keys without executing. |
 | `SES-RESUME-007` | A reconnecting client resumes from a retained cursor; an expired cursor receives `cursor.expired` and must snapshot before resubscribing. |
 | `SES-SCOPE-008` | A request naming `project` cannot mutate `session`/`world` implicitly; promotion is an explicit, validated operation, and every session reports/pins its catalog/content revision. |
-| `SES-UNDO-009` | Undo creates a new revision/event and restores the caller's prior value when untouched; it returns `conflict.undo` when another client changed the affected path. |
+| `SES-UNDO-009` | Undo the caller's last eligible edit and separately [select an agent edit](#reversing-an-agent-edit) with explicit authority. Require the prior value, one new attributed revision/event and untouched unrelated edits. Race two authorized reversals of one edit and require one effect. Deny a read-only or partially permitted reversal. Reject an expired inverse or changed dependency (`conflict.undo` for an intervening write) without effects. |
 | `SES-UNDO-REF-018` | Undo of delete/create/rename with changed object generation or incoming/outgoing reference graph returns `conflict.undo` and never redirects a reference to a recreated object. |
-| `SES-REDO-010` | Redo creates a new revision only after a successful undo with valid preconditions; a new edit clears that client's redo chain. |
+| `SES-REDO-010` | After each SES-UNDO-009 success, Redo by the client who undid the edit restores the committed value with one new revision and event. Retry the same request without repeating effects. Revoked authority, conflicting writes or a fresh edit clearing that client's chain prevent Redo. Check both clients' history and unchanged state on rejection. |
 | `SES-DEBUG-011` | Run the [release rejection fixture](#release-rejection). A named development intervention succeeds with a trace only under its capability. The equivalent raw request in production fails without changing state or arming a later effect. |
 | `SES-CONVERGE-012` | GUI and CLI observing the same authorized projection converge to its snapshot at the latest revision after accepted edits, conflict recovery, reconnect, and redacted events; an unreadable change is represented as invalidated/unknown rather than fabricated. |
 | `SES-CATALOG-013` | Generated OpenRPC, CLI help, and client types match the exported operation catalog; CI detects an incompatible schema change without a version bump. |
@@ -349,7 +383,7 @@ protocol tests, not a promise that the current repository already passes them.
 | `SES-VERIFY-016` | Discovery exposes a versioned verification catalog with contract IDs, artifact schemas, capabilities, and the pinned engine/content revisions. |
 | `SES-ATOMIC-019` | Inject validation, derived-product preparation, and precommit event-publication failures in one target; no state, revision, published products or event changes are observable. For persisted targets inject process loss at each persistence boundary; recover either entirely old state/outcome or entirely committed state, revision, event and durable outcome; retry of the latter cannot duplicate. |
 | `SES-PREVIEW-020` | Change the project revision or content generation after preview and before export; a historical pinned export may proceed only with stale provenance labels, while a current-input export rejects with `stale_preview` and never silently refreshes or emits a mixed-generation artifact. |
-| `SES-CURSOR-021` | A mutation result contains stream generation and sequence. Resume from the retained cursor, inject duplicate deliveries and verify each subsequent transaction affects the projection once. Cursor expiry follows SES-RESUME-007. Restoring a checkpoint requires a new observation epoch and cursor. |
+| `SES-CURSOR-021` | A mutation result contains stream generation and sequence. Stall one preview subscriber while a fast peer receives edit, undo and redo. Require identical ordered transaction IDs and audit results even across [summarized previews](../../research/engine-protocol/delivery.md). Resume from the retained cursor, inject duplicate deliveries and verify each subsequent transaction affects the projection once. Cursor expiry follows SES-RESUME-007. Restoring a checkpoint requires a new observation epoch and cursor. |
 | `SES-REDACT-022` | A client lacking field permission receives a projection-tagged redaction, invalidates and resnapshots its authorized view, and never fabricates convergence from the redacted event. |
 
 ## Unresolved choices
@@ -370,9 +404,9 @@ protocol tests, not a promise that the current repository already passes them.
 4. **Merge granularity:** start with target-level optimistic conflicts; decide
    which field-level merge operations are safe after nested serialization and
    reference semantics are proven.
-5. **Undo persistence and authorization:** decide whether project undo survives
-   process restart, how long inverse data is retained, and whether a client can
-   undo transactions made by a departed client.
+5. **Undo persistence and authorization:** decide who can grant reversal rights,
+   whether they cover departed authors, how long inverses survive and
+   whether project undo survives process restart.
 6. **Remote exposure:** local endpoint possession plus the per-session
    capability/token is required even for local transport; any remote transport
    additionally needs authentication, authorization, encryption, and an
