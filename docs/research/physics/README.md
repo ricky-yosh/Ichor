@@ -10,6 +10,7 @@
 | Can a GPU or multiphysics system handle the workload end to end? | [Newton, Warp, and MuJoCo paths](multiphysics/gpu-solvers.md) · [Coupling and classical alternatives](multiphysics/coupling.md) |
 | What does the learned component actually predict? | [NeDO, tinyNeDO and experimental Newton integration](neural/nedo.md) · [NeRD and other methods](neural/other-methods.md) |
 | Which stage could change independently? | [Rigid constraints, character movement and a cosmetic cape](evaluation/stages.md) |
+| When might a character benefit from learned balance? | [Character Control options](locomotion/README.md) · [Matched slope and shove trials](locomotion/fixtures.md) |
 | How should 3D hair move from close-ups to crowds? | [Guide chains, rods and learned updates](hair/README.md) · [Motion and contact tests](hair/fixtures.md) |
 | What evidence would justify a choice? | [Independent review](evaluation/review.md) · [Standalone benchmark](evaluation/benchmark.md) · [Blood and agent tooling](evaluation/blood-and-tooling.md) |
 
