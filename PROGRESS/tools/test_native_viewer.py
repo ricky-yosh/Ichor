@@ -50,16 +50,32 @@ def synthetic_history():
 
 
 class NativeViewerTests(unittest.TestCase):
+    def test_blob_reader_has_no_runner_token_and_rejects_symlinks(self):
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            base, _, head = synthetic_history()
+            with patch.dict(os.environ, GITHUB_TOKEN="synthetic"), \
+                    patch.object(subprocess, "check_output", wraps=subprocess.check_output) as run:
+                renderer.preview.compare(base, head)
+                for call in run.call_args_list:
+                    self.assertNotIn("GITHUB_TOKEN", call.kwargs["env"])
+            path = Path("docs/architecture/extra.md")
+            path.symlink_to("service-contracts.md")
+            subprocess.run(["git", "add", str(path)], check=True)
+            tree = subprocess.check_output(["git", "write-tree"], text=True).strip()
+            with self.assertRaises(ValueError):
+                renderer.preview.snapshot(tree)
+
     def test_local_inputs_are_merge_base_and_head_not_base_tip_or_worktree(self):
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
             base, merge, head = synthetic_history()
-            doc = renderer.comparison(base, head, (1, 1, 1))
+            doc = renderer.comparison(base, head)
             for side, sha, rows in zip(("before", "after"), (merge, head), fixture()):
                 snap = doc[side]
                 self.assertEqual(snap["provenance"]["revision"]["commit"], sha)
                 self.assertEqual(snap["provenance"]["toolchain"]["projections"], renderer.VERSION)
                 self.assertEqual(snap["extraction"]["entities"], viewer.extraction(sha, rows)["extraction"]["entities"])
-            for args in [(base, head, (2, 1, 1)), (base, merge, (0, 0, 0)), ("main", head, None)]:
+            self.assertEqual(renderer.preview.compare(base, head)[-1], GROUPS)
+            for args in [(base, merge), ("main", head)]:
                 with self.subTest(args=args), self.assertRaises(ValueError):
                     renderer.comparison(*args)
             with patch.object(renderer.preview, "git", return_value=f"{base}\n{merge}\n".encode()), \
@@ -87,7 +103,7 @@ class NativeViewerTests(unittest.TestCase):
     def test_real_cli_synthetic_history_full_document_and_tampering(self):
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
             base, merge, head = synthetic_history()
-            doc = renderer.comparison(base, head, tuple(map(len, GROUPS)))
+            doc = renderer.comparison(base, head)
             html = renderer.render(doc)
             self.assertEqual(html, renderer.render(doc))
             self.assertNotEqual(native.approval(7, base, head, html), native.approval(8, base, head, html))

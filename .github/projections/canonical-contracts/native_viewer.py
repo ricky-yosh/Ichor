@@ -12,29 +12,14 @@ import preview
 from preview import check
 import viewer
 
-VERSION = "0.10.0"
+VERSION = viewer.VERSION
 BINARY = "58562e00e2127f7aae81c19183ca7df70cdc10d8fc790d417f1bcb47e324fb33"
 SHELL = "ab7b5842c6195de1b8c0f5e5622f0808364c0a681a4b8e6fa918814c5b3f23bd"
-COMPARATOR = "sha256:3a757034ef540d7529d4165be02353e6f441824db29157ae425151ca2fcd7eb6"
 MAX_HTML = 6 * 1024 * 1024  # Leave room for the API response in our bounded client.
 
 
-def comparison(base, head, counts=None):
-    """Review locally or corroborate the source run's counts on trusted main."""
-    check(preview.SHA.fullmatch(base) and preview.SHA.fullmatch(head))
-    [merge] = preview.git("merge-base", "--all", base, head).decode().splitlines()
-    left, right = preview.snapshot(merge), preview.snapshot(head)
-    groups = [sorted(right.keys() - left.keys()),
-              sorted(k for k in left.keys() & right.keys() if left[k] != right[k]),
-              sorted(left.keys() - right.keys())]
-    check(any(groups) and (counts is None or tuple(map(len, groups)) == counts))
-    # Reuse the public field, ID and owner policy on BOTH sides. No partial graphs.
-    document = viewer.expected(merge, head, left, right, groups)
-    for side in ("before", "after"):
-        document[side]["provenance"]["toolchain"]["projections"] = VERSION
-    document["comparator"]["digest"] = COMPARATOR
-    del document["notices"]  # v0.10.0 does not embed paths to the saved extractions.
-    return document
+def comparison(base, head):
+    return viewer.expected(*preview.compare(base, head))
 
 
 def summary(document, before, after):

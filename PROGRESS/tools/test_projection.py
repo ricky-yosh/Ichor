@@ -141,6 +141,16 @@ class ProjectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected canonical contract change"):
             summarize(doc)
 
+    def test_large_summary_is_bounded_without_promising_a_download(self):
+        changes = [dict(collection="entities", status="modified", id=f"CONTENT-{n:03d}")
+                   for n in range(1, 22)]
+        text = summarize(dict(format="projections.comparison", version=0,
+                              comparison=dict(changes=changes)))
+        self.assertIn("Modified: 21", text)
+        self.assertIn("CONTENT-020", text)
+        self.assertNotIn("CONTENT-021", text)
+        self.assertNotIn("artifact", text.lower())
+
 
 if __name__ == "__main__":
     unittest.main()
