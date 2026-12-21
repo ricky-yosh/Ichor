@@ -8,6 +8,7 @@ import sys
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 WORKFLOW = ".github/workflows/contract-projection.yml"
+PUBLISHER = ".github/workflows/contract-projection-comment.yml"
 MARKER = "<!-- ichor-canonical-contracts:v1 -->"
 BOT_ID = 41898282  # github-actions[bot]
 SHA = re.compile(r"[a-f0-9]{40}", re.ASCII)
@@ -20,6 +21,10 @@ REPORT = re.compile(
 
 class Skip(Exception):
     """The run could not be matched to a current report."""
+
+
+class Superseded(Skip):
+    """This attempt must not write even a ZIP-only comment."""
 
 
 def require(condition, reason):
@@ -127,7 +132,42 @@ def identify(api, event, *, for_pages=False):
     return result
 
 
-def publish(api, repo, event):
+def current_attempts(api, event):
+    """The native upload and the ZIP writer must independently reject stale jobs."""
+    run = event["workflow_run"]
+    head = run["head_sha"]
+    publisher, attempt = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
+    if not all(re.fullmatch("[1-9][0-9]{0,15}", v) and positive_id(int(v))
+               for v in (publisher, attempt)):
+        raise Superseded("Invalid publisher identifiers.")
+    current = api("GET", f"/actions/runs/{publisher}")
+    if not (current["id"] == int(publisher) and current["run_attempt"] == int(attempt)
+            and current["event"] == "workflow_run" and current["path"] == PUBLISHER
+            and current["status"] == "in_progress" and current["head_sha"] == os.environ["GITHUB_SHA"]
+            and current["repository"]["id"] == event["repository"]["id"]
+            and current["head_branch"] == event["repository"]["default_branch"]):
+        raise Superseded("Publisher attempt is no longer current.")
+    # A superseded run can still be successful and have the same head, even
+    # when the newer writer died between the artifact and comment requests.
+    listing = api("GET", "/actions/workflows/contract-projection.yml/runs"
+                         f"?event=pull_request&head_sha={head}&per_page=100")
+    runs = listing["workflow_runs"]
+    if not (len(runs) == listing["total_count"] <= 100
+            and all(r.get("head_sha") == head and r.get("head_branch")
+                    and positive_id((r.get("head_repository") or {}).get("id"))
+                    and positive_id(r.get("run_number")) for r in runs)):
+        raise Superseded("Incomplete source run listing.")
+    # Different PR branches (and forks) can point at the same commit.
+    same = [r for r in runs if r["head_branch"] == run["head_branch"]
+            and r["head_repository"]["id"] == run["head_repository"]["id"]]
+    latest = [(r["id"], r["run_number"], r["run_attempt"]) for r in same
+              if r["run_number"] >= run["run_number"]]
+    if latest != [(run["id"], run["run_number"], run["run_attempt"])]:
+        raise Superseded("Missing or superseded source run.")
+    return publisher, attempt
+
+
+def publish(api, repo, event, *, attach=None):
     number, artifact, counts = identify(api, event)
     run_id = event["workflow_run"]["id"]
     run = event["workflow_run"]
@@ -135,11 +175,21 @@ def publish(api, repo, event):
     # Production runs have a monotonic run_number, independent of reruns.
     if "run_number" in run:
         body += version(run["run_number"], run["run_attempt"])
-    return sticky(api, number, body, lambda: identify(api, event))
+
+    def recheck():
+        current, item, values = identify(api, event)
+        require((current, item["id"], values) == (number, artifact["id"], counts),
+                "Report identity changed.")
+        if "run_number" in run:
+            current_attempts(api, event)
+
+    prepared = (lambda: attach(number, artifact["id"], counts)) if attach else None
+    return sticky(api, number, body, recheck, attach=prepared)
 
 
 VERSION = re.compile(r"\n<!-- ichor-run:(\d+)/(\d+) -->")
 FOOTER = "\n\n<!-- ichor-pages -->\n"
+NATIVE = "\n\n<!-- ichor-native -->\n"
 
 
 def version(sequence, attempt):
@@ -152,7 +202,7 @@ def rank(body):
     return tuple(map(int, match.groups())) if match else (0, 0)
 
 
-def sticky(api, number, body, recheck=None):
+def sticky(api, number, body, recheck=None, *, attach=None):
     issue_path = f"/issues/{number}/comments"
     owned = []
     for page in range(1, 11):
@@ -176,13 +226,37 @@ def sticky(api, number, body, recheck=None):
         require(positive_id(comment["id"]), "Invalid bot comment ID.")
         old = comment["body"]
         if recheck:
-            if rank(old) >= rank(body) and rank(old) != (0, 0):
+            # A retry can upgrade its ZIP-only result. Check order *before*
+            # writing the native artifact, including on a same-head rerun.
+            upgrade = attach is not None and NATIVE not in old
+            if rank(old) != (0, 0) and (rank(old) > rank(body)
+                                       or (rank(old) == rank(body) and not upgrade)):
                 return "Already current."
             if FOOTER in old:
                 body += FOOTER + old.split(FOOTER, 1)[1]
         elif rank(old) > rank(body):
             # Preserve a newer artifact-only result when refreshing an older page.
             body = old.split(FOOTER, 1)[0] + FOOTER + body.split(FOOTER, 1)[1]
+        elif rank(old) == rank(body) and NATIVE in old:
+            # Pages may refresh the ZIP expiry and its own footer for this run.
+            link = old.split(NATIVE, 1)[1].split(FOOTER, 1)[0]
+            body = body.replace(FOOTER, NATIVE + link + FOOTER, 1)
+
+    if attach:
+        link = attach()
+        recheck()
+        if link:
+            summary, separator, footer = body.partition(FOOTER)
+            body = summary + NATIVE + link + separator + footer
+    if FOOTER in body:
+        # Keep the existing Pages destination distinct while a native link is present.
+        summary, footer = body.split(FOOTER, 1)
+        if NATIVE in summary:
+            footer = footer.replace("[Open interactive report](", "[Pages fallback](", 1)
+        else:
+            footer = footer.replace("[Pages fallback](", "[Open interactive report](", 1)
+        body = summary + FOOTER + footer
+    if owned:
         if comment["body"] == body:
             return "Already current."
         api("PATCH", f"/issues/comments/{comment['id']}", {"body": body})
@@ -199,6 +273,7 @@ def main():
         event = json.load(file)
     require(event["repository"]["full_name"] == repo, "Repository mismatch.")
 
+    require(positive_id(event["workflow_run"].get("run_number")), "Missing source order.")
     print(publish(client(repo), repo, event))
 
 
@@ -218,7 +293,8 @@ def client(repo):
             headers={
                 "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
                 "Accept": "application/vnd.github+json",
-                "X-GitHub-Api-Version": "2022-11-28",
+                "X-GitHub-Api-Version": ("2026-03-10" if path.startswith("/pulls/") and
+                                         "/artifacts/" in path else "2022-11-28"),
                 "Content-Type": "application/json",
             },
         )

@@ -11,6 +11,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from projection_scope import PENDING, SOUND_OWNER, reviewed_scope
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / ".github/projections/canonical-contracts"))
 import viewer
@@ -85,8 +88,21 @@ class ViewerTests(unittest.TestCase):
 
     def test_owner_allowlist_covers_registry(self):
         registry = json.loads((ROOT / "PROGRESS/capabilities.json").read_text(encoding="utf-8"))
+        present = (ROOT / SOUND_OWNER).is_file()
+        reviewed_scope(registry["capabilities"], sound_present=present)
         owners = {r["contract_source"] for r in registry["capabilities"] if r["kind"] == "contracted"}
-        self.assertEqual(viewer.OWNERS, owners)
+        self.assertEqual(viewer.OWNERS | ({SOUND_OWNER} if present else set()), owners)
+        self.assertNotIn(SOUND_OWNER, viewer.OWNERS)
+        # Check both gates independently, including removed and unchanged data.
+        approved = "docs/architecture/service-contracts.md"
+        for key, owner in ([("QUAL-09", SOUND_OWNER)] +
+                           [(key, owner) for key in PENDING for owner in (SOUND_OWNER, approved)]):
+            for sides in [(0,), (1,), (0, 1)]:
+                snapshots = fixture()
+                for side in sides:
+                    snapshots[side][key] = [(owner, f"| {key} | Synthetic pending row |")]
+                with self.subTest(key=key, owner=owner, sides=sides), self.assertRaises(ValueError):
+                    viewer.expected(MERGE, HEAD, *snapshots, GROUPS)
 
     def test_wrong_binary_never_runs(self):
         with tempfile.TemporaryDirectory() as tmp:

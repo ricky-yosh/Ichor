@@ -1,7 +1,12 @@
-# Checking a Projections viewer upgrade
+# Checking a Pages or ZIP viewer upgrade
 
 [Public inventory and operator checklist](projections-pages.md) ·
 [Upstream v0.5.0](https://github.com/githubnext/projections/releases/tag/v0.5.0)
+
+The [native artifact checks](projections-native-checks.md) have a separate
+pin and sandbox test. Set both binary paths for the full test suite.
+Passing the [registry checks](projections-pages.md#what-becomes-public)
+does not authorize publication of pending definitions.
 
 ## Offline smoke test
 
