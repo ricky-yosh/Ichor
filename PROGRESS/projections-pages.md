@@ -16,6 +16,12 @@ an older page, identified by its report head.
 
 ## What becomes public
 
+The [coverage check](tools/projection_scope.py) accounts separately for
+the six proposed sound-design contracts `SOUND-001` through `SOUND-006`
+when present. Passing it confirms the exact registry mapping and continued
+exclusion. Any such row on either side blocks the entire viewer pending a
+separate disclosure review. Neither its ID family nor its owner is approved.
+
 Assume anyone can enumerate, cache or copy pages. The root is a fixed
 message. Each full HTML file contains the pinned scripts and a compressed
 [comparison](../.github/projections/canonical-contracts/viewer.py).
