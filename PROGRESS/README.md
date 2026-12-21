@@ -77,7 +77,7 @@ validator. The renderer also compares the dependency rows in `gates.json`
 with the [subsystem map](../docs/architecture/dependencies.md). Update
 the map first and refresh those rows from it before rendering. These
 checks supply no runtime evidence. For the separate Projections suite,
-check the [sound disclosure boundary for your revision](projections-viewer-checks.md#offline-smoke-test).
+check [which report workflow applies to your revision](coverage.md#report-scope-by-revision).
 
 ## Inspect canonical contract changes in pull requests
 

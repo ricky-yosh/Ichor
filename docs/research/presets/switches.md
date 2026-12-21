@@ -29,11 +29,14 @@ can match the unchanged recipe.
   run. In native runs require a usable shortcut by 360. Check every
   [visible opening](../surfaces/openings.md).
 
-- **Character Control, if under test.** Repeat a switch mid-recovery
-  for each [trial configuration](../physics/locomotion/checks.md).
-  Compare with the same controller held at one visual tier. Fail on a
-  change of controller, model, fallback, drive cadence, authoritative pose
-  or contact outcome. Include two different controllers in one world.
+- **Character Control, if under test.** For each [trial arm](../physics/locomotion/checks.md),
+  pin each actor's controller assignment. Include two different controllers
+  in one world. Replay the same M5 inputs under each preset, after the
+  [workspace restart and one-off Final](../../architecture/presentation/presets/inspection.md#workspace-restart-and-one-off-final)
+  and through a switch mid-recovery. Compare each actor with its own
+  M5 trace at matching ticks. Fail if a visual choice changes its action
+  source, controller, model, fallback, drive cadence, authoritative pose
+  or contact outcome.
 
 ## Try to break publication
 

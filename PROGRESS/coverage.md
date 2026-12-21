@@ -54,3 +54,18 @@ profile/fixture manifest, not a subjective progress percentage.
 
 Reproduce the audit inventory using `python PROGRESS/tools/render.py --check`.
 This checks documentation routing and consistency only, not engine behavior.
+
+## Report scope by revision
+
+GitHub [`main` at 4c20df7](https://github.com/ricky-yosh/Ichor/blob/4c20df77c97a1765562fbc8f4e762fb2c7fbf36f/PROGRESS/projections-native.md)
+uses native PR Artifacts only. The six [sound checks](sound-design.md)
+count in the ordinary comparison. If either snapshot contains even one,
+the [pending disclosure scope](https://github.com/ricky-yosh/Ichor/blob/4c20df77c97a1765562fbc8f4e762fb2c7fbf36f/PROGRESS/tools/projection_scope.py)
+blocks the entire interactive report.
+
+The older Pages and ZIP instructions apply only to checkouts with those
+workflows. With the sound rows present at `58969e7`, the original tests
+`test_projection_matches_registry_and_preview_allowlist` and
+`test_owner_allowlist_covers_registry` failed. The legacy lists exclude both
+the `SOUND` family and its owner. Keep publication blocked. Adding the
+definitions would require disclosure review and a separate publisher change.

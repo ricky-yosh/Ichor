@@ -36,10 +36,12 @@ Dependency edges are specified in gates.json (probe and approval gates are exter
   two headless clients (`SES-CURSOR-021`, `SES-UNDO-009`, `SES-REDO-010`). M6 adds
   [live editor recovery](../docs/architecture/tooling/canvas-contract-map.md#character-comparison-fixture)
   without disturbing layout, drafts, focus, selection or camera.
-  `GAP-SESSION-PREVIEW` is optional. Only [dense transform previews](../docs/research/engine-protocol/transforms/retest.md)
-  enter a typed CBOR comparison at M6, with device cost at M7. The
-  [JSON-RPC path](../docs/architecture/tooling/session-design.md#control-and-preview-data)
-  stands on its own.
+  `GAP-SESSION-PREVIEW` is an uncontracted research candidate.
+  Use M3 CLI, M5 simulation and M6 editor traces to [look for a limit](../docs/research/engine-protocol/transforms/retest.md).
+  If tuned JSON still limits a required dense transform preview, register
+  a matched typed CBOR trial at M6 and measure target cost at M7.
+  Keep [commands on JSON-RPC](../docs/architecture/tooling/session-design.md#control-and-preview-data)
+  regardless of the result.
 - **Presentation.** Reuse earlier Blood results only for matching
   mechanisms and profiles. A serial headless run cannot qualify GUI
   synchronization, native handle ownership or panel unload. Check the

@@ -25,7 +25,8 @@ and activation choices open. All checks below remain unverified.
   Compare the active plan in both clients, then test
   [overload and concealment](../docs/research/presets/warnings.md) and
   [all switch directions](../docs/research/presets/switches.md), including
-  controller continuity where applicable. Apply
+  [controller continuity across restart and recovery](../docs/research/presets/switches.md#exercise-the-boundary)
+  for profiles in the locomotion trial. Apply
   [surface checks](surfaces.md#checks-before-presets), `CAP-E2E-RUN-006`,
   `CAP-RENDER-SHADER-001`, `CAP-RENDER-CAPTURE-001` and
   `CAP-VER-VIS-001` and `CAP-VER-VIS-002` for provenance and diffs. Separate history resets

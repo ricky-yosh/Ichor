@@ -5,14 +5,6 @@ and [pilot](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/14)
 informed this design. Ichor has [offline checks](projections-viewer-checks.md)
 only. Merging this workflow never sets either opt-in or enables Pages.
 
-**Registry blocker.** The [six sound checks](../docs/architecture/tooling/sound-design/checks.md)
-are in the matrix. The public [ID list](../.github/projections/canonical-contracts/preview.py)
-excludes `SOUND` and the [viewer](../.github/projections/canonical-contracts/viewer.py)
-excludes their owner path. Keep publication blocked pending disclosure review
-of the full definitions and a separate publisher change. Require both
-[registry](tools/test_projection.py) and [owner](tools/test_viewer.py)
-checks to pass before a pilot.
-
 After a successful deployment the [sticky comment](README.md#inspect-canonical-contract-changes-in-pull-requests)
 links **Open interactive report** to
 `https://ricky-yosh.github.io/Ichor/projections/pr-<number>/`. **Changes**

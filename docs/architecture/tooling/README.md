@@ -1,16 +1,19 @@
 # Authoring and debugging a shared engine session
 
-**Agreed direction.** The backend owns session state. The CLI offers the full development workflow headlessly, the GUI presents that state visually, and a separate development-only debug CLI exposes explicit diagnostic overrides. Performance-critical engine calls stay inside the runtime. [Engine control decision](../../decisions-made/engine-control.md)
+**Agreed direction.** The Blood backend owns session state. Use the
+[regular CLI](agent-interface.md) for headless development and the separate
+development-only [Debug CLI](agent-debug.md) for privileged controls.
+The editor joins the same session later. Performance-critical calls stay
+inside the runtime. [Engine control decision](../../decisions-made/engine-control.md)
 
 | Workflow | Proposed observable result |
 | --- | --- |
 | Create | Create a project, register a game system, import a scene, and place an object. Return IDs, build diagnostics, and changed files. |
 | Inspect and edit | Query selected fields, commit, inspect, undo and redo through the backend. Check [live feedback](canvas-events.md#showing-an-accepted-edit) in the editor later. |
 | Test | Start an isolated session, supply input, advance controlled time, and assert on state or captured output. Return failures as data. |
-| Debug | Pause at a tick, dump selected state, apply a named override, step, and compare observations. Include the override in the session trace. |
+| Debug CLI | Pause at a tick, inspect authorized state, apply a named override, step, and compare observations. Include the override in the session trace. |
 
-Start with [regular CLI and Debug CLI](agent-interface.md) on the Blood
-backend. Check [session transactions](session-design.md) and [replay](verification-design.md)
+Check [session transactions](session-design.md) and [replay](verification-design.md)
 headlessly. The [reactive canvas](reactive-canvas.md) adds a client at
 [M6](../../../PROGRESS/milestones.md#dependency-dag).
 
