@@ -53,15 +53,12 @@ The documentation-only renderer does not execute engine tests. The second comman
 
 ## Inspect canonical contract changes in pull requests
 
-[Native PR Artifacts](projections-native.md) and [Pages](projections-pages.md)
-are separate, off pending Ichor approval. After native qualification the
-same sticky comment can link a reviewed head's interactive **Changes / Everything**
-viewer. **Files changed** opens the current PR diff. Keep the 14-day ZIP.
-All three formats include both complete snapshots.
+The read-only [comparison](../.github/workflows/contract-projection.yml)
+compares the PR merge base to its head with the base revision's definition
+and pinned Projections v0.5.0. Its Actions summary gives counts and up to
+20 IDs per change type. No report is uploaded by this job.
 
-The **Ichor contract projection** compares the PR merge base to its head.
-The summary gives counts and up to 20 IDs per change type. The
-[shared parser](tools/contract_definitions.py) reads Markdown under
+The [shared parser](tools/contract_definitions.py) reads Markdown under
 `docs/architecture/` recursively. It recognizes ID-leading table rows and
 bullets (including indented continuations), plus the service table's
 second-column IDs. The six listed indexes and `B-*` probes are excluded.
@@ -70,45 +67,11 @@ can count as a modification. The parser includes links in a definition
 but does not follow them. It ignores surrounding prose, registry routing
 and engine results.
 
-The `ichor-canonical-contracts` artifact includes self-contained
-`canonical-contracts.html` and the comparison in `canonical-contracts.json`.
-Both contain PR-supplied text, including unchanged entries. Treat the ZIP
-as untrusted input. Inspect JSON as data. Open only locally rebuilt or
-otherwise trusted HTML in a browser.
+For an eligible same-repository PR to `main`, one bot comment shows the
+current comparison status, counts when available, **Files changed** and
+the Actions run. **Open interactive report** appears only after approval
+and confirmation of the exact head under [PR Artifacts](projections-native.md).
+Merging this workflow authorizes no report.
 
-CI runs the Projections 0.5.0 CLI with the **base branch revision's** definition
-for both snapshots, a read-only token and no persisted credentials. It reads
-Markdown from the compared revisions. The PR job itself is untrusted.
-The [Pages publisher](projections-pages.md) uses its own trusted main
-revision and never consumes the artifact contents.
-
-A separate default-branch workflow creates or updates one GitHub Actions bot
-comment for eligible same-repository PRs against the default branch. It shows
-counts and links to the diff, Actions run and artifact. The publisher checks the
-current PR head and reads the PR number, attempt and bounded counts from
-the artifact name. These inline counts alone do not authorize a page. It
-skips ambiguous runs and leaves the previous comment in place if a current
-report is unavailable. Artifacts expire after 14 days. Without a Pages
-refresh, a sticky comment can outlive the ZIP. The Actions run link remains.
-Simulate the publisher locally with in-memory GitHub responses.
-
-```sh
-python3 -B -m unittest -v PROGRESS/tools/test_projection_comment.py
-```
-
-To try the local historical control with [Projections 0.5.0](https://github.com/githubnext/projections/releases/tag/v0.5.0)
-installed, run the following from a checkout containing the reviewed projection
-definition. The `--trust` flag permits that local extractor to run; inspect the
-definition and its source before using it.
-
-```sh
-output="$(mktemp -d)"
-projections compare 215bc6e4a72f9cfc54c3cb701f9b28e0a725408e..8d18e89130371e911f9b38a96a3c59a4c6b91d4b \
-  -p canonical-contracts --definition-revision working-tree --trust \
-  --html "$output/canonical-contracts.html" --json \
-  > "$output/canonical-contracts.json"
-python3 -B .github/projections/canonical-contracts/summary.py "$output/canonical-contracts.json"
-```
-
-This compares the mainline before and after PR #6 landed. It should report only
-`SVC-UI-001` modified, with no definitions added or removed.
+[Disclosure policy](projections-native.md#what-leaves-the-runner) ·
+[Offline checks and rollout](projections-native-checks.md)
