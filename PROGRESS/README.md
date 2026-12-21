@@ -53,10 +53,11 @@ The documentation-only renderer does not execute engine tests. The second comman
 
 ## Inspect canonical contract changes in pull requests
 
-[Interactive Pages previews](projections-pages.md) are off pending Ichor
-approval. The ZIP and proposed full viewer each contain both snapshots.
-**Files changed** opens the current PR diff, which may be ahead of the
-last published report head.
+[Native PR Artifacts](projections-native.md) and [Pages](projections-pages.md)
+are separate, off pending Ichor approval. After native qualification the
+same sticky comment can link a reviewed head's interactive **Changes / Everything**
+viewer. **Files changed** opens the current PR diff. Keep the 14-day ZIP.
+All three formats include both complete snapshots.
 
 The **Ichor contract projection** compares the PR merge base to its head.
 The summary gives counts and up to 20 IDs per change type. The
