@@ -25,6 +25,10 @@ Dependency edges are specified in gates.json (probe and approval gates are exter
 
 ## Cross-stage checks
 
+- **Source and simulation.** [E2E-CODE-001/002](../docs/architecture/runtime/code-workflow.md#residual-end-to-end-contracts)
+  start headlessly at M4. Check game code invocation at M5 and repeat
+  source and catalog checks in the editor at M6. [E2E-RUN-002/004](../docs/architecture/simulation/integration-workflow.md#missing-end-to-end-checks)
+  separate pose and event evidence from rendered frames and device audio.
 - **Shared control.** M3 checks ordered edits with two headless clients
   (`SES-CURSOR-021`, `SES-UNDO-009`, `SES-REDO-010`). M6 adds
   [live editor recovery](../docs/architecture/tooling/canvas-contract-map.md#character-comparison-fixture)

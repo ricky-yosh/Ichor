@@ -69,15 +69,20 @@ or ABI before Blood qualification.
 
 ## Residual end-to-end contracts
 
-These are the only new IDs on this page. They are integration traces, not
-replacement tests for the 205 audited baseline checks. Every trace must record the
-fixture manifest, source/product hashes, toolchain and target profile, job and
-transaction IDs, and pass/fail/incomplete/unsupported status.
+Run the M4 source and catalog checks through the regular CLI and a second
+authorized JSON-RPC client with the editor absent. At M6 repeat both checks
+with the CLI and real editor under [SES-CONVERGE-012](../tooling/session-design.md#testable-contract-ids).
+Compare the same authorized revisions, hashes and catalog digest after
+reopening. A headless result leaves editor parity unverified.
+
+Record the fixture manifest, source/product hashes, toolchain and target
+profile, job and transaction IDs and [outcome](../../../PROGRESS/evidence.md#what-a-status-means)
+for each run.
 
 | ID | Missing observable check | Success criteria and reused owners |
 | --- | --- | --- |
-| `E2E-CODE-001` | Bootstrap and source adoption | Create a project from a template, reconcile a changed source tree, and reopen it in CLI and GUI with the same project/source revision and hashes. Retry after lost acknowledgement is idempotent; a conflicting external edit is explicit and never silently adopted. Reuse `AG-JOB-001`, `SES-CONFLICT-005`, `SES-RETRY-006`, and `AG-EDIT-001`. |
-| `E2E-CODE-002` | Compile-to-catalog publication | Compile a valid and invalid module from a pinned source snapshot. Invalid code returns bounded, source-mapped diagnostics and leaves the prior catalog/build unchanged; valid code atomically publishes descriptors discoverable by both clients. Reuse `SES-CATALOG-013`, `SVC-SCRIPT-001`, `EXE-PLUGIN-001–003`, and `AG-JOB-002`. |
+| `E2E-CODE-001` | Bootstrap and source adoption | Create a project from a template, reconcile a changed source tree and reopen it in both [clients for this stage](#residual-end-to-end-contracts). Require identical project and source revisions and hashes. Retry after a lost acknowledgement is idempotent. A conflicting external edit is explicit and never silently adopted. Reuse `AG-JOB-001`, `SES-CONFLICT-005`, `SES-RETRY-006` and `AG-EDIT-001`. |
+| `E2E-CODE-002` | Compile-to-catalog publication | Compile valid and invalid modules from pinned source snapshots. Invalid code returns bounded, source-mapped diagnostics and leaves the prior catalog and build unchanged. A valid compatible build atomically publishes descriptors discoverable by both [clients for this stage](#residual-end-to-end-contracts). Reuse `SES-CATALOG-013`, `EXE-PLUGIN-001–003` and `AG-JOB-002`. Check scheduled invocation separately at M5 with `SVC-SCRIPT-001`. |
 | `E2E-CODE-003` | Code hot reload | First prove restart-and-load from a newly compiled active catalog. Only a profile qualified by B-02/B-04/B-06 may run the optional safe-point state-preserving path. Inject compile, dependency, state-transfer, mid-reload, and lost-ack failures: candidate-only failures leave the active catalog and old module running; a post-commit lost ack is reconciled to the successful job and never rolled back. Release build rejects the operation. Reuse `EXE-PLUGIN-001–004`, `EXE-BARRIER-001`, `SES-DEBUG-011/015`, and `QUAL-06` for teardown only; reload compatibility and swap are this E2E check’s oracle. |
 | `E2E-CODE-004` | Source-level debug continuity | Compile with symbols, bind a breakpoint to a source location, pause/step, and inspect authorized stack/locals; repeat with missing, stale, and optimized symbols. Exact build/source digest is required, and all debug actions appear in the trace without changing ordinary replay evidence. Reuse `SES-DEBUG-011/015`, `VER-REPLAY-001–005`, `VER-ART-001–002`, and `AG-DEBUG-001`. |
 | `E2E-CODE-005` | Code-to-distribution closure | Export a runnable development and release package from one pinned source/content/toolchain tuple. Check [release closure](../delivery/distribution.md#release-closure). Verify generated metadata and required code dependencies are manifest-listed, source is not required at runtime, symbols/maps are separately retrievable, and a failed or stale export preserves last-good. Reuse `EXPORT-001–006`, `QUAL-01/04/08/09`, and `CONTENT-006–008`. |

@@ -13,7 +13,11 @@ The engine service remains authoritative. A headless runner is a client of the s
 - capture null-render, offscreen-render, and (where supported) audio summaries without requiring a window;
 - emit machine-readable results, artifacts, and first-divergence diagnostics.
 
-Headless means “no GUI,” not necessarily “no renderer.” A simulation-only run may use a null renderer; visual regression needs the same render path or a declared offscreen path. Renderer, audio mixer, physics solver, and other hot loops stay inside the runtime. Tools request bounded captures and diagnostics rather than issuing per-body or per-draw calls.
+Headless runs need no GUI. Declare a [presentation mode](../presentation/rendering.md#presentation-modes).
+Simulation can run with no renderer or with graph validation alone.
+Visual regression needs a qualified rendering path. The runtime runs
+drawing, mixing and physics locally. Tools request bounded captures and
+diagnostics.
 
 The approved physics boundary is unchanged: Ichor owns world/body handles, units, command timing, query results, errors, capability negotiation, and event semantics; a backend owns hot simulation data and solving. Contact order, resting poses, and tuning may vary within the declared contract. Exact replay requires pinning the backend and version unless a stronger guarantee has been measured.
 
@@ -145,7 +149,7 @@ These IDs are intended to become discoverable operations and conformance tests. 
 | `VER-VIS-001` | A capture records tick/frame, camera, viewport, color space, asset/shader generations, temporal-history policy and comparison policy. For [preset trials](../presentation/presets/inspection.md) bind requested and effective settings, target recipe when applicable and active plan revision. A requested but inactive Final cannot count as a Final capture. |
 | `VER-VIS-002` | A visual mismatch identifies first differing frame and diff artifact; baseline replacement requires a manifest/reason update. |
 | `VER-VIS-003` | Exact, thresholded, and semantic/region comparisons are distinct result classes and do not collapse into one pass/fail score. |
-| `VER-ART-001` | A result bundle contains manifest, command/replay log, per-tick JSONL/CSV, summary, errors, hashes, and capture references. |
+| `VER-ART-001` | A result bundle contains the manifest, command/replay log, per-tick JSONL/CSV, summary, errors and hashes. Record capture references for capture profiles. An explicitly excluded capture is `not_applicable`. A missing required capture leaves the claim `incomplete`. |
 | `VER-ART-002` | A result can be reproduced from retained or content-addressably retrievable exact inputs verified against recorded hashes and declared source/backend/build revisions; delete a required input and assert incomplete/failure, never substitution or success. |
 
 ## Evidence and tradeoffs

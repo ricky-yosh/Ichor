@@ -35,17 +35,16 @@ time-step policy, comparison tolerances, event-order policy, and required
 capabilities. Results record the profile and backend/version.
 
 For the [agreed portability test](../../decisions-made/physics-backends.md),
-run capability negotiation for each adapter named in the fixture profile.
-For each supported dimension load the same scene in a fresh world and run
-the filter, handle and contact checks. Record unmet requirements under
-PHYS-CAP-001 without silently dropping an adapter from the comparison.
-Use [EXE-BACKEND-001–004](../runtime/execution-design.md#contract-index)
-for configuration, fallback and versioned extensions. A single adapter
-result cannot establish [portability](../delivery/qualification-design.md#future-contract-tests).
+pin the portable game source digest and scene for each dimension. Change
+adapter configuration, rebuild or restart and load a fresh world. Run the
+same filter, handle and contact checks. A required game code edit fails
+the portability claim for that profile. Keep [versioned extensions](../runtime/execution-design.md#contract-index)
+explicit. Report every adapter, including unmet requirements. One adapter
+cannot establish [portability](../delivery/qualification-design.md#future-contract-tests).
 
 | ID | Contract | Minimum assertion |
 | --- | --- | --- |
-| `PHYS-CAP-001` | Capability negotiation | A required capability or fixture-profile field that the selected adapter cannot satisfy fails before tick 0 with the capability, profile, and backend named; optional fallbacks are explicit. |
+| `PHYS-CAP-001` | Capability negotiation | Reject an unmet required capability or fixture field before tick 0. Name the requirement, profile and adapter in the CLI at M5 and compare the same diagnostic in the editor at M6. Allow only project-declared optional fallbacks. For a portability claim repeat the [adapter comparison](#fixture-profile-contracts) under `QUAL-03`. |
 | `PHYS-OBS-001` | Observation and filtering | Put two separated bodies on one ray, excluding only the nearer body by layer. Require the farther body's Ichor handle, then include both and require the nearer one for the closest hit. Record the published tick and phase. A safe-point change cannot affect an earlier query. Contact and sensor events identify their visibility tick. |
 | `PHYS-HANDLE-001` | Handle lifetime | A destroyed or world-mismatched body handle is rejected with a typed error and cannot alias a later body. |
 | `PHYS-EVENT-001` | Contact event semantics | Given a fixture profile's contact ordering and tolerance policy, each adapter matches the fixture’s predeclared begin/stay/end oracle (for invariant cases); trajectory-dependent membership is compared only under the declared profile/tolerance, not assumed identical across solvers; unspecified ordering is reported as unordered rather than compared accidentally. |

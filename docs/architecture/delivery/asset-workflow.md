@@ -54,8 +54,8 @@ within those paths, not reasons to add another end-to-end ID.
 
 ## Added end-to-end assertions
 
-These are orchestration tests, not new semantic owners. They reuse the IDs in
-the table above and must fail if any required prerequisite is incomplete.
+These tests exercise the owners in the table above. Record a separate
+[result for each fixture and profile](../../../PROGRESS/evidence.md#what-a-status-means).
 
 - `E2E-ASSET-001` — From a fixture project containing a renamed asset, a
   transitive dependency, and a typed scene reference: discover and import in a
@@ -91,10 +91,10 @@ digest. Adoption copies the exact bytes or immutable content reference into the
 project snapshot and records the user/action/revision; later regeneration cannot
 silently mutate the adopted source.
 
-Success for either assertion is a structured pass only when every required
-profile, capability, fixture input, and threshold is available. Missing Blood,
-codec, device, or package capability is `incomplete` (or profile-declared
-`unsupported`), never a pass.
+Missing Blood, device evidence, inputs or thresholds leave the claim
+`incomplete`. An observed breach of a required assertion is a `fail`.
+An [unsupported capability](../../../PROGRESS/evidence.md#optional-and-unsupported-capability)
+cannot qualify a profile that requires it.
 
 ## Primary evidence checked
 
@@ -186,8 +186,9 @@ evidence:
 | `B-07` | Can filesystem, clocks, target package paths, and optional device absence be represented? | Headless profile imports/cooks/loads with no window/GPU/audio; dropped watcher events converge after rescan. Block target-specific package claims. |
 | `B-08` | Are hashing, ordering, numeric behavior, and timing reproducible enough for deterministic products and measured variants? | Two clean runs from the same immutable tuple match normalized product/manifest bytes and diagnostics, or differences are named and the claim is scoped. Block `CONTENT-006/022`, `EXPORT-003`, `QUAL-08` on unexplained differences. |
 
-The first Blood run should execute only `E2E-ASSET-001` on one explicitly named
-headless profile. `E2E-ASSET-002` follows once B-02/B-04/B-06 and the export
+Start the [M4 asset trials](../../../PROGRESS/milestones.md#dependency-dag)
+with `E2E-ASSET-001` on one named headless profile.
+`E2E-ASSET-002` follows once B-02/B-04/B-06 and the export
 staging/commit mechanism are evidenced. Neither experiment qualifies other
 targets or adapters; each result is tied to Blood/toolchain, importer/codec,
 target profile, fixture, and artifact revisions.

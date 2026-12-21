@@ -57,7 +57,7 @@ Havok's standalone SDK is not publicly downloadable for an equivalent open bench
 
 ## Open questions
 
-1. Does Ichor want native 2D simulation as a first-class path, and should 2D backend parity with 3D mean equivalent authoring concepts or simply dimension-appropriate features?
+1. For [native 2D and 3D](../../../architecture/simulation/physics.md#capability-map), which authoring concepts should match and which [collision rules](../evaluation/stages.md#rigid-gameplay) need separate tests?
 2. What determinism contract is required: development replay, same-platform rollback, or cross-platform lockstep?
 3. What are the target CPUs/OSes and licensing constraints for distribution? Apple Silicon should be explicit in the matrix.
 4. What integration boundary can Blood expose for C/C++ libraries, callbacks, memory ownership, and build targets? Defer the binding choice until Blood's capabilities are released and verified.
