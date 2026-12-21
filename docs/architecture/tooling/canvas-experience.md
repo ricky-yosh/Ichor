@@ -17,9 +17,11 @@ panels. A project becomes legible through a few progressively revealed lenses:
 | **Split Lens** | Canvas plus persistent outline/inspector columns, each collapsible | Discoverable for scene editing and inspection; efficient for expert comparison | More chrome competes with the work; narrow screens need responsive collapse |
 | **Orbit/Timeline** | Canvas is the hub; a bottom timeline and radial context actions open for simulation/debug | Makes time, selection, and jobs visible without modal dialogs | Radial actions can be hard to learn and keyboard users may prefer linear lists |
 
-The recommendation is Quiet Canvas as the default **layout preset**, independent of the open Follow default and quiet mode. Split Lens is a saved workspace preset
-and Orbit/Timeline as a simulation preset. Presets change presentation only;
-they never change operation permissions or backend state.
+These are proposed **panel layouts**. Quiet Canvas is the suggested
+starting layout. Split Lens and Orbit/Timeline arrange panels for editing
+and debugging. Switching layouts preserves Follow, access rights and the
+[workspace graphics preset](../presentation/presets/inspection.md#workspace-selection)
+selection. Follow's initial setting remains open.
 
 ### Blank-canvas states
 
@@ -205,7 +207,7 @@ Reuse semantic focus and input observation techniques from
 [player UI](../presentation/ui.md) and the agent UX harness. Measure editor
 tasks under the GUI contracts independently of gameplay actions. Each study records build,
 catalog, project/content revisions, input method, accessibility settings,
-viewport, preset, and task fixture. Report median/p90/p95, success,
+viewport, panel layout, graphics settings and task fixture. Report median/p90/p95, success,
 unsupported/incomplete, and recovery separately; do not collapse them into a
 single “ease” score.
 
@@ -218,7 +220,7 @@ single “ease” score.
 | `GUI-UX-005` | Keyboard-only and screen-reader semantic flows complete open → select → inspect → review → cancel in at least 29 of 30 runs with no focus trap; every canvas-only action has a semantic equivalent. |
 | `GUI-UX-006` | Reduced-distraction mode removes declared nonessential surfaces and motion while preserving 100% of required focus, revision, error, progress, and confirmation signals in an accessibility snapshot. |
 | `GUI-UX-007` | Copy onboarding/brief emits exactly the previewed text and explicitly selected context, no secrets or hidden transcript; zero automatic process launches, connection changes or engine mutations in fixture runs. Agent transactions are separately authenticated and reflected without a GUI gate. |
-| `GUI-UX-008` | Quiet Canvas, Split Lens, and Orbit/Timeline render the same committed revisions, transactions, job states, and artifact freshness for the same fixture; preset changes never create divergent authority. |
+| `GUI-UX-008` | Quiet Canvas, Split Lens and Orbit/Timeline show the same committed revisions, transactions, job states and artifact freshness. Run the [layout and graphics isolation check](../presentation/presets/inspection.md#layout-and-graphics-isolation) with the same personal profile. |
 
 ### Open decisions
 

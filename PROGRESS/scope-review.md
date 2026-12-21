@@ -15,7 +15,7 @@ before changing [routing](README.md#one-source-of-truth-per-concern).
 
 | Registry reference | Small comparison to consider |
 | --- | --- |
-| GAP-SESSION-PREVIEW | Only for dense transient transform previews, compare [typed CBOR and batched JSON](../docs/research/engine-protocol/transforms/retest.md). Stall a viewer during edits and undo/redo. Require exact [history and recovery](../docs/research/engine-protocol/conformance.md), readable inspection and real viewer gains. |
+| GAP-SESSION-PREVIEW | If tuned JSON misses a [required budget](../docs/research/engine-protocol/README.md#when-to-enable-a-binary-stream) for dense transient transform previews, compare [typed CBOR and batched JSON](../docs/research/engine-protocol/transforms/retest.md). Stall a viewer during edits and undo/redo. Require exact [history and recovery](../docs/research/engine-protocol/conformance.md), readable inspection and real viewer gains. |
 | GAP-AGENT-SURFACE | With a plugin present, absent and unauthorized, compare [discovery and reads](../docs/architecture/tooling/agent-discovery.md) for a camera, frame and pose. Check omissions, stale references and typed rejection. Discovery alone cannot prove the renderer or animation ran. |
 | GAP-SCRIPT-MODULE | Load a [game module](../docs/architecture/runtime/code-workflow.md) against matching and incompatible dependency versions. Compare activated catalogs and unchanged last-good state after rejection. |
 | GAP-SCRIPT-MOD | If untrusted extensions are in scope, test a denied operation and unload with pending work. Check that the [host](../docs/architecture/runtime/execution-design.md#plugin-lifecycle-and-ownership) revokes access and leaves no registered command or callback. |

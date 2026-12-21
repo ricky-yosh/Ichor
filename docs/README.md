@@ -15,7 +15,7 @@ Follow [game code](architecture/runtime/code-workflow.md) through the
 | Review complete game-development integration and readiness | [End-to-end architecture audit](architecture/end-to-end-audit.md) |
 | Locate a module or its integration boundary | [Module map](architecture/dependencies.md) · [Service checks](architecture/service-contracts.md) |
 | Author and audition sounds without starting a game | [Sound design proposal](architecture/tooling/sound-design/README.md) |
-| Design agent and Debug CLI workflows | [Agent-native interface](architecture/tooling/agent-interface.md) · [Control and preview data](architecture/tooling/session-design.md#control-and-preview-data) |
+| Trace the first headless edit | [Regular CLI walkthrough](architecture/tooling/agent-contract-map.md#first-headless-edit) · [Dev-only Debug CLI](architecture/tooling/agent-debug.md) · [Control and preview data](architecture/tooling/session-design.md#control-and-preview-data) |
 | Inspect, undo and redo agent edits | [Headless history](architecture/tooling/agent-discovery.md#scoped-history-fixture) · [Live editor and focus checks](architecture/tooling/canvas-contract-map.md#character-comparison-fixture) |
 | Review preview settings and optional motion controllers | [Visual presets](architecture/presentation/presets/README.md) · [Character Control trial](research/physics/locomotion/README.md) |
 | Review audit verdict and test coverage | [Adversarial audit](architecture/audit-verdict.md) · [Contract inventory](architecture/contract-audit.md) |

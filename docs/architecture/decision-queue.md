@@ -41,7 +41,7 @@ P1.4a must pin applicable variants and budgets before device runs.
 
 These are proposed design traces, not implementation work or a change to the approved game scope.
 
-- **Shared animated door:** GUI renames the authored object; CLI edits a material; undo detects a conflicting edit; instantiate twice; pause and step an animation; capture; save/reload; reimport a mesh; export with content pinned.
+- **Shared animated door.** Start with two headless clients. Rename the door, edit its material and test a conflicting Undo. Instantiate twice and advance the [isolated test clock](tooling/agent-debug.md#boundary-normal-cli-versus-debug-cli). Repeat with the editor and capture at M6. Check save, reload, mesh reimport and pinned export.
 - **2D crowded room:** move multiple actors, add/remove components, issue queries across structural changes, replay recorded input headlessly, then compare a rendered frame at a known tick.
 - **3D animated environment:** load assets (streaming is a separate optional, not-yet-qualified lane), update camera and poses, use fixed-step physics, supply motion vectors and history resets; compare adapter capabilities and quality tiers without claiming numerical equivalence.
 - **Extension failure:** register a component and operation, reject a missing required capability, unwind partial initialization, migrate its data and verify removal leaves no dangling resource/command.

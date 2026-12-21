@@ -2,6 +2,9 @@
 
 **Proposed, not an implementation or approval.** The [engine control decision](../../decisions-made/engine-control.md) already commits Ichor to one discoverable typed JSON-RPC authority for GUI and CLI, plus a separate development-only debug CLI. The design below adds an agent-oriented user experience without requiring a new service, language, editor or dependency. Games are Blood code; declarative scene/content edits are complementary data, not a compulsory visual editor or replacement gameplay DSL.
 
+Start with the [first headless edit](agent-contract-map.md#first-headless-edit).
+The editor adds the following observations at M6.
+
 ## From a CLI edit to the open canvas
 
 An agent reads Mira at X = 2 and submits X = 8 against the project revision.

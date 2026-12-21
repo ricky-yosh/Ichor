@@ -81,8 +81,10 @@ check [which report workflow applies to your revision](coverage.md#report-scope-
 
 ## Inspect canonical contract changes in pull requests
 
-[Interactive Pages previews](projections-pages.md) are off pending Ichor
-approval. The ZIP and proposed full viewer each contain both snapshots.
+Check [report scope by revision](coverage.md#report-scope-by-revision)
+first. GitHub `main` uses native PR Artifacts. The older workflows in
+this branch keep [Pages previews](projections-pages.md) disabled.
+The ZIP and proposed full viewer each contain both snapshots.
 **Files changed** opens the current PR diff, which may be ahead of the
 last published report head.
 

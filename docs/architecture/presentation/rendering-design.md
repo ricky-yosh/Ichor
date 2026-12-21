@@ -129,7 +129,7 @@ signatures.
 | --- | --- | --- |
 | RENDER-SNAP-001 | Snapshot isolation | A frame observes one immutable snapshot revision; simulation mutation after extraction cannot alter it. |
 | RENDER-SNAP-002 | Extraction provenance and asset pinning | A snapshot records source world/session revision, simulation tick, interpolation endpoints/factor and discontinuity policy, and resolved asset content generations; generation leases remain held through the fence and later reloads cannot alter that snapshot's resolved content. |
-| RENDER-GRAPH-001 | Graph validity | Cycles, undeclared reads/writes, incompatible formats, and missing producers fail before GPU submission with pass/resource names. |
+| RENDER-GRAPH-001 | Graph validity | Cycles, undeclared reads/writes, incompatible formats and missing producers fail before GPU submission with pass and resource names. Test a [replacement pass](#replacing-one-pass) for each claimed substitution. |
 | RENDER-GRAPH-002 | Lifetime and capture | Compiled graph reports pass order, resource classes/ownership, lifetimes, barriers/transfers/resolves, transient allocation, and per-pass timings when available. Resources and generation leases remain valid through the submission completion fence. |
 | RENDER-LIFETIME-001 | Quiescence and device loss | Renderer shutdown reaches a safe point after in-flight fences signal or are safely cancelled; device loss invalidates handles/history, emits a diagnostic, and permits rebuild without use-after-free. |
 | RENDER-SHADER-001 | Qualified variants | Every submitted shader identifies source/artifact/toolchain versions, target capability requirements, bindings, and reflection; unsupported variants fail diagnostically. |
@@ -139,6 +139,22 @@ signatures.
 | RENDER-AA-002 | Reconstruction fallback | Remove an optional temporal or neural capability. Require the permitted fallback and an explicit diagnostic. Repeat under Final with a recipe that forbids substitution. Require refusal with the missing capability named and no frame labelled Final. |
 | RENDER-CAPTURE-001 | Reproducible capture | Fixed snapshot revision, asset versions, settings, dimensions, and frame sequence produce a comparable capture plus changed-region/tolerance results. |
 | RENDER-HEADLESS-001 | Presentation modes | `none`, `null`, `offscreen`, and `windowed` have the declared resource and diagnostic behavior; a simulation-only `none`/`null` run has no window/GPU requirement and remains queryable at its mode's diagnostic level. |
+
+### Replacing one pass
+
+For the proposed M6 modularity check, pin a sprite view and a 3D mesh
+view. In each applicable graph, replace one post-process pass with a
+second implementation of its declared inputs and outputs. Keep game
+code, snapshot, neighboring passes and adapter fixed. Compare the
+resource bindings, capture and [gameplay trace](../../../PROGRESS/presets.md)
+against the fixture's declared expectations. A dependency on private
+handles from the old pass fails the substitution.
+
+Repeat with an incompatible output format. Require rejection naming the
+pass and resource before submission. A [null graph](rendering.md#presentation-modes)
+can check the wiring. Only a rendered comparison can establish the visual
+result. Qualify [adapter portability](../delivery/qualification-design.md#future-contract-tests)
+separately.
 
 ## Evaluation and unresolved choices
 

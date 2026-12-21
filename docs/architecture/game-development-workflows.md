@@ -1,9 +1,9 @@
 # Game development workflows
 
 These workflows use the [two reference genres](../decisions-made/game-targets.md)
-to review the proposed engine. Both games use the same engine services, project/session model,
-headless runner, GUI, and export path; they differ in content, camera,
-presentation, and fixture scale.
+to review the proposed engine. Both use the same project model, engine
+services, headless runner and export path. Start with the [regular CLI](tooling/agent-contract-map.md#first-headless-edit).
+Repeat with the editor at M6 for profiles that include it.
 
 The [end-to-end audit](end-to-end-audit.md) records the historical baseline.
 Use the [generated matrix](../../PROGRESS/matrix.md) for current owners.
@@ -114,9 +114,11 @@ pinned-runtime versus backend-native snapshots (`PHYS-SNAPSHOT-001`,
 separate claims. Measure CPU/GPU, memory, streaming, and input-to-present lanes
 under a declared quality tier (`PERF-01–06`); a missing lane is incomplete.
 
-Compare [other controllers](simulation/physics.md#character-control) separately.
-A fully learned trial must demonstrate movement and recovery without the
-fixture's locomotion clips driving the joints.
+In the optional [Character Control comparison](simulation/physics.md#character-control),
+keep the authored motion for learned balance corrections. Require fully
+learned motion and recovery to work without runtime locomotion clips.
+Test [per-character selection and fallback](../research/physics/locomotion/checks.md)
+before qualifying either option.
 
 ## Shared GUI and agent collaboration
 

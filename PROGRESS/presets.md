@@ -22,6 +22,8 @@ and activation choices open. All checks below remain unverified.
   and committed outcomes with `CAP-VER-REPLAY-001`, `CAP-E2E-RUN-004`,
   `GAP-RUN-WATER` and `GAP-RUN-WEATHER`.
 - [ ] **M6** Repeat `CAP-SES-PREVIEW-023` with the [editor and one-off Final](../docs/architecture/presentation/presets/inspection.md#workspace-restart-and-one-off-final).
+  Check [layout and graphics isolation](../docs/architecture/presentation/presets/inspection.md#layout-and-graphics-isolation)
+  with `CAP-GUI-UX-008`.
   Compare the active plan in both clients, then test
   [overload and concealment](../docs/research/presets/warnings.md) and
   [all switch directions](../docs/research/presets/switches.md), including

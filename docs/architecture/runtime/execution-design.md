@@ -41,7 +41,7 @@ trace, or compatibility statement should cite the ID it exercises.
 | `EXE-BACKEND-002` | The engine-facing adapter owns stable handles, units, command timing, query/result semantics, errors, and event visibility. Backend-specific IDs never cross the public boundary. The same fixture runs against every adapter. |
 | `EXE-BACKEND-003` | Extra features use a discoverable, versioned namespace with typed operations and an explicit portability requirement. Core code cannot silently depend on an extension. |
 | `EXE-BACKEND-004` | Portable snapshots contain engine-owned semantic state and schema/version metadata. Backend-native snapshots and exact replay are separately labelled and pin backend/version/build requirements. |
-| `EXE-OBS-001` | Headless and interactive runs expose pause, step, bounded step-N, virtual time, graph inspection, per-system timing, capability status, and machine-readable traces tied to stable IDs. Traces distinguish guaranteed order from incidental completion order. |
+| `EXE-OBS-001` | Exercise the scheduler internally at M2. Inject virtual time, pause, advance one tick and then a bounded number of ticks. Check stable IDs, graph order, capability status and per-system timings in a machine-readable trace. Distinguish guaranteed order from incidental completion order. |
 
 ## Schedules and time
 
@@ -148,7 +148,9 @@ Therefore function adapters, ABI, reflection, worker limits, hot reload, and
 foreign-backend packaging remain unverified. For [M2](../../../PROGRESS/milestones.md#dependency-dag)
 start with a serial reference executor, a mock replaceable backend,
 plugin failure and rollback, pause and overload. Repeat on a parallel
-executor only for that claim, with its own B-04 evidence. Check integrated
+executor only for that claim, with its own B-04 evidence.
+Check [client authority](scheduling.md#proposed-direction) separately
+through the two CLIs at M3 and the editor at M6. Check integrated
 headless replay at M5. Record target, backend/version, build flags, command
 order and first divergence in every result.
 

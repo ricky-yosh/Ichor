@@ -38,6 +38,31 @@ runs. Preserve baseline IDs and report unsupported and incomplete separately.
 At `42560b6` the 23 interface additions brought the baseline to 167
 planned IDs. See the [matrix](../../../PROGRESS/matrix.md) for current owners.
 
+## First headless edit
+
+**Proposed M3 walkthrough.** Give a fresh regular CLI client the authorized
+endpoint and the [one-object scene](tear-scene-edits.md#one-trial) in a named
+project. Start without a GUI, Debug capability or cached schemas.
+
+1. Use [discovery](agent-discovery.md#cli-and-json-rpc-flow) to find the
+   read and edit operations. Confirm the project and scene, resolve the
+   root's persistent ID and inspect its name and revision. Compare the
+   authorized catalog and read with a second JSON-RPC client of equal scope
+   (`AG-DISC-001/002/004`, `AG-READ-001`).
+2. [Plan a rename](agent-authoring.md#plan-validate-and-commit). Require
+   zero changes until explicit apply. Both clients must then see the same
+   object, new name, single revision increase and one committed transaction
+   (`AG-EDIT-001`, `SES-EVENT-004`).
+3. Repeat with the second client committing a different name between
+   plan and apply.
+   Require `conflict.stale_revision`, the other writer's value and no
+   extra commit (`AG-EDIT-005`). Inspect [retained history](agent-discovery.md#committed-edit-lookup).
+
+Also run the [Tear regression](../../../AGENTS.md) for covered workflows
+once the runner is verified. This walkthrough checks first use only.
+[Creating and compiling a project](../runtime/code-workflow.md#residual-end-to-end-contracts)
+follows at M4. Measure [agent efficiency](agent-ux.md) separately at M7.
+
 ## Control fixtures by profile
 
 | Stage | Required observations for the indicated claim |
@@ -56,14 +81,22 @@ For [Debug](../../../PROGRESS/matrix.md#cap-debug--development-debug-cli-and-dia
 and [local diagnostics](../../../PROGRESS/matrix.md#cap-support--local-app-diagnostics-and-support-reports),
 stage these proposed fixtures separately. All are unverified.
 
-- M3 tests [disposable setup](agent-debug.md#disposable-test-setup) and
-  [direct rejection](session-design.md#release-rejection) on a
-  production-configured backend. For the CLI part of
+- M3 compares ordinary and privileged [live control](session-design.md#debug-cli-boundary)
+  under `SES-DEBUG-015` and tests [disposable setup](agent-debug.md#disposable-test-setup)
+  on the development backend. Check [direct rejection](session-design.md#release-rejection)
+  separately on a production-configured backend. For the CLI part of
   [SUPPORT-001/002](copy-diagnostics.md#acceptance),
   trigger a stale edit through the regular CLI without Debug. Match
   `conflict.stale_revision` across locales and restart. Deny a second scope.
-- M4 adds the [failed import](copy-diagnostics.md#failed-import). M6 checks
-  GUI preview, cancel and clipboard parity on a real host.
+- M4 adds the [failed import](copy-diagnostics.md#failed-import).
+- M5 exercises [VER-RUN-002](verification-design.md#testable-contract-ids)
+  through the regular CLI without Debug. Advance the isolated fixture by
+  one tick and require exactly one assigned input frame to be consumed.
+- M6 checks GUI preview, cancel and clipboard parity on a real host.
+  In the separate development run for [E2E-RUN-006](../simulation/integration-workflow.md#missing-end-to-end-checks),
+  repeat `SES-DEBUG-015` with the editor observing the session.
+  Compare authorized clock and pause state under `SES-CONVERGE-012`.
+  Opening a panel must leave the ordinary client's capabilities unchanged.
 - M7 checks [release closure](../delivery/distribution.md#release-closure).
   For the packaged app and backend, register repeat runs of the M3 owners
   AG-DEBUG-001, SES-DEBUG-011 and SUPPORT-001/002 in the M7 profile

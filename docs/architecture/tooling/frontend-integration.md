@@ -46,6 +46,7 @@ it does not scrape the viewport or treat a screenshot as authoritative state.
 | Rendering state | Render service and immutable snapshot lease | Submit view/camera parameters through declared operations; consume frames and diagnostics. |
 | Capture/export | Backend job and artifact service | Request, cancel, poll/subscribe, and show pinned provenance, stale status, and artifact retrieval. |
 | Selection, camera, scroll, filter, focus, docking, windows | Local frontend view/profile reducer | Persist per principal/client profile; never advance an engine revision. |
+| [Workspace graphics preset](../presentation/presets/inspection.md#workspace-selection) | Backend preference for this person and workspace | Show the same saved selection as the CLI, separately from the active view and any one-run request. |
 | Draft edits and optimistic indicators | Local frontend projection | Keep visibly separate from committed values; submit only through typed mutation. |
 
 Closing a native window is a local layout action, not `session.close` and not

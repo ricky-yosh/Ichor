@@ -29,7 +29,9 @@ Dependency edges are specified in gates.json (probe and approval gates are exter
   start headlessly at M4. Check game code invocation at M5 and repeat
   source and catalog checks in the editor at M6. [E2E-RUN-002/004](../docs/architecture/simulation/integration-workflow.md#missing-end-to-end-checks)
   separate pose and event evidence from rendered frames and device audio.
-- **Shared control.** M3 requires [B-07](../docs/research/blood-experiment-plan.md)
+- **Shared control.** Trace the [first headless edit](../docs/architecture/tooling/agent-contract-map.md#first-headless-edit)
+  from discovery to an observed commit and a stale refusal.
+  M3 requires [B-07](../docs/research/blood-experiment-plan.md)
   for the local command path and files used by that profile. Test it
   without a display or audio device. Remote access, native windows and
   the full Q2 service set need separate evidence. Check ordered edits with
@@ -42,7 +44,8 @@ Dependency edges are specified in gates.json (probe and approval gates are exter
   a matched typed CBOR trial at M6 and measure target cost at M7.
   Keep [commands on JSON-RPC](../docs/architecture/tooling/session-design.md#control-and-preview-data)
   regardless of the result.
-- **Presentation.** Reuse earlier Blood results only for matching
+- **Presentation.** At M6 check [pass replacement](../docs/architecture/presentation/rendering-design.md#replacing-one-pass)
+  under `RENDER-GRAPH-001`. Reuse earlier Blood results only for matching
   mechanisms and profiles. A serial headless run cannot qualify GUI
   synchronization, native handle ownership or panel unload. Check the
   [frontend probes](../docs/architecture/tooling/frontend-integration.md#blood-dependent-qualification)

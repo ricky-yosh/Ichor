@@ -14,7 +14,8 @@ Ordinary edits preserve personal layout, focus, drafts, camera and selection.
 People can inspect the work and explicitly undo or redo eligible changes.
 See [edit feedback](../architecture/tooling/canvas-events.md#showing-an-accepted-edit)
 and [history permissions](../architecture/tooling/session-design.md#concurrent-edits-undo-and-redo).
-Panel mechanics, Follow defaults and permission policy still need review.
+Review [Follow’s initial setting and panel reveal policy](../architecture/decision-queue.md)
+separately from [who may grant reversal rights and how long inverses last](../open-questions/tooling/shared-session.md).
 
 **Runtime boundary.** Expose developer operations such as inspecting a scene, editing an object, pausing, and stepping. Keep per-frame physics, drawing, and audio inside the runtime. This lets tools control an engine running without a GUI while preserving direct calls in timing-sensitive code.
 

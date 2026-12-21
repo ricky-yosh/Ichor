@@ -82,7 +82,19 @@ then separately with a view override equal to the recipe size. In both
 cases require a conflict naming the field and its source. Inspect the
 unchanged plan and override before exit. No Final frame may be published.
 Repeat step 4 after each rejection and after cancelling a pending run.
-Switching [layout](../../tooling/canvas-layout.md) or inspecting a second
-personal profile must neither copy nor overwrite the first preference.
+Inspect a second personal profile. Neither profile may inherit or
+overwrite the other's preference.
+
+### Layout and graphics isolation
+
+**M6 · GUI-UX-008 and SES-PREVIEW-023.** Start with saved Fast Preview
+and a saved [panel layout](../../tooling/canvas-layout.md#personal-independence-and-collaboration-boundaries).
+Switch layouts and restore the original. Check from the CLI that the
+saved preset and preference revision never changed. Find Balanced in
+[command search](../../tooling/reactive-canvas.md#command-bar) and cancel.
+Expect no write. Submit it explicitly, then require the same new preference
+revision in both clients. Compare the saved layout digest, project history
+and shipping configuration before and after the graphics change.
+All three must match.
 
 [Next · Test the resolver](../../../research/presets/negotiation.md)

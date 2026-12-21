@@ -57,7 +57,8 @@ Click the visible top search or focus it with the configurable shortcut. Both po
 | Open scene, inspector, asset browser, timeline, test report, logs, profiling | Open/focus existing compatible panel or choose new instance explicitly |
 | Locate object, asset, command or recent activity | Resolve scoped semantic identity; preview target and freshness |
 | Run validated project operation, build, capture or test | Open typed parameter / confirmation UI; show target, consequences and pending result |
-| Layout or preference action | Apply GUI-local action, never mutate engine state |
+| Layout, Follow or reduced motion | Change only the local view or layout profile |
+| Workspace graphics preset | Show the [shared preference](../presentation/presets/inspection.md#workspace-selection). Save only on explicit submit through the backend. |
 | Dev-only diagnostic | Show only when authorized/build-supported; use explicit typed request |
 
 Search ranks exact tool name/alias, category and project context, then recent usage; no agent transcript required. Results explain disabled states and keyboard navigation. Enter on a search hit opens/focuses a tool or prepares a typed operation; it must not implicitly perform an irreversible or rule-bypassing action. Explicit submit is a separate user action. All invoked engine mutations carry the canonical revision/observation/idempotency rules and return actionable conflict or validation results.
