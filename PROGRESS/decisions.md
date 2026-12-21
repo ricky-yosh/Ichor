@@ -10,12 +10,12 @@ runtime result supports a pass.
 
 | Accepted direction | Architecture and module | Where to check it |
 | --- | --- | --- |
-| [D-BLOOD](../README.md) | [Code-first projects](../docs/architecture/runtime/code-workflow.md#residual-end-to-end-contracts) and [execution](../docs/architecture/runtime/execution-design.md) | M1 [B-01](../docs/research/blood-experiment-plan.md), M4 [source, compile and package](matrix.md#cap-code-flow--code-first-projectbuildreloaddebug-lifecycle) including `E2E-CODE-005`, M5 `SVC-SCRIPT-001`, M6 editor parity |
+| [D-BLOOD](../README.md) | [Code-first projects](../docs/architecture/runtime/code-workflow.md#residual-end-to-end-contracts) and [execution](../docs/architecture/runtime/execution-design.md) | M1 B-01 boot, M3 [headless schemas and transport](../docs/research/blood-experiment-plan.md#sequencing-and-stopping-rules), M4 [source, compile and package](matrix.md#cap-code-flow--code-first-projectbuildreloaddebug-lifecycle) including `E2E-CODE-005`, M5 `SVC-SCRIPT-001`, M6 editor parity |
 | [D-2D-3D](../docs/decisions-made/game-targets.md) | [Both reference fixtures](../docs/architecture/game-development-workflows.md#representative-profile-fixtures-proposed-registrations), [modular rendering](../docs/architecture/presentation/rendering-design.md#testable-contracts) and [simulation](../docs/architecture/simulation/README.md) | M5 `E2E-RUN-001`, M6 [snapshot and graph](matrix.md#cap-render--render-boundary-shader-temporal-and-capture-contracts), M8 `E2E-PROD-001` |
 | [D-JSON-RPC](../docs/decisions-made/engine-control.md) | [Regular and Debug CLI](../docs/architecture/tooling/agent-interface.md), [shared backend](../docs/architecture/tooling/session-design.md#control-and-preview-data) | M3 [session](matrix.md#cap-session--typed-authority-transactions-permissions-undo-and-observation) and [Debug](matrix.md#cap-debug--development-debug-cli-and-diagnostics), M7 [packaged rejection](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile) |
 | Same decision, human control | [History](../docs/architecture/tooling/agent-discovery.md#scoped-history-fixture) and [live editor](../docs/architecture/tooling/canvas-contract-map.md#character-comparison-fixture) | M3 `AG-READ-002/003`, `SES-UNDO-009`, `SES-REDO-010`. M6 `SES-CONVERGE-012`, `GUI-UX-002`, [layout](matrix.md#cap-gui-layout--independent-layout-and-windows) and [events](matrix.md#cap-gui-event--typed-event-projection-recovery-and-motion-budgets) |
 | [D-PHYS-API](../docs/decisions-made/physics-backends.md) | [Physics adapters](../docs/architecture/simulation/physics.md#fixture-profile-contracts) | M2 `EXE-BACKEND-001`, M5 [physics checks](matrix.md#cap-phys--physics-adapter-boundary-invariants) and `SVC-ANIM-002`, M6 diagnostic parity, M7 [QUAL-03](../docs/architecture/delivery/qualification-design.md#future-contract-tests) for portability claims |
-| [D-PREVIEW](../docs/architecture/presentation/presets/README.md) | [Shared preference](../docs/architecture/presentation/presets/inspection.md#workspace-selection) and [resolver proposal](../docs/architecture/presentation/presets/resolution.md) | M3–M8 [restart, parity, switches, Final and packaged recovery](presets.md) including `GAP-STREAM` and applicable `GAP-NAV`. [GAP-RENDER-PRESETS](matrix.md#cap-render--render-boundary-shader-temporal-and-capture-contracts) still lacks a dedicated contract. |
+| [D-PREVIEW](../docs/architecture/presentation/presets/README.md) | [Saved choice](../docs/architecture/presentation/presets/inspection.md#workspace-selection) and [resolver proposal](../docs/architecture/presentation/presets/resolution.md) | M3 [SES-PREVIEW-023](matrix.md#cap-session--typed-authority-transactions-permissions-undo-and-observation), repeated with the editor at M6. [Gameplay parity, Final and recovery](presets.md) span M5–M8. [GAP-RENDER-PRESETS](matrix.md#cap-render--render-boundary-shader-temporal-and-capture-contracts) keeps implementation choices open. |
 
 The [development and CI policy](../AGENTS.md) routes the [M3 Tear pilot](../docs/architecture/tooling/tear-scene-edits.md).
 Its runner is unverified. Keep it out of releases.
@@ -35,10 +35,11 @@ The [decision queue](../docs/architecture/decision-queue.md) lists proposals for
 | Asset/update/save policy and optional richer profiles | Design may proceed; implementation deferred | [`decision-queue.md` parallel decisions](../docs/architecture/decision-queue.md) and the linked delivery workflows. |
 | Sound authoring and audition | Open for profiles that include it | [D-SOUND-DESIGN](sound-design.md#open-decisions) |
 
-**Research candidates.** Review [typed CBOR for dense previews only](../docs/research/engine-protocol/transforms/README.md)
-and [both learned Character Control paths](../docs/research/physics/locomotion/checks.md)
-against their baselines. Neither study selects a dependency or shipping
-default. [Scope review](scope-review.md) tracks missing contracts.
+**Research candidates.** Compare [typed CBOR for dense previews only](../docs/research/engine-protocol/transforms/README.md)
+with batched JSON. Compare [learned balance and fully learned locomotion](../docs/research/physics/locomotion/checks.md)
+with [clip-driven movement and rule-based powered ragdolls](../docs/research/physics/locomotion/fixtures.md).
+Neither study selects a dependency or shipping default.
+[Scope review](scope-review.md) tracks missing contracts.
 
 ## Blood qualification gates
 
@@ -55,7 +56,7 @@ the detailed fixtures and fallbacks are [`blood-experiment-plan.md`](../docs/res
 | B-04 | Concurrency | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | Scheduler and audio/device policies |
 | B-05 | Schemas/persistence | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | Asset/scene schema and typed discovery |
 | B-06 | Module lifecycle | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | Plugin model and reload strategy |
-| B-07 | Platform/devices | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | Platform Q2 and initial service adapters |
+| B-07 | Host services and devices | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | [M3 local command path](../docs/research/blood-experiment-plan.md#sequencing-and-stopping-rules) and profile-specific Q2 services |
 | B-08 | Profiling/numeric behavior | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | Performance, determinism, and replay tiers |
 
 ### Evidence gate

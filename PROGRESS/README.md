@@ -9,7 +9,7 @@ deadline or feature cut.
 
 | Need | Canonical location |
 | --- | --- |
-| Which decisions are missing, stale or still open | [Repository readiness audit](readiness-audit.md) |
+| What is agreed, what still needs a decision and what changed since earlier audits | [Decision status](decisions.md) · [Current coverage](coverage.md) · [Historical findings](readiness-audit.md) |
 | Which capabilities are planned and which checks cover them | [Capability registry](capabilities.json) · [generated matrix](matrix.md) |
 | What to measure before promoting an uncontracted candidate | [Scope and profile review](scope-review.md) |
 | What implementation work depends on what | [Milestone dependency map](milestones.md) · [gate registry](gates.json) |
@@ -27,7 +27,7 @@ deadline or feature cut.
 | How swimming, paint and critical cues survive visual changes | [Water and decals checklist](surfaces.md) |
 | How to compare particle execution and overdraw | [Emitter and collision checks](../docs/research/rendering-simulation/particles.md#proposed-checks) |
 | What every graphics preset must preserve | [Workloads, warnings, lighting and rubble](surfaces.md#checks-before-presets) |
-| How to compare Fast Preview, Balanced and a platform's Final | [Preview preset checklist](presets.md) |
+| How saved previews survive restart and preserve gameplay | [Workspace and one-off Final](../docs/architecture/presentation/presets/inspection.md#workspace-restart-and-one-off-final) · [Preset checklist](presets.md) |
 | Which architecture choices are approved; what Blood must establish | [Decision and probe index](decisions.md) |
 | How to report implemented/verified/blocked work and qualify a release | [Evidence and maintenance workflow](evidence.md) |
 | What was independently audited and what remains | [Coverage audit](coverage.md) |
@@ -76,14 +76,13 @@ last two commands. They check for matrix drift and exercise the documentation
 validator. The renderer also compares the dependency rows in `gates.json`
 with the [subsystem map](../docs/architecture/dependencies.md). Update
 the map first and refresh those rows from it before rendering. These
-checks supply no runtime evidence.
+checks supply no runtime evidence. For the separate Projections suite,
+check the [sound disclosure boundary for your revision](projections-viewer-checks.md#offline-smoke-test).
 
 ## Inspect canonical contract changes in pull requests
 
 [Interactive Pages previews](projections-pages.md) are off pending Ichor
-approval. The [sound disclosure blocker](projections-pages.md) also
-prevents the full offline Projections suite from passing. The ZIP and
-proposed full viewer each contain both snapshots.
+approval. The ZIP and proposed full viewer each contain both snapshots.
 **Files changed** opens the current PR diff, which may be ahead of the
 last published report head.
 

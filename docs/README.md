@@ -10,13 +10,13 @@ Follow [game code](architecture/runtime/code-workflow.md) through the
 | If you want to… | Open |
 | --- | --- |
 | Find proposed checks and their prerequisites | [Progress index](../PROGRESS/README.md) · [Generated matrix](../PROGRESS/matrix.md) |
-| Check the plan against previous decisions and branches | [Readiness findings](../PROGRESS/readiness-audit.md) |
+| Check current coverage against earlier decisions | [Coverage](../PROGRESS/coverage.md) · [Historical findings](../PROGRESS/readiness-audit.md) |
 | Compare implementations and inspect the evidence | [Subsystem research guide](research/subsystems/README.md) · [Primary-source evidence register](research/architecture-evidence.md) |
 | Review complete game-development integration and readiness | [End-to-end architecture audit](architecture/end-to-end-audit.md) |
 | Locate a module or its integration boundary | [Module map](architecture/dependencies.md) · [Service checks](architecture/service-contracts.md) |
 | Author and audition sounds without starting a game | [Sound design proposal](architecture/tooling/sound-design/README.md) |
 | Design agent and Debug CLI workflows | [Agent-native interface](architecture/tooling/agent-interface.md) · [Control and preview data](architecture/tooling/session-design.md#control-and-preview-data) |
-| Inspect and undo agent edits in the later GUI | [Reactive canvas](architecture/tooling/reactive-canvas.md) · [Shared history](architecture/tooling/session-design.md#concurrent-edits-undo-and-redo) |
+| Inspect, undo and redo agent edits | [Headless history](architecture/tooling/agent-discovery.md#scoped-history-fixture) · [Live editor and focus checks](architecture/tooling/canvas-contract-map.md#character-comparison-fixture) |
 | Review preview settings and optional motion controllers | [Visual presets](architecture/presentation/presets/README.md) · [Character Control trial](research/physics/locomotion/README.md) |
 | Review audit verdict and test coverage | [Adversarial audit](architecture/audit-verdict.md) · [Contract inventory](architecture/contract-audit.md) |
 | Review detailed proposals and acceptance criteria | [Prioritized decision queue](architecture/decision-queue.md) |

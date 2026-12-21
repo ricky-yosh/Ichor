@@ -4,19 +4,20 @@
 The earlier audit's 205 owner checks plus 18 end-to-end additions gave the
 original 223. The [matrix](matrix.md) includes subsequent changes, including
 six [sound design checks](sound-design.md), the
-[editor zoom case](../docs/architecture/tooling/canvas-contract-map.md#zoom-round-trip)
-and two [local diagnostics checks](../docs/architecture/tooling/copy-diagnostics.md#acceptance).
+[editor zoom case](../docs/architecture/tooling/canvas-contract-map.md#zoom-round-trip),
+two [local diagnostics checks](../docs/architecture/tooling/copy-diagnostics.md#acceptance)
+and the [workspace preference check](../docs/architecture/presentation/presets/inspection.md#workspace-selection).
 Historical snapshots do not add extra owners.
 
-See the [readiness findings](readiness-audit.md) for the source comparison,
-corrections and open questions since that baseline.
-
-The original five domain audits and two reviews covered the tracking
-baseline. The table below describes the current documentation inventory.
+The [readiness findings](readiness-audit.md) describe an earlier review.
+The [current decision guide](decisions.md#approved-decisions) traces the
+accepted directions to owners and milestones. It separates the preview
+policy (`1777fc0`, `c2428d4`) from the optional protocol
+(`4aee134`, `5310292`) and locomotion (`f445596`, `67bf655`) studies.
 
 | Inventory | Count | Evidence |
 | --- | ---: | --- |
-| Canonical acceptance IDs | 232 | Exact owner leaves and definition digest in the [matrix](matrix.md) |
+| Canonical acceptance IDs | 233 | Exact owner leaves and definition digest in the [matrix](matrix.md) |
 | Non-counting capability groupings | 32 | [Registry](capabilities.json) |
 | Additional scoped candidates | 68 | 62 [scope questions](scope-review.md#scope-review), including [Character Control](../docs/research/physics/locomotion/README.md) and [dense previews](../docs/research/engine-protocol/transforms/README.md), and 6 [profile evidence gaps](scope-review.md#missing-profile-evidence) |
 | Accepted direction decisions | 5 | [Canonical decision index](../docs/decisions-made/README.md) |

@@ -26,8 +26,9 @@ must still warn eligible players without revealing hidden hazards.
 The backend [resolves](resolution.md) a request into typed settings for
 the participating systems. The preset name belongs in the request and
 evidence. Each consumer receives only its settings and dependencies.
-Test the [restart and one-off case](inspection.md#workspace-restart-and-one-off-final)
-before comparing [matched gameplay](../../../research/presets/replay.md).
+Record the headless [gameplay reference](../../../research/presets/replay.md)
+at M5. At M6 compare the views against it and run the editor
+[restart and one-off case](inspection.md#workspace-restart-and-one-off-final).
 
 Use the [3D matrix](matrix.md) and [native 2D matrix](native-2d.md) as
 starting hypotheses. No combination, minimum device or performance

@@ -73,7 +73,7 @@ procedural generation, burst spawns, streaming room transitions, and save/load;
 report performance with the preregistered 2D/load lanes (`PERF-01–06`), not an
 unqualified frame-rate claim.
 
-## 3D third-person action game
+## 3D third-person shooter
 
 ### Authoring and runtime slice
 
@@ -96,10 +96,17 @@ to animation/audio/input/UI/script. Rendering and resource lifetime use
 
 ### Third-person validation loop
 
-Use a pinned test arena: spawn player and target, traverse a ramp, rotate the
-camera, blend locomotion/attack clips, collide, trigger a material/shader
-variant, and exercise device-loss recovery where supported. Assert transform
-ownership and contact/event phase, then capture an offscreen sequence with
+In the proposed arena, spawn a player and target, traverse a ramp and
+turn around the [pillar](../open-questions/scope/first-game.md). At M5
+fire once with the pillar in the way and once after clearing it. Pin
+the two shot ticks, aim rays and collision filters. Expect a pillar hit,
+then a target hit and exactly one damage event. Require the same events
+at the same ticks on [same-build replay](tooling/verification-design.md#testable-contract-ids)
+(`VER-REPLAY-001`). Reuse [filtered queries](simulation/physics.md#fixture-profile-contracts)
+and [input and event timing](simulation/integration-workflow.md#missing-end-to-end-checks).
+The game defines damage. Check pose ownership through the locomotion and
+attack blend. At M6 trigger a material variant, exercise device loss
+where supported and capture an offscreen sequence with
 camera, history, color space, and shader/content generations in its manifest.
 Replay and checkpoint at early/mid/late ticks; classify portable versus
 pinned-runtime versus backend-native snapshots (`PHYS-SNAPSHOT-001`,
@@ -179,14 +186,19 @@ profile and expected events. The fixture names add no contract IDs.
 | Fixture ID | Required observable trace |
 | --- | --- |
 | game-2d-room-v1 | Empty project → valid and invalid build → import pinned atlas/tile/audio/UI assets → run seeded room generator twice on same pinned build and compare room topology/persistent progression keys → input movement, pickup, room exit and next-room generation, save checkpoint/progression → offscreen capture where required → package/install/load. The fixed fixture records the exact room seed, input frames, expected item/progression count, room identities and generation; unsupported required room streaming or generator behavior blocks that fixture rather than qualifying the full game. Reuse E2E-CODE/ASSET, E2E-RUN-001/004/005, VER-REPLAY, CONTENT and E2E-PROD-001. |
-| game-3d-arena-v1 | Empty project → compile and import prefab/rig/clip/material/collision asset variants → fixed action trace moving through a ramp and triggering a specified animation scene interaction → verify transform owner, contacts, pose and recorded event fan-out → camera sequence and visual comparison → package/install/load and update. Use non-networked base and separately declared networked correction lane; compare the relevant E2E-RUN/PHYS/RENDER/VER oracles, not identical device pixels across profiles. |
+| game-3d-arena-v1 | Empty project → compile and import prefab, rig, clips, materials and collision assets → [ramp and two shots](#third-person-validation-loop) → verify transform owner, contacts, pose and event fan-out → camera sequence and visual comparison → package, install, load and update. Start offline. Test network correction separately under the selected E2E-RUN, PHYS, RENDER and VER profiles. |
 | game-shared-authoring-v1 | One project and two authenticated clients; author a scene, reconcile a source edit, compile candidate, explicit activation, concurrent asset reimport and stale preview/export. Reuse AG/SES/GUI checks and E2E-CODE/ASSET/UI to validate backend-owned state and rendering without GUI gate. |
 
 Navigation, inventory/combat rules and world generation are initially game code; reusable engine navigation, editor authoring and streaming features require explicit requirements and service-specific acceptance when selected. No fixture claims those capabilities by implication. A passing vertical slice demonstrates the declared workload, not a complete shipped game or all genre coverage.
 
 ## Product capabilities surfaced by the traces
 
-The examples intentionally exercise more than a renderer and ECS. Some game-facing capabilities still lack a dedicated contract definition: gameplay save/progression and release migration policy; navigation/pathfinding and AI behavior authoring; procedural world and tile/terrain editing; text/localization/accessibility across player-facing platforms; character controllers, streaming and lifecycle; game-specific networking/session hosting; and game release/update diagnostics. Treat these as requirement questions under the existing engine boundary and reference genres. They are not assumptions that one engine library supplies them. A minimal vertical slice can use game-authored systems and explicit simpler adapters; the long-term feature scope is not narrowed by that sequencing.
+The proposed migration check below covers progression across a supported
+update. The compatibility window and backup policy still need a decision.
+The [scope review](../../PROGRESS/scope-review.md) tracks broader gaps in
+navigation and AI, procedural editing, localization and accessibility,
+character control, hosting and release diagnostics. A game-owned first
+implementation leaves those engine options open.
 
 The [world streaming proposal](runtime/streaming/README.md) follows 2D
 chunks and 3D cells through travel, eviction and return. Its

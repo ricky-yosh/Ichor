@@ -48,14 +48,16 @@ preview changes game saves, project history or shipping configuration.
 Editing a shipping recipe requires a separate reviewed project edit.
 Filter all diagnostics by permission.
 
-**M3 headless check.** With two normal clients read the same preference
-revision. Set Fast Preview once. Reject the other client's stale write.
-Restart the backend and compare the saved value and revision without a
-view. A preference read cannot establish rendering support.
+**M3 headless case for [SES-PREVIEW-023](../../tooling/session-design.md#testable-contract-ids).**
+Record project history, shipping digest and a second profile's preference.
+Have two regular CLI clients read the same preference revision. Set Fast
+Preview once. Reject the other client's stale write. Restart the backend
+and compare the saved value and revision without a view. Check all three
+controls stayed unchanged. A preference read cannot establish rendering support.
 
 ## Workspace restart and one-off Final
 
-**Proposed acceptance test.** Start with a fresh workspace and a
+**M6 case for SES-PREVIEW-023.** Start with a fresh workspace and a
 supported shipping target. Confirm Balanced with no saved choice.
 Record the project's shipping configuration digest and revision.
 Use the same personal profile and workspace throughout.

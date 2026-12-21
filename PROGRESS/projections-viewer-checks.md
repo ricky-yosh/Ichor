@@ -17,10 +17,12 @@ python3 -B -m unittest discover -s PROGRESS/tools
 python3 -B PROGRESS/tools/smoke_viewer.py
 ```
 
-The [registry blocker](projections-pages.md) currently fails
-`test_projection_matches_registry_and_preview_allowlist` and
-`test_owner_allowlist_covers_registry`. Preserve both checks. A successful
-matrix validation cannot authorize public disclosure.
+With the six [sound checks](projections-pages.md) present, the original
+tests at `079252c` fail `test_projection_matches_registry_and_preview_allowlist`
+and `test_owner_allowlist_covers_registry`. The
+[revised checks on main](https://github.com/ricky-yosh/Ichor/blob/1631e9ee32ff6acba0755f5d8b035318d72db564/PROGRESS/tools/projection_scope.py)
+account for those six separately. Passing them leaves the sound owners
+and definitions excluded from publication.
 
 Require the binary-dependent tests to run without skips. The [fixture](tools/test_viewer.py)
 changes `RENDER-SNAP-777` from Silver Airlock to Amber Airlock, adds

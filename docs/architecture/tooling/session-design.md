@@ -63,6 +63,13 @@ boundary must name every affected target and use an explicit multi-target
 transaction contract; until that contract exists, the service rejects such a
 request before changing any target.
 
+The [workspace preview choice](../presentation/presets/inspection.md#workspace-selection)
+has its own target scoped to the personal profile and workspace. The
+[catalog](agent-discovery.md#example-catalog-entries-for-review) exposes
+its preference revision to both clients. Saving a choice advances only
+that revision. A one-run request does not write this target. Neither
+operation authorizes a project edit or enters the project's undo history.
+
 Atomicity includes validation and publication within that target: the service
 must validate the complete command, prepare all derived changes and event data,
 and publish them together at the commit point. A failed validation, preparation,
@@ -385,6 +392,7 @@ protocol tests, not a promise that the current repository already passes them.
 | `SES-PREVIEW-020` | Change the project revision or content generation after preview and before export; a historical pinned export may proceed only with stale provenance labels, while a current-input export rejects with `stale_preview` and never silently refreshes or emits a mixed-generation artifact. |
 | `SES-CURSOR-021` | A mutation result contains stream generation and sequence. Stall one preview subscriber while a fast peer receives edit, undo and redo. Require identical ordered transaction IDs and audit results even across [summarized previews](../../research/engine-protocol/delivery.md). Resume from the retained cursor, inject duplicate deliveries and verify each subsequent transaction affects the projection once. Cursor expiry follows SES-RESUME-007. Restoring a checkpoint requires a new observation epoch and cursor. |
 | `SES-REDACT-022` | A client lacking field permission receives a projection-tagged redaction, invalidates and resnapshots its authorized view, and never fabricates convergence from the redacted event. |
+| `SES-PREVIEW-023` | At M3 run the [headless workspace case](../presentation/presets/inspection.md#workspace-selection). Check stale rejection, restart and isolation from other profiles, project history and shipping settings. At M6 run the [editor and CLI round trip](../presentation/presets/inspection.md#workspace-restart-and-one-off-final). A one-off Final must leave the saved Fast Preview revision intact on success, refusal and cancellation. |
 
 ## Unresolved choices
 

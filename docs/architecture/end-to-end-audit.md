@@ -59,11 +59,14 @@ Five parallel Luna agents examined code, assets, services, frontend and game wor
 
 ## Readiness gates
 
-| Stage | Reviewable now | Evidence before implementation approval |
+Use the [milestone graph](../../PROGRESS/milestones.md#dependency-dag)
+for entry requirements. The following evidence supports each stage's exit.
+
+| Stage | Reviewable now | Evidence for the declared scope |
 | --- | --- | --- |
 | Conceptual architecture | Identity/ownership, service boundaries, code/content version semantics, GUI as a projection, normal/debug authority, failure and freshness vocabulary | Ricky's decisions recorded independently; no implementation choices inferred |
-| Language and platform mechanisms | Candidate target and proposed probe fixtures | B-01–B-08 actual compiler/device/ABI/runtime results |
-| Engine vertical slice | Representative scenario and same-domain contracts | Working minimal project, hot restart/reload tier, import/load/cook, fixed clock, typed edit and offscreen or native view; Q1–Q3 profile evidence |
+| Language and platform mechanisms | Candidate target and proposed probe fixtures | B-01 for boot, then the applicable [mechanism probes](../research/blood-experiment-plan.md) on the selected target |
+| Engine integration | Representative scenario and same-domain contracts | Headless CLI edits, [restart and load](runtime/code-workflow.md#development-reload-and-debugging), import/cook/load and fixed ticks. Qualify state-preserving reload separately. Add offscreen or native views for presentation profiles. Use [Q1–Q3](delivery/qualification-design.md#qualification-ladder) for target claims. |
 | Product qualification | Release/update policy, budgets and fixture criteria | Reproducibility, save migration, install/update/uninstall, measured performance/device/driver, legal SDK/distribution/signing readiness, Q4 evidence |
 
 **Readiness verdict:** sufficiently researched for staged conceptual design review, not for selecting dependencies, guaranteeing native graphics/OS features or starting implementation against an unverified language. No platform is currently qualified, and no contract has been executed. The [prioritized decision queue](decision-queue.md) is the next approval agenda.

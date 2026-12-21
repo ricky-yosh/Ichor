@@ -25,7 +25,7 @@ These are future evidence-collection tasks, not claims about Blood. Record compi
 | B-04 Concurrency | Exercise supported tasks/threads, synchronization, cancellation, thread affinity and data visibility | Scheduler and audio/device policies |
 | B-05 Schema | Register types with stable IDs, inspect fields or supply explicit generated/manual descriptors, serialize and migrate a sample | Asset/scene schema and typed tool discovery |
 | B-06 Module lifecycle | Register a module, reject missing dependency, initialize and unwind partial failure; establish whether dynamic loading is supported | Plugin model and reload strategy |
-| B-07 Platform devices | Probe clock resolution, files, window, graphics and audio interop, sockets and lifecycle | Platform Q2 and initial service adapters |
+| B-07 Host services and devices | Exercise the [local headless command path](blood-experiment-plan.md#sequencing-and-stopping-rules). Probe files, clocks, windows, graphics, audio, sockets and lifecycle per profile. | M3 local control and the applicable Q2 services |
 | B-08 Profiling and numeric behavior | Measure timer overhead, check numeric modes, reproducibility across optimization settings, trace a representative workload | Performance, determinism and replay tiers |
 
 If a feature is absent, evaluate a narrower supported contract or an explicit manual adapter; do not silently invent language semantics. Dynamic loading, garbage collection, ownership enforcement, reflection, WASM and native console targets remain unknown.

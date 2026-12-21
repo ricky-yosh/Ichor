@@ -77,7 +77,7 @@ fixture IDs in its manifest.
 | `E2E-RUN-003` | **Correction and external effects.** Deliver duplicate, lost and reordered packets around a rollback/correction. A profile that declares rollback support must converge under its declared replay subset and must not duplicate committed external intents within the declared rollback boundary. Each replayable intent carries stable causal ID, owner, tick and phase; the owner must declare a commit/defer point, deduplication scope and retention or explicitly mark the effect outside supported rollback. Network transport retransmissions are not duplicate gameplay commands; physical/audio output cannot be undone. Test logical intent and receiver semantics rather than claiming exactly-once delivery to an external device. Local UI/presentation may regenerate from the corrected trace. A profile without rollback is an explicit `unsupported` result (with the required diagnostic), never a passing conformance result. Audio device output is not an exact-once oracle; test idempotent audio intent/command identity and device-loss diagnostics, with exact sample comparison only in the pinned offline backend. |
 | `E2E-RUN-004` | **Semantic event fan-out.** At M5 trigger one gameplay or animation event during a semantic player UI focus change. Require the same event ID once in offline audio intent and agent observations. Regenerating UI must never repeat the action. In a separate device profile repeat during audio loss and reconnect under [SVC-AUDIO-001](../service-contracts.md). Report focus, reconnect and dropped or virtualized voices. Offline evidence cannot qualify device output. |
 | `E2E-RUN-005` | **Generation adoption.** Publish a new content generation while the fixture’s declared active consumers are in flight (physics/animation/render/audio as applicable); register required/optional consumers and lease windows before execution. Use an explicit offline audio lane when audio intent is required without a device. New acquisitions use the new generation at the declared safe point; an in-flight consumer may continue using an explicitly leased old immutable publication until release. The trace must show lease identity and expiry, reject unleased access, and never silently combine fields from generations. A simultaneous switch across services is not required unless the profile explicitly declares that barrier. |
-| `E2E-RUN-006` | **Client parity and recovery.** Execute one authoritative backend replay with CLI and authorized GUI observers, and exercise typed normal controls (debug interventions are a separate recorded dev lane), including reconnect, cursor resnapshot and authorization revocation. Semantic state/events and rejection codes converge; GUI layout/capture differences remain presentation artifacts and cannot alter simulation state. For [preset trials](../../research/presets/replay.md), repeat with matched inputs and [switches under load](../../research/presets/switches.md). Reject changed gameplay outcomes even if both observers agree. |
+| `E2E-RUN-006` | **Client parity and recovery.** Observe one authoritative replay with the CLI and authorized GUI. Exercise typed controls, reconnect, resnapshot and revocation. Require convergence on permitted state, events and rejection codes. Layout and capture cannot affect simulation. Keep Debug interventions in a separate development run. For [matched preset trials](../../research/presets/replay.md) and [switches under load](../../research/presets/switches.md), check independent tick and event oracles even when both clients agree. Fail on changed outcomes or a [missing or leaked warning](../../research/presets/warnings.md). |
 
 The checks remain unimplemented until the owner fixtures have manifests and a
 runner. Do not infer pass from a successful single-domain check or from a
@@ -99,21 +99,22 @@ support. Candidate library selection remains behind the adapter contracts.
 
 ## Blood experiments: now versus defer
 
-Run the existing B-01–B-08 probes as evidence artifacts; do not invent a
-synthetic Blood result in an E2E run.
+Use the [Blood probes](../../research/blood-experiment-plan.md) for the
+mechanisms required by each profile. Record results separately from
+Ichor integration runs.
 
 | Probe | Run now when a toolchain is available | Defer until target/profile evidence exists |
 | --- | --- | --- |
-| B-01, B-07 | Minimal build/package plus window, audio, clock, filesystem and socket lifecycle smoke tests; establish the first runnable headless/device profile. | Claims for web/mobile/console or a portable device matrix. |
+| B-01, B-07 | Build and package a minimal project. Check headless commands, clocks and files. Exercise windows, audio devices and sockets separately where claimed. | Claims for web/mobile/console or a portable device matrix. |
 | B-02, B-03 | Layout/ownership and one foreign callback/allocator teardown path; these gate adapter and asset lifetime experiments. | Backend choice, ABI stability and per-tick FFI calls. |
 | B-04 | Thread/task affinity, cancellation, synchronization and visibility probes; exercise the audio callback boundary and scheduler handoff. | Parallel solver, audio-thread guarantees and lock-free performance claims. |
 | B-05, B-06 | Stable schema descriptors/migration and module registration/unwind probes; use them to validate manifest/catalog assumptions. | Reflection/codegen promises, hot reload and third-party plugin ABI. |
 | B-08 | Timer/numeric/reproducibility probe and a tiny fixed-tick replay trace; establish what “same build” means. | Cross-platform determinism, rollback guarantees and performance budgets. |
 
-After the probes, implement the E2E runner in the least capable serial
-headless profile first. Add parallel, device, renderer, native audio and
-network transports only as explicit capability profiles; a missing profile is
-`unsupported`/`incomplete`, not evidence that the cross-domain contract holds.
+Start with [M5 serial headless replay](../../../PROGRESS/milestones.md#dependency-dag).
+Qualify parallel execution, rendering, native audio and networking separately.
+Keep [missing evidence and unsupported capabilities](../../../PROGRESS/evidence.md#optional-and-unsupported-capability)
+distinct.
 
 ## Open decisions before implementation
 

@@ -15,6 +15,13 @@
 
 ## Sequencing and stopping rules
 
+Record results per mechanism. [M3](../../PROGRESS/milestones.md#cross-stage-checks)
+requires B-05 for the command schemas and B-07 for the local headless
+path. Exercise the selected transport, restart and file access with the
+display and audio devices absent. A schema round trip or an in-process
+mock alone cannot qualify that path. Keep real viewport, device and
+remote evidence separate.
+
 1. Identify the first candidate toolchain/target and confirm access to its SDK (B-01).
 2. Run ownership, FFI, concurrency, schema and module probes in isolation (B-02–06); an absent capability triggers an explicitly scoped fallback experiment, not a change to the full product vision.
 3. Qualify device/headless/native viewport and transport paths (B-07), then evaluate numeric and measurement behavior (B-08).

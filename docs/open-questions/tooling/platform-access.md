@@ -1,5 +1,13 @@
 # How can Blood reach the first target device?
 
-**Needs language evidence.** After choosing a [target](../scope/target-device.md), identify how Blood could receive input and present an image there. Look for a standard library, a supported binding, or a documented way to call a platform library.
+After naming a [target](../scope/target-device.md), establish
+[Q0 access and Q1 boot](../../architecture/delivery/qualification-design.md#qualification-ladder).
+Use the [headless B-07 case](../../research/blood-experiment-plan.md#sequencing-and-stopping-rules)
+for the CLI. Neither requires an editor.
 
-**Smallest check** when tools exist: build a program that displays a shape and changes it on input. Record the compiler version, target, build command, and observed result in [language evidence](../../research/blood.md).
+**Presentation question.** How can Blood receive input and present an
+image on this target? Try a small program that displays a shape and
+changes it on input. Record the binding, device and
+[probe evidence](../../research/blood.md#proposed-qualification-probes).
+Check [real viewport integration](../../architecture/tooling/frontend-integration.md#contract-routing-and-end-to-end-ui-checks)
+separately. No window toolkit or Rune binding has qualified.

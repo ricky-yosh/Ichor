@@ -1,12 +1,20 @@
 # Contract inventory and audit
 
-**Proposed test plan, not executed tests.** Baseline: `f60c518`, 106 unique IDs across eight families. Each baseline ID remains traceable below; fixes strengthen an existing oracle where possible instead of replacing the ID. The revised inventory contains 144 unique IDs (106 baseline + 38 additions). New physics, input/service and export tests cover missing scope. Every test currently has status **specified / unimplemented**; Blood probes are likewise unrun. No CI job or runner exists yet.
+**Historical inventory.** The audit expanded the 106 IDs at `f60c518`
+to 144 with 38 additional checks. See the [current matrix](../../PROGRESS/matrix.md)
+for later owners. The repository runs [documentation checks](../../PROGRESS/README.md#reproduce-the-inventory-and-matrix).
+No engine conformance run or Blood probe result is registered.
 
 ## How to qualify a test
 
 One semantic owner defines each invariant. Other interfaces may have their own checks of that invariant (e.g. pause via JSON-RPC versus fixed-clock stepping), but reuse its fixture, expected state, event/error and comparison oracle. Do not independently choose conflicting expected behavior. The owner in the inventory is the design area, not an assigned engineer.
 
-Before execution, register a versioned fixture manifest: ID and contract IDs; initial and expected states or predicate; exact commands, ticks, expected events/error codes and no-change assertions; profile and required/optional capabilities; content/build/tool/adapter versions and retrievable inputs; numeric/visual/performance comparison rule where relevant; runner mode and seed/clock policy. Record predeclared thresholds before results. Missing required input, capability or threshold is **incomplete** (or expected rejection only for a negative test), not pass. Record pass/fail/incomplete/not-applicable separately, along with reason and manifest, log and artifact references. A supported claim requires all applicable required fixtures to pass. A backend-specific extension is not evidence of portable equivalence.
+Before execution register the [fixture and evidence record](../../PROGRESS/evidence.md#evidence-record).
+Pin initial and expected states, commands, ticks, events, errors and thresholds.
+For a negative case check the prescribed refusal and unchanged state.
+Use the [shared outcomes](../../PROGRESS/evidence.md#what-a-status-means)
+for missing evidence, exclusions and failures. A supported claim requires
+all applicable required fixtures to pass for that exact profile.
 
 ## Baseline coverage and falsifiability review
 

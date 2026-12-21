@@ -180,7 +180,15 @@ Blood gates include reflection/type metadata, generated schemas, stable serializ
 
 The planned [Tear scene-edit pilot](tear-scene-edits.md) generates authoring sequences against the real headless backend. Its replay token reproduces test actions. Engine replay owns simulation inputs and ticks.
 
-Start with a small corpus: scripted input, one fixed-step physics fixture, one checkpoint/restore case, one debug-override rejection case, and one offscreen image. Run each in same-process and fresh-process modes, then add a second target only when the runtime can reproduce the manifest. Use the physics [fixture specifications](../../research/physics/evaluation/fixtures.md) and [benchmark reporting protocol](../../research/physics/evaluation/benchmark.md) for backend-neutral cases. Publish raw artifacts and gaps; do not select a backend or claim cross-platform determinism from a single passing scene.
+Stage the corpus by [milestone](../../../PROGRESS/milestones.md#dependency-dag).
+Exercise [direct Debug rejection](session-design.md#release-rejection) at
+M3 and repeat on the packaged backend at M7. At M5 run scripted input, a
+[fixed-step physics case](../../research/physics/evaluation/fixtures.md)
+and checkpoint restore headlessly in the same and a fresh process.
+Add the offscreen image at M6 for capture profiles. Retain authorized
+[evidence](../../../PROGRESS/evidence.md#evidence-record) and report gaps
+under the [benchmark protocol](../../research/physics/evaluation/benchmark.md).
+One target cannot establish cross-platform determinism.
 
 Expand that corpus with timestamp-boundary and late-input cases; duplicate-
 timestamp ordering; pause/step, time-scale, and bounded catch-up/drop cases;

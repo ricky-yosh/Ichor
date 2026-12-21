@@ -248,9 +248,8 @@ routes the agent CLI and debug/diagnostic surface to them.
   primary-source notes for JSON-RPC/remote control, headless CLI and profiling
   precedent.
 
-These are design proposals, not implemented CLI behavior or determinism,
-visual-equivalence or performance guarantees. The audit reports all contracts
-as specified/unimplemented and no CI runner exists yet. OpenRPC/Bevy Remote,
+The [matrix](../../../PROGRESS/matrix.md) records planned checks.
+Documentation CI supplies no CLI, replay or device evidence. OpenRPC/Bevy Remote,
 Godot command-line behavior and benchmark guidance are precedent only; they do
 not establish Blood ABI support, renderer/device equivalence, replay portability
 or Ichor performance. Blood reflection, serialization, process/worker,

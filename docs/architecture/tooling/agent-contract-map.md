@@ -43,8 +43,14 @@ planned IDs. See the [matrix](../../../PROGRESS/matrix.md) for current owners.
 | Stage | Required observations for the indicated claim |
 | --- | --- |
 | M3 headless | Use two authorized headless clients. Exercise [retry, stale writes, resnapshot and redaction](session-design.md#testable-contract-ids), CLI/RPC parity, [retained history](agent-discovery.md#scoped-history-fixture) and [authorized reversal](session-design.md#reversing-an-agent-edit). For [AG-JOB-001](agent-interface.md#interface-only-job-contract) assess only job identity and lost-acknowledgement reconciliation on a supported headless job. The [Tear pilot](tear-scene-edits.md) covers only its specified edit cases. |
-| M4 content | Run both AG-JOB-001 cancellation cases on each supported import and build job with [E2E-ASSET-002](../delivery/asset-workflow.md). Exercise pinned versus current exports with the [asset fixtures](../delivery/asset-workflow.md#added-end-to-end-assertions). Retain the distinct edit, job and artifact outcomes. |
+| M4 content | Run both AG-JOB-001 cancellation cases on each supported import and build job. Check [SES-PREVIEW-020](session-design.md#testable-contract-ids) on actual pinned versus current exports with [E2E-ASSET-002](../delivery/asset-workflow.md#added-end-to-end-assertions). Retain the distinct edit, job and artifact outcomes. |
 | M6 presentation | Run both AG-JOB-001 cancellation cases for capture, compare capture provenance under [E2E-UI-003](frontend-integration.md) and verify terminal-state parity for each included job kind with a real GUI and CLI. Require [SES-CONVERGE-012](session-design.md#testable-contract-ids). A headless run leaves these observations unverified. |
+
+For [workspace preferences](../presentation/presets/inspection.md#workspace-selection),
+run SES-PREVIEW-023 headlessly at M3 and repeat with an editor and
+supported target at M6. For AG-JOB-002 at M3, commit an edit and fail
+its headless preview job. Require separate outcomes and check retained
+artifact identity or explicit absence. Real capture outcomes require M6.
 
 For [Debug](../../../PROGRESS/matrix.md#cap-debug--development-debug-cli-and-diagnostics)
 and [local diagnostics](../../../PROGRESS/matrix.md#cap-support--local-app-diagnostics-and-support-reports),

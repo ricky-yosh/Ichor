@@ -145,10 +145,11 @@ Candidate primary documentation (not freshly retrieved during this pass): [Bevy 
 
 No Blood specification or working target matrix is available in this repository.
 Therefore function adapters, ABI, reflection, worker limits, hot reload, and
-foreign-backend packaging remain unverified. Before implementation, run the
-contract tests above with a serial reference executor, a parallel executor, a
-mock replaceable backend, plugin failure/rollback fixtures, pause/overload cases,
-and headless replay. Record target, backend/version, build flags, command order,
-and first divergence in every result.
+foreign-backend packaging remain unverified. For [M2](../../../PROGRESS/milestones.md#dependency-dag)
+start with a serial reference executor, a mock replaceable backend,
+plugin failure and rollback, pause and overload. Repeat on a parallel
+executor only for that claim, with its own B-04 evidence. Check integrated
+headless replay at M5. Record target, backend/version, build flags, command
+order and first divergence in every result.
 
 For primary excerpts retrieved after drafting and the scope of those checks, see the [architecture evidence register](../../research/architecture-evidence.md).

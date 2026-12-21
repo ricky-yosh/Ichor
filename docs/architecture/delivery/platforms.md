@@ -1,6 +1,9 @@
 # Platform model
 
-A platform is a supported combination of operating system, CPU/ABI, graphics and audio APIs, packaging rules, and distribution channel. Supporting it includes build, runtime, input/windowing, storage, graphics, audio, testing, and release workflows—not just compiling the game.
+A target profile names the operating system, CPU and ABI, required host
+services, packaging rules and distribution channel. A headless server
+can require clocks, storage and sockets without a window, display or
+audio device. A desktop editor needs its own [viewport and input evidence](../tooling/frontend-integration.md#blood-dependent-qualification).
 
 Represent platform differences through capability profiles and replaceable adapters. A profile can expose graphics features, texture formats, input devices, storage limits, threading, networking, and lifecycle rules. Engine systems query capabilities or request services through stable interfaces; platform-specific code stays at adapter boundaries. Build/export should report unsupported requirements before producing an artifact.
 
@@ -21,6 +24,11 @@ Keep target families open: desktop, web, mobile, and consoles are all part of th
 
 ## Blood release gates
 
-Required evidence: supported OS/CPU targets; calling conventions and ABI stability; linking and runtime model; compiler availability in CI; debugging/profiling support; graphics and audio interop; browser/WASM path; and access to platform SDKs. After release, create one narrow adapter spike per representative target family, then choose actual backend libraries. Do not infer Blood support from C/C++ library support.
+Use the [qualification ladder](qualification-design.md#qualification-ladder)
+for each [selected profile](../../../PROGRESS/scope-review.md#missing-profile-evidence).
+Establish SDK access and an actual Blood build first. Probe ABI, linking,
+devices and browser restrictions where relevant. Require target-specific
+adapter tests before selecting libraries. C or C++ support alone cannot
+qualify Blood.
 
 [Read the comparative subsystem research](../../research/subsystems/delivery/platforms.md)

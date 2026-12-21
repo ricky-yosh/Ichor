@@ -3,8 +3,9 @@
 [Design](../docs/architecture/presentation/presets/README.md) · [Trials](../docs/research/presets/README.md) · [Scope](scope-review.md) · [Matrix](matrix.md)
 
 [Workspace and gameplay policy](../docs/architecture/presentation/presets/README.md)
-is agreed. `GAP-RENDER-PRESETS` tracks the uncontracted design and
-unverified comparisons. Reuse checks only for their own assertions.
+is agreed. [SES-PREVIEW-023](../docs/architecture/tooling/session-design.md#testable-contract-ids)
+covers preference isolation. `GAP-RENDER-PRESETS` keeps the resolver
+and activation choices open. All checks below remain unverified.
 
 - [ ] **M0–M2** Review the [3D](../docs/architecture/presentation/presets/matrix.md)
   and [native 2D](../docs/architecture/presentation/presets/native-2d.md)
@@ -20,7 +21,7 @@ unverified comparisons. Reuse checks only for their own assertions.
 - [ ] **M5** Compare [matched actions](../docs/research/presets/replay.md)
   and committed outcomes with `CAP-VER-REPLAY-001`, `CAP-E2E-RUN-004`,
   `GAP-RUN-WATER` and `GAP-RUN-WEATHER`.
-- [ ] **M6** Check [workspace restart and one-off Final](../docs/architecture/presentation/presets/inspection.md#workspace-restart-and-one-off-final).
+- [ ] **M6** Repeat `CAP-SES-PREVIEW-023` with the [editor and one-off Final](../docs/architecture/presentation/presets/inspection.md#workspace-restart-and-one-off-final).
   Compare the active plan in both clients, then test
   [overload and concealment](../docs/research/presets/warnings.md) and
   [all switch directions](../docs/research/presets/switches.md), including
@@ -32,7 +33,8 @@ unverified comparisons. Reuse checks only for their own assertions.
 - [ ] **M7** Approve [workloads and limits](../docs/research/presets/measurement.md)
   at [P1.4a](../docs/architecture/decision-queue.md) first. Measure
   `GAP-PERF-WORKLOAD` and `GAP-PERF-BUDGET` with `CAP-PERF-01` through
-  `CAP-PERF-06`. Compare [Final and package](../docs/research/presets/targets.md)
+  `CAP-PERF-06`. Check [export isolation](../docs/architecture/delivery/distribution.md#export-contracts)
+  for saved and one-off choices under `CAP-EXPORT-003`. Compare [Final and package](../docs/research/presets/targets.md)
   under `CAP-QUAL-02`. Review evidence at P1.4b.
 - [ ] **M8** Repeat after packaged restore and eviction with `GAP-STREAM`
   and applicable `GAP-NAV`. Check player permissions and route clearance.

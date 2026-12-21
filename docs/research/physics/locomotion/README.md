@@ -41,6 +41,6 @@ stopping or self-initiated recovery. DeepWoc remains a Unity reference.
 [Four-way trials](fixtures.md) · [Scoring](scoring.md) · [Qualification](checks.md)
 
 If qualified, [Character Control](../../../architecture/simulation/physics.md#character-control)
-would expose per-character choice for the [3D action game](../../../architecture/game-development-workflows.md#3d-third-person-action-game).
+would expose per-character choice for the [3D shooter](../../../architecture/game-development-workflows.md#3d-third-person-shooter).
 [Jolt is a comparison baseline](../../../decisions-made/physics-backends.md).
 Native 2D movement and one-way platforms keep their [own trials](../evaluation/stages.md).

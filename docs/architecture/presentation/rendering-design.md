@@ -111,8 +111,9 @@ requirements demonstrate the minimum shape: depth, motion vectors, history,
 delta time, jitter, and configuration/masks. Intel XeSS and NVIDIA DLSS show
 that vendor implementations add device/runtime and model/toolchain constraints;
 their quality or performance claims must not become Ichor-wide guarantees.
-The fallback path must remain valid at native resolution and when an optional
-upscaler is unavailable.
+Validate any declared fallback at native resolution with the optional
+upscaler unavailable. Apply the [active target policy](presets/changes.md#what-may-substitute)
+before using it.
 
 Keep pixel art and display-resolution UI out of temporal filtering by default.
 Validation must include moving thin geometry, disocclusion, foliage/cutouts,
@@ -135,7 +136,7 @@ signatures.
 | RENDER-SHADER-002 | Semantic portability | A shader fixture carries an explicit input/output metric, precision/color rules, and tolerance profile; each qualified target/backend reports pass/fail plus precision and color differences against that profile. |
 | RENDER-COORD-001 | Frame conventions | Captures expose coordinate, depth, units, color/alpha, internal/output dimensions, jitter, and pipeline metadata. |
 | RENDER-AA-001 | History protocol | Temporal passes receive documented jitter/depth/motion conventions and reset on every declared invalidation reason. |
-| RENDER-AA-002 | Reconstruction fallback | Removing an optional temporal/neural capability still yields a valid configured fallback and an explicit capability diagnostic. |
+| RENDER-AA-002 | Reconstruction fallback | Remove an optional temporal or neural capability. Require the permitted fallback and an explicit diagnostic. Repeat under Final with a recipe that forbids substitution. Require refusal with the missing capability named and no frame labelled Final. |
 | RENDER-CAPTURE-001 | Reproducible capture | Fixed snapshot revision, asset versions, settings, dimensions, and frame sequence produce a comparable capture plus changed-region/tolerance results. |
 | RENDER-HEADLESS-001 | Presentation modes | `none`, `null`, `offscreen`, and `windowed` have the declared resource and diagnostic behavior; a simulation-only `none`/`null` run has no window/GPU requirement and remains queryable at its mode's diagnostic level. |
 

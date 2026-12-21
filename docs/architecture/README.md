@@ -10,13 +10,16 @@ Ichor’s design starts with a Blood application whose developer chooses and com
 | Import source content, adapt to a target, package a playable build | [Assets, platforms, and distribution](delivery/README.md) |
 | Author, inspect, test, and debug with a person or agent | [Tooling and shared sessions](tooling/README.md) · [Planned Tear scene-edit pilot](tooling/tear-scene-edits.md) |
 
-**Detailed proposals:** [Prioritized decision queue](decision-queue.md) · [Performance budgets](performance-design.md). These refine existing research without approving new dependencies. Read the [end-to-end readiness audit](end-to-end-audit.md) and [audit verdict](audit-verdict.md) and [contract inventory](contract-audit.md) before approving choices.
+**Review next** · [Prioritized decision queue](decision-queue.md) · [Performance budgets](performance-design.md)
+
+**Earlier reviews** · [Integration audit](end-to-end-audit.md) · [Audit verdict](audit-verdict.md) · [Historical inventory](contract-audit.md)
 
 [Module map](dependencies.md) · [Service contracts](service-contracts.md) · [Decisions, milestones and checks](../../PROGRESS/decisions.md#approved-decisions)
 
-Build the headless backend and both CLI surfaces first. The editor joins as
-a [client](tooling/README.md) of the same typed operations. [Player UI](presentation/ui.md)
-belongs to games and has its own input and delivery requirements.
+Build the Blood backend, regular CLI and development-only [Debug CLI](tooling/agent-debug.md)
+first. The editor joins as a [live client](tooling/reactive-canvas.md).
+[Player UI](presentation/ui.md) belongs to games and has separate input
+and delivery requirements.
 
 **How the pieces meet.** Consider an animated door. An importer turns its authored model and clip into loadable assets. A scene refers to those assets by identity. An input action or network command requests that the door open. Game code changes the world at a scheduled point. Animation samples the clip, rendering consumes a pose, and audio consumes a sound event. A headless test can inspect the door and advance time through the same backend the editor uses.
 
