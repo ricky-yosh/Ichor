@@ -1,8 +1,8 @@
 # Set up Blood on Linux x86-64 or macOS arm64
 
 On 22 December 2026 we tested [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19)
-on Debian and macOS. Blood is pre-alpha. The version below reproduces
-these checks. Ichor has no compiler pin or selected shipping target.
+on Debian and macOS. Blood is pre-alpha. Ichor pins this version in
+[`workspace.blood`](../../workspace.blood). The shipping target remains open.
 
 Start in a fresh shell. Follow the section for your host, then use the
 [shared install and starter commands](#install-and-check). See
