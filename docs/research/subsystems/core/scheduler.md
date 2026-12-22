@@ -48,7 +48,12 @@ Typed RPC/CLI should let an agent list schedule labels and systems; inspect read
 
 ## Blood gates and open questions
 
-Blood's release/specification is needed before choosing function adapters, static access inference, generic query parameters, module/plugin registration, closure/callback representation, worker safety bounds, async/task integration, or hot reload. Keep the semantic scheduler contract independent from those bindings. Confirm ABI and thread/runtime behavior before considering C/C++ scheduler or physics libraries.
+Use the [Blood probes](../../blood.md) before choosing function adapters,
+static access inference, generic query parameters, module/plugin registration,
+closure/callback representation, worker safety bounds, async/task integration
+or hot reload. Keep the scheduler contract independent of those bindings.
+Confirm ABI and thread/runtime behavior before considering C/C++ scheduler
+or physics libraries.
 
 Open decisions: schedule boundary taxonomy; whether access declarations are inferred, explicit, or hybrid; worker pool and data-parallel API; structural mutation barrier semantics; deterministic-mode guarantee and scope; catch-up/drop/slowdown policy; and whether render extraction or other subsystems run on a separate world snapshot. These depend partly on the world representation and Blood capabilities, and should be decided in dependency order rather than by selecting a game-specific loop.
 

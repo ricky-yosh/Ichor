@@ -56,7 +56,10 @@ Do not adopt either as Ichor's general physics foundation based on current evide
 
 ### Blood and engine integration unknowns
 
-Blood is unreleased, so foreign-function ABI, GPU/device interop, memory ownership, async execution, and packaging assumptions remain open. In particular, determine later whether a solver can share GPU-resident buffers with rendering and other physics modules, or whether any interface imposes CPU readback/copies. Keep physics behind an engine-level solver interface until Blood's real capabilities are available; that is an architectural seam, not a dependency choice.
+The [Blood setup check](../../blood-setup.md) leaves foreign-function ABI,
+GPU interop, ownership, async execution and packaging open. Test whether
+a solver can share GPU-resident buffers with rendering and other physics
+modules or requires CPU readback and copies. Keep the solver replaceable.
 
 ## Sources
 

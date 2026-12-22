@@ -19,7 +19,7 @@ These are distinct trust and distribution boundaries; avoid one generic plugin h
 
 | Approach | Strengths | Costs / limitations |
 | --- | --- | --- |
-| Blood as the first-class language | One code-first mental model; direct typed engine APIs; potential for optimized game logic | Compiler, FFI, module, reflection, ABI, and target support are unknown until Blood ships |
+| Blood as the first-class language | One code-first mental model; direct typed engine APIs; potential for optimized game logic | FFI, modules, reflection and ABI need target-specific evidence |
 | Embedded language (Lua/Luau/Wren-class) | Small embedding boundary; fast edit/run loop; mature patterns for user-authored behavior | Adds language/tooling surface, API bindings, value conversion, lifecycle/GC concerns; sandboxing requires deliberately restricting host capabilities. Lua's official C API is explicitly designed for host embedding ([Lua manual](https://www.lua.org/manual/5.4/manual.html)) |
 | WebAssembly modules/components | Language-neutral distribution, typed interface contracts, and host-controlled imports; suitable candidate for untrusted mods | Runtime/toolchain/platform support and call costs need measurement. Component Model interfaces are discoverable and composable through WIT ([interfaces](https://component-model.bytecodealliance.org/design/interfaces.html), [worlds](https://component-model.bytecodealliance.org/design/worlds.html)); Wasmtime documents fuel/epoch interruption for bounded execution, with overhead and policy tradeoffs ([interruption](https://docs.wasmtime.dev/examples-interrupting-wasm.html)) |
 | Native dynamic libraries | Full native access and low call overhead; useful for trusted platform integrations | Foreign code is not sandboxed. ABI/version skew, crashes, signing, target packaging, and safe unload/hot-reload are hard. Godot's GDExtension demonstrates a versioned C interface plus generated bindings ([overview](https://docs.godotengine.org/en/stable/engine_details/engine_api/gdextension/index.html), [JSON interface source](https://docs.godotengine.org/en/latest/engine_details/engine_api/gdextension/gdextension_interface_json_file.html)). Bevy's dynamic plugin crate is explicitly deprecated as unsound and notes Rust has no stable ABI ([docs](https://docs.rs/bevy_dynamic_plugin/latest/bevy_dynamic_plugin/)) |
@@ -42,7 +42,13 @@ Module/API stability depends on ECS/world, scheduler phases, events, asset regis
 
 ## Blood gates
 
-The repository identifies Blood as intended but unreleased and contains no language specification or toolchain evidence ([Blood research](../../blood.md)). Defer ABI, plugin binary format, FFI ownership rules, dynamic linking, reflection/code generation, build integration, hot reload, and platform support until a versioned spec and working experiments exist. Collect compiler targets, calling convention/data layout, callback/threading rules, error/exception behavior, memory/lifetime model, module system, codegen/metadata, linker support, and license/distribution terms. Until then, keep contracts and serialized data language-neutral and treat generated bindings as a hypothesis.
+The [Linux setup check](../../blood-setup.md) leaves plugin loading and
+distribution open. Require a versioned specification and [working
+experiments](../../blood.md) per target before choosing an ABI, binary
+format, generated bindings, build integration, dynamic linking or hot reload.
+Check calling conventions and layout, FFI ownership and lifetimes,
+callback/threading rules, error handling, metadata, module lifecycle
+and licensing. Keep contracts and serialized data language-neutral.
 
 ## Open questions
 

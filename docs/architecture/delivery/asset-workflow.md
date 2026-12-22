@@ -194,10 +194,8 @@ or dependency readiness.
 
 ## Blood experiments and success criteria
 
-Blood is described in the repository as unreleased; no compiler, ABI, ownership,
-threading, reflection, or packaging claim can currently qualify this workflow.
-Run the existing probes in this order, with the following asset-specific
-evidence:
+After [setting up Blood](../../research/blood-setup.md), run the existing
+probes in this order. Asset tooling needs its own evidence.
 
 | Probe | Asset question | Success criterion / blocker |
 | --- | --- | --- |
