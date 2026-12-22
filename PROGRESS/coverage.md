@@ -59,15 +59,13 @@ This checks documentation routing and consistency only, not engine behavior.
 
 ## Report scope by revision
 
-GitHub [`main` at 4c20df7](https://github.com/ricky-yosh/Ichor/blob/4c20df77c97a1765562fbc8f4e762fb2c7fbf36f/PROGRESS/projections-native.md)
-uses native PR Artifacts only. The six [sound checks](sound-design.md)
-count in the ordinary comparison. If either snapshot contains even one,
-the [pending disclosure scope](https://github.com/ricky-yosh/Ichor/blob/4c20df77c97a1765562fbc8f4e762fb2c7fbf36f/PROGRESS/tools/projection_scope.py)
-blocks the entire interactive report.
+This checkout follows the [native PR Artifacts policy](projections-native.md#what-leaves-the-runner)
+from [`main` at 4c20df7](https://github.com/ricky-yosh/Ichor/commit/4c20df77c97a1765562fbc8f4e762fb2c7fbf36f).
+The six [sound checks](sound-design.md) count in the ordinary comparison.
+If either snapshot includes any of them, the [pending disclosure scope](tools/projection_scope.py)
+blocks the entire interactive report. Use the [current offline checks](projections-native-checks.md#local-only).
 
-The older Pages and ZIP instructions apply only to checkouts with those
-workflows. With the sound rows present at `58969e7`, the original tests
+At `58969e7`, the legacy Pages and ZIP workflow failed
 `test_projection_matches_registry_and_preview_allowlist` and
-`test_owner_allowlist_covers_registry` failed. The legacy lists exclude both
-the `SOUND` family and its owner. Keep publication blocked. Adding the
-definitions would require disclosure review and a separate publisher change.
+`test_owner_allowlist_covers_registry` because its lists excluded the
+`SOUND` family and owner. Replacing that workflow did not approve disclosure.

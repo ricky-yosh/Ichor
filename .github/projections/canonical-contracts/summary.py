@@ -1,4 +1,4 @@
-"""Render fixed Markdown and bounded artifact counts from a saved comparison."""
+"""Render fixed Markdown and bounded counts from the temporary comparison."""
 import json
 import re
 import sys
@@ -37,7 +37,7 @@ def summarize(document):
         if entries:
             line += " — " + ", ".join(f"`{entry}`" for entry in entries[:20])
             if len(entries) > 20:
-                line += " (first 20; see artifact for all)"
+                line += " (first 20 IDs shown)"
         lines.append(line)
     return "\n".join(lines)
 
@@ -45,11 +45,6 @@ def summarize(document):
 if __name__ == "__main__":
     path = Path(sys.argv[1])
     if path.stat().st_size > MAX_REPORT_BYTES:
-        raise SystemExit("comparison exceeds the 4 MiB artifact budget")
+        raise SystemExit("comparison exceeds the 4 MiB comparison budget")
     document = json.loads(path.read_text(encoding="utf-8"))
     print(summarize(document))
-    if len(sys.argv) == 3:
-        added, modified, removed = map(len, contract_changes(document).values())
-        Path(sys.argv[2]).write_text(
-            f"a{added}-m{modified}-r{removed}\n", encoding="ascii"
-        )

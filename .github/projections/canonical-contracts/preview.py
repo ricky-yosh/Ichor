@@ -1,4 +1,4 @@
-"""Read canonical Git blobs and preserve the original ID-only view for legacy records."""
+"""Count canonical changes from immutable Git blobs before disclosure checks."""
 from pathlib import Path
 import re
 import subprocess
@@ -7,8 +7,6 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "PROGRESS/tools"))
 from contract_definitions import parse_definitions, INDEXES
 
-STATUSES = ("Added", "Modified", "Removed")
-SCOPE = "Ichor canonical architecture contract definitions (docs/architecture Markdown)"
 SHA = re.compile("[0-9a-f]{40}")
 FAMILIES = frozenset("""
 AG-DEBUG AG-DIAG AG-DISC AG-EDIT AG-JOB AG-READ AG-UX CONTENT
@@ -44,18 +42,8 @@ def validate(groups):
 
 def git(*args):
     return subprocess.check_output(["git", "--no-replace-objects", *args],
+                                   env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1"},
                                    timeout=30, stderr=subprocess.DEVNULL)
-
-
-def ensure_commit(sha):
-    """A retained head may no longer be reachable from a branch after a force push."""
-    check(SHA.fullmatch(sha))
-    try:
-        git("cat-file", "-e", sha + "^{commit}")
-    except subprocess.CalledProcessError:
-        # Only used by the trusted read-only job, with its fixed Ichor origin.
-        git("fetch", "--no-recurse-submodules", "--no-tags", "--no-write-fetch-head",
-            "origin", sha)
 
 
 def snapshot(sha):
@@ -80,37 +68,12 @@ def snapshot(sha):
     return result
 
 
-def compare(base, head, counts):
+def compare(base, head):
+    """Return the same merge-base and head inputs for counts and the optional viewer."""
     check(SHA.fullmatch(base) and SHA.fullmatch(head))
-    merge = git("merge-base", base, head).decode().strip()
+    [merge] = git("merge-base", "--all", base, head).decode().splitlines()
     before, after = snapshot(merge), snapshot(head)
     groups = [sorted(after.keys() - before.keys()),
               sorted(k for k in before.keys() & after.keys() if before[k] != after[k]),
               sorted(before.keys() - after.keys())]
-    validate(groups)
-    check(tuple(map(len, groups)) == tuple(counts))
-    return merge, before, after, groups
-
-
-def render(groups):
-    validate(groups)
-    sections = []
-    for title, ids in zip(STATUSES, groups):
-        rows = "".join(f"<li>{key}</li>" for key in ids)
-        sections.append(f"<details open><summary>{title} · {len(ids)}</summary>"
-                        f"<ul>{rows}</ul></details>")
-    return f"""<!doctype html>
-<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<meta name="robots" content="noindex,nofollow">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>Ichor · Contract changes</title>
-<style>
-body{{max-width:54rem;margin:6vh auto;padding:0 5%;font:1rem/1.6 system-ui;color:#172538;background:#f5f7fa}}
-details{{margin:1rem 0;background:white;border:1px solid #cbd4de;border-radius:.6rem}}
-summary{{cursor:pointer;padding:1rem;font-weight:650;color:#074f59}}
-li{{font:1rem/2 monospace}}ul{{columns:16rem;list-style:none}}
-</style>
-<main><small>ICHOR / PROJECTIONS</small><h1>Contract changes</h1>
-<p>{SCOPE}. Merge base to head. Documentation only.</p>
-<p>Expand a group to review its IDs. Use the PR artifact for full definitions.</p>
-{''.join(sections)}</main></html>"""
+    return merge, head, before, after, groups

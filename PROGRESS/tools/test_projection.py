@@ -2,8 +2,12 @@
 import importlib.util
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from projection_scope import PENDING, SOUND_OWNER, reviewed_scope
 
 ROOT = Path(__file__).resolve().parents[2]
 PROJECTION = ROOT / ".github/projections/canonical-contracts"
@@ -51,7 +55,30 @@ class ProjectionTests(unittest.TestCase):
             request["repository"]["root"] = str(ROOT)
             entries = extract(request)["entities"]
         self.assertCountEqual([(e["id"], e["data"]["owner"]) for e in entries], owners)
-        projection_module("preview").validate([[e["id"] for e in entries], [], []])
+        public = reviewed_scope(registry["capabilities"], sound_present=(ROOT / SOUND_OWNER).is_file())
+        preview = projection_module("preview")
+        preview.validate([[key for key, _ in public], [], []])
+        self.assertNotIn("SOUND", preview.FAMILIES)
+        for key in PENDING:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                preview.validate([[key], [], []])
+
+    def test_sound_review_is_all_or_nothing_and_exact(self):
+        rows = [dict(id=f"CAP-{key}", group="CAP-SOUND", kind="contracted",
+                     contract_source=SOUND_OWNER, contract_ids=[key], primary_milestone=milestone)
+                for key, milestone in PENDING.items()]
+        self.assertEqual(reviewed_scope(rows, sound_present=True), [])
+        self.assertEqual(reviewed_scope([], sound_present=False), [])
+        changes = [dict(id="CAP-SOUND-007"), dict(group="CAP-OTHER"), dict(kind="gap"),
+                   dict(primary_milestone="M6"), dict(contract_source="docs/architecture/other.md"),
+                   dict(contract_ids=["SOUND-007"]), dict(contract_ids=["SOUND-001", "QUAL-01"])]
+        invalid = [rows[:-1], rows + rows[:1], []]
+        invalid.extend([dict(rows[0], **change), *rows[1:]] for change in changes)
+        for bad in invalid:
+            with self.assertRaises(ValueError):
+                reviewed_scope(bad, sound_present=True)
+        with self.assertRaises(ValueError):
+            reviewed_scope(rows, sound_present=False)
 
     def test_scope_ignores_index_mentions_blood_probes_and_linked_prose(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -113,6 +140,16 @@ class ProjectionTests(unittest.TestCase):
         change["id"] = "SVC-UI-001`\n[link](https://example.com)"
         with self.assertRaisesRegex(ValueError, "unexpected canonical contract change"):
             summarize(doc)
+
+    def test_large_summary_is_bounded_without_promising_a_download(self):
+        changes = [dict(collection="entities", status="modified", id=f"CONTENT-{n:03d}")
+                   for n in range(1, 22)]
+        text = summarize(dict(format="projections.comparison", version=0,
+                              comparison=dict(changes=changes)))
+        self.assertIn("Modified: 21", text)
+        self.assertIn("CONTENT-020", text)
+        self.assertNotIn("CONTENT-021", text)
+        self.assertNotIn("artifact", text.lower())
 
 
 if __name__ == "__main__":

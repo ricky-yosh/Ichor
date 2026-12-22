@@ -1,170 +1,209 @@
-"""Offline simulation of the workflow-run publisher's GitHub API calls."""
-
-import importlib.util
+"""Local workflow_run and GitHub API fixtures. No repository credentials needed."""
+from contextlib import redirect_stdout
+from copy import deepcopy
+import io
+import json
+import os
 from pathlib import Path
+import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
-SCRIPT = (Path(__file__).resolve().parents[2]
-          / ".github/projections/canonical-contracts/publish.py")
-SPEC = importlib.util.spec_from_file_location("publish", SCRIPT)
-publisher = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(publisher)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_native_viewer import native
+from test_viewer import fixture, GROUPS
+from native import REPO, REPO_ID, publish
 
-REPO = "ricky-yosh/Ichor"
-RUN = "/actions/runs/70"
+BOT = dict(login="github-actions[bot]", type="Bot", id=publish.BOT_ID)
 COMMENTS = "/issues/6/comments"
-STARTED = "2026-12-13T12:00:00Z"
+COMMENT = "/issues/comments/42"
+ARTIFACTS = "/pulls/6/artifacts"
+SOURCE = "/actions/runs/70"
+PUBLISHER = "/actions/runs/81"
+PR = "/pulls/6"
+MAIN = "/git/ref/heads/main"
 
 
-class ProjectionCommentTests(unittest.TestCase):
+class PublisherCase(unittest.TestCase):
     def setUp(self):
-        repo = {"id": 1, "default_branch": "main"}
-        head = {"repo": repo, "sha": "a" * 40, "ref": "player-ui"}
-        pr = {"number": 6, "state": "open", "head": head,
-              "base": {"repo": repo, "ref": "main"}}
-        run = {
-            "id": 70, "run_attempt": 2, "head_sha": head["sha"],
-            "head_branch": head["ref"], "workflow_id": 71, "repository": repo,
-            "head_repository": repo, "event": "pull_request", "status": "completed",
-            "conclusion": "success", "pull_requests": [], "run_started_at": STARTED,
-        }
-        self.event = {"workflow_run": run, "repository": repo}
-        self.artifact = {"id": 80, "name": "ichor-canonical-contracts-v1-pr6-try2-a0-m1-r0",
-                         "expired": False, "size_in_bytes": 3000, "created_at": STARTED}
-        self.artifacts = {"total_count": 1, "artifacts": [self.artifact]}
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ))
+        self.setup_run("a" * 40, "b" * 40)
+        self.html = b"<!doctype html>synthetic approved page"
+        os.environ[native.REVIEW] = native.approval(6, self.base, self.head, self.html)
+
+    def setup_run(self, base, head):
+        self.base, self.head = base, head
+        repo = dict(id=REPO_ID, default_branch="main", full_name=REPO)
+        pr = dict(number=6, state="open", head=dict(repo=repo, sha=head, ref="feature"),
+                  base=dict(repo=repo, sha=base, ref="main"))
+        run = dict(id=70, run_attempt=2, run_number=9, workflow_id=71, path=publish.WORKFLOW,
+                   repository=repo, head_repository=repo, head_sha=head, head_branch="feature",
+                   event="pull_request", conclusion="success", status="completed",
+                   run_started_at="2026-12-13T12:00:00Z", pull_requests=[pr])
+        self.event = deepcopy(dict(repository=repo, action="completed", workflow_run=run))
+        self.listing = ("/actions/workflows/contract-projection.yml/runs"
+                        f"?event=pull_request&head_sha={head}&per_page=100")
+        self.association = f"/commits/{head}/pulls?per_page=100"
         self.comments = []
-        self.responses = {
-            "/actions/workflows/contract-projection.yml": {"id": 71, "path": publisher.WORKFLOW},
-            RUN: dict(run),
-            f"{RUN}/artifacts?per_page=100": self.artifacts,
-            f"/commits/{head['sha']}/pulls?per_page=100": [pr],
+        self.get = {
+            "/actions/workflows/contract-projection.yml": dict(id=71, path=publish.WORKFLOW),
+            SOURCE: deepcopy(run),
+            PUBLISHER: dict(id=81, run_attempt=1, path=publish.PUBLISHER, event="workflow_run",
+                            repository=repo, head_sha=base, head_branch="main", status="in_progress"),
+            self.listing: dict(total_count=1, workflow_runs=[deepcopy(run)]),
+            self.association: [deepcopy(pr)],
+            MAIN: dict(object=dict(sha=base)),
+            PR: deepcopy(pr),
             f"{COMMENTS}?per_page=100&page=1": self.comments,
-            "/pulls/6": pr,
         }
+        self.artifacts = []
         self.writes = []
+        self.put = lambda data: dict(data, name=native.artifact_name(self.head), creator=BOT,
+                                     id=987 + len(self.artifacts), number=3 + len(self.artifacts))
+        os.environ.update(GITHUB_REPOSITORY=REPO, GITHUB_REPOSITORY_ID=str(REPO_ID),
+                          GITHUB_REF="refs/heads/main", GITHUB_SHA=base, GITHUB_WORKFLOW_SHA=base,
+                          GITHUB_EVENT_NAME="workflow_run", GITHUB_RUN_ID="81", GITHUB_RUN_ATTEMPT="1",
+                          GITHUB_WORKFLOW_REF=f"{REPO}/{publish.PUBLISHER}@refs/heads/main",
+                          GITHUB_EVENT_PATH=str(self.tmp / "event.json"))
+
+    @property
+    def route(self):
+        return f"{ARTIFACTS}/ichor.canonical-contracts.{self.head}"
 
     def api(self, method, path, data=None):
         if method == "GET":
-            return self.responses[path]
-        self.writes.append((method, path, data))
+            if path.startswith(ARTIFACTS + "?"):
+                index = int(path.rsplit("=", 1)[1]) - 1
+                self.assertIn(path, [f"{ARTIFACTS}?commit_oid={s}&per_page=1&page={index+1}"
+                                     for s in ("current", "all")])
+                items = self.artifacts
+                if "commit_oid=current" in path:
+                    items = [a for a in items if a.get("commit_oid") in (None, self.get[PR]["head"]["sha"])]
+                return deepcopy(items[index:index+1])
+            self.assertIn(path, self.get)
+            return deepcopy(self.get[path])
+        self.writes.append((method, path))
+        if method == "PUT":
+            self.assertEqual(path, self.route)
+            self.assertEqual(data, dict(type="embedded_html", body=self.html.decode(), commit_oid=self.head))
+            result = self.put(data)
+            self.artifacts[:] = [a for a in self.artifacts if a["name"] != result["name"]]
+            self.artifacts.append(result)
+            return result
+        self.assertIn((method, path), [("PATCH", COMMENT), ("POST", COMMENTS)])
+        self.assertNotIn("github.io", data["body"])
+        self.assertNotIn(f"/actions/runs/70/artifacts", data["body"])
+        comment = dict(user=BOT, id=42, body=data["body"])
+        if method == "PATCH":
+            old, = [x for x in self.comments if x["id"] == 42]
+            old.update(comment)
+        else:
+            self.comments.append(comment)
 
-    def publish(self):
-        return publisher.publish(self.api, REPO, self.event)
+    def run_writer(self, *, real=False):
+        Path(os.environ["GITHUB_EVENT_PATH"]).write_text(json.dumps(self.event))
+        with patch.object(publish, "client", return_value=self.api), redirect_stdout(io.StringIO()), \
+                patch.object(sys, "argv", ["native.py", "publish"]):
+            if real:
+                return native.main()
+            snapshots = (self.base, self.head, *fixture(), GROUPS)
+            with patch.object(native.preview, "compare", return_value=snapshots), \
+                    patch.object(native.native_viewer, "render", return_value=self.html):
+                return native.main()
 
-    def assert_skips(self, reason):
-        with self.assertRaisesRegex(publisher.Skip, reason):
-            self.publish()
-        self.assertEqual(self.writes, [])
-
-    def test_create_for_pr6_and_ignore_copied_marker(self):
-        self.comments.append({"id": 9, "body": publisher.MARKER + "\nCopied",
-                              "user": {"id": 13, "login": "user", "type": "User"}})
-        self.assertEqual(self.publish(), "Created the bot comment.")
-        [(method, path, data)] = self.writes
-        self.assertEqual((method, path), ("POST", COMMENTS))
-        self.assertIn("Added **0** · Modified **1** · Removed **0**", data["body"])
-        self.assertIn("[Files changed](https://github.com/ricky-yosh/Ichor/pull/6/files)", data["body"])
-        self.assertIn("/actions/runs/70/artifacts/80", data["body"])
-        self.assertNotIn("Open interactive report", data["body"])
-
-    def test_update_to_zero_and_skip_an_identical_retry(self):
-        self.artifact["name"] = "ichor-canonical-contracts-v1-pr6-try2-a0-m0-r0"
-        bot_comment = {
-            "id": 9, "body": publisher.MARKER + "\nEarlier report",
-            "user": {"id": publisher.BOT_ID, "login": "github-actions[bot]", "type": "Bot"},
-        }
-        self.comments.append(bot_comment)
-        self.assertEqual(self.publish(), "Updated the bot comment.")
-        [(method, path, data)] = self.writes
-        self.assertEqual((method, path), ("PATCH", "/issues/comments/9"))
-        self.assertIn("No canonical contract changes.", data["body"])
-        bot_comment["body"] = data["body"]
-        self.writes.clear()
-        self.assertEqual(self.publish(), "Already current.")
-        self.assertEqual(self.writes, [])
-
-    def test_skip_report_from_earlier_attempt_or_old_base(self):
-        for name in ("ichor-canonical-contracts-v1-pr6-try1-a0-m1-r0",
-                     "ichor-canonical-contracts", "ichor-canonical-contracts-v1-pr6-try2-a0-m1-r0\n"):
-            with self.subTest(name=name):
-                self.artifact["name"] = name
-                self.assert_skips("Missing or ambiguous report")
-
-    def test_skip_report_uploaded_before_this_attempt(self):
-        self.artifact["created_at"] = "2026-12-13T11:59:59Z"
-        self.assert_skips("Unavailable or oversized report")
-
-    def test_skip_fork_run(self):
-        self.event["workflow_run"]["head_repository"] = {"id": 99}
-        self.assert_skips("Ineligible source run")
-
-    def test_skip_ambiguous_association(self):
-        pr = self.responses["/pulls/6"]
-        self.responses[f"/commits/{pr['head']['sha']}/pulls?per_page=100"].append(
-            dict(pr, number=12)
-        )
-        self.assert_skips("Missing or ambiguous pull request")
-
-    def test_skip_inconsistent_linked_pull_request(self):
-        pr = self.responses["/pulls/6"]
-        self.event["workflow_run"]["pull_requests"] = [dict(pr, base=dict(pr["base"], ref="other"))]
-        self.assert_skips("Missing or ambiguous pull request")
-
-    def test_pages_needs_original_base_even_when_artifact_can_use_commit_association(self):
-        self.event["workflow_run"]["run_number"] = self.responses[RUN]["run_number"] = 10
-        self.assertEqual(publisher.identify(self.api, self.event)[0], 6)
-        with self.assertRaisesRegex(publisher.Skip, "original comparison base"):
-            publisher.identify(self.api, self.event, for_pages=True)
-        pr = self.responses["/pulls/6"]
-        linked = dict(pr, base=dict(pr["base"], sha="c" * 40))
-        self.responses[RUN]["pull_requests"] = [linked]
-        self.assertEqual(publisher.identify(self.api, self.event, for_pages=True)[3], "c" * 40)
-        self.event["workflow_run"]["pull_requests"] = [dict(pr, base=dict(pr["base"], sha="d" * 40))]
-        self.assertEqual(publisher.identify(self.api, self.event)[0], 6)
-        with self.assertRaisesRegex(publisher.Skip, "Original comparison base changed"):
-            publisher.identify(self.api, self.event, for_pages=True)
-        self.assertEqual(self.writes, [])
-
-    def test_closed_pr_cannot_be_backfilled_after_pruning(self):
-        run = self.event["workflow_run"]
-        pr = self.responses["/pulls/6"]
-        linked = dict(pr, base=dict(pr["base"], sha="c" * 40))
-        run.update(run_number=10, pull_requests=[linked])
-        self.responses[RUN] = dict(run)
-        self.responses["/pulls/6"] = dict(pr, state="closed")
-        with self.assertRaisesRegex(publisher.Skip, "closed, retargeted or stale"):
-            publisher.identify(self.api, self.event, for_pages=True)
-        self.assertEqual(self.writes, [])
-
-    def test_skip_stale_head(self):
-        pr = self.responses["/pulls/6"]
-        self.responses["/pulls/6"] = dict(pr, head=dict(pr["head"], sha="b" * 40))
-        self.assert_skips("closed, retargeted or stale")
-
-    def test_skip_superseded_run_attempt(self):
-        self.responses[RUN]["run_attempt"] = 3
-        self.assert_skips("association is no longer current")
+    def body(self):
+        return self.comments[-1]["body"]
 
 
-class OrderTests(unittest.TestCase):
-    def test_newer_counts_and_last_published_link_survive(self):
-        old = publisher.MARKER + "\nNew counts" + publisher.version(4, 1)
-        comment = {"id": 4, "body": old, "user": {"id": publisher.BOT_ID,
-                   "login": "github-actions[bot]", "type": "Bot"}}
+class CommentTests(PublisherCase):
+    def setUp(self):
+        super().setUp()
+        os.environ[native.REVIEW] = ""
 
-        def api(method, path, data=None):
-            if method == "GET":
-                return [comment]
-            comment["body"] = data["body"]
+    def test_off_counts_diff_and_retry_ignore_copied_marker(self):
+        copied = dict(user=dict(id=13, login="reader", type="User"),
+                      id=2, body=publish.MARKER + "\nCopied")
+        self.comments.append(copied)
+        self.run_writer()
+        self.run_writer()
+        self.assertEqual(self.writes, [("POST", COMMENTS)])
+        self.assertEqual(self.comments[0], copied)
+        self.assertIn("Added **1** · Modified **1** · Removed **1**", self.body())
+        self.assertIn("docs/architecture/", self.body())
+        self.assertIn("[Files changed](https://github.com/ricky-yosh/Ichor/pull/6/files)", self.body())
+        self.assertIn("Native delivery is off", self.body())
+        self.assertNotIn("Open interactive report", self.body())
 
-        older = publisher.MARKER + "\nOld" + publisher.version(3, 2)
-        publisher.sticky(api, 1, older, lambda: True)
-        self.assertEqual(comment["body"], old)
-        publisher.sticky(api, 1, older + publisher.FOOTER + "Page")
-        self.assertEqual(comment["body"], old + publisher.FOOTER + "Page")
-        latest = publisher.MARKER + "\nLatest" + publisher.version(5, 1)
-        publisher.sticky(api, 1, latest, lambda: True)
-        self.assertEqual(comment["body"], latest + publisher.FOOTER + "Page")
+    def test_checking_failure_then_success_replace_old_links_in_place(self):
+        old = publish.MARKER + "\nold link\n<!-- ichor-run:8/3 -->"
+        self.comments.append(dict(id=42, body=old, user=BOT))
+        for status, conclusion, label in [("in_progress", None, "Checking this revision"),
+                                          ("completed", "failure", "did not succeed"),
+                                          ("completed", "success", "delivery is off")]:
+            self.event["action"] = status
+            for run in (self.event["workflow_run"], self.get[SOURCE]):
+                run.update(status=status, conclusion=conclusion)
+            self.run_writer()
+            self.assertIn(label, self.body())
+            self.assertNotIn("old link", self.body())
+            self.assertNotIn("Open interactive report", self.body())
+        self.assertEqual(self.writes, [("PATCH", COMMENT)] * 3)
+
+    def test_no_changes_and_unreadable_history_distinguish_zero_from_unknown(self):
+        with patch.object(native.preview, "compare", return_value=(None, None, {}, {}, [[], [], []])):
+            self.run_writer(real=True)
+        self.assertIn("Added **0** · Modified **0** · Removed **0**", self.body())
+        self.assertIn("No canonical contract changes", self.body())
+        with patch.object(native.preview, "compare", side_effect=ValueError("private text")):
+            self.run_writer(real=True)
+        self.assertIn("Unable to verify", self.body())
+        self.assertNotIn("private text", self.body())
+        self.assertNotIn("Added **", self.body())
+        self.assertNotIn("Open interactive report", self.body())
+
+    def test_skip_fork_closed_retargeted_and_stale_attempts(self):
+        for target, changes in [
+            (self.event["workflow_run"], dict(head_repository=dict(id=99))),
+            (self.event["repository"], dict(id=99)),
+            (self.get[PR], dict(state="closed")),
+            (self.get[PR]["base"], dict(ref="release")),
+            (self.get[PR]["head"], dict(sha="c"*40)),
+            (self.get[PR]["base"], dict(sha="c"*40)),
+            (self.get[MAIN]["object"], dict(sha="c"*40)),
+            (self.get[SOURCE], dict(run_attempt=3)),
+            (self.get[SOURCE], dict(status="in_progress")),
+            (self.get[SOURCE], dict(path=".github/workflows/unrelated.yml")),
+            (self.get[PUBLISHER], dict(run_attempt=2)),
+            (self.get[self.listing], dict(total_count=2)),
+        ]:
+            with self.subTest(changes=changes), patch.dict(target, changes), self.assertRaises(publish.Skip):
+                self.run_writer()
+        self.assertFalse(self.writes)
+
+    def test_require_unique_pr_but_distinguish_branches_at_the_same_commit(self):
+        other = dict(self.get[PR], number=7)
+        self.get[self.association].append(other)
+        with self.assertRaises(publish.Skip):
+            self.run_writer()
+        other["head"] = dict(other["head"], ref="another")
+        self.get[self.listing]["workflow_runs"].append(dict(
+            self.get[SOURCE], id=75, run_number=10, head_branch="another", pull_requests=[other]))
+        self.get[self.listing]["total_count"] = 2
+        self.run_writer()
+        self.assertEqual(self.writes, [("POST", COMMENTS)])
+
+    def test_bad_publisher_context_and_duplicate_bot_comments(self):
+        for field in ("GITHUB_REPOSITORY", "GITHUB_REPOSITORY_ID", "GITHUB_REF", "GITHUB_WORKFLOW_REF",
+                      "GITHUB_WORKFLOW_SHA", "GITHUB_EVENT_NAME", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"):
+            with self.subTest(field=field), patch.dict(os.environ, {field: "invalid"}), \
+                    self.assertRaises(publish.Skip):
+                self.run_writer()
+        self.comments.extend(dict(id=i, user=BOT, body=publish.MARKER + "\n") for i in (1, 2))
+        with self.assertRaises(publish.Skip):
+            self.run_writer()
+        self.assertFalse(self.writes)
 
 
 if __name__ == "__main__":
