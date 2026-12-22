@@ -1,0 +1,116 @@
+namespace ichor.ecs
+
+priv fn named(id: str) -> Command {
+    Command.Spawn { key: Key { source: id.clone() }, name: id.clone() }
+}
+
+priv fn graph() -> World fails { Error } {
+    let w = World.new("play", 1, "maintenance")
+    w.register_relation(Relation { id: "parent", deletion: .Cascade })?
+    w.register_relation(Relation { id: "focus", deletion: .Detach, allow_cycles: true })?
+    w.register_relation(Relation { id: "required", deletion: .Reject })?
+    let _ = commit(mut w, [named("root"), named("b"), named("a"), named("watcher")])?
+    w
+}
+
+test "ECS-OWN-001 ECS-REL-001 reject references to descendants, detach and cascade in key order" {
+    let w = graph()?
+    let root = w.handle("root")?
+    let a = w.handle("a")?
+    let b = w.handle("b")?
+    let watcher = w.handle("watcher")?
+    let _ = commit(mut w, [
+        .Link { handle: b.clone(), kind: "parent", target: root.clone() }
+        .Link { handle: a.clone(), kind: "parent", target: root.clone() }
+        .Link { handle: watcher.clone(), kind: "focus", target: b.clone() }
+        .Link { handle: watcher.clone(), kind: "required", target: a.clone() }
+    ])?
+    let before = w.query(Query {})?
+    let refused = try commit(mut w, [.Despawn(root.clone())])
+    assert refused is .Err(Error { code: "relationship.referenced", .. })
+    let cycle = try commit(mut w, [.Link { handle: root.clone(), kind: "parent", target: b.clone() }])
+    assert cycle is .Err(Error { code: "relationship.cycle", .. })
+    assert w.query(Query {})? == before
+    let events = commit(mut w, [.Unlink { handle: watcher.clone(), kind: "required" }, .Despawn(root.clone())])?
+    assert events.len() == 5 && events[1].operation == "unlink" && events[1].kind == "focus"
+    assert events[2].key == .Some(Key { source: "root" })
+    assert events[3].key == .Some(Key { source: "a" })
+    assert events[4].key == .Some(Key { source: "b" })
+    let after = w.query(Query {})?
+    assert after.entities.len() == 1 && after.entities[0].handle == watcher
+    assert after.entities[0].object.links.is_empty()
+}
+
+test "ECS-REL-001 cyclic cascades visit each entity once in descriptor order" {
+    let w = World.new("play", 1, "maintenance")
+    w.register_relation(Relation { id: "group", deletion: .Cascade, allow_cycles: true, order: .DescendingKey })?
+    let _ = commit(mut w, [named("x"), named("a"), named("b")])?
+    let x = w.handle("x")?
+    let a = w.handle("a")?
+    let b = w.handle("b")?
+    let events = commit(mut w, [
+        .Link { handle: x.clone(), kind: "group", target: b.clone() }
+        .Link { handle: a.clone(), kind: "group", target: x.clone() }
+        .Link { handle: b.clone(), kind: "group", target: x.clone() }
+        .Despawn(x.clone())
+    ])?
+    assert events.len() == 6 && events[4].key == .Some(Key { source: "b" })
+    assert events[5].key == .Some(Key { source: "a" })
+    assert w.query(Query {})?.entities.is_empty()
+}
+
+test "ECS-ID-001 ECS-ID-003 rename, reparent, duplicate and file move retain durable references" {
+    let w = graph()?
+    let a = w.handle("a")?
+    let b = w.handle("b")?
+    let root = w.handle("root")?
+    let _ = commit(mut w, [.Link { handle: a.clone(), kind: "parent", target: b.clone() }])?
+    let _ = commit(mut w, [
+        .Rename { handle: a.clone(), name: "Renamed" }
+        .Link { handle: a.clone(), kind: "parent", target: root.clone() }
+        .Duplicate { handle: a.clone(), key: Key { source: "copy" } }
+    ])?
+    assert a == w.handle("a")? && a != w.handle("copy")?
+    let encoded = std.json.encode(w.snapshot())
+    assert !encoded.contains("generation") && !encoded.contains("slot") && !encoded.contains("epoch")
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-ecs")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let original = std.path.join(tmp.path(), "world.json")
+        let moved = std.path.join(tmp.path(), "renamed.json")
+        std.sys.write_text(original, encoded)?
+        std.sys.Fs.rename(original, moved)?
+        let snapshot = std.json.decode<Snapshot>(std.sys.Fs.read_text(moved)?)?
+        let restored = World.restore(snapshot, "play", 2, "maintenance")?
+        let rows = restored.query(Query { links: ["parent"] })?
+        assert rows.entities.len() == 1 && rows.entities[0].object.name == "Renamed"
+        assert rows.entities[0].handle == restored.handle("a")? && rows.entities[0].handle != a
+        assert restored.resolve(rows.entities[0].object.links[0].target)? == restored.handle("root")?
+        assert restored.snapshot() == w.snapshot()
+    }
+}
+
+test "ECS-ID-002 exact placement and nested override lookup remap forward references" {
+    let w = World.new("play", 2, "maintenance")
+    w.register_relation(Relation { id: "parent", deletion: .Detach })?
+    let first = Key { source: "door", instance: "room", placement: "a" }
+    let other = Key { source: "door", instance: "room", placement: "b" }
+    let _ = commit(mut w, [
+        .Spawn { key: other.clone(), name: "Door" }
+        .Spawn { key: first.clone(), name: "Door" }
+    ])?
+    let left = w.resolve(first)?
+    let right = w.resolve(other)?
+    assert left != right && w.placements("door") == [first.clone(), other.clone()]
+    let _ = commit(mut w, [.Link { handle: left.clone(), kind: "parent", target: right.clone() }])?
+    let duplicate = try commit(mut w, [.Spawn { key: first.clone(), name: "Another" }])
+    assert duplicate is .Err(Error { code: "identity.duplicate", .. })
+    let snapshot = w.snapshot()
+    let restored = World.restore(snapshot, "play", 3, "maintenance")?
+    assert restored.resolve(first)?.slot != left.slot
+    assert restored.resolve(other)?.slot != right.slot
+    assert restored.snapshot() == snapshot
+    snapshot.objects[0].links[0].target.placement = "missing"
+    let invalid = try World.restore(snapshot, "play", 4, "maintenance")
+    assert invalid is .Err(Error { code: "identity.missing", .. })
+}

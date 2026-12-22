@@ -1,0 +1,94 @@
+namespace ichor.ecs
+
+test "ECS-COMP-001 descriptors retain type, field and vector constraint in JSON" {
+    let w = World.new("test", 1, "maintenance")
+    let d = Descriptor { id: "Transform", fields: [Field { id: "position", constraint: .Vector(3) }] }
+    w.register(d)?
+    let before = w.descriptors()
+    let decoded = std.json.decode<Catalog>(std.json.encode(before))?
+    assert before == decoded
+    assert decoded.types[0] == d
+    assert (try w.register(d)).is_err()
+    assert w.descriptors() == before
+}
+
+priv fn seeded() -> World fails { Error } {
+    let w = World.new("w4", 4, "maintenance")
+    w.seed([Entry { id: "door", position: [2.0, 0.0, 0.0] }, Entry { id: "player", position: [0.0, 0.0, 0.0] }], 90, "sp-7", "maintenance")?
+    w
+}
+
+test "ECS-MUT-002 ECS-CHANGE-001 reject stale writes and report semantic changes" {
+    let w = seeded()?
+    let door = w.handle("door")?
+    let start = w.observe()
+    let events = w.set_position(door, [8.5, 1.0, 0.0], 0, start)?
+    assert events.len() == 1
+    assert events[0].revision == 1 && events[0].sequence == 1
+    assert events[0].key == .Some(Key { source: "door" })
+    assert events[0].kind == "Transform" && events[0].field == "position"
+    let stale = try w.set_position(door, [0.0, 0.0, 0.0], 0, start)
+    assert stale is .Err(Error { code: "conflict.stale_revision", .. })
+    assert w.position(door)? == [8.5, 1.0, 0.0]
+    assert w.revision() == 1 && w.observe().sequence == 1
+}
+
+test "ECS-SNAP-001 semantic snapshots remap live handles" {
+    let w = seeded()?
+    let original = w.snapshot()
+    let encoded = std.json.encode(original)
+    assert !encoded.contains("slot") && !encoded.contains("generation") && !encoded.contains("epoch")
+    let restored = World.restore(std.json.decode<Snapshot>(encoded)?, "w4", 5, "maintenance")?
+    assert restored.snapshot() == original
+    assert (try restored.position(w.handle("door")?)).is_err()
+    let selection = restored.query(std.json.decode<Query>(r#"{"required":["Transform"]}"#)?)?
+    assert selection.entities.len() == 2
+    assert selection.entities[0].object.key.source == "door"
+    assert selection.entities[0].handle == restored.handle("door")?
+    assert std.json.decode<Selection>(std.json.encode(selection))? == selection
+}
+
+test "ECS-QUERY-001 component, relationship and singleton projections survive storage reordering" {
+    let w = World.new("w", 1, "maintenance")
+    w.register(Descriptor { id: "Sprite" })?
+    w.register(Descriptor { id: "Visible" })?
+    w.register(Descriptor { id: "Hidden" })?
+    w.register(Descriptor { id: "Level", resource: true, fields: [
+        Field { id: "volume", constraint: .Integer { min: 0, max: 10 } }
+    ] })?
+    w.register_relation(Relation { id: "owner", deletion: .Detach })?
+    let _ = commit(mut w, [named("root"), named("z"), named("x"), named("y")])?
+    let root = w.handle("root")?
+    let x = w.handle("x")?
+    let y = w.handle("y")?
+    let z = w.handle("z")?
+    let level = Component { kind: "Level", fields: [Property { id: "volume", value: .Integer(5) }] }
+    let _ = commit(mut w, [
+        .Resource(level.clone())
+        .Add { handle: x.clone(), component: Component { kind: "Sprite" } }
+        .Add { handle: y.clone(), component: Component { kind: "Sprite" } }
+        .Add { handle: z.clone(), component: Component { kind: "Sprite" } }
+        .Add { handle: x.clone(), component: Component { kind: "Visible" } }
+        .Add { handle: y.clone(), component: Component { kind: "Hidden" } }
+        .Link { handle: x.clone(), kind: "owner", target: root.clone() }
+        .Link { handle: y.clone(), kind: "owner", target: root.clone() }
+        .Link { handle: z.clone(), kind: "owner", target: root.clone() }
+    ])?
+    let query = Query { required: ["Sprite"], optional: ["Visible"], excluded: ["Hidden"], links: ["owner"], resources: ["Level"] }
+    let before = w.query(query)?
+    assert before.entities.len() == 2 && before.entities[0].handle == x && before.entities[1].handle == z
+    assert before.entities[0].object.components.len() == 2 && before.entities[1].object.components.len() == 1
+    assert before.resources == [level.clone()] && w.resource("Level", "volume")? == .Integer(5)
+    assert (try w.query(Query { required: ["Level"] })).is_err()
+    assert (try w.query(Query { optional: ["Unknown"] })).is_err()
+    assert (try w.query(Query { links: ["Unknown"] })).is_err()
+    assert (try std.json.decode<Query>(r#"{"typo":[]}"#)).is_err()
+    let restored = World.restore(w.snapshot(), "w", 2, "maintenance")?
+    let after = restored.query(query)?
+    assert before.entities[0].object == after.entities[0].object
+    assert before.entities[1].object == after.entities[1].object
+    assert after.resources == before.resources
+    level.fields[0].value = .Integer(11)
+    assert (try commit(mut w, [.Resource(level.clone())])).is_err()
+    assert w.query(query)? == before
+}
