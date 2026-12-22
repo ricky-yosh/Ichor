@@ -67,7 +67,8 @@ permitted results separately and isolate view histories.
 
 If a new view needs incompatible inputs or the combined reservation
 cannot fit, refuse the new request and explain the conflict. Offer a
-separate preview session. Never downgrade an existing view, exceed
+separate preview session only if [aggregate admission](../../tooling/playable-previews.md#admission-and-isolation)
+also succeeds. Never downgrade an existing view, exceed
 Final's policy or advance gameplay to accommodate a second camera.
 
 [Next · Handle an unavailable feature](changes.md)

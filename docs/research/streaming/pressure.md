@@ -31,4 +31,19 @@ schedule by 16 ticks. Require gameplay at 30, before timeout at 34,
 and detail at 40. Real GPU completions may retire later. Never
 fabricate a completed fence to satisfy the scripted clock.
 
+## Competing trial
+
+At tick 1 request a private [doorway trial](../../architecture/tooling/playable-previews.md#admission-and-isolation)
+needing another 32 MiB through tick 24. Count the announced east demand
+against the active run's reservation. Although 208 + 32 fits now, at
+tick 4 the same run needs 256 + 32 = 288 MiB. Admitting the trial would
+force travel onto the 224 MiB schedule above, moving east from tick 14
+to 30 and missing a fixture gate that closes at 20. Defer or refuse the
+trial. Keep east at 14. Repeat with spare capacity and require play.
+
+Compare the live outcome with and without the trial under the same
+scripted completions. On hardware also let I/O and rendering compete
+normally and record input deadlines, stalls and peak resident memory.
+Replaying activation ticks cannot prove timely admission on a device.
+
 [Next · Recover a changed world](return.md)

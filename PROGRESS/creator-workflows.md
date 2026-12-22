@@ -29,8 +29,9 @@ work planned. It cannot establish the full capability.
   and pin the base and candidate inputs. These checks cannot demonstrate play.
 - [ ] **M5** Run [VER-RUN-004](../docs/architecture/tooling/verification-design.md#testable-contract-ids)
   headlessly against a matched live control. Record tick, save, history,
-  product and effect comparisons. Exercise [SES-PREVIEW-024](../docs/architecture/tooling/session-design.md#testable-contract-ids)
-  from two clients, including stale acceptance, discard races and lost replies.
+  product and effect comparisons. Check [admission and late effects](../docs/architecture/tooling/playable-previews.md#admission-and-isolation).
+  Exercise [SES-PREVIEW-024](../docs/architecture/tooling/session-design.md#testable-contract-ids)
+  from two clients, including stale acceptance, discard races, restart and lost replies.
 - [ ] **M6** Play both choices in [GUI-UX-010](../docs/architecture/tooling/canvas-experience.md#measurement-plan-and-proposed-contract-checks).
   Inspect the single accepted edit through the CLI and check authorized
   Undo and Redo. Confirm a separate direct edit still needs no GUI approval.
@@ -60,6 +61,8 @@ work planned. It cannot establish the full capability.
   listening cases. Interrupt capture, trial play and playback separately.
   Check recovery or safe refusal without stale bindings, accidental acceptance
   or leaked resources under [QUAL-05–07](../docs/architecture/delivery/qualification-design.md#future-contract-tests).
-  Game package evidence cannot qualify authoring tools.
+  Repeat the [competing trial](../docs/research/streaming/pressure.md#competing-trial)
+  with real contention on applicable targets. Game package evidence
+  cannot qualify authoring tools.
 - [ ] **M8** Record outstanding scopes explicitly. Keep [evidence](evidence.md)
   per fixture, target and build.

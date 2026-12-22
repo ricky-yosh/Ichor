@@ -25,8 +25,10 @@ plans and never need delegated execution. No lock service is required.
 
 Compare an isolated copy with an overlay on pinned inputs for the
 [same trial](../architecture/tooling/playable-previews.md). Measure time
-to control, peak memory, cleanup and the cost of a second change. How long
-should a disconnected trial survive? Who may accept a proposal for someone else?
+to control, peak memory, cleanup and the cost of a second change. Start
+with [expiry on disconnect](../architecture/tooling/playable-previews.md#finish-the-trial)
+and acceptance by the authorized trial owner. Compare resumable leases
+or delegated acceptance if interruptions or handoffs lose significant work.
 
 Try adding a floor while keeping a hand-painted sign, entrance and route.
 Compare agent-operated tools, shared source parameters and direct procedural

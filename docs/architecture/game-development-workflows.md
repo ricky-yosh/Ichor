@@ -134,7 +134,8 @@ snapshot. Plan a symbolic batch, review the diff and diagnostics, then
 commit at a safe point. Launch a test or capture job, inspect its artifact,
 then explicitly adopt a new content generation via the named session or
 world reload, reset or supported migration. GUI feedback reflects backend
-revisions. Use `AG-READ-001–004`, `AG-EDIT-001–005`,
+revisions. Include [a corrected delegation](tooling/point-and-tell.md#floor-to-railing).
+Use `AG-READ-001–004`, `AG-EDIT-001–006`,
 `AG-JOB-001–002`, `AG-DEBUG-001`, `AG-DIAG-001–002`, and `SES-READ-003`,
 `SES-EVENT-004`, `SES-CURSOR-021`, `SES-REDACT-022` for this loop.
 [Inspect and reverse eligible work](tooling/session-design.md#reversing-an-agent-edit)
