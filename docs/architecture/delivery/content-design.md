@@ -40,21 +40,18 @@ diagnostics: structured severity, code, path/field, message
 ```
 
 `state` is evaluated against the current source and active catalog. A `stale` record
-does not invalidate an immutable product already referenced by a pinned
-`ContentGeneration`; that product remains valid for sessions and exports which pin
-that generation. A new generation must either contain a newly validated product or
-retain the prior product with a diagnostic. Product validity and source freshness
-must therefore be reported separately, rather than treating `stale` as a reason to
-silently substitute another revision.
+does not invalidate an immutable product held by an existing lease.
+Distinguish product validity from source freshness. A historical export
+needs its matching snapshot and current distribution rights. A current
+export must reject a stale product for changed inputs (`CONTENT-023`).
 
 Each interactive, headless, or server session resolves assets against a pinned
 `ContentGeneration` (a catalog revision plus its product manifest). Import and
 validation may prepare later generations, but they do not change what a running
 session sees. Publishing a generation is an explicit, revisioned operation at a
 scheduler-safe point; the operation either makes the complete manifest/product
-set visible or publishes nothing. A session may opt into a later generation only
-through that operation, so a command and the asset state it observed have an
-unambiguous consistency boundary.
+set visible or publishes nothing. The catalog event identifies the new
+generation. A running world keeps its pin until a separate adoption.
 
 `AssetHandle<T>` exposes typed state, failure, residency, cancellation, and a product/content revision. A handle pins one product revision: after a successful reload, new resolutions use the replacement while existing handles continue to observe the old revision until released or explicitly refreshed. Eviction may move a handle to a documented unavailable state, but it must not silently change its value. Callers must not persist handles; they persist `asset_id` and resolve it through the active catalog/manifest, never through a host filesystem path.
 
@@ -82,9 +79,28 @@ Migrations are ordered, registered with the owning type/module, and run before l
 
 ## Invalidation, cooking, and hot reload
 
+**Proposed publication guard.** A cook prepares a candidate privately.
+For a request to publish as current, serialize the final check and catalog
+change with edits, Undo, cancellation and newer attempts. Check project
+identity and revision, full input closure, expected catalog generation,
+target profile, destination, current attempt, rights and publish authority.
+Reject any mismatch. Reusing validated bytes under a fresh request is
+possible. Reusing a superseded attempt's authority is unsafe.
+
+After publication, explicitly adopt at an eligible world barrier. Recheck
+the intended bindings and generation there. Record the world observation
+and old and new pins. Refusal leaves the old world intact. An old reader
+holds its [lease](../simulation/integration-workflow.md#missing-end-to-end-checks)
+until release. See the [music race](../tooling/song-and-level.md).
+
 Dependency edges are discovered during import and stored with the derived product. A source/settings/importer change marks that node stale and invalidates only affected descendants. If a previously declared dependency is missing, the dependent remains on its last valid product and reports a structured missing-reference diagnostic. If the importer intentionally removes a dependency and successfully produces a new product, descendants are invalidated/rebuilt according to the new graph. The system must rescan and hash on startup because filesystem events can be dropped; watchers are latency optimization, not correctness. Explicit refresh/reimport and a clean rebuild are required escape hatches.
 
-Hot reload is a development capability with bounded guarantees, not an implicit promise of native code unloading. The safe sequence is: observe change; debounce/coalesce; import and validate into an isolated product; compare dependency/content revisions; publish a replacement as an explicit content-catalog operation at a scheduler-safe point; atomically make the new content revision visible; report failures while retaining the last valid product. A world/session that queues a command against an asset pins the observed content revision; if that revision is no longer available at application, the command is stale and must be rejected or retried explicitly. The publication and resulting world-visible event carry the catalog/session revision used by tools and traces. Existing runtime instances need a per-type policy: preserve instance state, reconstruct from serialized state, restart the owning scene, or refuse reload. GPU/audio/backend resources are retired only after no in-flight use remains. A failed import must not replace a valid product.
+For development hot reload, debounce changes, validate isolated products
+and use the same publication and adoption checks. A world command pins
+its observed revision. Reject or explicitly retry if the pin is unavailable.
+Declare each type's policy for preserving state, reconstructing instances,
+restarting the scene or refusing reload. Retire GPU, audio and native
+resources after the final use. No promise of native code unloading.
 
 Importers are extension code and have an explicit trust class. Trusted importers may run in-process only under the plugin lifecycle/ownership contract; untrusted or merely crash-prone importers run in an isolated worker/process with bounded time, memory, and cancellation where the target permits. A crash, timeout, cancellation, malformed output, or capability violation yields a structured diagnostic, discards the isolated product, and leaves the last valid product/catalog revision unchanged. Importer registration and product publication are separate transactions.
 
@@ -116,7 +132,7 @@ The following stable IDs describe acceptance tests and should be callable headle
 - `CONTENT-006` — run import twice in clean processes with the same target profile, toolchain/codec versions, locale/normalization policy, canonical settings, filesystem-ordering policy, importer implementation digests, and dependency-scan results; compare deterministic derived bytes, manifests, environment fingerprints, and diagnostics. Report cross-environment differences rather than treating them as equal.
 - `CONTENT-007` — build and cold-load a cooked package without the source tree, window, GPU, or audio device.
 - `CONTENT-008` — change importer settings/version and show cache-key/product invalidation and provenance.
-- `CONTENT-009` — hot-reload a valid product, observe a safe-point publication and catalog/session revision, verify new resolutions use the replacement, existing handles remain pinned to the prior revision until released/refreshed, and a failed reload retains the previous revision.
+- `CONTENT-009` — publish a valid replacement, observe the catalog change and query the unchanged world pin. Refuse an unsafe adoption, then explicitly adopt at a safe point. New resolutions use the replacement. Old handles retain the prior revision until released or refreshed. A failed cook leaves the catalog unchanged.
 - `CONTENT-010` — exercise each reload policy (preserve, reconstruct, restart, refuse) and report instance state explicitly.
 - `CONTENT-011` — migrate a fixture across a field rename, removed field, missing optional field, unknown optional field, and unknown required field; verify source round-trip retention, idempotence, and diagnostics.
 - `CONTENT-015` — run with a missing owner module, missing migration edge, unsupported version, and failed precondition; verify a typed failure, no live-world mutation, and preservation of the last valid document/product.

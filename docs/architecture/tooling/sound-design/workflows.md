@@ -18,8 +18,8 @@ The [first milestone](README.md) uses two prepared door stems.
    motor, lower it by 3 dB and shorten its fade from 100 to 60 ms. Loop the pair, switch between
    revisions at the same seed, then save. Solo and loop stay local.
 4. Bind the door's transition into opening to the cue ID and door emitter.
-   Cook for the game profile and audition that exact product. Run a closed
-   → opening → open fixture. One
+   Request a cook for the game profile, publish and audition that exact
+   product. Adopt it in the world. Run a closed → opening → open fixture. One
    transition produces one logical play intent even if the door stays open.
    Compare cue ID, generation, product hash, layer timing and dry offline
    capture with the pinned audition. Spatial distance and room effects may

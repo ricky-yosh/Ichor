@@ -108,6 +108,12 @@ silently mutate the adopted source.
   the original opening, distinct retrievable revisions, dependencies,
   rights and a playable product traceable to each revision. Reject a stale
   handoff or unresolved rights without replacing the adopted version.
+  Run the headless [save and cook races](../tooling/song-and-level.md).
+  Check `author.source.select` and its CLI equivalent at M4. Contrast
+  the rejection of a private product under `AG-EDIT-004`. Check the
+  external save, atomic project edit, interrupted dispatch,
+  failed cook, Undo and late result against separate project and catalog
+  revisions. Keep the old session pin. Test actual playback at M5.
   Importing two finished tracks cannot satisfy this check.
 
 ## Primary evidence checked

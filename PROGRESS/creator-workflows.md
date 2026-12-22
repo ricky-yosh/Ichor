@@ -42,9 +42,13 @@ work planned. It cannot establish the full capability.
 
 - [ ] **M4** Run [E2E-ASSET-003](../docs/architecture/delivery/asset-workflow.md#editable-game-music).
   Reopen the source, change the ending and compare the two revision manifests
-  headlessly. A tool handoff can supply the source. Test listening separately.
+  headlessly. Run the [interrupted cook](../docs/architecture/tooling/song-and-level.md#interrupt-the-cook)
+  through direct apply. A tool handoff can supply the source.
 - [ ] **M5** Run [E2E-RUN-007](../docs/architecture/simulation/integration-workflow.md#missing-end-to-end-checks).
-  Pin the offline format, timing and signal tolerances before comparing.
+  Repeat via a private trial. Audition each published product afresh.
+  Compare pre-adoption and post-adoption
+  triggers and an overlapping leased voice. Pin the offline format,
+  timing and signal tolerances before comparing.
 - [ ] **M6** Run [GUI-UX-011](../docs/architecture/tooling/canvas-experience.md#measurement-plan-and-proposed-contract-checks)
   with a creator, the chosen tool path and a real listening device.
 - [ ] **M7** Cold-load the release package without authoring tools. Repeat

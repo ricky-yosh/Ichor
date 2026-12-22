@@ -46,6 +46,15 @@ All operations permitted to a given client are discoverable through the shared c
 
 ## Long-running work and artifact retrieval
 
+**Proposed recovery for requested follow-up work.** Save a durable job
+request with the project transaction only when explicitly requested and
+authorized. Use its own stable key, pinned inputs and separate build
+authority. Dispatch after commit. Reconcile the request after restart
+without running the edit again or relying on an expired trial grant.
+Recheck current authority at dispatch and [publication](../delivery/content-design.md#invalidation-cooking-and-hot-reload).
+Show an undeliverable request as blocked or failed. A deliberate new
+attempt has a new key. Exercise the [interrupted cook](song-and-level.md#interrupt-the-cook).
+
 Import, build, run, replay, screenshot and profiling can return a job ID with pinned input provenance and initial queued/running state. The single authoritative backend owns job state; the GUI and CLI query or subscribe to it, with bounded progress/log summaries. Illustrative methods: job.get, job.cancel and artifact.get. Status transitions are monotonic for one attempt (queued → running → terminal); retries use the original job identity or explicitly create a new attempt. Cancel is a request, not proof of cancellation: before publication it may stop and preserve last-good, after commit it reports the committed result; external side effects are not silently rolled back. Terminal results carry an authorized artifact reference, hash, size/media type and provenance; retrieval validates the reference, can report expired/unavailable and never substitutes current bytes. Logs/content/tool descriptions are data, not instructions or authorization.
 
 A request may combine authoring, validation and follow-up jobs for fewer round trips only when the response reports separate transaction and job outcomes; if an edit succeeds and a preview fails, the edit is still committed. Default to a compact summary and explicit retrieval of detailed artifacts. Example (illustrative IDs; full input tuple in immutable manifest references):
@@ -66,7 +75,7 @@ A transferred file is an explicitly requested local output, not arbitrary server
 | ID | Acceptance |
 | --- | --- |
 | AG-JOB-001 | Start a pinned job, lose its acknowledgement and reconcile via CLI and JSON-RPC without duplicating the job. For import/build/capture, cancel before publication and after commit. If cancellation wins, nothing publishes. A committed result never reports rollback. Compare the same job ID, terminal state and authorized artifact references in GUI and CLI in the presentation fixture. Reuse SES-RETRY-006 and EXPORT-002. |
-| AG-JOB-002 | A successful edit followed by a failed preview reports both outcomes separately; retrieve the retained authorized artifact by its exact identity/hash or receive explicit unavailable/expired without a silent replacement. Reuse SES-PREVIEW-020 and VER-ART-002. |
+| AG-JOB-002 | Report a saved edit and failed preview separately. Repeat with a [failed cook](song-and-level.md#interrupt-the-cook) at M4. Retrieve the retained authorized artifact by its exact identity/hash or receive explicit unavailable/expired without a silent replacement. Reuse SES-PREVIEW-020 and VER-ART-002. |
 
 ## Progressive documentation
 

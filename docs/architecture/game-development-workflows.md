@@ -147,7 +147,9 @@ scope to this level's binding. Play the proposed switch between two
 published versions of the theme. Discard it or accept just the binding.
 Neither choice should add the trial's level completion to the player's
 save. At M6 point at the same moment in the editor and repeat with
-speech. Check composition separately under `GUI-UX-011`.
+speech. Then [write a new ending](tooling/song-and-level.md). Track
+the saved composition and event choice through a failed cook, explicit
+publication and live adoption. Check composition under `GUI-UX-011`.
 
 The GUI adds observable presentation checks while reusing those semantic
 oracles: command-bar parity (`GUI-CMD-001–003`), first-launch/accessibility and

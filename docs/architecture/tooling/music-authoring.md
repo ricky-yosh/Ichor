@@ -25,6 +25,16 @@ play in a game but cannot by itself satisfy the authoring check.
   Keep the authoring session, tools and private takes out of the package.
   Support a cold game launch without an authoring application.
 
+## What changed?
+
+Report the saved source and level choice, cook attempt, published catalog
+and live generation separately in the CLI and editor. A successful Save
+or [Accept](playable-previews.md#finish-the-trial) can leave the old song
+playing. Show what is pending or failed and how to retry it. Run the
+[one-level ending test](song-and-level.md) through failure, Undo, Redo
+and adoption. Check the game against a fresh audition of the published
+product whenever the inputs or target encode change.
+
 [Sound design](sound-design/README.md) can share audition, asset custody
 and event binding. Layering a door cue or streaming a recording cannot
 demonstrate composition. A linear theme is the first comparison. Adaptive

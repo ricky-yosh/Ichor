@@ -19,7 +19,7 @@ use the same authorization rules, validation and [session protocol](../session-d
 | Drop a take or request variations | Submit import/generate job, list candidates and explicitly adopt a selected digest | Authorized job ID, validation and rights diagnostics, then source ID on adoption |
 | Select cue and drag a layer | Read cue, plan and apply a typed project edit by layer ID | Transaction ID, new project revision, changed paths and event cursor |
 | Audition, compare or stop | Request preview with cue revision, input parameters, variation seed, profile and range, inspect job, retrieve render or stop its preview handle | Pinned render artifact and hash, chosen takes, timing and peak report, or a typed failure |
-| Bind a game event | Validate event signature, cue ID and parameter map, then commit the binding | Project change followed by a separately observable cook job |
+| Bind a game event | Validate event signature, cue revision and parameter map, then commit the [source choice](../agent-authoring.md#source-choices-and-product-references) | Saved change and, if requested, a separate cook job |
 
 Send expected revision, pinned content generation and fresh idempotency key
 with each mutation. Reuse the original key and payload on uncertain retry.
@@ -51,7 +51,8 @@ For game comparison, audition the published product with solo and monitor
 processing bypassed. Compare at the cue output before bus and spatial effects.
 A draft or different target encode requires a fresh comparison.
 
-On successful cook, publish a complete generation. The world adopts it at an
+After a successful cook, [publish](../../delivery/content-design.md#invalidation-cooking-and-hot-reload)
+only a complete, still authorized generation. The world adopts it at an
 explicit safe point. New triggers resolve there, existing voices retain their
 old products until drained. Show a mismatch until the playing world catches up.
 Send bounded commands to the mixer, keeping decoding, RPC and file access

@@ -44,6 +44,13 @@ on the [same editable theme](../architecture/tooling/music-authoring.md).
 Count manual transfers, lost musical edits, stale renders and time to
 hear the revision in play. Decide which edits should travel between tools.
 
+[FMOD's bank workflow](https://www.fmod.com/docs/studio/fmod-studio-concepts.html)
+separates authoring from loading built content. The [transactional outbox](https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html)
+illustrates recovering work requested with a durable save. Neither proves
+[Ichor's handoff](../architecture/tooling/song-and-level.md). Compare
+publishing first and reviewing a separate binding if a creator requires
+every accepted change to have a playable product immediately.
+
 - **Same band, new song.** Do the players respond recognizably to new
   phrasing? Compare a fixed recording, editable arrangement and live part.
 - **One take or a reusable idea.** Turn a played object into an instrument.
