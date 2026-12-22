@@ -1,0 +1,88 @@
+namespace ichor.jobs
+
+/// Independent observation of one attempt. All actions are offered in all
+/// phases, including refused transitions. The only planted fault is in this
+/// adapter, after a worker tries to publish into a cancelled attempt.
+priv fn history(mut tape: std.Tape, steps: u64, fault: bool) -> str {
+    let state = State.new()
+    let id = submit(mut state, owner(), sample()).job_id
+    let phase = "queued"
+    for _ in 0..steps {
+        let action = tape.pick(7)
+        let prior = phase.clone()
+        let code = ""
+        let expected = ""
+        match action {
+            0 => {
+                code = start(mut state, owner(), id).code
+                if phase == "queued" { phase = "running" } else { expected = "job.invalid_state" }
+            },
+            1 => {
+                code = publish(mut state, owner(), id, "text/plain", "abc").code
+                if phase == "running" { phase = "succeeded" } else { expected = "job.invalid_state" }
+                if fault && prior == "cancelled" { state.jobs[0].status = "succeeded" }
+            },
+            2 => {
+                code = call(mut state, owner(), "job.cancel", CANCEL).code
+                if phase == "queued" || phase == "running" { phase = "cancelled" }
+            },
+            3 => {
+                code = fail_job(mut state, owner(), id, "render.failed").code
+                if phase == "queued" || phase == "running" { phase = "failed" }
+                else { expected = "job.invalid_state" }
+            },
+            4 => {
+                let joined = submit(mut state, owner(), sample())
+                if joined.created || joined.job_id != id { return "duplicate" }
+                code = joined.reply.code
+            },
+            5 => {
+                let .Ok(recovered) = try std.json.decode<State>(std.json.encode(state)) else {
+                    return "recovery"
+                }
+                state = move recovered
+                interrupt_running(mut state)
+                if phase == "running" { phase = "incomplete" }
+            },
+            _ => {
+                let changed = sample()
+                changed.version = 2
+                code = submit(mut state, owner(), changed).reply.code
+                expected = "idempotency.reused"
+            },
+        }
+        if code != expected { return "$prior.$action.reply" }
+        let observed = get(mut state)
+        if field(observed, "status") != phase { return "$prior.$action.status" }
+        let artifact = observed.get("artifact") ?? std.json.Value.Null
+        if phase == "succeeded" {
+            if field(artifact, "hash") != ABC { return "missing.artifact" }
+        } else if !artifact.is_null() { return "extra.artifact" }
+        if state.jobs.len() != 1 { return "extra.job" }
+    }
+    ""
+}
+
+test "job lifecycle generated actions replay strictly against status and artifact observations" {
+    for seed in 0..64 {
+        let tape = std.tape.fresh(seed)
+        let result = history(mut tape, 24, false)
+        let witness = tape.used_draws()
+        assert result == ""
+        let replay_tape = std.Tape.replaying_strict(witness)
+        assert history(mut replay_tape, 24, false) == result
+        assert std.tape.check_exact(replay_tape).is_none()
+    }
+}
+
+test "post-cancel publication fault has the same original and reduced witness" {
+    let witnesses: Vec<Vec<u64>> = [[0, 4, 2, 5, 1], [2, 1]]
+    for actions in witnesses {
+        let broken = std.Tape.replaying_strict(actions)
+        assert history(mut broken, actions.len(), true) == "cancelled.1.status"
+        assert std.tape.check_exact(broken).is_none()
+        let control = std.Tape.replaying_strict(actions)
+        assert history(mut control, actions.len(), false).is_empty()
+        assert std.tape.check_exact(control).is_none()
+    }
+}

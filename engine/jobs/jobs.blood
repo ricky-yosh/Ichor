@@ -1,0 +1,437 @@
+namespace ichor.jobs
+
+/// The producer resolves the exact input snapshot before enqueueing. A project
+/// transaction and this state must share one durable commit before dispatch.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Request {
+    pub operation: str,
+    pub version: u64 = 1,
+    pub project_id: str,
+    pub revision: u64,
+    pub content_generation: str,
+    pub idempotency_key: str,
+    pub input: std.json.Value,
+    pub current_only: bool = false,
+    pub transaction_id: str = "",
+}
+
+pub struct Submission {
+    pub job_id: str,
+    pub created: bool,
+    pub reply: ichor.rpc.Reply,
+}
+
+@derive(std.Json, Eq)
+pub struct Artifact {
+    pub id: str,
+    pub media_type: str,
+    pub hash: str,
+    pub bytes: u64,
+    pub manifest_ref: str,
+}
+
+@derive(std.Json, Eq)
+priv struct Blob {
+    artifact: Artifact,
+    data_base64: Option<str>,
+}
+
+@derive(std.Json, Eq)
+priv struct Job {
+    // The grant names a logical writer (principal + client/key epoch).
+    // Resume with the same ID, rotate by issuing a distinct grant identity.
+    writer: str,
+    job_id: str,
+    request: Request,
+    manifest_hash: str,
+    status: str,
+    code: str = "",
+    outputs: Vec<Blob> = [],
+    expired: bool = false,
+    outcome_expired: bool = false,
+    cancel_keys: Vec<str> = [],
+}
+
+@derive(std.Json, Eq)
+pub struct State {
+    priv project_id: str,
+    priv revision: u64,
+    priv content_generation: str,
+    priv jobs: Vec<Job>,
+}
+
+pub fn State.new() -> State {
+    State { project_id: "p-demo", revision: 0, content_generation: "cg-1", jobs: [] }
+}
+
+/// Only the backend supplies the current head. A stale pinned request never
+/// silently changes its inputs to match the head.
+pub fn sync(mut state: State, project_id: str, revision: u64, content_generation: str) {
+    state.project_id = project_id.clone()
+    state.revision = revision
+    state.content_generation = content_generation.clone()
+}
+
+priv fn digest(bytes: [u8]) -> str {
+    "sha256:${std.enc.hex_32(std.crypto.sha256(bytes))}"
+}
+
+/// Sort object members recursively. Preserve array order and exact number text.
+priv fn canonical(value: std.json.Value) -> str {
+    let parts: Vec<str> = []
+    match value {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                parts.push("${std.json.encode(keys[i])}:${canonical(values[i])}")
+            }
+            parts.sort()
+            "{${std.text.join(parts, ",")}}"
+        },
+        .List { items } => {
+            for i in 0..items.len() { parts.push(canonical(items[i])) }
+            "[${std.text.join(parts, ",")}]"
+        },
+        _ => value.encode(),
+    }
+}
+
+priv fn authorized(access: ichor.rpc.Access) -> bool {
+    !access.writer.is_empty() && access.build && !access.restricted
+}
+
+priv fn index(state: State, access: ichor.rpc.Access, job_id: str) -> Option<u64> {
+    if !authorized(access) { return .None }
+    for i in 0..state.jobs.len() {
+        if state.jobs[i].writer == access.writer && state.jobs[i].request.project_id == state.project_id &&
+            state.jobs[i].job_id == job_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn current(state: State, request: Request) -> bool {
+    request.revision == state.revision && request.content_generation == state.content_generation
+}
+
+@derive(std.Json)
+pub struct Summary {
+    pub job_id: str,
+    pub operation: str,
+    pub status: str,
+    pub code: str,
+    pub transaction_id: str,
+    pub project_id: str,
+    pub input_revision: u64,
+    pub content_generation: str,
+    pub current_revision: u64,
+    pub current_content_generation: str,
+    pub freshness: str,
+    pub manifest_ref: str,
+    pub manifest_hash: str,
+    pub artifact: Option<Artifact>,
+}
+
+priv fn describe(state: State, job: Job) -> Summary {
+    let request = job.request
+    Summary {
+        job_id: job.job_id.clone(), operation: request.operation.clone(),
+        status: job.status.clone(), code: job.code.clone(),
+        transaction_id: request.transaction_id.clone(), project_id: request.project_id.clone(),
+        input_revision: request.revision, content_generation: request.content_generation.clone(),
+        current_revision: state.revision, current_content_generation: state.content_generation.clone(),
+        freshness: if current(state, request) { "current" } else { "stale" },
+        manifest_ref: "manifest:${job.job_id}", manifest_hash: job.manifest_hash.clone(),
+        artifact: if job.outputs.is_empty() { .None } else { .Some(job.outputs[0].artifact.clone()) },
+    }
+}
+
+priv fn summary(state: State, job: Job) -> ichor.rpc.Reply {
+    ichor.rpc.success(describe(state, job))
+}
+
+pub fn inspect(state: State, access: ichor.rpc.Access, job_id: str) -> Option<Summary> {
+    let .Some(i) = index(state, access, job_id) else { return .None }
+    .Some(describe(state, state.jobs[i]))
+}
+
+/// Recover the original pin before resolving a moving project head. The
+/// caller must still submit the full request for expiry and binding checks.
+pub fn by_key(state: State, access: ichor.rpc.Access, key: str) -> Option<str> {
+    if !authorized(access) { return .None }
+    for job in state.jobs {
+        if job.writer == access.writer && job.request.project_id == state.project_id &&
+            job.request.idempotency_key == key && !job.outcome_expired {
+            return .Some(job.job_id.clone())
+        }
+    }
+    .None
+}
+
+priv fn refused(code: str) -> Submission {
+    Submission { job_id: "", created: false, reply: ichor.rpc.reject(code) }
+}
+
+/// Identical retries join the accepted attempt, even after a head change.
+/// Only created=true authorizes scheduling a new unit of work.
+pub fn submit(mut state: State, access: ichor.rpc.Access, request: Request) -> Submission {
+    if !authorized(access) || request.project_id != state.project_id {
+        return refused("capability.denied")
+    }
+    if request.operation.trim().is_empty() || request.version == 0 ||
+        request.idempotency_key.trim().is_empty() || request.content_generation.trim().is_empty() ||
+        request.input.is_null() || !ichor.rpc.unique(request.input) {
+        return refused("validation.failed")
+    }
+    let .Ok(normalized) = try std.json.Value.parse(canonical(request.input)) else {
+        return refused("validation.failed")
+    }
+    let pinned = request.clone()
+    pinned.input = move normalized
+    let hash = digest(std.json.encode(pinned))
+    for job in state.jobs {
+        if job.writer != access.writer || job.request.project_id != state.project_id { continue }
+        if job.cancel_keys.contains(request.idempotency_key) { return refused("idempotency.reused") }
+        if job.request.idempotency_key == request.idempotency_key {
+            if job.outcome_expired { return refused("outcome.unknown") }
+            if job.manifest_hash != hash { return refused("idempotency.reused") }
+            return Submission {
+                job_id: job.job_id.clone(), created: false, reply: summary(state, job),
+            }
+        }
+    }
+    if request.revision > state.revision || (request.current_only && !current(state, request)) {
+        return refused("stale_preview")
+    }
+    let job_id = "job-${state.jobs.len() + 1}"
+    let job = Job {
+        writer: access.writer.clone(), job_id: job_id.clone(), request: move pinned,
+        manifest_hash: move hash, status: "queued",
+    }
+    let reply = summary(state, job)
+    state.jobs.push(move job)
+    Submission { job_id: move job_id, created: true, reply: move reply }
+}
+
+priv fn active(job: Job) -> bool {
+    job.status == "queued" || job.status == "running"
+}
+
+priv fn stop(mut job: Job, status: str, code: str) {
+    job.status = status.clone()
+    job.code = code.clone()
+}
+
+/// Only an authorized worker can mark work stale or incomplete.
+priv fn permit(mut state: State, i: u64, expected: str) -> str {
+    if state.jobs[i].status != expected { return "job.invalid_state" }
+    if digest(std.json.encode(state.jobs[i].request)) != state.jobs[i].manifest_hash {
+        stop(mut state.jobs[i], "incomplete", "input.unavailable")
+        return "input.unavailable"
+    }
+    if state.jobs[i].request.current_only && !current(state, state.jobs[i].request) {
+        stop(mut state.jobs[i], "failed", "stale_preview")
+        return "stale_preview"
+    }
+    ""
+}
+
+/// Select queued work after loading the backend snapshot, without submitting
+/// another edit or assuming a running attempt can safely be executed twice.
+pub fn pending(state: State, access: ichor.rpc.Access) -> Vec<str> {
+    let result: Vec<str> = []
+    if authorized(access) {
+        for job in state.jobs {
+            if job.writer == access.writer && job.request.project_id == state.project_id &&
+                job.status == "queued" { result.push(job.job_id.clone()) }
+        }
+    }
+    result
+}
+
+/// Call once on cold recovery, when the old workers are known to be gone.
+/// Work already started may have external effects. Retain that uncertainty.
+pub fn interrupt_running(mut state: State) {
+    for job in mut state.jobs {
+        if job.status == "running" { stop(mut job, "incomplete", "job.interrupted") }
+    }
+}
+
+pub fn start(mut state: State, access: ichor.rpc.Access, job_id: str) -> ichor.rpc.Reply {
+    let .Some(i) = index(state, access, job_id) else { return ichor.rpc.reject("capability.denied") }
+    let code = permit(mut state, i, "queued")
+    if !code.is_empty() { return ichor.rpc.reject(code) }
+    state.jobs[i].status = "running"
+    summary(state, state.jobs[i])
+}
+
+/// Workers must use the verified snapshot instead of resolving today's head.
+pub fn input(state: State, access: ichor.rpc.Access, job_id: str) -> Option<Request> {
+    let .Some(i) = index(state, access, job_id) else { return .None }
+    if digest(std.json.encode(state.jobs[i].request)) != state.jobs[i].manifest_hash { return .None }
+    .Some(state.jobs[i].request.clone())
+}
+
+pub fn fail_job(mut state: State, access: ichor.rpc.Access, job_id: str, code: str) -> ichor.rpc.Reply {
+    let .Some(i) = index(state, access, job_id) else { return ichor.rpc.reject("capability.denied") }
+    if !active(state.jobs[i]) { return ichor.rpc.reject("job.invalid_state") }
+    if code.trim().is_empty() || code.len() > 128 { return ichor.rpc.reject("validation.failed") }
+    stop(mut state.jobs[i], "failed", code)
+    summary(state, state.jobs[i])
+}
+
+priv fn blob(job_id: str, tag: str, media_type: str, data: [u8]) -> Blob {
+    Blob {
+        artifact: Artifact {
+            id: "$tag-$job_id", media_type: media_type.clone(), hash: digest(data),
+            bytes: data.len, manifest_ref: "manifest:$job_id",
+        },
+        data_base64: .Some(std.enc.base64_str(data, .Standard)),
+    }
+}
+
+pub fn publish(
+    mut state: State, access: ichor.rpc.Access, job_id: str, media_type: str, data: [u8],
+) -> ichor.rpc.Reply {
+    let .Some(i) = index(state, access, job_id) else { return ichor.rpc.reject("capability.denied") }
+    let code = permit(mut state, i, "running")
+    if !code.is_empty() { return ichor.rpc.reject(code) }
+    if media_type.trim().is_empty() || media_type.len() > 128 {
+        return ichor.rpc.reject("validation.failed")
+    }
+    state.jobs[i].outputs.push(blob(job_id, "art", media_type, data))
+    state.jobs[i].status = "succeeded"
+    summary(state, state.jobs[i])
+}
+
+/// Independent retention windows. A tombstone prevents an expired key from
+/// executing again, and evicting a blob cannot change the committed status.
+pub fn expire(mut state: State, job_id: str, receipt: bool) {
+    for job in mut state.jobs {
+        if job.job_id != job_id || job.request.project_id != state.project_id || active(job) { continue }
+        if receipt {
+            job.outcome_expired = true
+        } else {
+            for output in mut job.outputs { output.data_base64 = .None }
+            job.expired = true
+        }
+    }
+}
+
+priv fn cancel(mut state: State, access: ichor.rpc.Access, i: u64, key: str) -> ichor.rpc.Reply {
+    for job in state.jobs {
+        if job.writer != access.writer || job.request.project_id != state.project_id { continue }
+        if job.request.idempotency_key == key { return ichor.rpc.reject("idempotency.reused") }
+        if job.cancel_keys.contains(key) {
+            if job.outcome_expired { return ichor.rpc.reject("outcome.unknown") }
+            if job.job_id != state.jobs[i].job_id { return ichor.rpc.reject("idempotency.reused") }
+            return summary(state, job)
+        }
+    }
+    state.jobs[i].cancel_keys.push(key.clone())
+    if active(state.jobs[i]) { stop(mut state.jobs[i], "cancelled", "") }
+    summary(state, state.jobs[i])
+}
+
+@derive(std.Json)
+pub struct Download {
+    pub status: str = "succeeded",
+    pub job_id: str,
+    pub artifact_id: str,
+    pub hash: str,
+    pub bytes: u64,
+    pub media_type: str,
+    pub data_base64: str,
+    pub freshness: str,
+    pub input_revision: u64,
+    pub content_generation: str,
+    pub manifest_ref: str,
+    pub manifest_hash: str,
+}
+
+priv fn checked_bytes(output: Blob) -> Option<Vec<u8>> {
+    let .Some(encoded) = output.data_base64 else { return .None }
+    let .Ok(bytes) = try std.enc.base64_decode_vec(encoded, .Standard) else { return .None }
+    if bytes.len() != output.artifact.bytes || digest(bytes) != output.artifact.hash { return .None }
+    .Some(move bytes)
+}
+
+// The IPC response frame is 16 MiB. Reserve the request's maximum 1 MiB
+// for the echoed ID, plus the JSON-RPC result envelope.
+priv const RESULT_BUDGET: u64 = 15 * 1024 * 1024 - 128
+
+priv fn transfer(state: State, job: Job, artifact: Artifact, data: str) -> ichor.rpc.Reply {
+    let result = Download {
+        job_id: job.job_id.clone(), artifact_id: artifact.id.clone(), hash: artifact.hash.clone(),
+        bytes: artifact.bytes, media_type: artifact.media_type.clone(), data_base64: "",
+        freshness: if current(state, job.request) { "current" } else { "stale" },
+        input_revision: job.request.revision, content_generation: job.request.content_generation.clone(),
+        manifest_ref: artifact.manifest_ref.clone(), manifest_hash: job.manifest_hash.clone(),
+    }
+    if std.json.encode(result).len() + data.len() > RESULT_BUDGET {
+        return ichor.rpc.reject("artifact.unavailable")
+    }
+    result.data_base64 = data.clone()
+    ichor.rpc.success(result)
+}
+
+priv fn download(
+    state: State, access: ichor.rpc.Access, artifact_id: str, expected_hash: str,
+) -> ichor.rpc.Reply {
+    for job in state.jobs {
+        if job.writer != access.writer || job.request.project_id != state.project_id { continue }
+        if artifact_id == "manifest:${job.job_id}" {
+            if expected_hash != job.manifest_hash { return ichor.rpc.reject("artifact.hash_mismatch") }
+            let manifest = std.json.encode(job.request)
+            if digest(manifest) != expected_hash { return ichor.rpc.reject("input.unavailable") }
+            return transfer(state, job, Artifact {
+                id: artifact_id.clone(), hash: expected_hash.clone(), bytes: manifest.len(),
+                media_type: "application/json", manifest_ref: artifact_id.clone(),
+            }, std.enc.base64_str(manifest, .Standard))
+        }
+        for output in job.outputs {
+            if output.artifact.id != artifact_id { continue }
+            if job.expired { return ichor.rpc.reject("artifact.expired") }
+            if output.artifact.hash != expected_hash { return ichor.rpc.reject("artifact.hash_mismatch") }
+            if checked_bytes(output).is_none() { return ichor.rpc.reject("artifact.unavailable") }
+            return transfer(state, job, output.artifact, output.data_base64 ?? "")
+        }
+    }
+    ichor.rpc.reject("capability.denied")
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct GetParams { pub job_id: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct CancelParams { pub job_id: str, pub idempotency_key: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ArtifactParams { pub artifact_id: str, pub expected_hash: str }
+
+pub fn handle(
+    mut state: State, access: ichor.rpc.Access, method: str, params: std.json.Value,
+) -> ichor.rpc.Reply {
+    if method != "job.get" && method != "job.cancel" && method != "artifact.get" {
+        return ichor.rpc.reject("method.unknown")
+    }
+    if !authorized(access) { return ichor.rpc.reject("capability.denied") }
+    let invalid = ichor.rpc.reject("validation.failed")
+    if method == "artifact.get" {
+        let .Ok(p) = try std.json.decode<ArtifactParams>(params.encode()) else { return invalid }
+        if p.artifact_id.is_empty() || p.expected_hash.is_empty() { return invalid }
+        return download(state, access, p.artifact_id, p.expected_hash)
+    }
+    if method == "job.cancel" {
+        let .Ok(p) = try std.json.decode<CancelParams>(params.encode()) else { return invalid }
+        if p.job_id.is_empty() || p.idempotency_key.trim().is_empty() { return invalid }
+        let .Some(i) = index(state, access, p.job_id) else { return ichor.rpc.reject("capability.denied") }
+        return cancel(mut state, access, i, p.idempotency_key)
+    }
+    let .Ok(p) = try std.json.decode<GetParams>(params.encode()) else { return invalid }
+    if p.job_id.is_empty() { return invalid }
+    let .Some(i) = index(state, access, p.job_id) else { return ichor.rpc.reject("capability.denied") }
+    summary(state, state.jobs[i])
+}
