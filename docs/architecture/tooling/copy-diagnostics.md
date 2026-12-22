@@ -26,7 +26,8 @@ Keep records outside project files. Scope reads to the authorized local user
 and context, including after restart. Exclude source, assets, names, paths,
 secrets, arguments, IDs supplied by clients, exception text, stacks and dumps
 before buffering or writing. Never collect stdout, [edit history](agent-discovery.md#committed-edit-lookup),
-[debug artifacts](agent-debug.md#diagnostics-and-profiling) or Tear traces here.
+[debug artifacts](agent-debug.md#diagnostics-and-profiling), verification
+traces, action tapes or replay tokens here.
 
 Bound records, total bytes, file count, age and report size by profile.
 Rotate oldest first. Keep expiry metadata local and enforce expiry on

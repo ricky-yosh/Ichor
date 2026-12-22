@@ -4,7 +4,10 @@
 below describe that review. For current scope start with the
 [decision-to-check guide](decisions.md#approved-decisions),
 [matrix](matrix.md) and [milestones](milestones.md).
-The [test policy](../AGENTS.md) governs covered workflows.
+The [test policy](../AGENTS.md) governs covered workflows. The
+[December 22 reassessment](../docs/research/blood-verification.md)
+supersedes the earlier Tear plan. The historical entries below describe
+the former proposal.
 
 ## Source comparison
 
@@ -16,7 +19,7 @@ The six PRs visible at review were merged. No open PR appeared.
 | Evidence | What it establishes |
 | --- | --- |
 | [#1](https://github.com/ricky-yosh/Ichor/pull/1) and [#2](https://github.com/ricky-yosh/Ichor/pull/2), including review fixes | Scope, control and physics boundaries, proposed engine contracts and the original 223-check tracking baseline. Preserve the M5/M6 and pre-run/post-run approval splits. |
-| [#3](https://github.com/ricky-yosh/Ichor/pull/3) and [#4](https://github.com/ricky-yosh/Ichor/pull/4) | Development-only model testing policy and [planned CLI pilot](../docs/architecture/tooling/tear-scene-edits.md). No runner or execution evidence. |
+| [#3](https://github.com/ricky-yosh/Ichor/pull/3) and [#4](https://github.com/ricky-yosh/Ichor/pull/4) | Development-only model testing policy and [planned CLI pilot](../docs/architecture/tooling/scene-edit-verification.md). No runner or execution evidence. |
 | [#5](https://github.com/ricky-yosh/Ichor/pull/5) and [#6](https://github.com/ricky-yosh/Ichor/pull/6) | [Editor feedback](../docs/architecture/tooling/canvas-events.md#showing-an-accepted-edit) and [player controls](../docs/architecture/presentation/ui.md) have separate proposed tests. |
 
 The available chat includes the sound-authoring request and commit instruction,
@@ -52,7 +55,7 @@ written proposal. Neither request approved an implementation.
 
 | Classification | Evidence and disposition |
 | --- | --- |
-| Contradictory or stale | M3 explicitly permits headless work but the starting matrix placed GUI/CLI convergence there. Moved SES-CONVERGE-012 to M6 and separated [job identity, publication and presentation fixtures](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile). Refreshed the [Tear inventory](../docs/architecture/tooling/tear-scene-edits.md) after #4. |
+| Contradictory or stale | M3 explicitly permits headless work but the starting matrix placed GUI/CLI convergence there. Moved SES-CONVERGE-012 to M6 and separated [job identity, publication and presentation fixtures](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile). Refreshed the [Tear inventory](https://github.com/ricky-yosh/Ichor/blob/2d46f84ea4e816039e2ba5431faca3e7418db1ad/docs/architecture/tooling/tear-scene-edits.md) after #4. |
 | Missing acceptance coverage | [Session retries](../docs/architecture/tooling/session-design.md#mutations-and-retries) distinguish durable project outcomes from volatile sessions. Aligned SES-RETRY-006, SES-CONFLICT-005 and SES-CURSOR-021 with restart, authorized path disclosure and duplicate delivery cases. |
 | Contradictory or stale | [Frontend integration](../docs/architecture/tooling/frontend-integration.md) said its four checks were absent, though registered. E2E-UI-001 also consumed the player control check expanded in #6. It now uses editor startup and session checks. Indexed the [player inventory comparison](../docs/research/subsystems/presentation/player-ui.md) separately. |
 | Agreed but missing | The requested [Zoom Panel / Restore Layout](../docs/architecture/tooling/canvas-layout.md#zoom-panel--restore-layout) section was in the workspace brief only. Linked the research and proposed an M6 [Scene round trip](../docs/architecture/tooling/canvas-contract-map.md#zoom-round-trip). No shortcut or toolkit was approved. |
@@ -74,7 +77,7 @@ output unchanged. It remains outside Ichor's matrix and would need separate
 | --- | --- |
 | Agreed but missing | The requested sound plan was committed on local `codex/sound-design` (`d009760`, based on `db51823`) but absent from both starting trees. Restored the [proposal and workflows](../docs/architecture/tooling/sound-design/README.md) and [six planned checks](../docs/architecture/tooling/sound-design/checks.md). The agreement was to document the workflow. No provider, device or runtime design was approved. |
 | Missing acceptance coverage | The local sound commit registered `D-SOUND-DESIGN` without routing it to reviews. [M4–M7](sound-design.md) now distinguish imported stems, generation, device playback, panel synchronization and release. Generic asset custody and runtime audio coverage remain separate. |
-| Still open | A cue-edit model would extend the [scene pilot](../docs/architecture/tooling/tear-scene-edits.md). [Sound verification](sound-design.md#blood-evidence) now distinguishes this optional extension from the [required tests for covered workflows](../AGENTS.md#model-based-testing) after harness verification. |
+| Still open | A cue-edit model would extend the [scene pilot](../docs/architecture/tooling/scene-edit-verification.md). [Sound verification](sound-design.md#blood-evidence) now distinguishes this optional extension from the [required tests for covered workflows](../AGENTS.md#model-based-testing) after harness verification. |
 | Missing acceptance coverage | The [asset workflow](../docs/architecture/delivery/asset-workflow.md#added-end-to-end-assertions) required paired generated and hand-authored sources outside the owner bullets. Added explicit digest, rights and rejection observations to both paths. Broader custody and variant policy stay open. |
 | Duplicated | [Export](../docs/architecture/delivery/distribution.md#export-contracts) reused the file check from [QUAL-09](../docs/architecture/delivery/qualification-design.md#future-contract-tests). Distinguished package contents from installed files. Individual run outcomes now use the [evidence vocabulary](evidence.md#what-a-status-means). |
 | Missing acceptance coverage | Save policy was routed only to M8 despite earlier schema and update checks. Routed review to M4 and M7 as well. [E2E-PROD-001](../docs/architecture/game-development-workflows.md#product-capabilities-surfaced-by-the-traces) owns progression and backup recovery independently of product migration and replay. |

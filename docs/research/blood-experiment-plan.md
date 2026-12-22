@@ -19,6 +19,17 @@ applies only to its pinned profile.
 | B-07 Platform and native viewport | Probe monotonic/virtual time, filesystem permissions and atomic replace, window/focus/DPI/lifecycle, input actions, GPU surface and offscreen capture, audio output/offline mode and networking/process transport. Render a minimal scene through a backend-owned renderer into a native viewport, detach/resize and recover from device/surface loss; compare capture provenance, not raw handle IDs. Run one headless command path without display/audio device. For an optional remote profile, separately demonstrate authenticated encrypted transport, explicit exposure/scope, expiry/revocation and reconnect with new authorization epoch, lost-response outcome reconciliation, and authorized artifact transfer with hash/provenance; reject unauthorized/stale credentials and wrong-target access. Missing remote evidence does not block local qualification, but never qualifies remote. | Q2 services, thin local frontend, optional remote transport and viewport strategy. If shared native surfaces unavailable, evaluate backend-owned offscreen artifact/stream with explicit latency/copy cost; no cross-process GPU sharing assumption. |
 | B-08 Diagnostics, numeric and timing | Run named deterministic input/RNG fixture in fresh processes/configurations with logged numeric policy; perturb worker completion where supported and report first divergence. Verify source/symbol binding for optimized and debug build variants (optimized-out values explicit). Capture CPU and supported GPU timing in separate clock domains, allocation/resource counts and instrumented/uninstrumented overhead. | Determinism tier and performance budgets; unsupported clocks/measurements are explicit, not zero or pass. |
 
+## Test tooling
+
+Use the [released runner checks](blood-verification.md#reproduce-the-checks)
+to establish test selection, failure detection and replay on the pinned
+toolchain. Add a small failing and corrected property to the B-01 test
+exercise. Keep source diagnostics and debugger checks separate. For B-04
+compare modeled schedules with real executor traces. For B-05 generate
+invalid schemas and compare actual typed results. For B-07 exercise
+real process reset, transport loss and restart. A test package passing
+on the development host cannot qualify a target.
+
 ## Sequencing and stopping rules
 
 Record results per mechanism. [M3](../../PROGRESS/milestones.md#cross-stage-checks)
@@ -32,6 +43,6 @@ remote evidence separate.
 2. Run ownership, FFI, concurrency, schema and module probes in isolation (B-02–06); an absent capability triggers an explicitly scoped fallback experiment, not a change to the full product vision.
 3. Qualify device/headless/native viewport and transport paths (B-07), then evaluate numeric and measurement behavior (B-08).
 4. Only after those prerequisites, select and measure actual candidate backends using the same owned contract fixtures and build/package requirements. [Platform ladder](../architecture/delivery/qualification-design.md) governs claims.
-5. Repeat affected probes when compiler, adapter, SDK or minimum target changes. Record unsupported, incomplete and failed separately. An implementation decision requires a retrieved specification or actual experiment result with exact scope; an architecture principle may be reviewed before Blood ships.
+5. Repeat affected probes when compiler, adapter, SDK or minimum target changes. Record unsupported, incomplete and failed separately. An implementation decision requires a retrieved specification or actual experiment result with exact scope; design review can proceed before target qualification.
 
 The experiment suite should be small and independent of the engine itself: it tests available language/platform mechanisms, not the complete engine. A pass is evidence that the mechanism works in the recorded environment; it does not demonstrate a finished Ichor integration.

@@ -307,7 +307,7 @@ Groups are non-counting rollups. Scope candidates are not approved requirements 
 
 ## CAP-AGENT-EDIT — Agent authoring and atomic batch workflow
 
-[Tear scene-edit pilot](../docs/architecture/tooling/tear-scene-edits.md) · planned · execution blocked by Blood toolchain and real CLI/backend harness.
+[Blood model and real CLI scene-edit pilot](../docs/architecture/tooling/scene-edit-verification.md) · planned · execution blocked by B-01, M2 core, B-05 discovery, B-07 local transport and real CLI/backend harness qualification.
 
 | Leaf | Owner / design source | Milestone | State |
 | --- | --- | --- | --- |

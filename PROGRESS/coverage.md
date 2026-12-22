@@ -10,6 +10,15 @@ the [workspace preference check](../docs/architecture/presentation/presets/inspe
 and eight [creator workflow checks](creator-workflows.md).
 Historical snapshots do not add extra owners.
 
+The [Blood testing review](../docs/research/blood-verification.md)
+replaces the planned Tear runner. The [M3 fixture](../docs/architecture/tooling/scene-edit-verification.md)
+still samples `SES-TYPE-002`, `SES-CONFLICT-005`, `SES-ATOMIC-019`,
+`AG-EDIT-001` and the revision case of `AG-EDIT-005`. The review compared all 241 owner definitions and milestone assignments
+with `2d46f84`. They are unchanged. The pilot retains the original action
+table, rejection observations, rollback witness and control. Register the
+revised procedure before use. The real fixture, harness and CI evidence
+remain outstanding.
+
 See [alignment findings](alignment.md) for changes since the earlier
 [readiness review](readiness-audit.md).
 The [current decision guide](decisions.md#approved-decisions) traces the

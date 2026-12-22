@@ -71,7 +71,7 @@ expiry, restart or teardown.
 Require one witnessed hit, an unaffected sibling target and a successful
 unarmed control. Missing proof of the hit leaves the case incomplete.
 
-See the [Tear rollback case](tear-scene-edits.md#one-trial),
+See the [scene-edit rollback case](scene-edit-verification.md#one-trial),
 [large-scene import](copy-diagnostics.md#failed-import) and
 [fixture comparisons](../../research/debug-and-diagnostics.md).
 

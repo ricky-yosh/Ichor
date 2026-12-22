@@ -21,8 +21,10 @@ runtime result supports a pass.
 | [D-PLAYABLE-PREVIEW](../docs/decisions-made/playable-previews.md) | [Private play and explicit acceptance](../docs/architecture/tooling/playable-previews.md) | [M5 VER-RUN-004 and SES-PREVIEW-024, M6 GUI-UX-010](matrix.md#cap-playable-preview--playable-previews-before-committing) · [Checklist](creator-workflows.md#playable-previews) |
 | [D-MUSIC-AUTHORING](../docs/decisions-made/music-authoring.md) | [Editable music and game binding](../docs/architecture/tooling/music-authoring.md) | [M4 E2E-ASSET-003, M5 E2E-RUN-007 and M6 GUI-UX-011](matrix.md#cap-music--music-composition-and-authoring) · [Checklist through M7](creator-workflows.md#music-authoring) |
 
-The [development and CI policy](../AGENTS.md) routes the [M3 Tear pilot](../docs/architecture/tooling/tear-scene-edits.md).
-Its runner is unverified. Keep it out of releases.
+The [development and CI policy](../AGENTS.md#model-based-testing) uses
+Blood and ordinary integration tests. The [runner comparison](../docs/research/blood-verification.md)
+found no distinct Ichor case requiring Tear. The [M3 scene-edit pilot](../docs/architecture/tooling/scene-edit-verification.md)
+still needs a qualified real harness. Keep verification tools out of releases.
 
 ## Pending decisions
 

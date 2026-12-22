@@ -8,7 +8,7 @@ Ichor’s design starts with a Blood application whose developer chooses and com
 | Draw a frame, animate a character, display and interact with UI | [Rendering, animation, and UI](presentation/README.md) |
 | Respond to devices, simulate motion, mix sound, connect players | [Input, physics, audio, and networking](simulation/README.md) |
 | Import source content, adapt to a target, package a playable build | [Assets, platforms, and distribution](delivery/README.md) |
-| Author, inspect, test, and debug with a person or agent | [Tooling and shared sessions](tooling/README.md) · [Planned Tear scene-edit pilot](tooling/tear-scene-edits.md) |
+| Author, inspect, test, and debug with a person or agent | [Tooling and shared sessions](tooling/README.md) · [Planned scene-edit pilot](tooling/scene-edit-verification.md) |
 | Direct an agent, play a change or compose for a game | [Point & Tell](tooling/point-and-tell.md) · [Playable previews](tooling/playable-previews.md) · [Music authoring](tooling/music-authoring.md) |
 
 **Review next** · [Alignment findings](../../PROGRESS/alignment.md) · [Prioritized decision queue](decision-queue.md) · [Performance budgets](performance-design.md)

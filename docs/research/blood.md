@@ -17,6 +17,10 @@ evidence.
 
 When evidence arrives, add its source, version or date, and what it establishes. [First platform experiment](../open-questions/tooling/platform-access.md)
 
+[Testing and verification in Blood 0.0.19](blood-verification.md) records
+the released runner, model checks, replay and native process experiments.
+These results guide development tests and leave all target probes open.
+
 ## Proposed qualification probes
 
 For each probe, record a machine-readable result with the stable gate ID,

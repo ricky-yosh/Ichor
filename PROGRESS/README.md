@@ -11,6 +11,7 @@ deadline or feature cut.
 | --- | --- |
 | What is agreed, what still needs a decision and what changed since earlier audits | [Decisions](decisions.md) · [Alignment findings](alignment.md) · [Coverage](coverage.md) |
 | Which capabilities are planned and which checks cover them | [Capability registry](capabilities.json) · [generated matrix](matrix.md) |
+| How to choose tests and replay failures | [Verification strategy](../docs/architecture/tooling/verification-design.md#choosing-a-test) · [Regression evidence](evidence.md#reproduce-a-failure) |
 | What to measure before promoting an uncontracted candidate | [Scope and profile review](scope-review.md) |
 | What implementation work depends on what | [Milestone dependency map](milestones.md) · [gate registry](gates.json) |
 | How the headless backend and CLIs lead to the editor | [Module map](../docs/architecture/dependencies.md) · [Control fixtures](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile) · [Live editing](../docs/architecture/tooling/canvas-contract-map.md#character-comparison-fixture) |

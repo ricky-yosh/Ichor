@@ -21,6 +21,13 @@ This supplements [prior subsystem research](subsystems/README.md), not replaces 
 
 Other links in the deep dives are inherited research or unverified evaluation leads; confirm exact version, license, target support and relevant details before using them to approve a dependency. Nothing in the register constitutes a Blood probe or an executable contract test.
 
+## Verification tools
+
+The [December 2026 comparison](blood-verification.md) separates local
+Blood 0.0.19 test runs and a subprocess experiment from source review
+of Tear 0.4.0. It informs the [test strategy](../architecture/tooling/verification-design.md#choosing-a-test).
+The Ichor control path remains unverified.
+
 ## Agent-oriented transaction precedent: Sculta
 
 Retrieved the maintainers' [README](https://github.com/wrong-nebula/sculta/blob/main/README.md) (blob `5f02f72ccb0407d20ade1bc140165fb61304cd7a`), [API reference](https://github.com/wrong-nebula/sculta/blob/main/docs/reference/apis.md) (blob `f14a117dda84918896e6cc0f92f7f20987be973b`), and [agent integration guide](https://github.com/wrong-nebula/sculta/blob/main/AGENTS.md) (blob `0e3a06fae7a9a2e45ed81b8afe3f09cc98030ccb`) during the adversarial audit. The API reference identifies version 0.4.6.
