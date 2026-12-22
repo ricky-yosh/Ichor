@@ -11,6 +11,8 @@ falls inside this view, its direct image above it. Include the flag in the autho
 
 Score the seam, bed, bank, flag and waterline wherever visible on ticks
 150, 220, 240, 300, 360, 480 and 540 and at actual publication.
+For the delayed route record both the actual tick and [sample index](shoreline.md#controlled-arrivals).
+Compare against the resident control at the same pose and simulation time.
 Require drawable coarse coverage through admission and fine withdrawal.
 Check both refinements against the forced-level control and full-detail
 transition limits. Withhold the sole valid base separately. Expect

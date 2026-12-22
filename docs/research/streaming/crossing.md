@@ -27,8 +27,10 @@ Log late cells and unused bytes on reversal.
 In the unshifted run without the offset delay column 0 gameplay data
 until tick 162 as a separate fault.
 Expect x=−1 from ticks 149 through 161. Hold the last complete safe step,
-flag the wait at 150, then enter at 162. Discard held movement with an
-explicit outcome. Never apply a catch-up jump.
+flag the wait at 150, then enter at 162. Record each blocked movement
+frame on 150–161 as expired. Only fresh input at 162 moves the actor.
+Release at 161 in a separate run and require no move at 162. Contrast
+the [pending route sample](../surfaces/shoreline.md#controlled-arrivals).
 
 Fail any normal-run hold, fall, snag, duplicated contact effect, open
 crack, wrong route or stale border. Proposed limits are 1 mm local

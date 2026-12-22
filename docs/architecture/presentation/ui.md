@@ -62,7 +62,7 @@ as a starting point. Keep the simulation running on fixed ticks.
    step 2 and require the same counts and health. Inspect localized label
    and role separately. Hide the focused control and require focus on Close.
    On device loss, cancel capture and check the neutral transition in
-   SVC-INPUT-001.
+   [SVC-INPUT-001](../simulation/input.md#who-owns-a-held-press).
 
 ## Same inventory on a terminal
 

@@ -40,7 +40,8 @@ a shared bug fails all three tiers.
   door collision, sprite order and quay contact. Add the [lake](../surfaces/shoreline.md)
   and [XY variant](../surfaces/variants.md). Require wet 121–479, swim
   entry 140, exit 470, correct currents and the 3D cube's 4,905 ±1 N.
-  In the late branch hold step 240 safely through 269. Resume it once.
+  These numbers refer to route indices. In the late branch hold
+  sample 240 safely through tick 269. Resume it once on tick 270.
 - Run the [3D floodgate](../surfaces/combined.md) with its
   [coverage and transfer controls](../surfaces/combined-checks.md).
   Require both direct and planar signs on 90–119 in every tier.

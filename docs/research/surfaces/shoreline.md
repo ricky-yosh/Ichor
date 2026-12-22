@@ -10,7 +10,8 @@ visual bases, west playable and east full detail absent.
 
 ## Track and independent answers
 
-At ticks `t = 0…599` set `x = (min(t, 600 − t) − 240)/10` metres.
+At route samples `t = 0…599` set `x = (min(t, 600 − t) − 240)/10` metres.
+One sample runs per tick in the uninterrupted case.
 A scripted swim probe samples immersion `min(D, 1.25)` with feet on
 the bed until that cap. The eye moves independently at `y = −x/6`,
 looking along +X pitched down 12° with 60° vertical field of view.
@@ -33,8 +34,12 @@ and replay the crossing from that checkpoint. On 480 retire east's
 fine products, keeping its authorized base. Refine again on 540.
 
 In a separate fault run hold east gameplay data through tick 269.
-With a point probe block step 240. Keep the last safe pose and resume
-that step on 270. Finish all 600 route samples. Compare by route step.
+With a point probe keep route sample 240 pending at the last safe pose.
+Advance simulation time while waiting. Recheck the request at tick 270
+and execute that sample once. Finish all 600 route samples. Compare by
+route index, recording the actual tick separately. In a second run
+cancel at 269 and require no stale crossing on 270. Check the
+[input trace](../../architecture/simulation/input.md#when-movement-is-blocked).
 No fabricated dry interval, duplicate event, fall or force from an
 inactive cell.
 

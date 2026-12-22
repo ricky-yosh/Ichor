@@ -46,3 +46,33 @@ assignment cursor during pause. Route spontaneous device events to the UI
 only. Resume with current held controls as a new baseline at the next
 eligible tick. Never replay abandoned transient edges. A deliberate Step
 uses its assigned frame without sampling editor input.
+
+## Who owns a held press?
+
+**Proposed.** Route each physical activation to its declared player,
+context and action. Carry consumption through release across modal close,
+pause and [private play](../tooling/playable-previews.md). A held baseline
+cannot recreate a consumed press. When focus or a device disappears,
+neutralize the old context. If the control returns held, require an
+observed neutral state before rearming it. Preserve unrelated controls.
+Record routing and neutral transitions for replay, including what a
+gameplay poll can see.
+
+Repeat [Use versus Wave](../presentation/ui.md#one-press-one-intended-action).
+Hold confirm after Use. In separate runs pause and resume, lose focus,
+reconnect the pad and switch to a trial and back. Close the modal and
+sample gameplay every tick. Require zero waves and exactly one use
+until release. A fresh press gives one wave. After control returns,
+while the first player still holds confirm, have a second player press
+and release Wave once on another pad. Require one wave for that player
+and none for the first until their own release and fresh press.
+At M5 inject events headlessly. Repeat with actual focus, devices and
+view changes on the applicable interactive profile.
+
+## When movement is blocked
+
+Record each assigned frame once and distinguish [two wait policies](../runtime/streaming/partition.md#demand-over-time).
+A blocked move can expire on its assigned tick. A scripted request may
+stay pending under its own identity. Recheck the destination and current
+authority before executing it once. Cancel a superseded request. Never
+replay old frames or add missed distances to a later movement.

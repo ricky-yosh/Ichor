@@ -10,7 +10,8 @@ contracts and open graph, spatial and streaming gaps in the [matrix](matrix.md).
 
 Use M3 project editing and M4 import/cook to reach a small M5 door audition.
 Require SOUND-001 and SOUND-003 on the two-stem fixture, including a retained
-offline comparison and an authorized listener's device playback record. A
+offline [timing and missing-sound comparison](../docs/architecture/simulation/audio.md#trace-a-missing-sound)
+and an authorized listener's device playback record. A
 headless-only run can report its subset. The first milestone can proceed with
 approved imported recordings. The broader profile adds
 SOUND-004 surface selection at M5, SOUND-002 provider checks and SOUND-005

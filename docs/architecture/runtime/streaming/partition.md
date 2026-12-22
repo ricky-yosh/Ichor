@@ -35,6 +35,7 @@ before publishing. Budget the whole group.
 
 If safety cannot be established before entry, constrain movement at
 the last safe point or use the game's declared wait transition. Report
-the miss. Never step into absent collision or silently discard input.
+the miss. Declare how to [handle blocked movement](../../simulation/input.md#when-movement-is-blocked)
+in the profile. Never step into absent collision or silently discard input.
 
 [Next · Make boundaries agree](seams.md) · [Budget the overlap](residency.md)
