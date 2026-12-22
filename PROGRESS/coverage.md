@@ -46,7 +46,7 @@ compatibility, physics units/tolerance, replay, optional service profiles,
 render history/quality, asset provenance, save/update policy and measurable
 workload budgets. No library or adapter is selected.
 
-The [Linux setup check](../docs/research/blood-setup.md) leaves B-01 open.
+The [Linux and macOS setup checks](../docs/research/blood-setup.md) leave B-01 open.
 That gate requires a repeatable build on the first target.
 B-02 ownership, B-03 native ABI, B-04
 concurrency, B-05 schemas, B-06 modules, B-07 host services and B-08

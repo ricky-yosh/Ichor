@@ -1,9 +1,10 @@
 # What do we know about Blood?
 
 The [project README](../../README.md) names Blood as the intended language
-for Ichor and its games. The [pre-alpha Linux toolchain](blood-setup.md)
-built and ran a starter project and passed upstream's skill tests. Each
-Ichor target still needs its own qualification evidence.
+for Ichor and its games. The [pre-alpha toolchain](blood-setup.md) built
+and ran a starter project and passed upstream's skill tests on Linux x86-64
+and macOS arm64. Each Ichor target still needs its own qualification
+evidence.
 
 | Evidence to collect | Decision it would inform |
 | --- | --- |

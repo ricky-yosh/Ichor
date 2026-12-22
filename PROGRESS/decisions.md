@@ -53,7 +53,7 @@ schema](../docs/research/blood.md) and [fixtures and fallbacks](../docs/research
 
 | Gate | Qualification area | Current status | Unblocks |
 | --- | --- | --- | --- |
-| B-01 | Toolchain/project | Incomplete — [Linux setup check](../docs/research/blood-setup.md) passed. First-target project and CI evidence pending. | Target Q1 and build metadata |
+| B-01 | Toolchain/project | Incomplete — [Linux and macOS setup checks](../docs/research/blood-setup.md) passed. First-target project and CI evidence pending. | Target Q1 and build metadata |
 | B-02 | Layout/ownership | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | ECS storage and resource ownership |
 | B-03 | FFI/linking | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | Native backend adapter evaluation |
 | B-04 | Concurrency | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | Scheduler and audio/device policies |
