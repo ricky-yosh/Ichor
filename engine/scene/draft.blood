@@ -1,0 +1,136 @@
+namespace ichor.scene;
+
+priv struct Allocation {
+    priv temp_id: str,
+    priv object_id: str,
+}
+
+priv struct Draft {
+    priv scene: Scene,
+    priv revision: u64,
+    priv scene_created: bool = false,
+    priv allocations: Vec<Allocation> = [],
+    priv commands: Vec<std.json.Value> = [],
+    priv touched: Vec<str> = [],
+    priv changed_paths: Vec<str> = [],
+}
+
+priv fn Draft.changed(mut d: Draft, id: str, field: str) {
+    if !d.touched.contains(id) { d.touched.push(id.clone()) }
+    let path = "${d.scene.scene_id}/${id}/${field}"
+    if !d.changed_paths.contains(path) { d.changed_paths.push(path) }
+}
+
+priv fn allocated(d: Draft) -> std.json.Value {
+    let result = std.json.object()
+    for pair in d.allocations {
+        result.push(pair.temp_id, .Str { value: pair.object_id.clone() })
+    }
+    result.finish()
+}
+
+priv fn Draft.symbolic(d: Draft, id: str) -> Selector {
+    for pair in d.allocations {
+        if pair.object_id == id { return Selector { temp_id: .Some(pair.temp_id.clone()) } }
+    }
+    Selector { object_id: .Some(id.clone()) }
+}
+
+priv fn Scene.path(scene: Scene, i: u64) -> str {
+    let path = scene.objects[i].name.clone()
+    let parent = scene.objects[i].parent_id.clone()
+    while !parent.is_empty() {
+        let .Some(j) = scene.object_index(parent) else { return "" }
+        path = "${scene.objects[j].name}/${path}"
+        parent = scene.objects[j].parent_id.clone()
+    }
+    path
+}
+
+priv fn Draft.resolve(d: Draft, selector: Option<Selector>, index: u64, field: str) -> u64 fails { Diagnostic } {
+    let .Some(s) = selector else { fail diagnostic(index, field, "selector.required") }
+    if json(s).len() != 1 { fail diagnostic(index, field, "selector.invalid") }
+    if s.object_id is .Some(id) {
+        // Objects introduced by this batch are addressable only through their symbols.
+        if d.symbolic(id).object_id.is_some() && d.scene.object_index(id) is .Some(i) { return i }
+    } else if s.temp_id is .Some(temp) {
+        for pair in d.allocations {
+            if pair.temp_id == temp && d.scene.object_index(pair.object_id) is .Some(i) { return i }
+        }
+    } else {
+        let found: Option<u64> = .None
+        for i in 0..d.scene.objects.len() {
+            if s.name == .Some(d.scene.objects[i].name.clone()) ||
+                (s.path.is_some() && s.path == .Some(d.scene.path(i))) {
+                if found.is_some() { fail diagnostic(index, field, "selector.ambiguous") }
+                found = .Some(i)
+            }
+        }
+        if found is .Some(i) { return i }
+    }
+    fail diagnostic(index, field, "selector.missing")
+}
+
+priv fn position(value: std.json.Value, index: u64) -> Vec<f64> fails { Diagnostic } {
+    if !value.is_array() || value.len() != 3 { fail diagnostic(index, "value", "type.invalid") }
+    let result: Vec<f64> = []
+    for i in 0..3 {
+        let n = value.at(i) ?? .Null
+        let .Some(v) = n.as_f64() else { fail diagnostic(index, "value", "type.invalid") }
+        result.push(v)
+    }
+    result
+}
+
+priv fn name_of(c: Command, index: u64) -> str fails { Diagnostic } {
+    let .Some(name) = c.name else { fail diagnostic(index, "name", "type.invalid") }
+    if name.trim().is_empty() || name.contains("/") { fail diagnostic(index, "name", "name.invalid") }
+    name.clone()
+}
+
+priv fn Draft.execute(mut d: Draft, raw: std.json.Value, index: u64) fails { Diagnostic } {
+    let .Ok(c) = try std.json.decode<Command>(raw.encode()) else {
+        fail diagnostic(index, "op", "command.invalid")
+    }
+    if raw.len() != json(c).len() { fail diagnostic(index, "op", "command.invalid") }
+    let i = d.resolve(c.object, index, "object")?
+    let id = d.scene.objects[i].object_id.clone()
+    c.object = .Some(d.symbolic(id))
+    match c.op {
+        "entity.rename" => {
+            if raw.len() != 3 { fail diagnostic(index, "op", "command.invalid") }
+            d.scene.objects[i].name = name_of(c, index)?
+            d.scene.objects[i].name_revision = d.revision
+            d.changed(id, "name")
+        },
+        "component.set" => {
+            if raw.len() != 5 { fail diagnostic(index, "op", "command.invalid") }
+            if c.kind != .Some("Transform") { fail diagnostic(index, "type", "component.unknown") }
+            if c.field != .Some("position") { fail diagnostic(index, "field", "field.unknown") }
+            if d.scene.objects[i].position.is_empty() { fail diagnostic(index, "type", "component.missing") }
+            let .Some(value) = c.value else { fail diagnostic(index, "value", "type.invalid") }
+            let coordinates = position(value, index)?
+            c.value = .Some(json(coordinates))
+            d.scene.objects[i].position = coordinates
+            d.scene.objects[i].position_revision = d.revision
+            d.changed(id, "Transform.position")
+        },
+        _ => fail diagnostic(index, "op", "operation.unknown"),
+    }
+    d.scene.objects[i].revision = d.revision
+    d.commands.push(json(c))
+}
+
+priv fn validate(scene: Scene, revision: u64, commands: Vec<std.json.Value>, method: str) -> Draft fails { Diagnostic } {
+    if commands.is_empty() { fail diagnostic(0, "op", "command.required") }
+    let draft = Draft { scene: scene.clone(), revision }
+    for i in 0..commands.len() {
+        if method != "edit.apply" && method != "author.batch.plan" && method != "author.batch.apply" {
+            let op = commands[i].get("op") ?? .Null
+            let .Some(name) = op.as_str() else { fail diagnostic(i, "op", "command.invalid") }
+            if commands.len() != 1 || method != "author.${name}" { fail diagnostic(i, "op", "command.invalid") }
+        }
+        draft.execute(commands[i], i)?
+    }
+    draft
+}

@@ -1,0 +1,145 @@
+namespace ichor.scene;
+
+priv fn editor(writer: str) -> ichor.rpc.Access {
+    ichor.rpc.Access { writer: writer.clone(), edit: true }
+}
+
+priv fn request(revision: u64, key: str, commands: str, digest: str) -> std.json.Value {
+    let extra = if digest.is_empty() { "" } else { ",\"digest\":${std.json.encode(digest)}" }
+    let prefix = r#"{"target":"project","project_id":"p-demo","scene_id":"scene-main","content_generation":"cg-1""#
+    std.json.Value.parse("${prefix},\"expected_revision\":${revision},\"idempotency_key\":${std.json.encode(key)},\"commands\":${commands}${extra}}") ?? .Null
+}
+
+priv const PAIR: str = r#"[{"op":"entity.rename","object":{"object_id":"root"},"name":"Door"},{"op":"component.set","object":{"object_id":"root"},"type":"Transform","field":"position","value":[1,2,3]}]"#;
+priv const RENAME: str = r#"[{"op":"entity.rename","object":{"object_id":"root"},"name":"A"}]"#;
+priv const SCOPE: str = r#"{"project_id":"p-demo","scene_id":"scene-main"}"#;
+
+test "scene pilot prepared batch is discardable and recovered exactly once" {
+    let s = State.new()
+    let a = editor("a")
+    let plan = handle(mut s, a, "author.batch.plan", request(0, "", PAIR, ""))
+    assert plan.code == ""
+    let digest = plan.data.get("digest")?.as_str() ?? ""
+    assert !digest.is_empty()
+    let apply = request(0, "pair", PAIR, digest)
+    let draft = prepare(s, a, "author.batch.apply", apply)
+    assert draft.reply.code == "" && draft.next.is_some()
+    assert s == State.new()
+    let result = handle(mut s, a, "author.batch.apply", apply)
+    assert result == draft.reply
+    assert s.revision == 1 && s.sequence == 1 && s.records.len() == 1
+    let saved = std.json.decode<State>(std.json.encode(s))?
+    let retry = handle(mut s, a, "author.batch.apply", apply)
+    assert retry == result
+    assert s == saved
+    let snapshot = handle(mut s, a, "session.snapshot", std.json.Value.parse(SCOPE)?)
+    assert snapshot.code == ""
+    let root = snapshot.data.get("objects")?.at(0)?
+    assert root.get("name")?.as_str() == .Some("Door")
+    assert root.get("position")?.at(1)?.as_f64() == .Some(2.0)
+    assert root.get("position_revision")?.as_u64() == .Some(1)
+    assert root.get("name_revision")?.as_u64() == .Some(1)
+    assert snapshot.data.get("cursor")?.get("sequence")?.as_u64() == .Some(1)
+}
+
+priv fn unchanged(mut s: State, access: ichor.rpc.Access, method: str, params: std.json.Value, code: str) -> std.json.Value {
+    let before = s.clone()
+    let reply = handle(mut s, access, method, params)
+    assert reply.code == code
+    assert s == before
+    reply.data
+}
+
+test "scene pilot malformed field and wrong type reject the complete prospective batch" {
+    let s = State.new()
+    for method in ["author.batch.plan", "edit.apply"] {
+        for value in ["true", "[1,2]", "[1,2,3,4]", "[1,2,1e400]", "[1,2,\"3\"]"] {
+            let bad = PAIR.replace("[1,2,3]", value)
+            let data = unchanged(mut s, editor("a"), method, request(0, "x", bad, ""), "validation.failed")
+            let diag = data.get("diagnostics")?.at(0)?
+            assert diag.get("index")?.as_u64() == .Some(1)
+            assert diag.get("path")?.as_str() == .Some("commands[1].value")
+            assert diag.get("code")?.as_str() == .Some("type.invalid")
+        }
+        let bad = PAIR.replace("position", "bogus")
+        let data = unchanged(mut s, editor("a"), method, request(0, "x", bad, ""), "validation.failed")
+        let diag = data.get("diagnostics")?.at(0)?
+        assert diag.get("path")?.as_str() == .Some("commands[1].field")
+        assert diag.get("code")?.as_str() == .Some("field.unknown")
+    }
+}
+
+test "scene pilot digest binds the writer, scope, catalog, revision, generation and command values" {
+    let s = State.new()
+    let a = editor("a")
+    let b = editor("b")
+    let digest = unchanged(mut s, b, "author.batch.plan", request(0, "", PAIR, ""), "").get("digest")?.as_str() ?? ""
+    let apply = request(0, "p", PAIR, digest)
+    let _ = unchanged(mut s, a, "author.batch.apply", apply, "conflict.plan_digest")
+    let _ = unchanged(mut s, b, "author.batch.apply", request(0, "p", RENAME, digest), "conflict.plan_digest")
+    s.catalog = "cat-2"
+    let _ = unchanged(mut s, b, "author.batch.apply", apply, "conflict.plan_digest")
+    s.catalog = "cat-1"
+    s.content_generation = "cg-2"
+    let _ = unchanged(mut s, b, "author.batch.apply", apply, "conflict.stale_generation")
+    s.content_generation = "cg-1"
+    assert handle(mut s, a, "edit.apply", request(0, "r", RENAME, "")).code == ""
+    let conflict = unchanged(mut s, b, "author.batch.apply", apply, "conflict.stale_revision")
+    assert conflict.get("current")?.as_u64() == .Some(1)
+    assert conflict.get("expected")?.as_u64() == .Some(0)
+    assert conflict.get("changed_paths")?.at(0)?.as_str() == .Some("scene-main/root/name")
+    let stale = unchanged(mut s, b, "edit.apply", request(0, "q", PAIR, ""), "conflict.stale_revision")
+    assert stale == conflict
+    assert s.scenes[0].objects[0].name == "A"
+    let limited = ichor.rpc.Access { writer: "b", edit: true, restricted: true }
+    let hidden = unchanged(mut s, limited, "author.batch.apply", apply, "conflict.stale_revision")
+    assert hidden.get("changed_paths")?.len() == 0
+}
+
+test "scene receipts survive serialization and authorize retry before returning any result" {
+    let s = State.new()
+    let a = editor("a")
+    let first = request(0, "a:1", RENAME, "")
+    let reply = handle(mut s, a, "edit.apply", first)
+    assert reply.code == ""
+    let restored = std.json.decode<State>(std.json.encode(s))?
+    assert handle(mut restored, a, "edit.apply", canonical(first)) == reply
+    assert restored == s
+    let _ = unchanged(mut restored, a, "edit.apply", request(0, "a:1", PAIR, ""), "idempotency.reused")
+    let _ = unchanged(mut restored, a, "author.entity.rename", first, "idempotency.reused")
+    let _ = unchanged(mut restored, ichor.rpc.Access { writer: "a" }, "edit.apply", first, "capability.denied")
+    let _ = unchanged(mut restored, editor("b"), "edit.apply", first, "conflict.stale_revision")
+    let get = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","idempotency_key":"a:1"}"#)?
+    assert handle(mut restored, a, "transaction.get", get) == reply
+    let _ = unchanged(mut restored, editor("b"), "transaction.get", get, "outcome.unknown")
+}
+
+test "scene reads expose a coherent cursor and object versions with ordered project changes" {
+    let s = State.new()
+    let a = editor("a")
+    assert handle(mut s, a, "edit.apply", request(0, "a", PAIR, "")).code == ""
+    assert handle(mut s, a, "edit.apply", request(1, "b", RENAME, "")).code == ""
+    let stale = unchanged(mut s, a, "edit.apply", request(0, "q", PAIR, ""), "conflict.stale_revision")
+    assert stale.get("changed_paths")?.encode() == r#"["scene-main/root/name","scene-main/root/Transform.position"]"#
+    let get = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","object_id":"root"}"#)?
+    let root = unchanged(mut s, a, "state.get", get, "")
+    assert root.get("revision")?.as_u64() == .Some(2)
+    assert root.get("name_revision")?.as_u64() == .Some(2)
+    assert root.get("position_revision")?.as_u64() == .Some(1)
+    let list = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","after_sequence":0}"#)?
+    let events = unchanged(mut s, a, "transaction.list", list, "")
+    assert events.get("events")?.len() == 2
+    assert events.get("events")?.at(1)?.get("revision")?.as_u64() == .Some(2)
+    let resume = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","after_sequence":1,"generation":"g1"}"#)?
+    let tail = unchanged(mut s, a, "session.subscribe", resume, "")
+    assert tail.get("events")?.len() == 1
+    assert tail.get("events")?.at(0)? == events.get("events")?.at(1)?
+    let invalid = std.json.Value.parse(resume.encode().replace("g1", "g0"))?
+    let _ = unchanged(mut s, a, "session.subscribe", invalid, "cursor.expired")
+    let limited = ichor.rpc.Access { writer: "limited", restricted: true }
+    let hidden = unchanged(mut s, limited, "session.subscribe", resume, "")
+    let redacted = hidden.get("events")?.at(0)?
+    assert redacted.get("redacted")?.as_bool() == .Some(true)
+    assert redacted.get("objects")?.len() == 0
+    assert redacted.get("changed_paths")?.len() == 0
+}
