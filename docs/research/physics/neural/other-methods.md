@@ -43,4 +43,6 @@ Compare learned and classical candidates on identical workloads and hardware, se
 
 ## Blood integration status
 
-Whether Ichor can host these backends efficiently depends on Blood's eventual FFI/ABI, C interop, memory ownership, threading, and supported target platforms. Keep those integration choices open until Blood's release and toolchain are inspectable. This research does not select a backend.
+Whether Ichor can host these backends efficiently depends on Blood's FFI/ABI,
+C interop, memory ownership, threading and supported target platforms.
+Keep backend selection open pending [target-specific tests](../../blood.md).

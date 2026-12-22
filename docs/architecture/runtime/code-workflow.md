@@ -94,15 +94,18 @@ for each run.
 
 ## Blood probes and evidence gates
 
-No implementation claim follows from these contracts. Blood is currently
-unreleased in this repository, so the following existing probes gate the
-workflow: **B-01** must compile/link/package/debug a minimal program in a clean
-process and CI; **B-02/B-03** establish ownership, layout, FFI and teardown;
-**B-04** establishes safe-point concurrency and cancellation; **B-05** tests
-descriptor generation/serialization/migration; **B-06** tests module
-registration, dependency failure and unwind; **B-08** tests optimization/numeric reproducibility and profiling; B-01/B-08 verify debugger and symbol/source-map binding to the exact build. B-07 is additionally
-required for the services explicitly needed by each target profile (including clock/files for headless, no mandatory window/GPU/audio device for simulation-only). Record compiler/runtime version,
-flags, target, commands, expected/observed output, environment fingerprint,
+The [Linux setup check](../../research/blood-setup.md) covers a starter
+project. For Ichor, **B-01** must compile, link, package and debug a minimal
+program in a clean process and CI. **B-02/B-03** establish ownership,
+layout, FFI and teardown. **B-04** establishes safe-point concurrency and
+cancellation. **B-05** tests descriptor generation, serialization and
+migration. **B-06** tests module registration, dependency failure and
+unwind. **B-08** tests optimization, numeric reproducibility and profiling.
+B-01/B-08 verify debugger and symbol/source-map binding to the exact build.
+B-07 covers the services each profile needs, including clocks and files
+for headless operation. Simulation-only work requires no window, GPU or
+audio device. Record compiler/runtime version, flags, target, commands,
+expected and observed output, environment fingerprint,
 logs and artifacts using the status vocabulary in [Blood research](../../research/blood.md).
 
 Primary-source precedents are deliberately limited: Origin Engine documents a

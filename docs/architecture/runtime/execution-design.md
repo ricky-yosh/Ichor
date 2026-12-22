@@ -157,9 +157,9 @@ for lifecycle and trust-boundary evidence.
 
 Candidate primary documentation (not freshly retrieved during this pass): [Bevy schedules](https://docs.rs/bevy/latest/bevy/ecs/schedule/index.html), [Flecs systems and pipelines](https://www.flecs.dev/flecs/md_docs_2Systems.html), [Unity job system](https://docs.unity3d.com/Manual/job-system.html), and [Bevy plugins](https://docs.rs/bevy/latest/bevy/app/trait.Plugin.html). Evaluate dependency DAGs and explicit serial execution alongside staged/data-parallel scheduling; no dependency is selected.
 
-No Blood specification or working target matrix is available in this repository.
-Therefore function adapters, ABI, reflection, worker limits, hot reload, and
-foreign-backend packaging remain unverified. For [M2](../../../PROGRESS/milestones.md#dependency-dag)
+The [Blood setup check](../../research/blood-setup.md) leaves function
+adapters, ABI, reflection, worker limits, hot reload and foreign-backend
+packaging unverified. For [M2](../../../PROGRESS/milestones.md#dependency-dag)
 start with a serial reference executor, a mock replaceable backend,
 plugin failure and rollback, pause and overload. Repeat on a parallel
 executor only for that claim, with its own B-04 evidence.

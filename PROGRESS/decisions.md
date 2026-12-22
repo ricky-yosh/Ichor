@@ -48,14 +48,12 @@ Neither study selects a dependency or shipping default.
 
 ## Blood qualification gates
 
-No B-gate has a recorded compiler/runtime experiment in this repository. All
-eight are **deferred / incomplete**, not pass or unsupported. The canonical
-probe definitions and result schema are [`blood.md`](../docs/research/blood.md);
-the detailed fixtures and fallbacks are [`blood-experiment-plan.md`](../docs/research/blood-experiment-plan.md).
+All eight gates remain **incomplete**. See the [probe definitions and result
+schema](../docs/research/blood.md) and [fixtures and fallbacks](../docs/research/blood-experiment-plan.md).
 
 | Gate | Qualification area | Current status | Unblocks |
 | --- | --- | --- | --- |
-| B-01 | Toolchain/project | Deferred/incomplete — toolchain unavailable | Target Q1 and build metadata |
+| B-01 | Toolchain/project | Incomplete — [Linux setup check](../docs/research/blood-setup.md) passed. First-target project and CI evidence pending. | Target Q1 and build metadata |
 | B-02 | Layout/ownership | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | ECS storage and resource ownership |
 | B-03 | FFI/linking | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | Native backend adapter evaluation |
 | B-04 | Concurrency | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | Scheduler and audio/device policies |

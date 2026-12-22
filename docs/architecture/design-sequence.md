@@ -1,4 +1,4 @@
-# Which decisions can we make before Blood ships?
+# Which decisions can we make before qualifying Blood on a target?
 
 | Order of design | Work we can do now | Evidence needed for implementation |
 | --- | --- | --- |

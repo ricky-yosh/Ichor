@@ -46,8 +46,9 @@ compatibility, physics units/tolerance, replay, optional service profiles,
 render history/quality, asset provenance, save/update policy and measurable
 workload budgets. No library or adapter is selected.
 
-Blood is the critical external blocker: B-01 needs a real compiler, runtime and
-repeatable build on the first target. B-02 ownership, B-03 native ABI, B-04
+The [Linux setup check](../docs/research/blood-setup.md) leaves B-01 open.
+That gate requires a repeatable build on the first target.
+B-02 ownership, B-03 native ABI, B-04
 concurrency, B-05 schemas, B-06 modules, B-07 host services and B-08
 numeric/timing/profiling remain incomplete. Use claim-scoped prerequisites;
 do not infer support from candidate research. No Q-level or milestone is

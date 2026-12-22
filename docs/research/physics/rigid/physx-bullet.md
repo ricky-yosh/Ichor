@@ -76,4 +76,8 @@ Use one versioned fixture set and adapter contract for each candidate. Record ex
 
 ## Blood-dependent questions
 
-Defer ABI and backend packaging decisions until Blood's release clarifies C interop, callbacks, ownership/lifetimes, threading, atomics/SIMD, platform targets, GPU interop and distribution. The engine-level physics interface, fixed-step boundary, stable identity mapping, replay goals, headless test format, and agent inspection/control contract can be designed before those answers arrive.
+Defer ABI and packaging decisions until [target experiments](../../blood.md)
+clarify C interop, callbacks, ownership/lifetimes, threading, atomics/SIMD,
+GPU interop and distribution. The engine-level physics interface, fixed-step
+boundary, stable identity mapping, replay goals, headless test format and
+agent inspection and control contracts can be designed before those answers arrive.
