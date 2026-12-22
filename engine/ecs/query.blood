@@ -1,0 +1,147 @@
+namespace ichor.ecs
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Query {
+    pub required: Vec<str> = []
+    pub optional: Vec<str> = []
+    pub excluded: Vec<str> = []
+    pub links: Vec<str> = []
+    pub resources: Vec<str> = []
+}
+
+@derive(Eq, std.Json)
+pub struct Link { pub kind: str, pub target: Key }
+
+/// Purely semantic state, suitable for diagnostic export without live identity.
+@derive(Eq, std.Json)
+pub struct Object {
+    pub key: Key
+    pub name: str
+    pub components: Vec<Component> = []
+    pub links: Vec<Link> = []
+}
+
+@derive(Eq, std.Json)
+pub struct Row { pub handle: Handle, pub object: Object }
+
+@derive(Eq, std.Json)
+pub struct Selection {
+    pub target: str
+    pub revision: u64
+    pub observation: Observation
+    pub entities: Vec<Row>
+    pub resources: Vec<Component>
+}
+
+priv fn ordered_slots(w: World) -> Vec<u64> {
+    let result: Vec<u64> = []
+    for id in 0..w.slots.len() {
+        if w.slots[id].alive { result.push(id) }
+    }
+    result.sort_by { (a: u64, b: u64) -> Ordering => w.slots[a].key.cmp(w.slots[b].key) }
+    result
+}
+
+priv fn object_at(w: World, id: u64) -> Object {
+    let links: Vec<Link> = []
+    for d in w.catalog.relations {
+        if destination(w, id, d.id) is .Some(target) {
+            links.push(Link { kind: d.id.clone(), target: w.slots[target].key.clone() })
+        }
+    }
+    Object {
+        key: w.slots[id].key.clone(), name: w.slots[id].name.clone()
+        components: components_of(w, id), links
+    }
+}
+
+priv fn component_indices(w: World, kinds: Vec<str>) -> Vec<u64> fails { Error } {
+    let result: Vec<u64> = []
+    for kind in kinds { result.push(pool(w, kind, false)?) }
+    result
+}
+
+priv fn matches(w: World, id: u64, required: Vec<u64>, excluded: Vec<u64>, links: Vec<str>) -> bool {
+    for i in required {
+        if !w.pools[i].contains(id) { return false }
+    }
+    for i in excluded {
+        if w.pools[i].contains(id) { return false }
+    }
+    for kind in links {
+        if destination(w, id, kind).is_none() { return false }
+    }
+    true
+}
+
+/// Results are owned projections at the returned observation. Empty component
+/// projections read every component. Requested optional fields never filter rows.
+pub fn World.query(w: World, query: Query) -> Selection fails { Error } {
+    let required = component_indices(w, query.required)?
+    let excluded = component_indices(w, query.excluded)?
+    let _ = component_indices(w, query.optional)?
+    for kind in query.links { let _ = relation_for(w, kind)? }
+    let resources: Vec<Component> = []
+    for kind in query.resources {
+        let _ = pool(w, kind, true)?
+        let before = resources.len()
+        for c in w.resources {
+            if c.kind == kind { resources.push(c.clone()) }
+        }
+        if before == resources.len() { fail problem("resource.missing", kind) }
+    }
+    let entities: Vec<Row> = []
+    for id in ordered_slots(w) {
+        if !matches(w, id, required, excluded, query.links) { continue }
+        let object = object_at(w, id)
+        if !required.is_empty() || !query.optional.is_empty() {
+            object.components.retain { c => query.required.contains(c.kind) || query.optional.contains(c.kind) }
+        }
+        entities.push(Row { handle: live(w, id), object })
+    }
+    Selection { target: w.target.clone(), revision: w.version, observation: w.observe(), entities, resources }
+}
+
+@derive(Eq, std.Json)
+pub struct Snapshot {
+    pub format: u64
+    pub catalog: Catalog
+    pub objects: Vec<Object>
+    pub resources: Vec<Component>
+}
+
+pub fn World.snapshot(w: World) -> Snapshot {
+    let objects: Vec<Object> = []
+    for id in ordered_slots(w) { objects.push(object_at(w, id)) }
+    Snapshot { format: 1, catalog: w.descriptors(), objects, resources: w.resources.clone() }
+}
+
+/// The caller supplies the new incarnation. First bind every persistent key,
+/// then resolve references, including forward and nested placement references.
+pub fn World.restore(snapshot: Snapshot, target: str, epoch: u64, barrier: str) -> World fails { Error } {
+    if snapshot.format != 1 { fail problem("snapshot.unsupported", "format") }
+    let w = World.new(target, epoch, barrier)
+    for d in snapshot.catalog.types { w.register(d)? }
+    for d in snapshot.catalog.relations { w.register_relation(d)? }
+    for c in snapshot.resources {
+        let before = w.resources.len()
+        put_resource(mut w, c)?
+        if w.resources.len() == before { fail problem("resource.duplicate", c.kind) }
+    }
+    for object in snapshot.objects {
+        let _ = spawn(mut w, object.key, object.name, object.components)?
+    }
+    for object in snapshot.objects {
+        let subject = w.resolve(object.key)?
+        for edge in object.links {
+            if destination(w, subject.slot, edge.kind).is_some() {
+                fail problem("relationship.duplicate", edge.kind)
+            }
+            let related = w.resolve(edge.target)?
+            link(mut w, subject.slot, edge.kind, related.slot)?
+        }
+    }
+    w.initialized = true
+    w
+}

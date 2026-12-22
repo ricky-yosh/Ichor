@@ -1,0 +1,154 @@
+namespace ichor.ecs
+
+@derive(Eq)
+pub enum Command {
+    Spawn { key: Key, name: str, components: Vec<Component> = [] }
+    Duplicate { handle: Handle, key: Key }
+    Despawn(Handle)
+    Rename { handle: Handle, name: str }
+    Add { handle: Handle, component: Component }
+    Remove { handle: Handle, kind: str }
+    Set { handle: Handle, kind: str, field: str, value: Value }
+    Link { handle: Handle, kind: str, target: Handle }
+    Unlink { handle: Handle, kind: str }
+    Resource(Component)
+}
+
+@derive(Eq)
+pub struct Edit {
+    pub target: str
+    pub revision: u64
+    pub observation: Observation
+    pub commands: Vec<Command>
+}
+
+@derive(Eq, std.Json)
+pub struct Event {
+    pub target: str
+    pub barrier: str
+    pub observation: Observation
+    pub revision: u64
+    pub sequence: u64
+    pub operation: str
+    pub key: Option<Key>
+    pub kind: str
+    pub field: str
+    pub related: Option<Key> = .None
+}
+
+priv fn emit(mut w: World, mut events: Vec<Event>, operation: str, slot: Option<u64>, kind: str, field: str, related: Option<Key>) fails { Error } {
+    if w.cursor == std.u64.MAX { fail problem("world.exhausted", "event") }
+    w.cursor += 1
+    let key: Option<Key> = if slot is .Some(id) { .Some(w.slots[id].key.clone()) } else { .None }
+    events.push(Event {
+        target: w.target.clone(), barrier: w.barrier.clone(), observation: w.observe()
+        revision: w.version, sequence: w.cursor, operation: operation.clone()
+        key, kind: kind.clone(), field: field.clone(), related: related.clone()
+    })
+}
+
+priv fn put_resource(mut w: World, c: Component) fails { Error } {
+    let i = pool(w, c.kind, true)?
+    validate_component(w.catalog.types[i], c)?
+    for index in 0..w.resources.len() {
+        if w.resources[index].kind == c.kind {
+            w.resources[index] = c.clone()
+            return
+        }
+    }
+    w.resources.push(c.clone())
+}
+
+priv fn components_of(w: World, slot: u64) -> Vec<Component> {
+    let result: Vec<Component> = []
+    for table in w.pools {
+        if table.get_view(slot) is .Some(c) { result.push(c.to_owned()) }
+    }
+    result
+}
+
+priv fn execute(mut w: World, command: Command, mut events: Vec<Event>) fails { Error } {
+    match command {
+        .Spawn { key, name, components } => {
+            let id = spawn(mut w, key, name, components)?
+            emit(mut w, mut events, "spawn", .Some(id), "", "", .None)?
+        }
+        .Duplicate { handle, key } => {
+            let original = checked(w, handle)?
+            let source = w.slots[original].key.clone()
+            if key.source.is_empty() || !w.placements(key.source).is_empty() {
+                fail problem("identity.duplicate", key.source)
+            }
+            let name = w.slots[original].name.clone()
+            let components = components_of(w, original)
+            let id = spawn(mut w, key, name, components)?
+            emit(mut w, mut events, "duplicate", .Some(id), "", "", .Some(move source))?
+        }
+        .Despawn(handle) => {
+            let id = checked(w, handle)?
+            despawn(mut w, id, mut events)?
+        }
+        .Rename { handle, name } => {
+            let id = checked(w, handle)?
+            w.slots[id].name = name.clone()
+            emit(mut w, mut events, "rename", .Some(id), "", "name", .None)?
+        }
+        .Add { handle, component } => {
+            let id = checked(w, handle)?
+            add(mut w, id, component)?
+            emit(mut w, mut events, "add", .Some(id), component.kind, "", .None)?
+        }
+        .Remove { handle, kind } => {
+            let id = checked(w, handle)?
+            let i = pool(w, kind, false)?
+            if w.pools[i].remove(id).is_none() { fail problem("component.missing", kind) }
+            emit(mut w, mut events, "remove", .Some(id), kind, "", .None)?
+        }
+        .Set { handle, kind, field, value } => {
+            let id = checked(w, handle)?
+            let i = pool(w, kind, false)?
+            validate_field(w.catalog.types[i], field, value)?
+            let .Some(c) = w.pools[i].remove(id) else { fail problem("component.missing", kind) }
+            for property in mut c.fields {
+                if property.id == field { property.value = value.clone() }
+            }
+            w.pools[i].insert(id, move c)
+            emit(mut w, mut events, "set", .Some(id), kind, field, .None)?
+        }
+        .Link { handle, kind, target } => {
+            let id = checked(w, handle)?
+            let to = checked(w, target)?
+            link(mut w, id, kind, to)?
+            let related = w.slots[to].key.clone()
+            emit(mut w, mut events, "link", .Some(id), kind, "", .Some(move related))?
+        }
+        .Unlink { handle, kind } => {
+            let id = checked(w, handle)?
+            unlink(mut w, id, kind, mut events)?
+        }
+        .Resource(c) => {
+            put_resource(mut w, c)?
+            emit(mut w, mut events, "resource", .None, c.kind, "", .None)?
+        }
+    }
+}
+
+/// A scheduler submits the ordered buffer at its named barrier. Failed edits
+/// discard the draft, including any changes to generation and stream cursors.
+pub fn World.apply(mut w: World, barrier: str, edit: Edit) -> Vec<Event> fails { Error } {
+    if barrier != w.barrier || barrier.is_empty() { fail problem("world.wrong_barrier", barrier) }
+    if edit.target != w.target { fail problem("identity.foreign_world", "target") }
+    if edit.revision != w.version { fail problem("conflict.stale_revision", "revision") }
+    if edit.observation != w.clock { fail problem("conflict.stale_observation", "observation") }
+    if w.clock.phase != barrier { fail problem("world.wrong_barrier", barrier) }
+    if edit.commands.is_empty() { fail problem("edit.empty", "commands") }
+    if w.version == std.u64.MAX || w.clock.sequence == std.u64.MAX { fail problem("world.exhausted", "revision") }
+    let draft = w.clone()
+    draft.version += 1
+    draft.clock.sequence += 1
+    draft.initialized = true
+    let events: Vec<Event> = []
+    for command in edit.commands { execute(mut draft, command, mut events)? }
+    w = move draft
+    events
+}
