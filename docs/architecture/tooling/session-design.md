@@ -356,11 +356,14 @@ simulation clock, tick and input consumption cursor. Continue inspection,
 editor presentation. Each edit still needs its own authorization.
 
 An authorized live queue request only appends [future input](../simulation/input.md#paused-input).
-It cannot advance the world. `debug.step` runs one normal fixed tick,
+It cannot advance the world. A successful `debug.step` runs one normal fixed tick,
 consumes its due input exactly once, emits the usual events and leaves
 the world paused. Report the reached tick and phase. Record the control
 transitions separately from content edits. Apply the [retry rules](#mutations-and-retries)
 to pause, queue and Step so a lost reply cannot repeat an effect.
+On [failure](../runtime/step-recovery.md#fail-after-work-starts) distinguish
+the attempted tick from the last confirmed observation. Remain paused.
+Report whether a fresh attempt, recovery or restart is required.
 
 Live pause, input queueing, Step and Resume require development authority.
 Inspection and ordinary world edits retain their own permissions. The
@@ -438,7 +441,7 @@ protocol tests, not a promise that the current repository already passes them.
 | `SES-CONVERGE-012` | GUI and CLI observing the same authorized projection converge to its latest revision after accepted edits, conflict recovery, reconnect and redacted events. Mark unreadable changes invalidated or unknown. For the [paused door](agent-debug.md#paused-door-check), require the inspector and live viewport to show the new world position at the same tick before Step. |
 | `SES-CATALOG-013` | Generated OpenRPC, CLI help and client types match the exported catalog. Verify the [world form of edit.apply](#moving-a-paused-door) is discoverable for authorized callers and validates against the schema. Reject a missing live observation or project-only authority. CI detects an incompatible schema change without a version bump. [Change extension units](client-authority.md#writers-and-retries) and distinguish a new stale write from receipt recovery. |
 | `SES-CHECKPOINT-014` | An observation snapshot cannot be mistaken for a restore checkpoint; restoring a compatible checkpoint emits a new event/revision and rejects mismatched content/build/schema references. |
-| `SES-DEBUG-015` | With development authority run the [paused door check](agent-debug.md#paused-door-check). At a barrier pause, queue and retry. Require one pending input, unchanged clock, tick and consumption cursor through inspection and the world edit. Step consumes the due input once, advances exactly one fixed tick, reports the reached phase and leaves the world paused even on retry. Repeat each privileged live control with ordinary authority and valid preconditions on an idle target. Require `capability.denied` with unchanged pause state, clock, tick, input queue, cursor and revision. Keep isolated runner steps available without Debug. |
+| `SES-DEBUG-015` | With development authority run the [paused door check](agent-debug.md#paused-door-check). At a barrier pause, queue and retry. Require one pending input, unchanged clock, tick and consumption cursor through inspection and the world edit. A successful Step consumes the due input once, advances exactly one fixed tick, reports the reached phase and leaves the world paused even on retry. On [failure](../runtime/step-recovery.md) verify the committed state and input cursor, retry and recovery status. Repeat each privileged live control with ordinary authority and valid preconditions on an idle target. Require `capability.denied` with unchanged pause state, clock, tick, input queue, cursor and revision. Keep isolated runner steps available without Debug. |
 | `SES-VERIFY-016` | Discovery exposes a versioned verification catalog with contract IDs, artifact schemas, capabilities, and the pinned engine/content revisions. |
 | `SES-ATOMIC-019` | Inject validation, derived-product preparation, and precommit event-publication failures in one target; no state, revision, published products or event changes are observable. For persisted targets inject process loss at each persistence boundary; recover either entirely old state/outcome or entirely committed state, revision, event and durable outcome; retry of the latter cannot duplicate. |
 | `SES-PREVIEW-020` | Change the project revision or content generation after preview and before export; a historical pinned export may proceed only with stale provenance labels, while a current-input export rejects with `stale_preview` and never silently refreshes or emits a mixed-generation artifact. |

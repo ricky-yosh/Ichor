@@ -24,13 +24,13 @@ trace, or compatibility statement should cite the ID it exercises.
 
 | ID | Contract and acceptance test |
 | --- | --- |
-| `EXE-TIME-001` | Expose monotonic wall time, simulation time and frame time separately. While paused, frames and maintenance leave the simulation clock and tick fixed. One live Step advances one fixed tick and returns paused. Tests can inject virtual time and request bounded runs without sleeping. |
+| `EXE-TIME-001` | Expose monotonic wall time, simulation time and frame time separately. While paused, frames and maintenance leave the simulation clock and tick fixed. A successful live Step advances one fixed tick and returns paused. Tests can inject virtual time and request bounded runs without sleeping. |
 | `EXE-TIME-002` | Fixed simulation consumes an accumulator in `dt` quanta. The runtime has a configured maximum catch-up count and reports whether it caught up, dropped work, or slowed simulation; it never loops without a bound. |
 | `EXE-SCHED-001` | Systems register into named schedules and public semantic sets. A graph dump includes stable system/set IDs, phase, access, dependencies, and the reason for every edge. |
 | `EXE-SCHED-002` | Declared read/write conflicts cannot overlap. An undeclared conflicting access is a diagnostic or a rejected registration, never an accepted basis for correctness. Unconstrained order is reported as unspecified, not inferred from registration order. |
 | `EXE-SCHED-003` | Fixed simulation, frame/update, extraction/presentation, and maintenance/tooling are distinct handoff contexts. A system cannot observe a later context's writes during the current context. |
 | `EXE-SCHED-004` | A system whose world access cannot be enforced at runtime (opaque/native/foreign) is rejected or placed on an exclusive scheduler lane that excludes every other world-accessing system and joins in-flight work before entry; declarations alone do not permit concurrent execution. The lane and reason are visible in graph diagnostics. |
-| `EXE-BARRIER-001` | Structural changes and external commands are queued and applied only at named safe points. A command has an operation identifier, target-level input revision, world epoch/observation sequence/tick/safe-point ID/phase precondition when state-dependent, validation result, and deterministic application order; stale or invalid commands are rejected with a typed error. Retryable tool commands deduplicate at the same boundary using the [session contract](../tooling/session-design.md), including lost replies. Content generation changes publish through an explicit revisioned safe-point operation. |
+| `EXE-BARRIER-001` | Structural changes and external commands are queued and applied only at named safe points. A command has an operation identifier, target-level input revision, world epoch/observation sequence/tick/safe-point ID/phase precondition when state-dependent, validation result, and deterministic application order; stale or invalid commands are rejected with a typed error. Retryable tool commands deduplicate at the same boundary using the [session contract](../tooling/session-design.md), including lost replies. Content generation changes publish through an explicit revisioned safe-point operation. Inject a [failed tick](step-recovery.md) and check no provisional effect escaped. |
 | `EXE-CONCUR-001` | The scheduler uses an execution abstraction that can run a serial reference executor and a parallel executor against the same command log. A conformance run pins one backend/build and compares observable state/events under a declared numeric and event-order policy; a mismatch fails with the first divergent tick. Different backend trajectories are a separate portability test. |
 | `EXE-DET-001` | Deterministic mode documents its scope (same build/machine, cross-platform, or network lockstep). It controls input order, command order, random seeds, and reductions; fixed `dt` alone is not advertised as determinism. |
 | `EXE-PLUGIN-001` | A plugin manifest declares identity/version, API compatibility, trust class, capabilities, dependencies, registration phase, and whether it is restart-only or reloadable. Conflicts and unsatisfied dependencies fail before activation. |
@@ -76,6 +76,12 @@ at that safe point. Extract a fresh [presentation snapshot](../presentation/rend
 of the edited pose without advancing gameplay or physics. A live Step
 requests one fixed tick. The scheduler's separate bounded test batches
 do not change that command's scope.
+
+For each fixed tick distinguish ordered internal phase results from the
+[externally committed observation](step-recovery.md#one-tick-one-outcome).
+Publish that result after simulation, independently of presentation.
+A maintenance transaction already committed at the previous tick stays
+visible even if a later Step fails.
 
 Time scale affects simulation time, not monotonic measurement. The overload
 policy (catch up, drop, or slow down) is configuration and appears in the trace;

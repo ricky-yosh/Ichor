@@ -133,7 +133,9 @@ $ ichor agent job get --json --job replay-205
 on a development world with an editable door. At the pause barrier record
 the clock T, tick 90, input consumption cursor C, empty queue, physics and
 gameplay tick counts, project revision, level digest and project history.
-Start the action counter at zero and increment it on each delivery.
+Lose the Pause reply and retry with the original key. Require the same
+barrier and one pause transition. Start the action counter at zero and
+increment it on each committed gameplay delivery. Count RPCs separately.
 Observe the queue and trace through a second authorized client after
 dropped replies.
 
@@ -143,12 +145,18 @@ dropped replies.
 | Inspect and [move the door](session-design.md#moving-a-paused-door) at maintenance. | Read X = 8 from the world and X = 2 from the project. Only the world edit commits. Clock T, tick 90, cursor C, one pending action and no physics or gameplay tick. |
 | Step once, lose the reply and retry with the original Step key. | After Step and again after retry, require clock `T + fixed_dt`, tick 91, cursor past exactly one frame, counter = 1, an empty queue and paused state. The trace shows one delivery at tick 91, one fixed tick and its reached phase. |
 
-Use distinct queue, edit and Step keys with current preconditions for
+Use distinct pause, queue, edit and Step keys with current preconditions for
 each new operation. Check the saved level and project history throughout.
 In a separate run queue an action for tick 92 and confirm Step to 91 leaves
 it pending. [Repeat in the editor](agent-contract-map.md#control-fixtures-by-profile)
 to check the visible door before Step. The [isolated runner](verification-design.md#run-model)
 reuses the input and clock checks without live control privileges.
+
+Repeat with both frames queued. Save a compatible checkpoint at 90
+after the edit and before the Step. Run the [failed tick cases](../runtime/step-recovery.md#fail-after-work-starts).
+Restore and step twice. Require exactly one delivery per assigned frame
+on that restored timeline. Separately restore from 91 and check that
+only the later action remains due. Check incompatible restore refusal.
 
 ### Development override example
 

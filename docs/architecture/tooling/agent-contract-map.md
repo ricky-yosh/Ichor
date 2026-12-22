@@ -86,7 +86,8 @@ stage these proposed fixtures separately. All are unverified.
   headlessly under `SES-DEBUG-015`. Compare ordinary and privileged controls.
   Check world scope, observation and retries with `SES-SCOPE-008`,
   `SES-OBS-017`, `SES-CATALOG-013` and `SES-RETRY-006` using tick and
-  consumption counters. Test [disposable setup](agent-debug.md#disposable-test-setup)
+  consumption counters. Inject a failed tick with a controlled test system.
+  Test [disposable setup](agent-debug.md#disposable-test-setup)
   on the development backend. Check [direct rejection](session-design.md#release-rejection)
   separately on a production-configured backend. For the CLI part of
   [SUPPORT-001/002](copy-diagnostics.md#acceptance),
@@ -97,6 +98,8 @@ stage these proposed fixtures separately. All are unverified.
   through the regular CLI without Debug. Repeat the queue, retry and Step
   assertions in isolation. Separately repeat the development case with
   actual gameplay and physics counters. Neither may run during the door edit.
+  Exercise [failure after native work](../runtime/step-recovery.md#fail-after-work-starts)
+  on the chosen adapter. A test double at M3 cannot qualify recovery.
 - M6 checks GUI preview, cancel and clipboard parity on a real host.
   In the separate development run for [E2E-RUN-006](../simulation/integration-workflow.md#missing-end-to-end-checks),
   repeat `SES-DEBUG-015` with the editor observing the session.
@@ -104,6 +107,11 @@ stage these proposed fixtures separately. All are unverified.
   inspector, CLI value, clock and pause state under `SES-CONVERGE-012`.
   Repeat with Follow off. Check the new snapshot at the same tick under
   [RENDER-SNAP-002](../presentation/rendering-design.md#testable-contracts).
+  Match world, epoch, revision, camera and frame to the edited observation.
+  Pick the door at X = 8 in the displayed frame. A physics query still
+  pinned to the last simulated pose must say X = 2 and identify its phase.
+  On Step verify the kinematic door enters physics at X = 8. Fail that
+  Step separately. Show the confirmed pose and recovery state.
   Opening a panel must leave the ordinary client's capabilities unchanged.
 - M7 checks [release closure](../delivery/distribution.md#release-closure).
   For the packaged app and backend, register repeat runs of the M3 owners

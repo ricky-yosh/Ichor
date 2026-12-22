@@ -24,10 +24,11 @@ The editor stays responsive. People can inspect the world and make
 authorized live edits. Moving a door must be visible without stepping
 physics or gameplay, consuming input or changing the saved level.
 
-Queueing input only appends it for a future tick. Step advances one fixed
+Queueing input only appends it for a future tick. A successful Step advances one fixed
 tick, consumes the input due for that tick once and leaves the world paused.
 See the [control boundary](../architecture/tooling/session-design.md#pause-and-step)
 and [paused door check](../architecture/tooling/agent-debug.md#paused-door-check).
+The [failed tick policy](../architecture/runtime/step-recovery.md) is proposed.
 
 ## Runtime boundary
 

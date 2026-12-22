@@ -27,15 +27,16 @@ Keep those operations independent.
    Batch proposals by affected structure. If two edits touch the same
    bond, resolve them in declared order against the preceding result.
 2. At the declared pre-physics boundary, validate the target incarnation,
-   input revisions, content generation, authority and capacity. Publish
+   input revisions, content generation, authority and capacity. Stage
    topology, damage, body replacements, [route guards](rubble.md) and
    semantic events together. Unchanged objects keep their identity.
-   Readers see the old or new snapshot. Reserve replacement bodies and
+   Internal queries use the new set as a unit. Reserve replacement bodies and
    event space before retiring the parent. If the adapter cannot stage
    the swap safely, reject that capability. Test a failure on the last
    child and require the original structure and queries to survive.
-3. Step physics. Publish poses and current obstacle occupancy together
-   at the post-step boundary. Contact callbacks only collect observations.
+3. Step physics. Publish the complete change with poses and current
+   obstacle occupancy at the [successful tick boundary](../../runtime/step-recovery.md#broken-crossing).
+   Contact callbacks only collect observations.
    Impact damage from this step becomes eligible on the next tick.
    Tag events with cause, affected IDs, revision, tick and phase. Render
    interpolated poses only across continuous samples.

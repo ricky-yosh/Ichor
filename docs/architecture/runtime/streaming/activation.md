@@ -30,14 +30,15 @@ At the pre-step barrier process accepted redirects and withdrawals in
 declared order before ready results. East supersedes north even if a
 north callback was queued first. Detach only this subscription. Recheck
 authority, sequence, epoch, leases, dependencies, edit revisions and
-landing against current occupants. Reject obsolete completions at every
+landing against current occupants and this tick's staged support and
+route changes. Reject obsolete completions at every
 publication point. Cancellation may leave physical work in flight.
 
-Transfer the destination's preparation leases to the active world
-without a gap. Atomically install gameplay state, transfer ownership,
-move the player once and mark playable before systems query it.
-Reset interpolation at teleport. Emit committed events once. On failure,
-publish nothing, retain the source and report retry, timeout or failure.
+Stage gameplay state, ownership, movement and destination leases as a
+unit for this tick's systems. Retain the source until the [tick commits](../step-recovery.md#broken-crossing).
+Then expose the new playable state, transfer leases without a gap,
+reset interpolation and emit arrival once. A refused move retains the
+source and reports retry, timeout or failure. The tick itself can succeed.
 A redirect after a committed move is a new trip.
 
 ## Late work after a handoff

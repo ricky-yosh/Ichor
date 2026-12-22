@@ -45,6 +45,11 @@ Dependency edges are specified in gates.json (probe and approval gates are exter
   two headless clients (`SES-CURSOR-021`, `SES-UNDO-009`, `SES-REDO-010`). M6 adds
   [live editor recovery](../docs/architecture/tooling/canvas-contract-map.md#character-comparison-fixture)
   without disturbing layout, drafts, focus, selection or camera.
+- **Live control.** Run [pause, queue and Step](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile)
+  at M3, [failed ticks](../docs/architecture/runtime/step-recovery.md) with
+  native simulation at M5 and the visible paused door at M6. Include
+  recovery costs for each claimed adapter in the M7 performance report.
+- **Dense previews.**
   `GAP-SESSION-PREVIEW` is an uncontracted research candidate.
   Use M3 CLI, M5 simulation and M6 editor traces to [look for a limit](../docs/research/engine-protocol/transforms/retest.md).
   If tuned JSON still limits a required dense transform preview, register

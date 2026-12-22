@@ -15,7 +15,8 @@ sample. Never apply both volumes to the same displaced portion.
 Include required bodies and neighbour samples in the [playable set](../runtime/streaming/activation.md)
 for the swept step. Block on missing data. A proxy grants no wet or dry
 answer. At the barrier apply scheduled edits, sample the CPU field and
-publish the revision and tick used for forces and controller decisions.
+record the revision and tick used for forces and controller decisions.
+Expose these staged samples to tick consumers and [publish on success](../runtime/step-recovery.md#one-tick-one-outcome).
 
 - Query membership, signed immersion, normal, velocity and body ID at
   named probes. The game sets wading, swim entry and exit thresholds,

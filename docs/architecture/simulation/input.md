@@ -34,10 +34,11 @@ time-scale changes, and bounded catch-up/drop behavior. Use
 Under the [agreed pause rule](../../decisions-made/engine-control.md#pausing-a-live-world),
 queueing appends input for a named future tick only. The append and its
 retry leave simulation time, tick and the input consumption cursor fixed.
-The retry cannot append a duplicate. Step consumes the next tick's assigned
+The retry cannot append a duplicate. A successful Step consumes the assigned
 frame once, leaves later input pending and returns paused. An observation
 or transaction cursor can advance independently during a live edit.
-See the [one-input check](../tooling/agent-debug.md#paused-door-check).
+See the [one-input check](../tooling/agent-debug.md#paused-door-check) and
+[failed attempt](../runtime/step-recovery.md#fail-after-work-starts).
 
 **Proposed device policy.** Map unpaused wall-time intervals to input time
 using the recorded time-scale segments. Freeze that mapping and the
