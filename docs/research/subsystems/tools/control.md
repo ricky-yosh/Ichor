@@ -4,6 +4,9 @@
 
 **Scope.** Ichor is a general-purpose 2D/3D engine whose complete development workflow must be usable by a person or an agent. The GUI is one client of shared engine/project state; it is not the authority and is not required for agent work. This note extends the agreed direction in [engine control](../../../decisions-made/engine-control.md).
 
+For local proxy measurements, see the [codec comparison](../../engine-protocol/README.md)
+and [dense preview follow-up](../../engine-protocol/transforms/README.md).
+
 ## Capability map
 
 | Capability | Architectural role | Dependency |
@@ -23,8 +26,8 @@ These are capability boundaries, not milestones. Profilers, frame captures, asse
 1. **Authoritative state lives behind the engine service.** GUI and CLI use the same command/query layer. Mutations return the resulting revision and events; clients can reconnect and resnapshot. Edits that may conflict should carry an expected revision and return a structured conflict instead of silently overwriting newer state.
 2. **Keep project and live-session state distinct.** The contract should name the target explicitly (project document, running world, build config, etc.) and define which operations persist, are transient, or can be promoted from play session to project. This is an open policy question, not a reason to split into unrelated APIs.
 3. **Define operations once; generate outward surfaces.** Prefer typed operation definitions that generate runtime registration, JSON schemas/OpenRPC, CLI help/completions, docs, and client types. Generation reduces drift, while generated artifacts should be checked in or reproducibly produced. Runtime discovery may filter methods by build capability and permission.
-4. **Make event recovery explicit.** A change stream needs monotonically ordered session revisions, subscription cursors, and a resnapshot path after cursor expiry. Mutating calls need idempotency keys or operation IDs for safe retries after lost responses. JSON-RPC alone does not specify these semantics.
-5. **Make debug authority a build/runtime capability.** Debug operations are absent or rejected in shipping configurations even for raw protocol calls. The dev CLI requests named capabilities, records overrides in trace/replay, and cannot bypass object/type validity or memory safety.
+4. **Make event recovery explicit.** A change stream needs monotonically ordered session revisions, subscription cursors, and a resnapshot path after cursor expiry. Mutating calls need [scoped idempotency keys](../../../architecture/tooling/client-authority.md#writers-and-retries) for safe retries after lost responses. JSON-RPC alone does not specify these semantics. [AWS on retries](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/) explains why the caller's intent matters even when two payloads match.
+5. **Make debug authority a build/runtime capability.** Shipping configurations exclude Debug handlers and reject direct requests before dispatch. The dev CLI requests named capabilities, records overrides in trace/replay, and cannot bypass object/type validity or memory safety.
 6. **Use transports as adapters.** Start with a local process transport suitable for CLI/GUI; keep JSON-RPC transport-neutral, and add remote transports only with authentication, authorization, and explicit exposure policy. Browser/WebAssembly hosts may need a different transport/capability set.
 
 ## Prior art and alternatives

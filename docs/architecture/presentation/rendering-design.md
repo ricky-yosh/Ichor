@@ -7,7 +7,10 @@ and the eventual distribution matrix ([Blood evidence](../../research/blood.md))
 
 ## Design
 
-The frame boundary is:
+The graph consumes [typed per-view settings](presets/resolution.md),
+independent of the preset name. Respect the simulation's
+[gameplay visibility decisions](../simulation/weather.md#who-can-know-about-an-enemy).
+Test [matched gameplay](../../../PROGRESS/presets.md) separately from capture fidelity.
 
 ```text
 simulation safe point -> render-world snapshot -> graph compilation -> GPU execution
@@ -108,8 +111,9 @@ requirements demonstrate the minimum shape: depth, motion vectors, history,
 delta time, jitter, and configuration/masks. Intel XeSS and NVIDIA DLSS show
 that vendor implementations add device/runtime and model/toolchain constraints;
 their quality or performance claims must not become Ichor-wide guarantees.
-The fallback path must remain valid at native resolution and when an optional
-upscaler is unavailable.
+Validate any declared fallback at native resolution with the optional
+upscaler unavailable. Apply the [active target policy](presets/changes.md#what-may-substitute)
+before using it.
 
 Keep pixel art and display-resolution UI out of temporal filtering by default.
 Validation must include moving thin geometry, disocclusion, foliage/cutouts,
@@ -125,16 +129,41 @@ signatures.
 | --- | --- | --- |
 | RENDER-SNAP-001 | Snapshot isolation | A frame observes one immutable snapshot revision; simulation mutation after extraction cannot alter it. |
 | RENDER-SNAP-002 | Extraction provenance and asset pinning | A snapshot records source world/session revision, simulation tick, interpolation endpoints/factor and discontinuity policy, and resolved asset content generations; generation leases remain held through the fence and later reloads cannot alter that snapshot's resolved content. |
-| RENDER-GRAPH-001 | Graph validity | Cycles, undeclared reads/writes, incompatible formats, and missing producers fail before GPU submission with pass/resource names. |
+| RENDER-GRAPH-001 | Graph validity | Cycles, undeclared reads/writes, incompatible formats and missing producers fail before GPU submission with pass and resource names. Test [post and scene pass replacements](#replacing-one-pass), including same-format semantic mismatches for each claimed interface. |
 | RENDER-GRAPH-002 | Lifetime and capture | Compiled graph reports pass order, resource classes/ownership, lifetimes, barriers/transfers/resolves, transient allocation, and per-pass timings when available. Resources and generation leases remain valid through the submission completion fence. |
 | RENDER-LIFETIME-001 | Quiescence and device loss | Renderer shutdown reaches a safe point after in-flight fences signal or are safely cancelled; device loss invalidates handles/history, emits a diagnostic, and permits rebuild without use-after-free. |
 | RENDER-SHADER-001 | Qualified variants | Every submitted shader identifies source/artifact/toolchain versions, target capability requirements, bindings, and reflection; unsupported variants fail diagnostically. |
 | RENDER-SHADER-002 | Semantic portability | A shader fixture carries an explicit input/output metric, precision/color rules, and tolerance profile; each qualified target/backend reports pass/fail plus precision and color differences against that profile. |
 | RENDER-COORD-001 | Frame conventions | Captures expose coordinate, depth, units, color/alpha, internal/output dimensions, jitter, and pipeline metadata. |
 | RENDER-AA-001 | History protocol | Temporal passes receive documented jitter/depth/motion conventions and reset on every declared invalidation reason. |
-| RENDER-AA-002 | Reconstruction fallback | Removing an optional temporal/neural capability still yields a valid configured fallback and an explicit capability diagnostic. |
+| RENDER-AA-002 | Reconstruction fallback | Remove an optional temporal or neural capability. Require the permitted fallback and an explicit diagnostic. Repeat under Final with a recipe that forbids substitution. Require refusal with the missing capability named and no frame labelled Final. |
 | RENDER-CAPTURE-001 | Reproducible capture | Fixed snapshot revision, asset versions, settings, dimensions, and frame sequence produce a comparable capture plus changed-region/tolerance results. |
 | RENDER-HEADLESS-001 | Presentation modes | `none`, `null`, `offscreen`, and `windowed` have the declared resource and diagnostic behavior; a simulation-only `none`/`null` run has no window/GPU requirement and remains queryable at its mode's diagnostic level. |
+
+### Replacing one pass
+
+For the proposed M6 modularity check, pin a sprite view and a 3D mesh
+view. In each applicable graph, replace one post-process pass with a
+second implementation of its declared inputs and outputs. Keep game
+code, snapshot, neighboring passes and adapter fixed. Compare the
+resource bindings, capture and [gameplay trace](../../../PROGRESS/presets.md)
+against the fixture's declared expectations. A dependency on private
+handles from the old pass fails the substitution.
+
+Then change a scene pass alone. In [native 2D](../../research/presets/tile-switch.md)
+swap the sprite compositor and preserve masks, blend order, anchors and
+the Y tie. In [3D](../../research/geometry/street.md) swap the shadow
+pass. Keep the off-camera caster and the receiver's expected coverage.
+One substitution proves only that interface on that adapter.
+
+Repeat with an incompatible output format and with a matching format
+but conflicting semantics. Try straight versus premultiplied alpha and
+opposite depth directions. Require rejection naming the pass and resource
+before submission. Feed incorrectly labelled data too. The rendered
+edge or occlusion comparison must catch it. A [null graph](rendering.md#presentation-modes)
+can check the wiring. Only a rendered comparison can establish the visual
+result. Qualify [adapter portability](../delivery/qualification-design.md#future-contract-tests)
+separately.
 
 ## Evaluation and unresolved choices
 

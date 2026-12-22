@@ -4,6 +4,12 @@ Ichor needs distinct, versioned contracts for editable project/scene data, cooke
 
 **Direction:** stable semantic IDs, schema versions and migrations, reference validation, and headless serialization tools. Blood's reflection, code generation, and IO capabilities affect implementation and format selection, not these requirements.
 
-**Open:** text-first source versus a database/container; game-owned versus reflected save schemas; compatibility guarantees for mods, peers, and old saves.
+The [game owns save semantics](../game-development-workflows.md#product-capabilities-surfaced-by-the-traces).
+How it describes that schema, including whether it uses reflected or explicit
+descriptors, remains open. So do the source format and compatibility windows
+for mods, peers and old saves.
+
+The [streamed cell proposal](streaming/persistence.md) follows a
+persistent edit through retirement and a cold return.
 
 [Detailed research, alternatives, dependencies, and evidence](../../research/subsystems/content/serialization.md) · [World and ECS](world-and-ecs.md) · [Asset pipeline](../delivery/assets.md)

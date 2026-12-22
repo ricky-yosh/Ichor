@@ -18,7 +18,7 @@ Reported evidence is promising within that scope:
 
 | Method type | What is learned | Example | What it means for a game engine |
 |---|---|---|---|
-| Learned controller / policy | Action from observation | PPO policies trained in NeRD; learned character controllers | Controls a simulator; does not solve collisions or guarantee physically valid states. |
+| Learned controller / policy | Action from observation | PPO policies trained in NeRD, [learned character controllers](../locomotion/README.md) | Controls a simulator. Collision solving and physical validity remain separate concerns. |
 | One-step dynamics model / surrogate | State transition, often for a fixed system or data distribution | NeRD; learned rigid-body contact models discussed in NeRD's related work | Can replace or approximate dynamics in its training domain; error may compound in long rollouts. |
 | Learned iterative optimizer | Update rule for iteratively minimizing a physics objective | NeDO | Still solves the supplied objective iteratively; can potentially trade iterations for accuracy. Its current demonstrated domain is deformables, not general rigid-body contacts. |
 | Neural constitutive law / learned material | Material response law inside a conventional numerical simulator | [NCLaw](https://arxiv.org/abs/2304.14369) | Learns constitutive behavior from motion while retaining the simulator's numerical integration/solver. Useful for material modeling, not a whole physics engine. |

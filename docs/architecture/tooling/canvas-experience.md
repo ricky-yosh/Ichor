@@ -17,9 +17,11 @@ panels. A project becomes legible through a few progressively revealed lenses:
 | **Split Lens** | Canvas plus persistent outline/inspector columns, each collapsible | Discoverable for scene editing and inspection; efficient for expert comparison | More chrome competes with the work; narrow screens need responsive collapse |
 | **Orbit/Timeline** | Canvas is the hub; a bottom timeline and radial context actions open for simulation/debug | Makes time, selection, and jobs visible without modal dialogs | Radial actions can be hard to learn and keyboard users may prefer linear lists |
 
-The recommendation is Quiet Canvas as the default **layout preset**, independent of the open Follow default and quiet mode. Split Lens is a saved workspace preset
-and Orbit/Timeline as a simulation preset. Presets change presentation only;
-they never change operation permissions or backend state.
+These are proposed **panel layouts**. Quiet Canvas is the suggested
+starting layout. Split Lens and Orbit/Timeline arrange panels for editing
+and debugging. Switching layouts preserves Follow, access rights and the
+[workspace graphics preset](../presentation/presets/inspection.md#workspace-selection)
+selection. Follow's initial setting remains open.
 
 ### Blank-canvas states
 
@@ -105,8 +107,8 @@ Copying text grants no authorization and creates no network handoff; clipboard t
    the filtered list live as new transactions arrive. It never freezes a row
    or saves comparison values. Unpin to release the placement.
 3. Keep typing in another tool while the agent moves Mira from X = 2 to 8.
-   Once the GUI applies the commit, see the [local emphasis or quiet search-bar
-   cue](canvas-events.md#showing-an-accepted-edit). No window opens.
+   Activity updates. With Follow enabled, see the [local emphasis or quiet
+   search-bar cue](canvas-events.md#showing-an-accepted-edit). No window opens.
 4. Choose **Show in Scene** (**Show on Map** for a map) on the row to inspect
    the retained move in the canonical view. An optional **Pop out change**
    inspects only that transaction in a separate read-only window. Neither
@@ -123,8 +125,9 @@ Copying text grants no authorization and creates no network handoff; clipboard t
 4. After another client changes the target, the inspector marks the draft
    stale, preserves the user’s uncommitted values locally, and offers reread,
    compare, or discard. It never merges by guessing.
-5. Undo names the caller’s most recent eligible transaction and preconditions; an agent edit is inspectable but not implicitly undoable by another client. A conflicting undo
-   reports conflict instead of rewinding unrelated work.
+5. Use ordinary Undo for your own work. To [undo an agent change](session-design.md#reversing-an-agent-edit),
+   review the selected transaction, submit explicitly, then inspect Redo.
+   A denial or conflict preserves the current state.
 
 ### Run, capture, and diagnose
 
@@ -204,22 +207,29 @@ Reuse semantic focus and input observation techniques from
 [player UI](../presentation/ui.md) and the agent UX harness. Measure editor
 tasks under the GUI contracts independently of gameplay actions. Each study records build,
 catalog, project/content revisions, input method, accessibility settings,
-viewport, preset, and task fixture. Report median/p90/p95, success,
+viewport, panel layout, graphics settings and task fixture. Report median/p90/p95, success,
 unsupported/incomplete, and recovery separately; do not collapse them into a
 single “ease” score.
 
 | ID | Proposed measurable assertion |
 | --- | --- |
 | `GUI-UX-001` | With a fresh GUI profile and one existing authorized project/session fixture, at least 29 of 30 runs reach a connected inspectable canvas within 3 user activations: (1) Open or Connect, (2) select the named existing target, (3) confirm displayed project/session identity. Typing/search and optional walkthrough actions are reported separately; disabled walkthrough is the threshold fixture. Unavailable is separately classified; no run creates a hidden project/session. |
-| `GUI-UX-002` | For a supported deterministic edit, at least 29 of 30 runs show target, expected revision, diff, and accepted resulting revision before/after commit; stale drafts remain uncommitted. Use the [character comparison fixture](canvas-contract-map.md#character-comparison-fixture) for visible and hidden targets, draft and focus checks. |
+| `GUI-UX-002` | For a supported deterministic edit, at least 29 of 30 runs show target, expected revision, diff, and accepted resulting revision before/after commit; stale drafts remain uncommitted. Use the [character comparison fixture](canvas-contract-map.md#character-comparison-fixture) for visible and hidden targets, draft and focus checks, and authorized agent Undo and Redo. |
 | `GUI-UX-003` | Injected stale revision, lost acknowledgement, capability absence, and expired artifact cases show a stable code/status plus one legal next action in all 30 runs per injected case; no silent retry or current-artifact substitution occurs. |
 | `GUI-UX-004` | Command-bar discovery finds a registered read/edit/job operation in p95 ≤ 2 seconds interaction time and ≤ 4 keystrokes after focusing search for a preregistered short alias fixture, while exposing capability and effect before invocation. |
 | `GUI-UX-005` | Keyboard-only and screen-reader semantic flows complete open → select → inspect → review → cancel in at least 29 of 30 runs with no focus trap; every canvas-only action has a semantic equivalent. |
 | `GUI-UX-006` | Reduced-distraction mode removes declared nonessential surfaces and motion while preserving 100% of required focus, revision, error, progress, and confirmation signals in an accessibility snapshot. |
 | `GUI-UX-007` | Copy onboarding/brief emits exactly the previewed text and explicitly selected context, no secrets or hidden transcript; zero automatic process launches, connection changes or engine mutations in fixture runs. Agent transactions are separately authenticated and reflected without a GUI gate. |
-| `GUI-UX-008` | Quiet Canvas, Split Lens, and Orbit/Timeline render the same committed revisions, transactions, job states, and artifact freshness for the same fixture; preset changes never create divergent authority. |
+| `GUI-UX-008` | Quiet Canvas, Split Lens and Orbit/Timeline show the same committed revisions, transactions, job states and artifact freshness. Run the [layout and graphics isolation check](../presentation/presets/inspection.md#layout-and-graphics-isolation) with the same personal profile. |
+| `GUI-UX-009` | Exercise [Point & Tell](point-and-tell.md) on a scene surface and a real replay moment with speech and typing. Show target, attachment and reach. Change camera or replace geometry between display and pick. Resolve the displayed occurrence or require reselection. Correct without repeating the instruction. Check pending and acknowledged choices against the second client's reference. Deny microphone access and complete the typed path. No implicit edit. |
+| `GUI-UX-010` | Take control of the [playable proposal](playable-previews.md), cross the doorway and inspect the live view from a second client. Require distinct trial and live state. Show an admission refusal without taking focus or changing the live view. Discard, then repeat with explicit accept. Only acceptance shows the reviewed edit once in Activity. Restore the prior layout, focus, camera, selection and draft on exit. |
+| `GUI-UX-011` | In the selected [music workflow](music-authoring.md), compose and audition a phrase, reopen it and revise its ending. Compare [saved, failed cook, published and adopted states](song-and-level.md) with the CLI. Hear the chosen revision in the game on an authorized device. Match the auditioned revision. A late old render cannot replace it or overwrite an unfinished edit. |
 
 ### Open decisions
+
+Compare [panel discovery, personal layouts and temporary job results](../../research/editor-panels.md)
+before choosing defaults. The [zoom fixture](canvas-contract-map.md#zoom-round-trip)
+keeps its shortcut provisional.
 
 Review the proposed Quiet Canvas default and Follow preference; decide exact canvas semantic-tree granularity,
 whether command-bar recents are local or project-scoped, handoff packaging for

@@ -4,8 +4,15 @@
 
 **Product scope** — [General-purpose engine with 2D and 3D reference games](game-targets.md)
 
-**Engine control** — [Share one JSON-RPC interface across the CLI, debug CLI, and GUI](engine-control.md)
+**Engine control** — [Headless tools first, one JSON-RPC authority and user control in the live editor](engine-control.md)
 
 **Physics portability** — [Game code targets Ichor’s physics API](physics-backends.md)
+
+**Graphics preview policy** — [Saved workspace presets and gameplay invariance](../architecture/presentation/presets/README.md)
+
+**Creator workflows** — [Point & Tell](point-and-tell.md) · [Playable previews before committing](playable-previews.md) · [Music composition and authoring](music-authoring.md)
+
+[Trace these directions to milestones and proposed checks](../../PROGRESS/decisions.md#approved-decisions).
+Research candidates and unresolved mechanisms remain outside this list.
 
 Use the [decision template](decision-template.md). Link the record from the question it resolves. If the choice changes later, keep the original rationale and link to its replacement.

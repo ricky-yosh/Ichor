@@ -1,6 +1,8 @@
 # How should game time advance?
 
-Which clocks should the engine expose, and who decides when a game world advances? Consider continuous motion, turns, and a paused world with animated menus.
+[Editor Pause and Step](../../decisions-made/engine-control.md#pausing-a-live-world)
+are agreed. Which clocks should games expose for continuous motion,
+turns and animated menus? How should they handle overload and resume?
 
 Imagine the same obstacle crossing the screen on two displays that refresh at different rates. Should it arrive at the same moment? What should happen after a pause?
 

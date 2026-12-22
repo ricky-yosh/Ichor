@@ -1,15 +1,24 @@
 # Authoring and debugging a shared engine session
 
-**Agreed direction.** The backend owns session state. The CLI offers the full development workflow headlessly, the GUI presents that state visually, and a separate development-only debug CLI exposes explicit diagnostic overrides. Performance-critical engine calls stay inside the runtime. [Engine control decision](../../decisions-made/engine-control.md)
+**Agreed direction.** The Blood backend owns session state. Use the
+[regular CLI](agent-interface.md) for headless development and the separate
+development-only [Debug CLI](agent-debug.md) for privileged controls.
+The editor joins the same session later. Performance-critical calls stay
+inside the runtime. [Engine control decision](../../decisions-made/engine-control.md)
 
 | Workflow | Proposed observable result |
 | --- | --- |
 | Create | Create a project, register a game system, import a scene, and place an object. Return IDs, build diagnostics, and changed files. |
-| Inspect and edit | Discover available operations and types, query selected fields, apply an edit, and see its revision arrive in the GUI. |
+| Inspect and edit | Query selected fields, commit, inspect, undo and redo through the backend. Check [live feedback](canvas-events.md#showing-an-accepted-edit) in the editor later. |
+| [Point & Tell](point-and-tell.md) | Review and correct a scene or replay reference attached to speech or text. |
+| [Play before committing](playable-previews.md) | Try the edit privately and explicitly accept or discard it. |
+| [Compose music](music-authoring.md) | Revise an editable piece and hear the chosen version in play. |
 | Test | Start an isolated session, supply input, advance controlled time, and assert on state or captured output. Return failures as data. |
-| Debug | Pause at a tick, dump selected state, apply a named override, step, and compare observations. Include the override in the session trace. |
+| Debug CLI | Pause at a tick, inspect authorized state, apply a named override, step, and compare observations. Include the override in the session trace. |
 
-[Reactive canvas GUI proposal](reactive-canvas.md) · [Agent-native interface proposal](agent-interface.md) · [Shared-session protocol and transaction deep dive](session-design.md) · [Verification and replay deep dive](verification-design.md)
+Check [session transactions](session-design.md) and [replay](verification-design.md)
+headlessly. The [reactive canvas](reactive-canvas.md) adds a client at
+[M6](../../../PROGRESS/milestones.md#dependency-dag).
 
 [Thin frontend integration and native viewport](frontend-integration.md)
 
@@ -21,6 +30,9 @@ CLI can offer [Copy Diagnostics](copy-diagnostics.md) without Debug.
 [Compare the options and evidence](../../research/debug-and-diagnostics.md).
 Keep render buffers and audio streams local and expose captures and summaries on demand.
 
-**Open design questions.** Which edits affect project files, which affect a play session, and when can a developer deliberately copy changes between them? How should clients resume after a missed event or retry an edit after a lost response? [Shared-session design exercise](../../open-questions/tooling/shared-session.md)
+**Still open.** Review [scope, permissions and recovery policy](../../open-questions/tooling/shared-session.md).
+Keep [experimental preview delivery](session-design.md#control-and-preview-data) separate from command transport.
 
 [Read the comparative subsystem research](../../research/subsystems/tools/control.md)
+
+[Sound design workspace and agent workflows](sound-design/README.md)

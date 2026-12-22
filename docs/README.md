@@ -2,15 +2,23 @@
 
 Ichor's [project direction](../README.md) is a code-first, composable 2D and
 3D engine with shared development capabilities for people and agents.
-**Start with the [full engine architecture](architecture/README.md).**
+**Start with the [full engine architecture](architecture/README.md)** and
+[decision-to-check guide](../PROGRESS/decisions.md#approved-decisions).
+Follow [game code](architecture/runtime/code-workflow.md) through the
+[headless tools](architecture/tooling/README.md) before the editor.
 
 | If you want to… | Open |
 | --- | --- |
 | Find proposed checks and their prerequisites | [Progress index](../PROGRESS/README.md) · [Generated matrix](../PROGRESS/matrix.md) |
+| Check current coverage against earlier decisions | [Alignment findings](../PROGRESS/alignment.md) · [Coverage](../PROGRESS/coverage.md) |
 | Compare implementations and inspect the evidence | [Subsystem research guide](research/subsystems/README.md) · [Primary-source evidence register](research/architecture-evidence.md) |
-| Review complete game-development integration and readiness | [End-to-end architecture audit](architecture/end-to-end-audit.md) |
-| Explore the agent-first reactive canvas GUI | [Reactive canvas design](architecture/tooling/reactive-canvas.md) |
-| Design agent and debug CLI workflows | [Agent-native interface](architecture/tooling/agent-interface.md) |
+| Trace both games from source to release | [Game-development workflows](architecture/game-development-workflows.md) · [Earlier integration audit](architecture/end-to-end-audit.md) |
+| Locate a module or its integration boundary | [Module map](architecture/dependencies.md) · [Service checks](architecture/service-contracts.md) |
+| Direct an agent, play before committing or compose music | [Point & Tell](architecture/tooling/point-and-tell.md) · [Playable previews](architecture/tooling/playable-previews.md) · [Music authoring](architecture/tooling/music-authoring.md) · [Acceptance plan](../PROGRESS/creator-workflows.md) |
+| Author and audition sounds without starting a game | [Sound design proposal](architecture/tooling/sound-design/README.md) |
+| Trace the first headless edit | [Regular CLI walkthrough](architecture/tooling/agent-contract-map.md#first-headless-edit) · [Dev-only Debug CLI](architecture/tooling/agent-debug.md) · [Control and preview data](architecture/tooling/session-design.md#control-and-preview-data) |
+| Inspect, undo and redo agent edits | [Headless history](architecture/tooling/agent-discovery.md#scoped-history-fixture) · [Live editor and focus checks](architecture/tooling/canvas-contract-map.md#character-comparison-fixture) |
+| Review preview settings and optional motion controllers | [Visual presets](architecture/presentation/presets/README.md) · [Character Control trial](research/physics/locomotion/README.md) |
 | Review audit verdict and test coverage | [Adversarial audit](architecture/audit-verdict.md) · [Contract inventory](architecture/contract-audit.md) |
 | Review detailed proposals and acceptance criteria | [Prioritized decision queue](architecture/decision-queue.md) |
 | Decide what to design next | [Design sequence and Blood dependencies](architecture/design-sequence.md) |

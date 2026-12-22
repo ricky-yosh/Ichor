@@ -2,8 +2,9 @@
 
 **Status: review input, not an implementation plan.** This document audits the
 asset path against the [205-check historical baseline](../end-to-end-audit.md).
-The [current inventory](../../../PROGRESS/matrix.md) includes both
-end-to-end asset checks. It preserves the semantic owners in
+The [current inventory](../../../PROGRESS/matrix.md) includes the two
+general asset checks and [editable game music](#editable-game-music).
+It preserves the semantic owners in
 [`content-design.md`](content-design.md), [`distribution.md`](distribution.md),
 or the contract-audit fixture rules.
 
@@ -28,6 +29,11 @@ that the current source snapshot is exportable.
 
 ## Coverage audit
 
+The table describes the original owner checks. The [general assertions](#added-end-to-end-assertions)
+address import and export. The [music check](#editable-game-music) also
+requires an editable source. Wider [custody and variant choices](../../../PROGRESS/scope-review.md#control-persistence-and-extension-points)
+remain open.
+
 | Concern | Existing owner and evidence | Finding |
 | --- | --- | --- |
 | Stable identity, rename/move, duplicate, references | `ECS-ID-001–004`, `CONTENT-003/004/012/013` | Covered semantically. The E2E fixture must prove that an authored `AssetId` survives all the way into the export manifest and runtime lookup; no existing content test alone proves that chain. |
@@ -36,7 +42,7 @@ that the current source snapshot is exportable.
 | Last-good, generations, hot reload and stale handles | `CONTENT-009/010/016–018/020`, `EXE-BARRIER-001`, `RENDER-LIFETIME-001` | Covered with explicit safe point and lease semantics. Resource retirement (GPU/audio) remains adapter evidence, not an importer-only assertion. |
 | Schema/migration and cooked compatibility | `CONTENT-011/015/021`, runtime serialization contracts | Covered for transactional migration and rejection. The workflow still needs a package cold-load fixture that exercises a migrated product, not only a document/product in isolation. |
 | Deterministic derived data and package closure | `CONTENT-006/022`, `EXPORT-001–005`, `QUAL-08/09` | Normalize only fields permitted by the pinned profile. Separate [package closure](distribution.md#export-contracts) from the installed-file check at qualification. |
-| Concurrent edit/reimport/export | `CONTENT-020/023`, `EXPORT-006`, `SES-PREVIEW-020` | Covered as separate tests. No single fixture currently proves that a source change during import and packaging cannot produce mixed-generation bytes. |
+| Concurrent edit/reimport/export | `CONTENT-020/023`, `EXPORT-006`, `SES-PREVIEW-020` | E2E-ASSET-002 combines the race with cancellation and crash recovery at M4. Check pinned bytes separately from stale rejection. |
 | Runtime package loading and capability absence | `CONTENT-007`, `QUAL-04`, `EXE-BACKEND-001`, `VER-RUN-003` | Covered at the contract level. The package test must verify all selected entries and transitive dependencies, not merely that the executable starts. |
 | CLI/RPC/GUI authority and job recovery | `AG-JOB-001`, `SES-RETRY-006`, `EXE-OBS-001`, `VER-ART-001/002` | Covered. Import, build, and export should report one job/artifact identity and distinguish accepted, committed, stale, failed, and incomplete outcomes. |
 | Trust, sandboxing, and licensing/provenance | `EXE-PLUGIN-004`, `CONTENT-016`, distribution provenance requirements | Partly covered. Importer isolation and trust are contractual; codec/license inventory, signature policy, and package SBOM/notices are still delivery decisions. |
@@ -46,37 +52,46 @@ that the current source snapshot is exportable.
 | Quality, memory, and fallback budget | `PERF-04/06`, `QUAL-02/03`, `CONTENT-007/018` | Partial. Runtime lifecycle exists, but asset optimization needs measured decoded/GPU memory, load/decode time, quality comparator, and an explicit fallback report per profile. |
 | Streaming, eviction, memory budgets, remote/mod content | asset research open questions; `CONTENT-018`; `PERF-04` | Intentionally not locked. Do not imply remote-addressable or streaming support from the local cooked-package contract. Qualify each capability/profile explicitly. |
 
-The audit therefore finds no need to duplicate the existing `CONTENT-*` or
-`EXPORT-*` IDs. Two genuinely missing assertions are cross-owner composition
-tests: one successful source-to-runtime path and one failure/atomicity path.
-The provenance/optimization gaps below are policy and fixture requirements
-within those paths, not reasons to add another end-to-end ID.
-
 ## Added end-to-end assertions
 
-These are orchestration tests, not new semantic owners. They reuse the IDs in
-the table above and must fail if any required prerequisite is incomplete.
+These tests exercise the owners in the table above. Record a separate
+[result for each fixture and profile](../../../PROGRESS/evidence.md#what-a-status-means).
+Missing Blood, device evidence, inputs or thresholds leave the claim
+`incomplete`. An observed breach of a required assertion is a `fail`.
+An [unsupported capability](../../../PROGRESS/evidence.md#optional-and-unsupported-capability)
+cannot qualify a profile that requires it.
 
-- `E2E-ASSET-001` — From a fixture project containing a renamed asset, a
-  transitive dependency, and a typed scene reference: discover and import in a
-  clean process; inspect the stable ID/product/closure; publish `G1`; export a
-  package pinned to `G1`; cold-load it without source tree, GUI, GPU, or audio device in a simulation-only package profile;
-  resolve the same authored reference and execute a headless load/run. The
+- `E2E-ASSET-001` — Use a renamed asset, a transitive dependency and a
+  typed scene reference. Discover and import in a clean process, inspect
+  the stable ID, product and closure, then publish
+  `G1`. Export twice from the same tuple pinned to `G1`. Compare normalized
+  package manifests and hashes under [EXPORT-003](distribution.md#export-contracts).
+  Cold-load without source tree, GUI, GPU, or audio device in a simulation-only
+  profile. Resolve the same authored reference and run headlessly. The
   result records the input tuple, generation, manifest closure, product hashes,
   runtime resolution, and retrievable artifact bundle. Reuse
   `CONTENT-001–004/006/007/019/022`, `EXPORT-001–003`, `QUAL-04`, and
-  `VER-ART-001/002`.
+  `VER-ART-001/002`. Include the paired inputs below and prove the exported
+  generated product came from the adopted digest with required notices.
+  Include the [second seed and clean rebuild](release-trace.md#m4-and-m7--find-every-runtime-dependency)
+  for applicable roots.
 
-- `E2E-ASSET-002` — Start the same pinned export while changing/reimporting the
-  source, then inject a dependency-scan failure, importer failure, cancellation,
-  and a crash before and after package commit. Before commit, the prior
-  publication remains intact and no mixed or partial generation is visible;
-  after commit, recovery identifies the committed artifact. A current-only job
-  rejects stale input; an explicitly pinned historical job completes with a
-  stale marker and remains entirely on `G1`. Reuse `CONTENT-016/020/023`,
-  `EXPORT-002/005/006`, `SES-RETRY-006`, and `AG-JOB-001`.
+- `E2E-ASSET-002` — Preview `G1` headlessly. Edit and reimport before
+  requesting export ([SES-PREVIEW-020](../tooling/session-design.md#testable-contract-ids)).
+  Repeat with the change during packaging ([EXPORT-006](distribution.md#export-contracts)).
+  In both races reject current-only output without replacement. A pinned
+  historical export must label the result stale and use only `G1` with
+  its matching project snapshot and current distribution rights.
+  Separately inject scan failure, import failure, cancellation and crashes
+  on either side of package commit. Preserve the prior publication until
+  commit, expose no partial generation and recover the committed artifact
+  after commit. Reuse `CONTENT-016/020/023`, `EXPORT-002/005`,
+  `SES-RETRY-006` and `AG-JOB-001`.
+  For the paired inputs below, try a corrupt generated candidate and one
+  lacking required rights. Neither may replace the adopted source or
+  last-good publication.
 
-For either workflow, the fixture must also exercise at least one generated
+For E2E-ASSET-001 and E2E-ASSET-002, also exercise at least one generated
 source (external tool, AI-assisted output, or deterministic procedural output)
 alongside a hand-authored source. A generated artifact is not trusted merely
 because it has a familiar extension: quarantine it, validate its declared type,
@@ -88,10 +103,21 @@ digest. Adoption copies the exact bytes or immutable content reference into the
 project snapshot and records the user/action/revision; later regeneration cannot
 silently mutate the adopted source.
 
-Success for either assertion is a structured pass only when every required
-profile, capability, fixture input, and threshold is available. Missing Blood,
-codec, device, or package capability is `incomplete` (or profile-declared
-`unsupported`), never a pass.
+### Editable game music
+
+- `E2E-ASSET-003` — [Compose a theme](../tooling/music-authoring.md) from
+  an empty piece, retain the editable source and reopen it. Through the
+  regular CLI and selected authoring path, change only the ending. Require
+  the original opening, distinct retrievable revisions, dependencies,
+  rights and a playable product traceable to each revision. Reject a stale
+  handoff or unresolved rights without replacing the adopted version.
+  Run the headless [save and cook races](../tooling/song-and-level.md).
+  Check `author.source.select` and its CLI equivalent at M4. Contrast
+  the rejection of a private product under `AG-EDIT-004`. Check the
+  external save, atomic project edit, interrupted dispatch,
+  failed cook, Undo and late result against separate project and catalog
+  revisions. Keep the old session pin. Test actual playback at M5.
+  Importing two finished tracks cannot satisfy this check.
 
 ## Primary evidence checked
 
@@ -161,9 +187,10 @@ or dependency readiness.
    optimization recipe, profile capabilities, and quality policy are in the
    cache key. Measure decoded memory, GPU memory where available, package size,
    import/decode/load time, and a predeclared quality metric. If an optimized
-   variant is unavailable or fails its quality/budget bound, select the declared
-   fallback and report the reason and changed quality/performance class; never
-   silently use a product from another profile.
+   variant is unavailable or fails its quality/budget bound, use only a
+   fallback the [selected policy](../presentation/presets/changes.md#what-may-substitute)
+   permits. Report the reason and changed quality or reject the request.
+   Never silently use a product from another profile.
 
 ## Blood experiments and success criteria
 
@@ -183,8 +210,9 @@ evidence:
 | `B-07` | Can filesystem, clocks, target package paths, and optional device absence be represented? | Headless profile imports/cooks/loads with no window/GPU/audio; dropped watcher events converge after rescan. Block target-specific package claims. |
 | `B-08` | Are hashing, ordering, numeric behavior, and timing reproducible enough for deterministic products and measured variants? | Two clean runs from the same immutable tuple match normalized product/manifest bytes and diagnostics, or differences are named and the claim is scoped. Block `CONTENT-006/022`, `EXPORT-003`, `QUAL-08` on unexplained differences. |
 
-The first Blood run should execute only `E2E-ASSET-001` on one explicitly named
-headless profile. `E2E-ASSET-002` follows once B-02/B-04/B-06 and the export
+Start the [M4 asset trials](../../../PROGRESS/milestones.md#dependency-dag)
+with `E2E-ASSET-001` on one named headless profile.
+`E2E-ASSET-002` follows once B-02/B-04/B-06 and the export
 staging/commit mechanism are evidenced. Neither experiment qualifies other
 targets or adapters; each result is tied to Blood/toolchain, importer/codec,
 target profile, fixture, and artifact revisions.
@@ -200,7 +228,7 @@ AI source tooling is required:
    digest; disconnect the generator and rebuild from the adopted snapshot. Pass
    only if bytes, provenance, and product hashes remain retrievable and stable;
    otherwise narrow the supported source workflow.
-2. **Untrusted output:** feed malformed, oversized, cyclic-reference, path
+2. **Untrusted output:** feed malformed, oversized, [cyclic product-key](content-design.md#invalidation-cooking-and-hot-reload), path
    traversal, and invalid-schema generated outputs through the quarantine path.
    Pass only if validation fails with typed diagnostics, no project/catalog
    mutation occurs, resource/time limits hold, and no worker or foreign handle
@@ -217,9 +245,12 @@ AI source tooling is required:
 
 ## Decision handoff
 
-Approve the semantic workflow and these two orchestration IDs independently of
-implementation. Before coding, resolve the open choices in content and
-distribution docs, then register the fixture manifest and expected thresholds.
-The deliverable is ready for implementation only when the required Blood gates,
-the two E2E assertions, and all reused owner tests have executable runners and
-retrievable artifacts; the documentation itself is not evidence of a pass.
+Review the content and distribution choices for the selected profile.
+Use the [M4 prerequisites](../../../PROGRESS/milestones.md#dependency-dag)
+to start implementation. Pin manifests and thresholds before testing.
+For qualification require passing runs and retrievable evidence for both
+general handoffs and their applicable owner checks. Trace the separate
+[music workflow](../../../PROGRESS/creator-workflows.md#music-authoring)
+through to in-game playback.
+
+[Sound sources, rights and cooked cues](../tooling/sound-design/assets.md)

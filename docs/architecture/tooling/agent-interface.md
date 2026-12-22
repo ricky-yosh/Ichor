@@ -2,6 +2,11 @@
 
 **Proposed, not an implementation or approval.** The [engine control decision](../../decisions-made/engine-control.md) already commits Ichor to one discoverable typed JSON-RPC authority for GUI and CLI, plus a separate development-only debug CLI. The design below adds an agent-oriented user experience without requiring a new service, language, editor or dependency. Games are Blood code; declarative scene/content edits are complementary data, not a compulsory visual editor or replacement gameplay DSL.
 
+Start with the [first headless edit](agent-contract-map.md#first-headless-edit).
+Use the same regular CLI for [target correction](point-and-tell.md),
+[play before commit](playable-previews.md) and [music revisions](music-authoring.md).
+The editor adds the following observations at M6.
+
 ## From a CLI edit to the open canvas
 
 An agent reads Mira at X = 2 and submits X = 8 against the project revision.
@@ -32,6 +37,7 @@ All operations permitted to a given client are discoverable through the shared c
 
 - Illustrative shell syntax: `ichor agent <domain> <verb> --json` and `ichor debug <domain> <verb> --json`. Both translate to the same backend operation IDs. Session and target selection are explicit, with a short-lived local context permitted only when it is inspectable and named in the response. No implicit wrong-world fallback.
 - JSON-RPC wire replies keep the standard `id`, `result` or `error`; CLI JSON is a versioned presentation of that reply, not a new backend protocol. A successful CLI response may use concise fields rather than duplicate the outer framing, but must preserve request/transaction/job correlation and typed errors. Standard output carries only the requested machine-readable document or explicitly requested stream; progress and human commentary go to stderr or named observation streams.
+- [Control and preview data](session-design.md#control-and-preview-data) have separate delivery rules. A viewer's rate, encoding or lost connection never changes edit or history semantics.
 - The machine outcome distinguishes accepted/queued, succeeded, failed, conflict, cancelled, unsupported and incomplete. A successful process launch is not proof of a completed job or passing test. Proposed CLI exit classes: 0 for successful requested operation (including explicit enqueue), nonzero for validation/conflict/denial, unavailable/incomplete and failed test; exact mapping is a versioned CLI contract to decide. JSON carries the semantic status even on nonzero exits. RPC errors use the standard integer error.code and message; stable Ichor domain codes live in error.data.code.
 - ContentGeneration is the immutable catalog publication revision plus product manifest identity, not an individual asset content_revision; any compact cg-* reference resolves this tuple. Every state-dependent write cites the expected target revision; live world writes additionally cite the complete safe-point observation (world/session incarnation, sequence, tick, phase, safe-point ID). Every retryable mutation has an idempotency key scoped according to the [session contract](session-design.md). Reads return provenance sufficient to form the next request.
 - Each operation schema identifies required capabilities, effects, version, result/error, and retry rule. Explicit compact views are safe projections, never silent omission of errors or staleness. Unknown/omitted/inaccessible values are distinguishable and cannot be treated as defaults.
@@ -39,6 +45,15 @@ All operations permitted to a given client are discoverable through the shared c
 - Both clients observe the same committed result, revision, current/stale artifacts and authorized projection. Live state, persistent scene data, assets, capture/preview and exported builds carry separate identity and provenance; a screenshot cannot substitute for a structured state assertion.
 
 ## Long-running work and artifact retrieval
+
+**Proposed recovery for requested follow-up work.** Save a durable job
+request with the project transaction only when explicitly requested and
+authorized. Use its own stable key, pinned inputs and separate build
+authority. Dispatch after commit. Reconcile the request after restart
+without running the edit again or relying on an expired trial grant.
+Recheck current authority at dispatch and [publication](../delivery/content-design.md#invalidation-cooking-and-hot-reload).
+Show an undeliverable request as blocked or failed. A deliberate new
+attempt has a new key. Exercise the [interrupted cook](song-and-level.md#interrupt-the-cook).
 
 Import, build, run, replay, screenshot and profiling can return a job ID with pinned input provenance and initial queued/running state. The single authoritative backend owns job state; the GUI and CLI query or subscribe to it, with bounded progress/log summaries. Illustrative methods: job.get, job.cancel and artifact.get. Status transitions are monotonic for one attempt (queued → running → terminal); retries use the original job identity or explicitly create a new attempt. Cancel is a request, not proof of cancellation: before publication it may stop and preserve last-good, after commit it reports the committed result; external side effects are not silently rolled back. Terminal results carry an authorized artifact reference, hash, size/media type and provenance; retrieval validates the reference, can report expired/unavailable and never substitutes current bytes. Logs/content/tool descriptions are data, not instructions or authorization.
 
@@ -59,8 +74,8 @@ A transferred file is an explicitly requested local output, not arbitrary server
 
 | ID | Acceptance |
 | --- | --- |
-| AG-JOB-001 | Start a pinned import/build/capture job, lose its acknowledgement, query/retry without duplicating the accepted job, observe the same terminal state in GUI and CLI. Request cancellation before publication and after commit; assert the former never publishes when cancellation wins, the latter never falsely reports rollback. Reuse SES-RETRY-006 and EXPORT-002 for commit semantics. |
-| AG-JOB-002 | A successful edit followed by a failed preview reports both outcomes separately; retrieve the retained authorized artifact by its exact identity/hash or receive explicit unavailable/expired without a silent replacement. Reuse SES-PREVIEW-020 and VER-ART-002. |
+| AG-JOB-001 | Start a pinned job, lose its acknowledgement and reconcile via CLI and JSON-RPC without duplicating the job. For import/build/capture, cancel before publication and after commit. If cancellation wins, nothing publishes. A committed result never reports rollback. Compare the same job ID, terminal state and authorized artifact references in GUI and CLI in the presentation fixture. Reuse SES-RETRY-006 and EXPORT-002. |
+| AG-JOB-002 | Report a saved edit and failed preview separately. Repeat with a [failed cook](song-and-level.md#interrupt-the-cook) at M4. Retrieve the retained authorized artifact by its exact identity/hash or receive explicit unavailable/expired without a silent replacement. Reuse SES-PREVIEW-020 and VER-ART-002. |
 
 ## Progressive documentation
 
@@ -72,7 +87,7 @@ A transferred file is an explicitly requested local output, not arbitrary server
 | Run isolated tests and debug running games | [Simulation and debug](agent-debug.md) |
 | Measure tokens, round trips, reliability and developer outcomes | [Agent UX evaluation](agent-ux.md) |
 | Compare primary sources and limits | [Agent interface research](../../research/agent-interface.md) |
-| Route agent checks to their owners | [Agent contract map](agent-contract-map.md) |
+| Agent fixtures and the current inventory | [Agent contract map](agent-contract-map.md) · [Matrix](../../../PROGRESS/matrix.md) |
 | Canonical concurrency, revision, cursor and retry rules | [Session protocol](session-design.md) |
 
 ## Starting a code-first project
@@ -99,7 +114,7 @@ These traces define observable results, not exact command flags. Detailed syntax
 3. Prepare a batch changing the material and related authored property. Validate all commands before publication. If another client changed revision 41, reject without publishing; reread the changed projection and explicitly resubmit against revision 42.
 4. On acceptance return one transaction ID and resulting revision 43, changed fields and cursor. GUI consumes the same committed change. Retry of the exact command after a lost response returns the original outcome.
 5. Request an offscreen preview at revision 43 and the selected generation. While preview runs, GUI makes revision 44. The capture remains a valid historical artifact and is explicitly stale against 44; the agent cannot present it as current. A current-only export rejects stale input. An explicitly pinned historical export records revision 43 and its exact products.
-6. Undo by transaction intent with dependency preconditions; if a subsequent edit invalidated those preconditions, report a conflict rather than rewinding global state.
+6. Inspect eligible history, then [undo or redo by intent](session-design.md#concurrent-edits-undo-and-redo). Check dependency conflicts and explicit permission for a selected agent transaction.
 
 ### 2D gameplay: reproduce a movement defect
 

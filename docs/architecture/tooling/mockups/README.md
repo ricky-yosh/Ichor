@@ -6,23 +6,13 @@ Follow the [Agent Activity walkthrough](../canvas-experience.md#agent-activity)
 for interaction details. The top search stays visible. A floating Activity
 list is a personal layout choice, separate from a one-change pop-out.
 
-## 1. Quiet Canvas — first launch
+## Earlier sketches superseded in part by the canvas review
 
-![Blank workspace with copyable external-agent onboarding](01-calm-start.svg)
-
-[Open original SVG](01-calm-start.svg). Copying prompts grants no access and starts no process; the command bar discovers typed tools, not conversations.
-
-## 2. Follow — contextual scene
-
-![Scene with recent committed changes and focused inspector](02-reactive-scene.svg)
-
-[Open original SVG](02-reactive-scene.svg). The working indicator is factual job/transaction activity, not an agent thought transcript. The person has already opened the preview and inspector. For hidden targets see the [edit comparison rule](../canvas-events.md#showing-an-accepted-edit). “Pause following” affects presentation only.
-
-## 3. Personal docking — Split Lens
-
-![Pinned scene tree, docked inspector, floating activity and quiet controls](03-personal-docking.svg)
-
-[Open original SVG](03-personal-docking.svg). Personal panels are deliberate, not the first-launch default; quiet mode suppresses transient auto-reveals while preserving pinned views.
+| Original concept | Use today |
+| --- | --- |
+| [1. Quiet Canvas](01-calm-start.svg) | Follow the [welcome wireframe](../canvas-experience.md#quiet-canvas--welcome) for top search. The bottom command bar in this sketch is outdated. |
+| [2. Follow](02-reactive-scene.svg) | The user already opened the Inspector and Activity. Disregard the automatic-panel caption. Follow the [edit comparison rule](../canvas-events.md#showing-an-accepted-edit). |
+| [3. Split Lens](03-personal-docking.svg) | This illustrates a deliberate personal placement. Use the same top search as Quiet Canvas. |
 
 ## 4. Duplicate view — multi-window
 

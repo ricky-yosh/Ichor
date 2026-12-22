@@ -1,8 +1,16 @@
 # Ichor
 
-Ichor is a planned, general-purpose 2D and 3D game engine. The design is
-code-first, with **Blood** for the engine and its games. People and AI agents
-will work together through a [shared backend](docs/decisions-made/engine-control.md).
+Ichor is a planned, full 2D and 3D game engine. It is code-first and
+agent-first. People and agents build games in **Blood** against the same
+[engine services](docs/architecture/README.md).
+
+Start with the Blood backend, regular CLI and separate development-only
+Debug CLI. The editor follows as a live client of that
+[shared session](docs/decisions-made/engine-control.md).
+[Milestones](PROGRESS/milestones.md) sequence the work across the full engine.
+
+The [creator workflow plan](PROGRESS/creator-workflows.md) covers Point & Tell,
+playable previews before committing and composing music for games.
 
 This repository contains the engine design, proposed acceptance checks and
 documentation tools. [Blood qualification](docs/research/blood.md) and

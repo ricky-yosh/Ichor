@@ -1,42 +1,50 @@
 # Decision and evidence status
 
-**Tracking view, not a second decision record.** This page records the current
-status of choices and evidence gates. The linked canonical documents remain the
-source of truth; do not infer approval from a design proposal, contract ID, or
-probe name. This is the initial review snapshot from 1d82dd3. Current approvals remain in the canonical index, not an independently maintained status list.
+Use the [decision index](../docs/decisions-made/README.md) for product
+direction and the [module map](../docs/architecture/dependencies.md) for
+interfaces. Follow the IDs below into the [generated matrix](matrix.md)
+and [milestones](milestones.md). All checks are proposed. No registered
+runtime result supports a pass.
 
 ## Approved decisions
 
-These are the project choices recorded in [`docs/decisions-made/README.md`](../docs/decisions-made/README.md):
-
-| Decision | Canonical record | Scope of approval |
+| Accepted direction | Architecture and module | Where to check it |
 | --- | --- | --- |
-| Blood is the intended implementation language | [Project direction](../README.md) · [decision index](../docs/decisions-made/README.md) | Project direction; no Blood compiler, ABI, target, or runtime behavior is thereby established. |
-| General-purpose 2D and 3D engine with reference games | [`game-targets.md`](../docs/decisions-made/game-targets.md) | Product scope; does not select a platform, workload, or dependency. |
-| One JSON-RPC interface for CLI, debug CLI, and GUI | [`engine-control.md`](../docs/decisions-made/engine-control.md) | Control boundary and framing; Ichor revisions, transactions, sessions, and capabilities remain defined by the linked contracts. |
-| Game code targets Ichor’s physics API | [`physics-backends.md`](../docs/decisions-made/physics-backends.md) | Swappable physics boundary; concrete backend, conventions, tolerances, and required capability profile remain open. |
+| [D-BLOOD](../README.md) | [Code-first projects](../docs/architecture/runtime/code-workflow.md#residual-end-to-end-contracts) and [execution](../docs/architecture/runtime/execution-design.md) | M1 B-01 boot, M3 [headless schemas and transport](../docs/research/blood-experiment-plan.md#sequencing-and-stopping-rules), M4 [source, compile and package](matrix.md#cap-code-flow--code-first-projectbuildreloaddebug-lifecycle) including `E2E-CODE-005`, M5 `SVC-SCRIPT-001`, M6 editor parity and [M7 packaged candidate](../docs/architecture/delivery/distribution.md#release-closure) |
+| [D-2D-3D](../docs/decisions-made/game-targets.md) | [Both reference fixtures](../docs/architecture/game-development-workflows.md#representative-profile-fixtures-proposed-registrations), [modular rendering](../docs/architecture/presentation/rendering-design.md#testable-contracts) and [simulation](../docs/architecture/simulation/README.md) | M4 [shared build and asset checks](../docs/architecture/delivery/release-trace.md), M5 `E2E-RUN-001`, M6 [snapshot and graph](matrix.md#cap-render--render-boundary-shader-temporal-and-capture-contracts), M8 `E2E-PROD-001` |
+| [D-JSON-RPC](../docs/decisions-made/engine-control.md) | [Regular and Debug CLI](../docs/architecture/tooling/agent-interface.md), [shared backend](../docs/architecture/tooling/session-design.md#control-and-preview-data) | M3 [first headless edit](../docs/architecture/tooling/agent-contract-map.md#first-headless-edit), [SES-DEBUG-015](matrix.md#cap-session--typed-authority-transactions-permissions-undo-and-observation) and [Debug CLI](matrix.md#cap-debug--development-debug-cli-and-diagnostics), M5 `VER-RUN-002`, M7 [packaged rejection](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile) |
+| Same decision, human control | [History](../docs/architecture/tooling/agent-discovery.md#scoped-history-fixture) and [live editor](../docs/architecture/tooling/canvas-contract-map.md#character-comparison-fixture) | M3 `AG-READ-002/003`, `SES-UNDO-009`, `SES-REDO-010`. M6 `SES-CONVERGE-012`, `GUI-UX-002`, [layout](matrix.md#cap-gui-layout--independent-layout-and-windows) and [events](matrix.md#cap-gui-event--typed-event-projection-recovery-and-motion-budgets) |
+| [Live pause and Step](../docs/decisions-made/engine-control.md#pausing-a-live-world) | [World editing](../docs/architecture/tooling/session-design.md#moving-a-paused-door) and [queued input](../docs/architecture/simulation/input.md#paused-input) | [Paused door check](../docs/architecture/tooling/agent-debug.md#paused-door-check) at M3 under `SES-DEBUG-015`, M5 isolated `VER-RUN-002` with [recovery](../docs/architecture/runtime/step-recovery.md) and M6 visible `SES-CONVERGE-012` |
+| [D-PHYS-API](../docs/decisions-made/physics-backends.md) | [Physics adapters](../docs/architecture/simulation/physics.md#fixture-profile-contracts) | M2 `EXE-BACKEND-001`, M5 [physics checks](matrix.md#cap-phys--physics-adapter-boundary-invariants) and `SVC-ANIM-002`, M6 diagnostic parity, M7 [QUAL-03](../docs/architecture/delivery/qualification-design.md#future-contract-tests) for portability claims |
+| [D-PREVIEW](../docs/architecture/presentation/presets/README.md) | [Saved choice](../docs/architecture/presentation/presets/inspection.md#workspace-selection) and [resolver proposal](../docs/architecture/presentation/presets/resolution.md) | M3 [SES-PREVIEW-023](matrix.md#cap-session--typed-authority-transactions-permissions-undo-and-observation), repeated with the editor at M6. [Gameplay parity, Final and recovery](presets.md) span M5–M8. [GAP-RENDER-PRESETS](matrix.md#cap-render--render-boundary-shader-temporal-and-capture-contracts) keeps implementation choices open. |
+| [D-POINT-TELL](../docs/decisions-made/point-and-tell.md) | [Scene and replay targets](../docs/architecture/tooling/point-and-tell.md) | [M3 AG-EDIT-006 and M6 GUI-UX-009](matrix.md#cap-point-tell--point--tell) · [Checklist](creator-workflows.md#point--tell) |
+| [D-PLAYABLE-PREVIEW](../docs/decisions-made/playable-previews.md) | [Private play and explicit acceptance](../docs/architecture/tooling/playable-previews.md) | [M5 VER-RUN-004 and SES-PREVIEW-024, M6 GUI-UX-010](matrix.md#cap-playable-preview--playable-previews-before-committing) · [Checklist](creator-workflows.md#playable-previews) |
+| [D-MUSIC-AUTHORING](../docs/decisions-made/music-authoring.md) | [Editable music and game binding](../docs/architecture/tooling/music-authoring.md) | [M4 E2E-ASSET-003, M5 E2E-RUN-007 and M6 GUI-UX-011](matrix.md#cap-music--music-composition-and-authoring) · [Checklist through M7](creator-workflows.md#music-authoring) |
 
-The audit explicitly confirms that these decisions are unchanged: [`audit-verdict.md`](../docs/architecture/audit-verdict.md).
+The [development and CI policy](../AGENTS.md) routes the [M3 Tear pilot](../docs/architecture/tooling/tear-scene-edits.md).
+Its runner is unverified. Keep it out of releases.
 
 ## Pending decisions
 
-The architecture queue is a review agenda, not approval: [`decision-queue.md`](../docs/architecture/decision-queue.md).
+The [decision queue](../docs/architecture/decision-queue.md) lists proposals for review.
 
 | Area | Status and next decision | Canonical scope/evidence |
 | --- | --- | --- |
-| Identity/ECS, execution, shared authoring | Pending review | [`decision-queue.md` P0.1–P0.3](../docs/architecture/decision-queue.md); identity, phase/barrier, and session choices require their cited contract traces and open-question resolutions. |
+| Identity/ECS, execution and session policies | Pending review | [P0.1–P0.3](../docs/architecture/decision-queue.md) cover identity, barriers and [revision, retry and reversal policies](../docs/open-questions/tooling/shared-session.md) within the agreed shared backend. |
 | Code/build lifecycle, content/publication | Pending review | [`decision-queue.md` P0.4–P0.5](../docs/architecture/decision-queue.md); implementation claims wait for the relevant Blood gates and pinned publication/content evidence. |
 | Frontend/canvas, verification, rendering | Pending review | [`decision-queue.md` P1.1–P1.3](../docs/architecture/decision-queue.md); P1.2a headless replay evidence at M5; P1.2b visual capture at M6 for presentation profiles. Qualify native/remote profiles separately. |
 | Targets/performance and runtime integration | Pending review | [`decision-queue.md` P1.4–P1.5](../docs/architecture/decision-queue.md); P1.4a approves target, workload and thresholds before M7; P1.4b reviews the resulting evidence before M8. Service capability profiles are not selected. |
 | Local app recording and retention | Open for support profiles | [D-LOCAL-DIAGNOSTICS](../docs/architecture/tooling/copy-diagnostics.md#recording-policy) |
 | Backend/library/dependency choices | Deferred | Compare candidates only after required capability coverage, fixtures, and Blood evidence are approved; see [`qualification-design.md`](../docs/architecture/delivery/qualification-design.md). |
 | Asset/update/save policy and optional richer profiles | Design may proceed; implementation deferred | [`decision-queue.md` parallel decisions](../docs/architecture/decision-queue.md) and the linked delivery workflows. |
+| Sound cue design and audition | Open for profiles that include it | [D-SOUND-DESIGN](sound-design.md#open-decisions) |
+| Creator workflow implementation | Reference and speech handling, trial isolation and music tools remain open | [Options to compare](../docs/research/creator-workflows.md) |
 
-The review baseline is therefore “approved product direction and boundaries,
-pending implementation architecture and platform qualification,” not an
-implementation-ready dependency or target commitment. The audit's remaining
-review questions and evidence gates are summarized in
-[`audit-verdict.md`](../docs/architecture/audit-verdict.md).
+**Research candidates.** Compare [typed CBOR for dense previews only](../docs/research/engine-protocol/transforms/README.md)
+with batched JSON. Compare [learned balance and fully learned locomotion](../docs/research/physics/locomotion/checks.md)
+with [clip-driven movement and rule-based powered ragdolls](../docs/research/physics/locomotion/fixtures.md).
+Neither study selects a dependency or shipping default.
+[Scope review](scope-review.md) tracks missing contracts. A successful baseline test cannot qualify a candidate.
 
 ## Blood qualification gates
 
@@ -53,7 +61,7 @@ the detailed fixtures and fallbacks are [`blood-experiment-plan.md`](../docs/res
 | B-04 | Concurrency | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | Scheduler and audio/device policies |
 | B-05 | Schemas/persistence | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | Asset/scene schema and typed discovery |
 | B-06 | Module lifecycle | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | Plugin model and reload strategy |
-| B-07 | Platform/devices | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | Platform Q2 and initial service adapters |
+| B-07 | Host services and devices | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | [M3 local command path](../docs/research/blood-experiment-plan.md#sequencing-and-stopping-rules) and profile-specific Q2 services |
 | B-08 | Profiling/numeric behavior | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | Performance, determinism, and replay tiers |
 
 ### Evidence gate
@@ -67,9 +75,7 @@ claim. Until then, implementation and performance claims remain unqualified.
 
 ### Now vs deferred
 
-**Now:** resolve conceptual choices through the queue, keep contract fixtures
-and fallback policies explicit, and select the first Blood candidate/target so
-B-01 can be run. **Deferred:** library/backend selection, hot reload or native
-unload promises, numerical/performance budgets, and remote/device claims until
-their prerequisites and evidence gates pass. See the platform qualification
+At M0 select the first scenario and intended target, review P0.1–P0.5
+and approve the fixture manifest and result rules. Defer toolchain and
+hardware claims to the applicable experiments. See the platform qualification
 ladder for dependency ordering: [`qualification-design.md`](../docs/architecture/delivery/qualification-design.md).

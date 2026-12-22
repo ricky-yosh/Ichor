@@ -1,5 +1,8 @@
 # Adversarial architecture audit
 
+This historical verdict predates the [current decision guide](../../PROGRESS/decisions.md)
+and [alignment review](../../PROGRESS/alignment.md).
+
 **Verdict: ready for staged design reviews, not ready to lock all architecture decisions, choose libraries, or implement against Blood.** The design direction remains a full, general-purpose code-first 2D/3D Blood engine, with humans and agents as equal development clients. No approved decision is modified by this audit; all new contracts are proposals. The baseline is `f60c518` on the completed design-plan branch.
 
 ## Confirmed findings and resolution

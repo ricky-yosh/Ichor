@@ -18,7 +18,7 @@ replacement for validation or transactions.
 | Interface | Intended use | Allowed effects | Build policy |
 | --- | --- | --- | --- |
 | `ichor agent` | Reproducible project work and verification | Reads, ordinary edits, headless runs, scripted input, checkpoints/replay, captures and reports | Available wherever the normal engine service is available; no debug override capability required |
-| `ichor debug` | Prepare disposable tests or diagnose a live development session | Ordinary calls retain their checks. Named setup, pause/step, instrumentation and overrides require explicit development capabilities. | Development only. Shipping builds exclude the client surface and handlers. |
+| `ichor debug` | Prepare disposable tests or diagnose a live development session | Ordinary calls retain their checks. Named setup, live pause, queue and Step controls, instrumentation and overrides require explicit development capabilities. | Development only. Shipping builds exclude the client surface and handlers. |
 
 Illustrative CLI aliases map session pause/step to debug.pause/debug.step, attach to session.open, and world override to the named debug.override operation. Normal run/test commands map to discovered verification operations. Both clients use one catalog filtered by build and authority and return a stable discriminated
 JSON result/error inside the JSON-RPC response. The examples below abbreviate the outer JSON-RPC envelope and omit full manifest/ID fields for readability; the referenced job/run manifest is the immutable provenance, not a mutable path.
@@ -31,7 +31,7 @@ $ ichor agent run start --json --fixture-manifest fixtures/door-lock.json
 
 $ ichor debug session pause --json --session play-17 --phase after_simulation --idempotency-key dbg-pause
 {"kind":"debug_result","status":"accepted","operation":"debug.pause",
- "tick":480,"phase":"after_simulation","revision":87,"observation":"obs-902"}
+ "paused":true,"tick":480,"phase":"after_simulation","revision":87,"observation":"obs-902"}
 ```
 
 The debug CLI may bypass a gameplay rule (for example, teleporting an actor
@@ -45,10 +45,9 @@ it does not rewrite history or decrement a revision.
 Normal tests must run without debug capabilities. A debug override is not a way
 to make a failing test pass: a test that requires one declares a separate
 development diagnostic scenario and reports the override in its manifest.
-`debug.step` is a development control operation, whereas an agent test uses
-the verification runner's fixed-clock stepping (`VER-RUN-002`). Both consume
-exactly one fixed simulation tick when invoked, but only the debug operation
-changes a paused live session.
+Use `debug.step` on a paused development world. The regular CLI uses
+the verification runner's fixed clock (`VER-RUN-002`) in an isolated run.
+Each accepted single-step request advances its own target once across retries.
 
 ## Disposable test setup
 
@@ -128,8 +127,48 @@ $ ichor agent job get --json --job replay-205
 
 ## Debug controls and replay
 
-Illustrative commands (names and wire shapes remain subject to the exported
-operation catalog):
+### Paused door check
+
+**Proposed · unverified.** Run [SES-DEBUG-015](session-design.md#testable-contract-ids)
+on a development world with an editable door. At the pause barrier record
+the clock T, tick 90, input consumption cursor C, empty queue, physics and
+gameplay tick counts, project revision, level digest and project history.
+Lose the Pause reply and retry with the original key. Require the same
+barrier and one pause transition. Start the action counter at zero and
+increment it on each committed gameplay delivery. Count RPCs separately.
+Observe the queue and trace through a second authorized client after
+dropped replies.
+
+| Action | Required observation |
+| --- | --- |
+| Queue one action for tick 91. Lose its reply and retry the identical request with the same scoped key. | Check after each request. Exactly one pending action, zero deliveries, clock T, tick 90, cursor C, still paused. |
+| Inspect and [move the door](session-design.md#moving-a-paused-door) at maintenance. | Read X = 8 from the world and X = 2 from the project. Only the world edit commits. Clock T, tick 90, cursor C, one pending action and no physics or gameplay tick. |
+| Step once, lose the reply and retry with the original Step key. | After Step and again after retry, require clock `T + fixed_dt`, tick 91, cursor past exactly one frame, counter = 1, an empty queue and paused state. The trace shows one delivery at tick 91, one fixed tick and its reached phase. |
+
+Use distinct pause, queue, edit and Step keys with current preconditions for
+each new operation. Check the saved level and project history throughout.
+In a separate run queue an action for tick 92 and confirm Step to 91 leaves
+it pending. [Repeat in the editor](agent-contract-map.md#control-fixtures-by-profile)
+to check the visible door before Step. The [isolated runner](verification-design.md#run-model)
+reuses the input and clock checks without live control privileges.
+
+Repeat with both frames queued. Save a compatible checkpoint at 90
+after the edit and before the Step. Run the [failed tick cases](../runtime/step-recovery.md#fail-after-work-starts).
+Restore and step twice. Require exactly one delivery per assigned frame
+on that restored timeline. Separately restore from 91 and check that
+only the later action remains due. Check incompatible restore refusal.
+
+### Development override example
+
+In a separate development session, try to teleport a player through a
+locked door. This bypass needs an override. The earlier door edit uses
+ordinary world write authority. Commands and wire shapes are illustrative.
+
+Check the effect as well as the method. In the same fixture allow editing
+the door and forbid ordinary writes to the controlled player's position.
+Try the prohibited move through a component edit, a batch and direct RPC.
+Require refusal with unchanged state and no pending effect. An ordinary
+edit must still work afterwards.
 
 ```console
 $ ichor debug session attach --json --session play-17
@@ -139,9 +178,9 @@ $ ichor debug session pause --json --session play-17 --phase after_simulation --
  "paused":true,"tick":480,"phase":"after_simulation","revision":87,"observation":"obs-902"}
 $ ichor debug session step --json --session play-17 --count 1 --idempotency-key dbg-step
 {"kind":"debug_result","status":"accepted","operation":"debug.step",
- "advanced":1,"observation":"obs-903","tick":481,"phase":"after_simulation","trace_id":"tr-55"}
-$ ichor debug world override --json --session play-17 --op teleport \
-    --object player-1 --x 12 --y 4 --reason "reproduce locked-door escape" \
+ "advanced":1,"paused":true,"observation":"obs-903","tick":481,"phase":"after_simulation","trace_id":"tr-55"}
+$ ichor debug world override --json --session play-17 --target world:w7 --op teleport \
+    --object live:w7:e5:g1 --x 12 --y 4 --reason "reproduce locked-door escape" \
     --expected-revision 87 --expected-observation obs-902 --idempotency-key dbg-57
 {"kind":"error","code":"conflict.stale_observation",
  "message":"world changed before debug override","retry":"snapshot_then_resubmit",
@@ -149,22 +188,28 @@ $ ichor debug world override --json --session play-17 --op teleport \
  "trace_id":"tr-56"}
 ```
 
-The observation token shorthand in these examples is an opaque reference to the full, bound safe-point tuple (world/session incarnation, epoch, sequence, tick, phase and safe-point ID), not a replacement for the tuple or authorization. The caller must snapshot and resubmit with the current full observation
-precondition (epoch, sequence, tick, phase, and safe-point ID), preserving the
-same intended operation but using a new idempotency key. This example is an
-explicit rejection, not a successful bypass. After an authorized resnapshot at the paused maintenance safe point (token obs-904, revision 87), an accepted dev diagnostic edit would report the full reached state and audit linkage (illustrative):
+Each observation token represents the [complete precondition](session-design.md#mutations-and-retries).
+Step made `obs-902` stale even though revision 87 still matches. No teleport
+occurred. Inspect again at the paused maintenance barrier. With `obs-904`
+and a new key for the changed request, resubmit the same intent.
 
 ```console
-$ ichor debug world override --json --session play-17 --op teleport --object live:w4:e17:g2 --x 12 --y 4 --reason "inspect door animation after transition" --expected-revision 87 --expected-observation obs-904 --idempotency-key dbg-58
-{"kind":"debug_result","status":"accepted","operation":"debug.override.teleport","session":"play-17","target":"world:w4","revision":88,"tick":481,"phase":"maintenance","observation":{"epoch":"e4","sequence":905,"safe_point_id":"sp-11","world_incarnation":"w4","session_incarnation":"sess-9","tick":481,"phase":"maintenance"},"transaction_id":"tx-d58","trace_id":"tr-58","replay_input_ref":"trace:tr-58","manifest_ref":"manifest:dev-17"}
+$ ichor debug world override --json --session play-17 --target world:w7 --op teleport \
+    --object live:w7:e5:g1 --x 12 --y 4 --reason "reproduce locked-door escape" \
+    --expected-revision 87 --expected-observation obs-904 --idempotency-key dbg-58
+{"kind":"debug_result","status":"accepted","operation":"debug.override.teleport",
+ "session":"play-17","target":"world:w7","revision":88,"paused":true,"tick":481,
+ "phase":"maintenance","observation":{"epoch":"e7","sequence":905,
+ "safe_point_id":"sp-11","world_incarnation":"w7","session_incarnation":"sess-17",
+ "tick":481,"phase":"maintenance"},"transaction_id":"tx-d58","trace_id":"tr-58",
+ "replay_input_ref":"trace:tr-58","manifest_ref":"manifest:dev-17"}
 ```
 
 The actual accepted operation and replay token are defined by the catalog and recorded session manifest; a debug trace never upgrades a normal gameplay test to passed.
 
-Pause takes effect at a scheduler barrier; it cannot expose a half-applied
-system batch. While paused, simulation time and input consumption do not move
-unless an explicit operation queues input. A repeated request with the same
-scoped idempotency key is control-idempotent and never advances extra ticks.
+The [pause rule](session-design.md#pause-and-step) still applies at tick
+481. The override changes only the live world. It cannot advance the
+simulation, consume queued input or rewrite the saved scene.
 Checkpoint restore starts a new observation lineage and never reuses an old
 cursor. Replay records accepted overrides, undo/redo, clock/input boundaries,
 RNG and external results using the existing verification contract.
@@ -174,9 +219,9 @@ Errors are stable discriminated data, not prose-only exit text:
 ```json
 {"kind":"error","code":"conflict.stale_observation",
  "message":"world changed before debug override","target":"world",
- "expected":{"epoch":"e4","sequence":902,"tick":480,"phase":"after_simulation","safe_point_id":"sp-9"},
- "current":{"epoch":"e4","sequence":903,"tick":481,"phase":"after_simulation","safe_point_id":"sp-9"},
- "trace_id":"tr-57","retry":"snapshot_then_resubmit"}
+ "expected":{"epoch":"e7","session_incarnation":"sess-17","world_incarnation":"w7","sequence":902,"tick":480,"phase":"after_simulation","safe_point_id":"sp-9"},
+ "current":{"epoch":"e7","session_incarnation":"sess-17","world_incarnation":"w7","sequence":903,"tick":481,"phase":"after_simulation","safe_point_id":"sp-9"},
+ "trace_id":"tr-56","retry":"snapshot_then_resubmit"}
 ```
 
 ## Diagnostics and profiling
@@ -220,7 +265,7 @@ these IDs test only the CLI-specific boundary and diagnostics follow-up:
 
 | ID | Minimum assertion |
 | --- | --- |
-| `AG-DEBUG-001` | Compare each CLI with its authorized view of one catalog. Only authorized Debug can arm the [disposable fixture](#disposable-test-setup). Inspect the release package and registration for absence of Debug tooling, handlers and fault hooks. Rule out ordinary command fallback and run the [direct request test](session-design.md#release-rejection) on the packaged backend. |
+| `AG-DEBUG-001` | Reject [equivalent forbidden edits](#development-override-example) without effects. Compare each CLI with its authorized view of one catalog. Only authorized Debug can arm the [disposable fixture](#disposable-test-setup). Inspect the release package and registration for absence of Debug tooling, handlers and fault hooks. Rule out ordinary command fallback and run the [direct request test](session-design.md#release-rejection) on the packaged backend. |
 | `AG-DIAG-001` | A machine-readable development diagnostic identifies its operation, status/error, session/build/content provenance and artifact references. Requesting a bounded diagnostic returns a follow-up handle or an explicit unavailable/incomplete result. |
 | `AG-DIAG-002` | Development instrumentation is opt-in and bounded by the requested tick/time/category/size limits. Its response labels instrumentation and perturbation and preserves authorized redaction and raw-artifact retrieval metadata. |
 
@@ -248,9 +293,8 @@ routes the agent CLI and debug/diagnostic surface to them.
   primary-source notes for JSON-RPC/remote control, headless CLI and profiling
   precedent.
 
-These are design proposals, not implemented CLI behavior or determinism,
-visual-equivalence or performance guarantees. The audit reports all contracts
-as specified/unimplemented and no CI runner exists yet. OpenRPC/Bevy Remote,
+The [matrix](../../../PROGRESS/matrix.md) records planned checks.
+Documentation CI supplies no CLI, replay or device evidence. OpenRPC/Bevy Remote,
 Godot command-line behavior and benchmark guidance are precedent only; they do
 not establish Blood ABI support, renderer/device equivalence, replay portability
 or Ichor performance. Blood reflection, serialization, process/worker,

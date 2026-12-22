@@ -72,6 +72,25 @@ Operation metadata carries target, side-effect class, required capabilities,
 retry policy, and structured error references as required by
 `session-design.md`.
 
+### Example catalog entries for review
+
+For [supervised tasks](point-and-tell.md#correction-across-clients), expose
+the permitted grant, inspection, correction and revocation operations with
+the task reference and version requirements. Check access again at use.
+
+Illustrative schemas, unregistered. Discover by capability in both clients.
+Mutations use the [shared preconditions and retry rules](session-design.md#mutations-and-retries).
+
+| Proposed operation | Input and result |
+| --- | --- |
+| `presentation.inspect` | Personal workspace ID and optional target and view IDs → saved preset and preference revision, [requested and effective plans](../presentation/presets/inspection.md) where available. |
+| `presentation.workspace.set` | Personal workspace ID, expected preference revision, preset enum and target ID for Final → new preference revision. No project or panel write. |
+| `preview.capture` | Existing [job proposal](agent-interface.md#long-running-work-and-artifact-retrieval) with optional [one-run selection](../presentation/presets/resolution.md#choose-the-preset-first) → pinned plan and capture job or refusal. No preference write. |
+| `author.component.set` / `state.inspect` | In the [Character Control research fixture](../../research/physics/locomotion/checks.md) only, compare both learned options. Set mode, policy and fallback on a prefab or placement. Return the edit revision. Inspect the spawned instance for effective mode, generation and reason. |
+
+Check filtering and CLI/RPC parity with AG-DISC-001/004. For
+`state.inspect`, also check AG-READ-001. Discovery grants no authority.
+
 ## CLI and JSON-RPC flow
 
 The normal agent CLI and development debug CLI are thin clients of the same
@@ -158,8 +177,8 @@ names a target and either at.revision for an authored/session edit snapshot or a
 ```json
 {"jsonrpc":"2.0","id":3,"method":"state.inspect","params":{
   "target":{"kind":"world","id":"w4"},
-  "at":{"revision":42,"observation":{"epoch":"obs-e4","session_incarnation":"sess-9","world_incarnation":"w4",
-  "sequence":184,"tick":90,"phase":"after_simulation","safe_point_id":"sp-7"}},
+  "at":{"revision":41,"observation":{"epoch":"e4","session_incarnation":"sess-9","world_incarnation":"w4",
+  "sequence":990,"tick":90,"phase":"maintenance","safe_point_id":"sp-7"}},
   "objects":["live:w4:e17:g2","live:w4:e18:g4"],
   "paths":["transform.position","health"],
   "projection":["values","field_revisions"], "limit":100,
@@ -188,13 +207,16 @@ An abbreviated successful response is structurally unambiguous:
 
 ```json
 {"jsonrpc":"2.0","id":3,"result":{
-  "target":{"kind":"world","id":"w4"}, "revision":42,
-  "observation":{"epoch":"obs-e4","session_incarnation":"sess-9","world_incarnation":"w4",
-    "sequence":184,"tick":90,"phase":"after_simulation","safe_point_id":"sp-7"},
+  "target":{"kind":"world","id":"w4"}, "revision":41,
+  "observation":{"epoch":"e4","session_incarnation":"sess-9","world_incarnation":"w4",
+    "sequence":990,"tick":90,"phase":"maintenance","safe_point_id":"sp-7"},
   "catalog_digest":"sha256:…", "projection":["values","field_revisions"],
   "content_generation":"cg-41","items":[{"object_id":"live:w4:e17:g2","fields":{"transform.position":{"state":"value","value":[2,0,0],"field_revision":3},"health":{"state":"unknown","reason":"not_applicable"}}},{"object_id":"live:w4:e18:g4","fields":{"transform.position":{"state":"value","value":[1,0,0],"field_revision":5},"health":{"state":"value","value":100,"field_revision":2}}}],
   "next":null}}
 ```
+
+The [paused door edit](session-design.md#moving-a-paused-door) uses this
+revision and observation. A retained read cannot authorize a stale write.
 
 Paths are explicit field IDs or schema paths; wildcard expansion is opt-in and
 bounded. `projection:["values"]` omits diagnostics, while
@@ -256,6 +278,9 @@ drafts and rejected attempts.
 
 ### Scoped history fixture
 
+Also compare the [other read and recovery channels](client-authority.md#when-the-occurrence-itself-is-private)
+under the same permissions. A history-only result covers just this lookup.
+
 Run CLI and RPC from equivalent scoped start cursors with one row per page
 and identical permissions that hide global revisions.
 In both runs expose two X writes by authorized actors, with an authorized
@@ -285,7 +310,10 @@ and verify that reads never advance the project revision or undo stack.
 - **AG-READ-002 · Journal membership.** Commit 2 → 8, then let that client
   Undo and Redo. Expect three distinct ordered transactions ending at 8,
   2 and 8 under [SES-UNDO-009 and SES-REDO-010](session-design.md).
-  Interleave a draft, tick, observation and rejected write. None adds a row.
+  Repeat with the [authorized second client](session-design.md#reversing-an-agent-edit)
+  performing both operations. Verify attribution and links to the first edit.
+  Interleave a draft, tick, observation, denied reversal and rejected write.
+  None adds a row.
 - **AG-READ-003 · Boundaries.** Start at the first write by visible revision
   and equivalent start cursor separately. Exclude that write. Split the
   expanded second transaction by byte limit, preserving its reference.
@@ -319,7 +347,7 @@ reject an incompatible major version explicitly.
 ## Evidence and caveats
 
 - [JSON-RPC 2.0 specification](https://www.jsonrpc.org/specification) is
-  primary evidence for request/response/error framing only; it does not define
+  primary evidence for request, response and error messages only; it does not define
   catalogs, pagination, deltas, permissions, or snapshot consistency.
 - [OpenRPC specification](https://spec.open-rpc.org/) is primary evidence for
   a machine-readable JSON-RPC method description and `$ref`-style schemas; it

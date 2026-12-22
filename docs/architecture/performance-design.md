@@ -18,8 +18,14 @@ Prefer traceable aggregate metrics and opt-in detailed captures over continuous 
 
 ## Reference budget worksheet
 
+The [candidate devices and workloads](../research/surfaces/devices.md)
+apply this worksheet to two ordinary games and a [combined stress scene](../research/surfaces/combined.md).
+The [trial limits](../research/surfaces/measurement.md) await prototype
+measurements and profile review.
+
 Pin the simulation clock, memory ceiling and workload for each profile.
-Set presentation goals and quality tiers where rendering is required.
+For rendered profiles pin [requested and effective settings](presentation/presets/inspection.md)
+and measure [matched runs across tiers](../../PROGRESS/presets.md).
 A simulation-only profile records the headless measurements below and
 excludes display metrics explicitly. For example, a 60 Hz frame and a
 60 ticks/s simulation each have 16.67 ms deadlines. Measure each separately

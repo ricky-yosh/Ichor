@@ -1,9 +1,9 @@
 # Game development workflows
 
 These workflows use the [two reference genres](../decisions-made/game-targets.md)
-to review the proposed engine. Both games use the same engine services, project/session model,
-headless runner, GUI, and export path; they differ in content, camera,
-presentation, and fixture scale.
+to review the proposed engine. Both use the same project model, engine
+services, headless runner and export path. Start with the [regular CLI](tooling/agent-contract-map.md#first-headless-edit).
+Repeat with the editor at M6 for profiles that include it.
 
 The [end-to-end audit](end-to-end-audit.md) records the historical baseline.
 Use the [generated matrix](../../PROGRESS/matrix.md) for current owners.
@@ -21,7 +21,10 @@ required checks in its profile.
    `EXE-BACKEND-001–004` and `QUAL-01`.
 2. **Establish the first authored slice.** Add a scene, persistent object IDs,
    component schemas, an input action, and one game system. Use stable asset
-   IDs rather than paths or process-local handles. An optional read-only plan can be reviewed before committing a validated batch; no GUI review gate is imposed on authorized agent transactions; malformed, stale, or unauthorized edits have no
+   IDs rather than paths or process-local handles. [Point & Tell](tooling/point-and-tell.md)
+   can identify the target. Review a read-only plan or [play a proposal](tooling/playable-previews.md)
+   before committing. Authorized direct edits need no GUI review.
+   Malformed, stale or unauthorized edits have no
    partial effect (`AG-EDIT-001–005`, `SES-ATOMIC-019`, `ECS-COMP-001–002`).
 3. **Import and inspect content.** Import source files into a dependency graph,
    inspect typed records and diagnostics, and publish an immutable
@@ -45,8 +48,10 @@ required checks in its profile.
 
 Author a canonical room/biome document containing tile layers, collision and
 navigation metadata, spawn tables, doors, pickups, traps, and a persistent room
-seed. Import sprites, atlases, tiles, fonts, music, and effects as separate
-typed assets. Keep gameplay data (enemy definitions, loot tables, upgrades,
+seed. Import sprites, atlases, tiles, fonts, recordings and effects as
+typed assets. [Compose the level theme](tooling/music-authoring.md)
+and bind its chosen revision to level completion.
+Keep gameplay data (enemy definitions, loot tables, upgrades,
 encounter rules) in versioned semantic documents so agents can edit numbers and
 references without rewriting binary art. A room generator is a game system,
 not an importer: it consumes a declared RNG stream and emits runtime placements at a safe point; only save-relevant objects receive explicit durable gameplay identities and persistent references, not arbitrary live handles or authored IDs.
@@ -73,7 +78,7 @@ procedural generation, burst spawns, streaming room transitions, and save/load;
 report performance with the preregistered 2D/load lanes (`PERF-01–06`), not an
 unqualified frame-rate claim.
 
-## 3D third-person action game
+## 3D third-person shooter
 
 ### Authoring and runtime slice
 
@@ -84,8 +89,9 @@ Import meshes, textures, animations, and audio through target-profile recipes;
 retain source-to-product provenance and dependency closure. A character prefab
 separates authored skeleton/clip identity from runtime pose and physics handles.
 
-At runtime, input drives a camera-relative locomotion and action state machine;
-animation samples the authoritative state, physics owns body simulation, and
+In the conventional fixture, input drives a camera-relative locomotion and
+action state machine. Animation samples the authoritative state, physics
+owns body simulation and
 render extraction consumes poses/transforms at the declared handoff. Networking
 (if enabled) replicates semantic state and correction events, never raw ECS
 layout. The representative service checks include `SVC-NET-001–002` in addition
@@ -95,10 +101,17 @@ to animation/audio/input/UI/script. Rendering and resource lifetime use
 
 ### Third-person validation loop
 
-Use a pinned test arena: spawn player and target, traverse a ramp, rotate the
-camera, blend locomotion/attack clips, collide, trigger a material/shader
-variant, and exercise device-loss recovery where supported. Assert transform
-ownership and contact/event phase, then capture an offscreen sequence with
+In the proposed arena, spawn a player and target, traverse a ramp and
+turn around the [pillar](../open-questions/scope/first-game.md). At M5
+fire once with the pillar in the way and once after clearing it. Pin
+the two shot ticks, aim rays and collision filters. Expect a pillar hit,
+then a target hit and exactly one damage event. Require the same events
+at the same ticks on [same-build replay](tooling/verification-design.md#testable-contract-ids)
+(`VER-REPLAY-001`). Reuse [filtered queries](simulation/physics.md#fixture-profile-contracts)
+and [input and event timing](simulation/integration-workflow.md#missing-end-to-end-checks).
+The game defines damage. Check pose ownership through the locomotion and
+attack blend. At M6 trigger a material variant, exercise device loss
+where supported and capture an offscreen sequence with
 camera, history, color space, and shader/content generations in its manifest.
 Replay and checkpoint at early/mid/late ticks; classify portable versus
 pinned-runtime versus backend-native snapshots (`PHYS-SNAPSHOT-001`,
@@ -106,20 +119,41 @@ pinned-runtime versus backend-native snapshots (`PHYS-SNAPSHOT-001`,
 separate claims. Measure CPU/GPU, memory, streaming, and input-to-present lanes
 under a declared quality tier (`PERF-01–06`); a missing lane is incomplete.
 
+In the optional [Character Control comparison](simulation/physics.md#character-control),
+keep the authored motion for learned balance corrections. Require fully
+learned motion and recovery to work without runtime locomotion clips.
+Test [per-character selection and fallback](../research/physics/locomotion/checks.md)
+before qualifying either option.
+
 ## Shared GUI and agent collaboration
 
-The runtime is authoritative. The agent JSON interface, CLI, and reactive
-canvas GUI discover the same typed catalog, inspect authorized projections, and
-submit the same canonical edits. A useful daily loop is: inspect a bounded
-snapshot; plan a symbolic batch; review the diff/diagnostics; commit at a safe
-point; launch a test/capture job; inspect its artifact; then explicitly adopt a new content generation via the named session/world reload/reset or supported migration operation. GUI feedback is a projection of backend revisions, not
-a second source of truth. Use `AG-READ-001–004`, `AG-EDIT-001–005`,
+The runtime is authoritative. The CLI and later canvas GUI use the same
+[JSON-RPC catalog](tooling/session-design.md#control-and-preview-data),
+authorized projections and canonical edits. Start by inspecting a bounded
+snapshot. Plan a symbolic batch, review the diff and diagnostics, then
+commit at a safe point. Launch a test or capture job, inspect its artifact,
+then explicitly adopt a new content generation via the named session or
+world reload, reset or supported migration. GUI feedback reflects backend
+revisions. Include [a corrected delegation](tooling/point-and-tell.md#floor-to-railing).
+Use `AG-READ-001–004`, `AG-EDIT-001–006`,
 `AG-JOB-001–002`, `AG-DEBUG-001`, `AG-DIAG-001–002`, and `SES-READ-003`,
 `SES-EVENT-004`, `SES-CURSOR-021`, `SES-REDACT-022` for this loop.
+[Inspect and reverse eligible work](tooling/session-design.md#reversing-an-agent-edit)
+with `SES-UNDO-009` and `SES-REDO-010`.
+
+For a [creator workflow](../../PROGRESS/creator-workflows.md), use the CLI
+to pair a replay event with “use the shorter ending here.” Correct the
+scope to this level's binding. Play the proposed switch between two
+published versions of the theme. Discard it or accept just the binding.
+Neither choice should add the trial's level completion to the player's
+save. At M6 point at the same moment in the editor and repeat with
+speech. Then [write a new ending](tooling/song-and-level.md). Track
+the saved composition and event choice through a failed cook, explicit
+publication and live adoption. Check composition under `GUI-UX-011`.
 
 The GUI adds observable presentation checks while reusing those semantic
 oracles: command-bar parity (`GUI-CMD-001–003`), first-launch/accessibility and
-mode parity (`GUI-UX-001–008`), layout/window recovery (`GUI-LAYOUT-001–013`),
+mode parity (`GUI-UX-001–008`), layout/window recovery and [zoom](tooling/canvas-contract-map.md#zoom-round-trip) (`GUI-LAYOUT-001–014`),
 and event projection/reconnect/history (`GUI-EVENT-001–014`). Human and agent
 clients must converge after stale edits, reconnect, cursor expiry, or permission
 changes; neither client may silently retry or reveal unauthorized state.
@@ -170,19 +204,42 @@ profile and expected events. The fixture names add no contract IDs.
 | Fixture ID | Required observable trace |
 | --- | --- |
 | game-2d-room-v1 | Empty project → valid and invalid build → import pinned atlas/tile/audio/UI assets → run seeded room generator twice on same pinned build and compare room topology/persistent progression keys → input movement, pickup, room exit and next-room generation, save checkpoint/progression → offscreen capture where required → package/install/load. The fixed fixture records the exact room seed, input frames, expected item/progression count, room identities and generation; unsupported required room streaming or generator behavior blocks that fixture rather than qualifying the full game. Reuse E2E-CODE/ASSET, E2E-RUN-001/004/005, VER-REPLAY, CONTENT and E2E-PROD-001. |
-| game-3d-arena-v1 | Empty project → compile and import prefab/rig/clip/material/collision asset variants → fixed action trace moving through a ramp and triggering a specified animation scene interaction → verify transform owner, contacts, pose and recorded event fan-out → camera sequence and visual comparison → package/install/load and update. Use non-networked base and separately declared networked correction lane; compare the relevant E2E-RUN/PHYS/RENDER/VER oracles, not identical device pixels across profiles. |
-| game-shared-authoring-v1 | One project and two authenticated clients; author a scene, reconcile a source edit, compile candidate, explicit activation, concurrent asset reimport and stale preview/export. Reuse AG/SES/GUI checks and E2E-CODE/ASSET/UI to validate backend-owned state and rendering without GUI gate. |
+| game-3d-arena-v1 | Empty project → compile and import prefab, rig, clips, materials and collision assets → [ramp and two shots](#third-person-validation-loop) → verify transform owner, contacts, pose and event fan-out → camera sequence and visual comparison → package, install, load and update. Start offline. Test network correction separately under the selected E2E-RUN, PHYS, RENDER and VER profiles. |
+| game-shared-authoring-v1 | Author a scene, reconcile source and [pair the build and content](delivery/release-trace.md#m4--build-together) through two authenticated clients. Race a reimport with activation and current preview/export. Check the active tuple and stale refusals headlessly, then add editor parity at M6. |
 
 Navigation, inventory/combat rules and world generation are initially game code; reusable engine navigation, editor authoring and streaming features require explicit requirements and service-specific acceptance when selected. No fixture claims those capabilities by implication. A passing vertical slice demonstrates the declared workload, not a complete shipped game or all genre coverage.
 
 ## Product capabilities surfaced by the traces
 
-The examples intentionally exercise more than a renderer and ECS. Some game-facing capabilities still lack a dedicated contract definition: gameplay save/progression and release migration policy; navigation/pathfinding and AI behavior authoring; procedural world and tile/terrain editing; text/localization/accessibility across player-facing platforms; character controllers, streaming and lifecycle; game-specific networking/session hosting; and game release/update diagnostics. Treat these as requirement questions under the existing engine boundary and reference genres. They are not assumptions that one engine library supplies them. A minimal vertical slice can use game-authored systems and explicit simpler adapters; the long-term feature scope is not narrowed by that sequencing.
+The proposed migration check below covers progression across a supported
+update. The compatibility window and backup policy still need a decision.
+The [scope review](../../PROGRESS/scope-review.md) tracks broader gaps in
+navigation and AI, procedural editing, localization and accessibility,
+character control, hosting and release diagnostics. A game-owned first
+implementation leaves those engine options open.
 
-**Save versus replay.** A player's save is a versioned semantic game-owned document with persistent IDs and declared content references; it is not necessarily a pinned full-runtime checkpoint or a replay log. A release may declare that a save from an earlier supported version is migrated to a new compatible generation, with an explicit migration and backup policy. Exact replay still pins the original build, content and dependencies. Unsupported or missing migration must report an actionable error without destroying the original save.
+The [world streaming proposal](runtime/streaming/README.md) follows 2D
+chunks and 3D cells through travel, eviction and return. Its
+[three fixtures](../research/streaming/fixtures.md) keep gameplay
+admission separate from the view's detail level.
+
+**Save versus replay.** Keep the player's versioned game-owned data,
+persistent IDs and declared content references distinct from exact replay
+inputs and runtime checkpoints. For `D-SAVE-UPDATE` record each profile's
+supported versions, mapping, backup and rollback rules, and any permitted
+loss before qualification. An explicit exclusion cannot qualify an
+update. Unsupported migration must preserve the original save and name
+the next safe action.
 
 | ID | New cross-release integration assertion |
 | --- | --- |
-| E2E-PROD-001 | In each declared reference release profile, create a save in version A, preserve it through install/update to B, load via the declared supported migration and compare expected progression/persistent references; inject a failed migration/interrupted update and verify original save and last-good installation remain recoverable. Missing profile or declared support is incomplete, or explicitly unsupported without claiming compatibility. Reuse CONTENT-011/015/021, QUAL-09 and VER-REPLAY-002 for their distinct semantic oracles; do not compare live handles or silently rewrite exact replay. |
+| E2E-PROD-001 | Pin the supported A→B versions, progression values, persistent references and original save hash for each reference release profile. Update to B and check the migrated game values against the fixture. Separately interrupt the update and fail the migration. In each case recover the original save by hash and the last-good installation under the declared recovery policy. [Roll back and retry B](delivery/release-trace.md#m7-and-m8--update-without-losing-progress) without losing newer progress. A missing policy or untested migration cannot qualify compatibility. |
+
+Keep the evidence separate. [CONTENT-011/015/021](delivery/content-design.md#agent-test-ids)
+cover schema and product handling. [QUAL-09](delivery/qualification-design.md#future-contract-tests)
+checks the installation lifecycle. [VER-REPLAY-002](tooling/verification-design.md#testable-contract-ids)
+checks checkpoint compatibility. None establishes game progression after
+migration. Compare persistent references without relying on live handles
+or rewriting a pinned replay.
 
 For commercial release review, separately define package licensing/notices, signing entitlements and update trust, user-data retention, localization/accessibility expectations, crash-report opt-in and diagnostic symbol retention. These are product requirements/qualification evidence, not a mandate for one storefront or online service.

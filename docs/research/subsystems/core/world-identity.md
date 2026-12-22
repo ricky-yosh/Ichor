@@ -4,6 +4,9 @@
 
 This note maps the engine-wide world model and the identity layers that let code, assets, serialized projects, runtime instances, and tools refer to the same things. It is research and a recommendation for Ricky to decide; it does not select an ECS library or settle representation details.
 
+For object lifetime across unloaded regions, see the
+[streaming comparisons](../../streaming/README.md).
+
 ## Capability map
 
 | Capability | Engine responsibility | Depends on |

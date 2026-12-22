@@ -13,7 +13,11 @@ The engine service remains authoritative. A headless runner is a client of the s
 - capture null-render, offscreen-render, and (where supported) audio summaries without requiring a window;
 - emit machine-readable results, artifacts, and first-divergence diagnostics.
 
-Headless means “no GUI,” not necessarily “no renderer.” A simulation-only run may use a null renderer; visual regression needs the same render path or a declared offscreen path. Renderer, audio mixer, physics solver, and other hot loops stay inside the runtime. Tools request bounded captures and diagnostics rather than issuing per-body or per-draw calls.
+Headless runs need no GUI. Declare a [presentation mode](../presentation/rendering.md#presentation-modes).
+Simulation can run with no renderer or with graph validation alone.
+Visual regression needs a qualified rendering path. The runtime runs
+drawing, mixing and physics locally. Tools request bounded captures and
+diagnostics.
 
 The approved physics boundary is unchanged: Ichor owns world/body handles, units, command timing, query results, errors, capability negotiation, and event semantics; a backend owns hot simulation data and solving. Contact order, resting poses, and tuning may vary within the declared contract. Exact replay requires pinning the backend and version unless a stronger guarantee has been measured.
 
@@ -24,12 +28,21 @@ Every run has a manifest with a schema version, pinned project/content generatio
 The minimum state machine is:
 
 1. **Prepare:** resolve the project, capabilities, backend, and initial snapshot; fail before tick 0 on unmet required capability.
-2. **Drive:** apply commands only at documented synchronization boundaries, inject the frame for tick *n*, advance exactly one fixed tick, and publish state/events for *n*. Every record carries both the target/session revision and simulation tick plus a phase (`before_input`, `after_simulation`, or `after_presentation`); revisions order transactions and ticks order simulation, and neither is interchangeable.
+2. **Drive.** Apply commands only at cataloged safe points. Inject the frame for tick *n*. Publish the tick and its events only on [successful completion](../runtime/step-recovery.md). Record the attempt, target revision, tick, phase and safe point under the versioned [replay rules](#replay-and-determinism-contract).
 3. **Observe:** canonicalize selected state and ordered events, optionally render/capture, and append hashes and metrics.
 4. **Checkpoint:** at requested ticks, persist an engine-owned snapshot plus manifest/content references; backend-native snapshots are separately typed and are not presumed portable.
 5. **Finish:** emit summary, raw per-tick records, replay inputs, captures, errors, and first-divergence details.
 
-Variable wall-clock pacing may be used for interactive preview, but it is not the test clock. A paused run must not silently consume input or advance simulation time. `debug.step` means exactly one fixed simulation tick, consumes that tick's input once, and reports the resulting observation; it is not render-frame stepping. Retrying pause or step with the same scoped idempotency key is idempotent at the control level and never advances more than the requested number of ticks. Any debug override is named, capability-gated, validated by the engine, and recorded as an event in the trace with its target revision, tick, phase, reason, and trace ID. Undo and redo are compensating commands that receive the same treatment; they do not decrement a revision or rewrite replay history.
+Use the [paused input rules](../simulation/input.md#paused-input) for
+single-step tests. Wall time and editor frames cannot drive the test
+clock. The ordinary runner controls only its isolated fixture. A live
+session requires [development controls](session-design.md#pause-and-step).
+Retrying pause, queue or Step with the same scoped key returns the original
+outcome within the retry window. Record the resulting observation.
+
+Any Debug override is named, capability-gated, validated and traced with
+target revision, tick, phase, reason and trace ID. Trace Undo and Redo as
+compensating commands without decrementing a revision or rewriting history.
 
 ## Recommendations
 
@@ -107,7 +120,11 @@ assumptions. If any referenced generation/product has been evicted, restore
 fails before advancing unless the checkpoint embeds the exact product, or an explicitly requested migration produces a new checkpoint/claim (not exact replay). Publishing
 a newer generation does not silently rewrite a checkpoint.
 
-Target-revision cursors and observation cursors are distinct. The former resumes committed state-change transactions; the latter resumes the ordered per-tick state/event observations used by replay and diagnostics. Checkpoint restore creates a new world/observation lineage; for continuation comparison, map persistent identities and checkpoint-relative operation/observation order to the reference run. Do not compare live handle bits, absolute transport sequences or target revisions across independent lineages. Validate monotonicity and command-to-phase correspondence within each lineage. A checkpoint may preserve both watermarks as provenance, not as resumable cursors after restore; a resnapshot reports active watermarks, and a client must not use a target revision as a substitute for an observation tick/sequence.
+The [transaction stream cursor](session-design.md#session-lifecycle-and-state-reads)
+resumes committed changes. It is distinct from the target revision and
+the observation cursor. Replay requires exact ordered observations.
+[Transient preview summaries](session-design.md#control-and-preview-data)
+cannot replace replay evidence. Checkpoint restore creates a new world/observation lineage; for continuation comparison, map persistent identities and checkpoint-relative operation/observation order to the reference run. Do not compare live handle bits, absolute transport sequences or target revisions across independent lineages. Validate monotonicity and command-to-phase correspondence within each lineage. A checkpoint may preserve both watermarks as provenance, not as resumable cursors after restore; a resnapshot reports active watermarks, and a client must not use a target revision as a substitute for an observation tick/sequence.
 
 ## Visual verification
 
@@ -129,19 +146,20 @@ These IDs are intended to become discoverable operations and conformance tests. 
 | ID | Contract and minimum assertion |
 | --- | --- |
 | `VER-RUN-001` | A headless run with a declared project, seed, clock, and capability set returns structured results and never requires a GUI/window. |
-| `VER-RUN-002` | The runner advances exactly one requested fixed tick; no tick advances while paused except one explicit step; input is consumed at the documented tick boundary; each observation identifies target revision, simulation tick, and phase. |
+| `VER-RUN-002` | In an isolated paused run without Debug, [queue one input and retry](agent-debug.md#paused-door-check). Require one append and no change to clock, tick or consumption cursor. On success step exactly one fixed tick, consume the due frame once at its assigned boundary and remain paused. Retrying Step cannot advance or consume again. [Fail before publication](../runtime/step-recovery.md#fail-after-work-starts), recover or stop safely and compare deliveries with a control. Each observation identifies target revision, tick and phase. |
 | `VER-RUN-003` | Missing required capability fails before simulation start with a typed diagnostic naming the requirement and backend. |
+| `VER-RUN-004` | Run the [doorway trial](playable-previews.md#admission-and-isolation) with matched inputs. Check admission, denied access and delayed callbacks. The base blocks passage and only the candidate reaches the pickup. Force save and external effect attempts. During play and after discard, failure or restart, compare the live game to an unperturbed control at matched ticks. Require no escaped input, event, save, outbound write, product publication, project change or shared history entry. |
 | `VER-REPLAY-001` | Recording then replaying the same-build corpus produces per-tick hashes/events or fails at the first divergence with a state/event diff and stable failure classification. |
-| `VER-REPLAY-002` | Replaying from a portable, pinned-runtime, or backend-native checkpoint succeeds only under that class’s compatibility rules; incompatible/missing checkpoints fail before advancing. |
-| `VER-REPLAY-003` | An approved debug override, undo, or redo is present in the trace with revision/tick/phase; `debug.step` advances exactly one fixed tick; the same raw debug request is rejected in a release build. |
+| `VER-REPLAY-002` | Replaying from a portable, pinned-runtime, or backend-native checkpoint succeeds only under that class’s compatibility rules; incompatible/missing checkpoints fail before advancing. Compare [inputs across restore](agent-debug.md#paused-door-check) before and after a successful Step. |
+| `VER-REPLAY-003` | An approved debug override, undo, or redo is present in the trace with revision/tick/phase; a successful `debug.step` advances one fixed tick and a failed attempt delivers no committed input; the same raw debug request is rejected in a release build. |
 | `VER-REPLAY-004` | Cross-platform results are classified as bitwise, tolerance-compatible, or unsupported; no stronger claim is inferred from fixed timestep alone. |
 | `VER-REPLAY-005` | A replay pins content generations and all RNG/external-input streams; missing or mismatched inputs fail rather than falling back to live state. |
 | `VER-OBS-001` | Canonical state uses stable object keys and an explicit numeric policy; event membership and event order are both preserved. |
-| `VER-OBS-002` | A lost/expired observation cursor (separate from the target-revision change cursor) has an explicit resnapshot path and cannot silently produce stale state. |
-| `VER-VIS-001` | A capture records tick/frame, camera, viewport, color space, asset/shader generations, temporal-history policy, and comparison policy. |
+| `VER-OBS-002` | A lost/expired observation cursor (separate from the transaction cursor) has an explicit resnapshot path and cannot silently produce stale state. |
+| `VER-VIS-001` | A capture records tick/frame, camera, viewport, color space, asset/shader generations, temporal-history policy and comparison policy. For [preset trials](../presentation/presets/inspection.md) bind requested and effective settings, target recipe when applicable and active plan revision. A requested but inactive Final cannot count as a Final capture. |
 | `VER-VIS-002` | A visual mismatch identifies first differing frame and diff artifact; baseline replacement requires a manifest/reason update. |
 | `VER-VIS-003` | Exact, thresholded, and semantic/region comparisons are distinct result classes and do not collapse into one pass/fail score. |
-| `VER-ART-001` | A result bundle contains manifest, command/replay log, per-tick JSONL/CSV, summary, errors, hashes, and capture references. |
+| `VER-ART-001` | A result bundle contains the manifest, command/replay log, per-tick JSONL/CSV, summary, errors and hashes. Record capture references for capture profiles. An explicitly excluded capture is `not_applicable`. A missing required capture leaves the claim `incomplete`. |
 | `VER-ART-002` | A result can be reproduced from retained or content-addressably retrievable exact inputs verified against recorded hashes and declared source/backend/build revisions; delete a required input and assert incomplete/failure, never substitution or success. |
 
 ## Evidence and tradeoffs
@@ -172,7 +190,15 @@ Blood gates include reflection/type metadata, generated schemas, stable serializ
 
 The planned [Tear scene-edit pilot](tear-scene-edits.md) generates authoring sequences against the real headless backend. Its replay token reproduces test actions. Engine replay owns simulation inputs and ticks.
 
-Start with a small corpus: scripted input, one fixed-step physics fixture, one checkpoint/restore case, one debug-override rejection case, and one offscreen image. Run each in same-process and fresh-process modes, then add a second target only when the runtime can reproduce the manifest. Use the physics [fixture specifications](../../research/physics/evaluation/fixtures.md) and [benchmark reporting protocol](../../research/physics/evaluation/benchmark.md) for backend-neutral cases. Publish raw artifacts and gaps; do not select a backend or claim cross-platform determinism from a single passing scene.
+Stage the corpus by [milestone](../../../PROGRESS/milestones.md#dependency-dag).
+Exercise [direct Debug rejection](session-design.md#release-rejection) at
+M3 and repeat on the packaged backend at M7. At M5 run scripted input, a
+[fixed-step physics case](../../research/physics/evaluation/fixtures.md)
+and checkpoint restore headlessly in the same and a fresh process.
+Add the offscreen image at M6 for capture profiles. Retain authorized
+[evidence](../../../PROGRESS/evidence.md#evidence-record) and report gaps
+under the [benchmark protocol](../../research/physics/evaluation/benchmark.md).
+One target cannot establish cross-platform determinism.
 
 Expand that corpus with timestamp-boundary and late-input cases; duplicate-
 timestamp ordering; pause/step, time-scale, and bounded catch-up/drop cases;

@@ -46,6 +46,7 @@ it does not scrape the viewport or treat a screenshot as authoritative state.
 | Rendering state | Render service and immutable snapshot lease | Submit view/camera parameters through declared operations; consume frames and diagnostics. |
 | Capture/export | Backend job and artifact service | Request, cancel, poll/subscribe, and show pinned provenance, stale status, and artifact retrieval. |
 | Selection, camera, scroll, filter, focus, docking, windows | Local frontend view/profile reducer | Persist per principal/client profile; never advance an engine revision. |
+| [Workspace graphics preset](../presentation/presets/inspection.md#workspace-selection) | Backend preference for this person and workspace | Show the same saved selection as the CLI, separately from the active view and any one-run request. |
 | Draft edits and optimistic indicators | Local frontend projection | Keep visibly separate from committed values; submit only through typed mutation. |
 
 Closing a native window is a local layout action, not `session.close` and not
@@ -84,7 +85,7 @@ as a side effect of repaint. This is the concrete integration point for
 
 ## Local and remote frontend transports
 
-Transport is an adapter behind the same JSON-RPC-shaped service contract. The
+Transport is an adapter behind the same [JSON-RPC service](session-design.md#control-and-preview-data). The
 first implementation may use an embedded call boundary, a local subprocess
 stdio channel, or a local socket; selection is a Blood/platform question, not
 a semantic fork. Remote access is optional, not a first-target requirement. It adds authenticated encrypted transport, authorization, explicit exposure policy, latency, reconnect, and artifact-transfer constraints, but must not
@@ -139,8 +140,9 @@ Capture controls are a typed operation form, not a camera screenshot shortcut.
 The UI displays the selected target, revision, content/asset generations,
 camera and viewport, render mode, frame/tick sequence, and temporal-history
 requirements before submit. `capture.start` (illustrative) returns a job ID and
-pinned input manifest. Progress is coalescible; terminal success, failure,
-cancellation, artifact reference, hash, media type, and provenance are not.
+pinned input manifest. Apply each job fact. [Combine only progress repaints](canvas-events.md#coalescing-concurrency-and-disconnect).
+Preserve terminal success, failure, cancellation, artifact reference, hash,
+media type and provenance.
 
 The frontend must distinguish:
 
@@ -229,7 +231,7 @@ Use the editor's focus and session fixtures here. The
 
 | ID | Proposed cross-layer assertion | Reuses |
 | --- | --- | --- |
-| `E2E-UI-001` | Local frontend opens a named session, receives the typed session descriptor and discovers authorized operations, renders an authorized native viewport, and shows project/session identity. No hidden fallback target or second authority appears. | `SES-DISC-001`, `SES-READ-003`, `RENDER-HEADLESS-001`, `RENDER-SNAP-001/002`, `RENDER-LIFETIME-001`, `GUI-UX-001` |
+| `E2E-UI-001` | Local frontend opens a named session, receives the typed session descriptor and discovers authorized operations, renders an authorized native viewport, and shows project/session identity. No hidden fallback target or second authority appears. For source projects repeat the [M6 reopen and catalog checks](../runtime/code-workflow.md#residual-end-to-end-contracts) against the CLI. | `SES-DISC-001`, `SES-READ-003`, `RENDER-HEADLESS-001`, `RENDER-SNAP-001/002`, `RENDER-LIFETIME-001`, `GUI-UX-001` |
 | `E2E-UI-002` | On an explicitly qualified remote profile, authenticate and negotiate scope, lose a reply during a typed edit, reconnect with old and new credentials/authorization epochs, and verify secure denial or exact outcome reconciliation without duplicated mutation or wrong local fallback. | `SES-CONFLICT-005`, `SES-RETRY-006`, `SES-REDACT-022`, `GUI-EVENT-014` |
 | `E2E-UI-003` | A viewport frame and capture job retain pinned revision/content/camera/history provenance while another client edits; UI labels historical/stale output and never substitutes current bytes or state. Check [comparison frame compatibility](canvas-contract-map.md#character-comparison-fixture) on the same presentation path. | `RENDER-SNAP-002`, `RENDER-CAPTURE-001`, `SES-PREVIEW-020`, `VER-VIS-001` |
 | `E2E-UI-004` | Two native surface leases for independent views of the same backend world; detach one to a second window, resize/recreate after monitor loss while a frame is in flight, quiesce old surface/resources and keep the other rendering. No invalid resource use, hidden world change, or lost view identity. | `GUI-LAYOUT-003/008`, `RENDER-LIFETIME-001` |

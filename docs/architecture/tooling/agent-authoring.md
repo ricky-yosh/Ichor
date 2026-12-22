@@ -40,7 +40,8 @@ families for the concerns already owned by session, ECS, content, or export.
 | `author.entity.create` / `author.entity.duplicate` / `author.entity.delete` | Add, copy, or remove one authored object, with explicit parent/placement policy. | `project` |
 | `author.entity.move` / `author.entity.rename` | Change hierarchy or display metadata while preserving persistent identity. | `project` |
 | `author.component.add` / `author.component.remove` / `author.component.set` | Structural or field edits validated against the registered descriptor. | `project` or explicitly named `world` |
-| `author.asset.reference` / `author.asset.replace` | Set or replace an `AssetId` reference, optionally requiring a pinned content generation. | `project` |
+| `author.asset.reference` / `author.asset.replace` | Set or replace a reference to a compatible product in the observed generation. | `project` |
+| `author.source.select` | Choose an exact editable source revision for a typed event binding. | `project` |
 | `author.batch.plan` / `author.batch.apply` | Resolve selectors, validate a complete batch, and apply the resulting command list atomically. | Named target |
 
 `author.*` is a convenience namespace for authoring; it must not bypass
@@ -74,13 +75,11 @@ silently edit files outside the service's project target.
 }
 ```
 
-For a state-dependent `session` or `world` target, `expected_observation` is
-the complete session-owned precondition, not just a tick: it includes world
-incarnation/epoch, observation sequence, simulation tick, scheduler safe-point
-ID, and phase. An illustrative fragment is
-`{"epoch":"w9","sequence":88,"tick":120,"safe_point":"after_simulation","phase":"maintenance"}`;
-the service rejects an incomplete or stale observation at the applicable
-barrier.
+For a state-dependent live `session` or `world` target, supply the
+[complete observation](session-design.md#mutations-and-retries). The
+[paused door edit](session-design.md#moving-a-paused-door) uses a live
+handle and a maintenance safe point. Reject an incomplete or stale
+observation even if the tick has stayed the same.
 
 Selectors are resolved in this order: explicit `(scene_id, object_id,
 placement_id)`, an explicit asset ID, then a user-facing path/name selector.
@@ -93,12 +92,31 @@ Component values are typed descriptor values, not arbitrary JSON blobs. The
 descriptor supplies required fields, ranges, enum values, relationship rules,
 and migration/version information. Unknown optional source fields follow the
 content serialization policy; unknown required fields fail before mutation.
+## Source choices and product references
+
 Asset commands carry `asset_id`; a source path may be accepted only as an
 explicit lookup selector and is normalized to the stable ID during planning.
-Asset reference edits consume already-published products and change only the named project document. They cannot import or publish a generation, which is a separate job/adoption operation with independently reported outcome. When a command depends on an imported product, the command records the
-observed `ContentGeneration` and fails explicitly if it is unavailable or stale for the declared current-input policy, using content's generation/publication policy.
+Product references (`AG-EDIT-004`) consume already published products in
+the observed `ContentGeneration`. Refuse unavailable or stale inputs under
+the declared freshness policy. Never import or publish implicitly.
+
+**Proposed source edit.** [E2E-ASSET-003](../delivery/asset-workflow.md#editable-game-music)
+owns the M4 check. For [a new ending](song-and-level.md), validate
+the immutable source, revision, dependencies, rights and typed event map
+against one prospective project snapshot. If both changes belong to that
+target, version the work and select it together. Resolve a runtime product
+only through a separate [cook and publication](../delivery/content-design.md#invalidation-cooking-and-hot-reload).
+Never use a trial product as a published reference. If the targets differ,
+show the separate saves, publish first and replan the product reference
+at the new revision. Require fresh review of the changed proposal.
 
 ## Plan, validate, and commit
+
+[Point & Tell](point-and-tell.md#correction-across-clients) can supply a
+corrected reference before planning. Bind its task version to the delegated
+plan and digest. Recheck the current grant and binding on every new write,
+including direct calls and resubmitted lists. To play before apply, request an isolated
+[playable preview](playable-previews.md). Planning alone never starts play.
 
 `author.batch.plan` is a side-effect-free operation. It snapshots the named
 target, resolves all selectors and temporary IDs, checks schema, hierarchy,
@@ -181,7 +199,7 @@ the required observation precondition. The service may expose field-level
 merge only when the operation schema declares deterministic merge semantics;
 an agent must not infer that disjoint JSON paths are mergeable.
 
-Undo and redo are the session compensating-transaction operations
+Undo and redo, including [explicit reversal of an agent edit](session-design.md#reversing-an-agent-edit), use the session operations
 `edit.undo`/`edit.redo`. Authoring records enough semantic inverse information
 for created/deleted objects, hierarchy, components, asset references, and
 incoming/outgoing references, but does not redefine the conflict rules.
@@ -201,8 +219,9 @@ EXPORT IDs remain the canonical owners of shared behavior.
 | `AG-EDIT-001` | `author.batch.plan` resolves every selector and `temp_id` to a canonical semantic command and digest without changing state, reserving an ID, or publishing content; missing/ambiguous selectors fail with no side effect. |
 | `AG-EDIT-002` | A batch with temporary references, a new parent and child, and component edits resolves dependencies deterministically, preserves the declared order of dependent writes and maps all temporary IDs on success. On injected failure no generated IDs are exposed as committed; reuse session atomicity/persistence `SES-ATOMIC-019`. |
 | `AG-EDIT-003` | Scene/entity/component convenience commands and equivalent canonical edit.apply payloads produce equivalent semantic outcomes through CLI and JSON-RPC in isolated copies of a fixture; compare symbolic-to-committed mappings, not raw allocated ID equality. Reuse ECS-ID-001–003 and ECS-COMP-001–002 for identity/storage. |
-| `AG-EDIT-004` | An asset-reference authoring command changes only the project reference and consumes an already-published compatible generation; a missing/stale product is reported without launching an implicit import or modifying content/session state. Reuse CONTENT-001–005 and CONTENT-009–018 for content behavior. |
+| `AG-EDIT-004` | A [product-reference](#source-choices-and-product-references) authoring command changes only the project reference and consumes an already-published compatible generation; a missing/stale product is reported without launching an implicit import or modifying content/session state. Reuse CONTENT-001–005 and CONTENT-009–018 for content behavior. |
 | `AG-EDIT-005` | An apply using a plan made at an older revision or content generation is rejected with an explicit stale/conflict diagnostic and does not partially apply; a caller can replan from a fresh snapshot. (Target revision, idempotency, and live observation rules remain SES-CONFLICT-005, SES-RETRY-006, and SES-OBS-017.) |
+| `AG-EDIT-006` | Compare CLI and JSON-RPC on two placements and same-tick events. [Race correction against a delegated write](point-and-tell.md#floor-to-railing) in both orders at unchanged base revision. Preserve the instruction and new binding. Correction alone makes no project edit. Reject stale tokens, lists, stripped grants and ambiguous, deleted or unauthorized references without retargeting or hidden context. Recover an earlier commit once. Test trial acceptance separately under SES-PREVIEW-024. |
 
 ## Evidence and caveats
 
