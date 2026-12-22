@@ -33,7 +33,16 @@ The minimum state machine is:
 4. **Checkpoint:** at requested ticks, persist an engine-owned snapshot plus manifest/content references; backend-native snapshots are separately typed and are not presumed portable.
 5. **Finish:** emit summary, raw per-tick records, replay inputs, captures, errors, and first-divergence details.
 
-Variable wall-clock pacing may be used for interactive preview, but it is not the test clock. A paused run must not silently consume input or advance simulation time. `debug.step` means exactly one fixed simulation tick, consumes that tick's input once, and reports the resulting observation; it is not render-frame stepping. Retrying pause or step with the same scoped idempotency key is idempotent at the control level and never advances more than the requested number of ticks. Any debug override is named, capability-gated, validated by the engine, and recorded as an event in the trace with its target revision, tick, phase, reason, and trace ID. Undo and redo are compensating commands that receive the same treatment; they do not decrement a revision or rewrite replay history.
+Use the [paused input rules](../simulation/input.md#paused-input) for
+single-step tests. Wall time and editor frames cannot drive the test
+clock. The ordinary runner controls only its isolated fixture. A live
+session requires [development controls](session-design.md#pause-and-step).
+Retrying pause, queue or Step with the same scoped key returns the original
+outcome within the retry window. Record the resulting observation.
+
+Any Debug override is named, capability-gated, validated and traced with
+target revision, tick, phase, reason and trace ID. Trace Undo and Redo as
+compensating commands without decrementing a revision or rewriting history.
 
 ## Recommendations
 
@@ -137,7 +146,7 @@ These IDs are intended to become discoverable operations and conformance tests. 
 | ID | Contract and minimum assertion |
 | --- | --- |
 | `VER-RUN-001` | A headless run with a declared project, seed, clock, and capability set returns structured results and never requires a GUI/window. |
-| `VER-RUN-002` | The runner advances exactly one requested fixed tick; no tick advances while paused except one explicit step; input is consumed at the documented tick boundary; each observation identifies target revision, simulation tick, and phase. |
+| `VER-RUN-002` | In an isolated paused run without Debug, [queue one input and retry](agent-debug.md#paused-door-check). Require one append and no change to clock, tick or consumption cursor. Step exactly one fixed tick, consume the due frame once at its assigned boundary and remain paused. Retrying Step cannot advance or consume again. Each observation identifies target revision, tick and phase. |
 | `VER-RUN-003` | Missing required capability fails before simulation start with a typed diagnostic naming the requirement and backend. |
 | `VER-RUN-004` | Run the [doorway trial](playable-previews.md) with matched inputs. The base blocks passage and only the candidate reaches the pickup. Force save and external effect attempts. During play and after discard, failure or restart, compare the live game to an unperturbed control at matched ticks. Require no escaped input, event, save, outbound write, product publication, project change or shared history entry. |
 | `VER-REPLAY-001` | Recording then replaying the same-build corpus produces per-tick hashes/events or fails at the first divergence with a state/event diff and stable failure classification. |

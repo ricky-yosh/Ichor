@@ -66,8 +66,8 @@ stream.
   "projection": {"id": "world.inspect/v3", "authorization": "az-14",
                  "authorization_epoch": "auth-22"},
   "delivery":{"loss_policy":"retain","mode":"exact","coalescing_key":null},
-  "changes": [{"object_id": "live:w4:e17:g2", "path": "transform.angle",
-               "kind": "set", "value": 90}]
+  "changes": [{"object_id": "live:w4:e17:g2", "path": "transform.position",
+               "kind": "set", "value": [8,0,0]}]
 }
 ```
 
@@ -418,13 +418,17 @@ same authorized summary and do not expose redacted details.
 
 ### Accepted CLI edit observed by GUI
 
-The GUI receives `state.changed` for `tx-203` at revision 42. It applies the
-change once, reconciles a pending intent only when its transaction or
-idempotency binding matches, updates the inspector, adds one history entry,
-and uses the [edit comparison rule](#showing-an-accepted-edit). A duplicate notification does nothing. A different
-client's edit at revision 43 updates the projection and history; it does not
-reconcile an unrelated `gui-88` intent or replay the first pulse as an
-authoritative value.
+For the [paused door](session-design.md#moving-a-paused-door), the editor
+receives `state.changed` for `tx-203` at world revision 42. Update the
+inspector and show X = 8 on the next compatible world frame at tick 90.
+Extract the edited pose without blending back to the previous position
+or waiting for Step. Record one live Activity entry and leave project
+history untouched. Follow controls [emphasis](#showing-an-accepted-edit).
+
+Ignore duplicate notifications. Only a matching
+transaction or idempotency binding can settle a pending intent. Another
+client's edit at revision 43 cannot settle an unrelated GUI request or
+replay the first pulse as an authoritative value.
 
 ### Lost response then conflict
 

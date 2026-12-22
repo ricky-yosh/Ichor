@@ -82,8 +82,11 @@ For [Debug](../../../PROGRESS/matrix.md#cap-debug--development-debug-cli-and-dia
 and [local diagnostics](../../../PROGRESS/matrix.md#cap-support--local-app-diagnostics-and-support-reports),
 stage these proposed fixtures separately. All are unverified.
 
-- M3 compares ordinary and privileged [live control](session-design.md#debug-cli-boundary)
-  under `SES-DEBUG-015` and tests [disposable setup](agent-debug.md#disposable-test-setup)
+- M3 runs the [paused door check](agent-debug.md#paused-door-check)
+  headlessly under `SES-DEBUG-015`. Compare ordinary and privileged controls.
+  Check world scope, observation and retries with `SES-SCOPE-008`,
+  `SES-OBS-017`, `SES-CATALOG-013` and `SES-RETRY-006` using tick and
+  consumption counters. Test [disposable setup](agent-debug.md#disposable-test-setup)
   on the development backend. Check [direct rejection](session-design.md#release-rejection)
   separately on a production-configured backend. For the CLI part of
   [SUPPORT-001/002](copy-diagnostics.md#acceptance),
@@ -91,12 +94,16 @@ stage these proposed fixtures separately. All are unverified.
   `conflict.stale_revision` across locales and restart. Deny a second scope.
 - M4 adds the [failed import](copy-diagnostics.md#failed-import).
 - M5 exercises [VER-RUN-002](verification-design.md#testable-contract-ids)
-  through the regular CLI without Debug. Advance the isolated fixture by
-  one tick and require exactly one assigned input frame to be consumed.
+  through the regular CLI without Debug. Repeat the queue, retry and Step
+  assertions in isolation. Separately repeat the development case with
+  actual gameplay and physics counters. Neither may run during the door edit.
 - M6 checks GUI preview, cancel and clipboard parity on a real host.
   In the separate development run for [E2E-RUN-006](../simulation/integration-workflow.md#missing-end-to-end-checks),
   repeat `SES-DEBUG-015` with the editor observing the session.
-  Compare authorized clock and pause state under `SES-CONVERGE-012`.
+  Before Step compare the [visible door](canvas-events.md#accepted-cli-edit-observed-by-gui),
+  inspector, CLI value, clock and pause state under `SES-CONVERGE-012`.
+  Repeat with Follow off. Check the new snapshot at the same tick under
+  [RENDER-SNAP-002](../presentation/rendering-design.md#testable-contracts).
   Opening a panel must leave the ordinary client's capabilities unchanged.
 - M7 checks [release closure](../delivery/distribution.md#release-closure).
   For the packaged app and backend, register repeat runs of the M3 owners

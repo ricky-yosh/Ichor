@@ -24,7 +24,7 @@ trace, or compatibility statement should cite the ID it exercises.
 
 | ID | Contract and acceptance test |
 | --- | --- |
-| `EXE-TIME-001` | A session exposes monotonic wall time, simulation time, and frame time as distinct values. A paused session advances neither simulation time nor fixed ticks except by explicit bounded step requests; a test can inject virtual time without sleeping. |
+| `EXE-TIME-001` | Expose monotonic wall time, simulation time and frame time separately. While paused, frames and maintenance leave the simulation clock and tick fixed. One live Step advances one fixed tick and returns paused. Tests can inject virtual time and request bounded runs without sleeping. |
 | `EXE-TIME-002` | Fixed simulation consumes an accumulator in `dt` quanta. The runtime has a configured maximum catch-up count and reports whether it caught up, dropped work, or slowed simulation; it never loops without a bound. |
 | `EXE-SCHED-001` | Systems register into named schedules and public semantic sets. A graph dump includes stable system/set IDs, phase, access, dependencies, and the reason for every edge. |
 | `EXE-SCHED-002` | Declared read/write conflicts cannot overlap. An undeclared conflicting access is a diagnostic or a rejected registration, never an accepted basis for correctness. Unconstrained order is reported as unspecified, not inferred from registration order. |
@@ -69,7 +69,15 @@ transforms before its fixed tick and publishes simulated poses/events after it;
 rendering interpolates published snapshots. Backend callbacks are translated into
 queued events rather than running arbitrary game code on backend worker threads.
 
-Pause stops simulation advancement while permitting explicitly marked UI/tool work at a maintenance barrier. Authoritative tool writes advance the named target revision and observation sequence even when the simulation tick is unchanged; accepted commands are traced at that safe point, not retroactively inserted into a tick. Time scale affects simulation time, not monotonic measurement. The overload
+During [live pause](../../decisions-made/engine-control.md#pausing-a-live-world),
+run authorized tool work at maintenance barriers. A world edit advances
+the world revision and observation sequence at the same tick. Trace it
+at that safe point. Extract a fresh [presentation snapshot](../presentation/rendering-design.md#testable-contracts)
+of the edited pose without advancing gameplay or physics. A live Step
+requests one fixed tick. The scheduler's separate bounded test batches
+do not change that command's scope.
+
+Time scale affects simulation time, not monotonic measurement. The overload
 policy (catch up, drop, or slow down) is configuration and appears in the trace;
 it is not hidden in a platform loop.
 

@@ -173,8 +173,8 @@ names a target and either at.revision for an authored/session edit snapshot or a
 ```json
 {"jsonrpc":"2.0","id":3,"method":"state.inspect","params":{
   "target":{"kind":"world","id":"w4"},
-  "at":{"revision":42,"observation":{"epoch":"obs-e4","session_incarnation":"sess-9","world_incarnation":"w4",
-  "sequence":184,"tick":90,"phase":"after_simulation","safe_point_id":"sp-7"}},
+  "at":{"revision":41,"observation":{"epoch":"e4","session_incarnation":"sess-9","world_incarnation":"w4",
+  "sequence":990,"tick":90,"phase":"maintenance","safe_point_id":"sp-7"}},
   "objects":["live:w4:e17:g2","live:w4:e18:g4"],
   "paths":["transform.position","health"],
   "projection":["values","field_revisions"], "limit":100,
@@ -203,13 +203,16 @@ An abbreviated successful response is structurally unambiguous:
 
 ```json
 {"jsonrpc":"2.0","id":3,"result":{
-  "target":{"kind":"world","id":"w4"}, "revision":42,
-  "observation":{"epoch":"obs-e4","session_incarnation":"sess-9","world_incarnation":"w4",
-    "sequence":184,"tick":90,"phase":"after_simulation","safe_point_id":"sp-7"},
+  "target":{"kind":"world","id":"w4"}, "revision":41,
+  "observation":{"epoch":"e4","session_incarnation":"sess-9","world_incarnation":"w4",
+    "sequence":990,"tick":90,"phase":"maintenance","safe_point_id":"sp-7"},
   "catalog_digest":"sha256:…", "projection":["values","field_revisions"],
   "content_generation":"cg-41","items":[{"object_id":"live:w4:e17:g2","fields":{"transform.position":{"state":"value","value":[2,0,0],"field_revision":3},"health":{"state":"unknown","reason":"not_applicable"}}},{"object_id":"live:w4:e18:g4","fields":{"transform.position":{"state":"value","value":[1,0,0],"field_revision":5},"health":{"state":"value","value":100,"field_revision":2}}}],
   "next":null}}
 ```
+
+The [paused door edit](session-design.md#moving-a-paused-door) uses this
+revision and observation. A retained read cannot authorize a stale write.
 
 Paths are explicit field IDs or schema paths; wildcard expansion is opt-in and
 bounded. `projection:["values"]` omits diagnostics, while

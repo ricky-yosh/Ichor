@@ -18,4 +18,6 @@ Follow world data from simulation to a visible frame. The editor and the game ca
 
 [Rendering, shader portability and reconstruction deep dive](rendering-design.md)
 
-**Integration question.** A paused world may still need an animated editor and a responsive game menu. Decide which clock advances each presentation layer.
+The editor stays responsive during [live pause](../../decisions-made/engine-control.md#pausing-a-live-world).
+Check the [door at the unchanged tick](../tooling/canvas-events.md#accepted-cli-edit-observed-by-gui).
+Clock choices for game menus and other presentation layers remain open.

@@ -17,7 +17,23 @@ and [history permissions](../architecture/tooling/session-design.md#concurrent-e
 Review [Follow’s initial setting and panel reveal policy](../architecture/decision-queue.md)
 separately from [who may grant reversal rights and how long inverses last](../open-questions/tooling/shared-session.md).
 
-**Runtime boundary.** Expose developer operations such as inspecting a scene, editing an object, pausing, and stepping. Keep per-frame physics, drawing, and audio inside the runtime. This lets tools control an engine running without a GUI while preserving direct calls in timing-sensitive code.
+## Pausing a live world
+
+**Agreed 22 December 2026.** Pause freezes simulation time and the tick.
+The editor stays responsive. People can inspect the world and make
+authorized live edits. Moving a door must be visible without stepping
+physics or gameplay, consuming input or changing the saved level.
+
+Queueing input only appends it for a future tick. Step advances one fixed
+tick, consumes the input due for that tick once and leaves the world paused.
+See the [control boundary](../architecture/tooling/session-design.md#pause-and-step)
+and [paused door check](../architecture/tooling/agent-debug.md#paused-door-check).
+
+## Runtime boundary
+
+Expose developer operations such as inspecting a scene, editing an object,
+pausing and stepping. Keep per-frame physics, drawing and audio inside
+the runtime. Tools can control a headless engine through the same service.
 
 [JSON-RPC 2.0](https://www.jsonrpc.org/specification) specifies messages.
 Transport and framing stay open. The [delivery boundary](../architecture/tooling/session-design.md#control-and-preview-data)

@@ -74,13 +74,11 @@ silently edit files outside the service's project target.
 }
 ```
 
-For a state-dependent `session` or `world` target, `expected_observation` is
-the complete session-owned precondition, not just a tick: it includes world
-incarnation/epoch, observation sequence, simulation tick, scheduler safe-point
-ID, and phase. An illustrative fragment is
-`{"epoch":"w9","sequence":88,"tick":120,"safe_point":"after_simulation","phase":"maintenance"}`;
-the service rejects an incomplete or stale observation at the applicable
-barrier.
+For a state-dependent live `session` or `world` target, supply the
+[complete observation](session-design.md#mutations-and-retries). The
+[paused door edit](session-design.md#moving-a-paused-door) uses a live
+handle and a maintenance safe point. Reject an incomplete or stale
+observation even if the tick has stayed the same.
 
 Selectors are resolved in this order: explicit `(scene_id, object_id,
 placement_id)`, an explicit asset ID, then a user-facing path/name selector.
