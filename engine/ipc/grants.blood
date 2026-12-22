@@ -1,0 +1,184 @@
+namespace ichor.ipc
+
+pub extern service SocketMode {
+    fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod";
+}
+
+// ICH1, server PID, socket inode, public session ID, grant inode,
+// 32 bytes of OS entropy.
+// The writer and rights exist only in server memory, never in a request.
+priv const GRANT_SIZE: u64 = 72
+
+priv struct Grant {
+    name: str,
+    access: ichor.rpc.Access,
+    bytes: std.bytes.Bytes,
+    inode: u64,
+}
+
+pub linear struct Server {
+    pub session: str,
+    pub pid: u32,
+    priv dir: str,
+    priv root: std.os.DirFd,
+    priv listener: std.os.Fd,
+    priv socket: u64,
+    priv grants: Vec<Grant>,
+}
+
+priv fn local_peer(fd: std.os.Fd) -> std.os.UnixPeer needs { std.os.Libc } fails { std.os.Errno } {
+    let peer = std.os.unix_peer(fd)?
+    if std.os.current_euid() != .Some(peer.uid()) { fail std.os.Errno { code: std.os.EACCES } }
+    peer
+}
+
+// Darwin getpeereid supplies only the UID/GID. Ask the connected socket
+// for LOCAL_PEERPID at SOL_LOCAL (<sys/un.h>) before sending a capability.
+priv fn check_server(fd: std.os.Fd, expected: u32) needs { std.os.Libc } fails { std.os.Errno } {
+    let peer = local_peer(fd)?
+    let pid = if std.os.macos() { std.os.get_option(fd, 0, 2)? } else { peer.pid() ?? 0 }
+    if pid <= 0 || pid.to_u32() != expected { fail std.os.Errno { code: std.os.EACCES } }
+}
+
+priv fn check_private(stat: std.sys.CStat, mode: u16) fails { std.os.Errno } {
+    if std.os.current_euid() != .Some(std.sys.stat_uid(stat)) || std.sys.stat_mode(stat) != mode {
+        fail std.os.Errno { code: std.os.EACCES }
+    }
+}
+
+priv fn open_private(dir: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    let root = std.os.DirFd.open_dir_nofollow(dir)?
+    errdefer root.close_quiet()
+    check_private(root.borrow().fstat()?, 0o40700)?
+    root
+}
+
+priv fn socket_stat(root: std.os.DirFd) -> std.sys.CStat needs { std.os.Libc } fails { std.os.Errno } {
+    let stat = root.fstatat("rpc.sock", std.os.AT_SYMLINK_NOFOLLOW)?
+    check_private(stat, 0o140600)?
+    stat
+}
+
+priv fn read_grant(root: std.os.DirFd, name: str) -> std.bytes.Bytes needs { std.os.Libc } fails { std.os.Errno } {
+    let flags = std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_NONBLOCK
+    let fd = root.open_at_bytes(name, flags, 0)?
+    defer close(move fd)
+    let stat = fd.fstat()?
+    check_private(stat, 0o100600)?
+    if std.sys.stat_nlink(stat) != 1 || std.sys.stat_size(stat) != GRANT_SIZE.to_i64() {
+        fail std.os.Errno { code: std.os.EACCES }
+    }
+    let bytes = std.bytes.Bytes.zeroed(GRANT_SIZE)
+    errdefer bytes.zeroize()
+    let content = bytes.slice_mut(0, GRANT_SIZE)
+    if fd.read(mut content)? != GRANT_SIZE || !bytes.view_of()[0..4].eq(b"ICH1") ||
+        std.bytes.load_u64_be(bytes, 32) != std.sys.stat_ino(stat) {
+        fail std.os.Errno { code: std.os.EACCES }
+    }
+    bytes
+}
+
+priv fn authenticate(server: Server, candidate: [u8]) -> u64 fails { std.os.Errno } {
+    for i in 0..server.grants.len() {
+        if std.crypto.ct_eq(candidate, server.grants[i].bytes) { return i }
+    }
+    fail std.os.Errno { code: std.os.EACCES }
+}
+
+priv fn grant_name(writer: str) -> str fails { std.os.Errno } {
+    if writer.is_empty() || writer.len() > 48 { fail std.os.Errno { code: std.os.EINVAL } }
+    for i in 0..writer.len() {
+        let b = writer.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' { fail std.os.Errno { code: std.os.EINVAL } }
+    }
+    "$writer.grant"
+}
+
+priv fn issue(root: std.os.DirFd, access: ichor.rpc.Access, header: [u8]) -> Grant
+    needs { std.os.Libc, std.sys.Random } fails { std.os.Errno } {
+    let name = grant_name(access.writer)?
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.o_nofollow()
+    let fd = root.open_at_bytes(name, flags, 0o600)?
+    errdefer { root.unlink_at(name, 0) ?? () }
+    defer close(move fd)
+    let stat = fd.fstat()?
+    check_private(stat, 0o100600)?
+    let bytes = std.bytes.Bytes.with_capacity(GRANT_SIZE)
+    errdefer bytes.zeroize()
+    bytes.push_bytes(header)
+    bytes.push_u64_be(std.sys.stat_ino(stat))
+    let secret = std.sys.Random.bytes(32)?
+    defer secret.zeroize()
+    bytes.push_bytes(secret)
+    std.os.write_all(fd, bytes)?
+    Grant { name, access: access.clone(), bytes, inode: std.sys.stat_ino(stat) }
+}
+
+// Teardown is relative to the original directory descriptor. Preserve files
+// replaced by another process and never recursively remove unknown entries.
+priv fn remove_owned(root: std.os.DirFd, name: str, inode: u64) needs { std.os.Libc } {
+    let .Ok(stat) = try root.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) else { return }
+    if std.sys.stat_ino(stat) == inode { root.unlink_at(name, 0) ?? () }
+}
+
+priv fn clear_grants(root: std.os.DirFd, mut grants: Vec<Grant>) needs { std.os.Libc } {
+    for grant in mut grants {
+        remove_owned(root, grant.name, grant.inode)
+        grant.bytes.zeroize()
+    }
+}
+
+priv fn start(dir: str, accesses: Vec<ichor.rpc.Access>) -> Server
+    needs { std.os.Libc, std.sys.Random, SocketMode } fails { std.os.Errno } {
+    if dir.is_empty() || dir.ends_with("/") || dir.contains("\0") || accesses.is_empty() {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    let path = "$dir/rpc.sock"
+    let session = std.sys.Random.bytes(16)?
+    let pid = std.os.current_pid()
+    std.os.mkdir(dir, 0o700)?
+    errdefer { std.os.rmdir(dir) ?? () }
+    let root = open_private(dir)?
+    errdefer root.close_quiet()
+    let listener = std.os.unix_listen(path, 32)?
+    errdefer close(move listener)
+    errdefer { root.unlink_at("rpc.sock", 0) ?? () }
+    provide { std.mem.Arena } {
+        let c_path = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL } }
+        let _ = SocketMode.chmod(c_path, 0o600)?
+    }
+    let socket = std.sys.stat_ino(socket_stat(root)?)
+    let header = std.bytes.Bytes.new()
+    header.push_str("ICH1")
+    header.push_u32_be(pid)
+    header.push_u64_be(socket)
+    header.push_bytes(session)
+    let grants: Vec<Grant> = []
+    errdefer clear_grants(root, mut grants)
+    for access in accesses { grants.push(issue(root, access, header)?) }
+    Server { session: std.text.to_hex(session), pid, dir: dir.clone(), root, listener, socket, grants }
+}
+
+/// Supply a fresh directory inside a trusted parent. Never reuse a stale
+/// endpoint. A process with unrestricted filesystem access as the owning UID
+/// can use any grant. Restrict filesystem views for mutually untrusted clients.
+pub fn listen(dir: str, grants: Vec<ichor.rpc.Access>) -> Server
+    needs { std.os.Libc, std.sys.Random, SocketMode } fails { std.sys.IoError } {
+    start(dir, grants) catch { std.os.Errno { code } => fail std.sys.io_of(code, "ipc") }
+}
+
+pub fn stop(move server: Server) needs { std.os.Libc } {
+    match server {
+        Server { dir, root, listener, socket, grants, .. } => {
+            close(move listener)
+            clear_grants(root, mut grants)
+            remove_owned(root, "rpc.sock", socket)
+            if (try root.borrow().fstat()) is .Ok(original) && (try std.os.lstat(dir)) is .Ok(current) {
+                if std.sys.stat_dev(current) == std.sys.stat_dev(original) && std.sys.stat_ino(current) == std.sys.stat_ino(original) {
+                    std.os.rmdir(dir) ?? ()
+                }
+            }
+            root.close_quiet()
+        }
+    }
+}

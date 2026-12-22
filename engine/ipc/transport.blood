@@ -1,0 +1,150 @@
+namespace ichor.ipc
+
+// One request and reply per connection. A fixed-size capability precedes the
+// request. Each frame is a big-endian u32 byte count followed by UTF-8 JSON.
+priv const REQUEST_LIMIT: u64 = 1_048_576
+priv const REPLY_LIMIT: u64 = 16_777_216
+priv const SERVER_NS: u64 = 5_000_000_000
+priv const CLIENT_NS: u64 = 30_000_000_000
+
+pub struct Incoming {
+    pub access: ichor.rpc.Access,
+    pub line: str,
+}
+
+pub fn close(move fd: std.os.Fd) needs { std.os.Libc } {
+    std.os.close_quiet(move fd)
+}
+
+// Nonblocking sockets and one monotonic deadline for the whole operation.
+// A peer trickling bytes cannot extend the deadline.
+priv fn ready(fd: std.os.Fd, events: i16, deadline: u64) needs { std.os.Libc } fails { std.os.Errno } {
+    loop {
+        let ms = std.os.remaining_ms(deadline, std.perf.now_ns())
+        if ms == 0 { fail std.os.Errno { code: std.os.ETIMEDOUT } }
+        let batch = std.os.poll_batch_fd(fd.borrow(), events)
+        let n = std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1), ms) catch {
+            std.os.Errno { code } if code == std.os.EINTR => continue,
+            _ => ?
+        }
+        if n > 0 { return }
+    }
+}
+
+priv fn transmit(fd: std.os.Fd, bytes: [u8], deadline: u64) needs { std.os.Libc } fails { std.os.Errno } {
+    let at: u64 = 0
+    while at < bytes.len {
+        ready(fd, std.os.POLLOUT, deadline)?
+        let n = std.os.send(fd, bytes[at..bytes.len]) catch {
+            std.os.Errno { code } if code == std.os.EAGAIN => continue,
+            _ => ?
+        }
+        if n == 0 { fail std.os.Errno { code: std.os.EPIPE } }
+        at += n
+    }
+}
+
+priv fn receive(fd: std.os.Fd, count: u64, deadline: u64) -> std.bytes.Bytes needs { std.os.Libc } fails { std.os.Errno } {
+    let bytes = std.bytes.Bytes.zeroed(count)
+    errdefer bytes.zeroize()
+    let at: u64 = 0
+    while at < count {
+        ready(fd, std.os.POLLIN, deadline)?
+        let chunk = bytes.slice_mut(at, count)
+        let n = std.os.recv(fd, mut chunk) catch {
+            std.os.Errno { code } if code == std.os.EAGAIN => continue,
+            _ => ?
+        }
+        if n == 0 { fail std.os.Errno { code: std.os.EPIPE } }
+        at += n
+    }
+    bytes
+}
+
+priv fn write_frame(fd: std.os.Fd, line: str, limit: u64, deadline: u64) needs { std.os.Libc } fails { std.os.Errno } {
+    if line.is_empty() || line.len() > limit { fail std.os.Errno { code: std.os.EINVAL } }
+    let header = std.bytes.Bytes.new()
+    header.push_u32_be(line.len().to_u32())
+    transmit(fd, header, deadline)?
+    transmit(fd, line, deadline)?
+}
+
+priv fn read_frame(fd: std.os.Fd, limit: u64, deadline: u64) -> str needs { std.os.Libc } fails { std.os.Errno } {
+    let header = receive(fd, 4, deadline)?
+    let size = std.bytes.load_u32_be(header, 0).to_u64()
+    if size == 0 || size > limit { fail std.os.Errno { code: std.os.EINVAL } }
+    let bytes = receive(fd, size, deadline)?
+    bytes.to_str() catch { std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL } }
+}
+
+/// The endpoint is a private grant file. Only the file name goes on argv.
+pub fn call(endpoint: str, line: str) -> str needs { std.os.Libc } fails { std.sys.IoError } {
+    try {
+        let dir = std.path.parent(endpoint) ?? ""
+        let name = std.path.file_name(endpoint) ?? ""
+        if !name.ends_with(".grant") || endpoint.ends_with("/") || dir.is_empty() {
+            fail std.os.Errno { code: std.os.EINVAL }
+        }
+        let root = open_private(dir)?
+        defer root.close_quiet()
+        let grant = read_grant(root, name)?
+        defer grant.zeroize()
+        let socket = socket_stat(root)?
+        if std.bytes.load_u64_be(grant, 8) != std.sys.stat_ino(socket) {
+            fail std.os.Errno { code: std.os.EACCES }
+        }
+        let fd = std.os.unix_connect_nonblocking("$dir/rpc.sock")?
+        defer close(move fd)
+        check_server(fd, std.bytes.load_u32_be(grant, 4))?
+        let deadline = std.perf.now_ns() + CLIENT_NS
+        transmit(fd, grant, deadline)?
+        write_frame(fd, line, REQUEST_LIMIT, deadline)?
+        read_frame(fd, REPLY_LIMIT, deadline)?
+    } catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, "ipc")
+    }
+}
+
+pub fn accept(server: Server) -> std.os.Fd needs { std.os.Libc } fails { std.sys.IoError } {
+    loop {
+        // On Darwin a client closing before accept can leave an invalid
+        // queued connection. The listener itself is still usable.
+        let fd = std.os.unix_accept(server.listener) catch {
+            std.os.Errno { code } if std.os.macos() && code == std.os.EINVAL => continue,
+            std.os.Errno { code } => fail std.sys.io_of(code, "ipc")
+        }
+        return fd
+    }
+}
+
+/// Do not dispatch on any failure, including an incomplete authenticated frame.
+/// Unlinking a grant denies calls checked after removal. Calls admitted before
+/// that check remain in flight and may still commit.
+pub fn read(server: Server, fd: std.os.Fd) -> Incoming needs { std.os.Libc } fails { std.sys.IoError } {
+    try {
+        let _ = local_peer(fd)?
+        std.os.set_nonblocking(fd)?
+        let deadline = std.perf.now_ns() + SERVER_NS
+        let candidate = receive(fd, GRANT_SIZE, deadline)?
+        defer candidate.zeroize()
+        let grant = server.grants[authenticate(server, candidate)?]
+        let line = read_frame(fd, REQUEST_LIMIT, deadline)?
+        // A stalled writer can lose its grant between identification and dispatch.
+        check_private(server.root.borrow().fstat()?, 0o40700)?
+        let active = read_grant(server.root, grant.name)?
+        defer active.zeroize()
+        if !std.crypto.ct_eq(candidate, active) { fail std.os.Errno { code: std.os.EACCES } }
+        Incoming { access: grant.access.clone(), line }
+    } catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, "ipc")
+    }
+}
+
+pub fn send(fd: std.os.Fd, line: str) needs { std.os.Libc } fails { std.sys.IoError } {
+    try {
+        std.os.set_nonblocking(fd)?
+        write_frame(fd, line, REPLY_LIMIT, std.perf.now_ns() + SERVER_NS)?
+    } catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, "ipc")
+    }
+}
