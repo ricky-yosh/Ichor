@@ -24,9 +24,11 @@ at y=0. Require the correct surface, open exit and blocked route.
 
 Use [this byte ledger](pressure.md) for the main run. Separately let north finish
 before east is ready, in the same barrier as the redirect, or after east.
-Retry east with the original operation ID. Deliver an old failure and
-a duplicate success. Trace all callbacks, actors and effects, including
-any created and removed inside one tick.
+Lose the east reply and retry with the same scoped key and payload.
+Require one intent and sequence. In a separate run submit a deliberate
+new trip with the same method and a fresh key. Require a new sequence.
+Deliver an old failure and a duplicate success. Trace all callbacks,
+actors and effects, including any created and removed inside one tick.
 
 Time out a still-pending east request at tick 34. Withhold each
 gameplay requirement beyond that deadline, occupy the landing or

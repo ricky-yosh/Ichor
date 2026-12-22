@@ -3,12 +3,13 @@
 [Target](README.md) · [Execution barriers](../execution-design.md) · [Redirect test](../../../research/streaming/teleport.md)
 
 **Proposed protocol.** Keep the current safe area pinned. Separate one
-traveller's intent from shared I/O. On acceptance assign a monotonically
-increasing sequence per world incarnation, authority, traveller and
-travel channel. All clients moving that traveller share the channel.
-Tie the intent to the operation ID, destination, cell lifetimes,
-catalog generation and persistent change revisions. A retry of the same
-operation returns its existing outcome.
+traveller's intent from shared I/O. First resolve the [scoped retry
+key](../../tooling/session-design.md#mutations-and-retries). A retry
+can join pending work or recover its result. Assign a new sequence only
+when accepting a new intent. Increase it per world incarnation, authority,
+traveller and travel channel. All clients moving that traveller share
+the channel. Bind the destination, cell lifetimes, catalog generation and
+persistent change revisions to the intent.
 
 ## Prepare privately
 
@@ -46,7 +47,7 @@ writer at a barrier and changes the authority generation. Reject both
 kinds of stale callback, even for the same destination. Recover only
 committed state under the [declared save policy](persistence.md).
 A previous volatile session cannot resume a trip by retrying its old
-operation ID. Follow [session retry rules](../../tooling/session-design.md#mutations-and-retries).
+key. Follow [session retry rules](../../tooling/session-design.md#mutations-and-retries).
 
 Record accepted intents, committed ticks, holds and failures for
 [replay](../../simulation/integration-workflow.md). Replay those decisions,

@@ -27,7 +27,8 @@ GPU data with its source frame.
 
 Keep desired, pending, active and last rejected requests distinct.
 An authorized agent can preview a diff, apply with expected plan and
-content revisions and retry by operation ID. Use [session rules](../../tooling/session-design.md#mutations-and-retries)
+content revisions and retry with the original scoped key and payload.
+Use [session rules](../../tooling/session-design.md#mutations-and-retries)
 for conflicts and [resnapshot](../../tooling/session-design.md#events-and-convergence)
 on gaps. Keep private drafts and focus intact.
 

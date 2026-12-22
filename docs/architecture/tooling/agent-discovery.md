@@ -278,6 +278,9 @@ drafts and rejected attempts.
 
 ### Scoped history fixture
 
+Also compare the [other read and recovery channels](client-authority.md#when-the-occurrence-itself-is-private)
+under the same permissions. A history-only result covers just this lookup.
+
 Run CLI and RPC from equivalent scoped start cursors with one row per page
 and identical permissions that hide global revisions.
 In both runs expose two X writes by authorized actors, with an authorized

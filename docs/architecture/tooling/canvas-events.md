@@ -257,6 +257,9 @@ must not replay them merely because a panel reopened.
 
 ## Redaction and unauthorized changes
 
+Only apply this behavior to a caller [allowed to know a change occurred](client-authority.md#when-the-occurrence-itself-is-private).
+Otherwise omit the activity item, counts and notification altogether.
+
 The event's projection authorization and redaction metadata are mandatory for
 panel consumption. A redacted change may expose object identity only if the
 caller is authorized to know that identity; otherwise the panel receives an

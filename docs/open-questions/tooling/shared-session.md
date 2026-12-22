@@ -6,8 +6,10 @@ at [P0.3](../../architecture/decision-queue.md). Use two CLI clients at M3
 before repeating with the editor at M6.
 
 - Read a light, change it from the other client, submit the stale edit,
-  then lose an acknowledgement and reconnect. Which revision granularity,
-  retention window and retry binding meet the [session checks](../../architecture/tooling/session-design.md#testable-contract-ids)?
+  then lose an acknowledgement and reconnect. Start with the [client
+  and recovery defaults](../../architecture/tooling/client-authority.md).
+  Measure conflicts and retention before narrowing revision checks or
+  extending the retry window.
 - [Inspect and reverse an agent edit](../../architecture/tooling/session-design.md#concurrent-edits-undo-and-redo).
   Who can grant that authority, how long do inverses survive, and what
   happens when the author disconnects?

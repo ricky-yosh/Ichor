@@ -156,6 +156,12 @@ In a separate development session, try to teleport a player through a
 locked door. This bypass needs an override. The earlier door edit uses
 ordinary world write authority. Commands and wire shapes are illustrative.
 
+Check the effect as well as the method. In the same fixture allow editing
+the door and forbid ordinary writes to the controlled player's position.
+Try the prohibited move through a component edit, a batch and direct RPC.
+Require refusal with unchanged state and no pending effect. An ordinary
+edit must still work afterwards.
+
 ```console
 $ ichor debug session attach --json --session play-17
 {"kind":"debug_result","status":"attached","session":"play-17"}
@@ -251,7 +257,7 @@ these IDs test only the CLI-specific boundary and diagnostics follow-up:
 
 | ID | Minimum assertion |
 | --- | --- |
-| `AG-DEBUG-001` | Compare each CLI with its authorized view of one catalog. Only authorized Debug can arm the [disposable fixture](#disposable-test-setup). Inspect the release package and registration for absence of Debug tooling, handlers and fault hooks. Rule out ordinary command fallback and run the [direct request test](session-design.md#release-rejection) on the packaged backend. |
+| `AG-DEBUG-001` | Reject [equivalent forbidden edits](#development-override-example) without effects. Compare each CLI with its authorized view of one catalog. Only authorized Debug can arm the [disposable fixture](#disposable-test-setup). Inspect the release package and registration for absence of Debug tooling, handlers and fault hooks. Rule out ordinary command fallback and run the [direct request test](session-design.md#release-rejection) on the packaged backend. |
 | `AG-DIAG-001` | A machine-readable development diagnostic identifies its operation, status/error, session/build/content provenance and artifact references. Requesting a bounded diagnostic returns a follow-up handle or an explicit unavailable/incomplete result. |
 | `AG-DIAG-002` | Development instrumentation is opt-in and bounded by the requested tick/time/category/size limits. Its response labels instrumentation and perturbation and preserves authorized redaction and raw-artifact retrieval metadata. |
 

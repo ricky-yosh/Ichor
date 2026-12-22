@@ -176,6 +176,10 @@ rewinding revisions.
 
 ### Mutations and retries
 
+Use the [writer and retry rules](client-authority.md#writers-and-retries)
+for delegated and direct calls. Recheck the observed operation semantics
+on new writes. Bind the retry key to that version and canonical input.
+
 `edit.apply` takes a target, command, `expected_revision` (or an explicitly
 declared unconditional policy), and client-supplied `idempotency_key`. For a
 `world`/live-session target, a caller provides an
@@ -185,9 +189,12 @@ state-dependent live edits unless the operation explicitly declares an
 unconditional policy; the command is accepted only at a safe point where that
 observation still matches. Target revision orders transactions, while this
 precondition prevents a preview from silently editing over simulation changes
-that occurred after it.
-On
-success it returns the transaction ID, resulting revision, changed object/field
+that occurred after it. After repeated conflicts stop and offer a fresh
+inspection, a private trial or an authorized development pause. Consider
+specific conditional operations at a barrier only if ordinary writes
+cannot make progress under measured latency.
+
+On success it returns the transaction ID, resulting revision, changed object/field
 versions, and events or an event cursor. A key is scoped to the authenticated
 principal, client-instance/key epoch, and target; volatile targets additionally bind the session incarnation, while persisted project targets bind a stable project identity and durable outcome policy independent of process/session incarnation. The key is bound to the operation and canonical payload hash. Repeating the same key with
 the same binding returns
@@ -252,6 +259,10 @@ starts with the original door.
 
 ### Events and convergence
 
+These delivery rules require permission to observe transaction occurrence.
+Use [restricted projections](client-authority.md#when-the-occurrence-itself-is-private)
+when even that fact must stay private.
+
 Every committed transaction emits one ordered `state.changed` record containing
 stream generation/sequence, target, target revision, transaction ID, origin
 client, operation ID, and typed change data (or a redacted summary when the
@@ -274,6 +285,7 @@ the same API without starting a GUI.
 The [read-only authoring audit](agent-discovery.md#committed-edit-lookup)
 uses retained committed transactions within their existing retention window.
 A transaction reference conveys no permission to undo or inspect hidden changes.
+Here “client” means the [authenticated logical writer](client-authority.md#writers-and-retries).
 
 ### Recommended semantics
 
@@ -416,22 +428,22 @@ protocol tests, not a promise that the current repository already passes them.
 | `SES-EVENT-004` | Two accepted transactions produce strictly increasing target revisions and ordered stream sequences; duplicate delivery does not duplicate applied state, and tick/phase metadata does not substitute for revision. |
 | `SES-CONFLICT-005` | Submit two strict writes to the same field at revision N. Exactly one commits at N+1. Require `conflict.stale_revision` and current revision for the other. Check the changed paths for a fully authorized caller with retained history. Repeat with a restricted projection and verify no hidden path or value leaks. |
 | `SES-OBS-017` | A world edit carrying an old observation sequence/tick/phase is rejected at the scheduler barrier after simulation changes, even when the target revision is unchanged; a matching observation commits once. |
-| `SES-RETRY-006` | Lose the reply after commit and retry with the [original binding](#mutations-and-retries). Expect the same transaction and one effect. After backend restart, recover a retained persisted project outcome by stable project identity even after event cursor expiry. A retry against the previous volatile session returns `session.restarted` without execution. Join or reject in-flight duplicates, reject changed payloads, and return `outcome.unknown` for expired or unavailable keys without executing. |
+| `SES-RETRY-006` | Lose the reply after commit and [resume the writer](client-authority.md#writers-and-retries). Retry with the [original binding](#mutations-and-retries). Require one effect and return the same transaction only to an authorized caller. After backend restart, recover a retained persisted project outcome by stable project identity even after event cursor expiry. A retry against the previous volatile session returns `session.restarted` without execution. Join or reject in-flight duplicates, reject changed payloads, and return `outcome.unknown` for expired or unavailable keys without executing. |
 | `SES-RESUME-007` | A reconnecting client resumes from a retained cursor; an expired cursor receives `cursor.expired` and must snapshot before resubscribing. |
 | `SES-SCOPE-008` | A project request cannot implicitly edit a session or world. [Move the paused door](#moving-a-paused-door) and require an unchanged project revision, level digest and project history. Reopen the saved level in a fresh world and require the original position. Promotion requires a separate explicit, validated operation. Every session reports and pins its catalog/content revision. |
-| `SES-UNDO-009` | Undo the caller's last eligible edit and separately [select an agent edit](#reversing-an-agent-edit) with explicit authority. Require the prior value, one new attributed revision/event and untouched unrelated edits. Race two authorized reversals of one edit and require one effect. Deny a read-only or partially permitted reversal. Reject an expired inverse or changed dependency (`conflict.undo` for an intervening write) without effects. |
+| `SES-UNDO-009` | [Resume a writer and undo](client-authority.md#writers-and-retries) the caller's last eligible edit and separately [select an agent edit](#reversing-an-agent-edit) with explicit authority. Require the prior value, one new attributed revision/event and untouched unrelated edits. Race two authorized reversals of one edit and require one effect. Deny a read-only or partially permitted reversal. Reject an expired inverse or changed dependency (`conflict.undo` for an intervening write) without effects. |
 | `SES-UNDO-REF-018` | Undo of delete/create/rename with changed object generation or incoming/outgoing reference graph returns `conflict.undo` and never redirects a reference to a recreated object. |
 | `SES-REDO-010` | After each SES-UNDO-009 success, Redo by the client who undid the edit restores the committed value with one new revision and event. Retry the same request without repeating effects. Revoked authority, conflicting writes or a fresh edit clearing that client's chain prevent Redo. Check both clients' history and unchanged state on rejection. |
 | `SES-DEBUG-011` | Run the [release rejection fixture](#release-rejection). A named development intervention succeeds with a trace only under its capability. The equivalent raw request in production fails without changing state or arming a later effect. |
 | `SES-CONVERGE-012` | GUI and CLI observing the same authorized projection converge to its latest revision after accepted edits, conflict recovery, reconnect and redacted events. Mark unreadable changes invalidated or unknown. For the [paused door](agent-debug.md#paused-door-check), require the inspector and live viewport to show the new world position at the same tick before Step. |
-| `SES-CATALOG-013` | Generated OpenRPC, CLI help and client types match the exported catalog. Verify the [world form of edit.apply](#moving-a-paused-door) is discoverable for authorized callers and validates against the schema. Reject a missing live observation or project-only authority. CI detects an incompatible schema change without a version bump. |
+| `SES-CATALOG-013` | Generated OpenRPC, CLI help and client types match the exported catalog. Verify the [world form of edit.apply](#moving-a-paused-door) is discoverable for authorized callers and validates against the schema. Reject a missing live observation or project-only authority. CI detects an incompatible schema change without a version bump. [Change extension units](client-authority.md#writers-and-retries) and distinguish a new stale write from receipt recovery. |
 | `SES-CHECKPOINT-014` | An observation snapshot cannot be mistaken for a restore checkpoint; restoring a compatible checkpoint emits a new event/revision and rejects mismatched content/build/schema references. |
 | `SES-DEBUG-015` | With development authority run the [paused door check](agent-debug.md#paused-door-check). At a barrier pause, queue and retry. Require one pending input, unchanged clock, tick and consumption cursor through inspection and the world edit. Step consumes the due input once, advances exactly one fixed tick, reports the reached phase and leaves the world paused even on retry. Repeat each privileged live control with ordinary authority and valid preconditions on an idle target. Require `capability.denied` with unchanged pause state, clock, tick, input queue, cursor and revision. Keep isolated runner steps available without Debug. |
 | `SES-VERIFY-016` | Discovery exposes a versioned verification catalog with contract IDs, artifact schemas, capabilities, and the pinned engine/content revisions. |
 | `SES-ATOMIC-019` | Inject validation, derived-product preparation, and precommit event-publication failures in one target; no state, revision, published products or event changes are observable. For persisted targets inject process loss at each persistence boundary; recover either entirely old state/outcome or entirely committed state, revision, event and durable outcome; retry of the latter cannot duplicate. |
 | `SES-PREVIEW-020` | Change the project revision or content generation after preview and before export; a historical pinned export may proceed only with stale provenance labels, while a current-input export rejects with `stale_preview` and never silently refreshes or emits a mixed-generation artifact. |
 | `SES-CURSOR-021` | A mutation result contains stream generation and sequence. Stall one preview subscriber while a fast peer receives edit, undo and redo. Require identical ordered transaction IDs and audit results even across [summarized previews](../../research/engine-protocol/delivery.md). Resume from the retained cursor, inject duplicate deliveries and verify each subsequent transaction affects the projection once. Cursor expiry follows SES-RESUME-007. Restoring a checkpoint requires a new observation epoch and cursor. |
-| `SES-REDACT-022` | A client lacking field permission receives a projection-tagged redaction, invalidates and resnapshots its authorized view, and never fabricates convergence from the redacted event. |
+| `SES-REDACT-022` | For a visible transaction with hidden fields, check projection-tagged redaction, invalidation and authorized resnapshot without false convergence. For [hidden occurrences](client-authority.md#when-the-occurrence-itself-is-private), compare all available channels with and without the hidden change, including after revocation. |
 | `SES-PREVIEW-023` | At M3 run the [headless workspace case](../presentation/presets/inspection.md#workspace-selection). Check stale rejection, restart and isolation from other profiles, project history and shipping settings. At M6 run the [editor and CLI round trip](../presentation/presets/inspection.md#workspace-restart-and-one-off-final). A one-off Final must leave the saved Fast Preview revision intact on success, refusal and cancellation. |
 | `SES-PREVIEW-024` | [Accept or discard a played edit](playable-previews.md#finish-the-trial). Discard and late completion leave no project write. Reject changed candidate bytes, stale base or generation, a [superseded binding](point-and-tell.md#floor-to-railing) and revoked authority without a write. On a fresh accept lose the reply and retry. Require one attributed transaction, revision and undoable diff matching the reviewed edit, with no trial state. Race accept against discard and require one terminal outcome. |
 

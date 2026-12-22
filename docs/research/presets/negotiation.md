@@ -27,8 +27,9 @@ view's exact Final cap or deny the second view access to the subject.
 Reject the conflict or exclude the denied subject before ranking.
 Check the original plan, clock and permission-filtered histories.
 
-Retry the same operation ID after losing a reply. Require one publication.
-Send stale expected revisions and a conflicting retry. Reject both.
+Retry with the same scoped key and payload after losing a reply. Require
+one publication. Change the payload under that key and require rejection.
+Submit a new request with stale expected revisions. Require a conflict.
 Drop a notification and recover by snapshot. Keep the other view,
 game save, edit history and editor focus unchanged by view-only edits.
 A synthetic capability table can test decisions only.
