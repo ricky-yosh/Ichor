@@ -26,4 +26,5 @@ A pure sprite view marks strand solvers, screen-space skin diffusion
 and 3D fog volumes inapplicable. A 3D portrait rendered into that view
 receives a separate [3D plan](matrix.md). Account for both views.
 
+[Switch and cache faults](../../../research/presets/tile-switch.md) ·
 [Next · Resolve applicable fields](resolution.md)

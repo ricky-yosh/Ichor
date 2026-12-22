@@ -25,6 +25,11 @@ dimension and tested audience. The safe choice must arrive within
 to get ≥9/10 warnings and both quiet trials right in each condition.
 Keep the full one-second window within one refresh. Never pool scores.
 
+Delay first display to tick 93 while leaving the flood at 150. At 60 Hz
+the lost 50 ms must fail even with a correct recorded tick-90 event.
+Measure wall time to the actionable deadline as well as displayed
+duration. Delaying both images cannot restore an expired input window.
+
 ## Hidden from the player
 
 The protected target is **the flood warning at the pad centre**, including
@@ -49,5 +54,12 @@ Repeat denial only on 110–129. Erase history on 110. Restore only
 130–149 with no restarted clock. Score this branch for leakage and
 continuity separately from the full-window player task. Inject a leaked
 frame and a dropped eligible frame. Require both controls to fail.
+
+Queue a tick-109 contribution and hold it at the last cancellable
+boundary through revocation. Require its removal for P and continuity
+for Q. Include deferred draws, sound and haptics. Try shared speakers
+as well as isolated listeners. Record any already submitted output and
+its actual drain time. A residual tell in the protected interval fails
+the configuration even if the queue cannot be recalled.
 
 [Next · Change the active plan](switches.md)

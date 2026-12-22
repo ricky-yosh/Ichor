@@ -129,7 +129,7 @@ signatures.
 | --- | --- | --- |
 | RENDER-SNAP-001 | Snapshot isolation | A frame observes one immutable snapshot revision; simulation mutation after extraction cannot alter it. |
 | RENDER-SNAP-002 | Extraction provenance and asset pinning | A snapshot records source world/session revision, simulation tick, interpolation endpoints/factor and discontinuity policy, and resolved asset content generations; generation leases remain held through the fence and later reloads cannot alter that snapshot's resolved content. |
-| RENDER-GRAPH-001 | Graph validity | Cycles, undeclared reads/writes, incompatible formats and missing producers fail before GPU submission with pass and resource names. Test a [replacement pass](#replacing-one-pass) for each claimed substitution. |
+| RENDER-GRAPH-001 | Graph validity | Cycles, undeclared reads/writes, incompatible formats and missing producers fail before GPU submission with pass and resource names. Test [post and scene pass replacements](#replacing-one-pass), including same-format semantic mismatches for each claimed interface. |
 | RENDER-GRAPH-002 | Lifetime and capture | Compiled graph reports pass order, resource classes/ownership, lifetimes, barriers/transfers/resolves, transient allocation, and per-pass timings when available. Resources and generation leases remain valid through the submission completion fence. |
 | RENDER-LIFETIME-001 | Quiescence and device loss | Renderer shutdown reaches a safe point after in-flight fences signal or are safely cancelled; device loss invalidates handles/history, emits a diagnostic, and permits rebuild without use-after-free. |
 | RENDER-SHADER-001 | Qualified variants | Every submitted shader identifies source/artifact/toolchain versions, target capability requirements, bindings, and reflection; unsupported variants fail diagnostically. |
@@ -150,8 +150,17 @@ resource bindings, capture and [gameplay trace](../../../PROGRESS/presets.md)
 against the fixture's declared expectations. A dependency on private
 handles from the old pass fails the substitution.
 
-Repeat with an incompatible output format. Require rejection naming the
-pass and resource before submission. A [null graph](rendering.md#presentation-modes)
+Then change a scene pass alone. In [native 2D](../../research/presets/tile-switch.md)
+swap the sprite compositor and preserve masks, blend order, anchors and
+the Y tie. In [3D](../../research/geometry/street.md) swap the shadow
+pass. Keep the off-camera caster and the receiver's expected coverage.
+One substitution proves only that interface on that adapter.
+
+Repeat with an incompatible output format and with a matching format
+but conflicting semantics. Try straight versus premultiplied alpha and
+opposite depth directions. Require rejection naming the pass and resource
+before submission. Feed incorrectly labelled data too. The rendered
+edge or occlusion comparison must catch it. A [null graph](rendering.md#presentation-modes)
 can check the wiring. Only a rendered comparison can establish the visual
 result. Qualify [adapter portability](../delivery/qualification-design.md#future-contract-tests)
 separately.

@@ -23,7 +23,9 @@ fixture registration, profile or device result is implied.
 - [ ] `GAP-RENDER-VISIBILITY` — [street](../docs/research/geometry/street.md)
   and [native 2D controls](../docs/research/geometry/variants.md) with
   exhaustive submission, off-camera contributors and moving occluders.
-  Reuse `GAP-RENDER-2D` and `GAP-RENDER-CAM`.
+  Include the [seam fault](../docs/research/presets/tile-switch.md) and
+  [pass replacements](../docs/architecture/presentation/rendering-design.md#replacing-one-pass)
+  under `CAP-RENDER-GRAPH-001`. Reuse `GAP-RENDER-2D` and `GAP-RENDER-CAM`.
 - [ ] `GAP-RENDER-LOD` — [ridge and plane](../docs/research/geometry/ridge.md)
   with instancing, thresholds and impostors. Exercise independent
   character transitions under `GAP-RENDER-3D` and `GAP-RENDER-HAIR-MOTION`.

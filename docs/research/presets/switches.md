@@ -12,6 +12,9 @@ can match the unchanged recipe.
 
 ## Exercise the boundary
 
+- **Native 2D.** Run [the tile seam and warning](tile-switch.md)
+  through all six directions, including a delayed rebuild, superseded
+  upload and refusal.
 - **Uploads.** Start the [eight-texture batch](../surfaces/combined-checks.md)
   at 96. Switch with prepared products at 108. Separately request a
   rebuild at 100 and hold a transfer through 120. Observe the actual

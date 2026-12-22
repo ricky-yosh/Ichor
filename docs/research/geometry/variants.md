@@ -14,7 +14,8 @@ results separate from the timing of the unmodified routes.
   square at the origin with 8 units of padding. At x=−48 move two more
   from y=±16 through zero at 300 to ∓16 at 599. Break Y ties by ID.
   Compare with exhaustive drawing. Fail lost clips, layers, blending,
-  shadows, changed order or pivot drift over 1 px.
+  shadows, changed order or pivot drift over 1 px. Repeat at the
+  [tier boundary with a neighbour missing](../presets/tile-switch.md).
 - **Character in the shop.** Add a rigged `walker` with the existing
   [hair handoff](../../architecture/presentation/character-shading/hair.md).
   Hold the street eye. Move the root from (−4.8, 0, 6) to (−3.4, 0, 13)

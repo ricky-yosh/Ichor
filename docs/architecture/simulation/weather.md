@@ -44,6 +44,11 @@ the protected view or target until resolved. For [networked games](networking.md
 filter protected state at the authority before replication. Keep privileged
 inspection separate. Cosmetic degradation cannot bypass these decisions.
 
+Recheck pending output against its audience and observation at the
+last cancellable boundary. Drop stale contributions. For shared output
+use only cues permitted for everyone receiving it or isolate the output.
+Account for irreversible device queues in the [concealment test](../../research/presets/warnings.md#hidden-from-the-player).
+
 ## Native 2D
 
 Use world XY masks, tile blockers and authored draw layers. Scroll haze
