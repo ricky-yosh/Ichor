@@ -1,5 +1,11 @@
 # Agent guidance
 
+## Blood
+
+For Blood work, start with the [toolchain setup](docs/research/blood-setup.md)
+and read the installed skill at `~/.blood/default/share/skill/SKILL.md`.
+Use `blood guide` for offline help.
+
 ## Model-based testing
 
 [Anomaly Tear](https://github.com/anomalyco/tear) is the intended model-based

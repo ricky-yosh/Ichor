@@ -1,6 +1,12 @@
 # Blood evidence experiments and implementation gates
 
-**Deferred until a real Blood specification/toolchain is available.** These refine the existing [B-01–B-08 probes](blood.md), not eight new contract families. No language feature, ABI, extension, compiler command, memory model or target support is presumed. Register a real compiler/runtime version, source and build artifact, target/device, flags, prerequisites, expected outcomes and reproducible commands before running; retain raw diagnostics, logs and artifacts. Passing one experiment qualifies only its pinned profile, not another device, language version or production engine.
+The [Linux setup check](blood-setup.md) demonstrates a working compiler
+on one host. ABI, ownership, module and platform support still need
+the [B-01–B-08 probes](blood.md). Register the compiler/runtime
+version, source and build artifact, target/device,
+flags, prerequisites, expected outcomes and reproducible commands before
+running a probe. Retain raw diagnostics, logs and artifacts. A result
+applies only to its pinned profile.
 
 | Gate | Proposed minimal experiment and observable success | Decisions unlocked / fallback if unavailable |
 | --- | --- | --- |
