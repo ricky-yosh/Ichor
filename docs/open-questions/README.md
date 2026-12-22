@@ -10,6 +10,7 @@ first scene and target, and specify the evidence required. The two
 | --- | --- |
 | Engine architecture | [Capabilities and boundaries](scope/engine-responsibilities.md) |
 | Agent and GUI collaboration | [Editing one running session](tooling/shared-session.md) |
+| Creator workflow design | [Targeting, play isolation and composition tools](../research/creator-workflows.md) for the [approved workflows](../../PROGRESS/creator-workflows.md) |
 | Reference validation | [Prototype scene](scope/first-game.md) · [Target device](scope/target-device.md) |
 | Running a game | [Frame timing](runtime/frame-timing.md) · [Game and engine responsibilities](runtime/game-boundary.md) |
 | Building a game | [Blood platform access](tooling/platform-access.md) · [Loading assets](tooling/assets.md) |

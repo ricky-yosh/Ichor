@@ -25,6 +25,13 @@ Dependency edges are specified in gates.json (probe and approval gates are exter
 
 ## Cross-stage checks
 
+- **Approved creator workflows.** Use the [acceptance checklist](creator-workflows.md)
+  for [Point & Tell](creator-workflows.md#point--tell) from M3 reference checks
+  to M6 interaction, [playable previews](creator-workflows.md#playable-previews)
+  from M5 isolated play to M6 user control, and [music composition](creator-workflows.md#music-authoring)
+  from M4 source edits to M5 playback, M6 listening and M7 package closure.
+  [M7 authoring targets](creator-workflows.md#evidence-gates) need their own
+  interruption and recovery checks. Keep exclusions visible at M8.
 - **Source and simulation.** [E2E-CODE-001/002](../docs/architecture/runtime/code-workflow.md#residual-end-to-end-contracts)
   start headlessly at M4. Check game code invocation at M5 and repeat
   source and catalog checks in the editor at M6. [E2E-RUN-002/004](../docs/architecture/simulation/integration-workflow.md#missing-end-to-end-checks)

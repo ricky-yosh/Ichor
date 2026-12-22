@@ -2,8 +2,9 @@
 
 **Status: review input, not an implementation plan.** This document audits the
 asset path against the [205-check historical baseline](../end-to-end-audit.md).
-The [current inventory](../../../PROGRESS/matrix.md) includes both
-end-to-end asset checks. It preserves the semantic owners in
+The [current inventory](../../../PROGRESS/matrix.md) includes the two
+general asset checks and [editable game music](#editable-game-music).
+It preserves the semantic owners in
 [`content-design.md`](content-design.md), [`distribution.md`](distribution.md),
 or the contract-audit fixture rules.
 
@@ -28,8 +29,9 @@ that the current source snapshot is exportable.
 
 ## Coverage audit
 
-The table describes the original owner checks. The [two added assertions](#added-end-to-end-assertions)
-below address the handoffs. Wider [custody and variant choices](../../../PROGRESS/scope-review.md#control-persistence-and-extension-points)
+The table describes the original owner checks. The [general assertions](#added-end-to-end-assertions)
+address import and export. The [music check](#editable-game-music) also
+requires an editable source. Wider [custody and variant choices](../../../PROGRESS/scope-review.md#control-persistence-and-extension-points)
 remain open.
 
 | Concern | Existing owner and evidence | Finding |
@@ -54,6 +56,10 @@ remain open.
 
 These tests exercise the owners in the table above. Record a separate
 [result for each fixture and profile](../../../PROGRESS/evidence.md#what-a-status-means).
+Missing Blood, device evidence, inputs or thresholds leave the claim
+`incomplete`. An observed breach of a required assertion is a `fail`.
+An [unsupported capability](../../../PROGRESS/evidence.md#optional-and-unsupported-capability)
+cannot qualify a profile that requires it.
 
 - `E2E-ASSET-001` — Use a renamed asset, a transitive dependency and a
   typed scene reference. Discover and import in a clean process, inspect
@@ -82,7 +88,7 @@ These tests exercise the owners in the table above. Record a separate
   lacking required rights. Neither may replace the adopted source or
   last-good publication.
 
-For either workflow, the fixture must also exercise at least one generated
+For E2E-ASSET-001 and E2E-ASSET-002, also exercise at least one generated
 source (external tool, AI-assisted output, or deterministic procedural output)
 alongside a hand-authored source. A generated artifact is not trusted merely
 because it has a familiar extension: quarantine it, validate its declared type,
@@ -94,10 +100,15 @@ digest. Adoption copies the exact bytes or immutable content reference into the
 project snapshot and records the user/action/revision; later regeneration cannot
 silently mutate the adopted source.
 
-Missing Blood, device evidence, inputs or thresholds leave the claim
-`incomplete`. An observed breach of a required assertion is a `fail`.
-An [unsupported capability](../../../PROGRESS/evidence.md#optional-and-unsupported-capability)
-cannot qualify a profile that requires it.
+### Editable game music
+
+- `E2E-ASSET-003` — [Compose a theme](../tooling/music-authoring.md) from
+  an empty piece, retain the editable source and reopen it. Through the
+  regular CLI and selected authoring path, change only the ending. Require
+  the original opening, distinct retrievable revisions, dependencies,
+  rights and a playable product traceable to each revision. Reject a stale
+  handoff or unresolved rights without replacing the adopted version.
+  Importing two finished tracks cannot satisfy this check.
 
 ## Primary evidence checked
 
@@ -229,6 +240,8 @@ Review the content and distribution choices for the selected profile.
 Use the [M4 prerequisites](../../../PROGRESS/milestones.md#dependency-dag)
 to start implementation. Pin manifests and thresholds before testing.
 For qualification require passing runs and retrievable evidence for both
-handoffs and their applicable owner checks.
+general handoffs and their applicable owner checks. Trace the separate
+[music workflow](../../../PROGRESS/creator-workflows.md#music-authoring)
+through to in-game playback.
 
 [Sound sources, rights and cooked cues](../tooling/sound-design/assets.md)

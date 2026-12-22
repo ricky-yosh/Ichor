@@ -221,6 +221,9 @@ single “ease” score.
 | `GUI-UX-006` | Reduced-distraction mode removes declared nonessential surfaces and motion while preserving 100% of required focus, revision, error, progress, and confirmation signals in an accessibility snapshot. |
 | `GUI-UX-007` | Copy onboarding/brief emits exactly the previewed text and explicitly selected context, no secrets or hidden transcript; zero automatic process launches, connection changes or engine mutations in fixture runs. Agent transactions are separately authenticated and reflected without a GUI gate. |
 | `GUI-UX-008` | Quiet Canvas, Split Lens and Orbit/Timeline show the same committed revisions, transactions, job states and artifact freshness. Run the [layout and graphics isolation check](../presentation/presets/inspection.md#layout-and-graphics-isolation) with the same personal profile. |
+| `GUI-UX-009` | Exercise [Point & Tell](point-and-tell.md) on both a scene surface and an actual replay moment with spoken and typed instructions. Show the resolved target, attachment and reach. Correct a wrong pick without repeating the instruction and compare the agent's reference. Deny microphone access and complete the typed path. No implicit edit. |
+| `GUI-UX-010` | Take control of the [playable proposal](playable-previews.md), cross the doorway and inspect the live view from a second client. Require distinct trial and live state. Discard, then repeat with explicit accept. Only acceptance shows the reviewed edit once in Activity. Restore the prior layout, focus, camera, selection and draft on exit. |
+| `GUI-UX-011` | In the selected [music workflow](music-authoring.md), compose and audition a phrase, reopen it and revise its ending. Hear the chosen revision in the game on an authorized device. Compare the editor and CLI binding with the auditioned revision. A late old render cannot replace it or overwrite an unfinished edit. |
 
 ### Open decisions
 

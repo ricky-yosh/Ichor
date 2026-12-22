@@ -29,6 +29,9 @@ startup order or a list of required packages. Scope the device paths using the
 | Scripting | Type and operation contracts, module lifecycle, schedule | Game-defined behavior and extension hooks |
 | Shared backend | Discoverable schemas, permissions, revisions, scheduler | Typed JSON-RPC operations, jobs, ordered edits, history and authorized views |
 | Regular CLI | Backend catalog and session | Headless authoring, inspection, undo and redo, tests and support reports |
+| Point & Tell | Authorized scene identities, replay observations and creator instruction | Inspectable, correctable target and edit scope |
+| Playable previews | Validated proposal, pinned products and isolated simulation | Private play, explicit discard or acceptance through the shared backend |
+| Music authoring | Editable source, asset custody, authoring tools and audio service | Revisable composition, audition and versioned game binding |
 | Debug CLI | Development build, backend capabilities and scoped targets | Named setup, faults and live controls excluded from release |
 | Editor | Same backend, authorized live changes, personal layout | Synchronized inspectors, Activity and user-controlled views |
 | Verification | Versioned fixtures, inputs, profiles and runtime observations | Headless replay, separate visual checks and retained evidence |
@@ -40,6 +43,10 @@ startup order or a list of required packages. Scope the device paths using the
   Keep [Debug](tooling/agent-debug.md) out of [release packages](delivery/distribution.md#release-closure).
   The [typed CBOR trial](tooling/session-design.md#control-and-preview-data)
   is limited to dense previews.
+- [Point & Tell](tooling/point-and-tell.md) identifies the intended edit.
+  [Playable previews](tooling/playable-previews.md) exercise proposals.
+  [Music authoring](tooling/music-authoring.md) supplies game content.
+  These responsibilities can share modules.
 - [Character Control](simulation/physics.md#character-control) has two optional
   learned candidates. Maintain one [transform owner](service-contracts.md)
   per phase, including animation and ragdoll handoffs.

@@ -20,4 +20,7 @@ separates offline checks from device listening.
 variations, spatial context, shared panel editing at M6 and release packaging
 at M7. Keep long-form streaming and adaptive music separate from the first slice.
 
+[Music composition](../music-authoring.md) is a separate approved workflow
+with its [own checks](../../../../PROGRESS/creator-workflows.md#music-authoring).
+
 [Back to audio](../../simulation/audio.md) · [Shared tooling](../README.md)

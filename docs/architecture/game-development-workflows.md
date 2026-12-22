@@ -21,7 +21,10 @@ required checks in its profile.
    `EXE-BACKEND-001–004` and `QUAL-01`.
 2. **Establish the first authored slice.** Add a scene, persistent object IDs,
    component schemas, an input action, and one game system. Use stable asset
-   IDs rather than paths or process-local handles. An optional read-only plan can be reviewed before committing a validated batch; no GUI review gate is imposed on authorized agent transactions; malformed, stale, or unauthorized edits have no
+   IDs rather than paths or process-local handles. [Point & Tell](tooling/point-and-tell.md)
+   can identify the target. Review a read-only plan or [play a proposal](tooling/playable-previews.md)
+   before committing. Authorized direct edits need no GUI review.
+   Malformed, stale or unauthorized edits have no
    partial effect (`AG-EDIT-001–005`, `SES-ATOMIC-019`, `ECS-COMP-001–002`).
 3. **Import and inspect content.** Import source files into a dependency graph,
    inspect typed records and diagnostics, and publish an immutable
@@ -45,8 +48,10 @@ required checks in its profile.
 
 Author a canonical room/biome document containing tile layers, collision and
 navigation metadata, spawn tables, doors, pickups, traps, and a persistent room
-seed. Import sprites, atlases, tiles, fonts, music, and effects as separate
-typed assets. Keep gameplay data (enemy definitions, loot tables, upgrades,
+seed. Import sprites, atlases, tiles, fonts, recordings and effects as
+typed assets. [Compose the level theme](tooling/music-authoring.md)
+and bind its chosen revision to level completion.
+Keep gameplay data (enemy definitions, loot tables, upgrades,
 encounter rules) in versioned semantic documents so agents can edit numbers and
 references without rewriting binary art. A room generator is a game system,
 not an importer: it consumes a declared RNG stream and emits runtime placements at a safe point; only save-relevant objects receive explicit durable gameplay identities and persistent references, not arbitrary live handles or authored IDs.
@@ -134,6 +139,14 @@ revisions. Use `AG-READ-001–004`, `AG-EDIT-001–005`,
 `SES-EVENT-004`, `SES-CURSOR-021`, `SES-REDACT-022` for this loop.
 [Inspect and reverse eligible work](tooling/session-design.md#reversing-an-agent-edit)
 with `SES-UNDO-009` and `SES-REDO-010`.
+
+For a [creator workflow](../../PROGRESS/creator-workflows.md), use the CLI
+to pair a replay event with “use the shorter ending here.” Correct the
+scope to this level's binding. Play the proposed switch between two
+published versions of the theme. Discard it or accept just the binding.
+Neither choice should add the trial's level completion to the player's
+save. At M6 point at the same moment in the editor and repeat with
+speech. Check composition separately under `GUI-UX-011`.
 
 The GUI adds observable presentation checks while reusing those semantic
 oracles: command-bar parity (`GUI-CMD-001–003`), first-launch/accessibility and

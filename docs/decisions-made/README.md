@@ -8,7 +8,9 @@
 
 **Physics portability** — [Game code targets Ichor’s physics API](physics-backends.md)
 
-**Preview policy** — [Saved workspace presets and gameplay invariance](../architecture/presentation/presets/README.md)
+**Graphics preview policy** — [Saved workspace presets and gameplay invariance](../architecture/presentation/presets/README.md)
+
+**Creator workflows** — [Point & Tell](point-and-tell.md) · [Playable previews before committing](playable-previews.md) · [Music composition and authoring](music-authoring.md)
 
 [Trace these directions to milestones and proposed checks](../../PROGRESS/decisions.md#approved-decisions).
 Research candidates and unresolved mechanisms remain outside this list.

@@ -14,6 +14,7 @@ deadline or feature cut.
 | What to measure before promoting an uncontracted candidate | [Scope and profile review](scope-review.md) |
 | What implementation work depends on what | [Milestone dependency map](milestones.md) · [gate registry](gates.json) |
 | How the headless backend and CLIs lead to the editor | [Module map](../docs/architecture/dependencies.md) · [Control fixtures](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile) · [Live editing](../docs/architecture/tooling/canvas-contract-map.md#character-comparison-fixture) |
+| How to check Point & Tell, playable previews before committing and music composition | [Approved creator workflows and acceptance checklist](creator-workflows.md) |
 | Which traffic warrants a codec trial | [JSON-RPC boundary](../docs/architecture/tooling/session-design.md#control-and-preview-data) · [Dense preview candidate](../docs/research/engine-protocol/transforms/README.md) |
 | How to seed disposable tests and preview a local report | [Debug CLI and Copy Diagnostics](../docs/research/debug-and-diagnostics.md) |
 | How the first audition differs from full sound authoring | [Sound plan and Blood gates](sound-design.md) |

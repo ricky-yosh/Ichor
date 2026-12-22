@@ -9,6 +9,9 @@ Debug CLI. The editor follows as a live client of that
 [shared session](docs/decisions-made/engine-control.md).
 [Milestones](PROGRESS/milestones.md) sequence the work across the full engine.
 
+The [creator workflow plan](PROGRESS/creator-workflows.md) covers Point & Tell,
+playable previews before committing and composing music for games.
+
 This repository contains the engine design, proposed acceptance checks and
 documentation tools. [Blood qualification](docs/research/blood.md) and
 engine verification are still pending.

@@ -14,6 +14,7 @@ Follow [game code](architecture/runtime/code-workflow.md) through the
 | Compare implementations and inspect the evidence | [Subsystem research guide](research/subsystems/README.md) · [Primary-source evidence register](research/architecture-evidence.md) |
 | Review complete game-development integration and readiness | [End-to-end architecture audit](architecture/end-to-end-audit.md) |
 | Locate a module or its integration boundary | [Module map](architecture/dependencies.md) · [Service checks](architecture/service-contracts.md) |
+| Direct an agent, play before committing or compose music | [Point & Tell](architecture/tooling/point-and-tell.md) · [Playable previews](architecture/tooling/playable-previews.md) · [Music authoring](architecture/tooling/music-authoring.md) · [Acceptance plan](../PROGRESS/creator-workflows.md) |
 | Author and audition sounds without starting a game | [Sound design proposal](architecture/tooling/sound-design/README.md) |
 | Trace the first headless edit | [Regular CLI walkthrough](architecture/tooling/agent-contract-map.md#first-headless-edit) · [Dev-only Debug CLI](architecture/tooling/agent-debug.md) · [Control and preview data](architecture/tooling/session-design.md#control-and-preview-data) |
 | Inspect, undo and redo agent edits | [Headless history](architecture/tooling/agent-discovery.md#scoped-history-fixture) · [Live editor and focus checks](architecture/tooling/canvas-contract-map.md#character-comparison-fixture) |

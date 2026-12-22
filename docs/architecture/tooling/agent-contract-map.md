@@ -29,6 +29,7 @@ runs. Preserve baseline IDs and report unsupported and incomplete separately.
 | AG-DISC-001–004 | [Discovery](agent-discovery.md#new-testable-contract-ids) | SES-DISC/CATALOG; compact projection, budget, delta and CLI equivalence |
 | AG-READ-001–004 | [Selective inspection](agent-discovery.md#new-testable-contract-ids) | [Committed history cases for 002–003](agent-discovery.md#scoped-history-fixture), SES-READ/OBS/REDACT, selective pagination, scope/epoch binding and no silent substitution |
 | AG-EDIT-001–005 | [Authoring](agent-authoring.md#authoring-specific-contracts) | SES-ATOMIC/CONFLICT and ECS/CONTENT; symbolic batch planning, canonical dependency ordering, convenience command mapping and reference-only generation rules |
+| AG-EDIT-006 | [Point & Tell](point-and-tell.md) | Resolve and correct the instruction's scope headlessly. [Playable trials](playable-previews.md) use VER-RUN-004 and SES-PREVIEW-024 separately. |
 | AG-DEBUG-001, AG-DIAG-001–002 | [Debug](agent-debug.md#contract-ids-and-reuse) | SES-DEBUG/VERIFY, VER and PERF. Disposable setup, client routing and bounded development instrumentation. |
 | SUPPORT-001–002 | [Copy Diagnostics](copy-diagnostics.md#acceptance) | Ordinary app failures, bounded recovery and user-reviewed local export. Independent of Debug. |
 | AG-JOB-001–002 | [Job lifecycle](agent-interface.md#interface-only-job-contract) | SES-RETRY, EXPORT-002, VER-ART; job identity across retries/cancellation and separate transaction/job/artifact outcomes |

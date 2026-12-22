@@ -12,7 +12,8 @@ Start with the row that owns your question. Each note compares approaches, links
 | Delivery | [Platforms](delivery/platforms.md) · [Distribution](delivery/distribution.md) | What can a target run, and what evidence qualifies its build? |
 | Tools | [CLI, debug CLI, RPC, and GUI](tools/control.md) | How do humans and agents discover, run, and observe the same operation? |
 
-For cross-system choices follow the [rendering and simulation comparisons](../rendering-simulation/README.md),
+For cross-system choices follow the [creator workflow comparisons](../creator-workflows.md),
+[rendering and simulation comparisons](../rendering-simulation/README.md),
 [visual tiers](../presets/README.md), [Character Control trials](../physics/locomotion/README.md)
 and [dense preview experiment](../engine-protocol/transforms/README.md).
 [Check what is actually agreed](../../../PROGRESS/decisions.md#approved-decisions).

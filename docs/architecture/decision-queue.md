@@ -15,7 +15,7 @@
 | P1.3 | [Rendering](presentation/rendering-design.md) including shader interface, graph boundary, frame history and [preview resolution](presentation/presets/resolution.md) | [`RENDER-*`](presentation/rendering-design.md#testable-contracts): 2D/3D frame traces, resize/camera cut/reset and fallback matrix. Review [workspace precedence and refusal](presentation/presets/inspection.md#workspace-restart-and-one-off-final) and [gameplay parity](../../PROGRESS/presets.md) separately. |
 | P1.4a | [Target profile and performance budgets](performance-design.md): approve target/device, workload envelope and acceptance policy before qualification | Before M7 runs, approve and pin profile, minimum device, fixture revisions, workload/settings, metric definitions, measurement lanes, thresholds or compatible baseline and variance rules, and allowed fallbacks. No qualification or performance result is required for this approval; pending thresholds block qualification. |
 | P1.4b | [Target qualification signoff](delivery/qualification-design.md): review the results against the preregistered profile and budgets | After M7 and before M8 release approval, review current applicable [`QUAL-01`–`QUAL-09`](delivery/qualification-design.md#future-contract-tests) and [`PERF-01`–`PERF-06`](performance-design.md#future-contract-tests) evidence for the pinned profile. Record acceptance or rejection, limitations and exact evidence/manifest digests; never change thresholds retroactively to accept a run. |
-| P1.5 | [Runtime service integration](simulation/integration-workflow.md): action/pose/event/lease and optional network correction boundaries | E2E-RUN-001–005 as applicable to the simulation profile at M5; trace no duplicate external intent and explicit unsupported rollback. E2E-RUN-006 client parity requires authorized GUI observers and is assessed at M6 for applicable presentation profiles, not a headless prerequisite. |
+| P1.5 | [Runtime service integration](simulation/integration-workflow.md) covers action, pose, event, lease and optional network correction boundaries | M5 uses E2E-RUN-001–005 as applicable and E2E-RUN-007 for music. Check duplicate external intent and explicit unsupported rollback. E2E-RUN-006 client parity requires authorized GUI observers at M6. |
 | P2 | Integrate each existing [subsystem](README.md) through its service/adapter contract; preserve [physics portability](../decisions-made/physics-backends.md) | [PHYS and cross-service tests](simulation/physics.md) · [service contracts](service-contracts.md); compare candidates with the same fixtures, explicit required/optional features and measured costs. Required unsupported cells preclude a general-purpose winner; approve coverage/quality gates before scoring. |
 
 **Parallel decisions:** [Asset-generation/optimization and package workflow](delivery/asset-workflow.md), [game release/update and save compatibility](game-development-workflows.md) need explicit availability, quality, retention and migration policies before product qualification. These can be designed now; profile-specific implementation waits for evidence.
@@ -31,6 +31,12 @@ and the [proposed zoom case](tooling/canvas-contract-map.md#zoom-round-trip).
 Follow's initial setting, named layouts, shortcuts and stricter job-reveal
 policy remain open. Preserve [human control](../decisions-made/engine-control.md)
 under every option.
+
+For the [approved creator workflows](../../PROGRESS/creator-workflows.md),
+review reference scope and acceptance authority at P0.3, editable music
+sources at P0.5, interaction at P1.1 and isolated play and audio evidence
+at P1.2a and P1.5. Compare the [open design options](../research/creator-workflows.md)
+without reopening product scope.
 
 If assessing [dense previews](tooling/session-design.md#control-and-preview-data)
 at P1.1 or [optional locomotion](simulation/physics.md#character-control)

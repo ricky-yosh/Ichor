@@ -9,6 +9,7 @@ for later additions including [GUI-LAYOUT-014](#zoom-round-trip). Reuse the doma
 | --- | --- | --- |
 | GUI-CMD-001–003 | [Command bar](reactive-canvas.md#interface-acceptance) | SES-DISC/CATALOG/CONFLICT and AG-DISC; every available tool has a manual path, search opens/reviews without mutation, plugin removal produces recoverable stale view. |
 | GUI-UX-001–008 | [Experience](canvas-experience.md#measurement-plan-and-proposed-contract-checks) | AG-UX and SES, with editor-specific focus and accessibility observations. Check calm first launch, copy-only onboarding, explicit draft review, presets and mode parity. |
+| GUI-UX-009–011 | [Creator checks](canvas-experience.md#measurement-plan-and-proposed-contract-checks) | [Point & Tell, playable trials and music](../../../PROGRESS/creator-workflows.md) require real interaction beyond the headless checks. |
 | GUI-LAYOUT-001–014 | [Layout](canvas-layout.md#proposed-contract-checks) | SES projections and local layout fixtures for tree validity, independent views, persistence, focus, monitor recovery, profile isolation, diagnostics and [zoom](#zoom-round-trip). |
 | GUI-EVENT-001–014 | [Events](canvas-events.md#contract-checks) | SES event/observation streams, VER and AG-JOB/DISC; ordered projection, separate cursors, stale/revoked/pending states, bounded auto-reveal, history and render feedback. |
 

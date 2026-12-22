@@ -25,6 +25,9 @@ hand-authored one. Record their evidence separately.
 
 ## Open decisions
 
+[Music authoring](creator-workflows.md#music-authoring) is already in
+scope. Its choice of authoring tools is independent of the cue proposal.
+
 `D-SOUND-DESIGN` groups these questions for review. Resolve only the relevant
 choices in each sound fixture manifest. This parallel review adds no mandatory
 gate for profiles that exclude sound.

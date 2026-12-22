@@ -15,6 +15,12 @@ before repeating with the editor at M6.
   explicit approval and provenance? Which named overrides belong only to
   [disposable Debug targets](../../architecture/tooling/agent-debug.md#disposable-test-setup)?
 
+The [Point & Tell](../../decisions-made/point-and-tell.md) and
+[playable preview](../../decisions-made/playable-previews.md) commitments
+leave [target binding, trial lifetime and delegation](../../research/creator-workflows.md)
+open. Trial acceptance commits the reviewed proposal. Promotion of arbitrary
+runtime state remains a separate question.
+
 Review transport, schemas and Blood support separately. A [dense preview
 experiment](../../research/engine-protocol/transforms/README.md) cannot
 change the command or history contract.
