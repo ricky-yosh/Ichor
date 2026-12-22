@@ -1,5 +1,7 @@
 # End-to-end architecture readiness audit
 
+[Current alignment findings](../../PROGRESS/alignment.md) · [Current inventory](../../PROGRESS/coverage.md)
+
 **Proposal / review report, not approval.** Baseline `1733597` contains 205 unique planned contracts: 144 engine and subsystem, 23 agent-interface, and 38 reactive-canvas. These are not implemented or measured. The approved [decisions](../decisions-made/README.md) and full 2D/3D general-purpose Blood engine vision remain unchanged.
 
 ## Review the integration, not another engine

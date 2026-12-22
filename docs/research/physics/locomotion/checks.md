@@ -6,6 +6,14 @@
 
 ## M5 · Selection, authority and replay
 
+Expose the two learned choices only in the research fixture's catalog.
+Use ordinary authorized edits there. Repeat against a baseline profile
+without the trial. Require both choices unavailable and a direct request
+refused without changing the character. M6 editor parity and M7 package
+trials are also experimental. Normal per-character availability needs
+separate [qualification](../../../architecture/simulation/physics.md#character-control)
+for each method and target.
+
 1. Under [PHYS-CAP-001, PHYS-HANDLE-001 and PHYS-SNAPSHOT-001](../../../architecture/simulation/physics.md#fixture-profile-contracts)
    and [SVC-INPUT-001, SVC-ANIM-001 and SVC-ANIM-002](../../../architecture/service-contracts.md),
    discover the [candidate fields](../../../architecture/tooling/agent-discovery.md#example-catalog-entries-for-review)

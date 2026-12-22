@@ -5,6 +5,8 @@ edits the source image. The [asset pipeline](../architecture/delivery/assets.md)
 prepares a texture for the target. The packaged game can draw the sprite
 without access to the artist's source tree.
 
-Try tracing a single player image. Where does the artist edit it? Where does the running game look for it? What happens when the player first appears?
+Saving a new source, cooking a playable product and switching a running
+game to it are separate. [Trace a new song ending](../architecture/tooling/song-and-level.md)
+to see why the game can still play the old version after a save.
 
 [Next · Trace a rename and reimport](../open-questions/tooling/assets.md)

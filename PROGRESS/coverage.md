@@ -10,7 +10,8 @@ the [workspace preference check](../docs/architecture/presentation/presets/inspe
 and eight [creator workflow checks](creator-workflows.md).
 Historical snapshots do not add extra owners.
 
-The [readiness findings](readiness-audit.md) describe an earlier review.
+See [alignment findings](alignment.md) for changes since the earlier
+[readiness review](readiness-audit.md).
 The [current decision guide](decisions.md#approved-decisions) traces the
 accepted directions to owners and milestones. It separates the preview
 policy (`1777fc0`, `c2428d4`) from the optional protocol
@@ -26,7 +27,7 @@ policy (`1777fc0`, `c2428d4`) from the optional protocol
 | Parallel decision references | 17 | [Gate registry](gates.json) |
 | Blood qualification probes | 8 | [B-01–08](../docs/research/blood.md) |
 | Target qualification levels | 5 | [Q0–Q4](../docs/architecture/delivery/qualification-design.md#qualification-ladder) |
-| Subsystem dependency relationships | 27 | [Canonical dependency table](../docs/architecture/dependencies.md) |
+| Subsystem dependency relationships | 28 | [Canonical dependency table](../docs/architecture/dependencies.md) |
 | Milestone candidates | 9 | [M0–M8](milestones.md) |
 | Engine implementation or verification claims supported | 0 | No registered manifests, implementation or run records |
 

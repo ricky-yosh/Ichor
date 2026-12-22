@@ -13,6 +13,7 @@ startup order or a list of required packages. Scope the device paths using the
 | Scheduling | World access declarations, clocks, job execution | Ordered phases, ticks, safe points for edits |
 | Extensibility | Module lifecycle and dependency declarations | Registration of types, systems, importers, and tool operations |
 | Serialization | Type schemas, persistent IDs, migrations | Scene and save data, reference remapping |
+| Project and build | Blood source snapshot, toolchain, target and module declarations | Candidate build, typed catalog, diagnostics and activation record |
 | Platforms | Host capabilities and target SDKs | Files, windows, timers, devices, jobs, sockets |
 | Assets | Platform I/O, format handlers, asset identity | Loaded handles, dependency graph, cooked content |
 | World streaming | Persistent edits, cell generations, gameplay dependencies and residency limits | Playable 2D chunks and 3D cells, distinct proxy and detail readiness |
@@ -29,9 +30,9 @@ startup order or a list of required packages. Scope the device paths using the
 | Scripting | Type and operation contracts, module lifecycle, schedule | Game-defined behavior and extension hooks |
 | Shared backend | Discoverable schemas, permissions, revisions, scheduler | Typed JSON-RPC operations, jobs, ordered edits, history and authorized views |
 | Regular CLI | Backend catalog and session | Headless authoring, inspection, undo and redo, tests and support reports |
-| Point & Tell | Authorized scene identities, replay observations and creator instruction | Inspectable, correctable target and edit scope |
+| Point & Tell | Authorized scene identities, replay observations and creator instruction | Inspectable, correctable target and edit scope across authorized clients |
 | Playable previews | Validated proposal, pinned products and isolated simulation | Private play, explicit discard or acceptance through the shared backend |
-| Music authoring | Editable source, asset custody, authoring tools and audio service | Revisable composition, audition and versioned game binding |
+| Music authoring | Editable source, asset custody, authoring tools and audio service | Revisable composition, audition and versioned source choice for a game event |
 | Debug CLI | Development build, backend capabilities and scoped targets | Named setup, faults and live controls excluded from release |
 | Editor | Same backend, authorized live changes, personal layout | Synchronized inspectors, Activity and user-controlled views |
 | Verification | Versioned fixtures, inputs, profiles and runtime observations | Headless replay, separate visual checks and retained evidence |
@@ -39,16 +40,20 @@ startup order or a list of required packages. Scope the device paths using the
 
 ## Follow the boundaries
 
+- [Blood builds](runtime/code-workflow.md) supply code and descriptors.
+  Check [activation with compatible products](delivery/release-trace.md#m4--build-together)
+  before a game uses the result.
 - [Shared controls](tooling/README.md) precede the [editor](tooling/reactive-canvas.md).
   Keep [Debug](tooling/agent-debug.md) out of [release packages](delivery/distribution.md#release-closure).
-  The [typed CBOR trial](tooling/session-design.md#control-and-preview-data)
-  is limited to dense previews.
+  The unqualified [typed CBOR trial](tooling/session-design.md#control-and-preview-data)
+  applies only to dense transient transform previews.
 - [Point & Tell](tooling/point-and-tell.md) identifies the intended edit.
   [Playable previews](tooling/playable-previews.md) exercise proposals.
   [Music authoring](tooling/music-authoring.md) supplies game content.
   These responsibilities can share modules.
 - [Character Control](simulation/physics.md#character-control) has two optional
-  learned candidates. Maintain one [transform owner](service-contracts.md)
+  learned candidates for [per-character qualification](../research/physics/locomotion/checks.md).
+  Maintain one [transform owner](service-contracts.md)
   per phase, including animation and ragdoll handoffs.
 - [Streaming](runtime/streaming/README.md) gates play. [Simulation](simulation/README.md)
   owns interactions. [Presentation](presentation/README.md) consumes

@@ -10,6 +10,6 @@ Follow a project from authored files to a playable build. Each operation should 
 
 [Content lifecycle deep dive](content-design.md) · [Platform qualification](qualification-design.md)
 
-[End-to-end asset workflow](asset-workflow.md)
+[End-to-end asset workflow](asset-workflow.md) · [Build, package and update a game](release-trace.md)
 
 **Integration question.** Changing one texture should identify its dependent assets, rebuild the affected output, and produce a package with a traceable content version.

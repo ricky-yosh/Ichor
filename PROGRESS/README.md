@@ -9,7 +9,7 @@ deadline or feature cut.
 
 | Need | Canonical location |
 | --- | --- |
-| What is agreed, what still needs a decision and what changed since earlier audits | [Decision status](decisions.md) · [Current coverage](coverage.md) · [Historical findings](readiness-audit.md) |
+| What is agreed, what still needs a decision and what changed since earlier audits | [Decisions](decisions.md) · [Alignment findings](alignment.md) · [Coverage](coverage.md) |
 | Which capabilities are planned and which checks cover them | [Capability registry](capabilities.json) · [generated matrix](matrix.md) |
 | What to measure before promoting an uncontracted candidate | [Scope and profile review](scope-review.md) |
 | What implementation work depends on what | [Milestone dependency map](milestones.md) · [gate registry](gates.json) |

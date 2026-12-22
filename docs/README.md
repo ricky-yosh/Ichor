@@ -10,9 +10,9 @@ Follow [game code](architecture/runtime/code-workflow.md) through the
 | If you want to… | Open |
 | --- | --- |
 | Find proposed checks and their prerequisites | [Progress index](../PROGRESS/README.md) · [Generated matrix](../PROGRESS/matrix.md) |
-| Check current coverage against earlier decisions | [Coverage](../PROGRESS/coverage.md) · [Historical findings](../PROGRESS/readiness-audit.md) |
+| Check current coverage against earlier decisions | [Alignment findings](../PROGRESS/alignment.md) · [Coverage](../PROGRESS/coverage.md) |
 | Compare implementations and inspect the evidence | [Subsystem research guide](research/subsystems/README.md) · [Primary-source evidence register](research/architecture-evidence.md) |
-| Review complete game-development integration and readiness | [End-to-end architecture audit](architecture/end-to-end-audit.md) |
+| Trace both games from source to release | [Game-development workflows](architecture/game-development-workflows.md) · [Earlier integration audit](architecture/end-to-end-audit.md) |
 | Locate a module or its integration boundary | [Module map](architecture/dependencies.md) · [Service checks](architecture/service-contracts.md) |
 | Direct an agent, play before committing or compose music | [Point & Tell](architecture/tooling/point-and-tell.md) · [Playable previews](architecture/tooling/playable-previews.md) · [Music authoring](architecture/tooling/music-authoring.md) · [Acceptance plan](../PROGRESS/creator-workflows.md) |
 | Author and audition sounds without starting a game | [Sound design proposal](architecture/tooling/sound-design/README.md) |

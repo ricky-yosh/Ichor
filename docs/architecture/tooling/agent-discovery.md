@@ -86,7 +86,7 @@ Mutations use the [shared preconditions and retry rules](session-design.md#mutat
 | `presentation.inspect` | Personal workspace ID and optional target and view IDs → saved preset and preference revision, [requested and effective plans](../presentation/presets/inspection.md) where available. |
 | `presentation.workspace.set` | Personal workspace ID, expected preference revision, preset enum and target ID for Final → new preference revision. No project or panel write. |
 | `preview.capture` | Existing [job proposal](agent-interface.md#long-running-work-and-artifact-retrieval) with optional [one-run selection](../presentation/presets/resolution.md#choose-the-preset-first) → pinned plan and capture job or refusal. No preference write. |
-| `author.component.set` / `state.inspect` | For the optional [Character Control trial](../../research/physics/locomotion/control.md), set the locomotion field on a prefab or placement with mode, policy reference and fallback as applicable. Return the edit revision. Inspect the spawned instance for effective mode, generation and reason. |
+| `author.component.set` / `state.inspect` | In the [Character Control research fixture](../../research/physics/locomotion/checks.md) only, compare both learned options. Set mode, policy and fallback on a prefab or placement. Return the edit revision. Inspect the spawned instance for effective mode, generation and reason. |
 
 Check filtering and CLI/RPC parity with AG-DISC-001/004. For
 `state.inspect`, also check AG-READ-001. Discovery grants no authority.

@@ -16,7 +16,7 @@ Keep the gesture, shortcut, reference format, speech processing, consent
 and retention policy open. Test the typed path with the microphone denied.
 
 The [proposed binding check](../architecture/tooling/point-and-tell.md#correction-across-clients)
-borrows the generation check in [Chubby, section 2.4](https://research.google.com/archive/chubby-osdi06.pdf#page=5).
+borrows the generation check in [Chubby, section 2.4](https://static.usenix.org/events/osdi06/tech/full_papers/burrows/burrows_html/).
 Cancelling local work cannot recall a second client's list. A server check
 can stop it before a write. Compare approval per edit if agents only prepare
 plans and never need delegated execution. No lock service is required.
