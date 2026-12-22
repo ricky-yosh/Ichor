@@ -52,7 +52,7 @@ The Blood prerequisites are the stable probes [B-01–B-08](../../research/blood
 | QUAL-06 | Exercise orderly shutdown and partial-initialization unwind; verify adapters release resources, cancel callbacks, and leave no live service handles. |
 | QUAL-07 | Interrupt and resume each supported lifecycle transition; verify resources recreate or fail gracefully without stale handles. |
 | QUAL-08 | Build twice from the same recorded inputs. Compare the normalized runnable package manifest and artifact/content hashes. Ignore only fields listed in the profile before execution. A confirmed difference elsewhere is `fail`. Missing inputs or unverifiable differences are `incomplete`. |
-| QUAL-09 | For a release profile, install, update, rollback/update-failure, and uninstall the artifact; verify launch, retained user data policy, and absence of undeclared files. Record the supported driver/OS matrix and its results. |
+| QUAL-09 | For a release profile, repeat the applicable [release checks](distribution.md#release-closure) on the exact candidate. Install, update, roll back, fail an update and uninstall. Verify launch, [user data policy](release-trace.md#m7-and-m8--update-without-losing-progress) and absence of undeclared files. Record the supported driver/OS matrix and results. |
 
 **Unresolved:** first target/device class, mobile lifecycle minimums, portable capability baseline, platform adapter ownership, signing and release policy, maintenance budget. See [target-device question](../../open-questions/scope/target-device.md). Advance profiles only when the corresponding Blood gate and tests pass.
 

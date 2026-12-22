@@ -79,6 +79,12 @@ Migrations are ordered, registered with the owning type/module, and run before l
 
 ## Invalidation, cooking, and hot reload
 
+Distinguish three graphs. Resolve cycles of persistent object references
+after loading their ID table (`CONTENT-012`). Budget bounded cyclic
+[residency groups](../runtime/streaming/partition.md) together. For a
+derived product whose key needs its own unfinished hash, reject the
+dependency cycle and name its path before cache lookup or publication.
+
 **Proposed publication guard.** A cook prepares a candidate privately.
 For a request to publish as current, serialize the final check and catalog
 change with edits, Undo, cancellation and newer attempts. Check project
@@ -142,7 +148,7 @@ The following stable IDs describe acceptance tests and should be callable headle
 - `CONTENT-012` — resolve forward and cyclic persistent references after the complete ID table is known; reject duplicate IDs transactionally.
 - `CONTENT-013` — case-sensitive path and Unicode-normalization fixture across target profiles; no silent aliasing.
 - `CONTENT-014` — drop filesystem events, restart, rescan, and converge to the same graph as event-driven processing.
-- `CONTENT-019` — change an importer implementation without changing its declared version and verify the implementation digest changes the cache key; add/remove a dependency and verify the deterministic scan discovers it before final cache lookup and invalidates descendants.
+- `CONTENT-019` — change an importer implementation without changing its declared version and verify the implementation digest changes the cache key; add/remove a dependency and verify the deterministic scan discovers it before final cache lookup and invalidates descendants. Reject a [product-key cycle](#invalidation-cooking-and-hot-reload) without rejecting legal object cycles.
 - `CONTENT-020` — mark a source stale while an older generation is pinned; verify the pinned product remains loadable and no newer product is substituted implicitly, then publish a complete replacement generation or publish nothing.
 - `CONTENT-021` — migrate a source and a cooked product across schema versions, interrupt before publication, and verify no partial product/catalog is visible; verify incompatible cooked data is rejected or re-cooked rather than migrated in place.
 - `CONTENT-022` — build twice from the same immutable export inputs and compare normalized package entries, manifest closure, and hashes; remove an input and verify no undeclared output from the previous build remains.

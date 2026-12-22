@@ -10,10 +10,10 @@ the build; neither may be resolved from mutable “current” state after the bu
 starts. The export manifest records this tuple, exact product hashes, dependency
 closure, normalized package-entry hashes, and permitted nondeterministic metadata.
 Validate each product’s recorded source hash, recipe and dependency closure against the pinned project snapshot, not just membership of the pinned generation. An export must fail if any selected product is absent, invalid, incompatible, or
-from another generation. A source record may be stale relative to the active
-catalog while its exact product remains valid for export only when that product is
-explicitly included by the pinned generation; the exporter must not silently select
-a different revision.
+from another generation. For a historical build require the matching
+project snapshot and generation. Validate current distribution rights,
+required notices and [runtime roots](release-trace.md#m4-and-m7--find-every-runtime-dependency)
+for both historical and current outputs. Never substitute a newer product.
 
 The project supplies the shipping recipe. Exclude the
 [personal preview selection](../presentation/presets/inspection.md#workspace-selection)
@@ -62,9 +62,9 @@ These stable IDs apply to GUI, CLI, and headless/RPC exports:
   session, one case per run. Export while each choice is active. Require
   identical shipping recipes, selected products and normalized package hashes.
 - `EXPORT-004` — remove an input and rebuild. Compare the entire staged tree and published package to the new manifest. Require no stale or undeclared files, applying the file check from `QUAL-09` to export output. Record install, update and uninstall evidence separately.
-- `EXPORT-005` — fail before publication on a stale product outside the pinned generation, a missing/incompatible product, incomplete dependency closure, schema/migration incompatibility, or content-generation mismatch, with structured diagnostics naming the input and revision.
+- `EXPORT-005` — fail before publication on a stale product outside the pinned generation, a missing/incompatible product, missing [runtime roots or rights](release-trace.md#m4-and-m7--find-every-runtime-dependency), incomplete dependency closure, schema/migration incompatibility, or content-generation mismatch, with structured diagnostics naming the input and revision.
 
-- EXPORT-006 — start a current-only export of revision N, edit/reimport while packaging and assert stale rejection/no replacement; repeat as explicitly pinned historical export and assert artifact tuple N, a stale marker versus current N+1, and no mixed bytes. A failed job and a previously valid artifact are individually labelled.
+- EXPORT-006 — start a current-only export of revision N, edit/reimport while packaging and assert stale rejection/no replacement; repeat as explicitly pinned historical export and assert artifact tuple N, a stale marker versus current N+1, and no mixed bytes. Revoke distribution rights separately and require refusal even for a pinned build. A failed job and a previously valid artifact are individually labelled.
 
 ## Release closure
 

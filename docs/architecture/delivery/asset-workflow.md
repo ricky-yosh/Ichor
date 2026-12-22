@@ -73,12 +73,15 @@ cannot qualify a profile that requires it.
   `CONTENT-001–004/006/007/019/022`, `EXPORT-001–003`, `QUAL-04`, and
   `VER-ART-001/002`. Include the paired inputs below and prove the exported
   generated product came from the adopted digest with required notices.
+  Include the [second seed and clean rebuild](release-trace.md#m4-and-m7--find-every-runtime-dependency)
+  for applicable roots.
 
 - `E2E-ASSET-002` — Preview `G1` headlessly. Edit and reimport before
   requesting export ([SES-PREVIEW-020](../tooling/session-design.md#testable-contract-ids)).
   Repeat with the change during packaging ([EXPORT-006](distribution.md#export-contracts)).
   In both races reject current-only output without replacement. A pinned
-  historical export must label the result stale and use only `G1`.
+  historical export must label the result stale and use only `G1` with
+  its matching project snapshot and current distribution rights.
   Separately inject scan failure, import failure, cancellation and crashes
   on either side of package commit. Preserve the prior publication until
   commit, expose no partial generation and recover the committed artifact
@@ -225,7 +228,7 @@ AI source tooling is required:
    digest; disconnect the generator and rebuild from the adopted snapshot. Pass
    only if bytes, provenance, and product hashes remain retrievable and stable;
    otherwise narrow the supported source workflow.
-2. **Untrusted output:** feed malformed, oversized, cyclic-reference, path
+2. **Untrusted output:** feed malformed, oversized, [cyclic product-key](content-design.md#invalidation-cooking-and-hot-reload), path
    traversal, and invalid-schema generated outputs through the quarantine path.
    Pass only if validation fails with typed diagnostics, no project/catalog
    mutation occurs, resource/time limits hold, and no worker or foreign handle

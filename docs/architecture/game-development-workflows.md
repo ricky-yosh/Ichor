@@ -205,7 +205,7 @@ profile and expected events. The fixture names add no contract IDs.
 | --- | --- |
 | game-2d-room-v1 | Empty project → valid and invalid build → import pinned atlas/tile/audio/UI assets → run seeded room generator twice on same pinned build and compare room topology/persistent progression keys → input movement, pickup, room exit and next-room generation, save checkpoint/progression → offscreen capture where required → package/install/load. The fixed fixture records the exact room seed, input frames, expected item/progression count, room identities and generation; unsupported required room streaming or generator behavior blocks that fixture rather than qualifying the full game. Reuse E2E-CODE/ASSET, E2E-RUN-001/004/005, VER-REPLAY, CONTENT and E2E-PROD-001. |
 | game-3d-arena-v1 | Empty project → compile and import prefab, rig, clips, materials and collision assets → [ramp and two shots](#third-person-validation-loop) → verify transform owner, contacts, pose and event fan-out → camera sequence and visual comparison → package, install, load and update. Start offline. Test network correction separately under the selected E2E-RUN, PHYS, RENDER and VER profiles. |
-| game-shared-authoring-v1 | One project and two authenticated clients; author a scene, reconcile a source edit, compile candidate, explicit activation, concurrent asset reimport and stale preview/export. Reuse AG/SES/GUI checks and E2E-CODE/ASSET/UI to validate backend-owned state and rendering without GUI gate. |
+| game-shared-authoring-v1 | Author a scene, reconcile source and [pair the build and content](delivery/release-trace.md#m4--build-together) through two authenticated clients. Race a reimport with activation and current preview/export. Check the active tuple and stale refusals headlessly, then add editor parity at M6. |
 
 Navigation, inventory/combat rules and world generation are initially game code; reusable engine navigation, editor authoring and streaming features require explicit requirements and service-specific acceptance when selected. No fixture claims those capabilities by implication. A passing vertical slice demonstrates the declared workload, not a complete shipped game or all genre coverage.
 
@@ -223,11 +223,17 @@ chunks and 3D cells through travel, eviction and return. Its
 [three fixtures](../research/streaming/fixtures.md) keep gameplay
 admission separate from the view's detail level.
 
-**Save versus replay.** A player's save is a versioned semantic game-owned document with persistent IDs and declared content references; it is not necessarily a pinned full-runtime checkpoint or a replay log. A release may declare that a save from an earlier supported version is migrated to a new compatible generation, with an explicit migration and backup policy. Exact replay still pins the original build, content and dependencies. Unsupported or missing migration must report an actionable error without destroying the original save.
+**Save versus replay.** Keep the player's versioned game-owned data,
+persistent IDs and declared content references distinct from exact replay
+inputs and runtime checkpoints. For `D-SAVE-UPDATE` record each profile's
+supported versions, mapping, backup and rollback rules, and any permitted
+loss before qualification. An explicit exclusion cannot qualify an
+update. Unsupported migration must preserve the original save and name
+the next safe action.
 
 | ID | New cross-release integration assertion |
 | --- | --- |
-| E2E-PROD-001 | Pin the supported A→B versions, progression values, persistent references and original save hash for each reference release profile. Update to B and check the migrated game values against the fixture. Separately interrupt the update and fail the migration. In each case recover the original save by hash and the last-good installation under the declared recovery policy. A missing policy or untested migration cannot qualify compatibility. |
+| E2E-PROD-001 | Pin the supported A→B versions, progression values, persistent references and original save hash for each reference release profile. Update to B and check the migrated game values against the fixture. Separately interrupt the update and fail the migration. In each case recover the original save by hash and the last-good installation under the declared recovery policy. [Roll back and retry B](delivery/release-trace.md#m7-and-m8--update-without-losing-progress) without losing newer progress. A missing policy or untested migration cannot qualify compatibility. |
 
 Keep the evidence separate. [CONTENT-011/015/021](delivery/content-design.md#agent-test-ids)
 cover schema and product handling. [QUAL-09](delivery/qualification-design.md#future-contract-tests)

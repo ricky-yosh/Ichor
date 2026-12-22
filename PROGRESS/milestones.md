@@ -33,7 +33,8 @@ Dependency edges are specified in gates.json (probe and approval gates are exter
   [M7 authoring targets](creator-workflows.md#evidence-gates) need their own
   interruption and recovery checks. Keep exclusions visible at M8.
 - **Source and simulation.** [E2E-CODE-001/002](../docs/architecture/runtime/code-workflow.md#residual-end-to-end-contracts)
-  start headlessly at M4. Check game code invocation at M5 and repeat
+  start headlessly at M4. Check the [code and content pair](../docs/architecture/delivery/release-trace.md#m4--build-together).
+  Check game code invocation at M5 and repeat
   source and catalog checks in the editor at M6. [E2E-RUN-002/004](../docs/architecture/simulation/integration-workflow.md#missing-end-to-end-checks)
   separate pose and event evidence from rendered frames and device audio.
 - **Shared control.** Trace the [first headless edit](../docs/architecture/tooling/agent-contract-map.md#first-headless-edit)
@@ -112,9 +113,12 @@ proposed follow-ups for M6 and M7. Broader text and device coverage remains
 uncontracted. No fixture is registered. Editor convergence has its own owners.
 
 Review [save and update policy](../docs/architecture/game-development-workflows.md#product-capabilities-surfaced-by-the-traces)
-when designing schemas at M4 and before testing supported updates at M7.
-M8 compares the recovered gameplay state. A package or install pass alone
-cannot qualify save compatibility.
+at M4. Record its disposition before M7 runs. Repeat [release closure](../docs/architecture/delivery/distribution.md#release-closure)
+on the exact M7 candidate. Register `E2E-CODE-005` and, for packaged
+backends, `AG-DEBUG-001` and `SES-DEBUG-011` as reused checks under
+`QUAL-09`. Keep their original primary milestones. At M8 compare
+[recovered progress](../docs/architecture/delivery/release-trace.md#m7-and-m8--update-without-losing-progress)
+under that policy. Installation alone cannot qualify save compatibility.
 
 Use the [control fixtures by profile](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile)
 for M3 headless work including [local diagnostics](matrix.md#cap-support--local-app-diagnostics-and-support-reports),
