@@ -98,8 +98,10 @@ observed `ContentGeneration` and fails explicitly if it is unavailable or stale 
 
 ## Plan, validate, and commit
 
-[Point & Tell](point-and-tell.md) can supply a corrected reference before
-planning. To exercise a proposal before apply, request an isolated
+[Point & Tell](point-and-tell.md#correction-across-clients) can supply a
+corrected reference before planning. Bind its task version to the delegated
+plan and digest. Recheck the current grant and binding on every new write,
+including direct calls and resubmitted lists. To play before apply, request an isolated
 [playable preview](playable-previews.md). Planning alone never starts play.
 
 `author.batch.plan` is a side-effect-free operation. It snapshots the named
@@ -205,7 +207,7 @@ EXPORT IDs remain the canonical owners of shared behavior.
 | `AG-EDIT-003` | Scene/entity/component convenience commands and equivalent canonical edit.apply payloads produce equivalent semantic outcomes through CLI and JSON-RPC in isolated copies of a fixture; compare symbolic-to-committed mappings, not raw allocated ID equality. Reuse ECS-ID-001–003 and ECS-COMP-001–002 for identity/storage. |
 | `AG-EDIT-004` | An asset-reference authoring command changes only the project reference and consumes an already-published compatible generation; a missing/stale product is reported without launching an implicit import or modifying content/session state. Reuse CONTENT-001–005 and CONTENT-009–018 for content behavior. |
 | `AG-EDIT-005` | An apply using a plan made at an older revision or content generation is rejected with an explicit stale/conflict diagnostic and does not partially apply; a caller can replan from a fresh snapshot. (Target revision, idempotency, and live observation rules remain SES-CONFLICT-005, SES-RETRY-006, and SES-OBS-017.) |
-| `AG-EDIT-006` | For [Point & Tell](point-and-tell.md), compare CLI and JSON-RPC on two placements and a recorded pair of same-tick events. Inspect and correct the target, attachment and scope while preserving the instruction. Require the new binding only, no project mutation and no hidden context. Reject ambiguous, stale, deleted or unauthorized references without retargeting. |
+| `AG-EDIT-006` | Compare CLI and JSON-RPC on two placements and same-tick events. [Race correction against a delegated write](point-and-tell.md#floor-to-railing) in both orders at unchanged base revision. Preserve the instruction and new binding. Correction alone makes no project edit. Reject stale tokens, lists, stripped grants and ambiguous, deleted or unauthorized references without retargeting or hidden context. Recover an earlier commit once. Test trial acceptance separately under SES-PREVIEW-024. |
 
 ## Evidence and caveats
 

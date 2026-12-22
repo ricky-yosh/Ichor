@@ -74,6 +74,10 @@ retry policy, and structured error references as required by
 
 ### Example catalog entries for review
 
+For [supervised tasks](point-and-tell.md#correction-across-clients), expose
+the permitted grant, inspection, correction and revocation operations with
+the task reference and version requirements. Check access again at use.
+
 Illustrative schemas, unregistered. Discover by capability in both clients.
 Mutations use the [shared preconditions and retry rules](session-design.md#mutations-and-retries).
 

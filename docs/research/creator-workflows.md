@@ -15,6 +15,12 @@ with no isolated sound source. Which context actually helps the agent?
 Keep the gesture, shortcut, reference format, speech processing, consent
 and retention policy open. Test the typed path with the microphone denied.
 
+The [proposed binding check](../architecture/tooling/point-and-tell.md#correction-across-clients)
+borrows the generation check in [Chubby `2.4](https://research.google.com/archive/chubby-osdi06.pdf#page=5).
+Cancelling local work cannot recall a second client's list. A server check
+can stop it before a write. Compare approval per edit if agents only prepare
+plans and never need delegated execution. No lock service is required.
+
 ## Playing the second edit
 
 Compare an isolated copy with an overlay on pinned inputs for the

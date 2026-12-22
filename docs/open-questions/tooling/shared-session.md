@@ -17,8 +17,10 @@ before repeating with the editor at M6.
 
 The [Point & Tell](../../decisions-made/point-and-tell.md) and
 [playable preview](../../decisions-made/playable-previews.md) commitments
-leave [target binding, trial lifetime and delegation](../../research/creator-workflows.md)
-open. Trial acceptance commits the reviewed proposal. Promotion of arbitrary
+have a [proposed correction rule](../../architecture/tooling/point-and-tell.md#correction-across-clients).
+Review delegation lifetime and who can accept another writer's proposal
+against the [creator cases](../../../PROGRESS/creator-workflows.md).
+Trial acceptance commits the reviewed proposal. Promotion of arbitrary
 runtime state remains a separate question.
 
 Review transport, schemas and Blood support separately. A [dense preview

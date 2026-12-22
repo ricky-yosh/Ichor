@@ -9,10 +9,13 @@ work planned. It cannot establish the full capability.
 [D-POINT-TELL](../docs/decisions-made/point-and-tell.md) · [Reference and scope](../docs/architecture/tooling/point-and-tell.md)
 
 - [ ] **M3** Run [AG-EDIT-006](../docs/architecture/tooling/agent-authoring.md#authoring-specific-contracts)
-  through the regular CLI and RPC with fixed sample references. Compare the
-  corrected reference and unchanged revision. No microphone or editor needed.
+  through the regular CLI and RPC with fixed sample references. Run both
+  [orders of correction and apply](../docs/architecture/tooling/point-and-tell.md#floor-to-railing)
+  across two clients. Use the plan and direct write paths without a trial,
+  microphone or editor.
 - [ ] **M5** Produce a real replay with [VER-REPLAY-001/005](../docs/architecture/tooling/verification-design.md#testable-contract-ids).
-  Resolve the two simultaneous events by emitter and verify the intended one.
+  Distinguish two emitters, then two events from the same emitter. Verify
+  the chosen occurrence. Refuse an obsolete trial after a scope correction.
 - [ ] **M6** Run [GUI-UX-009](../docs/architecture/tooling/canvas-experience.md#measurement-plan-and-proposed-contract-checks)
   on the railing and the landing. Repeat with typing and speech. Verify
   keyboard correction and denied microphone access. Retain the authorized

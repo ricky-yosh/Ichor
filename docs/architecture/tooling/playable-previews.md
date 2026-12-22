@@ -28,7 +28,8 @@ Never publish trial changes as live state, project history or export inputs.
 - **Discard** closes the candidate. Cancel outstanding work, retire private
   resources safely and ignore late results. Failure, disconnect or restart
   cannot imply acceptance. No compensating Undo should be needed.
-- **Accept** rechecks authority, candidate identity, base revision, content
+- **Accept** rechecks authority, any [delegated binding](point-and-tell.md#correction-across-clients),
+  candidate identity, base revision, content
   and other pinned inputs at the [transaction boundary](session-design.md).
   Reject a changed proposal or stale base and require a fresh review.
   Commit only the reviewed authoring diff once. A private product cannot
