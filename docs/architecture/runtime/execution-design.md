@@ -163,6 +163,11 @@ packaging unverified. For [M2](../../../PROGRESS/milestones.md#dependency-dag)
 start with a serial reference executor, a mock replaceable backend,
 plugin failure and rollback, pause and overload. Repeat on a parallel
 executor only for that claim, with its own B-04 evidence.
+Use [Blood schedule exploration](../tooling/verification-design.md#choosing-a-test)
+to challenge barrier ordering, cancellation and lost wakes. Save the
+executed choices, enabled actors and conflicts. Drive the real executor
+with the same workload and check the first semantic divergence under
+`EXE-CONCUR-001`. A model-only result leaves B-04 open.
 Check [client authority](scheduling.md#proposed-direction) separately
 through the two CLIs at M3 and the editor at M6. Check integrated
 headless replay at M5. Record target, backend/version, build flags, command

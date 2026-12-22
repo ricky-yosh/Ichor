@@ -14,8 +14,8 @@ playable previews before committing and composing music for games.
 
 This repository contains the engine design, proposed acceptance checks and
 documentation tools. [Set up Blood and run its examples](docs/research/blood-setup.md)
-on Linux x86-64. [Target qualification](docs/research/blood.md) and engine
-verification are still pending.
+on Linux x86-64 or macOS on Apple Silicon. [Target qualification](docs/research/blood.md)
+and engine verification are still pending.
 
 [Explore the engine design docs](docs/README.md)
 

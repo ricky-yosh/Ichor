@@ -94,7 +94,7 @@ for each run.
 
 ## Blood probes and evidence gates
 
-The [Linux setup check](../../research/blood-setup.md) covers a starter
+The [setup checks](../../research/blood-setup.md) cover a starter
 project. For Ichor, **B-01** must compile, link, package and debug a minimal
 program in a clean process and CI. **B-02/B-03** establish ownership,
 layout, FFI and teardown. **B-04** establishes safe-point concurrency and

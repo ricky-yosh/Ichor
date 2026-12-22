@@ -1,9 +1,10 @@
 # What do we know about Blood?
 
 The [project README](../../README.md) names Blood as the intended language
-for Ichor and its games. The [pre-alpha Linux toolchain](blood-setup.md)
-built and ran a starter project and passed upstream's skill tests. Each
-Ichor target still needs its own qualification evidence.
+for Ichor and its games. The [pre-alpha toolchain](blood-setup.md) built
+and ran a starter project and passed upstream's skill tests on Linux x86-64
+and macOS arm64. Each Ichor target still needs its own qualification
+evidence.
 
 | Evidence to collect | Decision it would inform |
 | --- | --- |
@@ -15,6 +16,10 @@ Ichor target still needs its own qualification evidence.
 | Type metadata, code generation, and module support | How components and plugins publish schemas and register operations |
 
 When evidence arrives, add its source, version or date, and what it establishes. [First platform experiment](../open-questions/tooling/platform-access.md)
+
+[Testing and verification in Blood 0.0.19](blood-verification.md) records
+the released runner, model checks, replay and native process experiments.
+These results guide development tests and leave all target probes open.
 
 ## Proposed qualification probes
 

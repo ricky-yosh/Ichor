@@ -186,9 +186,34 @@ The principal tradeoff is observability versus perturbation. Per-tick state dump
 
 Blood gates include reflection/type metadata, generated schemas, stable serialization, clock/input control, process/worker support, threading/atomics, target-specific offscreen rendering, and native ABI/FFI. These gates affect implementation and the strength of claims, not the requirement for headless operation, replay artifacts, or explicit verification contracts.
 
+## Choosing a test
+
+Use [Blood's released test facilities](../../research/blood-verification.md)
+in development and CI. Start from the contract's observable behavior.
+Share generators, independent reference rules and recorded inputs across
+tests. Reuse the same fixture where the claim and environment match.
+Keep required repetitions and independent oracles.
+
+| Claim | How to test it | What must still run |
+| --- | --- | --- |
+| An input obeys a rule | Use fixed unit cases for known boundaries. Generate values with `blood test` and `std.Tape`. Use `verify.compare` against an independent reference for codecs, migrations and optimized paths. | Retain malformed, compatibility and cross-version fixtures. A shared implementation can agree with itself. |
+| A workflow respects state and progress rules | Write one `verify.Model`. Sample long walks. On a small exact domain explore reachable states, check invariants and deadlocks, and check any temporal obligations under explicit fairness. | Show each required transition and refusal was exercised. Run longer and production-sized cases outside the finite abstraction. |
+| The implementation follows those rules | For an effect-free core use `Spec.conform` on the exact exhausted graph. Use refinement where multiple concrete states map to one abstract state. Check output and side effects separately. | Drive the real CLI, RPC, filesystem, network or device wherever the contract observes it. Keep actual process death, recovery, authorization and external compatibility tests. |
+| Concurrent operations admit the required ordering | Use `explore_dfs` as a reference on small schedules. Validate declared conflicts and enabled actors before using `explore_dpor`. Check actual invocation and response histories against the model with `linearizable` where the contract promises that order. | Exercise real contention, cancellation, affinity, shutdown and publication. Compare serial and parallel executions for `EXE-CONCUR-001`. A modeled interleaving cannot certify hardware behavior. |
+| Simulation, presentation or performance meets a profile | Use the engine manifest, checkpoint and capture oracles above and the [performance protocol](../performance-design.md). | Preserve independent same-process, fresh-process, cross-target, visual, audio, device and budget checks where required. |
+
+For a generated or model-based harness, plant a defect that violates the
+named rule and require the expected failure and a clean control. A different failure,
+a harness exception or an unreachable assertion cannot validate the test.
+Record the explored domain, budgets and witnesses under the
+[evidence rules](../../../PROGRESS/evidence.md#evidence-record).
+
 ## Verification plan
 
-The planned [Tear scene-edit pilot](tear-scene-edits.md) generates authoring sequences against the real headless backend. Its replay token reproduces test actions. Engine replay owns simulation inputs and ticks.
+Start stateful CLI testing with the [scene-edit pilot](scene-edit-verification.md).
+Run generated edits and minimized regressions against the real backend.
+Repeat the saved choices and collect new observations for comparison.
+Engine replay separately restores tick inputs, external results and checkpoints.
 
 Stage the corpus by [milestone](../../../PROGRESS/milestones.md#dependency-dag).
 Exercise [direct Debug rejection](session-design.md#release-rejection) at
@@ -210,6 +235,6 @@ first-failure artifacts.
 
 ## Source notes
 
-The external links and summaries here are inherited from the repository’s research pages and should be rechecked against pinned revisions before a decision. In particular, OpenRPC/Bevy Remote document protocol/reflection patterns, while Origin Engine, Jolt, Rapier, Box2D, and published neural/GPU timings provide precedent or candidate-specific evidence rather than independent validation of Ichor. No network or runtime reproduction was performed while drafting this proposal.
+The external links and summaries here are inherited from the repository’s research pages and should be rechecked against pinned revisions before a decision. In particular, OpenRPC/Bevy Remote document protocol/reflection patterns, while Origin Engine, Jolt, Rapier, Box2D, and published neural/GPU timings provide precedent or candidate-specific evidence rather than independent validation of Ichor. For the later Blood runner experiments and their scope, see the [verification research](../../research/blood-verification.md).
 
 For primary excerpts retrieved after drafting and the scope of those checks, see the [architecture evidence register](../../research/architecture-evidence.md).

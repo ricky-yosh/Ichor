@@ -71,8 +71,11 @@ These stable IDs apply to GUI, CLI, and headless/RPC exports:
 For [E2E-CODE-005](../runtime/code-workflow.md), inspect the release
 manifest, actual payload and registered operations. Even a manifest-listed
 dependency can be development-only. Exclude the Debug client, development
-handlers and fault hooks, [Tear and its host](../../../AGENTS.md#model-based-testing)
-and test fixtures. Keep test traces and development artifacts separate.
+handlers and fault hooks, [verification tooling](../../../AGENTS.md#model-based-testing),
+`pkg/verify`, test runners, host adapters, models and fixtures. Check
+transitive dependencies and linked code as well as loose files. Reject
+bundled fault controls, test traces, seeds and replay tokens from test runs.
+Keep authorized gameplay replay data subject to its own runtime policy.
 
 For a release backend, also run [AG-DEBUG-001](../tooling/agent-debug.md#contract-ids-and-reuse)
 and [SES-DEBUG-011](../tooling/session-design.md#release-rejection).

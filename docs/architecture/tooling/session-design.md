@@ -423,6 +423,14 @@ reflection, threading, serialization, or transport behavior is assumed here.
 These IDs are proposed acceptance tests for any implementation. They are
 protocol tests, not a promise that the current repository already passes them.
 
+Use the [scene-edit pilot](scene-edit-verification.md) for the specified
+subset. Check the same symbolic histories against real callers. Preserve
+loss, restart, redaction and retry cases even if an in-memory model agrees.
+For overlapping calls, record actual invocation and response intervals,
+client order and unresolved outcomes. Check a project as a single history
+when its revision couples writes. Reconcile uncertain outcomes through
+the authoritative service even if a legal serial ordering exists.
+
 | ID | Contract |
 | --- | --- |
 | `SES-DISC-001` | `control.discover` returns valid schemas, operation versions, effects, target, errors, retry policy, and capabilities; a shipping build omits debug handlers. |

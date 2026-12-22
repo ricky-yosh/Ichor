@@ -42,7 +42,7 @@ Module/API stability depends on ECS/world, scheduler phases, events, asset regis
 
 ## Blood gates
 
-The [Linux setup check](../../blood-setup.md) leaves plugin loading and
+The [setup checks](../../blood-setup.md) leave plugin loading and
 distribution open. Require a versioned specification and [working
 experiments](../../blood.md) per target before choosing an ABI, binary
 format, generated bindings, build integration, dynamic linking or hot reload.

@@ -55,11 +55,11 @@ local transport and applicable device lifecycle, B-08 timing and numeric
 comparison. Require B-03 for foreign codecs, callbacks or DSP and B-06 for
 module registration or reload claims. No native binding is assumed.
 
-The [scene-edit pilot](../docs/architecture/tooling/tear-scene-edits.md)
+The [scene-edit pilot](../docs/architecture/tooling/scene-edit-verification.md)
 does not cover sound. Rejected cue batches and stale edits are candidates
-for a separate model. Once the harness is verified, follow the
-[Tear policy](../AGENTS.md#model-based-testing) for changes to any covered
-workflow. Run its relevant tests and retain the
+for a cue-specific Blood model that could reuse the planned harness.
+Once qualified, follow the [covered-change policy](../AGENTS.md#model-based-testing).
+Run relevant tests for each change to a covered workflow and retain the
 [regression evidence](evidence.md#evidence-record) for failures.
 Use offline audio and device fixtures for signal and listening checks.
 

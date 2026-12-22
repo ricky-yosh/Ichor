@@ -81,10 +81,52 @@ vertical slice may pass while the full general-purpose claim remains
 
 ## Evidence record
 
-For failures in [covered Tear workflows](../AGENTS.md#model-based-testing),
-retain minimized actions, the model replay token and pinned tool versions.
-The planned [scene-edit pilot](../docs/architecture/tooling/tear-scene-edits.md#reproduction-and-gates)
-specifies the additional inputs needed to reproduce its failures.
+For [covered workflows](../AGENTS.md#model-based-testing), declare what
+each [test](../docs/architecture/tooling/verification-design.md#choosing-a-test)
+can establish before running it. Keep raw verdicts and supporting records
+in `artifacts` and counts in `metrics`. A tool result alone cannot
+promote a capability.
+
+| Evidence | Required record and interpretation |
+| --- | --- |
+| Property, differential or stateful sample | Pin input domain, generator, seeds, trial and shrink budgets, accepted, rejected and masked counts, required case hits and executed test IDs. `Sampled` supports only the declared sample. Require nonzero accepted trials, the agreed budget and all mandatory witnesses. |
+| Exact model, temporal check or conformance | Record state abstraction, roots, invariants, offered invalid actions, fairness and deadlock rules, bounds, states, edges, depth and concrete projection. Require `Proved` for an exhaustive claim. `assert_ok` also accepts samples, so use `assert_proved` or inspect the verdict. Record separate implementation and model results. |
+| Schedule or history | Retain actors, enabled sets, conflicts, scheduling and preemption bounds, schedule/step counts, actual call intervals, client order, replies and indeterminate calls as applicable. Limit a proof to that model or history. |
+| Real process | Retain launch arguments, build and adapter identities, fresh fixture digest, peer ordering, restart/fault points, typed responses, exit status and independent observations. Follow the [scene-edit requirements](../docs/architecture/tooling/scene-edit-verification.md#reproduction-and-gates). |
+
+Inspect the return from each `try_*` driver. An ignored verdict can leave
+the test green. `Proof.Violated` and `ConcVerdict.Failed` fail the check.
+Distinguish a broken harness from a product defect, and report expected
+negative controls separately. `Bounded`, `Unknown`, a search without the
+required coverage, all-rejected inputs, a refused test or missing evidence
+leave the required claim incomplete. Record skips as skipped. A successful
+command with missing cases cannot pass the gate. Check actual execution,
+including cache use, and force fresh runs for qualification and replay.
+
+### Reproduce a failure
+
+Keep the original and minimized inputs, human-readable action sequence,
+test and assertion identity, failure kind, first divergence, seed, exact
+command, tool versions and matching fixture/model/build hashes. Preserve
+the replay token whenever emitted. Record any reduction limit. Restrict
+raw evidence to authorized storage and redact shared reports.
+
+| Witness | How to repeat it |
+| --- | --- |
+| Seeded runner test | Save original and reduced `bt1_` tokens separately. Use `blood test --replay '<token>'` with the exact test root and supported engine. Verify which witness the printed command selects. |
+| Library tape | Route the token to the producing API. `TrialOptions.replay` runs one token and ignores fresh trials. `regress` runs saved cases before new trials. Use `Spec.replay_trace` for a compatible model, `replay_simulate` for a simulation or `LinearOptions.replay` with the original calls. Recheck the full history after replaying a subset. |
+| Graph or schedule | Save the root and trace, edge or lasso (stem and cycle). For `ConcFailure` store the tag, original choices, `shrink_choices` result and events. Rerun the pinned harness and verify the same failure. These witnesses use their own replay data. |
+| Native process test | Save the action tape and token plus actual ordered interactions. Reconstruct on a clean project and backend for every candidate. Require identical failure identity and first divergent state on replay. |
+| Engine run | Follow the [tick and checkpoint contract](../docs/architecture/tooling/verification-design.md#replay-and-determinism-contract). Model choices alone cannot reconstruct a game. |
+
+Check the suite and build explicitly. The shared `bt1_` prefix identifies
+a format. Each driver has its own replay command or API. Reject missing,
+incompatible, unconsumed or drifted inputs. Reproduce on the original
+build before checking the fix. Keep a failing run even when
+a later attempt passes. Re-run the relevant qualified tests on every
+covered change.
+
+### Record format
 
 Automation should emit one immutable JSON record per contract/fixture/profile attempt (a runner may emit several records sharing a run ID) and a summary linking them. A fixture manifest must first name the exact contract IDs, definition digests, profile ID/revision and required/optional/excluded lanes, initial/expected state and assertions, dependencies, inputs, runner command and expected artifacts. A release/milestone gate manifest locks its complete required fixture set before execution; do not derive required coverage from which runs happen to exist. No actual fixture manifest is registered here. The following is the minimum shape; additional
 tool-specific fields are permitted under `metrics` and `artifacts`.

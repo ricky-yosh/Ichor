@@ -24,7 +24,7 @@ Follow [game code](architecture/runtime/code-workflow.md) through the
 | Decide what to design next | [Design sequence and Blood dependencies](architecture/design-sequence.md) |
 | See which choices need an answer | [Open questions](open-questions/README.md) |
 | Understand the engine concepts behind a choice | [Engine concepts](engine-concepts/README.md) |
-| Check what we know about Blood | [Language evidence](research/blood.md) |
+| Check what we know about Blood | [Language evidence](research/blood.md) · [Verification experiments](research/blood-verification.md) |
 | Find an agreed choice and its reasoning | [Decisions made](decisions-made/README.md) |
 
 Keep each page focused on one question, concept, observation, or decision. When a folder grows hard to scan, group related pages under a name that tells the reader what they’ll find.

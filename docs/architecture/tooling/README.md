@@ -17,7 +17,9 @@ inside the runtime. [Engine control decision](../../decisions-made/engine-contro
 | Debug CLI | Pause at a tick, inspect authorized state, apply a named override, step, and compare observations. Include the override in the session trace. |
 
 Check [session transactions](session-design.md) and [replay](verification-design.md)
-headlessly. The [reactive canvas](reactive-canvas.md) adds a client at
+headlessly. [Choose a test](verification-design.md#choosing-a-test) and
+follow the [two-client edit fixture](scene-edit-verification.md) for M3.
+The [reactive canvas](reactive-canvas.md) adds a client at
 [M6](../../../PROGRESS/milestones.md#dependency-dag).
 
 [Thin frontend integration and native viewport](frontend-integration.md)

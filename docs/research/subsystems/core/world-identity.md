@@ -63,7 +63,14 @@ Recommended conceptual rule: persistent IDs resolve authored objects; world-scop
 
 ## Blood unknowns
 
-The project has no published Blood specification or usable toolchain evidence yet ([Blood research log](../../blood.md)). Therefore keep this API language-neutral until the language establishes: value layout and ownership; type reflection and stable type names; generics/constraints; FFI and callback rules for reusable ECS libraries; compile/module/plugin loading; atomic/task/thread support; target architectures and integer widths; and generated-code support. None of these unknowns should shrink the intended engine scope. They affect implementation and interoperability choices, not whether Ichor needs worlds, components, relationships, stable authored references, serialization, or tool-visible state.
+Use [Blood properties](../../blood-verification.md) to generate identity
+and stale-handle cases. The [target probes](../../blood.md) remain open.
+Keep the API language-neutral while evaluating layout, ownership,
+reflection, stable type names, generics and constraints, FFI and callback
+rules for reusable ECS libraries, compilation, module and plugin loading,
+atomics, tasks, threads, target architectures, integer widths and code
+generation. Retain worlds, components, relationships, stable authored
+references, serialization and tool-visible state across implementation choices.
 
 ## Open questions for review
 

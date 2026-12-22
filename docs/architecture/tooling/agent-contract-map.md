@@ -42,7 +42,7 @@ planned IDs. See the [matrix](../../../PROGRESS/matrix.md) for current owners.
 ## First headless edit
 
 **Proposed M3 walkthrough.** Give a fresh regular CLI client the authorized
-endpoint and the [one-object scene](tear-scene-edits.md#one-trial) in a named
+endpoint and the [one-object scene](scene-edit-verification.md#one-trial) in a named
 project. Start without a GUI, Debug capability or cached schemas.
 
 1. Use [discovery](agent-discovery.md#cli-and-json-rpc-flow) to find the
@@ -59,8 +59,9 @@ project. Start without a GUI, Debug capability or cached schemas.
    Require `conflict.stale_revision`, the other writer's value and no
    extra commit (`AG-EDIT-005`). Inspect [retained history](agent-discovery.md#committed-edit-lookup).
 
-Also run the [Tear regression](../../../AGENTS.md) for covered workflows
-once the runner is verified. This walkthrough checks first use only.
+This walkthrough checks first use only. Once the harness is qualified,
+also run the [model and integration regressions](../../../AGENTS.md#model-based-testing)
+for covered workflows.
 [Creating and compiling a project](../runtime/code-workflow.md#residual-end-to-end-contracts)
 follows at M4. Measure [agent efficiency](agent-ux.md) separately at M7.
 
@@ -68,7 +69,7 @@ follows at M4. Measure [agent efficiency](agent-ux.md) separately at M7.
 
 | Stage | Required observations for the indicated claim |
 | --- | --- |
-| M3 headless | Use two authorized headless clients. Exercise [retry, stale writes, resnapshot and redaction](session-design.md#testable-contract-ids), CLI/RPC parity, [retained history](agent-discovery.md#scoped-history-fixture) and [authorized reversal](session-design.md#reversing-an-agent-edit). For [AG-JOB-001](agent-interface.md#interface-only-job-contract) assess only job identity and lost-acknowledgement reconciliation on a supported headless job. The [Tear pilot](tear-scene-edits.md) covers only its specified edit cases. |
+| M3 headless | Use two authorized headless clients. Exercise [retry, stale writes, resnapshot and redaction](session-design.md#testable-contract-ids), CLI/RPC parity, [retained history](agent-discovery.md#scoped-history-fixture) and [authorized reversal](session-design.md#reversing-an-agent-edit). For [AG-JOB-001](agent-interface.md#interface-only-job-contract) assess only job identity and lost-acknowledgement reconciliation on a supported headless job. The [scene-edit pilot](scene-edit-verification.md) covers only its specified edit cases. |
 | M4 content | Run both AG-JOB-001 cancellation cases on each supported import and build job. Check [SES-PREVIEW-020](session-design.md#testable-contract-ids) on actual pinned versus current exports with [E2E-ASSET-002](../delivery/asset-workflow.md#added-end-to-end-assertions). Retain the distinct edit, job and artifact outcomes. |
 | M6 presentation | Run both AG-JOB-001 cancellation cases for capture, compare capture provenance under [E2E-UI-003](frontend-integration.md) and verify terminal-state parity for each included job kind with a real GUI and CLI. Require [SES-CONVERGE-012](session-design.md#testable-contract-ids). A headless run leaves these observations unverified. |
 

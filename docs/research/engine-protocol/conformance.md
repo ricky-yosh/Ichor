@@ -16,9 +16,11 @@ or new contract owners are registered here.
 | Stall one viewer, drop an ineligible transaction, overlap a summary, duplicate a cursor with different values or resume across a reset | A bad span is accepted, a required terminal outcome disappears, the fast peer blocks or a projection claims live before catch-up. | [SES-RESUME-007, SES-CURSOR-021](../../architecture/tooling/session-design.md#testable-contract-ids), [GUI-EVENT-005/007/014](../../architecture/tooling/canvas-events.md#contract-checks) |
 | Revoke access during transfer, inspect as a second principal, provoke a decode error with a canary secret | Stale data appears in a view, cache, bounded logs or a support report. Compare ordinary CLI output and GUI projection at one watermark. | [SES-REDACT-022, SES-CONVERGE-012](../../architecture/tooling/session-design.md#testable-contract-ids), [SUPPORT-001/002](../../architecture/tooling/copy-diagnostics.md#acceptance) |
 
-Keep the [Tear pilot](../../architecture/tooling/tear-scene-edits.md)
-on the real dev/CI control path once the runner is verified. Test parser
-limits with focused tests and replay with engine evidence. The proxy
-supplies no credit for these checks.
+Keep the [scene-edit pilot](../../architecture/tooling/scene-edit-verification.md)
+on the real dev/CI control path once the runner is verified. Use
+[Blood properties and differential checks](../blood-verification.md)
+for parser limits and equivalent encodings. Send the same cases over
+the actual transport for fragmentation, restart and authorization checks.
+Use engine evidence for replay. The proxy supplies no credit for these checks.
 
 [Return to the decision](README.md)

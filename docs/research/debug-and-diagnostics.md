@@ -13,7 +13,7 @@ they can read before sharing. Neither needs a GUI first.
 | Import a synthetic fixture | When setup dominates repeated runs, compare a versioned, hash-checked fixture loaded into a clean copy against the seeded baseline. Reject incompatible schemas or missing dependencies. | Faster startup needs measurement. It proves nothing about skipped edits. [Django](https://github.com/django/django/blob/56b3b1bf02099ec86c6a4ef7ed17dd674689cedd/docs/topics/db/fixtures.txt#L116-L127) illustrates the risk by loading fixtures without model save methods. |
 | Named fault | Use only for otherwise unreachable failures. [SQLite's test filesystem](https://github.com/sqlite/sqlite/blob/78a3a3bfe7aaedced579e98c0547c423392986a0/src/test_vfs.c#L253-L271) counts injected hits. Start with one precommit failure. | A hook can change behavior. Require an unarmed control. For a [stale live handle](../architecture/runtime/ecs-design.md#testable-contracts), destroy the object and submit the old handle with fresh observation guards. Never corrupt the identity table. |
 
-**Ichor.** In the [Tear pilot](../architecture/tooling/tear-scene-edits.md#one-trial),
+**Ichor.** In the [scene-edit pilot](../architecture/tooling/scene-edit-verification.md#one-trial),
 arm one precommit fault through Debug, then apply a valid pair through
 the normal CLI. Repeat setup during shrinking. For the separate
 [large-scene import](../architecture/tooling/copy-diagnostics.md#failed-import),
