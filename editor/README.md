@@ -16,8 +16,9 @@ build/ichor-editor --endpoint "$session/a.grant" --project p-demo --scene scene-
 
 Start the editor without arguments to choose **Create from template** or
 **Open project**. Enter the absolute path of a folder. Review it before
-starting. Choose **Starter** for a basic movement project, **2D dungeon**
-for a roguelike or **3D arena** for a shooter. The editor invokes its sibling `ichor` launcher with the same
+starting. Choose **Starter** for basic movement, **Empty 2D** or **Empty
+3D** for a player in a new scene, **2D dungeon** for a roguelike or
+**3D arena** for a shooter. The editor invokes its sibling `ichor` launcher with the same
 `new` or `open` operation as the CLI. A new starter allows builds. Opening
 an existing project requests code access only after **Trust this project’s
 code**. Changing the folder clears that choice. A running session with
@@ -208,7 +209,7 @@ The test never starts device playback. Check audible output, Stop and device
 changes manually.
 
 With `--project`, choose one template. The default is `starter`.
-`--template roguelike` or `--template shooter` also checks the in-game HUD,
+`--template 2d`, `3d`, `roguelike` and `shooter` also check the in-game HUD,
 a named checkpoint, a new tick and a rewind with a fresh observation.
 
 The `--project` case creates a temporary trusted starter directory. It
