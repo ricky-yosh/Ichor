@@ -1,0 +1,326 @@
+namespace ichoreditor
+
+// Keep unfinished numbers and names in the ordinary per-panel draft. Only
+// a validated descriptor and plain values can enter a component command.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct DataRow {
+    kind: str, name: str = "", low: str = "", limit: str = "", initial: str = "",
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct DataForm { kind: str = "", rows: Vec<DataRow> = [] }
+
+enum DataInput {
+    Kind(str), Append(str), Remove(u64),
+    Cell { row: u64, key: str, text: str },
+}
+
+fn data_op(axis: str) -> str {
+    if axis == "Data add" { "component.add" }
+    else if axis.starts_with("Data remove ") { "component.remove" }
+    else { "component.set" }
+}
+
+// Delegated editors can discover batch methods but cannot author components.
+fn Session.data_allowed(c: Session, axis: str) -> bool {
+    c.allowed("session.snapshot") && c.allowed("author.batch.plan") &&
+        c.allowed("author.batch.apply") && c.allowed("author.${data_op(axis)}")
+}
+
+fn Session.data_ready(c: Session, axis: str) -> bool {
+    c.review.is_none() && c.unresolved.is_none() && c.data_allowed(axis)
+}
+
+fn Session.data_input(c: Session, panel: u64, input: DataInput) -> Option<str> {
+    let d = c.drafts.get_view(panel)?
+    if d.axis != "Data add" || !c.data_ready(d.axis) { return .None }
+    let form = std.json.decode<DataForm>(d.value) ?? return .None
+    match input {
+        .Kind(value) => form.kind = value.clone(),
+        .Append(kind) => {
+            if form.rows.len() >= 32 { return .None }
+            form.rows.push(match kind {
+                "Integer" => DataRow { kind: "Integer", low: "0", limit: "100", initial: "0" },
+                "Text" => DataRow { kind: "Text", limit: "128" },
+                "Flag" => DataRow { kind: "Flag", initial: "false" },
+                "Vector" => DataRow { kind: "Vector", limit: "3", initial: "[0,0,0]" },
+                _ => return .None,
+            })
+        },
+        .Remove(i) => { let _ = form.rows.remove(i) ?? return .None },
+        .Cell { row, key, text } => {
+            if row >= form.rows.len() { return .None }
+            match key {
+                "name" => form.rows[row].name = text.clone(),
+                "low" => form.rows[row].low = text.clone(),
+                "limit" => form.rows[row].limit = text.clone(),
+                "initial" => form.rows[row].initial = text.clone(),
+                _ => return .None,
+            }
+        },
+    }
+    .Some(std.json.encode(form))
+}
+
+fn component_data_text(item: ichor.scene.Object, axis: str) -> Option<str> {
+    if item.position.len() != 3 { return .None }
+    if axis == "Data add" && item.components.len() < 16 { return .Some(std.json.encode(DataForm {})) }
+    for component in item.components {
+        if !ichor.ecs.custom_id(component.kind) { continue }
+        if axis == "Data remove ${component.kind}" { return .Some("absent") }
+        for field in component.fields {
+            if axis != "Data ${component.kind}.${field.id}" { continue }
+            let value = component.values.get(field.id) ?? return .None
+            return if field.constraint is .Text(_) { value.as_str() } else { .Some(value.encode()) }
+        }
+    }
+    .None
+}
+
+priv struct DataIssue { reason: str }
+
+priv fn constraint_text(constraint: ichor.ecs.Constraint) -> str {
+    match constraint {
+        .Integer { min, max } => "Whole number from $min to $max",
+        .Text(n) => "Text up to $n bytes without control characters",
+        .Flag => "True or false",
+        .Vector(n) => "List of $n finite numbers in square brackets",
+    }
+}
+
+priv fn DataRow.constraint(row: DataRow) -> ichor.ecs.Constraint fails { DataIssue } {
+    let bounds = DataIssue { reason: "${row.name} needs integer bounds." }
+    match row.kind {
+        "Integer" => .Integer {
+            min: std.json.decode<i64>(row.low) ?? fail bounds,
+            max: std.json.decode<i64>(row.limit) ?? fail bounds,
+        },
+        "Text" => .Text(std.json.decode<u64>(row.limit) ?? fail bounds),
+        "Vector" => .Vector(std.json.decode<u64>(row.limit) ?? fail bounds),
+        "Flag" => .Flag,
+        _ => fail DataIssue { reason: "Unknown field type." },
+    }
+}
+
+priv fn input_value(field: ichor.ecs.Field, text: str) -> std.json.Value fails { DataIssue } {
+    if field.constraint is .Text(_) { return string(text) }
+    let value = std.json.Value.parse(text) ?? fail DataIssue { reason: "${field.id} · ${constraint_text(field.constraint)}" }
+    value
+}
+
+priv fn validate_data(component: ichor.ecs.Authored) fails { DataIssue } {
+    if (try ichor.ecs.authored_component(component)) is .Err(problem) {
+        if problem.code == "component.invalid_value" {
+            for field in component.fields {
+                if problem.path == "${component.kind}.${field.id}" {
+                    fail DataIssue { reason: "${problem.path} · ${constraint_text(field.constraint)}" }
+                }
+            }
+        }
+        let help = match problem.code {
+            "schema.range" => "Minimum must be at most the maximum.",
+            "schema.length" => "Use 1–32 fields, 0–4096 text bytes and 1–64 vector entries.",
+            "schema.invalid" => "Check field names and remove duplicates.",
+            _ => "Check each value against its limits. All values together must fit in 16 KiB.",
+        }
+        fail DataIssue { reason: "${problem.path} · $help" }
+    }
+}
+
+priv fn new_data(text: str) -> ichor.ecs.Authored fails { DataIssue } {
+    let form = std.json.decode<DataForm>(text) ?? fail DataIssue { reason: "Invalid draft. Discard and start again." }
+    if !ichor.ecs.custom_id(form.kind) {
+        fail DataIssue { reason: "Use a name up to 48 characters and a positive version such as Loot@1." }
+    }
+    let fields: Vec<ichor.ecs.Field> = []
+    let values = std.json.object()
+    for i in 0..form.rows.len() {
+        let row = form.rows[i]
+        if !ichor.ecs.field_id(row.name) {
+            fail DataIssue { reason: "Field ${i + 1} must start with a letter. Use up to 48 ASCII letters, digits and underscores." }
+        }
+        let field = ichor.ecs.Field { id: row.name.clone(), constraint: row.constraint()? }
+        values.push(field.id, input_value(field, row.initial)?)
+        fields.push(field)
+    }
+    ichor.ecs.Authored { kind: form.kind.clone(), fields, values: values.finish() }
+}
+
+priv struct DataChange { kind: str, field: str = "", value: std.json.Value = .Null }
+
+priv fn Draft.data_change(d: Draft, s: Snapshot) -> DataChange fails { DataIssue } {
+    let missing = DataIssue { reason: "Object or component unavailable. Check the selection." }
+    let item = s.objects[s.index(d.object_id) ?? fail missing]
+    if item.generation != d.generation || item.position.len() != 3 { fail missing }
+    if d.revision != s.revision { fail DataIssue { reason: "Project changed. Check current values before rebasing." } }
+    if d.axis == "Data add" {
+        if item.components.len() >= 16 { fail DataIssue { reason: "The object already has 16 custom components." } }
+        let component = new_data(d.value)?
+        validate_data(component)?
+        for obj in s.objects {
+            for existing in obj.components {
+                if component.kind != existing.kind { continue }
+                if obj.object_id == item.object_id { fail DataIssue { reason: "This object already has ${component.kind}." } }
+                if component.fields != existing.fields {
+                    fail DataIssue { reason: "Match ${component.kind} field order and constraints in this scene, or use another version." }
+                }
+            }
+        }
+        let body = std.json.object()
+        body.push("fields", ichor.rpc.success(component.fields).data)
+        body.push("values", component.values)
+        return DataChange { kind: component.kind.clone(), value: body.finish() }
+    }
+    for component in item.components {
+        if !ichor.ecs.custom_id(component.kind) { continue }
+        if d.axis == "Data remove ${component.kind}" { return DataChange { kind: component.kind.clone() } }
+        for field in component.fields {
+            if d.axis != "Data ${component.kind}.${field.id}" { continue }
+            let value = input_value(field, d.value)?
+            let values = std.json.object()
+            for f in component.fields {
+                if f.id == field.id { values.push(f.id, value) }
+                else { values.push(f.id, component.values.get_view(f.id) ?? fail missing) }
+            }
+            validate_data(ichor.ecs.Authored {
+                kind: component.kind.clone(), fields: component.fields.clone(), values: values.finish(),
+            })?
+            return DataChange { kind: component.kind.clone(), field: field.id.clone(), value }
+        }
+    }
+    fail missing
+}
+
+fn Draft.data_command(d: Draft, s: Snapshot, mut command: std.json.ObjectBuilder) -> bool {
+    let .Ok(change) = try d.data_change(s) else { return false }
+    let op = data_op(d.axis)
+    command.push("op", string(op))
+    command.push("type", string(change.kind))
+    if op == "component.set" { command.push("field", string(change.field)) }
+    if op != "component.remove" { command.push("value", change.value) }
+    true
+}
+
+fn Draft.data_error(d: Draft, s: Snapshot) -> Option<str> {
+    if !d.axis.starts_with("Data ") { return .None }
+    if (try d.data_change(s)) is .Err(issue) { return .Some(issue.reason.clone()) }
+    .None
+}
+
+fn Draft.review_value(d: Draft) -> str {
+    if d.axis == "Data add" && (try std.json.decode<DataForm>(d.value)) is .Ok(form) {
+        return "${form.kind} · ${form.rows.len()} fields"
+    }
+    d.value.clone()
+}
+
+fn component_data(mut v: ui.View<Action>, c: Session, panel: u64, item: ichor.scene.Object) {
+    if !c.allowed("session.snapshot") { return }
+    let editable = !c.drafts.contains(panel)
+    if item.components.is_empty() && !(editable && c.data_ready("Data add")) { return }
+    title(mut v, "Custom components")
+    let can_set = editable && c.data_ready("Data set")
+    for component in item.components {
+        if !ichor.ecs.custom_id(component.kind) { continue }
+        let kind = component.kind
+        v.label(kind)
+        for i in 0..component.fields.len() {
+            let field = component.fields[i]
+            let value = component.values.get(field.id) ?? .Null
+            let revision = component.revisions.get(i) ?? 0
+            paragraph(mut v, "${field.id} · ${value.encode()} · r$revision")
+            v.label(constraint_text(field.constraint))
+            if can_set {
+                v.button("data-$kind-$i", "Edit ${field.id}", .Edit { panel, axis: "Data $kind.${field.id}" })
+            }
+        }
+        if editable && c.data_ready("Data remove $kind") {
+            v.button("drop-$kind", "Remove $kind…", .Edit { panel, axis: "Data remove $kind" })
+        }
+    }
+    if editable && c.data_ready("Data add") {
+        if item.position.len() != 3 { v.label("Add position first to enable custom components.") }
+        else if item.components.len() >= 16 { v.label("This object has the maximum of 16 custom components.") }
+        else { v.button("data-add", "Add custom component", .Edit { panel, axis: "Data add" }) }
+    }
+}
+
+priv fn data_cell(mut v: ui.View<Action>, panel: u64, row: u64, key: str, label: str, value: str) {
+    v.label(label)
+    v.field("$key-$row", label, value, ui.FieldSpec {}) { move text =>
+        .DataInput { panel, input: .Cell { row, key: key.clone(), text: move text } }
+    }
+    panel_control(mut v, panel)
+}
+
+priv fn data_form(mut v: ui.View<Action>, panel: u64, form: DataForm) {
+    v.label("Component ID · name@version")
+    v.field("data-kind", "For example Loot@1", form.kind, ui.FieldSpec {}) { move text =>
+        .DataInput { panel, input: .Kind(move text) }
+    }
+    panel_control(mut v, panel)
+    for i in 0..form.rows.len() {
+        let row = form.rows[i]
+        v.label("Field ${i + 1} · ${row.kind}")
+        data_cell(mut v, panel, i, "name", "Field name", row.name)
+        match row.kind {
+            "Integer" => {
+                data_cell(mut v, panel, i, "low", "Minimum", row.low)
+                data_cell(mut v, panel, i, "limit", "Maximum", row.limit)
+            },
+            "Text" => data_cell(mut v, panel, i, "limit", "Maximum bytes · 0–4096", row.limit),
+            "Vector" => data_cell(mut v, panel, i, "limit", "Length · 1–64", row.limit),
+            _ => (),
+        }
+        if row.kind == "Flag" {
+            v.button("flag-$i", "Initial value · ${row.initial}", .DataInput { panel, input: .Cell {
+                row: i, key: "initial", text: if row.initial == "true" { "false" } else { "true" },
+            } })
+        } else {
+            let label = if row.kind == "Vector" { "Initial vector · e.g. [1,2,3]" } else { "Initial value" }
+            data_cell(mut v, panel, i, "initial", label, row.initial)
+        }
+        v.button("drop-row-$i", "Remove field ${i + 1}", .DataInput { panel, input: .Remove(i) })
+    }
+    if form.rows.len() < 32 {
+        v.label("Add field · ${form.rows.len()} of 32")
+        v.row("data-types", ui.Box { gap: 6.0 }) { mut v =>
+            for kind in ["Integer", "Text", "Flag", "Vector"] {
+                v.button(kind, kind, .DataInput { panel, input: .Append(kind.clone()) })
+            }
+        }
+    }
+}
+
+fn component_draft(mut v: ui.View<Action>, c: Session, panel: u64, d: Draft, s: Snapshot) {
+    if !c.data_ready(d.axis) {
+        v.label("Finish the current review or restore component edit access.")
+        return
+    }
+    if d.axis == "Data add" {
+        if (try std.json.decode<DataForm>(d.value)) is .Ok(form) { data_form(mut v, panel, form) }
+    } else if d.axis.starts_with("Data remove ") {
+        paragraph(mut v, "Remove this component and all its values from the selected object after review.")
+    } else if s.index(d.object_id) is .Some(i) {
+        for component in s.objects[i].components {
+            if !ichor.ecs.custom_id(component.kind) { continue }
+            for field in component.fields {
+                if d.axis != "Data ${component.kind}.${field.id}" { continue }
+                v.label(constraint_text(field.constraint))
+                if field.constraint is .Flag {
+                    v.button("data-flag", "New value · ${d.value}", .Type {
+                        panel, value: if d.value == "true" { "false" } else { "true" },
+                    })
+                } else {
+                    v.field("data-value", field.id, d.value, ui.FieldSpec {}) { move value =>
+                        .Type { panel, value: move value }
+                    }
+                    panel_control(mut v, panel)
+                }
+            }
+        }
+    }
+    if d.data_error(s) is .Some(error) { paragraph(mut v, error) }
+}
