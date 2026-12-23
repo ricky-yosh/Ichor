@@ -25,7 +25,7 @@ class SourceDebug(unittest.TestCase):
         local = self.local
         local.session = local.root / ("trusted" if trusted else "disabled")
         args = [game.BUILD / "ichord-dev", "--session", local.session,
-                "--project", local.root / "project.db", "--disposable"]
+                "--project", local.root / "disposable.db", "--disposable"]
         if trusted:
             args.extend(["--trusted-source", local.source])
         local.server = subprocess.Popen(args, cwd=local.root, stdin=subprocess.DEVNULL,

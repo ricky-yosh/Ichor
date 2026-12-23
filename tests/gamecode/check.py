@@ -151,6 +151,19 @@ class GameCode(unittest.TestCase):
         self.assertFalse(list(self.source.iterdir()))
         self.stop()
 
+    def test_export_requires_original_destination_directory(self):
+        exports = self.root / "packages"
+        self.start("delivery", exports=exports)
+        exports.rename(self.root / "original")
+        exports.mkdir()
+        self.cli("export.prepare", dict(
+            PROJECT, revision=0, content_generation="cg-1", project_snapshot="0" * 64,
+            build_digest="0" * 64, roots=["scene-main"], current_only=True,
+            idempotency_key="wrong-destination",
+        ), error="export.unavailable")
+        self.assertFalse(list(exports.iterdir()))
+        self.stop()
+
     def reconcile(self, key):
         disk = self.inspect()
         args = {**PROJECT, "disk_digest": disk["disk_digest"], "expected_revision": disk["project_revision"],

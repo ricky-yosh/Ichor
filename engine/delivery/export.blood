@@ -51,7 +51,7 @@ priv fn resolve(content: ichor.content.State, request: Request) -> ichor.content
 }
 
 priv fn stage(
-    source: str, root: str, scene: ichor.scene.State, content: ichor.content.State, request: Request,
+    source: str, root: str, scene: ichor.scene.State, content: ichor.content.State, audio: ichor.audio.State, request: Request,
 ) -> Pin needs { std.sys.Fs } fails { Error } {
     let rev = scene.revision
     if request.revision != rev || request.content_generation != scene.content_generation {
@@ -64,6 +64,7 @@ priv fn stage(
     }
     let bundle = resolve(content, request)?
     if request.current_only && bundle.stale { fail issue("stale_preview", "content", rev) }
+    if request.current_only && !includes_music(audio, content, bundle) { fail issue("stale_preview", "music", rev) }
     if request.current_only && !ichor.gamecode.current(source, build) { fail issue("stale_preview", "source", rev) }
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(ichor.gamecode.executable(source, build), 268435456) catch {
         std.sys.IoError { .. } => fail issue("export.io", "game", rev)
@@ -93,19 +94,33 @@ priv fn pin_for(
     pin
 }
 
+// A saved binding can change after cooking, without changing the last
+// published generation. A scene can also depend on a binding indirectly.
+priv fn includes_music(audio: ichor.audio.State, content: ichor.content.State, bundle: ichor.content.Bundle) -> bool {
+    let linked = ichor.audio.package_roots(audio, content) ?? return false
+    for id in linked {
+        let found = for item in bundle.products {
+            if item.asset_id == id && item.kind == "scene" { break true }
+        } else { false }
+        if !found { return false }
+    }
+    true
+}
+
 priv fn is_current(
-    pin: Pin, scene: ichor.scene.State, content: ichor.content.State, source: str,
+    pin: Pin, scene: ichor.scene.State, content: ichor.content.State, audio: ichor.audio.State, source: str,
 ) -> bool needs { std.sys.Fs } {
     let m = pin.manifest
+    let bundle = ichor.content.bundle(content, m.content_generation, m.project_snapshot, m.roots, true) ?? return false
     m.revision == scene.revision && m.content_generation == scene.content_generation &&
-        (try ichor.content.bundle(content, m.content_generation, m.project_snapshot, m.roots, true)).is_ok() &&
+        includes_music(audio, content, bundle) &&
         ichor.gamecode.current(source, m.build) &&
         m.entries[2].hash == digest(std.json.encode(scene.scenes))
 }
 
 priv fn enqueue(
     mut jobs: ichor.jobs.State, access: ichor.rpc.Access, request: Request, content: ichor.content.State,
-    scene: ichor.scene.State, source: str, root: str,
+    scene: ichor.scene.State, audio: ichor.audio.State, source: str, root: str,
 ) -> str needs { std.sys.Fs } fails { Error } {
     if request.project_id != scene.project_id { fail issue("capability.denied", "project", 0) }
     if request.idempotency_key.trim().is_empty() || request.roots.is_empty() {
@@ -117,7 +132,7 @@ priv fn enqueue(
         if old.request != request { fail issue("idempotency.reused", "request", scene.revision) }
         old
     } else {
-        stage(source, root, scene, content, request)?
+        stage(source, root, scene, content, audio, request)?
     }
     let submitted = ichor.jobs.submit(mut jobs, access, ichor.jobs.Request {
         operation: "export.prepare", project_id: request.project_id.clone(), revision: request.revision,
@@ -178,7 +193,7 @@ priv fn publish(
 }
 
 priv fn execute(
-    mut jobs: ichor.jobs.State, content: ichor.content.State, scene: ichor.scene.State,
+    mut jobs: ichor.jobs.State, content: ichor.content.State, scene: ichor.scene.State, audio: ichor.audio.State,
     source: str, root: str, access: ichor.rpc.Access, method: str, params: std.json.Value,
 ) -> Status needs { std.sys.Fs } fails { Error } {
     if !access.build || access.restricted || access.delegated || access.writer.is_empty() { fail issue("capability.denied", "build", 0) }
@@ -188,7 +203,7 @@ priv fn execute(
         let .Ok(request) = try std.json.decode<Request>(params.encode()) else {
             fail issue("validation.failed", "request", scene.revision)
         }
-        enqueue(mut jobs, access, request, content, scene, source, root)?
+        enqueue(mut jobs, access, request, content, scene, audio, source, root)?
     } else {
         let .Ok(job) = try std.json.decode<Job>(params.encode()) else {
             fail issue("validation.failed", "job", scene.revision)
@@ -196,7 +211,7 @@ priv fn execute(
         job.job_id
     }
     let pin = pin_for(jobs, access, id)?
-    let current = is_current(pin, scene, content, source)
+    let current = is_current(pin, scene, content, audio, source)
     let .Some(before) = ichor.jobs.inspect(jobs, access, id) else { fail issue("capability.denied", "job", 0) }
     if method == "export.publish" && before.status != "succeeded" {
         let stage = "$root/.stage-${pin.stage_id}"
@@ -222,13 +237,13 @@ priv fn execute(
 }
 
 pub fn handle(
-    mut jobs: ichor.jobs.State, content: ichor.content.State, scene: ichor.scene.State,
+    mut jobs: ichor.jobs.State, content: ichor.content.State, scene: ichor.scene.State, audio: ichor.audio.State,
     source_root: str, export_root: str, access: ichor.rpc.Access, method: str, params: std.json.Value,
 ) -> ichor.rpc.Reply needs { std.sys.Fs } {
     if method != "export.prepare" && method != "export.publish" && method != "export.get" {
         return ichor.rpc.reject("method.unknown")
     }
-    let result = execute(mut jobs, content, scene, source_root, export_root, access, method, params) catch {
+    let result = execute(mut jobs, content, scene, audio, source_root, export_root, access, method, params) catch {
         e => return ichor.rpc.problem(e.code, e)
     }
     ichor.rpc.success(result)

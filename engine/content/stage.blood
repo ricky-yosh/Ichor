@@ -1,0 +1,106 @@
+namespace ichor.content
+
+/// A user import can replace an asset at any time. Only a source revision
+/// written by the last stage may be updated automatically by the next one.
+@derive(std.Json, Eq)
+pub struct SceneStamp {
+    pub asset_id: str,
+    pub revision: u64,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Stage {
+    project_id: str,
+    expected_revision: u64,
+    expected_content_revision: u64,
+    license: str,
+    notice: str,
+    idempotency_key: str,
+}
+
+@derive(std.Json)
+priv struct Staged {
+    project_id: str,
+    revision: u64,
+    content_revision: u64,
+    roots: Vec<str>,
+}
+
+priv fn scene_source(scene: ichor.scene.Scene, request: Stage) -> Source {
+    let id = if identifier(scene.scene_id) { scene.scene_id.clone() }
+        else { "scene-${digest(scene.scene_id)}" }
+    let document = Document { format: "scene", version: 2, objects: [] }
+    for obj in scene.objects {
+        let entry = Object { object_id: obj.object_id.clone(), fields: [
+            Field { id: 1, name: "name", value: .Str { value: obj.name.clone() } },
+            Field { id: 101, name: "authoring.object", value: ichor.rpc.success(obj).data },
+        ] }
+        if !obj.parent_id.is_empty() { entry.objects.push(obj.parent_id.clone()) }
+        if !obj.reference_id.is_empty() && !entry.objects.contains(obj.reference_id) {
+            entry.objects.push(obj.reference_id.clone())
+        }
+        if !obj.asset_id.is_empty() {
+            entry.assets.push(Link { asset_id: obj.asset_id.clone(), kind: obj.asset_kind.clone() })
+        }
+        document.objects.push(move entry)
+    }
+    Source {
+        asset_id: id.clone(), path: "authored/$id.scene", kind: "scene",
+        bytes: std.bytes.of_str(std.json.encode(document)),
+        origin: Origin { license: request.license.clone(), notice: request.notice.clone(), distribute: true },
+    }
+}
+
+priv fn stage_scenes(mut state: State, mut stamps: Vec<SceneStamp>, project: ichor.scene.State,
+    audio: ichor.audio.State, access: ichor.rpc.Access, request: Stage) -> ichor.rpc.Reply fails { Error } {
+    if access.restricted || access.delegated || !access.build || !access.edit || access.writer.is_empty() {
+        return ichor.rpc.reject("capability.denied")
+    }
+    if project.project_id != state.project_id || request.project_id != state.project_id {
+        return ichor.rpc.reject("project.unknown")
+    }
+    if request.idempotency_key.is_empty() { return ichor.rpc.reject("validation.failed") }
+    let key = binding(state.project_id, access, request.idempotency_key, "project.stage", request)?
+    if replay(state, key) is .Some(reply) { return reply.clone() }
+    if request.expected_revision != project.revision { return ichor.rpc.reject("conflict.stale_revision") }
+    guard(state, request.expected_content_revision, access.writer)?
+    let roots = ichor.audio.package_roots(audio, state) catch {
+        ichor.audio.Error { code } => return ichor.rpc.reject(code)
+    }
+    let staged = state.clone()
+    let owned: Vec<SceneStamp> = []
+    for scene in project.scenes {
+        let source = scene_source(scene, request)
+        let id = source.asset_id
+        if roots.contains(id) { return ichor.rpc.reject("asset.path_collision") }
+        roots.push(id.clone())
+        if find_index(staged.records, id) is .Some(i) {
+            let current = staged.records[i]
+            let stamp = SceneStamp { asset_id: id.clone(), revision: current.revision }
+            if !stamps.contains(stamp) { return ichor.rpc.reject("asset.path_collision") }
+            if current.source == source {
+                owned.push(stamp)
+                continue
+            }
+        }
+        let revision = staged.revision
+        let _ = adopt(mut staged, revision, access.writer, source)?
+        owned.push(SceneStamp { asset_id: id.clone(), revision: staged.revision })
+    }
+    let reply = ichor.rpc.success(Staged {
+        project_id: project.project_id.clone(), revision: project.revision,
+        content_revision: staged.revision, roots,
+    })
+    state = move staged
+    stamps = move owned
+    committed(mut state, key, reply)
+}
+
+pub fn stage_project(mut state: State, mut stamps: Vec<SceneStamp>, project: ichor.scene.State,
+    audio: ichor.audio.State, access: ichor.rpc.Access, params: std.json.Value) -> ichor.rpc.Reply {
+    let .Ok(request) = try std.json.decode<Stage>(params.encode()) else { return ichor.rpc.reject("validation.failed") }
+    stage_scenes(mut state, mut stamps, project, audio, access, request) catch {
+        Error { code, asset_id, detail } => ichor.rpc.problem(code, problem(code, asset_id, detail))
+    }
+}

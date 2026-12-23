@@ -326,9 +326,10 @@ class Audio(unittest.TestCase):
                                             idempotency_key="build"))
         self.call("code.restart", dict(code, build_digest=build["build_digest"], idempotency_key="restart"))
         scene = self.call("session.snapshot", dict(PROJECT, target="project", scene_id="scene-main"))
-        job = self.call("export.prepare", dict(PROJECT, revision=scene["revision"], roots=["scene-main"],
-                        build_digest=build["build_digest"], current_only=True, idempotency_key="release",
-                        content_generation=status["content_generation"], project_snapshot=status["project_snapshot"]))
+        request = dict(PROJECT, revision=scene["revision"], roots=["scene-main"],
+                       build_digest=build["build_digest"], current_only=True, idempotency_key="release",
+                       content_generation=status["content_generation"], project_snapshot=status["project_snapshot"])
+        job = self.call("export.prepare", request)
         published = self.call("export.publish", dict(job_id=job["job_id"]))
         self.assertEqual(published["status"], "succeeded")
         package = self.root / "packages" / published["package_hash"]
@@ -341,6 +342,12 @@ class Audio(unittest.TestCase):
         notices = (package / "NOTICE.txt").read_text()
         self.assertIn("recordist latch", notices)
         self.assertIn("recordist motor", notices)
+        pending = self.call("export.prepare", dict(request, idempotency_key="pending"))
+        self.call("audio.edit", pin(linked["id"], 4, 4, "replace-song", tempo=90))
+        self.call("export.publish", dict(job_id=pending["job_id"]), error="stale_preview")
+        self.call("export.prepare", dict(request, idempotency_key="new-release"), error="stale_preview")
+        original = self.call("export.get", dict(job_id=job["job_id"]))
+        self.assertEqual((original["status"], original["freshness"]), ("succeeded", "stale"))
 
     def test_surface_sequences_have_isolated_history(self):
         cue = "walk.step"

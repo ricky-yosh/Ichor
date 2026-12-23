@@ -5,6 +5,11 @@ pub trait Extension {
     fn before_commit(mut host: Self, access: ichor.rpc.Access, call: ichor.rpc.Request) -> str from {};
 }
 
+pub service SourceTools {
+    fn request(source: ichor.gamecode.State, project: str, access: ichor.rpc.Access,
+        call: ichor.rpc.Request, audit_ns: i64) -> ichor.rpc.Reply
+}
+
 pub fn grants() -> Vec<ichor.rpc.Access> {
     [
         ichor.rpc.Access { writer: "owner", profile: "personal", edit: true, build: true, world_edit: true, reverse_others: true },
@@ -17,7 +22,7 @@ pub fn grants() -> Vec<ichor.rpc.Access> {
 
 priv fn dispatch<H: Extension>(mut host: H, mut session: Session,
     access: ichor.rpc.Access, call: ichor.rpc.Request) -> ichor.rpc.Reply
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random } {
+    needs { SourceTools, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random } {
     let method = call.method
     let params = call.params
     if method == "server.stop" {
@@ -25,11 +30,26 @@ priv fn dispatch<H: Extension>(mut host: H, mut session: Session,
         if params.len() != 0 { return ichor.rpc.reject("validation.failed") }
         return ichor.rpc.success(true)
     }
-    let extension = host.request(mut session.world, access, call, if access.debug { std.time.wall_ns() } else { 0 })
+    let audit_ns = if access.debug { std.time.wall_ns() } else { 0 }
+    if access.debug {
+        let tool = SourceTools.request(session.source, session.project.scene.project_id, access, call, audit_ns)
+        if tool.code != "method.unknown" { return tool }
+    }
+    let extension = host.request(mut session.world, access, call, audit_ns)
     if extension.code != "method.unknown" { return extension }
+    if method.starts_with("player.") {
+        return ichor.input.handle(mut session.players, session.project.scene, access, method, params)
+    }
+    if method == "run.render" || method == "world.render" {
+        return ichor.live.render(session.world, session.project.content, access, method, params)
+    }
+    if method == "animation.sample" {
+        return ichor.animation.handle(session.project.scene, session.project.content, access, method, params)
+    }
     let target = (params.get("target") ?? .Null).as_str()
     if target == .Some("world") || target == .Some("run") {
-        return ichor.live.handle_project(mut session.world, session.project.scene, access, method, params)
+        session.source.content_generation = session.project.scene.content_generation.clone()
+        return ichor.live.handle_runtime(mut session.world, session.project.scene, session.source, access, method, params)
     }
     if method.starts_with("physics.") {
         return ichor.physics.handle(mut session.project.jobs, session.project.scene, access, method, params)
@@ -39,12 +59,21 @@ priv fn dispatch<H: Extension>(mut host: H, mut session: Session,
         return ichor.support.handle(mut session.diagnostics, access, method, params)
     }
     if method.starts_with("presentation.") {
-        return ichor.presets.handle_scene(mut session.presentation, session.project.scene, access, method, params)
+        return ichor.presets.handle_project(mut session.presentation, session.project.scene,
+            session.project.content, access, method, params)
+    }
+    if method == "job.changes" {
+        return ichor.jobs.changes(session.job_monitor, session.project.jobs, access, params)
     }
     if method.starts_with("job.") || method.starts_with("artifact.") {
         session.source.content_generation = session.project.scene.content_generation.clone()
-        return ichor.jobs.dispatch(mut session.project.jobs, mut session.project.content, mut session.source,
+        return ichor.jobs.dispatch(mut session.project.jobs, mut session.project.content, session.project.audio, mut session.source,
             !session.roots.source.is_empty(), access, method, params)
+    }
+    if method == "project.stage" {
+        if session.source.pinned_root().is_none() { return ichor.rpc.reject("source.untrusted") }
+        return ichor.content.stage_project(mut session.project.content, mut session.project.authored,
+            session.project.scene, session.project.audio, access, params)
     }
     if method.starts_with("project.") || method.starts_with("code.") || method.starts_with("source.") {
         if (params.get("project_id") ?? .Null).as_str() != .Some(session.project.scene.project_id.clone()) {
@@ -55,6 +84,9 @@ priv fn dispatch<H: Extension>(mut host: H, mut session: Session,
     }
     if method.starts_with("asset.") || method.starts_with("content.") {
         return ichor.content.handle_isolated(mut session.project.content, access, method, params)
+    }
+    if method.starts_with("net.") {
+        return ichor.net.handle(mut session.network, session.project.scene, access, method, params)
     }
     if method.starts_with("game.") { return game(mut session, access, method, params) }
     if method == "audio.link" {
@@ -73,7 +105,11 @@ priv fn dispatch<H: Extension>(mut host: H, mut session: Session,
     if method.starts_with("export.") {
         if !access.build || access.restricted || access.delegated { return ichor.rpc.reject("capability.denied") }
         let .Some(source) = session.source.pinned_root() else { return ichor.rpc.reject("source.untrusted") }
-        return ichor.delivery.handle(mut session.project.jobs, session.project.content, session.project.scene,
+        let info = std.sys.Fs.stat(session.roots.exports) ?? return ichor.rpc.reject("export.unavailable")
+        if info.kind != .Dir || session.export_identity.is_none() || info.file_id() != session.export_identity {
+            return ichor.rpc.reject("export.unavailable")
+        }
+        return ichor.delivery.handle(mut session.project.jobs, session.project.content, session.project.scene, session.project.audio,
             source, session.roots.exports, access, method, params)
     }
     let prepared = ichor.point.prepare(session.points, session.project.scene, access, method, params)
@@ -87,7 +123,7 @@ priv fn dispatch<H: Extension>(mut host: H, mut session: Session,
 
 pub fn serve<H: Extension>(mut host: H, config: Config, writers: Vec<ichor.rpc.Access>,
     mut catalog: ichor.catalog.State) -> u8
-    needs { std.os.Libc, std.sys.Random, ichor.ipc.SocketMode, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    needs { SourceTools, std.os.Libc, std.sys.Random, ichor.ipc.SocketMode, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process } {
     let guard = std.os.lock_file("${config.path}.lock") ?? return 3
     defer ichor.ipc.close(move guard)
     let grants = writers.clone()
@@ -99,6 +135,7 @@ pub fn serve<H: Extension>(mut host: H, config: Config, writers: Vec<ichor.rpc.A
     let server = ichor.ipc.listen(config.dir, grants) ?? return 5
     defer ichor.ipc.stop(move server)
     let .Some(session) = open(config, server.session, writers[0]) else { return 4 }
+    session.network.bind_players(writers)
     catalog.session_incarnation = server.session.clone()
     catalog.trusted_source = !config.source.is_empty()
     catalog.export_root = !config.exports.is_empty()
@@ -153,7 +190,8 @@ pub fn serve<H: Extension>(mut host: H, config: Config, writers: Vec<ichor.rpc.A
         ichor.jobs.sync(mut session.project.jobs, session.project.scene.project_id,
             session.project.scene.revision, session.project.scene.content_generation)
         let saved = session.publish()
-        if !saved { result = ichor.rpc.reject("outcome.unknown") }
+        if saved { ichor.jobs.observe(mut session.job_monitor, session.project.jobs) }
+        else { result = ichor.rpc.reject("outcome.unknown") }
         ichor.support.finish(mut session.diagnostics, access, number, result.code)
         ichor.ipc.send(fd, ichor.rpc.respond(call.id, result)) ?? ()
         if !saved { return 8 }
