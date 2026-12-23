@@ -1,0 +1,110 @@
+namespace ichor.net
+
+pub struct Replica {
+    priv grant: Manifest
+    priv confirmed: ichor.playback.Checkpoint
+    priv history: Vec<Option<Controls>> = []
+    priv predicted: ichor.playback.Checkpoint
+    priv pending: Vec<Controls> = []
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum Delivery { Committed, Duplicate, Superseded }
+
+/// Logical audio, emitted at confirmation only. Its causal key is
+/// (session, owner, event.id). The tick watermark survives for the session.
+@derive(Eq, std.Json)
+pub struct Intent {
+    pub session: u64
+    pub owner: str
+    pub phase: str
+    pub audio: ichor.audio.Intent
+}
+
+@derive(Eq, std.Json)
+pub struct Report {
+    pub delivery: Delivery
+    pub confirmed: u64
+    pub corrected_from: Option<u64> = .None
+    pub replayed: u64 = 0
+    pub intents: Vec<Intent> = []
+}
+
+pub fn Replica.position(r: Replica) -> ichor.physics.Vector { r.predicted.snapshot.state.player }
+pub fn Replica.tick(r: Replica) -> u64 { r.predicted.snapshot.tick }
+pub fn Replica.confirmed_hash(r: Replica) -> str { r.confirmed.hash.clone() }
+
+/// Rewind only the local checkpoint. The prediction path publishes no
+/// events to an external receiver, even when it generates a speculative shot.
+pub fn Replica.predict(mut r: Replica, controls: Controls) -> Command fails { Error } {
+    if r.grant.mode != .Rollback { fail problem("capability.unsupported", "network.rollback", r.tick()) }
+    if r.pending.len() >= WINDOW { fail problem("net.window_full", "prediction", r.tick()) }
+    let trial = advance(r.predicted, controls)?
+    r.predicted = trial.checkpoint.clone()
+    r.pending.push(controls)
+    Command { target: r.grant.target, tick: r.tick(), controls }
+}
+
+priv fn verify_history(r: Replica, next: Snapshot) fails { Error } {
+    let committed = r.confirmed.snapshot.tick
+    if next.frames.len() != std.num.min(next.tick, WINDOW) {
+        fail problem("net.invalid", "history", next.tick)
+    }
+    let first = next.tick - next.frames.len()
+    if first > committed { fail problem("net.resync_required", "history", next.tick) }
+    let old = committed - r.history.len()
+    for offset in first..committed {
+        if next.frames[offset - first] != r.history[offset - old] {
+            fail problem("net.conflict", "history", offset + 1)
+        }
+    }
+}
+
+/// Consume one recorded or live external observation. Verify the complete
+/// update and replay any outstanding predictions before changing either
+/// checkpoint. Late snapshots cannot reopen committed effects.
+pub fn Replica.receive(mut r: Replica, source: u64, next: Snapshot) -> Report fails { Error } {
+    check_peer(source, r.grant.host, next.target, r.grant.target, next.tick)?
+    let committed = r.confirmed.snapshot.tick
+    if next.tick < committed { return Report { delivery: .Superseded, confirmed: committed } }
+    verify_history(r, next)?
+    let report = Report { delivery: .Committed, confirmed: next.tick }
+    let cp = r.confirmed.clone()
+    let count = next.tick - committed
+    for i in 0..count {
+        let controls = next.frames[next.frames.len() - count + i] ?? Controls {}
+        if i < r.pending.len() && controls != r.pending[i] && report.corrected_from.is_none() {
+            report.corrected_from = .Some(committed + i + 1)
+        }
+        let step = advance(cp, controls)?
+        for effect in step.recording.intents {
+            let phase = ""
+            for event in step.recording.ticks[0].events {
+                if event.id == effect.event.id && event.tick == effect.event.tick && event.name == effect.event.name {
+                    phase = event.phase.clone()
+                    break
+                }
+            }
+            if phase.is_empty() { fail problem("net.diverged", "audio.intent", effect.event.tick) }
+            report.intents.push(.{
+                session: r.grant.target.session, owner: "audio.offline", phase, audio: effect.clone()
+            })
+        }
+        cp = step.checkpoint.clone()
+    }
+    if cp.hash != next.checkpoint_hash || cp.snapshot.state.player != next.position {
+        fail problem("net.diverged", "checkpoint", next.tick)
+    }
+    if count == 0 { return Report { delivery: .Duplicate, confirmed: committed } }
+    let pending = r.pending.slice(std.num.min(count, r.pending.len()), r.pending.len())
+    let predicted = cp.clone()
+    for controls in pending {
+        predicted = advance(predicted, controls)?.checkpoint.clone()
+        report.replayed += 1
+    }
+    r.confirmed = move cp
+    r.predicted = move predicted
+    r.history = next.frames.clone()
+    r.pending = move pending
+    report
+}
