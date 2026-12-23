@@ -1,0 +1,144 @@
+namespace ichor.preview;
+
+priv fn game_owner() -> ichor.rpc.Access {
+    ichor.rpc.Access { writer: "artist", profile: "studio", edit: true, build: true }
+}
+
+priv fn host(mut f: Fixture, build: ichor.gamecode.Build, method: str, params: std.json.Value) -> ichor.rpc.Reply {
+    route(mut f.state, mut f.scene, ichor.point.State.new(), ichor.content.State.new(),
+        .Some(build.clone()), true, game_owner(), method, params, 0)
+}
+
+priv fn game_plan(scene: ichor.scene.State, build: ichor.gamecode.Build, commands: str) -> std.json.Value {
+    let proposed = proposal(scene, game_owner(), "start-game", commands, "")
+    let request = std.json.object()
+    if proposed is .Object { keys, values } {
+        for i in 0..keys.len() { request.push(keys[i], values[i].clone()) }
+    }
+    request.push("game_build", .Str { value: build.build_digest.clone() })
+    request.push("player_id", .Str { value: "root" })
+    request.finish()
+}
+
+priv fn game_input(id: str, tick: u64, input: str) -> std.json.Value {
+    body("\"trial_id\":\"${id}\",\"input\":\"${input}\",\"tick\":${tick}")
+}
+
+priv fn game_camera(opened: ichor.rpc.Reply, tick: u64, side: str) -> std.json.Value {
+    let id = field(opened.data, "trial_id")
+    let digest = field(opened.data, "digest")
+    body("\"trial_id\":\"${id}\",\"digest\":\"${digest}\",\"side\":\"${side}\",\"tick\":${tick},\"view\":{\"width\":128,\"height\":72}")
+}
+
+test "private game compares a proposed interaction and accepts only the reviewed object" {
+    let f = Fixture {}
+    let build = ichor.gamecode.preview_test_build("2d")
+    let commands = r#"[
+        {"op":"entity.create","temp_id":"lamp","parent":{"object_id":"root"},"name":"Lamp"},
+        {"op":"component.add","object":{"temp_id":"lamp"},"type":"Transform","value":{"position":[1,0,0]}}
+    ]"#
+    let start = game_plan(f.scene, build, commands)
+    let opened = host(mut f, build, "preview.start_game", start)
+    assert opened.code == "" && field(opened.data, "mode") == "game" && field(opened.data, "template") == "2d"
+    assert host(mut f, build, "preview.start_game", start) == opened
+    assert host(mut f, build, "preview.start", start).code == "idempotency.reused"
+    let id = field(opened.data, "trial_id")
+    let input = game_input(id, 0, "interact")
+    let acted = host(mut f, build, "preview.step", input)
+    assert acted.code == ""
+    assert field(acted.data.get("base")?, "event") == ""
+    assert field(acted.data.get("candidate")?, "event") == "interact"
+    assert acted.data.encode().contains("Interacted with lamp") && !acted.data.encode().contains("obj-")
+    let left = host(mut f, build, "preview.render", game_camera(opened, 1, "base"))
+    let right = host(mut f, build, "preview.render", game_camera(opened, 1, "candidate"))
+    assert left.code == "" && right.code == "" && field(left.data, "sha256") != field(right.data, "sha256")
+    assert host(mut f, build, "preview.step", input).code == "conflict.stale_observation"
+    assert host(mut f, build, "preview.step", step_params(id, "save")).code == "validation.failed"
+    assert host(mut f, build, "preview.step", game_input(id, 1, "save")).code == ""
+    assert host(mut f, build, "preview.step", game_input(id, 2, "right")).code == ""
+    let loaded = host(mut f, build, "preview.step", game_input(id, 3, "load"))
+    assert loaded.code == ""
+    assert loaded.data.get("candidate")?.get("game")? == acted.data.get("candidate")?.get("game")?
+    let restored = host(mut f, build, "preview.render", game_camera(opened, 4, "candidate"))
+    assert field(restored.data, "sha256") == field(right.data, "sha256")
+    assert f.scene == ichor.scene.State.new() && !std.json.encode(f.state).contains("Lamp")
+    let keep = acceptance(opened, "keep")
+    let kept = host(mut f, build, "preview.accept", keep)
+    assert kept.code == "" && f.scene.revision == 1 && f.scene.scenes[0].objects.len() == 2
+    assert f.scene.scenes[0].objects[0].position == [0.0, 0.0, 0.0]
+    let reopened = std.json.decode<State>(std.json.encode(f.state))?
+    assert route(mut reopened, mut f.scene, ichor.point.State.new(), ichor.content.State.new(),
+        .None, true, game_owner(), "preview.accept", keep, 0) == kept
+    assert dispatch_at(mut f.state, mut f.scene, ichor.point.State.new(), game_owner(), "preview.accept", keep, 0).code == "capability.denied"
+}
+
+test "private game rechecks the active exact build and rolls back a failed candidate tick" {
+    let f = Fixture {}
+    let build = ichor.gamecode.preview_test_build("2d")
+    let move_far = MOVE.replace("[0,2,0]", "[1000000000,0,0]")
+    let start = game_plan(f.scene, build, move_far)
+    let other = build.clone()
+    other.source_digest = ichor.gamecode.hash("custom game")
+    assert host(mut f, other, "preview.start_game", start).code == "preview.unsafe"
+    let access = game_owner()
+    assert route(mut f.state, mut f.scene, ichor.point.State.new(), ichor.content.State.new(),
+        .Some(build.clone()), false, access, "preview.start_game", start, 0).code == "capability.denied"
+    assert f.state.trials.is_empty()
+    let opened = host(mut f, build, "preview.start_game", start)
+    assert opened.code == ""
+    let id = field(opened.data, "trial_id")
+    let before = f.clone()
+    let first = game_input(id, 0, "right")
+    assert needs_game(f.state, access, "preview.step", first)
+    assert host(mut f, other, "preview.step", first).code == "build.stale"
+    assert host(mut f, other, "preview.start_game", start).code == "build.stale"
+    let request = game_camera(opened, 0, "base")
+    assert render(f.state, ichor.content.State.new(), access, request).code == "capability.denied"
+    assert host(mut f, other, "preview.render", request).code == "build.stale"
+    assert host(mut f, other, "preview.accept", acceptance(opened, "no")).code == "build.stale"
+    // Only the proposal would leave the valid coordinate range.
+    assert host(mut f, build, "preview.step", first).code == "preview.failed"
+    assert f == before
+    assert host(mut f, build, "preview.step", game_input(id, 0, "left")).code == ""
+    assert !needs_game(f.state, access, "preview.discard", by_id(id))
+    assert host(mut f, other, "preview.discard", by_id(id)).code == ""
+    assert host(mut f, build, "preview.get", by_id(id)).code == "preview.closed"
+}
+
+test "3D project trial advances the template's delayed shot and renders its private camera" {
+    let f = Fixture {}
+    let build = ichor.gamecode.preview_test_build("shooter")
+    let start = game_plan(f.scene, build, MOVE)
+    let opened = host(mut f, build, "preview.start_game", start)
+    assert opened.code == ""
+    let id = field(opened.data, "trial_id")
+    assert host(mut f, build, "preview.step", game_input(id, 0, "fire")).code == ""
+    let second = host(mut f, build, "preview.step", game_input(id, 1, "wait"))
+    assert second.code == "" && second.data.get("base")?.get("blocked")?.as_bool() == .Some(true)
+    let picture = host(mut f, build, "preview.render", game_camera(opened, 2, "base"))
+    assert picture.code == "" && field(picture.data, "sha256").len() == 64
+    assert f.scene == ichor.scene.State.new()
+}
+
+test "revoking a published game product blocks observation and acceptance but still permits discard" {
+    let f = Fixture {}
+    let content = tile_content(mut f)?
+    let build = ichor.gamecode.preview_test_build("2d")
+    build.content_generation = f.scene.content_generation.clone()
+    let start = game_plan(f.scene, build, MOVE)
+    let points = ichor.point.State.new()
+    let active: Option<ichor.gamecode.Build> = .Some(build.clone())
+    let opened = route(mut f.state, mut f.scene, points, content, active, true, game_owner(), "preview.start_game", start, 0)
+    assert opened.code == ""
+    let id = field(opened.data, "trial_id")
+    let revision = content.revision
+    ichor.content.revoke(mut content, revision, "artist", "tile")?
+    let before = f.clone()
+    let denied = ichor.rpc.reject("asset.rights")
+    assert route(mut f.state, mut f.scene, points, content, active, true, game_owner(), "preview.get", by_id(id), 0) == denied
+    assert route(mut f.state, mut f.scene, points, content, active, true, game_owner(),
+        "preview.accept", acceptance(opened, "no"), 0) == denied
+    assert f == before
+    assert route(mut f.state, mut f.scene, points, content, .None, true, game_owner(),
+        "preview.discard", by_id(id), 0).code == ""
+}

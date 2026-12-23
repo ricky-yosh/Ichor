@@ -40,12 +40,21 @@ priv struct Picture {
     priv ppm_base64: str,
 }
 
-priv fn draw(play: Playing, run: Run, content: ichor.content.State, view: ichor.render.View)
+priv fn draw(play: Playing, run: Run, content: ichor.content.State, view: ichor.render.View, automatic: bool)
     -> ichor.render.Capture fails { ichor.render.Error } {
     let project = ichor.scene.State.new()
     project.project_id = field(play.params, "project_id")
     project.revision = play.base_revision
     project.content_generation = play.content_generation.clone()
+    if play.game is .Some(pin) {
+        let .Some(spec) = pin.build.descriptor.game else { fail ichor.render.Error { code: "missing-game" } }
+        let .Some(world) = run.projection else { fail ichor.render.Error { code: "missing-game" } }
+        let camera = if automatic { ichor.render.game_camera(spec, world, view.width, view.height) } else { view }
+        project.scenes = [ichor.render.game_projection(run.source, world)]
+        let frame = ichor.render.pinned_game(project, content, world, camera)?
+        ichor.render.game_draw(mut frame, spec, world, camera)?
+        return ichor.render.capture(frame, camera.width, camera.height)?
+    }
     project.scenes = [run.source.clone()]
     let scene = ichor.render.pinned(project, content, play.scene_id, run.frame.tick, view)?
     let n = run.source.objects.len()
@@ -100,15 +109,22 @@ priv fn selected(play: Playing, run: Run, frame: ichor.render.Capture, pixel: Op
     let .Some(p) = pixel else { return .None }
     let id = frame.pick(p.x, p.y)?
     let n = run.source.objects.len()
-    if id == n + 1 { return .Some(Pick { kind: "player", name: "Player" }) }
-    if id == n + 2 { return .Some(Pick { kind: "pickup", name: "Pickup" }) }
+    if play.game.is_none() {
+        if id == n + 1 { return .Some(Pick { kind: "player", name: "Player" }) }
+        if id == n + 2 { return .Some(Pick { kind: "pickup", name: "Pickup" }) }
+    }
     // A generated crate still selects its authored object, never its draw ID.
-    let source = if id > n + 2 {
+    let source = if play.game.is_none() && id > n + 2 {
         let index = id - n - 3
         if index >= n { return .None }
         run.source.objects[index].object_id.clone()
     } else { frame.pick_object(p.x, p.y)? }
+    // Runtime spawns have no stable project selector and cannot be handed
+    // back as authored objects. The controlled actor exists on both sides.
     let object = run.source.objects[run.source.object_index(source)?]
+    if play.game is .Some(pin) && pin.player_id == source {
+        return .Some(Pick { kind: "player", name: object.name.clone(), object_id: source })
+    }
     if play.base.source.object_index(source).is_some() {
         return .Some(Pick { kind: "object", name: object.name.clone(), object_id: source })
     }
@@ -124,14 +140,14 @@ priv fn selected(play: Playing, run: Run, frame: ichor.render.Capture, pixel: Op
     .None
 }
 
-priv fn present(play: Playing, run: Run, content: ichor.content.State, q: RenderRequest) -> ichor.rpc.Reply {
+priv fn present(play: Playing, run: Run, content: ichor.content.State, q: RenderRequest, automatic: bool) -> ichor.rpc.Reply {
     let view = q.view
     if view.width == 0 || view.height == 0 || view.width > 8192 || view.height > 8192 ||
         view.width * view.height > 2_097_152 { return ichor.rpc.reject("read.limit_exceeded") }
     if q.pick is .Some(p) && (p.x >= view.width || p.y >= view.height) {
         return ichor.rpc.reject("validation.failed")
     }
-    let frame = draw(play, run, content, view) catch {
+    let frame = draw(play, run, content, view, automatic) catch {
         ichor.render.Error { code, .. } => {
             if code == "invalid-view" { return ichor.rpc.reject("validation.failed") }
             if code == "asset.rights" || code == "content.stale" || code == "content.generation" {
@@ -153,8 +169,8 @@ priv fn present(play: Playing, run: Run, content: ichor.content.State, q: Render
 
 /// A trial read returns only the owner's exact observation. Re-resolve pinned
 /// products against current rights on each read, including repeated picks.
-pub fn render(state: State, content: ichor.content.State, access: ichor.rpc.Access,
-    params: std.json.Value) -> ichor.rpc.Reply {
+priv fn render_checked(state: State, content: ichor.content.State, access: ichor.rpc.Access,
+    params: std.json.Value, owner: bool) -> ichor.rpc.Reply {
     if access.writer.is_empty() || access.restricted || access.delegated || !access.edit {
         return ichor.rpc.reject("capability.denied")
     }
@@ -163,15 +179,22 @@ pub fn render(state: State, content: ichor.content.State, access: ichor.rpc.Acce
     }
     let .Some(i) = lookup(state, access, q.trial_id) else { return ichor.rpc.reject("preview.missing") }
     let trial = state.trials[i]
+    if trial.game.is_some() && !game_access(access, owner) { return ichor.rpc.reject("capability.denied") }
     let .Some(play) = trial.playing else { return closed(trial) }
     if state.native_extensions || state.build != play.build { return ichor.rpc.reject("preview.unsafe") }
     if trial.digest != q.digest { return ichor.rpc.reject("conflict.plan_digest") }
     if q.tick != play.base.frame.tick || q.tick != play.candidate.frame.tick {
         return ichor.rpc.reject("conflict.stale_observation")
     }
+    let automatic = (params.get("view") ?? .Null).len() == 2
     match q.side {
-        "base" => present(play, play.base, content, q),
-        "candidate" => present(play, play.candidate, content, q),
+        "base" => present(play, play.base, content, q, automatic),
+        "candidate" => present(play, play.candidate, content, q, automatic),
         _ => ichor.rpc.reject("validation.failed"),
     }
+}
+
+pub fn render(state: State, content: ichor.content.State, access: ichor.rpc.Access,
+    params: std.json.Value) -> ichor.rpc.Reply {
+    render_checked(state, content, access, params, false)
 }
