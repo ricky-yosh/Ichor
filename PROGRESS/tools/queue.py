@@ -58,7 +58,7 @@ def journeys(owners, stages):
         ("Point & Tell", "creator-workflows.md#point--tell", "M3 AG-EDIT-006 → M5 VER-REPLAY-001/005 → M6 GUI-UX-009"),
         ("Playable previews", "creator-workflows.md#playable-previews", "M3–M4 pin plans → M5 VER-RUN-004 and SES-PREVIEW-024 → M6 GUI-UX-010"),
         ("Music authoring", "creator-workflows.md#music-authoring", "M4 E2E-ASSET-003 → M5 E2E-RUN-007 → M6 GUI-UX-011 and SOUND-005 → M7 EXPORT-001–005 for cold package and notices"),
-        ("Authoring devices", "creator-workflows.md#evidence-gates", "M0 name fixtures → M4–M5 check interrupted cook and matched live control → M7 QUAL-05–07 for each claimed authoring target → M8 record exclusions"),
+        ("Authoring devices", "creator-workflows.md#evidence-gates", "M0 name fixtures → M4–M5 interrupted cook and matched control → M7 QUAL-05–07 for each claimed authoring target → M8 record exclusions"),
         ("Sound design", "sound-design.md", "M4 SOUND-001 → M5 SOUND-003/004 → M6 SOUND-002/005 → M7 SOUND-006 where included"),
         ("Player inventory", "../docs/architecture/presentation/ui.md", "M5 SVC-INPUT-001 and SVC-UI-001 → M6 rendered controls → M7 device checks"),
         ("Code and content", "../docs/architecture/runtime/code-workflow.md", "M4 E2E-CODE-001/002 → M5 SVC-SCRIPT-001 → M6 E2E-UI-001"),
@@ -72,6 +72,12 @@ def journeys(owners, stages):
         if not (PROGRESS / link.split("#")[0]).is_file() or set(re.findall(r"\bM\d+\b", steps)) - stages.keys():
             raise ValueError(f"invalid workflow route {name}")
         references(steps, owners)
+        if link.startswith("creator-workflows.md#"):
+            for step in steps.split(" → "):
+                stage = step.split(" ", 1)[0]
+                for key in references(step, owners):
+                    if owners[key]["primary_milestone"] not in stage.split("–"):
+                        raise ValueError(f"{name} assigns {key} to the wrong stage {stage}")
         yield f"| [{name}]({link}) | {steps} |"
 
 
@@ -142,7 +148,7 @@ def queue(registry, gates):
     lines.extend(["", "## Cross-stage journeys", "",
                   "These curated summaries trace selected [cross-stage checks](milestones.md#cross-stage-checks). "
                   "The linked plans define the observations. The generator checks ID references and game fixture names. "
-                  "Use `python3 PROGRESS/tools/test_queue.py` to compare key handoffs with their sources.", "",
+                  "Use the [handoff tests](../integration/queue_tests.blood) to compare key handoffs with their sources.", "",
                   "Keep headless, editor, offline and device evidence separate. "
                   "At M7 distinguish authoring targets from game packages. "
                   "The [release trace](../docs/architecture/delivery/release-trace.md) separates installation from M8 recovery.", "",

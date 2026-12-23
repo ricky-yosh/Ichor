@@ -1,0 +1,113 @@
+namespace ichorchecks
+
+priv fn report_input(name: str, tokens: u64, elapsed: u64) -> std.json.Value needs { std.test.Asserts } {
+    let metrics = obj([("tokens", value(tokens)), ("requests", json("2")), ("elapsed_ns", value(elapsed))])
+    let trial = json(r#"{"status":"succeeded","calls":[{}],"catalog_schema":"schemas",
+        "catalog_revision":1,"provenance":{"revision":0}}"#)
+    let report = json(r#"{"version":2,"task":"project-read-v1","requested":1,"adapter":"fixture",
+        "profile":"same","binaries":{"ichor":"build"}}"#)
+    let named = put(put(report, "catalog", str_value(name)), "report_hash", str_value(name))
+    put(named, "runs", array([put(trial, "metrics", metrics)]))
+}
+
+@tag("tools")
+test "accounting test_visible_tokens" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let root = dir.path()
+        let pic = std.enc.base64_str(b"pic", .Standard)
+        let result = json(r#"{"checkpoint":{"hash":"résumé"},"unrequested":123}"#)
+        let reply = obj([("result", put(result, "ppm_base64", str_value(pic)))])
+        let request = json(r#"{"method":"game.run","params":{},"required":["game.run"]}"#)
+        let observed = tool_probe(root, "agent.cost", put(request, "doc", reply))?
+        let cost = field(observed, "cost")
+        let query = str_value(r#"{"method":"game.run","params":{}}"#)
+        assert field(cost, "input_tokens") == tool_probe(root, "agent.units", query)?
+        assert number(cost, "inline_artifacts.ppm_base64.bytes") == 3
+        let visible = str_value(r#"{"result":{"checkpoint":{"hash":"résumé"},"ppm_base64":"","unrequested":123}}"#)
+        assert field(cost, "output_tokens") == tool_probe(root, "agent.units", visible)?
+        assert number(cost, "useful_tokens") == 4 && equivalent(field(observed, "doc"), reply)
+        let rows = json(r#"{"doc":{"result":{"entries":[{"id":"state.get","requires":["read","read"]},
+            {"id":"unused"}]}},"method":"control.discover","required":["state.get"]}"#)
+        assert tool_probe(root, "agent.useful", rows)? == json("4")
+        assert tool_probe(root, "agent.totals", json("[]"))?.get_view("useful_ratio").is_none()
+    }
+}
+
+@tag("tools")
+test "accounting test_independent_comparison" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let root = dir.path()
+        let before = tool_probe(root, "agent.report", report_input("full", 100, 8))?
+        let after = tool_probe(root, "agent.report", report_input("compact", 121, 4))?
+        let pair = obj([("before", before.clone()), ("after", after.clone()), ("missing", json(r#"["no retained conversation"]"#))])
+        let delta = tool_probe(root, "agent.compare", pair)?
+        assert text(delta, "status") == "incomplete" && equivalent(field(delta, "alerts"), json(r#"["token_growth"]"#))
+        assert real(delta, "lanes.elapsed_ns.delta.p95") == -4.0 && field(delta, "rates.diagnosis.delta") == .Null
+        let wrong = put(after, "binaries", json(r#"{"ichor":"changed"}"#))
+        let changed = put(put(pair, "after", wrong), "missing", json("[]"))
+        assert text(tool_probe(root, "agent.compare", changed)?, "status") == "incompatible"
+        let ordered: Vec<u64> = []
+        for i in 1..101 { ordered.push(i) }
+        assert number(tool_probe(root, "agent.percentiles", value(ordered))?, "p05") == 5
+        assert number(tool_probe(root, "agent.targets", before)?, "succeeded.required") == 1
+    }
+}
+
+@tag("tools")
+test "accounting test_missing_artifact_and_explicit_diagnosis" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let root = dir.path()
+        let fixture = tool_probe(root, "agent.fixture", str_value("game-3d-arena-v1"))?
+        let partial = json(r#"{"requested":1,"runs":[{"calls":[{}],"metrics":{},"provenance":{"revision":0},
+            "artifacts":{"recording.json":"ok"},"files":{"1/recording.json":"ok"},"catalog_schema":"game","status":"succeeded"}]}"#)
+        let input = put(put(partial, "task", field(fixture, "id")), "fixture", fixture)
+        let report = tool_probe(root, "agent.finish", input)?
+        assert text(report, "qualification") == "incomplete" && items(field(report, "missing")).contains(str_value("retained game artifacts"))
+        assert number(report, "rates.provenance.count") == 0
+        let params = json(r#"{"method":"edit.apply","expected":"conflict.stale_revision","doc":{"operation":"edit.apply",
+            "error":{"code":-32000,"message":"conflict.stale_revision","data":{"code":"conflict.stale_revision",
+            "details":{"expected":0,"current":1,"changed_paths":["scene-main/root/name"]}}},"next_action":"Read session.snapshot"}}"#)
+        assert !flag(tool_probe(root, "agent.diagnose", params)?, "target")
+        let complete = json(params.encode().replace(r#""expected":0"#, r#""expected":0,"target":"project""#))
+        let diagnosis = tool_probe(root, "agent.diagnose", complete)?
+        assert exact_keys(diagnosis, ["code", "operation", "target", "next_action", "context"])
+        for key in ["code", "operation", "target", "next_action", "context"] { assert flag(diagnosis, key) }
+        let .Str { value: line } = tool_probe(root, "agent.message", complete)? else { assert false; return }
+        assert !line.is_empty()
+    }
+}
+
+@tag("tools")
+test "accounting test_evidence_is_exclusive_and_revalidated" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let root = dir.path()
+        let call = json(r#"{"method":"state.get","doc":{"result":{}}}"#)
+        let .Str { value: transcript } = tool_probe(root, "agent.message", call)? else { assert false; return }
+        let registration = "{}"
+        let fixture = tool_probe(root, "agent.fixture", str_value("project-read-v1"))?
+        let files = obj([("1/conversation.jsonl", str_value(hash(transcript)))])
+        let runs = array([obj([("files", files)])])
+        let report = obj([("raw_requested", value(true)), ("registration", str_value(hash(registration))), ("fixture", fixture), ("runs", runs)])
+        let _ = tool_probe(root, "agent.registration", str_value(registration))?
+        let _ = tool_probe(root, "agent.write", obj([("create", value(true)), ("text", str_value(transcript))]))?
+        let _ = tool_probe(root, "agent.write", json(r#"{"create":false,"text":"replace"}"#), "FileExistsError")?
+        let path = dir.join("private/1/conversation.jsonl")?
+        assert std.sys.stat_mode(std.os.lstat_bytes(path)?) == 0o100600
+        assert std.sys.stat_mode(std.os.lstat_bytes(dir.join("private")?)?) == 0o40700
+        assert std.sys.Fs.read_text(path)? == transcript && items(tool_probe(root, "agent.gaps", report)?).is_empty()
+        overwrite(path, b"changed")?
+        assert !items(tool_probe(root, "agent.gaps", report)?).is_empty()
+        for invalid in items(json(r#"["/tmp/session/owner.grant",{"password":"test"},{"diagnostics":["private"]}]"#)) {
+            let doc = obj([("result", invalid.clone())])
+            let _ = tool_probe(root, "agent.message", put(call, "doc", doc), "ValueError")?
+        }
+    }
+}

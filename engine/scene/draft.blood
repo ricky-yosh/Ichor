@@ -71,13 +71,24 @@ priv fn Draft.resolve(d: Draft, selector: Option<Selector>, index: u64, field: s
     fail diagnostic(index, field, "selector.missing")
 }
 
+/// Shared by edit validation and consumers of authored or restored data.
+pub fn valid_transform_value(field: str, value: f64) -> bool {
+    if !value.is_finite() { return false }
+    match field {
+        "position" => value.abs() <= 1.0e9,
+        "rotation" => value.abs() <= 360000.0,
+        "scale" => value >= 0.0001 && value <= 10000.0,
+        _ => false,
+    }
+}
+
 priv fn transform_vector(value: std.json.Value, field: str, index: u64) -> Vec<f64> fails { Diagnostic } {
     if !value.is_array() || value.len() != 3 { fail diagnostic(index, "value", "type.invalid") }
     let result: Vec<f64> = []
     for i in 0..3 {
         let n = value.at(i) ?? .Null
         let .Some(v) = n.as_f64() else { fail diagnostic(index, "value", "type.invalid") }
-        if (field == "scale" && (v < 0.0001 || v > 10000.0)) || (field == "rotation" && v.abs() > 360000.0) {
+        if !valid_transform_value(field, v) {
             fail diagnostic(index, "value", "type.range")
         }
         result.push(v)
@@ -106,6 +117,89 @@ priv fn Draft.new_scene(mut d: Draft, c: Command, index: u64) fails { Diagnostic
     d.scene_created = true
 }
 
+priv fn allocation_id(revision: u64, slot: u64) -> str {
+    "obj-${revision}-${slot}"
+}
+
+// The allocator only appends. Generation is the creating revision, and the
+// numeric slot is the original order within that batch, even in old journals.
+priv fn allocation_slot(item: Object) -> Option<u64> {
+    let parts = item.object_id.split("-")
+    if parts.len() != 3 { return .None }
+    let slot = std.num.parse_u64(parts[2]) ?? return .None
+    if allocation_id(item.generation, slot) != item.object_id { return .None }
+    .Some(slot)
+}
+
+// Older snapshots can contain custom IDs, or a previous undo may already
+// have disturbed allocator order. Later allocations only append to this prefix.
+priv fn legacy_order(objects: Vec<Object>) -> Vec<str> {
+    let generation: u64 = 0
+    let slot: Option<u64> = .None
+    for item in objects {
+        if item.parent_id.is_empty() { continue }
+        let next = allocation_slot(item)
+        if next.is_none() || item.generation < generation ||
+            (item.generation == generation && slot is .Some(last) && (next ?? 0) <= last) {
+            let ids: Vec<str> = []
+            for obj in objects { ids.push(obj.object_id.clone()) }
+            return ids
+        }
+        generation = item.generation
+        slot = next
+    }
+    []
+}
+
+priv fn recorded_order(state: State, scene_id: str) -> Vec<str> {
+    for record in state.records {
+        if record.event.scene_id == scene_id && !record.initial_order.is_empty() { return record.initial_order.clone() }
+    }
+    []
+}
+
+/// Old events without insertion positions use the allocator fallback.
+pub fn insert_restored(mut objects: Vec<Object>, move item: Object, initial: Vec<str> = []) -> bool {
+    if item.parent_id.is_empty() {
+        if !objects.is_empty() { return false }
+        objects.push(move item)
+        return true
+    }
+    if initial.contains(item.object_id) {
+        let positions: Map<str, u64> = []
+        for i in 0..initial.len() { positions.insert(initial[i].clone(), i) }
+        let position = positions.lookup(item.object_id) ?? return false
+        for i in 0..objects.len() {
+            if (positions.lookup(objects[i].object_id) ?? initial.len()) < position { continue }
+            objects.insert(i, move item) catch { NotFound {} => return false }
+            return true
+        }
+        objects.push(move item)
+        return true
+    }
+    let .Some(slot) = allocation_slot(item) else {
+        // A pre-upgrade journal may lack both the slot and a saved order.
+        // Only a sole child has an unambiguous position in that case.
+        if !initial.is_empty() || objects.len() != 1 || objects[0].object_id != item.parent_id ||
+            !objects[0].parent_id.is_empty() { return false }
+        objects.push(move item)
+        return true
+    }
+    for i in 0..objects.len() {
+        if objects[i].parent_id.is_empty() { continue }
+        if objects[i].generation < item.generation { continue }
+        if objects[i].generation == item.generation {
+            let .Some(other) = allocation_slot(objects[i]) else { return false }
+            if other < slot { continue }
+            if other == slot { return false }
+        }
+        objects.insert(i, move item) catch { NotFound {} => return false }
+        return true
+    }
+    objects.push(move item)
+    true
+}
+
 priv fn Draft.create(mut d: Draft, mut c: Command, index: u64) fails { Diagnostic } {
     let .Some(symbol) = c.temp_id else { fail diagnostic(index, "temp_id", "selector.required") }
     if symbol.trim().is_empty() { fail diagnostic(index, "temp_id", "selector.invalid") }
@@ -115,7 +209,7 @@ priv fn Draft.create(mut d: Draft, mut c: Command, index: u64) fails { Diagnosti
     let parent = d.resolve(c.parent, index, "parent")?
     let parent_id = d.scene.objects[parent].object_id.clone()
     c.parent = .Some(d.symbolic(parent_id))
-    let id = "obj-${d.revision}-${d.allocations.len()}"
+    let id = allocation_id(d.revision, d.allocations.len())
     let object = Object {
         object_id: id.clone(), parent_id, name: "", generation: d.revision,
         revision: d.revision, name_revision: d.revision, parent_revision: d.revision,

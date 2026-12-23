@@ -1,0 +1,249 @@
+namespace ichorchecks
+
+priv fn preview(h: App, method: str, params: std.json.Value, writer: str = "a", error: str = "")
+    -> std.json.Value needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    h.checked(method, params, writer, error, params.get_view("task_id").is_some())?
+}
+
+priv fn trial(h: App, writer: str = "a", rev: u64 = 0, binding: std.json.Value = .Null)
+    -> std.json.Value needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let move_root = json(r#"{"commands":[{"op":"component.set","object":{"object_id":"root"},"type":"Transform","field":"position","value":[0,2,0]}]}"#)
+    let edit = put(merge(scene_target(), move_root), "expected_revision", value(rev))
+    if binding != .Null { edit = merge(edit, binding) }
+    let plan = preview(h, "author.batch.plan", edit, writer)?
+    let start = put(merge(edit, pick(plan, ["commands", "digest"])), "idempotency_key", str_value("play"))
+    let opened = preview(h, "preview.start", start, writer)?
+    assert text(opened, "digest") == text(plan, "digest") && number(opened, "base_revision") == rev
+    assert !text(opened, "trial_id").is_empty()
+    put(pick(opened, ["trial_id", "digest"]), "idempotency_key", str_value("keep"))
+}
+
+priv fn observe(h: App, rev: u64, moved: bool = false) -> Vec<std.json.Value>
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let scene = preview(h, "session.snapshot", scope_params(), "b")?
+    assert number(scene, "revision") == rev && text(scene, "content_generation") == "cg-1"
+    assert equivalent(field(scene, "objects.0.position"), json(if moved { "[0,2,0]" } else { "[0,0,0]" }))
+    let stream = preview(h, "transaction.list", put(scope_params(), "after_sequence", json("0")), "b")?
+    let events = items(field(stream, "events"))
+    assert number(stream, "cursor.sequence") == rev && events.len() == rev
+    events
+}
+
+priv fn delegate_trial(h: App, rev: u64) -> (std.json.Value, std.json.Value)
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let grant = merge(scene_base(), json(r#"{"writer":"agent","instruction":"Move this crate","reference":{"object_id":"root","placement_id":"root","attachment":"surface","reach":"instance"},"operations":["component.set"],"trial":true,"commit":true,"idempotency_key":"delegate"}"#))
+    let task = h.checked("point.grant", put(grant, "expected_revision", value(rev)), "a")?
+    let binding = pick(task, ["task_id", "binding_version"])
+    let accept = trial(h, "agent", rev, binding)?
+    let _ = preview(h, "preview.step", put(pick(accept, ["trial_id"]), "input", str_value("forward")), "agent")?
+    (accept, binding)
+}
+
+priv fn preview_race(competitor: str, first: Option<u64> = .None)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, std.os.Errno } {
+    let dir = temporary()?
+    defer Workspace.close(move dir)
+    let h = App.new(dir.path())
+    let before = h.start("first")?
+    defer std.sys.IoChild.abort(move before)
+    let accept = trial(h)?
+    let competing = if competitor == "preview.accept" { put(accept, "idempotency_key", str_value("second")) }
+        else { pick(accept, ["trial_id"]) }
+    let a = request("preview.accept", accept, "a")
+    let b = request(competitor, competing, "a")
+    let (left, right) = h.compete(a, b, first)?
+    let won = left.error.is_empty()
+    assert if won { right.error == "preview.closed" } else { left.error == "preview.closed" && right.error.is_empty() }
+    if first is .Some(i) { assert won == (i == 0) }
+    let (winner, loser, receipt) = if won { (a, b, left.data) } else { (b, a, right.data) }
+    h.kill(mut before)?
+    let after = h.start("second")?
+    defer std.sys.IoChild.abort(move after)
+    let moved = winner.method == "preview.accept"
+    let closed = preview(h, "preview.get", pick(accept, ["trial_id"]), "a", "preview.closed")?
+    assert text(closed, "details.trial_id") == text(accept, "trial_id")
+    assert text(closed, "details.outcome") == (if moved { "accepted" } else { "discarded" })
+    let _ = observe(h, if moved { 1 } else { 0 }, moved)?
+    assert equivalent(preview(h, winner.method, winner.params)?, receipt)
+    let _ = preview(h, loser.method, loser.params, "a", "preview.closed")?
+    let _ = observe(h, if moved { 1 } else { 0 }, moved)?
+    h.stop(mut after)?
+}
+
+priv fn revocation(first: Option<u64> = .None)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, std.os.Errno } {
+    let dir = temporary()?
+    defer Workspace.close(move dir)
+    let h = App.new(dir.path())
+    let before = h.start("first")?
+    defer std.sys.IoChild.abort(move before)
+    let (accept, binding) = delegate_trial(h, 0)?
+    let revoke = put(binding, "idempotency_key", str_value("revoke"))
+    let (edit, closure) = h.compete(request("preview.accept", accept, "agent"), request("point.revoke", revoke, "a"), first, true)?
+    if first is .Some(i) { assert edit.error == (if i == 0 { "" } else { "task.revoked" }) }
+    assert closure.error.is_empty() && flag(closure.data, "revoked")
+    h.kill(mut before)?
+    let after = h.start("second")?
+    defer std.sys.IoChild.abort(move after)
+    if edit.error.is_empty() {
+        assert text(observe(h, 1, true)?[0], "writer") == "agent"
+        assert equivalent(preview(h, "preview.accept", accept, "agent")?, edit.data)
+        assert text(observe(h, 1, true)?[0], "writer") == "agent"
+    } else {
+        assert edit.error == "task.revoked"
+        let _ = preview(h, "preview.accept", accept, "agent", "preview.closed")?
+        let _ = observe(h, 0)?
+    }
+    h.stop(mut after)?
+}
+
+test "preview test_private_doorway_and_crash_before_accept" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let before = h.start("first")?
+        defer std.sys.IoChild.abort(move before)
+        h.catalog(["preview.start", "preview.get", "preview.step", "preview.discard", "preview.accept"], "a")?
+        let initial = preview(h, "session.snapshot", scope_params(), "b")?
+        let accept = trial(h)?
+        let id = pick(accept, ["trial_id"])
+        let _ = preview(h, "preview.get", id, "b", "preview.missing")?
+        let _ = preview(h, "preview.accept", accept, "b", "preview.missing")?
+        let _ = preview(h, "preview.get", id, "viewer", "capability.denied")?
+        let frame: std.json.Value = .Null
+        let tick: u64 = 0
+        for action in ["forward", "forward", "forward", "forward", "save", "back", "external", "load"] {
+            tick += 1
+            frame = preview(h, "preview.step", put(id, "input", str_value(action)))?
+            assert number(frame, "base.tick") == tick && number(frame, "candidate.tick") == tick
+            assert !flag(frame, "base.pickup") && flag(frame, "candidate.pickup") == (tick >= 4)
+            if tick == 4 { assert flag(frame, "base.blocked") && text(frame, "candidate.event") == "pickup" }
+            assert equivalent(preview(h, "session.snapshot", scope_params(), "b")?, initial)
+            let _ = observe(h, 0)?
+        }
+        assert number(frame, "candidate.player") == 2 && flag(frame, "candidate.saved")
+        assert number(frame, "candidate.blocked_writes") == 3
+        h.kill(mut before)?
+        let after = h.start("second")?
+        defer std.sys.IoChild.abort(move after)
+        let _ = preview(h, "preview.step", put(id, "input", str_value("external")), "a", "preview.closed")?
+        let _ = preview(h, "preview.accept", accept, "a", "preview.closed")?
+        let _ = observe(h, 0)?
+        h.stop(mut after)?
+    }
+}
+
+test "preview test_stale_candidate_cannot_replace_another_writers_edit" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let before = h.start("first")?
+        defer std.sys.IoChild.abort(move before)
+        let accept = trial(h)?
+        let _ = preview(h, "preview.accept", put(accept, "digest", str_value("changed")), "a", "conflict.plan_digest")?
+        let rename = json(r#"{"expected_revision":0,"idempotency_key":"rename","commands":[{"op":"entity.rename","object":{"object_id":"root"},"name":"Peer"}]}"#)
+        let _ = preview(h, "edit.apply", merge(scene_target(), rename), "b")?
+        let _ = preview(h, "preview.accept", accept, "a", "conflict.stale_revision")?
+        assert text(observe(h, 1)?[0], "writer") == "b"
+        assert text(preview(h, "state.get", put(scope_params(), "object_id", str_value("root")))?, "name") == "Peer"
+        h.stop(mut before)?
+    }
+}
+
+test "preview test_crash_after_accept_with_lost_client_reply_then_undo" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let before = h.start("first")?
+        defer std.sys.IoChild.abort(move before)
+        let accept = trial(h)?
+        let cmd = h.request("a", "preview.accept", accept)
+        cmd.stdout = .Null
+        let _ = execute(cmd)?
+        h.kill(mut before)?
+        let after = h.start("second")?
+        defer std.sys.IoChild.abort(move after)
+        // Observe durability before retrying. A retry must not repair a lost commit.
+        let lookup = put(scope_params(), "idempotency_key", str_value("keep"))
+        let receipt = preview(h, "transaction.get", lookup)?
+        let event = observe(h, 1, true)?[0]
+        assert text(event, "transaction_id") == text(receipt, "transaction_id")
+        assert text(event, "operation") == "preview.accept" && text(event, "writer") == "a"
+        assert equivalent(preview(h, "preview.accept", accept)?, receipt)
+        assert equivalent(observe(h, 1, true)?[0], event)
+        let _ = preview(h, "preview.accept", put(accept, "idempotency_key", str_value("other")), "a", "preview.closed")?
+        let _ = preview(h, "edit.undo", merge(scene_target(), json(r#"{"expected_revision":1,"idempotency_key":"undo"}"#)))?
+        let _ = observe(h, 2)?
+        let _ = preview(h, "edit.redo", merge(scene_target(), json(r#"{"expected_revision":2,"idempotency_key":"redo"}"#)))?
+        assert equivalent(preview(h, "preview.accept", accept)?, receipt)
+        let _ = observe(h, 3, true)?
+        h.stop(mut after)?
+    }
+}
+
+test "preview test_correcting_a_played_binding_stops_accept_at_the_same_revision" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let before = h.start("first")?
+        defer std.sys.IoChild.abort(move before)
+        let create = json(r#"{"expected_revision":0,"idempotency_key":"create","commands":[{"op":"entity.create","parent":{"object_id":"root"},"temp_id":"rail","name":"Railing"}]}"#)
+        let saved = preview(h, "edit.apply", merge(scene_target(), create))?
+        let railing = text(saved, "allocated.rail")
+        let (accept, binding) = delegate_trial(h, 1)?
+        let ref = put(json(r#"{"placement_id":"root","attachment":"surface","reach":"instance"}"#), "object_id", str_value(railing))
+        let params = merge(merge(scene_base(), binding), json(r#"{"expected_revision":1,"idempotency_key":"correct"}"#))
+        let updated = h.checked("point.correct", put(params, "reference", ref), "a")?
+        assert text(updated, "reference.object_id") == railing
+        assert number(updated, "binding_version") == number(binding, "binding_version") + 1
+        let _ = preview(h, "preview.accept", accept, "agent", "conflict.stale_binding")?
+        assert text(observe(h, 1)?[0], "transaction_id") == text(saved, "transaction_id")
+        h.stop(mut before)?
+    }
+}
+
+test "preview test_accept_against_revocation" {
+    provide { std.sys.Host, std.os.Libc } {
+        revocation()?
+    }
+}
+
+test "preview test_accept_before_revocation" {
+    provide { std.sys.Host, std.os.Libc } {
+        revocation(.Some(0))?
+    }
+}
+
+test "preview test_revocation_before_accept" {
+    provide { std.sys.Host, std.os.Libc } {
+        revocation(.Some(1))?
+    }
+}
+
+test "preview test_two_accept_keys" {
+    provide { std.sys.Host, std.os.Libc } {
+        preview_race("preview.accept")?
+    }
+}
+
+test "preview test_accept_against_discard" {
+    provide { std.sys.Host, std.os.Libc } {
+        preview_race("preview.discard")?
+    }
+}
+
+test "preview test_accept_before_discard" {
+    provide { std.sys.Host, std.os.Libc } {
+        preview_race("preview.discard", .Some(0))?
+    }
+}
+
+test "preview test_discard_before_accept" {
+    provide { std.sys.Host, std.os.Libc } {
+        preview_race("preview.discard", .Some(1))?
+    }
+}

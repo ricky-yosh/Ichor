@@ -1,0 +1,209 @@
+namespace ichorchecks
+
+priv const INSTRUCTION: str = "Place the lamp here"
+
+priv struct Lamp {
+    floor: std.json.Value,
+    rail: std.json.Value,
+    task: std.json.Value,
+    direct: std.json.Value,
+    bound: std.json.Value,
+    apply: std.json.Value,
+}
+
+priv fn lamp_ref(h: App, ids: std.json.Value, deck: str, surface: str) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, std.os.Errno } {
+    let ref = merge(json(r#"{"attachment":"surface","reach":"instance"}"#), obj([
+        ("object_id", field(ids, "$deck-$surface")), ("placement_id", field(ids, deck)),
+    ]))
+    let query = merge(scene_base(), obj([("expected_revision", json("1")), ("reference", ref.clone())]))
+    assert equivalent(h.checked("point.resolve", query)?, query)
+    assert equivalent(h.by_socket("point.resolve", query)?, query)
+    ref
+}
+
+priv fn lamp(h: App) -> Lamp needs { std.sys.Env, std.sys.Process, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno } {
+    h.catalog(["point.correct", "point.grant", "point.inspect", "point.resolve", "point.revoke"])?
+    let commands: Vec<std.json.Value> = []
+    for deck in ["east", "west"] {
+        commands.push(json("{\"op\":\"entity.create\",\"temp_id\":\"$deck\",\"parent\":{\"object_id\":\"root\"},\"name\":\"Balcony\"}"))
+        for surface in ["floor", "rail"] {
+            let create = json(r#"{"op":"entity.create"}"#)
+            commands.push(merge(create, obj([("temp_id", str_value("$deck-$surface")),
+                ("parent", obj([("temp_id", str_value(deck))])), ("name", str_value(surface))])))
+        }
+    }
+    let base = merge(scene_target(), json(r#"{"expected_revision":0,"idempotency_key":"scene"}"#))
+    let made = h.checked("edit.apply", put(base, "commands", value(commands)))?
+    let ids = field(made, "allocated")
+    let floor = lamp_ref(h, ids, "east", "floor")?
+    let rail = lamp_ref(h, ids, "east", "rail")?
+    assert !equivalent(floor, lamp_ref(h, ids, "west", "floor")?)
+    let bad = put(floor, "placement_id", field(ids, "west"))
+    let rev = put(scene_base(), "expected_revision", json("1"))
+    let _ = h.checked("point.resolve", put(rev, "reference", bad), "owner", "reference.missing")?
+    let grant = merge(rev, json(r#"{"writer":"agent","commit":true,"idempotency_key":"grant"}"#))
+    let issued = h.checked("point.grant", put(put(grant, "instruction", str_value(INSTRUCTION)), "reference", floor))?
+    let task = pick(issued, ["task_id"])
+    assert number(issued, "binding_version") == 1
+    let _ = h.checked("point.inspect", task, "b", "capability.denied")?
+    assert equivalent(h.by_socket("point.inspect", task, "agent")?, issued)
+    let create = json(r#"{"op":"entity.create","temp_id":"light","name":"Lamp"}"#)
+    let direct = put(merge(scene_target(), json(r#"{"expected_revision":1,"idempotency_key":"direct"}"#)),
+        "commands", array([put(create, "parent", pick(floor, ["object_id"]))]))
+    let bound = merge(merge(direct, task), json(r#"{"binding_version":1,"idempotency_key":"apply"}"#))
+    let plan = h.checked("author.batch.plan", bound, "agent")?
+    assert equivalent(h.by_socket("author.batch.plan", bound, "agent")?, plan)
+    let apply = merge(bound, pick(plan, ["commands", "digest"]))
+    Lamp { floor, rail, task, direct, bound, apply }
+}
+
+priv fn correction(p: Lamp, revision: u64, key: str) -> std.json.Value needs { std.test.Asserts } {
+    merge(merge(scene_base(), p.task), obj([("expected_revision", value(revision)), ("binding_version", json("1")),
+        ("idempotency_key", str_value(key)), ("reference", p.rail.clone())]))
+}
+
+priv fn correct(h: App, p: Lamp, revision: u64)
+    needs { std.sys.Env, std.sys.Process, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, std.os.Errno } {
+    let params = correction(p, revision, "correct")
+    let _ = h.by_socket("point.correct", params, "owner", true)?
+    let committed = h.by_socket("point.inspect", p.task, "agent")?
+    assert number(committed, "binding_version") == 2 && equivalent(field(committed, "reference"), p.rail)
+    let changed = h.checked("point.correct", params)?
+    assert equivalent(changed, committed)
+    assert number(changed, "binding_version") == 2 && equivalent(field(changed, "reference"), p.rail)
+    assert text(changed, "instruction") == INSTRUCTION
+    assert equivalent(h.by_socket("point.inspect", p.task, "agent")?, changed)
+}
+
+priv fn point_events(h: App) -> Vec<std.json.Value> needs { std.sys.Env, std.sys.Process, std.test.Asserts }
+    fails { std.sys.IoError } {
+    items(field(h.checked("transaction.list", put(scope_params(), "after_sequence", json("1")))?, "events"))
+}
+
+test "point test_correction_first" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        h.private_marker = INSTRUCTION
+        let first = h.start("first")?
+        defer std.sys.IoChild.abort(move first)
+        let p = lamp(h)?
+        let before = h.checked("session.snapshot", scope_params())?
+        correct(h, p, 1)?
+        let _ = h.checked("author.batch.apply", p.apply, "agent", "conflict.stale_binding")?
+        let _ = h.checked("edit.apply", put(p.bound, "idempotency_key", str_value("fresh")), "agent", "conflict.stale_binding")?
+        let _ = h.checked("edit.apply", p.direct, "agent", "capability.denied")?
+        let again = put(put(correction(p, 1, "again"), "binding_version", json("2")), "reference", p.floor)
+        let _ = h.checked("point.correct", again)?
+        let _ = h.checked("author.batch.apply", p.apply, "agent", "conflict.stale_binding")?
+        let _ = h.checked("author.batch.apply", put(p.apply, "binding_version", json("3")), "agent", "conflict.plan_digest")?
+        let _ = h.checked("point.revoke", merge(p.task, json(r#"{"binding_version":3,"idempotency_key":"close"}"#)))?
+        let _ = h.checked("edit.apply", put(p.bound, "binding_version", json("3")), "agent", "task.revoked")?
+        let _ = h.checked("edit.apply", p.direct, "agent", "capability.denied")?
+        assert equivalent(h.checked("session.snapshot", scope_params())?, before)
+        assert number(h.checked("edit.apply", p.direct)?, "revision") == 2
+        h.stop(mut first)?
+    }
+}
+
+test "point test_commit_first" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        h.private_marker = INSTRUCTION
+        let first = h.start("first")?
+        defer std.sys.IoChild.abort(move first)
+        let p = lamp(h)?
+        let _ = h.by_socket("author.batch.apply", p.apply, "agent", true)?
+        correct(h, p, 2)?
+        let receipt = h.checked("author.batch.apply", p.apply, "agent")?
+        assert number(receipt, "revision") == 2
+        let stripped = merge(scope_params(), pick(p.apply, ["idempotency_key"]))
+        let lookup = put(merge(stripped, p.task), "binding_version", json("1"))
+        assert equivalent(h.checked("transaction.get", lookup, "agent")?, receipt)
+        h.kill(mut first)?
+        let second = h.start("second")?
+        defer std.sys.IoChild.abort(move second)
+        assert equivalent(h.by_socket("transaction.get", lookup, "agent")?, receipt)
+        assert equivalent(h.by_socket("author.batch.apply", p.apply, "agent")?, receipt)
+        let _ = h.checked("transaction.get", put(lookup, "binding_version", json("2")), "agent", "outcome.unknown")?
+        let _ = h.checked("transaction.get", stripped, "agent", "capability.denied")?
+        let _ = h.checked("point.inspect", p.task, "agent", "capability.denied")?
+        let events = point_events(h)?
+        assert events.len() == 1
+        let event = events[0]
+        assert text(event, "transaction_id") == text(receipt, "transaction_id") && text(event, "writer") == "agent"
+        assert !event.encode().contains(INSTRUCTION) && !event.encode().contains(text(p.task, "task_id"))
+        let light = h.checked("state.get", put(scope_params(), "object_id", field(receipt, "allocated.light")))?
+        assert text(light, "parent_id") == text(p.floor, "object_id")
+        let undo = merge(scene_target(), json(r#"{"expected_revision":2,"idempotency_key":"undo"}"#))
+        assert number(h.checked("edit.undo", merge(undo, pick(receipt, ["transaction_id"])))?, "revision") == 3
+        h.stop(mut second)?
+    }
+}
+
+test "point test_two_clients_race_at_the_same_revision" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        h.private_marker = INSTRUCTION
+        let first = h.start("first")?
+        defer std.sys.IoChild.abort(move first)
+        let p = lamp(h)?
+        let change = request("point.correct", correction(p, 1, "race"))
+        let apply = request("author.batch.apply", p.apply, "agent")
+        let (a, b) = h.compete(change, apply, .None, true)?
+        assert (a.error.is_empty() && b.error == "conflict.stale_binding") ||
+            (a.error == "conflict.stale_revision" && b.error.is_empty())
+        let count: u64 = if b.error.is_empty() { 1 } else { 0 }
+        assert point_events(h)?.len() == count
+        if !a.error.is_empty() { correct(h, p, 2)? }
+        let binding = h.checked("point.inspect", p.task, "agent")?
+        assert number(binding, "binding_version") == 2 && equivalent(field(binding, "reference"), p.rail)
+        h.stop(mut first)?
+    }
+}
+
+test "point test_replay_same_tick" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = h.start()?
+        defer std.sys.IoChild.abort(move server)
+        let base = json(r#"{"project_id":"p-demo","expected_revision":0,"content_generation":"cg-1"}"#)
+        let rogue: Vec<(u64, str, bool)> = [(1, "right", true), (60, "interact", true)]
+        let shooter: Vec<(u64, str, bool)> = [(1, "up", true), (11, "up", false), (11, "right", true),
+            (36, "right", false), (36, "attack", true)]
+        for (genre, controls) in [("roguelike", rogue), ("shooter", shooter)] {
+            let ticks: u64 = if genre == "roguelike" { 60 } else { 36 }
+            let inputs: Vec<std.json.Value> = []
+            for (tick, action, pressed) in controls {
+                inputs.push(obj([("tick", value(tick)), ("action", str_value(action)), ("pressed", value(pressed))]))
+            }
+            let run = h.checked("game.run", merge(base, obj([("genre", str_value(genre)), ("seed", json("101")),
+                ("ticks", value(ticks)), ("inputs", value(inputs))])))?
+            let replay = h.by_socket("game.replay", merge(base, pick(run, ["recording"])))?
+            let history = items(field(replay, "recording.ticks"))
+            assert !history.is_empty()
+            let events = items(field(history[history.len() - 1], "events"))
+            assert events.len() >= 2
+            assert (text(events[0], "emitter") == text(events[events.len() - 1], "emitter")) == (genre == "shooter")
+            for event in events {
+                let occurrence = merge(pick(event, ["phase", "emitter"]), obj([("run_id", field(replay, "run_id")),
+                    ("tick", value(ticks)), ("domain", str_value("gameplay")), ("ordinal", field(event, "sequence"))]))
+                let ref = obj([("object_id", field(event, "emitter")), ("placement_id", field(replay, "run_id")),
+                    ("attachment", str_value("event")), ("reach", str_value("take")), ("occurrence", occurrence)])
+                let query = put(put(scene_base(), "expected_revision", json("0")), "reference", ref)
+                assert equivalent(h.checked("point.resolve", query)?, query)
+                assert equivalent(h.by_socket("point.resolve", query)?, query)
+            }
+        }
+        h.stop(mut server)?
+    }
+}

@@ -37,7 +37,13 @@ on gaps. Keep private drafts and focus intact.
 Save the requested preset and, for Final, the target identifier in the
 user's local application settings outside the project checkout. Key the
 preference by [personal profile](../../tooling/canvas-layout.md#personal-independence-and-collaboration-boundaries)
-and workspace ID. Only an explicit workspace selection updates it.
+and workspace ID. The editor and CLI use the project ID for the default
+workspace. The backend also keys that default by
+[project lineage](../../../../engine/delivery/README.md#project-lineage).
+Moving the project keeps its preference. Another project with the same
+name starts fresh. Older name-only defaults stay on disk and are ignored.
+Other explicit workspace IDs remain shareable within a profile.
+Only an explicit workspace selection updates the preference.
 The backend reloads this shared record after restart and resolves it
 against current capabilities for either client. The CLI can inspect it
 with the editor closed.
@@ -63,6 +69,11 @@ supported shipping target. Confirm Balanced with no saved choice.
 Record the project's shipping configuration digest and revision.
 Use the same personal profile and workspace throughout.
 
+Use the [editor smoke test](../../../../integration/graphics_tests.blood)
+for the review, restart and offscreen CPU frames below. The
+[CLI suite](../../../../integration/presets_tests.blood) also checks conflicts,
+cancellation and project bytes. Qualify physical presentation separately.
+
 1. Select **Fast Preview** for the workspace in the editor. Wait for
    the preference to be saved. Close the editor and restart the backend.
 2. With the editor closed, inspect the same workspace through a fresh
@@ -75,6 +86,10 @@ Use the same personal profile and workspace throughout.
    choice must still be Fast Preview.
 4. After the run exits, use a new CLI process without overrides and
    reopen the editor. Both must resolve Fast Preview from the workspace.
+   Render the first **Preview scene** frame, try Final once in the panel,
+   then move the camera. Require both ordinary frames to use the workspace
+   plan (native AA on the CPU fixture). Only the trial sends a preset or
+   target override. Check the presented frame as well as the saved choice.
    Check that the preference revision stayed fixed during and after the
    run and the shipping digest and revision stayed fixed throughout.
 

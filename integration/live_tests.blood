@@ -1,0 +1,103 @@
+namespace ichorchecks
+
+priv fn open_args(play: std.json.Value, project: std.json.Value) -> std.json.Value needs { std.test.Asserts } {
+    let req = action(play, "open", scope_params())
+    merge(req, obj([("expected_project_revision", field(project, "revision")),
+        ("project_content_generation", field(project, "content_generation"))]))
+}
+
+fn snapshot_target(snapshot: std.json.Value) -> std.json.Value needs { std.test.Asserts } {
+    pick(snapshot, ["target", "world_id"])
+}
+
+fn move_root(scene: std.json.Value, position: str, key: str) -> std.json.Value needs { std.test.Asserts } {
+    let edit = json(r#"{"op":"component.set","object":{"object_id":"root"},"type":"Transform","field":"position"}"#)
+    let base = revision(merge(project_scene(), pick(scene, ["content_generation"])), number(scene, "revision"))
+    keyed(put(base, "commands", array([put(edit, "value", json(position))])), key)
+}
+
+test "live test_project_and_isolated_run" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        h.timeout = 15
+        let server = h.start("release", [], false, 10)?
+        defer std.sys.IoChild.abort(move server)
+        let play = h.call("session.snapshot", play_world())?
+        let initial = h.call("session.snapshot", scope_params(), "a")?
+        let _ = h.call("edit.apply", move_root(initial, "[3,2,1]", "move"), "a")?
+        let project = h.call("session.snapshot", scope_params(), "a")?
+        assert equivalent(h.call("session.snapshot", play_world())?, play)
+        let opened = h.call("world.open", open_args(play, project))?
+        assert equivalent(field(opened, "objects.0.position"), json("[3,2,1]"))
+        assert !equivalent(field(opened, "cursor.generation"), field(play, "cursor.generation"))
+        let _ = h.call("world.observe", put(play_world(), "after", field(play, "observation")), "a", "cursor.expired", 5)?
+        let live = h.call("session.snapshot", play_world(), "a")?
+        let start = revision(merge(scope_params(), pick(project, ["content_generation"])), number(project, "revision"))
+        let params = keyed(put(start, "target", str_value("run")), "launch")
+        let run = h.call("run.start", merge(params, pick(field(live, "observation"), ["session_incarnation"])), "a")?
+        assert equivalent(field(run, "objects.0.position"), json("[3,2,1]"))
+        let target = snapshot_target(run)
+        let _ = h.call("run.snapshot", target, "b", "run.missing", 1)?
+        let queued = h.call("run.queue", action(run, "queue", json(r#"{"tick":1,"action":"use"}"#)), "a")?
+        let wrong = action(queued, "wrong", json(r#"{"expected_actions":["drop"]}"#))
+        let _ = h.call("run.step", wrong, "a", "run.input_mismatch", 1)?
+        assert equivalent(field(h.call("run.snapshot", target, "a")?, "pending"), field(queued, "pending"))
+        let stepped = h.call("run.step", action(queued, "step", json(r#"{"expected_actions":["use"]}"#)), "a")?
+        assert flag(stepped, "paused") && number(stepped, "tick") == 1 && number(stepped, "input_cursor") == 1
+        assert equivalent(h.call("session.snapshot", play_world(), "a")?, live)
+        h.stop(mut server)?
+    }
+}
+
+test "live test_paused_door_step_and_restart" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        h.timeout = 15
+        let server = h.start("dev", [], true, 10)?
+        defer std.sys.IoChild.abort(move server)
+        let project = h.call("session.snapshot", scope_params())?
+        let play = h.call("session.snapshot", play_world())?
+        let door = h.call("world.open", put(open_args(play, project), "fixture", str_value("paused-door")))?
+        let pause = action(door, "pause")
+        let _ = h.call("debug.pause", pause, "owner", "capability.denied", 4, true)?
+        let paused = h.debug("debug.pause", pause)?
+        let queued = h.debug("debug.queue", action(paused, "queue", json(r#"{"tick":91,"action":"use"}"#)))?
+        let edit = json(r#"{"op":"set","path":"transform.position","value":[8,0,0]}"#)
+        let params = put(action(queued, "move"), "command", put(edit, "object_id", field(queued, "door.object_id")))
+        let edited = h.call("edit.apply", params)?
+        let world = json(r#"{"target":"world","world_id":"w4"}"#)
+        let before = h.call("session.snapshot", world, "a")?
+        assert number(before, "tick") == 90 && real(before, "door.physics.position.x") == 2.0
+        let abort = action(edited, "abort", json(r#"{"failure_phase":"after_physics"}"#))
+        let _ = h.debug("debug.step", abort, "tick.failed", 1)?
+        assert equivalent(h.call("session.snapshot", world, "a")?, before)
+        let step = action(before, "step")
+        let _ = h.wire("debug", "debug.step", step, true)?
+        let persisted = h.call("session.snapshot", world, "a")?
+        assert number(persisted, "tick") == 91
+        let done = h.debug("debug.step", step)?
+        assert equivalent(field(done, "observation"), field(persisted, "observation"))
+        assert flag(done, "paused") && number(done, "tick") == 91 && number(done, "input_cursor") == 1
+        assert number(done, "physics_ticks") == 1 && real(done, "door.physics.position.x") == 8.0
+        assert equivalent(field(done, "deliveries"), field(before, "pending"))
+        let history = h.call("world.observe", put(world, "after", field(before, "observation")), "a")?
+        assert items(field(history, "items")).len() == 1
+        assert equivalent(field(history, "items.0.observation"), field(done, "observation"))
+        let at = put(world, "at", pick(before, ["revision", "observation"]))
+        let prior = put(put(at, "objects", array([field(before, "door.object_id")])), "paths", json(r#"["physics.pose"]"#))
+        let fields = field(h.call("state.inspect", prior, "a")?, "items.0.fields")
+        assert real(fields.get("physics.pose")?, "value.position.x") == 2.0
+        h.kill(mut server)?
+        let second = h.start("restarted", [], true, 10)?
+        defer std.sys.IoChild.abort(move second)
+        let _ = h.debug("debug.step", step, "session.restarted", 1)?
+        assert equivalent(h.call("session.snapshot", scope_params())?, project)
+        let fresh = h.call("session.snapshot", play_world())?
+        assert number(fresh, "tick") == 0 && text(fresh, "objects.0.object_id") != text(play, "objects.0.object_id")
+        h.stop(mut second)?
+    }
+}

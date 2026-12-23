@@ -4,6 +4,9 @@ import re
 import subprocess
 from pathlib import Path
 
+if not __debug__:
+    raise SystemExit("The speech package check requires Python assertions")
+
 
 def minimum_os(binary):
     load_commands = subprocess.check_output(["otool", "-l", binary], text=True)

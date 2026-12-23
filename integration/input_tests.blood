@@ -1,0 +1,106 @@
+namespace ichorchecks
+
+priv struct Player {
+    view: std.json.Value,
+    scope: std.json.Value,
+    last: std.json.Value = .Null,
+}
+
+priv fn player(h: App, options: std.json.Value) -> Player needs { std.sys.Env, std.sys.Process, std.test.Asserts }
+    fails { std.sys.IoError } {
+    let start = json(r#"{"project_id":"p-demo","expected_revision":0,"content_generation":"cg-1"}"#)
+    let view = h.call("player.start", merge(start, options), "a")?
+    Player { scope: merge(project_params(), pick(view, ["run_id"])), view }
+}
+
+priv fn Player.step(mut p: Player, h: App, kind: str, event: std.json.Value = .Null)
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let params = if event == .Null { json("{}") } else { event.clone() }
+    p.last = merge(p.scope, obj([("expected_tick", field(p.view, "tick")), ("event", put(params, "kind", str_value(kind)))]))
+    p.view = h.call("player.step", p.last, "a")?
+}
+
+priv fn replay_player(p: Player, h: App) needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let result = h.call("player.replay", p.scope, "a")?
+    assert equivalent(result, put(p.view, "replayed", value(true)))
+}
+
+test "input test_private_inventory_and_terminal" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = h.start()?
+        defer std.sys.IoChild.abort(move server)
+        h.catalog(["player.start", "player.inspect", "player.step", "player.replay"], "a")?
+        let before = std.sys.Fs.read(h.project)?
+        let p = player(h, json(r#"{"locale":"ja"}"#))?
+        assert text(p.view, "focus") == "stack" && field(p.view, "events") == json("[]")
+        assert equivalent(field(p.view, "audio"), json(r#"{"status":"none","error":"","intents":[]}"#))
+        let use_button = field(p.view, "controls.1")
+        assert text(use_button, "role") == "button" && text(use_button, "label") == "使う"
+        assert text(use_button, "accessible_label") == "回復薬を使う"
+        for key in ["device", "profile", "writer", "cursor_key", "layout"] { assert p.view.get_view(key).is_none() }
+        for writer in ["owner", "b"] { let _ = h.call("player.inspect", p.scope, writer, "player.missing")? }
+        for writer in ["agent", "viewer"] { let _ = h.call("player.inspect", p.scope, writer, "capability.denied")? }
+
+        let button = json(r#"{"route":"controller","control":"a"}"#)
+        p.step(h, "press", json(r#"{"route":"keyboard","control":"tab"}"#))?
+        assert text(p.view, "focus") == "use"
+        p.step(h, "press", button)?
+        assert number(p.view, "health") == 75 && number(p.view, "potions") == 1
+        let event = json(r#"[{"name":"item.used","id":2,"tick":2,"previous_focus":"use","focus":"use"}]"#)
+        assert equivalent(field(p.view, "events"), event)
+        assert equivalent(field(p.view, "audio"), json(r#"{"status":"disabled","error":"","intents":[]}"#))
+        assert equivalent(h.call("player.step", p.last, "a")?, p.view)
+        assert text(p.view, "actions.0.target") == "potion-stack"
+        p.step(h, "press", json(r#"{"route":"keyboard","control":"escape"}"#))?
+        assert text(p.view, "surface") == "game"
+        p.step(h, "idle")?
+        assert !flag(p.view, "wave_held")
+        let consumed = false
+        for held in items(field(p.view, "held")) {
+            if equivalent(held, put(button, "consumed", value(true))) { consumed = true }
+        }
+        assert consumed
+        p.step(h, "release", button)?
+        assert field(p.view, "actions") == json("[]")
+        p.step(h, "press", button)?
+        assert number(p.view, "waves") == 1 && flag(p.view, "wave_held")
+        assert text(p.view, "events.0.name") == "player.wave"
+        p.step(h, "disconnect", pick(button, ["route"]))?
+        assert field(p.view, "events") == json("[]") && text(p.view, "audio.status") == "none"
+        assert text(p.view, "actions.0.edge") == "neutral" && !flag(p.view, "wave_held")
+        replay_player(p, h)?
+
+        let terminal = player(h, json(r#"{"surface":"terminal"}"#))?
+        let _ = h.call("player.inspect", p.scope, "a", "player.missing")?
+        let instance = pick(terminal.view, ["instance"])
+        let point = merge(instance, obj([("route", str_value("pointer")), ("control", str_value("primary")),
+            ("x", value(number(use_button, "x") + 2)), ("y", value(number(use_button, "y") + 2))]))
+        terminal.step(h, "press", point)?
+        terminal.step(h, "block", instance)?
+        terminal.step(h, "release", point)?
+        assert field(terminal.view, "actions") == json("[]")
+        terminal.step(h, "unblock", instance)?
+        terminal.step(h, "press", point)?
+        terminal.step(h, "release", point)?
+        assert number(terminal.view, "health") == 75 && number(terminal.view, "potions") == 1
+        let use_ctrl = put(instance, "control", str_value("use"))
+        terminal.step(h, "hide", use_ctrl)?
+        assert text(terminal.view, "focus") == "close"
+        terminal.step(h, "show", use_ctrl)?
+        terminal.step(h, "press", json(r#"{"route":"keyboard","control":"up"}"#))?
+        assert text(terminal.view, "focus") == "use"
+        terminal.step(h, "activate", put(use_ctrl, "route", str_value("assistive")))?
+        assert number(terminal.view, "health") == 100 && number(terminal.view, "potions") == 0
+        let tick = field(terminal.view, "tick")
+        let final_event = merge(json(r#"{"name":"item.used","previous_focus":"use","focus":"close"}"#),
+            obj([("tick", tick.clone()), ("id", tick)]))
+        assert equivalent(field(terminal.view, "events"), array([final_event]))
+        assert !flag(terminal.view, "controls.1.enabled")
+        replay_player(terminal, h)?
+        assert before == std.sys.Fs.read(h.project)?
+        h.stop(mut server)?
+    }
+}

@@ -28,35 +28,6 @@ class Policy(unittest.TestCase):
             with self.subTest(before=before, after=after), self.assertRaises(ValueError):
                 check.validate_lock(lock.replace(before, after))
 
-    def test_incomplete_verdict(self):
-        result = dict(ok=True, exit_code=0, picked=1, executed=1, passed=1,
-                      failed=0, skipped=0, cached=0, refused=0, omitted=0)
-        check.require_fresh(result, 1)
-        for key, original in result.items():
-            with self.subTest(key=key), self.assertRaises(ValueError):
-                check.require_fresh(dict(result, **{key: 1 - original}), 1)
-        with self.assertRaises(ValueError):
-            check.require_fresh(result, 2)
-        with self.assertRaises(ValueError):
-            check.require_fresh(dict(result, picked=0, executed=0, passed=0), 0)
-
-    def test_native_results_must_cover_discovery_once(self):
-        listing = dict(ok=True, refusals=[], listed=2, choices=[dict(name=n, cases=1) for n in ("unit", "debug")])
-        check_and_lint = dict(ok=True, count=0, diagnostics=[])
-        obs = dict(engine="native", stop="Complete", budget_reached=False, ran=1)
-        for names in (("unit", "debug"), ("unit",), ("unit", "different"), ("unit", "debug", "debug")):
-            verdict = dict(ok=True, exit_code=0, picked=2, executed=2, passed=2,
-                           failed=0, skipped=0, cached=0, refused=0, omitted=0,
-                           choices=[dict(name=n, observation=obs, cases=1, cached=False) for n in names])
-            outputs = [None, None, check_and_lint, check_and_lint, listing, verdict]
-            with self.subTest(names=names), patch.object(check, "command", side_effect=outputs):
-                if names == ("unit", "debug"):
-                    with patch("builtins.print"):
-                        check.native_tests(Path("out"), True, True)
-                else:
-                    with self.assertRaisesRegex(ValueError, "selection drift"):
-                        check.native_tests(Path("out"), True, True)
-
     def test_release_scan(self):
         with tempfile.TemporaryDirectory() as temp:
             build = Path(temp)
@@ -78,7 +49,7 @@ class Policy(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unexpected build"):
                 check.release_files(build, False)
             self.assertEqual(set(check.release_files(build, True)), {*expected, "ichor-editor", "ichor-player"})
-            for marker in (b"debug.fault.arm", b"pkg/verify/", b"ICHOR_MUTANT"):
+            for marker in (b"ichorchecks", b"debug.fault.arm", b"pkg/verify/", b"ICHOR_MUTANT"):
                 (build / "ichor-player").write_bytes(marker)
                 with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "development marker"):
                     check.release_files(build, True)

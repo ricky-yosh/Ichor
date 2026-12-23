@@ -46,11 +46,17 @@ variable records, so `locals_status` was `unavailable`. An unavailable value
 with an emitted scalar record can report `optimized_out`. Release profiles
 are refused as `debug.optimized`.
 
-Run the focused server smoke check with `ICHOR_BIN_DIR` pointing to the four
-server and CLI binaries. The test repeats the launch on the same binding and
-compares the complete stop sequence and source stack. Full CI sets
-`ICHOR_REQUIRE_SOURCE_DEBUG=1` so an unavailable or denied host fails the check.
+Point `ICHOR_BIN_DIR` at both servers and both CLIs. The first native
+case checks access, symbols and release isolation without requiring a
+debugger. The second requires a live session. Keep the Python comparison
+until the strict cases both pass on the same revision and host.
+`ICHOR_REQUIRE_SOURCE_DEBUG=1` makes an unavailable or denied host fail
+the Python comparison too.
+Full CI requires both launches on the same binding to reproduce the complete stop sequence and source stack.
 
 ```sh
-ICHOR_BIN_DIR=build ICHOR_REQUIRE_SOURCE_DEBUG=1 python3 tests/source_debug/check.py -v
+export ICHOR_BIN_DIR="$PWD/build" BLOOD_NO_VERDICT_CACHE=1
+blood test integration/source_debug_tests.blood --skip-tag lldb --engine native --timeout 600
+blood test integration/source_debug_tests.blood --tag lldb --engine native --timeout 600
+ICHOR_REQUIRE_SOURCE_DEBUG=1 python3 tests/source_debug/check.py -v
 ```

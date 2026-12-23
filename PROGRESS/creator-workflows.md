@@ -40,13 +40,13 @@ When the original content has expired, review the saved ID before choosing
 Existing backups stay unchanged.
 
 - **M3.** [AG-EDIT-006](../docs/architecture/tooling/agent-authoring.md#authoring-specific-contracts)
-  has [CLI and RPC cases](../tests/point/check.py) for corrections racing
+  has [CLI and RPC cases](../integration/point_tests.blood) for corrections racing
   a write and receipt recovery. [Grant checks](../engine/point/authored_tests.blood)
   bind tasks to one configured recipient profile.
 - **M5.** [VER-REPLAY-001/005](../docs/architecture/tooling/verification-design.md#testable-contract-ids)
-  cover replay integrity. [Authored replay checks](../tests/point/authored.py)
+  cover replay integrity. [Authored replay checks](../integration/recordings_tests.blood)
   distinguish a move and pickup on the same tick, recover the reference
-  after replay and invalidate it after discard. [Trial checks](../tests/preview/check.py)
+  after replay and invalidate it after discard. [Trial checks](../integration/preview_tests.blood)
   reject acceptance after a correction.
 - **M6.** [GUI-UX-009](../docs/architecture/tooling/canvas-experience.md#measurement-plan-and-proposed-contract-checks)
   has checks for [verified events and removal](../editor/run_recordings_tests.blood)
@@ -104,14 +104,14 @@ authored change enters history. Authorized CLI writes can proceed directly.
   also bind the [active build and player](../engine/preview/game.blood).
 - **M5.** [VER-RUN-004](../docs/architecture/tooling/verification-design.md#testable-contract-ids)
   has [geometry checks](../engine/preview/actors_tests.blood) and a
-  [template case](../tests/preview/game.py) for the exact source, owner
+  [template case](../integration/draft_tests.blood) for the exact source, owner
   and acceptance receipt. [SES-PREVIEW-024](../docs/architecture/tooling/session-design.md#testable-contract-ids)
-  has [two-client cases](../tests/preview/check.py) for discard, revocation,
+  has [two-client cases](../integration/preview_tests.blood) for discard, revocation,
   interruption and a lost reply.
 - **M6.** [GUI-UX-010](../docs/architecture/tooling/canvas-experience.md#measurement-plan-and-proposed-contract-checks)
   has [editor checks](../editor/trial_tests.blood) for paired input, edit
   acceptance and a late frame after access loss. These use fixture build
-  metadata. The [process case](../tests/preview/game.py) builds the template.
+  metadata. The [process case](../integration/draft_tests.blood) builds the template.
 
 ### Deferred manual acceptance
 
@@ -165,20 +165,18 @@ with edit and build access.
    link to project content separately.
 
 - **M4.** [E2E-ASSET-003](../docs/architecture/delivery/asset-workflow.md#editable-game-music)
-  has [CLI cases](../tests/audio/check.py) for reopening and revising a
-  phrase, limiting the change to one level, and undoing or redoing the
-  selection.
+  covers [reopening and revising a phrase](../integration/audio_music_tests.blood)
+  and [limiting a change to one level, undo and redo](../integration/audio_draft_tests.blood).
 - **M5.** [E2E-RUN-007](../docs/architecture/simulation/integration-workflow.md#missing-end-to-end-checks)
-  has [live and saved victory cases](../tests/audio/check.py) and a
-  [published replay case](../tests/playback/check.py). [Editor checks](../editor/music_trial_tests.blood)
-  require the selected scene victory and a recording that is still accessible.
-- **M6.** For [GUI-UX-011](../docs/architecture/tooling/canvas-experience.md#measurement-plan-and-proposed-contract-checks),
-  the optional [editor music scenario](../editor/smoke.py) compares private
-  and service WAV bytes. Listening remains a manual check.
-  [SOUND-005](../editor/music_tests.blood) covers conflicting gain edits and late renders.
-- **M7.** [Package checks](../tests/export/check.py)
-  cover linked products, delivery requirements and fallback under
-  [EXPORT-001–005](../docs/architecture/delivery/distribution.md#export-contracts).
+  has [live and saved victory cases](../integration/audio_draft_tests.blood) and a
+  [published replay case](../integration/audio_music_tests.blood).
+- **M6.** [GUI-UX-011](../docs/architecture/tooling/canvas-experience.md#measurement-plan-and-proposed-contract-checks)
+  covers [the selected scene victory and recording access](../editor/music_trial_tests.blood).
+  The optional [editor music scenario](../editor/smoke.py) compares private
+  and service WAV bytes. [SOUND-005](../editor/music_tests.blood) covers
+  conflicting gain edits and late renders.
+- **M7.** [EXPORT-001–005](../docs/architecture/delivery/distribution.md#export-contracts)
+  covers [linked products, delivery requirements and fallback](../integration/export_release_tests.blood).
   The [installed player](../player/README.md#controls-and-sound) starts muted.
   **Sound on** enables linked music and [overlapping effects](sound-design.md#beta-workflows).
 
@@ -209,6 +207,8 @@ fixture, build and target.
   unexercised paths.
 - **M7.** Separate the [release package](../docs/architecture/delivery/distribution.md#release-closure)
   from authoring-tool qualification. Report device recovery under
-  [QUAL-05–07](../docs/architecture/delivery/qualification-design.md#future-contract-tests).
-- **M8.** Keep outstanding targets, [contention measurements](../docs/research/streaming/pressure.md#competing-trial)
-  and power-loss testing explicit.
+  [QUAL-05–07](../docs/architecture/delivery/qualification-design.md#future-contract-tests)
+  for each claimed authoring target.
+- **M8.** Record excluded targets and any outstanding
+  [contention measurements](../docs/research/streaming/pressure.md#competing-trial)
+  and power-loss tests.

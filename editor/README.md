@@ -45,7 +45,10 @@ running. The welcome prompt copies text only.
   then choose **Copy this text**. A changed target invalidates the preview.
   Copying never connects an agent or grants it access.
 - In **Scene**, each grid cell spans one world unit. Select or drag a
-  handle to propose a new position. The inspector also supports **New
+  handle to propose a new position. Dragging follows the grid through
+  rotated and scaled parents. Review the resulting local position in the
+  inspector. Movement markers retain the world positions from both ends
+  of the edit. The inspector also supports **New
   child**, which creates an entity and transform in a single transaction.
   Edit the local XYZ position, rotation in degrees or positive scale using
   individual fields or step buttons. **Copy object**, **Change parent**
@@ -130,8 +133,10 @@ running. The welcome prompt copies text only.
   Use `ichor open DIRECTORY --trust-code` only for code you trust. Read
   source status, compare changes on disk, review adoption if needed,
   build a candidate and review restarting with it. Choose a scene object
-  and review a private run. **Step and focus controls** advances one tick.
-  Use arrows or WASD to move, period to wait and Q to review closing.
+  and review a private run. **Step and focus controls** advances one tick
+  with the game's idle action. If the game has no idle action, **Focus
+  controls** only sets focus. The default bindings use arrows or WASD to
+  move, period to wait and Q to review closing.
   The dungeon and arena use the game's HUD and camera. Turn with Z/C,
   fire with F, interact with E, dash with X, restart with R, jump with J
   and aim with T. Named action buttons reflect project binding overrides.
@@ -253,12 +258,19 @@ running. The welcome prompt copies text only.
   its panel is hidden. Switching panel layouts keeps the selected job.
   Reopen **Job monitor** to catch up before using its actions. Closing
   that panel explicitly stops watching the job.
-- **Workspace graphics** reads the workspace preference. Preview requests
-  an offscreen frame. Saving a preset requires a separate review.
+- **Workspace graphics** reads the workspace preference. **Preview scene**
+  and camera moves render with the current saved choice. A named preview
+  applies to one frame. Saving a preset requires a separate review.
 
 The personal layout directory defaults to `~/.ichor/profiles`.
 `--profiles-dir DIR` changes it and `--profile NAME` selects a device
-profile. Layout keys include writer, profile and project. Layouts exclude
+profile. Layouts and scene pins use the writer, device profile and opaque
+`workspace_scope` returned by discovery for this profile and project
+[lineage](../engine/delivery/README.md#project-lineage). Without that scope
+the editor skips local persistence. After upgrading from name-only storage,
+even the original project opens with a fresh layout and no scene pins.
+The old files stay on disk. Their names cannot distinguish two projects
+with the same name. Recreate the layout and pins once per profile. Layouts exclude
 grants, drafts, command results, selection, history and comparison frames.
 A failed read tries the previous saved layout. A failed write leaves a
 visible warning. A lost edit reply offers a receipt check without an
@@ -266,10 +278,15 @@ automatic resubmission. Inspect an unresolved operation before dismissing it.
 
 ## Verification
 
+Run from the repository root with a matching `sh tools/build.sh dev` build.
+Use the same `build/` tools for both drivers.
+
 ```sh
+export ICHOR_BIN_DIR="$PWD/build"
 blood check editor
 blood lint editor
 BLOOD_NO_VERDICT_CACHE=1 blood test editor --engine native
+BLOOD_NO_VERDICT_CACHE=1 blood test integration/graphics_tests.blood --engine native --timeout 2100
 python3 editor/smoke.py build/ichord build/ichor --screenshot build/editor.png
 python3 editor/smoke.py build/ichord build/ichor --creator --screenshot build/trial.png
 python3 editor/smoke.py build/ichord-dev build/ichor --monitor --screenshot build/monitor.png
@@ -287,9 +304,23 @@ mutation that writes the layout on the first toggle must fail with the
 one-step edge `First`. Reproduce both verdicts with
 `BLOOD_NO_VERDICT_CACHE=1 blood test editor/zoom_tests.blood --engine native`.
 
-The separate smoke driver requires a macOS Metal device. It starts a fresh
-temporary server, runs a CLI edit from writer b to X = 2, connects the
-native editor as writer a, presents two offscreen windows, verifies image
+The [graphics smoke](../integration/graphics_tests.blood) uses the native worker and CPU renderer without
+opening a window. It saves Fast Preview through editor review, restarts the
+service, compares a one-off CLI Final with its original shipping recipe,
+then checks pixels and settings in a fresh editor before and after a Final
+trial. The saved choice, second profile and project revision must be intact.
+
+For the window cases, use a macOS Metal device and compare the scripts
+above with the [native host checks](../PROGRESS/native-parity.md#pairs-still-required).
+Run `--project` once per template (`starter`, `2d`, `3d`, `roguelike`,
+`shooter`). The `rune` tag includes both [installed player cases](../integration/player_tests.blood).
+For their Python controls run `python3 tests/player/smoke.py starter`
+and `python3 tests/player/smoke.py shooter`. To retain PNGs from the native
+editor checks, set `ICHOR_EDITOR_SCREENSHOT_DIR` to a new private directory.
+
+The default starts a temporary server, runs a CLI edit from writer b to
+X = 2, connects the native editor as writer a, presents two offscreen
+windows, verifies image
 recovery and stale camera rejection, then submits X = 8. The CLI checks
 the final revision and value. Only the requested screenshot survives the
 fixture. This check does not exercise a physical display, monitor changes,

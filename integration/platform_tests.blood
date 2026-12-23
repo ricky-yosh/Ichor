@@ -1,0 +1,71 @@
+namespace ichorchecks
+
+priv fn no_packages(d: Delivery) -> std.json.Value
+    needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+    let published: Vec<str> = []
+    if std.sys.Fs.exists(d.packages)? {
+        for entry in std.sys.Fs.list(d.packages)? { published.push(entry.name.clone()) }
+    }
+    assert published.is_empty()
+    value(published)
+}
+
+fn Delivery.reconcile(d: Delivery, project: std.json.Value) -> std.json.Value
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let inspected = d.rpc("source.inspect", project_params())?
+    let changed = merge(revision(project_params(), number(project, "project_revision")), pick(inspected, ["disk_digest"]))
+    d.rpc("source.reconcile", keyed(changed, "reconcile"))?
+}
+
+test "platform test_missing_requirements" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let d = delivery(h, "missing")?
+        let project = d.app.project
+        std.sys.write_text(project, "invalid database")?
+        let session = dir.join("missing")?
+        let bad = execute(command("ichord", ["--session", session.clone(), "--project", project.clone()], 20), 4)?
+        let .Code { code } = bad.status else { fail std.sys.io(.Invalid, "startup") }
+        let removed = !std.sys.Fs.exists(session)?
+        assert removed
+        std.sys.Fs.rename(project, dir.join("invalid")?)?
+        // Both shell lookup and the macOS Finder per-user fallback must miss.
+        let empty = dir.join("no-compiler")?
+        std.sys.Fs.create_dir(empty)?
+        d.app.env = .Some(env_with(["PATH=$empty", "HOME=$empty"]))
+        let server = d.app.media("missing")?
+        defer std.sys.IoChild.abort(move server)
+        d.app.env = .None
+        let reopened = std.sys.Fs.stat(session)?.kind is .Dir
+        assert reopened
+        d.record("unwind", obj([("exit", value(code)), ("removed", value(removed)), ("reopened", value(reopened))]))?
+        let p = project_params()
+        let source = d.rpc("project.create", create_game())?
+        let scene = d.rpc("session.snapshot", project_scene())?
+        let build = put(merge(p, pick(scene, ["content_generation"])), "profile", str_value("release"))
+        for error in ["build.toolchain", "build.incompatible"] {
+            if error == "build.incompatible" {
+                let module = "${d.source}/module.json"
+                overwrite(module, put(json(std.sys.Fs.read_text(module)?), "capability", str_value("missing.device")).encode())?
+                source = d.reconcile(source)?
+            }
+            let request = revision(merge(build, pick(source, ["source_digest"])), number(source, "project_revision"))
+            let _ = d.rpc("code.build", keyed(request, error), 1, error)?
+            let status = d.rpc("code.status", p)?
+            assert field(status, "active") == .Null && field(status, "candidate") == .Null
+            assert equivalent(pick(status, ["project_id", "project_revision", "source_digest"]),
+                pick(source, ["project_id", "project_revision", "source_digest"]))
+            d.record("build-refused", obj([("error", str_value(error)), ("published", no_packages(d)?)]))?
+        }
+        let scope = merge(p, pick(scene, ["revision", "content_generation"]))
+        let digest = str_value("0".repeat(64))
+        let pin = put(put(scope, "build_digest", digest), "project_snapshot", digest)
+        let request = merge(pin, json(r#"{"roots":["scene-main"],"current_only":true,"idempotency_key":"no-build"}"#))
+        let _ = d.rpc("export.prepare", request, 1, "export.build")?
+        d.record("no-publication", obj([("published", no_packages(d)?)]))?
+        d.shutdown(mut server)?
+        d.record("server-stop", obj([("exit", json("0")), ("removed", value(!std.sys.Fs.exists(session)?))]))?
+    }
+}

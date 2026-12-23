@@ -1,0 +1,221 @@
+namespace ichorchecks
+
+priv fn fault() -> std.json.Value needs { std.test.Asserts } {
+    json(r#"{"phase":"precommit","writer":"a"}"#)
+}
+
+priv fn reject_frame(h: App, mut child: std.sys.IoChild, grant: [u8], request: [u8])
+    needs { std.os.Libc, std.test.Asserts } fails { std.os.Errno, std.sys.IoError } {
+    let fd = h.connect()?
+    defer std.os.close_quiet(move fd)
+    let wire = std.bytes.Bytes.new()
+    defer wire.zeroize()
+    wire.push_bytes(grant)
+    wire.push_bytes(request)
+    send(fd, wire)?
+    std.os.shutdown_write(fd)?
+    wire_ready(fd, std.os.POLLIN, std.perf.now_ns() + 10 * SECOND)?
+    let byte: [u8; 1] = [0]
+    let n = std.os.recv(fd, mut byte) catch {
+        std.os.Errno { code } if code == std.os.ECONNRESET => 0
+        _ => ?
+    }
+    assert n == 0 && child.try_wait()?.is_none()
+}
+
+test "ipc test_production_raw_debug_rejection" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        h.timeout = 15
+        let child = h.start("production", [], false, 10)?
+        defer std.sys.IoChild.abort(move child)
+        let before = h.call("session.snapshot", scope_params(), "a")?
+        let reply = h.wire("owner", "debug.fault.arm", fault())?
+        assert text(reply, "error.data.code") == "method.unknown"
+        assert h.call("session.snapshot", scope_params(), "a")? == before
+        h.stop(mut child)?
+    }
+}
+
+test "ipc test_delegation_does_not_grant_project_access" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        h.timeout = 15
+        let child = h.start("delegated", [], false, 10)?
+        defer std.sys.IoChild.abort(move child)
+        for method in ["server.stop", "session.snapshot", "diagnostics.report", "presentation.inspect", "point.grant"] {
+            let params = match method {
+                "session.snapshot" => scope_params()
+                "presentation.inspect" => json(r#"{"workspace_id":"p-demo"}"#)
+                _ => json("{}")
+            }
+            let _ = h.call(method, params, "agent", "capability.denied", 4)?
+        }
+        let ids = json(r#"{"ids":["point.inspect","point.grant","session.snapshot","presentation.inspect"]}"#)
+        let allowed = h.call("control.discover", ids, "agent")?
+        assert field(allowed, "entries").len() == 1 && text(allowed, "entries.0.id") == "point.inspect"
+        h.stop(mut child)?
+    }
+}
+
+test "ipc test_cli_and_rpc_share_discovery_pages" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        h.timeout = 15
+        let child = h.start("discovery", [], false, 10)?
+        defer std.sys.IoChild.abort(move child)
+        let query = json(r#"{"limit":2}"#)
+        let first = h.call("control.discover", query, "a")?
+        assert field(h.wire("a", "control.discover", query)?, "result") == first
+        let page = put(query, "cursor", field(first, "next"))
+        let second = field(h.wire("a", "control.discover", page)?, "result")
+        assert h.call("control.discover", page, "a")? == second
+        assert !equivalent(field(first, "entries"), field(second, "entries"))
+        let invalid = json(r#"{"cursor":"unrelated"}"#)
+        assert text(h.wire("a", "control.discover", invalid)?, "error.data.code") == "catalog.cursor_invalid"
+        let _ = h.call("control.discover", invalid, "a", "catalog.cursor_invalid", 1)?
+        h.stop(mut child)?
+    }
+}
+
+test "ipc test_malformed_and_stalled_peers" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        h.timeout = 15
+        let child = h.start("session", [], false, 10)?
+        defer std.sys.IoChild.abort(move child)
+        let initial = h.call("session.snapshot", scope_params(), "a")?
+        let grant = h.packet("a")?
+        defer grant.zeroize()
+        let forged = grant.clone()
+        defer forged.zeroize()
+        forged.set(71, grant.byte(71) ^ 1)
+        let stop = frame("server.stop", json("{}"))
+        reject_frame(h, mut child, forged, stop)?
+        let huge = std.bytes.Bytes.new()
+        huge.push_u32_be(1_048_577)
+        reject_frame(h, mut child, grant, huge)?
+        reject_frame(h, mut child, grant, stop.view_range(0, stop.len() - 1))?
+        reject_frame(h, mut child, grant, [0, 0, 0, 1, 255])?
+        let stalled = h.connect()?
+        defer std.os.close_quiet(move stalled)
+        send(stalled, grant.view_range(0, 10))?
+        let start = std.perf.now_ns()
+        std.os.close_quiet(h.connect()?)
+        wire_ready(stalled, std.os.POLLIN, start + 10 * SECOND)?
+        let byte: [u8; 1] = [0]
+        assert std.os.recv(stalled, mut byte)? == 0 && std.perf.now_ns() - start >= 4 * SECOND
+        let _ = h.call("server.stop", json("{}"), "a", "capability.denied", 4)?
+        let _ = h.call("session.snapshot", scope_params(), "viewer", "capability.denied", 4)?
+        assert h.call("session.snapshot", scope_params(), "b")? == initial
+        h.stop(mut child)?
+    }
+}
+
+test "ipc test_exclusive_project_and_disposable_separation" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        h.timeout = 15
+        let child = h.start("main", [], false, 10)?
+        defer std.sys.IoChild.abort(move child)
+        assert std.bytes.starts_with(std.sys.Fs.read(h.project)?, b"SQLite format 3\0")
+        assert std.sys.stat_mode(std.os.lstat_bytes(h.project)?) == 0o100600
+        let before = h.call("session.snapshot", scope_params())?
+        let second = dir.join("second")?
+        let relative = std.path.relative(std.sys.Fs.resolve(".")?, h.project)
+        assert !relative.starts_with("/")
+        for project in [h.project.clone(), relative] {
+            let _ = execute(command("ichord", ["--session", second.clone(), "--project", project.clone()], 15), 3)?
+            assert !std.sys.Fs.exists(second)?
+        }
+        h.stop(mut child)?
+        let saved = std.sys.Fs.read(h.project)?
+        let _ = execute(command("ichord-dev", ["--session", second.clone(), "--project", h.project.clone(), "--disposable"], 15), 4)?
+        assert !std.sys.Fs.exists(second)? && std.sys.Fs.read(h.project)? == saved
+        let next = h.start("recovered", [], false, 10)?
+        defer std.sys.IoChild.abort(move next)
+        assert h.call("session.snapshot", scope_params())? == before
+        h.stop(mut next)?
+    }
+}
+
+test "ipc test_lost_reply_crash_and_writer_resume" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        h.timeout = 15
+        let first = h.start("first", [], false, 10)?
+        defer std.sys.IoChild.abort(move first)
+        let prior = h.packet("a")?
+        defer prior.zeroize()
+        let params = merge(scope_params(), json(r#"{"target":"project","expected_revision":0,"content_generation":"cg-1","idempotency_key":"ipc-1","commands":[{"op":"entity.rename","object":{"object_id":"root"},"name":"Door"}]}"#))
+        let _ = h.wire("a", "edit.apply", params, true)?
+        let observed = h.call("session.snapshot", scope_params(), "b")?
+        assert number(observed, "revision") == 1 && text(observed, "objects.0.name") == "Door"
+        let receipt = h.call("edit.apply", params, "a")?
+        let query = put(scope_params(), "idempotency_key", str_value("ipc-1"))
+        assert h.call("transaction.get", query, "a")? == receipt
+        let _ = h.call("transaction.get", query, "b", "outcome.unknown", 5)?
+        h.kill(mut first)?
+        let _ = h.call("session.snapshot", scope_params(), "a", "cli.transport_unavailable", 5)?
+        let second = h.start("second", [], false, 10)?
+        defer std.sys.IoChild.abort(move second)
+        reject_frame(h, mut second, prior, frame("edit.apply", params))?
+        assert h.call("edit.apply", params, "a")? == receipt
+        assert h.call("session.snapshot", scope_params(), "a")? == observed
+        let history = h.call("transaction.list", put(scope_params(), "after_sequence", json("0")), "b")?
+        assert field(history, "events").len() == 1 && text(history, "events.0.writer") == "a"
+        assert field(history, "events.0.transaction_id") == field(receipt, "transaction_id")
+        let revoked = h.packet("a")?
+        defer revoked.zeroize()
+        std.sys.Fs.remove(h.grant("a"))?
+        reject_frame(h, mut second, revoked, frame("transaction.get", query))?
+        assert h.call("session.snapshot", scope_params(), "b")? == observed
+        h.stop(mut second)?
+    }
+}
+
+test "ipc test_debug_grant_separation" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        h.timeout = 15
+        let first = h.start("development", [], true, 10)?
+        defer std.sys.IoChild.abort(move first)
+        let _ = h.call("debug.fault.arm", fault(), "debug", "capability.denied", 4)?
+        let _ = h.call("debug.fault.arm", fault(), "a", "capability.denied", 4, true)?
+        assert !flag(h.call("debug.fault.inspect", json("{}"), "debug", "", 0, true)?, "armed")
+        assert flag(h.call("debug.fault.arm", fault(), "debug", "", 0, true)?, "armed")
+        let before = h.call("session.snapshot", scope_params(), "b")?
+        let params = merge(scope_params(), json(r#"{"target":"project","expected_revision":0,"content_generation":"cg-1","commands":[{"op":"entity.rename","object":{"object_id":"root"},"name":"Door"},{"op":"component.set","object":{"object_id":"root"},"type":"Transform","field":"position","value":[1,2,3]}]}"#))
+        let plan = h.call("author.batch.plan", params, "a")?
+        let apply = put(put(params, "idempotency_key", str_value("fault-test")), "digest", field(plan, "digest"))
+        let _ = h.call("author.batch.apply", apply, "a", "fault.precommit", 1)?
+        assert flag(h.call("debug.fault.inspect", json("{}"), "debug", "", 0, true)?, "consumed")
+        assert h.call("session.snapshot", scope_params(), "b")? == before
+        h.kill(mut first)?
+        let second = h.start("reopened", [], true, 10)?
+        defer std.sys.IoChild.abort(move second)
+        assert h.call("session.snapshot", scope_params(), "a")? == before
+        let query = put(scope_params(), "idempotency_key", str_value("fault-test"))
+        let _ = h.call("transaction.get", query, "a", "outcome.unknown", 5)?
+        let committed = h.call("author.batch.apply", apply, "a")?
+        assert h.call("author.batch.apply", apply, "a")? == committed
+        let after = h.call("session.snapshot", scope_params(), "b")?
+        assert number(after, "revision") == 1 && text(after, "objects.0.name") == "Door"
+        assert equivalent(field(after, "objects.0.position"), json("[1,2,3]"))
+        h.stop(mut second)?
+    }
+}

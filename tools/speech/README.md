@@ -51,8 +51,9 @@ or notarization. A system privacy prompt may appear again after rebuilding.
 
 `blood test editor/speech_tests.blood --engine native` exercises synthetic
 transcripts, denial, cancellation, stale access, typed fallback and review.
-After packaging, run `python3 tests/speech/package.py` to check the
-minimum macOS versions and the embedded privacy descriptions. These
+After packaging, run `python3 tests/speech/package.py` and the
+[native bundle case](../../PROGRESS/native-parity.md#pairs-still-required)
+to check minimum macOS versions and embedded privacy descriptions. These
 tests do not open a microphone or interact with system prompts.
 
 For manual QA on a consenting test Mac, try both scene and replay

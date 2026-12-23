@@ -1,8 +1,17 @@
-# Local integration ledger
+# Integration ledger
 
-The original local integration used `dev`, based on public `ricky-yosh/Ichor`
-main `14c5001e6906ddb6a730acb915635737e9535afc`. See the
-[delivery checks](#continuous-builds) for subsequent hosted runs.
+The original `dev` work started from `14c5001` and merged into main as
+[`b1139c0` in #17](https://github.com/ricky-yosh/Ichor/pull/17).
+The [merge run](https://github.com/ricky-yosh/Ichor/actions/runs/51255809750)
+was marked failed. The Ubuntu job passed and macOS was cancelled.
+The integration notes and branch inventory below describe that development
+cycle. The individual worker hashes predate the squash merge.
+
+See the [post-merge audit](audit-fixes.md) for the upgrade rules, regression
+coverage and limits of the local Linux checks. The Python commands in the
+historical entries refer to those revisions. Use the [native test map](native-parity.md)
+to find the current selectors and outstanding host checks.
+
 The [queue](queue.md) joins the registry to the gate graph and journey
 handoffs. The [matrix](matrix.md) links all 241 acceptance IDs to their
 [implementation references](implementation.md). Keep the 62 scope and six
@@ -41,9 +50,9 @@ automated suite on `main`, version tags and manual full runs.
 - `c8433fa` connects content publication, jobs, scoped audio links,
   project-backed worlds, isolated runs, physics and development diagnostics.
   `3730187` adds the launcher. On this integration, `sh tools/build.sh dev`
-  produced the two server and CLI pairs. Run `python3 tests/launcher/check.py`,
+  produced the two server and CLI pairs. The commands `python3 tests/launcher/check.py`,
   `python3 tests/live/check.py` and `python3 tests/diagnostics/check.py`
-  to exercise project creation, conflict-free reopening, project and run
+  exercised project creation, conflict-free reopening, project and run
   isolation, step recovery and protected diagnostics. Two live workflows,
   one launcher workflow and one diagnostics workflow passed. The launcher
   compared verification pins to a one-tick recording and inspected the joint
@@ -424,8 +433,8 @@ a single assertion to an integrated journey. It does not mean 237
 acceptance checks passed. Run `python3 PROGRESS/tools/implementation.py`,
 `python3 PROGRESS/tools/render.py --check` and
 `python3 PROGRESS/tools/queue.py --check` to check mapping, ownership
-and generated files. The five cases in
-`python3 PROGRESS/tools/test_implementation.py` exercise the validator.
+and generated files. The five [ledger tests](../integration/implementation_tests.blood)
+exercise the validator.
 
 ## Scene edit pilot
 
@@ -483,13 +492,11 @@ power-loss recovery.
   failed for both Rune applications. Linux artifacts cover the headless
   tools and terminal runtime only.
 
-## Active branches and dependencies
+## Branches before the merge
 
-At the original integration, `dev` was the only active checkout. All 29 local
-`codex/` branch tips below were ancestors of `7d71182`. Their temporary
-worker checkouts were retired.
-For further work, use isolated worktrees and verify personal author and
-committer identities before committing.
+At the handoff, `dev` was the only active checkout. The integration team
+recorded all 29 local `codex/` tips as ancestors of `7d71182` and retired
+the temporary worker checkouts. The table records their dependencies.
 
 | Work | Branches | Integration dependencies |
 | --- | --- | --- |

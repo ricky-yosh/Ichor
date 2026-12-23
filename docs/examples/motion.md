@@ -74,6 +74,16 @@ Controlled actors must be solid, have no transformed parent and use a
 ball or box collider. An empty shape uses a box. Other solids provide
 static colliders. Keep solid children out of moving hierarchies.
 
+For a fast dynamic body, set `sweep: "static"` on `simulate`. The
+[thin-wall fixture](../../tests/physics/fast_body.blood) shows the exact
+request. The reference adapter sweeps against static solids in 2D and 3D.
+It handles up to four impacts per step. Moving targets, sensor crossings
+and the path of an instantaneous correction are outside this guarantee.
+The sweep stays active through impulses, corrections and save/load until
+`release`. To disable it, release and simulate again without the field.
+An unsupported sweep, including on the current XPBD adapter, rejects the
+step with `game.sweep_unsupported`. Omission keeps discrete motion.
+
 Send at most one command per actor and 256 commands per tick across all
 systems. The game can set the initial pose when spawning an actor. Once
 driven, leave position, rotation and scale to the host, including on the

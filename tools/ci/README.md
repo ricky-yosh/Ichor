@@ -92,11 +92,14 @@ Use `both`, `linux` or `macos` for each mode. Manual runs never publish releases
 | `package` | Validate the lock and build, scan, package and verify the release configuration. Omits the compiler probes, workspace test suite and pilot. The manifest records this narrower scope. |
 
 All three modes run `plan` (version, whitespace, contract definitions, matrix, queue and
-progress tests) and `policy` (actionlint, CI and compiler harness tests, advisory checks).
+progress tests) and `policy` (actionlint, CI and packaging harness tests, advisory checks).
 Blood 0.0.19 has no formatter. Keep the existing `check (ubuntu-24.04)` and
 `check (macos-15)` contexts. If a ruleset requires the retired `contract-projection`,
 replace it with `plan` for consistency checks. Add `policy` to require the advisory gate.
 The workflow does not change repository settings.
+
+Focused and full runs also execute the [native tool and progress checks](../../integration/README.md#selection).
+Compare `driver-inventory.json` with `tooling.json` and `smoke.json` or `process.json` in the evidence.
 
 ### What verified means
 
@@ -185,7 +188,7 @@ python3 -B tools/ci/distribute.py verify "$work/candidate"
 
 See [record checks](../../AGENTS.md#records-and-generated-files) for local documentation
 and generator commands. Use `python3 -B -m unittest discover -s tools/ci -p 'test_*.py'`
-with PyYAML, `python3 -B tools/qualification/test_run.py` and
+with PyYAML and
 `python3 -B -m unittest discover -s PROGRESS/tools -p 'test_*.py'` for the harnesses.
 
 ## Integrity and advisory coverage

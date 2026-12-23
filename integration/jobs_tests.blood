@@ -1,0 +1,226 @@
+namespace ichorchecks
+
+test "jobs test_job_stream_resumes_without_duplicate_terminals" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let first = h.jobs("first")?
+        defer std.sys.IoChild.abort(move first)
+        let initial = h.job("job.changes", json("{}"))?
+        assert flag(initial, "snapshot") && field(initial, "entries") == json("[]")
+        let _ = h.job("job.changes", json("{}"), 4, "capability.denied", "agent")?
+        h.cancel(job_request("game.run", "stop", job_run()))?
+        let query = pick(initial, ["cursor"])
+        let delta = h.job("job.changes", query)?
+        assert !flag(delta, "snapshot") && equivalent(delta, h.job("job.changes", query)?)
+        let entries = items(field(delta, "entries"))
+        assert entries.len() == 2
+        assert text(entries[0], "kind") == "job.progress" && text(entries[1], "kind") == "job.terminal"
+        assert number(entries[0], "sequence") == 1 && number(entries[1], "sequence") == 2
+        let terminal = field(entries[1], "job")
+        assert text(terminal, "status") == "cancelled" && text(entries[0], "job.job_id") == text(terminal, "job_id")
+        let resume = pick(delta, ["cursor"])
+        assert field(h.job("job.changes", resume)?, "entries") == json("[]")
+        h.kill(mut first)?
+        let resumed = h.jobs("resumed")?
+        defer std.sys.IoChild.abort(move resumed)
+        let _ = h.job("job.changes", resume, 1, "cursor.invalid")?
+        let baseline = h.job("job.changes", json("{}"))?
+        assert flag(baseline, "snapshot") && items(field(baseline, "entries")).len() == 1
+        assert equivalent(field(baseline, "entries.0.job"), terminal)
+        assert equivalent(h.job("job.get", pick(terminal, ["job_id"]), 6)?, terminal)
+        h.stop(mut resumed)?
+    }
+}
+
+test "jobs test_capture_recovery_replay_and_expiry" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let first = h.jobs("first")?
+        defer std.sys.IoChild.abort(move first)
+        let query = json(r#"{"ids":["job.submit"],"projection":["params"],"max_depth":16}"#)
+        let catalog = h.job("control.discover", query)?
+        let variants = items(field(catalog, "entries.0.params.anyOf"))
+        let operations: Set<str> = Set.new()
+        for variant in variants { operations.insert(text(variant, "properties.operation.enum.0")) }
+        assert operations.len() == 6
+        for method in ["game.run", "game.resume", "game.replay", "asset.import", "content.prepare", "code.build"] {
+            assert operations.contains(method)
+        }
+        h.cancel(job_request("game.run", "early", job_run()))?
+        let req = job_request("game.run", "capture", job_run())
+        for writer in ["a", "agent", "viewer"] { let _ = h.job("job.submit", req, 4, "capability.denied", writer)? }
+        h.lose_job("job.submit", req)?
+        h.kill(mut first)?
+        let queued = h.jobs("queued")?
+        defer std.sys.IoChild.abort(move queued)
+        let known = h.job("job.changes", json("{}"))?
+        let job = h.queue(req)?
+        let recovered = false
+        for entry in items(field(known, "entries")) {
+            if text(entry, "job.job_id") == text(job, "job_id") && text(entry, "job.status") == "queued" { recovered = true }
+        }
+        assert recovered
+        let altered = put(req, "input", put(job_run(), "ticks", json("15")))
+        let _ = h.job("job.submit", altered, 3, "idempotency.reused")?
+        h.lose_job("job.execute", job)?
+        h.kill(mut queued)?
+        let committed = h.jobs("committed")?
+        defer std.sys.IoChild.abort(move committed)
+        let done = h.job("job.get", job)?
+        assert text(done, "status") == "succeeded"
+        assert equivalent(h.job("job.submit", req)?, done) && equivalent(h.job("job.execute", job)?, done)
+        assert equivalent(h.job("job.cancel", keyed(job, "late"))?, done)
+        let manifest = obj([("id", field(done, "manifest_ref")), ("hash", field(done, "manifest_hash"))])
+        let inputs = json(h.download(manifest, "inputs.json")?.to_str()?)
+        assert equivalent(field(inputs, "input"), job_run())
+        let bundle = h.download_json(done, "bundle.json")?
+        let record = field(bundle, "recording")
+        let ticks: Vec<std.json.Value> = []
+        let lines = text(bundle, "ticks_jsonl")
+        for line in lines.lines() { ticks.push(json(line)) }
+        assert equivalent(array(ticks), field(record, "ticks")) && ticks.len() == number(job_run(), "ticks")
+        assert text(bundle, "hashes.ticks_jsonl") == hash(lines) && text(bundle, "capture_status") == "succeeded"
+        assert text(bundle, "manifest_hash") == text(done, "manifest_hash")
+        let image = h.download(field(bundle, "capture"), "frame.ppm")?
+        let sound = h.download(field(bundle, "audio"), "sound.wav")?
+        assert std.bytes.starts_with(image, b"P6") && text(record, "capture.hash") == hash(image)
+        assert std.bytes.starts_with(sound, b"RIFF") && text(record, "audio_hash") == hash(sound)
+        let scope = pick(job_run(), ["project_id", "expected_revision", "content_generation"])
+        let replay = put(scope, "recording", record)
+        let replayed = h.job("job.execute", h.queue(job_request("game.replay", "replay", replay))?)?
+        let other = h.download_json(replayed, "replayed.json")?
+        assert equivalent(field(other, "recording"), record)
+        assert text(other, "audio.hash") == hash(sound) && text(other, "capture.hash") == hash(image)
+        let resume = put(put(scope, "checkpoint", field(bundle, "summary.checkpoint")), "ticks", json("2"))
+        let continued = h.job("job.execute", h.queue(job_request("game.resume", "resume", resume))?)?
+        let tail = h.download_json(continued, "tail.json")?
+        assert equivalent(field(tail, "recording.start"), field(resume, "checkpoint"))
+        assert text(tail, "capture_status") == "not_applicable" && field(tail, "capture") == .Null
+        let read = obj([("artifact_id", field(bundle, "capture.id")), ("expected_hash", str_value(hash(image)))])
+        for writer in ["a", "agent", "viewer"] {
+            let _ = h.job("artifact.get", read, 4, "capability.denied", writer)?
+            let _ = h.job("job.get", job, 4, "capability.denied", writer)?
+        }
+        let _ = h.job("artifact.get", put(read, "expected_hash", str_value(hash(sound))), 1, "artifact.hash_mismatch")?
+        for kind in ["artifact", "receipt"] {
+            let forget = keyed(put(job, "kind", str_value(kind)), "expire-$kind")
+            let expired = h.job("job.expire", forget)?
+            assert equivalent(h.job("job.expire", forget)?, expired)
+        }
+        h.kill(mut committed)?
+        let expired = h.jobs("expired")?
+        defer std.sys.IoChild.abort(move expired)
+        let _ = h.job("artifact.get", read, 5, "artifact.expired")?
+        let _ = h.job("job.submit", req, 5, "outcome.unknown")?
+        assert equivalent(h.job("job.get", job)?, done)
+        assert h.download(field(other, "capture"), "other.ppm")? == image
+        h.stop(mut expired)?
+    }
+}
+
+test "jobs test_edit_survives_failed_preview_and_original_capture_is_stale" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let first = h.jobs("first")?
+        defer std.sys.IoChild.abort(move first)
+        let job = h.queue(job_request("game.run", "old", job_run()))?
+        let edit = rename_job("Saved", "rename")
+        let saved = h.job("edit.apply", edit)?
+        let old = h.job("job.execute", job)?
+        assert text(old, "status") == "succeeded" && text(old, "freshness") == "stale"
+        let _ = h.job("job.submit", job_request("game.run", "stale", job_run()), 3, "stale_preview")?
+        let bad = merge(job_run(), json(r#"{"expected_revision":1,"required":["unavailable-feature"]}"#))
+        let head = put(job_head(), "revision", json("1"))
+        let preview = h.queue(job_request("game.run", "failed", bad, head))?
+        let failed = h.job("job.execute", preview, 1)?
+        assert text(failed, "status") == "failed" && text(failed, "code") == "capability.unsupported"
+        assert text(h.download_json(failed, "error.json")?, "requirement") == "unavailable-feature"
+        h.kill(mut first)?
+        let afterPreview = h.jobs("afterPreview")?
+        defer std.sys.IoChild.abort(move afterPreview)
+        assert text(h.job("session.snapshot", scope_params())?, "objects.0.name") == "Saved"
+        assert equivalent(h.job("edit.apply", edit)?, saved)
+        assert equivalent(h.job("job.get", preview, 1)?, failed)
+        assert text(h.job("session.snapshot", scope_params())?, "objects.0.name") == "Saved"
+
+        // Remove a referenced texture after preparing a real material.
+        let doc = r#"{"format":"material","version":2,"objects":[{"object_id":"root","assets":[{"asset_id":"dye","kind":"texture"}]}]}"#
+        for (rev, id, kind, data) in [(0u64, "dye", "texture", "P3 1 1 255 1 2 3"), (1u64, "stone", "material", doc)] {
+            let src = imported(id, kind, "$id.raw", data, "fixture")
+            let _ = h.job("asset.import", put(revision(project_params(), rev), "source", src))?
+        }
+        let pending = h.job("content.prepare", revision(project_params(), 2))?
+        let _ = h.job("asset.remove", put(revision(project_params(), 2), "asset_id", str_value("dye")))?
+        let cook = job_request("content.prepare", "cook", revision(project_params(), 3), head)
+        let problem = h.job("job.execute", h.queue(cook)?, 1)?
+        assert text(problem, "status") == "failed" && text(problem, "code") == "scan.missing"
+        let issue = h.download_json(problem, "cook-error.json")?
+        assert text(issue, "asset_id") == "stone" && text(issue, "detail") == "dye"
+        h.kill(mut afterPreview)?
+        let afterCook = h.jobs("afterCook")?
+        defer std.sys.IoChild.abort(move afterCook)
+        let _ = h.job("content.publish", publish_params(pending), 1, "content.attempt")?
+        assert text(h.job("content.pin", project_params())?, "content_generation") == "cg-1"
+        assert equivalent(h.job("edit.apply", edit)?, saved)
+        assert equivalent(h.job("job.submit", cook, 1)?, problem)
+        h.stop(mut afterCook)?
+    }
+}
+
+test "jobs test_replay_retained_bundle_without_uploading_inputs" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let first = h.jobs("first")?
+        defer std.sys.IoChild.abort(move first)
+        let source = h.queue(job_request("game.run", "original", job_run()))?
+        let finished = h.job("job.execute", source)?
+        let bundle = h.download_json(finished, "original.json")?
+        let ref = replay_request(source, field(bundle, "recording.manifest"), finished)
+        let req = keyed(ref, "retained")
+        // Flat keys and scalar fields. Count spaces after every colon and comma too.
+        assert req.encode().len() + 2 * req.len() - 1 < 1024
+        let _ = h.job("job.replay", req, 4, "capability.denied", "agent")?
+        let _ = h.job("job.replay", put(req, "expected_hash", str_value(hash("wrong"))), 1, "artifact.hash_mismatch")?
+        for name in ["source_revision", "backend_revision", "build_revision"] {
+            let _ = h.job("job.replay", put(req, name, str_value("wrong")), 5, "input.unavailable")?
+        }
+        h.lose_job("job.replay", req)?
+        h.kill(mut first)?
+        let queued = h.jobs("queued")?
+        defer std.sys.IoChild.abort(move queued)
+        let restored = h.job("job.changes", json("{}"))?
+        let accepted = h.job("job.replay", req)?
+        assert text(accepted, "status") == "queued" && text(accepted, "operation") == "job.replay"
+        let present = false
+        for entry in items(field(restored, "entries")) {
+            if text(entry, "job.job_id") == text(accepted, "job_id") { present = true }
+        }
+        assert present
+        let _ = h.job("job.replay", put(req, "source_revision", str_value("changed")), 3, "idempotency.reused")?
+        let _ = h.job("edit.apply", rename_job("Changed", "move"))?
+        let done = h.job("job.execute", pick(accepted, ["job_id"]))?
+        assert text(done, "status") == "succeeded" && text(done, "freshness") == "stale"
+        let rerun = h.download_json(done, "verified.json")?
+        assert equivalent(field(rerun, "recording"), field(bundle, "recording"))
+        for part in ["capture", "audio"] { assert text(rerun, "$part.hash") == text(bundle, "$part.hash") }
+        let pending = h.job("job.replay", keyed(ref, "pending"))?
+        let _ = h.job("job.expire", keyed(put(source, "kind", str_value("artifact")), "evict"))?
+        h.kill(mut queued)?
+        let expired = h.jobs("expired")?
+        defer std.sys.IoChild.abort(move expired)
+        assert equivalent(h.job("job.replay", req)?, done)
+        let incomplete = h.job("job.execute", pick(pending, ["job_id"]), 5)?
+        assert text(incomplete, "status") == "incomplete" && text(incomplete, "code") == "artifact.expired"
+        assert field(incomplete, "artifact") == .Null
+        let _ = h.job("job.replay", keyed(ref, "new"), 5, "artifact.expired")?
+        h.stop(mut expired)?
+    }
+}

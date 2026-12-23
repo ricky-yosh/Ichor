@@ -13,6 +13,7 @@ deadline or feature cut.
 | Which capabilities are planned and which checks cover them | [Capability registry](capabilities.json) · [generated matrix](matrix.md) |
 | Where each check has code, a test or a remaining gap | [Implementation references](implementation.md) · [Integration work](work.md) |
 | How to choose tests and replay failures | [Verification strategy](../docs/architecture/tooling/verification-design.md#choosing-a-test) · [Regression evidence](evidence.md#reproduce-a-failure) |
+| How to run process checks and which host pairs remain | [Native drivers](../integration/README.md) · [Migration evidence](native-parity.md) |
 | What to measure before promoting an uncontracted candidate | [Scope and profile review](scope-review.md) |
 | What implementation work depends on what | [Implementation queue](queue.md) · [Milestone dependency map](milestones.md) · [gate registry](gates.json) |
 | How the headless backend and CLIs lead to the editor | [Module map](../docs/architecture/dependencies.md) · [Control fixtures](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile) · [Live editing](../docs/architecture/tooling/canvas-contract-map.md#character-comparison-fixture) |
@@ -81,13 +82,20 @@ python3 PROGRESS/tools/queue.py
 For a read-only review, run the following checks. The implementation
 checker resolves source paths and exact test names in this checkout.
 The matrix renderer also checks the ID and group mapping in documentation
-copies without engine files. These commands run only the progress tooling.
+copies without engine files. The three validators need only Python.
 
 ```sh
 python3 PROGRESS/tools/implementation.py
 python3 PROGRESS/tools/render.py --check
 python3 PROGRESS/tools/queue.py --check
 python3 -m unittest discover -s PROGRESS/tools -p 'test_*.py'
+```
+
+With the [Blood workspace](../integration/README.md) ready, run the
+regression cases against disposable copies.
+
+```sh
+BLOOD_NO_VERDICT_CACHE=1 blood test integration/ --tag progress --engine native --timeout 600
 ```
 
 The renderer also compares the dependency rows in `gates.json`

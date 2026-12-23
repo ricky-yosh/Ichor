@@ -82,5 +82,5 @@ In an opened live world, `world.describe` returns its registered schemas
 and `world.query` accepts a filter such as `{"required":["Loot@1"]}`.
 The live query returns typed ECS values. The project, game SDK and
 inspector use plain JSON field values. The
-[launcher scenario](../../tests/launcher/workflow.py) follows Treasure
+[launcher scenario](../../integration/workflow_authoring_tests.blood) follows Treasure
 through a live query, packaging, replay and installed play.

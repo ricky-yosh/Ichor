@@ -1,0 +1,156 @@
+namespace ichorchecks
+
+// Both the normal integration run and the optional platform collector execute
+// these same cases. Retained events describe real CLI receipts. Each process
+// owns a fresh subdirectory so scheduling cannot interleave evidence.
+struct Delivery {
+    app: App,
+    base: str,
+    source: str,
+    packages: str,
+    home: str,
+    out: str,
+}
+
+fn delivery(app: App, lane: str = "") -> Delivery
+    needs { std.sys.Fs, std.sys.Env, std.test.Asserts } fails { std.sys.IoError } {
+    let base = app.root
+    let backend = app.clone()
+    backend.project = "$base/project.json"
+    let output = ""
+    if !lane.is_empty() && std.sys.Env.var("ICHOR_DELIVERY_OUT") is .Some(dir) {
+        assert dir.starts_with("/") && !dir.ends_with("/")
+        output = "$dir/$lane"
+        std.sys.Fs.create_dir_mode(output, 0o700)?
+    }
+    Delivery { app: backend, source: "$base/source", packages: "$base/packages", home: "$base/player",
+        base: base.clone(), out: output }
+}
+
+fn Delivery.record(d: Delivery, event: str, data: std.json.Value)
+    needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+    if d.out.is_empty() { return }
+    let line = put(data, "event", str_value(event)).encode()
+    let fd = std.sys.Fs.open("${d.out}/delivery.jsonl", .Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, "$line\n")?
+}
+
+fn Delivery.rpc(d: Delivery, method: str, params: std.json.Value, status: u8 = 0, error: str = "", writer: str = "owner")
+    -> std.json.Value needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+    let observed = d.app.call(method, params, writer, error, status)?
+    if !d.out.is_empty() {
+        let row = obj([("method", str_value(method)), ("params", params.clone()),
+            ("result", if error.is_empty() { observed.clone() } else { .Null })])
+        if !error.is_empty() { row = put(row, "error", str_value(error)) }
+        if status != 0 { row = put(row, "status", value(status)) }
+        if writer != "owner" { row = put(row, "writer", str_value(writer)) }
+        d.record("rpc", row)?
+    }
+    observed
+}
+
+fn Delivery.shutdown(d: Delivery, mut server: std.sys.IoChild)
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+    assert d.rpc("server.stop", json("{}"))? == value(true)
+    d.app.reap(mut server, false)?
+    assert !std.sys.Fs.exists(d.app.dir)?
+    d.app.private_output(std.sys.Fs.read(d.app.project)?)
+}
+
+fn Delivery.run(d: Delivery, args: Vec<str>, error: str = "") -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let result = installer(args, error)?
+    if !d.out.is_empty() {
+        let data = obj([("args", value(args)), ("result", result.clone())])
+        if !error.is_empty() { data = put(data, "error", str_value(error)) }
+        d.record("installer", data)?
+    }
+    result
+}
+
+fn Delivery.player(d: Delivery, verb: str, flags: Vec<str> = [], error: str = "") -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let args: Vec<str> = [verb.clone(), d.home.clone()]
+    for flag in flags { args.push(flag.clone()) }
+    d.run(args, error)?
+}
+
+fn Delivery.load(d: Delivery, id: str, migration: str = "", error: str = "") -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let args: Vec<str> = [manifest_path(d.packages, id), id.clone()]
+    if !migration.is_empty() { args.push(migration.clone()) }
+    d.player("install", args, error)?
+}
+
+fn Delivery.play(d: Delivery, id: str, actions: str, error: str = "") -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    d.player("play", [id.clone(), "--actions", actions.clone()], error)?
+}
+
+fn terminal(cmd: std.sys.Command, input: str, seconds: u64) -> str
+    needs { std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let end = std.perf.now_ns() + seconds * SECOND
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move child)
+    child.write_all(input)?
+    child.close_stdin()
+    let out = collected(mut child, end)?
+    assert out.status == .Code(0)
+    out.stdout.to_str() ?? fail std.sys.io(.Invalid, "terminal output")
+}
+
+// These packages are flat by contract. Reject an unexpected directory,
+// symlink, duplicate or extra file before copying, including for staged runs.
+fn package_entries(dir: str) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+    let expected: Vec<str> = ["manifest.json", "game", "NOTICE.txt", "scenes.json", "content.json"]
+    let entries = std.sys.Fs.list(dir)?
+    assert entries.len() == expected.len()
+    for entry in entries {
+        assert expected.contains(entry.name) && std.sys.Fs.lstat("$dir/${entry.name}")?.kind is .File
+    }
+}
+
+fn copy_package(dir: str, target: str) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+    package_entries(dir)?
+    std.sys.Fs.create_dir_mode(target, 0o700)?
+    for entry in std.sys.Fs.list(dir)? {
+        let source = "$dir/${entry.name}"
+        let saved = "$target/${entry.name}"
+        let mode = std.sys.Fs.lstat(source)?.mode & 0o7777
+        // Blood strips special bits during copy. Never turn different
+        // source modes into an apparent match or restore privileged bits.
+        assert (mode & 0o7000) == 0
+        let _ = std.sys.Fs.copy_file(source, saved)?
+        assert (std.sys.Fs.lstat(saved)?.mode & 0o7777) == mode
+    }
+    package_entries(target)?
+}
+
+// Manifests are byte-canonical. Alter one field in place so a key-order
+// rejection cannot mask a failure in the target or lineage check.
+fn manifest_field(data: std.json.Value, key: str, next: std.json.Value) -> std.json.Value needs { std.test.Asserts } {
+    let .Object { keys, values } = data else { std.test.fail_msg("Expected manifest object"); return .Null }
+    assert data.get_view(key).is_some()
+    let result = std.json.object()
+    for i in 0..keys.len() {
+        if keys[i] == key { result.push(key, next) } else { result.push(keys[i], values[i]) }
+    }
+    result.finish()
+}
+
+fn without_field(data: std.json.Value, key: str) -> std.json.Value needs { std.test.Asserts } {
+    let .Object { keys, values } = data else { std.test.fail_msg("Expected object"); return .Null }
+    assert data.get_view(key).is_some()
+    let result = std.json.object()
+    for i in 0..keys.len() {
+        if keys[i] != key { result.push(keys[i], values[i]) }
+    }
+    result.finish()
+}
+
+fn write_manifest(path: str, manifest: std.json.Value) -> str
+    needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    overwrite(path, manifest.encode())?
+    sha(std.sys.Fs.read(path)?)
+}

@@ -43,12 +43,13 @@ With the package in the pinned workspace and its dependency cached, run
 blood test --engine native storage/src/database_tests.blood
 blood check storage
 blood lint storage
-python3 storage/tests/restart.py
+BLOOD_NO_VERDICT_CACHE=1 blood test integration/storage_tests.blood --engine native --timeout 600
 ```
 
 The POSIX restart check builds a temporary native client of the shipping
 package. It uses the offline package cache, a real file-size limit, SIGKILL
-and an independent Python SQLite reader. It checks failed writes, a crash
+and an [independent native reader](tests/observer.blood.in) using the
+system SQLite library in read-only mode. It checks failed writes, a crash
 after the private SQL commit, and a lost reply after publication. This
 samples SES-ATOMIC-019 and SES-RETRY-006 at the storage boundary. The
 server still owns locking, request identity, retry policy and recovery of
