@@ -6,7 +6,7 @@ Contract definition digest: `sha256:173ec410b6ed22afeb324e41d741744d696a1fa30b7e
 
 **241 proposed checks and 68 uncontracted candidates.**
 
-The [ledger](implementation.md#reading-the-references) links 223 IDs to tests that exercise at least part of the assertion (recorded). For 18 IDs it points to related work (pending). Neither label establishes a [verified result](evidence.md#what-a-status-means) or gate approval. Groups and candidates add no acceptance IDs.
+The [ledger](implementation.md#reading-the-references) links 228 IDs to tests that exercise at least part of the assertion (recorded). For 13 IDs it points to related work (pending). Neither label establishes a [verified result](evidence.md#what-a-status-means) or gate approval. Groups and candidates add no acceptance IDs.
 
 ## CAP-ECS — World/ECS, persistent and live identity
 
@@ -36,7 +36,7 @@ The [ledger](implementation.md#reading-the-references) links 223 IDs to tests th
 | Leaf | Owner / design source | Milestone | Mapping or gap |
 | --- | --- | --- | --- |
 | CAP-EXE-BACKEND-001 | [EXE-BACKEND-001](../docs/architecture/runtime/execution-design.md) | M2 | [recorded](implementation.md#cap-exec) |
-| CAP-EXE-BACKEND-002 | [EXE-BACKEND-002](../docs/architecture/runtime/execution-design.md) | M2 | [pending](implementation.md#cap-exec) |
+| CAP-EXE-BACKEND-002 | [EXE-BACKEND-002](../docs/architecture/runtime/execution-design.md) | M2 | [recorded](implementation.md#cap-exec) |
 | CAP-EXE-BACKEND-003 | [EXE-BACKEND-003](../docs/architecture/runtime/execution-design.md) | M2 | [recorded](implementation.md#cap-exec) |
 | CAP-EXE-BACKEND-004 | [EXE-BACKEND-004](../docs/architecture/runtime/execution-design.md) | M2 | [recorded](implementation.md#cap-exec) |
 | CAP-EXE-BARRIER-001 | [EXE-BARRIER-001](../docs/architecture/runtime/execution-design.md) | M2 | [recorded](implementation.md#cap-exec) |
@@ -264,8 +264,8 @@ The [ledger](implementation.md#reading-the-references) links 223 IDs to tests th
 | Leaf | Owner / design source | Milestone | Mapping or gap |
 | --- | --- | --- | --- |
 | CAP-QUAL-01 | [QUAL-01](../docs/architecture/delivery/qualification-design.md) | M7 | [recorded](implementation.md#cap-qual) |
-| CAP-QUAL-02 | [QUAL-02](../docs/architecture/delivery/qualification-design.md) | M7 | [pending](implementation.md#cap-qual) |
-| CAP-QUAL-03 | [QUAL-03](../docs/architecture/delivery/qualification-design.md) | M7 | [pending](implementation.md#cap-qual) |
+| CAP-QUAL-02 | [QUAL-02](../docs/architecture/delivery/qualification-design.md) | M7 | [recorded](implementation.md#cap-qual) |
+| CAP-QUAL-03 | [QUAL-03](../docs/architecture/delivery/qualification-design.md) | M7 | [recorded](implementation.md#cap-qual) |
 | CAP-QUAL-04 | [QUAL-04](../docs/architecture/delivery/qualification-design.md) | M7 | [recorded](implementation.md#cap-qual) |
 | CAP-QUAL-05 | [QUAL-05](../docs/architecture/delivery/qualification-design.md) | M7 | [recorded](implementation.md#cap-qual) |
 | CAP-QUAL-06 | [QUAL-06](../docs/architecture/delivery/qualification-design.md) | M7 | [recorded](implementation.md#cap-qual) |
@@ -361,13 +361,13 @@ The [ledger](implementation.md#reading-the-references) links 223 IDs to tests th
 
 | Leaf | Owner / design source | Milestone | Mapping or gap |
 | --- | --- | --- | --- |
-| CAP-GUI-UX-001 | [GUI-UX-001](../docs/architecture/tooling/canvas-experience.md) | M6 | [pending](implementation.md#cap-gui-ux) |
+| CAP-GUI-UX-001 | [GUI-UX-001](../docs/architecture/tooling/canvas-experience.md) | M6 | [recorded](implementation.md#cap-gui-ux) |
 | CAP-GUI-UX-002 | [GUI-UX-002](../docs/architecture/tooling/canvas-experience.md) | M6 | [recorded](implementation.md#cap-gui-ux) |
 | CAP-GUI-UX-003 | [GUI-UX-003](../docs/architecture/tooling/canvas-experience.md) | M6 | [recorded](implementation.md#cap-gui-ux) |
 | CAP-GUI-UX-004 | [GUI-UX-004](../docs/architecture/tooling/canvas-experience.md) | M6 | [recorded](implementation.md#cap-gui-ux) |
 | CAP-GUI-UX-005 | [GUI-UX-005](../docs/architecture/tooling/canvas-experience.md) | M6 | [pending](implementation.md#cap-gui-ux) |
 | CAP-GUI-UX-006 | [GUI-UX-006](../docs/architecture/tooling/canvas-experience.md) | M6 | [pending](implementation.md#cap-gui-ux) |
-| CAP-GUI-UX-007 | [GUI-UX-007](../docs/architecture/tooling/canvas-experience.md) | M6 | [pending](implementation.md#cap-gui-ux) |
+| CAP-GUI-UX-007 | [GUI-UX-007](../docs/architecture/tooling/canvas-experience.md) | M6 | [recorded](implementation.md#cap-gui-ux) |
 | CAP-GUI-UX-008 | [GUI-UX-008](../docs/architecture/tooling/canvas-experience.md) | M6 | [pending](implementation.md#cap-gui-ux) |
 
 ## CAP-GUI-LAYOUT — Independent layout and windows
