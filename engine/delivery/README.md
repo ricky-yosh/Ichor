@@ -1,8 +1,20 @@
 # Local package delivery
 
-This profile packages a pinned Blood game for the macOS arm64 development
-host. It supports development and release compiler configurations. The local
-installer trusts a SHA-256 digest supplied independently by the authorized
+The exporter packages a pinned Blood game for the local development host.
+Both development and release compiler configurations use that host's target.
+
+| Development host | Target | Package format |
+| --- | --- | --- |
+| macOS arm64 | `macos-arm64-dev` | `ichor.mac.local.1` |
+| Linux x86-64 | `linux-x86_64-dev` | `ichor.linux.local.1` |
+
+Cook content and build the game on the destination platform. A package for
+another host fails verification, installation and launch. Existing Mac
+publications retain their original hashes. Linux support here covers local
+headless packaging and the terminal installer. Linux runtime qualification
+remains manual QA. Finder installation and desktop audio use macOS only.
+
+The installer trusts a SHA-256 digest supplied independently by the authorized
 builder. It does not sign packages or contact an update service.
 
 ## Publish
@@ -74,7 +86,7 @@ A matching digest checks integrity. It cannot establish trust in the author.
 See the [player guide](../../player/README.md) for installation, controls,
 save recovery and troubleshooting.
 
-### Desktop window
+### Desktop window on macOS
 
 Build the Rune player once on the development machine.
 

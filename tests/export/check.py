@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 from pathlib import Path
+import platform
 import select
 import shutil
 import subprocess
@@ -14,6 +15,10 @@ import unittest
 BUILD = Path(__file__).resolve().parents[2] / "build"
 PROJECT = {"project_id": "p-demo"}
 SCENE = {**PROJECT, "scene_id": "scene-main", "target": "project"}
+HOSTS = {
+    ("Darwin", "arm64"): ("macos-arm64-dev", "ichor.mac.local.1"),
+    ("Linux", "x86_64"): ("linux-x86_64-dev", "ichor.linux.local.1"),
+}
 
 
 def sha256(path):
@@ -139,9 +144,14 @@ class LocalDelivery(unittest.TestCase):
         package = shutil.copytree(self.packages / digest, self.base / "compatible")
         path = package / "manifest.json"
         manifest = json.loads(path.read_bytes())
+        target, local_format = HOSTS[platform.system(), platform.machine()]
+        self.assertEqual((manifest["build"]["target"], manifest["format"]), (target, local_format))
+        self.assertEqual(json.loads((package / "content.json").read_bytes())["target"], target)
+        for product in manifest["products"]:
+            self.assertEqual(product["recipe"]["environment"]["target"], target)
         spec = manifest.pop("requirements")
         self.assertEqual(spec["schema"], 1)
-        self.assertTrue({"macos-arm64-dev", "frame.write", "play.batch", "render.offscreen",
+        self.assertTrue({target, "frame.write", "play.batch", "render.offscreen",
                          "content.scene", "content.texture"}.issubset(spec["required"]))
         self.assertEqual(spec["optional"], [])
         path.write_bytes(json.dumps(manifest, separators=(",", ":")).encode())
@@ -150,6 +160,24 @@ class LocalDelivery(unittest.TestCase):
         prior = self.installer("install", root, package, old)
         self.assertEqual(sha256(Path(prior["path"]) / "manifest.json"), old)
         self.assertEqual(prior["negotiation"]["selected"], spec["required"])
+
+        # A trusted hash cannot authorize a foreign format or executable target.
+        # Also check a copied installation before the game can touch its save.
+        foreign, foreign_format = next(pair for pair in HOSTS.values() if pair[0] != target)
+        path.write_bytes(json.dumps(dict(manifest, format=foreign_format), separators=(",", ":")).encode())
+        self.installer("verify", package, sha256(path), error="export.build")
+        other = dict(manifest, build=dict(manifest["build"], target=foreign))
+        path.write_bytes(json.dumps(other, separators=(",", ":")).encode())
+        wrong = sha256(path)
+        self.installer("install", root, package, wrong, error="export.build")
+        self.assertEqual(self.installer("status", root), prior)
+        shutil.copytree(package, root / "releases" / wrong)
+        pointer = root / "installed.json"
+        original = pointer.read_bytes()
+        pointer.write_bytes(original.replace(old.encode(), wrong.encode()))
+        self.installer("play", root, wrong, "--actions", "[1]", error="export.build")
+        pointer.write_bytes(original)
+        self.assertEqual(self.installer("status", root), prior)
 
         # A stricter requirement must block both installation and a later
         # launch on an incompatible host, leaving the current save untouched.
@@ -161,8 +189,7 @@ class LocalDelivery(unittest.TestCase):
         self.assertEqual(error["input"], "render.unavailable")
         self.assertEqual(self.installer("status", root), prior)
         shutil.copytree(package, root / "releases" / strict)
-        pointer = root / "installed.json"
-        pointer.write_bytes(pointer.read_bytes().replace(old.encode(), strict.encode()))
+        pointer.write_bytes(original.replace(old.encode(), strict.encode()))
         error = self.installer("play", root, strict, "--actions", "[1]", error="install.capability")
         self.assertEqual(error["input"], "render.unavailable")
         current = self.installer("status", root)
