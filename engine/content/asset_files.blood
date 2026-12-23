@@ -1,0 +1,243 @@
+namespace ichor.content;
+
+/// Host-only registration. Neither a project image nor an RPC may add files.
+pub struct Workspace {
+    priv writer: str,
+    priv profile: str,
+    priv scope: str = "",
+    priv files: Vec<SelectedFile> = [],
+}
+
+@derive(Copy, Eq)
+priv struct Identity {
+    file: std.sys.FileId,
+    birth_sec: i64,
+    birth_nsec: i64,
+}
+
+priv struct SelectedFile {
+    asset_id: str,
+    path: str,
+    kind: str,
+    parts: Vec<str>,
+    root_depth: u64,
+    identities: Vec<Identity> = [],
+}
+
+priv struct Capture {
+    identities: Vec<Identity> = [],
+    version: std.sys.Stat,
+    bytes: Vec<u8> = [],
+}
+
+priv fn protected_name(name: str) -> bool {
+    if name.is_empty() || name.starts_with(".") || name.contains("\0") { return true }
+    for word in name.lower().split(".") {
+        match word {
+            "project" | "grant" | "grants" | "source" | "src" | "credentials" |
+            "credential" | "password" | "token" | "secret" | "secrets" | "auth" | "keys" => return true,
+            _ => (),
+        }
+    }
+    false
+}
+
+priv fn source_kind(path: str) -> Option<str> {
+    let lower = path.lower()
+    if lower.ends_with(".png") || lower.ends_with(".ppm") { return .Some("texture") }
+    if lower.ends_with(".obj") { return .Some("mesh") }
+    for kind in ["material", "scene", "cue", "animation"] {
+        if lower.ends_with(".$kind") || lower.ends_with(".${kind}.json") { return .Some(kind.clone()) }
+    }
+    .None
+}
+
+priv fn reapprove(file: SelectedFile) -> Error {
+    problem("asset.reapprove", file.asset_id, "Review the file and reopen the workspace to approve a replacement")
+}
+
+// Compare the complete descriptor identity. The macOS birth time also
+// distinguishes a file unlinked and recreated with a recycled inode.
+priv fn observe(file: SelectedFile, stat: std.sys.CStat, mut path: Vec<Identity>) fails { Error } {
+    let file_id = std.sys.stat_meta(stat).file_id() ?? fail reapprove(file)
+    let born = std.sys.stat_birth(stat) ?? fail reapprove(file)
+    let id = Identity { file: file_id, birth_sec: born.sec, birth_nsec: born.nsec }
+    let i = path.len()
+    if (!file.identities.is_empty() && id != file.identities[i]) ||
+        (i >= file.root_depth && file_id.dev != path[file.root_depth - 1].file.dev) { fail reapprove(file) }
+    path.push(id)
+}
+
+// Every openat call receives a single component, never a path that the kernel
+// could traverse through an intermediate symlink. Descriptors stay open for
+// the duration of the read. A metadata-only capture never opens the leaf.
+priv fn descend(parent: std.os.DirFd, file: SelectedFile, mut path: Vec<Identity>,
+    budget: Option<u64>) -> Capture needs { std.os.Libc } fails { Error } {
+    let i = path.len()
+    let name = file.parts[i]
+    if i + 1 < file.parts.len() {
+        let child = parent.open_dir_at_nofollow(name) ?? fail reapprove(file)
+        defer child.close_quiet()
+        let stat = child.borrow().fstat() ?? fail reapprove(file)
+        observe(file, stat, mut path)?
+        return descend(child, file, mut path, budget)?
+    }
+    let before = parent.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) ?? fail reapprove(file)
+    let version = std.sys.stat_meta(before)
+    if version.kind != .File || std.sys.stat_nlink(before) != 1 ||
+        std.os.current_euid() != .Some(std.sys.stat_uid(before)) { fail reapprove(file) }
+    observe(file, before, mut path)?
+    if version.len > MAX_INPUT { fail problem("asset.limit", file.asset_id, "source") }
+    let result = Capture { identities: path.clone(), version }
+    let .Some(limit) = budget else { return result }
+    if version.len > limit { fail problem("asset.limit", file.asset_id, "workspace") }
+    let flags = std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_NONBLOCK
+    let fd = parent.open_at_bytes(name, flags, 0) ?? fail reapprove(file)
+    defer std.os.close_quiet(move fd)
+    let opened = fd.fstat() ?? fail reapprove(file)
+    if std.sys.stat_meta(opened) != version || std.sys.stat_nlink(opened) != 1 { fail reapprove(file) }
+    let bytes = std.bytes.Bytes.zeroed(version.len)
+    let n: u64 = 0
+    while n < version.len {
+        let rest = bytes.slice_mut(n, version.len)
+        let count = fd.read(mut rest) ?? fail problem("asset.unreadable", file.asset_id, "read")
+        if count == 0 { fail problem("asset.unreadable", file.asset_id, "short read") }
+        n += count
+    }
+    let after = fd.fstat() ?? fail reapprove(file)
+    if std.sys.stat_meta(after) != version || std.sys.stat_nlink(after) != 1 { fail reapprove(file) }
+    result.bytes = bytes.into_vec()
+    result
+}
+
+priv fn capture(file: SelectedFile, budget: Option<u64>) -> Capture needs { std.os.Libc } fails { Error } {
+    let root = std.os.DirFd.open_dir_nofollow("/") ?? fail reapprove(file)
+    defer root.close_quiet()
+    let path: Vec<Identity> = []
+    descend(root, file, mut path, budget)?
+}
+
+pub fn Workspace.open(root: str, files: Vec<str>, owner: ichor.rpc.Access) -> Option<Workspace>
+    needs { std.os.Libc } {
+    let workspace = Workspace { writer: owner.writer.clone(), profile: owner.profile.clone() }
+    if root.is_empty() && files.is_empty() { return .Some(move workspace) }
+    if !root.starts_with("/") || root.len() > 2048 || files.is_empty() || files.len() > 128 { return .None }
+    let base = root[1..root.len()].clone().split("/")
+    for component in base {
+        if component.is_empty() || component.starts_with(".") || component.contains("\0") { return .None }
+    }
+    if protected_name(base[base.len() - 1]) { return .None }
+    let ordered = files.clone()
+    ordered.sort()
+    let scope: Vec<str> = [root.clone(), owner.profile.clone(), hash(ordered)]
+    workspace.scope = hash(scope)
+    for entry in ordered {
+        if entry.len() > 641 { return .None }
+        let pair = std.text.split_once(entry, "=") ?? return .None
+        check_path(pair.before, pair.after) ?? return .None
+        let kind = source_kind(pair.after) ?? return .None
+        let parts = base.clone()
+        for component in pair.after.split("/") {
+            if protected_name(component) { return .None }
+            parts.push(component.clone())
+        }
+        if parts.len() > 64 { return .None }
+        let file = SelectedFile {
+            asset_id: pair.before.clone(), path: pair.after.clone(), kind, parts, root_depth: base.len(),
+        }
+        let found = capture(file, .None) ?? return .None
+        for prior in workspace.files {
+            if prior.asset_id == file.asset_id || prior.path.lower() == file.path.lower() ||
+                prior.identities[prior.identities.len() - 1] == found.identities[found.identities.len() - 1] {
+                return .None
+            }
+        }
+        file.identities = move found.identities
+        workspace.files.push(move file)
+    }
+    .Some(move workspace)
+}
+
+pub fn Workspace.enabled(workspace: Workspace) -> bool { !workspace.files.is_empty() }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Rescan {
+    pub project_id: str,
+    pub expected_revision: u64,
+    pub idempotency_key: str = "",
+}
+
+// Bind each selected path to the same reviewed source before opening any file.
+// Generated, revoked and foreign-writer records require a fresh owner import.
+priv fn reviewed(state: State, workspace: Workspace) -> Vec<u64> fails { Error } {
+    let indices: Vec<u64> = []
+    for file in workspace.files {
+        let .Some(i) = find_index(state.records, file.asset_id) else {
+            fail problem("asset.unregistered", file.asset_id, "Import the selected asset first")
+        }
+        let record = state.records[i]
+        let source = record.source
+        if source.path != file.path || source.kind != file.kind || record.writer != workspace.writer ||
+            !source.origin.generator.is_empty() || record.source_hash != digest(source.bytes) {
+            fail problem("asset.unregistered", file.asset_id, "Import this path and type as the workspace owner")
+        }
+        verify_origin(source)?
+        if revoked(state, record.source_hash) { fail problem("asset.rights", file.asset_id, "revoked") }
+        indices.push(i)
+    }
+    indices
+}
+
+priv fn synchronise(mut state: State, workspace: Workspace, access: ichor.rpc.Access, request: Rescan)
+    -> ichor.rpc.Reply needs { std.os.Libc, std.sys.Process, std.sys.Env } fails { Error } {
+    if request.project_id != state.project_id { return ichor.rpc.reject("project.unknown") }
+    let b = binding(state.project_id, access, request.idempotency_key, "asset.rescan", request)?
+    if !b.key.is_empty() {
+        let identity: Vec<str> = [b.digest.clone(), workspace.scope.clone()]
+        b.digest = hash(identity)
+        if replay(state, b) is .Some(reply) { return reply.clone() }
+    }
+    guard(state, request.expected_revision, access.writer)?
+    let indices = reviewed(state, workspace)?
+    let versions: Vec<std.sys.Stat> = []
+    let updates: Vec<FileUpdate> = []
+    let remaining = MAX_INPUT
+    for i in 0..workspace.files.len() {
+        let captured = capture(workspace.files[i], .Some(remaining))?
+        remaining -= captured.bytes.len()
+        versions.push(captured.version)
+        updates.push(FileUpdate { index: indices[i], bytes: move captured.bytes })
+    }
+    let next = state.clone()
+    apply_rescan(mut next, access.writer, move updates)
+    if next.revision != state.revision {
+        let params = ichor.rpc.success(Prepare { project_id: state.project_id.clone(), expected_revision: next.revision })
+        let result = handle_isolated(mut next, access, "content.prepare", params.data)
+        if !result.code.is_empty() { return result }
+        let attempt = next.attempt
+        let _ = publish(mut next, access.writer, attempt, true)?
+    }
+    // Re-check every path after the worker returns, before making any source,
+    // generation, receipt or revision visible to a subsequent request.
+    for i in 0..workspace.files.len() {
+        let file = workspace.files[i]
+        if capture(file, .None)?.version != versions[i] { fail reapprove(file) }
+    }
+    let result = ichor.rpc.success(status(next))
+    state = move next
+    committed(mut state, b, result)
+}
+
+pub fn workspace_handle(mut state: State, workspace: Workspace, access: ichor.rpc.Access,
+    method: str, params: std.json.Value) -> ichor.rpc.Reply needs { std.os.Libc, std.sys.Process, std.sys.Env } {
+    if method != "asset.rescan" { return ichor.rpc.reject("method.unknown") }
+    if !allowed(access, method) || access.writer != workspace.writer || access.profile != workspace.profile {
+        return ichor.rpc.reject("capability.denied")
+    }
+    if !workspace.enabled() { return ichor.rpc.reject("asset.workspace_disabled") }
+    let .Ok(request) = try std.json.decode<Rescan>(params.encode()) else { return ichor.rpc.reject("validation.failed") }
+    synchronise(mut state, workspace, access, request) catch {
+        Error { code, asset_id, detail } => ichor.rpc.problem(code, problem(code, asset_id, detail))
+    }
+}
