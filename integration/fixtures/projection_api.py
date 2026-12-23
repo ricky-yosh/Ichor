@@ -24,6 +24,16 @@ def model(data):
 
 
 def call(operation, data, root):
+    if operation in ("grant", "review", "publish"):
+        import github_api
+        if operation == "grant":
+            return github_api.approval(data)
+        if operation == "review":
+            return github_api.review(data, root)
+        return github_api.publish_once(data, root)
+    if operation == "constants":
+        return dict(producer=native.publish.WORKFLOW, writer=native.publish.PUBLISHER,
+                    renderer=renderer.BINARY, version=renderer.VERSION, marker=native.publish.MARKER)
     if operation == "browser":
         import offline_browser
         return offline_browser.call(root, data)
@@ -72,6 +82,8 @@ def call(operation, data, root):
         return renderer.VERSION
     if operation == "verify":
         return renderer.verify((root / "report.html").read_bytes(), data)
+    if operation == "canonical":
+        return viewer.canonical(data).decode("utf-8")
     if operation == "approval":
         return native.approval(data["number"], data["base"], data["head"], (root / "report.html").read_bytes())
     raise KeyError(operation)

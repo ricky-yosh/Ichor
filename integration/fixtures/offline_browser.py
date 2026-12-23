@@ -2,6 +2,7 @@
 import os
 import re
 from contextlib import chdir
+from unittest.mock import patch
 
 from playwright.sync_api import sync_playwright
 
@@ -58,7 +59,10 @@ def drive(browser, html, case):
 def call(root, data):
     with chdir(root):
         html = native_viewer.render(native_viewer.comparison(data["base"], data["head"]))
-    with sync_playwright() as api:
+    keys = ("PATH", "HOME", "TMPDIR", "CHROMIUM", "PLAYWRIGHT_BROWSERS_PATH",
+            "PLAYWRIGHT_NODEJS_PATH", "XDG_CACHE_HOME", "LANG", "LC_ALL")
+    env = {k: os.environ[k] for k in keys if k in os.environ}
+    with patch.dict(os.environ, env, clear=True), sync_playwright() as api:
         browser = api.chromium.launch(executable_path=os.environ.get("CHROMIUM"), headless=True)
         try:
             return [drive(browser, html, case) for case in data["cases"]]
