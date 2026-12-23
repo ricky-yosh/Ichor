@@ -38,6 +38,19 @@ the editor leaves the service running. The welcome prompt copies text only.
   encoded request must fit the 1 MiB transport limit. Review the import,
   build and publication separately. Select an object in **Inspector**
   and choose a published asset to draft its reference.
+- **Music** opens or creates a cue by ID. Enter license, attribution and
+  reviewer details and confirm both rights. Choose a length and waveform,
+  then click notes to append them. **Earlier** and **Later** move the
+  cursor by one chosen length. Select a note to change it, **Append** to
+  resume at the end, or **Undo** to reverse the last draft change. Reopening
+  preserves imported takes and layers.
+- **Listen to private draft** mixes the editable score locally. Saving the
+  source, publishing it, rendering a service audition, saving an event
+  binding and activating that binding are separate steps. Verify the WAV
+  before listening to the published product. When offered, link the
+  binding to project content and build that revision in **Assets**.
+  Listening uses the macOS `afplay` utility only on request. It reads a
+  temporary private WAV and leaves system volume untouched.
 - **Play** starts a private roguelike or shooter using a seed. Each input
   advances the current checkpoint by six ticks. Focus **Keyboard controls**
   to use the arrows, A for attack and E for interaction. **Run clock**
@@ -86,6 +99,7 @@ python3 editor/smoke.py build/ichord build/ichor --screenshot build/editor.png
 python3 editor/smoke.py build/ichord build/ichor --creator --screenshot build/trial.png
 python3 editor/smoke.py build/ichord-dev build/ichor --monitor --screenshot build/monitor.png
 python3 editor/smoke.py build/ichord build/ichor --capture --screenshot build/capture.png
+python3 editor/smoke.py build/ichord build/ichor --music --screenshot build/music.png
 ```
 
 The native tests use the memory frontend for input dispatch. The zoom
@@ -126,3 +140,9 @@ The `--capture` check queues two isolated gameplay captures through the CLI
 and reviews their cancellation and execution in the editor. The CLI checks
 both terminal outcomes and compares the editor’s verified digest with the
 published artifact. The project stays at revision zero.
+
+The `--music` case imports a test texture into a named project, assigns it
+in the inspector, saves a three-note cue and activates its event binding.
+It compares the private render with the verified service WAV byte for byte.
+The test never starts device playback. Check audible output, Stop and device
+changes manually.

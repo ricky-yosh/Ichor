@@ -1,0 +1,169 @@
+namespace ichoreditor
+
+@derive(std.Json)
+priv struct AudioHead {
+    id: str, revision: u64, generation: u64, published_revision: u64, product_hash: str,
+}
+
+@derive(std.Json)
+priv struct OpenCue {
+    source: ichor.audio.Source, head_revision: u64, generation: u64, published_revision: u64, product_hash: str,
+}
+
+@derive(std.Json)
+priv struct MixReport {
+    job: JobStatus, intent: Option<ichor.audio.Intent>, intents: Option<Vec<ichor.audio.Intent>>,
+    current: bool, peak: u64, profile: str,
+}
+
+fn Editor.music_request(mut e: Editor, panel: u64, method: str) {
+    let .Some(p) = e.client.projection else { return }
+    let m = e.music
+    let body = std.json.object()
+    if method == "audio.read" {
+        if m.score.dirty { e.client.status = "Save or discard the draft first."; return }
+        body.push("id", string(m.lookup))
+        e.client.read(panel, method, body.finish())
+        return
+    }
+    if method == "audio.binding" {
+        body.push("event", string(m.event))
+        e.client.read(panel, method, body.finish())
+        return
+    }
+    if method == "content.pin" {
+        body.push("project_id", string(p.snapshot.project_id))
+        e.client.read(panel, method, body.finish())
+        return
+    }
+    if method == "artifact.get" {
+        if !m.current(p.snapshot) { e.client.status = "Render a fresh audition first."; return }
+        let .Some(job) = m.job else { return }
+        let .Some(artifact) = job.artifact else { return }
+        body.push("artifact_id", string(artifact.id))
+        body.push("expected_hash", string(artifact.hash))
+        e.client.read(panel, method, body.finish())
+        return
+    }
+    let id = m.score.source.id
+    body.push("idempotency_key", string(e.client.key()))
+    if method == "audio.save" {
+        let source = m.score.source.clone()
+        if id.trim().is_empty() || !source.rights.modify || !source.rights.distribute ||
+            source.rights.license.trim().is_empty() || source.rights.attribution.trim().is_empty() ||
+            source.rights.reviewer.trim().is_empty() {
+            e.client.status = "Enter the cue ID and rights information before saving."
+            return
+        }
+        source.revision = m.head.saturating_add(1)
+        body.push("source", ichor.rpc.success(source).data)
+        body.push("expected_generation", std.json.Value.from_u64(m.generation))
+        body.push("expected_revision", std.json.Value.from_u64(m.head))
+    } else {
+        if m.score.dirty || m.head == 0 { e.client.status = "Save the composition first."; return }
+        if method != "audio.cook" && !m.ready() { e.client.status = "Publish the current source first."; return }
+        if method == "audio.activate" || method == "audio.link" {
+            let .Some(route) = m.route else { return }
+            if route.saved.cue != id || route.saved.product_hash != m.hash { return }
+            body.push("event", string(m.event))
+            body.push("expected_binding_revision", std.json.Value.from_u64(route.revision))
+            if method == "audio.activate" {
+                body.push("expected_active_revision", std.json.Value.from_u64(route.active_revision))
+            } else {
+                let .Some(revision) = e.assets.revision else { return }
+                body.push("project_id", string(p.snapshot.project_id))
+                body.push("expected_content_revision", std.json.Value.from_u64(revision))
+            }
+        } else {
+            body.push("id", string(id))
+            body.push("expected_revision", std.json.Value.from_u64(m.head))
+            if method == "audio.cook" || method == "audio.bind" {
+                body.push("expected_generation", std.json.Value.from_u64(m.generation))
+                if method == "audio.bind" {
+                    let revision = if m.route is .Some(route) { route.revision } else { 0 }
+                    body.push("event", string(m.event))
+                    body.push("expected_binding_revision", std.json.Value.from_u64(revision))
+                }
+            } else if method == "audio.audition" || method == "audio.sequence" {
+                body.push("project_id", string(p.snapshot.project_id))
+                body.push("project_revision", std.json.Value.from_u64(p.snapshot.revision))
+                body.push("content_generation", string(p.snapshot.content_generation))
+                body.push("generation", std.json.Value.from_u64(m.generation))
+                if method == "audio.sequence" {
+                    let .Some(route) = m.route else { return }
+                    let .Some(active) = route.active else { return }
+                    if active.cue != id || active.product_hash != m.hash { return }
+                    body.push("binding_revision", std.json.Value.from_u64(route.active_revision))
+                    let events: Vec<ichor.audio.Event> = [ichor.audio.Event { id: 1, name: m.event.clone() }]
+                    body.push("events", ichor.rpc.success(events).data)
+                } else {
+                    body.push("event", ichor.rpc.success(ichor.audio.Event { id: 1, name: id.clone() }).data)
+                }
+            } else { return }
+        }
+    }
+    let params = body.finish()
+    let work = Work { endpoint: "", id: std.u64.MAX, method: method.clone(), params: params.clone() }
+    if work.line().len() > 1048576 { e.client.status = "Encoded score exceeds the 1 MiB request limit."; return }
+    e.client.prepare(panel, method, params, "$id · source r${m.head} · ${m.score.source.notes.len()} notes · ${m.score.source.tempo} BPM")
+}
+
+priv fn Music.report(mut m: Music, data: std.json.Value, snapshot: Snapshot) -> bool {
+    let .Ok(report) = try std.json.decode<MixReport>(data.encode()) else { return false }
+    let intent = if report.intent is .Some(single) { single.clone() }
+        else if report.intents is .Some(events) && events.len() == 1 { events[0].clone() }
+        else { return false }
+    let .Some(file) = report.job.artifact else { return false }
+    if !report.current || report.profile != ichor.audio.PROFILE || file.media_type != "audio/wav" ||
+        report.job.status != "succeeded" || intent.cue != m.score.source.id || intent.product_hash != m.hash ||
+        intent.generation != m.generation || intent.revision != m.head || file.bytes != 44 + intent.frames * 2 { return false }
+    m.job = .Some(report.job.clone())
+    m.peak = report.peak
+    m.wav.clear()
+    m.current(snapshot)
+}
+
+fn Music.observed(mut m: Music, method: str, data: std.json.Value, snapshot: Snapshot) -> bool {
+    match method {
+        "audio.read" => {
+            let .Ok(cue) = try std.json.decode<OpenCue>(data.encode()) else { return false }
+            if m.score.dirty || cue.source.id != m.lookup || cue.source.revision != cue.head_revision { return false }
+            m = Music {
+                lookup: cue.source.id.clone(), score: Composition { source: cue.source.clone() }, head: cue.head_revision,
+                generation: cue.generation, published: cue.published_revision, hash: cue.product_hash.clone(),
+            }
+            m.score.cursor = m.score.end()
+        },
+        "audio.save" | "audio.cook" => {
+            let .Ok(head) = try std.json.decode<AudioHead>(data.encode()) else { return false }
+            let revision = if method == "audio.save" { m.head.saturating_add(1) } else { m.head }
+            if head.id != m.score.source.id || head.revision != revision { return false }
+            m.head = head.revision
+            m.score.source.revision = head.revision
+            m.lookup = head.id.clone()
+            m.score.dirty = false
+            m.previous = .None
+            m.published = head.published_revision
+            m.generation = head.generation
+            m.hash = head.product_hash.clone()
+            m.job = .None
+            m.wav.clear()
+        },
+        "audio.audition" | "audio.sequence" => return m.report(data, snapshot),
+        "artifact.get" => {
+            let .Some(job) = m.job else { return false }
+            let .Some(file) = job.artifact else { return false }
+            if !m.current(snapshot) || text_at(data, "job_id") != job.job_id || text_at(data, "freshness") != "current" { return false }
+            let .Some(bytes) = file.verified(data) else { return false }
+            if (try ichor.audio.decode_wav(bytes)).is_err() { return false }
+            m.wav = move bytes
+        },
+        "audio.binding" | "audio.bind" | "audio.activate" => {
+            let .Ok(route) = try std.json.decode<MusicRoute>(data.encode()) else { return false }
+            if route.event != m.event { return false }
+            m.route = .Some(move route)
+        },
+        _ => return true,
+    }
+    true
+}

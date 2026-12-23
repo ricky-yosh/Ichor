@@ -54,6 +54,10 @@ def smoke(server, cli, screenshot, scenario):
         profile.mkdir(mode=0o700)
         isolated = dict(os.environ, HOME=str(profile), XDG_CONFIG_HOME=str(profile / "config"))
         launch = [server, "--session", session, "--project", root / "test.project"]
+        project_id = "Music Test" if scenario == "music" else "p-demo"
+        if scenario == "music":
+            launch += ["--project-id", project_id]
+            (root / "private.ppm").write_bytes(b"P6 1 1 255 rgb")
         if scenario == "monitor":
             launch.append("--disposable")
         process = subprocess.Popen(launch, stdout=subprocess.PIPE, env=isolated)
@@ -73,7 +77,7 @@ def smoke(server, cli, screenshot, scenario):
                 selector.register(process.stdout, selectors.EVENT_READ)
                 if not selector.select(timeout=20) or process.stdout.readline() != b"ready\n":
                     raise RuntimeError("Local test session did not start")
-            scope = {"project_id": "p-demo", "scene_id": "scene-main"}
+            scope = {"project_id": project_id, "scene_id": "scene-main"}
             if scenario == "editor":
                 call("b", "edit.apply", {
                     **scope, "target": "project", "expected_revision": 0,
@@ -83,6 +87,7 @@ def smoke(server, cli, screenshot, scenario):
                 })
             env = dict(os.environ, ICHOR_EDITOR_SMOKE=work, BLOOD_NO_VERDICT_CACHE="1")
             env["ICHOR_EDITOR_CASE"] = scenario
+            env["ICHOR_EDITOR_PROJECT"] = project_id
             if scenario == "monitor":
                 job = audition(call)
                 env["ICHOR_EDITOR_JOB"] = job["job_id"]
@@ -100,9 +105,9 @@ def smoke(server, cli, screenshot, scenario):
             marker = "editor native" if scenario == "editor" else scenario
             if f"Ichor {marker} offscreen and IPC passed" not in result.stdout:
                 raise RuntimeError("Missing native-host evidence")
-            scene = call("b", "session.snapshot", scope)
+            scene = call("owner" if scenario == "music" else "b", "session.snapshot", scope)
             revision, position = {
-                "capture": (0, [0, 0, 0]), "editor": (2, [8, 0, 0]), "creator": (1, [0, 2, 0]), "monitor": (1, [3, 0, 0]),
+                "music": (1, [0, 0, 0]), "capture": (0, [0, 0, 0]), "editor": (2, [8, 0, 0]), "creator": (1, [0, 2, 0]), "monitor": (1, [3, 0, 0]),
             }[scenario]
             if scene["revision"] != revision or scene["objects"][0]["position"] != position:
                 raise RuntimeError("CLI and editor snapshots disagree")
@@ -118,6 +123,11 @@ def smoke(server, cli, screenshot, scenario):
                     raise RuntimeError("Cancellation was not retained")
                 if done["status"] != "succeeded" or done["artifact"]["hash"] not in result.stdout:
                     raise RuntimeError("CLI and editor capture digests disagree")
+            if scenario == "music":
+                cue = call("owner", "audio.read", {"id": "credits"})
+                route = call("owner", "audio.binding", {"event": "victory"})
+                if scene["objects"][0]["asset_id"] != "sky" or route["active"]["product_hash"] != cue["product_hash"]:
+                    raise RuntimeError("CLI and editor content observations disagree")
             if screenshot:
                 shutil.copyfile(root / "editor.png", screenshot)
             call("owner", "server.stop", {})
@@ -141,5 +151,7 @@ if __name__ == "__main__":
                        help="Exercise independent world and job reads on a development server")
     cases.add_argument("--capture", dest="scenario", action="store_const", const="capture",
                        help="Compare CLI and editor capture jobs on a release server")
+    cases.add_argument("--music", dest="scenario", action="store_const", const="music",
+                       help="Import and assign a texture, publish a cue and compare the verified mix")
     options = parser.parse_args()
     smoke(options.server.resolve(), options.cli.resolve(), options.screenshot, options.scenario or "editor")
