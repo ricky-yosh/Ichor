@@ -1,0 +1,135 @@
+namespace ichor.preview;
+
+// A closed finite model of one admitted trial. Model each ordering of two
+// acceptance keys and closure, including retries and a foreign requester.
+@derive(Eq, Hash, Copy)
+priv enum Action { AcceptA, AcceptB, Discard, Revoke, Disconnect, Restart, Foreign }
+
+@derive(Eq, Hash)
+priv struct Verdict {
+    priv outcome: str = "",
+    priv key: str = "",
+    priv commits: u64 = 0,
+    priv code: str = "",
+}
+
+@derive(Copy)
+priv struct Lifecycle {}
+
+impl verify.Named<Action> for Lifecycle {
+    fn action_name(_m: Self, a: Action) -> str {
+        match a {
+            .AcceptA => "accept-a",
+            .AcceptB => "accept-b",
+            .Discard => "discard",
+            .Revoke => "revoke",
+            .Disconnect => "disconnect",
+            .Restart => "restart",
+            .Foreign => "foreign",
+        }
+    }
+}
+
+impl verify.Model<Verdict, Action> for Lifecycle {
+    fn init(_m: Self, mut out: Vec<Verdict>) { out.push(Verdict {}) }
+
+    fn actions(_m: Self, _s: Verdict, mut out: Vec<Action>) {
+        out.push(.AcceptA)
+        out.push(.AcceptB)
+        out.push(.Discard)
+        out.push(.Revoke)
+        out.push(.Disconnect)
+        out.push(.Restart)
+        out.push(.Foreign)
+    }
+
+    fn step(_m: Self, s: Verdict, a: Action) -> Option<Verdict> {
+        let next = s.clone()
+        next.code = ""
+        let active = s.outcome.is_empty()
+        match a {
+            .AcceptA | .AcceptB => {
+                let key = if a is .AcceptA { "a" } else { "b" }
+                if active {
+                    next.outcome = "accepted"
+                    next.commits = 1
+                    next.key = key
+                } else if s.key != key { next.code = "preview.closed" }
+            },
+            .Discard => {
+                if active { next.outcome = "discarded" }
+                else if s.outcome != "discarded" { next.code = "preview.closed" }
+            },
+            .Revoke => if active { next.outcome = "revoked" },
+            .Disconnect | .Restart => if active { next.outcome = "expired" },
+            .Foreign => next.code = "preview.missing",
+        }
+        .Some(next)
+    }
+}
+
+priv struct Client {
+    priv fixture: Fixture = Fixture {},
+    priv opened: ichor.rpc.Reply = ichor.rpc.reject("uninitialized"),
+    priv code: str = "",
+    priv drop_restart: bool = false,
+}
+
+impl verify.Sut<Verdict, Action> for Client {
+    fn reset(mut sut: Self) {
+        sut.fixture = Fixture {}
+        sut.opened = open_trial(mut sut.fixture, "play")
+        sut.code = sut.opened.code.clone()
+    }
+
+    fn observe(sut: Self) -> Verdict {
+        if sut.fixture.state.trials.len() != 1 { return Verdict { code: "trial.missing" } }
+        let t = sut.fixture.state.trials[0]
+        let s = sut.fixture.scene
+        let position = s.scenes[0].objects[0].position[1]
+        if s.sequence != s.revision || (position == 2.0) != (s.revision == 1) ||
+            t.playing.is_some() != t.outcome.is_empty() || t.receipt.is_some() != (s.revision == 1) {
+            return Verdict { code: "inconsistent" }
+        }
+        Verdict { outcome: t.outcome.clone(), key: t.accept_key.clone(), commits: s.revision, code: sut.code.clone() }
+    }
+
+    fn apply(mut sut: Self, a: Action) fails { verify.Refused } {
+        let id = field(sut.opened.data, "trial_id")
+        sut.code = ""
+        match a {
+            .AcceptA | .AcceptB => {
+                let key = if a is .AcceptA { "a" } else { "b" }
+                let params = acceptance(sut.opened, key)
+                sut.code = call(mut sut.fixture, "preview.accept", params).code
+            },
+            .Discard => sut.code = call(mut sut.fixture, "preview.discard", by_id(id)).code,
+            .Revoke => revoke(mut sut.fixture.state, "artist"),
+            .Disconnect => disconnect(mut sut.fixture.state, "artist"),
+            .Restart => {
+                if !sut.drop_restart {
+                    let .Ok(restored) = try std.json.decode<Fixture>(std.json.encode(sut.fixture)) else {
+                        fail verify.Refused {}
+                    }
+                    sut.fixture = restored
+                }
+            },
+            .Foreign => {
+                let other = ichor.rpc.Access { writer: "peer", edit: true }
+                sut.code = dispatch_at(mut sut.fixture.state, mut sut.fixture.scene, ichor.point.State.new(),
+                    other, "preview.accept", acceptance(sut.opened, "a"), 0).code
+            },
+        }
+    }
+}
+
+test "SES-PREVIEW-024 every terminal ordering conforms and an omitted restart fails the oracle" {
+    let spec = verify.spec<Lifecycle, Verdict, Action>(Lifecycle {})
+    let graph = spec.explore(.{ name: "trial", deadlock: true })
+    assert graph.is_exhausted() && graph.states_len() == 17 && graph.generated_edges() == 119
+    let broken = Client { drop_restart: true }
+    let proof = spec.try_conform(graph, mut broken, .{ name: "trial" })
+    verify.breaks("ignored restart", proof, op: .Some("restart"), kind: .Some(.ConformDrift)).assert_caught()
+    let client = Client {}
+    spec.conform(graph, mut client, .{ name: "trial" })
+}
