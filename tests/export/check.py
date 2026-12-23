@@ -149,6 +149,23 @@ class LocalDelivery(unittest.TestCase):
         self.assertEqual(json.loads((package / "content.json").read_bytes())["target"], target)
         for product in manifest["products"]:
             self.assertEqual(product["recipe"]["environment"]["target"], target)
+
+        # Unmarked installations retain their existing slots. A different
+        # release needs proof of lineage, even with an identical project ID.
+        legacy = dict(manifest)
+        self.assertRegex(legacy.pop("project_lineage"), r"^[0-9a-f]{64}$")
+        path.write_bytes(json.dumps(legacy, separators=(",", ":")).encode())
+        anonymous = sha256(path)
+        archive = self.base / "legacy"
+        existing = self.installer("install", archive, package, anonymous)
+        self.assertNotIn("project_lineage", existing["save"])
+        self.assertEqual(self.installer("install", archive, package, anonymous), existing)
+        self.installer("install", archive, self.packages / digest, digest, error="save.incompatible")
+        del legacy["requirements"]
+        path.write_bytes(json.dumps(legacy, separators=(",", ":")).encode())
+        self.installer("install", archive, package, sha256(path), error="save.incompatible")
+        self.assertEqual(self.installer("status", archive), existing)
+
         spec = manifest.pop("requirements")
         self.assertEqual(spec["schema"], 1)
         self.assertTrue({target, "frame.write", "play.batch", "render.offscreen",
@@ -302,7 +319,8 @@ class LocalDelivery(unittest.TestCase):
     def migrate_scene(self, digest, replaced, update, first):
         key = dict(id="key", asset_id="scene-main")
         checkpoint = self.base / "checkpoint.json"
-        checkpoint.write_text(json.dumps(dict(PROJECT, version=1, progress=1, unlocks=[dict(reference=key)])))
+        current = self.installer("status", self.home)["save"]
+        checkpoint.write_text(json.dumps(dict(current, progress=1, unlocks=[dict(reference=key)])))
         original = self.installer("checkpoint", self.home, digest, first["save_hash"], checkpoint)
         error = self.installer("install", self.home, self.packages / replaced, replaced, error="save.content")
         self.assertEqual(error["input"], "paint")
@@ -335,9 +353,16 @@ class LocalDelivery(unittest.TestCase):
         starter.rpc("server.stop", {})
         self.assertEqual(starter.server.wait(timeout=10), 0)
         root = starter.home
-        self.installer("install", root, starter.packages / old, old)
+        initial = self.installer("install", root, starter.packages / old, old)
         first = self.installer("play", root, old, "--actions", "[1]")
-        self.installer("install", root, self.packages / scene_hash, scene_hash, error="save.incompatible")
+        # Model a same-lineage format change so the identity guard alone
+        # cannot make the compatibility regression pass.
+        package = shutil.copytree(self.packages / scene_hash, self.base / "format-change")
+        path = package / "manifest.json"
+        candidate = dict(json.loads(path.read_bytes()), project_lineage=initial["save"]["project_lineage"])
+        path.write_bytes(json.dumps(candidate, separators=(",", ":")).encode())
+        failure = self.installer("install", root, package, sha256(path), error="save.incompatible")
+        self.assertIn("format", failure["input"])
         active = self.installer("status", root)
         self.assertEqual((active["package_hash"], active["save_hash"]), (old, first["save_hash"]))
         resumed = self.installer("play", root, old, "--actions", "[1]")

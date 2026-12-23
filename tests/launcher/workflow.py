@@ -50,6 +50,38 @@ class Workflow(unittest.TestCase):
         return json.loads(subprocess.check_output(
             [BIN / "ichor-install", verb, self.root / "Installed", *args], timeout=30))
 
+    def test_same_name_projects_cannot_inherit_progress(self):
+        def publish(name):
+            self.select(f"{name}/Example")
+            self.project.parent.mkdir()
+            self.command("new", "--template", "2d", "--headless")
+            self.rpc("edit.apply", scene_id="scene-main", expected_revision=0, content_generation="cg-1",
+                     idempotency_key="name", commands=[dict(op="entity.rename", object={"object_id": "root"},
+                                                            name=name)])
+            package, digest = self.release()
+            self.command("close")
+            return package, digest
+
+        mouse, first = publish("Mouse")
+        horse, second = publish("Horse")
+        self.installed("install", mouse, first)
+        saved = self.installed("play", first, "--actions", "[1]")["game"]
+        self.assertEqual((saved["actors"][0]["name"], saved["tick"]), ("Mouse", 1))
+        before = self.installed("status")
+        result = subprocess.run([BIN / "ichor-install", "install", self.root / "Installed", horse, second],
+                                capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(json.loads(result.stderr)["code"], "save.incompatible")
+        self.assertEqual(self.installed("status"), before)
+        fresh = self.root / "Separate"
+        other = json.loads(subprocess.check_output([BIN / "ichor-install", "install", fresh, horse, second],
+                                                   timeout=30))
+        self.assertEqual(before["save"]["project_id"], other["save"]["project_id"])
+        self.assertNotEqual(before["save"]["project_lineage"], other["save"]["project_lineage"])
+        game = json.loads(subprocess.check_output(
+            [BIN / "ichor-install", "play", fresh, second, "--actions", "[1]"], timeout=30))["game"]
+        self.assertEqual((game["actors"][0]["name"], game["tick"]), ("Horse", 1))
+
     def test_release_after_undo_preserves_saved_actors(self):
         self.select("Siblings")
         self.command("new", "--template", "2d", "--headless")

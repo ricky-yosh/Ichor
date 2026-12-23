@@ -39,6 +39,7 @@ class Launcher(unittest.TestCase):
         self.assertEqual(json.loads(self.command("status", project, "--json")), connection)
         info = self.rpc("session.info", {})
         self.assertEqual(info["project_id"], project.name)
+        self.assertRegex(info["project_lineage"], r"^[0-9a-f]{64}$")
         self.assertTrue(info["trusted_source"])
         self.command("new", project, "--headless", status=5)
 
@@ -76,6 +77,15 @@ class Launcher(unittest.TestCase):
             self.assertEqual(pins[field], game["recording"]["manifest"][field])
         self.command("close", project)
         self.command("status", project, status=5)
+
+        moved = project.rename(project.parent / "Moved")
+        self.addCleanup(subprocess.run, [BIN / "ichor", "close", moved], capture_output=True, timeout=10)
+        self.command("open", moved, "--headless")
+        self.grant = self.endpoint(moved)
+        relocated = self.rpc("session.info", {})
+        self.assertEqual(relocated["project_id"], project.name)
+        self.assertEqual(relocated["project_lineage"], info["project_lineage"])
+        self.assertNotEqual(relocated["database_identity"], info["database_identity"])
 
 
 if __name__ == "__main__":

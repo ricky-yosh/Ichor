@@ -49,7 +49,10 @@ installation](../engine/delivery/README.md).
 
 The launcher expects the tools to stay in the same directory. Choose an
 empty or new folder. The project ID starts as the folder name. Moving the
-closed project later preserves that ID.
+closed project preserves that ID and its separate, randomly assigned
+[project lineage](../engine/delivery/README.md#project-lineage). A backup
+with the database keeps the lineage. Start an independent game with
+`ichor new` and bring over its source and assets.
 
 ```sh
 game="$HOME/Ichor Games/Lantern"
