@@ -1,0 +1,110 @@
+namespace ichor.catalog
+
+priv fn verification_fixture() -> State {
+    let state = State.new()
+    state.session_incarnation = "test-session"
+    state.verification_project = .Some(VerificationPins {
+        project_id: "p-demo", project_revision: 8, content_generation: "cg-current",
+        engine_revision: "engine-1", build_revision: "game-A", backend_revision: "backend-2",
+    })
+    state.verification_world = .Some(VerificationPins {
+        project_id: "p-demo", project_revision: 3, content_generation: "cg-original",
+        engine_revision: "engine-1", build_revision: "game-B", world_id: "w4", world_revision: 15,
+    })
+    state
+}
+
+test "SES-VERIFY-016 headless verification contracts resolve to the granted operation schemas" {
+    let state = verification_fixture()
+    let caller = ichor.rpc.Access { writer: "reader", cursor_key: "k1" }
+    let query = r#"{"catalog":"verification","ids":["game.run"]}"#
+    let response = inspect(mut state, caller, query)
+    assert response.code == ""
+    let page = response.data
+    assert page.get("catalog_id")?.as_str() == .Some("verification")
+    assert page.get("catalog_version")?.as_str() == .Some(VERIFICATION_VERSION)
+    let row = page.get("entries")?.at(0)?
+    assert row.get("id")?.as_str() == .Some("game.run")
+    let pins = row.get("pins")?
+    assert pins.get("project_revision")?.as_u64() == .Some(8)
+    assert pins.get("content_generation")?.as_str() == .Some("cg-current")
+    assert pins.get("engine_revision")?.as_str() == .Some("engine-1")
+    assert pins.get("build_revision")?.as_str() == .Some("game-A")
+    assert row.get("contract_ids")?.encode().contains("VER-RUN-001")
+    assert row.get("replay_scope")?.as_str() == .Some("pinned_build")
+    assert row.get("external_results")?.as_str() == .Some("unsupported")
+    let reference = row.get("artifacts")?.at(1)?.get("schema")?.get(r#"$ref"#)?
+    assert reference.as_str() == .Some("schema:game.run.result#/properties/recording")
+    let request = r#"{"catalog":"verification","ids":["game.run"],"projection":["params","result","artifacts"]}"#
+    let inline = inspect(mut state, caller, request).data.get("entries")?.at(0)?
+    assert inline.get_view("pins").is_none()
+    assert inline.get("artifacts")?.at(0)?.get("schema")? == inline.get("result")?
+    assert inline.get("artifacts")?.at(1)?.get("schema")? == inline.get("result")?.get("properties")?.get("recording")?
+    let payload = inline.get("artifacts")?.at(1)?.get("schema")?.get("properties")?
+    let manifest = payload.get("manifest")?.get("required")?.encode()
+    assert manifest.contains("backend_revision") && manifest.contains("build_revision") && manifest.contains("source_revision")
+    assert payload.get("capture")?.encode().contains("comparison")
+    let ordinary = inspect(mut state, caller, r#"{"ids":["game.run"],"projection":["params","result"]}"#)
+    let direct = ordinary.data.get("entries")?.at(0)?
+    assert inline.get("params")? == direct.get("params")?
+    assert inline.get("result")? == direct.get("result")?
+    assert inspect(mut state, caller, r#"{"projection":["artifacts"]}"#).code == "validation.failed"
+}
+
+test "SES-VERIFY-016 inactive targets and absent grants never contribute verification pins" {
+    let state = verification_fixture()
+    let owner = ichor.rpc.Access { writer: "owner", world_edit: true, build: true }
+    let query = r#"{"catalog":"verification","target":"world","ids":["session.restore"]}"#
+    let world = inspect(mut state, owner, query).data.get("entries")?.at(0)?
+    assert world.get("requires")?.encode().contains("world_edit")
+    let pins = world.get("pins")?
+    assert pins.get("content_generation")?.as_str() == .Some("cg-original")
+    assert pins.get("world_revision")?.as_u64() == .Some(15)
+    assert pins.get("world_id")?.as_str() == .Some("w4")
+    assert pins.get("build_revision")?.as_str() == .Some("game-B")
+    let caller = ichor.rpc.Access { writer: "reader" }
+    assert inspect(mut state, caller, query).data.get("entries")?.len() == 0
+    let full = r#"{"catalog":"verification"}"#
+    let jobs = r#"{"catalog":"verification","target":"job","ids":["job.replay"]}"#
+    assert inspect(mut state, owner, jobs).data.get("entries")?.len() == 1
+    assert inspect(mut state, caller, jobs).data.get("entries")?.len() == 0
+    for forbidden in [ichor.rpc.Access { writer: "r", restricted: true, build: true },
+        ichor.rpc.Access { writer: "agent", edit: true, delegated: true }] {
+        let empty = inspect(mut state, forbidden, full).data
+        assert empty.get("entries")?.len() == 0 && !empty.encode().contains("engine-1")
+    }
+    state.verification_world = .None
+    assert inspect(mut state, owner, query).data.get("entries")?.len() == 0
+    state.verification_project = .None
+    assert inspect(mut state, owner, full).data.get("entries")?.len() == 0
+}
+
+test "SES-VERIFY-016 query, permission and revision changes invalidate verification continuations" {
+    let state = verification_fixture()
+    let reader = ichor.rpc.Access { writer: "reader", cursor_key: "k1" }
+    let q = r#"{"catalog":"verification","namespace":"game","limit":1}"#
+    let page = inspect(mut state, reader, q).data
+    let cursor = page.get("next")?.encode()
+    let more = "{\"catalog\":\"verification\",\"namespace\":\"game\",\"limit\":1,\"cursor\":$cursor}"
+    let next = inspect(mut state, reader, more)
+    assert next.code == "" && next.data.get("entries")? != page.get("entries")?
+    let digest = page.get("digest")?.encode()
+    let delta = "{\"catalog\":\"verification\",\"since\":1,\"catalog_id\":\"verification\",\"base_digest\":$digest}"
+    assert inspect(mut state, reader, delta).code == ""
+    let other = ichor.rpc.Access { writer: "reader", cursor_key: "k1", build: true }
+    assert inspect(mut state, other, more).code == "catalog.cursor_invalid"
+    assert inspect(mut state, reader, more.replace("verification", "operations")).code == "catalog.cursor_invalid"
+    let .Some(original) = state.verification_project else { assert false; return }
+    for index in 0..4 {
+        let pins = original.clone()
+        match index {
+            0 => pins.project_revision += 1,
+            1 => pins.content_generation = "cg-changed",
+            2 => pins.engine_revision = "other-engine",
+            _ => pins.build_revision = "other-game",
+        }
+        state.verification_project = .Some(pins)
+        assert inspect(mut state, reader, more).code == "catalog.cursor_invalid"
+        assert inspect(mut state, reader, delta).code == "catalog.revision_unavailable"
+    }
+}
