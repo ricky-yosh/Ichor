@@ -1,0 +1,134 @@
+namespace ichorbench
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Plan {
+    request: ichor.playback.Run
+    warmup: u64
+    repeats: u64
+    mode: str
+}
+
+@derive(std.Json)
+priv struct Sample {
+    manifest: ichor.playback.Manifest
+    checkpoint: str
+    audio: str
+    events: Vec<str>
+    ticks: u64
+    playback_ns: u64
+    capture_bytes: u64
+    capture_hash: str
+    playback_allocations: u64
+    physics_ns: Vec<u64>
+    extract_ns: u64
+    submit_ns: u64
+    software_complete_ns: u64
+    adapter: str
+    requested: str
+    effective: str
+    fallback: str
+    frame_hash: str
+    pending: bool
+    rss_after_bytes: Option<u64> = .None
+    peak_rss_bytes: Option<u64> = .None
+}
+
+priv fn digest(bytes: [u8]) -> str { "sha256:${std.enc.hex_32(std.crypto.sha256(bytes))}" }
+
+// Playback includes initialization, all game ticks, checkpoint and offline audio.
+// Measure a separate fixed-step physics and CPU render fixture at explicit boundaries.
+priv fn sample(plan: Plan) -> Sample fails { ichor.playback.Error, ichor.physics.Error, ichor.render.Error } {
+    let before = std.perf.heap_allocs()
+    let start = std.perf.now_ns()
+    let game = ichor.playback.run(plan.request)?
+    let capture = if plan.mode == "trace" { std.json.encode(game.recording) } else { "" }
+    let elapsed = std.perf.now_ns() - start
+    let allocs = std.perf.heap_allocs() - before
+    let events: Vec<str> = []
+    for tick in game.recording.ticks {
+        for event in tick.events { events.push("${event.tick}:${event.name}:${event.target}") }
+    }
+
+    let config = ichor.physics.profile(if plan.request.genre == "shooter" { .D3 } else { .D2 }, 60)
+    let world = ichor.physics.World.new(1, config)?
+    let body = world.spawn(.{ motion: .Dynamic, position: ichor.physics.v(0.0, 2.0, 0.0), shape: .Ball(0.5) })?
+    let physics_ns: Vec<u64> = []
+    for _ in 0..8 {
+        let t = std.perf.now_ns()
+        world.step([])?
+        physics_ns.push(std.perf.now_ns() - t)
+    }
+    let y = world.pose(body)?.position.y
+    world.destroy(body)?
+    let renderer = ichor.render.Renderer.new(1)
+    let fallback = plan.mode == "fallback"
+    let settings = ichor.render.Settings {
+        width: 64, height: 40, aa: if fallback { .Neural } else { .Native }, allow_spatial: fallback,
+    }
+    let graph = ichor.render.pipeline(false)
+    let scene = ichor.render.Scene {
+        tick: world.tick(), sprites: [ichor.render.sprite(1, 5.0, y, 12.0, 12.0, 0xffaa00ff)],
+    }
+    let extract = std.perf.now_ns()
+    let snapshot = ichor.render.extract(scene)?
+    let submit = std.perf.now_ns()
+    let fence = renderer.submit(snapshot, settings, graph)?
+    let complete = std.perf.now_ns()
+    let frame = renderer.complete(fence)?
+    let done = std.perf.now_ns()
+    let report = frame.info.report
+    let pending = renderer.shutdown().is_some()
+    Sample {
+        manifest: game.recording.manifest.clone(), checkpoint: game.checkpoint.hash.clone(),
+        audio: game.recording.audio_hash.clone(), events, ticks: game.recording.ticks.len(),
+        playback_ns: elapsed, playback_allocations: allocs, capture_bytes: capture.len(),
+        capture_hash: if capture.is_empty() { "" } else { digest(capture) }, physics_ns,
+        extract_ns: submit - extract, submit_ns: complete - submit, software_complete_ns: done - complete,
+        adapter: report.adapter.clone(), requested: if report.requested.aa is .Neural { "neural" } else { "native" },
+        effective: match report.active { .Spatial => "spatial", .Native => "native", _ => "other" },
+        fallback: report.fallback.clone(), frame_hash: digest(frame.rgba), pending,
+    }
+}
+
+priv fn measure(plan: Plan) -> Vec<Sample> fails { ichor.playback.Error, ichor.physics.Error, ichor.render.Error } {
+    let result: Vec<Sample> = Vec.with_capacity(plan.warmup + plan.repeats)
+    for _ in 0..(plan.warmup + plan.repeats) {
+        let row = sample(plan)?
+        // All world, playback and offscreen resources left scope. The report
+        // itself is retained and contributes to process RSS.
+        row.rss_after_bytes = std.perf.rss_bytes()
+        row.peak_rss_bytes = std.perf.peak_rss_bytes()
+        result.push(move row)
+    }
+    result
+}
+
+priv fn run(input: str) -> str fails {
+    std.json.Bad, ichor.playback.Error, ichor.physics.Error, ichor.render.Error, ichor.audio.Error
+} {
+    if input == "lifecycle" { return std.json.encode(lifecycle()?) }
+    let plan = std.json.decode<Plan>(input)?
+    if plan.warmup > 2 || plan.repeats == 0 || plan.repeats > 16 ||
+        plan.request.ticks > 64 || plan.request.inputs.len() > 16 || plan.request.capture ||
+        !(plan.mode == "native" || plan.mode == "trace" || plan.mode == "fallback") {
+        fail ichor.playback.Error { code: "validation.failed", requirement: "bounded platform sample" }
+    }
+    std.json.encode(measure(plan)?)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 || args[0].len() > 8192 { return 2 }
+        let output = run(args[0]) catch {
+            std.json.Bad { .. } => return 2,
+            ichor.playback.Error { code, requirement, .. } => { std.sys.Stdio.eprintln("$code $requirement"); return 1 },
+            ichor.physics.Error { code, requirement, .. } => { std.sys.Stdio.eprintln("$code $requirement"); return 1 },
+            ichor.render.Error { code, .. } => { std.sys.Stdio.eprintln(code); return 1 },
+            ichor.audio.Error { code } => { std.sys.Stdio.eprintln(code); return 1 },
+        }
+        std.sys.Stdio.write_out("$output\n") ?? return 1
+        0
+    }
+}

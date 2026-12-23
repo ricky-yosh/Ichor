@@ -1,0 +1,94 @@
+# Local platform observations
+
+This development fixture runs on macOS arm64. It exercises the headless
+game packages and the engine's software adapters separately. It grants
+no shipping profile, performance budget, portability claim or publication
+approval. The owner definitions are
+[QUAL-01 through QUAL-09](../../docs/architecture/delivery/qualification-design.md)
+and [PERF-01 through PERF-06](../../docs/architecture/performance-design.md).
+
+## Manual beta checks
+
+Use a disposable project to play the room and arena, check live audio,
+interrupt and resume the app and reopen the saved project. Check the
+packaged game on the intended device. Record rendering, input, display,
+audio and recovery issues with the exact build. The optional collector
+below is separate from that hands-on beta check.
+
+## Run
+
+Use [Blood 0.0.19](../../docs/research/blood-setup.md) and an ordinary
+account that can create local UNIX sockets. The only service connections
+are to temporary test authorities. Start with a fresh evidence directory.
+Keep it private because the logs include local paths and device details.
+
+```sh
+export PATH="$HOME/.blood/bin:$PATH"
+export BLOOD_NO_VERDICT_CACHE=1
+blood test tools/platform/bench --engine native
+blood check tools/platform/bench
+blood lint tools/platform/bench
+sh tools/build.sh
+blood build --release ichorbench.main -o build/ichor-bench
+python3 tools/platform/collect.py --out build/platform-evidence --probes "$work/evidence"
+python3 tests/platform/test_check.py build/platform-evidence
+python3 tools/platform/check.py build/platform-evidence
+```
+
+Reuse an existing build from the intended revision when available.
+The collector accepts `--build DIRECTORY` with these four binaries.
+The optional `--probes` directory is the unmodified
+[Blood probe run](../../PROGRESS/blood-runs.md). The collector checks its
+recorded files, target, compiler and outcomes. It retains a receipt, so
+keep the original probe directory too. Omitting it leaves prerequisites
+unmeasured.
+
+The collector returns zero when it collected the local fixture without
+errors. The offline checker returns 1 for a recorded contradiction and
+2 for incomplete or changed evidence. **Expect 2 for this profile.**
+Check the output before treating any attempt as evidence. Each
+`summary.json` lists the measured assertions and outcomes, local
+artifacts and hashes, exclusions and blockers. These are local observations
+under `ichor.platform-observations/v1`. They cannot promote the registry.
+A checksum detects changes to the retained files and provides no independent
+build provenance or durable storage guarantee.
+
+## Scope
+
+The [plan](manifest.json) names both scripted games, inputs, sampling
+policy, owner checks and explicit exclusions. The collector writes
+`registration.json` before running the fixtures. It records the checkout,
+runner hashes, actual binary hashes, environment and timing resolution.
+Archive attempts separately, including failed runs. A changed owner or
+plan requires a fresh run.
+
+- Each game runs in three fresh processes. A process retains its warmup,
+  then records five measured repetitions. The report separates native,
+  opt-in recording capture and neural-to-spatial fallback. The overhead
+  delta compares median batch times across processes and can be negative
+  under noise. The fixture has no approved baseline or variance limits.
+- Playback includes initialization, gameplay, checkpoint and offline
+  mixing. A separate falling-body fixture measures physics steps and
+  CPU extraction, submission and software completion. No CPU duration
+  represents GPU time. All these spans use one calling thread. A zero
+  duration stays in the raw samples and makes that timing unavailable.
+  The fixed playback workloads allocate nonempty tick and audio buffers,
+  so a zero allocation count cannot establish working instrumentation.
+  Resident memory includes the growing result vector. RSS samples cannot prove
+  absence of leaks or steady-state budget compliance.
+- The renderer model explores four states and 20 offered edges with a
+  dropped-loss negative control. The actual loss, reset, audio disconnect
+  and shutdown checks use software resources. Physical device loss,
+  native suspend/resume and cross-adapter portability remain open.
+- [Package checks](../../tests/platform/package.py) extend the existing
+  [delivery fixture](../../tests/export/check.py). They retain independent
+  release stages before deduplication, check the full manifest, file
+  hashes and modes, and run installed games through update, failed update,
+  rollback and uninstall. No field is ignored. Startup also fails on a
+  malformed disposable database to check cleanup. Missing toolchain and
+  incompatible module controls verify publication refusal.
+- The game rejects a malformed Debug request. Binary marker and dynamic
+  dependency checks are scoped to these game packages. Packaged backend
+  Debug rejection, a supported OS/driver matrix, physical device absence
+  and package-driven optional fallback negotiation all need separate
+  evidence. No real user installation is touched.

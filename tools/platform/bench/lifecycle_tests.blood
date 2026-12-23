@@ -1,0 +1,83 @@
+namespace ichorbench
+
+// Explore submissions, loss and teardown with one CPU renderer and one slot.
+// Invalid requests are still offered. Their projection must remain unchanged.
+@derive(Copy, Eq, Hash)
+priv enum State { Idle, Busy, Lost, Closed }
+
+@derive(Copy, Eq, std.Json)
+priv enum Action { Submit, Complete, Lose, Resume, Close }
+
+@derive(Copy)
+priv struct Workflow {}
+
+impl verify.Named<Action> for Workflow {
+    fn action_name(_m: Self, a: Action) -> str { std.json.encode(a) }
+}
+
+impl verify.Model<State, Action> for Workflow {
+    fn init(_m: Self, mut out: Vec<State>) { out.push(.Idle) }
+    fn actions(_m: Self, _s: State, mut out: Vec<Action>) {
+        out.push(.Submit)
+        out.push(.Complete)
+        out.push(.Lose)
+        out.push(.Resume)
+        out.push(.Close)
+    }
+    fn step(_m: Self, s: State, a: Action) -> Option<State> {
+        .Some(match a {
+            .Submit if s == .Idle => .Busy,
+            .Complete if s == .Busy => .Idle,
+            .Lose if s == .Idle || s == .Busy => .Lost,
+            .Resume if s == .Lost => .Idle,
+            .Close => .Closed,
+            _ => s,
+        })
+    }
+    fn check(_m: Self, _s: State, mut _failures: Vec<verify.FailureId>) {}
+}
+
+priv struct Adapter {
+    renderer: ichor.render.Renderer
+    ignore_loss: bool
+}
+
+impl verify.Sut<State, Action> for Adapter {
+    fn reset(mut a: Self) { a.renderer = ichor.render.Renderer.new(1) }
+    fn apply(mut a: Self, action: Action) fails { verify.Refused } {
+        match action {
+            .Submit => {
+                let shot = ichor.render.extract(.{}) ?? fail verify.Refused {}
+                let _ = try a.renderer.submit(shot, .{ width: 4, height: 4 }, ichor.render.pipeline(false))
+            },
+            .Complete => {
+                let fence = a.renderer.in_flight() ?? ichor.render.Fence { owner: 1, generation: 0, sequence: 0 }
+                let _ = try a.renderer.complete(fence)
+            },
+            .Lose => if !a.ignore_loss { let _ = try a.renderer.lose() },
+            .Resume => { let _ = try a.renderer.rebuild() },
+            .Close => { let _ = a.renderer.shutdown() },
+        }
+    }
+    fn observe(a: Self) -> State {
+        match a.renderer.status() {
+            .Ready => if a.renderer.in_flight().is_some() { .Busy } else { .Idle },
+            .Lost => .Lost,
+            .Closed => .Closed,
+        }
+    }
+}
+
+test "QUAL-05 QUAL-06 one-slot software renderer covers teardown and detects dropped loss" {
+    let spec = verify.spec<Workflow, State, Action>(Workflow {})
+    let graph = spec.try_explore(.{ name: "platform.render", deadlock: true })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 4 && graph.space.generated_edges() == 20
+    let adapter = Adapter { renderer: ichor.render.Renderer.new(1), ignore_loss: false }
+    spec.try_conform(graph.space, mut adapter, .{ name: "platform.render" }).assert_proved()
+    adapter.ignore_loss = true
+    let bad = spec.try_conform(graph.space, mut adapter, .{ name: "platform.render" })
+    let .Violated { id, witness: .Edge { steps, .. }, .. } = bad else { assert false; return }
+    assert id == verify.FailureId.in_suite("platform.render", std.json.encode(Action.Lose), .ConformDrift)
+    assert steps == [Action.Lose]
+}
