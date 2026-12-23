@@ -1,0 +1,101 @@
+namespace ichor.content;
+
+priv fn generated(id: str, bytes: str, input: str) -> Source {
+    let output = fixture(id, "texture", bytes)
+    output.origin.generator = "offline-painter"
+    output.origin.version = "1"
+    output.origin.settings = "paint=night"
+    output.origin.seed = 37
+    output.origin.inputs = ["palette", "prompt-private", input.clone()]
+    output.origin.output_digest = digest(output.bytes)
+    output
+}
+
+test "E2E-ASSET-001 custody survives input changes, restart and clean cook with inherited notices" {
+    let state = State.new()
+    let sky = fixture("sky", "texture", "P6 1 1 255 abc")
+    let sha = adopt(mut state, 0, "artist", sky)?
+    let output = generated("paint", "P6 1 1 255 xyz", "asset:sky@$sha")
+    let request = params(Import { project_id: "p-demo", expected_revision: 1, source: output.clone(), idempotency_key: "approved" })
+    let access = ichor.rpc.Access { writer: "designer", edit: true }
+    let reply = handle(mut state, access, "asset.import", request)
+    assert reply.code.is_empty()
+    let adopted = std.json.decode<Record>(reply.data.encode())?
+    assert adopted.source == output && adopted.input_pins.len() == 1
+    let pin = adopted.input_pins[0]
+    assert pin.kind == "texture" && pin.revision == 1 && pin.source_hash == sha
+    let first = commit_generation(mut state)?
+    let packaged = published_bundle(state, first, ["paint"])?
+    assert packaged.products.len() == 1 && packaged.products[0].recipe.dependencies.is_empty()
+    assert packaged.notices.contains("CC0 — artist-sky") && packaged.notices.contains("CC0 — artist-paint")
+    let wire = std.json.encode(packaged)
+    assert !wire.contains("prompt-private") && !wire.contains("offline-painter") && !wire.contains("asset:sky")
+    cold_load(std.json.decode<Bundle>(wire)?, TARGET)?
+
+    sky.bytes = std.bytes.of_str("P6 1 1 255 def")
+    sky.origin.notice = "new terms"
+    let _ = adopt(mut state, 2, "artist", sky)?
+    let reopened = std.json.decode<State>(std.json.encode(state))?
+    assert handle(mut reopened, access, "asset.import", request).data == reply.data
+    assert inspect(reopened, "paint")? == adopted
+    assert source_revision(reopened, pin.asset_id, pin.revision)?.source_hash == sha
+    let clean = prepare(mut reopened, 3, "builder", true)?
+    let second = publish(mut reopened, "builder", clean.attempt, true)?
+    let rebuilt = published_bundle(reopened, second, ["paint"])?
+    assert rebuilt.products == packaged.products && rebuilt.notices == packaged.notices
+    assert published_bundle(reopened, first, ["paint"])?.stale
+}
+
+test "E2E-ASSET-002 custody rejects invalid references atomically and revokes retained derivatives" {
+    let state = State.new()
+    let sha = adopt(mut state, 0, "artist", fixture("base", "texture", "P6 1 1 255 abc"))?
+    let output = generated("paint", "P6 1 1 255 def", "asset:base@$sha")
+    let painted = adopt(mut state, 1, "artist", output)?
+    let _ = adopt(mut state, 2, "artist", generated("final", "P6 1 1 255 ghi", "asset:paint@$painted"))?
+    let first = commit_generation(mut state)?
+    let before = state.clone()
+    for label in [" ", " palette ", "asset:paint@$painted", "asset:other@$sha", "asset:base@$painted",
+        "asset:outside/base@$sha", "asset:base", "asset:base@"] {
+        output.origin.inputs = ["palette", label.clone()]
+        assert (try adopt(mut state, 3, "artist", output)).err() is .Some(Error { code: "asset.provenance", .. })
+        assert state == before
+    }
+    remove(mut state, 3, "artist", "base")?
+    let second = commit_generation(mut state)?
+    assert published_bundle(state, second, ["final"])?.notices.contains("CC0 — artist-base")
+    revoke(mut state, 4, "artist", "base")?
+    assert revoked(state, painted)
+    assert (try published_bundle(state, first, ["paint"])).err() is .Some(Error { code: "asset.rights", .. })
+    assert (try published_bundle(state, second, ["final"])).err() is .Some(Error { code: "asset.rights", .. })
+    let blocked = generated("copy", "P6 1 1 255 jkl", "asset:paint@$painted")
+    assert (try adopt(mut state, 5, "artist", blocked)).err() is .Some(Error { code: "asset.rights", .. })
+    assert generation(state) == second && state.revision == 5
+}
+
+test "E2E-ASSET-002 custody requires explicit review of unpinned legacy project inputs" {
+    let state = setup()?
+    let sha = inspect(state, "unused")?.source_hash
+    let output = generated("variation", "P6 1 1 255 def", "asset:unused@$sha")
+    state.records.push(Record { source: output.clone(), source_hash: digest(output.bytes), writer: "artist", revision: 5 })
+    state.revision = 5
+    let reused: Vec<str> = []
+    let products = cook(state.records, [], Environment { implementation: WORKSPACE_IMPORTER }, mut reused)?
+    let s = snapshot(state)
+    let id = generation_id(2, s, products)
+    state.generations.push(Generation { id: id.clone(), snapshot: s.clone(), products: move products })
+    let saved = std.json.encode(state)
+    assert !saved.contains("input_pins") && !saved.contains("input_notices")
+    let reopened = std.json.decode<State>(saved)?
+    assert inspect(reopened, "variation")?.source == output
+    assert !published_bundle(reopened, id, ["scene-main"])?.stale
+    assert (try published_bundle(reopened, id, ["variation"])).err() is .Some(Error { code: "asset.provenance", .. })
+    assert (try prepare(mut reopened, 5, "artist", true)).err() is .Some(Error { code: "asset.provenance", .. })
+    let withdrawn = reopened.clone()
+    revoke(mut withdrawn, 5, "artist", "unused")?
+    assert revoked(withdrawn, digest(output.bytes))
+    assert (try published_bundle(withdrawn, id, ["variation"])).err() is .Some(Error { code: "asset.rights", .. })
+    let _ = adopt(mut reopened, 5, "artist", output)?
+    let current = commit_generation(mut reopened)?
+    assert published_bundle(reopened, current, ["variation"])?.notices.contains("CC0 — artist-unused")
+    assert (try published_bundle(reopened, id, ["variation"])).is_err()
+}

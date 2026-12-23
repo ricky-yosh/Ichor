@@ -148,6 +148,35 @@ class Content(unittest.TestCase):
         self.assertEqual(self.cli("content.pin", SCOPE), current)
         self.stop()
 
+    def test_project_input_custody(self):
+        self.start()
+        base = {"asset_id": "base", "path": "base.ppm", "kind": "texture",
+                "bytes": list(b"P6 1 1 255 abc"),
+                "origin": {"license": "CC0", "notice": "source artist", "distribute": True}}
+        original = self.cli("asset.import", dict(SCOPE, expected_revision=0, source=base))
+        request = texture(1, "generated")
+        inputs = request["source"]["origin"]["inputs"]
+        inputs.append("asset:base@" + "0" * 64)
+        self.cli("asset.import", request, error="asset.provenance")
+        inputs[-1] = "asset:base@" + original["source_hash"]
+        adopted = self.cli("asset.import", request)
+        pin, = adopted["input_pins"]
+        self.assertEqual((pin["revision"], pin["kind"]), (1, "texture"))
+        base["bytes"] = list(b"P6 1 1 255 def")
+        self.cli("asset.import", dict(SCOPE, expected_revision=2, source=base))
+        self.stop()
+        self.start()
+        self.assertEqual(self.cli("asset.import", request), adopted)
+        self.assertEqual(self.cli("asset.inspect", dict(SCOPE, asset_id="base", revision=1)), original)
+        ticket = self.cli("content.prepare", dict(SCOPE, expected_revision=3, clean=True))
+        published = self.cli("content.publish", dict(SCOPE, attempt=ticket["attempt"]))
+        product = self.resolve(published["content_generation"])
+        self.assertEqual(bytes(product["data"])[8:], b"rgb\xff")
+        self.assertEqual(product["recipe"]["dependencies"], [])
+        self.assertEqual(product["recipe"]["input_notices"], ["CC0 — source artist"])
+        self.assertNotIn("palette", json.dumps(product))
+        self.stop()
+
     def test_custom_project_worker_and_receipt_scope(self):
         scope = {"project_id": "artist-board"}
         task = self.root / "task"

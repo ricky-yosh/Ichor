@@ -13,6 +13,7 @@ pub struct Record {
     pub source_hash: str,
     pub writer: str,
     pub revision: u64,
+    @std.Json(omit_empty: true) pub input_pins: Vec<InputPin> = [],
 }
 
 @derive(std.Json, Eq)
@@ -40,6 +41,7 @@ pub struct Recipe {
     pub flip_y: bool,
     pub environment: Environment,
     pub dependencies: Vec<Dependency>,
+    @std.Json(omit_empty: true) pub input_notices: Vec<str> = [],
 }
 
 @derive(std.Json, Eq)
@@ -116,9 +118,13 @@ priv const VISUAL_IMPORTER: str = "a635ad99fea8e370226fd561800abce79b4390b57cd13
 
 priv const ANIMATION_IMPORTER: str = "63b2ce69f1d6cc1e15d061467cfcb14aa18bf2dc64ec3e9955f21fd1b1fdf8d4"
 
+priv const WORKSPACE_IMPORTER: str = "7eb4d0e67df42362ef9d06f3b6234c917d7094bac1edad7a1db2292634811f09"
+
 priv fn readable(item: Product) -> bool {
     if item.recipe.schema != 2 || item.recipe.kind != item.kind { return false }
-    if item.recipe.environment == (Environment {}) ||
+    if item.recipe.environment == (Environment {}) { return true }
+    if !item.recipe.input_notices.is_empty() { return false }
+    if item.recipe.environment == (Environment { implementation: WORKSPACE_IMPORTER }) ||
         item.recipe.environment == (Environment { implementation: ANIMATION_IMPORTER }) { return true }
     match item.kind {
         "scene" | "material" | "texture" | "mesh" | "cue" =>
@@ -193,7 +199,8 @@ priv fn verify_origin(source: Source) fails { Error } {
         fail problem("asset.rights", source.asset_id, source.path)
     }
     if !origin.generator.is_empty() {
-        if origin.version.is_empty() || origin.settings.is_empty() || origin.inputs.is_empty() ||
+        if origin.generator.trim().is_empty() || origin.version.trim().is_empty() ||
+            origin.settings.trim().is_empty() || origin.inputs.is_empty() ||
             origin.output_digest != digest(source.bytes) {
             fail problem("asset.provenance", source.asset_id, source.path)
         }
@@ -217,7 +224,10 @@ priv fn stage_source(state: State, expected: u64, writer: str, source: Source) -
     check_path(source.asset_id, source.path)?
     if source.bytes.len() > MAX_INPUT { fail problem("asset.limit", source.asset_id, source.path) }
     verify_origin(source)?
-    let next = Record { source: source.clone(), source_hash: digest(source.bytes), writer: writer.clone(), revision: expected + 1 }
+    let next = Record {
+        source: source.clone(), source_hash: digest(source.bytes), writer: writer.clone(),
+        revision: expected + 1, input_pins: pin_inputs(state, source)?,
+    }
     let records = state.records.clone()
     for old in records {
         if old.source.asset_id != source.asset_id && old.source.path.lower() == source.path.lower() {
@@ -235,9 +245,16 @@ priv fn stage_source(state: State, expected: u64, writer: str, source: Source) -
 }
 
 priv fn validate_source(records: Vec<Record>, id: str) fails { Error } {
-    let source = records[index(records, id)?].source
+    let record = records[index(records, id)?]
+    let source = record.source
     let _ = derive_data(source, scan(source)?)?
-    if !source.origin.generator.is_empty() { let _ = discover(records)? }
+    if !source.origin.generator.is_empty() {
+        let graph = discover(records)?
+        for pin in record.input_pins {
+            let i = index(records, pin.asset_id)?
+            let _ = derive_data(records[i].source, graph.scans[i])?
+        }
+    }
 }
 
 priv fn commit_source(mut state: State, id: str, move records: Vec<Record>) {
@@ -269,14 +286,23 @@ pub fn remove(mut state: State, expected: u64, writer: str, asset_id: str) fails
 
 pub fn revoke(mut state: State, expected: u64, writer: str, asset_id: str) fails { Error } {
     guard(state, expected, writer)?
-    let record = inspect(state, asset_id)?
-    state.revoked.push(record.source_hash.clone())
+    if find_index(state.records, asset_id).is_none() && find_index(state.archive, asset_id).is_none() {
+        fail problem("asset.missing", asset_id, "unknown asset")
+    }
     for g in state.generations {
         for item in g.products {
             if item.asset_id == asset_id && !state.revoked.contains(item.recipe.source_hash) {
                 state.revoked.push(item.recipe.source_hash.clone())
             }
         }
+    }
+    // Include revisions retained only as generator inputs, even if the source
+    // was replaced or removed before its first publication.
+    loop {
+        let n = state.revoked.len()
+        revoke_inputs(state.archive, asset_id, mut state.revoked)
+        revoke_inputs(state.records, asset_id, mut state.revoked)
+        if state.revoked.len() == n { break }
     }
     state.revision += 1
 }
@@ -368,8 +394,9 @@ priv fn product(products: Vec<Product>, asset_id: str) -> view Product fails { E
     fail problem("content.missing", asset_id, "product")
 }
 
-priv fn rights_digest(license: str, notice: str, provenance: str) -> str {
+priv fn rights_digest(license: str, notice: str, provenance: str, credits: Vec<str>) -> str {
     let fields: Vec<str> = [license.clone(), notice.clone(), provenance.clone()]
+    fields.append_cloned(credits)
     hash(fields)
 }
 
@@ -384,9 +411,11 @@ priv fn cook(records: Vec<Record>, previous: Vec<Product>, environment: Environm
             let dep = product(products, link.asset_id)?
             dependencies.push(Dependency { asset_id: dep.asset_id.clone(), kind: dep.kind.clone(), key: dep.key.clone() })
         }
-        let provenance = hash(source.origin)
+        let provenance = origin_digest(record)
+        let credits = input_notices(record)
         let recipe = Recipe {
-            rights_hash: rights_digest(source.origin.license, source.origin.notice, provenance),
+            rights_hash: rights_digest(source.origin.license, source.origin.notice, provenance, credits),
+            input_notices: move credits,
             source_hash: record.source_hash.clone(), kind: source.kind.clone(), schema: 2,
             flip_y: source.flip_y, environment: environment.clone(), dependencies: move dependencies,
         }
@@ -416,6 +445,7 @@ priv fn begin_prepare(mut state: State, expected: u64, writer: str) -> Ticket fa
     state.attempt += 1
     state.candidate = .None
     if !state.unreadable.is_empty() { fail problem("asset.unreadable", state.unreadable, "rescan required") }
+    for record in state.records { require_pins(record)? }
     Ticket {
         attempt: state.attempt, expected: generation(state), project_snapshot: snapshot(state),
         writer: writer.clone(), reused: [],
@@ -466,9 +496,11 @@ priv fn validate_candidate(state: State, products: Vec<Product>) fails { Error }
         if item.recipe.environment != (Environment {}) { fail problem("content.incompatible", item.asset_id, "candidate") }
         let record = state.records[index(state.records, item.asset_id)?]
         if state.revoked.contains(item.recipe.source_hash) { fail problem("asset.rights", item.asset_id, "revoked") }
+        check_pins(state, record)?
         if item.recipe.source_hash != record.source_hash || record.source_hash != digest(record.source.bytes) ||
             item.kind != record.source.kind || item.recipe.flip_y != record.source.flip_y ||
-            item.provenance != hash(record.source.origin) || item.license != record.source.origin.license ||
+            item.provenance != origin_digest(record) || item.recipe.input_notices != input_notices(record) ||
+            item.license != record.source.origin.license ||
             item.notice != record.source.origin.notice { fail problem("content.stale", item.asset_id, "source binding") }
     }
 }

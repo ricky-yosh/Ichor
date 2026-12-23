@@ -1,0 +1,157 @@
+namespace ichor.content;
+
+// Stored only on the authoring record. The revision locates the exact bytes in
+// the project archive. The record digest binds settings, writer and ancestry.
+@derive(std.Json, Eq)
+pub struct InputPin {
+    pub asset_id: str,
+    pub kind: str,
+    pub revision: u64,
+    pub source_hash: str,
+    pub record_hash: str,
+    pub notices: Vec<str>,
+}
+
+priv fn origin_digest(record: Record) -> str {
+    let origin = hash(record.source.origin)
+    if record.input_pins.is_empty() { return origin }
+    digest("$origin/${hash(record.input_pins)}")
+}
+
+priv fn input_notices(record: Record) -> Vec<str> {
+    let result: Vec<str> = []
+    for pin in record.input_pins {
+        for line in pin.notices {
+            if !result.contains(line) { result.push(line.clone()) }
+        }
+    }
+    result.sort()
+    result
+}
+
+// Older records may have used the now-reserved syntax as an opaque label.
+// Approval cannot be reconstructed from today's source or its current terms.
+priv fn require_pins(record: Record) fails { Error } {
+    let i: u64 = 0
+    let id = record.source.asset_id
+    for label in record.source.origin.inputs {
+        let token = label.trim()
+        if !token.starts_with("asset:") { continue }
+        if i >= record.input_pins.len() {
+            fail problem("asset.provenance", id, "Review and reimport this source to approve its project inputs")
+        }
+        let pin = record.input_pins[i]
+        if token != "asset:${pin.asset_id}@${pin.source_hash}" {
+            fail problem("asset.provenance", id, "input reference changed")
+        }
+        i += 1
+    }
+    if i != record.input_pins.len() { fail problem("asset.provenance", id, "unexpected input pin") }
+}
+
+priv fn check_legacy_inputs(records: Vec<Record>, item: Product) fails { Error } {
+    for record in records {
+        if record.source.asset_id == item.asset_id && record.source_hash == item.recipe.source_hash &&
+            hash(record.source.origin) == item.provenance {
+            require_pins(record)?
+        }
+    }
+}
+
+priv fn input_pin(record: Record) -> InputPin fails { Error } {
+    require_pins(record)?
+    let source = record.source
+    verify_origin(source)?
+    if digest(source.bytes) != record.source_hash { fail problem("scan.digest", source.asset_id, "input") }
+    let credits = input_notices(record)
+    credits.push("${source.origin.license} — ${source.origin.notice}")
+    // A cue carries rights for the composition and the takes it actually uses.
+    // Never export unused takes, their recipes or their provider identifiers.
+    if source.kind == "cue" {
+        let text = read_text(source)?
+        let cue = ichor.audio.parse_source(text) catch {
+            ichor.audio.Error { code } => fail problem(code, source.asset_id, "cue input")
+        }
+        credits.push("${cue.rights.license} — ${cue.rights.attribution}")
+        for layer in cue.layers {
+            for take in cue.takes {
+                if take.id == layer.take {
+                    let line = "${take.rights.license} — ${take.rights.attribution}"
+                    if !credits.contains(line) { credits.push(move line) }
+                    break
+                }
+            }
+        }
+    }
+    InputPin {
+        asset_id: source.asset_id.clone(), kind: source.kind.clone(), revision: record.revision,
+        source_hash: record.source_hash.clone(), record_hash: hash(record), notices: move credits,
+    }
+}
+
+// Only the reserved prefix has project semantics. Opaque external references
+// are never dereferenced or included in a diagnostic.
+priv fn pin_inputs(state: State, source: Source) -> Vec<InputPin> fails { Error } {
+    let pins: Vec<InputPin> = []
+    let seen: Set<str> = Set.new()
+    let remaining: u64 = 65536
+    for label in source.origin.inputs {
+        let token = label.trim()
+        if token.is_empty() || !seen.insert(token.clone()) {
+            fail problem("asset.provenance", source.asset_id, "blank or duplicate input")
+        }
+        if !token.starts_with("asset:") { continue }
+        let pair = std.text.split_once(token[6..token.len()], "@") ?? fail problem("asset.provenance", source.asset_id, "expected asset:<id>@<source_hash>")
+        if !identifier(pair.before) || pair.before == source.asset_id {
+            fail problem("asset.provenance", source.asset_id, "invalid project input")
+        }
+        let .Some(i) = find_index(state.records, pair.before) else {
+            fail problem("asset.provenance", source.asset_id, "unknown project input")
+        }
+        let input = state.records[i]
+        if pair.after != input.source_hash {
+            fail problem("asset.provenance", source.asset_id, "input digest differs from the current project source")
+        }
+        if revoked(state, input.source_hash) { fail problem("asset.rights", source.asset_id, "revoked input") }
+        if pins.len() >= 128 { fail problem("asset.limit", source.asset_id, "project inputs") }
+        let pin = input_pin(input)?
+        for credit in pin.notices {
+            if credit.len() > remaining { fail problem("asset.limit", source.asset_id, "input notices") }
+            remaining -= credit.len()
+        }
+        pins.push(move pin)
+    }
+    pins
+}
+
+priv fn check_pins(state: State, record: Record) fails { Error } {
+    require_pins(record)?
+    for pin in record.input_pins {
+        if revoked(state, pin.source_hash) { fail problem("asset.rights", record.source.asset_id, "revoked input") }
+        let input = source_revision(state, pin.asset_id, pin.revision)?
+        if pin.revision >= record.revision || input_pin(input)? != pin {
+            fail problem("asset.provenance", record.source.asset_id, "input revision changed")
+        }
+    }
+}
+
+priv fn revoke_inputs(records: Vec<Record>, asset_id: str, mut hashes: Vec<str>) {
+    for record in records {
+        if hashes.contains(record.source_hash) { continue }
+        if record.source.asset_id == asset_id {
+            hashes.push(record.source_hash.clone())
+            continue
+        }
+        // Read the recorded digest even on a legacy record with no pins. It
+        // can narrow distribution rights, never grant them retroactively.
+        for label in record.source.origin.inputs {
+            let token = label.trim()
+            if !token.starts_with("asset:") { continue }
+            let .Ok(pair) = try std.text.split_once(token, "@") else { continue }
+            if hashes.contains(pair.after) {
+                hashes.push(record.source_hash.clone())
+                break
+            }
+        }
+    }
+}
