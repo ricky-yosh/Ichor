@@ -24,6 +24,11 @@ the editor leaves the service running. The welcome prompt copies text only.
 - In **Scene**, each grid cell spans one world unit. Select or drag a
   handle to propose a new position. The inspector also supports **New
   child**, which creates an entity and transform in a single transaction.
+  Edit the local XYZ position, rotation in degrees or positive scale using
+  individual fields or step buttons. **Copy object**, **Change parent**
+  and **Delete** each open a draft. Root objects cannot be reparented or deleted.
+  **Preview scene and materials** opens the camera in Workspace graphics.
+  Pan, zoom and rotate it without writing to the scene.
 - Select an object in the inspector, edit its name or position and review
   the request. A position uses three numbers such as `[8,0,0]`. Submit the
   reviewed change or choose a playable trial when the service offers it.
@@ -31,8 +36,8 @@ the editor leaves the service running. The welcome prompt copies text only.
   to the draft. **Review acceptance** prepares a separate project edit.
   Use **Next** and **Previous** to inspect long requests before submitting.
 - Open **Assets**, read the content revision and browse a local folder or
-  enter a source file path. Choose a PPM texture, scene, material or cue
-  JSON source. Enter a logical project path, license and attribution, then
+  enter a source file path. Choose a PNG or PPM texture, an OBJ mesh,
+  or a scene, material or cue JSON source. Enter a logical project path, license and attribution, then
   confirm distribution rights. Generated sources also need provenance.
   The review sends only the logical path, bytes and source metadata. The
   encoded request must fit the 1 MiB transport limit. Review the import,
