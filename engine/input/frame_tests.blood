@@ -1,0 +1,141 @@
+namespace ichor.input
+
+priv fn gamepad() -> State fails { Invalid } {
+    let s = State.new()
+    for id in ["p1", "p2"] {
+        s.device(id, id, .Gamepad)?
+        s.bind(.{ device: id.clone(), control: "a", action: "wave" })?
+    }
+    s
+}
+
+test "SVC-INPUT-001 orders timestamp ties, splits half-open intervals and rejects late events atomically" {
+    let s = gamepad()?
+    s.queue(.{ time: 10, sequence: 3, device: "p1", control: "a", value: 1000 })?
+    s.queue(.{ time: 9, sequence: 2, device: "p1", control: "a" })?
+    s.queue(.{ time: 9, sequence: 1, device: "p1", control: "a", value: 1000, origin: .Virtual, source_time: .Some(32), raw: "HID" })?
+    let first = s.advance(10)?
+    assert first.tick == 1 && first.events.len() == 2 && first.actions.len() == 2
+    assert first.actions[0].edge == .Press && first.actions[1].edge == .Release
+    assert first.events[0].source_time == .Some(32) && first.events[0].origin == .Virtual
+    assert first.poll("p1", "wave") == 0
+    let before_error = s.clone()
+    assert (try s.queue(.{ time: 9, sequence: 4, device: "p1", control: "a" })).is_err()
+    assert (try s.queue(.{ time: 10, sequence: 3, device: "p1", control: "a" })).is_err()
+    assert (try s.queue(.{ time: 10, sequence: 4, device: "p1", control: "a", value: 1001 })).is_err()
+    assert (try s.advance(10)).is_err()
+    assert before_error == s
+    let second = s.advance(20)?
+    assert second.events.len() == 1 && second.actions[0].sequence == 3
+    assert second.poll("p1", "wave") == 1000
+    let saved = std.json.decode<State>(std.json.encode(s))?
+    saved.validate()?
+    assert saved == s && saved.advance(30)? == s.advance(30)?
+    saved.devices[0].controls[0].raw = 0
+    assert (try saved.validate()).is_err()
+}
+
+test "SVC-INPUT-001 loss neutralizes only its device once and held returns require neutral" {
+    for loss in [EventKind.Blur, .Disconnect, .Suspend] {
+        let s = gamepad()?
+        s.queue(.{ time: 0, sequence: 1, device: "p1", control: "a", value: 1000 })?
+        s.queue(.{ time: 0, sequence: 2, device: "p2", control: "a", value: 1000 })?
+        let down = s.advance(1)?
+        assert down.actions.len() == 2
+        s.queue(.{ time: 1, sequence: 1, device: "p1", kind: loss })?
+        let lost = s.advance(2)?
+        assert lost.actions.len() == 1 && lost.actions[0].edge == .Neutral
+        assert lost.poll("p1", "wave") == 0 && lost.poll("p2", "wave") == 1000
+        let back: EventKind = if loss == .Blur { .Focus } else if loss == .Disconnect { .Reconnect } else { .Resume }
+        s.queue(.{ time: 2, sequence: 1, device: "p1", kind: back })?
+        s.queue(.{ time: 2, sequence: 2, device: "p1", control: "a", value: 1000 })?
+        let resumed = s.advance(3)?
+        assert resumed.actions.is_empty() && resumed.poll("p1", "wave") == 0
+        s.queue(.{ time: 3, sequence: 1, device: "p1", control: "a" })?
+        s.queue(.{ time: 3, sequence: 2, device: "p1", control: "a", value: 1000 })?
+        let fresh = s.advance(4)?
+        assert fresh.actions.len() == 1 && fresh.actions[0].edge == .Press
+        assert fresh.poll("p1", "wave") == 1000
+    }
+}
+
+test "map serialization, modifier precedence, rebinding, analog shaping and multiple axes" {
+    let s = gamepad()?
+    s.bind(.{ device: "p1", control: "a", chord: "shift", action: "run" })?
+    s.bind(.{ device: "p1", control: "y", action: "move", axis: 1, dead_zone: 200, curve: .Quadratic, invert: true, sensitivity: 2000 })?
+    let copy = State.new()
+    copy.install(std.json.decode<ActionMap>(std.json.encode(s.mapping))?)?
+    assert copy.mapping == s.mapping && (try copy.install(s.mapping)).is_err()
+    s.queue(.{ time: 0, sequence: 1, device: "p1", control: "shift", value: 1000 })?
+    s.queue(.{ time: 0, sequence: 2, device: "p1", control: "a", value: 1000 })?
+    s.queue(.{ time: 0, sequence: 3, device: "p1", control: "y", value: 200 })?
+    let down = s.advance(1)?
+    assert down.poll("p1", "run") == 1000 && down.poll("p1", "wave") == 0
+    assert down.axis("p1", "move", 1) == 0
+    s.queue(.{ time: 1, sequence: 1, device: "p1", control: "shift" })?
+    s.queue(.{ time: 1, sequence: 2, device: "p1", control: "y", value: 600 })?
+    let changed = s.advance(2)?
+    assert changed.actions[0].edge == .Neutral && changed.poll("p1", "run") == 0
+    assert changed.axis("p1", "move", 1) == -500
+    s.bind(.{ device: "p1", control: "y", action: "jump" })?
+    s.queue(.{ time: 2, sequence: 1, device: "p1", control: "y" })?
+    s.queue(.{ time: 2, sequence: 2, device: "p1", control: "y", value: 1000 })?
+    let rebound = s.advance(3)?
+    assert rebound.actions[0].name == "move" && rebound.actions[0].edge == .Release
+    assert rebound.actions[1].name == "jump" && rebound.poll("p1", "jump") == 1000
+}
+
+test "a returning device baseline cannot synthesize a press even on a newly observed control" {
+    let s = gamepad()?
+    s.queue(.{ time: 0, sequence: 1, kind: .Baseline, device: "p1", control: "a", value: 1000 })?
+    s.queue(.{ time: 0, sequence: 2, device: "p1", control: "a", value: 1000 })?
+    let baseline = s.advance(1)?
+    assert baseline.actions.is_empty() && baseline.poll("p1", "wave") == 0
+    s.queue(.{ time: 1, sequence: 3, device: "p1", control: "a" })?
+    s.queue(.{ time: 1, sequence: 4, device: "p1", control: "a", value: 1000 })?
+    let armed = s.advance(2)?
+    assert armed.actions.len() == 1 && armed.actions[0].edge == .Press
+}
+
+// Independent three-state oracle. Disabled devices ignore samples. On
+// return, a blocked control may only become idle through observed neutral.
+@derive(Copy, Eq)
+priv enum Button { Idle, Held, Blocked }
+
+test "SVC-INPUT-001 generated device and focus histories follow the button model" (seed: u64) {
+    let tape = std.tape.fresh(seed)
+    let s = gamepad()?
+    let connected = true
+    let focused = true
+    let button: Button = .Idle
+    for step in 0..128 {
+        let choices = [EventKind.Blur, .Focus, .Disconnect, .Reconnect, .Baseline, .Value, .Value, .Value]
+        let kind = choices[tape.pick(choices.len())]
+        let pressed = tape.bool()
+        let before_button = button
+        match kind {
+            .Blur => focused = false,
+            .Focus => focused = true,
+            .Disconnect => connected = false,
+            .Reconnect => connected = true,
+            .Baseline if connected && focused => button = if pressed { .Blocked } else { .Idle },
+            .Value if connected && focused => {
+                if !pressed { button = .Idle } else if button == .Idle { button = .Held }
+            },
+            _ => (),
+        }
+        if (!connected || !focused) && button == .Held { button = .Blocked }
+        s.queue(.{ time: step, sequence: 0, device: "p1", control: "a", kind, value: if pressed { 1000 } else { 0 } })?
+        let f = s.advance(step + 1)?
+        assert (f.poll("p1", "wave") == 1000) == (button == .Held)
+        if before_button == .Held && button != .Held {
+            assert f.actions.len() == 1
+            assert f.actions[0].edge == (if kind == .Value { Edge.Release } else { Edge.Neutral })
+        } else if button == .Held && before_button != .Held {
+            assert f.actions.len() == 1 && f.actions[0].edge == .Press
+        } else {
+            assert f.actions.is_empty()
+        }
+        s.validate()?
+    }
+}
