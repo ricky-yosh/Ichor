@@ -34,6 +34,7 @@ fn Studio.played(mut s: Studio, item: Review, data: std.json.Value, scene: Snaps
         let .Some(old) = s.run else { return false }
         if text_at(data, "target") != "run" || text_at(data, "world_id") != old.frame.world_id ||
             (data.get("closed") ?? .Null).as_bool() != .Some(true) { return false }
+        s.pause_clock("")
         s.run = .None
         s.inputs.clear()
         return true
@@ -63,6 +64,10 @@ fn Studio.played(mut s: Studio, item: Review, data: std.json.Value, scene: Snaps
             frame.project_revision != prior.frame.project_revision || frame.content_generation != prior.frame.content_generation ||
             frame.cursor.generation != prior.frame.cursor.generation || frame.revision < prior.frame.revision ||
             (frame.tick < prior.frame.tick && frame.observation.epoch == prior.frame.observation.epoch) { return false }
+        if item.method == "run.play" {
+            let .Some(actions) = item.params.get_view("actions") else { return false }
+            if frame.tick < prior.frame.tick || frame.tick - prior.frame.tick != actions.len() { return false }
+        }
         if item.method == "run.rewind" && frame.observation.epoch == prior.frame.observation.epoch { return false }
         if frame.observation.epoch != prior.frame.observation.epoch &&
             item.method != "run.rewind" && item.method != "run.snapshot" { return false }
@@ -93,6 +98,16 @@ fn Studio.played(mut s: Studio, item: Review, data: std.json.Value, scene: Snaps
         x += scene.objects[index].position[0]
         y += scene.objects[index].position[1]
     }
+    if item.method == "run.start_authored" {
+        s.pacer = if game is .Some(active) { ichor.input.Pacer.new(active.spec) } else { ichor.input.Pacer.disabled() }
+        s.clock_panel = 0
+        s.clock_status = ""
+        s.inputs.clear()
+    } else if item.method != "run.play" {
+        s.pause_clock("Run controls changed.")
+    } else if frame.tick == 1024 {
+        s.pause_clock("Recording limit reached.")
+    }
     let keys = if item.method != "run.start_authored" && s.run is .Some(previous) {
         if previous.frame.observation.epoch != frame.observation.epoch { s.inputs.clear() }
         previous.keys.clone()
@@ -103,7 +118,7 @@ fn Studio.played(mut s: Studio, item: Review, data: std.json.Value, scene: Snaps
     true
 }
 
-fn Editor.run_action(mut e: Editor, panel: u64, method: str) {
+fn Editor.run_action(mut e: Editor, panel: u64, method: str, timed: Vec<i64> = []) {
     if !e.client.allowed(method) || e.layout.canonical("Build and play") != .Some(panel) { return }
     let .Some(p) = e.client.projection else { return }
     let .Some(cat) = e.client.catalog else { return }
@@ -124,6 +139,13 @@ fn Editor.run_action(mut e: Editor, panel: u64, method: str) {
         e.client.prepare(panel, method, body.finish(),
             "Run trusted project code on ${object.name}. Each input advances an isolated copy of scene r${p.snapshot.revision}.")
         return
+    }
+    if method != "run.play" && method != "run.render" {
+        e.studio.pause_clock("Review the private run.")
+        if e.client.pending is .Some(work) && work.work.method == "run.play" {
+            e.studio.status = "Wait for the current turn to finish and try again."
+            return
+        }
     }
     let .Some(run) = e.studio.run else { return }
     body.push("world_id", string(run.frame.world_id))
@@ -169,10 +191,15 @@ fn Editor.run_action(mut e: Editor, panel: u64, method: str) {
     } else if method == "run.close" {
         e.studio.inputs.clear()
         e.client.prepare(panel, method, body.finish(), "Release this private run and its unsaved progress.")
-    } else if method == "run.play" && !e.studio.inputs.is_empty() && e.client.unresolved.is_none() &&
-        e.client.pending.is_none() && e.client.review.is_none() {
-        body.push("actions", ichor.rpc.success(e.studio.inputs).data)
-        e.studio.inputs.clear()
+    } else if method == "run.play" && e.client.unresolved.is_none() && e.client.pending.is_none() && e.client.review.is_none() {
+        if e.studio.pacer.running() {
+            if timed.is_empty() { return }
+            body.push("actions", ichor.rpc.success(timed).data)
+        } else {
+            if e.studio.inputs.is_empty() { return }
+            body.push("actions", ichor.rpc.success(e.studio.inputs).data)
+            e.studio.inputs.clear()
+        }
         let params = body.finish()
         let item = Review {
             owner: panel, method: method.clone(), params: params.clone(), catalog: cat.version.clone(),
@@ -188,10 +215,53 @@ fn Editor.drive(mut e: Editor, panel: u64, action: i64) {
         (e.studio.run is .Some(run) && run.keys.editing) ||
         e.client.review.is_some() || e.search.window != 0 || e.closing { return }
     e.studio.inputs.push(action)
-    e.run_action(panel, "run.play")
+    if !e.studio.pacer.running() { e.run_action(panel, "run.play") }
 }
 
-fn Editor.drive_tick(mut e: Editor) {
+fn Studio.rotate_controls(mut s: Studio) {
+    if std.mem.replace(mut s.run, .None) is .Some(run) {
+        run.keys.generation += 1
+        s.run = .Some(move run)
+    }
+}
+
+fn Studio.pause_clock(mut s: Studio, reason: str) {
+    if s.clock_panel == 0 { return }
+    s.pacer.cancel(mut s.inputs)
+    s.clock_panel = 0
+    s.clock_status = reason.clone()
+    s.rotate_controls()
+}
+
+fn Editor.clock_focused(e: Editor, panel: u64) -> bool {
+    let .Some(pos) = e.layout.locate(panel) else { return false }
+    let root = e.layout.roots[pos.root]
+    root.id == e.focused_window && root.focus == panel && e.layout.canonical("Build and play") == .Some(panel) &&
+        e.showing("Build and play")
+}
+
+fn Editor.guard_clock(mut e: Editor) {
+    if !e.studio.pacer.running() { return }
+    if !e.clock_focused(e.studio.clock_panel) { e.studio.pause_clock("Build and play lost focus.") }
+    else if !e.client.allowed("run.play") || e.studio.run.is_none() || e.client.unresolved.is_some() {
+        e.studio.pause_clock("Check the connection and run access.")
+    } else if e.closing || e.search.window != 0 || e.transient.window != 0 || e.client.review.is_some() ||
+        (e.studio.run is .Some(active) && active.keys.editing) {
+        e.studio.pause_clock("Another control opened.")
+    }
+}
+
+// Do not replace a pending render with more simulation. Once the verified
+// image reaches the window, the next host turn can issue a bounded batch.
+priv fn Editor.presented(e: Editor, panel: u64, run: ProjectRun) -> bool {
+    let .Some(pos) = e.layout.locate(panel) else { return false }
+    let root = e.layout.roots[pos.root]
+    let tab = root.groups[pos.group].panels[pos.tab]
+    e.views.get_view(panel) is .Some(view) && !view.image.is_none() && view.stamp == run.run_stamp(root, tab)
+}
+
+fn Editor.drive_tick(mut e: Editor, now_ns: u64 = 0) {
+    e.guard_clock()
     let .Some(current) = e.studio.run else { return }
     if current.keys.editing || !e.showing("Build and play") || e.client.phase != .Live || e.closing || e.search.window != 0 ||
         e.client.review.is_some() || e.client.unresolved.is_some() {
@@ -199,11 +269,25 @@ fn Editor.drive_tick(mut e: Editor) {
         return
     }
     let .Some(panel) = e.layout.canonical("Build and play") else { return }
+    if e.studio.pacer.running() {
+        let render = e.client.allowed("run.render") && current.image.is_none()
+        let ready = e.client.pending.is_none() && !render && e.presented(panel, current)
+        let batch = e.studio.pacer.advance(now_ns, ready, mut e.studio.inputs)
+        if !e.studio.pacer.running() { e.studio.pause_clock("The clock was interrupted."); return }
+        if e.client.pending.is_some() { return }
+        if render { e.run_action(panel, "run.render"); return }
+        if batch.is_empty() { return }
+        // One more tick would discard the full recording. Pause on the
+        // acknowledged boundary, leaving manual play and explicit resume.
+        if current.frame.tick < 1024 && batch.len() > 1024 - current.frame.tick {
+            batch.truncate(1024 - current.frame.tick)
+        }
+        e.run_action(panel, "run.play", batch)
+        return
+    }
     if e.client.pending.is_some() { return }
     if !e.studio.inputs.is_empty() { e.run_action(panel, "run.play") }
-    else if e.client.allowed("run.render") && e.studio.run is .Some(active) && !active.requested {
-        e.run_action(panel, "run.render")
-    }
+    else if e.client.allowed("run.render") && !current.requested { e.run_action(panel, "run.render") }
 }
 
 fn play_project(mut v: ui.View<Action>, e: Editor, panel: Panel, scene: Snapshot, run: ProjectRun) {

@@ -113,6 +113,22 @@ running. The welcome prompt copies text only.
   letter other than Q, a digit or period. Assigning a used key moves it.
   Arrow keys follow WASD and Space follows period. Rewind keeps the
   shortcuts. Closing the run discards them.
+
+  Scene games start in manual mode. If the game has an idle action,
+  **Run continuously** targets its fixed tick rate. Each tick uses the
+  next queued press or the game's idle action. The editor waits for the
+  current frame between batches of up to four ticks. Missed intervals
+  report time the editor could not keep up.
+
+  **Pause clock** stops automatic turns and clears unsent timed presses.
+  The run stays open and a submitted batch can finish. Leaving the panel,
+  losing focus, changing keys, reviewing a request, opening recording
+  controls or a long interruption also pauses the clock. Resume explicitly
+  with **Run continuously**. At tick 1,024 the clock pauses so you can
+  inspect and save the recording. Continuing manually or automatically
+  past that tick clears the full recording for this run. Saved copies stay
+  available.
+
   When available, save and rewind a named checkpoint in this private run.
   A labelled transform grid is the fallback when no compatible rendered
   image is available. **Refresh run** rereads the owner's snapshot. Close
