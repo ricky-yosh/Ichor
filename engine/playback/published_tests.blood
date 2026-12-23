@@ -1,0 +1,101 @@
+namespace ichor.playback
+
+priv fn ending() -> ichor.audio.Source {
+    ichor.audio.Source {
+        id: "credits", revision: 1, layers: [], takes: [],
+        notes: [.{ id: "opening", start: 0, length: 48, pitch: 69 },
+            .{ id: "ending", start: 48, length: 48, pitch: 76 }],
+        rights: .{ license: "CC0", attribution: "Test composer", reviewer: "owner",
+            modify: true, distribute: true },
+    }
+}
+
+priv fn publish_ending(mut content: ichor.content.State, event: str) -> str
+    fails { ichor.content.Error, Error } {
+    let audio = ichor.audio.State.new()
+    let jobs = ichor.jobs.State.new()
+    let owner = ichor.rpc.Access { writer: "owner", edit: true, build: true }
+    let save = ichor.audio.SaveParams { source: ending(), expected_revision: 0, expected_generation: 0,
+        idempotency_key: "save" }
+    let cook = ichor.audio.CookParams { id: "credits", expected_revision: 1, expected_generation: 0,
+        idempotency_key: "cook" }
+    let bind = ichor.audio.BindParams { id: "credits", expected_revision: 1, expected_generation: 1,
+        expected_binding_revision: 0, event: event.clone(), idempotency_key: "bind" }
+    let link = ichor.audio.LinkParams { project_id: "p-demo", expected_binding_revision: 1,
+        event: event.clone(), expected_content_revision: content.revision, idempotency_key: "link" }
+    for (method, params) in [("audio.save", json(save)), ("audio.cook", json(cook)), ("audio.bind", json(bind))] {
+        let reply = ichor.audio.handle(mut audio, mut jobs, owner, method, params)
+        if !reply.code.is_empty() { fail problem(reply.code, method) }
+    }
+    let reply = ichor.audio.link(mut audio, mut content, owner, json(link))
+    if !reply.code.is_empty() { fail problem(reply.code, "audio.link") }
+    let revision = content.revision
+    let ticket = ichor.content.prepare(mut content, revision, "owner", false)?
+    ichor.content.publish(mut content, "owner", ticket.attempt, true)?
+}
+
+test "Published ending matches audition through a save and a historical replay until revoked" {
+    let content = ichor.content.State.new()
+    let generation = publish_ending(mut content, "level.one.complete")?
+    let r = request("roguelike", 90, [
+        issue(1, "right", true), issue(60, "right", false), issue(60, "interact", true),
+    ])
+    r.content_generation = generation.clone()
+    let song = ichor.audio.cook(ending(), 1)?
+    let expected = ichor.audio.audition(song, .{ name: "credits", id: 1 })?.dry
+    let full = run_project(content, r)?
+    let samples = ichor.audio.decode_wav(full.wav)?
+    assert samples.slice(60 * 800, 90 * 800) == expected
+    let pin = full.recording.manifest
+    assert pin.bindings.len() == 1 && pin.bindings[0].product_hash == song.product_hash
+    assert pin.notices.contains("CC0 — Test composer")
+    let part = r.clone()
+    part.ticks = 75
+    let before = run_project(content, part)?
+    let checkpoint = std.json.decode<Checkpoint>(std.json.encode(before.checkpoint))?
+    let more = Resume { project_id: "p-demo", expected_revision: 12, content_generation: generation.clone(),
+        checkpoint, ticks: 15 }
+    let tail = resume_project(content, more)?
+    assert tail.recording.intents.is_empty()
+    assert ichor.audio.decode_wav(tail.wav)? == samples.slice(76 * 800, 91 * 800)
+    let replay = Replay { project_id: "p-demo", expected_revision: 12, content_generation: generation.clone(),
+        recording: tail.recording.clone() }
+    let revision = content.revision
+    ichor.content.remove(mut content, revision, "owner", "binding.level.one.complete")?
+    let ticket = ichor.content.prepare(mut content, revision + 1, "owner", false)?
+    r.content_generation = ichor.content.publish(mut content, "owner", ticket.attempt, true)?
+    assert run_project(content, r)?.wav == run(r)?.wav
+    assert replay_project(content, replay)?.wav == tail.wav
+    let .Err(missing) = try replay_project(ichor.content.State.new(), replay) else { assert false; return }
+    assert missing.code == "content.generation"
+    ichor.content.revoke(mut content, revision + 1, "owner", "credits")?
+    let .Err(denied) = try replay_project(content, replay) else { assert false; return }
+    assert denied.code == "asset.rights"
+}
+
+test "Project RPC returns only requested WAV and binds a 3D shot to the cooked cue" {
+    let content = ichor.content.State.new()
+    let r = request("shooter", 4, [issue(1, "attack", true)])
+    r.content_generation = publish_ending(mut content, "shot")?
+    let access = ichor.rpc.Access { writer: "owner" }
+    let plain = handle_project(content, access, "game.run", json(r))
+    assert plain.data.get("wav_base64")?.is_null()
+    r.audio = true
+    let reply = handle_project(content, access, "game.run", json(r))
+    let result = std.json.decode<Response>(reply.data.encode())?
+    assert result.recording.intents[0].event.name == "shot" && result.recording.intents[0].cue == "credits"
+    let .Some(bytes) = result.wav_base64 else { assert false; return }
+    assert digest(std.enc.base64_decode_vec(bytes, .Standard)?) == result.recording.audio_hash
+    let wrong = ichor.rpc.Access { writer: "viewer", restricted: true }
+    assert handle_project(content, wrong, "game.run", json(r)).code == "permission.denied"
+    let bad = result.checkpoint
+    let .Some(mixer) = bad.snapshot.mixer else { assert false; return }
+    let altered = mixer.clone()
+    altered.cursor += 1
+    bad.snapshot.mixer = .Some(altered)
+    bad.hash = hash(bad.snapshot)
+    let more = Resume { project_id: "p-demo", expected_revision: 12,
+        content_generation: r.content_generation.clone(), checkpoint: bad, ticks: 1 }
+    let .Err(invalid) = try resume_project(content, more) else { assert false; return }
+    assert invalid.code == "checkpoint.incompatible"
+}

@@ -9,7 +9,7 @@ pub fn backend_revision(backend: ichor.schedule.Backend) -> str {
     "${backend.id}/${backend.version}/${backend.build}"
 }
 
-priv fn manifest(r: Run, backend: ichor.schedule.Backend, bank: Vec<ichor.audio.Product>, state: State) -> Manifest {
+priv fn manifest(r: Run, backend: ichor.schedule.Backend, bank: Bank, state: State) -> Manifest {
     let capabilities: Vec<str> = ["input", "animation", "physics", "ray", "contacts",
         "audio.offline", "render.offscreen", "checkpoint.pinned"]
     let arena = r.genre == "shooter"
@@ -18,7 +18,7 @@ priv fn manifest(r: Run, backend: ichor.schedule.Backend, bank: Vec<ichor.audio.
     }
     capabilities.push(if arena { "physics.3d" } else { "physics.2d" })
     let products: Vec<str> = []
-    for item in bank { products.push(item.product_hash.clone()) }
+    for item in bank.products { products.push(item.product_hash.clone()) }
     Manifest {
         schema: 1, project_id: r.project_id.clone(), revision: r.expected_revision,
         content_generation: r.content_generation.clone(), genre: r.genre.clone(),
@@ -28,18 +28,20 @@ priv fn manifest(r: Run, backend: ichor.schedule.Backend, bank: Vec<ichor.audio.
         capabilities, hz: 60, input_policy: "half-open/1000/list-order-v1",
         schedule: "serial-v1/before_input/animation/physics/after_simulation/after_presentation",
         numeric: "f64-json-exact", seed: r.seed, rng: "rooms/splitmix64-v1/next-seed/no-dynamic",
-        external: "unsupported", audio: "${ichor.audio.PROFILE}/${hash(products)}", initial_hash: hash(state)
+        external: "unsupported", audio: "${ichor.audio.PROFILE}/${hash(products)}", initial_hash: hash(state),
+        bindings: bank.bindings.clone(), notices: bank.notices.clone()
     }
 }
 
-priv fn checkpoint(s: Session) -> Checkpoint fails { ichor.physics.Error } {
+priv fn checkpoint(s: Session, mixer: Option<ichor.audio.Checkpoint>) -> Checkpoint fails { ichor.physics.Error } {
     let tick = s.clock.tick
     let sounds = s.sounds.clone()
-    sounds.retain { item => item.tick >= tick.saturating_sub(TAIL) }
+    if mixer.is_some() { sounds.clear() }
+    else { sounds.retain { item => item.tick >= tick.saturating_sub(TAIL) } }
     let snapshot = Snapshot {
         manifest: s.manifest.clone(), class: CHECKPOINT_CLASS, tick,
         state: s.state.clone(), physics: s.physics.snapshot(.Pinned)?,
-        input: s.input.clone(), player: s.player, sounds
+        input: s.input.clone(), player: s.player, sounds, mixer: mixer.clone()
     }
     let fingerprint = hash(snapshot)
     Checkpoint { snapshot, hash: fingerprint }
@@ -111,7 +113,7 @@ priv fn restore(mut s: Session, cp: Checkpoint) fails { Error } {
         fail problem("checkpoint.incompatible", "snapshot")
     }
     try {
-        if !compatible(saved, s.physics.snapshot(.Pinned)?) {
+        if !valid_mixer(saved) || !compatible(saved, s.physics.snapshot(.Pinned)?) {
             fail problem("checkpoint.incompatible", "fixture")
         }
         s.physics.restore(saved.physics)?
@@ -161,7 +163,7 @@ priv fn advance(mut s: Session, expected: Option<Tick>) -> Tick
     simulate(mut s, frame)?
 }
 
-priv fn drive(r: Run, start: Option<Checkpoint>, reference: Option<Recording>) -> Outcome
+priv fn drive(r: Run, start: Option<Checkpoint>, reference: Option<Recording>, selected: Bank) -> Outcome
     fails { Error, ichor.input.Invalid, ichor.animation.Error, ichor.physics.Error,
         ichor.audio.Error, ichor.render.Error } {
     if r.ticks > BATCH || r.inputs.len() > 4096 || r.project_id.is_empty() || r.content_generation.is_empty() ||
@@ -169,7 +171,7 @@ priv fn drive(r: Run, start: Option<Checkpoint>, reference: Option<Recording>) -
     let shooter = r.genre == "shooter"
     let state = initial(shooter, r.seed)
     let physics = world(shooter, r.content_generation, state, 0)?
-    let bank = tones()?
+    let bank = tones(selected)?
     let pin = manifest(r, physics.descriptor(), bank, state)
     for name in r.required {
         if !pin.capabilities.contains(name) { fail problem("capability.unsupported", name) }
@@ -197,7 +199,8 @@ priv fn drive(r: Run, start: Option<Checkpoint>, reference: Option<Recording>) -
         for _ in 0..r.ticks { ticks.push(advance(mut s, .None)?) }
     }
     let intents: Vec<ichor.audio.Intent> = []
-    let wav = offline(bank, s.sounds, first, end, mut intents)?
+    let mixer: Option<ichor.audio.Checkpoint> = if start is .Some(cp) { cp.snapshot.mixer.clone() } else { .None }
+    let wav = offline(bank, s.sounds, first, end, mut intents, mut mixer)?
     let audio_hash = digest(wav)
     let ppm: Vec<u8> = []
     let image: Option<Capture> = .None
@@ -223,11 +226,12 @@ priv fn drive(r: Run, start: Option<Checkpoint>, reference: Option<Recording>) -
         manifest: pin, start: start.clone(), inputs: r.inputs.clone(), inputs_hash: hash(r.inputs),
         ticks, start_hash, count: r.ticks, capture_required: r.capture, capture: image, intents, audio_hash
     }
-    Outcome { recording, checkpoint: checkpoint(s)?, ppm, wav }
+    Outcome { recording, checkpoint: checkpoint(s, mixer)?, ppm, wav }
 }
 
-priv fn execute(request: Run, start: Option<Checkpoint>, reference: Option<Recording>) -> Outcome fails { Error } {
-    drive(request, start, reference) catch {
+priv fn execute(request: Run, start: Option<Checkpoint>, reference: Option<Recording>, selected: Bank)
+    -> Outcome fails { Error } {
+    drive(request, start, reference, selected) catch {
         ichor.input.Invalid { code } => fail problem(code, "input"),
         ichor.physics.Error { code, requirement, adapter, .. } => fail Error { code, requirement, backend: adapter },
         ichor.animation.Error { code, .. } => fail problem(code, "animation"),
@@ -237,24 +241,28 @@ priv fn execute(request: Run, start: Option<Checkpoint>, reference: Option<Recor
     }
 }
 
-pub fn run(request: Run) -> Outcome fails { Error } { execute(request, .None, .None)? }
+pub fn run(request: Run) -> Outcome fails { Error } { execute(request, .None, .None, Bank {})? }
 
-pub fn resume(request: Resume) -> Outcome fails { Error } {
+pub fn resume(request: Resume) -> Outcome fails { Error } { continue_game(request, Bank {})? }
+
+priv fn continue_game(request: Resume, selected: Bank) -> Outcome fails { Error } {
     let pin = request.checkpoint.snapshot.manifest
     let r = Run {
         project_id: request.project_id.clone(), expected_revision: request.expected_revision,
         content_generation: request.content_generation.clone(), genre: pin.genre.clone(),
         seed: pin.seed, ticks: request.ticks, inputs: request.inputs.clone(), capture: request.capture
     }
-    execute(r, .Some(request.checkpoint.clone()), .None)?
+    execute(r, .Some(request.checkpoint.clone()), .None, selected)?
 }
 
-pub fn replay(request: Replay) -> Outcome fails { Error } {
+pub fn replay(request: Replay) -> Outcome fails { Error } { repeat_game(request, Bank {})? }
+
+priv fn repeat_game(request: Replay, selected: Bank) -> Outcome fails { Error } {
     let rec = request.recording
     let r = Run {
         project_id: request.project_id.clone(), expected_revision: request.expected_revision,
         content_generation: request.content_generation.clone(), genre: rec.manifest.genre.clone(),
         seed: rec.manifest.seed, ticks: rec.count, inputs: rec.inputs.clone(), capture: rec.capture_required
     }
-    execute(r, rec.start, .Some(rec.clone()))?
+    execute(r, rec.start, .Some(rec.clone()), selected)?
 }
