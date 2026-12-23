@@ -119,8 +119,20 @@ running. The welcome prompt copies text only.
   staging, building and publishing content. Compare the code on disk,
   adopt any intended changes, build a release and activate it. Review
   package inputs and publish to the service's configured export directory.
-  The displayed package hash identifies the manifest. **Refresh export**
-  checks its current status. Packaging never starts an installed game.
+  **Refresh export** checks the release status. **Copy release SHA-256**
+  rechecks the published manifest and copies its 64-character hash once.
+  A stale or changed release needs a fresh review.
+- To install your local release, open **Ichor Player**, choose **Install a
+  new game** and paste the hash into **Trusted SHA-256**. For a standard
+  launcher project, open its folder in Finder and press Shift-Command-.
+  to show hidden folders. The exported folder is
+  `.ichor/exports/<release SHA-256>` under the project. If you configured
+  a custom export root, look for the same hash folder there. Select the
+  folder containing `manifest.json`, press Option-Command-C and paste
+  into **Exported game folder**. Use a separate, unused **New installation
+  folder** outside the export. Choose **Review installation**, then
+  **Verify and install**. Starting a game requires a separate review.
+  See the [Player guide](../player/README.md) for details.
 - **End session** appears only with the service owner’s grant and requires
   confirmation. Ordinary window closing leaves the service running.
 - Select a visible scene object for **Point & Tell**. Confirm the instance
