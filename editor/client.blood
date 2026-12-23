@@ -1,0 +1,370 @@
+namespace ichoreditor
+
+struct Target {
+    endpoint: str = "",
+    project: str = "p-demo",
+    scene: str = "scene-main",
+    device: str = "desktop",
+    profiles: str = "",
+}
+
+@derive(Eq)
+struct Tool {
+    name: str,
+    alias: str = "",
+    effect: str,
+    schema: str = "",
+    local: bool = false,
+    read: bool = false,
+}
+
+struct Catalog {
+    writer: str,
+    session: str,
+    version: str,
+    tools: Vec<Tool>,
+}
+
+fn Catalog.lookup(catalog: Catalog, method: str) -> Option<Tool> {
+    for item in catalog.tools {
+        if item.name == method { return .Some(item.clone()) }
+    }
+    .None
+}
+
+@derive(Copy, Eq)
+enum Phase { Welcome, Choose, Confirm, Live, Lost }
+
+struct Review {
+    owner: u64,
+    method: str,
+    params: std.json.Value,
+    description: str,
+    catalog: str,
+    session: str,
+    draft: Option<Draft> = .None,
+}
+
+fn Review.project_edit(item: Review) -> bool {
+    match item.method {
+        "author.batch.apply" | "edit.apply" | "preview.accept" | "edit.undo" | "edit.redo" => true,
+        _ => false,
+    }
+}
+
+fn Review.recoverable(item: Review) -> bool {
+    item.project_edit() && !text_at(item.params, "idempotency_key").is_empty()
+}
+
+enum Reason {
+    Discover,
+    Snapshot,
+    Poll,
+    RefreshCatalog,
+    Plan { owner: u64, draft: Draft },
+    Submit(Review),
+    Recover(Review),
+}
+
+struct Pending {
+    work: Work,
+    reason: Reason,
+    sent: bool = false,
+}
+
+struct Session {
+    target: Target,
+    phase: Phase = .Welcome,
+    catalog: Option<Catalog> = .None,
+    loading: Option<Catalog> = .None,
+    projection: Option<Projection> = .None,
+    next: u64 = 1,
+    nonce: str,
+    pending: Option<Pending> = .None,
+    review: Option<Review> = .None,
+    unresolved: Option<Review> = .None,
+    drafts: Map<u64, Draft> = Map.new(),
+    forms: Map<u64, str> = Map.new(),
+    results: Map<u64, std.json.Value> = Map.new(),
+    status: str = "",
+    polls: u64 = 0,
+}
+
+fn Session.allowed(c: Session, method: str) -> bool {
+    if c.phase != .Live { return false }
+    let .Some(cat) = c.catalog else { return false }
+    cat.lookup(method).is_some()
+}
+
+priv fn Session.blocked(c: Session, method: str) -> bool {
+    if c.unresolved.is_none() { return false }
+    let .Some(cat) = c.catalog else { return true }
+    let .Some(tool) = cat.lookup(method) else { return true }
+    !tool.read
+}
+
+fn Session.queue(mut c: Session, method: str, params: std.json.Value, move reason: Reason) {
+    if c.pending.is_some() { c.status = "Request in progress. Try again when it finishes."; return }
+    if c.target.endpoint.trim().is_empty() || c.target.project.is_empty() || c.target.scene.is_empty() {
+        c.status = "Choose an existing grant, project and scene."
+        return
+    }
+    if method != "control.discover" {
+        let .Some(cat) = c.catalog else { c.status = "catalog.missing • Reconnect"; return }
+        if cat.lookup(method).is_none() { c.status = "method.unavailable • Refresh tools"; return }
+    }
+    let work = Work {
+        id: c.next, endpoint: c.target.endpoint.clone(), method: method.clone(), params: params.clone(),
+    }
+    c.next += 1
+    c.pending = .Some(Pending { work, reason: move reason })
+}
+
+fn Session.discover(mut c: Session) {
+    c.queue("control.discover", discovery_params(.None), .Discover)
+}
+
+fn Session.refresh(mut c: Session) {
+    let params = scope_params(c.target.project, c.target.scene).finish()
+    c.queue("session.snapshot", params, .Snapshot)
+}
+
+fn Session.poll(mut c: Session) {
+    if c.phase != .Live || c.pending.is_some() { return }
+    if c.polls % 32 == 31 {
+        c.queue("control.discover", discovery_params(.None), .RefreshCatalog)
+    } else if c.projection is .Some(p) {
+        c.queue("session.subscribe", subscription(p.snapshot), .Poll)
+    }
+    c.polls += 1
+}
+
+fn Session.key(c: Session) -> str { "gui-${c.nonce}-${c.next}" }
+
+fn Session.prepare(mut c: Session, owner: u64, method: str, params: std.json.Value, description: str) {
+    if !c.allowed(method) { c.status = "method.unavailable • Refresh tools"; return }
+    if c.blocked(method) { c.status = "outcome.unknown • Check the previous request first"; return }
+    let .Some(cat) = c.catalog else { return }
+    if !params.is_object() || !ichor.rpc.unique(params) { c.status = "validation.failed • Check named parameters"; return }
+    c.review = .Some(Review {
+        owner, method: method.clone(), params: params.clone(), description: description.clone(),
+        catalog: cat.version.clone(), session: cat.session.clone(), draft: c.drafts.lookup(owner),
+    })
+    c.status = "Review the request before submitting."
+}
+
+fn Session.plan(mut c: Session, owner: u64) {
+    if !c.allowed("author.batch.apply") { c.status = "method.unavailable • Refresh tools"; return }
+    let .Some(p) = c.projection else { return }
+    let .Some(draft) = c.drafts.lookup(owner) else { return }
+    let .Some(params) = draft.params(p.snapshot, "", "") else {
+        c.status = "validation.failed • Check the selection and value"
+        return
+    }
+    c.queue("author.batch.plan", params, .Plan { owner, draft })
+}
+
+fn Session.submit(mut c: Session) {
+    let .Some(item) = c.review else { return }
+    let .Some(cat) = c.catalog else { return }
+    if c.pending.is_some() { c.status = "Wait for the current read to finish, then submit."; return }
+    if c.blocked(item.method) { c.status = "outcome.unknown • Check the previous request first"; return }
+    if !c.allowed(item.method) || item.catalog != cat.version || item.session != cat.session {
+        c.review = .None
+        c.status = "conflict.stale_catalog • Review again"
+        return
+    }
+    c.queue(item.method, item.params, .Submit(item.clone()))
+    c.review = .None
+    c.status = "Submitted • Awaiting acknowledgement"
+}
+
+fn Session.recover(mut c: Session) {
+    let .Some(item) = c.unresolved else { return }
+    if !item.recoverable() { c.status = "outcome.unknown • Inspect the affected service"; return }
+    if !c.allowed("transaction.get") { c.status = "outcome.unknown • Reconnect to check"; return }
+    let params = scope_params(c.target.project, c.target.scene)
+    params.push("idempotency_key", string(text_at(item.params, "idempotency_key")))
+    c.queue("transaction.get", params.finish(), .Recover(item.clone()))
+}
+
+fn Session.revoke(mut c: Session) {
+    c.loading = .None
+    c.catalog = .None
+    c.projection = .None
+    c.pending = .None
+    c.review = .None
+    c.unresolved = .None
+    c.drafts = Map.new()
+    c.forms = Map.new()
+    c.results = Map.new()
+    c.phase = .Lost
+    c.status = "capability.denied • Reconnect with an authorized profile"
+}
+
+priv fn Session.lost(mut c: Session, code: str) {
+    if code == "capability.denied" { c.revoke(); return }
+    c.loading = .None
+    c.phase = .Lost
+    c.review = .None
+    c.status = "$code • Reconnect and check the current state"
+    if std.mem.replace(mut c.projection, .None) is .Some(p) {
+        p.stale = code.clone()
+        p.cue = .None
+        c.projection = .Some(p)
+    }
+}
+
+priv fn Session.planned(mut c: Session, data: std.json.Value, owner: u64, draft: Draft) {
+    let .Some(p) = c.projection else { return }
+    let .Some(active) = c.drafts.lookup(owner) else { return }
+    let digest = text_at(data, "digest")
+    if active.value != draft.value || active.revision != draft.revision || active.object_id != draft.object_id ||
+        active.axis != draft.axis || digest.is_empty() || text_at(data, "project_id") != c.target.project ||
+        text_at(data, "scene_id") != c.target.scene || text_at(data, "content_generation") != draft.content ||
+        (data.get("revision") ?? .Null).as_u64() != .Some(draft.revision) {
+        c.status = "plan.changed • Review the current draft"
+        return
+    }
+    let .Some(params) = draft.params(p.snapshot, c.key(), digest) else { return }
+    c.prepare(owner, "author.batch.apply", params,
+        "${draft.object_id} · ${draft.axis} · revision ${draft.revision} · ${draft.old} → ${draft.value}")
+}
+
+priv fn Session.accepted(mut c: Session, item: Review, data: std.json.Value) {
+    let tx = text_at(data, "transaction_id")
+    let revision = (data.get("revision") ?? .Null).as_u64()
+    if item.project_edit() {
+        if tx.is_empty() || revision.is_none() || text_at(data, "project_id") != c.target.project ||
+            text_at(data, "scene_id") != c.target.scene {
+            c.unresolved = .Some(item.clone())
+            c.lost("transport.bad_response")
+            return
+        }
+    }
+    c.results.insert(item.owner, data.clone())
+    c.status = if revision is .Some(rev) { "${item.method} · revision $rev · $tx" } else { "${item.method} · See result" }
+    // The writer may have continued typing while a request was in flight.
+    // A trial can consume only the exact draft it was started from.
+    if item.draft == c.drafts.lookup(item.owner) && item.draft.clone() is .Some(original) {
+        if item.method == "preview.start" {
+            original.trial_id = text_at(data, "trial_id")
+            c.drafts.insert(item.owner, move original)
+        } else if item.method == "author.batch.apply" ||
+            (item.method == "preview.accept" && !original.trial_id.is_empty() &&
+                original.trial_id == text_at(item.params, "trial_id")) {
+            let _ = c.drafts.remove(item.owner)
+        }
+    }
+    c.poll()
+}
+
+fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
+    let .Some(pending) = std.mem.replace(mut c.pending, .None) else { return }
+    if pending.work.id != reply.id { c.pending = .Some(pending); return }
+    c.pending = .None
+    let code = reply.reply.code
+    let data = reply.reply.data
+    if !code.is_empty() {
+        if code == "capability.denied" { c.revoke(); return }
+        if code == "outcome.unknown" && pending.reason is .Recover(_) {
+            c.status = "outcome.unknown • No receipt found. Check the project before dismissing."
+            return
+        }
+        if code.starts_with("transport.") || code == "outcome.unknown" {
+            if pending.reason is .Submit(item) && c.catalog is .Some(cat) &&
+                cat.lookup(item.method) is .Some(tool) && !tool.read { c.unresolved = .Some(item) }
+            c.lost(code)
+        } else if pending.reason is .Poll && code == "cursor.expired" {
+            c.lost(code)
+            c.refresh()
+        } else if pending.reason is .Discover || pending.reason is .Poll || pending.reason is .Snapshot ||
+            pending.reason is .RefreshCatalog {
+            c.lost(code)
+        } else {
+            c.status = "$code • Refresh and review again"
+            if code.starts_with("conflict.") { c.poll() }
+        }
+        return
+    }
+    match pending.reason {
+        .Discover | .RefreshCatalog => {
+            let .Some((page, next)) = decode_catalog(data) else { c.lost("catalog.invalid"); return }
+            let cat = if std.mem.replace(mut c.loading, .None) is .Some(prior) {
+                if prior.writer != page.writer || prior.session != page.session || prior.version != page.version ||
+                    page.tools.is_empty() || prior.tools.len() + page.tools.len() > 4096 {
+                    c.lost("catalog.changed")
+                    return
+                }
+                for tool in page.tools {
+                    if prior.lookup(tool.name).is_some() { c.lost("catalog.invalid"); return }
+                    prior.tools.push(tool.clone())
+                }
+                prior
+            } else { page }
+            if next.is_some() {
+                c.loading = .Some(cat)
+                c.queue("control.discover", discovery_params(next), pending.reason.clone())
+                return
+            }
+            c.loading = .None
+            if c.catalog is .Some(old) {
+                if old.writer != cat.writer { c.revoke(); return }
+                if old.session != cat.session {
+                    c.revoke()
+                    c.status = "session.changed • Confirm the new session"
+                    return
+                }
+                if cat.lookup("session.snapshot").is_none() || cat.lookup("session.subscribe").is_none() {
+                    c.revoke()
+                    return
+                }
+                if old.version != cat.version || old.tools != cat.tools {
+                    c.review = .None
+                    c.results = Map.new()
+                    c.status = "catalog.changed • Review available tools"
+                }
+            }
+            c.catalog = .Some(cat)
+            if pending.reason is .Discover {
+                c.phase = .Confirm
+                c.status = ""
+            }
+        },
+        .Snapshot => {
+            let .Ok(snapshot) = try std.json.decode<Snapshot>(data.encode()) else { c.lost("snapshot.invalid"); return }
+            if !snapshot.valid(c.target.project, c.target.scene) { c.lost("snapshot.identity"); return }
+            if c.projection is .Some(previous) {
+                if previous.snapshot.project_id != snapshot.project_id || previous.snapshot.scene_id != snapshot.scene_id ||
+                    previous.snapshot.cursor.generation != snapshot.cursor.generation ||
+                    previous.snapshot.content_generation != snapshot.content_generation {
+                    c.review = .None
+                    c.results = Map.new()
+                    c.drafts = Map.new()
+                }
+            }
+            let refreshed = Projection { snapshot }
+            if c.projection is .Some(prior) {
+                if prior.snapshot == refreshed.snapshot {
+                    refreshed.history = prior.history.clone()
+                    refreshed.evicted = prior.evicted
+                } else { refreshed.evicted = true }
+            }
+            c.projection = .Some(move refreshed)
+            c.phase = .Live
+            c.status = if c.unresolved.is_some() { "outcome.unknown • Check outcome" } else { "Connected" }
+        },
+        .Poll => {
+            let .Some(cat) = c.catalog else { return }
+            let .Ok(batch) = try std.json.decode<Transactions>(data.encode()) else { c.lost("event.invalid"); return }
+            let .Some(p) = std.mem.replace(mut c.projection, .None) else { return }
+            let ok = p.receive(batch, now, cat.writer, follow)
+            let issue = p.stale.clone()
+            c.projection = .Some(move p)
+            if !ok { c.lost(issue) }
+        },
+        .Plan { owner, draft } => c.planned(data, owner, draft),
+        .Submit(item) => c.accepted(item, data),
+        .Recover(item) => { c.unresolved = .None; c.accepted(item, data) },
+    }
+}

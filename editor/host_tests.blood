@@ -1,0 +1,105 @@
+namespace ichoreditor
+
+// This opt-in test is driven by editor/smoke.py against a fresh, disposable
+// server. A regular test run still checks failure on an unavailable endpoint.
+// The driver requires the explicit success marker after native presentation.
+priv fn exchange(mut e: Editor, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) -> bool {
+    let .Some(req) = e.client.pending.clone() else { return false }
+    if !inbox.try_send(req.work.clone()).is_ok() { return false }
+    let answer = outbox.recv() ?? return false
+    e.answer(answer, 0)
+    true
+}
+
+priv fn present(mut e: Editor, dir: str) -> bool needs { ui.WindowHost } {
+    let runner = ui.app.Runner.open_headless<u64, Action>(.Scale1x)
+    defer runner.close()
+    if !runner.next(mut e, shell, draw, update) || !runner.is_open(1) { return false }
+    if !runner.send(mut e, 1, .Change(.Preset("Split Lens")), update) { return false }
+    if !runner.next(mut e, shell, draw, update) { return false }
+    synchronize(mut e, mut runner)
+    if !runner.next(mut e, shell, draw, update) { return false }
+    let .Some(view) = e.views.get_view(2) else { return false }
+    if view.image.is_none() || view.frame.pick_object(224, 120) != .Some("root") { return false }
+    // Emulate a lost upload for this exact stamp. A subsequent tick must
+    // acquire a real image without waiting for a scene or camera change.
+    let .Some(failed) = e.views.remove(2) else { return false }
+    let _ = runner.with_window(1) { mut host => host.release_image(failed.image) }
+    failed.image = ui.ImageId.none()
+    e.views.insert(2, move failed)
+    synchronize(mut e, mut runner)
+    let .Some(recovered) = e.views.get_view(2) else { return false }
+    if recovered.image.is_none() || recovered.surface != runner.window_handle(1) { return false }
+    let original = recovered.stamp.clone()
+    if !runner.send(mut e, 1, .Pick { source: original, x: 224, y: 120 }, update) { return false }
+    let .Some(chosen) = e.selected.lookup(2) else { return false }
+    let .Some(visible) = e.views.get_view(2) else { return false }
+    if !chosen.on_frame(visible) { return false }
+    if !runner.send(mut e, 1, .Change(.Pan { id: 2, dx: 1, dy: 0 }), update) { return false }
+    synchronize(mut e, mut runner)
+    let .Some(moved) = e.views.get_view(2) else { return false }
+    if chosen.on_frame(moved) { return false }
+    if !runner.send(mut e, 1, .Point { panel: 2, method: "point.resolve" }, update) { return false }
+    if !e.client.status.starts_with("frame.stale") || e.client.review.is_some() { return false }
+    if !runner.send(mut e, 1, .Change(.Pan { id: 2, dx: -1, dy: 0 }), update) { return false }
+    synchronize(mut e, mut runner)
+    e.client.status = "Connected"
+    let selected = Action.Select { panel: 3, id: "root", generation: 0 }
+    if !runner.send(mut e, 1, selected, update) { return false }
+    if !runner.send(mut e, 1, .Edit { panel: 3, axis: "Position" }, update) { return false }
+    if !runner.send(mut e, 1, .Type { panel: 3, value: "[8,0,0]" }, update) { return false }
+    if !runner.next(mut e, shell, draw, update) { return false }
+    let captured = false
+    let _ = runner.with_window(1) { mut host => captured = host.screenshot("$dir/editor.png") }
+    if !captured { return false }
+    if !runner.send(mut e, 1, .Change(.Duplicate(2)), update) { return false }
+    if !runner.send(mut e, 1, .Change(.Detach(4)), update) { return false }
+    if !runner.next(mut e, shell, draw, update) { return false }
+    synchronize(mut e, mut runner)
+    if !runner.next(mut e, shell, draw, update) || !runner.is_open(5) { return false }
+    let .Some(secondary) = e.views.get_view(4) else { return false }
+    if secondary.image.is_none() || secondary.stamp.window != 5 { return false }
+    if !runner.send(mut e, 1, .Plan(3), update) { return false }
+    true
+}
+
+test "Editor service worker and optional native offscreen exercise" {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, std.tasks.PoolTasks } {
+        let dir = std.sys.Env.var("ICHOR_EDITOR_SMOKE") ?? ""
+        let inbox = std.sync.Channel.new<Work>(1)
+        let outbox = std.sync.Channel.new<Answer>(1)
+        defer std.sync.Channel.release(move inbox)
+        defer std.sync.Channel.release(move outbox)
+        scope {
+            let service = fork { worker(inbox, outbox) }
+            defer {
+                inbox.close()
+                outbox.close()
+                std.tasks.Task.join_ok(move service)
+            }
+            let endpoint = if dir.is_empty() { "unavailable" } else { "$dir/run/a.grant" }
+            let e = Editor.new(Target { endpoint }, "native-ui")
+            e.client.discover()
+            while e.client.pending.is_some() { assert exchange(mut e, inbox, outbox) }
+            if dir.is_empty() {
+                assert e.client.phase == .Lost && e.client.projection.is_none()
+            } else {
+                assert e.client.phase == .Confirm
+                e.client.refresh()
+                assert exchange(mut e, inbox, outbox)
+                assert e.client.phase == .Live
+                assert present(mut e, dir)
+                assert exchange(mut e, inbox, outbox)
+                assert e.client.review.is_some()
+                e.client.submit()
+                assert exchange(mut e, inbox, outbox)
+                assert exchange(mut e, inbox, outbox)
+                let .Some(p) = e.client.projection else { assert false; return }
+                assert p.snapshot.revision == 2 && p.snapshot.objects[0].position[0] == 8.0
+                assert p.history.len() == 1 && p.history[0].event.writer == "a"
+                assert e.client.drafts.is_empty()
+                std.sys.Stdio.write_out("Ichor editor native offscreen and IPC passed\n")?
+            }
+        }
+    }
+}

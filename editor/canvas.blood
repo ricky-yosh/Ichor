@@ -1,0 +1,176 @@
+namespace ichoreditor
+
+fn shell(e: Editor, mut sh: ui.app.Shell<u64, Action>) {
+    for root in e.layout.roots {
+        let id = root.id
+        sh.window_with(id, if id == 1 { "Ichor" } else { "Ichor · Window $id" }, ui.app.WindowSpec {
+            kind: .Standard {
+                initial_size: ui.app.Size.new(root.width.to_f32(), root.height.to_f32()),
+                min: .Some(ui.app.Size.new(960.0, 560.0)), close: .Ask,
+            },
+            motion: if e.layout.reduced || e.layout.quiet { .Instant } else { .Reduced },
+            capacity: 1024,
+        })
+        sh.on_close(.Close(id))
+        sh.on_change { info =>
+            .Change(.Resize {
+                window: id, width: std.num.max<u64>(960, info.w.to_u64()), height: std.num.max<u64>(560, info.h.to_u64()),
+                scale: std.num.max<u64>(1, info.scale.to_u64()),
+            })
+        }
+    }
+    if e.client.pending.is_some() { sh.every("read", std.time.millis(32), .Tick) }
+    else if e.client.phase == .Live { sh.every("session", std.time.millis(125), .Tick) }
+}
+
+fn title(mut v: ui.View<Action>, label: str) {
+    v.label_styled(label, v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD) }))
+}
+
+fn paragraph(mut v: ui.View<Action>, value: str) {
+    let clipped = if value.len() > 4096 { "${value[0..value.floor_char_boundary(4096)]}…" } else { value.clone() }
+    v.text_box("text-${v.last_id().bits}", clipped, .Fill, .Hug, ui.StyleId.none())
+}
+
+priv fn search_bar(mut v: ui.View<Action>, e: Editor, window: u64) {
+    let active = e.search.window == window
+    let query = if active { e.search.text.clone() } else { "" }
+    let results: Vec<Tool> = if active { matches(e.client, query) } else { [] }
+    let index = if results.is_empty() { 0 } else { e.search.offset % results.len() }
+    v.key(.Char { ch: 107 }, ui.Mods { cmd: true }, .Search(window))
+    v.key(.Char { ch: 107 }, ui.Mods { ctrl: true }, .Search(window))
+    v.key(.Char { ch: 122 }, ui.Mods { cmd: true, shift: true, opt: true }, .Zoom(window))
+    v.key(.Escape, ui.Mods {}, .Cancel)
+    v.field("search", "Search commands and panels", query, ui.FieldSpec {}) { move value =>
+        .Query { window, value: move value }
+    }
+    if active {
+        v.on_key(.Down, ui.Mods {}, .Advance(true))
+        v.on_key(.Up, ui.Mods {}, .Advance(false))
+        if !results.is_empty() { v.on_key(.Enter, ui.Mods {}, .Choose { window, tool: results[index].clone() }) }
+        v.col("results", ui.Box { gap: 4.0 }) { mut v =>
+            if results.is_empty() { v.label("No available tools match.") }
+            let start = index / 5 * 5
+            for i in start..std.num.min<u64>(start + 5, results.len()) {
+                let tool = results[i]
+                let mark = if index == i { "› " } else { "" }
+                v.button("result-$i", "$mark${tool.name} · ${tool.effect}", .Choose { window, tool: tool.clone() })
+            }
+            v.button("close", "Close search", .Cancel)
+        }
+    }
+}
+
+priv fn start(mut v: ui.View<Action>, e: Editor, window: u64) {
+    let c = e.client
+    v.col("welcome", ui.Box { gap: 16.0, max_w: 720.0, pad: ui.Insets.all(18.0) }) { mut v =>
+        match c.phase {
+            .Welcome => {
+                title(mut v, "Open a workspace")
+                v.button("connect", "Connect to a session", .Connect)
+            },
+            .Choose => {
+                title(mut v, "Choose an existing session")
+                v.label("Local grant file")
+                v.field("endpoint", "Local grant file", c.target.endpoint, ui.FieldSpec {}) { move value => .Endpoint(move value) }
+                v.label("Project")
+                v.field("project", "Project ID", c.target.project, ui.FieldSpec {}) { move value => .Project(move value) }
+                v.label("Scene")
+                v.field("scene", "Scene ID", c.target.scene, ui.FieldSpec {}) { move value => .Scene(move value) }
+                v.button("discover", "Check session", .Discover)
+                v.button("cancel", "Cancel", .Cancel)
+            },
+            .Confirm => {
+                if c.catalog is .Some(cat) {
+                    title(mut v, "Confirm session")
+                    v.label("${c.target.project} / ${c.target.scene}")
+                    v.label("${cat.writer} · ${cat.session}")
+                    v.button("confirm", "Open this scene", .Confirm)
+                    v.button("cancel", "Cancel", .Cancel)
+                }
+            },
+            .Lost => {
+                title(mut v, "Disconnected · Data may be stale")
+                v.button("reconnect", "Reconnect to this session", .Discover)
+                if c.catalog.is_none() { v.button("choose", "Choose another session", .Connect) }
+            },
+            .Live => {
+                title(mut v, "Find a panel with command search")
+                v.button("find", "Search commands", .Search(window))
+            },
+        }
+        if c.phase == .Welcome || (c.phase == .Live && !e.layout.quiet) {
+            paragraph(mut v, PROMPT)
+            v.button("copy", "Copy agent onboarding", .Copy(window))
+        }
+    }
+}
+
+priv fn status(mut v: ui.View<Action>, e: Editor, root: Root) {
+    let c = e.client
+    v.row("identity", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+        if c.phase == .Live && c.projection is .Some(p) && c.catalog is .Some(cat) {
+            v.label("${p.snapshot.project_id} / ${p.snapshot.scene_id} · r${p.snapshot.revision}")
+            v.label("${cat.writer} · ${cat.session}")
+            if e.zoom.contains(root.id) { v.button("restore", "Restore Layout", .Zoom(root.id)) }
+            if e.follow() && p.cue is .Some(change) && change.expires > e.now && !feedback_visible(e, p) {
+                v.button("cue", "Activity · r${change.revision}", .Change(.Open { window: root.id, kind: "Agent Activity" }))
+            }
+
+        } else { v.label("Disconnected") }
+        if c.pending is .Some(req) && !(req.reason is .Poll || req.reason is .RefreshCatalog) {
+            v.label("Pending · ${req.work.method}")
+        }
+    }
+    if c.phase == .Live && c.unresolved is .Some(request) {
+        v.row("uncertain", ui.Box { gap: 6.0 }) { mut v =>
+            v.label("Unconfirmed · ${request.method}")
+            if request.recoverable() { v.button("check", "Check outcome", .Check) }
+            v.button("dismiss", "Dismiss unknown outcome", .DismissUnknown)
+        }
+    }
+    v.text_box("status", c.status, .Fill, .Hug, ui.StyleId.none())
+    if !e.notice.is_empty() { v.label(e.notice) }
+}
+
+priv fn review(mut v: ui.View<Action>, e: Editor, item: Review) {
+    v.col("review", ui.Box { gap: 8.0, pad: ui.Insets.all(10.0) }) { mut v =>
+        title(mut v, "Review ${item.method}")
+        paragraph(mut v, item.description)
+        v.scroll("payload", ui.Box { h: .Fixed(110.0) }) { mut v =>
+            paragraph(mut v, item.params.encode())
+        }
+        v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+            v.button("cancel", "Cancel", .Cancel)
+            if item.method == "author.batch.apply" && e.client.allowed("preview.start") {
+                v.button("preview", "Review as playable trial", .Trial)
+            }
+            v.button("submit", "Submit ${item.method}", .Submit)
+        }
+    }
+}
+
+fn draw(window: u64, e: Editor, mut v: ui.View<Action>) {
+    let .Some(i) = e.layout.window(window) else { return }
+    let root = e.layout.roots[i]
+    v.col("canvas", ui.Box { gap: 10.0, h: .Fill, pad: ui.Insets.all(16.0) }) { mut v =>
+        search_bar(mut v, e, window)
+        status(mut v, e, root)
+        if e.closing {
+            title(mut v, "Unfinished work")
+            v.label("Closing discards local drafts. The session stays open. Check unknown outcomes after reconnecting.")
+            v.button("stay", "Keep editing", .Cancel)
+            v.button("quit", "Close editor", .Quit)
+        } else {
+            if e.client.review is .Some(item) { review(mut v, e, item) }
+            if e.client.phase != .Live || root.groups.is_empty() { start(mut v, e, window) }
+            else {
+                v.row("groups", ui.Box { gap: 12.0, h: .Fill }) { mut v =>
+                    for g in 0..root.groups.len() {
+                        if e.visible(root, root.groups[g]) { group(mut v, e, root, g) }
+                    }
+                }
+            }
+        }
+    }
+}
