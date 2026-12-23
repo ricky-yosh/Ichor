@@ -9,11 +9,12 @@ priv fn audible(name: str) -> bool {
     name == "footstep" || name == "shot" || name == "pickup" || name == "damage" || name == "victory"
 }
 
-priv fn tones() -> Vec<ichor.audio.Product> fails { ichor.audio.Error } {
-    let bank: Vec<ichor.audio.Product> = []
+priv fn tones(selected: Bank) -> Bank fails { ichor.audio.Error } {
+    let bank = selected.clone()
     let names: Vec<str> = ["footstep", "shot", "pickup", "damage", "victory"]
     let pitches: Vec<u64> = [35, 48, 76, 42, 72]
     for i in 0..names.len() {
+        if bank.events.contains(names[i]) { continue }
         let notes: Vec<ichor.audio.Note> = [
             .{ id: "onset", start: 0, length: 6, pitch: pitches[i], velocity: if i == 0 { 18 } else { 50 } }
         ]
@@ -26,24 +27,65 @@ priv fn tones() -> Vec<ichor.audio.Product> fails { ichor.audio.Error } {
             rights: .{ license: "Apache-2.0", attribution: "Ichor reference scenes",
                 reviewer: "builtin", modify: true, distribute: true }
         }
-        bank.push(ichor.audio.cook(source, 1)?)
+        bank.events.push(names[i].clone())
+        bank.products.push(ichor.audio.cook(source, 1)?)
     }
     bank
 }
 
-priv fn offline(bank: Vec<ichor.audio.Product>, sounds: Vec<ichor.audio.Event>, start: u64,
-    end: u64, mut intents: Vec<ichor.audio.Intent>) -> Vec<u8> fails { ichor.audio.Error } {
-    let mixer = ichor.audio.Mixer.new()
-    let base = start.saturating_sub(TAIL)
+/// One door opening may also trigger a level-completion theme. Give the
+/// gate voice its own causal ID outside the bounded gameplay sequence.
+priv const GATE: u64 = 1 << 63
+
+priv fn valid_mixer(saved: Snapshot) -> bool {
+    let .Some(mixer) = saved.mixer else { return saved.manifest.bindings.is_empty() }
+    if saved.manifest.bindings.is_empty() || !saved.sounds.is_empty() || mixer.cursor != saved.tick * 800 ||
+        mixer.lost || mixer.silent || mixer.muted || mixer.underrun != 0 || mixer.overflow != 0 ||
+        mixer.accepted > 2 * saved.state.sequence { return false }
+    for id in mixer.seen {
+        let sequence = id & (GATE - 1)
+        if sequence == 0 || sequence > saved.state.sequence { return false }
+    }
+    for intent in mixer.intents {
+        let event = intent.event
+        let sequence = event.id & (GATE - 1)
+        if sequence == 0 || sequence > saved.state.sequence || event.tick > saved.tick ||
+            (event.id >= GATE) != (event.name == "gate.opened") { return false }
+        let matched = false
+        for binding in saved.manifest.bindings {
+            if binding.event == event.name && binding.product_hash == intent.product_hash { matched = true }
+        }
+        if !matched && (!audible(event.name) || event.name != intent.cue) { return false }
+    }
+    true
+}
+
+priv fn voice(mut mixer: ichor.audio.Mixer, bank: Bank, i: u64, event: ichor.audio.Event)
+    -> ichor.audio.Intent fails { ichor.audio.Error } {
+    if i >= bank.bindings.len() { return ichor.audio.play(mut mixer, bank.products[i], event)? }
+    let binding = bank.bindings[i]
+    let routed = event.clone()
+    routed.name = binding.event.clone()
+    if binding.event == "gate.opened" { routed.id += GATE }
+    ichor.audio.trigger(mut mixer, binding, bank.products[i], routed)?
+}
+
+priv fn offline(bank: Bank, sounds: Vec<ichor.audio.Event>, start: u64, end: u64,
+    mut intents: Vec<ichor.audio.Intent>, mut saved: Option<ichor.audio.Checkpoint>)
+    -> Vec<u8> fails { ichor.audio.Error } {
+    let mixer = if saved is .Some(cp) { ichor.audio.restore(cp, bank.products)? }
+        else { ichor.audio.Mixer.new() }
+    let base = if bank.bindings.is_empty() { start.saturating_sub(TAIL) } else { 0 }
+    let offset = mixer.frame()
     let samples: Vec<i16> = []
     for event in sounds {
         let relative = event.clone()
         relative.tick -= base
         let frames = relative.tick * 800 - mixer.frame()
         samples.append_copy(ichor.audio.render(mut mixer, frames)?)
-        for product in bank {
-            if product.id != event.name { continue }
-            let intent = ichor.audio.play(mut mixer, product, relative)?
+        for i in 0..bank.events.len() {
+            if bank.events[i] != event.name { continue }
+            let intent = voice(mut mixer, bank, i, relative)?
             if event.tick > start {
                 intent.event.tick = event.tick
                 intent.start += base * 800
@@ -51,8 +93,12 @@ priv fn offline(bank: Vec<ichor.audio.Product>, sounds: Vec<ichor.audio.Event>, 
             }
         }
     }
-    let remaining = (end + 1 - base) * 800 - mixer.frame()
+    // Save at the last tick boundary before its 800 samples. A zero-tick
+    // request can retrieve that window again without losing variation state.
+    let remaining = (end - base) * 800 - mixer.frame()
     samples.append_copy(ichor.audio.render(mut mixer, remaining)?)
+    if !bank.bindings.is_empty() { saved = .Some(ichor.audio.checkpoint(mixer)?) }
+    samples.append_copy(ichor.audio.render(mut mixer, 800)?)
     let skip = if start == 0 || start == end { (start - base) * 800 } else { (start + 1 - base) * 800 }
-    ichor.audio.wav(samples[skip..samples.len()])?
+    ichor.audio.wav(samples[skip - offset..samples.len()])?
 }
