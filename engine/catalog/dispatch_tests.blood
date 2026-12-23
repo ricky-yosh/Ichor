@@ -61,6 +61,11 @@ test "AG-READ-001 paired artifact ranges and delegated receipts stay closed" {
     let commands = write.data.get("entries")?.at(0)?.get("params")?.get("properties")?.get("commands")?.encode()
     assert commands.contains("Transform") && commands.contains("object_id")
     assert !commands.contains("Reference") && !commands.contains("path")
+    assert !commands.contains("rotation") && !commands.contains("scale")
+    let transform = r#"{"op":"component.set","object":{"object_id":"obj"},"type":"Transform","field":"rotation","value":[0,90,0]}"#
+    assert accepts(command_shape("component.set", false), std.json.Value.parse(transform)?)
+    let add = r#"{"op":"component.add","object":{"object_id":"obj"},"type":"Transform","value":{"position":[1,0,0],"rotation":[0,90,0],"scale":[1,2,1]}}"#
+    assert accepts(command_shape("component.add", false), std.json.Value.parse(add)?)
 }
 
 test "AG-DISC-001 audio and content authoring preserve ordinary and build authority" {
@@ -69,14 +74,18 @@ test "AG-DISC-001 audio and content authoring preserve ordinary and build author
     let builder = ichor.rpc.Access { writer: "b", build: true }
     let reader = ichor.rpc.Access { writer: "r" }
     let empty = std.json.Value.parse("{}")?
-    for id in ["audio.edit", "audio.prepare", "audio.cancel", "audio.adopt", "audio.bind", "audio.link"] {
+    for id in ["audio.edit", "audio.prepare", "audio.cancel", "audio.adopt", "audio.bind", "audio.link",
+        "audio.draft.read", "audio.draft.save", "audio.draft.accept", "audio.draft.discard", "audio.undo", "audio.redo"] {
         assert authorize(state, editor, id, empty) == ""
         assert authorize(state, builder, id, empty) == "capability.denied"
     }
-    for id in ["audio.activate", "audio.sequence"] {
+    for id in ["audio.activate", "audio.sequence", "audio.draft.audition"] {
         assert authorize(state, editor, id, empty) == "capability.denied"
         assert authorize(state, builder, id, empty) == ""
     }
+    let draft = std.json.Value.parse(r#"{"draft_id":"d","expected_draft_revision":1,"idempotency_key":"accept"}"#)?
+    assert validate(state, editor, "audio.draft.accept", draft) == "validation.failed"
+    assert validate(state, editor, "audio.draft.discard", draft) == ""
     let event = std.json.Value.parse(r#"{"event":"door"}"#)?
     assert validate(state, reader, "audio.binding", event) == ""
     let edit = std.json.Value.parse(r#"{"id":"bell","expected_revision":1,"expected_generation":1,"idempotency_key":"save","notes":[{"id":"n","pitch":60,"start":0,"length":240}]}"#)?
@@ -117,9 +126,14 @@ test "AG-READ-001 inspect scopes and isolated run inputs are enforced" {
     let step = std.json.Value.parse(run.replace("OBS", observation))?
     assert validate(state, reader, "run.step", step) == ""
     assert authorize(state, viewer, "run.step", step) == "capability.denied"
-    let runs = inspect(mut state, reader, r#"{"namespace":"run","projection":["params","result"]}"#)
-    assert runs.data.get("entries")?.len() == 4
-    let target = runs.data.get("entries")?.at(0)?.get("result")?.get("properties")?
+    let close = run.replace("OBS", observation).replace(r#","expected_actions":["right"]"#, "")
+    assert validate(state, reader, "run.close", std.json.Value.parse(close)?) == ""
+    assert validate(state, reader, "run.close", step) == "validation.failed"
+    assert authorize(state, viewer, "run.close", step) == "capability.denied"
+    let runs = inspect(mut state, reader, r#"{"ids":["run.close","run.snapshot"],"projection":["result"]}"#)
+    let entries = runs.data.get("entries")?
+    assert entries.at(0)?.get("result")?.get("properties")?.get_view("closed").is_some()
+    let target = entries.at(1)?.get("result")?.get("properties")?
     let label = std.json.Value.parse(r#"["run"]"#)?
     assert target.get("target")?.get("enum")? == label
     assert target.get("cursor")?.get("properties")?.get("target")?.get("enum")? == label
@@ -131,6 +145,14 @@ test "SES-DISC-001 job replay requires all recorded revision identities" {
     let request = r#"{"job_id":"job-1","expected_hash":"hash","source_revision":"src","backend_revision":"backend","build_revision":"build","idempotency_key":"retry"}"#
     let params = std.json.Value.parse(request)?
     assert validate(state, builder, "job.replay", params) == ""
+    let query = r#"{"ids":["job.replay"],"projection":["result","errors"]}"#
+    let entry = inspect(mut state, builder, query).data.get("entries")?.at(0)?
+    let properties = entry.get("result")?.get("properties")?
+    assert properties.get("cancellable")?.get("type")?.as_str() == .Some("boolean")
+    let progress = properties.get("progress")?.get("anyOf")?
+    assert progress.at(0)?.get("type")?.as_str() == .Some("null")
+    assert progress.at(1)?.get("properties")?.get("unit")?.get("enum")?.at(0)?.as_str() == .Some("ticks")
+    assert entry.get("errors")?.encode().contains("asset.rights")
     let missing = std.json.Value.parse(request.replace(r#""backend_revision":"backend","#, ""))?
     assert validate(state, builder, "job.replay", missing) == "validation.failed"
     let editor = ichor.rpc.Access { writer: "e", edit: true }
@@ -169,4 +191,29 @@ test "SES-DISC-001 fixture commands require build access and a typed impulse" {
     assert fields.get("fixture_id")?.get("enum")?.len() == 6
     let short = std.json.Value.parse(raw.replace("[3,2,0]", "[1,0]"))?
     assert validate(state, builder, "physics.benchmark", short) == "validation.failed"
+}
+
+test "SVC-NET-001 shared play separates host actions from invited player movement" {
+    let state = State.new()
+    state.owner_writer = "host"
+    state.owner_profile = "desktop"
+    let host = ichor.rpc.Access { writer: "host", profile: "desktop", edit: true, world_edit: true }
+    let player = ichor.rpc.Access { writer: "player", edit: true }
+    let query = r#"{"namespace":"net"}"#
+    let owner_rows = inspect(mut state, host, query).data.get("entries")?
+    let player_rows = inspect(mut state, player, query).data.get("entries")?
+    assert owner_rows.len() == 5 && !owner_rows.encode().contains("net.predict")
+    assert player_rows.len() == 4 && !player_rows.encode().contains("net.open")
+    assert !player_rows.encode().contains("world_edit")
+    let movement = r#"{"network_id":"n","first_tick":1,"frames":[{"x":-1,"y":1}]}"#
+    let actions = std.json.Value.parse(r#"{"network_id":"n","first_tick":1,"frames":[{"attack":true,"interact":false,"brake":true}]}"#)?
+    assert validate(state, host, "net.step", actions) == ""
+    assert authorize(state, player, "net.step", actions) == "capability.denied"
+    assert validate(state, player, "net.predict", std.json.Value.parse(movement)?) == ""
+    assert validate(state, player, "net.predict", std.json.Value.parse(movement.replace("-1", "2"))?) == "validation.failed"
+    assert validate(state, player, "net.predict", actions) == "validation.failed"
+    for denied in [ichor.rpc.Access { writer: "host", profile: "other", edit: true, world_edit: true },
+        ichor.rpc.Access { writer: "reader" }, ichor.rpc.Access { writer: "agent", edit: true, delegated: true }] {
+        assert inspect(mut state, denied, query).data.get("entries")?.len() == 0
+    }
 }
