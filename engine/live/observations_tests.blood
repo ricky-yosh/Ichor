@@ -1,0 +1,91 @@
+namespace ichor.live
+
+priv fn query(s: Snapshot) -> Inspect {
+    Inspect {
+        target: "world", world_id: s.world_id.clone(),
+        at: Mark { revision: s.revision, observation: s.observation.clone() },
+        objects: [s.objects[0].object_id.clone()], paths: ["transform.position", "physics.pose"],
+        projection: ["values", "field_revisions"], limit: 1, cursor: .None,
+    }
+}
+
+priv fn inspect_query(mut state: State, access: ichor.rpc.Access, q: Inspect) -> ichor.rpc.Reply {
+    handle(mut state, access, "state.inspect", ichor.rpc.success(q).data)
+}
+
+priv fn since(mut state: State, after: Observation) -> ichor.rpc.Reply {
+    let params = std.json.object()
+    params.push("target", .Str("world"))
+    params.push("world_id", .Str("w4"))
+    params.push("after", ichor.rpc.success(after).data)
+    handle(mut state, client(), "world.observe", params.finish())
+}
+
+test "AG-READ-004 preserve the exact observation when a later edit commits" {
+    let state = State.new()
+    let before = state.snapshot()?
+    let original = query(before)
+    let reply = inspect_query(mut state, client(), original)
+    assert reply.code == ""
+    let fields = reply.data.get("items")?.at(0)?.get("fields")?
+    assert fields.get("transform.position")?.get("value")?.at(0)?.as_f64() == .Some(2.0)
+    assert fields.get("transform.position")?.get("field_revision")?.as_u64() == .Some(0)
+    assert handle(mut state, client(), "edit.apply", edit(before, "door", "8")).code == ""
+    assert inspect_query(mut state, client(), original) == reply
+    let current = state.snapshot()?
+    assert current.objects[0].position[0] == 8.0
+    let wrong = original.clone()
+    wrong.at.observation.safe_point_id = "other"
+    assert inspect_query(mut state, client(), wrong).code == "read.snapshot_expired"
+}
+
+test "AG-READ-004 world page cursor binds writer, selected fields, size and observation" {
+    let state = State.new()
+    let s = state.snapshot()?
+    let q = query(s)
+    q.objects.push(s.objects[1].object_id.clone())
+    let first = inspect_query(mut state, client(), q)
+    assert first.code == ""
+    q.cursor = first.data.get("next")?.as_str()
+    assert q.cursor.is_some()
+    assert state.advance(16_666_667)?
+    let second = inspect_query(mut state, client(), q)
+    assert second.code == "" && second.data.get("next")?.is_null()
+    assert second.data.get("items")?.at(0)?.get("object_id")?.as_str() == .Some(s.objects[1].object_id.clone())
+    let peer = client()
+    peer.writer = "peer"
+    assert inspect_query(mut state, peer, q).code == "read.cursor_invalid"
+    peer.restricted = true
+    assert inspect_query(mut state, peer, q).code == "capability.denied"
+    let other = q.clone()
+    other.projection = ["values"]
+    assert inspect_query(mut state, client(), other).code == "read.cursor_invalid"
+    q.cursor = .None
+    q.max_bytes = 1
+    assert inspect_query(mut state, client(), q).code == "read.limit_exceeded"
+}
+
+test "VER-OBS-002 exact observation catchup, expiry and resnapshot are independent of transactions" {
+    let state = State.new()
+    let start = state.snapshot()?
+    for n in 1..=32 { assert state.advance(n * 16_666_667)? }
+    let changes = since(mut state, start.observation)
+    assert changes.code == ""
+    let items = changes.data.get("items")?
+    assert items.len() == 32
+    for i in 0..32 {
+        assert items.at(i)?.get("observation")?.get("sequence")?.as_u64() == .Some(i + 1)
+        assert items.at(i)?.get("revision")?.as_u64() == .Some(0)
+    }
+    assert inspect_query(mut state, client(), query(start)).code == ""
+    assert state.advance(33 * 16_666_667)?
+    let expired = since(mut state, start.observation)
+    assert expired.code == "cursor.expired" && expired.data.get("retry")?.as_str() == .Some("session.snapshot")
+    assert inspect_query(mut state, client(), query(start)).code == "read.snapshot_expired"
+    let now = state.snapshot()?
+    assert now.cursor == start.cursor && now.tick == 123
+    assert state.advance(34 * 16_666_667)?
+    let resumed = since(mut state, now.observation)
+    assert resumed.code == "" && resumed.data.get("items")?.len() == 1
+    assert resumed.data.get("observation")?.get("tick")?.as_u64() == .Some(124)
+}

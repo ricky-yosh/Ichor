@@ -1,0 +1,181 @@
+namespace ichor.live
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct Mark {
+    revision: u64
+    observation: Observation
+}
+
+priv struct Retained {
+    at: Mark
+    objects: Vec<Object>
+}
+
+@derive(std.Json)
+priv struct Observations {
+    revision: u64
+    observation: Observation
+    items: Vec<Mark> = []
+}
+
+@derive(std.Json)
+priv struct Recovery {
+    target: str = "world"
+    world_id: str
+    retry: str = "session.snapshot"
+}
+
+/// Keep the last 32 published safe points in addition to the current one.
+/// A phase entered during staging is never a published safe point.
+priv fn archive(mut state: State) fails { ichor.ecs.Error } {
+    let last = Retained {
+        at: Mark { revision: state.current.world.revision(), observation: state.current.observation() },
+        objects: [],
+    }
+    for i in 0..state.current.ids.len() { last.objects.push(entity(state.current, i)?) }
+    if state.history.len() == 32 { let _ = state.history.remove(0) ?? return }
+    state.history.push(move last)
+}
+
+priv fn observe_since(state: State, params: std.json.Value) -> ichor.rpc.Reply {
+    let .Ok(raw) = try params.get("after") else { return invalid() }
+    let .Ok(after) = try std.json.decode<Observation>(raw.encode()) else { return invalid() }
+    if params.len() != 3 { return invalid() }
+    let current = state.current.observation()
+    let page = Observations { revision: state.current.world.revision(), observation: current.clone() }
+    if after == current { return ichor.rpc.success(page) }
+    let found = false
+    for prior in state.history {
+        if found { page.items.push(prior.at.clone()) }
+        if prior.at.observation == after { found = true }
+    }
+    if !found {
+        return ichor.rpc.problem("cursor.expired", Recovery { world_id: state.current.scope.world_id.clone() })
+    }
+    page.items.push(Mark { revision: page.revision, observation: current })
+    ichor.rpc.success(page)
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Inspect {
+    target: str
+    world_id: str
+    at: Mark
+    objects: Vec<str>
+    paths: Vec<str>
+    projection: Vec<str> = ["values"]
+    limit: u64 = 64
+    max_bytes: u64 = 65536
+    cursor: Option<str>
+}
+
+@derive(std.Json)
+priv struct Page {
+    target: str = "world"
+    world_id: str
+    revision: u64
+    observation: Observation
+    catalog: str
+    content_generation: str
+    projection: Vec<str>
+    items: Vec<std.json.Value> = []
+    next: Option<str> = .None
+}
+
+priv fn pinned(state: State, at: Mark) -> Option<Vec<Object>> {
+    if at.revision == state.current.world.revision() && at.observation == state.current.observation() {
+        let .Ok(now) = try state.snapshot() else { return .None }
+        return .Some(move now.objects)
+    }
+    for prior in state.history {
+        if prior.at == at { return .Some(prior.objects.clone()) }
+    }
+    .None
+}
+
+priv fn token(key: str, offset: u64) -> str {
+    "$offset.${std.enc.hex_32(std.crypto.hmac_sha256(key, "page-$offset"))}"
+}
+
+priv fn row(object: Object, q: Inspect) -> std.json.Value {
+    let fields = std.json.object()
+    for path in q.paths {
+        let value = match path {
+            "Transform.position" | "transform.position" => ichor.rpc.success(object.position).data,
+            "physics.pose" => ichor.rpc.success(object.physics).data,
+            _ => std.json.Value.Null,
+        }
+        let field = std.json.object()
+        if value.is_null() {
+            field.push("state", .Str("unknown"))
+        } else {
+            field.push("state", .Str("value"))
+            if q.projection.contains("values") { field.push("value", value) }
+            if q.projection.contains("field_revisions") && path != "physics.pose" {
+                field.push("field_revision", std.json.Value.from_u64(object.position_revision))
+            }
+        }
+        fields.push(path, field.finish())
+    }
+    let item = std.json.object()
+    item.push("object_id", .Str(object.object_id.clone()))
+    item.push("fields", fields.finish())
+    item.finish()
+}
+
+priv fn inspect_at(state: State, access: ichor.rpc.Access, params: std.json.Value) -> ichor.rpc.Reply {
+    if access.cursor_key.is_empty() { return ichor.rpc.reject("capability.denied") }
+    let .Ok(q) = try std.json.decode<Inspect>(params.encode()) else { return invalid() }
+    if q.target != "world" || q.world_id != state.current.scope.world_id {
+        return ichor.rpc.reject("target.invalid")
+    }
+    if q.objects.is_empty() || q.paths.is_empty() || q.projection.is_empty() { return invalid() }
+    for part in q.projection {
+        if part != "values" && part != "field_revisions" { return invalid() }
+    }
+    if q.limit == 0 || q.limit > 128 || q.max_bytes == 0 || q.max_bytes > 1048576 {
+        return ichor.rpc.reject("read.limit_exceeded")
+    }
+    for list in [q.paths.clone(), q.objects.clone()] {
+        let sorted = list.clone()
+        sorted.sort()
+        for i in 0..sorted.len() {
+            if sorted[i].is_empty() || (i > 0 && sorted[i] == sorted[i - 1]) { return invalid() }
+        }
+    }
+    let cursor = std.mem.replace(mut q.cursor, .None)
+    let binding = std.json.encode<Vec<str>>(["world.inspect/1", access.writer.clone(), access.profile.clone(),
+        state.current.scope.catalog.clone(), state.current.scope.content_generation.clone(), std.json.encode(q)])
+    let key = std.enc.hex_32(std.crypto.hmac_sha256(access.cursor_key, binding))
+    let begin: u64 = 0
+    if cursor is .Some(s) {
+        let parts = s.split(".")
+        if parts.len() != 2 { return ichor.rpc.reject("read.cursor_invalid") }
+        begin = std.num.parse_u64(parts[0]) ?? return ichor.rpc.reject("read.cursor_invalid")
+        if begin == 0 || begin >= q.objects.len() || !std.crypto.ct_eq(token(key, begin), s) {
+            return ichor.rpc.reject("read.cursor_invalid")
+        }
+    }
+    let .Some(objects) = pinned(state, q.at) else { return ichor.rpc.reject("read.snapshot_expired") }
+    let page = Page {
+        world_id: q.world_id.clone(), revision: q.at.revision, observation: q.at.observation.clone(),
+        catalog: state.current.scope.catalog.clone(), content_generation: state.current.scope.content_generation.clone(),
+        projection: q.projection.clone(),
+    }
+    let end = std.num.min(begin + q.limit, q.objects.len())
+    for i in begin..end {
+        let item = for object in objects {
+            if object.object_id == q.objects[i] { break row(object, q) }
+        } else { return ichor.rpc.reject("identity.stale_handle") }
+        page.items.push(item)
+    }
+    while !page.items.is_empty() {
+        end = begin + page.items.len()
+        if end < q.objects.len() { page.next = .Some(token(key, end)) }
+        if std.json.encode(page).len() <= q.max_bytes { return ichor.rpc.success(page) }
+        let _ = page.items.pop() ?? return invalid()
+    }
+    ichor.rpc.reject("read.limit_exceeded")
+}
