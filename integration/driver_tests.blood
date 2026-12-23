@@ -4,9 +4,46 @@ namespace ichorchecks
 // process boundary. Never interpolate grants, params or raw output in errors.
 const SECOND: u64 = 1_000_000_000
 
-fn temporary() -> std.r#test.TempDir needs { std.sys.Fs } fails { std.sys.IoError } {
-    let base = if std.os.target() is .MacOs { "/private/tmp" } else { "/tmp" }
-    std.r#test.TempDir.new_in(base, "ichor")?
+linear struct Workspace {
+    root: str,
+    guard: std.sys.IoChild,
+}
+
+fn Workspace.path(dir: Workspace) -> str { dir.root.clone() }
+
+fn Workspace.join(dir: Workspace, name: str) -> str fails { std.sys.IoError } {
+    let path = std.path.join(dir.root, name)
+    if !std.path.is_under_in(std.path.host_flavor(), std.path.normalize(path), dir.root) {
+        fail std.sys.io(.Denied, "fixture")
+    }
+    path
+}
+
+fn Workspace.close(move dir: Workspace) needs { std.sys.Process, std.test.Asserts } {
+    let Workspace { guard, .. } = move dir
+    defer std.sys.IoChild.abort(move guard)
+    assert (try guard.write_all(b"done\n")).is_ok()
+    guard.close_stdin()
+    assert (guard.wait_within(15 * SECOND) ?? .None) is .Some(.Code { code: 0 })
+}
+
+fn temporary() -> Workspace needs { std.sys.Process, std.sys.Env, std.sys.Fs }
+    fails { std.sys.IoError } {
+    let cli = tool("ichor")
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args = ["integration/cleanup.sh", if cli.starts_with("/") { cli.clone() } else { std.path.join(std.sys.Fs.resolve(".")?, cli) }]
+    let guard = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    errdefer std.sys.IoChild.abort(move guard)
+    let line = std.bytes.Bytes.new()
+    while !std.bytes.ends_with(line, b"\n") {
+        if line.len() > 128 || guard.read_stdout_within(mut line, 10 * SECOND)? == 0 {
+            fail std.sys.io(.Invalid, "fixture guard")
+        }
+    }
+    let root = (line.to_str() ?? "").trim()
+    if !(root.starts_with("/tmp/ichor-check-") || root.starts_with("/private/tmp/ichor-check-")) ||
+        std.sys.Fs.resolve(root)? != root { fail std.sys.io(.Invalid, "fixture root") }
+    Workspace { root, guard: move guard }
 }
 
 fn tool(name: str) -> str needs { std.sys.Env } {
@@ -106,4 +143,42 @@ fn rpc(grant: str, method: str, params: std.json.Value, status: u8 = 0, error: s
         return field(doc, "error.data")
     }
     field(doc, "result")
+}
+
+// Match parsed JSON: object order is irrelevant and [1] may be sent as
+// [1.0]. Keep array order, booleans and integer identities exact.
+fn equivalent(left: std.json.Value, right: std.json.Value) -> bool {
+    if !left.is_object() && !left.is_array() && left == right { return true }
+    if left.is_number() && right.is_number() {
+        let .Some(a) = left.as_f64() else { return false }
+        let .Some(b) = right.as_f64() else { return false }
+        return a == b && a.abs() < 9007199254740992.0
+    }
+    if left.len() != right.len() { return false }
+    if left is .Object { keys, values } && right.is_object() {
+        let seen: Set<str> = Set.new()
+        for i in 0..keys.len() {
+            if seen.contains(keys[i]) { return false }
+            seen.insert(keys[i].clone())
+            let v = right.get(keys[i]) ?? return false
+            if !equivalent(values[i], v) { return false }
+        }
+        return true
+    }
+    if left.is_array() && right.is_array() {
+        for i in 0..left.len() {
+            if !equivalent(left.at(i) ?? return false, right.at(i) ?? return false) { return false }
+        }
+        return true
+    }
+    false
+}
+
+test "integration JSON comparisons reject missing fields, reordered lists and rounded IDs" {
+    assert equivalent(json(r#"{"x":1,"y":[2.0]}"#), json(r#"{"y":[2],"x":1.0}"#))
+    assert !equivalent(json(r#"{"x":null}"#), json(r#"{"y":null}"#))
+    assert !equivalent(json(r#"{"a":1,"a":1}"#), json(r#"{"a":1,"b":2}"#))
+    assert !equivalent(json("[1,2]"), json("[2,1]"))
+    assert !equivalent(json("true"), json("1"))
+    assert !equivalent(json("9007199254740992"), json("9007199254740993"))
 }
