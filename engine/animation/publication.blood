@@ -1,0 +1,149 @@
+namespace ichor.animation
+
+/// Each player owns an immutable asset and an independent playback cursor.
+/// The product is self-contained, so there is one revocable source hash.
+pub struct Runtime {
+    priv project_id: str
+    priv generation: str
+    priv product_hash: str
+    priv source_hash: str
+    priv graph: Graph
+    priv player: Player
+}
+
+pub fn bind(content: ichor.content.State, generation: str, asset_id: str) -> Runtime fails { Error } {
+    let bundle = ichor.content.published_bundle(content, generation, [asset_id.clone()]) catch {
+        ichor.content.Error { code, .. } => fail Error { code }
+    }
+    for item in bundle.products {
+        if item.asset_id != asset_id { continue }
+        if item.kind != "animation" { fail Error { code: "asset.kind" } }
+        let graph = ichor.content.read_animation(item) catch {
+            ichor.content.Error { code, .. } => fail Error { code }
+        }
+        let player = start(graph)
+        return Runtime {
+            project_id: content.project_id.clone(), generation: generation.clone(),
+            product_hash: item.product_hash.clone(), source_hash: item.recipe.source_hash.clone(),
+            graph, player
+        }
+    }
+    fail Error { code: "content.missing" }
+}
+
+priv fn check_rights(runtime: Runtime, content: ichor.content.State) fails { Error } {
+    if runtime.project_id != content.project_id { fail Error { code: "scope.invalid" } }
+    if ichor.content.revoked(content, runtime.source_hash) { fail Error { code: "asset.rights" } }
+    if runtime.generation != ichor.content.generation(content) {
+        // A newer publication must never retarget a live player. Check that
+        // its original generation is still available in this project.
+        let _ = ichor.content.published_references(content, runtime.generation) catch {
+            ichor.content.Error { code, .. } => fail Error { code }
+        }
+    }
+}
+
+/// Feed the returned frame to Exchange.author before a kinematic step, or
+/// consume the post-step physics pose using Exchange.consume for a dynamic body.
+pub fn Runtime.step(mut runtime: Runtime, content: ichor.content.State, tick: u64, blend: Option<f64>)
+    -> Frame fails { Error } {
+    check_rights(runtime, content)?
+    advance(mut runtime.player, runtime.graph, tick, blend ?? runtime.graph.blend)?
+}
+
+pub fn Runtime.present(runtime: Runtime, content: ichor.content.State, alpha: f64) -> Pose fails { Error } {
+    check_rights(runtime, content)?
+    ichor.animation.present(runtime.player, runtime.graph, alpha)?
+}
+
+pub fn Runtime.rewind(mut runtime: Runtime, tick: u64) fails { Error } {
+    ichor.animation.rewind(mut runtime.player, tick)?
+}
+
+/// Explicit adoption preserves the clock and committed effects. Resolve the
+/// replacement first so a failed adoption leaves the old instance untouched.
+pub fn Runtime.adopt(mut runtime: Runtime, content: ichor.content.State, generation: str) fails { Error } {
+    if runtime.project_id != content.project_id { fail Error { code: "scope.invalid" } }
+    let next = bind(content, generation, runtime.graph.source.id)?
+    next.player.tick = runtime.player.tick
+    next.player.committed = runtime.player.committed
+    runtime = move next
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Query {
+    pub project_id: str
+    pub expected_revision: u64
+    pub content_generation: str
+    pub asset_id: str
+    pub tick: u64
+    pub alpha: f64 = 1.0
+    pub blend: Option<f64> = .None
+}
+
+/// The pose interpolates the previous and current local keys. The phase,
+/// root delta and markers describe the fixed tick, independent of alpha.
+@derive(std.Json, Eq)
+pub struct Observation {
+    pub asset_id: str
+    pub content_generation: str
+    pub product_hash: str
+    pub version: u64
+    pub tick: u64
+    pub alpha: f64
+    pub blend: f64
+    pub clip_id: str
+    pub clip_version: u64
+    pub phase: u64
+    pub is_3d: bool
+    pub joints: Vec<Joint>
+    pub pose: Pose
+    pub root_motion: Vec3
+    pub events: Vec<Marker>
+    pub atlas: Atlas
+}
+
+pub fn observe(project: ichor.scene.State, content: ichor.content.State, query: Query) -> Observation fails { Error } {
+    if project.project_id != query.project_id || content.project_id != query.project_id {
+        fail Error { code: "scope.invalid" }
+    }
+    if project.revision != query.expected_revision { fail Error { code: "conflict.stale_revision" } }
+    if query.content_generation != project.content_generation ||
+        query.content_generation != ichor.content.generation(content) {
+        fail Error { code: "conflict.stale_generation" }
+    }
+    if !bounded_name(query.asset_id) || query.tick > 1000000000 { fail Error { code: "validation.failed" } }
+    if !weight_ok(query.alpha) { fail Error { code: "animation.invalid_alpha" } }
+    let runtime = bind(content, query.content_generation, query.asset_id)?
+    let graph = runtime.graph
+    let blend = query.blend ?? graph.blend
+    let tick = query.tick
+    let result = evaluate(graph, tick.saturating_sub(1), tick, blend)?
+    let pose = interpolated(graph, result.key, tick, query.alpha, .Some(blend))?
+    let clip = graph.source.clips[result.dominant]
+    let end = duration(clip)
+    let events: Vec<Marker> = []
+    markers_at(clip, tick, mut events)?
+    Observation {
+        asset_id: graph.source.id.clone(), content_generation: runtime.generation.clone(),
+        product_hash: runtime.product_hash.clone(), version: graph.source.version,
+        tick, alpha: query.alpha, blend, clip_id: clip.id.clone(), clip_version: clip.version,
+        phase: if clip.looping { tick % end } else { std.num.min(tick, end) },
+        is_3d: graph.is_3d(), joints: graph.source.rig.clone(), pose, root_motion: result.motion,
+        events, atlas: graph.atlas()
+    }
+}
+
+pub fn handle(project: ichor.scene.State, content: ichor.content.State, access: ichor.rpc.Access,
+    method: str, params: std.json.Value) -> ichor.rpc.Reply {
+    if method != "animation.sample" { return ichor.rpc.reject("method.unknown") }
+    if access.restricted || access.delegated || access.writer.is_empty() {
+        return ichor.rpc.reject("capability.denied")
+    }
+    let .Ok(query) = try std.json.decode<Query>(params.encode()) else { return ichor.rpc.reject("validation.failed") }
+    match (try observe(project, content, query)) {
+        .Ok(observation) => ichor.rpc.success(observation),
+        .Err(error) => ichor.rpc.reject(error.code),
+    }
+}
