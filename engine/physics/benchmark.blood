@@ -1,0 +1,199 @@
+namespace ichor.physics;
+
+@derive(Eq, std.Json)
+priv struct Tick {
+    pub tick: u64
+    pub elapsed_ns: u64
+    pub contacts: u64
+    pub sleeping: u64
+    pub queries: u64
+    pub hits: u64
+    pub max_penetration: f64
+    pub max_drift: f64
+    pub state_hash: str
+    pub event_hash: str
+    pub query_hash: str
+}
+
+@derive(Copy, Eq, std.Json)
+priv struct Timing { pub p50: u64, pub p95: u64, pub p99: u64, pub max: u64 }
+
+@derive(Eq, std.Json)
+priv struct Summary {
+    pub fixture_id: str
+    pub fixture_revision: u64
+    pub backend: str
+    pub profile: str
+    pub ticks: u64
+    pub observation_sequence: u64
+    pub contacts: u64
+    pub queries: u64
+    pub hits: u64
+    pub max_penetration: f64
+    pub max_drift: f64
+    pub timing_ns: Timing
+    pub quality: str
+    pub performance: str = "incomplete"
+    pub status: str
+    pub portable_fixture: str
+    pub portability: str = "incomplete"
+}
+
+priv struct RunResult { pub summary: Summary, pub ticks: Vec<Tick> }
+
+priv fn digest(data: [u8]) -> str {
+    "sha256:${std.enc.hex_32(std.crypto.sha256(data))}"
+}
+
+priv fn vector_bytes(mut bytes: std.bytes.Bytes, p: Vector) {
+    bytes.push_u64_le(p.x.to_bits())
+    bytes.push_u64_le(p.y.to_bits())
+    bytes.push_u64_le(p.z.to_bits())
+}
+
+/// The immutable scene digest covers the shape, mass, filter and joint
+/// definitions. The frame digest tracks mutable state in handle order.
+priv fn frame_hash(w: World) -> str {
+    let bytes = std.bytes.Bytes.with_capacity(w.rows.len() * 82)
+    for row in w.rows {
+        bytes.push_u64_le(row.serial)
+        vector_bytes(mut bytes, row.body.position)
+        vector_bytes(mut bytes, row.body.velocity)
+        bytes.push_u64_le(row.body.angle.to_bits())
+        bytes.push_u64_le(row.body.angular_velocity.to_bits())
+        bytes.push_u64_le(row.quiet)
+        bytes.push_byte(if row.sleeping { 1 } else { 0 })
+        bytes.push_byte(match row.body.motion { .Static => 0, .Dynamic => 1, .Kinematic => 2 })
+    }
+    digest(bytes.view_of())
+}
+
+/// One adapter-independent program for the declared 2D and 3D profiles.
+/// This proves the exercised adapter boundary. It is not a comparison.
+priv fn portable<A: Adapter>(config: Profile, adapter: A) fails { Error } {
+    let world = World.with_adapter(9, config, 0, adapter)?
+    let near = world.spawn(Body { motion: .Static, position: v(2.0, 0.0, 0.0), shape: .Ball(0.5), layer: 1 })?
+    let far = world.spawn(Body { motion: .Static, position: v(6.0, 0.0, 0.0), shape: .Ball(0.5), layer: 2 })?
+    let segment = v(8.0, 0.0, 0.0)
+    let first = world.ray(zero(), segment, 2)?
+    let second = world.ray(zero(), segment, 3)?
+    let .Some(a) = first else { fail issue(world, "fixture.failed", "filter") }
+    let .Some(b) = second else { fail issue(world, "fixture.failed", "closest") }
+    if a.handle != far || b.handle != near || a.tick != 0 || b.tick != 0 {
+        fail issue(world, "fixture.failed", "query handles")
+    }
+    let body = Body { position: v(2.0, 0.0, 0.0), motion: .Kinematic, shape: .Ball(0.25), layer: 4, mask: 1 }
+    let h = world.spawn(body)?
+    let kinds: Vec<Kind> = [.Begin, .Stay, .End]
+    for kind in kinds {
+        if kind is .End { world.step_with([.Author(h, zero())], adapter)? }
+        else { world.step_with([], adapter)? }
+        let events = world.events()
+        let expected = Event { a: near, b: h, kind, sensor: false, tick: world.tick() }
+        if events.len() != 1 || events[0] != expected {
+            fail issue(world, "fixture.failed", "contact visibility")
+        }
+    }
+    world.destroy(h)?
+    let new = world.spawn(body)?
+    if new == h || (try world.pose(h)).is_ok() { fail issue(world, "fixture.failed", "stale handle") }
+}
+
+priv fn query_work(w: World, seed: u64) -> (u64, str) fails { Error } {
+    let bytes = std.bytes.Bytes.new()
+    for i in 0..100 {
+        let index = (seed + i * 97) % 10000
+        let start = tile(index, 1.0)
+        let delta = v(0.0, -2.0, 0.0)
+        let .Some(ray) = w.ray(start, delta, 1)? else { fail issue(w, "fixture.failed", "ray") }
+        let .Some(cast) = w.cast(.Ball(0.05), start, delta, 1)? else { fail issue(w, "fixture.failed", "cast") }
+        let inside = w.overlap(.Ball(0.1), tile(index, -0.2), 1)?
+        if ray.handle.serial != index + 1 || cast.handle != ray.handle || inside.handles != [ray.handle] ||
+            (ray.fraction - 0.5).abs() > w.config.tolerance || (cast.fraction - 0.475).abs() > w.config.tolerance {
+            fail issue(w, "fixture.failed", "query oracle")
+        }
+        bytes.push_u64_le(ray.handle.serial)
+        bytes.push_u64_le(ray.fraction.to_bits())
+        bytes.push_u64_le(cast.handle.serial)
+        bytes.push_u64_le(cast.fraction.to_bits())
+        bytes.push_u64_le(inside.handles[0].serial)
+    }
+    (300, digest(bytes.view_of()))
+}
+
+priv fn drift(w: World) -> f64 fails { Error } {
+    let value: f64 = 0.0
+    for joint in w.joints {
+        let a = w.pose(joint.a)?
+        let b = w.pose(joint.b)?
+        value = value.max((a.position.sub(b.position).length() - joint.length).abs())
+    }
+    for hinge in w.hinges {
+        let anchor = hinge.anchor_a
+        if hinge.a is .Some(parent) {
+            let a = w.pose(parent)?
+            anchor = a.position.add(rotate(hinge.anchor_a, a.angle))
+        }
+        let b = w.pose(hinge.b)?
+        value = value.max(anchor.sub(b.position.add(rotate(hinge.anchor_b, b.angle))).length())
+    }
+    value
+}
+
+priv fn record_tick(mut w: World, m: Manifest) -> Tick needs { std.sys.Clock } fails { Error } {
+    let start = std.sys.Clock.now()
+    advance(mut w, m)?
+    let queries: (u64, str) = if m.fixture_id == "queries-churn-v1" { query_work(w, m.seed)? } else { (0, "") }
+    let elapsed = std.sys.Clock.now() - start
+    let depth: f64 = 0.0
+    for pair in w.pairs {
+        let .Some(a) = serial_at(w.rows, pair.a) else { fail issue(w, "fixture.failed", "contact") }
+        let .Some(b) = serial_at(w.rows, pair.b) else { fail issue(w, "fixture.failed", "contact") }
+        depth = depth.max(-closest(w.rows[a].body, w.rows[b].body, w.config.dimension).distance)
+    }
+    let sleeping: u64 = 0
+    for row in w.rows { if row.sleeping { sleeping += 1 } }
+    Tick {
+        tick: w.tick(), elapsed_ns: elapsed, contacts: w.pairs.len(), sleeping
+        queries: queries.0, hits: queries.0, max_penetration: depth, max_drift: drift(w)?
+        state_hash: frame_hash(w), event_hash: digest(std.json.encode(w.published)), query_hash: queries.1
+    }
+}
+
+priv fn execute(mut w: World, m: Manifest) -> RunResult needs { std.sys.Clock } fails { Error } {
+    portable(m.profile, Reference {})?
+    let ticks: Vec<Tick> = []
+    let times: Vec<u64> = []
+    let contacts: u64 = 0
+    let hits: u64 = 0
+    let queries: u64 = 0
+    let penetration: f64 = 0.0
+    let drift: f64 = 0.0
+    for _ in 0..m.ticks {
+        let tick = record_tick(mut w, m)?
+        times.push(tick.elapsed_ns)
+        contacts = std.num.max(contacts, tick.contacts)
+        hits += tick.hits
+        queries += tick.queries
+        penetration = penetration.max(tick.max_penetration)
+        drift = drift.max(tick.max_drift)
+        ticks.push(tick)
+    }
+    times.sort()
+    let n = times.len()
+    let quality = if m.max_penetration is .Some(limit) {
+        if penetration > limit { "failed" } else { "within-bound" }
+    } else { "observed" }
+    let summary = Summary {
+        fixture_id: m.fixture_id.clone(), fixture_revision: m.fixture_revision
+        backend: w.backend.id.clone(), profile: w.config.id.clone(), ticks: n, observation_sequence: w.tick()
+        contacts, queries, hits, max_penetration: penetration, max_drift: drift
+        timing_ns: Timing {
+            p50: times[(50 * n + 99) / 100 - 1], p95: times[(95 * n + 99) / 100 - 1]
+            p99: times[(99 * n + 99) / 100 - 1], max: times[n - 1]
+        }
+        quality: quality.clone(), status: if quality == "failed" { "failed" } else { "incomplete" }
+        portable_fixture: "passed"
+    }
+    RunResult { summary, ticks }
+}

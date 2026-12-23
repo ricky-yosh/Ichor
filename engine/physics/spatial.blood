@@ -1,0 +1,138 @@
+namespace ichor.physics;
+
+@derive(Copy, Eq)
+priv struct Bounds { pub lo: Vector, pub hi: Vector }
+
+priv fn surrounding(a: Bounds, b: Bounds) -> Bounds {
+    Bounds {
+        lo: v(a.lo.x.min(b.lo.x), a.lo.y.min(b.lo.y), a.lo.z.min(b.lo.z))
+        hi: v(a.hi.x.max(b.hi.x), a.hi.y.max(b.hi.y), a.hi.z.max(b.hi.z))
+    }
+}
+
+priv fn envelope(position: Vector, extent: Vector) -> Bounds {
+    Bounds { lo: position.sub(extent), hi: position.add(extent) }
+}
+
+priv fn bounds(body: Body, d: Dimension) -> Bounds {
+    let area = envelope(body.position, oriented_extent(body.shape, body.angle, d))
+    for p in body.parts {
+        area = surrounding(area, envelope(body.position.add(rotate(p.offset, body.angle)), oriented_extent(p.shape, body.angle, d)))
+    }
+    area
+}
+
+priv fn overlaps(a: Bounds, b: Bounds) -> bool {
+    a.lo.x <= b.hi.x && a.hi.x >= b.lo.x && a.lo.y <= b.hi.y && a.hi.y >= b.lo.y &&
+        a.lo.z <= b.hi.z && a.hi.z >= b.lo.z
+}
+
+/// The grid only rejects separated bounds. Narrow phase remains authoritative.
+/// Use XY in 2D and XZ in 3D so a large floor stays cheap to query vertically.
+@derive(Eq)
+priv struct Grid {
+    pub dimension: Dimension
+    pub side: u64
+    pub offset: Vector
+    pub width: Vector
+    pub bounds: Vec<Bounds>
+    pub cells: Vec<Vec<u64>>
+}
+
+priv fn bin(value: f64, base: f64, width: f64, side: u64) -> u64 {
+    ((value - base) / width).max(0.0).min((side - 1).to_f64()).floor().to_u64()
+}
+
+priv fn cell(grid: Grid, p: Vector) -> (u64, u64) {
+    let x = bin(p.x, grid.offset.x, grid.width.x, grid.side)
+    let y = if grid.dimension is .D2 { bin(p.y, grid.offset.y, grid.width.y, grid.side) }
+        else { bin(p.z, grid.offset.z, grid.width.z, grid.side) }
+    (x, y)
+}
+
+priv fn index_rows(rows: Vec<Particle>, d: Dimension) -> Grid {
+    let side = rows.len().to_f64().sqrt().ceil().max(1.0).min(128.0).to_u64()
+    let areas: Vec<Bounds> = []
+    let span = Bounds { lo: zero(), hi: zero() }
+    for row in rows {
+        let area = bounds(row.body, d)
+        span = if areas.is_empty() { area } else { surrounding(span, area) }
+        areas.push(area)
+    }
+    let size = span.hi.sub(span.lo).scale(1.0 / side.to_f64())
+    let grid = Grid {
+        dimension: d, side, offset: span.lo
+        width: v(size.x.max(0.01), size.y.max(0.01), size.z.max(0.01))
+        bounds: areas, cells: []
+    }
+    for _ in 0..(side * side) { grid.cells.push([]) }
+    for i in 0..rows.len() {
+        let lo = cell(grid, grid.bounds[i].lo)
+        let hi = cell(grid, grid.bounds[i].hi)
+        for y in lo.1..=hi.1 {
+            for x in lo.0..=hi.0 { grid.cells[y * side + x].push(i) }
+        }
+    }
+    grid
+}
+
+priv fn nearby(grid: Grid, area: Bounds) -> Vec<u64> {
+    let lo = cell(grid, area.lo)
+    let hi = cell(grid, area.hi)
+    let ids: Vec<u64> = []
+    for y in lo.1..=hi.1 {
+        for x in lo.0..=hi.0 {
+            for i in grid.cells[y * grid.side + x] {
+                if overlaps(grid.bounds[i], area) { ids.push(i) }
+            }
+        }
+    }
+    ids.sort()
+    let unique: Vec<u64> = []
+    for i in ids {
+        if unique.is_empty() || unique[unique.len() - 1] != i { unique.push(i) }
+    }
+    unique
+}
+
+priv fn candidates(rows: Vec<Particle>, grid: Grid, padding: f64, solver: bool) -> Vec<(u64, u64)> {
+    let list: Vec<(u64, u64)> = []
+    let pad = v(padding, padding, padding)
+    for i in 0..rows.len() {
+        let a = rows[i].body
+        if a.mask == 0 || (solver && a.sensor) { continue }
+        let b = grid.bounds[i]
+        let area = Bounds { lo: b.lo.sub(pad), hi: b.hi.add(pad) }
+        for j in nearby(grid, area) {
+            if i >= j || !interact(a, rows[j].body) { continue }
+            if solver && (rows[j].body.sensor || (!(a.motion is .Dynamic) && !(rows[j].body.motion is .Dynamic))) {
+                continue
+            }
+            list.push((i, j))
+        }
+    }
+    list
+}
+
+priv fn empty_grid() -> Grid {
+    Grid { dimension: .D2, side: 0, offset: zero(), width: zero(), bounds: [], cells: [] }
+}
+
+priv fn query_indices(rows: Vec<Particle>, grid: Grid, area: Bounds) -> Vec<u64> {
+    if grid.side > 0 { return nearby(grid, area) }
+    let indices: Vec<u64> = []
+    for i in 0..rows.len() { indices.push(i) }
+    indices
+}
+
+priv fn escaped(rows: Vec<Particle>, grid: Grid, margin: f64) -> bool {
+    for i in 0..rows.len() {
+        if !(rows[i].body.motion is .Dynamic) || rows[i].body.mask == 0 { continue }
+        let prior = grid.bounds[i]
+        let now = bounds(rows[i].body, grid.dimension)
+        if now.lo.x < prior.lo.x - margin || now.hi.x > prior.hi.x + margin ||
+            now.lo.y < prior.lo.y - margin || now.hi.y > prior.hi.y + margin ||
+            now.lo.z < prior.lo.z - margin || now.hi.z > prior.hi.z + margin { return true }
+    }
+    false
+}

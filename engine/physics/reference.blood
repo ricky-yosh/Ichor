@@ -7,19 +7,21 @@ impl Adapter for Reference {
     fn descriptor(adapter: Self) -> ichor.schedule.Backend {
         ichor.schedule.Backend {
             id: "ichor.reference"
-            version: "1"
+            version: "2"
             build: "blood-0.0.19"
             dimensions: [2, 3]
-            features: ["body", "ball", "box", "compound", "contacts", "sensor", "ray", "overlap", "cast", "distance", "sleep", "static-ccd"]
+            features: ["body", "ball", "box", "capsule", "angular-z", "hinge-z", "compound", "contacts", "sensor", "ray", "overlap", "cast", "distance", "sleep", "static-ccd"]
         }
     }
 
-    fn solve(adapter: Self, config: Profile, mut rows: Vec<Particle>, joints: Vec<Joint>) fails { Error } {
+    fn solve(adapter: Self, config: Profile, mut rows: Vec<Particle>, joints: Vec<Joint>, hinges: Vec<Hinge>) fails { Error } {
         let dt = 1.0 / config.hz.to_f64()
         for i in 0..rows.len() {
             if !(rows[i].body.motion is .Dynamic) || rows[i].sleeping { continue }
             let velocity = rows[i].body.velocity.add(config.gravity.scale(dt))
             rows[i].body.velocity = velocity
+            let change = rows[i].body.angular_velocity * dt
+            rows[i].body.angle += change
             if rows[i].body.continuous && !rows[i].body.sensor {
                 advance_continuous(mut rows, i, dt, config.dimension)
             } else {
@@ -27,26 +29,31 @@ impl Adapter for Reference {
                 rows[i].body.position = position
             }
         }
+        let grid = index_rows(rows, config.dimension)
+        let margin = 0.05 + config.tolerance
+        let active = candidates(rows, grid, margin, true)
         for _ in 0..8 {
             for joint in joints { constrain(mut rows, joint, dt) }
-            for i in 0..rows.len() {
-                for j in (i + 1)..rows.len() {
-                    let a = rows[i].body
-                    let b = rows[j].body
-                    if a.sensor || b.sensor || !interact(a, b) { continue }
-                    if !(a.motion is .Dynamic) && !(b.motion is .Dynamic) { continue }
-                    let contact = closest(a, b, config.dimension)
-                    if contact.distance <= config.tolerance { resolve(mut rows, i, j, contact) }
-                }
+            for hinge in hinges { solve_hinge(mut rows, hinge) }
+            // Joint projection or a deep overlap can move a collider into
+            // a pair outside the original search envelope.
+            if escaped(rows, grid, 0.025) {
+                grid = index_rows(rows, config.dimension)
+                active = candidates(rows, grid, margin, true)
+            }
+            for pair in active {
+                let contact = closest(rows[pair.0].body, rows[pair.1].body, config.dimension)
+                if contact.distance <= config.tolerance { resolve(mut rows, pair.0, pair.1, contact) }
             }
         }
         for row in mut rows {
             if !(row.body.motion is .Dynamic) || !row.body.allow_sleep || row.sleeping { continue }
-            if row.body.velocity.length() < 0.00001 {
+            if row.body.velocity.length() < 0.00001 && row.body.angular_velocity.abs() < 0.00001 {
                 if row.quiet < config.hz { row.quiet += 1 }
                 if row.quiet >= config.hz {
                     row.sleeping = true
                     row.body.velocity = zero()
+                    row.body.angular_velocity = 0.0
                 }
             } else { row.quiet = 0 }
         }
@@ -74,21 +81,30 @@ priv fn resolve(mut rows: Vec<Particle>, i: u64, j: u64, contact: Gap) {
     let mb = inverse(b)
     let n = contact.normal
     let correction = n.scale((-contact.distance).max(0.0) / (ma + mb))
-    let relative = a.velocity.sub(b.velocity)
+    let ia = inverse_inertia(a)
+    let ib = inverse_inertia(b)
+    let arm_a = if ia == 0.0 { zero() } else { tangent(support(a, n.scale(-1.0))) }
+    let arm_b = if ib == 0.0 { zero() } else { tangent(support(b, n)) }
+    let relative = a.velocity.add(arm_a.scale(a.angular_velocity)).sub(b.velocity.add(arm_b.scale(b.angular_velocity)))
     let approach = relative.dot(n)
     let impulse = zero()
     if approach < 0.0 {
-        let magnitude = -(1.0 + a.restitution.max(b.restitution)) * approach / (ma + mb)
+        let resistance = ma + mb + ia * arm_a.dot(n) * arm_a.dot(n) + ib * arm_b.dot(n) * arm_b.dot(n)
+        let magnitude = -(1.0 + a.restitution.max(b.restitution)) * approach / resistance
         impulse = n.scale(magnitude)
         let tangent = relative.sub(n.scale(approach))
         let speed = tangent.length()
         if speed > 0.0 {
             let friction = magnitude * (a.friction * b.friction).sqrt()
-            impulse = impulse.sub(tangent.scale((friction / speed).min(1.0 / (ma + mb))))
+            let axis = tangent.scale(1.0 / speed)
+            let drag = ma + mb + ia * arm_a.dot(axis) * arm_a.dot(axis) + ib * arm_b.dot(axis) * arm_b.dot(axis)
+            impulse = impulse.sub(axis.scale(friction.min(speed / drag)))
         }
     }
     adjust(mut rows[i], correction.scale(ma), impulse.scale(ma))
     adjust(mut rows[j], correction.scale(-mb), impulse.scale(-mb))
+    rows[i].body.angular_velocity += ia * arm_a.dot(impulse)
+    rows[j].body.angular_velocity -= ib * arm_b.dot(impulse)
 }
 
 priv fn constrain(mut rows: Vec<Particle>, joint: Joint, dt: f64) {
@@ -124,7 +140,7 @@ priv fn advance_continuous(mut rows: Vec<Particle>, i: u64, dt: f64, d: Dimensio
         for j in 0..=body.parts.len() {
             let p = part(body, j)
             let origin = body.position.add(p.offset)
-            let hit = first_hit(rows, p.shape, origin, delta, d, body.mask, .Some(i), true)
+            let hit = first_hit(rows, empty_grid(), p.shape, origin, delta, d, body.mask, .Some(i), true)
             if hit is .Some(result) && result.1.fraction < limit {
                 nearest = .Some(result)
                 limit = result.1.fraction

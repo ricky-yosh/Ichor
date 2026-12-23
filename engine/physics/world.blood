@@ -12,7 +12,9 @@ pub struct World {
     priv backend: ichor.schedule.Backend
     priv fallback: Vec<str>
     priv rows: Vec<Particle> = []
+    priv spatial: Grid = empty_grid()
     priv joints: Vec<Joint> = []
+    priv hinges: Vec<Hinge> = []
     priv pairs: Vec<Pair> = []
     priv published: Vec<Event> = []
 }
@@ -22,6 +24,7 @@ pub struct Particle {
     pub serial: u64
     pub body: Body
     pub previous: Vector
+    pub previous_angle: f64 = 0.0
     pub reset: Reset
     pub quiet: u64 = 0
     pub sleeping: bool = false
@@ -47,7 +50,7 @@ pub struct Pair { pub a: u64, pub b: u64, pub sensor: bool }
 /// and sleep state may change. The engine retains handle and event ownership.
 pub trait Adapter {
     fn descriptor(adapter: Self) -> ichor.schedule.Backend
-    fn solve(adapter: Self, config: Profile, mut rows: Vec<Particle>, joints: Vec<Joint>) fails { Error }
+    fn solve(adapter: Self, config: Profile, mut rows: Vec<Particle>, joints: Vec<Joint>, hinges: Vec<Hinge>) fails { Error }
 }
 
 priv fn problem(config: Profile, backend: ichor.schedule.Backend, code: str, requirement: str) -> Error {
@@ -99,6 +102,7 @@ pub fn World.settings(w: World) -> Profile { w.config.clone() }
 priv fn valid_shape(shape: Shape, dimension: Dimension) -> bool {
     match shape {
         .Ball(r) => r.is_finite() && r > 0.0
+        .Capsule(h, r) => h.is_finite() && h > 0.0 && r.is_finite() && r > 0.0
         .Box(h) => valid(h, dimension) && h.x > 0.0 && h.y > 0.0 && (dimension is .D2 || h.z > 0.0)
     }
 }
@@ -109,6 +113,11 @@ priv fn validate_body(w: World, body: Body) fails { Error } {
     let d = w.config.dimension
     if !valid(body.position, d) || !valid(body.velocity, d) { fail issue(w, "body.invalid", "pose") }
     if body.motion is .Static && body.velocity != zero() { fail issue(w, "body.invalid", "static velocity") }
+    if !body.angle.is_finite() || !body.angular_velocity.is_finite() || !body.inertia.is_finite() ||
+        body.inertia < 0.0 || (body.inertia > 0.0 && !(1.0 / body.inertia).is_finite()) ||
+        (body.angular_velocity != 0.0 && (body.inertia == 0.0 || !(body.motion is .Dynamic))) {
+        fail issue(w, "body.invalid", "angular motion")
+    }
     if !valid_shape(body.shape, d) { fail issue(w, "body.invalid", "shape") }
     for part in body.parts {
         if !valid_shape(part.shape, d) || !valid(part.offset, d) || !valid(body.position.add(part.offset), d) {
@@ -155,15 +164,18 @@ pub fn World.spawn(mut w: World, body: Body) -> Handle fails { Error } {
     if w.next_serial == std.u64.MAX { fail issue(w, "handle.exhausted", "serial") }
     let h = key(w, w.next_serial)
     w.next_serial += 1
-    w.rows.push(Particle { serial: h.serial, body: body.clone(), previous: body.position, reset: .Spawn })
+    if w.spatial.side != 0 { w.spatial = empty_grid() }
+    w.rows.push(Particle { serial: h.serial, body: body.clone(), previous: body.position, previous_angle: body.angle, reset: .Spawn })
     h
 }
 
 pub fn World.destroy(mut w: World, h: Handle) fails { Error } {
     let index = locate(w, h)?
-    wake_neighbors(mut w.rows, w.pairs, w.joints, h)
+    wake_neighbors(mut w.rows, w.pairs, w.joints, w.hinges, h)
+    if w.spatial.side != 0 { w.spatial = empty_grid() }
     let _ = w.rows.remove(index) catch { NotFound => fail issue(w, "handle.stale", "serial") }
     w.joints.retain { joint => joint.a != h && joint.b != h }
+    w.hinges.retain { joint => joint.a != .Some(h) && joint.b != h }
 }
 
 pub fn World.connect(mut w: World, joint: Joint) fails { Error } {
@@ -185,7 +197,7 @@ pub fn World.connect(mut w: World, joint: Joint) fails { Error } {
 pub fn World.pose(w: World, h: Handle) -> Pose fails { Error } {
     let i = locate(w, h)?
     let body = w.rows[i].body
-    Pose { position: body.position, velocity: body.velocity, motion: body.motion, sleeping: w.rows[i].sleeping, tick: w.clock }
+    Pose { position: body.position, velocity: body.velocity, motion: body.motion, sleeping: w.rows[i].sleeping, angle: body.angle, angular_velocity: body.angular_velocity, tick: w.clock }
 }
 
 pub fn World.sample(w: World, h: Handle, alpha: f64, paused: bool) -> Sample fails { Error } {
@@ -197,6 +209,7 @@ pub fn World.sample(w: World, h: Handle, alpha: f64, paused: bool) -> Sample fai
         else { row.previous.scale(1.0 - alpha).add(row.body.position.scale(alpha)) }
     Sample {
         position
+        angle: if hold { row.body.angle } else { row.previous_angle * (1.0 - alpha) + row.body.angle * alpha }
         from_tick: if hold { w.clock } else { w.clock - 1 }
         to_tick: w.clock
         alpha: if hold { 1.0 } else { alpha }
@@ -212,7 +225,7 @@ priv fn wake(mut rows: Vec<Particle>, serial: u64) {
 }
 
 // An edited or removed support can no longer provide its old reaction.
-priv fn wake_neighbors(mut rows: Vec<Particle>, pairs: Vec<Pair>, joints: Vec<Joint>, h: Handle) {
+priv fn wake_neighbors(mut rows: Vec<Particle>, pairs: Vec<Pair>, joints: Vec<Joint>, hinges: Vec<Hinge>, h: Handle) {
     for pair in pairs {
         if pair.sensor { continue }
         if pair.a == h.serial { wake(mut rows, pair.b) }
@@ -221,5 +234,9 @@ priv fn wake_neighbors(mut rows: Vec<Particle>, pairs: Vec<Pair>, joints: Vec<Jo
     for joint in joints {
         if joint.a == h { wake(mut rows, joint.b.serial) }
         if joint.b == h { wake(mut rows, joint.a.serial) }
+    }
+    for hinge in hinges {
+        if hinge.a == .Some(h) { wake(mut rows, hinge.b.serial) }
+        if hinge.b == h && hinge.a is .Some(parent) { wake(mut rows, parent.serial) }
     }
 }
