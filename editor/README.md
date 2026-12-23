@@ -84,7 +84,10 @@ the editor leaves the service running. The welcome prompt copies text only.
   events**. Select an emitter and sequence, enter an instruction and
   recipient, and review the task. Select a different event and choose
   **Correct target** to keep the instruction and replace only the binding.
-  The typed path uses native text fields and requests no microphone access.
+  Typing needs no microphone access. **Dictate on this Mac** starts an
+  optional on-device take. Stop, review and choose whether to add the
+  transcript to the instruction. Escape discards it. See the
+  [dictation setup and manual checks](../tools/speech/README.md).
 - Choose **Resume following** for temporary edit cues. **Pause following**
   suppresses automatic cues while the project and Activity keep updating.
 - Pin views to restore them. **Zoom Panel** or Command-Shift-Option-Z
