@@ -1,0 +1,183 @@
+namespace ichoreditor
+
+// Never replace the trial observation with a render reply. Both images
+// must belong to that same observed step before either can be displayed.
+@derive(Eq)
+struct TrialPin {
+    scope: PreviewScope,
+    window: u64,
+    trial_id: str,
+    digest: str,
+    tick: u64,
+    view: ichor.render.View,
+}
+
+struct TrialInput { method: str, input: str }
+struct TrialRead { id: u64, pin: TrialPin, side: str }
+struct TrialPixels { pin: TrialPin, sides: Vec<Vec<u8>> = [], failed: bool = false }
+struct TrialView { pin: TrialPin, surface: u64, images: Vec<ui.ImageId> = [] }
+
+struct TrialImages {
+    request: Option<TrialRead> = .None,
+    after_read: Option<TrialInput> = .None,
+    frames: Map<u64, TrialPixels> = Map.new(),
+    views: Map<u64, TrialView> = Map.new(),
+}
+
+// Fit both players and the proposed move in one camera. A change in
+// position should be visible without panning each side independently.
+priv fn trial_camera(a: TrialWorld, b: TrialWorld, d: Draft) -> ichor.render.View {
+    let left = std.num.min(-2.0, std.num.min(a.player.to_f64(), b.player.to_f64()))
+    let right = std.num.max(2.0, std.num.max(a.player.to_f64(), b.player.to_f64()))
+    let top = std.num.min(0.0, std.num.min(a.player_y.to_f64(), b.player_y.to_f64()))
+    let bottom = std.num.max(0.0, std.num.max(a.player_y.to_f64(), b.player_y.to_f64()))
+    if d.axis == "Position" {
+        for value in [d.old.clone(), d.value.clone()] {
+            let .Ok(xyz) = try std.json.decode<Vec<f64>>(value) else { continue }
+            if xyz.len() != 3 { continue }
+            left = std.num.min(left, xyz[0])
+            right = std.num.max(right, xyz[0])
+            top = std.num.min(top, xyz[1])
+            bottom = std.num.max(bottom, xyz[1])
+        }
+    }
+    let fit = std.num.min(PREVIEW_W.to_f64() / (right - left + 2.0), PREVIEW_H.to_f64() / (bottom - top + 2.0))
+    ichor.render.View {
+        width: PREVIEW_W, height: PREVIEW_H, x: (left + right) * 0.5, y: (top + bottom) * 0.5,
+        zoom: std.num.max(0.0625, std.num.min(30.0, fit)),
+    }
+}
+
+fn Editor.trial_pin(e: Editor, panel: u64) -> Option<TrialPin> {
+    if !e.client.allowed("preview.get") || e.closing { return .None }
+    let scope = e.preview_scope(panel)?
+    let pos = e.layout.locate(panel)?
+    let root = e.layout.roots[pos.root]
+    let tabs = root.groups[pos.group]
+    if tabs.active != panel || !e.visible(root, tabs) || tabs.panels[pos.tab].kind != "Inspector" ||
+        scope.project != e.client.target.project || scope.scene != e.client.target.scene { return .None }
+    let draft = e.client.drafts.get_view(panel)?
+    let data = e.client.results.get_view(panel)?
+    let .Some(p) = e.client.projection else { return .None }
+    if p.snapshot.catalog != draft.catalog || p.snapshot.objects[p.snapshot.index(draft.object_id)?].generation != draft.generation {
+        return .None
+    }
+    let digest = text_at(data, "digest")
+    if draft.trial_id.is_empty() || draft.trial_id != text_at(data, "trial_id") || digest.is_empty() ||
+        draft.content != scope.content || draft.revision != scope.revision || draft.catalog != text_at(data, "catalog") ||
+        text_at(data, "content_generation") != scope.content || !text_at(data, "outcome").is_empty() ||
+        (data.get("base_revision") ?? .Null).as_u64() != .Some(scope.revision) { return .None }
+    let base = trial_world(data, "base")?
+    let candidate = trial_world(data, "candidate")?
+    if base.tick != candidate.tick { return .None }
+    .Some(TrialPin {
+        scope, window: root.id, trial_id: draft.trial_id.clone(), digest, tick: base.tick,
+        view: trial_camera(base, candidate, draft),
+    })
+}
+
+priv fn TrialRead.pixels(r: TrialRead, data: std.json.Value) -> Option<Vec<u8>> {
+    let pin = r.pin
+    if text_at(data, "trial_id") != pin.trial_id || text_at(data, "digest") != pin.digest ||
+        text_at(data, "side") != r.side || (data.get("tick") ?? .Null).as_u64() != .Some(pin.tick) ||
+        text_at(data, "project_id") != pin.scope.project || text_at(data, "scene_id") != pin.scope.scene ||
+        text_at(data, "content_generation") != pin.scope.content ||
+        (data.get("base_revision") ?? .Null).as_u64() != .Some(pin.scope.revision) ||
+        (data.get("width") ?? .Null).as_u64() != .Some(PREVIEW_W) ||
+        (data.get("height") ?? .Null).as_u64() != .Some(PREVIEW_H) { return .None }
+    let bytes = std.enc.base64_decode_vec(text_at(data, "ppm_base64"), .Standard) ?? return .None
+    if text_at(data, "sha256") != std.enc.hex_32(std.crypto.sha256(bytes)) { return .None }
+    ppm_pixels(bytes, PREVIEW_W, PREVIEW_H)
+}
+
+// Keep the one-request transport serialized. A player can request a
+// step or discard while one side is loading. Never queue acceptance.
+fn Editor.trial_reply(mut e: Editor, answer: Answer) -> bool {
+    if e.client.pending is .Some(p) && p.work.id == answer.id && p.work.method == "preview.render" &&
+        e.trials.request is .Some(r) && r.id == answer.id {
+        let panel = r.pin.scope.panel
+        let success = answer.reply.code.is_empty()
+        let current = e.client.allowed("preview.render") && e.trial_pin(panel) == .Some(r.pin.clone())
+        if current &&
+            e.trials.frames.remove(panel) is .Some(pair) && pair.pin == r.pin {
+            if success && r.pixels(answer.reply.data) is .Some(pixels) {
+                pair.sides.push(move pixels)
+            } else {
+                pair.sides.clear()
+                pair.failed = true
+            }
+            e.trials.frames.insert(panel, move pair)
+        }
+        e.trials.request = .None
+        // Route transport failures and access loss through Session.answer.
+        let queued = std.mem.replace(mut e.trials.after_read, .None)
+        if success {
+            e.client.pending = .None
+            if current && queued is .Some(input) { e.trial_action(panel, input.method, input.input) }
+        }
+        return success
+    }
+    false
+}
+
+fn Editor.request_trials(mut e: Editor) {
+    let authorized = e.client.allowed("preview.render")
+    if e.trials.request is .Some(r) && !(e.client.pending is .Some(p) && p.work.id == r.id) {
+        e.trials.request = .None
+        e.trials.after_read = .None
+    }
+    for panel in e.trials.frames.keys_view().to_vec() {
+        if authorized && e.trials.frames.get_view(panel) is .Some(pair) &&
+            e.trial_pin(panel) == .Some(pair.pin.clone()) { continue }
+        let _ = e.trials.frames.remove(panel)
+    }
+    if !authorized || e.client.pending.is_some() || e.client.review.is_some() ||
+        e.client.unresolved.is_some() || e.trials.request.is_some() { return }
+    for panel in e.client.drafts.keys_view().to_vec() {
+        let .Some(pin) = e.trial_pin(panel) else { continue }
+        let side = "base"
+        if e.trials.frames.get_view(panel) is .Some(pair) {
+            if pair.failed || pair.sides.len() == 2 { continue }
+            side = "candidate"
+        } else { e.trials.frames.insert(panel, TrialPixels { pin: pin.clone() }) }
+        let body = std.json.object()
+        body.push("trial_id", string(pin.trial_id))
+        body.push("digest", string(pin.digest))
+        body.push("tick", std.json.Value.from_u64(pin.tick))
+        body.push("side", string(side))
+        body.push("view", ichor.rpc.success(pin.view).data)
+        e.client.read(panel, "preview.render", body.finish())
+        if e.client.pending is .Some(work) {
+            e.trials.request = .Some(TrialRead { id: work.work.id, pin, side })
+        }
+        return
+    }
+}
+
+fn synchronize_trials(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) needs { ui.WindowHost } {
+    e.request_trials()
+    for panel in e.trials.views.keys_view().to_vec() {
+        let .Some(old) = e.trials.views.get_view(panel) else { continue }
+        if e.trials.frames.get_view(panel) is .Some(pair) && pair.pin == old.pin && pair.sides.len() == 2 &&
+            old.surface == runner.window_handle(old.pin.window) && runner.is_open(old.pin.window) { continue }
+        for image in old.images { release(mut runner, old.pin.window, old.surface, image) }
+        let _ = e.trials.views.remove(panel)
+    }
+    for panel in e.trials.frames.keys_view().to_vec() {
+        if e.trials.views.contains(panel) { continue }
+        let .Some(pair) = e.trials.frames.get_view(panel) else { continue }
+        let window = pair.pin.window
+        if pair.sides.len() != 2 || !runner.is_open(window) { continue }
+        let next = TrialView { pin: pair.pin.clone(), surface: runner.window_handle(window) }
+        let _ = runner.with_window(window) { mut host =>
+            for pixels in pair.sides { next.images.push(host.upload_image(pixels, PREVIEW_W, PREVIEW_H)) }
+        }
+        if next.images.len() != 2 || next.images[0].is_none() || next.images[1].is_none() {
+            for image in next.images { release(mut runner, window, next.surface, image) }
+            continue
+        }
+        e.trials.views.insert(panel, move next)
+        runner.invalidate(window)
+        runner.wake_now()
+    }
+}
