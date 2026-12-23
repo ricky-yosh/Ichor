@@ -21,7 +21,7 @@ SMOKE = (
     "dev/catalog/operations_tests.blood",
 )
 HEADLESS_SCOPES = ("engine/", "storage/", "backend/", "cmd/", "dev/")
-SCOPES = HEADLESS_SCOPES + ("editor/", "player/", "verification/")
+SCOPES = HEADLESS_SCOPES + ("editor/", "player/", "verification/", "integration/")
 if (ROOT / "tools/platform/bench/package.blood").is_file():
     SCOPES += ("tools/platform/bench/",)
 HEADLESS = ("ichor", "ichord", "ichor-install")
@@ -141,7 +141,7 @@ def release_files(build, editor):
         require(path.is_file() and not path.is_symlink() and os.access(path, os.X_OK), f"bad executable {name}")
         data = path.read_bytes()
         require(data, f"empty executable {name}")
-        for marker in (b"ichordev", b"ichorverify", b"debug.fault.arm", b"debug.fault.inspect",
+        for marker in (b"ichordev", b"ichorverify", b"ichorchecks", b"debug.fault.arm", b"debug.fault.inspect",
                        b"fault.precommit", b"debug.source.run", b"debug.source.breakpoint",
                        b"pkg/verify/", b"verify.explore_dfs", b"ICHOR_MUTANT"):
             require(marker not in data, f"{name} contains development marker {marker!r}")
