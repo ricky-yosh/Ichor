@@ -1,0 +1,185 @@
+namespace ichordev.diagnostics
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Lookup { reference: str }
+
+@derive(std.Json)
+priv struct Status {
+    active: bool = false,
+    retained: bool = false,
+    @std.Json(omit_empty: true) reference: Option<str> = .None,
+}
+
+priv fn State.find(state: State, writer: str) -> Option<u64> {
+    for i in 0..state.records.len() {
+        if state.records[i].writer == writer { return .Some(i) }
+    }
+    .None
+}
+
+priv fn categories(method: str) -> Vec<str> {
+    match method {
+        "debug.dump" => ["clock", "input", "scene"],
+        "debug.capture" => ["geometry"],
+        "debug.profile" => ["clock", "input", "override", "gpu"],
+        _ => ["clock", "input", "override"],
+    }
+}
+
+priv fn valid(q: Settings, method: str, tick: u64) -> bool {
+    let allowed = categories(method)
+    if q.duration_ms == 0 || q.duration_ms > 60_000 || q.through_tick < tick || q.through_tick - tick > 600 ||
+        q.sample_every == 0 || q.sample_every > 64 || q.categories.is_empty() || q.categories.len() > allowed.len() ||
+        q.max_bytes == 0 || q.max_bytes > 65_536 { return false }
+    if (method == "debug.dump" || method == "debug.capture") && q.sample_every != 1 { return false }
+    let seen: Vec<str> = []
+    for category in q.categories {
+        if !allowed.contains(category) || seen.contains(category) { return false }
+        seen.push(category.clone())
+    }
+    true
+}
+
+priv fn State.begin(mut state: State, writer: str, method: str, params: std.json.Value,
+    current: ichor.live.Snapshot, audit_ns: i64) -> ichor.rpc.Reply {
+    let .Ok(q) = try std.json.decode<Settings>(params.encode()) else { return ichor.rpc.reject("validation.failed") }
+    if q.target != "world" || q.world_id != current.world_id { return ichor.rpc.reject("target.invalid") }
+    if q.session_incarnation != current.observation.session_incarnation { return ichor.rpc.reject("session.restarted") }
+    if !valid(q, method, current.tick) { return ichor.rpc.reject("validation.failed") }
+    let n = state.find(writer) ?? state.records.len()
+    let now = std.perf.now_ns()
+    if n < state.records.len() {
+        expire(mut state.records[n], current, now)
+        if state.records[n].status == "running" { return ichor.rpc.reject("diagnostic.busy") }
+    } else if n >= 4 { return ichor.rpc.reject("diagnostic.capacity") }
+    if state.serial == std.u64.MAX { return ichor.rpc.reject("diagnostic.capacity") }
+    state.serial += 1
+    let manifest = Manifest {
+        operation: method.clone(), trace_id: "diag-${current.observation.session_incarnation}-${state.serial}",
+        build: current.build.clone(), schema: current.schema.clone(), content_generation: current.content_generation.clone(),
+        revision: current.revision, observation: current.observation.clone(), started_utc_ns: audit_ns,
+        settings: q.clone(),
+    }
+    if q.categories.contains("gpu") {
+        manifest.instrumented = false
+        manifest.perturbation = []
+        return ichor.rpc.problem("diagnostic.unavailable", manifest)
+    }
+    let raw = Artifact { manifest }
+    let bytes = std.json.encode(raw).len()
+    if bytes > q.max_bytes {
+        raw.manifest.instrumented = false
+        raw.manifest.perturbation = []
+        return ichor.rpc.problem("diagnostic.incomplete", raw.manifest)
+    }
+    let record = Recording { writer: writer.clone(), raw, start_ns: now, bytes }
+    if method == "debug.dump" || method == "debug.capture" { snapshot(mut record, current, audit_ns) }
+    if n == state.records.len() { state.records.push(move record) } else { state.records[n] = move record }
+    report(state.records[n], false)
+}
+
+priv fn State.lookup(mut state: State, writer: str, method: str, params: std.json.Value,
+    current: ichor.live.Snapshot) -> ichor.rpc.Reply {
+    let status = method == "debug.diagnostics.status"
+    let reference = if status {
+        if !params.is_object() || params.len() != 0 { return ichor.rpc.reject("validation.failed") }
+        ""
+    } else {
+        let .Ok(query) = try std.json.decode<Lookup>(params.encode()) else { return ichor.rpc.reject("validation.failed") }
+        query.reference
+    }
+    let .Some(i) = state.find(writer) else {
+        if status { return ichor.rpc.success(Status {}) }
+        return ichor.rpc.reject("diagnostic.missing")
+    }
+    let manifest = state.records[i].raw.manifest
+    if manifest.observation.session_incarnation != current.observation.session_incarnation ||
+        (!status && manifest.trace_id != reference) { return ichor.rpc.reject("diagnostic.missing") }
+    expire(mut state.records[i], current, std.perf.now_ns())
+    if status {
+        return ichor.rpc.success(Status {
+            retained: true, active: state.records[i].status == "running",
+            reference: .Some(state.records[i].raw.manifest.trace_id.clone()),
+        })
+    }
+    if method == "debug.diagnostics.stop" { finish(mut state.records[i], "") }
+    report(state.records[i], method == "debug.diagnostics.get")
+}
+
+priv fn category(method: str) -> str {
+    match method {
+        "debug.pause" | "debug.step" | "debug.resume" => "clock",
+        "debug.queue" => "input",
+        "debug.override.teleport" => "override",
+        _ => "",
+    }
+}
+
+/// Called only from the development server. Use the host request timestamp
+/// for audit only. Uninstrumented controls incur no sampling or timing.
+pub fn handle(mut state: State, mut world: ichor.live.State, access: ichor.rpc.Access,
+    method: str, params: std.json.Value, audit_ns: i64) -> ichor.rpc.Reply {
+    if !access.debug || access.restricted || access.delegated || access.writer.is_empty() {
+        return ichor.rpc.reject("capability.denied")
+    }
+    match method {
+        "debug.trace" | "debug.profile" | "debug.dump" | "debug.capture" => {
+            let .Ok(current) = try world.snapshot() else { return ichor.rpc.reject("diagnostic.unavailable") }
+            return state.begin(access.writer, method, params, current, audit_ns)
+        },
+        "debug.diagnostics.status" | "debug.diagnostics.get" | "debug.diagnostics.stop" => {
+            let .Ok(current) = try world.snapshot() else { return ichor.rpc.reject("diagnostic.unavailable") }
+            return state.lookup(access.writer, method, params, current)
+        },
+        _ => {},
+    }
+    let kind = category(method)
+    if kind.is_empty() { return ichor.rpc.reject("method.unknown") }
+    if state.find(access.writer) is .Some(i) && state.records[i].status == "running" {
+        return observe(mut state.records[i], mut world, access, method, params, kind, audit_ns)
+    }
+    ichordev.live.handle(mut world, access, method, params)
+}
+
+priv fn observe(mut record: Recording, mut world: ichor.live.State, access: ichor.rpc.Access,
+    method: str, params: std.json.Value, kind: str, audit_ns: i64) -> ichor.rpc.Reply {
+    if !record.raw.manifest.settings.categories.contains(kind) {
+        return ichordev.live.handle(mut world, access, method, params)
+    }
+    let start = std.perf.now_ns()
+    if expired(record, start) {
+        finish(mut record, "")
+        return ichordev.live.handle(mut world, access, method, params)
+    }
+    let reply = ichordev.live.handle(mut world, access, method, params)
+    let end = std.perf.now_ns()
+    if expired(record, end) {
+        finish(mut record, "")
+        return reply
+    }
+    let .Ok(current) = try world.snapshot() else {
+        finish(mut record, "diagnostic.unavailable")
+        return reply
+    }
+    expire(mut record, current, end)
+    if record.status != "running" { return reply }
+    record.eligible += 1
+    if (record.eligible - 1) % record.raw.manifest.settings.sample_every != 0 { return reply }
+    let sample = sample_at(method, current, audit_ns)
+    sample.command_sequence = record.eligible
+    if !reply.code.is_empty() {
+        sample.status = "failed"
+        sample.error = reply.code.clone()
+    }
+    sample.live_trace_id = (reply.data.get("trace_id") ?? .Null).as_str()
+    if record.raw.manifest.operation == "debug.profile" {
+        if end <= start {
+            finish(mut record, "diagnostic.unavailable")
+            return reply
+        }
+        sample.elapsed_ns = .Some(end - start)
+    }
+    append(mut record, move sample)
+    reply
+}
