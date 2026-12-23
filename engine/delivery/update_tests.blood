@@ -1,0 +1,169 @@
+namespace ichor.delivery
+
+// One pending A -> B update, one consumable per branch. A concurrent
+// checkpoint invalidates the pending update. Rollback retains B's own save.
+@derive(Copy, Eq, Hash)
+priv struct Installation {
+    active_b: bool = false,
+    has_b: bool = false,
+    used_a: bool = false,
+    used_b: bool = false,
+    staging: bool = false,
+    stale: bool = false,
+}
+
+@derive(Copy, Eq, std.Json)
+priv enum InstallAction { Prepare, Commit, Cancel, Spend, Rollback }
+
+@derive(Copy)
+priv struct Updates {}
+
+impl verify.Named<InstallAction> for Updates {
+    fn action_name(_m: Self, action: InstallAction) -> str { std.json.encode(action) }
+}
+
+impl verify.Model<Installation, InstallAction> for Updates {
+    fn init(_m: Self, mut out: Vec<Installation>) { out.push(Installation {}) }
+
+    fn actions(_m: Self, s: Installation, mut out: Vec<InstallAction>) {
+        out.push(.Spend)
+        if s.active_b { out.push(.Rollback) }
+        else if s.staging { out.push(.Commit); out.push(.Cancel) }
+        else { out.push(.Prepare) }
+    }
+
+    fn step(_m: Self, s: Installation, action: InstallAction) -> Option<Installation> {
+        let next = s
+        match action {
+            .Prepare => next.staging = true,
+            .Commit | .Cancel => {
+                if action == .Commit && !s.stale {
+                    next.active_b = true
+                    next.has_b = true
+                    if !s.has_b { next.used_b = s.used_a }
+                }
+                next.staging = false
+                next.stale = false
+            },
+            .Spend => {
+                if s.active_b {
+                    next.used_b = true
+                } else if !s.used_a {
+                    next.used_a = true
+                    next.stale = s.staging
+                }
+            },
+            .Rollback => next.active_b = false,
+        }
+        .Some(next)
+    }
+
+    fn check(_m: Self, s: Installation, mut broken: Vec<verify.FailureId>) {
+        if (s.active_b || s.used_b) && !s.has_b || s.stale && !s.staging || s.active_b && s.staging {
+            broken.push(verify.FailureId.invariant("installation", .Custom("inconsistent branch")))
+        }
+    }
+}
+
+priv fn player_save(b: bool, used: bool) -> Save {
+    let id = if b { "vault-key" } else { "key" }
+    Save {
+        project_id: "p-demo", version: if b { 2 } else { 1 }, progress: if used { 8 } else { 7 },
+        unlocks: [Unlock { reference: access_to(id, "rare-room"), used }],
+    }
+}
+
+priv fn play(
+    home: str, target: str, hash: str, action: InstallAction, mut pending: Option<Update>,
+) needs { std.sys.Fs } fails { Error } {
+    match action {
+        .Prepare => pending = .Some(prepare_install(home, target, hash, .Some(edge()))?),
+        .Commit | .Cancel => {
+            let .Some(update) = std.mem.take(mut pending) else { fail issue("test.pending", home, 0) }
+            if action == .Commit { commit_install(move update)? }
+            else { cancel_install(move update)? }
+        },
+        .Spend => {
+            let current = installed(home)?
+            let id = if current.save.version == 1 { "key" } else { "vault-key" }
+            let _ = install_command(["use", home.clone(), current.package_hash.clone(), current.save_hash.clone(), id])?
+        },
+        .Rollback => rollback(home, hash)?,
+    }
+}
+
+priv fn spent(s: Installation) -> bool {
+    if s.active_b { s.used_b } else { s.used_a }
+}
+
+test "E2E-PROD-001 model checks delayed activation and independent rollback progress" {
+    provide { std.sys.Host } {
+        let model = Updates {}
+        let graph = verify.spec<Updates, Installation, InstallAction>(model).try_explore(.{
+            name: "delivery.install", deadlock: true,
+        })
+        graph.verdict.assert_proved()
+        assert graph.space.is_exhausted()
+        let .Proved { stats: .Graph { states, edges, depth, .. } } = graph.verdict else {
+            assert false
+            return
+        }
+        assert states == 19 && edges == 47 && depth == 7
+        let temp = std.r#test.TempDir.with_prefix("ichor-update")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.path()
+        let f = fixture(root)
+        let hashes: Vec<str> = []
+        for version in [1u64, 2] {
+            cook(mut f, version)?
+            let binary = build(mut f, version, "release")?
+            let inputs = request(f, binary, "package-$version")
+            let job = begin(mut f, inputs)?
+            hashes.push(call(mut f, "export.publish", job)?.package_hash.clone())
+        }
+        let checked: u64 = 0
+        for i in 0..states {
+            let .Some(s) = graph.space.get_cloned(i) else { break }
+            let prefix = graph.space.trace(std.arena.Ordinal.of(i))
+            let actions: Vec<InstallAction> = []
+            verify.Model.actions(model, s, mut actions)
+            for last in actions {
+                let home = "$root/player-$checked"
+                commit_install(prepare_install(home, "${f.output}/${hashes[0]}", hashes[0], .None)?)?
+                let original = save_progress(home, installed(home)?, player_save(false, false))?
+                let pending: Option<Update> = .None
+                let state = Installation {}
+                let sequence = prefix.clone()
+                sequence.push(last)
+                for step in 0..sequence.len() {
+                    if step == prefix.len() { assert state == s }
+                    let action = sequence[step]
+                    let .Some(next) = verify.Model.step(model, state, action) else {
+                        assert false
+                        return
+                    }
+                    let expected = if action == .Commit && state.stale { "install.stale" }
+                        else if action == .Spend && spent(state) { "save.unavailable" } else { "" }
+                    let code = ""
+                    play(home, "${f.output}/${hashes[1]}", hashes[1], action, mut pending) catch {
+                        e => code = e.code.clone(),
+                    }
+                    let current = installed(home)?
+                    let save = player_save(next.active_b, spent(next))
+                    let hash = if next.active_b { hashes[1] } else { hashes[0] }
+                    if code != expected || next.staging != pending.is_some() || current.package_hash != hash ||
+                        current.save != save || current.save_hash != digest(std.json.encode(save)) ||
+                        digest(read("$home/saves", original)?) != original {
+                        std.sys.Stdio.eprintln("edge=$checked actions=${std.json.encode(sequence)} step=$step code=$code save=${std.json.encode(current.save)}")
+                        assert false
+                    }
+                    state = next
+                }
+                if pending is .Some(update) { cancel_install(move update)? }
+                checked += 1
+            }
+        }
+        assert checked == edges
+        std.sys.Stdio.eprintln("install model Proved states=$states edges=$edges depth=$depth native edges=$checked")
+    }
+}
