@@ -29,11 +29,15 @@ Review the transcript before adding it. Choose **Review task**, check the
 target and recipient, then submit. **Correct target** updates the binding
 and preserves the instruction. Granting a task leaves the project unchanged.
 
-To keep a project recording across a restart, choose **Save recording**
-before closing the run. Reopen **Saved recordings** with the same writer,
-profile and build access. When the original content has expired, review the
-saved ID before choosing **Discard unavailable recording**. Removal affects
-the project copy. Existing backups stay unchanged.
+**Build and play** starts in manual mode. If the game defines an idle
+action, **Run continuously** runs the clock until paused. Opening the
+recording controls or reaching tick 1,024 pauses the clock. Choose
+**Save recording** before continuing past that tick or closing the run.
+
+Reopen **Saved recordings** with the same writer, profile and build access.
+When the original content has expired, review the saved ID before choosing
+**Discard unavailable recording**. Removal affects the project copy.
+Existing backups stay unchanged.
 
 - **M3.** [AG-EDIT-006](../docs/architecture/tooling/agent-authoring.md#authoring-specific-contracts)
   has [CLI and RPC cases](../tests/point/check.py) for corrections racing
@@ -63,32 +67,49 @@ the project copy. Existing backups stay unchanged.
 
 ### Implemented path
 
-In the inspector, review a transform or [Actor](../docs/examples/actors.md)
-edit. For example, change **Solid** on a visible box. Choose **Review as
-playable trial** when available. The [trial panel](../editor/trial_panel.blood)
-shows **Current** and **Proposed** at the same tick. Move toward the pickup
-in both views and try Save and Load.
+Review a proposed edit in the inspector. Choose the comparison that
+matches the change.
 
-[Actor trials](../engine/preview/README.md) use authored visibility, shape,
-scale and collision layers. A hidden solid can block movement. The player
-moves on the same plane in 2D and 3D and checks layer mask 1. To exercise
-game rules that use health or value, use **Build and play**.
+- **Review doorway trial** compares [static geometry](../engine/preview/README.md#geometry-mode).
+  Try changing **Solid** on a box. Actor visibility, shape, scale and
+  collision layers matter. A hidden solid can block movement. The player
+  moves on a plane in 2D and 3D and checks layer mask 1.
+- **Check game build** offers a [paired game trial](../engine/preview/README.md#game-mode)
+  to the trusted project owner with edit and build access. First activate
+  an unmodified **Empty 2D**, **Empty 3D**, **2D dungeon** or **3D arena**
+  template in **Build and play**. Enter the **Player object ID** (usually
+  `root`) for an object with a Transform on both sides. Review the named
+  trial and submit `preview.start_game`.
 
-**Discard trial** returns to the draft. **Review acceptance** prepares
-the original edit for explicit submission. Only the accepted edit enters
-project history. Authorized CLI writes can proceed without a trial.
+Game trials run the matching built-in systems. Modified native projects
+are ineligible. Use **Build and play** to run trusted custom code. If the
+source changes during a trial, the service blocks further steps, rendering
+and acceptance. Discard the trial and review the project again.
+
+In the [trial panel](../editor/trial_panel.blood), **Step and focus both games**
+sends one wait step. Use the arrow keys or action buttons to advance
+**Current** and **Proposed** together. **Save** and **Load** keep progress
+private. Loading restores both game clocks while the trial step increases.
+Use **Refresh both** if a step refers to an older state.
+
+**Discard trial** returns to the draft. With discard permission lost,
+**Leave locally** restores the draft and leaves the server trial open.
+**Review acceptance** prepares the edit for explicit submission. Only the
+authored change enters history. Authorized CLI writes can proceed directly.
 
 - **M3–M4.** [The plan](../docs/architecture/tooling/agent-authoring.md#authoring-specific-contracts)
-  identifies the base revision, candidate edit and content generation.
+  identifies the base revision, edit and content generation. Game trials
+  also bind the [active build and player](../engine/preview/game.blood).
 - **M5.** [VER-RUN-004](../docs/architecture/tooling/verification-design.md#testable-contract-ids)
-  covers the isolated doorway and its blocked writes. [Actor checks](../engine/preview/actors_tests.blood)
-  compare a hidden solid with a passable ball and reject a stale 3D edit.
-  [SES-PREVIEW-024](../docs/architecture/tooling/session-design.md#testable-contract-ids)
-  has [two-client cases](../tests/preview/check.py) for stale inputs,
-  discard, revocation, interruption and a lost acceptance reply.
+  has [geometry checks](../engine/preview/actors_tests.blood) and a
+  [template case](../tests/preview/game.py) for the exact source, owner
+  and acceptance receipt. [SES-PREVIEW-024](../docs/architecture/tooling/session-design.md#testable-contract-ids)
+  has [two-client cases](../tests/preview/check.py) for discard, revocation,
+  interruption and a lost reply.
 - **M6.** [GUI-UX-010](../docs/architecture/tooling/canvas-experience.md#measurement-plan-and-proposed-contract-checks)
-  has [paired image checks](../editor/trial_tests.blood) for tick identity
-  and a late frame after access loss.
+  has [editor checks](../editor/trial_tests.blood) for paired input, edit
+  acceptance and a late frame after access loss. These use fixture build
+  metadata. The [process case](../tests/preview/game.py) builds the template.
 
 ### Deferred manual acceptance
 
@@ -112,19 +133,25 @@ For a [private ending trial](../engine/audio/README.md) use a profile
 with edit and build access.
 
 1. Choose **Read binding** for `level.one.complete` in the roguelike or
-   `level.two.complete` in the shooter. Enter a new cue ID, edit the ending
-   and submit **Review private save**. The [gain controls](../editor/music_panel.blood)
-   show saved and draft values if someone else changes a layer.
-2. Complete the level in **Play** or select a victory in its recorded
-   events. On macOS choose **Listen at Play victory** or **Listen at
-   recording victory**. The service checks the exact gameplay event and
-   renders just the proposed cue at that tick. It leaves the active
-   selection unchanged.
-3. Choose **Review discard and restore original** to drop the saved trial,
+   `level.two.complete` in the shooter. A custom scene game can use
+   `victory`. For a scene trial, link the original cue and publish the
+   content before building. The scene must run at 60 Hz.
+2. Enter a new cue ID, edit the ending and submit **Review private save**.
+   The [gain controls](../editor/music_panel.blood) show saved and draft
+   values if someone else changes a layer.
+3. Select the winning event. In **Play** finish the level or select a
+   victory in its recorded events. In **Build and play** [verify the winning
+   tick](#point--tell) in the current or saved recording and choose the
+   `victory` row. Damage on the same tick cannot substitute for victory.
+4. On macOS choose **Listen at Play victory**, **Listen at recording victory**
+   or [**Listen at scene victory**](../engine/audio/README.md#try-a-victory-from-build-and-play).
+   The service checks the event and renders the proposed cue alone.
+   If the live scene advances or closes, verify the tick again from an
+   available recording.
+5. Choose **Review discard and restore original** to drop the saved trial,
    or **Review save and select** to submit the source and event selection
    together. Listening is optional. Review publication, activation and the
-   link to project content separately. The old cue can keep playing until
-   activation.
+   link to project content separately.
 
 - **M4.** [E2E-ASSET-003](../docs/architecture/delivery/asset-workflow.md#editable-game-music)
   has [CLI cases](../tests/audio/check.py) for reopening and revising a
@@ -132,15 +159,15 @@ with edit and build access.
   selection. [SOUND-005](../editor/music_tests.blood) covers conflicting
   gain edits and late renders.
 - **M5.** [E2E-RUN-007](../docs/architecture/simulation/integration-workflow.md#missing-end-to-end-checks)
-  has a [victory trial](../tests/audio/check.py) and a
-  [published replay case](../tests/playback/check.py). The [editor checks](../editor/music_tests.blood)
-  compare the private WAV with the selected ending and reject playback
-  after an event or profile change.
+  has [live and saved victory cases](../tests/audio/check.py) and a
+  [published replay case](../tests/playback/check.py). [Editor checks](../editor/music_trial_tests.blood)
+  require the selected scene victory and a recording that is still accessible.
 - **M6–M7.** The optional [editor music scenario](../editor/smoke.py)
   compares private and service WAV bytes. [Package checks](../tests/export/check.py)
   cover linked products, delivery requirements and fallback under
   [EXPORT-001–005](../docs/architecture/delivery/distribution.md#export-contracts).
   The [installed player](../player/README.md#controls-and-sound) starts muted.
+  **Sound on** enables linked music and [overlapping effects](sound-design.md#beta-workflows).
 
 ### Deferred manual acceptance
 

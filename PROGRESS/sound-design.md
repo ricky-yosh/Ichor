@@ -2,27 +2,52 @@
 
 [Progress](README.md) → [Sound workspace](../docs/architecture/tooling/sound-design/README.md) → [Proposed checks](../docs/architecture/tooling/sound-design/checks.md)
 
-**Planned · execution blocked.** No Blood run, fixture registration, device
-qualification or listening result exists. Keep the current audio service
-contracts and open graph, spatial and streaming gaps in the [matrix](matrix.md).
+The [integration log](work.md#integration-and-verification) records a local
+stems and package check. At `d70a7b8` the [victory checks](work.md#current-integration)
+compared live and saved scene events, rejected damage on the same tick
+and exercised a reversible private ending. Those checks covered event
+selection and rendered sound data. Device listening and release approval
+remain open.
+
+## Beta workflows
+
+The [implementation ledger](implementation.md#cap-sound) links each SOUND
+ID to code and a test declaration. These references describe behavior at
+`fc92bf9`. The work log records which checks ran.
+
+- **Edit a cue.** [CLI cases](../tests/audio/check.py) cover WAV stems,
+  rights, candidate cancellation, layer gains and publication. The
+  [Music panel](creator-workflows.md#music-authoring) keeps a private edit
+  when another writer changes the saved gain. A [private ending trial](../engine/audio/README.md)
+  can use a verified victory from a current or saved 60 Hz scene.
+- **Compare what plays.** [Offline cases](../engine/audio/mixer_tests.blood)
+  compare dry samples, door timing and surface-specific footstep choices.
+  A [scene event](../engine/gamecode/runtime_tests.blood) can carry an
+  optional surface name. Check the actual contact and chosen take together
+  before drawing conclusions about gameplay.
+- **Play a release.** The [macOS player](../player/README.md#controls-and-sound)
+  starts muted. **Sound on** enables linked music and event effects.
+  Up to 32 effects from a tick share one mix. Music and tick mixes use
+  four playback slots. At capacity the player skips the newest clip and
+  keeps earlier clips playing. **Mute** stops active and queued sound.
+  [Output checks](../player/sound_tests.blood) exercise overlap and cleanup
+  without a listening device. The terminal player runs silently.
 
 ## First milestone
 
-Use M3 project editing and M4 import/cook to reach a small M5 door audition.
-Require SOUND-001 and SOUND-003 on the two-stem fixture, including a retained
-offline [timing and missing-sound comparison](../docs/architecture/simulation/audio.md#trace-a-missing-sound)
-and an authorized listener's device playback record. A
-headless-only run can report its subset. The first milestone can proceed with
-approved imported recordings. The broader profile adds
-SOUND-004 surface selection at M5, SOUND-002 provider checks and SOUND-005
-shared panel at M6, then SOUND-006 release evidence at M7. Generation is
-excluded from the first M4 import and M5 audition fixtures. Primary milestones identify where to assess each check.
-Record exclusions before running and keep excluded capabilities planned.
+For the proposed M5 door fixture, use two approved recordings, M3 editing
+and M4 import and cook. Check SOUND-001 and SOUND-003 with the CLI.
+Retain the [offline timing and missing-sound comparison](../docs/architecture/simulation/audio.md#trace-a-missing-sound)
+separately from hands-on listening, Stop and device recovery. A headless
+run covers the offline portion. Generation and the M6 panel are outside
+this first fixture.
 
-The imported-stems case can run via CLI and does not depend on the M6
-panel. It cannot satisfy either [general asset workflow](../docs/architecture/delivery/asset-workflow.md)
-on its own. Each of those cases also needs a generated source alongside a
-hand-authored one. Record their evidence separately.
+The wider profile adds SOUND-004 surface selection at M5, SOUND-002
+provider checks and SOUND-005 shared editing at M6, then SOUND-006 release
+evidence at M7. The [general asset workflows](../docs/architecture/delivery/asset-workflow.md)
+also require hand-authored and generated sources. Record their evidence
+separately. Graph routing, spatial audio and streaming remain
+[scope candidates in the matrix](matrix.md#cap-audio--audiodevice-and-offline-mixing).
 
 ## Open decisions
 
@@ -55,10 +80,11 @@ local transport and applicable device lifecycle, B-08 timing and numeric
 comparison. Require B-03 for foreign codecs, callbacks or DSP and B-06 for
 module registration or reload claims. No native binding is assumed.
 
-The [scene-edit pilot](../docs/architecture/tooling/scene-edit-verification.md)
-does not cover sound. Rejected cue batches and stale edits are candidates
-for a cue-specific Blood model that could reuse the planned harness.
-Once qualified, follow the [covered-change policy](../AGENTS.md#model-based-testing).
+A dedicated cue model remains an optional extension to the
+[scene-edit pilot](../docs/architecture/tooling/scene-edit-verification.md).
+Keep regression checks focused on changed behavior, permissions, privacy and
+data integrity. Apply the [covered-change policy](../AGENTS.md#model-based-testing)
+to each qualified harness.
 Run relevant tests for each change to a covered workflow and retain the
 [regression evidence](evidence.md#evidence-record) for failures.
 Use offline audio and device fixtures for signal and listening checks.
