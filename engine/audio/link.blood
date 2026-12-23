@@ -1,0 +1,128 @@
+namespace ichor.audio;
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct LinkParams {
+    pub project_id: str
+    pub event: str
+    pub expected_binding_revision: u64
+    pub expected_content_revision: u64
+    pub idempotency_key: str
+}
+
+@derive(std.Json)
+pub struct Linked {
+    pub id: str
+    pub scene_asset: str
+    pub event: str
+    pub binding_revision: u64
+    pub content_revision: u64
+    pub product_hash: str
+}
+
+priv fn stage(mut content: ichor.content.State, writer: str, source: ichor.content.Source) fails { Error } {
+    if (try ichor.content.inspect(content, source.asset_id)) is .Ok(old) {
+        if old.source.path != source.path || old.source.kind != source.kind { fail Error { code: "asset.path_collision" } }
+        if old.source == source { return }
+    }
+    let revision = content.revision
+    let _ = ichor.content.adopt(mut content, revision, writer, source) catch {
+        ichor.content.Error { code, .. } => fail Error { code }
+    }
+}
+
+/// A content scene root carries a typed event binding and a declared cue
+/// dependency. Either both sources enter the catalog or neither does.
+priv fn attach(state: State, mut content: ichor.content.State, writer: str, request: LinkParams)
+    -> ichor.rpc.Reply fails { Error } {
+    if request.project_id != "p-demo" { fail Error { code: "project.unknown" } }
+    if request.expected_content_revision != content.revision { fail Error { code: "content.revision" } }
+    let .Some(i) = route_index(state, request.event) else { fail Error { code: "audio.missing" } }
+    let binding = state.routes[i].saved.clone()
+    if state.routes[i].revision != request.expected_binding_revision || !route_current(state, binding) {
+        fail Error { code: "binding.stale" }
+    }
+    let .Some(index) = find_source(state, binding.cue, binding.revision) else { fail Error { code: "audio.missing" } }
+    // A cue ID names one product in a package. Never replace it under
+    // another scene's historical binding. Fork the cue to vary one level.
+    if binding.generation != binding.revision { fail Error { code: "binding.stale" } }
+    for route in state.routes {
+        if route.event == binding.event { continue }
+        if (try ichor.content.inspect(content, "binding.${route.event}")) is .Ok(other) {
+            let sibling = read_binding(other.source.bytes, route.event)?
+            if sibling.cue == binding.cue && sibling.product_hash != binding.product_hash {
+                fail Error { code: "binding.stale" }
+            }
+        }
+    }
+    let origin = ichor.content.Origin { license: state.sources[index].rights.license.clone(),
+        notice: state.sources[index].rights.attribution.clone(), distribute: state.sources[index].rights.distribute }
+    let staged = content.clone()
+    stage(mut staged, writer, ichor.content.Source { asset_id: binding.cue.clone(), kind: "cue",
+        path: "audio/${binding.cue}.json", bytes: std.bytes.of_str(std.json.encode(state.sources[index])),
+        origin: origin.clone() })?
+    let scene = "binding.${request.event}"
+    let document = ichor.content.Document { format: "scene", version: 2,
+        objects: [ichor.content.Object { object_id: request.event.clone(),
+            fields: [ichor.content.Field { id: 100, name: "audio.binding", value: ichor.rpc.success(binding).data }],
+            assets: [ichor.content.Link { asset_id: binding.cue.clone(), kind: "cue" }] }] }
+    stage(mut staged, writer, ichor.content.Source { asset_id: scene.clone(), kind: "scene",
+        path: "audio/$scene.scene", bytes: std.bytes.of_str(std.json.encode(document)), origin })?
+    content = move staged
+    ichor.rpc.success(Linked { id: binding.cue.clone(), scene_asset: scene, event: request.event.clone(),
+        binding_revision: request.expected_binding_revision, content_revision: content.revision,
+        product_hash: binding.product_hash.clone() })
+}
+
+pub fn link(mut state: State, mut content: ichor.content.State, access: ichor.rpc.Access,
+    params: std.json.Value) -> ichor.rpc.Reply {
+    if access.restricted || access.delegated || !access.edit || access.writer.trim().is_empty() {
+        return ichor.rpc.reject("capability.denied")
+    }
+    if !ichor.rpc.unique(params) { return ichor.rpc.reject("validation.failed") }
+    let .Ok(request) = try std.json.decode<LinkParams>(params.encode()) else {
+        return ichor.rpc.reject("validation.failed")
+    }
+    mutate(mut state, access, request.idempotency_key, digest("audio.link${std.json.encode(request)}")) {
+        mut dst => try attach(dst, mut content, access.writer, request)
+    }
+}
+
+priv fn read_binding(bytes: [u8], event: str) -> Binding fails { Error } {
+    let .Ok(json) = try std.text.from_utf8_slice(bytes) else { fail Error { code: "binding.invalid" } }
+    let .Ok(scene) = try std.json.decode<ichor.content.Document>(json) else { fail Error { code: "binding.invalid" } }
+    if scene.format != "scene" || scene.objects.len() != 1 || scene.objects[0].object_id != event {
+        fail Error { code: "binding.invalid" }
+    }
+    for field in scene.objects[0].fields {
+        if field.id != 100 || field.name != "audio.binding" { continue }
+        let .Ok(binding) = try std.json.decode<Binding>(field.value.encode()) else {
+            fail Error { code: "binding.invalid" }
+        }
+        if binding.event != event || !scene.objects[0].assets.contains(ichor.content.Link {
+            asset_id: binding.cue.clone(), kind: "cue"
+        }) { fail Error { code: "binding.invalid" } }
+        return binding
+    }
+    fail Error { code: "binding.invalid" }
+}
+
+/// Load the published scene and its exact declared cue using only package
+/// bytes. Validate both the content closure and the audio product pin.
+pub fn load_binding(bundle: ichor.content.Bundle, event: str) -> (Binding, Product) fails { Error } {
+    ichor.content.cold_load(bundle, ichor.content.TARGET) catch {
+        ichor.content.Error { code, .. } => fail Error { code }
+    }
+    for item in bundle.products {
+        if item.asset_id != "binding.$event" || item.kind != "scene" { continue }
+        let selected = read_binding(item.data, event)?
+        for cue in bundle.products {
+            if cue.asset_id != selected.cue || cue.kind != "cue" { continue }
+            let .Ok(text) = try std.text.from_utf8_slice(cue.data) else { fail Error { code: "binding.invalid" } }
+            let product = load_product(text)?
+            if selected != bind(event, product)? { fail Error { code: "binding.stale" } }
+            return (move selected, move product)
+        }
+    }
+    fail Error { code: "audio.missing" }
+}

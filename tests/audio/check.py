@@ -1,0 +1,297 @@
+"""Exercise the release CLI, server, project database and offline audio artifacts."""
+
+import base64
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import select
+import struct
+import subprocess
+import tempfile
+import unittest
+import wave
+
+
+BUILD = Path(os.environ.get("ICHOR_BIN_DIR", Path(__file__).resolve().parents[2] / "build"))
+PROJECT = {"project_id": "p-demo"}
+RIGHTS = dict(license="CC0", attribution="Ichor test recording", reviewer="owner",
+              modify=True, distribute=True)
+
+
+def pin(cue, revision, generation, key, **fields):
+    return dict(id=cue, expected_revision=revision, expected_generation=generation,
+                idempotency_key=key, **fields)
+
+
+def recording(peak):
+    data = io.BytesIO()
+    with wave.open(data, "wb") as stream:
+        stream.setparams((1, 2, 48000, 4, "NONE", "not compressed"))
+        stream.writeframes(struct.pack("<4h", peak, 0, -100, 0))
+    return base64.b64encode(data.getvalue()).decode("ascii")
+
+
+class Audio(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="audio-", dir="/tmp")
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.start("first")
+
+    def start(self, name):
+        self.session = self.root / name
+        self.server = subprocess.Popen(
+            [BUILD / "ichord", "--project", self.root / "project.db", "--session", self.session,
+             "--trusted-source", self.root / "source", "--export-root", self.root / "packages"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        self.addCleanup(self.reap, self.server)
+        self.assertTrue(select.select([self.server.stdout], [], [], 20)[0], "startup timeout")
+        if self.server.stdout.readline() != b"ready\n":
+            self.fail(f"server exited before startup with status {self.server.wait(timeout=10)}")
+
+    def reap(self, server):
+        if server.poll() is None:
+            server.kill()
+        server.communicate(timeout=10)
+
+    def restart(self):
+        self.assertIs(self.call("server.stop", {}), True)
+        self.assertEqual(self.server.wait(timeout=10), 0)
+        self.start("second")
+
+    def call(self, method, params, *, writer="owner", error=None):
+        response = subprocess.run(
+            [BUILD / "ichor", "--endpoint", self.session / f"{writer}.grant",
+             "--json", method, json.dumps(params, separators=(",", ":"))],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=180,
+        )
+        self.assertTrue(response.stdout, (method, response.returncode, response.stderr[:200]))
+        document = json.loads(response.stdout)
+        self.assertEqual(document["operation"], method)
+        if error:
+            self.assertNotEqual(response.returncode, 0, method)
+            self.assertEqual(document["error"]["data"]["code"], error, method)
+            self.assertNotIn("result", document)
+            return
+        self.assertEqual(response.returncode, 0, (method, document.get("error")))
+        return document["result"]
+
+    def create(self, cue):
+        source = dict(id=cue, revision=1, rights=RIGHTS)
+        result = self.call("audio.save", dict(source=source, expected_revision=0,
+                           expected_generation=0, idempotency_key=f"new-{cue}"))
+        self.assertEqual((result["revision"], result["generation"]), (1, 0))
+
+    def cook(self, cue, revision, previous=0):
+        result = self.call("audio.cook", pin(cue, revision, previous, f"publish-{cue}-{revision}"))
+        self.assertEqual((result["published_revision"], result["generation"]), (revision, revision))
+        return result["product_hash"]
+
+    def bind(self, cue, revision, event, previous=0):
+        result = self.call("audio.bind", pin(cue, revision, revision, f"assign-{event}-{revision}",
+                           event=event, expected_binding_revision=previous))
+        self.assertEqual(result["active_revision"], previous)
+        self.assertEqual(result["revision"], previous + 1)
+        return result["saved"]
+
+    def activate(self, event, previous=0):
+        result = self.call("audio.activate", dict(event=event, expected_binding_revision=previous + 1,
+                           expected_active_revision=previous, idempotency_key=f"live-{event}-{previous}"))
+        self.assertEqual(result["active"], result["saved"])
+        self.assertEqual(result["active_revision"], previous + 1)
+
+    def listen(self, cue, revision, key, *, events=None, binding=0):
+        request = dict(id=cue, generation=revision, expected_revision=revision, idempotency_key=key,
+                       project_revision=0, content_generation="cg-1", **PROJECT)
+        if events is None:
+            report = self.call("audio.audition", dict(request, event=dict(name=cue, id=1)))
+        else:
+            report = self.call("audio.sequence", dict(request, events=events, binding_revision=binding))
+        self.assertTrue(report["current"])
+        self.assertEqual(report["job"]["status"], "succeeded")
+        artifact = report["job"]["artifact"]
+        download = self.call("artifact.get", dict(artifact_id=artifact["id"], expected_hash=artifact["hash"]))
+        self.assertEqual(download["media_type"], "audio/wav")
+        data = base64.b64decode(download["data_base64"], validate=True)
+        with wave.open(io.BytesIO(data), "rb") as audio:
+            self.assertEqual(audio.getparams()[:3], (1, 2, 48000))
+            count = audio.getnframes()
+            samples = struct.unpack(f"<{count}h", audio.readframes(count))
+        self.assertEqual(report["peak"], max(map(abs, samples)))
+        return samples, report
+
+    def test_music_edit_and_per_level_adoption(self):
+        cue = "credits"
+        self.create(cue)
+        self.call("audio.cook", pin(cue, 1, 0, "empty"), error="source.invalid")
+        opening = dict(id="opening", start=0, length=96, pitch=69)
+        ending = dict(id="ending", start=96, length=96, pitch=72)
+        write = pin(cue, 1, 0, "write", notes=[opening, ending])
+        receipt = self.call("audio.edit", write, writer="a")
+        self.assertEqual(receipt["revision"], 2)
+        self.call("audio.edit", write, writer="b", error="audio.stale")
+        self.call("audio.edit", dict(write, tempo=90), writer="a", error="idempotency.reused")
+        self.call("audio.cook", pin(cue, 2, 0, "forbidden"), writer="a", error="capability.denied")
+        old_hash = self.cook(cue, 2)
+        old, _ = self.listen(cue, 2, "original")
+        self.assertEqual(len(old), 48000)
+        first, second = "level.one.complete", "level.two.complete"
+        for event in (first, second):
+            self.assertEqual(self.bind(cue, 2, event)["product_hash"], old_hash)
+            self.activate(event)
+        self.restart()
+        self.assertEqual(self.call("audio.edit", write, writer="a"), receipt)
+        self.call("audio.edit", pin(cue, 2, 2, "rewrite", notes=[dict(ending, pitch=76)]))
+        self.call("audio.edit", pin(cue, 2, 2, "drag", remove=["opening"]), writer="b", error="audio.stale")
+        saved = self.call("audio.read", dict(id=cue))
+        self.assertEqual((saved["head_revision"], saved["published_revision"]), (3, 2))
+        previous = self.call("audio.read", dict(id=cue, revision=2))
+        self.assertEqual(previous["source"]["notes"][0], saved["source"]["notes"][0])
+        self.assertEqual(previous["source"]["notes"][1]["pitch"], 72)
+        new_hash = self.cook(cue, 3, 2)
+        self.assertNotEqual(new_hash, old_hash)
+        revised, _ = self.listen(cue, 3, "revision")
+        self.assertEqual(old[:24000], revised[:24000])
+        self.assertNotEqual(old[24000:], revised[24000:])
+        self.bind(cue, 3, first, previous=1)
+        event = [dict(id=5, name=first)]
+        self.assertEqual(self.listen(cue, 2, "pending", events=event, binding=1)[0], old)
+        self.activate(first, previous=1)
+        played, report = self.listen(cue, 3, "play", events=event, binding=2)
+        self.assertEqual(played, revised)
+        self.assertEqual(report["intents"][0]["product_hash"], new_hash)
+        second_play, _ = self.listen(cue, 2, "other", events=[dict(id=6, name=second)], binding=1)
+        self.assertEqual(second_play, old)
+        self.assertEqual(self.call("audio.binding", dict(event=second))["active"]["revision"], 2)
+
+    def adopt(self, cue, revision, take, peak):
+        params = pin(cue, revision, 0, f"prepare-{take}", take_id=take, origin=f"stems/{take}.wav",
+                     wav_base64=recording(peak), rights=dict(RIGHTS, attribution=f"recordist {take}"))
+        prepared = self.call("audio.prepare", params)
+        self.assertEqual(prepared["frames"], 4)
+        approval = pin(cue, revision, 0, f"adopt-{take}", candidate_id=prepared["candidate_id"],
+                       digest=prepared["digest"])
+        self.call("audio.adopt", approval, writer="b", error="candidate.closed")
+        self.call("audio.adopt", dict(approval, digest="wrong"), error="candidate.review")
+        done = self.call("audio.adopt", approval)
+        self.assertEqual(done["revision"], revision + 1)
+        self.assertEqual(self.call("audio.adopt", approval), done)
+
+    def test_stems_rights_cancellation_and_package_link(self):
+        cue = "door.open"
+        self.create(cue)
+        params = pin(cue, 1, 0, "inspect", take_id="motor", origin="stems/a.wav", rights=RIGHTS)
+        self.call("audio.prepare", dict(params, wav_base64="YQ=="), error="wav.invalid")
+        self.call("audio.prepare", dict(params, wav_base64=recording(2), rights=dict(RIGHTS, modify=False)),
+                  error="rights.unresolved")
+        sweep = dict(wave="triangle", hz_start=100, hz_end=440, frames=2400, attack=12, release=30)
+        pending = self.call("audio.prepare", pin(cue, 1, 0, "synth", take_id="alt", rights=RIGHTS, sweep=sweep))
+        cancel = pin(cue, 1, 0, "reject", candidate_id=pending["candidate_id"])
+        self.assertEqual(self.call("audio.cancel", cancel)["revision"], 1)
+        self.call("audio.adopt", dict(cancel, digest=pending["digest"], idempotency_key="late"),
+                  error="candidate.closed")
+        self.adopt(cue, 1, "latch", 12345)
+        self.adopt(cue, 2, "motor", 10000)
+        click = dict(id="click", take="latch")
+        motor = dict(id="sweep", take="motor", offset=1920, gain_db=-3, fade_out=2)
+        self.call("audio.edit", pin(cue, 3, 0, "place", layers=[click, motor]))
+        cooked = self.cook(cue, 4)
+        self.restart()
+        saved = self.call("audio.read", dict(id=cue))["source"]
+        self.assertEqual([take["adopted_by"] for take in saved["takes"]], ["owner", "owner"])
+        self.assertEqual(saved["takes"][1]["wav_base64"], recording(10000))
+        self.call("audio.edit", pin(cue, 4, 4, "absent", layers=[dict(motor, take="missing")]), error="take.missing")
+        self.assertEqual(self.call("audio.read", dict(id=cue))["product_hash"], cooked)
+        wav, _ = self.listen(cue, 4, "door")
+        self.assertEqual((wav[0], wav[1919], wav[1920:]), (12345, 0, (7079, 0, -35, 0)))
+        event = "gate.opened"
+        binding = self.bind(cue, 4, event)
+        self.activate(event)
+        play, _ = self.listen(cue, 4, "gate", events=[dict(id=2, name=event)], binding=1)
+        self.assertEqual(play, wav)
+        head = self.call("content.pin", PROJECT)
+        request = dict(PROJECT, event=event, expected_binding_revision=1, idempotency_key="attach",
+                       expected_content_revision=head["revision"])
+        self.call("audio.link", dict(request, expected_content_revision=head["revision"] + 1),
+                  error="content.revision")
+        linked = self.call("audio.link", request)
+        self.assertEqual(linked, self.call("audio.link", request))
+        self.assertEqual(linked["product_hash"], cooked)
+        root = dict(format="scene", version=2, objects=[dict(object_id="level",
+                    assets=[dict(asset_id=linked["scene_asset"], kind="scene")])])
+        source = dict(asset_id="scene-main", kind="scene", path="main.scene",
+                      bytes=list(json.dumps(root).encode()),
+                      origin=dict(license="CC0", notice="Ichor test", distribute=True))
+        self.call("asset.import", dict(PROJECT, source=source, expected_revision=linked["content_revision"]))
+        ticket = self.call("content.prepare", dict(PROJECT, expected_revision=linked["content_revision"] + 1))
+        status = self.call("content.publish", dict(PROJECT, attempt=ticket["attempt"]))
+        def resolve(asset, kind):
+            result = self.call("content.resolve", dict(PROJECT, content_generation=status["content_generation"],
+                                                       asset_id=asset, kind=kind))
+            return json.loads(bytes(result["data"]))
+        scene = resolve(linked["scene_asset"], "scene")
+        fields = {field["id"]: field for field in scene["objects"][0]["fields"]}
+        self.assertEqual(fields[100]["name"], "audio.binding")
+        self.assertEqual(fields[100]["value"], binding)
+        product = resolve(cue, "cue")
+        self.assertEqual(product["product_hash"], cooked)
+        self.assertEqual({item["attribution"] for item in product["notices"]},
+                         {RIGHTS["attribution"], "recordist latch", "recordist motor"})
+        self.assertNotIn("takes", product)
+        self.assertNotIn("recipe", product)
+        self.verify_release_package(status, linked, product)
+
+    def verify_release_package(self, status, linked, product):
+        project = self.call("project.create", dict(PROJECT, idempotency_key="project"))
+        code = dict(PROJECT, expected_revision=project["project_revision"],
+                    content_generation=status["content_generation"])
+        build = self.call("code.build", dict(code, profile="release", source_digest=project["source_digest"],
+                                            idempotency_key="build"))
+        self.call("code.restart", dict(code, build_digest=build["build_digest"], idempotency_key="restart"))
+        scene = self.call("session.snapshot", dict(PROJECT, target="project", scene_id="scene-main"))
+        job = self.call("export.prepare", dict(PROJECT, revision=scene["revision"], roots=["scene-main"],
+                        build_digest=build["build_digest"], current_only=True, idempotency_key="release",
+                        content_generation=status["content_generation"], project_snapshot=status["project_snapshot"]))
+        published = self.call("export.publish", dict(job_id=job["job_id"]))
+        self.assertEqual(published["status"], "succeeded")
+        package = self.root / "packages" / published["package_hash"]
+        self.assertEqual(hashlib.sha256((package / "manifest.json").read_bytes()).hexdigest(),
+                         published["package_hash"])
+        bundle = json.loads((package / "content.json").read_bytes())
+        products = {asset["asset_id"]: asset for asset in bundle["products"]}
+        self.assertEqual(set(products), {"scene-main", linked["scene_asset"], linked["id"]})
+        self.assertEqual(json.loads(bytes(products[linked["id"]]["data"])), product)
+        notices = (package / "NOTICE.txt").read_text()
+        self.assertIn("recordist latch", notices)
+        self.assertIn("recordist motor", notices)
+
+    def test_surface_sequences_have_isolated_history(self):
+        cue = "walk.step"
+        self.create(cue)
+        layers = []
+        for index, take in enumerate(("stone-a", "stone-b", "wood-a", "wood-b")):
+            self.adopt(cue, index + 1, take, 1000 + index)
+            layers.append(dict(id=take, take=take, surface=take.split("-")[0]))
+        self.call("audio.edit", pin(cue, 5, 0, "choose", layers=layers, fallback="stone-a"))
+        self.cook(cue, 6)
+        events = [dict(id=i + 1, tick=i, name=cue, surface=surface, emitter=2 if i == 2 else 1, seed=42)
+                  for i, surface in enumerate(("stone", "stone", "stone", "wood", "wood", "unknown"))]
+        dry, report = self.listen(cue, 6, "preview", events=events)
+        choices = [item["selected"] for item in report["intents"]]
+        self.assertEqual(set(choices[:2]), {"stone-a", "stone-b"})
+        self.assertEqual(choices[2], choices[0])
+        self.assertEqual(set(choices[3:5]), {"wood-a", "wood-b"})
+        self.assertTrue(report["intents"][-1]["fallback"])
+        self.assertEqual(choices[-1], "stone-a")
+        self.bind(cue, 6, "player.step")
+        self.activate("player.step")
+        played, game = self.listen(cue, 6, "steps", events=[dict(e, name="player.step") for e in events], binding=1)
+        self.assertEqual(played, dry)
+        self.assertEqual([item["selected"] for item in game["intents"]], choices)
+
+
+if __name__ == "__main__":
+    unittest.main()
