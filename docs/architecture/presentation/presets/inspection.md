@@ -37,7 +37,13 @@ on gaps. Keep private drafts and focus intact.
 Save the requested preset and, for Final, the target identifier in the
 user's local application settings outside the project checkout. Key the
 preference by [personal profile](../../tooling/canvas-layout.md#personal-independence-and-collaboration-boundaries)
-and workspace ID. Only an explicit workspace selection updates it.
+and workspace ID. The editor and CLI use the project ID for the default
+workspace. The backend also keys that default by
+[project lineage](../../../../engine/delivery/README.md#project-lineage).
+Moving the project keeps its preference. Another project with the same
+name starts fresh. Older name-only defaults stay on disk and are ignored.
+Other explicit workspace IDs remain shareable within a profile.
+Only an explicit workspace selection updates the preference.
 The backend reloads this shared record after restart and resolves it
 against current capabilities for either client. The CLI can inspect it
 with the editor closed.

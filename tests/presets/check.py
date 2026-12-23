@@ -66,6 +66,34 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIs(self.cli(server, "server.stop", {}, writer="owner"), True)
         self.assertEqual(server[1].wait(timeout=15), 0)
 
+    def test_default_workspace_follows_database_across_moves_and_isolates_namesakes(self):
+        first = self.start("one")
+        second = self.start("two", "other.json")
+        default = dict(workspace_id=PROJECT["project_id"])
+        saved = self.cli(first, "presentation.workspace.set", dict(FAST, **default))
+        self.assertEqual(saved["preference_revision"], 1)
+        untouched = self.cli(second, "presentation.inspect", default)
+        self.assertEqual((untouched["preference_revision"], untouched["requested"]["preset"]), (0, "balanced"))
+        self.assertEqual(self.cli(second, "presentation.preview", default)["source"], "default")
+
+        # The editor uses the opaque discovery scope for scene pins and layout.
+        def scope(server, writer="a"):
+            return self.cli(server, "control.discover", {"ids": ["scene.list"]}, writer=writer).get("workspace_scope")
+
+        key = scope(first)
+        self.assertTrue(key)
+        self.assertNotEqual(key, scope(second))
+        self.assertNotEqual(key, scope(first, "b"))
+        self.assertIsNone(scope(first, "viewer"))
+        self.assertIsNone(scope(first, "agent"))
+        self.stop(first)
+        self.stop(second)
+        (self.base / "main.json").rename(self.base / "moved.json")
+        moved = self.start("three", "moved.json")
+        self.assertEqual(scope(moved), key)
+        self.assertEqual(self.cli(moved, "presentation.inspect", default), saved)
+        self.stop(moved)
+
     def test_workspace_restart_and_one_off(self):
         first = self.start("first")
         methods = ["presentation.inspect", "presentation.workspace.set", "presentation.preview",

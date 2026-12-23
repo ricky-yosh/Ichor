@@ -258,7 +258,11 @@ running. The welcome prompt copies text only.
 
 The personal layout directory defaults to `~/.ichor/profiles`.
 `--profiles-dir DIR` changes it and `--profile NAME` selects a device
-profile. Layout keys include writer, profile and project. Layouts exclude
+profile. Layouts and scene pins use the writer, device profile and opaque
+`workspace_scope` returned by discovery for this profile and project
+[lineage](../engine/delivery/README.md#project-lineage). Without that scope
+the editor skips local persistence. Older name-only layouts and pins stay
+on disk and are never picked up by a namesake. Layouts exclude
 grants, drafts, command results, selection, history and comparison frames.
 A failed read tries the previous saved layout. A failed write leaves a
 visible warning. A lost edit reply offers a receipt check without an
