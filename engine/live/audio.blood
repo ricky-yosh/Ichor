@@ -1,0 +1,87 @@
+namespace ichor.live
+
+/// Only the current batch can be auditioned. The variation history lives
+/// separately on Program so a checkpoint can restore it without any voices.
+priv struct SoundBatch {
+    intents: Vec<ichor.audio.Intent> = []
+    error: str = ""
+}
+
+priv fn sound_bank(program: Program, content: ichor.content.State)
+    -> Result<ichor.audio.SceneBank, ichor.audio.Error> {
+    if program.game.is_none() { return .Ok(ichor.audio.SceneBank.empty()) }
+    try ichor.audio.published_bank(content, program.build.project_id, program.build.content_generation)
+}
+
+priv fn sound_tick(mut program: Program, bank: ichor.audio.SceneBank,
+    spec: ichor.gamecode.GameSpec, world: ichor.gamecode.PlayState) {
+    // Keep selecting future ticks even after the preview fills. The next
+    // batch must start with the same history as individually played ticks.
+    let selected = ichor.audio.scene_intents(bank, spec, world, mut program.sound_history) catch {
+        ichor.audio.Error { code } => {
+            if program.sound.error.is_empty() { program.sound.error = code }
+            program.sound.intents.clear()
+            return
+        }
+    }
+    if !program.sound.error.is_empty() { return }
+    if program.sound.intents.len() + selected.len() > ichor.audio.MAX_VOICES {
+        program.sound.intents.clear()
+        program.sound.error = "mixer.full"
+        return
+    }
+    program.sound.intents.append_cloned(selected)
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct AudioRequest {
+    target: str
+    world_id: str
+    expected_revision: u64
+    expected_observation: Observation
+    content_generation: str
+}
+
+priv fn audition(t: Timeline, content: ichor.content.State, q: AudioRequest) -> ichor.rpc.Reply {
+    if q.content_generation != t.scope.content_generation { return ichor.rpc.reject("conflict.content_generation") }
+    if q.expected_revision != t.world.revision() { return ichor.rpc.reject("conflict.stale_revision") }
+    if q.expected_observation != t.observation() { return ichor.rpc.reject("conflict.stale_observation") }
+    let .Some(program) = t.program else { return ichor.rpc.reject("run.mode") }
+    if program.game.is_none() { return ichor.rpc.reject("run.mode") }
+    // Even an identical second read must respect revocation. Never reuse
+    // bytes or the loaded publication from the original play request.
+    let bank = match sound_bank(program, content) {
+        .Ok(value) => value,
+        .Err(error) => return ichor.rpc.reject(error.code),
+    }
+    if !program.sound.error.is_empty() { return ichor.rpc.reject(program.sound.error) }
+    let bytes = ichor.audio.scene_wav(bank, program.sound.intents) catch {
+        ichor.audio.Error { code } => return ichor.rpc.reject(code)
+    }
+    ichor.rpc.success(RunAudio {
+        world_id: t.scope.world_id.clone(), revision: t.world.revision(), observation: t.observation(),
+        project_id: t.scope.project_id.clone(), scene_id: t.scope.scene_id.clone(),
+        project_revision: t.scope.project_revision, content_generation: t.scope.content_generation.clone(),
+        build_digest: program.build.build_digest.clone(), tick: program.frame.tick,
+        intents: program.sound.intents.clone(), wav_base64: std.enc.base64_str(bytes, .Standard),
+        sha256: if bytes.is_empty() { "" } else { std.enc.hex_32(std.crypto.sha256(bytes)) },
+    })
+}
+
+pub fn listen(state: State, content: ichor.content.State, access: ichor.rpc.Access,
+    params: std.json.Value) -> ichor.rpc.Reply {
+    if !access.build || access.writer.is_empty() || access.restricted || access.delegated {
+        return ichor.rpc.reject("capability.denied")
+    }
+    let q = std.json.decode<AudioRequest>(params.encode()) ?? return invalid()
+    if q.target != "run" { return ichor.rpc.reject("target.invalid") }
+    if q.expected_observation.session_incarnation != state.current.scope.session_incarnation {
+        return ichor.rpc.reject("session.restarted")
+    }
+    for run in state.runs {
+        let t = run.state.current
+        if owns(t.runner, access) && t.scope.world_id == q.world_id { return audition(t, content, q) }
+    }
+    retired(state, access, q.world_id, .None)
+}

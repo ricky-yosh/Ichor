@@ -443,7 +443,7 @@ class Audio(unittest.TestCase):
         original = self.call("export.get", dict(job_id=job["job_id"]))
         self.assertEqual((original["status"], original["freshness"]), ("succeeded", "stale"))
 
-    def test_surface_sequences_have_isolated_history(self):
+    def footsteps(self):
         cue = "walk.step"
         self.create(cue)
         layers = []
@@ -452,6 +452,10 @@ class Audio(unittest.TestCase):
             layers.append(dict(id=take, take=take, surface=take.split("-")[0]))
         self.call("audio.edit", pin(cue, 5, 0, "choose", layers=layers, fallback="stone-a"))
         self.cook(cue, 6)
+        return cue
+
+    def test_surface_sequences_have_isolated_history(self):
+        cue = self.footsteps()
         events = [dict(id=i + 1, tick=i, name=cue, surface=surface, emitter=2 if i == 2 else 1, seed=42)
                   for i, surface in enumerate(("stone", "stone", "stone", "wood", "wood", "unknown"))]
         dry, report = self.listen(cue, 6, "preview", events=events)
@@ -466,6 +470,81 @@ class Audio(unittest.TestCase):
         played, game = self.listen(cue, 6, "steps", events=[dict(e, name="player.step") for e in events], binding=1)
         self.assertEqual(played, dry)
         self.assertEqual([item["selected"] for item in game["intents"]], choices)
+
+    def test_authored_steps_and_installed_history(self):
+        self.call("project.create", dict(PROJECT, template="2d", idempotency_key="new"))
+        example = Path(__file__).resolve().parents[2] / "docs/examples/footsteps.blood"
+        (self.root / "source/src/game.blood").write_bytes(example.read_bytes())
+        disk = self.call("source.inspect", PROJECT)
+        project = self.call("source.reconcile", dict(PROJECT, expected_revision=disk["project_revision"],
+                            disk_digest=disk["disk_digest"], idempotency_key="adopt-game"))
+        cue = self.footsteps()
+        surfaces = ["stone", "stone", "wood", "wood", "grass"]
+        events = [dict(id=i + 1, tick=i, name=cue, surface=name, emitter=1, seed=41)
+                  for i, name in enumerate(surfaces)]
+        audition, report = self.listen(cue, 6, "audition", events=events)
+        self.bind(cue, 6, cue)
+        self.activate(cue)
+        link = self.call("audio.link", dict(PROJECT, event=cue, expected_binding_revision=1,
+                         expected_content_revision=self.call("content.pin", PROJECT)["revision"],
+                         idempotency_key="link"))
+        staged = self.call("project.stage", dict(PROJECT, expected_revision=0,
+                           expected_content_revision=link["content_revision"], license="Apache-2.0",
+                           notice="Ichor footsteps example", idempotency_key="stage"))
+        ticket = self.call("content.prepare", dict(PROJECT, expected_revision=staged["content_revision"]))
+        content = self.call("content.publish", dict(PROJECT, attempt=ticket["attempt"]))
+        generation = content["content_generation"]
+        source = dict(PROJECT, expected_revision=project["project_revision"], content_generation=generation)
+        build = self.call("code.build", dict(source, profile="release", source_digest=project["source_digest"],
+                                            idempotency_key="build"))
+        self.call("code.restart", dict(source, build_digest=build["build_digest"], idempotency_key="start"))
+        scene = self.call("session.snapshot", dict(PROJECT, target="project", scene_id="scene-main"))
+        world = self.call("session.snapshot", dict(target="world", world_id="play"))
+        run = self.call("run.start_authored", dict(PROJECT, target="run", scene_id="scene-main", object_id="root",
+                        build_digest=build["build_digest"], expected_revision=scene["revision"],
+                        session_incarnation=world["observation"]["session_incarnation"],
+                        content_generation=generation, idempotency_key="open"))
+
+        def at(snapshot):
+            return dict(target="run", world_id=run["world_id"], expected_revision=snapshot["revision"],
+                        expected_observation=snapshot["observation"], content_generation=generation)
+
+        played = self.call("run.play", dict(at(run), idempotency_key="walk", actions=[1] * 5))
+        self.call("run.audio", at(played), writer="a", error="capability.denied")
+        self.call("run.audio", at(run), error="conflict.stale_revision")
+        mix = self.call("run.audio", at(played))
+        self.assertEqual(mix, self.call("run.audio", at(played)))
+        self.assertEqual([s["event"]["surface"] for s in mix["intents"]], surfaces)
+        self.assertEqual([s["selected"] for s in mix["intents"]], [s["selected"] for s in report["intents"]])
+        self.assertTrue(mix["intents"][-1]["fallback"])
+        data = base64.b64decode(mix["wav_base64"], validate=True)
+        self.assertEqual(hashlib.sha256(data).hexdigest(), mix["sha256"])
+        with wave.open(io.BytesIO(data), "rb") as audio:
+            self.assertEqual(audio.readframes(audio.getnframes()), struct.pack(f"<{len(audition)}h", *audition))
+
+        job = self.call("export.prepare", dict(PROJECT, revision=scene["revision"], roots=staged["roots"],
+                        build_digest=build["build_digest"], current_only=True, idempotency_key="export",
+                        content_generation=generation, project_snapshot=content["project_snapshot"]))
+        package = self.call("export.publish", dict(job_id=job["job_id"]))["package_hash"]
+        self.call("asset.revoke", dict(PROJECT, expected_revision=self.call("content.pin", PROJECT)["revision"],
+                                      asset_id=cue, idempotency_key="revoke"))
+        self.call("run.audio", at(played), error="asset.rights")
+        self.assertIs(self.call("server.stop", {}), True)
+        self.assertEqual(self.server.wait(timeout=10), 0)
+        (self.root / "source").rename(self.root / "offline")
+        installed = self.root / "installed"
+        subprocess.run([BUILD / "ichor-install", "install", installed, self.root / "packages" / package,
+                        package], check=True, capture_output=True, timeout=30)
+        observed = []
+        for batch in ("[1]", "[1,1]", "[1,1]"):
+            result = json.loads(subprocess.check_output([BUILD / "ichor-install", "play", installed, package,
+                                                        "--actions", batch], timeout=30))
+            observed.extend(result["intents"])
+            self.assertNotIn("history", result)
+            self.assertNotIn("wav_base64", result)
+        self.assertEqual(observed, mix["intents"])
+        status = json.loads(subprocess.check_output([BUILD / "ichor-install", "status", installed], timeout=30))
+        self.assertNotIn("history", status["save"]["runs"][0])
 
 
 if __name__ == "__main__":
