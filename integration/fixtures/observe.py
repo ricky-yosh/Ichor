@@ -41,8 +41,20 @@ def request(path, name):
     data = json.loads(path.read_bytes())
     if group == "ci":
         return ci(operation, data, path.parent)
+    if group == "implementation":
+        sys.path.insert(0, str(ROOT / "PROGRESS/tools"))
+        import implementation
+        if operation == "mappings":
+            return implementation.mappings(data["document"], data["rows"])
+        if operation == "files":
+            return implementation.check_files(ROOT if data["repo"] else path.parent, data["entries"])
     if group == "agent":
         from agent_api import call
+        return call(operation, data, path.parent)
+    if group == "projection":
+        sys.path.insert(0, str(ROOT / ".github/projections/canonical-contracts"))
+        sys.path.insert(0, str(ROOT / "PROGRESS/tools"))
+        from projection_api import call
         return call(operation, data, path.parent)
     raise KeyError(name)
 
