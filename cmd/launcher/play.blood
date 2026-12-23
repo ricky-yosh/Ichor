@@ -25,13 +25,6 @@ priv struct Player {
 }
 
 @derive(std.Json)
-priv struct Authored {
-    object_id: str
-    build_digest: str
-    frame: ichor.gamecode.Frame
-}
-
-@derive(std.Json)
 priv struct Frame {
     world_id: str
     revision: u64
@@ -39,7 +32,7 @@ priv struct Frame {
     content_generation: str
     tick: u64
     player: Player
-    authored: Authored
+    authored: ichor.live.Authored
 }
 
 @derive(std.Json)
@@ -74,22 +67,36 @@ priv fn close_run(endpoint: str, frame: Frame) needs { std.os.Libc, std.sys.Rand
     }
 }
 
-priv fn controls(keys: str) -> Option<Vec<i64>> {
+priv fn controls(keys: str, scene_game: bool) -> Option<Vec<i64>> {
     if keys.is_empty() || keys.len() > 1024 { return .None }
     let actions: Vec<i64> = []
-    for c in std.text.ascii_lower_str(keys).chars() {
-        let action: i64 = match c {
-            'a' => -1, 'd' => 1, 'w' => -3, 's' => 3, '.' => 0,
-            _ => return .None,
-        }
+    for c in keys.chars() {
+        let action = ichor.input.game_key(std.text.from_scalar(c)) ?? return .None
+        if !scene_game && (c == ' ' || (action != -3 && action != 3 && (action < -1 || action > 1))) { return .None }
         actions.push(action)
     }
     .Some(actions)
 }
 
-priv const INPUT_HELP: str = "Enter 1 to 1024 actions. Use WASD to move or . to wait."
+priv fn named_actions(names: str, spec: ichor.gamecode.GameSpec) -> Vec<i64> fails { Problem } {
+    let actions: Vec<i64> = []
+    for name in names.split(",") {
+        if actions.len() == 1024 { fail Problem { message: "Enter at most 1024 actions.", status: 2 } }
+        let .Some(code) = ichor.gamecode.action_code(spec, name.trim()) else {
+            fail Problem { message: "Unknown action ${std.json.encode(name)}. Check the active module's bindings.", status: 2 }
+        }
+        actions.push(code)
+    }
+    actions
+}
 
-priv fn prompt() -> Vec<i64> needs { std.sys.Stdio } fails { Problem } {
+priv fn input_help(scene_game: bool) -> str {
+    let help = "Enter 1 to 1024 actions. Use WASD to move or . to wait."
+    if scene_game { help.push(" Z/C turn, F fire, E interact, X dash, R restart, J jump, T aim.") }
+    help
+}
+
+priv fn prompt(scene_game: bool) -> Vec<i64> needs { std.sys.Stdio } fails { Problem } {
     loop {
         std.sys.Stdio.write_out("Move (WASD, . wait, Q quit) > ") catch {
             _ => fail Problem { message: "Could not write the input prompt." }
@@ -101,37 +108,57 @@ priv fn prompt() -> Vec<i64> needs { std.sys.Stdio } fails { Problem } {
         if n == 0 { return [] }
         let line = (bytes.to_str() ?? "").trim()
         if line == "q" || line == "Q" { return [] }
-        if n == 1026 { fail Problem { message: INPUT_HELP, status: 2 } }
-        if controls(line) is .Some(actions) { return actions }
-        std.sys.Stdio.eprintln(INPUT_HELP)
+        if n == 1026 { fail Problem { message: input_help(scene_game), status: 2 } }
+        if controls(line, scene_game) is .Some(actions) { return actions }
+        std.sys.Stdio.eprintln(input_help(scene_game))
     }
 }
 
 priv fn status(frame: Frame) needs { std.sys.Stdio } fails { Problem } {
     say("Tick ${frame.tick}  Player ${std.json.encode(frame.player.source_id)}  Position ${std.json.encode(frame.player.position)}")?
+    if frame.authored.game is .Some(game) {
+        for line in game.hud { say(std.json.encode(line))? }
+        for event in game.events { say("Event ${std.json.encode(event.name)}")? }
+    }
 }
 
-priv fn play(endpoint: str, current: ichor.rpc.SessionInfo, actions: str, player: str, scene: str)
+priv fn matches(frame: Frame, build: ichor.gamecode.Build, player: str, scene: str) -> bool {
+    if frame.authored.build_digest != build.build_digest || frame.authored.frame.tick != frame.tick ||
+        frame.authored.object_id != player || frame.player.source_id != player ||
+        frame.content_generation != build.content_generation { return false }
+    if build.descriptor.game is .Some(spec) {
+        let .Some(world) = frame.authored.game else { return false }
+        return world.tick == frame.tick && world.player_id == player &&
+            world.scene_id == scene && world.schema == spec.state_schema
+    }
+    frame.authored.game.is_none()
+}
+
+priv fn play(endpoint: str, current: ichor.rpc.SessionInfo, opts: Options)
     needs { std.os.Libc, std.sys.Stdio, std.sys.Random } fails { Problem } {
-    let interactive = actions.is_empty()
+    let interactive = opts.actions.is_empty() && opts.action_names.is_empty()
     if interactive && !std.sys.Stdio.is_tty(0) {
         fail Problem { message: "Use --actions wasd. or start play in a terminal.", status: 2 }
     }
-    let moves: Vec<i64> = []
-    if !interactive {
-        let .Some(input) = controls(actions) else { fail Problem { message: INPUT_HELP, status: 2 } }
-        moves = input
-    }
     let code = invoke<ichor.content.Pin, Code>(endpoint, "code.status", .{ project_id: current.project_id.clone() })?
     let .Some(active) = code.active else { fail Problem { message: "No active build. Run ichor build first.", status: 1 } }
+    let scene_game = active.descriptor.game.is_some()
+    let moves: Vec<i64> = []
+    if !opts.action_names.is_empty() {
+        let .Some(spec) = active.descriptor.game else { fail Problem { message: "Named actions require a scene game.", status: 2 } }
+        moves = named_actions(opts.action_names, spec)?
+    } else if !interactive {
+        let .Some(input) = controls(opts.actions, scene_game) else { fail Problem { message: input_help(scene_game), status: 2 } }
+        moves = input
+    }
     let starter = ichor.gamecode.starter(active)
-    let selected = if player.is_empty() { "root" } else { player.clone() }
-    let level = if scene.is_empty() { current.scene_id.clone() } else { scene.clone() }
+    let selected = if opts.player.is_empty() { "root" } else { opts.player.clone() }
+    let level = if opts.scene.is_empty() { current.scene_id.clone() } else { opts.scene.clone() }
     if !active.descriptor.roots.contains(level) {
         fail Problem { message: "Add ${std.json.encode(level)} to roots in module.json and run ichor build. Use ichor scenes to list scene IDs.", status: 2 }
     }
     let frame = invoke<Launch, Frame>(endpoint, "run.start_authored", .{
-        project_id: current.project_id.clone(), scene_id: level, object_id: selected.clone(),
+        project_id: current.project_id.clone(), scene_id: level.clone(), object_id: selected.clone(),
         session_incarnation: current.session_incarnation.clone(), expected_revision: current.revision,
         content_generation: current.content_generation.clone(), build_digest: active.build_digest.clone(),
         idempotency_key: key()?,
@@ -142,21 +169,21 @@ priv fn play(endpoint: str, current: ichor.rpc.SessionInfo, actions: str, player
                 std.sys.Stdio.eprintln("Could not confirm run cleanup. ${problem.message}")
             }
         }
-        if frame.authored.build_digest != active.build_digest || frame.authored.object_id != selected ||
-            frame.player.source_id != selected || frame.tick != 0 {
+        if frame.tick != 0 || !matches(frame, active, selected, level) {
             fail Problem { message: "The run did not start with the requested build or player." }
         }
         if starter {
             say("Reach the exit six steps right and two up. A wall three steps right blocks the middle three rows.")?
+        } else if interactive && scene_game {
+            say(input_help(true))?
         }
         status(frame)?
         loop {
-            if interactive { moves = prompt()? }
+            if interactive { moves = prompt(scene_game)? }
             if moves.is_empty() { break }
             let next = invoke<Control, Frame>(endpoint, "run.play", control(frame, moves)?)?
             if next.world_id != frame.world_id || next.tick != frame.tick + moves.len() ||
-                next.authored.build_digest != active.build_digest || next.authored.frame.tick != next.tick ||
-                next.authored.object_id != selected || next.player.source_id != selected {
+                !matches(next, active, selected, level) {
                 fail Problem { message: "Could not confirm the expected run, player or tick count." }
             }
             frame = next

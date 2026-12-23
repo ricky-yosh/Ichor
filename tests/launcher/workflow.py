@@ -30,11 +30,34 @@ class Workflow(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         return json.loads(result.stdout)["result"]
 
-    def test_trusted_project(self):
+    def setUp(self):
         tmp = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(tmp.cleanup)
-        self.project = Path(tmp.name).resolve() / "Maze Studio"
+        self.root = Path(tmp.name).resolve()
+
+    def select(self, name):
+        self.project = self.root / name
         self.addCleanup(subprocess.run, [BIN / "ichor", "close", self.project], capture_output=True, timeout=15)
+
+    def test_scene_games(self):
+        for template, keys, expected in (("roguelike", "dddddddde.", "Floor 2/3"),
+                                         ("shooter", "f.wwwddtf.", "Ridge secured!")):
+            with self.subTest(template=template):
+                self.select(template)
+                self.command("new", "--headless", "--template", template)
+                self.command("build")
+                output = self.command("play", "--actions", keys)
+                self.assertIn(expected, output)
+                self.assertIn("Tick 10 ", output)
+                if template == "shooter":
+                    self.assertIn("Unknown action", self.command("play", "--action-names", "fly", status=2))
+                    named = self.command("play", "--action-names", "fire,idle,up,up,up,right,right,aim,fire,idle")
+                    self.assertEqual(named, output)
+
+    def test_trusted_project(self):
+        self.select("Maze Studio")
+        self.command("new", "--headless", "--template", "unknown", status=2)
+        self.assertFalse(self.project.exists())
         self.command("new", "--headless")
         self.assertIn("ichor build", self.command("play", "--actions", "a", status=1))
         self.assertIn("Active development build", self.command("build"))
