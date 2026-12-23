@@ -89,6 +89,7 @@ struct Session {
     catalog: Option<Catalog> = .None,
     loading: Option<Catalog> = .None,
     projection: Option<Projection> = .None,
+    recovery: Option<Recovery> = .None,
     next: u64 = 1,
     nonce: str,
     pending: Option<Pending> = .None,
@@ -105,6 +106,7 @@ struct Session {
     game_generation: u64 = 0,
     status: str = "",
     polls: u64 = 0,
+    preview_epoch: u64 = 0,
 }
 
 fn Session.allowed(c: Session, method: str) -> bool {
@@ -142,8 +144,9 @@ fn Session.discover(mut c: Session) {
 }
 
 fn Session.refresh(mut c: Session) {
-    let params = scope_params(c.target.project, c.target.scene).finish()
-    c.queue("session.snapshot", params, .Snapshot)
+    if c.pending.is_some() { return }
+    if c.phase == .Confirm && c.projection.is_some() { c.barrier(false) }
+    else { c.read_snapshot() }
 }
 
 fn Session.poll(mut c: Session) {
@@ -218,6 +221,7 @@ fn Session.revoke(mut c: Session) {
     c.loading = .None
     c.catalog = .None
     c.projection = .None
+    c.recovery = .None
     c.pending = .None
     c.review = .None
     c.unresolved = .None
@@ -229,13 +233,16 @@ fn Session.revoke(mut c: Session) {
     c.world = WorldWatch {}
     c.job = JobWatch {}
     c.game = .None
+    c.preview_epoch += 1
     c.phase = .Lost
     c.status = "capability.denied • Reconnect with an authorized profile"
 }
 
-priv fn Session.lost(mut c: Session, code: str) {
+fn Session.lost(mut c: Session, code: str) {
     if code == "capability.denied" { c.revoke(); return }
     c.loading = .None
+    c.recovery = .None
+    c.preview_epoch += 1
     c.phase = .Lost
     c.review = .None
     c.status = "$code • Reconnect and check the current state"
@@ -333,9 +340,8 @@ fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
             if pending.reason is .Submit(item) && c.catalog is .Some(cat) &&
                 cat.lookup(item.method) is .Some(tool) && !tool.read { c.unresolved = .Some(item) }
             c.lost(code)
-        } else if pending.reason is .Poll && code == "cursor.expired" {
-            c.lost(code)
-            c.refresh()
+        } else if pending.reason is .Poll && (code == "cursor.expired" || code == "cursor.invalid") {
+            c.barrier(true)
         } else if pending.reason is .Discover || pending.reason is .Poll || pending.reason is .Snapshot ||
             pending.reason is .RefreshCatalog {
             c.lost(code)
@@ -396,41 +402,9 @@ fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
         },
         .Snapshot => {
             let .Ok(snapshot) = try std.json.decode<Snapshot>(data.encode()) else { c.lost("snapshot.invalid"); return }
-            if !snapshot.valid(c.target.project, c.target.scene) { c.lost("snapshot.identity"); return }
-            if c.projection is .Some(previous) {
-                if previous.snapshot.project_id != snapshot.project_id || previous.snapshot.scene_id != snapshot.scene_id ||
-                    previous.snapshot.cursor.generation != snapshot.cursor.generation ||
-                    previous.snapshot.content_generation != snapshot.content_generation {
-                    c.review = .None
-                    c.results = Map.new()
-                    c.bindings = Map.new()
-                    c.tape = .None
-                    c.world = WorldWatch {}
-                    c.job = JobWatch {}
-                    c.game = .None
-                    c.drafts = Map.new()
-                }
-            }
-            let refreshed = Projection { snapshot }
-            if c.projection is .Some(prior) {
-                if prior.snapshot == refreshed.snapshot {
-                    refreshed.history = prior.history.clone()
-                    refreshed.evicted = prior.evicted
-                } else { refreshed.evicted = true }
-            }
-            c.projection = .Some(move refreshed)
-            c.phase = .Live
-            c.status = if c.unresolved.is_some() { "outcome.unknown • Check outcome" } else { "Connected" }
+            c.snapshot_received(move snapshot)
         },
-        .Poll => {
-            let .Some(cat) = c.catalog else { return }
-            let .Ok(batch) = try std.json.decode<Transactions>(data.encode()) else { c.lost("event.invalid"); return }
-            let .Some(p) = std.mem.replace(mut c.projection, .None) else { return }
-            let ok = p.receive(batch, now, cat.writer, follow)
-            let issue = p.stale.clone()
-            c.projection = .Some(move p)
-            if !ok { c.lost(issue) }
-        },
+        .Poll => c.transactions(data, now, follow),
         .Game(request) => {
             if request.generation != c.game_generation { return }
             let .Some(frame) = game_result(request, data) else { c.status = "game.invalid_frame"; return }
