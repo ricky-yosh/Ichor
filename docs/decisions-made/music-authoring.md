@@ -1,7 +1,8 @@
 # Compose and author music for games
 
 **D-MUSIC-AUTHORING · Approved product commitment, 22 December 2026.**
-Planned. No implementation or runtime evidence.
+The [audio service](../../engine/audio/) and [Rune editor](../../editor/README.md)
+support editable cues and offline audition. See [remaining creator checks](../../PROGRESS/creator-workflows.md#music-authoring).
 
 How does a creator change the ending of a piece after hearing it in the
 game? Ichor will support composing, auditioning, saving and revising music

@@ -3,8 +3,8 @@
 Use the [decision index](../docs/decisions-made/README.md) for product
 direction and the [module map](../docs/architecture/dependencies.md) for
 interfaces. Follow the IDs below into the [generated matrix](matrix.md)
-and [milestones](milestones.md). All checks are proposed. No registered
-runtime result supports a pass.
+and [milestones](milestones.md). See the [beta work ledger](work.md) for
+actual local runs. Formal release and target approvals remain open.
 
 ## Approved decisions
 
@@ -25,7 +25,8 @@ runtime result supports a pass.
 The [development and CI policy](../AGENTS.md#model-based-testing) uses
 Blood and ordinary integration tests. The [runner comparison](../docs/research/blood-verification.md)
 found no distinct Ichor case requiring Tear. The [M3 scene-edit pilot](../docs/architecture/tooling/scene-edit-verification.md)
-still needs a qualified real harness. Keep verification tools out of releases.
+uses the real service and two CLI clients. Its [evidence and limits](work.md#scene-edit-pilot)
+remain separate from the default beta checks. Keep verification tools out of releases.
 
 ## Pending decisions
 

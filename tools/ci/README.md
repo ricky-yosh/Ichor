@@ -31,7 +31,9 @@ The private install leaves the developer's default compiler alone.
 Pushes and pull requests run focused native checks of scene state, wire format,
 draft validation and development catalog visibility. A CLI smoke test uses
 development builds of the ordinary server and client to check that a raw
-fault request is rejected and leaves the scene unchanged. The benchmark
+fault request is rejected and leaves the scene unchanged. The launcher
+check creates, edits, closes and reopens a temporary project. It verifies
+session identity and compares discovery with actual playback. The benchmark
 collector and device tests are excluded from hosted CI.
 
 The workspace check resolves the package manifests against the local pinned

@@ -1,8 +1,10 @@
 # Creator workflow acceptance plan
 
 All three [product decisions](decisions.md#approved-decisions) are approved.
-These checks are planned and unrun. A narrower fixture leaves the remaining
-work planned. It cannot establish the full capability.
+The [implementation ledger](implementation.md) tracks the implemented
+paths and their remaining gaps. The [local runs](work.md) cover typed
+scene and replay references, isolated previews, authored music and offline
+audio. An unchecked item still needs part of the full acceptance journey.
 
 ## Point & Tell
 
