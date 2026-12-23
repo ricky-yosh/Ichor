@@ -172,6 +172,74 @@ class LocalDelivery(unittest.TestCase):
         path.write_bytes(json.dumps(manifest, separators=(",", ":")).encode())
         self.installer("verify", package, sha256(path), error="export.closure")
 
+    def test_installed_scene_and_saved_query(self):
+        self.start("scene")
+        project = self.rpc("project.create", dict(PROJECT, template="roguelike", idempotency_key="vault"))
+        paint = dict(asset_id="paint", path="paint.ppm", kind="texture", bytes=list(b"P3 1 1 255 8 75 32"),
+                     origin=dict(license="CC0", notice="Swatch", distribute=True))
+        self.rpc("asset.import", dict(PROJECT, expected_revision=0, source=paint))
+        request = self.build(project, "key", "vault-build")
+        companion = self.rpc("edit.apply", dict(SCENE, expected_revision=request["revision"], idempotency_key="friend",
+                             content_generation=request["content_generation"], commands=[
+                                 dict(op="entity.create", parent={"object_id": "root"}, temp_id="friend", name="Friend"),
+                                 dict(op="component.add", object={"temp_id": "friend"}, type="Transform",
+                                      value={"position": [-2, 0, 0]})]))
+        request["revision"] = companion["revision"]
+        digest = self.publish(self.prepare(request))
+        self.rpc("server.stop", {})
+        self.assertEqual(self.server.wait(timeout=10), 0)
+        self.source.rename(self.base / "offline")
+        self.reject_scene_upgrade(digest, paint)
+        installed = self.installer("install", self.home, self.packages / digest, digest)
+        self.assertTrue({"scene.write", "play.scene", "physics.2d", "ichor.reference"}.issubset(
+            installed["negotiation"]["selected"]))
+        play = ("play", self.home, digest, "--actions")
+        first = self.installer(*play, "[1,1]")
+        world = first["game"]
+        self.assertEqual((world["tick"], world["player_id"], first["position"]), (2, "root", [-2, 0, 0]))
+        self.assertIn("game-key", [hit["actor"] for hit in world["hits"]])
+        self.assertTrue(world["hud"])
+        self.installer(*play, "[1,99]", error="game.unknown_action")
+        self.assertEqual(self.installer("status", self.home)["save_hash"], first["save_hash"])
+        # This new process must consume the previous query, not recreate the room.
+        second = self.installer(*play, "[0]")
+        self.assertEqual(second["game"]["tick"], 3)
+        self.assertIn("pickup", [event["name"] for event in second["game"]["events"]])
+        self.assertEqual(json.loads(second["game"]["data"])["keys"], 1)
+        self.assertNotEqual(second["ppm_base64"], first["ppm_base64"])
+        # Both identities are real authored actors. A valid hash alone cannot
+        # authorize a save for a different player within the same scene.
+        friend = next(actor["id"] for actor in world["actors"] if actor["name"] == "Friend")
+        prior = second["save_hash"]
+        old = (self.home / "saves" / prior).read_bytes()
+        prefix, marker, rest = old.rpartition(b'"player_id":"root"')
+        self.assertTrue(marker)
+        altered = prefix + b'"player_id":' + json.dumps(friend).encode() + rest
+        new = hashlib.sha256(altered).hexdigest()
+        (self.home / "saves" / new).write_bytes(altered)
+        pointer = self.home / "installed.json"
+        pointer.write_bytes(pointer.read_bytes().replace(prior.encode(), new.encode()))
+        self.installer(*play, "[1]", error="save.incompatible")
+
+    def reject_scene_upgrade(self, scene_hash, paint):
+        starter = LocalDelivery()
+        starter.setUp()
+        self.addCleanup(starter.doCleanups)
+        starter.start("frame")
+        project = starter.rpc("project.create", dict(PROJECT, idempotency_key="starter"))
+        starter.rpc("asset.import", dict(PROJECT, expected_revision=0, source=paint))
+        old = starter.publish(starter.prepare(starter.build(project, "key", "frame")))
+        starter.rpc("server.stop", {})
+        self.assertEqual(starter.server.wait(timeout=10), 0)
+        root = starter.home
+        self.installer("install", root, starter.packages / old, old)
+        first = self.installer("play", root, old, "--actions", "[1]")
+        self.installer("install", root, self.packages / scene_hash, scene_hash, error="save.incompatible")
+        active = self.installer("status", root)
+        self.assertEqual((active["package_hash"], active["save_hash"]), (old, first["save_hash"]))
+        resumed = self.installer("play", root, old, "--actions", "[1]")
+        self.assertEqual((resumed["frame"]["tick"], resumed["frame"]["x"]), (2, 2))
+
     def test_release_update_and_rollback(self):
         self.start("first")
         project = self.rpc("project.create", {**PROJECT, "idempotency_key": "create"})

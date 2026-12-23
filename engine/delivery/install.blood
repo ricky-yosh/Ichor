@@ -56,11 +56,11 @@ priv fn state_at(root: str) -> State needs { std.sys.Fs } fails { Error } {
     state
 }
 
-priv fn restore(root: str, slot: Slot, manifest: Manifest) -> Save needs { std.sys.Fs } fails { Error } {
+priv fn restore(root: str, slot: Slot, release: Release) -> Save needs { std.sys.Fs } fails { Error } {
     let bytes = read("$root/saves", slot.save_hash)?
-    if digest(bytes) != slot.save_hash { fail issue("save.corrupt", slot.save_hash, manifest.revision) }
+    if digest(bytes) != slot.save_hash { fail issue("save.corrupt", slot.save_hash, release.manifest.revision) }
     let save = decode<Save>(bytes, "save")?
-    validate_save(save, manifest)?
+    validate_save(save, release)?
     save
 }
 
@@ -76,7 +76,7 @@ priv fn load_slot(root: str, state: State, hash: str, desktop: bool) -> (Install
             let release = load_release(path, hash)?
             let current = Installed {
                 path, package_hash: hash.clone(), save_hash: slot.save_hash.clone(),
-                save: restore(root, slot, release.manifest)?,
+                save: restore(root, slot, release)?,
                 negotiation: negotiate(release.manifest, desktop),
             }
             return (current, release)
@@ -91,25 +91,29 @@ pub fn installed(root: str) -> Installed needs { std.sys.Fs } fails { Error } {
 }
 
 priv fn next_save(
-    root: str, state: State, hash: str, manifest: Manifest, edge: Option<Migration>,
+    root: str, state: State, hash: str, release: Release, edge: Option<Migration>,
 ) -> Save needs { std.sys.Fs } fails { Error } {
+    let manifest = release.manifest
     // Retrying B after rolling back to A resumes B's own newer progress.
     for slot in state.slots {
-        if slot.package_hash == hash { return restore(root, slot, manifest)? }
+        if slot.package_hash == hash { return restore(root, slot, release)? }
     }
     if state.active.is_empty() {
         return Save {
             project_id: manifest.build.project_id.clone(), version: manifest.build.descriptor.version,
         }
     }
-    let prior = open_slot(root, state, state.active)?
+    let (prior, old) = load_slot(root, state, state.active, true)?
+    if !compatible_settings(old.manifest, manifest) {
+        fail issue("save.incompatible", "Game format or simulation settings changed. Use a separate installation folder.", manifest.revision)
+    }
     // Repackaging does not imply a save-format change. Stable references
     // still have to resolve in the candidate before we can carry it forward.
     if edge.is_none() && prior.save.version == manifest.build.descriptor.version {
-        validate_save(prior.save, manifest)?
+        validate_save(prior.save, release)?
         return prior.save
     }
-    migrate(prior.save, manifest, edge)?
+    migrate(prior.save, release, edge)?
 }
 
 pub fn prepare_install(
@@ -125,8 +129,8 @@ pub fn prepare_install(
     errdefer { let _ = try std.sys.Fs.remove_tree(stage) }
     for name in names() { write(stage, name, read(source, name)?)? }
     write(stage, "manifest.json", read(source, "manifest.json")?)?
-    let manifest = verify(stage, trusted_hash)?
-    let save = next_save(root, expected, trusted_hash, manifest, edge)?
+    let release = load_release(stage, trusted_hash)?
+    let save = next_save(root, expected, trusted_hash, release, edge)?
     Update { root: root.clone(), stage, expected, hash: trusted_hash.clone(), save }
 }
 
@@ -136,6 +140,7 @@ pub fn cancel_install(move update: Update) needs { std.sys.Fs } fails { Error } 
 
 priv fn select(root: str, state: State, hash: str, save: Save) -> str needs { std.sys.Fs } fails { Error } {
     let text = std.json.encode(save)
+    if text.len() > 268435456 { fail issue("save.limit", "save", save.version) }
     let save_hash = digest(text)
     write("$root/saves", save_hash, text)?
     let next = state.clone()
@@ -158,9 +163,10 @@ priv fn select(root: str, state: State, hash: str, save: Save) -> str needs { st
 priv fn activate(update: Update) needs { std.sys.Fs } fails { Error } {
     let root = update.root
     if state_at(root)? != update.expected { fail issue("install.stale", "installed.json", 0) }
-    let manifest = verify(update.stage, update.hash)?
+    let release = load_release(update.stage, update.hash)?
+    let manifest = release.manifest
     require_host(negotiate(manifest, true), "install.capability", manifest.revision)?
-    validate_save(update.save, manifest)?
+    validate_save(update.save, release)?
     let target = "$root/releases/${update.hash}"
     if exists(target)? {
         let _ = verify(target, update.hash)?
@@ -186,12 +192,11 @@ pub fn commit_install(move update: Update) needs { std.sys.Fs } fails { Error } 
 pub fn save_progress(root: str, current: Installed, save: Save) -> str needs { std.sys.Fs } fails { Error } {
     std.sys.Fs.with_lock("$root/install.lock", .Exclusive) {
         let state = state_at(root)?
-        let active = open_slot(root, state, state.active)?
+        let (active, release) = load_slot(root, state, state.active, true)?
         if active.package_hash != current.package_hash || active.save_hash != current.save_hash {
             fail issue("install.stale", "save", save.version)
         }
-        let manifest = verify(active.path, state.active)?
-        validate_save(save, manifest)?
+        validate_save(save, release)?
         if save.progress < active.save.progress { fail issue("save.regression", "progress", save.version) }
         for old in active.save.unlocks {
             let retained = for next in save.unlocks {

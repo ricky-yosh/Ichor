@@ -28,7 +28,7 @@ Verification checks the package without running it. Installation checks
 host requirements and makes a private copy of the game. Keep the release
 hash for future launches. Use only the last command to resume.
 
-The first scene opens by default. If the author gives you a scene and
+The first playable scene opens by default. If the author gives you a scene and
 character ID, append `--scene scene-main --player root` with those IDs.
 Each pair has its own progress.
 
@@ -37,15 +37,30 @@ Each pair has its own progress.
 | Action | Control |
 | --- | --- |
 | Move | Arrow keys, WASD or the direction buttons |
-| Wait one turn | Period or **Wait** |
+| Wait one turn | Period, Space or **Wait** |
 | Save | Command-S, Control-S or **Save** |
-| Leave | Escape, **Quit** or close the window |
+| Leave | Escape, Q, **Quit** or close the window |
 
 In the starter, move up twice and right six times to reach the green exit.
-Other games use their own rules.
+For scene games, make a move or wait to start. The status panel above the
+picture shows the game's instructions and progress. Scroll for longer text.
+
+| Scene game action | Default keys |
+| --- | --- |
+| Turn left or right | Z or C |
+| Aim or fire | T or F |
+| Interact | E |
+| Dash or jump | X or J |
+| Restart the current game | R |
+
+Games can assign their own actions. In Lantern Vault, walk right twice to
+reach the key and wait a turn to take it. Stand on the green gate and
+press E to open it. The arena uses a following camera. Turn with Z and C
+and press F to fire.
 
 Sound starts muted. Select **Sound on** to play linked music once, or hear
-movement cues if the game has no music. The starter can play a victory cue
+movement cues if the game has no music. Scene games can play linked effects
+for events such as a pickup, shot or hit. The starter can play a victory cue
 at the exit. Select **Mute** to stop. If the game has no linked sounds,
 the sound button stays hidden. **Silent mode** means the system playback
 helper is unavailable. You can keep playing. If playback fails, check the
@@ -53,7 +68,8 @@ Mac's selected output and try **Mute** followed by **Sound on**.
 
 For text controls, run `./ichor-install play "$game" "$release"`. Type
 `w`, `a`, `s`, `d` or `.` and press Enter. You can combine moves.
-Enter `q` to quit. The terminal plays silently and saves each successful
+The same scene game letter keys work here. Enter `q` to quit. The terminal
+plays silently and saves each successful
 line. It uses the same progress as the window.
 
 ## Save and recover
@@ -69,6 +85,13 @@ hash. To update, run the install command again using the new package folder
 and its trusted hash. If the builder supplies a save mapping, append the
 path to their `mapping.json`. A failed update leaves the previous release
 selected. Use its hash to play again.
+
+A scene game saves the actors, inventory or other game data, current turn,
+and pending collision results together. An update must understand that
+world. An unlock mapping cannot convert a starter save to a scene game,
+change the simulation settings or translate a different game data format.
+If the installer reports `save.incompatible`, keep the old folder and
+install the new game in a separate folder. The new game starts fresh.
 
 To inspect the active release or go back after a successful update, use
 the trusted hash of the currently installed update for `new_release`.
@@ -92,6 +115,7 @@ active release's trusted hash.
 | `code.unsupported` | Older single-frame releases can install, but both play commands need an interactive build. Ask the builder to rebuild and export the game. |
 | `install.stale` | Check which release is active. Close other windows and reopen it. A stale window cannot overwrite a newer save. |
 | `save.migration` or `save.reference` | Keep the previous version. Ask the builder for the matching save mapping. |
+| `code.timeout` | Retry with fewer inputs at a time. A failed sequence leaves the last save intact. |
 | `save.corrupt` or `install.corrupt` | Keep a copy of the damaged folder and restore the complete installation from backup. |
 
 The `negotiation` section of status lists required and selected software

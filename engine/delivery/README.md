@@ -95,6 +95,7 @@ save before writing. Reopen the game if another window changes either one.
 
 Sound starts muted. Include the linked scene products `binding.music`,
 `binding.move` or `binding.victory` in the package roots to enable **Sound on**.
+Scene games can link other event names using `binding.EVENT`.
 The macOS player plays the music once when enabled, or movement cues when
 there is no music. Reaching the starter exit can trigger a victory cue.
 Playback uses the system audio player and a private temporary WAV file.
@@ -115,7 +116,7 @@ Move with WASD, wait with `.`, or quit with `q`. Press Enter after each
 sequence. The starter shows the player as `@` and the exit as `*`. Try
 `wwdddddd` to move above the wall and reach the exit. Other projects run
 their own compiled movement code. Choose a scene and object by persistent
-ID. Without flags, the launcher uses the first scene and its `player`
+ID. Without flags, the launcher uses the first playable scene and its `player`
 object if present, otherwise `root`. The object needs a Transform.
 
 Each successful sequence saves the latest frame for this scene and player.
@@ -129,6 +130,29 @@ The result includes every tick's frame, the final frame, the authored
 position plus game displacement, the new save hash, and a 400 × 240 PPM
 image in `ppm_base64`. Rebuild and reinstall older single-frame games to
 use this mode.
+
+### Scene games
+
+An API 2 descriptor pins the scene bridge, selected physics adapter,
+dimension and game state schema. Include at least one authored scene ID
+among the descriptor roots. Each numeric input advances one fixed tick
+through the registered systems. The host checks proposed changes, runs
+queries against the final layout and makes their results available to the
+next tick. Rendering uses the pinned scene and product closure.
+
+```sh
+./ichor-install play "$home" "$hash_a" --actions '[1,1,0]'
+```
+
+The default inputs add left and right turn (`-2`, `2`), fire (`4`),
+interact (`5`), dash (`6`), restart (`7`), jump (`8`) and aim (`9`).
+The JSON response includes the full final `game` state. `frame` and
+`frames` report rounded displacement from the authored actor's position
+on XY in 2D and XZ in 3D. Save and resume use precise actor coordinates.
+The window and terminal show the game's own HUD and use the same controls.
+Scene batches have a shared five-second tick budget. A child already in
+flight has its own five-second timeout. Late results or a rejected tick
+discard the batch before it can change the save.
 
 The installer, status and batch play commands include `negotiation` with
 required, selected and missing capabilities and optional fallbacks. The
@@ -162,6 +186,14 @@ needs a forward migration. Every collected key or route must map once. A sample
   ]
 }
 ```
+
+An API 2 save keeps the validated `game` state under each scene/player
+run. Older frame-only saves omit that field. An update requires the same
+game API, state schema, dimension, fixed tick rate and physics adapter.
+The unlock mapping above only changes persistent unlock references.
+An incompatible application or state format fails with `save.incompatible`
+and leaves the previous installation and save selected. Choose a different
+installation folder to start the new game separately.
 
 The game records progress with `save_progress` and the identity returned by
 `installed`. A local game process can also submit a save file with
