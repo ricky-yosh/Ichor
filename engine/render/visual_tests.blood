@@ -1,0 +1,129 @@
+namespace ichor.render
+
+priv fn context() -> Context {
+    Context { project_id: "p-demo", content_generation: "cg-1", source_revision: "fixture-v1",
+        build_revision: "blood-0.0.19", target: "cpu-host", camera: "main", requested_preset: "balanced",
+        active_preset: "balanced", plan_revision: 9 }
+}
+
+priv fn sequence(tint: u32, id: u64) -> Vec<Evidence> fails { Error } {
+    let scene = textured(4, 0xffffffff)
+    let renderer = Renderer.new(2)
+    let frames: Vec<Evidence> = []
+    for i in 0..3 {
+        scene.tick = 20 + i
+        scene.interval = .Some(Interval { start: 19 + i, end: 20 + i, factor: 0.25 })
+        scene.sprites[0].rgba = if i == 1 { tint } else { 0xc0102080 }
+        scene.sprites[0].id = if i == 1 { id } else { 3 }
+        let settings = Settings { width: 8, height: 6, frame: 17 + i, aa: .Spatial }
+        let image = render_once(mut renderer, scene, settings, pipeline(false))?
+        frames.push(evidence(image, context())?)
+    }
+    frames
+}
+
+priv fn policy() -> Policy {
+    Policy { absolute: 1, relative_ppm: 10000, allowed_pixels: 4, regions: [
+        Region { label: "hero", bounds: Bounds { x: 0, y: 0, width: 3, height: 3 }, subject: .Object(3) },
+    ] }
+}
+
+test "VER-VIS-001 RENDER-CAPTURE-001 pin consecutive frames, assets, camera, target and comparison" {
+    let reference = baseline(sequence(0xc0102080, 3)?, policy())?
+    let restored = std.json.decode<Baseline>(std.json.encode(reference))?
+    assert restored == reference
+    let pin = restored.frames[1].pin
+    assert pin.context.camera == "main" && pin.origin.tick == 21 && pin.settings.frame == 18
+    assert pin.origin.products[0].generation == 4 && pin.shaders.len() == 7
+    assert pin.context.active_preset == "balanced" && pin.context.plan_revision == 9
+    assert pin.active is .Spatial && pin.color.contains("straight")
+    let frames = sequence(0xc0102080, 3)?
+    let clean = verify_frames(restored, frames)?
+    assert clean.baseline_hash == reference.hash && clean.frames.len() == 3
+    assert clean.exact.first.is_none() && clean.threshold.first.is_none() && clean.semantic[0].first.is_none()
+    assert (try verify_frames(restored, frames[0..2])).is_err()
+    frames[1].pin.settings.frame += 1
+    assert (try verify_frames(restored, frames)).err() is .Some(e) && e.code == "misaligned-frame"
+    frames = sequence(0xc0102080, 3)?
+    frames[1].pin.context.target = "different"
+    assert (try verify_frames(restored, frames)).is_err()
+    frames = sequence(0xc0102080, 3)?
+    frames[1].image_base64 = ""
+    assert (try verify_frames(restored, frames)).err() is .Some(e) && e.code == "hash-mismatch"
+    restored.policy.absolute += 1
+    assert (try verify_frames(restored, reference.frames)).err() ==
+        .Some(Error { code: "hash-mismatch", resource: "baseline" })
+}
+
+test "VER-VIS-001 actual camera, temporal dependencies and active Final recipe" {
+    let project = ichor.scene.State.new()
+    let c = context()
+    let camera = View { width: 320, height: 180, x: 1.25, y: 0.5 }
+    let objects = from_objects(project.scenes[0].objects, 0, 0, camera)
+    let renderer = Renderer.new(10)
+    let settings = Settings { width: 320, height: 180, aa: .Supersample, final_recipe: ichor.presets.recipe_digest() }
+    let actual = render_once(mut renderer, objects, settings, pipeline(false))?
+    c.requested_preset = "final"
+    c.recipe_revision = 1
+    assert (try evidence(actual, c)).err() == .Some(Error { code: "inactive-final", resource: "recipe" })
+    c.active_preset = "final"
+    let frame = evidence(actual, c)?
+    assert frame.pin.origin.viewport == .Some(camera)
+    assert frame.pin.internal_width == 640 && frame.pin.settings.final_recipe == ichor.presets.recipe_digest()
+    settings = Settings { width: 8, height: 8, aa: .Temporal }
+    let scene = Scene { triangles: [receiver(1, 2.0, 0x881177ff)] }
+    let a = evidence(render_once(mut renderer, scene, settings, pipeline(true))?, context())?
+    settings.frame += 1
+    let b = evidence(render_once(mut renderer, scene, settings, pipeline(true))?, context())?
+    assert (try baseline([b.clone()], Policy {})).err() == .Some(Error { code: "missing-history", resource: "1" })
+    let series: Vec<Evidence> = [a, b]
+    assert verify_frames(baseline(series, Policy {})?, series)?.exact.first.is_none()
+}
+
+test "VER-VIS-002 keep first diff after reconvergence and require reason and manifest revision" {
+    let reference = baseline(sequence(0xc0102080, 3)?, policy())?
+    let changed = sequence(0x00402080, 3)?
+    let report = verify_frames(reference, changed)?
+    assert report.frames[0].expected == report.frames[0].actual
+    assert report.frames[1].expected != report.frames[1].actual
+    assert report.frames[2].expected == report.frames[2].actual
+    let .Some(first) = report.exact.first else { assert false; return }
+    assert first.frame == 18 && first.tick == 21 && first.changed == 4
+    assert first.bounds == Bounds { x: 0, y: 0, width: 2, height: 2 }
+    let bytes = first.ppm()?
+    assert digest(bytes) == first.hash
+    assert bytes.len() == 11 + 8 * 6 * 3
+    assert bytes[11] == 255 && bytes[17] == 0
+    assert (try replace_baseline(reference, changed, 2, "   ")).is_err()
+    assert (try replace_baseline(reference, changed, 1, "approved tint")).is_err()
+    assert (try replace_baseline(reference, reference.frames, 2, "no change")).is_err()
+    let next = replace_baseline(reference, changed, 2, "approved tint")?
+    assert next.hash != reference.hash && next.reason == "approved tint" && next.revision == 2
+    assert next.previous == .Some(report)
+    assert verify_frames(next, changed)?.exact.first.is_none()
+    assert verify_frames(reference, changed)?.exact.failed_frames == 1
+}
+
+test "VER-VIS-003 exact, absolute and relative thresholds, allowed count and object coverage are independent" {
+    let source = sequence(0xc0102080, 3)?
+    let rule = policy()
+    let altered = sequence(0x00102080, 3)?
+    let a = verify_frames(baseline(source, rule)?, altered)?
+    assert a.exact.failed_frames == 1 && a.threshold.failed_frames == 0
+    assert a.threshold.changed_pixels == 4 && a.semantic[0].changed_pixels == 0
+    rule.allowed_pixels = 3
+    let b = verify_frames(baseline(source, rule)?, altered)?
+    assert b.threshold.failed_frames == 1 && b.threshold.first == b.exact.first
+    let identity = verify_frames(baseline(source, rule)?, sequence(0xc0102080, 8)?)?
+    assert identity.exact.first.is_none() && identity.threshold.first.is_none()
+    assert identity.semantic[0].failed_frames == 1 && identity.semantic[0].changed_pixels == 4
+    rule.absolute = 0
+    let tiny = sequence(0xbe102080, 3)?
+    let relative = verify_frames(baseline(source, rule)?, tiny)?
+    assert relative.exact.changed_pixels == 4 && relative.threshold.changed_pixels == 0
+    rule.relative_ppm = 0
+    rule.absolute = 1
+    assert verify_frames(baseline(source, rule)?, tiny)?.threshold.changed_pixels == 0
+    rule.regions[0].bounds.width = std.u64.MAX
+    assert (try baseline(source, rule)).err() is .Some(e) && e.code == "invalid-region"
+}
