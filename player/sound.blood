@@ -1,11 +1,15 @@
 namespace ichorplayer
 
+priv const OUTPUTS: u64 = 4
+priv const TIMEOUT_NS: u64 = 65_000_000_000
+
 // Only the player's explicit sound toggle enables this system output.
 // The program path is fixed. Package data never supplies arguments or paths.
 struct Output {
     child: std.sys.IoChild,
     directory: str,
     started: u64,
+    epoch: u64,
 }
 
 priv fn remove_wave(dir: str) needs { std.sys.Fs, std.sys.Stdio } {
@@ -15,18 +19,17 @@ priv fn remove_wave(dir: str) needs { std.sys.Fs, std.sys.Stdio } {
     }
 }
 
-fn stop(move current: Option<Output>) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    match move current {
-        .None => (),
-        .Some(output) => {
-            let Output { child, directory, started: _ } = move output
-            child.abort()
-            remove_wave(directory)
-        },
-    }
+priv fn release(move output: Output) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let Output { child, directory, .. } = move output
+    child.abort()
+    remove_wave(directory)
 }
 
-priv fn start(wave: Vec<u8>, now: u64) -> Option<Output>
+fn stop(move current: Vec<Output>) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    for output in move current { release(move output) }
+}
+
+priv fn start(wave: Vec<u8>, now: u64, epoch: u64) -> Option<Output>
     needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     if !(std.os.target() is .MacOs) { return .None }
     let directory = std.os.temp_dir("/tmp", "ichor-player") ?? return .None
@@ -34,11 +37,11 @@ priv fn start(wave: Vec<u8>, now: u64) -> Option<Output>
     if (try std.sys.Fs.write(path, wave)).is_ok() {
         let command = std.sys.argv_command([ichor.delivery.AUDIO_HELPER, path])
         command.env = .Some([])
-        command.timeout_ns = 65_000_000_000
+        command.timeout_ns = TIMEOUT_NS
         match move (try std.sys.spawn_io(command, std.sys.SpawnOptions.piped())) {
             .Ok(child) => {
                 child.close_stdin()
-                return .Some(Output { child, directory, started: now })
+                return .Some(Output { child, directory, started: now, epoch })
             },
             .Err(_) => (),
         }
@@ -47,26 +50,46 @@ priv fn start(wave: Vec<u8>, now: u64) -> Option<Output>
     .None
 }
 
-fn sound(move current: Option<Output>, mut p: Player, now: u64) -> Option<Output>
-    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    match move current {
-        .Some(output) => {
-            if p.enabled && p.wave.is_empty() && now < output.started.saturating_add(65_000_000_000) {
-                match move (try output.child.try_wait()) {
-                    .Ok(.None) => return .Some(move output),
-                    .Ok(.Some(status)) if status == .Code(0) => (),
-                    _ => p.status = "Audio output unavailable. Playing silently.",
-                }
+// Each output owns its immutable WAV until that helper exits. Arrivals
+// never participate in the decision to release a previous output.
+priv fn poll_outputs(move current: Vec<Output>, mut p: Player, now: u64) -> Vec<Output>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let live = Vec.new_linear<Output>()
+    for output in move current {
+        if p.enabled && output.epoch == p.audio_epoch {
+            match move (try output.child.try_wait()) {
+                .Ok(.None) if now < output.started.saturating_add(TIMEOUT_NS) => {
+                    live.push_linear(move output)
+                    continue
+                },
+                .Ok(.Some(status)) if status == .Code(0) => (),
+                _ => p.status = "One sound could not finish. Check your audio output.",
             }
-            stop(.Some(move output))
-            p.playing = false
-        },
-        .None => (),
+        }
+        release(move output)
     }
+    live
+}
+
+fn Player.take_wave(mut p: Player, active: u64) -> Option<Vec<u8>> {
     if !p.enabled || p.wave.is_empty() { return .None }
-    let next = start(p.wave, now)
-    p.wave.clear()
-    p.playing = next.is_some()
-    if !p.playing { p.status = "Audio output unavailable. Playing silently." }
-    move next
+    if active >= OUTPUTS {
+        p.status = "Audio busy. Skipped the newest sound."
+        p.wave.clear()
+        return .None
+    }
+    .Some(std.mem.take(mut p.wave))
+}
+
+fn sound(move current: Vec<Output>, mut p: Player, now: u64) -> Vec<Output>
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let live = poll_outputs(move current, mut p, now)
+    if p.take_wave(live.len_linear()) is .Some(wave) {
+        match move start(wave, now, p.audio_epoch) {
+            .Some(output) => live.push_linear(move output),
+            .None => p.status = "Could not start this sound. Check your audio output.",
+        }
+    }
+    p.playing = !live.is_empty_linear()
+    live
 }
