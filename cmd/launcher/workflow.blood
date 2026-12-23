@@ -1,0 +1,151 @@
+namespace ichorcmd.launcher
+
+priv struct Problem {
+    message: str
+    status: u8 = 5
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { Problem } {
+    std.sys.Stdio.write_out("$line\n") catch {
+        std.sys.IoError { .. } => fail Problem { message: "Could not write to the terminal." }
+    }
+}
+
+priv fn key() -> str needs { std.sys.Random } fails { Problem } {
+    let bytes = std.sys.Random.bytes(16) catch {
+        std.os.Errno { .. } => fail Problem { message: "Could not allocate a request ID." }
+    }
+    std.text.to_hex(bytes)
+}
+
+priv fn remote_error(method: str, reply: std.json.Value) -> Problem {
+    let error = reply.get("error") ?? .Null
+    let data = error.get("data") ?? .Null
+    let code = (data.get("code") ?? .Null).as_str() ?? "invalid response"
+    let status: u8 = if code.starts_with("conflict.") || code == "source.conflict" ||
+        code == "build.stale" || code == "content.stale" || code == "stale_preview" { 3 }
+        else if code.ends_with(".denied") || code == "source.untrusted" { 4 }
+        else if code == "validation.failed" { 2 } else { 1 }
+    let message = "$method failed. "
+    if code == "build.failed" {
+        message.push("Fix the reported source errors before rebuilding.")
+        let details = data.get("details") ?? .Null
+        if (details.get("diagnostics") ?? .Null) is .List { items } {
+            for i in 0..items.len() {
+                let location = items[i].get("location") ?? .Null
+                let uri = location.get("uri") ?? .Null
+                let line = (location.get("line") ?? .Null).as_u64() ?? 0
+                let column = (location.get("column") ?? .Null).as_u64() ?? 0
+                let text = items[i].get("message") ?? .Null
+                message.push("\n  ${uri.encode()}:$line:$column  ${text.encode()}")
+            }
+        }
+    } else if status == 3 {
+        message.push("The project or run changed. Review its current state before trying again.")
+    } else if code == "run.capacity" {
+        message.push("The session is full. Save any run data you need before closing and reopening the project.")
+    } else if code == "identity.unknown_object" {
+        message.push("Use --player with an object ID from the current scene.")
+    } else {
+        message.push(std.json.encode(code))
+    }
+    message.push("\n${reply.encode()}")
+    Problem { message, status }
+}
+
+// A single request per step. Never continue a workflow after an ambiguous reply.
+priv fn invoke<P: std.Json, T: std.Json>(endpoint: str, method: str, params: P) -> T
+    needs { std.os.Libc } fails { Problem } {
+    let request = ichor.rpc.Request {
+        jsonrpc: "2.0", id: std.json.Value.from_u64(1), method: method.clone(),
+        params: ichor.rpc.success(params).data,
+    }
+    let uncertain = Problem { message: "Could not confirm $method. Check the service and the operation's outcome before retrying." }
+    let line = ichor.ipc.call(endpoint, std.json.encode(request)) catch {
+        std.sys.IoError { .. } => fail uncertain
+    }
+    let reply = std.json.Value.parse(line) catch { _ => fail uncertain }
+    if !ichor.rpc.unique(reply) || (reply.get("jsonrpc") ?? .Null).as_str() != .Some("2.0") ||
+        (reply.get("id") ?? .Null).as_u64() != .Some(1) { fail uncertain }
+    if reply.get_view("error").is_some() {
+        if reply.get_view("result").is_some() { fail uncertain }
+        fail remote_error(method, reply)
+    }
+    let result = reply.get("result") catch { _ => fail uncertain }
+    std.json.decode<T>(result.encode()) catch { _ => fail uncertain }
+}
+
+@derive(std.Json)
+priv struct Source {
+    project_revision: u64
+    source_digest: str
+    disk_digest: str = ""
+}
+
+@derive(std.Json)
+priv struct Adopt {
+    project_id: str
+    expected_revision: u64
+    disk_digest: str
+    idempotency_key: str
+}
+
+@derive(std.Json)
+priv struct Compile {
+    project_id: str
+    expected_revision: u64
+    content_generation: str
+    idempotency_key: str
+    @std.Json(omit_empty: true) source_digest: str = ""
+    @std.Json(omit_empty: true) profile: str = ""
+    @std.Json(omit_empty: true) build_digest: str = ""
+}
+
+priv fn build(endpoint: str, project: str, generation: str, release: bool) -> ichor.gamecode.Build
+    needs { std.os.Libc, std.sys.Stdio, std.sys.Random } fails { Problem } {
+    let disk = invoke<ichor.content.Pin, Source>(endpoint, "source.inspect", .{ project_id: project.clone() })?
+    let source = invoke<Adopt, Source>(endpoint, "source.reconcile", .{
+        project_id: project.clone(), expected_revision: disk.project_revision, disk_digest: disk.disk_digest.clone(),
+        idempotency_key: key()?,
+    })?
+    if source.source_digest != disk.disk_digest { fail Problem { message: "Source adoption returned a different digest." } }
+    let profile = if release { "release" } else { "development" }
+    say("Building $profile from source revision ${source.project_revision}…")?
+    let candidate = invoke<Compile, ichor.gamecode.Build>(endpoint, "code.build", .{
+        project_id: project.clone(), expected_revision: source.project_revision, content_generation: generation.clone(),
+        idempotency_key: key()?, source_digest: source.source_digest.clone(), profile: profile.clone(),
+    })?
+    if candidate.project_id != project || candidate.content_generation != generation ||
+        candidate.source_digest != source.source_digest || candidate.profile != profile ||
+        !ichor.gamecode.digest_ok(candidate.build_digest) {
+        fail Problem { message: "Build metadata differs from the selected project, source or settings." }
+    }
+    let active = invoke<Compile, ichor.gamecode.Build>(endpoint, "code.restart", .{
+        project_id: project.clone(), expected_revision: source.project_revision, content_generation: generation.clone(),
+        idempotency_key: key()?, build_digest: candidate.build_digest.clone(),
+    })?
+    if active != candidate { fail Problem { message: "Could not confirm activation of the compiled build." } }
+    say("Active $profile build ${active.build_digest}")?
+    active
+}
+
+priv fn workflow(endpoint: str, current: ichor.rpc.SessionInfo, opts: Options) -> u8
+    needs { std.os.Libc, std.sys.Stdio, std.sys.Random } {
+    if !current.trusted_source {
+        std.sys.Stdio.eprintln("Code access is disabled. If you trust this project, close it and reopen with --trust-code.")
+        return 4
+    }
+    let result = try {
+        match opts.action {
+            "build" => { let _ = build(endpoint, current.project_id, current.content_generation, opts.release)? },
+            "play" => play(endpoint, current, opts.actions, opts.player)?,
+            "package" => publish(endpoint, current, opts.license, opts.notice)?,
+            _ => fail Problem { message: "Expected build, play or package.", status: 2 },
+        }
+    }
+    if result is .Err(problem) {
+        std.sys.Stdio.eprintln("ichor: ${problem.message}")
+        return problem.status
+    }
+    0
+}
