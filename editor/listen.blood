@@ -1,0 +1,110 @@
+namespace ichoreditor
+
+// The UI can request playback only through an explicit Listen button.
+// Render drafts off the window thread. The host polls the local player.
+enum Listen { Draft(ichor.audio.Source), Published(Vec<u8>), Stop }
+
+fn draft_audio(source: ichor.audio.Source) -> Vec<u8> fails { ichor.audio.Error } {
+    let product = ichor.audio.cook(source, source.revision)?
+    let capture = ichor.audio.audition(product, ichor.audio.Event { id: 1, name: source.id.clone() })?
+    ichor.audio.wav(capture.dry)?
+}
+
+struct Wave { bytes: Vec<u8> = [], error: str = "" }
+
+fn listening(requests: std.sync.Channel<Listen>, replies: std.sync.Channel<Wave>) {
+    loop {
+        let request = requests.recv() ?? return
+        let result = match request {
+            .Draft(source) => match (try draft_audio(source)) {
+                .Ok(bytes) => Wave { bytes },
+                .Err(err) => Wave { error: err.code.clone() },
+            },
+            .Published(bytes) => if (try ichor.audio.decode_wav(bytes)).is_ok() { Wave { bytes: bytes.clone() } }
+                else { Wave { error: "wav.invalid" } },
+            .Stop => continue,
+        }
+        if replies.try_send(move result).is_err() { return }
+    }
+}
+
+struct Output { child: std.sys.IoChild, dir: str, file: str, started: u64 }
+
+priv fn remove_audio(file: str, dir: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let removed = (try std.sys.Fs.remove(file)).is_ok()
+    if (try std.sys.Fs.remove(dir)).is_err() || !removed {
+        std.sys.Stdio.eprintln("Could not remove the temporary audition file.")
+    }
+}
+
+fn stop_sound(move output: Option<Output>) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    match move output {
+        .Some(player) => {
+            let Output { child, dir, file, started: _ } = move player
+            child.abort()
+            remove_audio(file, dir)
+        },
+        .None => (),
+    }
+}
+
+priv fn start_sound(bytes: Vec<u8>, started: u64) -> Option<Output> needs { std.sys.Fs, std.sys.Process, std.os.Libc, std.sys.Stdio } {
+    if !(std.os.target() is .MacOs) { return .None }
+    let dir = std.os.temp_dir("/tmp", "ichor-listen") ?? return .None
+    let file = std.path.join(dir, "audition.wav")
+    if (try std.sys.Fs.write(file, bytes)).is_ok() {
+        let command = std.sys.argv_command(["/usr/bin/afplay", file.clone()])
+        command.timeout_ns = 65000000000
+        match move (try std.sys.spawn_io(command, std.sys.SpawnOptions.piped())) {
+            .Ok(child) => { child.close_stdin(); return .Some(Output { child, dir, file, started }) },
+            .Err(_) => (),
+        }
+    }
+    remove_audio(file, dir)
+    .None
+}
+
+fn listen_tick(move output: Option<Output>, mut e: Editor, requests: std.sync.Channel<Listen>,
+    replies: std.sync.Channel<Wave>) -> Option<Output> needs { std.sys.Fs, std.sys.Process, std.os.Libc, std.sys.Stdio } {
+    let request = std.mem.replace(mut e.listen, .None)
+    if (request is .Some(.Stop) || !e.client.allowed("audio.read")) && e.listening {
+        e.stopping = true
+    }
+    match move output {
+        .Some(player) => {
+            if !e.stopping && e.now < player.started.saturating_add(65000) {
+                match (try player.child.try_wait()) {
+                    .Ok(.None) => return .Some(move player),
+                    .Ok(.Some(exit)) => e.music.status = if (exit == .Code { code: 0 }) {
+                        "Playback complete"
+                    } else { "Audio output unavailable." },
+                    .Err(_) => e.music.status = "Could not finish playback.",
+                }
+            } else { e.music.status = "Stopped" }
+            e.listening = false
+            e.stopping = false
+            stop_sound(.Some(move player))
+        },
+        .None => {
+            if replies.try_recv() is .Ok(result) {
+                e.listening = false
+                if e.stopping {
+                    e.stopping = false
+                    e.music.status = "Stopped"
+                } else if !result.error.is_empty() {
+                    e.music.status = result.error.clone()
+                } else {
+                    let next = start_sound(result.bytes, e.now)
+                    e.listening = next.is_some()
+                    e.music.status = if e.listening { "Playing" } else { "Audio output unavailable." }
+                    return move next
+                }
+            } else if request is .Some(play) && !(play is .Stop) && e.showing("Music") && e.client.allowed("audio.read") &&
+                requests.try_send(play.clone()).is_ok() {
+                e.listening = true
+                e.music.status = "Preparing playback"
+            }
+        },
+    }
+    .None
+}
