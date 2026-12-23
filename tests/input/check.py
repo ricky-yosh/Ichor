@@ -66,6 +66,8 @@ class PlayerSession(unittest.TestCase):
         before = self.db.read_bytes()
         self.start(locale="ja")
         self.assertEqual(self.view["focus"], "stack")
+        self.assertEqual(self.view["events"], [])
+        self.assertEqual(self.view["audio"], {"status": "none", "error": "", "intents": []})
         use = self.view["controls"][1]
         self.assertEqual((use["role"], use["label"], use["accessible_label"]), ("button", "使う", "回復薬を使う"))
         self.assertTrue({"device", "profile", "writer", "cursor_key", "layout"}.isdisjoint(self.view))
@@ -78,6 +80,10 @@ class PlayerSession(unittest.TestCase):
         self.assertEqual(self.view["focus"], "use")
         self.step("press", route="controller", control="a")
         self.assertEqual((self.view["health"], self.view["potions"]), (75, 1))
+        self.assertEqual(self.view["events"], [
+            {"name": "item.used", "id": 2, "tick": 2, "previous_focus": "use", "focus": "use"}
+        ])
+        self.assertEqual(self.view["audio"], {"status": "disabled", "error": "", "intents": []})
         self.assertEqual(self.call("player.step", self.request), self.view)
         self.assertEqual(self.view["actions"][0]["target"], "potion-stack")
         self.step("press", route="keyboard", control="escape")
@@ -89,7 +95,10 @@ class PlayerSession(unittest.TestCase):
         self.assertEqual(self.view["actions"], [])
         self.step("press", route="controller", control="a")
         self.assertEqual((self.view["waves"], self.view["wave_held"]), (1, True))
+        self.assertEqual(self.view["events"][0]["name"], "player.wave")
         self.step("disconnect", route="controller")
+        self.assertEqual(self.view["events"], [])
+        self.assertEqual(self.view["audio"]["status"], "none")
         self.assertEqual(self.view["actions"][0]["edge"], "neutral")
         self.assertFalse(self.view["wave_held"])
         self.assertEqual(self.call("player.replay", self.scope), dict(self.view, replayed=True))
@@ -109,8 +118,14 @@ class PlayerSession(unittest.TestCase):
         self.step("hide", control="use", instance=instance)
         self.assertEqual(self.view["focus"], "close")
         self.step("show", control="use", instance=instance)
+        self.step("press", route="keyboard", control="up")
+        self.assertEqual(self.view["focus"], "use")
         self.step("activate", route="assistive", control="use", instance=instance)
         self.assertEqual((self.view["health"], self.view["potions"]), (100, 0))
+        self.assertEqual(self.view["events"], [
+            {"name": "item.used", "id": self.view["tick"], "tick": self.view["tick"],
+             "previous_focus": "use", "focus": "close"}
+        ])
         self.assertFalse(self.view["controls"][1]["enabled"])
         self.assertEqual(self.call("player.replay", self.scope), dict(self.view, replayed=True))
         self.assertEqual(self.db.read_bytes(), before)
