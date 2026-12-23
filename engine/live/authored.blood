@@ -5,6 +5,7 @@ pub struct Authored {
     pub object_id: str
     pub build_digest: str
     pub frame: ichor.gamecode.Frame
+    @std.Json(omit_empty: true) pub game: Option<ichor.gamecode.PlayState> = .None
 }
 
 priv struct Program {
@@ -13,17 +14,28 @@ priv struct Program {
     starter: bool
     origin: Vec<f64>
     frame: ichor.gamecode.Frame
+    game: Option<ichor.gamecode.PlayState> = .None
 }
 
-priv fn attach_program(mut t: Timeline, build: ichor.gamecode.Build, digest: str) -> str {
+priv fn attach_program(mut t: Timeline, scene: ichor.scene.Scene,
+    build: ichor.gamecode.Build, digest: str) -> str {
     if build.project_id != t.scope.project_id || build.build_digest != digest ||
         build.content_generation != t.scope.content_generation { return "build.stale" }
     if !build.descriptor.roots.contains(t.scope.scene_id) { return "build.incompatible" }
     for i in 0..t.ids.len() {
         if t.ids[i] != t.scope.controlled { continue }
         let object = entity(t, i) catch { ichor.ecs.Error { code, .. } => return code }
+        let game: Option<ichor.gamecode.PlayState> = .None
+        if build.descriptor.game is .Some(spec) {
+            game = match ichor.gamecode.begin(spec, scene, t.scope.controlled) {
+                .Ok(initial) => .Some(initial),
+                .Err(code) => return code,
+            }
+            t.clock.fixed_hz = spec.fixed_hz
+        }
         t.program = .Some(Program {
-            build: build.clone(), starter: ichor.gamecode.starter(build), live_id: object.object_id, origin: object.position,
+            build: build.clone(), starter: ichor.gamecode.starter(build), game,
+            live_id: object.object_id, origin: object.position,
             frame: ichor.gamecode.Frame { tick: 0, x: 0, y: 0, action: 0 },
         })
         return ""
@@ -36,6 +48,12 @@ priv fn attach_program(mut t: Timeline, build: ichor.gamecode.Build, digest: str
 priv fn play_frames(mut t: Timeline, source: ichor.gamecode.State, actions: Vec<i64>) -> str
     needs { std.sys.Fs, std.sys.Process } {
     let .Some(program) = std.mem.replace(mut t.program, .None) else { return "run.mode" }
+    if program.build.descriptor.game is .Some(spec) {
+        let code = play_game(mut t, source, program.build, spec, program.origin,
+            mut program.game, mut program.frame, actions)
+        if code.is_empty() { t.program = .Some(move program) }
+        return code
+    }
     let play = match ichor.gamecode.play(source, program.build, program.frame, actions) {
         .Ok(batch) => batch,
         .Err(code) => return code,
@@ -62,9 +80,9 @@ priv fn play_run(mut run: State, source: ichor.gamecode.State, access: ichor.rpc
     request: Preconditions, actions: Vec<i64>) -> ichor.rpc.Reply
     needs { std.sys.Fs, std.sys.Process } {
     let .Some(program) = run.current.program else { return ichor.rpc.reject("run.mode") }
-    let change = Change {
-        input: ichor.rpc.success(actions).data, path: "${program.live_id}.transform.position",
-    }
+    let path = if program.game.is_some() { "game" } else { "${program.live_id}.transform.position" }
+    let change = Change { input: ichor.rpc.success(actions).data, path }
+    if program.game.is_some() { change.attempt_phase = "fixed.update" }
     let binding = match begin_attempt(run, access, "run.play", request, change) {
         .Ok(value) => value,
         .Err(reply) => return reply,
@@ -79,7 +97,8 @@ priv fn play_run(mut run: State, source: ichor.gamecode.State, access: ichor.rpc
 pub fn handle_runtime(mut state: State, project: ichor.scene.State, source: ichor.gamecode.State,
     access: ichor.rpc.Access, method: str, params: std.json.Value) -> ichor.rpc.Reply
     needs { std.sys.Fs, std.sys.Process } {
-    if method != "run.start_authored" && method != "run.play" {
+    let checkpoint = method == "run.checkpoint" || method == "run.rewind"
+    if method != "run.start_authored" && method != "run.play" && !checkpoint {
         return handle_project(mut state, project, access, method, params)
     }
     if !access.build || access.writer.is_empty() || access.restricted || access.delegated {
@@ -92,16 +111,25 @@ pub fn handle_runtime(mut state: State, project: ichor.scene.State, source: icho
     }
     let .Ok(request) = try std.json.decode<Preconditions>(params.encode()) else { return invalid() }
     if params.len() != 7 || request.target != "run" { return invalid() }
-    let .Ok(input) = try params.get("actions") else { return invalid() }
-    let .Ok(actions) = try std.json.decode<Vec<i64>>(input.encode()) else { return invalid() }
-    if actions.is_empty() || actions.len() > 1024 { return invalid() }
+    let name = ""
+    let actions: Vec<i64> = []
+    if checkpoint {
+        name = (params.get("name") ?? .Null).as_str() ?? return invalid()
+    } else {
+        let .Ok(input) = try params.get("actions") else { return invalid() }
+        actions = std.json.decode<Vec<i64>>(input.encode()) ?? return invalid()
+        if actions.is_empty() || actions.len() > 1024 { return invalid() }
+    }
     if request.expected_observation.session_incarnation != state.current.scope.session_incarnation {
         return ichor.rpc.reject("session.restarted")
     }
     for run in mut state.runs {
-        if run.state.current.runner == access.writer && run.state.current.scope.world_id == request.world_id {
+        if owns(run.state.current.runner, access) && run.state.current.scope.world_id == request.world_id {
+            if checkpoint {
+                return game_checkpoint(mut run.state, source, access, method, request, name)
+            }
             return play_run(mut run.state, source, access, request, actions)
         }
     }
-    retired(state, access.writer, request.world_id, .None)
+    retired(state, access, request.world_id, .None)
 }
