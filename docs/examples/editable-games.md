@@ -5,6 +5,31 @@ from the checkout. Choose two new project folders. These games run the
 Blood code in each project's `src/game.blood`. Omitting `--template`
 keeps the original starter.
 
+## Try both games with sound
+
+After building the tools, run the [example builder](../../tools/desktop/examples.py)
+with a **new** output folder in an existing directory.
+
+```sh
+python3 tools/desktop/examples.py "$HOME/Ichor Examples"
+```
+
+It creates both templates with the regular CLI, writes original scores
+and sound effects through the project service, links them to game events
+and packages each game. The two printed hashes identify these releases.
+
+- In **Ichor**, choose **Open project** and enter the full path to
+  `Projects/Lantern Vault` or `Projects/Signal Ridge` inside the output
+  folder. Review code access before building. In **Music**, open
+  `roguelike-music` or `shooter-music` to change the score.
+- In **Ichor Player**, [install a game](../../player/README.md#install-with-finder)
+  from the corresponding folder inside `Playtests`. Use the hash from
+  your own build. Choose **Sound on** to hear music and event effects.
+  The copies in `Playtests` stay unchanged when you edit a project.
+
+The commands below create separate projects with the same rules and
+no linked scores.
+
 ## Lantern Vault
 
 ```sh

@@ -23,6 +23,10 @@ to compile and try the game. Use **Package project** to make a release.
 [Ichor Player](player/README.md#install-with-finder) installs it from
 Finder and saves progress separately from the project.
 
+To try both games with original music and sound effects, run
+`python3 tools/desktop/examples.py "$HOME/Ichor Examples"` with a new
+folder. [Open an editable project or install a game](docs/examples/editable-games.md#try-both-games-with-sound).
+
 ## Start from a terminal
 
 To try a smaller example, create the starter in a new directory.
