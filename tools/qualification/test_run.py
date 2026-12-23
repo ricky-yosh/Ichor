@@ -38,7 +38,7 @@ class RunnerChecks(unittest.TestCase):
 
     def test_timeout_retains_both_streams(self):
         with self.assertRaises(subprocess.TimeoutExpired):
-            self.runner.cmd("/bin/sh", "-c", "echo start; echo detail >&2; exec sleep 20", timeout=1)
+            self.runner.cmd("/bin/sh", "-c", "echo start; echo detail >&2; exec sleep 20", timeout=5)
         record = json.loads((self.runner.logs / "001-setup.json").read_text())
         self.assertTrue(record["timed_out"])
         self.assertIsNone(record["exit"])

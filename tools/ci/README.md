@@ -1,0 +1,70 @@
+# Reproduce Blood CI
+
+Use a fresh Ichor checkout with no `build/` directory. Install Python 3,
+Git, curl, tar and the [native prerequisites](../../docs/research/blood-setup.md).
+The [workflow](../../.github/workflows/blood.yml) selects
+[Ubuntu x86-64 and macOS arm64](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+The installer refuses other hosts.
+
+```sh
+set -eu
+work=$(mktemp -d)
+sh tools/ci/install.sh "$work/blood"
+export PATH="$work/blood/compiler/bin:$PATH"
+export BLOOD_PKG_OFFICIAL_REPO="$work/blood/source"
+export BLOOD_PKG_CACHE="$work/blood/pkgs"
+git ls-files --error-unmatch package.lock
+git diff --exit-code HEAD -- package.lock
+python3 -B tools/qualification/test_run.py
+python3 -B tools/ci/test_ci.py
+python3 tools/ci/check.py --out "$work/workspace"
+git diff --exit-code HEAD -- package.lock
+```
+
+For local inputs use `sh tools/ci/install.sh NEW_DIR BLOOD_GIT_DIR ARCHIVE`.
+Both modes check the tagged commit before running the upstream installer.
+It checks the host-specific SHA-256 and archive members before extraction.
+The private install leaves the developer's default compiler alone.
+
+## Default checks
+
+Pushes and pull requests run focused native checks of scene state, wire format,
+draft validation and development catalog visibility. A CLI smoke test uses
+development builds of the ordinary server and client to check that a raw
+fault request is rejected and leaves the scene unchanged. The benchmark
+collector and device tests are excluded from hosted CI.
+
+The workspace check resolves the package manifests against the local pinned
+source in a new directory. It compares the full lock byte for byte, checks
+source revisions, content hashes and the test-only verification dependency,
+then fetches offline. Both hosts check and lint all workspace members.
+
+## Manual qualification
+
+Only manual workflow dispatch with the **full** input selected enables the
+long suite. For the equivalent local run, use a fresh checkout, follow the
+setup above and replace the default check command with these two commands.
+
+```sh
+python3 tools/qualification/run.py --out "$work/probes" --blood-src "$BLOOD_PKG_OFFICIAL_REPO"
+python3 tools/ci/check.py --full --out "$work/workspace"
+```
+
+* The [compiler probes](../qualification/) record B-01 through B-08 separately.
+* Both hosts run the native headless tests. macOS also runs the memory UI
+  tests and builds the release editor. The [Metal smoke test](../../editor/README.md)
+  requires separate access to a device. Discovery and execution must match,
+  with zero failures, skips, cached verdicts, refusals or omissions.
+* The runner builds release and development tools, records release hashes
+  and checks for development markers with positive controls in the debug tools.
+  It runs every `tests/*/check.py` and the storage restart test. The export
+  test checks the complete delivered file set, hashes, launch and rollback.
+* The [scene pilot](../../verification/) builds the real service and a
+  mutated service separately. The gate checks native verdicts for the
+  ordinary cases and both replay witnesses. Keep the evidence, binaries and
+  test records together. Replay scripts name the original absolute paths.
+
+The workflow bundles the available output even on failure.
+[Tar preserves executable modes](https://github.com/actions/upload-artifact#permission-loss)
+and includes hidden replay traces. Full runs include development binaries and
+mutants for diagnosis. Never distribute this bundle as a product.
