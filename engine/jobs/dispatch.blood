@@ -1,0 +1,231 @@
+namespace ichor.jobs
+
+/// A job never chooses its own writer, trusted source directory or toolchain.
+/// Its inner parameters use the same strict schema as the direct operation.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct SubmitParams {
+    pub operation: str,
+    pub project_id: str,
+    pub revision: u64,
+    pub content_generation: str,
+    pub idempotency_key: str,
+    pub input: std.json.Value,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BuildParams {
+    project_id: str,
+    expected_revision: u64,
+    source_digest: str,
+    content_generation: str,
+    profile: str,
+    idempotency_key: str,
+}
+
+priv fn permission(access: ichor.rpc.Access, trusted: bool, operation: str) -> str {
+    if !authorized(access) { return "capability.denied" }
+    match operation {
+        "game.run" | "game.resume" | "game.replay" | "content.prepare" => "",
+        "asset.import" => if access.edit { "" } else { "capability.denied" },
+        "code.build" => if trusted { "" } else { "source.untrusted" },
+        _ => "validation.failed",
+    }
+}
+
+priv fn valid(p: SubmitParams) -> bool fails { std.json.Bad } {
+    let data = p.input.encode()
+    if !p.input.is_object() || p.idempotency_key.len() > 128 { return false }
+    if (p.input.get("project_id") ?? .Null).as_str() != .Some(p.project_id.clone()) { return false }
+    if p.input.get_view("idempotency_key") is .Some(key) &&
+        key.as_str() != .Some(p.idempotency_key.clone()) { return false }
+    if p.operation.starts_with("game.") {
+        if (p.input.get("expected_revision") ?? .Null).as_u64() != .Some(p.revision) ||
+            (p.input.get("content_generation") ?? .Null).as_str() != .Some(p.content_generation.clone()) {
+            return false
+        }
+    }
+    match p.operation {
+        "game.run" => { let _ = std.json.decode<ichor.playback.Run>(data)? },
+        "game.resume" => { let _ = std.json.decode<ichor.playback.Resume>(data)? },
+        "game.replay" => { let _ = std.json.decode<ichor.playback.Replay>(data)? },
+        "asset.import" => { let _ = std.json.decode<ichor.content.Import>(data)? },
+        "content.prepare" => { let _ = std.json.decode<ichor.content.Prepare>(data)? },
+        "code.build" => {
+            let build = std.json.decode<BuildParams>(data)?
+            return build.content_generation == p.content_generation && ichor.gamecode.digest_ok(build.source_digest) &&
+                (build.profile == "development" || build.profile == "release")
+        },
+        _ => return false,
+    }
+    true
+}
+
+priv fn enqueue(
+    mut state: State, source: ichor.gamecode.State, access: ichor.rpc.Access, trusted: bool, params: std.json.Value,
+) -> ichor.rpc.Reply needs { std.sys.Fs } {
+    let .Ok(p) = try std.json.decode<SubmitParams>(params.encode()) else {
+        return ichor.rpc.reject("validation.failed")
+    }
+    let denied = permission(access, trusted, p.operation)
+    if !denied.is_empty() { return ichor.rpc.reject(denied) }
+    if !(valid(p) ?? false) { return ichor.rpc.reject("validation.failed") }
+    // Capture/replay may finish on a historical pin. Mutating operations
+    // recheck the head at publication as well as their domain-specific pins.
+    let request = Request {
+        operation: p.operation.clone(), project_id: p.project_id.clone(), revision: p.revision,
+        content_generation: p.content_generation.clone(), idempotency_key: p.idempotency_key.clone(),
+        input: p.input.clone(), current_only: !p.operation.starts_with("game."),
+    }
+    let accepted = accept(mut state, access, request, true)
+    if !accepted.reply.code.is_empty() || p.operation != "code.build" { return accepted.reply }
+    let .Some(i) = index(state, access, accepted.job_id) else { return ichor.rpc.reject("outcome.unknown") }
+    let issue = reconcile(mut state, source, access, i)
+    if !issue.is_empty() {
+        if accepted.created { state.jobs.truncate(i) }
+        return ichor.rpc.reject(issue)
+    }
+    summary(state, state.jobs[i])
+}
+
+priv fn play(request: Request) -> ichor.playback.Outcome fails { ichor.playback.Error, std.json.Bad } {
+    let data = request.input.encode()
+    match request.operation {
+        "game.run" => ichor.playback.run(std.json.decode<ichor.playback.Run>(data)?)?,
+        "game.resume" => ichor.playback.resume(std.json.decode<ichor.playback.Resume>(data)?)?,
+        _ => ichor.playback.replay(std.json.decode<ichor.playback.Replay>(data)?)?,
+    }
+}
+
+@derive(std.Json)
+priv struct RunSummary {
+    checkpoint: ichor.playback.Checkpoint,
+    ticks: u64,
+}
+
+/// Keep diagnostics retrievable with their attempt. A diagnostic is never
+/// reported as a successful build, import or capture.
+priv fn failed(mut state: State, i: u64, error: ichor.rpc.Reply) -> ichor.rpc.Reply {
+    let id = state.jobs[i].job_id.clone()
+    if !error.data.is_null() {
+        state.jobs[i].outputs.push(blob(id, "art", "application/json", error.data.encode()))
+    }
+    stop(mut state.jobs[i], "failed", error.code)
+    summary(state, state.jobs[i])
+}
+
+/// The trusted compiler publishes its candidate and key in a separate
+/// journal. If its reply or the following project commit was lost, recover
+/// that outcome before cancellation or execution. Never compile to look up
+/// an acknowledgement or recheck an already committed build against today.
+priv fn reconcile(
+    mut state: State, source: ichor.gamecode.State, access: ichor.rpc.Access, i: u64,
+) -> str needs { std.sys.Fs } {
+    if state.jobs[i].status != "queued" || state.jobs[i].request.operation != "code.build" { return "" }
+    if digest(std.json.encode(state.jobs[i].request)) != state.jobs[i].manifest_hash { return "input.unavailable" }
+    let .Some(previous) = ichor.gamecode.build_receipt(source, access, state.jobs[i].request.input) else {
+        return ""
+    }
+    if previous.code == "idempotency.conflict" { return "idempotency.reused" }
+    if previous.code == "build.failed" {
+        let _ = failed(mut state, i, previous)
+    } else if previous.code.is_empty() {
+        let id = state.jobs[i].job_id.clone()
+        state.jobs[i].outputs.push(blob(id, "art", "application/json", previous.data.encode()))
+        state.jobs[i].status = "succeeded"
+    } else {
+        return previous.code.clone()
+    }
+    ""
+}
+
+priv fn run_game(mut state: State, access: ichor.rpc.Access, i: u64, request: Request) -> ichor.rpc.Reply {
+    let outcome = play(request) catch {
+        std.json.Bad { .. } => return failed(mut state, i, ichor.rpc.reject("input.unavailable")),
+        e => return failed(mut state, i, ichor.rpc.problem(e.code, e)),
+    }
+    let evidence = Run {
+        recording: ichor.rpc.success(outcome.recording).data,
+        summary: ichor.rpc.success(RunSummary {
+            ticks: outcome.recording.count, checkpoint: outcome.checkpoint.clone(),
+        }).data,
+        capture_required: outcome.recording.capture_required,
+    }
+    let id = state.jobs[i].job_id.clone()
+    let result = publish_run(mut state, access, id, evidence, outcome.ppm, outcome.wav)
+    if result.code.is_empty() { return result }
+    failed(mut state, i, result)
+}
+
+priv fn finish(
+    mut state: State, access: ichor.rpc.Access, i: u64, result: ichor.rpc.Reply,
+) -> ichor.rpc.Reply {
+    if !result.code.is_empty() { return failed(mut state, i, result) }
+    let id = state.jobs[i].job_id.clone()
+    publish(mut state, access, id, "application/json", result.data.encode())
+}
+
+priv fn execute(
+    mut state: State, mut content: ichor.content.State, mut source: ichor.gamecode.State,
+    trusted: bool, access: ichor.rpc.Access, id: str,
+) -> ichor.rpc.Reply needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let .Some(i) = index(state, access, id) else { return ichor.rpc.reject("capability.denied") }
+    let denied = permission(access, trusted, state.jobs[i].request.operation)
+    if !denied.is_empty() { return ichor.rpc.reject(denied) }
+    let issue = reconcile(mut state, source, access, i)
+    if !issue.is_empty() { return ichor.rpc.reject(issue) }
+    if !active(state.jobs[i]) { return summary(state, state.jobs[i]) }
+    let started = start(mut state, access, id)
+    if !started.code.is_empty() {
+        if !active(state.jobs[i]) { return summary(state, state.jobs[i]) }
+        return started
+    }
+    let request = state.jobs[i].request.clone()
+    if request.operation.starts_with("game.") { return run_game(mut state, access, i, request) }
+    if request.operation == "code.build" {
+        let result = ichor.gamecode.handle(mut source, access, request.operation, request.input)
+        return finish(mut state, access, i, result)
+    }
+    // An admitted preparation supersedes the prior attempt even if the
+    // worker fails. Roll back only a successful effect we could not publish.
+    let draft = content.clone()
+    let result = ichor.content.handle_isolated(mut draft, access, request.operation, request.input)
+    let receipt = finish(mut state, access, i, result)
+    if receipt.code.is_empty() { content = move draft }
+    receipt
+}
+
+/// The caller explicitly drives a queued job. Persist the accepted request
+/// before executing it and the terminal receipt before acknowledging it.
+pub fn dispatch(
+    mut state: State, mut content: ichor.content.State, mut source: ichor.gamecode.State,
+    trusted: bool, access: ichor.rpc.Access, method: str, params: std.json.Value,
+) -> ichor.rpc.Reply needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if method != "job.submit" && method != "job.execute" && method != "job.get" && method != "job.cancel" {
+        return handle(mut state, access, method, params)
+    }
+    if !authorized(access) { return ichor.rpc.reject("capability.denied") }
+    if method == "job.submit" { return enqueue(mut state, source, access, trusted, params) }
+    if method == "job.cancel" || method == "job.get" {
+        let id = if method == "job.cancel" {
+            let .Ok(p) = try std.json.decode<CancelParams>(params.encode()) else { return ichor.rpc.reject("validation.failed") }
+            if p.idempotency_key.trim().is_empty() || p.idempotency_key.len() > 128 {
+                return ichor.rpc.reject("validation.failed")
+            }
+            p.job_id
+        } else {
+            let .Ok(p) = try std.json.decode<GetParams>(params.encode()) else { return ichor.rpc.reject("validation.failed") }
+            p.job_id
+        }
+        if index(state, access, id) is .Some(i) && state.jobs[i].request.operation == "code.build" {
+            if !trusted { return ichor.rpc.reject("source.untrusted") }
+            let issue = reconcile(mut state, source, access, i)
+            if !issue.is_empty() { return ichor.rpc.reject(issue) }
+        }
+        return handle(mut state, access, method, params)
+    }
+    let .Ok(p) = try std.json.decode<GetParams>(params.encode()) else { return ichor.rpc.reject("validation.failed") }
+    if p.job_id.is_empty() { return ichor.rpc.reject("validation.failed") }
+    execute(mut state, mut content, mut source, trusted, access, p.job_id)
+}

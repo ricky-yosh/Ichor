@@ -51,6 +51,7 @@ priv struct Job {
     expired: bool = false,
     outcome_expired: bool = false,
     cancel_keys: Vec<str> = [],
+    expirations: Vec<Expiration> = [],
 }
 
 @derive(std.Json, Eq)
@@ -174,6 +175,10 @@ priv fn refused(code: str) -> Submission {
 /// Identical retries join the accepted attempt, even after a head change.
 /// Only created=true authorizes scheduling a new unit of work.
 pub fn submit(mut state: State, access: ichor.rpc.Access, request: Request) -> Submission {
+    accept(mut state, access, request, false)
+}
+
+priv fn accept(mut state: State, access: ichor.rpc.Access, request: Request, require_current: bool) -> Submission {
     if !authorized(access) || request.project_id != state.project_id {
         return refused("capability.denied")
     }
@@ -190,7 +195,8 @@ pub fn submit(mut state: State, access: ichor.rpc.Access, request: Request) -> S
     let hash = digest(std.json.encode(pinned))
     for job in state.jobs {
         if job.writer != access.writer || job.request.project_id != state.project_id { continue }
-        if job.cancel_keys.contains(request.idempotency_key) { return refused("idempotency.reused") }
+        if job.cancel_keys.contains(request.idempotency_key) ||
+            expiration(job, request.idempotency_key).is_some() { return refused("idempotency.reused") }
         if job.request.idempotency_key == request.idempotency_key {
             if job.outcome_expired { return refused("outcome.unknown") }
             if job.manifest_hash != hash { return refused("idempotency.reused") }
@@ -199,7 +205,7 @@ pub fn submit(mut state: State, access: ichor.rpc.Access, request: Request) -> S
             }
         }
     }
-    if request.revision > state.revision || (request.current_only && !current(state, request)) {
+    if request.revision > state.revision || ((require_current || request.current_only) && !current(state, request)) {
         return refused("stale_preview")
     }
     let job_id = "job-${state.jobs.len() + 1}"
@@ -279,6 +285,10 @@ pub fn fail_job(mut state: State, access: ichor.rpc.Access, job_id: str, code: s
     summary(state, state.jobs[i])
 }
 
+// Keep each job's combined payload within the worker frame and leave
+// room for base64 expansion in the 128 MiB project database.
+priv const MAX_OUTPUT: u64 = 32 * 1024 * 1024
+
 priv fn blob(job_id: str, tag: str, media_type: str, data: [u8]) -> Blob {
     Blob {
         artifact: Artifact {
@@ -297,6 +307,10 @@ pub fn publish(
     if !code.is_empty() { return ichor.rpc.reject(code) }
     if media_type.trim().is_empty() || media_type.len() > 128 {
         return ichor.rpc.reject("validation.failed")
+    }
+    if data.len > MAX_OUTPUT {
+        stop(mut state.jobs[i], "failed", "artifact.limit")
+        return ichor.rpc.reject("artifact.limit")
     }
     state.jobs[i].outputs.push(blob(job_id, "art", media_type, data))
     state.jobs[i].status = "succeeded"
@@ -317,10 +331,51 @@ pub fn expire(mut state: State, job_id: str, receipt: bool) {
     }
 }
 
+@derive(std.Json, Eq)
+priv struct Expiration { key: str, kind: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ExpireParams { pub job_id: str, pub kind: str, pub idempotency_key: str }
+
+@derive(std.Json)
+priv struct Expired { status: str = "succeeded", job_id: str, kind: str }
+
+priv fn expiration(job: Job, key: str) -> Option<str> {
+    for item in job.expirations {
+        if item.key == key { return .Some(item.kind.clone()) }
+    }
+    .None
+}
+
+priv fn retire(mut state: State, access: ichor.rpc.Access, p: ExpireParams) -> ichor.rpc.Reply {
+    let key = p.idempotency_key
+    if (p.kind != "artifact" && p.kind != "receipt") || key.trim().is_empty() || key.len() > 128 ||
+        p.job_id.is_empty() { return ichor.rpc.reject("validation.failed") }
+    let .Some(i) = index(state, access, p.job_id) else { return ichor.rpc.reject("capability.denied") }
+    let result = Expired { job_id: p.job_id.clone(), kind: p.kind.clone() }
+    for job in state.jobs {
+        if job.writer != access.writer || job.request.project_id != state.project_id { continue }
+        if job.request.idempotency_key == key || job.cancel_keys.contains(key) {
+            return ichor.rpc.reject("idempotency.reused")
+        }
+        if expiration(job, key) is .Some(kind) {
+            if job.job_id != p.job_id || kind != p.kind { return ichor.rpc.reject("idempotency.reused") }
+            return ichor.rpc.success(result)
+        }
+    }
+    if active(state.jobs[i]) { return ichor.rpc.reject("job.invalid_state") }
+    expire(mut state, p.job_id, p.kind == "receipt")
+    state.jobs[i].expirations.push(Expiration { key: key.clone(), kind: p.kind.clone() })
+    ichor.rpc.success(result)
+}
+
 priv fn cancel(mut state: State, access: ichor.rpc.Access, i: u64, key: str) -> ichor.rpc.Reply {
     for job in state.jobs {
         if job.writer != access.writer || job.request.project_id != state.project_id { continue }
-        if job.request.idempotency_key == key { return ichor.rpc.reject("idempotency.reused") }
+        if job.request.idempotency_key == key || expiration(job, key).is_some() {
+            return ichor.rpc.reject("idempotency.reused")
+        }
         if job.cancel_keys.contains(key) {
             if job.outcome_expired { return ichor.rpc.reject("outcome.unknown") }
             if job.job_id != state.jobs[i].job_id { return ichor.rpc.reject("idempotency.reused") }
@@ -425,11 +480,15 @@ pub struct ArtifactParams {
 pub fn handle(
     mut state: State, access: ichor.rpc.Access, method: str, params: std.json.Value,
 ) -> ichor.rpc.Reply {
-    if method != "job.get" && method != "job.cancel" && method != "artifact.get" {
+    if method != "job.get" && method != "job.cancel" && method != "job.expire" && method != "artifact.get" {
         return ichor.rpc.reject("method.unknown")
     }
     if !authorized(access) { return ichor.rpc.reject("capability.denied") }
     let invalid = ichor.rpc.reject("validation.failed")
+    if method == "job.expire" {
+        let .Ok(p) = try std.json.decode<ExpireParams>(params.encode()) else { return invalid }
+        return retire(mut state, access, p)
+    }
     if method == "artifact.get" {
         let .Ok(p) = try std.json.decode<ArtifactParams>(params.encode()) else { return invalid }
         if p.artifact_id.is_empty() || p.expected_hash.is_empty() { return invalid }
@@ -439,7 +498,9 @@ pub fn handle(
     }
     if method == "job.cancel" {
         let .Ok(p) = try std.json.decode<CancelParams>(params.encode()) else { return invalid }
-        if p.job_id.is_empty() || p.idempotency_key.trim().is_empty() { return invalid }
+        if p.job_id.is_empty() || p.idempotency_key.trim().is_empty() || p.idempotency_key.len() > 128 {
+            return invalid
+        }
         let .Some(i) = index(state, access, p.job_id) else { return ichor.rpc.reject("capability.denied") }
         return cancel(mut state, access, i, p.idempotency_key)
     }
