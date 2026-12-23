@@ -49,6 +49,8 @@ Enable `--trust-code` only when you trust the project's native code.
 Use `--template 2d` or `--template 3d` for an [empty game](docs/examples/new-game.md).
 The [Actor example](docs/examples/actors.md) shows how to edit the scene,
 read a player's starting health in Blood and save progress in an installed game.
+[Define a custom component](docs/examples/components.md) to give a player
+a reward and tune it in the scene.
 Use `--template roguelike` or `--template shooter` to explore combat,
 camera controls and [two editable games](docs/examples/editable-games.md).
 

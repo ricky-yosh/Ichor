@@ -24,7 +24,9 @@ class Workflow(unittest.TestCase):
 
     def rpc(self, method, **params):
         connection = json.loads(self.command("status", "--json"))
-        params.update(project_id=connection["project_id"], target="project", scene_id="lobby")
+        if params.setdefault("target", "project") == "project":
+            params.setdefault("project_id", connection["project_id"])
+            params.setdefault("scene_id", "lobby")
         result = subprocess.run([BIN / "ichor", "--endpoint", connection["endpoint"], "--json",
                                  method, json.dumps(params)], capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout)
@@ -38,6 +40,50 @@ class Workflow(unittest.TestCase):
     def select(self, name):
         self.project = self.root / name
         self.addCleanup(subprocess.run, [BIN / "ichor", "close", self.project], capture_output=True, timeout=15)
+
+    def test_typed_scene_components(self):
+        self.select("Treasure")
+        self.command("new", "--template", "2d", "--headless")
+        examples = Path(__file__).resolve().parents[2] / "docs/examples"
+        request = json.loads((examples / "loot.json").read_text())
+        receipt = self.rpc("edit.apply", **request)
+        self.assertEqual(receipt["revision"], 1)
+        self.command("close")
+        self.command("open", "--headless", "--trust-code")
+        self.assertEqual(self.rpc("edit.apply", **request), receipt)
+        target = dict(target="world", world_id="play")
+        play = self.rpc("session.snapshot", **target)
+        self.rpc("world.open", **target, expected_revision=play["revision"],
+                 expected_observation=play["observation"], content_generation=play["content_generation"],
+                 idempotency_key="with-loot", project_id="Treasure", scene_id="scene-main",
+                 expected_project_revision=1, project_content_generation=receipt["content_generation"])
+        types = self.rpc("world.describe", **target)["types"]
+        self.assertEqual(next(t for t in types if t["id"] == "Loot@1")["fields"],
+                         request["commands"][0]["value"]["fields"])
+        row, = self.rpc("world.query", **target, query={"required": ["Loot@1"]})["entities"]
+        item, = row["object"]["components"]
+        self.assertEqual(item["kind"], "Loot@1")
+        self.assertEqual(item["fields"][0]["value"], {"Integer": {"0": 5}})
+        (self.project / "src/game.blood").write_bytes((examples / "loot.blood").read_bytes())
+        (self.project / "module.json").write_bytes((examples / "loot-module.json").read_bytes())
+        package = self.command("package", "--license", "Apache-2.0", "--notice", "Treasure example")
+        digest = re.search(r"^Package ([0-9a-f]{64})$", package, re.MULTILINE)[1]
+        output = self.command("play", "--actions", "ee", "--record", "Chest")
+        self.assertIn("Wallet 10", output)
+        recording = output.rsplit("Recording ", 1)[1].strip()
+        replay = json.loads(self.command("replay", "--id", recording, "--tick", "1", "--json"))
+        self.assertEqual(replay["verified_ticks"], 2)
+        self.assertEqual(replay["moment"]["events"][0]["value"], 10)
+        self.command("close")
+        installed = self.root / "Installed"
+        subprocess.run([BIN / "ichor-install", "install", installed, self.project / ".ichor/exports" / digest,
+                        digest], check=True, capture_output=True, timeout=30)
+        self.project.rename(self.root / "Offline")
+        for tick in (1, 2):
+            state = json.loads(subprocess.check_output(
+                [BIN / "ichor-install", "play", installed, digest, "--actions", "[5]"], timeout=30))["game"]
+            self.assertEqual((state["tick"], state["actors"][0]["value"]), (tick, 10))
+            self.assertEqual(len(state["events"]), 2 - tick)
 
     def test_motion_replay_and_installed_contacts(self):
         self.select("Puck")

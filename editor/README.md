@@ -46,6 +46,12 @@ running. The welcome prompt copies text only.
   and **Delete** each open a draft. Root objects cannot be reparented or deleted.
   **Preview scene and materials** opens the camera in Workspace graphics.
   Pan, zoom and rotate it without writing to the scene.
+- In **Inspector**, use **Add custom component** on an object with a
+  Transform. Give the type a versioned name such as `Loot@1`. Add
+  integer, text, flag or vector fields and enter their constraints and
+  initial values. Review the edit before submitting. Use the individual
+  field controls to change one value later. [Try the Treasure game](../docs/examples/components.md)
+  to read these fields from a Blood system.
 - Select an object in the inspector, edit its name or position and review
   the request. A position uses three numbers such as `[8,0,0]`. Submit the
   reviewed change or choose a private trial. **Review doorway trial**
