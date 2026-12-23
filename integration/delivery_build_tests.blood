@@ -1,0 +1,111 @@
+namespace ichorchecks
+
+fn paint_fixture() -> std.json.Value needs { std.test.Asserts } {
+    imported("paint", "texture", "paint.ppm", b"P3 1 1 255 8 75 32", "Swatch")
+}
+
+fn Delivery.import_asset(d: Delivery, revision_id: u64, asset: std.json.Value)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let _ = d.rpc("asset.import", put(revision(project_params(), revision_id), "source", asset))?
+}
+
+fn Delivery.compile(d: Delivery, project: std.json.Value, pin: std.json.Value, name: str) -> std.json.Value
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let code = revision(merge(project_params(), pick(pin, ["content_generation"])), number(project, "project_revision"))
+    let request = put(merge(code, pick(project, ["source_digest"])), "profile", str_value("release"))
+    let build = d.rpc("code.build", keyed(request, "build-$name"))?
+    let digest = pick(build, ["build_digest"])
+    let _ = d.rpc("code.restart", keyed(merge(code, digest), "restart-$name"))?
+    digest
+}
+
+fn Delivery.build(d: Delivery, project: std.json.Value, key: str, name: str) -> std.json.Value
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let doc = "{\"format\": \"scene\", \"version\": 2, \"objects\": [{\"object_id\": \"$key\"}]}"
+    let scene = imported("scene-main", "scene", "main.scene", doc, "Fixture $key")
+    let p = project_params()
+    let rev = number(d.rpc("content.pin", p)?, "revision")
+    d.import_asset(rev, scene)?
+    let attempt = d.rpc("content.prepare", put(revision(p, rev + 1), "clean", value(true)))?
+    let pin = d.rpc("content.publish", merge(p, pick(attempt, ["attempt"])))?
+    let digest = d.compile(project, pin, name)?
+    let state = d.rpc("session.snapshot", project_scene())?
+    assert text(state, "content_generation") == text(pin, "content_generation")
+    let inputs = merge(merge(p, pick(state, ["revision"])), pick(pin, ["content_generation", "project_snapshot"]))
+    let scope = merge(inputs, json(r#"{"roots":["scene-main","paint"],"current_only":true}"#))
+    keyed(merge(scope, digest), name)
+}
+
+fn Delivery.prepare(d: Delivery, inputs: std.json.Value) -> std.json.Value
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let running = d.rpc("export.prepare", inputs)?
+    assert text(running, "status") == "running" && text(running, "package_hash").is_empty()
+    let key = text(inputs, "idempotency_key")
+    if !d.out.is_empty() && (key == "a" || key == "repeat" || key == "b") {
+        let stages: Vec<str> = []
+        for entry in std.sys.Fs.list(d.packages)? {
+            if entry.name.starts_with(".stage-") { stages.push(entry.name.clone()) }
+        }
+        assert stages.len() == 1
+        copy_package("${d.packages}/${stages[0]}", "${d.out}/$key")?
+    }
+    pick(running, ["job_id"])
+}
+
+fn Delivery.publish(d: Delivery, job: std.json.Value) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let published = d.rpc("export.publish", job)?
+    assert text(published, "status") == "succeeded" && text(published, "freshness") == "current"
+    let digest = text(published, "package_hash")
+    let path = manifest_path(d.packages, digest)
+    package_entries(path)?
+    let bytes = std.sys.Fs.read("$path/manifest.json")?
+    let manifest = field(published, "manifest")
+    assert sha(bytes) == digest && equivalent(json(bytes.to_str() ?? fail std.sys.io(.Invalid, "manifest")), manifest)
+    let entries = field(manifest, "entries")
+    assert items(entries).len() == 4
+    for name in ["game", "NOTICE.txt", "scenes.json", "content.json"] {
+        let file = by_id(entries, name, "name")
+        let data = std.sys.Fs.read("$path/$name")?
+        assert sha(data) == text(file, "hash") && data.len() == number(file, "bytes")
+    }
+    let artifact = field(published, "artifact")
+    assert text(artifact, "hash") == "sha256:$digest"
+    let download = d.rpc("artifact.get", artifact_params(artifact))?
+    assert base64(download, "data_base64") == bytes
+    assert equivalent(d.run(["verify", path, digest.clone()])?, manifest)
+    digest
+}
+
+fn Delivery.release(d: Delivery, inputs: std.json.Value) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    d.publish(d.prepare(inputs)?)?
+}
+
+fn Delivery.upgrade(d: Delivery, project: std.json.Value, frame_game: bool = false) -> std.json.Value
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let module = "${d.source}/module.json"
+    overwrite(module, put(json(std.sys.Fs.read_text(module)?), "version", json("2")).encode())?
+    if frame_game {
+        let file = "${d.source}/src/game.blood"
+        let before = std.sys.Fs.read_text(file)?
+        assert before.contains("+= frame.action")
+        overwrite(file, before.replace("+= frame.action", "+= 2 * frame.action"))?
+    }
+    d.reconcile(project)?
+}
+
+fn Delivery.link_victory(d: Delivery)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let notes = json(r#"[{"id":"win","start":0,"length":4,"pitch":69}]"#)
+    let terms = put(rights(), "attribution", str_value("Test chime"))
+    let source = put(song("chime", notes), "rights", terms)
+    let request = json(r#"{"expected_revision":0,"expected_generation":0,"idempotency_key":"chime"}"#)
+    let _ = d.rpc("audio.save", put(request, "source", source))?
+    let _ = d.rpc("audio.cook", cue_pin("chime", 1, 0, "cook"))?
+    let binding = merge(cue_pin("chime", 1, 1, "bind"), json(r#"{"event":"victory","expected_binding_revision":0}"#))
+    let _ = d.rpc("audio.bind", binding)?
+    let rev = number(d.rpc("content.pin", project_params())?, "revision")
+    let _ = d.rpc("audio.link", link_args("victory", rev))?
+}

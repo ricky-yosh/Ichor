@@ -1,0 +1,122 @@
+namespace ichorchecks
+
+priv fn replace_coat(d: Delivery, inputs: std.json.Value, rev: u64, asset: str) -> u64
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let command = json(r#"{"op":"asset.replace","object":{"path":"Root/Coat"},"type":"texture"}"#)
+    let args = revision(merge(project_scene(), pick(inputs, ["content_generation"])), rev)
+    let commands = array([put(command, "asset_id", str_value(asset))])
+    number(d.rpc("edit.apply", put(keyed(args, "use-$asset"), "commands", commands))?, "revision")
+}
+
+fn Delivery.scene_updates(d: Delivery, project: std.json.Value, request: std.json.Value) -> (str, str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    // Change identity but keep the bytes. Then change bytes with the
+    // original identity. Only the second is a compatible replacement.
+    let rev = replace_coat(d, request, number(request, "revision"), "alternate")?
+    let other = put(keyed(request, "replaced"), "revision", value(rev))
+    let replaced = d.release(put(other, "roots", json(r#"["scene-main","alternate","face"]"#)))?
+    let _ = replace_coat(d, request, rev, "paint")?
+    let pin = d.rpc("content.pin", project_params())?
+    d.import_asset(number(pin, "revision"), put(paint_fixture(), "bytes", value(bytes_of(b"P3 1 1 255 255 70 0"))))?
+    let changed = d.upgrade(project)?
+    let update = d.build(changed, "vault-key", "vault-upgrade")?
+    let upgrade = d.release(put(update, "roots", json(r#"["scene-main","paint","face"]"#)))?
+    assert replaced != upgrade
+    (replaced, upgrade)
+}
+
+fn Delivery.migrate_scene(d: Delivery, digest: str, replaced: str, update: str, first: std.json.Value) -> std.json.Value
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno } {
+    let checkpoint = "${d.base}/checkpoint.json"
+    let current = field(d.player("status")?, "save")
+    let changes = json(r#"{"progress":1,"unlocks":[{"reference":{"id":"key","asset_id":"scene-main"}}]}"#)
+    std.sys.write_text(checkpoint, merge(current, changes).encode())?
+    let original = d.player("checkpoint", [digest.clone(), text(first, "save_hash"), checkpoint])?
+    let error = d.load(replaced, "", "save.content")?
+    assert text(error, "input") == "paint" && text(error, "recovery").contains("compatible version")
+    let wrong = json(r#"{"id":"vault-key","asset_id":"missing"}"#)
+    let path = "${d.base}/upgrade.json"
+    std.sys.write_text(path, migration(wrong))?
+    assert text(d.load(update, path, "save.content")?, "input") == "missing"
+    assert equivalent(d.player("status")?, original)
+    let target = put(wrong, "asset_id", str_value("scene-main"))
+    overwrite(path, migration(target))?
+    let newer = d.load(update, path)?
+    assert equivalent(field(newer, "save.runs.0.game"), field(first, "game"))
+    let spent = d.player("use", [update.clone(), text(newer, "save_hash"), "vault-key"])?
+    assert equivalent(field(spent, "save"), spent_save(field(original, "save"), 2, target))
+    let _ = d.player("use", [update.clone(), text(spent, "save_hash"), "vault-key"], "save.unavailable")?
+    original
+}
+
+fn Delivery.reject_format(d: Delivery, scene_hash: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let tmp = temporary()?
+    defer Workspace.close(move tmp)
+    let frame = delivery(App.new(tmp.path()))?
+    let server = frame.app.media("frame")?
+    defer std.sys.IoChild.abort(move server)
+    let project = frame.rpc("project.create", keyed(project_params(), "starter"))?
+    frame.import_asset(0, paint_fixture())?
+    let old = frame.release(frame.build(project, "key", "frame")?)?
+    frame.shutdown(mut server)?
+    let home = frame.home
+    let initial = d.run(["install", home.clone(), manifest_path(frame.packages, old), old.clone()])?
+    let play: Vec<str> = ["play", home.clone(), old.clone(), "--actions", "[1]"]
+    let first = d.run(play)?
+
+    // Match lineage deliberately so that the format guard must fire.
+    let package = "${d.base}/format-change"
+    copy_package(manifest_path(d.packages, scene_hash), package)?
+    let path = "$package/manifest.json"
+    let candidate = manifest_field(json(std.sys.Fs.read_text(path)?), "project_lineage", field(initial, "save.project_lineage"))
+    let changed = write_manifest(path, candidate)?
+    let error = d.run(["install", home.clone(), package, changed], "save.incompatible")?
+    assert text(error, "input").contains("format")
+    let active = d.run(["status", home])?
+    assert text(active, "package_hash") == old && text(active, "save_hash") == text(first, "save_hash")
+    let resumed = d.run(play)?
+    assert number(resumed, "frame.tick") == 2 && number(resumed, "frame.x") == 2
+}
+
+fn Delivery.reject_wrong_player(d: Delivery, world: std.json.Value, resumed: std.json.Value, update: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed, std.NotFound } {
+    let friend = text(by_id(field(world, "actors"), "Friend", "name"), "id")
+    assert friend != "root"
+    let prior = text(resumed, "save_hash")
+    let original_file = manifest_path("${d.home}/saves", prior)
+    let old = std.sys.Fs.read_text(original_file)?
+    assert sha(old) == prior
+    let pointer = "${d.home}/installed.json"
+    let before = std.sys.Fs.read_text(pointer)?
+    assert before.contains(prior)
+    // Change the world, the enclosing run, then both identities together.
+    // Even matching IDs cannot authorize Root's displacement for Friend.
+    let parts = old.split(r#""player_id":"root""#)
+    assert parts.len() == 3 && number(json(old), "runs.0.frame.tick") == 10
+    assert real(json(old), "runs.0.frame.x") == -4.0
+    let still = by_id(field(resumed, "game.actors"), friend)
+    assert equivalent(field(still, "position"), json("[-2,0,0]"))
+    for pair in [["root", friend.clone()], [friend.clone(), "root"], [friend.clone(), friend.clone()]] {
+        let outer = str_value(pair[0])
+        let inner = str_value(pair[1])
+        let altered = "${parts[0]}\"player_id\":${outer.encode()}${parts[1]}\"player_id\":${inner.encode()}${parts[2]}"
+        let slot = field(json(altered), "runs.0")
+        assert field(slot, "player_id") == outer && field(slot, "game.player_id") == inner
+        let digest = sha(altered)
+        let candidate = manifest_path("${d.home}/saves", digest)
+        std.sys.write_text(candidate, altered)?
+        let changed = before.replace(prior, digest)
+        overwrite(pointer, changed)?
+        let error = d.play(update, "[1]", "save.incompatible")?
+        assert text(error, "input").contains("player")
+        assert std.sys.Fs.read_text(pointer)? == changed && std.sys.Fs.read_text(candidate)? == altered
+        assert std.sys.Fs.read_text(original_file)? == old
+    }
+    overwrite(pointer, before)?
+    assert text(d.player("status")?, "save_hash") == prior
+}
