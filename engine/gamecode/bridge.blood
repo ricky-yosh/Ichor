@@ -1,0 +1,83 @@
+namespace ichor.gamecode
+
+/// A candidate must identify exactly the systems declared by its descriptor,
+/// in order, before activation can replace the last known-good build.
+priv fn registered(root: str, build: Build, spec: GameSpec) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let .Some(program) = local_program(root, build) else { return false }
+    let .Ok(bytes) = execute(program, build, ["--probe"], 8192) else { return false }
+    let ids: Vec<str> = []
+    for system in spec.systems { ids.push(system.id.clone()) }
+    bytes == std.bytes.of_str(std.json.encode(ids))
+}
+
+priv fn process_error(kind: std.sys.IoKind) -> str {
+    if kind == .TimedOut { "code.timeout" } else { "code.failed" }
+}
+
+/// Scene input can exceed a native argv limit. Use private pipes with one
+/// deadline across the write, bounded capture and child shutdown.
+priv fn exchange_tick(command: std.sys.Command, input: str) -> Result<GameOutput, str> needs { std.sys.Process } {
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Null
+    let child = std.sys.spawn_io(command, options) catch {
+        std.sys.IoError { kind, .. } => return .Err(process_error(kind)),
+    }
+    let bytes = std.bytes.Bytes.new()
+    let error: str = try {
+        child.write_all(input)?
+        child.close_stdin()
+        while child.read_stdout_within(mut bytes, command.timeout_ns)? > 0 {
+            if bytes.len() > 8388608 { break }
+        }
+        ""
+    } catch { std.sys.IoError { kind, .. } => process_error(kind) }
+    if !error.is_empty() || bytes.len() > 8388608 {
+        child.abort()
+        return .Err(if error.is_empty() { "code.output" } else { error })
+    }
+    let status = child.close_exit() catch {
+        std.sys.IoError { kind, .. } => return .Err(process_error(kind)),
+    }
+    if status == .Code(2) { return .Err("code.protocol") }
+    if status == .Code(3) { return .Err("code.output") }
+    if status != .Code(0) { return .Err("code.failed") }
+    let text = bytes.to_str() ?? return .Err("code.protocol")
+    let output = std.json.decode<GameOutput>(text) ?? return .Err("code.protocol")
+    .Ok(output)
+}
+
+pub fn tick(source: State, build: Build, input: GameInput) -> Result<GameOutput, str>
+    needs { std.sys.Fs, std.sys.Process } {
+    let .Some(root) = source.pinned_root() else { return .Err("source.untrusted") }
+    if (try directory("$root/.ichor-game")).is_err() { return .Err("code.io") }
+    try {
+        std.sys.Fs.with_lock("$root/.ichor-game/lock", .SharedNonBlocking, || -> Result<GameOutput, str> {
+            match active_path(source, root, build) {
+                .Err(code) => .Err(code),
+                .Ok(program) => tick_package(program, build, input),
+            }
+        })?
+    } catch { std.sys.IoError { .. } => .Err("code.io") }
+}
+
+/// As for play_package, only the trusted installer supplies the executable.
+/// The caller must reduce the proposed effects before exposing a new state.
+pub fn tick_package(binary: str, build: Build, input: GameInput) -> Result<GameOutput, str>
+    needs { std.sys.Fs, std.sys.Process } {
+    let .Some(spec) = build.descriptor.game else { return .Err("code.unsupported") }
+    let .Ok(expected) = prepare(spec, input.world, input.code) else { return .Err("validation.failed") }
+    if expected != input || !build.descriptor.roots.contains(input.world.scene_id) { return .Err("validation.failed") }
+    let request = std.json.encode(input)
+    if request.len() > 1048576 { return .Err("validation.failed") }
+    let .Ok(cmd) = command_for(binary, build, ["--tick"]) else { return .Err("build.stale") }
+    match exchange_tick(cmd, request) {
+        .Err(code) => .Err(code),
+        .Ok(output) => {
+            if output.changes.len() != spec.systems.len() { return .Err("code.protocol") }
+            for i in 0..spec.systems.len() {
+                if output.changes[i].system != spec.systems[i].id { return .Err("code.protocol") }
+            }
+            .Ok(output)
+        },
+    }
+}
