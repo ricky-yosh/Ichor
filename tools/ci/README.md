@@ -40,6 +40,14 @@ The workspace check resolves the package manifests against the local pinned
 source in a new directory. It compares the full lock byte for byte, checks
 source revisions, content hashes and the test-only verification dependency,
 then fetches offline. Both hosts check and lint all workspace members.
+The SDK check compares the editable game's generated declarations with
+`engine/gamecode/contract.blood`. If you change that contract, regenerate
+with `python3 tests/gamecode/sync_sdk.py --write` and review compatibility
+with existing source snapshots and releases.
+
+The opt-in full checks also run the launcher workflows and the editable
+game journeys. These exercise the actual compiler, executable, CLI and
+service. Offscreen Rune scenarios run separately from physical device QA.
 
 ## Manual qualification
 

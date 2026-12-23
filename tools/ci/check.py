@@ -100,13 +100,14 @@ def require_fresh(result, count):
 
 
 def native_tests(out, editor, full):
+    command(out / "sdk.log", sys.executable, "tests/gamecode/sync_sdk.py")
     check = command(out / "check.json", "blood", "check", *SCOPES, "--json")
     require(check["ok"] and not check["diagnostics"], "Blood check diagnostics")
     lint = command(out / "lint.json", "blood", "lint", *SCOPES, "--json")
     require(lint["count"] == 0 and not lint["diagnostics"], "Blood lint findings")
     targets = list(HEADLESS_SCOPES if full else SMOKE)
     if full and editor:
-        targets.append("editor/")
+        targets.extend(("editor/", "player/"))
     args = ["blood", "test", *targets, "--engine", "native", "--timeout", "600" if full else "30", "--json"]
     listed = command(out / "discovery.json", "blood", "test", *targets, "--list", "--json")
     selected = {item["name"]: item["cases"] for item in listed["choices"]}
@@ -171,6 +172,8 @@ def integrations(out, editor):
     require({"ipc", "export", "presets", "support"} <= {p.parent.name for p in tests}, "missing integration check")
     for path in tests:
         command(out / (path.parent.name + ".log"), sys.executable, path.relative_to(ROOT))
+    command(out / "workflow.log", sys.executable, "tests/launcher/workflow.py")
+    command(out / "templates.log", sys.executable, "tests/playback/templates.py")
     command(out / "restart.log", sys.executable, "storage/tests/restart.py")
 
 
