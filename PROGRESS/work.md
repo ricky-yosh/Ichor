@@ -7,6 +7,9 @@ was marked failed. The Ubuntu job passed and macOS was cancelled.
 The integration notes and branch inventory below describe that development
 cycle. The individual worker hashes predate the squash merge.
 
+See the [post-merge audit](audit-fixes.md) for the upgrade rules, regression
+coverage and limits of the local Linux checks.
+
 The [queue](queue.md) joins the registry to the gate graph and journey
 handoffs. The [matrix](matrix.md) links all 241 acceptance IDs to their
 [implementation references](implementation.md). Keep the 62 scope and six

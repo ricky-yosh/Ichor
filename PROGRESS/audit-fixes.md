@@ -1,0 +1,42 @@
+# Post-merge audit of b1139c0
+
+The [implementation ledger](implementation.md) links each check to its
+contract. These local observations leave device and release gates open.
+Read the [first-open warning](../docs/getting-started.md#reopen-a-project)
+before trying a legacy project.
+
+## What changed
+
+| Risk | Regression and boundary |
+| --- | --- |
+| Undo invalidated an installed save | `eb8fed3`, `4fab5b2`. [Reversals](../engine/scene/undo_tests.blood) retain object order across reload. An ambiguous legacy deletion returns `conflict.undo`. Check the next installed tick after Undo, Redo, Undo. |
+| Same-name games shared progress and settings | `157faaa`, `3ef24d5`, `726ff70`. [Lineage](../engine/delivery/README.md#project-lineage) survives moves. A database copy remains the same game. Test unrelated games, rollout, rollback and separate profiles. |
+| Slow build or lost reply | `10507df`, `d4c87ae`. [Receipt checks](../cmd/launcher/build_tests.blood) confirm only the original request. A delayed real build activated. The timeout kept the active release. Two requests launched two compiles. |
+| A bad prop blanked the scene | `3721dc9`. Reject the entire batch and keep the previous frame. Report invalid restored data as a [projection failure](../engine/render/objects_tests.blood). |
+| First frame ignored Fast Preview | `08fc441`, `ccaa5a4`. [Restart](../docs/architecture/presentation/presets/inspection.md#workspace-restart-and-one-off-final) between editor processes. Check the CLI, both normal frames, one-off Final and unchanged CPU recipe. |
+| Child drag or marker used the wrong transform | `1792105`. Check [nested transforms](../editor/viewport_tests.blood), before and after ancestor poses, reviewed drafts and stale frames. |
+| Paused Step cast an action | `e73b1aa`. Check the [actual control](../editor/authored_clock_tests.blood) with nonzero idle and missing idle. |
+| A fast body tunneled through a wall | `44ec930`. [Static sweeps](../tests/physics/README.md) are opt-in on the reference adapter. Check replay, installed contacts and explicit refusal on unsupported adapters. Moving pairs and sensors are outside this mode. |
+
+## Local evidence
+
+The release binaries at `44ec930` used Blood 0.0.19, Clang and LLD 19.1.7
+on Debian 13 x86-64. The [full CI command](../tools/ci/README.md) selected
+541 fresh native tests, all passing. The 23 integration suites ran 86
+cases, with 85 passes and one LLDB skip. A separate delayed compiler check
+used a 35-second delay and then exercised the 120-second timeout.
+
+A real `b1139c0` database retained its edit and new lineage across reopen.
+The old writer refused the upgraded file without changing it. The new
+installer resumed a real legacy save, accepted reinstallation of the exact
+release and refused an unknown lineage. The old save reached tick 4 and
+the separate installation started at tick 1.
+
+With the fixture fixes through `ccaa5a4`, 84 native editor and player tests
+passed uncached. The graphics smoke used two editor processes and the
+release server. The Linux compiler used a private copy of the system
+headers with symlinks resolved. Native windows, physical displays, macOS
+dialogs, debugger launch and power loss remain unqualified. All eight
+[Blood probes](blood-runs.md) passed locally. Artifact retention is unverified.
+
+Next, repeat these checks on the intended hosts and retain the [evidence](evidence.md).
