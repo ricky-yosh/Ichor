@@ -205,7 +205,7 @@ class Jobs(unittest.TestCase):
         self.assertEqual(self.rpc("edit.apply", edit), saved)
         self.assertEqual(self.rpc("job.submit", cook, status=1), problem)
 
-    def test_offline_audio_is_retrievable_after_restart(self):
+    def cook_credits(self):
         source = {"id": "credits", "revision": 1,
                   "rights": {"license": "CC0", "attribution": "composer", "reviewer": "reviewer",
                              "modify": True, "distribute": True},
@@ -214,6 +214,9 @@ class Jobs(unittest.TestCase):
                                 "idempotency_key": "save"})
         self.rpc("audio.cook", {"id": "credits", "expected_revision": 1, "expected_generation": 0,
                                 "idempotency_key": "cook"})
+
+    def test_offline_audio_is_retrievable_after_restart(self):
+        self.cook_credits()
         listen = {**PROJECT, "project_revision": 0, "content_generation": "cg-1", "generation": 1,
                   "id": "credits", "expected_revision": 1, "event": {"id": 1, "name": "credits"},
                   "idempotency_key": "listen"}
@@ -227,6 +230,66 @@ class Jobs(unittest.TestCase):
             self.assertEqual((audio.getframerate(), audio.getnchannels(), audio.getsampwidth()), (48000, 1, 2))
             self.assertEqual(audio.getnframes(), 24000)
             self.assertTrue(any(audio.readframes(24000)))
+
+    def test_queued_music_keeps_original_generation_and_enforces_revocation(self):
+        self.cook_credits()
+        event = "level.one.complete"
+        self.rpc("audio.bind", {"id": "credits", "expected_revision": 1, "expected_generation": 1,
+                                "event": event, "expected_binding_revision": 0, "idempotency_key": "bind"})
+        linked = self.rpc("audio.link", {**PROJECT, "event": event, "expected_binding_revision": 1,
+                                        "expected_content_revision": 0, "idempotency_key": "link"})
+
+        def publish(revision):
+            ticket = self.rpc("content.prepare", {**PROJECT, "expected_revision": revision})
+            return self.rpc("content.publish", {**PROJECT, "attempt": ticket["attempt"]})
+
+        pin = publish(linked["content_revision"])
+        head = {**HEAD, "content_generation": pin["content_generation"]}
+        listen = {**PROJECT, "project_revision": 0, "content_generation": pin["content_generation"],
+                  "generation": 1, "id": "credits", "expected_revision": 1,
+                  "event": {"id": 1, "name": "credits"}, "idempotency_key": "listen"}
+        audition = self.rpc("audio.audition", listen)["job"]["artifact"]
+        dry = self.download(audition, "credits.wav")
+        run = {**RUN, "ticks": 90, "capture": False, "content_generation": pin["content_generation"],
+               "inputs": [*RUN["inputs"], {"tick": 60, "action": "right", "pressed": False},
+                          {"tick": 60, "action": "interact", "pressed": True}]}
+        job = self.queue(submit("game.run", "music", run, head))
+        self.rpc("job.cancel", {**job, "idempotency_key": "cancel"}, writer="agent", status=4,
+                 error="capability.denied")
+        queued = self.rpc("job.get", job)
+        self.assertTrue(queued["cancellable"])
+        self.assertEqual(queued["progress"], {"completed": 0, "total": 90, "unit": "ticks"})
+
+        removed = self.rpc("asset.remove", {**PROJECT, "asset_id": linked["scene_asset"],
+                                            "expected_revision": pin["revision"]})
+        latest = publish(removed["revision"])
+        self.assertNotEqual(pin["content_generation"], latest["content_generation"])
+        done = self.rpc("job.execute", job)
+        self.assertEqual((done["status"], done["freshness"]), ("succeeded", "stale"))
+        self.assertFalse(done["cancellable"])
+        self.assertEqual(done["progress"], {"completed": 90, "total": 90, "unit": "ticks"})
+        bundle = json.loads(self.download(done["artifact"], "music.json"))
+        manifest = bundle["recording"]["manifest"]
+        self.assertEqual(manifest["bindings"][0]["product_hash"], linked["product_hash"])
+        sound = self.download(bundle["audio"], "music.wav")
+        self.assertEqual(sha(sound), bundle["recording"]["audio_hash"])
+        with wave.open(io.BytesIO(sound), "rb") as wav, wave.open(io.BytesIO(dry), "rb") as expected:
+            wav.setpos(60 * 800)
+            self.assertEqual(wav.readframes(30 * 800), expected.readframes(30 * 800))
+
+        revisions = {k: manifest[k] for k in ("source_revision", "backend_revision", "build_revision")}
+        replay = {**job, **revisions, "expected_hash": done["artifact"]["hash"], "idempotency_key": "replay"}
+        pending = self.rpc("job.replay", replay)
+        self.assertEqual(pending["progress"], queued["progress"])
+        self.rpc("asset.revoke", {**PROJECT, "asset_id": "credits", "expected_revision": latest["revision"]})
+        self.restart("revoked")
+        for ref in [done["artifact"], bundle["audio"], audition]:
+            self.rpc("artifact.get", {"artifact_id": ref["id"], "expected_hash": ref["hash"],
+                                      "offset": 0, "length": 32}, status=1, error="asset.rights")
+        self.rpc("job.replay", {**replay, "idempotency_key": "denied"}, status=1, error="asset.rights")
+        denied = self.rpc("job.execute", {"job_id": pending["job_id"]}, status=1)
+        self.assertEqual((denied["status"], denied["code"]), ("failed", "asset.rights"))
+        self.assertEqual(self.rpc("job.get", job), done)
 
     def test_import_build_and_export(self):
         project = self.rpc("project.create", {**PROJECT, "idempotency_key": "create"})
