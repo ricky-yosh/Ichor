@@ -90,6 +90,7 @@ class ProjectionTests(unittest.TestCase):
                 "docs/architecture/tooling/case.md": "See AG-DEBUG-001.",
                 "docs/architecture/tooling/agent-contract-map.md": "| AG-DEBUG-001 | index |",
                 "PROGRESS/matrix.md": "| AG-DEBUG-001 | generated |",
+                "PROGRESS/implementation.md": "| AG-DEBUG-001 | recorded |",
                 "docs/research/fixture.md": "- RESEARCH-001 example",
             }
             for path, body in docs.items():
