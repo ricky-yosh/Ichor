@@ -1,7 +1,7 @@
 namespace ichorbackend
 
 pub trait Extension {
-    fn request(mut host: Self, mut world: ichor.live.State, access: ichor.rpc.Access, call: ichor.rpc.Request) -> ichor.rpc.Reply from {};
+    fn request(mut host: Self, mut world: ichor.live.State, access: ichor.rpc.Access, call: ichor.rpc.Request, audit_ns: i64) -> ichor.rpc.Reply from {};
     fn before_commit(mut host: Self, access: ichor.rpc.Access, call: ichor.rpc.Request) -> str from {};
 }
 
@@ -25,10 +25,14 @@ priv fn dispatch<H: Extension>(mut host: H, mut session: Session,
         if params.len() != 0 { return ichor.rpc.reject("validation.failed") }
         return ichor.rpc.success(true)
     }
-    let extension = host.request(mut session.world, access, call)
+    let extension = host.request(mut session.world, access, call, if access.debug { std.time.wall_ns() } else { 0 })
     if extension.code != "method.unknown" { return extension }
-    if (params.get("target") ?? .Null).as_str() == .Some("world") {
-        return ichor.live.handle(mut session.world, access, method, params)
+    let target = (params.get("target") ?? .Null).as_str()
+    if target == .Some("world") || target == .Some("run") {
+        return ichor.live.handle_project(mut session.world, session.project.scene, access, method, params)
+    }
+    if method.starts_with("physics.") {
+        return ichor.physics.handle(mut session.project.jobs, session.project.scene, access, method, params)
     }
     if method.starts_with("diagnostics.") {
         if access.writer != "owner" { return ichor.rpc.reject("capability.denied") }
@@ -38,16 +42,24 @@ priv fn dispatch<H: Extension>(mut host: H, mut session: Session,
         return ichor.presets.handle_scene(mut session.presentation, session.project.scene, access, method, params)
     }
     if method.starts_with("job.") || method.starts_with("artifact.") {
-        return ichor.jobs.handle(mut session.project.jobs, access, method, params)
+        session.source.content_generation = session.project.scene.content_generation.clone()
+        return ichor.jobs.dispatch(mut session.project.jobs, mut session.project.content, mut session.source,
+            !session.roots.source.is_empty(), access, method, params)
     }
     if method.starts_with("project.") || method.starts_with("code.") || method.starts_with("source.") {
+        if (params.get("project_id") ?? .Null).as_str() != .Some(session.project.scene.project_id.clone()) {
+            return ichor.rpc.reject("scope.invalid")
+        }
         session.source.content_generation = session.project.scene.content_generation.clone()
         return ichor.gamecode.handle(mut session.source, access, method, params)
     }
     if method.starts_with("asset.") || method.starts_with("content.") {
-        return assets(mut session.project, access, method, params)
+        return ichor.content.handle_isolated(mut session.project.content, access, method, params)
     }
     if method.starts_with("game.") { return game(mut session, access, method, params) }
+    if method == "audio.link" {
+        return ichor.audio.link(mut session.project.audio, mut session.project.content, access, params)
+    }
     if method.starts_with("audio.") {
         return ichor.audio.handle(mut session.project.audio, mut session.project.jobs, access, method, params)
     }
@@ -89,6 +101,11 @@ pub fn serve<H: Extension>(mut host: H, config: Config, writers: Vec<ichor.rpc.A
     let .Some(session) = open(config, server.session, writers[0]) else { return 4 }
     catalog.session_incarnation = server.session.clone()
     catalog.trusted_source = !config.source.is_empty()
+    catalog.export_root = !config.exports.is_empty()
+    catalog.owner_writer = writers[0].writer.clone()
+    catalog.owner_profile = writers[0].profile.clone()
+    let binary = std.sys.Process.self_path() ?? ""
+    let engine = ichor.gamecode.file_hash(binary) ?? ""
     std.sys.Stdio.write_out("ready\n") ?? return 6
     while true {
         let fd = ichor.ipc.accept(server) ?? return 7
@@ -101,14 +118,36 @@ pub fn serve<H: Extension>(mut host: H, config: Config, writers: Vec<ichor.rpc.A
         }
         let access = incoming.access
         if call.method == "control.discover" || call.method == "control.openrpc" {
+            if (call.params.get("catalog") ?? .Null).as_str() == .Some("verification") {
+                verification_pins(mut catalog, session, engine)
+            }
             let info = ichor.catalog.handle(mut catalog, access, call.method, call.params)
+            ichor.ipc.send(fd, ichor.rpc.respond(call.id, info)) ?? ()
+            continue
+        }
+        let denial = ichor.catalog.authorize(catalog, access, call.method, call.params)
+        if !denial.is_empty() {
+            // Keep the source service's distinct permission and host diagnostics.
+            if denial == "capability.denied" && (call.method.starts_with("project.") ||
+                call.method.starts_with("code.") || call.method.starts_with("source.")) {
+                denial = if access.build { "source.untrusted" } else { "permission.denied" }
+            }
+            ichor.ipc.send(fd, ichor.rpc.respond(call.id, ichor.rpc.reject(denial))) ?? ()
+            continue
+        }
+        if call.method == "session.info" {
+            let info = connection(session, catalog, call.params)
             ichor.ipc.send(fd, ichor.rpc.respond(call.id, info)) ?? ()
             continue
         }
         let number = if access.writer == "owner" {
             ichor.support.begin(mut session.diagnostics, access, call.method)
         } else { 0 }
+        let prior = session.project.content.revision
         let result = dispatch(mut host, mut session, access, call)
+        if prior != session.project.content.revision || call.method == "content.publish" {
+            refresh_products(mut session.project)
+        }
         // A failed directory flush can follow a successful rename. Never
         // serve another request until the store has been reopened.
         ichor.jobs.sync(mut session.project.jobs, session.project.scene.project_id,
