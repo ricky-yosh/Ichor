@@ -506,8 +506,8 @@ class Audio(unittest.TestCase):
                         content_generation=generation, idempotency_key="open"))
 
         def at(snapshot):
-            return dict(target="run", world_id=run["world_id"], expected_revision=snapshot["revision"],
-                        expected_observation=snapshot["observation"], content_generation=generation)
+            return dict(target="run", world_id=snapshot["world_id"], expected_revision=snapshot["revision"],
+                        expected_observation=snapshot["observation"], content_generation=snapshot["content_generation"])
 
         played = self.call("run.play", dict(at(run), idempotency_key="walk", actions=[1] * 5))
         self.call("run.audio", at(played), writer="a", error="capability.denied")
@@ -526,6 +526,39 @@ class Audio(unittest.TestCase):
                         build_digest=build["build_digest"], current_only=True, idempotency_key="export",
                         content_generation=generation, project_snapshot=content["project_snapshot"]))
         package = self.call("export.publish", dict(job_id=job["job_id"]))["package_hash"]
+
+        # Publish a different fallback while the first run still owns its audio and camera.
+        view = dict(width=96, height=60)
+        frame = self.call("run.visual", dict(at(played), view=view))
+        self.call("audio.edit", pin(cue, 6, 6, "change-fallback", fallback="wood-b"))
+        self.cook(cue, 7, 6)
+        self.bind(cue, 7, cue, 1)
+        self.activate(cue, 1)
+        replacement = self.call("audio.link", dict(PROJECT, event=cue, expected_binding_revision=2,
+                                expected_content_revision=self.call("content.pin", PROJECT)["revision"],
+                                idempotency_key="relink"))
+        next_ticket = self.call("content.prepare", dict(PROJECT, expected_revision=replacement["content_revision"]))
+        current = self.call("content.publish", dict(PROJECT, attempt=next_ticket["attempt"]))["content_generation"]
+        self.assertNotEqual(current, generation)
+        next_source = dict(source, content_generation=current)
+        next_build = self.call("code.build", dict(next_source, profile="release", source_digest=project["source_digest"],
+                                                  idempotency_key="rebuild"))["build_digest"]
+        self.call("code.restart", dict(next_source, build_digest=next_build, idempotency_key="restart"))
+        later = self.call("run.start_authored", dict(PROJECT, target="run", scene_id="scene-main", object_id="root",
+                          build_digest=next_build, expected_revision=scene["revision"], content_generation=current,
+                          session_incarnation=run["observation"]["session_incarnation"], idempotency_key="open-later"))
+        walked = self.call("run.play", dict(at(later), idempotency_key="walk-later", actions=[1] * 5))
+        changed = self.call("run.audio", at(walked))
+        self.assertNotEqual(changed["sha256"], mix["sha256"])
+        self.assertEqual(changed["intents"][-1]["selected"], "wood-b")
+        picture = self.call("run.visual", dict(at(walked), view=view))
+        self.assertEqual(picture["evidence"]["pin"]["context"]["content_generation"], current)
+        self.assertEqual(self.call("run.visual", dict(at(played), view=view)), frame)
+        self.assertEqual(self.call("run.audio", at(played)), mix)
+        self.call("run.audio", dict(at(played), content_generation=current), error="conflict.content_generation")
+        self.call("run.close", dict(at(walked), idempotency_key="release"))
+        self.call("run.visual", dict(at(walked), view=view), error="run.closed")
+        self.call("run.audio", at(walked), error="run.closed")
         self.call("asset.revoke", dict(PROJECT, expected_revision=self.call("content.pin", PROJECT)["revision"],
                                       asset_id=cue, idempotency_key="revoke"))
         self.call("run.audio", at(played), error="asset.rights")
