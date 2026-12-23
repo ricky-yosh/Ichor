@@ -13,7 +13,7 @@ command-line tools. Run as a regular user so file permissions apply.
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-python3 tools/qualification/test_run.py
+BLOOD_NO_VERDICT_CACHE=1 blood test integration/qualification_tests.blood --engine native
 python3 tools/qualification/run.py --out "$work/evidence" --blood-src "$work/blood"
 ```
 

@@ -82,15 +82,19 @@ python3 PROGRESS/tools/queue.py
 For a read-only review, run the following checks. The implementation
 checker resolves source paths and exact test names in this checkout.
 The matrix renderer also checks the ID and group mapping in documentation
-copies without engine files. These commands run only the progress tooling.
+copies without engine files. The three validators need only Python.
 
 ```sh
 python3 PROGRESS/tools/implementation.py
 python3 PROGRESS/tools/render.py --check
 python3 PROGRESS/tools/queue.py --check
-python3 PROGRESS/tools/test_implementation.py
-python3 PROGRESS/tools/test_render.py
-python3 PROGRESS/tools/test_queue.py
+```
+
+With the [Blood workspace](../integration/README.md) ready, run the
+regression cases against disposable copies.
+
+```sh
+BLOOD_NO_VERDICT_CACHE=1 blood test integration/ --tag progress --engine native --timeout 600
 ```
 
 The renderer also compares the dependency rows in `gates.json`

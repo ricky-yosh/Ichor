@@ -430,8 +430,8 @@ a single assertion to an integrated journey. It does not mean 237
 acceptance checks passed. Run `python3 PROGRESS/tools/implementation.py`,
 `python3 PROGRESS/tools/render.py --check` and
 `python3 PROGRESS/tools/queue.py --check` to check mapping, ownership
-and generated files. The five cases in
-`python3 PROGRESS/tools/test_implementation.py` exercise the validator.
+and generated files. The five [ledger tests](../integration/implementation_tests.blood)
+exercise the validator.
 
 ## Scene edit pilot
 

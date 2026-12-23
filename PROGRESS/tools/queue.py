@@ -148,7 +148,7 @@ def queue(registry, gates):
     lines.extend(["", "## Cross-stage journeys", "",
                   "These curated summaries trace selected [cross-stage checks](milestones.md#cross-stage-checks). "
                   "The linked plans define the observations. The generator checks ID references and game fixture names. "
-                  "Use `python3 PROGRESS/tools/test_queue.py` to compare key handoffs with their sources.", "",
+                  "Use the [handoff tests](../integration/queue_tests.blood) to compare key handoffs with their sources.", "",
                   "Keep headless, editor, offline and device evidence separate. "
                   "At M7 distinguish authoring targets from game packages. "
                   "The [release trace](../docs/architecture/delivery/release-trace.md) separates installation from M8 recovery.", "",
