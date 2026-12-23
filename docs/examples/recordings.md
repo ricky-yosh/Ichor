@@ -6,7 +6,20 @@ rewind, saving captures the current branch. Closing by itself discards the
 run. A recording verifies an earlier playthrough. Use a game save to
 continue playing.
 
-## Record the key pickup
+## Quick start
+
+In a trusted [Lantern Vault project](editable-games.md#lantern-vault)
+with its service running and a build active, record three moves right.
+Use the recording ID shown by the list to inspect the pickup tick.
+
+```sh
+build/ichor play "$game" --actions ddd --record "Brass key"
+build/ichor recordings "$game"
+recording='replace with the recording ID'
+build/ichor replay "$game" --id "$recording" --tick 3
+```
+
+## Record the key pickup through RPC
 
 [Build Ichor](../getting-started.md#build) and choose a new folder. This
 example starts [Lantern Vault](editable-games.md#lantern-vault) and uses

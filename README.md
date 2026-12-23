@@ -5,40 +5,67 @@ games in **Blood** using a local project service, a command line client
 and a native Rune editor. The service owns edits, history and permissions.
 It stores projects locally with Blood's bsqlite.
 
-## Try it on Apple Silicon
+## Try the beta on Apple silicon
 
-Install [Blood 0.0.19](docs/research/blood-setup.md). From this checkout,
-create a project in a new directory.
+Install [Blood 0.0.19](docs/research/blood-setup.md) and Xcode Command
+Line Tools. Build both native macOS apps from this checkout.
 
 ```sh
 blood pkg fetch
 sh tools/build.sh desktop
+open build/Ichor.app
+```
+
+Choose **Create from template**. Pick **2D dungeon** for Lantern Vault
+or **3D arena** for Signal Ridge. Enter the full path to a new folder,
+review the project and confirm the local session. Open **Build and play**
+to compile and try the game. Use **Package project** to make a release.
+[Ichor Player](player/README.md#install-with-finder) installs it from
+Finder and saves progress separately from the project.
+
+## Start from a terminal
+
+To try a smaller example, create the starter in a new directory.
+
+```sh
 build/ichor new "$HOME/Ichor Games/Lantern"
 ```
 
-Choose **Connect to a session** in the editor. Try **Scene**, **Inspector**
-and **Play**. Closing the editor keeps the service running. Use a second
-terminal or close the editor to run these commands.
+Choose **Check this session** in the editor. Try **Scene**, **Inspector**
+and **Build and play**. Closing the editor keeps the service running. Use
+a second terminal to build the game and guide the starter around the wall.
 
 ```sh
-build/ichor status "$HOME/Ichor Games/Lantern"
-build/ichor close "$HOME/Ichor Games/Lantern"
-build/ichor open "$HOME/Ichor Games/Lantern"
+game="$HOME/Ichor Games/Lantern"
+build/ichor build "$game"
+build/ichor play "$game" --actions ddwwdddd
+build/ichor close "$game"
 ```
 
-[Getting started](docs/getting-started.md) covers headless use, trusted
-code, project recovery and the development-only Debug CLI.
+The starter reaches the exit on tick eight. Edit `src/game.blood` in your
+project to change the rules. Use `build/ichor open "$game"` to reopen it.
+Enable `--trust-code` only when you trust the project's native code.
+
+Use `--template 2d` or `--template 3d` for an [empty game](docs/examples/new-game.md).
+The [Actor example](docs/examples/actors.md) shows how to edit the scene,
+read a player's starting health in Blood and save progress in an installed game.
+Use `--template roguelike` or `--template shooter` to explore combat,
+camera controls and [two editable games](docs/examples/editable-games.md).
+
+[Getting started](docs/getting-started.md) covers building, packaging,
+playing without the source tree, project recovery and the Debug CLI.
 [Editor controls](editor/README.md) cover authoring, play and inspection.
 
 ## Development
 
-The [creator workflow plan](PROGRESS/creator-workflows.md) covers Point & Tell,
+The [creator guide](PROGRESS/creator-workflows.md) covers Point & Tell,
 playable previews before committing and composing music for games.
 
 The [implementation queue](PROGRESS/queue.md) and [local work ledger](PROGRESS/work.md)
 track implementation, reproducible checks and outstanding work across
 the [milestones](PROGRESS/milestones.md). See the decision on
-[Blood bsqlite for persistence and native Blood UI for the editor](docs/decisions-made/native-storage-and-ui.md). [Set up Blood and run its examples](docs/research/blood-setup.md)
+[Blood bsqlite for persistence and native Blood UI for the editor](docs/decisions-made/native-storage-and-ui.md).
+[Set up Blood and run its examples](docs/research/blood-setup.md)
 on Linux x86-64 or macOS on Apple Silicon. [Target qualification](docs/research/blood.md)
 and engine verification are still pending.
 
