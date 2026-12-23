@@ -156,6 +156,33 @@ def package_comparison(first, second):
     return "pass" if first == second else "fail"
 
 
+def staged_builds(log):
+    builds = [item for item in log if item.get("method") == "code.build" and item["result"]]
+    keys = [entry["params"]["idempotency_key"] for entry in builds]
+    # The independent installed-scene journey also builds two releases.
+    # They must never be counted as the reproducibility comparison.
+    if keys[:2] == ["build-vault-build", "build-vault-upgrade"]:
+        keys, builds = keys[2:], builds[2:]
+    if keys != ["build-a", "build-repeat", "build-b"]:
+        raise ValueError("three fresh compiler invocations required")
+    return builds
+
+
+def installed_ticks(log, a, b):
+    ticks = [r for r in log if r["event"] == "tick"]
+    if [r["package"] for r in ticks] != [a] * 3 + [b] * 3 + [a] * 3:
+        raise ValueError("missing installed fixed-tick run")
+    for index, tick in enumerate(ticks):
+        stride = 2 if tick["package"] == b else 1
+        step = index % 3
+        action = (1, -1, 3)[step]
+        before = {"tick": step, "x": (0, stride, 0)[step], "y": 0, "action": action}
+        after = {"tick": step + 1, "x": (stride, 0, 0)[step], "y": int(step == 2), "action": action}
+        if (tick["before"] != before or tick["after"] != after
+                or any(type(v) is not int for side in ("before", "after") for v in tick[side].values())):
+            raise AssertionError("installed fixed-tick result diverged")
+
+
 def delivery(out, env, results, metrics):
     folder = out / "packages"
     log = [json.loads(line) for line in (folder / "delivery.jsonl").read_text().splitlines()]
@@ -192,9 +219,7 @@ def delivery(out, env, results, metrics):
     except AssertionError:
         results["release-closure"] = "fail"
         raise
-    builds = [item for item in log if item.get("method") == "code.build" and item["result"]]
-    if len(builds) != 3 or len({entry["params"]["idempotency_key"] for entry in builds}) != 3:
-        raise ValueError("three fresh compiler invocations required")
+    builds = staged_builds(log)
     for (case, (manifest, hashes)), build in zip(snapshots.items(), builds):
         if (build["result"] != manifest["build"] or env["compiler"] != manifest["build"]["toolchain"]
                 or "sha256:" + manifest["build"]["toolchain_digest"] != env["compiler_digest"]):
@@ -204,15 +229,11 @@ def delivery(out, env, results, metrics):
     results["same-inputs"] = "incomplete" if comparison == "incomplete" else "pass"
     results["same-manifest-and-files"] = comparison
     a, b = (metrics[key]["package_hash"] for key in ("a", "b"))
-    ticks = [r for r in log if r["event"] == "tick"]
-    if [r["package"] for r in ticks] != [a] * 3 + [b] * 3 + [a] * 3:
-        raise ValueError("missing installed fixed-tick run")
-    for index, tick in enumerate(ticks):
-        before = tick["before"]
-        delta = (2 if tick["package"] == b else 1) * before["action"]
-        if tick["after"] != {**before, "tick": index % 3 + 1, "x": before["x"] + delta}:
-            results["headless-installed-ticks"] = "fail"
-            raise AssertionError("installed fixed-tick result diverged")
+    try:
+        installed_ticks(log, a, b)
+    except AssertionError:
+        results["headless-installed-ticks"] = "fail"
+        raise
     results["headless-installed-ticks"] = "pass"
     installed = [r for r in log if r["event"] == "installer" and r["result"]]
     if ({"export.hash", "save.migration", "save.reference", "install.stale"}.issubset(errors)
