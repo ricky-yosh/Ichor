@@ -337,6 +337,7 @@ pub struct Download {
     pub status: str = "succeeded",
     pub job_id: str,
     pub artifact_id: str,
+    pub offset: u64,
     pub hash: str,
     pub bytes: u64,
     pub media_type: str,
@@ -359,41 +360,46 @@ priv fn checked_bytes(output: Blob) -> Option<Vec<u8>> {
 // for the echoed ID, plus the JSON-RPC result envelope.
 priv const RESULT_BUDGET: u64 = 15 * 1024 * 1024 - 128
 
-priv fn transfer(state: State, job: Job, artifact: Artifact, data: str) -> ichor.rpc.Reply {
+priv fn transfer(
+    state: State, job: Job, artifact: Artifact, data: [u8], params: ArtifactParams,
+) -> ichor.rpc.Reply {
+    let offset = params.offset ?? 0
+    if offset > data.len { return ichor.rpc.reject("validation.failed") }
+    let count = std.num.min(params.length ?? data.len, data.len - offset)
     let result = Download {
         job_id: job.job_id.clone(), artifact_id: artifact.id.clone(), hash: artifact.hash.clone(),
-        bytes: artifact.bytes, media_type: artifact.media_type.clone(), data_base64: "",
+        offset: offset, bytes: artifact.bytes, media_type: artifact.media_type.clone(), data_base64: "",
         freshness: if current(state, job.request) { "current" } else { "stale" },
         input_revision: job.request.revision, content_generation: job.request.content_generation.clone(),
         manifest_ref: artifact.manifest_ref.clone(), manifest_hash: job.manifest_hash.clone(),
     }
-    if std.json.encode(result).len() + data.len() > RESULT_BUDGET {
+    if std.json.encode(result).len() + std.enc.base64_encoded_len(count, .Standard) > RESULT_BUDGET {
         return ichor.rpc.reject("artifact.unavailable")
     }
-    result.data_base64 = data.clone()
+    result.data_base64 = std.enc.base64_str(data[offset..offset + count], .Standard)
     ichor.rpc.success(result)
 }
 
 priv fn download(
-    state: State, access: ichor.rpc.Access, artifact_id: str, expected_hash: str,
+    state: State, access: ichor.rpc.Access, params: ArtifactParams,
 ) -> ichor.rpc.Reply {
     for job in state.jobs {
         if job.writer != access.writer || job.request.project_id != state.project_id { continue }
-        if artifact_id == "manifest:${job.job_id}" {
-            if expected_hash != job.manifest_hash { return ichor.rpc.reject("artifact.hash_mismatch") }
+        if params.artifact_id == "manifest:${job.job_id}" {
+            if params.expected_hash != job.manifest_hash { return ichor.rpc.reject("artifact.hash_mismatch") }
             let manifest = std.json.encode(job.request)
-            if digest(manifest) != expected_hash { return ichor.rpc.reject("input.unavailable") }
+            if digest(manifest) != params.expected_hash { return ichor.rpc.reject("input.unavailable") }
             return transfer(state, job, Artifact {
-                id: artifact_id.clone(), hash: expected_hash.clone(), bytes: manifest.len(),
-                media_type: "application/json", manifest_ref: artifact_id.clone(),
-            }, std.enc.base64_str(manifest, .Standard))
+                id: params.artifact_id.clone(), hash: params.expected_hash.clone(), bytes: manifest.len(),
+                media_type: "application/json", manifest_ref: params.artifact_id.clone(),
+            }, manifest, params)
         }
         for output in job.outputs {
-            if output.artifact.id != artifact_id { continue }
+            if output.artifact.id != params.artifact_id { continue }
             if job.expired { return ichor.rpc.reject("artifact.expired") }
-            if output.artifact.hash != expected_hash { return ichor.rpc.reject("artifact.hash_mismatch") }
-            if checked_bytes(output).is_none() { return ichor.rpc.reject("artifact.unavailable") }
-            return transfer(state, job, output.artifact, output.data_base64 ?? "")
+            if output.artifact.hash != params.expected_hash { return ichor.rpc.reject("artifact.hash_mismatch") }
+            let .Some(bytes) = checked_bytes(output) else { return ichor.rpc.reject("artifact.unavailable") }
+            return transfer(state, job, output.artifact, bytes, params)
         }
     }
     ichor.rpc.reject("capability.denied")
@@ -409,7 +415,12 @@ pub struct CancelParams { pub job_id: str, pub idempotency_key: str }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
-pub struct ArtifactParams { pub artifact_id: str, pub expected_hash: str }
+pub struct ArtifactParams {
+    pub artifact_id: str,
+    pub expected_hash: str,
+    @std.Json(omit_empty: true) pub offset: Option<u64> = .None,
+    @std.Json(omit_empty: true) pub length: Option<u64> = .None,
+}
 
 pub fn handle(
     mut state: State, access: ichor.rpc.Access, method: str, params: std.json.Value,
@@ -422,7 +433,9 @@ pub fn handle(
     if method == "artifact.get" {
         let .Ok(p) = try std.json.decode<ArtifactParams>(params.encode()) else { return invalid }
         if p.artifact_id.is_empty() || p.expected_hash.is_empty() { return invalid }
-        return download(state, access, p.artifact_id, p.expected_hash)
+        if p.offset.is_some() != p.length.is_some() { return invalid }
+        if p.length is .Some(size) && (size == 0 || size > 1_048_576) { return invalid }
+        return download(state, access, p)
     }
     if method == "job.cancel" {
         let .Ok(p) = try std.json.decode<CancelParams>(params.encode()) else { return invalid }
