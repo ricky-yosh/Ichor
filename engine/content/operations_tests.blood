@@ -1,0 +1,108 @@
+namespace ichor.content;
+
+test "RPC grants, strict source shape, publication and restart" {
+    let state = State.new()
+    let reader = ichor.rpc.Access { writer: "reader" }
+    let author = ichor.rpc.Access { writer: "artist", edit: true }
+    let builder = ichor.rpc.Access { writer: "builder", build: true }
+    let params = std.json.Value.parse(r#"{"project_id":"p-demo","expected_revision":0,"source":{"asset_id":"red","kind":"texture","path":"art/red.ppm","bytes":[80,54,32,49,32,49,32,50,53,53,32,255,0,0],"origin":{"license":"CC0","notice":"maker","distribute":true}}}"#)?
+    assert handle(mut state, reader, "asset.import", params).code == "access.denied"
+    assert state.revision == 0
+    let added = handle(mut state, author, "asset.import", params)
+    assert added.code == ""
+    assert std.json.decode<Record>(added.data.encode())?.source.asset_id == "red"
+    assert handle(mut state, author, "asset.import", params).code == "content.revision"
+    let prepare_params = std.json.Value.parse(r#"{"project_id":"p-demo","expected_revision":1}"#)?
+    assert handle(mut state, author, "content.prepare", prepare_params).code == "access.denied"
+    let prepared = handle(mut state, builder, "content.prepare", prepare_params)
+    assert prepared.code == "" && generation(state) == "cg-1"
+    let ticket = std.json.decode<Ticket>(prepared.data.encode())?
+    let request = Publish { project_id: "p-demo", attempt: ticket.attempt }
+    let reopened = std.json.decode<State>(std.json.encode(state))?
+    let result = handle(mut reopened, builder, "content.publish", std.json.Value.parse(std.json.encode(request))?)
+    assert result.code == ""
+    let pin = std.json.decode<Status>(result.data.encode())?
+    assert pin.products[0].asset_id == "red" && pin.content_generation == generation(reopened)
+    assert generation(state) == "cg-1"
+    let resolution = Resolve { project_id: "p-demo", content_generation: pin.content_generation.clone(), asset_id: "red", kind: "texture" }
+    let item = handle(mut reopened, reader, "content.resolve", std.json.Value.parse(std.json.encode(resolution))?)
+    assert item.code == "" && std.json.decode<Product>(item.data.encode())?.data[8] == 255
+    let denied = std.json.Value.parse(r#"{"project_id":"p-demo","edit":true}"#)?
+    assert handle(mut reopened, reader, "content.pin", denied).code == "validation.failed"
+    assert handle(mut reopened, reader, "unrecognized", .Null).code == "method.unknown"
+}
+
+test "CONTENT-014 dropped events converge by hashing regular files at startup" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("ichor-assets")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.path()
+        std.sys.Fs.make_dir_all("$root/art")?
+        let state = State.new()
+        let source = fixture("palette", "texture", "P6 1 1 255 abc")
+        let _ = adopt(mut state, 0, "author", source)?
+        let first = commit_generation(mut state)?
+        let initial = snapshot(state)
+        assert (try rescan(mut state, root, 1, "author")).is_err()
+        assert (try prepare(mut state, 1, "builder", false)).is_err()
+        assert (try bundle(state, first, initial, ["palette"], true)).is_err()
+        assert bundle(state, first, initial, ["palette"], false)?.stale
+        let restarted = std.json.decode<State>(std.json.encode(state))?
+        std.sys.write_text("$root/art/palette.raw", "P6 1 1 255 xyz")?
+        rescan(mut restarted, root, 1, "author")?
+        rescan(mut restarted, root, 2, "author")?
+        assert restarted.revision == 2
+        let next = commit_generation(mut restarted)?
+        assert resolve(restarted, next, "palette", "texture")?.data[8] == 120
+        assert resolve(restarted, first, "palette", "texture")?.data[8] == 97
+        std.sys.write_text("$root/art/palette.raw", "P6 1 1 255 x")?
+        rescan(mut restarted, root, 2, "author")?
+        assert (try prepare(mut restarted, 3, "builder", false)).is_err()
+        assert generation(restarted) == next
+    }
+}
+
+test "CONTENT-011 CONTENT-015 migration errors are typed and leave the document intact" {
+    let object = Object { object_id: "root", fields: [Field { id: 1, name: "label", value: .Str("North") }] }
+    let doc = Document { format: "scene", version: 1, objects: [object] }
+    let pristine = std.json.encode(doc)
+    let bad = doc.clone()
+    bad.format = "unknown"
+    assert (try migrate(bad)).err() is .Some(Error { code: "schema.owner", .. })
+    bad.format = "scene"
+    bad.version = 0
+    assert (try migrate(bad)).err() is .Some(Error { code: "schema.edge", .. })
+    bad.version = 8
+    assert (try migrate(bad)).err() is .Some(Error { code: "schema.unsupported", .. })
+    bad.version = 1
+    bad.objects[0].fields[0].value = .Bool(false)
+    assert (try migrate(bad)).err() is .Some(Error { code: "schema.precondition", .. })
+    bad = doc.clone()
+    bad.objects[0].fields.push(Field { id: 909, name: "extension", required: true, value: .Null })
+    assert (try migrate(bad)).err() is .Some(Error { code: "schema.required", .. })
+    assert std.json.encode(doc) == pristine
+}
+
+test "E2E-ASSET-003 editable audio cue exports playable products and specific notices" {
+    let state = State.new()
+    let begin = r#"{"id":"ending","revision":1,"rights":{"license":"CC0","attribution":"composer","reviewer":"review","modify":true,"distribute":true},"notes":[{"id":"a","start":0,"length":1,"pitch":69},{"id":"z","start":1,"length":1,"pitch":72}]}"#
+    let _ = adopt(mut state, 0, "composer", fixture("ending", "cue", begin))?
+    let first = commit_generation(mut state)?
+    let initial = snapshot(state)
+    let source = ichor.audio.parse_source(begin)?
+    source.revision = 2
+    source.notes[1].pitch = 74
+    let _ = adopt(mut state, 1, "composer", fixture("ending", "cue", std.json.encode(source)))?
+    let second = commit_generation(mut state)?
+    let package = bundle(state, second, snapshot(state), ["ending"], true)?
+    assert package.notices.contains("CC0 — composer")
+    assert cue_product(package.products[0])?.revision == 2
+    let old = bundle(state, first, initial, ["ending"], false)?
+    assert old.stale && cue_product(old.products[0])?.revision == 1
+    assert source_revision(state, "ending", 1)?.source.bytes == std.bytes.of_str(begin)
+    assert old.products[0].product_hash != package.products[0].product_hash
+    assert inspect(state, "ending")?.source.bytes == std.bytes.of_str(std.json.encode(source))
+    source.rights.distribute = false
+    assert (try adopt(mut state, 2, "composer", fixture("ending", "cue", std.json.encode(source)))).is_err()
+    assert generation(state) == second && state.revision == 2
+}
