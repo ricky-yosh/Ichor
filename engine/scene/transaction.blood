@@ -11,7 +11,7 @@ priv fn rejected(code: str) -> Prepared {
 
 // Normalize object member order for retries, before resolving any selector
 // against today's scene. Arrays retain the caller's semantic order.
-priv fn canonical(value: std.json.Value) -> std.json.Value {
+pub fn canonical(value: std.json.Value) -> std.json.Value {
     match value {
         .Object { keys, .. } => {
             let names: Vec<str> = []
@@ -33,7 +33,7 @@ priv fn canonical(value: std.json.Value) -> std.json.Value {
 }
 
 priv fn State.publish(state: State, access: ichor.rpc.Access, method: str, draft: Draft,
-    key: str, binding: str, original: str) -> Prepared {
+    key: str, binding: str, original: str, q: Write) -> Prepared {
     let next = state.clone()
     let before: Vec<Object> = []
     let after: Vec<Object> = []
@@ -47,7 +47,9 @@ priv fn State.publish(state: State, access: ichor.rpc.Access, method: str, draft
         } else { removed.push(id.clone()) }
     }
     if next.scene_index(draft.scene.scene_id) is .Some(i) {
-        next.scenes[i] = draft.scene.clone()
+        if draft.scene_created && draft.scene.objects.is_empty() {
+            let _ = next.scenes.remove(i) catch { NotFound {} => return rejected("conflict.undo") }
+        } else { next.scenes[i] = draft.scene.clone() }
     } else { next.scenes.push(draft.scene.clone()) }
     next.revision = draft.revision
     next.sequence += 1
@@ -60,37 +62,53 @@ priv fn State.publish(state: State, access: ichor.rpc.Access, method: str, draft
         changed_paths: draft.changed_paths.clone(), original: original.clone(), objects: after, removed,
     }
     let result = ResultData {
+        task_id: q.task_id.clone(), binding_version: q.binding_version,
         project_id: next.project_id.clone(), scene_id: draft.scene.scene_id.clone(),
         revision: next.revision, content_generation: next.content_generation.clone(),
         transaction_id, cursor: next.cursor(), allocated: allocated(draft),
         changed_paths: draft.changed_paths.clone(), original: original.clone(),
     }
     let reply = ichor.rpc.success(result)
+    let requires_reverse = false
+    for record in mut next.records {
+        if original.is_empty() {
+            if record.undone_by == access.writer { record.undone_by = "" }
+        } else if record.event.transaction_id == original {
+            requires_reverse = record.event.writer != access.writer
+            record.active = method == "edit.redo"
+            record.undone_by = if record.active { "" } else { access.writer.clone() }
+            record.last_action = next.revision
+        }
+    }
     next.records.push(Record {
         event, before, commands: draft.commands.clone(),
         scene_created: draft.scene_created, last_action: next.revision,
     })
     next.receipts.push(Receipt {
+        requires_reverse,
         writer: access.writer.clone(), key: key.clone(), binding: binding.clone(), result: reply.data.clone(),
     })
     Prepared { reply, next: .Some(next) }
 }
 
-priv fn State.write(state: State, access: ichor.rpc.Access, method: str, params: std.json.Value) -> Prepared {
+priv fn State.write(state: State, access: ichor.rpc.Access, method: str, params: std.json.Value, trial_id: str) -> Prepared {
     if !access.edit || access.writer.is_empty() { return rejected("capability.denied") }
     let .Ok(q) = try std.json.decode<Write>(params.encode()) else { return rejected("validation.failed") }
     if q.target != "project" || q.project_id != state.project_id || q.expected_observation.is_some() {
         return rejected("scope.invalid")
     }
     let plan = method == "author.batch.plan"
-    let batch = method == "author.batch.apply"
+    let batch = method == "author.batch.apply" || method == "preview.accept"
     let key = q.idempotency_key ?? ""
     if !plan && key.trim().is_empty() { return rejected("validation.failed") }
-    let binding = fingerprint<Vec<str>>([method.clone(), canonical(params).encode()])
+    let binding = if trial_id.is_empty() { fingerprint<Vec<str>>([method.clone(), canonical(params).encode()]) }
+        else { fingerprint<Vec<str>>([method.clone(), trial_id.clone(), canonical(params).encode()]) }
     if !plan {
         for receipt in state.receipts {
             if receipt.writer == access.writer && receipt.key == key {
-                if access.restricted { return rejected("capability.denied") }
+                if access.restricted || (receipt.requires_reverse && !access.reverse_others) {
+                    return rejected("capability.denied")
+                }
                 if receipt.binding != binding { return rejected("idempotency.reused") }
                 return Prepared { reply: ichor.rpc.success(receipt.result) }
             }
@@ -103,14 +121,45 @@ priv fn State.write(state: State, access: ichor.rpc.Access, method: str, params:
     if q.content_generation != state.content_generation { return rejected("conflict.stale_generation") }
     if q.catalog is .Some(catalog) && catalog != state.catalog { return rejected("conflict.stale_catalog") }
     if state.revision == std.u64.MAX || state.sequence == std.u64.MAX { return rejected("revision.exhausted") }
-    let .Some(i) = state.scene_index(q.scene_id) else { return rejected("scene.missing") }
+    if method == "edit.undo" || method == "edit.redo" {
+        if q.commands.is_some() || q.digest.is_some() || q.task_id.is_some() || q.binding_version.is_some() {
+            return rejected("validation.failed")
+        }
+        let redo = method == "edit.redo"
+        let conflict = if redo { "conflict.redo" } else { "conflict.undo" }
+        let .Some(index) = select_record(state, access, q, redo) else { return rejected(conflict) }
+        let original = state.records[index].clone()
+        if original.event.writer != access.writer && !access.reverse_others { return rejected("capability.denied") }
+        if state.revision - original.last_action >= RETAINED_EVENTS { return rejected(conflict) }
+        if collision(state, original, access.writer) {
+            return Prepared { reply: ichor.rpc.problem(conflict, Conflict {
+                expected: original.last_action, current: state.revision,
+                changed_paths: original.event.changed_paths.clone(),
+            }) }
+        }
+        let .Some(inverse) = reverse_draft(state, original, redo) else { return rejected(conflict) }
+        return state.publish(access, method, inverse, key, binding, original.event.transaction_id, q)
+    }
     let .Some(commands) = q.commands else { return rejected("validation.failed") }
     if q.transaction_id.is_some() || batch != q.digest.is_some() { return rejected("validation.failed") }
-    let draft = validate(state.scenes[i], state.revision + 1, commands, method) catch {
+    if q.task_id.is_some() != q.binding_version.is_some() { return rejected("validation.failed") }
+    if q.task_id is .Some(id) {
+        if id.trim().is_empty() || (!plan && !batch && method != "edit.apply") { return rejected("validation.failed") }
+    }
+    let scene = if state.scene_index(q.scene_id) is .Some(i) { state.scenes[i].clone() }
+        else {
+            if commands.is_empty() || (commands[0].get("op") ?? .Null).as_str() != .Some("scene.create") {
+                return rejected("scene.missing")
+            }
+            Scene { scene_id: q.scene_id.clone() }
+        }
+    let operation = if batch { "author.batch.apply" } else { method.clone() }
+    let draft = validate(state, scene, commands, operation) catch {
         error => return Prepared { reply: invalid(error) },
     }
     if plan || batch {
         let result = Plan {
+            task_id: q.task_id.clone(), binding_version: q.binding_version,
             project_id: state.project_id.clone(), scene_id: q.scene_id.clone(),
             revision: state.revision, content_generation: state.content_generation.clone(),
             catalog: state.catalog.clone(), commands: draft.commands.clone(), digest: "",
@@ -119,7 +168,7 @@ priv fn State.write(state: State, access: ichor.rpc.Access, method: str, params:
         if plan { return Prepared { reply: ichor.rpc.success(result) } }
         if q.digest != .Some(result.digest.clone()) { return rejected("conflict.plan_digest") }
     }
-    state.publish(access, method, draft, key, binding, "")
+    state.publish(access, method, draft, key, binding, "", q)
 }
 
 /// Prepare one complete replacement including the event and durable receipt.
@@ -128,8 +177,11 @@ pub fn prepare(state: State, access: ichor.rpc.Access, method: str, params: std.
     match method {
         "session.snapshot" | "author.scene.open" | "state.get" | "transaction.list" |
         "session.subscribe" | "transaction.get" => Prepared { reply: read_request(state, access, method, params) },
-        "edit.apply" | "author.batch.plan" | "author.batch.apply" |
-        "author.entity.rename" | "author.component.set" => State.write(state, access, method, params),
+        "edit.apply" | "edit.undo" | "edit.redo" | "author.batch.plan" | "author.batch.apply" |
+        "author.scene.create" | "author.entity.create" | "author.entity.duplicate" |
+        "author.entity.move" | "author.entity.delete" | "author.entity.rename" |
+        "author.component.add" | "author.component.remove" | "author.component.set" |
+        "author.asset.reference" | "author.asset.replace" => State.write(state, access, method, params, ""),
         _ => rejected("method.unknown"),
     }
 }
@@ -138,4 +190,11 @@ pub fn handle(mut state: State, access: ichor.rpc.Access, method: str, params: s
     let prepared = prepare(state, access, method, params)
     if prepared.next is .Some(next) { state = next }
     prepared.reply
+}
+
+/// The preview owner checks the trial's current grant and reviewed inputs.
+/// Bind the trial separately from direct writes, even on a lost reply.
+pub fn prepare_preview(state: State, access: ichor.rpc.Access, params: std.json.Value, trial_id: str) -> Prepared {
+    if trial_id.is_empty() { return rejected("validation.failed") }
+    State.write(state, access, "preview.accept", params, trial_id)
 }

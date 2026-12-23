@@ -1,0 +1,153 @@
+namespace ichor.scene;
+
+priv fn reverse_request(revision: u64, key: str, transaction: str) -> std.json.Value {
+    let extra = if transaction.is_empty() { "" } else { ",\"transaction_id\":${std.json.encode(transaction)}" }
+    let prefix = r#"{"target":"project","project_id":"p-demo","scene_id":"scene-main","content_generation":"cg-1""#
+    std.json.Value.parse("${prefix},\"expected_revision\":${revision},\"idempotency_key\":${std.json.encode(key)}${extra}}") ?? .Null
+}
+
+priv const MOVE: str = r#"[{"op":"component.set","object":{"object_id":"root"},"type":"Transform","field":"position","value":[1,2,3]}]"#;
+
+test "scene undo and redo preserve unrelated fields and append attributed events" {
+    let s = State.new()
+    let a = editor("a")
+    let b = editor("b")
+    assert handle(mut s, a, "edit.apply", request(0, "rename", RENAME, "")).code == ""
+    assert handle(mut s, b, "edit.apply", request(1, "position", MOVE, "")).code == ""
+    assert handle(mut s, a, "edit.undo", reverse_request(2, "undo", "")).code == ""
+    let root = s.scenes[0].objects[0].clone()
+    assert root.name == "Root" && root.name_revision == 3
+    assert root.position[0] == 1.0 && root.position_revision == 2
+    assert s.records[2].event.original == "tx-1"
+    let redo = reverse_request(3, "redo", "")
+    let _ = unchanged(mut s, b, "edit.redo", redo, "conflict.redo")
+    let reply = handle(mut s, a, "edit.redo", redo)
+    assert reply.code == ""
+    assert s.scenes[0].objects[0].name == "A" && s.scenes[0].objects[0].name_revision == 4
+    assert s.records[3].event.original == "tx-1"
+    assert s.records[3].event.writer == "a"
+    assert s.revision == 4 && s.sequence == 4
+    let recovered = std.json.decode<State>(std.json.encode(s))?
+    assert handle(mut recovered, a, "edit.redo", redo) == reply
+    assert recovered == s
+}
+
+test "scene reversal of another writer is explicit, authorized, exclusive and rechecked on redo" {
+    let s = State.new()
+    let agent = editor("agent")
+    let reviewer = ichor.rpc.Access { writer: "human", edit: true, reverse_others: true }
+    let ordinary = editor("human")
+    assert handle(mut s, agent, "edit.apply", request(0, "agent", PAIR, "")).code == ""
+    let explicit = reverse_request(1, "undo", "tx-1")
+    let _ = unchanged(mut s, reviewer, "edit.undo", reverse_request(1, "undo", ""), "conflict.undo")
+    let _ = unchanged(mut s, ordinary, "edit.undo", explicit, "capability.denied")
+    assert handle(mut s, reviewer, "edit.undo", explicit).code == ""
+    assert s.records[1].event.writer == "human"
+    assert s.scenes[0].objects[0].position[0] == 0.0 && s.scenes[0].objects[0].name == "Root"
+    let _ = unchanged(mut s, ordinary, "edit.undo", explicit, "capability.denied")
+    let _ = unchanged(mut s, agent, "edit.undo", reverse_request(2, "again", "tx-1"), "conflict.undo")
+    let redo = reverse_request(2, "redo", "tx-1")
+    let _ = unchanged(mut s, agent, "edit.redo", redo, "conflict.redo")
+    let _ = unchanged(mut s, ordinary, "edit.redo", redo, "capability.denied")
+    assert handle(mut s, reviewer, "edit.redo", redo).code == ""
+    assert s.records[2].event.writer == "human" && s.records[2].event.original == "tx-1"
+    assert s.scenes[0].objects[0].position[0] == 1.0 && s.scenes[0].objects[0].name == "Door"
+}
+
+test "scene reversal conflicts on ABA writes, generation changes and incoming references" {
+    let s = State.new()
+    let a = editor("a")
+    let b = editor("b")
+    assert handle(mut s, a, "edit.apply", request(0, "rename", RENAME, "")).code == ""
+    let changed = s.clone()
+    changed.scenes[0].objects[0].generation = 7
+    let _ = unchanged(mut changed, a, "edit.undo", reverse_request(1, "undo", ""), "conflict.undo")
+    assert handle(mut s, b, "edit.apply", request(1, "rename", RENAME, "")).code == ""
+    let _ = unchanged(mut s, a, "edit.undo", reverse_request(2, "undo", ""), "conflict.undo")
+    let linked = State.new()
+    assert handle(mut linked, a, "edit.apply", request(0, "c", FAMILY, "")).code == ""
+    let rename = r#"[{"op":"entity.rename","object":{"name":"Child"},"name":"Door"}]"#
+    assert handle(mut linked, a, "edit.apply", request(1, "r", rename, "")).code == ""
+    let reference = r#"[{"op":"component.add","object":{"object_id":"root"},"type":"Reference","value":{"target":{"name":"Door"}}}]"#
+    assert handle(mut linked, b, "edit.apply", request(2, "ref", reference, "")).code == ""
+    let _ = unchanged(mut linked, a, "edit.undo", reverse_request(3, "undo", ""), "conflict.undo")
+    let _ = unchanged(mut linked, a, "edit.undo", reverse_request(3, "undo", "tx-1"), "conflict.undo")
+}
+
+test "scene delete and create inverses restore IDs and valid parent references" {
+    let s = State.new()
+    let a = editor("a")
+    assert handle(mut s, a, "edit.apply", request(0, "family", FAMILY, "")).code == ""
+    let child = s.scenes[0].objects[2].clone()
+    let delete = r#"[{"op":"entity.delete","object":{"name":"Child"}}]"#
+    assert handle(mut s, a, "edit.apply", request(1, "delete", delete, "")).code == ""
+    assert s.scenes[0].objects.len() == 2
+    assert handle(mut s, a, "edit.undo", reverse_request(2, "undo-delete", "")).code == ""
+    assert s.scenes[0].objects[2].object_id == child.object_id
+    assert s.scenes[0].objects[2].parent_id == child.parent_id
+    assert handle(mut s, a, "edit.undo", reverse_request(3, "undo-family", "")).code == ""
+    assert s.scenes[0].objects.len() == 1
+    assert handle(mut s, a, "edit.redo", reverse_request(4, "redo-family", "")).code == ""
+    assert s.scenes[0].objects.len() == 3
+    assert handle(mut s, a, "edit.redo", reverse_request(5, "redo-delete", "")).code == ""
+    assert s.scenes[0].objects.len() == 2
+}
+
+test "scene owner walks a same-field undo chain until a fresh edit clears redo" {
+    let s = State.new()
+    let a = editor("a")
+    assert handle(mut s, a, "edit.apply", request(0, "a", RENAME, "")).code == ""
+    assert handle(mut s, a, "edit.apply", request(1, "b", PAIR, "")).code == ""
+    assert handle(mut s, a, "edit.undo", reverse_request(2, "undo-b", "")).code == ""
+    assert s.scenes[0].objects[0].name == "A"
+    assert handle(mut s, a, "edit.undo", reverse_request(3, "undo-a", "")).code == ""
+    assert s.scenes[0].objects[0].name == "Root"
+    assert handle(mut s, a, "edit.redo", reverse_request(4, "redo-a", "")).code == ""
+    assert s.scenes[0].objects[0].name == "A"
+    assert handle(mut s, a, "edit.apply", request(5, "fresh", MOVE, "")).code == ""
+    let _ = unchanged(mut s, a, "edit.redo", reverse_request(6, "redo-b", ""), "conflict.redo")
+}
+
+test "scene clearing redo does not invalidate an earlier eligible inverse" {
+    let s = State.new()
+    let a = editor("a")
+    assert handle(mut s, a, "edit.apply", request(0, "a", RENAME, "")).code == ""
+    assert handle(mut s, a, "edit.apply", request(1, "b", PAIR, "")).code == ""
+    assert handle(mut s, a, "edit.undo", reverse_request(2, "undo-b", "")).code == ""
+    assert handle(mut s, a, "edit.apply", request(3, "fresh", MOVE, "")).code == ""
+    assert handle(mut s, a, "edit.undo", reverse_request(4, "undo-fresh", "")).code == ""
+    assert handle(mut s, a, "edit.undo", reverse_request(5, "undo-a", "")).code == ""
+    assert s.scenes[0].objects[0].name == "Root"
+}
+
+test "scene reversing another writer's edit preserves their own undo order" {
+    let s = State.new()
+    let a = editor("a")
+    let b = ichor.rpc.Access { writer: "b", edit: true, reverse_others: true }
+    assert handle(mut s, a, "edit.apply", request(0, "rename", RENAME, "")).code == ""
+    assert handle(mut s, a, "edit.apply", request(1, "move", MOVE, "")).code == ""
+    assert handle(mut s, b, "edit.undo", reverse_request(2, "undo-other", "tx-1")).code == ""
+    assert handle(mut s, b, "edit.redo", reverse_request(3, "redo-other", "tx-1")).code == ""
+    assert handle(mut s, a, "edit.undo", reverse_request(4, "mine", "")).code == ""
+    assert s.records[4].event.original == "tx-2"
+    assert s.scenes[0].objects[0].name == "A" && s.scenes[0].objects[0].position[0] == 0.0
+}
+
+test "scene creation can be undone and redone with the same scene and persistent object IDs" {
+    let s = State.new()
+    let a = editor("a")
+    let commands = r#"[{"op":"scene.create","name":"Lobby"},{"op":"entity.create","parent":{"object_id":"root"},"temp_id":"door","name":"Door"}]"#
+    let create = std.json.Value.parse(request(0, "create", commands, "").encode().replace("scene-main", "lobby"))?
+    let committed = handle(mut s, a, "edit.apply", create)
+    assert committed.code == ""
+    let door_id = committed.data.get("allocated")?.get("door")?.as_str() ?? ""
+    let undo = std.json.Value.parse(reverse_request(1, "undo", "tx-1").encode().replace("scene-main", "lobby"))?
+    assert handle(mut s, a, "edit.undo", undo).code == ""
+    assert s.scene_index("lobby").is_none() && s.scenes.len() == 1
+    let redo = std.json.Value.parse(reverse_request(2, "redo", "tx-1").encode().replace("scene-main", "lobby"))?
+    assert handle(mut s, a, "edit.redo", redo).code == ""
+    assert s.revision == 3 && s.sequence == 3 && s.scene_index("lobby") == .Some(1)
+    assert s.scenes[1].objects[0].name == "Lobby" && s.scenes[1].objects[0].object_id == "root"
+    assert s.scenes[1].objects[1].object_id == door_id && s.scenes[1].objects[1].parent_id == "root"
+    assert s.records[2].event.original == "tx-1"
+}
