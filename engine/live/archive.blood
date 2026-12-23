@@ -1,0 +1,204 @@
+namespace ichor.live
+
+/// Private project storage. No user-supplied scene, build, path or grant
+/// participates in creating an entry. The project commit includes the retry
+/// binding so a lost response can be recovered after closing or restarting.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Archive {
+    priv entries: Vec<ArchiveEntry>
+    priv discarded: Vec<DiscardReceipt> = []
+}
+
+pub fn Archive.new() -> Archive { Archive { entries: [] } }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ArchiveEntry {
+    id: str
+    item: ArchivedRun
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ArchivedRun {
+    writer: str
+    profile: str
+    name: str
+    request: Preconditions
+    engine: str
+    record: Recording
+    scene: ichor.scene.Scene
+    build: ichor.gamecode.Build
+}
+
+priv fn archive_visible(item: ArchivedRun, access: ichor.rpc.Access, project: str) -> bool {
+    item.writer == access.writer && item.profile == access.profile && item.record.project_id == project
+}
+
+priv fn archive_id(item: ArchivedRun) -> str {
+    ichor.gamecode.hash(std.json.encode(item))
+}
+
+priv fn archive_position(archive: Archive, access: ichor.rpc.Access, project: str, id: str) -> Result<u64, str> {
+    for i in 0..archive.entries.len() {
+        let entry = archive.entries[i]
+        if entry.id != id || !archive_visible(entry.item, access, project) { continue }
+        if archive_id(entry.item) != id { return .Err("recording.invalid") }
+        return .Ok(i)
+    }
+    .Err("recording.missing")
+}
+
+priv fn archive_access(access: ichor.rpc.Access) -> bool {
+    access.build && !access.writer.is_empty() && !access.restricted && !access.delegated
+}
+
+/// Revalidate a previously verified event selection, including discard and
+/// current content rights, without running any game code.
+pub fn has_archived(archive: Archive, content: ichor.content.State, source: ichor.gamecode.State,
+    engine: str, access: ichor.rpc.Access, recording_id: str, sha256: str) -> bool needs { std.sys.Fs } {
+    if !archive_access(access) || !ichor.gamecode.digest_ok(engine) { return false }
+    let .Ok(i) = archive_position(archive, access, content.project_id, recording_id) else { return false }
+    let item = archive.entries[i].item
+    item.engine == engine && item.record.sha256 == sha256 &&
+        replay_access(item.record, item.scene, item.build, content, source).is_empty()
+}
+
+priv fn ArchiveEntry.summary(entry: ArchiveEntry) -> RecordingSummary {
+    let item = entry.item
+    let r = item.record
+    RecordingSummary {
+        recording_id: entry.id.clone(), name: item.name.clone(), sha256: r.sha256.clone(),
+        project_id: r.project_id.clone(), world_id: r.world_id.clone(), scene_id: r.scene_id.clone(),
+        project_revision: r.project_revision, content_generation: r.content_generation.clone(),
+        build_digest: r.build_digest.clone(), engine_digest: item.engine.clone(), ticks: r.ticks.len(),
+    }
+}
+
+priv fn archive_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 { return false }
+    for c in name.chars() {
+        if c < 32 || (c >= 127 && c <= 159) { return false }
+    }
+    true
+}
+
+priv fn retain_run(mut archive: Archive, mut run: State, content: ichor.content.State,
+    source: ichor.gamecode.State, engine: str, access: ichor.rpc.Access, request: Preconditions,
+    name: str) -> ichor.rpc.Reply needs { std.sys.Fs } {
+    let change = Change { input: ichor.rpc.success(name).data }
+    let binding = match begin_attempt(run, access, "run.record", request, change) {
+        .Ok(value) => value,
+        .Err(reply) => return reply,
+    }
+    if !ichor.gamecode.digest_ok(engine) { return ichor.rpc.reject("replay.incompatible") }
+    let .Some(scene) = run.scene else { return ichor.rpc.reject("run.mode") }
+    let .Some(program) = run.current.program else { return ichor.rpc.reject("run.mode") }
+    let record = match recording(run) {
+        .Ok(value) => value,
+        .Err(code) => return ichor.rpc.reject(code),
+    }
+    if record.project_id != content.project_id { return ichor.rpc.reject("scope.invalid") }
+    let denied = replay_access(record, scene, program.build, content, source)
+    if !denied.is_empty() { return ichor.rpc.reject(denied) }
+    let item = ArchivedRun {
+        writer: access.writer.clone(), profile: access.profile.clone(), name: name.clone(),
+        request: request.clone(), engine: engine.clone(), record,
+        scene: scene.clone(), build: program.build.clone(),
+    }
+    let entry = ArchiveEntry { id: archive_id(item), item }
+    // Bound the recording data independently from small delete receipts.
+    if archive.entries.len() >= 64 ||
+        std.json.encode(archive.entries).len() + std.json.encode(entry).len() + 1 > 16777216 {
+        return ichor.rpc.reject("recording.limit")
+    }
+    let result = ichor.rpc.success(entry.summary())
+    if result.data.is_null() { return ichor.rpc.reject("serialization.failed") }
+    archive.entries.push(move entry)
+    remember(mut run, access, request, move binding, move result)
+}
+
+priv fn save_recording(mut archive: Archive, mut host: State, content: ichor.content.State,
+    source: ichor.gamecode.State, engine: str, access: ichor.rpc.Access, params: std.json.Value)
+    -> ichor.rpc.Reply needs { std.sys.Fs } {
+    let request = std.json.decode<Preconditions>(params.encode()) ?? return invalid()
+    let name = (params.get("name") ?? .Null).as_str() ?? return invalid()
+    if params.len() != 7 || request.target != "run" || !archive_name(name) { return invalid() }
+    let key = save_key(access, content.project_id, request)
+    for prior in archive.discarded {
+        if prior.saved == key { return ichor.rpc.reject("recording.missing") }
+    }
+    for entry in archive.entries {
+        let item = entry.item
+        if !archive_visible(item, access, content.project_id) || item.request.idempotency_key != request.idempotency_key ||
+            item.request.expected_observation.world_incarnation != request.expected_observation.world_incarnation {
+            continue
+        }
+        if archive_id(item) != entry.id { return ichor.rpc.reject("recording.invalid") }
+        if item.request != request || item.name != name { return ichor.rpc.reject("idempotency.reused") }
+        let denied = recording_available(item.record, item.scene, item.build, content)
+        if !denied.is_empty() { return ichor.rpc.reject(denied) }
+        return ichor.rpc.success(entry.summary())
+    }
+    if request.expected_observation.session_incarnation != host.current.scope.session_incarnation {
+        return ichor.rpc.reject("session.restarted")
+    }
+    for run in mut host.runs {
+        if owns(run.state.current.runner, access) && run.state.current.scope.world_id == request.world_id {
+            return retain_run(mut archive, mut run.state, content, source, engine, access, request, name)
+        }
+    }
+    retired(host, access, request.world_id, .None)
+}
+
+/// Use the same trusted source and owner boundaries as an active authored run.
+/// Metadata remains available without activating the prior build. Verification
+/// additionally requires the original engine and the exact active game build.
+pub fn handle_archive(mut archive: Archive, mut host: State, content: ichor.content.State,
+    source: ichor.gamecode.State, engine: str, access: ichor.rpc.Access, method: str,
+    params: std.json.Value) -> ichor.rpc.Reply needs { std.sys.Fs, std.sys.Process } {
+    if !archive_access(access) { return ichor.rpc.reject("capability.denied") }
+    if source.pinned_root().is_none() { return ichor.rpc.reject("source.untrusted") }
+    if method == "run.record" {
+        return save_recording(mut archive, mut host, content, source, engine, access, params)
+    }
+    let project = (params.get("project_id") ?? .Null).as_str() ?? return invalid()
+    if project != content.project_id { return ichor.rpc.reject("scope.invalid") }
+    if method == "run.recordings" {
+        if params.len() != 1 { return invalid() }
+        let list: Vec<RecordingSummary> = []
+        for entry in archive.entries {
+            if archive_visible(entry.item, access, project) { list.push(entry.summary()) }
+        }
+        return ichor.rpc.success(list)
+    }
+    if method == "run.discard_recording" {
+        return discard_recording(mut archive, mut host, access, project, params)
+    }
+    if method != "run.read_recording" && method != "run.replay_recording" {
+        return ichor.rpc.reject("method.unknown")
+    }
+    let id = (params.get("recording_id") ?? .Null).as_str() ?? return invalid()
+    if !ichor.gamecode.digest_ok(id) { return invalid() }
+    let tick: u64 = 0
+    if method == "run.replay_recording" && params.len() == 3 {
+        tick = (params.get("event_tick") ?? .Null).as_u64() ?? return invalid()
+        if tick == 0 || tick > MAX_REPLAY { return invalid() }
+    } else if params.len() != 2 { return invalid() }
+    let i = match archive_position(archive, access, project, id) {
+        .Ok(index) => index,
+        .Err(code) => return ichor.rpc.reject(code),
+    }
+    let item = archive.entries[i].item
+    if method == "run.replay_recording" {
+        if tick > item.record.ticks.len() { return invalid() }
+        if engine != item.engine || !ichor.gamecode.digest_ok(engine) {
+            return ichor.rpc.reject("replay.incompatible")
+        }
+        return verify_recording_at(item.record, item.scene, item.build, content, source, tick)
+    }
+    let denied = recording_available(item.record, item.scene, item.build, content)
+    if !denied.is_empty() { return ichor.rpc.reject(denied) }
+    ichor.rpc.success(item.record)
+}
