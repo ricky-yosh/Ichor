@@ -22,6 +22,14 @@ class Workflow(unittest.TestCase):
             self.assertNotIn(".grant", result.stdout + result.stderr)
         return result.stderr if status else result.stdout
 
+    def rpc(self, method, **params):
+        connection = json.loads(self.command("status", "--json"))
+        params.update(project_id=connection["project_id"], target="project", scene_id="lobby")
+        result = subprocess.run([BIN / "ichor", "--endpoint", connection["endpoint"], "--json",
+                                 method, json.dumps(params)], capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        return json.loads(result.stdout)["result"]
+
     def test_trusted_project(self):
         tmp = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(tmp.cleanup)
@@ -35,6 +43,18 @@ class Workflow(unittest.TestCase):
         self.assertIn("Exit reached!", play)
         row = next(line for line in play.splitlines() if line.startswith("Tick 8 "))
         self.assertEqual(json.loads(row.split("Position ", 1)[1]), [6, -2, 0])
+
+        start = json.loads(self.command("scenes", "--json"))
+        self.rpc("author.scene.create", expected_revision=start["revision"], idempotency_key="create-lobby",
+                 content_generation=start["content_generation"], commands=[dict(op="scene.create", name="Lobby")])
+        self.assertIn('"lobby"  "Lobby"', self.command("scenes"))
+        lobby = self.rpc("session.snapshot")
+        self.assertEqual(lobby["objects"][0]["name"], "Lobby")
+        self.assertIn("module.json", self.command("play", "--scene", "lobby", "--actions", "d", status=2))
+        path = self.project / "module.json"
+        descriptor = json.loads(path.read_text())
+        descriptor["roots"].append("lobby")
+        path.write_text(json.dumps(descriptor))
 
         # Reconcile an explicit source change for the release, and verify the
         # exact on-disk artifact rather than relying on the launcher's output.
@@ -51,11 +71,16 @@ class Workflow(unittest.TestCase):
         build = json.loads(manifest)["build"]
         self.assertEqual(build["project_id"], self.project.name)
         self.assertEqual(build["profile"], "release")
+        self.assertIn("lobby", build["descriptor"]["roots"])
+        alternate = self.command("play", "--scene", "lobby", "--actions", "dd")
+        self.assertIn("Tick 2 ", alternate)
+        self.assertEqual(self.rpc("session.snapshot")["objects"], lobby["objects"])
         self.assertEqual(hashlib.sha256((package / "game").read_bytes()).hexdigest(), build["build_digest"])
         self.assertIn("Maze Studio example", (package / "NOTICE.txt").read_text())
 
         self.command("close")
         self.command("open", "--headless")
+        self.assertIn('"lobby"  "Lobby"', self.command("scenes"))
         self.assertIn("--trust-code", self.command("build", status=5))
 
 
