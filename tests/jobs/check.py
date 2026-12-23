@@ -98,6 +98,29 @@ class Jobs(unittest.TestCase):
         self.assertEqual(self.rpc("job.execute", job, status=6), cancelled)
         self.assertEqual(self.rpc("job.submit", request, status=6), cancelled)
 
+    def test_job_stream_resumes_without_duplicate_terminals(self):
+        initial = self.rpc("job.changes", {})
+        self.assertTrue(initial["snapshot"])
+        self.assertEqual(initial["entries"], [])
+        self.rpc("job.changes", {}, writer="agent", status=4, error="capability.denied")
+        self.cancel(submit("game.run", "stop", RUN))
+        query = {"cursor": initial["cursor"]}
+        delta = self.rpc("job.changes", query)
+        self.assertFalse(delta["snapshot"])
+        self.assertEqual(delta, self.rpc("job.changes", query))
+        queued, terminal = delta["entries"]
+        self.assertEqual([queued["kind"], terminal["kind"]], ["job.progress", "job.terminal"])
+        self.assertEqual([queued["sequence"], terminal["sequence"]], [1, 2])
+        self.assertEqual(terminal["job"]["status"], "cancelled")
+        self.assertEqual(queued["job"]["job_id"], terminal["job"]["job_id"])
+        self.assertEqual(self.rpc("job.changes", {"cursor": delta["cursor"]})["entries"], [])
+        self.restart("resumed")
+        self.rpc("job.changes", {"cursor": delta["cursor"]}, status=1, error="cursor.invalid")
+        baseline = self.rpc("job.changes", {})
+        self.assertTrue(baseline["snapshot"])
+        self.assertEqual([e["job"] for e in baseline["entries"]], [terminal["job"]])
+        self.assertEqual(self.rpc("job.get", {"job_id": terminal["job"]["job_id"]}, status=6), terminal["job"])
+
     def test_capture_recovery_replay_and_expiry(self):
         query = {"ids": ["job.submit"], "projection": ["params"], "max_depth": 16}
         catalog = self.rpc("control.discover", query)

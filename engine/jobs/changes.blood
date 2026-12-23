@@ -1,0 +1,116 @@
+namespace ichor.jobs
+
+priv const RETAINED_CHANGES: u64 = 64
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ChangesParams { pub cursor: str = "" }
+
+@derive(std.Json)
+pub struct Change {
+    pub sequence: u64,
+    pub kind: str,
+    pub job: Summary,
+}
+
+@derive(std.Json)
+pub struct Changes {
+    pub snapshot: bool,
+    pub cursor: str,
+    pub sequence: u64,
+    pub entries: Vec<Change> = [],
+}
+
+priv struct Pending { position: u64, status: str }
+
+/// Session-only. Durable jobs remain the source for job.get and rebuilding
+/// the initial snapshot. Neither cursor keys nor event copies enter storage.
+pub struct Monitor {
+    priv writer: str,
+    priv profile: str,
+    priv project: str = "",
+    priv observed: u64 = 0,
+    priv pending: Vec<Pending> = [],
+    priv sequence: u64 = 0,
+    priv entries: Vec<Change> = [],
+}
+
+pub fn Monitor.new(owner: ichor.rpc.Access) -> Monitor {
+    Monitor { writer: owner.writer.clone(), profile: owner.profile.clone() }
+}
+
+priv fn track(mut monitor: Monitor, state: State, i: u64, previous: str) {
+    let job = state.jobs[i]
+    if job.writer != monitor.writer || job.request.project_id != monitor.project { return }
+    if active(job) { monitor.pending.push(Pending { position: i, status: job.status.clone() }) }
+    if job.status == previous { return }
+    if monitor.entries.len() == RETAINED_CHANGES {
+        let _ = monitor.entries.remove(0) ?? return
+    }
+    monitor.sequence += 1
+    let entry = Change {
+        sequence: monitor.sequence,
+        kind: if active(job) { "job.progress" } else { "job.terminal" },
+        job: describe(state, job),
+    }
+    monitor.entries.push(move entry)
+}
+
+/// Called after opening the project and after each successful publication.
+/// Jobs are append-only. Only newly admitted or still active attempts can
+/// change status. A single atomic operation emits its committed state once.
+pub fn observe(mut monitor: Monitor, state: State) {
+    if monitor.project.is_empty() { monitor.project = state.project_id.clone() }
+    if monitor.project != state.project_id { return }
+    let prior = std.mem.take(mut monitor.pending)
+    for watch in prior { track(mut monitor, state, watch.position, watch.status) }
+    for i in monitor.observed..state.jobs.len() { track(mut monitor, state, i, "") }
+    monitor.observed = state.jobs.len()
+}
+
+priv fn seal(project: str, access: ichor.rpc.Access, sequence: u64) -> str {
+    let scope: Vec<str> = ["job.changes/1", project.clone(), access.writer.clone(), access.profile.clone(), "$sequence"]
+    let mac = std.enc.hex_32(std.crypto.hmac_sha256(access.cursor_key, std.json.encode(scope)))
+    "${sequence}.${mac}"
+}
+
+priv fn position(project: str, access: ichor.rpc.Access, cursor: str) -> Option<u64> {
+    if cursor.len() > 85 { return .None }
+    let parts = cursor.split(".")
+    if parts.len() != 2 { return .None }
+    let parsed: Option<u64> = try std.num.parse_u64(parts[0])
+    let sequence = parsed?
+    if !std.crypto.ct_eq(cursor, seal(project, access, sequence)) { return .None }
+    .Some(sequence)
+}
+
+/// A baseline is one row per recently observed job at the same cursor.
+/// Deltas retain each exact fact, including every committed terminal result.
+pub fn changes(monitor: Monitor, state: State, access: ichor.rpc.Access, params: std.json.Value) -> ichor.rpc.Reply {
+    if !authorized(access) || access.cursor_key.is_empty() || access.writer != monitor.writer ||
+        access.profile != monitor.profile || state.project_id != monitor.project {
+        return ichor.rpc.reject("capability.denied")
+    }
+    let .Ok(query) = try std.json.decode<ChangesParams>(params.encode()) else {
+        return ichor.rpc.reject("validation.failed")
+    }
+    let head = monitor.sequence
+    let page = Changes { snapshot: query.cursor.is_empty(), cursor: seal(state.project_id, access, head), sequence: head }
+    let after = if page.snapshot { 0 } else {
+        let .Some(seq) = position(state.project_id, access, query.cursor) else { return ichor.rpc.reject("cursor.invalid") }
+        if seq > head { return ichor.rpc.reject("cursor.invalid") }
+        if head - seq > RETAINED_CHANGES { return ichor.rpc.reject("cursor.expired") }
+        seq
+    }
+    for item in monitor.entries {
+        if item.sequence <= after { continue }
+        if page.snapshot {
+            let .Some(latest) = inspect(state, access, item.job.job_id) else { return ichor.rpc.reject("cursor.invalid") }
+            page.entries.retain { old => old.job.job_id != item.job.job_id }
+            page.entries.push(Change { sequence: item.sequence, kind: item.kind.clone(), job: latest })
+        } else {
+            page.entries.push(item.clone())
+        }
+    }
+    ichor.rpc.success(page)
+}
