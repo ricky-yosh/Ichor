@@ -10,25 +10,63 @@ import subprocess
 import tempfile
 
 
-def smoke(server, cli, screenshot, creator):
+def audition(call):
+    rights = {"license": "CC0", "attribution": "Ichor test tone", "reviewer": "test",
+              "modify": True, "distribute": True}
+    source = {"id": "tone", "revision": 1, "rights": rights,
+              "notes": [{"id": "one", "start": 0, "length": 24, "pitch": 69}]}
+    call("owner", "audio.save", {
+        "source": source, "expected_revision": 0, "expected_generation": 0,
+        "idempotency_key": "test-save",
+    })
+    call("owner", "audio.cook", {
+        "id": "tone", "expected_revision": 1, "expected_generation": 0,
+        "idempotency_key": "test-publish",
+    })
+    report = call("owner", "audio.audition", {
+        "id": "tone", "expected_revision": 1, "generation": 1,
+        "event": {"id": 1, "name": "tone"}, "idempotency_key": "test-render",
+        "project_id": "p-demo", "project_revision": 0, "content_generation": "cg-1",
+    })
+    return report["job"]
+
+
+def queue_capture(call, key):
+    run = {
+        "project_id": "p-demo", "expected_revision": 0, "content_generation": "cg-1",
+        "genre": "roguelike", "seed": 101, "ticks": 16, "capture": True,
+        "inputs": [{"tick": 1, "action": "right", "pressed": True}],
+    }
+    queued = call("owner", "job.submit", {
+        "project_id": "p-demo", "revision": 0, "content_generation": "cg-1",
+        "operation": "game.run", "idempotency_key": key, "input": run,
+    })
+    if queued["status"] != "queued":
+        raise RuntimeError("Expected a queued capture")
+    return queued["job_id"]
+
+
+def smoke(server, cli, screenshot, scenario):
     with tempfile.TemporaryDirectory(prefix="ichor-ui-", dir="/tmp") as work:
         root = Path(work).resolve()
         session = root / "run"
         profile = root / "home"
         profile.mkdir(mode=0o700)
         isolated = dict(os.environ, HOME=str(profile), XDG_CONFIG_HOME=str(profile / "config"))
-        process = subprocess.Popen(
-            [server, "--session", session, "--project", root / "test.project"],
-            stdout=subprocess.PIPE, env=isolated,
-        )
+        launch = [server, "--session", session, "--project", root / "test.project"]
+        if scenario == "monitor":
+            launch.append("--disposable")
+        process = subprocess.Popen(launch, stdout=subprocess.PIPE, env=isolated)
 
-        def call(writer, method, params):
-            result = subprocess.check_output(
+        def call(writer, method, params, expected=0):
+            result = subprocess.run(
                 [cli, "--endpoint", session / f"{writer}.grant", "--json",
                  method, json.dumps(params)],
-                timeout=30, env=isolated,
+                timeout=30, env=isolated, stdout=subprocess.PIPE,
             )
-            return json.loads(result)["result"]
+            if result.returncode != expected:
+                raise RuntimeError(f"{method} exited {result.returncode}, expected {expected}")
+            return json.loads(result.stdout)["result"]
 
         try:
             with selectors.DefaultSelector() as selector:
@@ -36,7 +74,7 @@ def smoke(server, cli, screenshot, creator):
                 if not selector.select(timeout=20) or process.stdout.readline() != b"ready\n":
                     raise RuntimeError("Local test session did not start")
             scope = {"project_id": "p-demo", "scene_id": "scene-main"}
-            if not creator:
+            if scenario == "editor":
                 call("b", "edit.apply", {
                     **scope, "target": "project", "expected_revision": 0,
                     "content_generation": "cg-1", "idempotency_key": "cli-initial",
@@ -44,7 +82,14 @@ def smoke(server, cli, screenshot, creator):
                                   "type": "Transform", "field": "position", "value": [2, 0, 0]}],
                 })
             env = dict(os.environ, ICHOR_EDITOR_SMOKE=work, BLOOD_NO_VERDICT_CACHE="1")
-            env["ICHOR_EDITOR_CASE"] = "creator" if creator else "editor"
+            env["ICHOR_EDITOR_CASE"] = scenario
+            if scenario == "monitor":
+                job = audition(call)
+                env["ICHOR_EDITOR_JOB"] = job["job_id"]
+                env["ICHOR_EDITOR_HASH"] = job["artifact"]["hash"]
+            if scenario == "capture":
+                env["ICHOR_EDITOR_CANCEL"] = queue_capture(call, "early")
+                env["ICHOR_EDITOR_JOB"] = queue_capture(call, "capture")
             result = subprocess.run(
                 ["blood", "test", "editor/host_tests.blood", "--engine", "native", "--show-output"],
                 env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -52,13 +97,27 @@ def smoke(server, cli, screenshot, creator):
             )
             print(result.stdout, end="")
             result.check_returncode()
-            marker = "creator" if creator else "editor native"
+            marker = "editor native" if scenario == "editor" else scenario
             if f"Ichor {marker} offscreen and IPC passed" not in result.stdout:
                 raise RuntimeError("Missing native-host evidence")
             scene = call("b", "session.snapshot", scope)
-            revision, position = (1, [0, 2, 0]) if creator else (2, [8, 0, 0])
+            revision, position = {
+                "capture": (0, [0, 0, 0]), "editor": (2, [8, 0, 0]), "creator": (1, [0, 2, 0]), "monitor": (1, [3, 0, 0]),
+            }[scenario]
             if scene["revision"] != revision or scene["objects"][0]["position"] != position:
                 raise RuntimeError("CLI and editor snapshots disagree")
+            if scenario == "monitor":
+                after = call("owner", "job.get", {"job_id": job["job_id"]})
+                if (after["status"] != job["status"] or after["freshness"] != "stale"
+                        or after["artifact"]["hash"] != job["artifact"]["hash"]):
+                    raise RuntimeError("CLI and editor job observations disagree")
+            if scenario == "capture":
+                cancelled = call("owner", "job.get", {"job_id": env["ICHOR_EDITOR_CANCEL"]}, expected=6)
+                done = call("owner", "job.get", {"job_id": env["ICHOR_EDITOR_JOB"]})
+                if cancelled["status"] != "cancelled" or cancelled["artifact"] is not None:
+                    raise RuntimeError("Cancellation was not retained")
+                if done["status"] != "succeeded" or done["artifact"]["hash"] not in result.stdout:
+                    raise RuntimeError("CLI and editor capture digests disagree")
             if screenshot:
                 shutil.copyfile(root / "editor.png", screenshot)
             call("owner", "server.stop", {})
@@ -75,6 +134,12 @@ if __name__ == "__main__":
     parser.add_argument("server", type=Path)
     parser.add_argument("cli", type=Path)
     parser.add_argument("--screenshot", type=Path)
-    parser.add_argument("--creator", action="store_true", help="Exercise replay events and private trials")
+    cases = parser.add_mutually_exclusive_group()
+    cases.add_argument("--creator", dest="scenario", action="store_const", const="creator",
+                       help="Exercise replay events and private trials")
+    cases.add_argument("--monitor", dest="scenario", action="store_const", const="monitor",
+                       help="Exercise independent world and job reads on a development server")
+    cases.add_argument("--capture", dest="scenario", action="store_const", const="capture",
+                       help="Compare CLI and editor capture jobs on a release server")
     options = parser.parse_args()
-    smoke(options.server.resolve(), options.cli.resolve(), options.screenshot, options.creator)
+    smoke(options.server.resolve(), options.cli.resolve(), options.screenshot, options.scenario or "editor")

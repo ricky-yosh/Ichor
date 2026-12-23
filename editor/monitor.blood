@@ -1,0 +1,112 @@
+namespace ichoreditor
+
+fn Editor.showing(e: Editor, kind: str) -> bool {
+    let id = e.layout.canonical(kind) ?? return false
+    let pos = e.layout.locate(id) ?? return false
+    let root = e.layout.roots[pos.root]
+    let tabs = root.groups[pos.group]
+    tabs.active == id && e.visible(root, tabs)
+}
+
+fn Editor.poll(mut e: Editor) {
+    if e.client.phase != .Live || e.client.pending.is_some() { return }
+    e.rotation = (e.rotation + 1) % 4
+    if e.rotation == 2 && e.showing("Live world") { e.client.watch_world() }
+    else if e.rotation == 0 && e.showing("Job monitor") { e.client.watch_job() }
+    if e.client.pending.is_none() { e.client.poll() }
+}
+
+fn Editor.watch(mut e: Editor, panel: u64, topic: Watch) {
+    if e.client.pending.is_some() { e.client.status = "A request is pending. Retry when it completes."; return }
+    if topic == .Job {
+        let id = e.client.forms.lookup(panel) ?? ""
+        if !e.client.allowed("job.get") || id.trim().is_empty() { e.client.status = "Enter a job ID"; return }
+        e.client.job = JobWatch { id }
+        e.client.watch_job()
+    } else {
+        let id = e.client.forms.lookup(panel) ?? "play"
+        if !e.client.allowed("world.query") || id.trim().is_empty() { e.client.status = "Enter a world ID"; return }
+        e.client.world = WorldWatch { id }
+        e.client.watch_world()
+    }
+}
+
+@derive(Copy, Eq)
+enum JobCommand { Cancel, Execute, Fetch }
+
+fn Editor.job_action(mut e: Editor, panel: u64, id: str, command: JobCommand) {
+    let .Some(job) = e.client.job.current else { return }
+    if job.job_id != id { e.client.status = "Job changed • Review the selected job again"; return }
+    let body = std.json.object()
+    if command == .Cancel {
+        body.push("job_id", string(job.job_id))
+        body.push("idempotency_key", string(e.client.key()))
+        e.client.prepare(panel, "job.cancel", body.finish(), "Cancel ${job.operation} · $id")
+    } else if command == .Execute {
+        body.push("job_id", string(job.job_id))
+        e.client.prepare(panel, "job.execute", body.finish(), "Run queued ${job.operation} · $id")
+    } else if job.artifact is .Some(a) {
+        body.push("artifact_id", string(a.id))
+        body.push("expected_hash", string(a.hash))
+        e.client.prepare(panel, "artifact.get", body.finish(), "Read ${a.media_type} · ${a.bytes} bytes")
+    }
+}
+
+fn live_world(mut v: ui.View<Action>, e: Editor, panel: u64, project: Snapshot) {
+    if !e.client.allowed("world.query") { v.label("World access unavailable."); return }
+    v.field("world", "World ID", e.client.forms.lookup(panel) ?? "play", ui.FieldSpec {}) { move value =>
+        .Fill { panel, value: move value }
+    }
+    v.button("watch", "Watch world", .Watch { panel, topic: .Snapshot })
+    let w = e.client.world
+    if !w.issue.is_empty() { v.label("${w.issue} · Check the world ID and refresh."); return }
+    if w.id.is_empty() { return }
+    if !w.ready() { v.label("Loading a compatible safe point…"); return }
+    let .Some(frame) = w.current else { return }
+    let state = if frame.paused { "Paused" } else { "Running" }
+    title(mut v, "${w.id} · $state · tick ${frame.tick} · ${frame.phase}")
+    v.label("World revision ${frame.revision} · observation ${frame.observation.sequence}")
+    v.label("Pinned project r${frame.project_revision} · ${frame.content_generation}")
+    if frame.project_revision != project.revision || frame.content_generation != project.content_generation {
+        v.label("The running world and the edited project use different inputs.")
+    }
+    for obj in frame.objects {
+        v.label("${obj.source_id} · ${std.json.encode(obj.position)}")
+    }
+    title(mut v, "World activity")
+    if w.evicted { v.label("Some earlier events expired.") }
+    for i in 0..w.events.len() {
+        let event = w.events[w.events.len() - 1 - i]
+        v.label("#${event.cursor.sequence} · tick ${event.observation.tick} · ${event.writer} · ${event.operation}")
+    }
+}
+
+fn job_monitor(mut v: ui.View<Action>, e: Editor, panel: u64, p: Snapshot) {
+    if !e.client.allowed("job.get") { v.label("Job access unavailable."); return }
+    v.field("job", "Job ID", e.client.forms.lookup(panel) ?? "", ui.FieldSpec {}) { move value =>
+        .Fill { panel, value: move value }
+    }
+    v.button("watch", "Watch job", .Watch { panel, topic: .Job })
+    let state = e.client.job
+    if !state.issue.is_empty() { v.label("${state.issue} · Check the job ID and refresh."); return }
+    let .Some(job) = state.current else { return }
+    title(mut v, "${job.job_id} · ${job.operation} · ${job.status}")
+    if !job.code.is_empty() { v.label(job.code) }
+    v.label("Pinned input r${job.input_revision} · ${job.content_generation}")
+    if job.current_revision != p.revision || job.current_content_generation != p.content_generation {
+        v.label("Waiting for matching project and job data.")
+        return
+    }
+    v.label("Freshness · ${job.freshness}")
+    if e.client.allowed("job.execute") && job.status == "queued" {
+        v.button("execute", "Review execution", .Job { panel, id: job.job_id.clone(), command: .Execute })
+    }
+    if e.client.allowed("job.cancel") && (job.status == "queued" || job.status == "running") {
+        v.button("cancel", "Review cancellation", .Job { panel, id: job.job_id.clone(), command: .Cancel })
+    }
+    if job.artifact is .Some(artifact) && e.client.allowed("artifact.get") {
+        paragraph(mut v, "${artifact.id} · ${artifact.media_type} · ${artifact.bytes} bytes · ${artifact.hash}")
+        v.button("artifact", "Review artifact request", .Job { panel, id: job.job_id.clone(), command: .Fetch })
+        if state.verified == artifact.hash { v.label("Verified ${artifact.id}") }
+    }
+}
