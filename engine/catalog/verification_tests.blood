@@ -176,6 +176,85 @@ test "SES-VERIFY-016 authored play requires trusted build access and keeps its o
     }
 }
 
+test "VER-REPLAY-001 private Scene recordings require source trust, a replay digest and active code pins" {
+    let state = verification_fixture()
+    let builder = ichor.rpc.Access { writer: "a", profile: "desk", build: true }
+    let query = r#"{"catalog":"verification","ids":["run.recording","run.replay","run.replay_recording"],"projection":["summary","result","errors"]}"#
+    let raw = r#"{"target":"run","world_id":"r1","expected_revision":2,"expected_observation":{"epoch":"e","session_incarnation":"s","world_incarnation":"r1","sequence":3,"tick":2,"phase":"maintenance","safe_point_id":"sp"},"content_generation":"cg-current"EXTRA}"#
+    let read = std.json.Value.parse(raw.replace("EXTRA", ""))?
+    let key = r#","idempotency_key":"k""#
+    let extra = r#","idempotency_key":"k","sha256":"123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0""#
+    let replay = std.json.Value.parse(raw.replace("EXTRA", extra))?
+    let forged = std.json.Value.parse(raw.replace("EXTRA", extra.replace(r#""k""#, r#""k","recording":{}"#)))?
+    assert authorize(state, builder, "run.recording", read) == "capability.denied"
+    assert authorize(state, builder, "run.replay", replay) == "capability.denied"
+    state.trusted_source = true
+    assert validate(state, builder, "run.recording", read) == ""
+    assert validate(state, builder, "run.recording", replay) == "validation.failed"
+    assert validate(state, builder, "run.replay", std.json.Value.parse(raw.replace("EXTRA", key))?) == "validation.failed"
+    assert validate(state, builder, "run.replay", forged) == "validation.failed"
+    assert validate(state, builder, "run.replay", replay) == ""
+    assert inspect(mut state, builder, query).data.get("entries")?.len() == 0
+    state.verification_code = .Some(VerificationPins {
+        project_id: "p-demo", project_revision: 8, content_generation: "cg-current",
+        engine_revision: "engine-1", build_revision: "active-code", backend_revision: "code-backend",
+    })
+    for denied in [ichor.rpc.Access { writer: "reader" }, ichor.rpc.Access { writer: "guest", build: true, restricted: true },
+        ichor.rpc.Access { writer: "agent", build: true, edit: true, delegated: true }] {
+        assert inspect(mut state, denied, query).data.get("entries")?.len() == 0
+        assert authorize(state, denied, "run.recording", read) == "capability.denied"
+        assert authorize(state, denied, "run.replay", replay) == "capability.denied"
+    }
+    let rows = inspect(mut state, builder, query).data.get("entries")?
+    assert rows.len() == 3
+    for i in 0..rows.len() {
+        let row = rows.at(i)?
+        assert row.get("pins")?.get("build_revision")?.as_str() == .Some("active-code")
+        assert row.get("pins")?.get("backend_revision")?.as_str() == .Some("code-backend")
+        assert row.get("replay_scope")?.as_str() == .Some("pinned_build")
+        assert row.get("errors")?.encode().contains("replay.limit")
+    }
+    let ticks = rows.at(0)?.get("result")?.get("properties")?.get("ticks")?
+    assert ticks.get("maxItems")?.as_u64() == .Some(1024)
+    let fields = ticks.get("items")?.get("required")?.encode()
+    assert fields.contains("state_digest") && fields.contains("events_digest")
+    assert rows.at(0)?.get("retry")?.as_str() == .Some("read")
+    assert rows.at(1)?.get("retry")?.as_str() == .Some("idempotency_key_required")
+    assert rows.at(1)?.get("errors")?.encode().contains("replay.diverged")
+    assert rows.at(2)?.get("retry")?.as_str() == .Some("no_automatic_retry")
+    assert rows.at(2)?.get("errors")?.encode().contains("replay.incompatible")
+}
+
+test "Private recording metadata remains discoverable with trusted source before build activation" {
+    let state = verification_fixture()
+    let caller = ichor.rpc.Access { writer: "builder", build: true }
+    let query = r#"{"ids":["run.record","run.recordings","run.read_recording","run.replay_recording"],"projection":["summary","result"]}"#
+    let project = std.json.Value.parse(r#"{"project_id":"p-demo"}"#)?
+    let id = "123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0"
+    let saved = std.json.Value.parse(r#"{"project_id":"p-demo","recording_id":"ID"}"#.replace("ID", id))?
+    assert inspect(mut state, caller, query).data.get("entries")?.len() == 0
+    state.trusted_source = true
+    let denied = ichor.rpc.Access { writer: "builder", build: true, delegated: true }
+    assert inspect(mut state, denied, query).data.get("entries")?.len() == 0
+    assert validate(state, caller, "run.recordings", project) == ""
+    assert validate(state, caller, "run.recordings", saved) == "validation.failed"
+    assert validate(state, caller, "run.read_recording", saved) == ""
+    assert validate(state, caller, "run.replay_recording", project) == "validation.failed"
+    assert validate(state, caller, "run.replay_recording", saved) == ""
+    let discard = std.json.Value.parse(r#"{"project_id":"p-demo","recording_id":"ID","idempotency_key":"k"}"#.replace("ID", id))?
+    assert validate(state, caller, "run.discard_recording", saved) == "validation.failed"
+    assert validate(state, caller, "run.discard_recording", discard) == ""
+    assert authorize(state, denied, "run.discard_recording", discard) == "capability.denied"
+    let rows = inspect(mut state, caller, query).data.get("entries")?
+    assert rows.len() == 4
+    let summary = rows.at(1)?.get("result")?
+    assert rows.at(1)?.get("id")?.as_str() == .Some("run.record")
+    assert rows.at(1)?.get("retry")?.as_str() == .Some("idempotency_key_required")
+    assert rows.at(2)?.get("result")?.get("items")? == summary
+    assert summary.get("required")?.encode().contains("engine_digest")
+    assert !summary.encode().contains("player_id") && !summary.encode().contains("state_digest")
+}
+
 test "Pinned rendering uses matching targets, camera dimensions and world provenance" {
     let state = verification_fixture()
     let caller = ichor.rpc.Access { writer: "a" }
