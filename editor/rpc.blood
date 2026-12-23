@@ -1,0 +1,136 @@
+namespace ichoreditor
+
+// Every request goes through the same protected local service as the CLI.
+// Only the UI thread changes presentation state. The worker owns no window.
+struct Work {
+    endpoint: str,
+    id: u64,
+    method: str,
+    params: std.json.Value,
+}
+
+struct Answer {
+    id: u64,
+    reply: ichor.rpc.Reply,
+}
+
+fn decode_reply(id: u64, line: str) -> ichor.rpc.Reply {
+    let invalid = ichor.rpc.reject("transport.bad_response")
+    let body = std.json.Value.parse(line) ?? return invalid
+    if !ichor.rpc.unique(body) || body.len() != 3 ||
+        (body.get("jsonrpc") ?? .Null).as_str() != .Some("2.0") ||
+        (body.get("id") ?? .Null).as_u64() != .Some(id) { return invalid }
+    if body.get_view("result") is .Some(data) { return ichor.rpc.Reply { code: "", data: data.to_owned() } }
+    let problem = body.get("error") ?? return invalid
+    let data = problem.get("data") ?? return invalid
+    let code = (data.get("code") ?? .Null).as_str() ?? return invalid
+    if code.is_empty() || (problem.get("code") ?? .Null).as_i64().is_none() ||
+        (problem.get("message") ?? .Null).as_str() != .Some(code.clone()) { return invalid }
+    ichor.rpc.Reply { code, data: data.get("details") ?? .Null }
+}
+
+fn Work.line(w: Work) -> str {
+    std.json.encode(ichor.rpc.Request {
+        jsonrpc: "2.0", id: std.json.Value.from_u64(w.id), method: w.method.clone(), params: w.params.clone(),
+    })
+}
+
+fn worker(inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) needs { std.os.Libc } {
+    loop {
+        let w = inbox.recv() ?? return
+        let reply = if (try ichor.ipc.call(w.endpoint, w.line())) is .Ok(line) {
+            decode_reply(w.id, line)
+        } else { ichor.rpc.reject("transport.disconnected") }
+        if outbox.try_send(Answer { id: w.id, reply }).is_err() { return }
+    }
+}
+
+fn string(value: str) -> std.json.Value { .Str { value: value.clone() } }
+
+fn text_at(value: std.json.Value, name: str) -> str {
+    (value.get(name) ?? .Null).as_str() ?? ""
+}
+
+fn scope_params(project: str, scene: str) -> std.json.ObjectBuilder {
+    let params = std.json.object()
+    params.push("project_id", string(project))
+    params.push("scene_id", string(scene))
+    params
+}
+
+fn subscription(s: Snapshot) -> std.json.Value {
+    let params = scope_params(s.project_id, s.scene_id)
+    params.push("generation", string(s.cursor.generation))
+    params.push("after_sequence", std.json.Value.from_u64(s.cursor.sequence))
+    params.finish()
+}
+
+@derive(Eq)
+struct Draft {
+    object_id: str,
+    generation: u64,
+    old: str,
+    value: str,
+    revision: u64,
+    content: str,
+    catalog: str,
+    axis: str,
+    trial_id: str = "",
+}
+
+fn draft_for(s: Snapshot, object_id: str, axis: str) -> Option<Draft> {
+    let item = s.objects[s.index(object_id)?]
+    let value = match axis {
+        "Name" => item.name.clone(),
+        "Position" if item.position.len() == 3 => std.json.encode(item.position),
+        _ => return .None,
+    }
+    .Some(Draft {
+        object_id: item.object_id.clone(), generation: item.generation, axis: axis.clone(),
+        revision: s.revision, content: s.content_generation.clone(), catalog: s.catalog.clone(),
+        old: value.clone(), value,
+    })
+}
+
+fn Draft.params(d: Draft, s: Snapshot, key: str, digest: str) -> Option<std.json.Value> {
+    let item = s.objects[s.index(d.object_id)?]
+    if item.generation != d.generation || d.content != s.content_generation || d.catalog != s.catalog { return .None }
+    let params = scope_params(s.project_id, s.scene_id)
+    params.push("target", string("project"))
+    params.push("expected_revision", std.json.Value.from_u64(d.revision))
+    params.push("content_generation", string(d.content))
+    params.push("catalog", string(d.catalog))
+    let command = std.json.object()
+    let selector = std.json.object()
+    selector.push("object_id", string(d.object_id))
+    command.push("object", selector.finish())
+    if d.axis == "Name" {
+        command.push("op", string("entity.rename"))
+        command.push("name", string(d.value))
+    } else {
+        let .Ok(xyz) = try std.json.decode<Vec<f64>>(d.value) else { return .None }
+        if xyz.len() != 3 { return .None }
+        command.push("op", string("component.set"))
+        command.push("type", string("Transform"))
+        command.push("field", string("position"))
+        command.push("value", ichor.rpc.success(xyz).data)
+    }
+    let commands: Vec<std.json.Value> = [command.finish()]
+    params.push("commands", ichor.rpc.success(commands).data)
+    if !key.is_empty() {
+        params.push("idempotency_key", string(key))
+        params.push("digest", string(digest))
+    }
+    .Some(params.finish())
+}
+
+fn reversal(s: Snapshot, tx: str, key: str) -> std.json.Value {
+    let params = scope_params(s.project_id, s.scene_id)
+    params.push("target", string("project"))
+    params.push("expected_revision", std.json.Value.from_u64(s.revision))
+    params.push("content_generation", string(s.content_generation))
+    params.push("catalog", string(s.catalog))
+    params.push("idempotency_key", string(key))
+    if !tx.is_empty() { params.push("transaction_id", string(tx)) }
+    params.finish()
+}

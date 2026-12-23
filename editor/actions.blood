@@ -1,0 +1,249 @@
+namespace ichoreditor
+
+enum Action {
+    Tick, Connect, Discover, Confirm, Cancel, Submit, Check, DismissUnknown, Quit,
+    Close(u64), Change(Change), Copy(u64), Zoom(u64),
+    Search(u64), Query { window: u64, value: str }, Advance(bool), Choose { window: u64, tool: Tool },
+    Endpoint(str), Project(str), Scene(str), Refresh,
+    Select { panel: u64, id: str, generation: u64 }, Pick { source: Stamp, x: u64, y: u64 },
+    Edit { panel: u64, axis: str }, Type { panel: u64, value: str },
+    Rebase(u64), Discard(u64), Plan(u64),
+    Inspect { panel: u64, transaction: str }, Reverse { panel: u64, method: str, transaction: str },
+    Replay { window: u64, transaction: str }, EndReplay(u64),
+    Fill { panel: u64, value: str }, Prepare { panel: u64, method: str },
+    Graphics { panel: u64, preset: str, save: bool },
+    Trial, TrialAction { panel: u64, method: str, input: str },
+    Point { panel: u64, method: str }, Writer { panel: u64, writer: str },
+}
+
+priv fn Editor.edit(mut e: Editor, panel: u64, axis: str) {
+    if e.client.drafts.contains(panel) || !e.client.allowed("author.batch.apply") { return }
+    let .Some(p) = e.client.projection else { return }
+    let .Some(item) = e.selection(panel, p.snapshot) else { return }
+    let .Some(draft) = draft_for(p.snapshot, item.object_id, axis) else { return }
+    e.client.drafts.insert(panel, draft)
+}
+
+priv fn Editor.rebase(mut e: Editor, panel: u64) {
+    let .Some(old) = e.client.drafts.lookup(panel) else { return }
+    let .Some(p) = e.client.projection else { return }
+    let .Some(item) = e.selection(panel, p.snapshot) else { e.client.status = "identity.stale_handle • Reselect the object"; return }
+    let .Some(next) = draft_for(p.snapshot, item.object_id, old.axis) else { return }
+    if old.generation != next.generation || old.object_id != next.object_id || old.content != next.content { return }
+    next.value = old.value.clone()
+    e.client.drafts.insert(panel, move next)
+    e.client.review = .None
+    e.client.status = "Draft now uses revision ${p.snapshot.revision} • Review again"
+}
+
+priv fn Editor.reverse(mut e: Editor, panel: u64, method: str, tx: str) {
+    let .Some(p) = e.client.projection else { return }
+    let params = reversal(p.snapshot, tx, e.client.key())
+    let description = if tx.is_empty() { "My latest eligible transaction" } else { "Selected transaction $tx" }
+    e.client.prepare(panel, method, params, description)
+}
+
+priv fn Editor.prepare(mut e: Editor, panel: u64, method: str) {
+    let .Some(cat) = e.client.catalog else { return }
+    let .Some(tool) = cat.lookup(method) else { return }
+    let body = e.client.forms.lookup(panel) ?? "{}"
+    let data = std.json.Value.parse(body) ?? .Null
+    e.client.prepare(panel, method, data, tool.effect)
+}
+
+priv fn Editor.trial(mut e: Editor) {
+    let .Some(item) = e.client.review.clone() else { return }
+    if item.method != "author.batch.apply" || !e.client.allowed("preview.start") { return }
+    e.client.prepare(item.owner, "preview.start", item.params, "Start an isolated trial. The project stays unchanged.")
+}
+
+priv fn Editor.trial_action(mut e: Editor, panel: u64, method: str, input: str) {
+    let .Some(data) = e.client.results.lookup(panel) else { return }
+    let id = text_at(data, "trial_id")
+    if id.is_empty() || !text_at(data, "outcome").is_empty() { return }
+    if e.client.unresolved.is_some() { e.client.status = "Check the previous request first."; return }
+    let body = std.json.object()
+    body.push("trial_id", string(id))
+    if method == "preview.step" { body.push("input", string(input)) }
+    if method == "preview.accept" {
+        body.push("digest", string(text_at(data, "digest")))
+        body.push("idempotency_key", string(e.client.key()))
+        e.client.prepare(panel, method, body.finish(), "Apply the reviewed trial to the project.")
+    } else if e.client.allowed(method) {
+        let .Some(cat) = e.client.catalog else { return }
+        let review = Review {
+            owner: panel, method: method.clone(), params: body.finish(), description: input.clone(),
+            catalog: cat.version.clone(), session: cat.session.clone(),
+        }
+        e.client.queue(method, review.params, .Submit(review.clone()))
+    }
+}
+
+priv fn Editor.point(mut e: Editor, panel: u64, method: str) {
+    let .Some(p) = e.client.projection else { return }
+    let .Some(view) = e.views.get_view(panel) else { return }
+    let .Some(item) = e.selection(panel, p.snapshot) else { return }
+    let .Some(pos) = e.layout.locate(panel) else { return }
+    let root = e.layout.roots[pos.root]
+    let shown = root.groups[pos.group].panels[pos.tab]
+    let .Some(picked) = e.selected.lookup(panel) else { return }
+    if !picked.on_frame(view) || view.stamp != e.frame(root, shown, p) || view.frame.bounds(item.object_id).is_none() {
+        e.client.status = "frame.stale • Select the visible occurrence again"
+        return
+    }
+    let frame = std.json.object()
+    frame.push("view_id", string("view-$panel"))
+    frame.push("camera_x", std.json.Value.from_i64(view.stamp.camera_x))
+    frame.push("camera_y", std.json.Value.from_i64(view.stamp.camera_y))
+    frame.push("revision", std.json.Value.from_u64(view.stamp.revision))
+    let reference = std.json.object()
+    reference.push("object_id", string(item.object_id))
+    reference.push("placement_id", string(if item.parent_id.is_empty() { item.object_id.clone() } else { item.parent_id.clone() }))
+    reference.push("attachment", string("surface"))
+    reference.push("reach", string("instance"))
+    reference.push("frame", frame.finish())
+    let body = scope_params(p.snapshot.project_id, p.snapshot.scene_id)
+    body.push("expected_revision", std.json.Value.from_u64(p.snapshot.revision))
+    body.push("content_generation", string(p.snapshot.content_generation))
+    body.push("reference", reference.finish())
+    if method != "point.resolve" { body.push("idempotency_key", string(e.client.key())) }
+    if method == "point.grant" {
+        body.push("instruction", string(e.client.forms.lookup(panel) ?? ""))
+        body.push("writer", string(e.recipients.lookup(panel) ?? ""))
+    } else if method == "point.correct" {
+        let .Some(previous) = e.client.results.lookup(panel) else { return }
+        body.push("task_id", string(text_at(previous, "task_id")))
+        body.push("binding_version", previous.get("binding_version") ?? .Null)
+    }
+    e.client.prepare(panel, method, body.finish(), "Surface of ${item.name} • Only this instance")
+}
+
+priv fn Editor.graphics(mut e: Editor, panel: u64, preset: str, save: bool) {
+    let body = std.json.object()
+    body.push("workspace_id", string(e.client.target.project))
+    if !preset.is_empty() { body.push("preset", string(preset)) }
+    if preset == "final" {
+        let target = e.client.forms.lookup(panel) ?? "ichor-cpu-v1"
+        if target.is_empty() { e.client.status = "Choose a rendering target first."; return }
+        body.push("target_id", string(target))
+    }
+    if save {
+        let .Some(value) = e.client.results.lookup(panel) else { return }
+        let .Some(rev) = (value.get("preference_revision") ?? .Null).as_u64() else { return }
+        body.push("expected_revision", std.json.Value.from_u64(rev))
+        body.push("idempotency_key", string(e.client.key()))
+        e.client.prepare(panel, "presentation.workspace.set", body.finish(), "Save $preset for this workspace and CLI")
+    } else {
+        if !preset.is_empty() {
+            body.push("scene_id", string(e.client.target.scene))
+            body.push("include_pixels", ichor.rpc.success(true).data)
+        }
+        let method = if preset.is_empty() { "presentation.inspect" } else { "presentation.preview" }
+        let .Some(cat) = e.client.catalog else { return }
+        let request = Review {
+            owner: panel, method: method.clone(), params: body.finish(), catalog: cat.version.clone(),
+            session: cat.session.clone(), description: "Inspect the graphics preference",
+        }
+        e.client.queue(method, request.params, .Submit(request.clone()))
+    }
+}
+
+fn update(mut e: Editor, move action: Action, mut cmds: ui.Cmds<Action>) {
+    match action {
+        .Tick => {
+            if e.now >= e.last_poll.saturating_add(250) {
+                e.last_poll = e.now
+                e.client.poll()
+            }
+        },
+        .Close(window) => {
+            if window != 1 { e.change(.CloseWindow(window)) }
+            else if e.client.pending is .Some(request) && request.reason is .Submit(_) {
+                e.client.status = "Submission pending • Wait for the reply before closing."
+            } else if !e.client.drafts.is_empty() || e.client.review.is_some() || e.client.unresolved.is_some() {
+                e.closing = true
+            } else { cmds.quit() }
+        },
+        .Quit => cmds.quit(),
+        .Change(change) => e.change(change),
+        .Copy(window) => e.clipboard = .Some(window),
+        .Zoom(window) => e.zoom_panel(window, true),
+        .Search(window) => {
+            e.search = Search { window }
+            cmds.focus(ui.key("canvas").child("search"))
+        },
+        .Query { window, value } => e.search = Search { window, text: value.clone() },
+        .Advance(down) => {
+            let count = matches(e.client, e.search.text).len()
+            if count > 0 { e.search.offset = (e.search.offset + (if down { 1 } else { count - 1 })) % count }
+        },
+        .Choose { window, tool } => e.choose(window, tool),
+        .Cancel => {
+            if e.search.window != 0 { e.search = Search {} }
+            else if e.closing { e.closing = false }
+            else if e.client.review.is_some() { e.client.review = .None; e.client.status = "Review cancelled" }
+            else if e.client.phase == .Choose || e.client.phase == .Confirm {
+                if e.client.projection.is_some() { e.client.phase = .Lost }
+                else if e.client.pending.is_none() {
+                    e.client.phase = .Welcome
+                    e.client.pending = .None
+                    e.client.loading = .None
+                    e.client.catalog = .None
+                }
+            }
+        },
+        .Endpoint(value) => {
+            if e.client.pending.is_none() { e.client.target.endpoint = value.clone() }
+        },
+        .Project(value) => {
+            if e.client.pending.is_none() { e.client.target.project = value.clone() }
+        },
+        .Scene(value) => {
+            if e.client.pending.is_none() { e.client.target.scene = value.clone() }
+        },
+        .Connect => e.client.phase = .Choose,
+        .Discover => e.client.discover(),
+        .Confirm | .Refresh => e.client.refresh(),
+        .Check => e.client.recover(),
+        .DismissUnknown => {
+            if e.client.pending.is_none() {
+                e.client.unresolved = .None
+                e.client.status = "Outcome unresolved • Nothing was retried"
+            }
+        },
+        .Submit => e.client.submit(),
+        .Select { panel, id, generation } => {
+            if e.client.drafts.contains(panel) { e.client.status = "Discard or submit the draft before changing selection." }
+            else { e.select(panel, id, generation) }
+        },
+        .Pick { source, x, y } => e.pick(source, x, y),
+        .Edit { panel, axis } => e.edit(panel, axis),
+        .Type { panel, value } => {
+            if e.client.drafts.lookup(panel) is .Some(d) {
+                if d.value != value { d.trial_id = "" }
+                d.value = value.clone()
+                e.client.drafts.insert(panel, move d)
+                e.client.review = .None
+            }
+        },
+        .Rebase(panel) => e.rebase(panel),
+        .Discard(panel) => { let _ = e.client.drafts.remove(panel); e.client.review = .None },
+        .Plan(panel) => e.client.plan(panel),
+        .Inspect { panel, transaction } => e.history.insert(panel, transaction.clone()),
+        .Reverse { panel, method, transaction } => e.reverse(panel, method, transaction),
+        .Replay { window, transaction } => {
+            if e.entry(transaction).is_some() {
+                e.change(.Open { window, kind: "Scene" })
+                if e.layout.canonical("Scene") is .Some(scene) { e.replay.insert(scene, transaction.clone()) }
+            }
+        },
+        .EndReplay(panel) => { let _ = e.replay.remove(panel) },
+        .Fill { panel, value } => { e.client.forms.insert(panel, value.clone()); e.client.review = .None },
+        .Prepare { panel, method } => e.prepare(panel, method),
+        .Graphics { panel, preset, save } => e.graphics(panel, preset, save),
+        .Trial => e.trial(),
+        .TrialAction { panel, method, input } => e.trial_action(panel, method, input),
+        .Point { panel, method } => e.point(panel, method),
+        .Writer { panel, writer } => { e.recipients.insert(panel, writer.clone()); e.client.review = .None },
+    }
+}

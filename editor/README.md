@@ -1,0 +1,69 @@
+# Ichor editor
+
+The desktop adapter uses Rune, Blood’s native UI. Blood 0.0.19 exposes
+the toolkit as `ui` and `ui.app` in `pkg/ui`. It connects to an existing
+local Ichor service over the same protected JSON-RPC transport as the CLI.
+The editor never reads a project database directly.
+
+## Run
+
+Build from the workspace root with the pinned toolchain.
+
+```sh
+blood build --release ichoreditor.main -o build/ichor-editor
+build/ichor-editor --endpoint "$session/a.grant" --project p-demo --scene scene-main
+```
+
+The flags prefill the connection form. Choose **Connect to a session**,
+check the local grant file, then confirm the writer and session. Closing
+the editor leaves the service running. The welcome prompt copies text only.
+
+- Click search or use Command-K or Control-K. Search **Split Lens** for a
+  scene and inspector, **Agent Activity** to inspect transactions, or a
+  method name to open its discovered schema and JSON parameter form.
+- Select an object in the inspector, edit its name or position and review
+  the request. A position uses three numbers such as `[8,0,0]`. Submit the
+  reviewed change or choose a playable trial when the service offers it.
+- Select a visible scene object for **Point & Tell**. Confirm the instance
+  and recipient. Reselect after a revision, camera or surface change.
+- Choose **Resume following** for temporary edit cues. **Pause following**
+  suppresses automatic cues while the project and Activity keep updating.
+- Pin views to restore them. **Zoom Panel** or Command-Shift-Option-Z
+  expands the focused panel in its window. **Restore Layout** returns to
+  the same arrangement without saving zoom.
+- **Workspace graphics** reads the workspace preference. Preview requests
+  an offscreen frame. Saving a preset requires a separate review.
+
+The personal layout directory defaults to `~/.ichor/profiles`.
+`--profiles-dir DIR` changes it and `--profile NAME` selects a device
+profile. Layout keys include writer, profile and project. Layouts exclude
+grants, drafts, command results, selection, history and comparison frames.
+A failed read tries the previous saved layout. A failed write leaves a
+visible warning. A lost edit reply offers a receipt check without an
+automatic resubmission. Inspect an unresolved operation before dismissing it.
+
+## Verification
+
+```sh
+blood check editor
+blood lint editor
+BLOOD_NO_VERDICT_CACHE=1 blood test editor --engine native
+python3 editor/smoke.py build/ichord build/ichor --screenshot build/editor.png
+```
+
+The native tests use the memory frontend for input dispatch. The zoom
+model starts with two unzoomed windows, offers toggle and restore in
+either window at every step and compares both windows, layout and pending
+requests. It checks one root, four states and sixteen edges with deadlock
+checking. No fairness assumption or illegal action applies. A test-only
+mutation that writes the layout on the first toggle must fail with the
+one-step edge `First`. Reproduce both verdicts with
+`BLOOD_NO_VERDICT_CACHE=1 blood test editor/zoom_tests.blood --engine native`.
+
+The separate smoke driver requires a macOS Metal device. It starts a fresh
+temporary server, runs a CLI edit from writer b to X = 2, connects the
+native editor as writer a, presents two offscreen windows, verifies image
+recovery and stale camera rejection, then submits X = 8. The CLI checks
+the final revision and value. Only the requested screenshot survives the
+fixture. This check does not exercise a physical display, monitor changes,
+VoiceOver, remote connections or independent simulation and job streams.

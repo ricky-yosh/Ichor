@@ -1,0 +1,139 @@
+namespace ichoreditor
+
+fn release(mut runner: ui.app.Runner<u64, Action>, window: u64, surface: u64, image: ui.ImageId) needs { ui.WindowHost } {
+    if !image.is_none() && runner.window_handle(window) == surface {
+        let _ = runner.with_window(window) { mut host => host.release_image(image) }
+    }
+}
+
+fn synchronize(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) needs { ui.WindowHost } {
+    let wanted: Vec<Stamp> = []
+    let preview: Option<Picture> = .None
+    if e.client.phase == .Live && e.client.projection is .Some(p) {
+        for root in e.layout.roots {
+            if !runner.is_open(root.id) { continue }
+            for tabs in root.groups {
+                if !e.visible(root, tabs) { continue }
+                for panel in tabs.panels {
+                    if panel.id == tabs.active && panel.kind == "Scene" {
+                        wanted.push(e.frame(root, panel, p))
+                    } else if panel.id == tabs.active && panel.kind == "Workspace graphics" &&
+                        e.client.results.get_view(panel.id) is .Some(result) && result.get_view("active") is .Some(active) &&
+                        compatible(active, p.snapshot) {
+                        preview = .Some(Picture {
+                            window: root.id, surface: runner.window_handle(root.id), panel: panel.id,
+                            digest: text_at(active, "rgba_digest"),
+                        })
+                    }
+                }
+            }
+        }
+    }
+    synchronize_preview(mut e, mut runner, preview)
+    let previous = e.views.keys_view().to_vec()
+    for id in previous {
+        if e.views.get_view(id) is .Some(view) && wanted.contains(view.stamp) &&
+            !view.image.is_none() && view.surface == runner.window_handle(view.stamp.window) { continue }
+        if e.views.remove(id) is .Some(old) { release(mut runner, old.stamp.window, old.surface, old.image) }
+    }
+    for source in wanted {
+        if e.views.contains(source.panel) { continue }
+        let .Some(p) = e.client.projection else { return }
+        let view = extract(p.snapshot, source) catch {
+            ichor.render.Error { code, .. } => { e.notice = "Viewport unavailable · $code"; continue },
+        }
+        view.surface = runner.window_handle(source.window)
+        let pixels = view.pixels()
+        let _ = runner.with_window(source.window) { mut host =>
+            view.image = host.upload_image(pixels, FRAME_W, FRAME_H)
+        }
+        // A failed upload stays pending until the next host tick, without
+        // forcing a busy redraw on a temporarily unavailable surface.
+        let uploaded = !view.image.is_none()
+        e.views.insert(source.panel, move view)
+        if !uploaded { continue }
+        runner.invalidate(source.window)
+        runner.wake_now()
+    }
+}
+
+priv fn run(mut e: Editor, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) -> u8
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    let runner = ui.app.Runner.open<u64, Action>()
+    defer runner.close()
+    while runner.next(mut e, shell, draw, update) {
+        if !runner.is_open(1) {
+            std.sys.Stdio.eprintln("editor.display_unavailable • No primary window. Saved layout retained.")
+            return 2
+        }
+        e.now = runner.now_ns() / 1000000
+        if outbox.try_recv() is .Ok(answer) {
+            let now = e.now
+            e.answer(answer, now)
+            runner.invalidate_all()
+            runner.wake_now()
+        }
+        if std.mem.replace(mut e.client.pending, .None) is .Some(pending) {
+            if !pending.sent && inbox.try_send(pending.work.clone()).is_ok() { pending.sent = true }
+            e.client.pending = .Some(move pending)
+        }
+        if e.clipboard is .Some(window) {
+            let copied = false
+            let _ = runner.with_window(window) { mut host => copied = host.clipboard_write(PROMPT) }
+            e.client.status = if copied { "Prompt copied" } else { "Clipboard unavailable • Copy the displayed text manually" }
+            e.clipboard = .None
+            runner.invalidate(window)
+            runner.wake_now()
+        }
+        let loading = e.reload
+        e.saves()
+        if loading { runner.invalidate_all(); runner.wake_now() }
+        synchronize(mut e, mut runner)
+    }
+    if runner.has_open_error(1) { return 2 }
+    0
+}
+
+fn arguments(args: Vec<str>, profiles: str) -> Option<Target> {
+    let target = Target { profiles: profiles.clone() }
+    let i: u64 = 0
+    while i < args.len() {
+        if i + 1 >= args.len() || args[i + 1].is_empty() { return .None }
+        match args[i] {
+            "--endpoint" => target.endpoint = args[i + 1].clone(),
+            "--project" => target.project = args[i + 1].clone(),
+            "--scene" => target.scene = args[i + 1].clone(),
+            "--profile" => target.device = args[i + 1].clone(),
+            "--profiles-dir" => target.profiles = args[i + 1].clone(),
+            _ => return .None,
+        }
+        i += 2
+    }
+    .Some(target)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let profiles = if std.sys.Env.var("HOME") is .Some(home) { std.path.join(home, ".ichor/profiles") } else { "" }
+        let .Some(target) = arguments(args, profiles) else {
+            std.sys.Stdio.eprintln("ichor-editor [--endpoint FILE.grant] [--project ID] [--scene ID] [--profile NAME] [--profiles-dir DIR]")
+            return if args == ["--help"] { 0 } else { 2 }
+        }
+        let nonce = std.sys.Random.bytes(16) ?? return 2
+        let e = Editor.new(target, std.text.to_hex(nonce))
+        let inbox = std.sync.Channel.new<Work>(1)
+        let outbox = std.sync.Channel.new<Answer>(1)
+        defer std.sync.Channel.release(move inbox)
+        defer std.sync.Channel.release(move outbox)
+        let status: u8 = 2
+        scope {
+            let service = fork { worker(inbox, outbox) }
+            status = run(mut e, inbox, outbox)
+            inbox.close()
+            outbox.close()
+            std.tasks.Task.join_ok(move service)
+        }
+        status
+    }
+}
