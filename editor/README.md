@@ -90,6 +90,14 @@ the editor leaves the service running. The welcome prompt copies text only.
   [dictation setup and manual checks](../tools/speech/README.md).
 - Choose **Resume following** for temporary edit cues. **Pause following**
   suppresses automatic cues while the project and Activity keep updating.
+- Select a transaction in **Agent Activity** for a temporary detail strip.
+  Escape, focus moving outside the strip, disconnect, closing the view or
+  expiry after two minutes closes it. **Pin as panel** creates a separate
+  panel. Only the new dock position and panel type survive the session.
+- **Layout diagnostics** shows a report of validation, window and panel IDs,
+  the focused panel, access, recent repair and subscription health. The
+  report uses a hashed profile identifier. **Copy sanitized report** copies
+  that report without project data, credentials, queries or panel payloads.
 - Pin views to restore them. **Zoom Panel** or Command-Shift-Option-Z
   expands the focused panel in its window. **Restore Layout** returns to
   the same arrangement without saving zoom.
