@@ -79,9 +79,15 @@ running. The welcome prompt copies text only.
   Use `ichor open DIRECTORY --trust-code` only for code you trust. Read
   source status, compare changes on disk, review adoption if needed,
   build a candidate and review restarting with it. Choose a scene object
-  and review a private run. Use the arrows to advance project code and
-  see the rendered frame. A labelled transform grid is the fallback. **Refresh run** rereads the
-  owner's snapshot. Close the run to release its progress and capacity.
+  and review a private run. **Step and focus controls** advances one tick.
+  Use arrows or WASD to move, period to wait and Q to review closing.
+  The dungeon and arena use the game's HUD and camera. Turn with Z/C,
+  fire with F, interact with E, dash with X, restart with R, jump with J
+  and aim with T. Named action buttons reflect project binding overrides.
+  When available, save and rewind a named checkpoint in this private run.
+  A labelled transform grid is the fallback when no compatible rendered
+  image is available. **Refresh run** rereads the owner's snapshot. Close
+  the run to release its progress and capacity.
 - **Package project** requires a trusted project and an export grant.
   Read content, supply the scene license and attribution, then review
   staging, building and publishing content. Compare the code on disk,
