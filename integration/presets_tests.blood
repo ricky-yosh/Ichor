@@ -1,0 +1,238 @@
+namespace ichorchecks
+
+priv fn preset_app(base: str, name: str) -> App needs { std.sys.Env } {
+    let h = App.new(base)
+    h.project = "$base/$name"
+    h.env = .Some(env_with(["XDG_CONFIG_HOME=$base/config", "HOME=$base"]))
+    h
+}
+
+priv fn workspace() -> std.json.Value needs { std.test.Asserts } { json(r#"{"workspace_id":"w"}"#) }
+
+priv fn fast() -> std.json.Value needs { std.test.Asserts } {
+    json(r#"{"workspace_id":"w","expected_revision":0,"idempotency_key":"cli:1","preset":"fast_preview"}"#)
+}
+
+priv fn pref(h: App, method: str, params: std.json.Value, writer: str = "a", error: str = "")
+    -> std.json.Value needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let data = h.call("presentation.$method", params, writer, error)?
+    if error.is_empty() { return data }
+    field(data, "details")
+}
+
+priv fn workspace_scope(h: App, writer: str = "a") -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let discovery = h.call("control.discover", json(r#"{"ids":["scene.list"]}"#), writer)?
+    discovery.get("workspace_scope") ?? .Null
+}
+
+priv fn pixel(data: [u8], width: u64, x: u64, y: u64) -> u32 needs { std.test.Asserts } {
+    let at = 4 * (y * width + x)
+    assert x < width && at + 4 <= data.len
+    std.bytes.load_u32_be(data, at)
+}
+
+test "presets test_default_workspace_follows_database_across_moves_and_isolates_namesakes" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = preset_app(dir.path(), "main.json")
+        let one = h.start("one")?
+        defer std.sys.IoChild.abort(move one)
+        let other = preset_app(dir.path(), "other.json")
+        let two = other.start("two")?
+        defer std.sys.IoChild.abort(move two)
+        let scope = json(r#"{"workspace_id":"p-demo"}"#)
+        let saved = pref(h, "workspace.set", merge(fast(), scope))?
+        assert number(saved, "preference_revision") == 1
+        let untouched = pref(other, "inspect", scope)?
+        assert number(untouched, "preference_revision") == 0 && text(untouched, "requested.preset") == "balanced"
+        assert text(pref(other, "preview", scope)?, "source") == "default"
+        let key = workspace_scope(h)?
+        assert !(key.as_str() ?? "").is_empty()
+        assert key != workspace_scope(other)? && key != workspace_scope(h, "b")?
+        assert workspace_scope(h, "viewer")? == .Null && workspace_scope(h, "agent")? == .Null
+        h.stop(mut one)?
+        other.stop(mut two)?
+        let moved = preset_app(dir.path(), "moved.json")
+        std.sys.Fs.rename(h.project, moved.project)?
+        let three = moved.start("three")?
+        defer std.sys.IoChild.abort(move three)
+        assert workspace_scope(moved)? == key && equivalent(pref(moved, "inspect", scope)?, saved)
+        moved.stop(mut three)?
+    }
+}
+
+test "presets test_workspace_restart_and_one_off" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = preset_app(dir.path(), "main.json")
+        let first = h.start("first")?
+        defer std.sys.IoChild.abort(move first)
+        h.catalog(["presentation.inspect", "presentation.workspace.set", "presentation.preview",
+            "presentation.cancel", "presentation.present"], "a")?
+        let history = put(scope_params(), "after_sequence", json("0"))
+        let events = h.call("transaction.list", history, "a")?
+        let project = std.sys.Fs.read(h.project)?
+        let scope = workspace()
+        let initial = pref(h, "inspect", scope)?
+        assert field(initial, "saved") == .Null && field(initial, "active") == .Null
+        assert text(initial, "requested.preset") == "balanced"
+        assert text(initial, "source") == "default" && number(initial, "preference_revision") == 0
+        let other = pref(h, "inspect", scope, "b")?
+        assert equivalent(other, initial)
+        let _ = pref(h, "inspect", scope, "viewer", "capability.denied")?
+        let target = merge(scope, json(r#"{"preset":"final","target_id":"ichor-cpu-v1"}"#))
+        let reference = field(pref(h, "preview", target)?, "active")
+        assert text(reference, "mode") == "offscreen" && !text(reference, "recipe_digest").is_empty()
+        assert number(reference, "recipe_revision") == 1
+        assert equivalent(pref(h, "inspect", scope, "owner")?, initial)
+        let saved = pref(h, "workspace.set", fast())?
+        assert number(saved, "preference_revision") == 1 && text(saved, "source") == "workspace"
+        assert text(saved, "saved.preset") == "fast_preview"
+        let stale = put(fast(), "preset", str_value("balanced"))
+        let conflict = pref(h, "workspace.set", stale, "owner", "conflict.stale_revision")?
+        assert number(conflict, "expected") == 0 && number(conflict, "current") == 1
+        h.stop(mut first)?
+
+        let second = h.start("second")?
+        defer std.sys.IoChild.abort(move second)
+        assert equivalent(pref(h, "inspect", scope, "owner")?, saved)
+        let reopened = pref(h, "preview", scope)?
+        assert text(reopened, "source") == "workspace" && text(reopened, "requested.preset") == "fast_preview"
+        assert text(reopened, "active.aa") == "native"
+        let _ = pref(h, "workspace.set", fast(), "owner", "conflict.stale_revision")?
+        assert equivalent(pref(h, "workspace.set", fast())?, saved)
+        let once = pref(h, "preview", put(target, "include_pixels", value(true)))?
+        assert text(once, "source") == "invocation" && number(once, "preference_revision") == 1
+        assert equivalent(field(once, "saved"), field(saved, "saved"))
+        let frame = field(once, "active")
+        assert base64(frame, "rgba_base64").len() == 320 * 180 * 4
+        assert reference.get_view("rgba_base64").is_none()
+        assert equivalent(frame, put(reference, "rgba_base64", field(frame, "rgba_base64")))
+        assert equivalent(pref(h, "inspect", scope)?, saved)
+        assert equivalent(pref(h, "preview", scope)?, reopened)
+        for (source, name, v) in [("session", "shadow_px", json("512")), ("view", "aa", field(reference, "aa"))] {
+            let params = put(target, "${source}_$name", v)
+            let issue = pref(h, "preview", params, "a", "presentation.override_conflict")?
+            assert text(issue, "field") == name && text(issue, "source") == source
+            assert equivalent(pref(h, "inspect", scope)?, saved)
+        }
+        let queued = pref(h, "preview", put(target, "pending", value(true)))?
+        assert field(queued, "active") == .Null
+        let complete = put(scope, "run_id", field(queued, "pending"))
+        assert equivalent(pref(h, "cancel", complete)?, saved)
+        let _ = pref(h, "present", complete, "a", "presentation.run_missing")?
+        assert equivalent(pref(h, "inspect", scope, "b")?, other)
+        assert equivalent(h.call("transaction.list", history, "a")?, events)
+        assert project == std.sys.Fs.read(h.project)?
+        h.stop(mut second)?
+    }
+}
+
+test "presets test_invalid_prop_position_leaves_the_scene_and_frame_unchanged" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = preset_app(dir.path(), "main.json")
+        let server = h.start("limits")?
+        defer std.sys.IoChild.abort(move server)
+        let scope = put(scope_params(), "target", str_value("project"))
+        let edit = merge(scene_target(), json(r#"{"expected_revision":0,"idempotency_key":"far"}"#))
+        let create = json(r#"[{"op":"entity.create","parent":{"object_id":"root"},"temp_id":"far","name":"Far"},{"op":"component.add","object":{"temp_id":"far"},"type":"Transform","value":{"position":[1000000000,-1000000000,0]}}]"#)
+        let made = h.call("edit.apply", put(edit, "commands", create), "a")?
+        let before = h.call("session.snapshot", scope, "a")?
+        let view = merge(workspace(), json(r#"{"preset":"fast_preview","include_pixels":true}"#))
+        let frame = field(pref(h, "preview", view)?, "active")
+        let width = number(frame, "width")
+        assert pixel(base64(frame, "rgba_base64"), width, width / 2, number(frame, "height") / 2) == 0x70c4ffff
+        let rename = json(r#"{"op":"entity.rename","object":{"object_id":"root"},"name":"Unexpected"}"#)
+        let invalid = json(r#"{"op":"component.set","type":"Transform","field":"position","value":[1000000001,0,0]}"#)
+        let ref = obj([("object_id", field(made, "allocated.far"))])
+        let params = merge(edit, json(r#"{"expected_revision":1,"idempotency_key":"invalid"}"#))
+        let commands = array([rename, put(invalid, "object", ref)])
+        let error = h.call("edit.apply", put(params, "commands", commands), "a", "validation.failed")?
+        let issue = field(error, "details.diagnostics.0")
+        assert number(issue, "index") == 1 && text(issue, "code") == "type.range"
+        assert equivalent(h.call("session.snapshot", scope, "a")?, before)
+        assert equivalent(field(pref(h, "preview", view)?, "active"), frame)
+        h.stop(mut server)?
+    }
+}
+
+test "presets test_imported_texture_uses_object_and_camera_transforms" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = preset_app(dir.path(), "main.json")
+        let server = h.start("art")?
+        defer std.sys.IoChild.abort(move server)
+        let swatch = json(r#"{"asset_id":"paint","path":"paint.ppm","kind":"texture","origin":{"license":"CC0","notice":"Swatch","distribute":true}}"#)
+        let source = put(swatch, "bytes", value(bytes_of("P3 1 1 255 8 75 32")))
+        let project = project_params()
+        let _ = h.call("asset.import", put(put(project, "expected_revision", json("0")), "source", source), "a")?
+        let ticket = h.call("content.prepare", put(project, "expected_revision", json("1")))?
+        let pin = h.call("content.publish", merge(project, pick(ticket, ["attempt"])))?
+        let edit = merge(scene_target(), json(r#"{"expected_revision":0,"idempotency_key":"place","commands":[
+            {"op":"asset.reference","object":{"object_id":"root"},"type":"texture","asset_id":"paint"},
+            {"op":"component.set","object":{"object_id":"root"},"type":"Transform","field":"position","value":[2,-1,0]},
+            {"op":"component.set","object":{"object_id":"root"},"type":"Transform","field":"scale","value":[2,1,1]},
+            {"op":"component.set","object":{"object_id":"root"},"type":"Transform","field":"rotation","value":[0,0,90]}]}"#))
+        let changed = h.call("edit.apply", merge(edit, pick(pin, ["content_generation"])), "a")?
+        let _ = pref(h, "preview", merge(workspace(), json(r#"{"camera":{"zoom":0}}"#)), "a", "validation.failed")?
+        let view = merge(workspace(), json(r#"{"include_pixels":true,"pending":true,"camera":{"x":1,"zoom":16}}"#))
+        let queued = pref(h, "preview", view)?
+        assert field(queued, "active") == .Null
+        let complete = put(workspace(), "run_id", field(queued, "pending"))
+        let frame = field(pref(h, "present", complete)?, "active")
+        assert number(frame, "revision") == number(changed, "revision")
+        assert text(frame, "content_generation") == text(pin, "content_generation")
+        let data = base64(frame, "rgba_base64")
+        let width = number(frame, "width")
+        // Rotated 16 by 32 pixels, centered at (176,74) relative to the camera.
+        assert pixel(data, width, 176, 74) == 0x084b20ff && pixel(data, width, 176, 86) == 0x084b20ff
+        assert pixel(data, width, 188, 74) != 0x084b20ff && pixel(data, width, 160, 90) != 0x084b20ff
+        h.stop(mut server)?
+    }
+}
+
+test "presets test_concurrent_backends_accept_one_revision" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = preset_app(dir.path(), "main.json")
+        let one = h.start("s0")?
+        defer std.sys.IoChild.abort(move one)
+        let other = preset_app(dir.path(), "other.json")
+        let two = other.start("s1")?
+        defer std.sys.IoChild.abort(move two)
+        let method = "presentation.workspace.set"
+        let balanced = put(fast(), "preset", str_value("balanced"))
+        let end = std.perf.now_ns() + 30 * SECOND
+        let a = h.waiting(request(method, fast()))?
+        defer std.sys.IoChild.abort(move a)
+        let b = other.waiting(request(method, balanced, "a"))?
+        defer std.sys.IoChild.abort(move b)
+        assert a.try_wait()?.is_none() && b.try_wait()?.is_none()
+        a.close_stdin()
+        b.close_stdin()
+        let left = collected(mut a, end)?
+        let right = collected(mut b, end)?
+        let won = left.status is .Code { code: 0 }
+        let saved = if won {
+            let _ = other.document(right, method, 3, "conflict.stale_revision")
+            field(h.document(left, method), "result")
+        } else {
+            let _ = h.document(left, method, 3, "conflict.stale_revision")
+            field(other.document(right, method), "result")
+        }
+        assert number(saved, "preference_revision") == 1
+        let retry = if won { h.call(method, fast())? } else { other.call(method, balanced, "a")? }
+        assert equivalent(saved, retry)
+        assert equivalent(pref(h, "inspect", workspace())?, saved)
+        assert equivalent(pref(other, "inspect", workspace())?, saved)
+        h.stop(mut one)?
+        other.stop(mut two)?
+    }
+}
