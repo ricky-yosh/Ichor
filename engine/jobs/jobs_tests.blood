@@ -283,6 +283,87 @@ test "same login, separate logical clients and rotated grants cannot share a rec
     assert reopened.jobs.len() == 4
 }
 
+test "profile scope isolates stale receipts, mutation keys, manifests and job changes" {
+    let a = ichor.rpc.Access { writer: "owner", profile: "personal", build: true, edit: true, cursor_key: "key-A" }
+    let b = a.clone()
+    b.profile = "personal-b"
+    b.cursor_key = "key-B"
+    let state = State.new()
+    let request = sample()
+    request.current_only = true
+    let first = submit(mut state, a, request)
+    assert pending(state, b).is_empty()
+    assert start(mut state, a, first.job_id).code.is_empty()
+    let done = publish(mut state, a, first.job_id, "text/plain", "abc").data
+    assert call(mut state, a, "job.cancel", CANCEL).data == done
+    let saved = std.json.decode<State>(std.json.encode(state))?
+    sync(mut saved, "p-demo", 1, "cg-2")
+    let before = saved.clone()
+    assert field(submit(mut saved, a, request).reply.data, "freshness") == "stale"
+    assert submit(mut saved, b, request).reply.code == "stale_preview"
+    assert by_key(saved, b, request.idempotency_key).is_none()
+    assert input(saved, b, first.job_id).is_none()
+    assert inspect(saved, b, first.job_id).is_none()
+    assert call(mut saved, b, "job.cancel", CANCEL).code == "capability.denied"
+    let retire = r#"{"job_id":"job-1","kind":"artifact","idempotency_key":"evict"}"#
+    assert call(mut saved, b, "job.expire", retire).code == "capability.denied"
+    assert retrieve(mut saved, b, "art-job-1", ABC).code == "capability.denied"
+    assert retrieve(mut saved, b, field(done, "manifest_ref"), field(done, "manifest_hash")).code == "capability.denied"
+    assert before == saved
+    let monitor = Monitor.new(b)
+    observe(mut monitor, saved)
+    let baseline = read_changes(monitor, saved, b, "").data
+    assert baseline.get("entries")?.len() == 0
+    request.revision = 1
+    request.content_generation = "cg-2"
+    let second = submit(mut saved, b, request)
+    assert second.created && second.job_id != first.job_id
+    assert call(mut saved, b, "job.cancel", CANCEL.replace("job-1", second.job_id)).code.is_empty()
+    observe(mut monitor, saved)
+    let delta = read_changes(monitor, saved, b, field(baseline, "cursor")).data
+    assert delta.get("entries")?.len() == 1
+    assert field(delta.get("entries")?.at(0)?.get("job")?, "job_id") == second.job_id
+    assert retrieve(mut saved, a, "art-job-1", ABC).code.is_empty()
+}
+
+test "profile scope distinguishes an explicit empty profile from an unowned legacy draft" {
+    let a = ichor.rpc.Access { writer: "owner", profile: "", build: true, edit: true, cursor_key: "session-key" }
+    let personal = a.clone()
+    personal.profile = "personal"
+    let state = State.new()
+    let draft = sample()
+    draft.operation = "audio.draft.audition"
+    draft.idempotency_key = "private"
+    let id = submit(mut state, a, draft).job_id
+    let ordinary = submit(mut state, a, sample()).job_id
+    let text = std.json.encode(state)
+    let scoped = std.json.decode<State>(text)?
+    assert input(scoped, a, id).is_some() && input(scoped, personal, id).is_none()
+    let reduced = a.clone()
+    reduced.edit = false
+    assert input(scoped, reduced, id).is_none()
+    assert submit(mut scoped, reduced, draft).reply.code == "capability.denied"
+    let reuse = sample()
+    reuse.idempotency_key = "private"
+    assert submit(mut scoped, reduced, reuse).reply.code == "outcome.unknown"
+    assert submit(mut scoped, personal, reuse).created
+    let legacy = std.json.decode<State>(text.replace(",\"profile\":\"\"", ""))?
+    assert legacy.jobs[0].profile.is_none()
+    assert input(legacy, personal, ordinary).is_some() && input(legacy, a, ordinary).is_none()
+    let conflict = CANCEL.replace("job-1", ordinary).replace("cancel", "private")
+    assert call(mut legacy, personal, "job.cancel", conflict).code == "outcome.unknown"
+    for actor in [a.clone(), personal.clone()] {
+        assert input(legacy, actor, id).is_none()
+        assert by_key(legacy, actor, "private").is_none()
+        assert submit(mut legacy, actor, draft).reply.code == "outcome.unknown"
+        assert !pending(legacy, actor).contains(id)
+        let monitor = Monitor.new(actor)
+        observe(mut monitor, legacy)
+        assert !read_changes(monitor, legacy, actor, "").data.encode().contains(id)
+    }
+    assert legacy.jobs.len() == 2
+}
+
 priv fn part(mut state: State, hash: str, offset: u64, length: u64) -> ichor.rpc.Reply {
     let params = ArtifactParams {
         artifact_id: "art-job-1", expected_hash: hash.clone(),
