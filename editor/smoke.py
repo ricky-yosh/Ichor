@@ -47,6 +47,20 @@ def queue_capture(call, key):
     return queued["job_id"]
 
 
+def run_editor(env):
+    result = subprocess.run(
+        ["blood", "test", "editor/host_tests.blood", "--engine", "native", "--show-output"],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=900,
+    )
+    print(result.stdout, end="")
+    result.check_returncode()
+    case = env["ICHOR_EDITOR_CASE"]
+    marker = "editor native" if case == "editor" else case
+    if f"Ichor {marker} offscreen and IPC passed" not in result.stdout:
+        raise RuntimeError("Missing native-host evidence")
+    return result
+
+
 def smoke(server, cli, screenshot, scenario, template):
     with tempfile.TemporaryDirectory(prefix="ichor-ui-", dir="/tmp") as work:
         root = Path(work).resolve()
@@ -90,15 +104,33 @@ def smoke(server, cli, screenshot, scenario, template):
             if scenario != "project":
                 start()
             scope = {"project_id": project_id, "scene_id": "scene-main"}
+            env = dict(os.environ, ICHOR_EDITOR_SMOKE=work, BLOOD_NO_VERDICT_CACHE="1",
+                       ICHOR_EDITOR_CASE=scenario, ICHOR_EDITOR_PROJECT=project_id)
             if scenario == "graphics":
                 workspace = {"workspace_id": project_id}
-                saved = call("owner", "presentation.workspace.set", dict(
-                    workspace, expected_revision=0, idempotency_key="fast", preset="fast_preview"))
+                final = dict(workspace, preset="final", target_id="ichor-cpu-v1")
+                initial = call("owner", "presentation.inspect", workspace)
+                recipe = call("owner", "presentation.preview", final)["active"]
+                if not recipe["recipe_digest"] or recipe["recipe_revision"] != 1:
+                    raise RuntimeError("Missing reference shipping recipe")
+                run_editor(dict(env, ICHOR_EDITOR_CASE="graphics-save"))
+                saved = call("owner", "presentation.inspect", workspace)
+                if (saved["source"] != "workspace" or saved["preference_revision"] != 1
+                        or saved["saved"]["preset"] != "fast_preview"
+                        or saved["requested"]["preset"] != "fast_preview"):
+                    raise RuntimeError("CLI did not see the reviewed editor choice")
                 call("owner", "server.stop", {})
                 if process.wait(timeout=10):
                     raise RuntimeError("Session shutdown failed")
                 process.stdout.close()
                 start()
+                if call("owner", "presentation.inspect", workspace) != saved:
+                    raise RuntimeError("Workspace preference did not survive restart")
+                trial = call("owner", "presentation.preview", final)
+                if trial["source"] != "invocation" or trial["active"] != recipe:
+                    raise RuntimeError("One-off CLI Final did not match the original shipping recipe")
+                if call("owner", "presentation.inspect", workspace) != saved:
+                    raise RuntimeError("One-off CLI Final overwrote the saved preference")
             if scenario == "editor":
                 call("b", "edit.apply", {
                     **scope, "target": "project", "expected_revision": 0,
@@ -106,12 +138,9 @@ def smoke(server, cli, screenshot, scenario, template):
                     "commands": [{"op": "component.set", "object": {"object_id": "root"},
                                   "type": "Transform", "field": "position", "value": [2, 0, 0]}],
                 })
-            env = dict(os.environ, ICHOR_EDITOR_SMOKE=work, BLOOD_NO_VERDICT_CACHE="1")
             if scenario == "project":
                 env.update(HOME=isolated["HOME"], XDG_CONFIG_HOME=isolated["XDG_CONFIG_HOME"],
                            ICHOR_EDITOR_CLI=str(cli.resolve()), ICHOR_EDITOR_TEMPLATE=template)
-            env["ICHOR_EDITOR_CASE"] = scenario
-            env["ICHOR_EDITOR_PROJECT"] = project_id
             if scenario == "monitor":
                 job = audition(call)
                 env["ICHOR_EDITOR_JOB"] = job["job_id"]
@@ -119,18 +148,13 @@ def smoke(server, cli, screenshot, scenario, template):
             if scenario == "capture":
                 env["ICHOR_EDITOR_CANCEL"] = queue_capture(call, "early")
                 env["ICHOR_EDITOR_JOB"] = queue_capture(call, "capture")
-            result = subprocess.run(
-                ["blood", "test", "editor/host_tests.blood", "--engine", "native", "--show-output"],
-                env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                timeout=900,
-            )
-            print(result.stdout, end="")
-            result.check_returncode()
-            marker = "editor native" if scenario == "editor" else scenario
-            if f"Ichor {marker} offscreen and IPC passed" not in result.stdout:
-                raise RuntimeError("Missing native-host evidence")
-            if scenario == "graphics" and call("owner", "presentation.inspect", workspace) != saved:
-                raise RuntimeError("The editor changed the workspace during a temporary preview")
+            result = run_editor(env)
+            if scenario == "graphics":
+                if call("owner", "presentation.preview", final)["active"] != recipe:
+                    raise RuntimeError("The editor changed the shipping recipe")
+                if (call("owner", "presentation.inspect", workspace) != saved
+                        or call("b", "presentation.inspect", workspace) != initial):
+                    raise RuntimeError("A preview changed the workspace or another profile")
             if scenario == "project":
                 # The owner just ended the service using the editor. Verify
                 # the package and saved run through a fresh trusted session.

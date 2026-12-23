@@ -300,9 +300,16 @@ mutation that writes the layout on the first toggle must fail with the
 one-step edge `First`. Reproduce both verdicts with
 `BLOOD_NO_VERDICT_CACHE=1 blood test editor/zoom_tests.blood --engine native`.
 
-The separate smoke driver requires a macOS Metal device. It starts a fresh
-temporary server, runs a CLI edit from writer b to X = 2, connects the
-native editor as writer a, presents two offscreen windows, verifies image
+The `--graphics` smoke test uses the native worker and CPU renderer without
+opening a window. It saves Fast Preview through editor review, restarts the
+service, compares a one-off CLI Final with its original shipping recipe,
+then checks pixels and settings in a fresh editor before and after a Final
+trial. The saved choice, second profile and project revision must be intact.
+
+The cases exercising the native window host require a macOS Metal device.
+The default starts a temporary server, runs a CLI edit from writer b to
+X = 2, connects the native editor as writer a, presents two offscreen
+windows, verifies image
 recovery and stale camera rejection, then submits X = 8. The CLI checks
 the final revision and value. Only the requested screenshot survives the
 fixture. This check does not exercise a physical display, monitor changes,
