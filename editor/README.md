@@ -15,8 +15,10 @@ build/ichor-editor --endpoint "$session/a.grant" --project p-demo --scene scene-
 ```
 
 Start the editor without arguments to choose **Create from template** or
-**Open project**. Enter the absolute path of a folder. Review it before
-starting. Choose **Starter** for basic movement, **Empty 2D** or **Empty
+**Open project**. For a new project, use **Choose parent folder…** and edit
+the suggested `My Project` folder name. To open an existing project, use
+**Choose project folder…**. You can also type the full path. Review the path
+before starting. Choose **Starter** for basic movement, **Empty 2D** or **Empty
 3D** for a player in a new scene, **2D dungeon** for a roguelike or
 **3D arena** for a shooter. The editor invokes its sibling `ichor` launcher with the same
 `new` or `open` operation as the CLI. A new starter allows builds. Opening
