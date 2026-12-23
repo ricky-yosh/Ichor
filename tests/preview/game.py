@@ -37,11 +37,18 @@ class GamePreview(unittest.TestCase):
         opened = call("preview.start_game", start)
         self.assertEqual((opened["mode"], opened["template"], opened["game_build"]),
                          ("game", "2d", built["build_digest"]))
+        self.assertNotIn("execution", opened)
         self.assertEqual(call("preview.start_game", start), opened)
         trial = dict(trial_id=opened["trial_id"])
         call("preview.get", trial, writer="a", error="preview.missing")
         step = dict(trial, input="interact", tick=0)
         acted = call("preview.step", step)
+        self.assertEqual(acted["execution"], {
+            "plugin": "ichor.template.2d", "calls": 2,
+            "lifecycle": ["Discover", "Load", "Register", "Validate", "Activate", "Run",
+                          "Quiesce", "SafePoint", "Remove", "Deactivate", "Unload"],
+        })
+        call("preview.get", trial, writer="a", error="preview.missing")
         self.assertEqual(acted["base"]["event"], "")
         self.assertEqual(acted["candidate"]["event"], "interact")
         self.assertIn("Interacted with lamp", acted["candidate"]["game"]["hud"])
