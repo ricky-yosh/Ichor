@@ -42,11 +42,13 @@ class GameCode(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         self.source = self.root / "local game"
 
-    def start(self, name, trusted=True):
+    def start(self, name, trusted=True, exports=None):
         self.session = self.root / name
         args = [BUILD / "ichord", "--session", self.session, "--project", self.root / "project.db"]
         if trusted:
             args.extend(["--trusted-source", self.source])
+        if exports is not None:
+            args.extend(["--export-root", exports])
         self.server = subprocess.Popen(args, cwd=self.root, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(self.reap, self.server)
@@ -131,6 +133,23 @@ class GameCode(unittest.TestCase):
         result = self.cli("source.inspect", PROJECT)
         self.assertEqual(result, self.rpc("source.inspect", PROJECT))
         return result
+
+    def test_export_requires_original_source_directory(self):
+        exports = self.root / "packages"
+        exports.mkdir()
+        self.start("delivery", exports=exports)
+        self.cli("project.create", CREATE)
+        self.source.rename(self.root / "original")
+        self.source.mkdir()
+        self.cli("code.status", PROJECT, error="source.untrusted")
+        self.cli("export.prepare", dict(
+            PROJECT, revision=0, content_generation="cg-1", project_snapshot="0" * 64,
+            build_digest="0" * 64, roots=["scene-main"], current_only=True,
+            idempotency_key="wrong-source",
+        ), error="source.untrusted")
+        self.assertFalse(list(exports.iterdir()))
+        self.assertFalse(list(self.source.iterdir()))
+        self.stop()
 
     def reconcile(self, key):
         disk = self.inspect()
