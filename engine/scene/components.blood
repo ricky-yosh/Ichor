@@ -1,0 +1,165 @@
+namespace ichor.scene;
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ComponentInput {
+    priv fields: Vec<ichor.ecs.Field>,
+    priv values: std.json.Value,
+}
+
+priv const MAX_COMPONENTS: u64 = 16;
+priv const COMPONENT_BYTES: u64 = 262144;
+
+priv fn component_index(object: Object, kind: str) -> Option<u64> {
+    for i in 0..object.components.len() {
+        if object.components[i].kind == kind { return .Some(i) }
+    }
+    .None
+}
+
+priv fn property_index(item: ichor.ecs.Authored, name: str) -> Option<u64> {
+    for i in 0..item.fields.len() {
+        if item.fields[i].id == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn stamp_component(mut item: ichor.ecs.Authored, revision: u64) {
+    item.revisions.clear()
+    for _ in item.fields { item.revisions.push(revision) }
+}
+
+priv fn insert_component(mut object: Object, move item: ichor.ecs.Authored, revision: u64) {
+    stamp_component(mut item, revision)
+    object.components.push(item)
+    object.components.sort_by_key(|c: ichor.ecs.Authored| -> str { c.kind.clone() })
+}
+
+/// Validate the complete scene at edit, inverse, load and game-start boundaries.
+/// The byte budget includes the descriptor, canonical values and field revisions.
+pub fn validate_components(scene: Scene) -> str {
+    let schemas: Map<str, Vec<ichor.ecs.Field>> = []
+    let bytes: u64 = 0
+    for object in scene.objects {
+        if object.components.is_empty() { continue }
+        if object.components.len() > MAX_COMPONENTS { return "component.limit" }
+        if object.position.len() != 3 { return "component.transform" }
+        for n in object.position {
+            if !n.is_finite() { return "component.transform" }
+        }
+        bytes += std.json.encode(object.components).len()
+        if bytes > COMPONENT_BYTES { return "component.limit" }
+        let seen = Set.new<str>()
+        for item in object.components {
+            if !seen.insert(item.kind.clone()) { return "component.exists" }
+            if item.revisions.len() != item.fields.len() { return "component.revisions" }
+            for revision in item.revisions {
+                if revision > object.revision { return "component.revisions" }
+            }
+            let _ = ichor.ecs.authored_component(item) catch { error => return error.code.clone() }
+            if schemas.get_view(item.kind) is .Some(fields) {
+                if fields != item.fields { return "component.schema_conflict" }
+            } else { schemas.insert(item.kind.clone(), item.fields.clone()) }
+        }
+    }
+    ""
+}
+
+priv fn normalize_component(mut item: ichor.ecs.Authored, index: u64) fails { Diagnostic } {
+    let parsed = ichor.ecs.authored_component(item) catch {
+        error => fail diagnostic(index, "value", error.code),
+    }
+    item.values = ichor.ecs.component_values(parsed)
+}
+
+priv fn component_paths(item: ichor.ecs.Authored) -> Vec<str> {
+    let paths: Vec<str> = []
+    for field in item.fields { paths.push("${item.kind}.${field.id}") }
+    paths
+}
+
+priv fn edit_component(mut object: Object, mut c: Command, kind: str, index: u64,
+    revision: u64) -> Vec<str> fails { Diagnostic } {
+    let at = component_index(object, kind)
+    let raw = (c.value ?? .Null).clone()
+    if c.op == "component.add" {
+        if at.is_some() { fail diagnostic(index, "type", "component.exists") }
+        if object.components.len() >= MAX_COMPONENTS { fail diagnostic(index, "type", "component.limit") }
+        let .Ok(input) = try std.json.decode<ComponentInput>(raw.encode()) else {
+            fail diagnostic(index, "value", "type.invalid")
+        }
+        // Enum decoding also accepts aliases such as {"Flag":{}}. The
+        // published command contract has exactly one spelling per constraint.
+        if canonical(raw.get("fields") ?? .Null) != canonical(json(input.fields)) {
+            fail diagnostic(index, "value", "type.invalid")
+        }
+        let item = ichor.ecs.Authored { kind: kind.clone(), fields: input.fields, values: input.values }
+        normalize_component(mut item, index)?
+        c.value = .Some(json(ComponentInput { fields: item.fields.clone(), values: item.values.clone() }))
+        let paths = component_paths(item)
+        insert_component(mut object, item, revision)
+        return paths
+    }
+    let .Some(i) = at else { fail diagnostic(index, "type", "component.missing") }
+    if c.op == "component.remove" {
+        let item = object.components.remove(i) catch { NotFound {} => fail diagnostic(index, "type", "component.missing") }
+        return component_paths(item)
+    }
+    let field = (c.field ?? "").clone()
+    let item = object.components[i].clone()
+    let .Some(j) = property_index(item, field) else { fail diagnostic(index, "field", "field.unknown") }
+    if item.revisions.len() != item.fields.len() { fail diagnostic(index, "value", "component.revisions") }
+    let values = std.json.object()
+    for entry in item.fields {
+        if entry.id == field { values.push(entry.id, raw) }
+        else { values.push(entry.id, item.values.get(entry.id) ?? .Null) }
+    }
+    item.values = values.finish()
+    normalize_component(mut item, index)?
+    item.revisions[j] = revision
+    c.value = .Some(item.values.get(field) ?? .Null)
+    object.components[i] = item
+    ["${kind}.${field}"]
+}
+
+priv fn has_component(objects: Vec<Object>, owner: str, kind: str) -> bool {
+    for object in objects {
+        if object.object_id == owner { return component_index(object, kind).is_some() }
+    }
+    false
+}
+
+// A set can commute with writes to other fields. A change of presence or
+// descriptor requires an exact component match, ignoring revision stamps.
+priv fn restore_component(mut current: Object, expected: Object, target: Object, kind: str,
+    fields: Vec<str>, revision: u64) -> bool {
+    let before = component_index(expected, kind)
+    let after = component_index(target, kind)
+    let at = component_index(current, kind)
+    if before.is_some() != at.is_some() { return false }
+    if before is .Some(i) && at is .Some(j) {
+        let source = expected.components[i]
+        let item = current.components[j].clone()
+        if item.fields != source.fields || item.revisions.len() != item.fields.len() { return false }
+        if after is .Some(k) && target.components[k].fields == source.fields {
+            let values = std.json.object()
+            for n in 0..item.fields.len() {
+                let name = item.fields[n].id.clone()
+                let value = item.values.get(name) ?? return false
+                if fields.contains("${kind}.${name}") {
+                    if value != (source.values.get(name) ?? return false) { return false }
+                    value = target.components[k].values.get(name) ?? return false
+                    item.revisions[n] = revision
+                }
+                values.push(name, value)
+            }
+            item.values = values.finish()
+            current.components[j] = item
+            return true
+        }
+        if item.values != source.values { return false }
+        let _ = current.components.remove(j) catch { NotFound {} => return false }
+    }
+    if after is .Some(k) { insert_component(mut current, target.components[k].clone(), revision) }
+    true
+}
