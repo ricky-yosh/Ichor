@@ -39,6 +39,12 @@ For a looping clip the end tick samples the first pose and reports markers
 on the last tick. Markers and root motion describe the selected fixed tick
 regardless of presentation alpha.
 
+## React to game events
+
+[Open an animated gate](../../docs/examples/animation.md) from a v2 game
+system. The example uses [gate.json](gate.json) for per-actor playback
+and crossfades in both live runs and packaged games.
+
 ## Drive a simulation
 
 Use `ichor.animation.bind(content, generation, asset_id)?` for each runtime
