@@ -1,10 +1,153 @@
-# Reproduce Blood CI
+# Ichor builds and releases
 
-Use a fresh Ichor checkout with no `build/` directory. Install Python 3,
-Git, curl, tar and the [native prerequisites](../../docs/research/blood-setup.md).
-The [workflow](../../.github/workflows/blood.yml) selects
-[Ubuntu x86-64 and macOS arm64](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
-The installer refuses other hosts.
+## Download a verified build
+
+1. Open [Ichor Blood](https://github.com/ricky-yosh/Ichor/actions/workflows/blood.yml).
+   Choose a successful **main** push or a trusted manual **full** or **package** run.
+   Confirm the commit SHA. PR checks do not produce applications.
+2. Sign in and download **verified-Ichor-…** for your machine under **Artifacts**.
+   Extract GitHub's outer ZIP into an empty folder. Keep the inner archives intact.
+   Alternatively, use `gh run download RUN_ID -R ricky-yosh/Ichor -p 'verified-Ichor-*' -D builds`
+   and enter the folder for one target. Development downloads expire after 14 days.
+3. Read the JSON manifest. Check `commit`, `suite`, `target`, `signing`, `status: verified`
+   and the smoke results, including any window checks marked `not run`.
+   Compare the package digests with the trusted run summary, then check **all** archives
+   using the commands below. Stop on any mismatch. A matching local checksum alone
+   cannot establish who published an archive.
+
+| Runner and target | Archives inside one verified download |
+| --- | --- |
+| macOS 15, Apple silicon (`macos-arm64`) | `Ichor-<suffix>.zip` (editor with CLI, service and speech helper), `Ichor-Player-<suffix>.zip`, `Ichor-CLI-<suffix>.tar.gz` |
+| Ubuntu 24.04 (`linux-x86_64`) | `Ichor-CLI-<suffix>.tar.gz` for headless authoring, service, installer and terminal play. [Desktop blocked](#linux-desktop-blocker). |
+
+The suffix is the application version, target and first eight commit digits,
+for example `0.1.0-macos-arm64-5bdda35d`.
+Both targets use system libraries listed in the manifest. Other hosts are unqualified.
+Do not install `candidate-*` (unverified transfer, one day) or `blood-*` (diagnostics).
+
+### macOS
+
+From the folder containing one Mac build, check the archives first.
+
+```sh
+shasum -a 256 -c Ichor-*.sha256
+```
+
+```sh
+ditto -x -k Ichor-[0-9]*.zip .
+ditto -x -k Ichor-Player-*.zip .
+tar -xzf Ichor-CLI-*.tar.gz
+open Ichor.app
+open "Ichor Player.app"
+```
+
+You can also move both apps into Applications. Use a Metal-capable Mac and follow
+[Work from Finder](../../docs/getting-started.md#work-from-finder).
+Development apps are **ad-hoc signed**. Gatekeeper may block downloads without
+Apple notarization. Follow [Apple’s safety guidance](https://support.apple.com/en-us/102445)
+for a known, verified source. Keep system protections enabled. Prefer a notarized release
+for ordinary distribution.
+
+### Linux
+
+From the folder containing one Linux build, run `sha256sum -c Ichor-*.sha256`.
+After it succeeds, run `tar -xzf Ichor-CLI-*.tar.gz`. Keep all three binaries together.
+
+### CLI on either host
+
+```sh
+cd Ichor-CLI
+game="$(mktemp -d)/Lantern"
+./ichor new "$game" --headless
+./ichor status "$game"
+./ichor close "$game"
+```
+
+Ichor itself is already compiled. Building a game's Blood source still needs
+[Blood 0.0.19 and native tools](../../docs/research/blood-setup.md).
+Finder can locate the standard `~/.blood/bin/blood` install. For Linux use Clang and LLD.
+Follow [the starter](../../docs/getting-started.md#start-a-project) with `./ichor`
+in place of `build/ichor`. Only grant code execution to trusted projects.
+[Installed game playback](../../docs/getting-started.md#package-and-install-locally)
+uses `ichor-install play` or the Mac player and needs no compiler.
+
+## When checks run
+
+The [workflow](../../.github/workflows/blood.yml) runs on native Ubuntu and macOS.
+It cancels superseded PR runs. Choose **Run workflow** or use the GitHub CLI.
+
+```sh
+gh workflow run blood.yml --ref main -f mode=focused -f platform=both
+gh workflow run blood.yml --ref main -f mode=full -f platform=both
+gh workflow run blood.yml --ref main -f mode=package -f platform=macos
+```
+
+Use `both`, `linux` or `macos` for each mode. Manual runs never publish releases.
+`mode=full` replaces the former `full` checkbox in manual dispatch requests.
+
+| Event or mode | Automated checks |
+| --- | --- |
+| PR, push to `dev`, `focused` | Dependency integrity, SDK and template freshness, workspace check and lint, native regressions for transactions, input privacy, bsqlite, catalog, seeded histories and scene model. Build regular CLI and service in dev mode. Exercise IPC grants, Debug rejection, launcher and reopen. |
+| Push to `main`, release tag, `full` | [Compiler probes B-01 through B-08](../qualification/), generators, check and lint, all headless native suites plus Mac memory UI tests, optimized production and separate dev tools, real integrations, export, storage restart, [two-client pilot and replay](../../verification/), packaging and download verification. |
+| `package` | Validate the lock and build, scan, package and verify the release configuration. Omits the compiler probes, workspace test suite and pilot. The manifest records this narrower scope. |
+
+All three modes run `plan` (version, whitespace, contract definitions, matrix, queue and
+progress tests) and `policy` (actionlint, CI and compiler harness tests, advisory checks).
+Blood 0.0.19 has no formatter. Keep the existing `check (ubuntu-24.04)` and
+`check (macos-15)` contexts. If a ruleset requires the retired `contract-projection`,
+replace it with `plan` for consistency checks. Add `policy` to require the advisory gate.
+The workflow does not change repository settings.
+
+### What verified means
+
+- Build the production binaries once per target. Scan the file set and development markers
+  with positive controls. Full CI reuses the scanned server for the pilot, checks source
+  and binary hashes, and builds the planted fault separately. The Mac development
+  tests use `BLOOD_JOBS=1` to isolate LLDB launches. The combined batches must match
+  the original test list exactly. No cached test verdicts.
+- Stage only the permitted binaries, app metadata, resources, signatures and notices.
+  Check private paths and development markers. Sign before archiving. Upload the candidate
+  with its manifest and SHA-256 file.
+- A separate native `verify` job downloads that candidate. It checks the Actions digest,
+  commit, compiler, lock and package hashes. It checks every extracted path, mode,
+  architecture, library and Mac signature in a fresh directory. No Ichor rebuild.
+- Outside the checkout, use a temporary home to start the real service, inspect JSON-RPC,
+  close and reopen, build and play the 2D roguelike, 3D shooter and starter, then package,
+  verify, install, play and resume a save with the original project and export moved away.
+  The Mac checks include the bundled service and CLI, both app entry points and speech
+  helper argument handling. An active console and Metal enable window observation by PID.
+- Recheck hashes after smoke and upload the **unchanged** archives with the verified
+  receipt and checksums. Inspect the JSON for what actually ran. A verified download
+  does not grant a shipping profile or qualify a game for distribution.
+
+Full Mac runs also check the [CPU-only fixture](../platform/README.md#scope)
+and its negative controls in temporary storage. No performance thresholds or hardware
+claims follow from those samples. The [offscreen scenarios](../../editor/README.md)
+run when Metal is available.
+Missing Metal or interactive display access does not count as a graphical pass.
+If a hosted job is cancelled before it starts, check its annotations and rerun that job.
+Repeat the whole run if its one-day candidate has expired. Check warnings and the
+separate `blood-*/evidence.tar` for skipped integrations, commands,
+native results, failures and replay traces. Keep diagnostics separate from releases.
+Replay scripts use original absolute paths. Reproduce locally for live working copies.
+[Manual QA](../platform/README.md#manual-beta-checks) still covers visible UI and input,
+real audio and microphone permission, device combinations, power loss, performance and
+installation on a clean machine with the platform's security checks enabled.
+
+## Reproduce locally
+
+For ordinary builds use [Getting started](../../docs/getting-started.md#build).
+Run `blood pkg fetch`, then `sh tools/build.sh release` for the optimized CLI tools,
+`sh tools/build.sh desktop` for both Mac bundles too, or `sh tools/build.sh dev`
+for release tools plus the separate Debug pair. Keep incremental stores for editing.
+
+For CI parity, start in a fresh checkout with no `build/`. Use Python 3.10+, Git, curl,
+tar and the [native prerequisites](../../docs/research/blood-setup.md). Full runs
+require [LLDB to launch a child](../../tests/source_debug/README.md). Ubuntu uses
+Clang and LLD 18, LLDB with its Python bindings and
+[the Ubuntu runtime security baseline](../../.github/actions/blood/action.yml).
+On macOS use Xcode Command Line Tools. The [installer](install.sh) creates a private
+compiler. For saved inputs use `sh tools/ci/install.sh NEW_DIR BLOOD_GIT_DIR ARCHIVE`.
 
 ```sh
 set -eu
@@ -15,73 +158,109 @@ export BLOOD_PKG_OFFICIAL_REPO="$work/blood/source"
 export BLOOD_PKG_CACHE="$work/blood/pkgs"
 git ls-files --error-unmatch package.lock
 git diff --exit-code HEAD -- package.lock
-python3 -B tools/qualification/test_run.py
-python3 -B tools/ci/test_ci.py
-python3 tools/ci/check.py --out "$work/workspace"
+export GITHUB_SHA=$(git rev-parse HEAD)
+export SUITE=full
+export ICHOR_REQUIRE_SOURCE_DEBUG=1
+python3 -B tools/qualification/run.py --out "$work/probes" --blood-src "$BLOOD_PKG_OFFICIAL_REPO"
+python3 -B tools/ci/check.py --full --out "$work/workspace"
 git diff --exit-code HEAD -- package.lock
 ```
 
-For local inputs use `sh tools/ci/install.sh NEW_DIR BLOOD_GIT_DIR ARCHIVE`.
-Both modes check the tagged commit before running the upstream installer.
-It checks the host-specific SHA-256 and archive members before extraction.
-The private install leaves the developer's default compiler alone.
-
-## Default checks
-
-Pushes and pull requests run focused native checks of scene transactions,
-wire format, player privacy, bsqlite storage integrity and development
-catalog visibility. CLI smoke tests use development builds of the ordinary
-server and client to check delegation boundaries and rejection of raw
-debug requests without changing the scene. The launcher
-check creates, edits, closes and reopens a temporary project. It verifies
-session identity and compares discovery with actual playback. The benchmark
-collector and device tests are excluded from hosted CI.
-
-The workspace check resolves the package manifests against the local pinned
-source in a new directory. It compares the full lock byte for byte, checks
-source revisions, content hashes and the test-only verification dependency,
-then fetches offline. Both hosts check and lint all workspace members.
-The SDK check compares the editable game's generated declarations with
-`engine/gamecode/contract.blood`. If you change that contract, regenerate
-with `python3 tests/gamecode/sync_sdk.py --write` and review compatibility
-with existing source snapshots and releases.
-
-The private trial runs the game's template systems inside the host.
-After editing those templates or the SDK helpers, regenerate their pure
-implementations with `python3 tests/gamecode/sync_templates.py --write`.
-CI compares both sets of generated sources byte for byte.
-
-The opt-in full checks also run source import, editable game journeys,
-private recordings and Point & Tell on verified events. These exercise
-the actual compiler, executable, CLI and service. Offscreen Rune scenarios
-run separately from physical device QA.
-
-## Manual qualification
-
-Only manual workflow dispatch with the **full** input selected enables the
-long suite. For the equivalent local run, use a fresh checkout, follow the
-setup above and replace the default check command with these two commands.
+For a focused run, omit the probe command and `--full`, and stop here.
+For package-only checks, set `SUITE=package`, omit the probe command and
+replace `--full` with `--package`. To exercise development packaging from either
+release build, leave release tag and signing credentials unset.
 
 ```sh
-python3 tools/qualification/run.py --out "$work/probes" --blood-src "$BLOOD_PKG_OFFICIAL_REPO"
-python3 tools/ci/check.py --full --out "$work/workspace"
+if [ "$(uname -s)" = Darwin ]; then
+    sh tools/desktop/macos.sh
+    python3 -B tests/speech/package.py
+else
+    python3 -B tools/ci/advisories.py --native build
+fi
+python3 -B tools/ci/distribute.py build "$work/candidate" --scan "$work/workspace/release.json"
+python3 -B tools/ci/distribute.py verify "$work/candidate"
 ```
 
-* The [compiler probes](../qualification/) record B-01 through B-08 separately.
-* Both hosts run the native headless tests. macOS also runs the memory UI
-  tests and builds the release editor. The [Metal smoke test](../../editor/README.md)
-  requires separate access to a device. Discovery and execution must match,
-  with zero failures, skips, cached verdicts, refusals or omissions.
-* The runner builds release and development tools, records release hashes
-  and checks for development markers with positive controls in the debug tools.
-  It runs every `tests/*/check.py` and the storage restart test. The export
-  test checks the complete delivered file set, hashes, launch and rollback.
-* The [scene pilot](../../verification/) builds the real service and a
-  mutated service separately. The gate checks native verdicts for the
-  ordinary cases and both replay witnesses. Keep the evidence, binaries and
-  test records together. Replay scripts name the original absolute paths.
+See [record checks](../../AGENTS.md#records-and-generated-files) for local documentation
+and generator commands. Use `python3 -B -m unittest discover -s tools/ci -p 'test_*.py'`
+with PyYAML, `python3 -B tools/qualification/test_run.py` and
+`python3 -B -m unittest discover -s PROGRESS/tools -p 'test_*.py'` for the harnesses.
 
-The workflow bundles the available output even on failure.
-[Tar preserves executable modes](https://github.com/actions/upload-artifact#permission-loss)
-and includes hidden replay traces. Full runs include development binaries and
-mutants for diagnosis. Never distribute this bundle as a product.
+## Integrity and advisory coverage
+
+- [Pinned inputs](../qualification/manifest.json) cover Blood 0.0.19, its source
+  commit and host archive SHA-256. The installer checks the Git objects, commit,
+  upstream archive verification and receipt on cache hits too. Resolve manifests
+  without the lock, compare canonical bytes, verify versions, sources, BLAKE3
+  hashes and test-only `pkg/verify`, then fetch offline.
+- The [cache](../../.github/actions/blood/action.yml) holds just the archive and
+  source bundle. Its key includes OS, CPU, toolchain, lock, pins and setup scripts.
+  PRs cannot save it. Never share compiled stores, credentials or test verdicts.
+- [Advisory scans](advisories.py) resolve immutable Actions pins to release tags and
+  check GitHub's reviewed and malware feeds. OSV checks the Blood source commit
+  and, for Linux packages, the exact Ubuntu source package versions behind libraries
+  reported by the ELF loader. High or critical findings, malware, any Blood commit
+  match or a failed query block the run. Inspect other reported findings too.
+- The hosted Linux image must have at least `libc6` `2.39-0ubuntu8.13` for Ubuntu
+  24.04. The setup step logs and applies [USN-9730-1](https://ubuntu.com/security/notices/USN-9730-1)
+  from Ubuntu packages when needed. This does not update the Blood toolchain or
+  bundle glibc. Keep the destination OS patched.
+- Integrity checks cannot rule out vulnerabilities. There is no comprehensive
+  Blood package feed. Commit matches may be absent. Static libraries, runtime-loaded
+  plugins, Apple frameworks, internals of bundled tools and Actions, and diagnostic
+  wgpu binaries fall outside these scans.
+
+## Linux desktop blocker
+
+Run `gh workflow run blood.yml --ref main -f mode=linux-desktop -f platform=linux`
+on a disposable GitHub-hosted runner. This separate [reproducer](linux-desktop.sh)
+installs Wayland/XCB and text headers, Clang/LLD 19 for C23 `#embed`, Vulkan and
+checksum-pinned wgpu-native v29.0.1.1. It attempts **both** release builds
+and exits nonzero if either fails.
+
+In the [Ubuntu 24.04 reproduction](https://github.com/ricky-yosh/Ichor/actions/runs/51280170917/job/158405648234),
+Blood 0.0.19 with Clang 19.1.1 rejected GNU-style inline assembly in
+[Rune's Linux shell](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/pkg/ui/linux/shell_linux.c#L12-L19).
+[UI_LINUX_DEP_LIB](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/pkg/ui/linux/ui_linux.h#L75)
+emits ELF dependency directives via `__asm__`. The
+[pinned compiler](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/compiler/emit/native/compile.blood#L16)
+uses `-fno-gnu-inline-asm`. Editor and player both exited 1. LLD resolves the
+separate headless TLS issue. Wait for an approved upstream fix, rerun this check
+and qualify native launch and dependencies before adding a Linux desktop artifact.
+
+## Create a release
+
+1. Review the intended commit on `main`. Keep the numeric [Build version](../../engine/support/records.blood)
+   and [bundle version](../speech/Info.plist) identical. Restrict release tags and secrets to
+   trusted maintainers before enabling distribution. The workflow uses the repository's
+   `GITHUB_TOKEN` for releases. Only `publish` requests `contents: write`.
+2. Choose the Mac signing level below. Push a new tag on that reviewed commit only
+   when authorized to publish. The format is `vMAJOR.MINOR.PATCH` with an optional
+   SemVer prerelease such as `v0.1.0-beta.1`. No build metadata suffix. The numeric
+   version must match the source. The tag commit must be in `origin/main` history.
+3. Monitor both full builds and both download checks. [Promotion](release.py) rechecks
+   both manifests, versions, commit, suite, archive hashes and tag resolution.
+   [GitHub Release creation](https://cli.github.com/manual/gh_release_create) requires
+   the existing tag. It uses generated notes, marks prereleases and uploads the same
+   four archives plus two manifests and two checksum files. No rebuild or automatic
+   tag creation. A manual run, even on a tag, cannot publish.
+
+### Mac credentials
+
+Only the Mac packaging step on a tag push receives these **GitHub Actions secrets**.
+Never commit keys, add them to caches or print them. Configure only complete sets.
+
+| Configuration | Manifest and behavior |
+| --- | --- |
+| No secrets or ordinary branch builds | Development packages use `ad-hoc` signatures. PRs do not sign or publish. Linux is `unsigned`. |
+| `MACOS_CERTIFICATE_BASE64`, `MACOS_CERTIFICATE_PASSWORD` | `developer-id`. Single-line base64 of a password-protected PKCS#12 containing one valid Developer ID Application identity and private key. |
+| Above plus `MACOS_NOTARY_KEY_BASE64`, `MACOS_NOTARY_KEY_ID`, `MACOS_NOTARY_ISSUER_ID` | `notarized`. Single-line base64 of the App Store Connect team API key (.p8), key ID and issuer ID with notarization access. |
+
+Use a Mac runner with Xcode and Apple service access for distribution signing.
+[Signing](signing.py) uses a temporary keychain, hardened runtime and timestamps
+for Developer ID. Only the editor and speech helper request audio input.
+[Notarization](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+submits all shipped executables and staples both apps. Standalone tools use an
+online ticket check. Incomplete credentials, rejection or failed verification stop
+the release. Without secrets a tag can publish explicitly ad-hoc Mac packages.

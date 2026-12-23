@@ -17,9 +17,11 @@ BLOOD_NO_VERDICT_CACHE=1 ICHOR_EVIDENCE="$PWD/build/evidence" \
 Use `ICHOR_BIN_DIR` to select another build directory. The process cases require
 the binaries. Missing operations, omitted reads, gaps and absent fault
 witnesses make the pilot incomplete. Use `verification/qualify.sh` for the
-additional planted build and fresh command replays. It rebuilds the clients
-and servers in private working copies. A one-line change in the second
-copy publishes the old name after a valid batch. The script retains both
+additional planted build and fresh command replays. Standalone runs build clients
+and servers in private working copies. [Full CI](../tools/ci/README.md#what-verified-means)
+uses `--ci-server` to reuse the scanned production server after checking the source
+manifest. It checks the server hash again after replay. A one-line change in the
+separate mutant copy publishes the old name after a valid batch. The script retains both
 source manifests, their SHA-256 digests, the patch, build commands,
 binaries, and traces. Each copy, test run and replay has a fresh Blood store.
 

@@ -130,10 +130,10 @@ For `blocked`, name the prerequisite, owner and next step. Keep `fail` visible. 
 
 ## Delivery and review
 
-[Blood CI](.github/workflows/blood.yml) checks PRs and pushes to `dev` and `main` on Ubuntu and macOS.
-It checks harnesses, lock, generators, types, lint, focused native tests and CLI smoke.
-[Manual full runs](tools/ci/README.md) add probes, integration, release scans and replay. Keep `evidence.tar` for diagnosis only.
-Formal evidence automation is proposed. CI publishes no releases. Projections is discontinued despite legacy workflows. Do not introduce or restore it.
+[Blood CI](.github/workflows/blood.yml) runs focused checks on PRs and `dev` pushes. Pushes to `main` and version tags
+add compiler probes, full native tests, integrations, replay and [download verification](tools/ci/README.md).
+Use verified artifacts for development. Keep `evidence.tar` for diagnosis. Only matching release tags can publish.
+Report missing display, Metal and manual checks. Do not restore Projections.
 
 Complete routine work independently without extra review rounds. Fix root causes. Flag consequential decisions and blockers while continuing safe work.
 If parallel work helps, prefer Luna for exploration and Astra for implementation.
