@@ -21,6 +21,7 @@ pub struct Linked {
 }
 
 priv fn stage(mut content: ichor.content.State, writer: str, source: ichor.content.Source) fails { Error } {
+    if content.revoked.contains(ichor.content.digest(source.bytes)) { fail Error { code: "asset.rights" } }
     if (try ichor.content.inspect(content, source.asset_id)) is .Ok(old) {
         if old.source.path != source.path || old.source.kind != source.kind { fail Error { code: "asset.path_collision" } }
         if old.source == source { return }
@@ -29,6 +30,66 @@ priv fn stage(mut content: ichor.content.State, writer: str, source: ichor.conte
     let _ = ichor.content.adopt(mut content, revision, writer, source) catch {
         ichor.content.Error { code, .. } => fail Error { code }
     }
+}
+
+priv fn linked_sources(source: Source, binding: Binding) -> (ichor.content.Source, ichor.content.Source) {
+    let origin = ichor.content.Origin { license: source.rights.license.clone(),
+        notice: source.rights.attribution.clone(), distribute: source.rights.distribute }
+    let cue = ichor.content.Source { asset_id: binding.cue.clone(), kind: "cue",
+        path: "audio/${binding.cue}.json", bytes: std.bytes.of_str(std.json.encode(source)), origin: origin.clone() }
+    let scene = "binding.${binding.event}"
+    let document = ichor.content.Document { format: "scene", version: 2,
+        objects: [ichor.content.Object { object_id: binding.event.clone(),
+            fields: [ichor.content.Field { id: 100, name: "audio.binding", value: ichor.rpc.success(binding).data }],
+            assets: [ichor.content.Link { asset_id: binding.cue.clone(), kind: "cue" }] }] }
+    let root = ichor.content.Source { asset_id: scene.clone(), kind: "scene",
+        path: "audio/$scene.scene", bytes: std.bytes.of_str(std.json.encode(document)), origin }
+    (move cue, move root)
+}
+
+/// Forks inherit their original recordings. Check every earlier selected
+/// source in the chain even if it is no longer a root of this package.
+priv fn check_ancestors(state: State, content: ichor.content.State, binding: Binding) fails { Error } {
+    let id = binding.cue.clone()
+    let i = state.changes.len()
+    while i > 0 {
+        i -= 1
+        if state.changes[i].after.cue != id { continue }
+        let base = state.changes[i].before
+        let .Some(j) = find_source(state, base.cue, base.revision) else { fail Error { code: "binding.stale" } }
+        verify_source_review(state, content, state.sources[j])?
+        id = base.cue.clone()
+    }
+}
+
+/// Only linked scenes participate. A saved change invalidates its previous
+/// root until the author explicitly cooks and links the new selection.
+pub fn package_roots(state: State, content: ichor.content.State) -> Vec<str> fails { Error } {
+    let roots: Vec<str> = []
+    for route in state.routes {
+        let id = "binding.${route.event}"
+        let .Ok(root) = try ichor.content.inspect(content, id) else { continue }
+        let binding = route.saved
+        if binding.event != route.event || binding.generation != binding.revision || !route_current(state, binding) {
+            fail Error { code: "binding.stale" }
+        }
+        let .Some(index) = find_source(state, binding.cue, binding.revision) else {
+            fail Error { code: "binding.stale" }
+        }
+        let .Ok(cue) = try ichor.content.inspect(content, binding.cue) else { fail Error { code: "asset.missing" } }
+        let (expected_cue, expected_root) = linked_sources(state.sources[index], binding)
+        if root.source != expected_root || cue.source != expected_cue ||
+            root.source_hash != ichor.content.digest(root.source.bytes) || cue.source_hash != ichor.content.digest(cue.source.bytes) {
+            fail Error { code: "binding.stale" }
+        }
+        if content.revoked.contains(cue.source_hash) || content.revoked.contains(root.source_hash) {
+            fail Error { code: "asset.rights" }
+        }
+        check_ancestors(state, content, binding)?
+        roots.push(move id)
+    }
+    roots.sort()
+    roots
 }
 
 /// A content scene root carries a typed event binding and a declared cue
@@ -54,19 +115,12 @@ priv fn attach(state: State, mut content: ichor.content.State, writer: str, requ
             }
         }
     }
-    let origin = ichor.content.Origin { license: state.sources[index].rights.license.clone(),
-        notice: state.sources[index].rights.attribution.clone(), distribute: state.sources[index].rights.distribute }
+    check_ancestors(state, content, binding)?
+    let (cue, root) = linked_sources(state.sources[index], binding)
+    let scene = root.asset_id.clone()
     let staged = content.clone()
-    stage(mut staged, writer, ichor.content.Source { asset_id: binding.cue.clone(), kind: "cue",
-        path: "audio/${binding.cue}.json", bytes: std.bytes.of_str(std.json.encode(state.sources[index])),
-        origin: origin.clone() })?
-    let scene = "binding.${request.event}"
-    let document = ichor.content.Document { format: "scene", version: 2,
-        objects: [ichor.content.Object { object_id: request.event.clone(),
-            fields: [ichor.content.Field { id: 100, name: "audio.binding", value: ichor.rpc.success(binding).data }],
-            assets: [ichor.content.Link { asset_id: binding.cue.clone(), kind: "cue" }] }] }
-    stage(mut staged, writer, ichor.content.Source { asset_id: scene.clone(), kind: "scene",
-        path: "audio/$scene.scene", bytes: std.bytes.of_str(std.json.encode(document)), origin })?
+    stage(mut staged, writer, cue)?
+    stage(mut staged, writer, root)?
     content = move staged
     ichor.rpc.success(Linked { id: binding.cue.clone(), scene_asset: scene, event: request.event.clone(),
         binding_revision: request.expected_binding_revision, content_revision: content.revision,

@@ -1,0 +1,83 @@
+namespace ichor.audio;
+
+@derive(std.Json)
+priv struct DraftPin {
+    request: DraftAudition
+    base: Binding
+    cue: str
+    source_digest: str
+}
+
+priv fn revoked_asset(content: ichor.content.State, id: str, hash: str) -> bool {
+    if content.revoked.contains(hash) { return true }
+    if (try ichor.content.inspect(content, id)) is .Ok(current) {
+        return content.revoked.contains(current.source_hash)
+    }
+    false
+}
+
+/// Historical jobs can outlive an edit. Legacy projects could replace
+/// permissions on ordinary saves. Check the latest recorded review even
+/// when undo has withdrawn the public head.
+priv fn verify_source_review(state: State, content: ichor.content.State, source: Source) fails { Error } {
+    if revoked_asset(content, source.id, ichor.content.digest(std.json.encode(source))) {
+        fail Error { code: "asset.rights" }
+    }
+    let i = state.sources.len()
+    while i > 0 {
+        i -= 1
+        if state.sources[i].id != source.id { continue }
+        let latest = state.sources[i]
+        check_rights(latest.rights)?
+        if source.rights != latest.rights { fail Error { code: "asset.rights" } }
+        for take in source.takes {
+            check_rights(take.rights)?
+            if !latest.takes.contains(take) { fail Error { code: "asset.rights" } }
+        }
+        return
+    }
+    fail Error { code: "asset.rights" }
+}
+
+priv fn verify_audio_pin(state: State, content: ichor.content.State, binding: Binding) fails { Error } {
+    let .Some(i) = find_source(state, binding.cue, binding.revision) else { fail Error { code: "asset.rights" } }
+    let .Some(p) = find_product(state, binding.cue, binding.generation) else { fail Error { code: "asset.rights" } }
+    let source = state.sources[i]
+    let product = state.products[p]
+    if binding.generation == 0 || binding.revision == 0 || product.revision != binding.revision ||
+        product.product_hash != binding.product_hash || product.source_hash != digest(std.json.encode(source)) {
+        fail Error { code: "asset.rights" }
+    }
+    verify_source_review(state, content, source)?
+    if !binding.event.is_empty() {
+        let (_, scene) = linked_sources(source, binding)
+        if revoked_asset(content, scene.asset_id, ichor.content.digest(scene.bytes)) { fail Error { code: "asset.rights" } }
+    }
+    check_ancestors(state, content, binding)?
+}
+
+/// The job service authorizes the writer and verifies the artifact hash.
+/// Resolve rights again for the retained job, including discarded drafts.
+pub fn validate_artifact(state: State, content: ichor.content.State, operation: str, input: std.json.Value) -> str {
+    let denied = "asset.rights"
+    let selected = if operation == "audio.draft.audition" {
+        let .Ok(pin) = try std.json.decode<DraftPin>(input.encode()) else { return denied }
+        if revoked_asset(content, pin.cue, pin.source_digest) { return denied }
+        pin.base.clone()
+    } else {
+        let .Ok(pin) = try std.json.decode<Pin>(input.encode()) else { return denied }
+        if pin.profile != PROFILE { return denied }
+        if operation == "audio.audition" {
+            let .Ok(r) = try std.json.decode<AuditionParams>(pin.request.encode()) else { return denied }
+            Binding { event: "", cue: r.id, revision: r.expected_revision, generation: r.generation,
+                product_hash: pin.product_hash }
+        } else if operation == "audio.sequence" {
+            let .Ok(r) = try std.json.decode<SequenceParams>(pin.request.encode()) else { return denied }
+            if r.events.is_empty() { return denied }
+            Binding { event: if r.binding_revision == 0 { "" } else { r.events[0].name.clone() }, cue: r.id,
+                revision: r.expected_revision, generation: r.generation, product_hash: pin.product_hash }
+        } else { return denied }
+    }
+    if (try verify_audio_pin(state, content, selected)).is_err() { return denied }
+    ""
+}

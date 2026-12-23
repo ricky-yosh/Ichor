@@ -1,0 +1,212 @@
+namespace ichor.audio;
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct DraftSave {
+    pub draft_id: str
+    pub expected_draft_revision: u64
+    pub event: str
+    pub expected_binding_revision: u64
+    pub source: Source
+    pub idempotency_key: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct DraftRead { pub draft_id: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Discard {
+    pub draft_id: str
+    pub expected_draft_revision: u64
+    pub idempotency_key: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Accept {
+    pub draft_id: str
+    pub expected_draft_revision: u64
+    pub source_hash: str
+    pub idempotency_key: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct DraftAudition {
+    pub draft_id: str
+    pub expected_draft_revision: u64
+    pub source_hash: str
+    pub project_id: str
+    pub project_revision: u64
+    pub content_generation: str
+    pub idempotency_key: str
+}
+
+@derive(std.Json, Eq)
+pub struct DraftInfo {
+    pub draft_id: str
+    pub draft_revision: u64
+    pub source_hash: str
+    pub id: str
+    pub event: str
+    pub binding_revision: u64
+}
+
+@derive(std.Json, Eq)
+priv struct Draft {
+    writer: str
+    info: DraftInfo
+    source: Option<Source>
+}
+
+@derive(std.Json)
+priv struct DraftView { draft: DraftInfo, source: Source }
+
+priv fn draft_index(state: State, writer: str, id: str) -> Option<u64> {
+    for i in 0..state.drafts.len() {
+        if state.drafts[i].writer == writer && state.drafts[i].info.draft_id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn open_draft(state: State, writer: str, id: str, revision: u64) -> u64 fails { Error } {
+    let .Some(i) = draft_index(state, writer, id) else { fail Error { code: "draft.missing" } }
+    if state.drafts[i].source.is_none() { fail Error { code: "draft.closed" } }
+    if state.drafts[i].info.draft_revision != revision { fail Error { code: "draft.stale" } }
+    i
+}
+
+/// Editing a fork can change arrangement and performance. Recording rights,
+/// provenance and originals come from the exact saved selection.
+priv fn fork_base(state: State, event: str, revision: u64, source: Source) -> u64 fails { Error } {
+    let .Some(i) = route_index(state, event) else { fail Error { code: "binding.stale" } }
+    let route = state.routes[i]
+    if route.revision != revision || revision == std.u64.MAX || !route_current(state, route.saved) {
+        fail Error { code: "binding.stale" }
+    }
+    let .Some(base) = find_source(state, route.saved.cue, route.saved.revision) else {
+        fail Error { code: "draft.source" }
+    }
+    if source.revision != 1 || find_source(state, source.id, 1).is_some() ||
+        source.rights != state.sources[base].rights || source.takes != state.sources[base].takes {
+        fail Error { code: "draft.source" }
+    }
+    i
+}
+
+priv fn save_draft(mut state: State, writer: str, input: DraftSave) -> ichor.rpc.Reply fails { Error } {
+    if input.draft_id.trim().is_empty() || input.draft_id.len() > 128 || input.expected_draft_revision == std.u64.MAX {
+        fail Error { code: "validation.failed" }
+    }
+    let index = draft_index(state, writer, input.draft_id)
+    if index is .Some(i) {
+        let current = state.drafts[i]
+        if current.source.is_none() { fail Error { code: "draft.closed" } }
+        if current.info.draft_revision != input.expected_draft_revision || current.info.id != input.source.id ||
+            current.info.event != input.event || current.info.binding_revision != input.expected_binding_revision {
+            fail Error { code: "draft.stale" }
+        }
+    } else if input.expected_draft_revision != 0 { fail Error { code: "draft.missing" } }
+    let _ = fork_base(state, input.event, input.expected_binding_revision, input.source)?
+    let _ = cook(input.source, 1)?
+    let info = DraftInfo { draft_id: input.draft_id.clone(), draft_revision: input.expected_draft_revision + 1,
+        id: input.source.id.clone(), event: input.event.clone(), binding_revision: input.expected_binding_revision,
+        source_hash: digest(std.json.encode(input.source)) }
+    let draft = Draft { writer: writer.clone(), info: info.clone(), source: .Some(input.source.clone()) }
+    if index is .Some(i) { state.drafts[i] = move draft } else { state.drafts.push(move draft) }
+    ichor.rpc.success(info)
+}
+
+priv fn discard_draft(mut state: State, writer: str, input: Discard) -> ichor.rpc.Reply fails { Error } {
+    let i = open_draft(state, writer, input.draft_id, input.expected_draft_revision)?
+    state.drafts[i].source = .None
+    ichor.rpc.success(true)
+}
+
+priv fn reviewed(state: State, writer: str, id: str, revision: u64, hash: str) -> (u64, u64) fails { Error } {
+    let i = open_draft(state, writer, id, revision)?
+    let draft = state.drafts[i]
+    if draft.info.source_hash != hash { fail Error { code: "draft.stale" } }
+    let .Some(source) = draft.source else { fail Error { code: "draft.closed" } }
+    let route = fork_base(state, draft.info.event, draft.info.binding_revision, source)?
+    (i, route)
+}
+
+priv fn draft_audition(mut state: State, mut jobs: ichor.jobs.State, access: ichor.rpc.Access,
+    input: DraftAudition) -> ichor.rpc.Reply {
+    let valid = try reviewed(state, access.writer, input.draft_id, input.expected_draft_revision, input.source_hash)
+    let pin = match valid {
+        .Ok((i, route)) => {
+            let .Some(source) = state.drafts[i].source else { return ichor.rpc.reject("draft.closed") }
+            DraftPin { request: input.clone(), base: state.routes[route].saved.clone(), cue: source.id.clone(),
+                source_digest: ichor.content.digest(std.json.encode(source)) }
+        },
+        .Err(e) => {
+            let .Some(job) = ichor.jobs.by_key(jobs, access, input.idempotency_key) else { return ichor.rpc.reject(e.code) }
+            let .Some(prior) = ichor.jobs.input(jobs, access, job) else { return ichor.rpc.reject(e.code) }
+            let .Ok(old) = try std.json.decode<DraftPin>(prior.input.encode()) else {
+                return ichor.rpc.reject("idempotency.reused")
+            }
+            old.request = input.clone()
+            move old
+        },
+    }
+    // Retain the approved digest and version in the job, never the private
+    // source document. Retries can recover a historical artifact after discard.
+    let method = "audio.draft.audition"
+    let submitted = ichor.jobs.submit(mut jobs, access, ichor.jobs.Request { operation: method.clone(),
+        project_id: input.project_id.clone(), revision: input.project_revision, current_only: true,
+        content_generation: input.content_generation.clone(), idempotency_key: input.idempotency_key.clone(),
+        input: ichor.rpc.success(pin).data })
+    if !submitted.created {
+        return capture_report(state.observations, jobs, access, submitted, method, valid.is_ok())
+    }
+    let .Ok((i, _)) = valid else { return ichor.jobs.fail_job(mut jobs, access, submitted.job_id, "draft.stale") }
+    let .Some(source) = state.drafts[i].source else {
+        return ichor.jobs.fail_job(mut jobs, access, submitted.job_id, "draft.closed")
+    }
+    let product = cook(source, source.revision) catch {
+        Error { code } => return ichor.jobs.fail_job(mut jobs, access, submitted.job_id, code)
+    }
+    let events: Vec<Event> = [Event { id: 1, name: source.id.clone() }]
+    render_job(mut state.observations, mut jobs, access, submitted, method, product, events, .None)
+}
+
+priv fn draft_operation(mut state: State, mut jobs: ichor.jobs.State, access: ichor.rpc.Access,
+    method: str, json: str) -> ichor.rpc.Reply {
+    if method == "audio.draft.read" {
+        let .Ok(input) = try std.json.decode<DraftRead>(json) else { return ichor.rpc.reject("validation.failed") }
+        let .Some(i) = draft_index(state, access.writer, input.draft_id) else { return ichor.rpc.reject("draft.missing") }
+        let .Some(source) = state.drafts[i].source else { return ichor.rpc.reject("draft.closed") }
+        return ichor.rpc.success(DraftView { draft: state.drafts[i].info.clone(), source: source.clone() })
+    }
+    if method == "audio.draft.audition" {
+        let .Ok(input) = try std.json.decode<DraftAudition>(json) else { return ichor.rpc.reject("validation.failed") }
+        return draft_audition(mut state, mut jobs, access, input)
+    }
+    if method == "audio.draft.save" {
+        let .Ok(input) = try std.json.decode<DraftSave>(json) else { return ichor.rpc.reject("validation.failed") }
+        return mutate(mut state, access, input.idempotency_key, digest("${method}${std.json.encode(input)}")) {
+            mut dst => try save_draft(mut dst, access.writer, input)
+        }
+    }
+    if method == "audio.draft.discard" {
+        let .Ok(input) = try std.json.decode<Discard>(json) else { return ichor.rpc.reject("validation.failed") }
+        return mutate(mut state, access, input.idempotency_key, digest("${method}${std.json.encode(input)}")) {
+            mut dst => try discard_draft(mut dst, access.writer, input)
+        }
+    }
+    if method == "audio.draft.accept" {
+        let .Ok(input) = try std.json.decode<Accept>(json) else { return ichor.rpc.reject("validation.failed") }
+        return mutate(mut state, access, input.idempotency_key, digest("${method}${std.json.encode(input)}")) {
+            mut dst => try accept_draft(mut dst, access.writer, input)
+        }
+    }
+    if method != "audio.undo" && method != "audio.redo" { return ichor.rpc.reject("method.unknown") }
+    let .Ok(input) = try std.json.decode<Reverse>(json) else { return ichor.rpc.reject("validation.failed") }
+    mutate(mut state, access, input.idempotency_key, digest("${method}${std.json.encode(input)}")) {
+        mut dst => try reverse(mut dst, access.writer, input, method == "audio.undo")
+    }
+}

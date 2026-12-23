@@ -1,0 +1,101 @@
+namespace ichor.audio;
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Reverse {
+    pub transaction_id: str
+    pub expected_binding_revision: u64
+    pub idempotency_key: str
+}
+
+@derive(std.Json, Eq)
+priv struct Transaction {
+    id: str
+    writer: str
+    before: Binding
+    after: Binding
+    binding_revision: u64
+    undone: bool = false
+}
+
+@derive(std.Json)
+pub struct Change {
+    pub transaction_id: str
+    pub undone: bool
+    pub source: Status
+    pub binding: Route
+}
+
+priv fn withdrawn(state: State, id: str) -> bool {
+    for change in state.changes {
+        if change.undone && change.after.cue == id { return true }
+    }
+    false
+}
+
+priv fn change_reply(state: State, change: Transaction, route: u64) -> ichor.rpc.Reply {
+    ichor.rpc.success(Change { transaction_id: change.id.clone(), undone: change.undone,
+        source: status(state, change.after.cue), binding: state.routes[route].clone() })
+}
+
+/// Select the source and reserve its exact cook pin in one edit. A private
+/// audition never inserts a product. Cook, catalog and live adoption are
+/// still separate operations.
+priv fn accept_draft(mut state: State, writer: str, input: Accept) -> ichor.rpc.Reply fails { Error } {
+    let (i, route) = reviewed(state, writer, input.draft_id, input.expected_draft_revision, input.source_hash)?
+    let .Some(source) = state.drafts[i].source else { fail Error { code: "draft.closed" } }
+    let after = bind(state.routes[route].event, cook(source, source.revision)?)?
+    let identity: Vec<str> = [writer.clone(), input.draft_id.clone(), input.source_hash.clone()]
+    let transaction = Transaction { id: digest(std.json.encode(identity)), writer: writer.clone(),
+        before: state.routes[route].saved.clone(), after: after.clone(), binding_revision: state.routes[route].revision + 1 }
+    state.sources.push(source.clone())
+    state.drafts[i].source = .None
+    state.routes[route].revision += 1
+    state.routes[route].saved = move after
+    state.changes.push(transaction.clone())
+    change_reply(state, transaction, route)
+}
+
+/// Keep source and publication history addressable for old receipts and
+/// live leases. The current head disappears on undo. Redo creates a new
+/// revision so a delayed cook cannot publish work from a previous edit.
+priv fn reverse(mut state: State, writer: str, input: Reverse, undo: bool) -> ichor.rpc.Reply fails { Error } {
+    for i in 0..state.changes.len() {
+        if state.changes[i].id != input.transaction_id || state.changes[i].writer != writer { continue }
+        let change = state.changes[i].clone()
+        let .Some(route) = route_index(state, change.before.event) else { fail Error { code: "binding.stale" } }
+        if input.expected_binding_revision == std.u64.MAX || state.routes[route].revision != input.expected_binding_revision ||
+            input.expected_binding_revision != change.binding_revision || change.undone == undo ||
+            !route_current(state, change.before) { fail Error { code: "draft.conflict" } }
+        if undo {
+            if state.routes[route].saved != change.after || status(state, change.after.cue).revision != change.after.revision {
+                fail Error { code: "draft.conflict" }
+            }
+            for other in state.routes {
+                if other.event != change.before.event && other.saved.cue == change.after.cue {
+                    fail Error { code: "draft.conflict" }
+                }
+            }
+            state.routes[route].saved = change.before.clone()
+        } else {
+            if state.routes[route].saved != change.before || change.after.revision == std.u64.MAX {
+                fail Error { code: "draft.conflict" }
+            }
+            let .Some(index) = find_source(state, change.after.cue, change.after.revision) else {
+                fail Error { code: "draft.conflict" }
+            }
+            let replacement = state.sources[index].clone()
+            replacement.revision += 1
+            let next = bind(change.before.event, cook(replacement, replacement.revision)?)?
+            change.after = next.clone()
+            state.sources.push(move replacement)
+            state.routes[route].saved = move next
+        }
+        change.binding_revision += 1
+        change.undone = undo
+        state.routes[route].revision = change.binding_revision
+        state.changes[i] = change.clone()
+        return change_reply(state, change, route)
+    }
+    fail Error { code: "draft.missing" }
+}

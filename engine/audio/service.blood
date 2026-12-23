@@ -11,6 +11,8 @@ pub struct State {
     priv observations: Vec<Observation>
     priv pending: Vec<Pending> = []
     priv routes: Vec<Route> = []
+    priv drafts: Vec<Draft> = []
+    priv changes: Vec<Transaction> = []
 }
 
 pub fn State.new() -> State { State { sources: [], products: [], receipts: [], observations: [] } }
@@ -87,6 +89,7 @@ pub struct Report {
 }
 
 priv fn find_source(state: State, id: str, revision: u64) -> Option<u64> {
+    if revision == 0 && withdrawn(state, id) { return .None }
     let i = state.sources.len()
     while i > 0 {
         i -= 1
@@ -128,23 +131,18 @@ priv fn read(state: State, request: ReadParams) -> ichor.rpc.Reply {
 }
 
 priv fn save(mut state: State, request: SaveParams) fails { Error } {
+    if withdrawn(state, request.source.id) { fail Error { code: "draft.conflict" } }
     let head = status(state, request.source.id)
     if request.expected_revision != head.revision || request.expected_generation != head.generation {
         fail Error { code: "audio.stale" }
-    }
-    // A full-source save may preserve an adoption record. Only review()
-    // can create one or attach it to different original bytes.
-    for take in request.source.takes {
-        if take.adopted_by.is_empty() && take.adopted_revision == 0 { continue }
-        let .Some(index) = find_source(state, request.source.id, 0) else {
-            fail Error { code: "candidate.review" }
-        }
-        if !state.sources[index].takes.contains(take) { fail Error { code: "candidate.review" } }
     }
     if find_source(state, request.source.id, 0) is .Some(index) {
         let _ = revise_json(std.json.encode(state.sources[index]), head.revision, std.json.encode(request.source))?
     } else {
         if request.source.revision != 1 { fail Error { code: "source.revision" } }
+        for take in request.source.takes {
+            if !take.adopted_by.is_empty() || take.adopted_revision != 0 { fail Error { code: "candidate.review" } }
+        }
         validate_saved(request.source)?
     }
     state.sources.push(request.source.clone())
@@ -223,32 +221,42 @@ priv fn capture_job(mut state: State, mut jobs: ichor.jobs.State, access: ichor.
     let submitted = ichor.jobs.submit(mut jobs, access, ichor.jobs.Request { operation: method.clone(),
         project_id: request.project_id.clone(), revision: request.project_revision, current_only: true,
         content_generation: request.content_generation.clone(), idempotency_key: request.idempotency_key.clone(), input })
-    if !submitted.reply.code.is_empty() { return submitted.reply.clone() }
-    if submitted.created {
-        let started = ichor.jobs.start(mut jobs, access, submitted.job_id)
-        if !started.code.is_empty() { return started }
-        let (intents, dry) = if method == "audio.audition" {
-            let capture = audition(state.products[index], request.events[0]) catch {
-                Error { code } => return ichor.jobs.fail_job(mut jobs, access, submitted.job_id, code)
-            }
-            let single: Vec<Intent> = [capture.intent]
-            (move single, capture.dry)
-        } else {
-            sequence(state.products[index], request.events, route) catch {
-                Error { code } => return ichor.jobs.fail_job(mut jobs, access, submitted.job_id, code)
-            }
-        }
-        let bytes = wav(dry) catch {
+    if !submitted.created { return capture_report(state.observations, jobs, access, submitted, method, current) }
+    render_job(mut state.observations, mut jobs, access, submitted, method, state.products[index], request.events, route)
+}
+
+priv fn render_job(mut observations: Vec<Observation>, mut jobs: ichor.jobs.State, access: ichor.rpc.Access,
+    submitted: ichor.jobs.Submission, method: str, product: Product, events: Vec<Event>,
+    route: Option<Binding>) -> ichor.rpc.Reply {
+    let started = ichor.jobs.start(mut jobs, access, submitted.job_id)
+    if !started.code.is_empty() { return started }
+    let (intents, dry) = if method != "audio.sequence" {
+        let capture = audition(product, events[0]) catch {
             Error { code } => return ichor.jobs.fail_job(mut jobs, access, submitted.job_id, code)
         }
-        let result = ichor.jobs.publish(mut jobs, access, submitted.job_id, "audio/wav", bytes)
-        if !result.code.is_empty() { return result }
-        let peak: u64 = 0
-        for sample in dry { peak = std.num.max(peak, sample.to_i32().abs().to_u64()) }
-        state.observations.push(Observation { job_id: submitted.job_id.clone(), intent: intents[0].clone(),
-            peak, sequence: if method == "audio.sequence" { move intents } else { [] } })
+        let single: Vec<Intent> = [capture.intent]
+        (move single, capture.dry)
+    } else {
+        sequence(product, events, route) catch {
+            Error { code } => return ichor.jobs.fail_job(mut jobs, access, submitted.job_id, code)
+        }
     }
-    for item in state.observations {
+    let bytes = wav(dry) catch {
+        Error { code } => return ichor.jobs.fail_job(mut jobs, access, submitted.job_id, code)
+    }
+    let result = ichor.jobs.publish(mut jobs, access, submitted.job_id, "audio/wav", bytes)
+    if !result.code.is_empty() { return result }
+    let peak: u64 = 0
+    for sample in dry { peak = std.num.max(peak, sample.to_i32().abs().to_u64()) }
+    observations.push(Observation { job_id: submitted.job_id.clone(), intent: intents[0].clone(),
+        peak, sequence: if method == "audio.sequence" { move intents } else { [] } })
+    capture_report(observations, jobs, access, submitted, method, true)
+}
+
+priv fn capture_report(observations: Vec<Observation>, jobs: ichor.jobs.State, access: ichor.rpc.Access,
+    submitted: ichor.jobs.Submission, method: str, current: bool) -> ichor.rpc.Reply {
+    if !submitted.reply.code.is_empty() { return submitted.reply.clone() }
+    for item in observations {
         if item.job_id != submitted.job_id { continue }
         let .Some(job) = ichor.jobs.inspect(jobs, access, submitted.job_id) else {
             return ichor.rpc.reject("capability.denied")
@@ -265,10 +273,11 @@ priv fn capture_job(mut state: State, mut jobs: ichor.jobs.State, access: ichor.
 
 pub fn handle(mut state: State, mut jobs: ichor.jobs.State, access: ichor.rpc.Access,
     method: str, params: std.json.Value) -> ichor.rpc.Reply {
-    let editing = method == "audio.save" || method == "audio.edit" || method == "audio.prepare"
+    let drafting = method.starts_with("audio.draft.") || method == "audio.undo" || method == "audio.redo"
+    let editing = drafting || method == "audio.save" || method == "audio.edit" || method == "audio.prepare"
         || method == "audio.cancel" || method == "audio.adopt" || method == "audio.bind"
     let building = method == "audio.cook" || method == "audio.audition" || method == "audio.sequence"
-        || method == "audio.activate"
+        || method == "audio.activate" || method == "audio.draft.audition"
     if method != "audio.read" && method != "audio.binding" && !editing && !building {
         return ichor.rpc.reject("method.unknown")
     }
@@ -278,6 +287,7 @@ pub fn handle(mut state: State, mut jobs: ichor.jobs.State, access: ichor.rpc.Ac
     }
     let json = params.encode()
     if json.len() > MAX_BYTES || !ichor.rpc.unique(params) { return ichor.rpc.reject("validation.failed") }
+    if drafting { return draft_operation(mut state, mut jobs, access, method, json) }
     if method == "audio.read" {
         let .Ok(request) = try std.json.decode<ReadParams>(json) else { return ichor.rpc.reject("validation.failed") }
         return read(state, request)
