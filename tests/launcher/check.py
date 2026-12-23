@@ -30,9 +30,13 @@ class Launcher(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         project = Path(tmp.name).resolve() / "Lantern Studio"
         self.addCleanup(subprocess.run, [BIN / "ichor", "close", project], capture_output=True, timeout=10)
-        self.command("new", project, "--headless")
+        self.command("new", project, "--json", status=2)
+        connection = json.loads(self.command("new", project, "--headless", "--json"))
         self.assertTrue((project / "src/game.blood").is_file())
         self.grant = self.endpoint(project)
+        self.assertEqual(connection, dict(project_id=project.name, scene_id="scene-main",
+                                         endpoint=str(self.grant), trusted_source=True))
+        self.assertEqual(json.loads(self.command("status", project, "--json")), connection)
         info = self.rpc("session.info", {})
         self.assertEqual(info["project_id"], project.name)
         self.assertTrue(info["trusted_source"])
@@ -52,8 +56,9 @@ class Launcher(unittest.TestCase):
             content_generation=info["content_generation"], idempotency_key="rename",
             commands=[dict(op="entity.rename", object=dict(object_id="root"), name="Door")]))
         self.command("close", project)
-        self.command("open", project, "--headless")
+        reopened = json.loads(self.command("open", project, "--headless", "--json"))
         previous, self.grant = self.grant, self.endpoint(project)
+        self.assertEqual(reopened, dict(connection, endpoint=str(self.grant), trusted_source=False))
         self.assertNotEqual(previous, self.grant)
         self.assertFalse(self.rpc("session.info", {})["trusted_source"])
         self.command("open", project, "--headless", "--trust-code", status=5)

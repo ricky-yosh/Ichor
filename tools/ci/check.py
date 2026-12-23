@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PLAN = json.loads((ROOT / "tools/qualification/manifest.json").read_text())
 SMOKE = ("engine/scene/types_tests.blood", "dev/catalog/operations_tests.blood")
 HEADLESS_SCOPES = ("engine/", "storage/", "backend/", "cmd/", "dev/")
-SCOPES = HEADLESS_SCOPES + ("editor/", "verification/")
+SCOPES = HEADLESS_SCOPES + ("editor/", "player/", "verification/")
 if (ROOT / "tools/platform/bench/package.blood").is_file():
     SCOPES += ("tools/platform/bench/",)
 HEADLESS = ("ichor", "ichord", "ichor-install")
@@ -124,7 +124,7 @@ def native_tests(out, editor, full):
 
 
 def release_files(build, editor):
-    regular = HEADLESS + (("ichor-editor",) if editor else ())
+    regular = HEADLESS + (("ichor-editor", "ichor-player") if editor else ())
     require({p.name for p in build.iterdir()} == set(regular + DEBUG), "unexpected build contents")
     # Negative controls keep an empty or stripped debug scan from passing unnoticed.
     require(b"debug.fault.arm" in (build / "ichord-dev").read_bytes(), "missing dev fault control")
@@ -136,7 +136,8 @@ def release_files(build, editor):
         data = path.read_bytes()
         require(data, f"empty executable {name}")
         for marker in (b"ichordev", b"ichorverify", b"debug.fault.arm", b"debug.fault.inspect",
-                       b"fault.precommit", b"pkg/verify/", b"verify.explore_dfs", b"ICHOR_MUTANT"):
+                       b"fault.precommit", b"debug.source.run", b"debug.source.breakpoint",
+                       b"pkg/verify/", b"verify.explore_dfs", b"ICHOR_MUTANT"):
             require(marker not in data, f"{name} contains development marker {marker!r}")
         manifest[name] = hashlib.sha256(data).hexdigest()
     return manifest
@@ -161,6 +162,8 @@ def integrations(out, editor):
     if editor:
         command(out / "editor.log", "blood", "build", "--release", "ichoreditor.main",
                 "-o", "build/ichor-editor")
+        command(out / "player.log", "blood", "build", "--release", "ichorplayer.main",
+                "-o", "build/ichor-player")
     manifest = release_files(build, editor)
     (out / "release.json").write_text(json.dumps(manifest, indent=2) + "\n")
     os.environ["ICHOR_BIN_DIR"] = str(build)

@@ -16,6 +16,8 @@ blood build --release ichorcmd.cli.main -o build/ichor
 blood build --release ichorcmd.install.main -o build/ichor-install
 if [ "${1:-release}" = desktop ]; then
     blood build --release ichoreditor.main -o build/ichor-editor
+    blood build --release ichorplayer.main -o build/ichor-player
+    if [ "$(uname -s)" = Darwin ]; then sh tools/speech/package.sh; fi
 fi
 if [ "${1:-release}" = dev ]; then
     blood build --dev ichordev.server.main -o build/ichord-dev
