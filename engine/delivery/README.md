@@ -50,12 +50,48 @@ blood build --release ichorcmd.install.main -o ichor-install
 ```
 
 The status includes the verified release directory and save identity.
-Installation and verification leave the game stopped. Only an explicit
-`play` command launches native code. The game runs with the player's OS
-permissions. Use a trusted builder and its independently obtained hash.
+Installation and verification leave the game stopped. Both launchers run
+the installed game as native code with the player's OS permissions. Use a trusted
+builder and its independently obtained hash.
 A matching digest checks integrity. It cannot establish trust in the author.
 
 ## Play an installed game
+
+### Desktop window
+
+Build the Rune player once on the development machine.
+
+```sh
+blood build --release ichorplayer.main -o build/ichor-player
+```
+
+Copy `ichor-player` to the player machine. The executable uses the selected
+installation directly. No editor, project source, server, grant or Blood
+toolchain is required on that machine.
+
+```sh
+./ichor-player "$home" "$hash_a"
+./ichor-player "$home" "$hash_a" --scene scene-main --player root
+```
+
+Move with the arrow keys, WASD or the on-screen buttons. Press period to wait
+one tick. In the starter, move up twice and right six times to reach the
+green exit. The window displays the rendered scene and current game tick.
+
+Select **Save** or press Command-S or Control-S to keep your progress.
+Moves stay in memory until you save. Escape, **Quit** and the window close
+button offer **Save and quit**, **Keep playing** and **Quit without saving**
+if you have unsaved moves. The player checks the active release and previous
+save before writing. Reopen the game if another window changes either one.
+
+Sound starts muted. Include the linked scene products `binding.music`,
+`binding.move` or `binding.victory` in the package roots to enable **Sound on**.
+The macOS player plays the music once when enabled, or movement cues when
+there is no music. Reaching the starter exit can trigger a victory cue.
+Playback uses the system audio player and a private temporary WAV file.
+Use **Mute** to stop playback. Device output requires manual testing.
+
+### Terminal
 
 Copy `ichor-install` to the player machine with the release. Once installed,
 the game needs neither Blood nor the project directory. The launcher checks
