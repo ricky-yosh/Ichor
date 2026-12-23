@@ -1,0 +1,93 @@
+namespace ichor.catalog
+
+test "SES-DISC-001 queue variants use the permitted direct operation schemas" {
+    let state = State.new()
+    let builder = ichor.rpc.Access { writer: "b", build: true }
+    let owner = ichor.rpc.Access { writer: "a", build: true, edit: true }
+    let query = r#"{"ids":["job.submit"],"projection":["params"],"max_depth":16}"#
+    let first = inspect(mut state, builder, query).data.get("entries")?.at(0)?.get("params")?
+    assert first.get("anyOf")?.len() == 4 && !first.encode().contains("asset.import")
+    assert !first.encode().contains("code.build")
+    let run = r#"{"operation":"game.run","project_id":"p-demo","revision":0,"content_generation":"cg-1","idempotency_key":"job","input":{"project_id":"p-demo","expected_revision":0,"content_generation":"cg-1","genre":"roguelike","seed":1,"ticks":3}}"#
+    assert validate(state, builder, "job.submit", std.json.Value.parse(run)?) == ""
+    let mismatch = std.json.Value.parse(run.replace("game.run", "game.replay"))?
+    assert validate(state, builder, "job.submit", mismatch) == "validation.failed"
+    state.trusted_source = true
+    let all = inspect(mut state, owner, query).data.get("entries")?.at(0)?.get("params")?.get("anyOf")?
+    assert all.len() == 6
+    for i in 0..all.len() {
+        let properties = all.at(i)?.get("properties")?
+        let id = properties.get("operation")?.get("enum")?.at(0)?.as_str() ?? ""
+        let source = inspect(mut state, owner, query.replace("job.submit", id)).data.get("entries")?.at(0)?
+        assert properties.get("input")? == source.get("params")?
+    }
+    assert validate(state, builder, "job.execute", std.json.Value.parse(r#"{"job_id":"j"}"#)?) == ""
+    let expire = std.json.Value.parse(r#"{"job_id":"j","kind":"artifact","idempotency_key":"k"}"#)?
+    assert validate(state, builder, "job.expire", expire) == ""
+    let edit = ichor.rpc.Access { writer: "e", edit: true }
+    assert authorize(state, edit, "job.submit", mismatch) == "capability.denied"
+    assert inspect(mut state, edit, query).data.get("entries")?.len() == 0
+}
+
+test "AG-READ-001 paired artifact ranges and delegated receipts stay closed" {
+    let state = State.new()
+    let builder = ichor.rpc.Access { writer: "b", build: true, edit: true }
+    let delegate = ichor.rpc.Access { writer: "agent", delegated: true, edit: true }
+    let artifact = r#"{"artifact_id":"a","expected_hash":"h""#
+    for suffix in ["}", r#","offset":0,"length":1048576}"#] {
+        assert validate(state, builder, "artifact.get", std.json.Value.parse("$artifact$suffix")?) == ""
+    }
+    for suffix in [r#","offset":1}"#, r#","length":2}"#, r#","offset":0,"length":0}"#,
+        r#","offset":0,"length":1048577}"#] {
+        let bad = std.json.Value.parse("$artifact$suffix")?
+        assert validate(state, builder, "artifact.get", bad) == "validation.failed"
+    }
+    let receipt = r#"{"project_id":"p-demo","scene_id":"scene-main","idempotency_key":"k"}"#
+    let plain = std.json.Value.parse(receipt)?
+    let task = std.json.Value.parse(receipt.replace("}", r#","task_id":"t","binding_version":1}"#))?
+    assert validate(state, builder, "transaction.get", plain) == ""
+    assert validate(state, builder, "transaction.get", task) == "capability.denied"
+    assert validate(state, delegate, "transaction.get", plain) == "capability.denied"
+    assert validate(state, delegate, "transaction.get", task) == ""
+    assert authorize(state, builder, "transaction.get", plain) == ""
+    assert authorize(state, builder, "transaction.get", task) == "capability.denied"
+    assert authorize(state, delegate, "transaction.get", plain) == "capability.denied"
+    assert authorize(state, delegate, "transaction.get", task) == ""
+    let query = r#"{"ids":["transaction.get"],"projection":["params"]}"#
+    assert !inspect(mut state, builder, query).data.get("entries")?.encode().contains("task_id")
+    let fields = inspect(mut state, delegate, query).data.get("entries")?.at(0)?.get("params")?.get("required")?
+    assert fields.encode().contains("task_id") && fields.encode().contains("binding_version")
+    let write = inspect(mut state, delegate, query.replace("transaction.get", "edit.apply"))
+    let commands = write.data.get("entries")?.at(0)?.get("params")?.get("properties")?.get("commands")?.encode()
+    assert commands.contains("Transform") && commands.contains("object_id")
+    assert !commands.contains("Reference") && !commands.contains("path")
+}
+
+test "AG-DISC-001 audio and content authoring preserve ordinary and build authority" {
+    let state = State.new()
+    let editor = ichor.rpc.Access { writer: "e", edit: true }
+    let builder = ichor.rpc.Access { writer: "b", build: true }
+    let reader = ichor.rpc.Access { writer: "r" }
+    let empty = std.json.Value.parse("{}")?
+    for id in ["audio.edit", "audio.prepare", "audio.cancel", "audio.adopt", "audio.bind", "audio.link"] {
+        assert authorize(state, editor, id, empty) == ""
+        assert authorize(state, builder, id, empty) == "capability.denied"
+    }
+    for id in ["audio.activate", "audio.sequence"] {
+        assert authorize(state, editor, id, empty) == "capability.denied"
+        assert authorize(state, builder, id, empty) == ""
+    }
+    let event = std.json.Value.parse(r#"{"event":"door"}"#)?
+    assert validate(state, reader, "audio.binding", event) == ""
+    let edit = std.json.Value.parse(r#"{"id":"bell","expected_revision":1,"expected_generation":1,"idempotency_key":"save","notes":[{"id":"n","pitch":60,"start":0,"length":240}]}"#)?
+    assert validate(state, editor, "audio.edit", edit) == ""
+    let prep = std.json.Value.parse(r#"{"project_id":"p-demo","expected_revision":0,"idempotency_key":"key"}"#)?
+    assert validate(state, builder, "content.prepare", prep) == ""
+    let query = std.json.Value.parse(r#"{"project_id":"p-demo","idempotency_key":"key"}"#)?
+    assert validate(state, builder, "content.receipt", query) == ""
+    let alias = r#"{"target":"project","project_id":"p-demo","scene_id":"scene-main","expected_revision":0,"content_generation":"cg-1","idempotency_key":"one","commands":[{"op":"entity.rename","object":{"object_id":"root"},"name":"Door"}]}"#
+    assert validate(state, editor, "author.entity.rename", std.json.Value.parse(alias)?) == ""
+    let extra = std.json.Value.parse(alias.replace("]}", r#",{"op":"entity.rename","object":{"object_id":"root"},"name":"Wall"}]}"#))?
+    assert validate(state, editor, "author.entity.rename", extra) == "validation.failed"
+    assert validate(state, editor, "edit.apply", extra) == ""
+}
