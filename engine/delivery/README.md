@@ -50,8 +50,42 @@ blood build --release ichorcmd.install.main -o ichor-install
 ```
 
 The status includes the verified release directory and save identity.
-Run `game` from that directory. It accepts a JSON fixed-tick frame and emits
-the next frame. The installer never executes an incoming package.
+Installation and verification leave the game stopped. Only an explicit
+`play` command launches native code. The game runs with the player's OS
+permissions. Use a trusted builder and its independently obtained hash.
+A matching digest checks integrity. It cannot establish trust in the author.
+
+## Play an installed game
+
+Copy `ichor-install` to the player machine with the release. Once installed,
+the game needs neither Blood nor the project directory. The launcher checks
+the active package, its manifest and all listed files before every batch.
+
+```sh
+./ichor-install play "$home" "$hash_a"
+./ichor-install play "$home" "$hash_a" --scene scene-main --player root --actions '[1,1,-3,0]'
+```
+
+Move with WASD, wait with `.`, or quit with `q`. Press Enter after each
+sequence. The starter shows the player as `@` and the exit as `*`. Try
+`wwdddddd` to move above the wall and reach the exit. Other projects run
+their own compiled movement code. Choose a scene and object by persistent
+ID. Without flags, the launcher uses the first scene and its `player`
+object if present, otherwise `root`. The object needs a Transform.
+
+Each successful sequence saves the latest frame for this scene and player.
+Reopen with the same command to resume. An update carries this progress with
+the compatible save. Rollback uses the previous release's own progress.
+A second session must reopen if another writer changes the save.
+
+`--actions` accepts a JSON array of 1–1024 integers. The starter maps
+left to `-1`, right to `1`, up to `-3`, down to `3`, and wait to `0`.
+The result includes every tick's frame, the final frame, the authored
+position plus game displacement, the new save hash, and a 400 × 240 PPM
+image in `ppm_base64`. Rebuild and reinstall older single-frame games to
+use this mode.
+
+## Save compatibility
 
 The descriptor version is the save version. A patch at the same version
 rechecks every saved reference and preserves the save bytes. A newer version

@@ -88,7 +88,7 @@ class LocalDelivery(unittest.TestCase):
         self.assertEqual(scene["content_generation"], pin["content_generation"])
         return {**PROJECT, "revision": scene["revision"], "build_digest": build["build_digest"],
                 "content_generation": pin["content_generation"], "project_snapshot": pin["project_snapshot"],
-                "roots": ["scene-main"], "current_only": True, "idempotency_key": name}
+                "roots": ["scene-main", "paint"], "current_only": True, "idempotency_key": name}
 
     def prepare(self, inputs):
         running = self.rpc("export.prepare", inputs)
@@ -125,6 +125,10 @@ class LocalDelivery(unittest.TestCase):
     def test_release_update_and_rollback(self):
         self.start("first")
         project = self.rpc("project.create", {**PROJECT, "idempotency_key": "create"})
+        paint = {"asset_id": "paint", "path": "paint.ppm", "kind": "texture",
+                 "bytes": list(b"P3 1 1 255 8 75 32"),
+                 "origin": {"license": "CC0", "notice": "Swatch", "distribute": True}}
+        self.rpc("asset.import", {**PROJECT, "expected_revision": 0, "source": paint})
         request = self.build(project, "key", "a")
         first = self.prepare(request)
         self.rpc("export.publish", first, writer="a", status=4, error="capability.denied")
@@ -138,7 +142,11 @@ class LocalDelivery(unittest.TestCase):
         history = self.prepare({**request, "idempotency_key": "history", "current_only": False})
         self.rpc("edit.apply", {**SCENE, "expected_revision": request["revision"], "idempotency_key": "edit",
                                 "content_generation": request["content_generation"], "commands": [
-                                    {"op": "entity.rename", "object": {"object_id": "root"}, "name": "Edited"}]})
+                                    {"op": "entity.rename", "object": {"object_id": "root"}, "name": "Edited"},
+                                    {"op": "asset.reference", "object": {"object_id": "root"},
+                                     "type": "texture", "asset_id": "paint"},
+                                    {"op": "component.set", "object": {"object_id": "root"}, "type": "Transform",
+                                     "field": "position", "value": [4, 5, 6]}]})
         self.rpc("export.publish", strict, status=3, error="stale_preview")
         refused = self.rpc("export.get", strict, status=1)
         self.assertEqual((refused["status"], refused["package_hash"]), ("failed", ""))
@@ -175,6 +183,30 @@ class LocalDelivery(unittest.TestCase):
         self.assertEqual(original["save"], save)
         self.installer(*command, error="install.stale")
 
+        self.installer("play", home, b, "--actions", "[1]", error="install.stale")
+        self.installer("play", home, a, "--player", "absent", "--actions", "[1]", error="play.player")
+        executable = Path(original["path"]) / "game"
+        executable.write_bytes(b"changed")
+        self.installer("play", home, a, "--actions", "[1]", error="export.hash")
+        shutil.copyfile(self.packages / a / "game", executable)
+        self.assertEqual(self.installer("status", home), original)
+
+        # The starter's wall stops the third move. Resume without a server or project.
+        first = self.installer("play", home, a, "--actions", "[1,1,1]")
+        self.assertEqual([frame["x"] for frame in first["frames"]], [1, 2, 2])
+        self.assertEqual(first["position"], [2, 0, 0])
+        ppm = base64.b64decode(first["ppm_base64"], validate=True)
+        self.assertTrue(ppm.startswith(b"P6\n400 240\n255\n"))
+        self.assertNotIn(str(home), json.dumps(first))
+        launcher = shutil.copy2(BUILD / "ichor-install", self.base / "launcher")
+        terminal = subprocess.run([launcher, "play", "player", a], cwd=self.base, env={},
+                                  input=b"w\nq\n", capture_output=True, timeout=15, check=True)
+        self.assertIn(b"Stopped at tick 4.", terminal.stdout)
+        self.assertIn(b"Reach the exit", terminal.stdout)
+        original = self.installer("status", home)
+        save = original["save"]
+        self.assertEqual(save["runs"][0]["frame"], {"x": 2, "y": -1, "tick": 4, "action": -3})
+
         damaged = shutil.copytree(self.packages / b, self.base / "damaged")
         (damaged / "NOTICE.txt").write_text("tampered")
         self.installer("install", home, damaged, b, error="export.hash")
@@ -198,6 +230,12 @@ class LocalDelivery(unittest.TestCase):
         self.assertEqual(self.installer("rollback", home, b), original)
         self.launch(original, 1)
         self.assertEqual(self.installer(*update), spent)
+        continued = self.installer("play", home, b, "--scene", "scene-main", "--player", "root", "--actions", "[1]")
+        self.assertEqual(continued["frame"], {"x": 4, "y": -1, "tick": 5, "action": 1})
+        self.assertEqual(continued["position"], [8, 4, 6])
+        pixels = base64.b64decode(continued["ppm_base64"], validate=True).split(b"\n", 3)[3]
+        sample = (104 * 400 + 264) * 3
+        self.assertEqual(pixels[sample:sample + 3], bytes([8, 75, 32]))
         self.assertEqual(self.installer("uninstall", home, b), {"installed": False, "saves": "retained"})
         self.assertFalse(list((home / "releases").iterdir()))
         for state in (original, spent):
