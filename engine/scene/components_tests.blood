@@ -1,0 +1,120 @@
+namespace ichor.scene;
+
+priv const LOOT: str = r#"{"op":"component.add","object":{"object_id":"root"},"type":"Loot@1","value":{"fields":[{"id":"coins","constraint":{"Integer":{"max":100,"min":0}}},{"id":"label","constraint":{"Text":{"max_bytes":32}}},{"id":"rare","constraint":"Flag"},{"id":"offset","constraint":{"Vector":{"length":2}}}],"values":{"offset":[1,-2],"rare":true,"label":"Gold","coins":5}}}"#;
+priv const SET_COINS: str = r#"{"op":"component.set","object":{"object_id":"root"},"type":"Loot@1","field":"coins","value":6}"#;
+priv const DROP_LOOT: str = r#"{"op":"component.remove","object":{"object_id":"root"},"type":"Loot@1"}"#;
+priv const KEY: str = r#"{"op":"component.add","object":{"object_id":"root"},"type":"Loot@1","value":{"fields":[{"id":"key","constraint":"Flag"}],"values":{"key":true}}}"#;
+
+test "scene versioned properties plan in schema order and reverse individual fields after restart" {
+    let s = State.new()
+    let a = reader_access("a")
+    let b = reader_access("b")
+    assert json(s.scenes[0].objects[0]).get_view("components").is_none()
+    let plan = unchanged(mut s, a, "author.batch.plan", request(0, "", "[${SET_COINS},${LOOT}]", ""), "")
+    let commands = plan.get("commands")?
+    let add = commands.at(0)?.get("value")?
+    assert add.get_view("revisions").is_none()
+    let .Object { keys, .. } = add.get("values")? else { assert false; return }
+    assert keys[0] == "coins" && keys[1] == "label" && keys[2] == "rare" && keys[3] == "offset"
+    let write = request(0, "add", commands.encode(), plan.get("digest")?.as_str() ?? "")
+    let result = handle(mut s, a, "author.batch.apply", write)
+    assert result.code == "" && result.data.get("changed_paths")?.len() == 4
+    let update = SET_COINS.replace(":6}", ":9}")
+    assert handle(mut s, a, "author.component.set", request(1, "coins", "[${update}]", "")).code == ""
+    let flag = SET_COINS.replace("coins", "rare").replace(":6}", ":false}")
+    let stale = unchanged(mut s, b, "edit.apply", request(1, "flag", "[${flag}]", ""), "conflict.stale_revision")
+    assert stale.get("changed_paths")?.encode() == r#"["scene-main/root/Loot@1.coins"]"#
+    assert handle(mut s, b, "edit.apply", request(2, "flag", "[${flag}]", "")).code == ""
+    let restored = std.json.decode<State>(std.json.encode(s))?
+    assert unchanged(mut restored, a, "author.batch.apply", write, "") == result.data
+    assert handle(mut restored, a, "edit.undo", reverse_request(3, "undo", "")).code == ""
+    let object = restored.scenes[0].objects[0]
+    assert object.components[0].values.get("coins")?.as_i64() == .Some(6)
+    assert object.components[0].values.get("rare")?.as_bool() == .Some(false)
+    assert handle(mut restored, a, "edit.redo", reverse_request(4, "redo", "")).code == ""
+    let query = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","objects":["root"],"paths":["Loot@1.coins","Loot@1.rare"],"projection":["values","field_revisions"]}"#)?
+    let fields = unchanged(mut restored, a, "state.inspect", query, "").get("items")?.at(0)?.get("fields")?
+    assert fields.get("Loot@1.coins")?.get("value")?.as_i64() == .Some(9)
+    assert fields.get("Loot@1.coins")?.get("field_revision")?.as_u64() == .Some(5)
+    assert fields.get("Loot@1.rare")?.get("field_revision")?.as_u64() == .Some(3)
+    let history = std.json.Value.parse(history_query(0, 10, false).encode().replace("Transform.position", "Loot@1.coins"))?
+    let rows = unchanged(mut restored, a, "history.inspect", history, "").get("items")?
+    assert rows.len() == 4 && rows.at(2)?.get("after")?.get("value")?.as_i64() == .Some(6)
+}
+
+test "scene versioned property descriptors stay consistent across duplication replacement and ABA" {
+    let s = State.new()
+    let a = editor("a")
+    let b = editor("b")
+    assert handle(mut s, a, "author.component.add", request(0, "first", "[${LOOT}]", "")).code == ""
+    let duplicate = r#"[{"op":"entity.duplicate","object":{"object_id":"root"},"parent":{"object_id":"root"},"temp_id":"copy","name":"Copy"}]"#
+    let copies = s.clone()
+    assert handle(mut copies, b, "edit.apply", request(1, "copy", duplicate, "")).code == ""
+    let copy = copies.scenes[0].objects[1].components[0].clone()
+    assert copy.revisions == [2,2,2,2] && copy.values == s.scenes[0].objects[0].components[0].values
+    let replace = "[${DROP_LOOT},${KEY}]"
+    let mismatch = unchanged(mut copies, a, "edit.apply", request(2, "switch", replace, ""), "validation.failed")
+    assert mismatch.get("diagnostics")?.at(0)?.get("code")?.as_str() == .Some("component.schema_conflict")
+    let switched = s.clone()
+    assert handle(mut switched, a, "edit.apply", request(1, "switch", replace, "")).code == ""
+    assert handle(mut switched, a, "edit.undo", reverse_request(2, "undo", "")).code == ""
+    assert switched.scenes[0].objects[0].components[0].fields == copy.fields
+    assert handle(mut switched, a, "edit.redo", reverse_request(3, "redo", "")).code == ""
+    assert switched.scenes[0].objects[0].components[0].revisions == [4]
+    assert handle(mut s, a, "author.component.remove", request(1, "drop", "[${DROP_LOOT}]", "")).code == ""
+    assert handle(mut s, b, "edit.apply", request(2, "new", "[${KEY}]", "")).code == ""
+    assert handle(mut s, b, "edit.apply", request(3, "drop", "[${DROP_LOOT}]", "")).code == ""
+    let _ = unchanged(mut s, a, "edit.undo", reverse_request(4, "undo", ""), "conflict.undo")
+    assert s.scenes[0].objects[0].components.is_empty()
+}
+
+test "scene custom components reject malformed commands, forbidden grants and orphaned placement" {
+    let s = State.new()
+    let a = editor("a")
+    for malformed in [KEY.replace("Loot@1", "Loot@01"), KEY.replace(r#""Flag""#, r#"{"Flag":{}}"#),
+        KEY.replace(r#""values":"#, r#""revisions":[7],"values":"#), KEY.replace("true", "1"),
+        KEY.replace(r#""key":true"#, r#""unknown":true"#)] {
+        let _ = unchanged(mut s, a, "edit.apply", request(0, "bad", "[${malformed}]", ""), "validation.failed")
+    }
+    let denied = request(0, "denied", "[${LOOT}]", "")
+    let delegate = ichor.rpc.Access { writer: "delegate", delegated: true, edit: true }
+    let viewer = reader_access("viewer")
+    viewer.restricted = true
+    let _ = unchanged(mut s, viewer, "edit.apply", denied, "capability.denied")
+    let _ = unchanged(mut s, delegate, "author.batch.plan", denied, "capability.denied")
+    assert handle(mut s, a, "edit.apply", denied).code == ""
+    let grant = HistoryGrant { writer: "viewer", project_id: "p-demo", scene_id: "scene-main", epoch: "task",
+        rows: [HistoryAccess { transaction_id: "tx-1", path: "scene-main/root/Loot@1.coins", after: true }] }
+    assert history_baseline(s, viewer, grant).code == "capability.denied"
+    let remove = DROP_LOOT.replace("Loot@1", "Transform")
+    let _ = unchanged(mut s, a, "edit.apply", request(1, "missing", "[${remove}]", ""), "validation.failed")
+    let overflow = SET_COINS.replace(":6}", ":101}")
+    let _ = unchanged(mut s, a, "edit.apply", request(1, "bad", "[${SET_COINS},${overflow}]", ""), "validation.failed")
+    assert s.scenes[0].objects[0].components[0].values.get("coins")?.as_i64() == .Some(5)
+}
+
+test "scene stored components enforce revision, count and aggregate byte limits before publication" {
+    let s = State.new()
+    for i in 0..11 {
+        let fields: Vec<ichor.ecs.Field> = []
+        let values = std.json.object()
+        for id in ["first", "second", "third"] {
+            fields.push(ichor.ecs.Field { id: id.clone(), constraint: .Text { max_bytes: 4096 } })
+            values.push(id, .Str { value: std.text.repeat("a", 4096) })
+        }
+        s.scenes[0].objects[0].components.push(ichor.ecs.Authored {
+            kind: "Note${i}@1", fields, values: values.finish(), revisions: [0, 0, 0],
+        })
+    }
+    assert validate_components(s.scenes[0]) == ""
+    let malformed = s.scenes[0].clone()
+    malformed.objects[0].components[0].revisions[0] = 1
+    assert validate_components(malformed) == "component.revisions"
+    malformed.objects[0].components[0].revisions.clear()
+    assert validate_components(malformed) == "component.revisions"
+    malformed.objects[0].components.append_cloned(s.scenes[0].objects[0].components)
+    assert validate_components(malformed) == "component.limit"
+    let duplicate = r#"[{"op":"entity.duplicate","object":{"object_id":"root"},"parent":{"object_id":"root"},"temp_id":"copy","name":"Copy"}]"#
+    let issue = unchanged(mut s, editor("a"), "edit.apply", request(0, "copy", duplicate, ""), "validation.failed")
+    assert issue.get("diagnostics")?.at(0)?.get("code")?.as_str() == .Some("component.limit")
+}
