@@ -29,7 +29,11 @@ A mismatched API returns `debug.input_version`. Never give the debugger
 another player's private state.
 
 The local host needs `/usr/bin/lldb` with its Python API and permission to launch
-its own child. A sandboxed macOS probe on this host returned `debug.launch_failed`.
+its own child. Each request uses a private LLDB debugger and its listener, so
+the LLDB command-line event thread cannot consume the same process stops.
+Keep startup files, symbol-file scripts and inherited child environment disabled.
+
+A sandboxed macOS probe on this host returned `debug.launch_failed`.
 The authorized native check bound, stopped, inspected the stack, stepped and
 continued successfully. Missing tools return `debug.unavailable`. A launch
 rejected by the platform can return `debug.launch_denied`. No host security
@@ -43,8 +47,9 @@ with an emitted scalar record can report `optimized_out`. Release profiles
 are refused as `debug.optimized`.
 
 Run the focused server smoke check with `ICHOR_BIN_DIR` pointing to the four
-server and CLI binaries. `ICHOR_REQUIRE_SOURCE_DEBUG=1` makes an unavailable
-or denied host a failure instead of an explicit skip.
+server and CLI binaries. The test repeats the launch on the same binding and
+compares the complete stop sequence and source stack. Full CI sets
+`ICHOR_REQUIRE_SOURCE_DEBUG=1` so an unavailable or denied host fails the check.
 
 ```sh
 ICHOR_BIN_DIR=build ICHOR_REQUIRE_SOURCE_DEBUG=1 python3 tests/source_debug/check.py -v

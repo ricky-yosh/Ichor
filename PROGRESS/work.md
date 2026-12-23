@@ -464,12 +464,17 @@ power-loss recovery.
 - [Full CI at 5bdda35](https://github.com/ricky-yosh/Ichor/actions/runs/51289596261)
   passed 533 Linux and 611 Mac native tests, replay and separate verification of
   all four downloaded archives. The Mac verifier observed editor and installed
-  player windows. Its first build attempt failed a debugger launch with
-  `debug.unavailable`. Retrying the Mac job passed on the same commit. The
-  cause was not isolated. Subsequent runs serialize Mac development tests
-  and require a real LLDB session in the integration check. With that split,
-  a local run completed all 593 regular and 18 development tests and the
-  strict debugger integration.
+  player windows. The first Mac attempt failed with `debug.unavailable`.
+  A retry passed on the same commit, but the [Linux integration at aa7e610](https://github.com/ricky-yosh/Ichor/actions/runs/51304131925/job/158486532972)
+  later returned the same error on an isolated launch.
+- A local Mac reproduction returned the expected breakpoint, pause, step
+  and exit in 39 of 42 launches. A diagnostic build then recorded two LLDB
+  crashes and four missing steps in 72 attempts. Crash reports implicated
+  the CLI event handler processing stop notifications. The [development
+  debugger](../tests/source_debug/README.md) now uses a private debugger
+  and one listener. All 128 subsequent local launches through the development
+  service reported the four stops in order. CI retains parallel native tests
+  and requires the real debugger integration to repeat the launch successfully.
 - The [Mac observation fixture](../tools/platform/README.md) now checks the
   current reference physics adapter, the three retained release stages and the
   full movement path. Its local collector and 14 offline checks passed.

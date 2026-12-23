@@ -102,9 +102,10 @@ The workflow does not change repository settings.
 
 - Build the production binaries once per target. Scan the file set and development markers
   with positive controls. Full CI reuses the scanned server for the pilot, checks source
-  and binary hashes, and builds the planted fault separately. The Mac development
-  tests use `BLOOD_JOBS=1` to isolate LLDB launches. The combined batches must match
-  the original test list exactly. No cached test verdicts.
+  and binary hashes, and builds the planted fault separately. Native verdicts must
+  cover every discovered case exactly once without skips or cached results.
+  The [debugger integration](../../tests/source_debug/README.md) requires both
+  launches on the same breakpoint to stop, step and exit.
 - Stage only the permitted binaries, app metadata, resources, signatures and notices.
   Check private paths and development markers. Sign before archiving. Upload the candidate
   with its manifest and SHA-256 file.

@@ -131,25 +131,16 @@ def native_tests(out, editor, full):
     selected = {item["name"]: item["cases"] for item in listed["choices"]}
     require(listed["ok"] and listed["listed"] == len(selected) and not listed["refusals"],
             "test discovery failed")
-    batches = [("tests.json", targets, None)]
-    if full and editor:
-        # Avoid overlapping LLDB launches on shared Mac runners. Serialize only
-        # the small development package, keeping all other native tests parallel.
-        batches = [("tests.json", [t for t in targets if t != "dev/"], None),
-                   ("dev-tests.json", ["dev/"], dict(os.environ, BLOOD_JOBS="1"))]
-    observed = {}
-    for log, scopes, environment in batches:
-        result = command(out / log, "blood", "test", *scopes, "--engine", "native",
-                         "--timeout", "600" if full else "30", "--json", env=environment)
-        require_fresh(result, len(result["choices"]))
-        for item in result["choices"]:
-            obs = item["observation"]
-            require(obs["engine"] == "native" and obs["stop"] == "Complete" and not obs["budget_reached"]
-                    and obs["ran"] == item["cases"] > 0 and not item["cached"],
-                    f"missing native result for {item['name']}")
-            require(item["name"] not in observed, "duplicate native test")
-            observed[item["name"]] = item["cases"]
-    require(selected == observed, "test selection drift")
+    result = command(out / "tests.json", "blood", "test", *targets, "--engine", "native",
+                     "--timeout", "600" if full else "30", "--json")
+    require_fresh(result, len(selected))
+    observed = {item["name"]: item["cases"] for item in result["choices"]}
+    require(len(result["choices"]) == len(observed) and observed == selected, "test selection drift")
+    for item in result["choices"]:
+        obs = item["observation"]
+        require(obs["engine"] == "native" and obs["stop"] == "Complete" and not obs["budget_reached"]
+                and obs["ran"] == item["cases"] > 0 and not item["cached"],
+                f"missing native result for {item['name']}")
     print(f"{len(selected)} fresh native tests passed", flush=True)
 
 

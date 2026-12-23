@@ -40,28 +40,22 @@ class Policy(unittest.TestCase):
         with self.assertRaises(ValueError):
             check.require_fresh(dict(result, picked=0, executed=0, passed=0), 0)
 
-    def test_mac_batches_must_cover_the_original_discovery_once(self):
+    def test_native_results_must_cover_discovery_once(self):
         listing = dict(ok=True, refusals=[], listed=2, choices=[dict(name=n, cases=1) for n in ("unit", "debug")])
         check_and_lint = dict(ok=True, count=0, diagnostics=[])
-
-        def result(name):
-            obs = dict(engine="native", stop="Complete", budget_reached=False, ran=1)
-            return dict(ok=True, exit_code=0, picked=1, executed=1, passed=1,
-                        failed=0, skipped=0, cached=0, refused=0, omitted=0,
-                        choices=[dict(name=name, observation=obs, cases=1, cached=False)])
-
-        for name in ("debug", "unit", "different"):
-            outputs = [None, None, check_and_lint, check_and_lint, listing, result("unit"), result(name)]
-            with self.subTest(name=name), patch.object(check, "command", side_effect=outputs) as run:
-                if name == "debug":
+        obs = dict(engine="native", stop="Complete", budget_reached=False, ran=1)
+        for names in (("unit", "debug"), ("unit",), ("unit", "different"), ("unit", "debug", "debug")):
+            verdict = dict(ok=True, exit_code=0, picked=2, executed=2, passed=2,
+                           failed=0, skipped=0, cached=0, refused=0, omitted=0,
+                           choices=[dict(name=n, observation=obs, cases=1, cached=False) for n in names])
+            outputs = [None, None, check_and_lint, check_and_lint, listing, verdict]
+            with self.subTest(names=names), patch.object(check, "command", side_effect=outputs):
+                if names == ("unit", "debug"):
                     with patch("builtins.print"):
                         check.native_tests(Path("out"), True, True)
                 else:
-                    with self.assertRaisesRegex(ValueError, "duplicate|selection drift"):
+                    with self.assertRaisesRegex(ValueError, "selection drift"):
                         check.native_tests(Path("out"), True, True)
-                self.assertNotIn("dev/", run.call_args_list[-2].args)
-                self.assertIn("dev/", run.call_args.args)
-                self.assertEqual(run.call_args.kwargs["env"]["BLOOD_JOBS"], "1")
 
     def test_release_scan(self):
         with tempfile.TemporaryDirectory() as temp:
