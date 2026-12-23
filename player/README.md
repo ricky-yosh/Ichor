@@ -1,0 +1,99 @@
+# Play an Ichor game
+
+Get the game folder, `ichor-install`, `ichor-player` and the release's
+64-character SHA-256 hash from a builder you trust. Confirm the hash
+independently of the downloaded folder. Games run native code with your
+Mac account's permissions. A matching hash checks the files. It cannot
+confirm the publisher's identity.
+
+This local build runs on Apple silicon Macs. You can play offline without
+the editor, project source, developer account or compiler.
+
+## Install and start
+
+Open Terminal in the folder containing the two tools. Replace the example
+package location and hash below with yours. Pick a separate installation
+folder for each game. Keep it outside the downloaded game folder.
+
+```sh
+game="$HOME/Library/Application Support/Ichor/My Game"
+package="$HOME/Downloads/My Game"
+release="paste-the-trusted-hash-here"
+./ichor-install verify "$package" "$release"
+./ichor-install install "$game" "$package" "$release"
+./ichor-player "$game" "$release"
+```
+
+Verification checks the package without running it. Installation checks
+host requirements and makes a private copy of the game. Keep the release
+hash for future launches. Use only the last command to resume.
+
+The first scene opens by default. If the author gives you a scene and
+character ID, append `--scene scene-main --player root` with those IDs.
+Each pair has its own progress.
+
+## Controls and sound
+
+| Action | Control |
+| --- | --- |
+| Move | Arrow keys, WASD or the direction buttons |
+| Wait one turn | Period or **Wait** |
+| Save | Command-S, Control-S or **Save** |
+| Leave | Escape, **Quit** or close the window |
+
+In the starter, move up twice and right six times to reach the green exit.
+Other games use their own rules.
+
+Sound starts muted. Select **Sound on** to play linked music once, or hear
+movement cues if the game has no music. The starter can play a victory cue
+at the exit. Select **Mute** to stop. If the game has no linked sounds,
+the sound button stays hidden. **Silent mode** means the system playback
+helper is unavailable. You can keep playing. If playback fails, check the
+Mac's selected output and try **Mute** followed by **Sound on**.
+
+For text controls, run `./ichor-install play "$game" "$release"`. Type
+`w`, `a`, `s`, `d` or `.` and press Enter. You can combine moves.
+Enter `q` to quit. The terminal plays silently and saves each successful
+line. It uses the same progress as the window.
+
+## Save and recover
+
+The window keeps moves in memory until you save. When leaving with unsaved
+moves, choose **Save and quit**, **Keep playing** or **Quit without saving**.
+After an unexpected shutdown, reopen the same release to resume the last
+successful save. Closing without saving loses later moves.
+
+Close all running copies before updating. Back up the entire installation
+folder, including `installed.json` and `saves`. Keep the previous trusted
+hash. To update, run the install command again using the new package folder
+and its trusted hash. If the builder supplies a save mapping, append the
+path to their `mapping.json`. A failed update leaves the previous release
+selected. Use its hash to play again.
+
+To inspect the active release or go back after a successful update, use
+the trusted hash of the currently installed update for `new_release`.
+
+```sh
+new_release="paste-the-trusted-update-hash-here"
+./ichor-install status "$game"
+./ichor-install rollback "$game" "$new_release"
+./ichor-player "$game" "$release"
+```
+
+Rollback opens the previous release's own saved progress. Reinstalling the
+update resumes its separate progress. To remove installed releases and keep
+saved games, run `./ichor-install uninstall "$game" "$release"` with the
+active release's trusted hash.
+
+| Message | What to do |
+| --- | --- |
+| `export.hash` or `export.closure` | Stop and obtain an intact copy and the trusted hash for that exact release. |
+| `install.capability` | Read the missing names in `input`. Ask the builder for a compatible package or newer player. |
+| `code.unsupported` | Older single-frame releases can install, but both play commands need an interactive build. Ask the builder to rebuild and export the game. |
+| `install.stale` | Check which release is active. Close other windows and reopen it. A stale window cannot overwrite a newer save. |
+| `save.migration` or `save.reference` | Keep the previous version. Ask the builder for the matching save mapping. |
+| `save.corrupt` or `install.corrupt` | Keep a copy of the damaged folder and restore the complete installation from backup. |
+
+The `negotiation` section of status lists required and selected software
+capabilities, missing requirements and any fallback. The system playback
+helper can be present even if no working audio device is connected.

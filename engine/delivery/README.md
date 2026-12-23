@@ -30,6 +30,12 @@ executable, scenes, content recipes and product hashes, notices and toolchain.
 SHA-256 covers the exact manifest bytes. The exporter adds no local paths,
 timestamps, preview choices or job IDs to that manifest. It hashes the
 compiler output and content verbatim.
+The manifest hash covers `requirements` for the build target, game
+bridge and content decoders in the selected closure. Interactive games
+need software offscreen rendering. Linked player cues may use the macOS
+audio helper, with an explicit silent fallback. Older manifests omit
+`requirements` and derive the same minimum from verified package data.
+The verifier preserves their exact bytes and hashes.
 The package contains `game`, `manifest.json`, `content.json`, `scenes.json`
 and `NOTICE.txt`. Symbols stay in the source workspace.
 
@@ -56,6 +62,9 @@ builder and its independently obtained hash.
 A matching digest checks integrity. It cannot establish trust in the author.
 
 ## Play an installed game
+
+See the [player guide](../../player/README.md) for installation, controls,
+save recovery and troubleshooting.
 
 ### Desktop window
 
@@ -120,6 +129,15 @@ The result includes every tick's frame, the final frame, the authored
 position plus game displacement, the new save hash, and a 400 × 240 PPM
 image in `ppm_base64`. Rebuild and reinstall older single-frame games to
 use this mode.
+
+The installer, status and batch play commands include `negotiation` with
+required, selected and missing capabilities and optional fallbacks. The
+installer checks the desktop helper. Terminal play selects silent output
+even on a Mac with the helper installed. A missing requirement fails with
+`install.capability` before activation or game execution. Status stays
+readable for recovery. Export checks the headless path before publication
+and reports missing requirements through `export.build`. No hardware
+qualification follows from these software checks.
 
 ## Save compatibility
 
