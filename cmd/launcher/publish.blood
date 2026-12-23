@@ -1,0 +1,80 @@
+namespace ichorcmd.launcher
+
+@derive(std.Json)
+priv struct Stage {
+    project_id: str
+    expected_revision: u64
+    expected_content_revision: u64
+    license: str
+    notice: str
+    idempotency_key: str
+}
+
+@derive(std.Json)
+priv struct Staged {
+    project_id: str
+    revision: u64
+    content_revision: u64
+    roots: Vec<str>
+}
+
+@derive(std.Json)
+priv struct Job {
+    job_id: str
+}
+
+@derive(std.Json)
+priv struct Export {
+    job_id: str
+    status: str
+    code: str
+    freshness: str
+    package_hash: str
+}
+
+priv fn publish(endpoint: str, current: ichor.rpc.SessionInfo, license: str, notice: str)
+    needs { std.os.Libc, std.sys.Stdio, std.sys.Random } fails { Problem } {
+    if license.trim().is_empty() || notice.trim().is_empty() {
+        fail Problem { message: "Supply both --license TEXT and --notice TEXT for the authored scenes.", status: 2 }
+    }
+    let project = current.project_id
+    let before = invoke<ichor.content.Pin, ichor.content.Status>(endpoint, "content.pin", .{
+        project_id: project.clone(),
+    })?
+    let staged = invoke<Stage, Staged>(endpoint, "project.stage", .{
+        project_id: project.clone(), expected_revision: current.revision, expected_content_revision: before.revision,
+        license: license.clone(), notice: notice.clone(), idempotency_key: key()?,
+    })?
+    if staged.project_id != project || staged.revision != current.revision || staged.roots.is_empty() {
+        fail Problem { message: "Could not confirm the staged project revision or scene roots." }
+    }
+    let ticket = invoke<ichor.content.Prepare, ichor.content.Ticket>(endpoint, "content.prepare", .{
+        project_id: project.clone(), expected_revision: staged.content_revision, idempotency_key: key()?,
+    })?
+    let cooked = invoke<ichor.content.Publish, ichor.content.Status>(endpoint, "content.publish", .{
+        project_id: project.clone(), attempt: ticket.attempt, idempotency_key: key()?,
+    })?
+    if cooked.project_snapshot != ticket.project_snapshot {
+        fail Problem { message: "Published content differs from the prepared snapshot. Review the project." }
+    }
+    let active = build(endpoint, project, cooked.content_generation, true)?
+    let roots = staged.roots.clone()
+    for root in active.descriptor.roots {
+        if !roots.contains(root) { roots.push(root.clone()) }
+    }
+    let pending = invoke<ichor.delivery.Request, Export>(endpoint, "export.prepare", .{
+        project_id: project.clone(), revision: staged.revision, content_generation: cooked.content_generation.clone(),
+        project_snapshot: cooked.project_snapshot.clone(), build_digest: active.build_digest.clone(),
+        roots: move roots, current_only: true, idempotency_key: key()?,
+    })?
+    if pending.status != "running" || pending.job_id.is_empty() {
+        fail Problem { message: "Export preparation failed. ${std.json.encode(pending.code)}", status: 1 }
+    }
+    say("Export job ${std.json.encode(pending.job_id)}")?
+    let result = invoke<Job, Export>(endpoint, "export.publish", .{ job_id: pending.job_id.clone() })?
+    if result.job_id != pending.job_id || result.status != "succeeded" || result.freshness != "current" ||
+        !ichor.gamecode.digest_ok(result.package_hash) {
+        fail Problem { message: "Could not confirm a current package. ${std.json.encode(result.code)}", status: 1 }
+    }
+    say("Package ${result.package_hash}")?
+}

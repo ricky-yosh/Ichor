@@ -1,0 +1,168 @@
+namespace ichorcmd.launcher
+
+@derive(std.Json)
+priv struct Code {
+    active: Option<ichor.gamecode.Build>
+}
+
+@derive(std.Json)
+priv struct Launch {
+    target: str = "run"
+    project_id: str
+    scene_id: str
+    object_id: str
+    session_incarnation: str
+    expected_revision: u64
+    content_generation: str
+    build_digest: str
+    idempotency_key: str
+}
+
+@derive(std.Json)
+priv struct Player {
+    source_id: str
+    position: Vec<f64>
+}
+
+@derive(std.Json)
+priv struct Authored {
+    object_id: str
+    build_digest: str
+    frame: ichor.gamecode.Frame
+}
+
+@derive(std.Json)
+priv struct Frame {
+    world_id: str
+    revision: u64
+    observation: ichor.live.Observation
+    content_generation: str
+    tick: u64
+    player: Player
+    authored: Authored
+}
+
+@derive(std.Json)
+priv struct Control {
+    target: str = "run"
+    world_id: str
+    expected_revision: u64
+    expected_observation: ichor.live.Observation
+    content_generation: str
+    idempotency_key: str
+    @std.Json(omit_empty: true) actions: Vec<i64> = []
+}
+
+@derive(std.Json)
+priv struct Closed {
+    world_id: str
+    closed: bool
+}
+
+priv fn control(frame: Frame, actions: Vec<i64>) -> Control needs { std.sys.Random } fails { Problem } {
+    Control {
+        world_id: frame.world_id.clone(), expected_revision: frame.revision,
+        expected_observation: frame.observation.clone(), content_generation: frame.content_generation.clone(),
+        idempotency_key: key()?, actions: actions.clone(),
+    }
+}
+
+priv fn close_run(endpoint: str, frame: Frame) needs { std.os.Libc, std.sys.Random } fails { Problem } {
+    let closed = invoke<Control, Closed>(endpoint, "run.close", control(frame, [])?)?
+    if !closed.closed || closed.world_id != frame.world_id {
+        fail Problem { message: "Could not confirm that the play session closed." }
+    }
+}
+
+priv fn controls(keys: str) -> Option<Vec<i64>> {
+    if keys.is_empty() || keys.len() > 1024 { return .None }
+    let actions: Vec<i64> = []
+    for c in std.text.ascii_lower_str(keys).chars() {
+        let action: i64 = match c {
+            'a' => -1, 'd' => 1, 'w' => -3, 's' => 3, '.' => 0,
+            _ => return .None,
+        }
+        actions.push(action)
+    }
+    .Some(actions)
+}
+
+priv const INPUT_HELP: str = "Enter 1 to 1024 actions. Use WASD to move or . to wait."
+
+priv fn prompt() -> Vec<i64> needs { std.sys.Stdio } fails { Problem } {
+    loop {
+        std.sys.Stdio.write_out("Move (WASD, . wait, Q quit) > ") catch {
+            _ => fail Problem { message: "Could not write the input prompt." }
+        }
+        let bytes = std.bytes.Bytes.new()
+        let n = std.sys.Stdio.read_in_max(mut bytes, 1026) catch {
+            _ => fail Problem { message: "Could not read controls from the terminal." }
+        }
+        if n == 0 { return [] }
+        let line = (bytes.to_str() ?? "").trim()
+        if line == "q" || line == "Q" { return [] }
+        if n == 1026 { fail Problem { message: INPUT_HELP, status: 2 } }
+        if controls(line) is .Some(actions) { return actions }
+        std.sys.Stdio.eprintln(INPUT_HELP)
+    }
+}
+
+priv fn status(frame: Frame) needs { std.sys.Stdio } fails { Problem } {
+    say("Tick ${frame.tick}  Player ${std.json.encode(frame.player.source_id)}  Position ${std.json.encode(frame.player.position)}")?
+}
+
+priv fn play(endpoint: str, current: ichor.rpc.SessionInfo, actions: str, player: str)
+    needs { std.os.Libc, std.sys.Stdio, std.sys.Random } fails { Problem } {
+    let interactive = actions.is_empty()
+    if interactive && !std.sys.Stdio.is_tty(0) {
+        fail Problem { message: "Use --actions wasd. or start play in a terminal.", status: 2 }
+    }
+    let moves: Vec<i64> = []
+    if !interactive {
+        let .Some(input) = controls(actions) else { fail Problem { message: INPUT_HELP, status: 2 } }
+        moves = input
+    }
+    let code = invoke<ichor.content.Pin, Code>(endpoint, "code.status", .{ project_id: current.project_id.clone() })?
+    let .Some(active) = code.active else { fail Problem { message: "No active build. Run ichor build first.", status: 1 } }
+    let starter = ichor.gamecode.starter(active)
+    let selected = if player.is_empty() { "root" } else { player.clone() }
+    let frame = invoke<Launch, Frame>(endpoint, "run.start_authored", .{
+        project_id: current.project_id.clone(), scene_id: current.scene_id.clone(), object_id: selected.clone(),
+        session_incarnation: current.session_incarnation.clone(), expected_revision: current.revision,
+        content_generation: current.content_generation.clone(), build_digest: active.build_digest.clone(),
+        idempotency_key: key()?,
+    })?
+    {
+        errdefer {
+            if (try close_run(endpoint, frame)) is .Err(problem) {
+                std.sys.Stdio.eprintln("Could not confirm run cleanup. ${problem.message}")
+            }
+        }
+        if frame.authored.build_digest != active.build_digest || frame.authored.object_id != selected ||
+            frame.player.source_id != selected || frame.tick != 0 {
+            fail Problem { message: "The run did not start with the requested build or player." }
+        }
+        if starter {
+            say("Reach the exit six steps right and two up. A wall three steps right blocks the middle three rows.")?
+        }
+        status(frame)?
+        loop {
+            if interactive { moves = prompt()? }
+            if moves.is_empty() { break }
+            let next = invoke<Control, Frame>(endpoint, "run.play", control(frame, moves)?)?
+            if next.world_id != frame.world_id || next.tick != frame.tick + moves.len() ||
+                next.authored.build_digest != active.build_digest || next.authored.frame.tick != next.tick ||
+                next.authored.object_id != selected || next.player.source_id != selected {
+                fail Problem { message: "Could not confirm the expected run, player or tick count." }
+            }
+            frame = next
+            status(frame)?
+            if starter && frame.authored.frame.x == 6 && frame.authored.frame.y == -2 {
+                say("Exit reached!")?
+                break
+            }
+            if !interactive { break }
+        }
+    }
+    close_run(endpoint, frame)?
+}
