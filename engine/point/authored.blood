@@ -1,7 +1,7 @@
 namespace ichor.point
 
-// A successful replay proves a particular ordered tick. Retain identities
-// only. The live/archive predicates below check ongoing authority, not proof.
+// The verified service response proves a single ordered tick. Keep its
+// bounded events private so the mixer can route preceding cues in order.
 @derive(Eq)
 priv struct VerifiedTick {
     owner: Principal,
@@ -13,13 +13,17 @@ priv struct VerifiedTick {
     recording_id: str,
     sha256: str,
     tick: u64,
-    emitters: Vec<str>,
+    build_digest: str,
+    events: Vec<ichor.gamecode.GameEvent>,
 }
 
 priv fn contains_event(proof: VerifiedTick, event: Occurrence) -> bool {
-    event.domain == "authored" && event.phase == "tick" && event.tick == proof.tick &&
-        event.run_id == "authored-v2:${proof.sha256}" && event.ordinal > 0 &&
-        event.ordinal <= proof.emitters.len() && event.emitter == proof.emitters[event.ordinal - 1]
+    if event.domain != "authored" || event.phase != "tick" || event.tick != proof.tick ||
+        event.run_id != "authored-v2:${proof.sha256}" || event.ordinal == 0 || event.ordinal > proof.events.len() {
+        return false
+    }
+    let source = proof.events[event.ordinal - 1].source
+    if source.is_empty() { event.emitter == "@world" } else { event.emitter == source }
 }
 
 /// Called only on the host's run.replay and run.replay_recording replies.
@@ -33,16 +37,13 @@ pub fn remember_verified(mut state: State, access: ichor.rpc.Access, params: std
     let .Ok(trace) = try std.json.decode<ichor.live.VerifiedReplay>(reply.data.encode()) else { return }
     let .Some(moment) = trace.moment else { return }
     if tick == 0 || tick != moment.tick || tick > trace.verified_ticks || trace.version != 1 ||
-        !ichor.gamecode.digest_ok(trace.sha256) || moment.events.is_empty() || moment.events.len() > 64 { return }
-    let emitters: Vec<str> = []
-    for event in moment.events {
-        emitters.push(if event.source.is_empty() { "@world" } else { event.source.clone() })
-    }
+        !ichor.gamecode.digest_ok(trace.sha256) || !ichor.gamecode.digest_ok(moment.build_digest) ||
+        moment.events.is_empty() || moment.events.len() > 64 { return }
     let proof = VerifiedTick {
         owner, project_id: moment.project_id.clone(), scene_id: moment.scene_id.clone(),
         revision: moment.project_revision, content_generation: moment.content_generation.clone(),
         world_id: trace.world_id.clone(), recording_id: field(params, "recording_id"),
-        sha256: trace.sha256.clone(), tick, emitters,
+        sha256: trace.sha256.clone(), tick, build_digest: moment.build_digest.clone(), events: moment.events.clone(),
     }
     if state.verified.contains(proof) { return }
     if state.verified.len() == 64 { let _ = state.verified.try_remove(0) }
@@ -67,21 +68,87 @@ priv fn current_tick(state: State, world: ichor.live.State, archive: ichor.live.
         .Some(selected)
     }
     let .Some(selected) = event else { return .None }
-    if selected.domain != "authored" || (!access.delegated && !access.build) ||
-        !state.builders.contains(owner) { return .None }
+    if !access.delegated && !access.build { return .None }
+    let current = authorized_tick(state, world, archive, content, source, engine, owner, selected)?
+    .Some(current.proof)
+}
+
+priv struct ActiveTick {
+    proof: VerifiedTick,
+    schema: str,
+    fixed_hz: u64,
+}
+
+// The live/archive lookup returns the exact build checked under the source
+// and content permissions. A second lookup could observe a later activation.
+priv fn checked_tick(proof: VerifiedTick, build: ichor.gamecode.Build) -> Option<ActiveTick> {
+    if build.build_digest != proof.build_digest || build.project_id != proof.project_id ||
+        build.content_generation != proof.content_generation || !build.descriptor.roots.contains(proof.scene_id) {
+        return .None
+    }
+    let spec = build.descriptor.game?
+    .Some(ActiveTick { proof: proof.clone(), schema: spec.state_schema.clone(), fixed_hz: spec.fixed_hz })
+}
+
+priv fn authorized_tick(state: State, world: ichor.live.State, archive: ichor.live.Archive,
+    content: ichor.content.State, source: ichor.gamecode.State, engine: str, owner: Principal,
+    selected: Occurrence) -> Option<ActiveTick> needs { std.sys.Fs } {
+    if selected.domain != "authored" || !state.builders.contains(owner) { return .None }
     // Delegation discloses only the current task. Check the original
     // builder's private recording without granting the recipient build access.
     let builder = ichor.rpc.Access { writer: owner.writer.clone(), profile: owner.profile.clone(), build: true }
     for proof in state.verified {
         if proof.owner != owner || !contains_event(proof, selected) { continue }
-        let available = if proof.recording_id.is_empty() {
-            ichor.live.has_recording(world, content, source, builder, proof.world_id, proof.sha256)
+        let pinned = if proof.recording_id.is_empty() {
+            ichor.live.recording_build(world, content, source, builder, proof.world_id, proof.sha256)
         } else {
-            ichor.live.has_archived(archive, content, source, engine, builder, proof.recording_id, proof.sha256)
+            ichor.live.archived_build(archive, content, source, engine, builder, proof.recording_id, proof.sha256)
         }
-        if available { return .Some(proof.clone()) }
+        let .Some(build) = pinned else { continue }
+        return checked_tick(proof, build)
     }
     .None
+}
+
+pub struct AuthoredMoment {
+    pub event: ichor.gamecode.GameEvent,
+    pub tick: u64,
+    pub ordinal: u64,
+    pub schema: str,
+    pub fixed_hz: u64,
+    pub prior: Vec<ichor.gamecode.GameEvent>,
+}
+
+priv fn victory(current: ActiveTick, scene: ichor.scene.State, content: ichor.content.State,
+    access: ichor.rpc.Access, selected: Occurrence) -> Option<AuthoredMoment> {
+    let proof = current.proof
+    if proof.owner != principal(access) || !contains_event(proof, selected) ||
+        proof.project_id != scene.project_id || proof.revision != scene.revision ||
+        proof.content_generation != scene.content_generation || scene.scene_index(proof.scene_id).is_none() ||
+        proof.project_id != content.project_id || proof.content_generation != ichor.content.generation(content) {
+        return .None
+    }
+    let index = selected.ordinal - 1
+    let event = proof.events[index]
+    if event.name != "victory" { return .None }
+    let prior: Vec<ichor.gamecode.GameEvent> = []
+    for i in 0..index { prior.push(proof.events[i].clone()) }
+    .Some(AuthoredMoment {
+        event: event.clone(), tick: proof.tick, ordinal: selected.ordinal, prior,
+        schema: current.schema.clone(), fixed_hz: current.fixed_hz,
+    })
+}
+
+/// Only the original builder may audition a verified victory. A delegated
+/// Point instruction never grants access to the surrounding events or cue.
+pub fn authored_moment(state: State, scene: ichor.scene.State, world: ichor.live.State,
+    archive: ichor.live.Archive, content: ichor.content.State, source: ichor.gamecode.State, engine: str,
+    access: ichor.rpc.Access, occurrence: Occurrence) -> Option<AuthoredMoment> needs { std.sys.Fs } {
+    if access.restricted || access.delegated || !access.edit || !access.build || access.writer.is_empty() {
+        return .None
+    }
+    let current = authorized_tick(state, world, archive, content, source, engine, principal(access), occurrence)?
+    victory(current, scene, content, access, occurrence)
 }
 
 pub fn dispatch_verified(mut state: State, scene: ichor.scene.State, world: ichor.live.State,
