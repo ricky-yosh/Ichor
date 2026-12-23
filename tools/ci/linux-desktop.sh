@@ -20,6 +20,7 @@ unzip -q "$scratch/wgpu.zip" 'include/webgpu/*.h' lib/libwgpu_native.so -d "$scr
 sudo install -d /usr/local/include/webgpu
 sudo install -m 644 "$scratch"/include/webgpu/*.h /usr/local/include/webgpu/
 sudo install -m 755 "$scratch/lib/libwgpu_native.so" /usr/local/lib/
+sudo ldconfig
 uname -smr
 blood --version
 clang --version
