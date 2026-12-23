@@ -58,14 +58,16 @@ def smoke(server, cli, screenshot, scenario):
         project_id = "Music Test" if scenario == "music" else "p-demo"
         if scenario == "project":
             project_id = "Starter Board"
-            launch += ["--project-id", project_id, "--trusted-source", root / "starter",
-                       "--export-root", root / "packages"]
+            directory = root / project_id
+            if cli.resolve().with_name("ichord") != server.resolve():
+                raise ValueError("The project workflow uses the launcher's sibling ichord")
         if scenario == "music":
             launch += ["--project-id", project_id]
             (root / "private.ppm").write_bytes(b"P6 1 1 255 rgb")
         if scenario == "monitor":
             launch.append("--disposable")
-        process = subprocess.Popen(launch, stdout=subprocess.PIPE, env=isolated)
+        process = None if scenario == "project" else subprocess.Popen(
+            launch, stdout=subprocess.PIPE, env=isolated)
 
         def call(writer, method, params, expected=0):
             result = subprocess.run(
@@ -78,10 +80,11 @@ def smoke(server, cli, screenshot, scenario):
             return json.loads(result.stdout)["result"]
 
         try:
-            with selectors.DefaultSelector() as selector:
-                selector.register(process.stdout, selectors.EVENT_READ)
-                if not selector.select(timeout=20) or process.stdout.readline() != b"ready\n":
-                    raise RuntimeError("Local test session did not start")
+            if process is not None:
+                with selectors.DefaultSelector() as selector:
+                    selector.register(process.stdout, selectors.EVENT_READ)
+                    if not selector.select(timeout=20) or process.stdout.readline() != b"ready\n":
+                        raise RuntimeError("Local test session did not start")
             scope = {"project_id": project_id, "scene_id": "scene-main"}
             if scenario == "editor":
                 call("b", "edit.apply", {
@@ -91,6 +94,9 @@ def smoke(server, cli, screenshot, scenario):
                                   "type": "Transform", "field": "position", "value": [2, 0, 0]}],
                 })
             env = dict(os.environ, ICHOR_EDITOR_SMOKE=work, BLOOD_NO_VERDICT_CACHE="1")
+            if scenario == "project":
+                env.update(HOME=isolated["HOME"], XDG_CONFIG_HOME=isolated["XDG_CONFIG_HOME"],
+                           ICHOR_EDITOR_CLI=str(cli.resolve()))
             env["ICHOR_EDITOR_CASE"] = scenario
             env["ICHOR_EDITOR_PROJECT"] = project_id
             if scenario == "monitor":
@@ -110,6 +116,10 @@ def smoke(server, cli, screenshot, scenario):
             marker = "editor native" if scenario == "editor" else scenario
             if f"Ichor {marker} offscreen and IPC passed" not in result.stdout:
                 raise RuntimeError("Missing native-host evidence")
+            if scenario == "project":
+                status = subprocess.run([cli, "status", directory, "--json"], check=True,
+                                        stdout=subprocess.PIPE, timeout=20, env=isolated)
+                session = Path(json.loads(status.stdout)["endpoint"]).parent
             scene = call("owner" if scenario in {"music", "project"} else "b", "session.snapshot", scope)
             revision, position = {
                 "project": (0, [0, 0, 0]), "music": (1, [0, 0, 0]), "capture": (0, [0, 0, 0]), "editor": (2, [8, 0, 0]), "creator": (1, [0, 2, 0]), "monitor": (1, [3, 0, 0]),
@@ -134,7 +144,7 @@ def smoke(server, cli, screenshot, scenario):
                 if scene["objects"][0]["asset_id"] != "sky" or route["active"]["product_hash"] != cue["product_hash"]:
                     raise RuntimeError("CLI and editor content observations disagree")
             if scenario == "project":
-                manifests = list((root / "packages").glob("*/manifest.json"))
+                manifests = list((directory / ".ichor/exports").glob("*/manifest.json"))
                 if len(manifests) != 1:
                     raise RuntimeError("Expected exactly one package")
                 digest = hashlib.sha256(manifests[0].read_bytes()).hexdigest()
@@ -142,11 +152,15 @@ def smoke(server, cli, screenshot, scenario):
                     raise RuntimeError("Package manifest does not match the editor receipt")
             if screenshot:
                 shutil.copyfile(root / "editor.png", screenshot)
-            call("owner", "server.stop", {})
-            if process.wait(timeout=10):
-                raise RuntimeError("Session shutdown failed")
+            if process is not None:
+                call("owner", "server.stop", {})
+                if process.wait(timeout=10):
+                    raise RuntimeError("Session shutdown failed")
         finally:
-            if process.poll() is None:
+            if scenario == "project" and directory.exists():
+                subprocess.run([cli, "close", directory], stdout=subprocess.DEVNULL,
+                               timeout=20, env=isolated, check=True)
+            if process is not None and process.poll() is None:
                 process.terminate()
                 process.wait(timeout=10)
 
