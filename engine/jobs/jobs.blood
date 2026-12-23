@@ -115,6 +115,9 @@ priv fn current(state: State, request: Request) -> bool {
 }
 
 @derive(std.Json)
+pub struct Progress { pub unit: str = "ticks", pub completed: u64, pub total: u64 }
+
+@derive(std.Json)
 pub struct Summary {
     pub job_id: str,
     pub operation: str,
@@ -130,6 +133,40 @@ pub struct Summary {
     pub manifest_ref: str,
     pub manifest_hash: str,
     pub artifact: Option<Artifact>,
+    pub progress: Option<Progress> = .None,
+    pub cancellable: bool = false,
+}
+
+priv fn tick_count(request: Request) -> Option<u64> {
+    match request.operation {
+        "game.run" | "game.resume" => request.input.get_view("ticks")?.as_u64(),
+        "game.replay" => request.input.get_view("recording")?.get_view("count")?.as_u64(),
+        _ => .None,
+    }
+}
+
+// Retained replays point to earlier jobs. Follow those references once,
+// without decoding potentially large bundles just to draw a progress label.
+priv fn planned(state: State, job: Job) -> Option<u64> {
+    if job.request.operation != "job.replay" { return tick_count(job.request) }
+    let id = job.request.input.get_view("job_id")?.as_str()?
+    let i = state.jobs.len()
+    while i > 0 {
+        i -= 1
+        let source = state.jobs[i]
+        if source.job_id != id || source.writer != job.writer || source.request.project_id != state.project_id { continue }
+        if source.request.operation != "job.replay" { return tick_count(source.request) }
+        id = source.request.input.get_view("job_id")?.as_str()?
+    }
+    .None
+}
+
+priv fn progress(state: State, job: Job) -> Option<Progress> {
+    // Execution is synchronous. Only the admission and commit counts are
+    // known. Do not estimate completion on a failed or interrupted attempt.
+    if job.status != "queued" && job.status != "succeeded" { return .None }
+    let total = planned(state, job)?
+    .Some(Progress { completed: if job.status == "succeeded" { total } else { 0 }, total })
 }
 
 priv fn describe(state: State, job: Job) -> Summary {
@@ -143,6 +180,8 @@ priv fn describe(state: State, job: Job) -> Summary {
         freshness: if current(state, request) { "current" } else { "stale" },
         manifest_ref: "manifest:${job.job_id}", manifest_hash: job.manifest_hash.clone(),
         artifact: if job.outputs.is_empty() { .None } else { .Some(job.outputs[0].artifact.clone()) },
+        progress: progress(state, job),
+        cancellable: job.status == "queued" || (job.status == "running" && request.operation == "export.prepare"),
     }
 }
 
@@ -436,7 +475,8 @@ priv fn transfer(
 }
 
 priv fn download(
-    state: State, access: ichor.rpc.Access, params: ArtifactParams,
+    state: State, content: ichor.content.State, audio: ichor.audio.State,
+    access: ichor.rpc.Access, params: ArtifactParams,
 ) -> ichor.rpc.Reply {
     for job in state.jobs {
         if job.writer != access.writer || job.request.project_id != state.project_id { continue }
@@ -453,6 +493,8 @@ priv fn download(
             if output.artifact.id != params.artifact_id { continue }
             if job.expired { return ichor.rpc.reject("artifact.expired") }
             if output.artifact.hash != params.expected_hash { return ichor.rpc.reject("artifact.hash_mismatch") }
+            let issue = output_rights(content, audio, job, output.artifact)
+            if !issue.is_empty() { return ichor.rpc.reject(issue) }
             let .Some(bytes) = checked_bytes(output) else { return ichor.rpc.reject("artifact.unavailable") }
             return transfer(state, job, output.artifact, bytes, params)
         }
@@ -477,6 +519,17 @@ pub struct ArtifactParams {
     @std.Json(omit_empty: true) pub length: Option<u64> = .None,
 }
 
+pub fn artifact_get(state: State, content: ichor.content.State, audio: ichor.audio.State,
+    access: ichor.rpc.Access, params: std.json.Value) -> ichor.rpc.Reply {
+    if !authorized(access) { return ichor.rpc.reject("capability.denied") }
+    let invalid = ichor.rpc.reject("validation.failed")
+    let .Ok(p) = try std.json.decode<ArtifactParams>(params.encode()) else { return invalid }
+    if p.artifact_id.is_empty() || p.expected_hash.is_empty() { return invalid }
+    if p.offset.is_some() != p.length.is_some() { return invalid }
+    if p.length is .Some(size) && (size == 0 || size > 1_048_576) { return invalid }
+    download(state, content, audio, access, p)
+}
+
 pub fn handle(
     mut state: State, access: ichor.rpc.Access, method: str, params: std.json.Value,
 ) -> ichor.rpc.Reply {
@@ -490,11 +543,8 @@ pub fn handle(
         return retire(mut state, access, p)
     }
     if method == "artifact.get" {
-        let .Ok(p) = try std.json.decode<ArtifactParams>(params.encode()) else { return invalid }
-        if p.artifact_id.is_empty() || p.expected_hash.is_empty() { return invalid }
-        if p.offset.is_some() != p.length.is_some() { return invalid }
-        if p.length is .Some(size) && (size == 0 || size > 1_048_576) { return invalid }
-        return download(state, access, p)
+        // Standalone consumers have no published project content.
+        return artifact_get(state, ichor.content.State.new(), ichor.audio.State.new(), access, params)
     }
     if method == "job.cancel" {
         let .Ok(p) = try std.json.decode<CancelParams>(params.encode()) else { return invalid }
