@@ -297,6 +297,43 @@ class Jobs(unittest.TestCase):
         self.restart("acknowledged")
         self.assertEqual(self.rpc("job.get", job), done)
 
+    def test_replay_retained_bundle_without_uploading_inputs(self):
+        source = self.queue(submit("game.run", "original", RUN))
+        finished = self.rpc("job.execute", source)
+        bundle = json.loads(self.download(finished["artifact"], "original.json"))
+        manifest = bundle["recording"]["manifest"]
+        revisions = {k: manifest[k] for k in ["source_revision", "backend_revision", "build_revision"]}
+        ref = {**source, **revisions, "expected_hash": finished["artifact"]["hash"]}
+        request = {**ref, "idempotency_key": "retained"}
+        self.assertLess(len(json.dumps(request)), 1024)
+        self.rpc("job.replay", request, writer="agent", status=4, error="capability.denied")
+        self.rpc("job.replay", {**request, "expected_hash": sha(b"wrong")}, status=1, error="artifact.hash_mismatch")
+        for name in revisions:
+            self.rpc("job.replay", {**request, name: "wrong"}, status=5, error="input.unavailable")
+        self.rpc("job.replay", request, lost=True)
+        self.restart("queued")
+        accepted = self.rpc("job.replay", request)
+        self.assertEqual((accepted["status"], accepted["operation"]), ("queued", "job.replay"))
+        self.rpc("job.replay", {**request, "source_revision": "changed"}, status=3, error="idempotency.reused")
+        edit = {**SCENE, "target": "project", "expected_revision": 0, "content_generation": "cg-1",
+                "commands": [{"op": "entity.rename", "object": {"object_id": "root"}, "name": "Changed"}],
+                "idempotency_key": "move"}
+        self.rpc("edit.apply", edit)
+        done = self.rpc("job.execute", {"job_id": accepted["job_id"]})
+        self.assertEqual((done["status"], done["freshness"]), ("succeeded", "stale"))
+        rerun = json.loads(self.download(done["artifact"], "verified.json"))
+        self.assertEqual(rerun["recording"], bundle["recording"])
+        for part in ["capture", "audio"]:
+            self.assertEqual(rerun[part]["hash"], bundle[part]["hash"])
+        queued = self.rpc("job.replay", {**ref, "idempotency_key": "pending"})
+        self.rpc("job.expire", {**source, "idempotency_key": "evict", "kind": "artifact"})
+        self.restart("expired")
+        self.assertEqual(self.rpc("job.replay", request), done)
+        incomplete = self.rpc("job.execute", {"job_id": queued["job_id"]}, status=5)
+        self.assertEqual((incomplete["status"], incomplete["code"]), ("incomplete", "artifact.expired"))
+        self.assertIsNone(incomplete["artifact"])
+        self.rpc("job.replay", {**ref, "idempotency_key": "new"}, status=5, error="artifact.expired")
+
 
 if __name__ == "__main__":
     unittest.main()
