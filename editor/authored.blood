@@ -5,16 +5,29 @@ struct ProjectRun {
     scene: Snapshot,
     controlled: str,
     digest: str,
+    catalog: str = "",
+    image: Option<RunImage> = .None,
+    center_x: f64 = 3.0,
+    center_y: f64 = -1.0,
+    requested: bool = false,
 }
 
 fn ProjectRun.run_stamp(run: ProjectRun, root: Root, panel: Panel) -> Stamp {
     let current = stamp(root, panel, run.scene, .None, false)
     current.revision = run.frame.revision
     current.generation = run.frame.cursor.generation.clone()
+    if run.image is .Some(image) { current.generation.push(image.hash) }
     current
 }
 
 fn Studio.played(mut s: Studio, item: Review, data: std.json.Value, scene: Snapshot, session: str) -> bool {
+    if item.method == "run.render" {
+        let .Some(run) = std.mem.replace(mut s.run, .None) else { return false }
+        run.image = run.rendered(data)
+        let ok = run.image.is_some()
+        s.run = .Some(move run)
+        return ok
+    }
     if item.method == "run.close" {
         let .Some(old) = s.run else { return false }
         if text_at(data, "target") != "run" || text_at(data, "world_id") != old.frame.world_id ||
@@ -53,7 +66,18 @@ fn Studio.played(mut s: Studio, item: Review, data: std.json.Value, scene: Snaps
         poses.objects[index].position = object.position.clone()
     }
     if !resolved.contains(controlled) { return false }
-    s.run = .Some(ProjectRun { frame, scene: move poses, controlled, digest })
+    let x = 3.0
+    let y = -1.0
+    if s.run is .Some(old) {
+        x = old.center_x
+        y = old.center_y
+    } else if scene.index(controlled) is .Some(index) && scene.objects[index].position.len() == 3 {
+        x += scene.objects[index].position[0]
+        y += scene.objects[index].position[1]
+    }
+    s.run = .Some(ProjectRun {
+        frame, scene: move poses, controlled, digest, catalog: text_at(data, "catalog"), center_x: x, center_y: y,
+    })
     true
 }
 
@@ -88,6 +112,23 @@ fn Editor.run_action(mut e: Editor, panel: u64, method: str) {
     body.push("expected_revision", std.json.Value.from_u64(run.frame.revision))
     body.push("expected_observation", ichor.rpc.success(run.frame.observation).data)
     body.push("content_generation", string(run.frame.content_generation))
+    if method == "run.render" {
+        let view = std.json.object()
+        view.push("width", std.json.Value.from_u64(FRAME_W))
+        view.push("height", std.json.Value.from_u64(FRAME_H))
+        view.push("x", ichor.rpc.success(run.center_x).data)
+        view.push("y", ichor.rpc.success(run.center_y).data)
+        view.push("zoom", std.json.Value.from_u64(28))
+        body.push("view", view.finish())
+        e.client.read(panel, method, body.finish())
+        if e.client.pending is .Some(submitted) && submitted.work.method == method {
+            if std.mem.replace(mut e.studio.run, .None) is .Some(current) {
+                current.requested = true
+                e.studio.run = .Some(move current)
+            }
+        }
+        return
+    }
     body.push("idempotency_key", string(e.client.key()))
     if method == "run.close" {
         e.studio.inputs.clear()
@@ -114,14 +155,18 @@ fn Editor.drive(mut e: Editor, panel: u64, action: i64) {
 }
 
 fn Editor.drive_tick(mut e: Editor) {
-    if e.studio.inputs.is_empty() { return }
+    if e.studio.run.is_none() { return }
     if !e.showing("Build and play") || e.client.phase != .Live || e.closing || e.search.window != 0 ||
         e.client.review.is_some() || e.client.unresolved.is_some() {
         e.studio.inputs.clear()
         return
     }
     let .Some(panel) = e.layout.canonical("Build and play") else { return }
-    e.run_action(panel, "run.play")
+    if e.client.pending.is_some() { return }
+    if !e.studio.inputs.is_empty() { e.run_action(panel, "run.play") }
+    else if e.client.allowed("run.render") && e.studio.run is .Some(active) && !active.requested {
+        e.run_action(panel, "run.render")
+    }
 }
 
 fn play_project(mut v: ui.View<Action>, e: Editor, panel: Panel, scene: Snapshot, run: ProjectRun) {
@@ -135,7 +180,8 @@ fn play_project(mut v: ui.View<Action>, e: Editor, panel: Panel, scene: Snapshot
     }
     if e.views.get_view(id) is .Some(view) && !view.image.is_none() && view.stamp == run.run_stamp(root, panel) {
         v.image("positions", ui.Size { w: FRAME_W.to_f32(), h: FRAME_H.to_f32() }, view.image)
-        v.describe(0, "Scene transforms at tick ${frame.tick}")
+        v.describe(0, "Project game at tick ${frame.tick}")
+        if run.image.is_none() { v.label("Transform grid · Rendered game frame unavailable") }
     } else { v.label("Preparing the run frame…") }
     if run.scene.index(run.controlled) is .Some(index) {
         let object = run.scene.objects[index]
@@ -155,6 +201,9 @@ fn play_project(mut v: ui.View<Action>, e: Editor, panel: Panel, scene: Snapshot
             v.button("step", "Step", .Drive { panel: id, action: 0 })
         }
     }
+    if e.client.allowed("run.render") {
+        v.button("render", "Refresh game image", .Run { panel: id, method: "run.render" })
+    }
     if e.client.allowed("run.snapshot") { v.button("query", "Refresh run", .Run { panel: id, method: "run.snapshot" }) }
     if e.client.allowed("run.close") { v.button("stop", "Review closing this run", .Run { panel: id, method: "run.close" }) }
     paragraph(mut v, frame.world_id)
@@ -165,4 +214,26 @@ fn Editor.extract_view(e: Editor, scene: Snapshot, source: Stamp) -> Viewport fa
         return extract(run.scene, source)?
     }
     extract(scene, source)?
+}
+
+struct RunImage { hash: str, pixels: Vec<u8> }
+
+fn ProjectRun.rendered(run: ProjectRun, data: std.json.Value) -> Option<RunImage> {
+    let frame = run.frame
+    let observation = std.json.decode<SafePoint>(data.get_view("observation")?.encode()) ?? return .None
+    let origin = data.get_view("origin")?
+    if text_at(data, "target") != "run" || text_at(data, "world_id") != frame.world_id ||
+        text_at(data, "project_id") != frame.project_id || text_at(data, "scene_id") != frame.scene_id ||
+        text_at(data, "content_generation") != frame.content_generation || text_at(data, "catalog") != run.catalog ||
+        (data.get("project_revision") ?? .Null).as_u64() != .Some(frame.project_revision) ||
+        (data.get("revision") ?? .Null).as_u64() != .Some(frame.revision) || observation != frame.observation ||
+        (origin.get("tick") ?? .Null).as_u64() != .Some(frame.tick) ||
+        (origin.get("world_revision") ?? .Null).as_u64() != .Some(frame.revision) ||
+        (origin.get("revision") ?? .Null).as_u64() != .Some(frame.project_revision) ||
+        (data.get("width") ?? .Null).as_u64() != .Some(FRAME_W) ||
+        (data.get("height") ?? .Null).as_u64() != .Some(FRAME_H) { return .None }
+    let bytes = std.enc.base64_decode_vec(text_at(data, "ppm_base64"), .Standard) ?? return .None
+    let hash = text_at(data, "sha256")
+    if hash != std.enc.hex_32(std.crypto.sha256(bytes)) { return .None }
+    .Some(RunImage { hash, pixels: ppm_pixels(bytes, FRAME_W, FRAME_H)? })
 }
