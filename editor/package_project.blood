@@ -21,6 +21,9 @@ struct Delivery {
     published: Option<ContentPin> = .None,
     job: Option<ExportStatus> = .None,
     last_hash: str = "",
+    checked_build: str = "",
+    checked_scope: str = "",
+    copying: Option<ReleaseCopy> = .None,
     status: str = "",
 }
 
@@ -30,7 +33,7 @@ priv fn Delivery.staged_for(d: Delivery, scene: Snapshot) -> bool {
         !staged.roots.is_empty() && d.revision == .Some(staged.content_revision)
 }
 
-priv fn Delivery.current(d: Delivery, scene: Snapshot) -> bool {
+fn Delivery.current(d: Delivery, scene: Snapshot) -> bool {
     let .Some(pin) = d.published else { return false }
     d.staged_for(scene) && d.revision == .Some(pin.revision) && pin.project_snapshot == d.prepared &&
         pin.content_generation == scene.content_generation
@@ -133,6 +136,7 @@ fn Delivery.received(mut d: Delivery, method: str, data: std.json.Value, scene: 
             d.prepared = ""
             d.published = .None
             d.job = .None
+            d.forget_release()
         },
         "content.prepare" => {
             if !d.staged_for(scene) { return false }
@@ -148,11 +152,15 @@ fn Delivery.received(mut d: Delivery, method: str, data: std.json.Value, scene: 
             d.attempt = .None
         },
         "export.prepare" | "export.publish" | "export.get" => {
+            d.last_hash = ""
+            d.checked_build = ""
+            d.checked_scope = ""
             let .Ok(result) = try std.json.decode<ExportStatus>(data.encode()) else { return false }
             if result.job_id.is_empty() { return false }
             if method != "export.prepare" {
                 let .Some(prior) = d.job else { return false }
-                if prior.job_id != result.job_id { return false }
+                if prior.job_id != result.job_id || (!prior.package_hash.is_empty() &&
+                    prior.package_hash != result.package_hash) { return false }
             }
             if result.status == "succeeded" {
                 let .Some(file) = result.artifact else { return false }
@@ -161,7 +169,18 @@ fn Delivery.received(mut d: Delivery, method: str, data: std.json.Value, scene: 
                 if !manifest.is_object() || file.id.is_empty() || file.media_type != "application/json" ||
                     file.hash != "sha256:${result.package_hash}" || file.bytes != bytes.len() ||
                     std.enc.hex_32(std.crypto.sha256(bytes)) != result.package_hash { return false }
-                if result.freshness == "current" { d.last_hash = result.package_hash.clone() }
+                if result.freshness == "current" {
+                    let .Some(build) = manifest.get_view("build") else { return false }
+                    if !result.code.is_empty() || !d.current(scene) ||
+                        (manifest.get("revision") ?? .Null).as_u64() != .Some(scene.revision) ||
+                        text_at(manifest, "project_snapshot") != d.prepared ||
+                        text_at(manifest, "content_generation") != scene.content_generation ||
+                        text_at(build, "project_id") != scene.project_id || text_at(build, "profile") != "release" ||
+                        text_at(build, "content_generation") != scene.content_generation { return false }
+                    d.checked_build = text_at(build, "build_digest")
+                    if !ichor.gamecode.digest_ok(d.checked_build) { return false }
+                    d.last_hash = result.package_hash.clone()
+                }
             }
             d.job = .Some(move result)
         },
@@ -178,16 +197,19 @@ fn Editor.package_reply(mut e: Editor, item: Review, result: ichor.rpc.Reply) {
         return
     }
     if !result.code.is_empty() {
+        if item.method.starts_with("export.") { e.delivery.forget_release() }
         e.delivery.status = "${item.method} · ${result.code}"
         return
     }
     if !e.delivery.received(item.method, result.data, p.snapshot) {
+        e.delivery.forget_release()
         e.delivery.status = "Package result mismatch · Read current content and stage again."
         return
     }
     if item.method == "content.publish" || item.method == "content.pin" {
         e.assets.observed(item.method, result.data)
     }
+    if item.method.starts_with("export.") { e.confirm_release(item) }
     e.delivery.status = "${item.method} complete"
 }
 
@@ -196,13 +218,10 @@ fn package_panel(mut v: ui.View<Action>, e: Editor, panel: Panel, scene: Snapsho
     let d = e.delivery
     if !e.client.allowed("export.prepare") { v.label("Export unavailable in this session."); return }
     if !d.status.is_empty() { paragraph(mut v, d.status) }
-    if !d.last_hash.is_empty() {
-        title(mut v, "Last successful package")
-        paragraph(mut v, d.last_hash)
-    }
+    release_details(mut v, e, id)
     if d.job is .Some(job) {
         paragraph(mut v, "Export ${job.job_id} · ${job.status} · ${job.freshness} · ${job.code}")
-        v.button("lookup", "Refresh export", .Package { panel: id, method: "export.get" })
+        if e.client.allowed("export.get") { v.button("lookup", "Refresh export", .Package { panel: id, method: "export.get" }) }
         if job.status == "running" && d.current(scene) && e.client.allowed("export.publish") {
             v.button("publish", "Review publishing package", .Package { panel: id, method: "export.publish" })
         }
