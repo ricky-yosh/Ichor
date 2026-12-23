@@ -1,0 +1,94 @@
+namespace ichor.live
+
+priv fn publish_texture(mut content: ichor.content.State, pixels: str) -> str fails { ichor.content.Error } {
+    let texture = ichor.content.Source {
+        asset_id: "tile", kind: "texture", path: "art/tile.ppm", bytes: std.bytes.of_str(pixels),
+        origin: ichor.content.Origin { license: "CC0", notice: "studio", distribute: true },
+    }
+    let version = content.revision
+    let _ = ichor.content.adopt(mut content, version, "artist", texture)?
+    let revision = content.revision
+    let ticket = ichor.content.prepare(mut content, revision, "artist", false)?
+    ichor.content.publish(mut content, "artist", ticket.attempt, true)?
+}
+
+priv fn camera_request(snapshot: Snapshot, x: u64) -> std.json.Value {
+    ichor.rpc.success(RenderRequest {
+        target: snapshot.target.clone(), world_id: snapshot.world_id.clone(),
+        expected_revision: snapshot.revision, expected_observation: snapshot.observation.clone(),
+        content_generation: snapshot.content_generation.clone(),
+        view: ichor.render.View { width: 64, height: 48, zoom: 8.0 }, pick: .Some(Pixel { x, y: 24 }),
+    }).data
+}
+
+test "VER-VIS-001 live transforms and exact picks keep the pinned graph and enforce revocations" {
+    let content = ichor.content.State.new()
+    let project = ichor.scene.State.new()
+    project.content_generation = publish_texture(mut content, "P3 1 1 255 255 0 0")?
+    project.scenes[0].objects[0].asset_kind = "texture"
+    project.scenes[0].objects[0].asset_id = "tile"
+    let state = State.start("local", project)?
+    let first = state.snapshot()?
+    let old = camera_request(first, 32)
+    assert handle(mut state, client(), "edit.apply", edit(first, "move", "2")).code == ""
+    assert render(state, content, client(), "world.render", old).code == "conflict.stale_revision"
+    let moved = state.snapshot()?
+    let request = camera_request(moved, 48)
+    let reply = render(state, content, client(), "world.render", request)
+    assert reply.code == ""
+    let picture = std.json.decode<Picture>(reply.data.encode())?
+    let .Some(pick) = picture.pick else { assert false; return }
+    assert pick.object_id == moved.objects[0].object_id && pick.source_id == "root"
+    assert picture.origin.world_revision == moved.revision && picture.origin.revision == project.revision
+    let bytes = std.enc.base64_decode_vec(picture.ppm_base64, .Standard)?
+    let i = bytes.len() - 64 * 48 * 3 + (24 * 64 + 48) * 3
+    assert bytes[i] == 255 && bytes[i + 1] == 0 && bytes[i + 2] == 0
+    assert picture.sha256 == std.enc.hex_32(std.crypto.sha256(bytes))
+    project.content_generation = publish_texture(mut content, "P3 1 1 255 0 0 255")?
+    project.scenes[0].objects[0].position[0] = -1.0
+    project.scenes[0].objects[0].scale = [2.0, 1.0, 1.0]
+    project.revision += 1
+    assert render(state, content, client(), "world.render", request) == reply
+    let reload = command(moved, "reload", source(project))
+    let opened = handle_project(mut state, project, client(), "world.open", reload)
+    assert opened.code == ""
+    let now = state.snapshot()?
+    let current = camera_request(now, 24)
+    let blue = render(state, content, client(), "world.render", current)
+    assert blue.code == ""
+    let pixels = std.enc.base64_decode_vec(blue.data.get("ppm_base64")?.as_str() ?? "", .Standard)?
+    assert pixels[i - 24 * 3 + 2] == 255 && pixels[i - 24 * 3] == 0
+    let revision = content.revision
+    ichor.content.revoke(mut content, revision, "artist", "tile")?
+    assert render(state, content, client(), "world.render", current).code == "asset.rights"
+}
+
+test "isolated run rendering retains its own publication and never bypasses a revoked texture" {
+    let content = ichor.content.State.new()
+    let project = ichor.scene.State.new()
+    project.content_generation = publish_texture(mut content, "P3 1 1 255 255 255 0")?
+    project.scenes[0].objects[0].asset_kind = "texture"
+    project.scenes[0].objects[0].asset_id = "tile"
+    let host = State.start("local", project)?
+    let launch = Launch {
+        target: "run", session_incarnation: "local", project_id: project.project_id.clone(),
+        scene_id: "scene-main", expected_revision: project.revision, idempotency_key: "run",
+        content_generation: project.content_generation.clone(),
+    }
+    let launched = handle_project(mut host, project, client(), "run.start", ichor.rpc.success(launch).data)
+    let snapshot = std.json.decode<Snapshot>(launched.data.encode())?
+    let params = camera_request(snapshot, 32)
+    let reply = render(host, content, client(), "run.render", params)
+    assert reply.code == ""
+    let peer = ichor.rpc.Access { writer: "reader" }
+    assert render(host, content, peer, "run.render", params).code == "run.missing"
+    let denied = client()
+    denied.restricted = true
+    assert render(host, content, denied, "run.render", params).code == "capability.denied"
+    project.content_generation = publish_texture(mut content, "P3 1 1 255 0 255 0")?
+    project.scenes[0].objects.clear()
+    assert render(host, content, client(), "run.render", params) == reply
+    let revision = content.revision
+    ichor.content.revoke(mut content, revision, "artist", "tile")?
+    assert render(host, content, client(), "run.render", params).code == "asset.rights"
+}

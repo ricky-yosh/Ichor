@@ -1,5 +1,7 @@
 """Targeted Unix IPC smoke checks. Build both servers and CLIs first."""
 
+import base64
+import hashlib
 import runpy
 import struct
 import unittest
@@ -19,12 +21,16 @@ PLAY = {"target": "world", "world_id": "play"}
 DOOR = {"target": "world", "world_id": "w4"}
 
 
-def command(snapshot, key, **extra):
+def at_snapshot(snapshot):
     return dict(
         target=snapshot["target"], world_id=snapshot["world_id"],
         expected_revision=snapshot["revision"], expected_observation=snapshot["observation"],
-        content_generation=snapshot["content_generation"], idempotency_key=key, **extra,
+        content_generation=snapshot["content_generation"],
     )
+
+
+def command(snapshot, key, **extra):
+    return dict(at_snapshot(snapshot), idempotency_key=key, **extra)
 
 
 class LiveIPC(unittest.TestCase):
@@ -126,6 +132,53 @@ class LiveIPC(unittest.TestCase):
 
 
 class AuthoredIPC(unittest.TestCase):
+    def test_starter_render(self):
+        app = gamecode.GameCode()
+        app.setUp()
+        self.addCleanup(app.doCleanups)
+        app.start("starter")
+        source = app.cli("project.create", gamecode.CREATE)
+        args = app.build_args(source, "build")
+        build = app.cli("code.build", args)
+        app.cli("code.restart", app.restart_args(args, build))
+        project = app.cli("session.snapshot", gamecode.SCENE)
+        play = app.cli("session.snapshot", PLAY)
+        run = app.cli("run.start_authored", dict(
+            ipc.SCOPE, target="run", object_id="root", build_digest=build["build_digest"],
+            session_incarnation=play["observation"]["session_incarnation"],
+            expected_revision=project["revision"], content_generation=project["content_generation"],
+            idempotency_key="play",
+        ))
+
+        def picture(snapshot, x, y):
+            params = dict(at_snapshot(snapshot), view={"width": 192, "height": 120, "x": 3, "y": -1},
+                          pick={"x": x, "y": y})
+            result = app.cli(snapshot["target"] + ".render", params)
+            self.assertEqual(result["observation"], snapshot["observation"])
+            self.assertEqual(result["origin"]["world_revision"], snapshot["revision"])
+            self.assertEqual(result["pick"]["object_id"], snapshot["objects"][0]["object_id"])
+            ppm = base64.b64decode(result["ppm_base64"], validate=True)
+            self.assertEqual(hashlib.sha256(ppm).hexdigest(), result["sha256"])
+            header = b"P6\n192 120\n255\n"
+            self.assertTrue(ppm.startswith(header))
+            self.assertEqual(len(ppm), len(header) + 192 * 120 * 3)
+            return ppm[len(header):]
+
+        def rgb(frame, x, y):
+            offset = 3 * (y * 192 + x)
+            return frame[offset:offset + 3].hex()
+
+        world = picture(play, 48, 76)
+        initial = picture(run, 48, 76)
+        self.assertEqual(rgb(initial, 96, 76), "de7485")   # wall
+        self.assertEqual(rgb(initial, 144, 44), "56e5b6")  # exit
+        moved = app.cli("run.play", command(run, "go", actions=[1, -3]))
+        after = picture(moved, 64, 60)
+        self.assertEqual(rgb(after, 64, 60), "ffd05b")
+        self.assertEqual(rgb(after, 96, 76), rgb(initial, 96, 76))
+        self.assertEqual(picture(play, 48, 76), world)
+        app.stop()
+
     def test_project_code_only_advances_the_authorized_run(self):
         app = gamecode.GameCode()
         app.setUp()
