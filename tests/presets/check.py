@@ -157,6 +157,31 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual((self.base / "main.json").read_bytes(), project)
         self.stop(second)
 
+    def test_invalid_prop_position_leaves_the_scene_and_frame_unchanged(self):
+        server = self.start("limits")
+        scope = dict(PROJECT, target="project")
+        edit = dict(scope, content_generation="cg-1", expected_revision=0, idempotency_key="far")
+        create = [dict(op="entity.create", parent={"object_id": "root"}, temp_id="far", name="Far"),
+                  dict(op="component.add", object={"temp_id": "far"}, type="Transform",
+                       value={"position": [1_000_000_000, -1_000_000_000, 0]})]
+        made = self.cli(server, "edit.apply", dict(edit, commands=create))
+        before = self.cli(server, "session.snapshot", scope)
+        view = dict(SCOPE, preset="fast_preview", include_pixels=True)
+        frame = self.cli(server, "presentation.preview", view)["active"]
+        pixels = base64.b64decode(frame["rgba_base64"], validate=True)
+        center = 4 * ((frame["height"] // 2) * frame["width"] + frame["width"] // 2)
+        self.assertEqual(pixels[center:center + 4], bytes.fromhex("70c4ffff"))
+        invalid = [dict(op="entity.rename", object={"object_id": "root"}, name="Unexpected"),
+                   dict(op="component.set", object={"object_id": made["allocated"]["far"]},
+                        type="Transform", field="position", value=[1_000_000_001, 0, 0])]
+        failure = self.cli(server, "edit.apply", dict(edit, commands=invalid, expected_revision=1,
+                           idempotency_key="invalid"), error="validation.failed")
+        issue = failure["diagnostics"][0]
+        self.assertEqual((issue["index"], issue["code"]), (1, "type.range"))
+        self.assertEqual(self.cli(server, "session.snapshot", scope), before)
+        self.assertEqual(self.cli(server, "presentation.preview", view)["active"], frame)
+        self.stop(server)
+
     def test_imported_texture_uses_object_and_camera_transforms(self):
         server = self.start("art")
         project = {"project_id": PROJECT["project_id"]}
