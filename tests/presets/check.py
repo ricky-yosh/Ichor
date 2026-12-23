@@ -125,6 +125,49 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual((self.base / "main.json").read_bytes(), project)
         self.stop(second)
 
+    def test_imported_texture_uses_object_and_camera_transforms(self):
+        server = self.start("art")
+        project = {"project_id": PROJECT["project_id"]}
+        source = {"asset_id": "paint", "path": "paint.ppm", "kind": "texture",
+                  "bytes": list(b"P3 1 1 255 8 75 32"),
+                  "origin": {"license": "CC0", "notice": "Swatch", "distribute": True}}
+        self.cli(server, "asset.import", dict(project, expected_revision=0, source=source))
+        ticket = self.cli(server, "content.prepare", dict(project, expected_revision=1), writer="owner")
+        pin = self.cli(server, "content.publish", dict(project, attempt=ticket["attempt"]), writer="owner")
+        root = {"object_id": "root"}
+        edit = dict(PROJECT, target="project", expected_revision=0, idempotency_key="place",
+                    content_generation=pin["content_generation"], commands=[
+                        {"op": "asset.reference", "object": root, "type": "texture", "asset_id": "paint"},
+                        {"op": "component.set", "object": root, "type": "Transform",
+                         "field": "position", "value": [2, -1, 0]},
+                        {"op": "component.set", "object": root, "type": "Transform",
+                         "field": "scale", "value": [2, 1, 1]},
+                        {"op": "component.set", "object": root, "type": "Transform",
+                         "field": "rotation", "value": [0, 0, 90]},
+                    ])
+        changed = self.cli(server, "edit.apply", edit)
+        self.cli(server, "presentation.preview", dict(SCOPE, camera={"zoom": 0}), error="validation.failed")
+        view = dict(SCOPE, include_pixels=True, pending=True, camera={"x": 1, "zoom": 16})
+        queued = self.cli(server, "presentation.preview", view)
+        self.assertIsNone(queued["active"])
+        result = self.cli(server, "presentation.present", dict(SCOPE, run_id=queued["pending"]))
+        frame = result["active"]
+        self.assertEqual(frame["revision"], changed["revision"])
+        self.assertEqual(frame["content_generation"], pin["content_generation"])
+        pixels = base64.b64decode(frame["rgba_base64"], validate=True)
+
+        def pixel(x, y):
+            offset = 4 * (y * frame["width"] + x)
+            return pixels[offset:offset + 4]
+
+        # (2, -1) relative to (1, 0) places the rotated 16 × 32 swatch at (176, 74).
+        swatch = bytes([8, 75, 32, 255])
+        self.assertEqual(pixel(176, 74), swatch)
+        self.assertEqual(pixel(176, 86), swatch)
+        self.assertNotEqual(pixel(188, 74), swatch)
+        self.assertNotEqual(pixel(160, 90), swatch)
+        self.stop(server)
+
     def test_concurrent_backends_accept_one_revision(self):
         servers = [self.start("s0"), self.start("s1", "other.json")]
 
