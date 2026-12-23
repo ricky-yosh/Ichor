@@ -1,0 +1,117 @@
+namespace ichor.presets
+
+test "SES-PREVIEW-023 two regular clients, stale selection and restart" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-workspace")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let a = State.at(tmp.path())
+        let b = State.at(tmp.path())
+        let actor = ichor.rpc.Access { writer: "editor", profile: "personal" }
+        let cli = ichor.rpc.Access { writer: "cli", profile: "personal" }
+        let scene = ichor.scene.State.new()
+        let read = std.json.Value.parse(r#"{"workspace_id":"w"}"#)?
+        let before = handle_scene(mut a, scene, actor, "presentation.inspect", read)
+        assert before.code.is_empty()
+        assert handle_scene(mut b, scene, cli, "presentation.inspect", read) == before
+        let fast = std.json.Value.parse(r#"{"workspace_id":"w","expected_revision":0,"preset":"fast_preview","idempotency_key":"client-a:1"}"#)?
+        let saved = handle_scene(mut a, scene, actor, "presentation.workspace.set", fast)
+        assert saved.code.is_empty()
+        let stale = std.json.Value.parse(r#"{"workspace_id":"w","expected_revision":0,"preset":"balanced","idempotency_key":"client-a:1"}"#)?
+        assert handle_scene(mut b, scene, cli, "presentation.workspace.set", stale).code == "conflict.stale_revision"
+        let restarted = State.at(tmp.path())
+        assert handle_scene(mut restarted, scene, cli, "presentation.inspect", read) == saved
+        // Exact same input from another writer cannot claim the editor's durable receipt.
+        assert handle_scene(mut restarted, scene, cli, "presentation.workspace.set", fast).code == "conflict.stale_revision"
+        let second = std.json.Value.parse(r#"{"workspace_id":"w","expected_revision":1,"preset":"balanced","idempotency_key":"client-a:1"}"#)?
+        let accepted = handle_scene(mut restarted, scene, cli, "presentation.workspace.set", second)
+        assert accepted.code.is_empty() && std.json.decode<Status>(accepted.data.encode())?.preference_revision == 2
+        assert handle_scene(mut restarted, scene, actor, "presentation.inspect", read) == accepted
+        assert handle_scene(mut restarted, scene, actor, "presentation.workspace.set", fast) == saved
+        assert handle_scene(mut restarted, scene, ichor.rpc.Access { writer: "editor", profile: "other" }, "presentation.inspect", read) == before
+        assert scene == ichor.scene.State.new()
+    }
+}
+
+test "SES-PREVIEW-023 workspace and key scopes stay independent across multiple revisions" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-identity")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let state = State.at(tmp.path())
+        let project = ichor.scene.State.new()
+        let first = call(mut state, project, "workspace.set", FAST)
+        let replay = r#"{"preset":"fast_preview","expected_revision":0,"workspace_id":"w","idempotency_key":"cli:1"}"#
+        let other = r#"{"workspace_id":"../w","expected_revision":0,"preset":"balanced","idempotency_key":"cli:1"}"#
+        let changed = r#"{"workspace_id":"w","expected_revision":0,"preset":"balanced","idempotency_key":"cli:1"}"#
+        let final = r#"{"workspace_id":"w","expected_revision":1,"preset":"final","target_id":"ichor-cpu-v1","idempotency_key":"cli:2"}"#
+        let second = call(mut state, project, "workspace.set", final)
+        assert first.code.is_empty() && second.code.is_empty()
+        let fresh = State.at(tmp.path())
+        assert call(mut fresh, project, "workspace.set", replay) == first
+        assert call(mut fresh, project, "workspace.set", changed).code == "idempotency.reused"
+        let second_workspace = call(mut fresh, project, "workspace.set", other)
+        assert second_workspace.code.is_empty()
+        let read_other = r#"{"workspace_id":"../w"}"#
+        assert call(mut fresh, project, "inspect", read_other) == second_workspace
+        assert call(mut fresh, project, "inspect", READ) == second
+        let named = std.json.decode<Status>(second.data.encode())?
+        assert named.preference_revision == 2 && named.source == "workspace" && named.active.is_none()
+        assert named.requested == Choice { preset: "final", target_id: "ichor-cpu-v1" }
+        assert std.sys.Fs.list(tmp.path())?.len() == 4
+    }
+}
+
+test "SES-PREVIEW-023 no profile injection, invalid values, or unauthorized reads and writes" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-denied")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let state = State.at(tmp.path())
+        let project = ichor.scene.State.new()
+        let bad = [
+            r#"{"workspace_id":"w","expected_revision":0,"preset":"fast_preview","idempotency_key":"k","profile":"other"}"#,
+            r#"{"workspace_id":"w","expected_revision":0,"preset":"fast_preview","idempotency_key":"k","target_id":"x"}"#,
+            r#"{"workspace_id":"w","expected_revision":0,"preset":"final","idempotency_key":"k"}"#,
+            r#"{"workspace_id":"w","expected_revision":0,"preset":"ultra","idempotency_key":"k"}"#,
+            r#"{"workspace_id":"w","expected_revision":0,"preset":"balanced","idempotency_key":""}"#,
+            r#"{"workspace_id":"w","preset":"balanced","idempotency_key":"k"}"#,
+            r#"{"workspace_id":"","expected_revision":0,"preset":"balanced","idempotency_key":"k"}"#,
+        ]
+        for q in bad { assert call(mut state, project, "workspace.set", q).code == "validation.failed" }
+        let unknown = r#"{"workspace_id":"w","expected_revision":0,"preset":"final","target_id":"unknown","idempotency_key":"k"}"#
+        assert call(mut state, project, "workspace.set", unknown).code == "presentation.unsupported"
+        let read = std.json.Value.parse(READ)?
+        for access in [
+            ichor.rpc.Access { writer: "editor", profile: "personal", restricted: true },
+            ichor.rpc.Access { writer: "editor", profile: "personal", delegated: true },
+            ichor.rpc.Access { writer: "", profile: "personal" },
+            ichor.rpc.Access { writer: "editor" },
+        ] {
+            for method in ["presentation.inspect", "presentation.workspace.set", "presentation.preview"] {
+                assert handle_scene(mut state, project, access, method, read).code == "capability.denied"
+            }
+            assert handle_scene(mut state, project, access, "other", read).code == "method.unknown"
+        }
+        assert std.sys.Fs.list(tmp.path())?.is_empty()
+    }
+}
+
+test "SES-PREVIEW-023 fail closed on a broken or misplaced record and never overwrite it" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-corrupt")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let state = State.at(tmp.path())
+        let project = ichor.scene.State.new()
+        assert call(mut state, project, "workspace.set", FAST).code.is_empty()
+        let path = record_path(tmp.path(), "personal", "w")
+        let wrong_profile = record_path(tmp.path(), "other", "w")
+        std.sys.Fs.rename(path, wrong_profile)?
+        let access = ichor.rpc.Access { writer: "other", profile: "other" }
+        let params = std.json.Value.parse(READ)?
+        assert handle_scene(mut state, project, access, "presentation.inspect", params).code == "workspace.storage"
+        std.sys.write_text(path, "{")?
+        assert call(mut state, project, "inspect", READ).code == "workspace.storage"
+        assert call(mut state, project, "workspace.set", FAST).code == "workspace.storage"
+        assert std.sys.Fs.read_text(path)? == "{"
+        let relative = State.at("project")
+        assert call(mut relative, project, "workspace.set", FAST).code == "workspace.storage"
+    }
+}

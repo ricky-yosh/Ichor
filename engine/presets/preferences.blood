@@ -1,0 +1,167 @@
+namespace ichor.presets
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct Choice {
+    preset: str,
+    target_id: str = "",
+}
+
+priv fn valid_choice(choice: Choice) -> bool {
+    match choice.preset {
+        "fast_preview" | "balanced" => choice.target_id.is_empty(),
+        "final" => valid_id(choice.target_id),
+        _ => false,
+    }
+}
+
+priv fn valid_id(id: str) -> bool {
+    !id.is_empty() && id.len() <= 256 && id.trim() == id && !id.contains("\0")
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Selection {
+    workspace_id: str,
+    expected_revision: u64,
+    idempotency_key: str,
+    preset: str,
+    target_id: str = "",
+}
+
+// The receipt index is its expected revision. Keep the original result available
+// even after another choice supersedes it or the client loses a reply.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Entry {
+    writer: str,
+    key: str,
+    choice: Choice,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Workspace {
+    version: u64,
+    profile: str,
+    workspace_id: str,
+    entries: Vec<Entry>,
+}
+
+@derive(std.Json, Eq)
+priv struct Status {
+    workspace_id: str,
+    preference_revision: u64,
+    saved: Option<Choice>,
+    requested: Choice,
+    source: str,
+    pending: Option<str> = .None,
+    active: Option<Frame> = .None,
+}
+
+priv fn snapshot(w: Workspace, revision: u64) -> Status {
+    let saved: Option<Choice> = if revision == 0 { .None } else { .Some(w.entries[revision - 1].choice.clone()) }
+    Status {
+        workspace_id: w.workspace_id.clone(), preference_revision: revision, saved: saved.clone(),
+        requested: saved ?? Choice { preset: "balanced" },
+        source: if revision == 0 { "default" } else { "workspace" },
+    }
+}
+
+@derive(std.Json)
+priv struct Conflict {
+    expected: u64,
+    current: u64,
+    changed_paths: Vec<str>,
+}
+
+priv fn directory(state: State) -> Option<str> needs { std.sys.Env } {
+    if state.root is .Some(root) {
+        if !std.path.is_abs(root) { return .None }
+        return .Some(root.clone())
+    }
+    let base = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    if base.is_empty() {
+        let home = std.sys.Env.var("HOME")?
+        if !std.path.is_abs(home) { return .None }
+        base = std.path.join(home, ".config")
+    }
+    if !std.path.is_abs(base) { return .None }
+    .Some(std.path.join(base, "ichor/presets"))
+}
+
+// Hash a length-delimited tuple, never interpolate either identifier into a path.
+// The record also checks the two identities when loaded.
+priv fn record_path(root: str, profile: str, workspace_id: str) -> str {
+    let scope: Vec<str> = [profile.clone(), workspace_id.clone()]
+    let name = std.enc.hex_32(std.hash.blake3(std.json.encode(scope)))
+    std.path.join(root, "$name.json")
+}
+
+priv fn private_directory(root: str) -> bool needs { std.sys.Fs } {
+    let stat = std.sys.Fs.stat(root) ?? return false
+    stat.kind is .Dir && (stat.mode & 0o077) == 0
+}
+
+priv fn load(root: str, profile: str, workspace_id: str) -> Option<Workspace> needs { std.sys.Fs } {
+    let path = record_path(root, profile, workspace_id)
+    if !(std.sys.Fs.exists(path) ?? return .None) {
+        return .Some(Workspace { version: 1, profile: profile.clone(), workspace_id: workspace_id.clone(), entries: [] })
+    }
+    if !private_directory(root) || !((std.sys.Fs.stat(path) ?? return .None).kind is .File) { return .None }
+    let text = std.sys.Fs.read_text(path) ?? return .None
+    let w = std.json.decode<Workspace>(text) ?? return .None
+    if w.version != 1 || w.profile != profile || w.workspace_id != workspace_id || w.entries.is_empty() ||
+        std.json.encode(w) != text { return .None }
+    let keys: Set<(str, str)> = Set.new()
+    for entry in w.entries {
+        if !valid_id(entry.writer) || !valid_id(entry.key) || !valid_choice(entry.choice) ||
+            !keys.insert((entry.writer.clone(), entry.key.clone())) { return .None }
+    }
+    .Some(w)
+}
+
+priv fn storage_error() -> ichor.rpc.Reply { ichor.rpc.reject("workspace.storage") }
+
+priv fn save(root: str, access: ichor.rpc.Access, q: Selection) -> ichor.rpc.Reply needs { std.sys.Fs } {
+    let choice = Choice { preset: q.preset.clone(), target_id: q.target_id.clone() }
+    if !valid_id(q.workspace_id) || !valid_id(q.idempotency_key) || !valid_choice(choice) {
+        return ichor.rpc.reject("validation.failed")
+    }
+    if choice.preset == "final" && choice.target_id != (Recipe {}).target_id {
+        return refusal("target_id", "workspace", "unknown_target")
+    }
+    let parent = std.path.parent(root) ?? return storage_error()
+    std.sys.Fs.make_dir_all(parent) ?? return storage_error()
+    std.sys.Fs.create_dir_mode(root, 0o700) catch {
+        std.sys.IoError { kind, .. } => if !(kind is .Exists) { return storage_error() },
+    }
+    if !private_directory(root) { return storage_error() }
+    // Lock a stable sibling because the durable atomic write replaces the record inode.
+    let path = record_path(root, access.profile, q.workspace_id)
+    let lock = std.sys.Fs.open("$path.lock", .ReadWriteCreateNoFollow) ?? return storage_error()
+    defer { std.sys.Fs.close(move lock) ?? () }
+    std.sys.Fs.lock(lock, .Exclusive) ?? return storage_error()
+    let w = load(root, access.profile, q.workspace_id) ?? return storage_error()
+    for i in 0..w.entries.len() {
+        let entry = w.entries[i]
+        if entry.writer != access.writer || entry.key != q.idempotency_key { continue }
+        if q.expected_revision != i || entry.choice != choice { return ichor.rpc.reject("idempotency.reused") }
+        return ichor.rpc.success(snapshot(w, i + 1))
+    }
+    if q.expected_revision != w.entries.len() {
+        let changes: Vec<str> = []
+        if q.expected_revision < w.entries.len() {
+            let prior = snapshot(w, q.expected_revision)
+            let current = snapshot(w, w.entries.len())
+            if prior.saved.is_none() || prior.requested.preset != current.requested.preset { changes.push("preset") }
+            if prior.requested.target_id != current.requested.target_id { changes.push("target_id") }
+        }
+        return ichor.rpc.problem("conflict.stale_revision", Conflict {
+            expected: q.expected_revision, current: w.entries.len(), changed_paths: changes,
+        })
+    }
+    w.entries.push(Entry { writer: access.writer.clone(), key: q.idempotency_key.clone(), choice })
+    std.sys.write_text(path, std.json.encode(w)) ?? return storage_error()
+    ichor.rpc.success(snapshot(w, w.entries.len()))
+}

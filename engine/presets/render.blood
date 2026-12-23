@@ -1,0 +1,206 @@
+namespace ichor.presets
+
+// This is the software offscreen target. It makes no claim about a physical
+// adapter, a window presentation, or the separately packaged headless player.
+@derive(std.Json)
+priv struct Recipe {
+    target_id: str = "ichor-cpu-v1",
+    revision: u64 = 1,
+    pipeline: str = "software-forward",
+    mode: str = "offscreen",
+    width: u64 = 320,
+    height: u64 = 180,
+    aa: str = "supersample",
+    gain: u32 = 256,
+    compiler: str = "blood-0.0.19",
+    capability: str = "rgba8-f64",
+    shaders: Vec<str> = [
+        "cpu/opaque/v1", "cpu/shadow-rays/v1", "cpu/transparent/v1", "cpu/resolve/v1",
+        "cpu/sprite-rows/v1", "cpu/gain/v1", "cpu/ui/v1",
+    ],
+}
+
+pub fn recipe_digest() -> str { std.enc.hex_32(std.hash.blake3(std.json.encode(Recipe {}))) }
+
+@derive(std.Json, Eq)
+priv struct Frame {
+    project_id: str,
+    scene_id: str,
+    revision: u64,
+    content_generation: str,
+    adapter: str,
+    pipeline: str,
+    mode: str,
+    width: u64,
+    height: u64,
+    aa: str,
+    aa_source: str,
+    recipe_revision: Option<u64>,
+    recipe_digest: str,
+    rgba_digest: str,
+    @std.Json(omit_empty: true) rgba_base64: Option<str> = .None,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Preview {
+    workspace_id: str,
+    scene_id: str = "scene-main",
+    preset: Option<str>,
+    target_id: str = "",
+    session_aa: Option<str>,
+    view_aa: Option<str>,
+    session_shadow_px: Option<u64>,
+    view_shadow_px: Option<u64>,
+    pending: bool = false,
+    include_pixels: bool = false,
+}
+
+@derive(std.Json)
+priv struct Issue {
+    field: str,
+    source: str,
+    reason: str,
+    remedy: str,
+}
+
+priv fn refusal(field: str, source: str, reason: str) -> ichor.rpc.Reply {
+    let conflict = reason == "final_forbids_overrides"
+    let target = field == "target_id"
+    let remedy = if target { "Choose ichor-cpu-v1 or use a preview preset." }
+        else { "Clear the override and retry." }
+    let code = if conflict { "presentation.override_conflict" } else { "presentation.unsupported" }
+    ichor.rpc.problem(code, Issue { field: field.clone(), source: source.clone(), reason: reason.clone(), remedy })
+}
+
+priv fn aa_mode(name: str) -> Option<ichor.render.AA> {
+    match name {
+        "native" => .Some(.Native),
+        "spatial" => .Some(.Spatial),
+        "supersample" => .Some(.Supersample),
+        "temporal" => .Some(.Temporal),
+        _ => .None,
+    }
+}
+
+priv struct Run {
+    id: str,
+    status: Status,
+    renderer: ichor.render.Renderer,
+    fence: ichor.render.Fence,
+    project_id: str,
+    scene_id: str,
+    revision: u64,
+    generation: str,
+    content_generation: str,
+    aa: str,
+    aa_source: str,
+    include_pixels: bool,
+}
+
+priv fn fresh(run: Run, project: ichor.scene.State, preference_revision: u64) -> bool {
+    run.project_id == project.project_id && run.generation == project.generation &&
+        run.revision == project.revision && run.content_generation == project.content_generation &&
+        run.status.preference_revision == preference_revision
+}
+
+priv fn exact_pipeline(report: ichor.render.Report, recipe: Recipe) -> bool {
+    if report.adapter != recipe.target_id || report.pipeline != recipe.pipeline ||
+        report.plan.passes.len() != recipe.shaders.len() { return false }
+    for i in 0..recipe.shaders.len() {
+        let shader = report.plan.passes[i].shader
+        if shader.target != recipe.target_id || shader.artifact != recipe.shaders[i] ||
+            shader.compiler != recipe.compiler || shader.capability != recipe.capability { return false }
+    }
+    true
+}
+
+priv fn finish(mut run: Run) -> ichor.rpc.Reply {
+    let result = try run.renderer.complete(run.fence)
+    let .Ok(frame) = result else { return ichor.rpc.problem("presentation.unsupported", result.err()) }
+    let report = frame.info.report
+    let recipe = Recipe {}
+    let final = run.status.requested.preset == "final"
+    if !exact_pipeline(report, recipe) || !report.fallback.is_empty() ||
+        (final && (report.requested.final_recipe != recipe_digest() || run.aa != recipe.aa)) ||
+        aa_mode(run.aa) != .Some(report.active) || report.requested.gain != recipe.gain ||
+        frame.width != recipe.width || frame.height != recipe.height {
+        return refusal("target_id", run.status.source, "recipe_mismatch")
+    }
+    let active = Frame {
+        project_id: run.project_id.clone(), scene_id: run.scene_id.clone(), revision: frame.origin.revision,
+        content_generation: run.content_generation.clone(), adapter: report.adapter.clone(),
+        pipeline: report.pipeline.clone(), mode: recipe.mode, width: frame.width, height: frame.height,
+        aa: run.aa.clone(), aa_source: run.aa_source.clone(), recipe_revision: if final { .Some(recipe.revision) } else { .None },
+        recipe_digest: report.requested.final_recipe.clone(),
+        rgba_digest: std.enc.hex_32(std.hash.blake3(frame.rgba)),
+    }
+    if run.include_pixels { active.rgba_base64 = .Some(std.enc.base64_str(frame.rgba, .Standard)) }
+    run.status.active = .Some(active)
+    run.status.pending = .None
+    ichor.rpc.success(run.status)
+}
+
+priv fn begin(mut state: State, project: ichor.scene.State, client: (str, str), move status: Status,
+    q: Preview) -> ichor.rpc.Reply needs { std.sys.Fs } {
+    if q.preset is .Some(preset) {
+        status.requested = Choice { preset: preset.clone(), target_id: q.target_id.clone() }
+        status.source = "invocation"
+    } else if !q.target_id.is_empty() {
+        return ichor.rpc.reject("validation.failed")
+    }
+    if !valid_choice(status.requested) { return ichor.rpc.reject("validation.failed") }
+    let recipe = Recipe {}
+    let final = status.requested.preset == "final"
+    if final && status.requested.target_id != recipe.target_id {
+        return refusal("target_id", status.source, "unknown_target")
+    }
+    let aa = match status.requested.preset {
+        "fast_preview" => "native",
+        "balanced" => "spatial",
+        _ => recipe.aa.clone(),
+    }
+    let aa_source = if final { "recipe" } else { "preset" }
+    // Validate both layers before allowing the view to win. Ray shadows
+    // have no map size. Never treat even an equal override as a Final match.
+    for source in ["session", "view"] {
+        let shadow = if source == "session" { q.session_shadow_px } else { q.view_shadow_px }
+        let override = if source == "session" { q.session_aa.clone() } else { q.view_aa.clone() }
+        if shadow.is_some() {
+            return refusal("shadow_px", source, if final { "final_forbids_overrides" } else { "ray_shadows" })
+        }
+        if override is .Some(value) {
+            if final { return refusal("aa", source, "final_forbids_overrides") }
+            if aa_mode(value).is_none() { return refusal("aa", source, "unsupported_aa") }
+            aa = value
+            aa_source = source.clone()
+        }
+    }
+    if state.runs.contains(client) { return ichor.rpc.reject("presentation.busy") }
+    let index = project.scene_index(q.scene_id) ?? return ichor.rpc.reject("validation.failed")
+    let camera = ichor.render.View { width: recipe.width, height: recipe.height }
+    let scene = ichor.render.from_objects(project.scenes[index].objects, project.revision, 0, camera)
+    let settings = ichor.render.Settings {
+        width: recipe.width, height: recipe.height, gain: recipe.gain,
+        aa: aa_mode(aa) ?? return ichor.rpc.reject("validation.failed"),
+        final_recipe: if final { recipe_digest() } else { "" },
+    }
+    let renderer = ichor.render.Renderer.new(1)
+    let submitted = try {
+        let snapshot = ichor.render.extract(scene)?
+        renderer.submit(snapshot, settings, ichor.render.pipeline(settings.aa is .Temporal))?
+    }
+    let .Ok(fence) = submitted else { return ichor.rpc.problem("presentation.unsupported", submitted.err()) }
+    let (pid, nonce) = std.sys.Fs.temp_seed("preview")
+    state.sequence += 1
+    let run = Run {
+        id: "$pid-$nonce-${state.sequence}", status, renderer, fence, project_id: project.project_id.clone(),
+        scene_id: q.scene_id.clone(), revision: project.revision, generation: project.generation.clone(),
+        content_generation: project.content_generation.clone(), aa, aa_source, include_pixels: q.include_pixels,
+    }
+    if !q.pending { return finish(mut run) }
+    run.status.pending = .Some(run.id.clone())
+    let reply = ichor.rpc.success(run.status)
+    state.runs.insert(client.clone(), move run)
+    reply
+}
