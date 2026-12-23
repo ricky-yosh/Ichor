@@ -75,6 +75,13 @@ include events from one verified tick. Here, `moment.events` includes
 changed active game returns `build.stale`, and different tick results
 return `replay.diverged` with the first mismatch.
 
+Scene v2 ticks share a 25-second deadline per `run.play`, `run.replay` or
+`run.replay_recording` request. Each game process gets at most 5 seconds.
+If `run.play` returns `code.timeout`, the batch leaves the run unchanged.
+Try fewer actions per request with a new idempotency key. Replay checks
+the whole recording in one request, so a long recording can time out
+even if each original batch succeeded.
+
 ## Privacy and removal
 
 The trusted project's SQLite database keeps the recording. Exports omit it.
