@@ -1,0 +1,103 @@
+namespace ichor.playback
+
+priv struct Session {
+    manifest: Manifest
+    clock: ichor.schedule.Clock
+    state: State
+    physics: ichor.physics.World
+    input: ichor.input.State
+    graph: ichor.animation.Graph
+    player: ichor.animation.Player
+    sounds: Vec<ichor.audio.Event>
+}
+
+priv fn animated(p: ichor.physics.Vector) -> ichor.animation.Vec3 {
+    ichor.animation.Vec3 { x: p.x, y: p.y, z: p.z }
+}
+
+/// Enter at the previous publication boundary. The new room consumes one
+/// RNG draw sequence. A restart uses the original seed and clears progress.
+priv fn enter(mut s: Session, restart: bool, mut events: Vec<Event>) fails { ichor.physics.Error } {
+    let shooter = s.manifest.genre == "shooter"
+    let next = initial(shooter, if restart { s.manifest.seed } else { s.state.rng_state })
+    next.sequence = s.state.sequence
+    if restart {
+        s.player = ichor.animation.start(s.graph)
+        next.clip_origin = s.clock.tick
+    } else {
+        next.clip_origin = s.state.clip_origin
+        next.room = s.state.room + 1
+        next.loot = s.state.loot
+        next.health = s.state.health
+    }
+    s.physics = world(shooter, s.manifest.content_generation, next, s.clock.tick - 1)?
+    s.state = move next
+    let name = if restart { "restart" } else { "enter" }
+    emit(mut events, mut s.state, s.clock.tick, name, if shooter { "arena" } else { "room" })
+}
+
+priv fn simulate(mut s: Session, frame: Frame) -> Tick
+    fails { Error, ichor.physics.Error, ichor.animation.Error } {
+    if (try s.clock.step()).is_err() { fail problem("clock.invalid", "schedule") }
+    let tick = s.clock.tick
+    let shooter = s.manifest.genre == "shooter"
+    let restart = frame.presses.contains("restart")
+    let events: Vec<Event> = []
+    if restart || s.state.exit_open { enter(mut s, restart, mut events)? }
+    let moving = s.state.health > 0 && (frame.x != 0 || frame.y != 0) && !restart
+    let local_tick = tick - s.state.clip_origin
+    let pose = ichor.animation.advance(mut s.player, s.graph, local_tick, if moving { 1.0 } else { 0.0 })?
+    let stride = if shooter { pose.root_motion.z } else { pose.root_motion.x }
+    let to = move_to(shooter, s.state.player, frame, if moving { stride } else { 0.0 })
+    let velocity = to.sub(s.state.player).scale(60.0)
+    let hero = s.physics.handle(HERO)?
+    let authored = s.state.motion == .Kinematic && !restart && (local_tick == 1 || !shooter)
+    let exchange = ichor.animation.handoff(tick, .{ kinematic: authored, simulated: !authored })?
+    let commands: Vec<ichor.physics.Command> = []
+    if authored {
+        let directed = pose.clone()
+        directed.tick = tick
+        directed.root_motion = animated(to.sub(s.state.player))
+        let target = exchange.author(animated(s.state.player), directed)?
+        commands.push(.Author(hero, ichor.physics.v(target.x, target.y, target.z)))
+    } else if restart {
+        commands.push(.Correct(hero, s.state.player, origin()))
+    } else if s.state.motion == .Kinematic {
+        commands.push(.Simulate(hero, velocity))
+    } else {
+        commands.push(.Velocity(hero, velocity))
+    }
+    if !restart && !shooter && s.state.enemy_health > 0 && s.state.health > 0 {
+        commands.push(.Author(s.physics.handle(FOE)?, approach(s.state.enemy, s.state.player)))
+    }
+    s.physics.step(commands)?
+    let resolved = s.physics.pose(hero)?
+    if !authored { let _ = exchange.consume(resolved.tick, animated(resolved.position))? }
+    let p = exchange.position()?
+    s.state.player = ichor.physics.v(p.x, p.y, p.z)
+    s.state.motion = resolved.motion
+    s.state.sprite = pose.pose.sprite
+    s.state.enemy = s.physics.pose(s.physics.handle(FOE)?)?.position
+    for marker in pose.effects {
+        let absolute = s.state.clip_origin + marker.tick
+        emit(mut events, mut s.state, absolute, "footstep", marker.name)
+    }
+    if shooter && !restart && frame.presses.contains("attack") {
+        shoot(s.physics, mut s.state, mut events)?
+    } else if !shooter && !restart && s.state.health > 0 {
+        room(s.physics, mut s.state, frame, mut events)
+    }
+    for event in events {
+        if audible(event.name) {
+            let emitter = match event.emitter {
+                "enemy" => FOE, "trap" => TRAP, "door" => DOOR, _ => HERO,
+            }
+            s.sounds.push(.{ id: event.id, tick: event.tick, name: event.name.clone(), emitter })
+        }
+    }
+    Tick {
+        tick, phase: s.clock.phase.clone(), revision: s.manifest.revision,
+        frame: frame.clone(), state: s.state.clone(), state_hash: hash(s.state),
+        events, sample: s.physics.sample(hero, 1.0, false)?
+    }
+}

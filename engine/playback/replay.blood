@@ -1,0 +1,255 @@
+namespace ichor.playback
+
+priv const CHECKPOINT_CLASS: str = "pinned-runtime/v1"
+priv const BATCH: u64 = 600
+priv const LAST_TICK: u64 = 1000000000
+
+priv fn manifest(r: Run, backend: ichor.schedule.Backend, bank: Vec<ichor.audio.Product>, state: State) -> Manifest {
+    let capabilities: Vec<str> = ["input", "animation", "physics", "ray", "contacts",
+        "audio.offline", "render.offscreen", "checkpoint.pinned"]
+    let arena = r.genre == "shooter"
+    let cpu = match std.os.host_arch_raw() {
+        .Some(.Aarch64) => "aarch64", .Some(.X86_64) => "x86_64", .None => "unknown"
+    }
+    capabilities.push(if arena { "physics.3d" } else { "physics.2d" })
+    let products: Vec<str> = []
+    for item in bank { products.push(item.product_hash.clone()) }
+    Manifest {
+        schema: 1, project_id: r.project_id.clone(), revision: r.expected_revision,
+        content_generation: r.content_generation.clone(), genre: r.genre.clone(),
+        source_revision: if arena { "game-3d-arena-v1" } else { "game-2d-room-v1" },
+        backend_revision: "${backend.id}/${backend.version}/${backend.build}",
+        build_revision: "ichor.playback/v1/blood-0.0.19", target: "${std.text.show(std.os.target())}/$cpu",
+        capabilities, hz: 60, input_policy: "half-open/1000/list-order-v1",
+        schedule: "serial-v1/before_input/animation/physics/after_simulation/after_presentation",
+        numeric: "f64-json-exact", seed: r.seed, rng: "rooms/splitmix64-v1/next-seed/no-dynamic",
+        external: "unsupported", audio: "${ichor.audio.PROFILE}/${hash(products)}", initial_hash: hash(state)
+    }
+}
+
+priv fn checkpoint(s: Session) -> Checkpoint fails { ichor.physics.Error } {
+    let tick = s.clock.tick
+    let sounds = s.sounds.clone()
+    sounds.retain { item => item.tick >= tick.saturating_sub(TAIL) }
+    let snapshot = Snapshot {
+        manifest: s.manifest.clone(), class: CHECKPOINT_CLASS, tick,
+        state: s.state.clone(), physics: s.physics.snapshot(.Pinned)?,
+        input: s.input.clone(), player: s.player, sounds
+    }
+    let fingerprint = hash(snapshot)
+    Checkpoint { snapshot, hash: fingerprint }
+}
+
+/// A digest detects corruption, not trust. Reject a structurally valid
+/// physics save for a different level, an injected device or an extra body.
+priv fn compatible(snapshot: Snapshot, baseline: ichor.physics.Snapshot) -> bool {
+    let physics = snapshot.physics
+    if physics.class != .Pinned || physics.world != baseline.world || physics.tick != snapshot.tick ||
+        physics.next_serial != baseline.next_serial || physics.rows.len() != baseline.rows.len() ||
+        !physics.joints.is_empty() || physics.pairs.len() > 10 || physics.events.len() > 10 { return false }
+    for i in 0..physics.rows.len() {
+        let row = physics.rows[i]
+        let template = baseline.rows[i].body.clone()
+        if row.serial == HERO {
+            template.motion = snapshot.state.motion
+            template.position = snapshot.state.player
+            template.velocity = row.body.velocity
+        }
+        if row.serial == FOE && snapshot.manifest.genre == "roguelike" {
+            template.position = snapshot.state.enemy
+            template.velocity = row.body.velocity
+        }
+        if row.serial != baseline.rows[i].serial || row.body != template ||
+            row.body.position.length() > 12.0 || row.body.velocity.length() > 100.0 { return false }
+    }
+    let input = snapshot.input
+    if input.devices.len() != 1 || !input.screens.is_empty() || input.last_instance != 0 { return false }
+    let device = input.devices[0]
+    let names = controls()
+    if device.id != "keys" || device.player != "player" || device.kind != .Keyboard ||
+        !device.connected || device.suspended || device.controls.len() > names.len() { return false }
+    for physical in device.controls {
+        if !names.contains(physical.control) || (physical.raw != 0 && physical.raw != 1000) ||
+            !physical.capture.is_empty() || physical.instance != 0 { return false }
+        if physical.route is .Some(binding) && !input.mapping.bindings.contains(binding) { return false }
+    }
+    true
+}
+
+priv fn valid_progress(snapshot: Snapshot) -> bool {
+    let state = snapshot.state
+    let tick = snapshot.tick
+    if tick > LAST_TICK || snapshot.input.tick != tick || snapshot.input.cursor != tick * 1000 ||
+        !snapshot.input.pending.is_empty() || state.clip_origin > tick || snapshot.player.tick != tick - state.clip_origin ||
+        state.sequence > 10 * tick || state.room == 0 || state.room > tick + 1 ||
+        state.loot > state.room || state.health > 3 || state.enemy_health > 1 ||
+        state.motion == .Static || (state.exit_open && !state.key) || state.key != (state.loot == state.room) ||
+        state.next_attack > tick + 24 || state.sprite > 4 || snapshot.sounds.len() > 90 {
+        return false
+    }
+    let last: u64 = 0
+    let time = tick.saturating_sub(TAIL)
+    for event in snapshot.sounds {
+        if event.id <= last || event.id > state.sequence || !audible(event.name) ||
+            event.tick < time || event.tick > tick { return false }
+        last = event.id
+        time = event.tick
+    }
+    true
+}
+
+priv fn restore(mut s: Session, cp: Checkpoint) fails { Error } {
+    let saved = cp.snapshot
+    if cp.hash != hash(saved) || saved.class != CHECKPOINT_CLASS || saved.manifest != s.manifest ||
+        !valid_progress(saved) || saved.input.mapping != s.input.mapping ||
+        (try saved.input.validate()).is_err() || (try ichor.animation.validate(saved.player, s.graph)).is_err() {
+        fail problem("checkpoint.incompatible", "snapshot")
+    }
+    try {
+        if !compatible(saved, s.physics.snapshot(.Pinned)?) {
+            fail problem("checkpoint.incompatible", "fixture")
+        }
+        s.physics.restore(saved.physics)?
+        let hero = s.physics.pose(s.physics.handle(HERO)?)?
+        let foe = s.physics.pose(s.physics.handle(FOE)?)?
+        if hero.tick != saved.tick || hero.position != saved.state.player ||
+            hero.motion != saved.state.motion || foe.position != saved.state.enemy {
+            fail problem("checkpoint.incompatible", "pose")
+        }
+    } catch {
+        ichor.physics.Error { .. } => fail problem("checkpoint.incompatible", "physics"),
+        _ => ?,
+    }
+    s.input = saved.input.clone()
+    s.player = saved.player
+    s.state = saved.state.clone()
+    s.sounds = saved.sounds.clone()
+    s.clock = ichor.schedule.Clock.new(saved.tick)
+}
+
+priv fn divergence<T: std.Json>(tick: u64, cause: str, expected: T, actual: T) -> Error {
+    Error { code: "replay.diverged", requirement: cause.clone(), tick, expected: json(expected), actual: json(actual) }
+}
+
+priv fn compare_tick(expected: Tick, actual: Tick) fails { Error } {
+    if expected == actual { return }
+    let cause = if expected.tick != actual.tick || expected.phase != actual.phase ||
+        expected.revision != actual.revision { "schedule" }
+        else if expected.state.rng_state != actual.state.rng_state { "rng" }
+        else if expected.events != actual.events { "events" }
+        else if expected.state != actual.state || expected.state_hash != actual.state_hash { "state" }
+        else { "presentation" }
+    fail divergence(actual.tick, cause, expected, actual)
+}
+
+priv fn advance(mut s: Session, expected: Option<Tick>) -> Tick
+    fails { Error, ichor.input.Invalid, ichor.animation.Error, ichor.physics.Error } {
+    let tick = s.clock.tick + 1
+    let frame = actions(s.input.advance(tick * 1000)?)
+    if expected is .Some(recorded) {
+        // Validate the retained source events but replay the assigned frame.
+        if frame != recorded.frame { fail divergence(tick, "input", recorded.frame, frame) }
+        let actual = simulate(mut s, recorded.frame)?
+        compare_tick(recorded, actual)?
+        return actual
+    }
+    simulate(mut s, frame)?
+}
+
+priv fn drive(r: Run, start: Option<Checkpoint>, reference: Option<Recording>) -> Outcome
+    fails { Error, ichor.input.Invalid, ichor.animation.Error, ichor.physics.Error,
+        ichor.audio.Error, ichor.render.Error } {
+    if r.ticks > BATCH || r.inputs.len() > 4096 || r.project_id.is_empty() || r.content_generation.is_empty() ||
+        (r.genre != "roguelike" && r.genre != "shooter") { fail problem("validation.failed", "run") }
+    let shooter = r.genre == "shooter"
+    let state = initial(shooter, r.seed)
+    let physics = world(shooter, r.content_generation, state, 0)?
+    let bank = tones()?
+    let pin = manifest(r, physics.descriptor(), bank, state)
+    for name in r.required {
+        if !pin.capabilities.contains(name) { fail problem("capability.unsupported", name) }
+    }
+    let start_hash = if start is .Some(cp) { cp.hash.clone() } else { pin.initial_hash.clone() }
+    if reference is .Some(rec) {
+        if rec.start_hash != start_hash { fail problem("replay.incompatible", "checkpoint") }
+        if rec.manifest.target != pin.target { fail problem("capability.unsupported", "cross-target replay") }
+        if rec.manifest != pin || rec.inputs_hash != hash(r.inputs) || rec.count != rec.ticks.len() ||
+            rec.capture_required != rec.capture.is_some() { fail problem("replay.incompatible", "manifest or inputs") }
+    }
+    let graph = ichor.animation.locomotion(shooter, 1.2, 12)?
+    let player = ichor.animation.start(graph)
+    let s = Session { manifest: pin.clone(), clock: ichor.schedule.Clock.new(0), state, physics,
+        input: keyboard()?, graph, player, sounds: [] }
+    if start is .Some(cp) { restore(mut s, cp)? }
+    let first = s.clock.tick
+    let end = first + r.ticks
+    if end > LAST_TICK { fail problem("validation.failed", "tick") }
+    enqueue(mut s.input, r.inputs, end)?
+    let ticks: Vec<Tick> = []
+    if reference is .Some(rec) {
+        for saved in rec.ticks { ticks.push(advance(mut s, .Some(saved.clone()))?) }
+    } else {
+        for _ in 0..r.ticks { ticks.push(advance(mut s, .None)?) }
+    }
+    let intents: Vec<ichor.audio.Intent> = []
+    let wav = offline(bank, s.sounds, first, end, mut intents)?
+    let audio_hash = digest(wav)
+    let ppm: Vec<u8> = []
+    let image: Option<Capture> = .None
+    if r.capture {
+        let (info, bytes) = capture(s)?
+        ppm = move bytes
+        image = .Some(info)
+    }
+    if reference is .Some(rec) {
+        for i in 0..std.num.max(rec.intents.len(), intents.len()) {
+            let before = rec.intents.get_cloned(i)
+            let actual = intents.get_cloned(i)
+            if before != actual {
+                let at = if actual is .Some(intent) { intent.event.tick }
+                    else if before is .Some(intent) { intent.event.tick } else { end }
+                fail divergence(at, "intents", before, actual)
+            }
+        }
+        if rec.audio_hash != audio_hash { fail divergence(end, "audio", rec.audio_hash, audio_hash) }
+        if rec.capture != image { fail divergence(end, "capture", rec.capture, image) }
+    }
+    let recording = Recording {
+        manifest: pin, start: start.clone(), inputs: r.inputs.clone(), inputs_hash: hash(r.inputs),
+        ticks, start_hash, count: r.ticks, capture_required: r.capture, capture: image, intents, audio_hash
+    }
+    Outcome { recording, checkpoint: checkpoint(s)?, ppm, wav }
+}
+
+priv fn execute(request: Run, start: Option<Checkpoint>, reference: Option<Recording>) -> Outcome fails { Error } {
+    drive(request, start, reference) catch {
+        ichor.input.Invalid { code } => fail problem(code, "input"),
+        ichor.physics.Error { code, requirement, adapter, .. } => fail Error { code, requirement, backend: adapter },
+        ichor.animation.Error { code, .. } => fail problem(code, "animation"),
+        ichor.audio.Error { code } => fail problem(code, "audio"),
+        ichor.render.Error { code, .. } => fail problem(code, "render"),
+        _ => ?,
+    }
+}
+
+pub fn run(request: Run) -> Outcome fails { Error } { execute(request, .None, .None)? }
+
+pub fn resume(request: Resume) -> Outcome fails { Error } {
+    let pin = request.checkpoint.snapshot.manifest
+    let r = Run {
+        project_id: request.project_id.clone(), expected_revision: request.expected_revision,
+        content_generation: request.content_generation.clone(), genre: pin.genre.clone(),
+        seed: pin.seed, ticks: request.ticks, inputs: request.inputs.clone(), capture: request.capture
+    }
+    execute(r, .Some(request.checkpoint.clone()), .None)?
+}
+
+pub fn replay(request: Replay) -> Outcome fails { Error } {
+    let rec = request.recording
+    let r = Run {
+        project_id: request.project_id.clone(), expected_revision: request.expected_revision,
+        content_generation: request.content_generation.clone(), genre: rec.manifest.genre.clone(),
+        seed: rec.manifest.seed, ticks: rec.count, inputs: rec.inputs.clone(), capture: rec.capture_required
+    }
+    execute(r, rec.start, .Some(rec.clone()))?
+}

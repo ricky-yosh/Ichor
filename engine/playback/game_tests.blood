@@ -1,0 +1,156 @@
+namespace ichor.playback
+
+priv fn issue(tick: u64, action: str, pressed: bool) -> Input {
+    Input { tick, action: action.clone(), pressed }
+}
+
+priv fn request(genre: str, ticks: u64, inputs: Vec<Input>) -> Run {
+    Run {
+        project_id: "p-demo", expected_revision: 12, content_generation: "cg-1",
+        genre: genre.clone(), seed: 101, ticks, inputs: inputs.clone()
+    }
+}
+
+priv fn recheck(recording: Recording) -> Outcome fails { Error } {
+    replay(.{ project_id: "p-demo", expected_revision: 12, content_generation: "cg-1",
+        recording: recording.clone() })?
+}
+
+priv fn continued(save: Checkpoint, ticks: u64, inputs: Vec<Input>) -> Outcome fails { Error } {
+    resume(.{ project_id: "p-demo", expected_revision: 12, content_generation: "cg-1",
+        checkpoint: save.clone(), ticks, inputs: inputs.clone() })?
+}
+
+priv fn event_count(rec: Recording, name: str, target: str) -> u64 {
+    let count: u64 = 0
+    for tick in rec.ticks {
+        for e in tick.events { if e.name == name && e.target == target { count += 1 } }
+    }
+    count
+}
+
+test "VER-RUN-001 E2E-RUN-002 ramp, pillar occlusion and target damage on the assigned shots" {
+    let r = request("shooter", 37, [
+        issue(1, "up", true), issue(1, "attack", true), issue(2, "attack", false),
+        issue(11, "up", false), issue(11, "right", true),
+        issue(36, "right", false), issue(36, "attack", true), issue(37, "restart", true),
+    ])
+    r.capture = true
+    let result = run(r)?
+    let rec = result.recording
+    let first = rec.ticks[0]
+    assert first.state.motion == .Kinematic && first.sample.to_tick == 1
+    assert first.events[0].target == "pillar" && first.events[0].tick == 1
+    assert first.events[0].hit.is_some()
+    assert rec.ticks[1].state.motion == .Dynamic
+    assert rec.ticks[9].state.player.y > 1.24
+    assert rec.ticks[34].state.player.x > 2.49
+    assert rec.ticks[35].state.enemy_health == 0
+    assert event_count(rec, "shot", "pillar") == 1
+    assert event_count(rec, "shot", "target") == 1
+    assert event_count(rec, "damage", "target") == 1
+    assert rec.ticks[36].sample.reset == .Correction
+    assert rec.ticks[36].sample.from_tick == 37
+    assert result.ppm.len() > 128 * 80 * 3
+    let replayed = recheck(std.json.decode<Recording>(std.json.encode(rec))?)?
+    assert replayed.recording.ticks == rec.ticks && replayed.ppm == result.ppm && replayed.wav == result.wav
+}
+
+test "game-2d-room-v1 movement, pickup, trap damage, door, new room and replay" {
+    let r = request("roguelike", 62, [issue(1, "right", true), issue(60, "interact", true)])
+    let result = run(r)?
+    let rec = result.recording
+    assert event_count(rec, "pickup", "key") == 1
+    assert event_count(rec, "damage", "trap") == 1
+    assert event_count(rec, "victory", "door") == 1
+    assert event_count(rec, "enter", "room") == 1
+    assert rec.ticks[59].state.exit_open
+    let last = result.checkpoint.snapshot.state
+    assert last.room == 2 && last.loot == 1 && !last.key && last.health < 3
+    assert last.rng_state != rec.ticks[0].state.rng_state
+    assert recheck(rec)?.recording.ticks == rec.ticks
+}
+
+test "game-2d-room-v1 enemy keeps moving without input, death and fresh restart" {
+    let result = run(request("roguelike", 260, [issue(260, "restart", true)]))?
+    assert result.recording.ticks[1].state.enemy.x < result.recording.ticks[0].state.enemy.x
+    assert event_count(result.recording, "death", "player") == 1
+    assert result.recording.ticks[258].state.health == 0
+    assert result.checkpoint.snapshot.state.health == 3
+}
+
+test "E2E-RUN-004 focus change and offline intent preserve one causal shot" {
+    let r = request("shooter", 4, [
+        issue(1, "attack", true), issue(1, "focus", false),
+        issue(2, "focus", true), issue(2, "attack", true),
+    ])
+    let rec = run(r)?.recording
+    assert event_count(rec, "shot", "pillar") == 1
+    assert rec.intents.len() == 1 && rec.intents[0].event.id == rec.ticks[0].events[0].id
+    assert rec.intents[0].event.tick == 1 && rec.intents[0].start == 800
+    assert rec.ticks[1].frame.presses.is_empty()
+}
+
+priv fn track(mut tape: std.Tape) -> Vec<Input> {
+    let samples: Vec<Input> = []
+    for tick in 1..=32 {
+        samples.push(.{ tick, action: "right", pressed: tape.pick(2) == 1, subtick: tape.pick(1000) })
+    }
+    samples
+}
+
+priv fn follows_track(samples: Vec<Input>, ticks: Vec<Tick>) -> bool {
+    if samples.len() != ticks.len() { return false }
+    let down = false
+    let distance: u64 = 0
+    for i in 0..samples.len() {
+        let pressed = samples[i].pressed
+        let state = ticks[i].state
+        if pressed { distance += 1 }
+        if ticks[i].tick != i + 1 || ticks[i].frame.presses.contains("right") != (pressed && !down) ||
+            (state.player.x - distance.to_f64() / 10.0).abs() > 0.000001 || state.player.z != 0.0 { return false }
+        down = pressed
+    }
+    true
+}
+
+test "E2E-RUN-001 independent movement count and strict tape reproduction" (seed: u64) {
+    let tape = std.tape.fresh(seed)
+    let samples = track(mut tape)
+    let original = run(request("shooter", 32, samples))?
+    assert follows_track(samples, original.recording.ticks)
+    let token = std.tape.replay_token("game-3d-arena-v1", seed, tape.draws)
+    let recorded = std.tape.decode_token(token)?
+    let strict = std.Tape.replaying_strict(recorded.draws)
+    let repeated = track(mut strict)
+    assert repeated == samples && std.tape.check_exact(strict).is_none()
+    let again = run(request("shooter", 32, repeated))?
+    assert again.recording.ticks == original.recording.ticks
+    let planted = again.recording.ticks.clone()
+    planted[1].state.player.x += 0.1
+    assert !follows_track(samples, planted)
+    let missing = std.Tape.replaying_strict(tape.draws.slice(0, 63))
+    let _ = track(mut missing)
+    assert std.tape.check_exact(missing).is_some()
+}
+
+test "restart consumes its frame, resets the fixture and clip, and preserves the absolute clock" {
+    let genres: Vec<str> = ["shooter", "roguelike"]
+    for genre in genres {
+        let result = run(request(genre, 19, [
+            issue(1, "right", true), issue(13, "restart", true), issue(13, "attack", true),
+        ]))?
+        let reset = result.recording.ticks[12]
+        let first = initial(genre == "shooter", 101)
+        assert reset.state.enemy == first.enemy && reset.state.player == first.player
+        assert reset.state.sprite == 0 && reset.state.motion == .Kinematic
+        assert reset.state.health == 3 && reset.state.loot == 0 && !reset.state.key
+        assert reset.events.len() == 1 && reset.events[0].name == "restart"
+        assert reset.sample.reset == .Correction && reset.sample.from_tick == 13
+        assert reset.state.sequence == result.recording.ticks[11].state.sequence + 1
+        let resumed = result.recording.ticks[18]
+        assert resumed.events[0].name == "footstep" && resumed.events[0].tick == 19
+        assert result.checkpoint.snapshot.player.tick == 6
+        assert continued(result.checkpoint, 1, [])?.checkpoint.snapshot.tick == 20
+    }
+}
