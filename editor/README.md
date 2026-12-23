@@ -154,7 +154,7 @@ python3 editor/smoke.py build/ichord build/ichor --creator --screenshot build/tr
 python3 editor/smoke.py build/ichord-dev build/ichor --monitor --screenshot build/monitor.png
 python3 editor/smoke.py build/ichord build/ichor --capture --screenshot build/capture.png
 python3 editor/smoke.py build/ichord build/ichor --music --screenshot build/music.png
-python3 editor/smoke.py build/ichord build/ichor --project --screenshot build/project.png
+python3 editor/smoke.py build/ichord build/ichor --project --template roguelike --screenshot build/project.png
 ```
 
 The native tests use the memory frontend for input dispatch. The zoom
@@ -201,6 +201,10 @@ in the inspector, saves a three-note cue and activates its event binding.
 It compares the private render with the verified service WAV byte for byte.
 The test never starts device playback. Check audible output, Stop and device
 changes manually.
+
+With `--project`, choose one template. The default is `starter`.
+`--template roguelike` or `--template shooter` also checks the in-game HUD,
+a named checkpoint, a new tick and a rewind with a fresh observation.
 
 The `--project` case creates a temporary trusted starter directory. It
 builds and activates a release, publishes a package, checks the manifest

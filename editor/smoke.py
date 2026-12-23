@@ -47,7 +47,7 @@ def queue_capture(call, key):
     return queued["job_id"]
 
 
-def smoke(server, cli, screenshot, scenario):
+def smoke(server, cli, screenshot, scenario, template):
     with tempfile.TemporaryDirectory(prefix="ichor-ui-", dir="/tmp") as work:
         root = Path(work).resolve()
         session = root / "run"
@@ -96,7 +96,7 @@ def smoke(server, cli, screenshot, scenario):
             env = dict(os.environ, ICHOR_EDITOR_SMOKE=work, BLOOD_NO_VERDICT_CACHE="1")
             if scenario == "project":
                 env.update(HOME=isolated["HOME"], XDG_CONFIG_HOME=isolated["XDG_CONFIG_HOME"],
-                           ICHOR_EDITOR_CLI=str(cli.resolve()))
+                           ICHOR_EDITOR_CLI=str(cli.resolve()), ICHOR_EDITOR_TEMPLATE=template)
             env["ICHOR_EDITOR_CASE"] = scenario
             env["ICHOR_EDITOR_PROJECT"] = project_id
             if scenario == "monitor":
@@ -181,5 +181,10 @@ if __name__ == "__main__":
                        help="Import and assign a texture, publish a cue and compare the verified mix")
     cases.add_argument("--project", dest="scenario", action="store_const", const="project",
                        help="Build the generated starter, package it and drive an isolated scene")
+    parser.add_argument("--template", choices=("starter", "roguelike", "shooter"),
+                        help="Choose the generated project and verify game HUD and rewind for v2")
     options = parser.parse_args()
-    smoke(options.server.resolve(), options.cli.resolve(), options.screenshot, options.scenario or "editor")
+    if options.template and options.scenario != "project":
+        parser.error("--template requires --project")
+    smoke(options.server.resolve(), options.cli.resolve(), options.screenshot,
+          options.scenario or "editor", options.template or "starter")
