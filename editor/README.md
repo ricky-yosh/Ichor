@@ -90,6 +90,20 @@ running. The welcome prompt copies text only.
   cursor by one chosen length. Select a note to change it, **Append** to
   resume at the end, or **Undo** to reverse the last draft change. Reopening
   preserves imported takes and layers.
+- Under **Original takes**, a saved cue can accept a local WAV or a
+  generated sweep. Use a standard 44-byte WAV header with mono PCM16
+  at 48 kHz. Short clips of up to seven seconds leave room in the
+  1 MiB request for metadata. **Prepare local preview** keeps the file
+  path and audio on your computer. **Review private preparation** sends
+  the reviewed bytes or recipe. Choose **Review adoption** to keep the
+  take or **Review cancellation** to remove the candidate.
+- Add a saved take as a layer. **Edit layer** sets the offset, trim and
+  fades in sample frames, with 48 frames per millisecond. **Solo draft**
+  isolates one layer. **Loop 4×** repeats a layer of up to 15 seconds.
+  For different effects on stone and wood, follow the
+  [footstep example](../docs/examples/footsteps.md). Review the draft
+  to save the arrangement. If someone else changed the cue, **Reapply**
+  gives your edits priority in the fields you changed.
 - **Listen to private draft** mixes the editable score locally. Saving the
   source, publishing it, rendering a service audition, saving an event
   binding and activating that binding are separate steps. Verify the WAV
@@ -140,7 +154,9 @@ running. The welcome prompt copies text only.
   plays the last confirmed batch once. **Enable sound for new turns**
   follows future manual turns and continuous play. The service resolves
   published event bindings and rechecks rights for each batch. A new
-  audible batch replaces the previous one. A late, stale or damaged response stops listening.
+  audible batch replaces the previous one. A late, stale or damaged
+  response stops listening. Stop run sound before auditioning in
+  **Music** or listening in **Play**.
   **Stop run sound**, losing focus, reviewing another operation or
   changing the run turns sound off. Rewinding and replaying recordings
   never start playback. Listening uses the local macOS player and a

@@ -1,5 +1,8 @@
 # Try a different ending for one level
 
+For a sound effect that changes with the game world, follow
+[Change footsteps by surface](../../docs/examples/footsteps.md).
+
 Use a profile with both edit and build access. A private draft belongs to
 the writer and profile that saved it. Keep its draft ID to reopen it later.
 The editor clears local music when the authenticated tool catalog changes.
