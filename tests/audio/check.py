@@ -126,6 +126,71 @@ class Audio(unittest.TestCase):
         self.assertEqual(report["peak"], max(map(abs, samples)))
         return samples
 
+    def test_authored_victory_trial(self):
+        project = self.call("project.create", dict(PROJECT, template="shooter", idempotency_key="ridge"))
+        event = "level.two.complete"
+        original = dict(id="theme", revision=1, rights=RIGHTS,
+                        notes=[dict(id="ending", start=0, length=12, pitch=72)])
+        self.call("audio.save", dict(source=original, expected_revision=0, expected_generation=0,
+                                     idempotency_key="theme"))
+        self.cook("theme", 1)
+        self.bind("theme", 1, event)
+        linked = self.call("audio.link", dict(PROJECT, event=event, expected_binding_revision=1,
+                           expected_content_revision=self.call("content.pin", PROJECT)["revision"],
+                           idempotency_key="link"))
+        ticket = self.call("content.prepare", dict(PROJECT, expected_revision=linked["content_revision"]))
+        generation = self.call("content.publish", dict(PROJECT, attempt=ticket["attempt"]))["content_generation"]
+        code = dict(PROJECT, expected_revision=project["project_revision"], content_generation=generation)
+        build = self.call("code.build", dict(code, profile="development", source_digest=project["source_digest"],
+                                            idempotency_key="build"))
+        self.call("code.restart", dict(code, build_digest=build["build_digest"], idempotency_key="restart"))
+        scene = self.call("session.snapshot", dict(PROJECT, target="project", scene_id="scene-main"))
+        world = self.call("session.snapshot", dict(target="world", world_id="play"))
+        run = self.call("run.start_authored", dict(PROJECT, target="run", scene_id="scene-main", object_id="root",
+                        build_digest=build["build_digest"], expected_revision=scene["revision"],
+                        session_incarnation=world["observation"]["session_incarnation"],
+                        content_generation=generation, idempotency_key="open"))
+
+        def at(snapshot):
+            return dict(target="run", world_id=snapshot["world_id"], expected_revision=snapshot["revision"],
+                        expected_observation=snapshot["observation"], content_generation=generation)
+
+        played = self.call("run.play", dict(at(run), idempotency_key="win", actions=[4, 0, -3, -3, -3, 1, 1, 9, 4, 0]))
+        trace = self.call("run.recording", at(played))
+        events = played["authored"]["game"]["events"]
+        self.assertEqual([item["name"] for item in events], ["hit", "damage", "victory"])
+        alternate = self.call("audio.read", dict(id="theme"))["source"]
+        alternate["id"] = "ending-b"
+        alternate["notes"][0]["pitch"] = 79
+        draft = self.call("audio.draft.save", dict(draft_id="fork", expected_draft_revision=0, source=alternate,
+                          event=event, expected_binding_revision=1, idempotency_key="fork"))
+        pin = dict(PROJECT, project_revision=scene["revision"], content_generation=generation,
+                   draft_id="fork", expected_draft_revision=1, source_hash=draft["source_hash"])
+        occurrence = dict(run_id="authored-v2:" + trace["sha256"], domain="authored", phase="tick",
+                          tick=played["tick"], emitter=events[2]["source"], ordinal=3)
+        request = dict(pin, occurrence=occurrence)
+        self.call("audio.draft.trial", request, error="reference.missing")
+        self.call("run.replay", dict(at(played), sha256=trace["sha256"], event_tick=played["tick"],
+                                     idempotency_key="verify"))
+        self.call("audio.draft.trial", dict(pin, occurrence=dict(occurrence, ordinal=2)), error="reference.missing")
+        result = self.call("audio.draft.trial", request)
+        self.assertEqual(result["occurrence"], occurrence)
+        self.assertEqual(result["intent"]["event"]["name"], event)
+        self.assertEqual(result["intent"]["start"], played["tick"] * 800)
+        samples = self.samples(self.call("audio.draft.audition", dict(pin, idempotency_key="dry")))
+        with wave.open(io.BytesIO(base64.b64decode(result["wav_base64"], validate=True)), "rb") as wav:
+            self.assertEqual(wav.readframes(wav.getnframes()), struct.pack(f"<{len(samples)}h", *samples))
+        self.assertEqual(self.call("audio.binding", dict(event=event))["saved"]["cue"], "theme")
+        self.call("audio.read", dict(id="ending-b"), error="audio.missing")
+        saved = self.call("run.record", dict(at(played), name="Victory", idempotency_key="keep"))
+        self.call("run.close", dict(at(played), idempotency_key="close"))
+        self.call("audio.draft.trial", request, error="reference.missing")
+        read = dict(PROJECT, recording_id=saved["recording_id"])
+        self.call("run.replay_recording", dict(read, event_tick=played["tick"]))
+        self.assertEqual(self.call("audio.draft.trial", request), result)
+        self.call("run.discard_recording", dict(read, idempotency_key="discard"))
+        self.call("audio.draft.trial", request, error="reference.missing")
+
     def test_private_draft_forks_one_level_with_reversible_selection(self):
         first, second = "level.one.complete", "level.two.complete"
         original = dict(id="theme", revision=1, rights=RIGHTS, notes=[

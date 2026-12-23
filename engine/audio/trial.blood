@@ -42,18 +42,44 @@ priv fn completion(moment: ichor.point.Moment, selection: str) -> Event fails { 
     routed
 }
 
+/// Scene recordings address an event by its one-based position in the tick.
+/// Account for earlier voices before resolving the selected victory. The
+/// accompanying gate effect is never a replacement for an ending.
+priv fn authored_completion(content: ichor.content.State, generation: str, selected: Binding,
+    moment: ichor.point.AuthoredMoment) -> Event fails { Error } {
+    if moment.fixed_hz != 60 || moment.event.name != "victory" || moment.ordinal != moment.prior.len() + 1 ||
+        selected.event == "gate.opened" || generation == "cg-1" { fail Error { code: "draft.event" } }
+    let available: Vec<str> = []
+    let references = ichor.content.published_references(content, generation) catch {
+        ichor.content.Error { .. } => fail Error { code: "binding.stale" }
+    }
+    for item in references {
+        if item.kind == "scene" && item.asset_id.starts_with("binding.") {
+            available.push(item.asset_id[8..item.asset_id.len()].clone())
+        }
+    }
+    let cues = scene_cues(moment.schema, available, [moment.event.clone()])
+    if cues.is_empty() || cues[0] != selected.event || scene_cues(moment.schema, available, moment.prior).len() >= MAX_VOICES {
+        fail Error { code: "draft.event" }
+    }
+    let bundle = ichor.content.published_bundle(content, generation, ["binding.${selected.event}"]) catch {
+        ichor.content.Error { .. } => fail Error { code: "asset.rights" }
+    }
+    let (binding, _) = load_binding(bundle, selected.event) catch {
+        Error { .. } => fail Error { code: "binding.stale" }
+    }
+    if binding != selected { fail Error { code: "binding.stale" } }
+    Event { id: moment.ordinal, name: selected.event.clone(), tick: moment.tick }
+}
+
 /// Render only the selected cue's dry output, retaining the causal event
 /// and absolute sample start. No playback cursor or product is published.
 priv fn trial_capture(state: State, content: ichor.content.State, draft: Draft, route: Route,
-    moment: ichor.point.Moment, input: Trial) -> TrialResult fails { Error } {
+    event: Event, genre: str, input: Trial) -> TrialResult fails { Error } {
     let .Some(source) = draft.source else { fail Error { code: "draft.closed" } }
-    let event = completion(moment, route.event)?
     verify_audio_pin(state, content, route.saved)?
     if revoked_asset(content, source.id, ichor.content.digest(std.json.encode(source))) {
         fail Error { code: "asset.rights" }
-    }
-    ichor.playback.validate_music(content, input.project_id, input.content_generation, moment.genre) catch {
-        _ => fail Error { code: "asset.rights" }
     }
     let product = cook(source, source.revision)?
     let mixer = Mixer.new()
@@ -63,7 +89,7 @@ priv fn trial_capture(state: State, content: ichor.content.State, draft: Draft, 
     let peak: u64 = 0
     for sample in samples { peak = std.num.max(peak, sample.to_i32().abs().to_u64()) }
     let bytes = wav(samples)?
-    TrialResult { draft: draft.info.clone(), occurrence: input.occurrence.clone(), genre: moment.genre.clone(),
+    TrialResult { draft: draft.info.clone(), occurrence: input.occurrence.clone(), genre: genre.clone(),
         intent, profile: PROFILE, peak, audio_hash: "sha256:${std.enc.hex_32(std.crypto.sha256(bytes))}",
         wav_base64: std.enc.base64_str(bytes, .Standard) }
 }
@@ -73,6 +99,20 @@ priv fn trial_capture(state: State, content: ichor.content.State, draft: Draft, 
 /// by the caller cannot certify a level completion.
 pub fn trial(state: State, content: ichor.content.State, scene: ichor.scene.State, points: ichor.point.State,
     access: ichor.rpc.Access, params: std.json.Value) -> ichor.rpc.Reply {
+    trial_from(state, content, scene, points, access, params) { _ => .None }
+}
+
+pub fn trial_verified(state: State, content: ichor.content.State, scene: ichor.scene.State, points: ichor.point.State,
+    world: ichor.live.State, archive: ichor.live.Archive, source: ichor.gamecode.State, engine: str,
+    access: ichor.rpc.Access, params: std.json.Value) -> ichor.rpc.Reply needs { std.sys.Fs } {
+    trial_from(state, content, scene, points, access, params) { occurrence =>
+        ichor.point.authored_moment(points, scene, world, archive, content, source, engine, access, occurrence)
+    }
+}
+
+priv fn trial_from(state: State, content: ichor.content.State, scene: ichor.scene.State, points: ichor.point.State,
+    access: ichor.rpc.Access, params: std.json.Value,
+    authored: |ichor.point.Occurrence| -> Option<ichor.point.AuthoredMoment> from { authored }) -> ichor.rpc.Reply {
     if access.restricted || access.delegated || !access.edit || !access.build || access.writer.trim().is_empty() {
         return ichor.rpc.reject("capability.denied")
     }
@@ -86,10 +126,25 @@ pub fn trial(state: State, content: ichor.content.State, scene: ichor.scene.Stat
     let (i, route) = reviewed(state, access, input.draft_id, input.expected_draft_revision, input.source_hash) catch {
         Error { code } => return ichor.rpc.reject(code)
     }
-    let .Some(moment) = ichor.point.gameplay_moment(points, scene, access, input.occurrence) else {
-        return ichor.rpc.reject("reference.missing")
+    let (event, genre) = if input.occurrence.domain == "authored" {
+        let .Some(moment) = authored(input.occurrence) else { return ichor.rpc.reject("reference.missing") }
+        let event = authored_completion(content, input.content_generation, state.routes[route].saved, moment) catch {
+            Error { code } => return ichor.rpc.reject(code)
+        }
+        (event, "authored")
+    } else {
+        let .Some(moment) = ichor.point.gameplay_moment(points, scene, access, input.occurrence) else {
+            return ichor.rpc.reject("reference.missing")
+        }
+        let event = completion(moment, state.routes[route].event) catch {
+            Error { code } => return ichor.rpc.reject(code)
+        }
+        ichor.playback.validate_music(content, input.project_id, input.content_generation, moment.genre) catch {
+            ichor.playback.Error { .. } => return ichor.rpc.reject("asset.rights")
+        }
+        (event, moment.genre.clone())
     }
-    let result = trial_capture(state, content, state.drafts[i], state.routes[route], moment, input) catch {
+    let result = trial_capture(state, content, state.drafts[i], state.routes[route], event, genre, input) catch {
         Error { code } => return ichor.rpc.reject(code)
     }
     ichor.rpc.success(result)
