@@ -76,7 +76,10 @@ needs a forward migration. Every collected key or route must map once. A sample
 ```
 
 The game records progress with `save_progress` and the identity returned by
-`installed`. A local player can spend a saved unlock once with
+`installed`. A local game process can also submit a save file with
+`./ichor-install checkpoint "$home" "$hash_a" "$save_hash" progress.json`.
+The save must name the same project and version. Every unlock must resolve
+to an object in the packaged scene. A local player can spend a saved unlock with
 `./ichor-install use "$home" "$hash_b" "$save_hash" vault-key`. Both hashes
 must still match. Save hashes and releases live under separate directories.
 A single atomic replacement of `installed.json` selects both. If updating
@@ -87,3 +90,26 @@ removes known releases and retains saves for reinstall.
 
 Run `blood test --engine native engine/delivery --timeout 300` for the
 native package and recovery tests. These cover the local profile only.
+
+## Reproduce delivery checks
+
+Run these from the repository with Blood 0.0.19 and its locked test-only
+`pkg/verify` dependency.
+
+```sh
+blood --json test --engine native engine/delivery --timeout 300
+sh tools/build.sh
+python3 tests/export/check.py
+```
+
+The publication model starts with one running job in either current-only
+or historical mode. One edit and one rights revocation can precede cancellation
+or publication. Both terminal operations permit retries. The update model
+starts with A and one unused key. It permits a pending B installation, a
+concurrent spend, activation or cancellation, rollback, and repeated spends
+and updates. Each graph checks for deadlocks and must exhaust its finite
+state space. The tests replay each shortest prefix plus every outgoing
+action on a fresh native store. A mismatch reports the action sequence
+and first divergent step. These checks cover serial orderings at the API
+boundary. The process check separately restarts the server after publication,
+then moves the source directory away and exercises the installed games.
