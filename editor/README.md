@@ -98,6 +98,15 @@ running. The welcome prompt copies text only.
   A labelled transform grid is the fallback when no compatible rendered
   image is available. **Refresh run** rereads the owner's snapshot. Close
   the run to release its progress and capacity.
+  **Inspect current recording** shows the ordered inputs for a full run
+  through 1,024 ticks. **Save recording** keeps a named copy for this
+  owner and profile before you close. Open **Saved recordings** to inspect
+  it later. Review replay verification to compare every tick against the
+  matching trusted build and engine. The report shows the first difference
+  in state or events. Request events for a specific tick, then use
+  **Point at verified events** to choose one occurrence for a task or
+  correction. **Discard saved recording** permanently removes the
+  selected ID after review. Identical names can refer to different IDs.
 - **Package project** requires a trusted project and an export grant.
   Read content, supply the scene license and attribution, then review
   staging, building and publishing content. Compare the code on disk,
