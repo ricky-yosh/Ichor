@@ -1,0 +1,278 @@
+namespace ichor.schedule
+
+@derive(Copy, Eq, std.Json)
+pub enum Trust { Blood, Native, Guest }
+
+@derive(Copy, Eq, std.Json)
+pub enum Stage { Core, Game }
+
+@derive(Copy, Eq, std.Json)
+pub enum Lifetime { RestartOnly, Reloadable }
+
+@derive(Eq, std.Json)
+pub struct Dependency { pub id: str, pub version: str }
+
+@derive(Eq, std.Json)
+pub struct Manifest {
+    pub id: str
+    pub version: str
+    pub api: u64
+    pub source: str
+    pub trust: Trust
+    pub capabilities: Vec<str>
+    pub dependencies: Vec<Dependency> = []
+    pub stage: Stage
+    pub lifetime: Lifetime
+}
+
+/// Supplied by host policy independently of the plugin's claims.
+pub struct Approval {
+    pub id: str
+    pub version: str
+    pub source: str
+    pub trust: Trust
+    pub verified: bool
+    pub grants: Vec<str>
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum Action {
+    Discover
+    Load
+    Register
+    Validate
+    Activate
+    Run
+    Quiesce
+    SafePoint
+    Cancel
+    Remove
+    Release
+    Deactivate
+    Unload
+}
+
+@derive(Eq, std.Json)
+pub struct Transition { pub owner: str, pub action: Action, pub item: str }
+
+/// Statically linked modules have no dynamic library handle. Scope owns the
+/// actual registrations, pending callbacks and resource values, never raw IDs.
+pub struct Registration {
+    priv bindings: Vec<Binding> = []
+    priv failure: Option<Error> = .None
+}
+
+pub fn Registration.bind(mut reg: Registration, move binding: Binding) {
+    reg.bindings.push(binding)
+}
+
+pub fn Registration.reject(mut reg: Registration, move reason: str) {
+    reg.failure = .Some(.Failed(reason))
+}
+
+priv struct Work {
+    id: str
+    once: bool
+    active: bool = true
+    invoke: fn(ichor.ecs.Value) -> ichor.ecs.Value
+}
+
+pub struct Scope {
+    priv resources: Vec<ichor.ecs.Property> = []
+    priv work: Vec<Work> = []
+    priv failure: Option<Error> = .None
+}
+
+pub fn Scope.reject(mut scope: Scope, move reason: str) {
+    scope.failure = .Some(.Failed(reason))
+}
+
+pub fn Scope.own(mut scope: Scope, move name: str, move value: ichor.ecs.Value) {
+    for resource in scope.resources {
+        if resource.id == name {
+            scope.failure = .Some(.Duplicate(name))
+            return
+        }
+    }
+    scope.resources.push(ichor.ecs.Property { id: name, value })
+}
+
+pub fn Scope.queue(mut scope: Scope, move id: str, once: bool, invoke: fn(ichor.ecs.Value) -> ichor.ecs.Value) {
+    for pending in scope.work {
+        if pending.id == id {
+            scope.failure = .Some(.Duplicate(id))
+            return
+        }
+    }
+    scope.work.push(Work { id, once, invoke })
+}
+
+priv struct Module {
+    manifest: Manifest
+    registration: Registration
+    scope: Scope
+    running: bool = false
+}
+
+pub struct Host {
+    priv modules: Vec<Module> = []
+    priv plan: Plan
+    priv history: Vec<Transition> = []
+    priv stopped: bool = false
+}
+
+pub fn Host.new() -> Host {
+    let empty = Plan { graph: Graph { systems: [] } }
+    Host { plan: empty }
+}
+
+pub fn Host.transitions(host: Host) -> Vec<Transition> { host.history.clone() }
+
+pub fn Host.dump(host: Host) -> Graph { host.plan.dump() }
+
+priv fn record(mut history: Vec<Transition>, owner: str, action: Action, item: str) {
+    history.push(Transition { owner: owner.clone(), action, item: item.clone() })
+}
+
+priv fn verify(host: Host, manifest: Manifest, approval: Approval) fails { Error } {
+    if host.stopped || manifest.id.is_empty() || manifest.version.is_empty() || manifest.source.is_empty() ||
+        manifest.api != 1 || manifest.trust is .Guest || manifest.lifetime is .Reloadable {
+        fail .Invalid(manifest.id.clone())
+    }
+    if !approval.verified || manifest.id != approval.id || manifest.version != approval.version ||
+        manifest.source != approval.source || manifest.trust != approval.trust {
+        fail .Denied(manifest.id.clone())
+    }
+    for cap in manifest.capabilities {
+        if !approval.grants.contains(cap) { fail .Denied(cap.clone()) }
+    }
+    for loaded in host.modules {
+        if loaded.manifest.id == manifest.id { fail .Duplicate(manifest.id.clone()) }
+        if loaded.manifest.stage is .Game && manifest.stage is .Core { fail .Invalid(manifest.id.clone()) }
+    }
+    for dep in manifest.dependencies {
+        let found = false
+        for loaded in host.modules {
+            if loaded.manifest.id == dep.id && loaded.manifest.version == dep.version { found = true }
+        }
+        if !found { fail .MissingDependency(dep.id.clone()) }
+    }
+}
+
+priv fn remove_module(mut module: Module, mut history: Vec<Transition>, activated: bool) {
+    let id = module.manifest.id.clone()
+    while !module.scope.work.is_empty() {
+        let last = module.scope.work.len() - 1
+        if module.scope.work[last].active {
+            record(mut history, id, .Cancel, module.scope.work[last].id)
+        }
+        module.scope.work.truncate(last)
+    }
+    while !module.registration.bindings.is_empty() {
+        let last = module.registration.bindings.len() - 1
+        record(mut history, id, .Remove, module.registration.bindings[last].system.id)
+        module.registration.bindings.truncate(last)
+    }
+    while !module.scope.resources.is_empty() {
+        let last = module.scope.resources.len() - 1
+        record(mut history, id, .Release, module.scope.resources[last].id)
+        module.scope.resources.truncate(last)
+    }
+    if activated { record(mut history, id, .Deactivate, "") }
+    record(mut history, id, .Unload, "")
+}
+
+/// One atomic installation. A failed registration or activation cannot
+/// disturb the existing executable graph or expose partially installed work.
+pub fn Host.install(mut host: Host, manifest: Manifest, approval: Approval,
+    register: fn(mut Registration) -> (), activate: fn(mut Scope) -> ()) fails { Error } {
+    let id = manifest.id
+    record(mut host.history, id, .Discover, "")
+    verify(host, manifest, approval)?
+    record(mut host.history, id, .Load, "")
+    let module = Module { manifest: manifest.clone(), registration: Registration {}, scope: Scope {} }
+    errdefer remove_module(mut module, mut host.history, false)
+    record(mut host.history, id, .Register, "")
+    register(mut module.registration)
+    if module.registration.failure is .Some(error) { fail error.clone() }
+    record(mut host.history, id, .Validate, "")
+    let systems = host.plan.graph.systems.clone()
+    for binding in mut module.registration.bindings {
+        binding.system.opaque = manifest.trust is .Native
+        systems.push(binding.system.clone())
+    }
+    let candidate = Plan.compile(move systems)?
+    record(mut host.history, id, .Activate, "")
+    activate(mut module.scope)
+    if module.scope.failure is .Some(error) { fail error.clone() }
+    host.modules.push(module)
+    host.plan = candidate
+}
+
+priv fn scheduled(module: Module, phase: Phase) -> bool {
+    for binding in module.registration.bindings {
+        if binding.system.phase == phase { return true }
+    }
+    false
+}
+
+pub fn Host.run(mut host: Host, mut world: Map<str, ichor.ecs.Value>, phase: Phase, tick: u64, seed: u64) -> Output needs { std.sys.Clock } fails { Error } {
+    if host.stopped || host.modules.is_empty() { fail .Inactive }
+    for module in mut host.modules {
+        if !module.running && scheduled(module, phase) {
+            module.running = true
+            record(mut host.history, module.manifest.id, .Run, "")
+        }
+    }
+    execute(host.plan, mut world, phase, tick, seed) { id, mut context =>
+        for module in host.modules {
+            if invoke_bound(module.registration.bindings, id, mut context) { break true }
+        } else { false }
+    }?
+}
+
+priv fn resource_value(scope: Scope, resource: str) -> ichor.ecs.Value fails { Error } {
+    for r in scope.resources {
+        if resource == r.id { return r.value.clone() }
+    }
+    fail .MissingResource(resource.clone())
+}
+
+pub fn Host.dispatch(mut host: Host, owner: str, id: str, resource: str) -> ichor.ecs.Value fails { Error } {
+    if host.stopped { fail .Inactive }
+    for module in mut host.modules {
+        if owner != module.manifest.id { continue }
+        let value = resource_value(module.scope, resource)?
+        for i in 0..module.scope.work.len() {
+            if !module.scope.work[i].active || module.scope.work[i].id != id { continue }
+            if !module.running {
+                module.running = true
+                record(mut host.history, module.manifest.id, .Run, "")
+            }
+            if module.scope.work[i].once { module.scope.work[i].active = false }
+            let invoke = module.scope.work[i].invoke
+            return invoke(value).clone()
+        }
+        fail .MissingSystem(id.clone())
+    }
+    fail .MissingDependency(owner.clone())
+}
+
+/// A mutable host borrow cannot overlap run/dispatch. run joins all work
+/// before returning, so removing the executable graph reaches a safe point.
+pub fn Host.quiesce(mut host: Host) {
+    if host.stopped { return }
+    host.stopped = true
+    for module in host.modules { record(mut host.history, module.manifest.id, .Quiesce, "") }
+    host.plan = Plan { graph: Graph { systems: [] } }
+    for module in host.modules { record(mut host.history, module.manifest.id, .SafePoint, "") }
+}
+
+pub fn Host.shutdown(mut host: Host) {
+    host.quiesce()
+    while !host.modules.is_empty() {
+        let last = host.modules.len() - 1
+        remove_module(mut host.modules[last], mut host.history, true)
+        host.modules.truncate(last)
+    }
+}
