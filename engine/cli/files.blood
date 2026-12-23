@@ -1,0 +1,121 @@
+namespace ichor.cli
+
+priv const CHUNK_SIZE: u64 = 1_048_576
+
+priv fn string_field(value: std.json.Value, name: str) -> Option<str> {
+    let .Some(field) = value.get_view(name) else { return .None }
+    field.as_str()
+}
+
+priv fn number_field(value: std.json.Value, name: str) -> Option<u64> {
+    let .Some(field) = value.get_view(name) else { return .None }
+    field.as_u64()
+}
+
+priv fn report(call: Call, doc: Document) -> Option<str> {
+    let .Some(result) = doc.result else { return .None }
+    let reference = string_field(result, "reference") ?? return .None
+    if reference.is_empty() { return .None }
+    if call.request.method == "diagnostics.get" &&
+        string_field(call.request.params, "reference") != .Some(reference) { return .None }
+    string_field(result, "text")
+}
+
+priv fn chunk_request(request: ichor.rpc.Request, offset: u64) -> ichor.rpc.Request {
+    let params = std.json.object()
+    params.push("artifact_id", request.params.get("artifact_id") ?? .Null)
+    params.push("expected_hash", request.params.get("expected_hash") ?? .Null)
+    params.push("offset", std.json.Value.from_u64(offset))
+    params.push("length", std.json.Value.from_u64(CHUNK_SIZE))
+    let next = request.clone()
+    next.params = params.finish()
+    next
+}
+
+priv fn chunk(params: std.json.Value, result: std.json.Value, size: u64, offset: u64) -> Option<Vec<u8>> {
+    if string_field(result, "artifact_id") != string_field(params, "artifact_id") ||
+        string_field(result, "hash") != string_field(params, "expected_hash") ||
+        number_field(result, "offset") != .Some(offset) || number_field(result, "bytes") != .Some(size) {
+        return .None
+    }
+    let data = string_field(result, "data_base64") ?? return .None
+    let bytes = std.enc.base64_decode_vec(data, .Standard) ?? return .None
+    if bytes.len() != std.num.min(CHUNK_SIZE, size - offset) { return .None }
+    .Some(bytes)
+}
+
+priv fn summary(call: Call, result: std.json.Value) -> Document {
+    let saved = std.json.object()
+    if result is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] != "data_base64" && keys[i] != "text" && keys[i] != "path" && keys[i] != "offset" {
+                saved.push(keys[i], values[i])
+            }
+        }
+    }
+    saved.push("path", .Str { value: call.destination.clone() })
+    Document { operation: call.request.method.clone(), status: "succeeded", result: .Some(saved.finish()) }
+}
+
+priv fn download(call: Call, first: std.json.Value, fd: std.os.Fd) -> Document
+    needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let method = call.request.method
+    let size = number_field(first, "bytes") ?? return bad_response(method)
+    let digest = std.crypto.Sha256.new()
+    let offset: u64 = 0
+    let result = first.clone()
+    loop {
+        let bytes = chunk(call.request.params, result, size, offset) ?? return bad_response(method)
+        digest.update(bytes)
+        std.sys.Fs.write_all(fd, bytes)?
+        offset += bytes.len()
+        if offset == size { break }
+        let next = exchange(call.endpoint, chunk_request(call.request, offset))
+        if exit_code(next) != 0 { return next }
+        if next.status != "succeeded" { return bad_response(method) }
+        result = next.result ?? return bad_response(method)
+        for field in ["job_id", "manifest_ref", "manifest_hash", "input_revision", "content_generation", "media_type"] {
+            if result.get_view(field) != first.get_view(field) { return bad_response(method) }
+        }
+    }
+    if string_field(call.request.params, "expected_hash") != .Some("sha256:${std.enc.hex_32(digest.finish())}") {
+        return local_error(method, "artifact.hash_mismatch", "Downloaded bytes do not match the requested hash.")
+    }
+    summary(call, result)
+}
+
+priv fn save(call: Call) -> Document needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let doc = if call.request.method == "artifact.get" {
+        exchange(call.endpoint, chunk_request(call.request, 0))
+    } else { exchange(call.endpoint, call.request) }
+    if exit_code(doc) != 0 { return doc }
+    if doc.status != "succeeded" { return bad_response(call.request.method) }
+    publish(call, doc)?
+}
+
+// Link only after verification, flush and close. An existing file or symlink,
+// including one created during a transfer, cannot be replaced.
+priv fn publish(call: Call, doc: Document) -> Document needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let method = call.request.method
+    let .Some(result) = doc.result else { return bad_response(method) }
+    let text = if method == "artifact.get" { "" } else { report(call, doc) ?? return bad_response(method) }
+    let stage = std.sys.AtomicFile.create(call.destination, 0o600)?
+    let (temporary, fd) = stage.into_parts()
+    defer { let _ = try std.sys.Fs.remove_os(temporary) }
+    let saved = {
+        errdefer std.sys.Fs.close_quiet(move fd)
+        let outcome = if method == "artifact.get" {
+            download(call, result, fd)?
+        } else {
+            std.sys.Fs.write_all(fd, text)?
+            summary(call, result)
+        }
+        if outcome.status == "succeeded" { std.sys.Fs.sync(fd, .Stable)? }
+        outcome
+    }
+    std.sys.Fs.close(move fd)?
+    if saved.status == "succeeded" {
+        std.sys.Fs.link_os(temporary, std.path.OsPath.from_str(call.destination))?
+    }
+    saved
+}
