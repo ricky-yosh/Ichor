@@ -33,7 +33,7 @@ class Content(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.number = 0
 
-    def start(self, worker=None, binaries=BIN, project_id=None):
+    def start(self, worker=None, binaries=BIN, project_id=None, workspace=None):
         self.number += 1
         self.endpoint = self.root / f"s{self.number}"
         self.client = binaries / "ichor"
@@ -43,6 +43,11 @@ class Content(unittest.TestCase):
         args = [worker or server, "--session", self.endpoint, "--project", self.root / "project.db"]
         if project_id:
             args += ["--project-id", project_id]
+        if workspace:
+            root, selections = workspace
+            args += ["--asset-root", root]
+            for selection in selections:
+                args += ["--asset-file", selection]
         proc = subprocess.Popen(args, executable=server, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.proc = proc
@@ -87,6 +92,55 @@ class Content(unittest.TestCase):
     def stop(self):
         self.assertTrue(self.cli("server.stop", {}))
         self.assertEqual(self.proc.wait(timeout=15), 0)
+
+    def test_workspace_rescan(self):
+        root = self.root / "art"
+        root.mkdir()
+        files = ["paint", "ink", "other"]
+        for name in files:
+            (root / f"{name}.ppm").write_bytes(b"P6 1 1 255 rgb")
+        workspace = root, ["paint=paint.ppm", "ink=ink.ppm"]
+        self.start(workspace=workspace)
+        rights = {"license": "CC0", "notice": "artist", "distribute": True}
+        for revision, name in enumerate(files):
+            source = dict(asset_id=name, path=f"{name}.ppm", kind="texture",
+                          bytes=list(b"P6 1 1 255 rgb"), origin=rights)
+            self.cli("asset.import", dict(SCOPE, expected_revision=revision, source=source))
+        ticket = self.cli("content.prepare", dict(SCOPE, expected_revision=3))
+        pin = self.cli("content.publish", dict(SCOPE, attempt=ticket["attempt"]))
+        update = dict(SCOPE, expected_revision=3, idempotency_key="sync")
+        self.cli("asset.rescan", update, writer="b", error="capability.denied")
+        self.cli("asset.rescan", dict(update, path="other.ppm"), error="validation.failed")
+        (root / "paint.ppm").write_bytes(b"P6 1 1 255 red")
+        (root / "ink.ppm").write_bytes(b"P6 1 1 255 x")
+        (root / "other.ppm").write_bytes(b"not selected")
+        self.cli("asset.rescan", update, error="texture.length")
+        self.assertEqual(self.cli("content.pin", SCOPE), pin)
+        self.assertEqual(self.cli("asset.inspect", dict(SCOPE, asset_id="paint"))["revision"], 1)
+        (root / "ink.ppm").write_bytes(b"P6 1 1 255 new")
+        changed = self.cli("asset.rescan", update)
+        self.assertEqual(changed["revision"], 4)
+        self.assertEqual(bytes(self.resolve(changed["content_generation"])["data"])[8:], b"red\xff")
+        self.assertEqual(bytes(self.resolve(pin["content_generation"])["data"])[8:], b"rgb\xff")
+        ink = self.cli("asset.inspect", dict(SCOPE, asset_id="ink"))
+        self.assertEqual(ink["revision"], 4)
+        self.assertEqual({k: ink["source"]["origin"][k] for k in rights}, rights)
+        self.assertEqual(self.cli("asset.inspect", dict(SCOPE, asset_id="other"))["revision"], 3)
+
+        # Save-by-rename replaces the approved file. Reopening explicitly binds
+        # the replacement without publishing it until the next owner request.
+        (root / "replacement").write_bytes(b"P6 1 1 255 sky")
+        (root / "replacement").replace(root / "paint.ppm")
+        self.assertEqual(self.cli("asset.rescan", update), changed)
+        retry = dict(SCOPE, expected_revision=4, idempotency_key="refresh")
+        self.cli("asset.rescan", retry, error="asset.reapprove")
+        self.stop()
+        self.start(workspace=workspace)
+        self.assertEqual(self.cli("content.pin", SCOPE), changed)
+        current = self.cli("asset.rescan", retry)
+        self.assertEqual(current["revision"], 5)
+        self.assertEqual(bytes(self.resolve(current["content_generation"])["data"])[8:], b"sky\xff")
+        self.stop()
 
     def test_custom_project_worker_and_receipt_scope(self):
         scope = {"project_id": "artist-board"}
