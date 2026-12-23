@@ -58,6 +58,45 @@ an asset to a scene object.
   `--seed N` when applicable. Ichor records the selected bytes' digest.
   These fields become project metadata. Keep private data out of them.
 
+## Pin a generator input
+
+Use an external label like `--input palette` for a reference that lives
+outside the project. Ichor stores the label without contacting the tool.
+For a project input, use `--input asset:ID@SHA256`. Copy the current
+`source_hash` from the input's import result or `asset.inspect`. In the
+Assets panel enter the same references separated by commas. Each entry
+must be nonempty and unique.
+
+For example, this command adopts a generated one-pixel image based on the
+unchanged `sky.ppm` above. Replace the sample output and settings with
+your own when recording a real generator run.
+
+```sh
+printf 'P3\n1 1\n255\n27 70 110\n' > "$art/dusk.ppm"
+build/ichor import "$project" --file "$art/dusk.ppm" --id dusk --kind texture \
+  --generator shade --version 1 --settings 'floor(channel / 2)' \
+  --input asset:sky@a35d8b323ff1767369d5fc1fb4d660cf76b56fe5c3a3326457b2b42dc93c91be \
+  --license CC0 --notice "Palette example" --distribute --publish
+```
+
+Ichor rejects missing or stale project inputs before adoption. It retains
+the input's ID, kind, revision, digest and credits in `input_pins` on the
+generated asset's inspection record. To inspect the original bytes later,
+pass that input's ID and revision to `asset.inspect`. An import accepts up
+to 128 project inputs and 64 KiB of input credits.
+
+Changing or removing `sky` leaves the adopted `dusk` image intact. To use
+a new input, generate a new file and explicitly import it with the updated
+hash. A package containing only `dusk` carries the required credits and
+provenance digest. The source bytes, input labels and generator settings
+remain in the project. Revoking the input's distribution rights blocks
+export of derived images, including earlier generations.
+
+The `asset:` prefix is reserved. Older projects that used this prefix
+before input pins were available can still inspect the saved source.
+Review the inputs and import that source again before publishing it.
+Rename any external label that starts with `asset:`.
+
 ## Check for changes
 
 Pass `--expected-revision N` with the content revision you reviewed.
