@@ -35,8 +35,12 @@ python3 tests/platform/test_check.py build/platform-evidence
 python3 tools/platform/check.py build/platform-evidence
 ```
 
-Reuse an existing build from the intended revision when available.
-The collector accepts `--build DIRECTORY` with these four binaries.
+The collector accepts `--build DIRECTORY` with these four binaries from
+the intended revision. It still runs native tests from this checkout.
+Keep the matching lock and populated Blood package cache available.
+When using a local mirror, set the same absolute `BLOOD_PKG_OFFICIAL_REPO`
+and `BLOOD_PKG_CACHE` used to fetch the packages. The collector runs with
+a private home and local Git transport only.
 The optional `--probes` directory is the unmodified
 [Blood probe run](../../PROGRESS/blood-runs.md). The collector checks its
 recorded files, target, compiler and outcomes. It retains a receipt, so
@@ -80,8 +84,11 @@ plan requires a fresh run.
   dropped-loss negative control. The actual loss, reset, audio disconnect
   and shutdown checks use software resources. Physical device loss,
   native suspend/resume and cross-adapter portability remain open.
-- [Package checks](../../tests/platform/package.py) extend the existing
-  [delivery fixture](../../tests/export/check.py). They retain independent
+- The [startup](../../integration/platform_tests.blood),
+  [installed scene](../../integration/export_scene_tests.blood) and
+  [release](../../integration/export_release_tests.blood) tests run as
+  fresh native cases. The collector merges their private traces in
+  fixture order, independent of completion order. They retain independent
   release stages before deduplication, check the full manifest, file
   hashes and modes, and run installed games through update, failed update,
   rollback and uninstall. No field is ignored. Startup also fails on a

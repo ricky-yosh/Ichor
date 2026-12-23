@@ -103,6 +103,18 @@ def require_fresh(result, count):
             f"expected {count} fresh native test executions")
 
 
+def require_native(result, selected):
+    """Match a discovery or a fixed fixture list, including the case count for each name."""
+    require_fresh(result, len(selected))
+    require(len(result["choices"]) == len(selected)
+            and selected == {item["name"]: item["cases"] for item in result["choices"]}, "test selection drift")
+    for item in result["choices"]:
+        obs = item["observation"]
+        require(obs["engine"] == "native" and obs["stop"] == "Complete" and not obs["budget_reached"]
+                and obs["ran"] == item["cases"] > 0 and not item["cached"],
+                f"missing native result for {item['name']}")
+
+
 def native_tests(out, editor, full):
     command(out / "sdk.log", sys.executable, "tests/gamecode/sync_sdk.py")
     command(out / "templates-sync.log", sys.executable, "tests/gamecode/sync_templates.py")
@@ -119,13 +131,7 @@ def native_tests(out, editor, full):
     require(listed["ok"] and listed["listed"] == len(selected) and not listed["refusals"],
             "test discovery failed")
     result = command(out / "tests.json", *args)
-    require_fresh(result, len(selected))
-    require(selected == {item["name"]: item["cases"] for item in result["choices"]}, "test selection drift")
-    for item in result["choices"]:
-        obs = item["observation"]
-        require(obs["engine"] == "native" and obs["stop"] == "Complete" and not obs["budget_reached"]
-                and obs["ran"] == item["cases"] > 0 and not item["cached"],
-                f"missing native result for {item['name']}")
+    require_native(result, selected)
     print(f"{len(selected)} fresh native tests passed", flush=True)
 
 
