@@ -105,6 +105,7 @@ def require_fresh(result, count):
 
 def native_tests(out, editor, full):
     command(out / "sdk.log", sys.executable, "tests/gamecode/sync_sdk.py")
+    command(out / "templates-sync.log", sys.executable, "tests/gamecode/sync_templates.py")
     check = command(out / "check.json", "blood", "check", *SCOPES, "--json")
     require(check["ok"] and not check["diagnostics"], "Blood check diagnostics")
     lint = command(out / "lint.json", "blood", "lint", *SCOPES, "--json")

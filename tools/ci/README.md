@@ -46,6 +46,11 @@ The SDK check compares the editable game's generated declarations with
 with `python3 tests/gamecode/sync_sdk.py --write` and review compatibility
 with existing source snapshots and releases.
 
+The private trial runs the game's template systems inside the host.
+After editing those templates or the SDK helpers, regenerate their pure
+implementations with `python3 tests/gamecode/sync_templates.py --write`.
+CI compares both sets of generated sources byte for byte.
+
 The opt-in full checks also run source import, editable game journeys,
 private recordings and Point & Tell on verified events. These exercise
 the actual compiler, executable, CLI and service. Offscreen Rune scenarios
