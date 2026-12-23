@@ -21,12 +21,30 @@ the editor leaves the service running. The welcome prompt copies text only.
 - Click search or use Command-K or Control-K. Search **Split Lens** for a
   scene and inspector, **Agent Activity** to inspect transactions, or a
   method name to open its discovered schema and JSON parameter form.
+- In **Scene**, each grid cell spans one world unit. Select or drag a
+  handle to propose a new position. The inspector also supports **New
+  child**, which creates an entity and transform in a single transaction.
 - Select an object in the inspector, edit its name or position and review
   the request. A position uses three numbers such as `[8,0,0]`. Submit the
   reviewed change or choose a playable trial when the service offers it.
   In a trial, each input advances both sides. **Discard trial** returns
   to the draft. **Review acceptance** prepares a separate project edit.
   Use **Next** and **Previous** to inspect long requests before submitting.
+- Open **Assets**, read the content revision and browse a local folder or
+  enter a source file path. Choose a PPM texture, scene, material or cue
+  JSON source. Enter a logical project path, license and attribution, then
+  confirm distribution rights. Generated sources also need provenance.
+  The review sends only the logical path, bytes and source metadata. The
+  encoded request must fit the 1 MiB transport limit. Review the import,
+  build and publication separately. Select an object in **Inspector**
+  and choose a published asset to draft its reference.
+- **Play** starts a private roguelike or shooter using a seed. Each input
+  advances the current checkpoint by six ticks. Focus **Keyboard controls**
+  to use the arrows, A for attack and E for interaction. **Run clock**
+  advances between inputs. The service returns and verifies each frame
+  against the project revision. **Stop** leaves the project untouched.
+- **End session** appears only with the service owner’s grant and requires
+  confirmation. Ordinary window closing leaves the service running.
 - Select a visible scene object for **Point & Tell**. Confirm the instance
   and recipient. Reselect after a revision, camera or surface change.
   For a recorded moment open a successful `game.run` result. Use **Review
