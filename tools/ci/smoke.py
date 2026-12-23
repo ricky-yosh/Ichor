@@ -44,6 +44,22 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+WINDOWS_OBSERVED = "editor and installed player windows observed"
+
+
+def receipt(desktop, windows):
+    """One receipt format for the smoke runner and the release gate."""
+    if desktop:
+        require(windows in (WINDOWS_OBSERVED, "not run (no-console)", "not run (no-metal)"),
+                "unexpected desktop result")
+    else:
+        require(windows == "not run", "unexpected Linux window claim")
+    return dict(service="new, session.info, close, reopen", examples=["roguelike", "shooter"],
+                starter="build, exit tick 8, package, verify, install, play, resume",
+                desktop="bundled CLI and service, editor and player help, speech argument check"
+                if desktop else "not packaged", windows=windows, manual_qa="not run")
+
+
 class Smoke:
     def __init__(self, base):
         self.base = base
@@ -182,7 +198,7 @@ class Smoke:
                             process.wait(timeout=5)
                         except subprocess.TimeoutExpired:
                             process.kill()
-        return "editor and installed player windows observed"
+        return WINDOWS_OBSERVED
 
 
 def run(cli: Path, editor: Path | None, player: Path | None) -> dict:
@@ -195,12 +211,8 @@ def run(cli: Path, editor: Path | None, player: Path | None) -> dict:
             smoke.examples(cli / "ichor")
             reopen = editor / "Contents/MacOS/ichor" if editor else cli / "ichor"
             root, digest = smoke.starter(cli, reopen)
-            results = dict(service="new, session.info, close, reopen", examples=["roguelike", "shooter"],
-                           starter="build, exit tick 8, package, verify, install, play, resume",
-                           desktop="not packaged", windows="not run", manual_qa="not run")
             if editor and player:
-                results["windows"] = smoke.desktop(reopen.parent, player / "Contents/MacOS", root, digest)
-                results["desktop"] = "bundled CLI and service, editor and player help, speech argument check"
-            return results
+                return receipt(True, smoke.desktop(reopen.parent, player / "Contents/MacOS", root, digest))
+            return receipt(False, "not run")
     except (OSError, KeyError, TypeError, ValueError) as error:
         raise RuntimeError(f"invalid smoke input or response ({type(error).__name__})") from None

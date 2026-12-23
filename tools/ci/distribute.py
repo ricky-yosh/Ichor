@@ -206,6 +206,7 @@ def verify(folder, release):
     release.write(folder, manifest)
     print(json.dumps(results, indent=2))
     print(release.checksums(manifest["packages"]))
+    return release.read(folder, "verified")
 
 
 def main():
@@ -222,10 +223,12 @@ def main():
         require(args.scan, "pass the release scan to the build")
         build(args.folder, release, args.scan)
     else:
-        verify(args.folder, release)
+        receipt = verify(args.folder, release)
         if os.getenv("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a") as out:
                 print(f"name=verified-Ichor-{release.suffix}", file=out)
+                print("signing=" + receipt["signing"], file=out)
+                print("windows=" + receipt["verification"]["smoke"]["windows"], file=out)
 
 
 if __name__ == "__main__":

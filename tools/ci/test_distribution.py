@@ -10,6 +10,7 @@ from unittest.mock import patch
 import zipfile
 
 import distribute
+import smoke
 from release import CLI, EDITOR, HOSTS, LINUX, MAC, PLAN, Release, collect, version
 
 
@@ -41,7 +42,9 @@ class Distribution(unittest.TestCase):
         hashes = release.hashes(folder)
         manifest = dict(release.identity, signing="unsigned" if target == LINUX else "ad-hoc",
                         compiler=f"blood {PLAN['compiler']}", status="verified", packages=hashes,
-                        verification=dict(sha256=hashes, smoke={"starter": "passed"}))
+                        verification=dict(sha256=hashes, libraries=["libc"],
+                                          smoke=smoke.receipt(target == MAC,
+                                                              "not run (no-console)" if target == MAC else "not run")))
         release.write(folder, manifest)
         return release, folder, manifest
 
@@ -57,6 +60,18 @@ class Distribution(unittest.TestCase):
         self.assertEqual({p.name: p.read_bytes() for p in out.iterdir()}, expected)
         self.assertEqual(sum(name.endswith(".zip") for name in expected), 2)
         self.assertEqual(sum(name.endswith(".tar.gz") for name in expected), 2)
+
+    def test_promotion_requires_both_targets_and_exact_smoke_scope(self):
+        release, folder, manifest = self.fixture(MAC)
+        with self.assertRaisesRegex(ValueError, "one verified download per target"):
+            collect(self.root, self.root / "release", self.commit, self.tag, "full")
+        evidence = manifest["verification"]
+        for change in (dict(libraries=[]), dict(smoke=dict(evidence["smoke"], starter="failed")),
+                       dict(smoke=dict(evidence["smoke"], examples=["shooter"])),
+                       dict(smoke=dict(evidence["smoke"], manual_qa="passed"))):
+            release.write(folder, dict(manifest, verification=dict(evidence, **change)))
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "verification results"):
+                release.read(folder, "verified")
 
     def test_unverified_changed_or_mismatched_assets_never_promote(self):
         release, folder, manifest = self.fixture(LINUX)

@@ -13,6 +13,7 @@ import shutil
 import subprocess
 
 from check import PLAN, ROOT, require
+import smoke
 
 MAC = "macos-arm64"
 LINUX = "linux-x86_64"
@@ -89,21 +90,32 @@ class Release:
         require(hashes == manifest["packages"] and (folder / self.sums).read_bytes() == self.checksums(hashes).encode(),
                 "archive checksum mismatch")
         if status == "verified":
-            require(manifest["verification"]["sha256"] == hashes and manifest["verification"]["smoke"],
+            evidence = manifest["verification"]
+            results = evidence.get("smoke")
+            libraries = evidence.get("libraries")
+            require(evidence.get("sha256") == hashes and isinstance(results, dict) and "windows" in results
+                    and results == smoke.receipt(self.target == MAC, results["windows"])
+                    and isinstance(libraries, list) and libraries and all(isinstance(p, str) and p for p in libraries),
                     "missing or stale verification results")
         return manifest
 
 
 def collect(downloads, out, commit, tag, suite):
     """Recheck all receipts on Linux without executing anything from the archives."""
+    releases = [Release(target, commit, tag, suite) for target in HOSTS]
+    expected = {downloads / f"verified-Ichor-{r.suffix}" for r in releases}
+    require(set(downloads.iterdir()) == expected and all(p.is_dir() and not p.is_symlink() for p in expected),
+            "expected one verified download per target")
     out.mkdir()
-    for target in HOSTS:
-        release = Release(target, commit, tag, suite)
+    signing = {}
+    for release in releases:
         folder = downloads / f"verified-Ichor-{release.suffix}"
         receipt = release.read(folder, "verified")
+        signing[release.target] = receipt["signing"]
         for name in (*release.packages, release.sums, release.manifest):
             shutil.copyfile(folder / name, out / name)
-        print(target, receipt["signing"], release.checksums(receipt["packages"]), sep="\n")
+        print(release.target, receipt["signing"], release.checksums(receipt["packages"]), sep="\n")
+    return signing
 
 
 def main():
@@ -114,7 +126,10 @@ def main():
     tag = ref.removeprefix("refs/tags/") if os.environ["GITHUB_EVENT_NAME"] == "push" and ref.startswith("refs/tags/") else ""
     commit = os.environ["GITHUB_SHA"]
     if args.collect:
-        collect(*args.collect, commit, tag, os.environ["SUITE"])
+        signing = collect(*args.collect, commit, tag, os.environ["SUITE"])
+        if os.getenv("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                print("mac_signing=" + signing[MAC], file=out)
         return
     app_version = version(tag)
     if tag:
