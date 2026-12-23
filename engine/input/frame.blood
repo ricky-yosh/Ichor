@@ -1,0 +1,358 @@
+namespace ichor.input
+
+@derive(std.Json, Eq, Copy)
+pub enum EventKind { Value, Baseline, Blur, Focus, Disconnect, Reconnect, Suspend, Resume, Pointer, Activate }
+
+@derive(std.Json, Eq, Copy)
+pub enum Origin { Platform, Virtual, Assistive }
+
+/// time is in the scheduler's simulation-input domain. source_time is
+/// optional raw provider metadata, never synthesized from tick numbers.
+@derive(std.Json, Eq)
+pub struct Event {
+    pub time: u64,
+    pub sequence: u64,
+    pub device: str,
+    pub kind: EventKind = .Value,
+    pub control: str = "",
+    pub value: i64 = 0,
+    pub origin: Origin = .Platform,
+    pub source_time: Option<u64> = .None,
+    pub raw: str = "",
+    pub instance: u64 = 0,
+    pub x: i64 = 0,
+    pub y: i64 = 0,
+    pub ray: Option<Ray> = .None,
+}
+
+@derive(std.Json, Eq, Copy)
+pub enum Edge { Press, Change, Release, Neutral }
+
+@derive(std.Json, Eq)
+pub struct Action {
+    pub player: str,
+    pub device: str,
+    pub control: str,
+    pub time: u64,
+    pub sequence: u64,
+    pub name: str,
+    pub target: str = "",
+    pub value: i64,
+    pub axis: u64 = 0,
+    pub edge: Edge,
+    pub ui: bool = false,
+    pub instance: u64 = 0,
+}
+
+@derive(std.Json, Eq)
+pub struct Physical {
+    pub control: str,
+    pub raw: i64 = 0,
+    pub masked: bool = false,
+    pub route: Option<Binding> = .None,
+    pub held: Option<Action> = .None,
+    pub capture: str = "",
+    pub instance: u64 = 0,
+}
+
+@derive(std.Json, Eq)
+pub struct Device {
+    pub id: str,
+    pub player: str,
+    pub kind: DeviceKind,
+    pub connected: bool = true,
+    pub focused: bool = true,
+    pub suspended: bool = false,
+    pub controls: Vec<Physical> = [],
+}
+
+@derive(std.Json, Eq)
+pub struct Frame {
+    pub policy: u64 = 1,
+    pub tick: u64,
+    pub start: u64,
+    pub end: u64,
+    pub map_version: u64,
+    pub events: Vec<Event> = [],
+    pub actions: Vec<Action> = [],
+    pub held: Vec<Action> = [],
+    pub screens: Vec<Screen> = [],
+}
+
+@derive(std.Json, Eq)
+pub struct State {
+    pub cursor: u64 = 0,
+    pub tick: u64 = 0,
+    pub mapping: ActionMap = .{},
+    pub devices: Vec<Device> = [],
+    pub pending: Vec<Event> = [],
+    pub screens: Vec<Screen> = [],
+    pub last_instance: u64 = 0,
+}
+
+pub fn State.new() -> State { State {} }
+
+pub fn State.device(mut s: State, id: str, player: str, kind: DeviceKind) fails { Invalid } {
+    if id.is_empty() || player.is_empty() { fail Invalid { code: "input.device" } }
+    for d in s.devices {
+        if d.id == id { fail Invalid { code: "input.duplicate_device" } }
+    }
+    s.devices.push(.{ id: id.clone(), player: player.clone(), kind })
+}
+
+priv fn before(a: Event, b: Event) -> bool {
+    a.time < b.time || (a.time == b.time && a.sequence < b.sequence)
+}
+
+priv fn State.validate_event(s: State, e: Event) fails { Invalid } {
+    if e.time < s.cursor { fail Invalid { code: "input.late" } }
+    if e.value < -1000 || e.value > 1000 { fail Invalid { code: "input.range" } }
+    if (e.kind == .Value || e.kind == .Baseline || e.kind == .Pointer || e.kind == .Activate) && e.control.is_empty() {
+        fail Invalid { code: "input.control" }
+    }
+    if e.kind == .Activate && e.instance == 0 { fail Invalid { code: "input.instance" } }
+    for d in s.devices {
+        if d.id == e.device {
+            if e.kind == .Pointer && d.kind != .Pointer && d.kind != .Touch {
+                fail Invalid { code: "input.pointer_device" }
+            }
+            return
+        }
+    }
+    fail Invalid { code: "input.unknown_device" }
+}
+
+/// An event's identity is (time, sequence). Reject duplicates before
+/// mutation. The interval containing its timestamp owns it exactly once.
+pub fn State.queue(mut s: State, event: Event) fails { Invalid } {
+    s.validate_event(event)?
+    if s.pending.len() >= 4096 { fail Invalid { code: "input.overflow" } }
+    let at = s.pending.len()
+    while at > 0 && before(event, s.pending[at - 1]) { at -= 1 }
+    if at > 0 && !before(s.pending[at - 1], event) { fail Invalid { code: "input.duplicate" } }
+    s.pending.insert(at, event.clone()) catch { NotFound { .. } => fail Invalid { code: "input.queue" } }
+}
+
+/// Sum independent held controls, then saturate the axis. Consumed UI
+/// controls never enter the gameplay poll or produce gameplay releases.
+pub fn Frame.axis(f: Frame, player: str, name: str, axis: u64) -> i64 {
+    let value: i64 = 0
+    for a in f.held {
+        if a.player == player && a.name == name && a.axis == axis && !a.ui { value += a.value }
+    }
+    std.num.clamp(value, -1000, 1000)
+}
+
+pub fn Frame.poll(f: Frame, player: str, name: str) -> i64 { f.axis(player, name, 0) }
+
+priv fn Physical.neutral(mut c: Physical, time: u64, sequence: u64, mut frame: Frame) {
+    if c.held is .Some(a) {
+        let out = a.clone()
+        out.edge = .Neutral
+        out.value = 0
+        out.time = time
+        out.sequence = sequence
+        frame.actions.push(move out)
+    }
+    c.held = .None
+    c.route = .None
+    c.capture = ""
+    c.instance = 0
+    if c.raw != 0 { c.masked = true }
+}
+
+priv fn Physical.sample(mut c: Physical, player: str, e: Event, binding: Binding, mut frame: Frame) {
+    let value = shape(binding, e.value)
+    let previous = if c.held is .Some(a) { a.value } else { 0 }
+    if previous == value { return }
+    let edge: Edge = if value == 0 { .Release } else if previous == 0 { .Press } else { .Change }
+    let action = Action {
+        player: player.clone(), device: e.device.clone(), control: e.control.clone(),
+        time: e.time, sequence: e.sequence, name: binding.action.clone(), axis: binding.axis, value, edge,
+    }
+    if value == 0 {
+        c.held = .None
+        c.route = .None
+    } else {
+        c.held = .Some(action.clone())
+        c.route = .Some(binding.clone())
+    }
+    frame.actions.push(move action)
+}
+
+priv fn Device.ingest(mut d: Device, map: ActionMap, e: Event, mut screens: Vec<Screen>, mut f: Frame) {
+    match e.kind {
+        .Blur => d.focused = false,
+        .Focus => d.focused = true,
+        .Disconnect => d.connected = false,
+        .Reconnect => d.connected = true,
+        .Suspend => d.suspended = true,
+        .Resume => d.suspended = false,
+        .Value | .Baseline | .Pointer | .Activate => (),
+    }
+    if e.kind == .Blur || e.kind == .Disconnect || e.kind == .Suspend {
+        for c in mut d.controls { c.neutral(e.time, e.sequence, mut f) }
+        return
+    }
+    if e.kind != .Value && e.kind != .Baseline && e.kind != .Pointer && e.kind != .Activate { return }
+    if !d.connected || !d.focused { return }
+    let active = top(screens, d.player)
+    if e.kind == .Activate {
+        if active is .Some(i) && screens[i].instance == e.instance {
+            activate(mut screens, i, e.control, e, mut f)
+        }
+        return
+    }
+    let index = d.controls.len()
+    for i in 0..d.controls.len() {
+        if d.controls[i].control == e.control { index = i }
+        if e.value == 0 && d.controls[i].route is .Some(route) && route.chord == e.control {
+            d.controls[i].neutral(e.time, e.sequence, mut f)
+        }
+    }
+    if index == d.controls.len() {
+        if e.value == 0 { return }
+        d.controls.push(.{ control: e.control.clone() })
+    }
+    let context: Context = if active.is_some() { .Modal } else { .Gameplay }
+    let binding = binding_for(d, map, e.control, context)
+    let c = d.controls[index].clone()
+    c.raw = e.value
+    if e.kind == .Baseline {
+        // Sampling a returned device cannot generate a fresh press.
+        c.neutral(e.time, e.sequence, mut f)
+    } else if c.masked {
+        if e.value == 0 && !c.capture.is_empty() && e.kind == .Pointer && active is .Some(i) {
+            if screens[i].instance == c.instance && (e.instance == 0 || e.instance == c.instance) && screens[i].hit(e) == c.capture {
+                activate(mut screens, i, c.capture, e, mut f)
+            }
+        }
+    } else if e.kind == .Pointer && e.value != 0 && e.instance != 0 && e.instance != active_instance(screens, d.player) {
+        // A queued click aimed at a closed screen must not arm gameplay.
+        c.masked = true
+    } else if c.route is .Some(held) {
+        let route = held.clone()
+        c.sample(d.player, e, route, mut f)
+    } else if active is .Some(i) {
+        c.masked = true
+        if e.kind == .Pointer && e.value != 0 {
+            c.capture = screens[i].hit(e)
+            c.instance = screens[i].instance
+            if !c.capture.is_empty() { screens[i].focus = c.capture.clone() }
+        } else if binding is .Some(b) && shape(b, e.value) != 0 {
+            if b.pass_through && !d.suspended {
+                if binding_for(d, map, e.control, .Gameplay) is .Some(game) {
+                    c.sample(d.player, e, game, mut f)
+                    if c.held.is_some() {
+                        c.masked = false
+                        c.instance = screens[i].instance
+                    }
+                }
+            }
+            navigate(mut screens, i, b.action, e, mut f)
+        }
+    } else if d.suspended {
+        c.masked = true
+    } else if binding is .Some(b) {
+        c.sample(d.player, e, b, mut f)
+    }
+    if e.value == 0 { c = Physical { control: e.control.clone() } }
+    d.controls[index] = move c
+}
+
+pub fn State.advance(mut s: State, end: u64) -> Frame fails { Invalid } {
+    if end <= s.cursor || s.tick == std.u64.MAX { fail Invalid { code: "input.interval" } }
+    let frame = Frame { tick: s.tick + 1, start: s.cursor, end, map_version: s.mapping.version }
+    for d in mut s.devices {
+        if top(s.screens, d.player) is .Some(i) {
+            for c in mut d.controls {
+                if c.held.is_some() && c.instance != s.screens[i].instance { c.neutral(s.cursor, 0, mut frame) }
+            }
+        }
+    }
+    for e in s.pending {
+        if e.time >= end { break }
+        for d in mut s.devices {
+            if d.id == e.device { d.ingest(s.mapping, e, mut s.screens, mut frame) }
+        }
+        frame.events.push(e.clone())
+    }
+    s.pending.retain { e => e.time >= end }
+    for d in mut s.devices {
+        let active = active_instance(s.screens, d.player)
+        for c in mut d.controls {
+            if c.instance != active && !c.capture.is_empty() {
+                c.capture = ""
+                c.instance = 0
+            }
+            if c.held is .Some(a) { frame.held.push(a.clone()) }
+        }
+    }
+    s.tick += 1
+    s.cursor = end
+    frame.screens = s.screens.clone()
+    frame
+}
+
+/// Validate a decoded checkpoint before allowing any resumed tick.
+pub fn State.validate(s: State) fails { Invalid } {
+    if s.pending.len() > 4096 || s.cursor < s.tick || (s.tick == 0 && s.cursor != 0) {
+        fail Invalid { code: "input.cursor" }
+    }
+    s.mapping.validate()?
+    for i in 0..s.pending.len() {
+        s.validate_event(s.pending[i])?
+        if i > 0 && !before(s.pending[i - 1], s.pending[i]) {
+            fail Invalid { code: "input.order" }
+        }
+    }
+    let previous: u64 = 0
+    for screen in s.screens {
+        screen.layout.validate()?
+        if screen.player.is_empty() || screen.instance <= previous || screen.instance > s.last_instance
+            || (!screen.focus.is_empty() && !screen.layout.eligible(screen.focus)) {
+            fail Invalid { code: "ui.snapshot" }
+        }
+        if screen.panel is .Some(p) && !p.valid() { fail Invalid { code: "ui.panel" } }
+        if !screen.selection.is_empty() {
+            let found = false
+            for c in screen.layout.controls {
+                if c.intent == .Select && c.target == screen.selection && c.eligible() { found = true }
+            }
+            if !found { fail Invalid { code: "ui.selection" } }
+        }
+        previous = screen.instance
+    }
+    for i in 0..s.devices.len() {
+        let d = s.devices[i]
+        if d.id.is_empty() || d.player.is_empty() { fail Invalid { code: "input.device" } }
+        for j in 0..i {
+            if d.id == s.devices[j].id { fail Invalid { code: "input.duplicate_device" } }
+        }
+        for k in 0..d.controls.len() {
+            let c = d.controls[k]
+            if c.control.is_empty() || c.raw < -1000 || c.raw > 1000 || c.route.is_some() != c.held.is_some() {
+                fail Invalid { code: "input.physical" }
+            }
+            for j in 0..k {
+                if c.control == d.controls[j].control { fail Invalid { code: "input.duplicate_control" } }
+            }
+            if !c.capture.is_empty() {
+                let .Some(active) = top(s.screens, d.player) else { fail Invalid { code: "ui.capture" } }
+                if !c.masked || c.raw == 0 || !d.focused || !d.connected
+                    || (d.kind != .Pointer && d.kind != .Touch) || c.instance != s.screens[active].instance
+                    || !s.screens[active].layout.eligible(c.capture) { fail Invalid { code: "ui.capture" } }
+            }
+            if c.route is .Some(b) && c.held is .Some(a) {
+                b.validate()?
+                if c.masked || !d.connected || !d.focused || d.suspended || b.device != d.id
+                    || b.control != c.control || b.context != .Gameplay || a.device != d.id
+                    || a.player != d.player || a.control != c.control || a.ui || a.instance != 0
+                    || a.value == 0 || a.value != shape(b, c.raw) || a.axis != b.axis || a.name != b.action
+                    || a.time >= s.cursor || (a.edge != .Press && a.edge != .Change) {
+                    fail Invalid { code: "input.held" }
+                }
+            }
+        }
+    }
+}
