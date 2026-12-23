@@ -1,0 +1,166 @@
+namespace ichor.gamecode
+
+priv fn test_game_spec() -> GameSpec {
+    GameSpec {
+        dimension: 2, state_schema: "Arena@1",
+        systems: [
+            .{ id: "movement", reads: ["actors"], writes: ["actors", "queries"] },
+            .{ id: "scoring", reads: ["actors"], writes: ["events", "state", "hud"] },
+        ],
+    }
+}
+
+test "game systems prepare seeded input and allow action overrides without leaking unknown controls" {
+    let spec = test_game_spec()
+    spec.actions = [Binding { code: 1, action: "jump" }, Binding { code: 12, action: "wave" }]
+    let scene = ichor.scene.State.new().scenes[0].clone()
+    let .Ok(world) = begin(spec, scene, "root") else { assert false; return }
+    assert world.seed == spec.seed && world.tick == 0 && valid_save(spec, scene, world)
+    assert prepare(spec, world, 1) is .Ok(GameInput { action: "jump", .. })
+    assert action_code(spec, "right").is_none() && action_code(spec, "wave") == .Some(12)
+    assert prepare(spec, world, -1) is .Ok(GameInput { action: "left", .. })
+    assert prepare(spec, world, 77) == .Err("game.unknown_action")
+    spec.actions.push(Binding { code: 1, action: "ambiguous" })
+    assert !spec_ok(spec)
+    spec.actions.clear()
+    spec.systems.push(GameSystem { id: "movement" })
+    assert !spec_ok(spec)
+}
+
+test "game systems see staged writes, resolve final positions and consume observations once" {
+    let spec = test_game_spec()
+    spec.systems[1].writes.push("actors")
+    let scene = ichor.scene.State.new().scenes[0].clone()
+    let .Ok(world) = begin(spec, scene, "root") else { assert false; return }
+    let .Ok(input) = prepare(spec, world, 4) else { assert false; return }
+    let actor = Actor { id: "game-target", position: [9.0, 0.0, 0.0], shape: "box", solid: true }
+    let probe = Probe { id: "aim", kind: "ray", start: [0.0, 0.0, 0.0], delta: [5.0, 0.0, 0.0] }
+    let a = Changes { system: "movement", put: [actor.clone()], queries: [probe] }
+    actor.position[0] = 3.0
+    let b = Changes {
+        system: "scoring", put: [actor.clone()], data: .Some("score:1"), seed: .Some(123),
+        events: [.{ name: "damage", source: "root", target: "game-target", value: 1 }],
+        hud: .Some(["Score 1"]),
+    }
+    let out = GameOutput { changes: [a, b] }
+    let .Ok(next) = reduce(spec, input, out) else { assert false; return }
+    assert input.world == world && input.world.actors.len() == 1
+    assert next.tick == 1 && next.seed == 123 && next.events[0].name == "damage"
+    assert next.hits[0].actor == "game-target" && next.hits[0].distance == 2.5
+    assert valid_save(spec, scene, next)
+    let .Ok(later) = prepare(spec, next, 0) else { assert false; return }
+    assert later.world.hits == next.hits
+    let clear = GameOutput { changes: [.{ system: "movement", remove: ["game-target"] }, .{ system: "scoring" }] }
+    let .Ok(end) = reduce(spec, later, clear) else { assert false; return }
+    assert end.tick == 2 && end.events.is_empty() && end.hits.is_empty() && end.actors.len() == 1
+    assert end.hud == ["Score 1"] && end.data == "score:1" && end.seed == 123
+}
+
+test "game systems reject late undeclared writes, input changes and invalid probes atomically" {
+    let spec = test_game_spec()
+    let scene = ichor.scene.State.new().scenes[0].clone()
+    let .Ok(world) = begin(spec, scene, "root") else { assert false; return }
+    let .Ok(input) = prepare(spec, world, 1) else { assert false; return }
+    let moved = world.actors[0].clone()
+    moved.position[0] = 42.0
+    let out = GameOutput { changes: [.{ system: "movement", put: [moved] }, .{ system: "scoring" }] }
+    out.changes[1].system = "movement"
+    assert reduce(spec, input, out) == .Err("game.system_order")
+    out.changes[1] = Changes { system: "scoring", remove: ["root"] }
+    assert reduce(spec, input, out) == .Err("game.undeclared_write")
+    out.changes[1] = Changes { system: "scoring", events: [.{ name: "fire", target: "game-ghost" }] }
+    assert reduce(spec, input, out) == .Err("game.invalid_event")
+    out.changes[1] = Changes { system: "scoring", seed: .Some(7), data: .Some("won") }
+    out.changes[0].queries.push(.{ id: "shot", kind: "ray", start: [1.0, 2.0, 0.0], delta: [0.0] })
+    assert reduce(spec, input, out) == .Err("game.query_invalid")
+    assert input.world == world
+    input.action = "invented"
+    assert reduce(spec, input, out) == .Err("game.invalid_input")
+    input.world.tick = std.u64.MAX
+    assert prepare(spec, input.world, 1) == .Err("game.tick_limit")
+}
+
+test "game state validates source identity, immutable prototypes, hierarchy and persisted actor references" {
+    let spec = test_game_spec()
+    spec.dimension = 3
+    let scene = ichor.scene.State.new().scenes[0].clone()
+    scene.objects[0].scale = [10000.0, 10000.0, 10000.0]
+    scene.objects.push(.{ object_id: "group", name: "Group", parent_id: "root" })
+    scene.objects.push(.{
+        object_id: "lamp", name: "Lamp", parent_id: "group", position: [0.0, 1.0, 3.0],
+        asset_id: "lamp-mesh", asset_kind: "mesh",
+    })
+    let .Ok(world) = begin(spec, scene, "root") else { assert false; return }
+    assert world.actors.len() == 2 && world.actors[1].prototype == "lamp" && world.actors[1].parent_id == "root"
+    let .Ok(input) = prepare(spec, world, 1) else { assert false; return }
+    let out = GameOutput { changes: [.{ system: "movement" }, .{ system: "scoring" }] }
+    out.changes[0].remove = ["root"]
+    assert reduce(spec, input, out) == .Err("game.invalid_actor")
+    out.changes[0].remove.clear()
+    let fake = world.actors[1].clone()
+    fake.position[0] = 1000000.0
+    out.changes[0].put = [fake.clone()]
+    assert reduce(spec, input, out) == .Err("game.invalid_actor")
+    fake.position[0] = 0.0
+    fake.prototype = ""
+    out.changes[0].put = [fake.clone()]
+    assert reduce(spec, input, out) == .Err("game.invalid_actor")
+    fake.id = "game-copy"
+    fake.parent_id = ""
+    fake.prototype = "root"
+    out.changes[0].put = [fake.clone()]
+    assert reduce(spec, input, out) == .Err("game.invalid_actor")
+    fake.prototype = "lamp"
+    out.changes[0].put = [fake.clone()]
+    let .Ok(next) = reduce(spec, input, out) else { assert false; return }
+    let saved = std.json.decode<PlayState>(std.json.encode(next))?
+    assert valid_save(spec, scene, saved)
+    saved.actors[2].prototype = "game-copy"
+    assert !valid_save(spec, scene, saved)
+    saved = next.clone()
+    saved.actors[1].parent_id = ""
+    assert !valid_save(spec, scene, saved)
+    saved = next.clone()
+    saved.actors[0].id = "other"
+    assert !valid_save(spec, scene, saved)
+    saved = next.clone()
+    saved.hits.push(.{ id: "ghost", actor: "missing", distance: 1.0 })
+    assert !valid_save(spec, scene, saved)
+    saved.hits[0].actor = "lamp"
+    assert !valid_save(spec, scene, saved)
+    saved.actors[1].solid = true
+    saved.hits[0].distance = 2.0e9
+    assert !valid_save(spec, scene, saved)
+}
+
+test "game state rejects malformed transforms, excessive data and terminal control sequences" {
+    let spec = test_game_spec()
+    let scene = ichor.scene.State.new().scenes[0].clone()
+    let .Ok(world) = begin(spec, scene, "root") else { assert false; return }
+    let .Ok(input) = prepare(spec, world, 1) else { assert false; return }
+    let out = GameOutput { changes: [.{ system: "movement" }, .{ system: "scoring" }] }
+    let actor = world.actors[0].clone()
+    actor.position = [0.0, 1.0, 2.0]
+    out.changes[0].put = [actor.clone()]
+    assert reduce(spec, input, out) == .Err("game.invalid_actor")
+    actor.position = [std.f64.NAN, 0.0, 0.0]
+    out.changes[0].put = [actor.clone()]
+    assert reduce(spec, input, out) == .Err("game.invalid_actor")
+    out.changes[0].put.clear()
+    out.changes[1].hud = .Some(["Score\nreplacement"])
+    assert reduce(spec, input, out) == .Err("game.invalid_hud")
+    out.changes[1].hud = .None
+    let data = ""
+    for _ in 0..1024 { data.push("0123456789abcdef") }
+    out.changes[1].data = .Some(data.clone())
+    assert reduce(spec, input, out).is_ok()
+    data.push("x")
+    out.changes[1].data = .Some(move data)
+    assert reduce(spec, input, out) == .Err("game.limit")
+    out.changes[1].data = .None
+    for _ in 0..65 { out.changes[1].events.push(.{ name: "move" }) }
+    assert reduce(spec, input, out) == .Err("game.limit")
+    assert input.world == world
+    for i in 0..4096 { scene.objects.push(.{ object_id: "group-$i", name: "Group" }) }
+    assert begin(spec, scene, "root") == .Err("game.limit")
+}
