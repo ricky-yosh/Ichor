@@ -59,6 +59,17 @@ In the starter, move up twice and right six times to reach the green exit.
 For scene games, make a move or wait to start. The status panel above the
 picture shows the game's instructions and progress. Scroll for longer text.
 
+Scene games start in manual mode. If the game defines an idle action,
+**Run continuously** uses its fixed tick rate. Each tick takes the next
+button or key press, or idles if none is waiting. The player processes up
+to four ticks at once. The dropped count shows missed time slots when it
+cannot keep up. Your game’s tick counter still advances one turn at a time.
+
+Choose **Pause** to return to manual mode. Changing keys, saving, closing
+the window, losing focus and interruptions of five seconds or more also
+pause play. A batch already running can finish. Pending timed presses
+clear. Select **Run continuously** to resume.
+
 | Scene game action | Default keys |
 | --- | --- |
 | Turn left or right | Z or C |
