@@ -1,0 +1,229 @@
+namespace ichor.delivery
+
+// One pointer atomically selects both the program and its compatible save.
+// Immutable payloads and previous save hashes survive interrupted updates.
+@derive(std.Json, Eq)
+priv struct Slot {
+    package_hash: str,
+    save_hash: str,
+}
+
+@derive(std.Json, Eq)
+priv struct State {
+    active: str = "",
+    previous: str = "",
+    slots: Vec<Slot> = [],
+}
+
+@derive(std.Json)
+pub struct Installed {
+    pub path: str,
+    pub package_hash: str,
+    pub save_hash: str,
+    pub save: Save,
+}
+
+pub struct Update {
+    priv root: str,
+    priv stage: str,
+    priv expected: State,
+    priv hash: str,
+    priv save: Save,
+}
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } fails { Error } {
+    std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => fail issue("export.io", "store", 0) }
+}
+
+priv fn state_at(root: str) -> State needs { std.sys.Fs } fails { Error } {
+    if root.is_empty() { fail issue("install.unavailable", "root", 0) }
+    if !exists("$root/installed.json")? { return State {} }
+    for path in [root.clone(), "$root/releases", "$root/saves"] {
+        let info = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => fail issue("export.io", "store", 0) }
+        if !(info.kind is .Dir) { fail issue("install.corrupt", "store", 0) }
+    }
+    let state = decode<State>(read(root, "installed.json")?, "installed.json")?
+    let seen: Set<str> = Set.new()
+    for slot in state.slots {
+        if !identity(slot.package_hash) || !identity(slot.save_hash) || !seen.insert(slot.package_hash.clone()) {
+            fail issue("install.corrupt", "slots", 0)
+        }
+    }
+    for id in [state.active.clone(), state.previous.clone()] {
+        if !id.is_empty() && !seen.contains(id) { fail issue("install.corrupt", "package", 0) }
+    }
+    state
+}
+
+priv fn restore(root: str, slot: Slot, manifest: Manifest) -> Save needs { std.sys.Fs } fails { Error } {
+    let bytes = read("$root/saves", slot.save_hash)?
+    if digest(bytes) != slot.save_hash { fail issue("save.corrupt", slot.save_hash, manifest.revision) }
+    let save = decode<Save>(bytes, "save")?
+    validate_save(save, manifest)?
+    save
+}
+
+priv fn open_slot(root: str, state: State, hash: str) -> Installed needs { std.sys.Fs } fails { Error } {
+    for slot in state.slots {
+        if slot.package_hash == hash {
+            let path = "$root/releases/$hash"
+            let manifest = verify(path, hash)?
+            return Installed {
+                path, package_hash: hash.clone(), save_hash: slot.save_hash.clone(),
+                save: restore(root, slot, manifest)?,
+            }
+        }
+    }
+    fail issue("install.unavailable", "release", 0)
+}
+
+pub fn installed(root: str) -> Installed needs { std.sys.Fs } fails { Error } {
+    let state = state_at(root)?
+    open_slot(root, state, state.active)?
+}
+
+priv fn next_save(
+    root: str, state: State, hash: str, manifest: Manifest, edge: Option<Migration>,
+) -> Save needs { std.sys.Fs } fails { Error } {
+    // Retrying B after rolling back to A resumes B's own newer progress.
+    for slot in state.slots {
+        if slot.package_hash == hash { return restore(root, slot, manifest)? }
+    }
+    if state.active.is_empty() {
+        return Save {
+            project_id: manifest.build.project_id.clone(), version: manifest.build.descriptor.version,
+        }
+    }
+    let prior = open_slot(root, state, state.active)?
+    // Repackaging does not imply a save-format change. Stable references
+    // still have to resolve in the candidate before we can carry it forward.
+    if edge.is_none() && prior.save.version == manifest.build.descriptor.version {
+        validate_save(prior.save, manifest)?
+        return prior.save
+    }
+    migrate(prior.save, manifest, edge)?
+}
+
+pub fn prepare_install(
+    root: str, source: str, trusted_hash: str, edge: Option<Migration>,
+) -> Update needs { std.sys.Fs } fails { Error } {
+    let _ = verify(source, trusted_hash)?
+    directory(root)?
+    directory("$root/releases")?
+    directory("$root/saves")?
+    let expected = state_at(root)?
+    let stage = fresh("$root/releases")?.path
+    errdefer { let _ = try std.sys.Fs.remove_tree(stage) }
+    for name in names() { write(stage, name, read(source, name)?)? }
+    write(stage, "manifest.json", read(source, "manifest.json")?)?
+    let manifest = verify(stage, trusted_hash)?
+    let save = next_save(root, expected, trusted_hash, manifest, edge)?
+    Update { root: root.clone(), stage, expected, hash: trusted_hash.clone(), save }
+}
+
+pub fn cancel_install(move update: Update) needs { std.sys.Fs } fails { Error } {
+    discard(update.stage)?
+}
+
+priv fn select(root: str, state: State, hash: str, save: Save) -> str needs { std.sys.Fs } fails { Error } {
+    let text = std.json.encode(save)
+    let save_hash = digest(text)
+    write("$root/saves", save_hash, text)?
+    let next = state.clone()
+    if hash != state.active {
+        next.previous = state.active.clone()
+        next.active = hash.clone()
+    }
+    let known = false
+    for slot in mut next.slots {
+        if slot.package_hash == hash {
+            slot.save_hash = save_hash.clone()
+            known = true
+        }
+    }
+    if !known { next.slots.push(Slot { package_hash: hash.clone(), save_hash: save_hash.clone() }) }
+    write(root, "installed.json", std.json.encode(next))?
+    save_hash
+}
+
+priv fn activate(update: Update) needs { std.sys.Fs } fails { Error } {
+    let root = update.root
+    if state_at(root)? != update.expected { fail issue("install.stale", "installed.json", 0) }
+    let manifest = verify(update.stage, update.hash)?
+    validate_save(update.save, manifest)?
+    let target = "$root/releases/${update.hash}"
+    if exists(target)? {
+        let _ = verify(target, update.hash)?
+        discard(update.stage)?
+    } else {
+        std.sys.Fs.rename(update.stage, target) catch { std.sys.IoError { .. } => fail issue("export.io", "release", 0) }
+    }
+    let _ = select(root, update.expected, update.hash, update.save)?
+}
+
+pub fn commit_install(move update: Update) needs { std.sys.Fs } fails { Error } {
+    errdefer { let _ = try cancel_install(move update) }
+    std.sys.Fs.with_lock("${update.root}/install.lock", .Exclusive) {
+        activate(update)?
+    } catch {
+        std.sys.IoError { .. } => fail issue("export.io", "install.lock", 0),
+        _ => ?,
+    }
+}
+
+// Compare both identities so a delayed write cannot replace a migrated
+// save, a newer checkpoint or the save of a rolled-back release.
+pub fn save_progress(root: str, current: Installed, save: Save) -> str needs { std.sys.Fs } fails { Error } {
+    std.sys.Fs.with_lock("$root/install.lock", .Exclusive) {
+        let state = state_at(root)?
+        let active = open_slot(root, state, state.active)?
+        if active.package_hash != current.package_hash || active.save_hash != current.save_hash {
+            fail issue("install.stale", "save", save.version)
+        }
+        let manifest = verify(active.path, state.active)?
+        validate_save(save, manifest)?
+        if save.progress < active.save.progress { fail issue("save.regression", "progress", save.version) }
+        for old in active.save.unlocks {
+            let retained = for next in save.unlocks {
+                if old.reference == next.reference && (!old.used || next.used) { break true }
+            } else { false }
+            if !retained { fail issue("save.regression", old.reference.id, save.version) }
+        }
+        select(root, state, state.active, save)?
+    } catch {
+        std.sys.IoError { .. } => fail issue("export.io", "install.lock", 0),
+        _ => ?,
+    }
+}
+
+pub fn rollback(root: str, expected_hash: str) needs { std.sys.Fs } fails { Error } {
+    std.sys.Fs.with_lock("$root/install.lock", .Exclusive) {
+        let state = state_at(root)?
+        if state.active != expected_hash { fail issue("install.stale", "rollback", 0) }
+        let _ = open_slot(root, state, state.previous)?
+        state.active = state.previous.clone()
+        state.previous = expected_hash.clone()
+        write(root, "installed.json", std.json.encode(state))?
+    } catch {
+        std.sys.IoError { .. } => fail issue("export.io", "install.lock", 0),
+        _ => ?,
+    }
+}
+
+pub fn uninstall(root: str, expected_hash: str) needs { std.sys.Fs } fails { Error } {
+    std.sys.Fs.with_lock("$root/install.lock", .Exclusive) {
+        let state = state_at(root)?
+        if !identity(expected_hash) || state.active != expected_hash { fail issue("install.stale", "uninstall", 0) }
+        state.active = ""
+        state.previous = ""
+        write(root, "installed.json", std.json.encode(state))?
+        // Remove only this store's known releases. Retain all user saves.
+        for slot in state.slots {
+            let path = "$root/releases/${slot.package_hash}"
+            if exists(path)? { std.sys.Fs.remove_tree(path)? }
+        }
+    } catch {
+        std.sys.IoError { .. } => fail issue("export.io", "uninstall", 0),
+        _ => ?,
+    }
+}

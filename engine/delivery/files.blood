@@ -1,0 +1,93 @@
+namespace ichor.delivery
+
+@derive(std.Json, Eq)
+pub struct Error {
+    pub code: str,
+    pub input: str,
+    pub revision: u64,
+}
+
+priv fn issue(code: str, input: str, revision: u64) -> Error {
+    Error { code: code.clone(), input: input.clone(), revision }
+}
+
+priv fn digest(bytes: [u8]) -> str {
+    ichor.content.digest(bytes)
+}
+
+priv fn identity(value: str) -> bool {
+    ichor.gamecode.digest_ok(value)
+}
+
+priv fn directory(path: str) needs { std.sys.Fs } fails { Error } {
+    if path.is_empty() { fail issue("export.unavailable", "root", 0) }
+    try {
+        std.sys.Fs.make_dir_all(path)?
+        if !(std.sys.Fs.stat(path)?.kind is .Dir) { fail issue("export.io", "directory", 0) }
+    } catch {
+        std.sys.IoError { .. } => fail issue("export.io", "directory", 0),
+        _ => ?,
+    }
+}
+
+priv struct Stage {
+    path: str,
+    id: str,
+}
+
+// Only the backend supplies the parent directory. Never derive a path from
+// an object name, asset ID, application version or user-supplied job ID.
+priv fn fresh(root: str) -> Stage needs { std.sys.Fs } fails { Error } {
+    directory(root)?
+    let (pid, seed) = std.sys.Fs.temp_seed("ichor")
+    let id = digest("$pid-$seed")
+    let path = "$root/.stage-$id"
+    std.sys.Fs.create_dir_mode(path, 448) catch {
+        std.sys.IoError { .. } => fail issue("export.io", "stage", 0)
+    }
+    Stage { path, id }
+}
+
+priv fn discard(path: str) needs { std.sys.Fs } fails { Error } {
+    std.sys.Fs.remove_tree(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return,
+        std.sys.IoError { .. } => fail issue("export.io", "stage", 0),
+    }
+}
+
+priv fn read(root: str, leaf: str) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/$leaf", 268435456) catch {
+        std.sys.IoError { .. } => fail issue("export.io", leaf, 0)
+    }
+    bytes.into_vec()
+}
+
+priv fn decode<T: std.Json>(bytes: [u8], leaf: str) -> T fails { Error } {
+    let text = std.text.from_utf8_slice(bytes) catch {
+        std.Malformed { .. } => fail issue("export.closure", leaf, 0)
+    }
+    let value = std.json.decode<T>(text) catch {
+        std.json.Bad { .. } => fail issue("export.closure", leaf, 0)
+    }
+    if std.json.encode(value) != text { fail issue("export.closure", leaf, 0) }
+    value
+}
+
+priv fn write(root: str, leaf: str, data: [u8]) needs { std.sys.Fs } fails { Error } {
+    let mode: u32 = if leaf == "game" { 448 } else { 384 }
+    let file = std.sys.AtomicFile.create("$root/$leaf", mode) catch {
+        std.sys.IoError { .. } => fail issue("export.io", leaf, 0)
+    }
+    if (try file.write_all(data)).is_err() {
+        file.abort()
+        fail issue("export.io", leaf, 0)
+    }
+    file.commit_durable_staged(.Ordered) catch {
+        e => {
+            // A failed directory flush occurs after rename. Reconcile the
+            // visible identity instead of claiming rollback of a live pointer.
+            if !e.is_published() { fail issue("export.io", leaf, 0) }
+            if digest(read(root, leaf)?) != digest(data) { fail issue("export.hash", leaf, 0) }
+        }
+    }
+}

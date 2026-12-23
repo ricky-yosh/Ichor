@@ -1,0 +1,124 @@
+namespace ichor.delivery
+
+priv fn access_to(id: str, asset_id: str) -> Reference {
+    Reference { id: id.clone(), asset_id: asset_id.clone() }
+}
+
+priv fn edge() -> Migration {
+    Migration {
+        from_version: 1, to_version: 2,
+        mappings: [
+            Mapping { before: access_to("key", "rare-room"), after: access_to("vault-key", "rare-room") },
+            Mapping { before: access_to("route", "arena-fallback"), after: access_to("upper-route", "arena-fallback") },
+        ],
+    }
+}
+
+test "E2E-PROD-001 and EXPORT-004 release update interrupted conversion ambiguity rollback retry and uninstall" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("ichor-install")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.path()
+        let f = fixture(root)
+        cook(mut f, 1)?
+        let a = build(mut f, 1, "release")?
+        let recipe = request(f, a, "a")
+        let first = begin(mut f, recipe)?
+        let old = call(mut f, "export.publish", first)?
+        let origin = "${f.output}/${old.package_hash}"
+        let home = "$root/player"
+        commit_install(prepare_install(home, origin, old.package_hash, .None)?)?
+        let player = installed(home)?
+        assert launch(player.path)?.x == 1
+        let save = player.save.clone()
+        save.progress = 7
+        save.unlocks = [
+            Unlock { reference: access_to("key", "rare-room") },
+            Unlock { reference: access_to("route", "arena-fallback") },
+        ]
+        let invalid = save.clone()
+        invalid.unlocks[0].reference.id = "unrecognized-key"
+        assert (try save_progress(home, player, invalid)).is_err()
+        assert installed(home)?.save_hash == player.save_hash
+        let original = save_progress(home, player, save)?
+        assert original == digest(std.json.encode(save))
+        assert (try save_progress(home, player, save)).is_err()
+        f.scene.revision += 1
+        f.scene.scenes[0].objects[0].name = "Updated title"
+        let patch_inputs = request(f, a, "same-version")
+        let patch_job = begin(mut f, patch_inputs)?
+        let patch = call(mut f, "export.publish", patch_job)?
+        assert patch.package_hash != old.package_hash
+        let patch_path = "${f.output}/${patch.package_hash}"
+        commit_install(prepare_install(home, patch_path, patch.package_hash, .None)?)?
+        assert installed(home)?.save_hash == original && installed(home)?.save == save
+        rollback(home, patch.package_hash)?
+        assert installed(home)?.package_hash == old.package_hash
+        cook(mut f, 2)?
+        let b = build(mut f, 2, "release")?
+        let recipe_b = request(f, b, "b")
+        let second = begin(mut f, recipe_b)?
+        let next = call(mut f, "export.publish", second)?
+        let target = "${f.output}/${next.package_hash}"
+        let closure = verify(target, next.package_hash)?
+        assert closure.products.len() == 4
+        for item in closure.products { assert item.asset_id != "removed" && item.asset_id != "private" }
+        assert !std.sys.Fs.read_text("$target/NOTICE.txt")?.contains("removed")
+        assert (try prepare_install(home, target, old.package_hash, .Some(edge()))).is_err()
+        assert (try prepare_install(home, target, next.package_hash, .None)).is_err()
+        let ambiguous = edge()
+        ambiguous.mappings[1].after.id = "vault-key"
+        let .Err(failure) = try prepare_install(home, target, next.package_hash, .Some(ambiguous)) else {
+            assert false
+            return
+        }
+        assert failure.code == "save.ambiguous" && failure.input == "route"
+        let missing = edge()
+        missing.mappings[1].after.asset_id = "removed"
+        assert (try prepare_install(home, target, next.package_hash, .Some(missing))).is_err()
+        let no_object = edge()
+        no_object.mappings[0].after.id = "missing-key"
+        assert (try prepare_install(home, target, next.package_hash, .Some(no_object))).is_err()
+        let interrupted = prepare_install(home, target, next.package_hash, .Some(edge()))?
+        assert installed(home)?.package_hash == old.package_hash
+        assert installed(home)?.save_hash == original
+        cancel_install(move interrupted)?
+        let damaged = prepare_install(home, target, next.package_hash, .Some(edge()))?
+        write(damaged.stage, "NOTICE.txt", "invalid")?
+        assert (try commit_install(move damaged)).is_err()
+        assert installed(home)?.save_hash == original
+        assert launch(installed(home)?.path)?.x == 1
+        let update = prepare_install(home, target, next.package_hash, .Some(edge()))?
+        let obsolete = prepare_install(home, target, next.package_hash, .Some(edge()))?
+        commit_install(move update)?
+        assert (try commit_install(move obsolete)).is_err()
+        let loaded = installed(home)?
+        assert loaded.package_hash == next.package_hash && launch(loaded.path)?.x == 2
+        assert loaded.save.version == 2 && loaded.save.progress == 7 && loaded.save.unlocks.len() == 2
+        let use_key: Vec<str> = ["use", home.clone(), loaded.package_hash.clone(), loaded.save_hash.clone(), "vault-key"]
+        let spent = std.json.decode<Installed>(install_command(use_key)?)?
+        assert spent.save.progress == 8 && spent.save.unlocks[0].used
+        assert (try install_command(use_key)).is_err()
+        let newer = spent.save.clone()
+        newer.use_once("upper-route")?
+        assert (try newer.use_once("vault-key")).is_err()
+        assert newer.progress == 9
+        let latest = save_progress(home, spent, newer)?
+        let duplicate = newer.clone()
+        duplicate.unlocks[0].used = false
+        assert (try save_progress(home, installed(home)?, duplicate)).is_err()
+        rollback(home, next.package_hash)?
+        assert installed(home)?.save_hash == original && installed(home)?.save == save
+        assert launch(installed(home)?.path)?.x == 1
+        commit_install(prepare_install(home, target, next.package_hash, .None)?)?
+        assert installed(home)?.save_hash == latest && installed(home)?.save == newer
+        assert digest(read("$home/saves", original)?) == original
+        assert (try uninstall(home, old.package_hash)).is_err()
+        uninstall(home, next.package_hash)?
+        assert (try installed(home)).is_err()
+        assert std.sys.Fs.list("$home/releases")?.is_empty()
+        assert digest(read("$home/saves", latest)?) == latest
+        commit_install(prepare_install(home, target, next.package_hash, .None)?)?
+        assert installed(home)?.save == newer
+    }
+}

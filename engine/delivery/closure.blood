@@ -1,0 +1,166 @@
+namespace ichor.delivery
+
+@derive(std.Json, Eq)
+pub struct Entry {
+    pub name: str,
+    pub hash: str,
+    pub bytes: u64,
+}
+
+@derive(std.Json, Eq)
+pub struct Product {
+    pub asset_id: str,
+    pub kind: str,
+    pub hash: str,
+    pub recipe: ichor.content.Recipe,
+    pub persistent_ids: Vec<str>,
+}
+
+@derive(std.Json, Eq)
+pub struct Manifest {
+    pub format: str = "ichor.mac.local.1",
+    pub engine_revision: str,
+    pub revision: u64,
+    pub project_snapshot: str,
+    pub content_generation: str,
+    pub build: ichor.gamecode.Build,
+    pub roots: Vec<str>,
+    pub products: Vec<Product>,
+    pub entries: Vec<Entry>,
+}
+
+priv fn index(products: Vec<ichor.content.Product>) -> Vec<Product> fails { Error } {
+    let result: Vec<Product> = []
+    for item in products {
+        let persistent_ids: Vec<str> = []
+        if item.kind == "scene" {
+            let scene = decode<ichor.content.Document>(item.data, item.asset_id)?
+            for object in scene.objects { persistent_ids.push(object.object_id.clone()) }
+        }
+        result.push(Product {
+            asset_id: item.asset_id.clone(), kind: item.kind.clone(),
+            hash: item.product_hash.clone(), recipe: item.recipe.clone(), persistent_ids,
+        })
+    }
+    result
+}
+
+// The immutable package includes the native program and its generated
+// descriptor (in build), never the source workspace or symbol store.
+priv fn names() -> Vec<str> {
+    ["game", "content.json", "scenes.json", "NOTICE.txt"]
+}
+
+priv fn entry(name: str, bytes: [u8]) -> Entry {
+    Entry { name: name.clone(), hash: digest(bytes), bytes: bytes.len }
+}
+
+priv fn check_roots(
+    manifest: Manifest, bundle: ichor.content.Bundle, scenes: Vec<ichor.scene.Scene>,
+) fails { Error } {
+    if manifest.roots.is_empty() || manifest.build.descriptor.roots.is_empty() || scenes.is_empty() {
+        fail issue("export.root", "runtime", manifest.revision)
+    }
+    for root in manifest.build.descriptor.roots {
+        if !bundle.roots.contains(root) { fail issue("export.root", root, manifest.revision) }
+    }
+    for scene in scenes {
+        for object in scene.objects {
+            if object.asset_id.is_empty() { continue }
+            let found = false
+            for product in bundle.products {
+                if product.asset_id == object.asset_id && product.kind == object.asset_kind { found = true }
+            }
+            if !found { fail issue("export.root", object.asset_id, manifest.revision) }
+        }
+    }
+}
+
+// This channel trusts a locally supplied digest, never a digest or filename
+// read from an incoming package. Validate the entire flat tree before use.
+pub fn verify(path: str, trusted_hash: str) -> Manifest needs { std.sys.Fs } fails { Error } {
+    if !identity(trusted_hash) { fail issue("export.hash", "package", 0) }
+    let info = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => fail issue("export.io", "package", 0) }
+    if !(info.kind is .Dir) { fail issue("export.closure", "package", 0) }
+    let bytes = read(path, "manifest.json")?
+    if digest(bytes) != trusted_hash { fail issue("export.hash", "manifest.json", 0) }
+    let manifest = decode<Manifest>(bytes, "manifest.json")?
+    let rev = manifest.revision
+    let expected = names()
+    let actual = std.sys.Fs.list_lossless(path) catch { std.sys.IoError { .. } => fail issue("export.io", "package", rev) }
+    if !actual.invalid.is_empty() || actual.entries.len() != expected.len() + 1 || manifest.entries.len() != expected.len() {
+        fail issue("export.closure", "package", rev)
+    }
+    for file in actual.entries {
+        if !(file.kind is .File) || (file.name != "manifest.json" && !expected.contains(file.name)) {
+            fail issue("export.closure", file.name, rev)
+        }
+    }
+    for i in 0..expected.len() {
+        let leaf = expected[i]
+        let data = read(path, leaf)?
+        if manifest.entries[i] != entry(leaf, data) { fail issue("export.hash", leaf, rev) }
+        let stat = std.sys.Fs.stat("$path/$leaf") catch { std.sys.IoError { .. } => fail issue("export.io", leaf, rev) }
+        if (stat.mode & 64 != 0) != (leaf == "game") { fail issue("export.closure", leaf, rev) }
+    }
+    let build = manifest.build
+    if manifest.format != "ichor.mac.local.1" || manifest.engine_revision != digest(ichor.gamecode.BRIDGE) ||
+        manifest.entries[0].hash != build.build_digest || build.content_generation != manifest.content_generation ||
+        build.target != ichor.content.TARGET || (build.profile != "release" && build.profile != "development") ||
+        !(build.toolchain == "blood 0.0.19" || build.toolchain.starts_with("blood 0.0.19 (")) ||
+        (build.profile == "release" && !build.symbol_digest.is_empty()) || build.project_id.is_empty() || !build.descriptor.compatible() ||
+        !identity(build.source_digest) || !identity(build.toolchain_digest) ||
+        digest(std.json.encode(build.descriptor)) != build.catalog_digest {
+        fail issue("export.build", "manifest.json", rev)
+    }
+    let bundle = decode<ichor.content.Bundle>(read(path, "content.json")?, "content.json")?
+    ichor.content.cold_load(bundle, build.target) catch {
+        ichor.content.Error { code, asset_id, .. } => fail issue(code, asset_id, rev)
+    }
+    if bundle.content_generation != manifest.content_generation || bundle.project_snapshot != manifest.project_snapshot ||
+        bundle.stale || manifest.roots != bundle.roots || index(bundle.products)? != manifest.products ||
+        read(path, "NOTICE.txt")? != std.bytes.of_str(notices(bundle)) {
+        fail issue("export.closure", "content.json", rev)
+    }
+    let scenes = decode<Vec<ichor.scene.Scene>>(read(path, "scenes.json")?, "scenes.json")?
+    check_roots(manifest, bundle, scenes)?
+    manifest
+}
+
+priv fn assemble(
+    path: str, program: [u8], build: ichor.gamecode.Build, scene: ichor.scene.State,
+    input: ichor.content.Bundle,
+) -> Manifest needs { std.sys.Fs } fails { Error } {
+    let bundle = input.clone()
+    // Completion freshness belongs to the job. It never alters pinned bytes.
+    bundle.stale = false
+    let content = std.json.encode(bundle)
+    let scenes = std.json.encode(scene.scenes)
+    let notice = notices(bundle)
+    let manifest = Manifest {
+        engine_revision: digest(ichor.gamecode.BRIDGE), revision: scene.revision,
+        project_snapshot: bundle.project_snapshot.clone(), content_generation: bundle.content_generation.clone(),
+        build: build.clone(), roots: bundle.roots.clone(), products: index(bundle.products)?,
+        entries: [
+            entry("game", program), entry("content.json", content),
+            entry("scenes.json", scenes), entry("NOTICE.txt", notice),
+        ],
+    }
+    check_roots(manifest, bundle, scene.scenes)?
+    write(path, "game", program)?
+    write(path, "content.json", content)?
+    write(path, "scenes.json", scenes)?
+    write(path, "NOTICE.txt", notice)?
+    let text = std.json.encode(manifest)
+    write(path, "manifest.json", text)?
+    verify(path, digest(text))?
+}
+
+priv fn notices(bundle: ichor.content.Bundle) -> str {
+    let text = "Blood 0.0.19\n"
+    text.push(BLOOD_LICENSE)
+    for notice in bundle.notices { text.push("\n$notice\n") }
+    text
+}
+
+priv const BLOOD_LICENSE: str = "MIT License\n\nCopyright (c) 2026 Anomaly\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n"
