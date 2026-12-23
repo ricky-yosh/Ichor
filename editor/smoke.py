@@ -117,7 +117,9 @@ def smoke(server, cli, screenshot, scenario, template):
             if f"Ichor {marker} offscreen and IPC passed" not in result.stdout:
                 raise RuntimeError("Missing native-host evidence")
             if scenario == "project":
-                status = subprocess.run([cli, "status", directory, "--json"], check=True,
+                # The owner just ended the service using the editor. Verify
+                # the package and saved run through a fresh trusted session.
+                status = subprocess.run([cli, "open", directory, "--headless", "--trust-code", "--json"], check=True,
                                         stdout=subprocess.PIPE, timeout=20, env=isolated)
                 session = Path(json.loads(status.stdout)["endpoint"]).parent
             scene = call("owner" if scenario in {"music", "project"} else "b", "session.snapshot", scope)

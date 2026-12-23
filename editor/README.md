@@ -202,8 +202,15 @@ running. The welcome prompt copies text only.
   folder** outside the export. Choose **Review installation**, then
   **Verify and install**. Starting a game requires a separate review.
   See the [Player guide](../player/README.md) for details.
-- **End session** appears only with the service owner’s grant and requires
-  confirmation. Ordinary window closing leaves the service running.
+- Closing the editor leaves the project service running. For unfinished
+  work, review what the editor would discard and what stays on the
+  service. **Keep editing** returns to your work.
+- The service owner can choose **End session**. Finish any review,
+  wait for pending submissions and resolve unknown outcomes first. Check
+  the summary of locally visible drafts, trials, runs and jobs. Other
+  clients may have additional work. **End session for everyone** stops
+  the service and disconnects them. It never commits a draft. A change
+  to the session or reviewed work requires a fresh confirmation.
 - Select a visible scene object for **Point & Tell**. Confirm the instance
   and recipient. Reselect after a revision, camera or surface change.
   For a recorded moment open a successful `game.run` result. Use **Review
@@ -317,7 +324,8 @@ With `--project`, choose one template. The default is `starter`.
 `--template 2d`, `3d`, `roguelike` and `shooter` also check the in-game HUD,
 a named checkpoint, a new tick and a rewind with a fresh observation.
 The editor saves the rewind, closes the run and verifies its first tick.
-The CLI then checks the same recording, state and event digests.
+After the editor ends the service, the CLI reopens the trusted project
+and checks the same recording, state and event digests.
 
 The `--project` case creates a temporary trusted starter directory. It
 builds and activates a release, publishes a package, checks the manifest
