@@ -39,4 +39,26 @@ headers with symlinks resolved. Native windows, physical displays, macOS
 dialogs, debugger launch and power loss remain unqualified. All eight
 [Blood probes](blood-runs.md) passed locally. Artifact retention is unverified.
 
+### Edit pilot at 44ec930
+
+`sh verification/qualify.sh` passed seven native tests and both fresh
+replays with Blood 0.0.19 (`5e13f0cd`) and the pinned `pkg/verify`.
+The [bounded model](../verification/README.md) explored 1,781 states and
+23,148 edges at depth six. Seed 41 accepted 256 histories. Two clients
+checked 13 fixed actions plus 61 generated actions at seeds 8, 15, 22 and 30.
+Dropped evidence was detected as incomplete.
+
+The deliberate partial commit failed `author.batch.apply` at
+`root.values_or_versions` with seed 0. Both histories passed on the clean
+server. Reduction took 87 attempts of 128. The original and minimized
+replays reproduced the same failure on the modified server.
+
+| History | Replay token |
+| --- | --- |
+| WrongType, InvalidPair, PlanPair, UnknownField, Apply | `bt1_18_ichor.scene.cli.v1_0_5_2_1_0_0_4_0_1_0_5_0_1_1_3_1_0_0_6_0_0_0` |
+| PlanPair, Apply | `bt1_18_ichor.scene.cli.v1_0_2_5_0_1_1_6_0_0_0` |
+
+Use the generated `original.sh` and `minimized.sh` with witness
+`3cc6cd130a24637d391e5d1865cfbc5fc598d7881b34acab6419f2a3a11bab1c`.
+
 Next, repeat these checks on the intended hosts and retain the [evidence](evidence.md).
