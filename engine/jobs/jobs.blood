@@ -42,6 +42,7 @@ priv struct Job {
     // The grant names a logical writer (principal + client/key epoch).
     // Resume with the same ID, rotate by issuing a distinct grant identity.
     writer: str,
+    profile: Option<str> = .None,
     job_id: str,
     request: Request,
     manifest_hash: str,
@@ -101,11 +102,41 @@ priv fn authorized(access: ichor.rpc.Access) -> bool {
     !access.writer.is_empty() && access.build && !access.delegated && !access.restricted
 }
 
+priv fn private_draft(operation: str) -> bool {
+    operation.starts_with("audio.draft.")
+}
+
+// Missing profile marks a pre-profile record. The original project server
+// used owner/personal for builds, and standalone callers used no profile.
+// Neither convention can establish ownership of an old private draft.
+priv fn owner_profile(job: Job) -> Option<str> {
+    if job.profile.is_some() { return job.profile.clone() }
+    if private_draft(job.request.operation) { return .None }
+    .Some(if job.writer == "owner" { "personal" } else { "" })
+}
+
+priv fn visible(job: Job, project: str, writer: str, profile: str, edit: bool) -> bool {
+    job.request.project_id == project && job.writer == writer && owner_profile(job) == .Some(profile.clone()) &&
+        (edit || !private_draft(job.request.operation))
+}
+
+priv fn owned(job: Job, state: State, access: ichor.rpc.Access) -> bool {
+    visible(job, state.project_id, access.writer, access.profile, access.edit)
+}
+
+// An inaccessible draft still owns its keys. Losing edit permission must
+// not make them reusable, and legacy private receipts have no safe reader.
+priv fn reserved(job: Job, state: State, access: ichor.rpc.Access, key: str) -> bool {
+    if !private_draft(job.request.operation) || job.writer != access.writer ||
+        job.request.project_id != state.project_id { return false }
+    if job.profile is .Some(profile) && (access.edit || profile != access.profile) { return false }
+    job.request.idempotency_key == key || job.cancel_keys.contains(key) || expiration(job, key).is_some()
+}
+
 priv fn index(state: State, access: ichor.rpc.Access, job_id: str) -> Option<u64> {
     if !authorized(access) { return .None }
     for i in 0..state.jobs.len() {
-        if state.jobs[i].writer == access.writer && state.jobs[i].request.project_id == state.project_id &&
-            state.jobs[i].job_id == job_id { return .Some(i) }
+        if state.jobs[i].job_id == job_id && owned(state.jobs[i], state, access) { return .Some(i) }
     }
     .None
 }
@@ -149,12 +180,13 @@ priv fn tick_count(request: Request) -> Option<u64> {
 // without decoding potentially large bundles just to draw a progress label.
 priv fn planned(state: State, job: Job) -> Option<u64> {
     if job.request.operation != "job.replay" { return tick_count(job.request) }
+    let profile = owner_profile(job)?
     let id = job.request.input.get_view("job_id")?.as_str()?
     let i = state.jobs.len()
     while i > 0 {
         i -= 1
         let source = state.jobs[i]
-        if source.job_id != id || source.writer != job.writer || source.request.project_id != state.project_id { continue }
+        if source.job_id != id || !visible(source, state.project_id, job.writer, profile, false) { continue }
         if source.request.operation != "job.replay" { return tick_count(source.request) }
         id = source.request.input.get_view("job_id")?.as_str()?
     }
@@ -199,7 +231,7 @@ pub fn inspect(state: State, access: ichor.rpc.Access, job_id: str) -> Option<Su
 pub fn by_key(state: State, access: ichor.rpc.Access, key: str) -> Option<str> {
     if !authorized(access) { return .None }
     for job in state.jobs {
-        if job.writer == access.writer && job.request.project_id == state.project_id &&
+        if owned(job, state, access) &&
             job.request.idempotency_key == key && !job.outcome_expired {
             return .Some(job.job_id.clone())
         }
@@ -218,7 +250,8 @@ pub fn submit(mut state: State, access: ichor.rpc.Access, request: Request) -> S
 }
 
 priv fn accept(mut state: State, access: ichor.rpc.Access, request: Request, require_current: bool) -> Submission {
-    if !authorized(access) || request.project_id != state.project_id {
+    if !authorized(access) || request.project_id != state.project_id ||
+        (private_draft(request.operation) && !access.edit) {
         return refused("capability.denied")
     }
     if request.operation.trim().is_empty() || request.version == 0 ||
@@ -233,7 +266,8 @@ priv fn accept(mut state: State, access: ichor.rpc.Access, request: Request, req
     pinned.input = move normalized
     let hash = digest(std.json.encode(pinned))
     for job in state.jobs {
-        if job.writer != access.writer || job.request.project_id != state.project_id { continue }
+        if reserved(job, state, access, request.idempotency_key) { return refused("outcome.unknown") }
+        if !owned(job, state, access) { continue }
         if job.cancel_keys.contains(request.idempotency_key) ||
             expiration(job, request.idempotency_key).is_some() { return refused("idempotency.reused") }
         if job.request.idempotency_key == request.idempotency_key {
@@ -249,7 +283,7 @@ priv fn accept(mut state: State, access: ichor.rpc.Access, request: Request, req
     }
     let job_id = "job-${state.jobs.len() + 1}"
     let job = Job {
-        writer: access.writer.clone(), job_id: job_id.clone(), request: move pinned,
+        writer: access.writer.clone(), profile: .Some(access.profile.clone()), job_id: job_id.clone(), request: move pinned,
         manifest_hash: move hash, status: "queued",
     }
     let reply = summary(state, job)
@@ -286,7 +320,7 @@ pub fn pending(state: State, access: ichor.rpc.Access) -> Vec<str> {
     let result: Vec<str> = []
     if authorized(access) {
         for job in state.jobs {
-            if job.writer == access.writer && job.request.project_id == state.project_id &&
+            if owned(job, state, access) &&
                 job.status == "queued" { result.push(job.job_id.clone()) }
         }
     }
@@ -358,7 +392,7 @@ pub fn publish(
 
 /// Independent retention windows. A tombstone prevents an expired key from
 /// executing again, and evicting a blob cannot change the committed status.
-pub fn expire(mut state: State, job_id: str, receipt: bool) {
+priv fn expire(mut state: State, job_id: str, receipt: bool) {
     for job in mut state.jobs {
         if job.job_id != job_id || job.request.project_id != state.project_id || active(job) { continue }
         if receipt {
@@ -394,7 +428,8 @@ priv fn retire(mut state: State, access: ichor.rpc.Access, p: ExpireParams) -> i
     let .Some(i) = index(state, access, p.job_id) else { return ichor.rpc.reject("capability.denied") }
     let result = Expired { job_id: p.job_id.clone(), kind: p.kind.clone() }
     for job in state.jobs {
-        if job.writer != access.writer || job.request.project_id != state.project_id { continue }
+        if reserved(job, state, access, key) { return ichor.rpc.reject("idempotency.reused") }
+        if !owned(job, state, access) { continue }
         if job.request.idempotency_key == key || job.cancel_keys.contains(key) {
             return ichor.rpc.reject("idempotency.reused")
         }
@@ -411,7 +446,8 @@ priv fn retire(mut state: State, access: ichor.rpc.Access, p: ExpireParams) -> i
 
 priv fn cancel(mut state: State, access: ichor.rpc.Access, i: u64, key: str) -> ichor.rpc.Reply {
     for job in state.jobs {
-        if job.writer != access.writer || job.request.project_id != state.project_id { continue }
+        if reserved(job, state, access, key) { return ichor.rpc.reject("outcome.unknown") }
+        if !owned(job, state, access) { continue }
         if job.request.idempotency_key == key || expiration(job, key).is_some() {
             return ichor.rpc.reject("idempotency.reused")
         }
@@ -479,7 +515,7 @@ priv fn download(
     access: ichor.rpc.Access, params: ArtifactParams,
 ) -> ichor.rpc.Reply {
     for job in state.jobs {
-        if job.writer != access.writer || job.request.project_id != state.project_id { continue }
+        if !owned(job, state, access) { continue }
         if params.artifact_id == "manifest:${job.job_id}" {
             if params.expected_hash != job.manifest_hash { return ichor.rpc.reject("artifact.hash_mismatch") }
             let manifest = std.json.encode(job.request)
