@@ -1,0 +1,152 @@
+namespace ichor.gamecode
+
+/// Game modules run in their own process. The developer supplies advance.
+/// The host owns the fixed tick, frame codec and entry point.
+@derive(std.Json, Eq, Copy)
+@std.Json(deny_unknown_fields)
+pub struct Frame {
+    pub tick: u64,
+    pub x: i64,
+    pub y: i64,
+    pub action: i64,
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Descriptor {
+    pub id: str,
+    pub version: u64,
+    pub api: u64,
+    pub dependency: str,
+    pub schema: str,
+    pub capability: str,
+    pub phase: str,
+    pub roots: Vec<str>,
+}
+
+pub fn Descriptor.template() -> Descriptor {
+    Descriptor {
+        id: "game.advance", version: 1, api: 1, dependency: "ichor.runtime@1",
+        schema: "Frame@1", capability: "frame.write", phase: "fixed.update",
+        roots: ["scene-main"],
+    }
+}
+
+pub fn Descriptor.compatible(d: Descriptor) -> bool {
+    let host = Descriptor.template()
+    if d.id != host.id || d.version == 0 || d.api != host.api ||
+        d.dependency != host.dependency || d.schema != host.schema ||
+        d.capability != host.capability || d.phase != host.phase ||
+        d.roots.is_empty() || d.roots.len() > 256 { return false }
+    let seen: Vec<str> = []
+    for root in d.roots {
+        if root.is_empty() || root.len() > 128 || seen.contains(root) { return false }
+        seen.push(root.clone())
+    }
+    true
+}
+
+@derive(std.Json, Eq)
+pub struct Build {
+    pub project_id: str,
+    pub source_digest: str,
+    pub toolchain: str,
+    pub toolchain_digest: str,
+    pub target: str,
+    pub profile: str,
+    pub build_digest: str,
+    pub content_generation: str,
+    pub catalog_digest: str,
+    pub descriptor: Descriptor,
+    pub symbol_digest: str,
+}
+
+pub fn hash(bytes: [u8]) -> str {
+    std.enc.hex_32(std.crypto.sha256(bytes))
+}
+
+pub fn digest_ok(digest: str) -> bool {
+    digest.len() == 64 && std.enc.is_lower_hex(digest)
+}
+
+pub fn executable(root: str, build: Build) -> str {
+    if !digest_ok(build.build_digest) { return "" }
+    "$root/.ichor-game/builds/${build.build_digest}/game"
+}
+
+pub fn symbols(binary: str) -> str {
+    if std.os.target() is .MacOs { "$binary.dSYM/Contents/Resources/DWARF/game" } else { binary.clone() }
+}
+
+pub fn file_hash(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 268435456)?
+    hash(bytes.view_of())
+}
+
+pub fn intact(root: str, build: Build) -> bool needs { std.sys.Fs } {
+    build.descriptor.compatible() && hash(std.json.encode(build.descriptor)) == build.catalog_digest &&
+        digest_ok(build.build_digest) && (file_hash(executable(root, build)) ?? "") == build.build_digest
+}
+
+pub fn run(root: str, build: Build, frame: Frame) -> Option<Frame> needs { std.sys.Fs, std.sys.Process } {
+    if frame.tick == std.u64.MAX || !intact(root, build) { return .None }
+    let cmd = std.sys.command(executable(root, build))
+    std.sys.arg(mut cmd, std.json.encode(frame))
+    std.sys.timeout(mut cmd, 5_000_000_000)
+    let .Ok(out) = try std.sys.run_bytes(cmd, 8192) else { return .None }
+    if out.status != .Code(0) || out.timed_out || out.truncated { return .None }
+    let .Ok(text) = try std.text.from_utf8(out.stdout) else { return .None }
+    let .Ok(next) = try std.json.decode<Frame>(text) else { return .None }
+    if next.tick != frame.tick + 1 { return .None }
+    .Some(next)
+}
+
+pub const TEMPLATE: str = """
+namespace game
+
+pub fn advance(mut frame: Frame) {
+    frame.x += frame.action
+}
+
+pub fn register() -> System {
+    System { fixed_update: advance }
+}
+"""
+
+pub const BRIDGE: str = """
+namespace game
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Frame {
+    pub tick: u64,
+    pub x: i64,
+    pub y: i64,
+    pub action: i64,
+}
+
+pub struct System {
+    pub fixed_update: fn(mut Frame) -> (),
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() > 1 { return 2 }
+        let frame = Frame { tick: 0, x: 0, y: 0, action: 1 }
+        if args.len() == 1 {
+            let .Ok(input) = try std.json.decode<Frame>(args[0]) else { return 2 }
+            frame = input
+        }
+        if frame.tick == std.u64.MAX { return 2 }
+        let next = frame.tick + 1
+        let system = register()
+        let update = system.fixed_update
+        update(mut frame)
+        frame.tick = next
+        let result = std.json.encode(frame)
+        if (try std.sys.Stdio.write_out(result)).is_err() { return 1 }
+        0
+    }
+}
+"""

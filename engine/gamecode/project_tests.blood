@@ -1,0 +1,169 @@
+namespace ichor.gamecode
+
+priv const CREATE: str = r#"{"project_id":"p-demo","idempotency_key":"create"}"#
+priv const STATUS: str = r#"{"project_id":"p-demo"}"#
+
+priv fn invoke(mut state: State, method: str, text: str) -> ichor.rpc.Reply
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let params = std.json.Value.parse(text) ?? .Null
+    let reply = handle(mut state, ichor.rpc.Access { writer: "dev", build: true }, method, params)
+    if !reply.code.is_empty() { std.sys.Stdio.eprintln("$method ${std.json.encode(reply)}") }
+    reply
+}
+
+priv fn build_request(project: Project, profile: str, key: str) -> str {
+    """
+    {"project_id":"p-demo","idempotency_key":"$key","profile":"$profile",
+     "expected_revision":${project.project_revision},"source_digest":"${project.source_digest}",
+     "content_generation":"cg-1"}
+    """
+}
+
+priv fn restart_request(project: Project, build: Build, key: str) -> str {
+    """
+    {"project_id":"p-demo","idempotency_key":"$key","build_digest":"${build.build_digest}",
+     "expected_revision":${project.project_revision},"content_generation":"cg-1"}
+    """
+}
+
+priv fn reconcile_request(inspect: Inspection, key: str) -> str {
+    """
+    {"project_id":"p-demo","idempotency_key":"$key","disk_digest":"${inspect.disk_digest}",
+     "expected_revision":${inspect.project_revision}}
+    """
+}
+
+test "source adoption requires a trusted host, exact disk hash and revision" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-source")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        let state = State.new()
+        assert invoke(mut state, "project.create", CREATE).code == "source.untrusted"
+        state = State.trusted(root)
+        let params = std.json.Value.parse(CREATE)?
+        assert handle(mut state, ichor.rpc.Access { writer: "user" }, "project.create", params).code == "permission.denied"
+        assert handle(mut state, ichor.rpc.Access { writer: "user", build: true, restricted: true }, "project.create", params).code == "permission.denied"
+        assert handle(mut state, ichor.rpc.Access { writer: "user", build: true, delegated: true }, "project.create", params).code == "permission.denied"
+        assert invoke(mut state, "project.create", r#"{"project_id":"p-demo","idempotency_key":"create","source":"injected"}"#).code == "validation.failed"
+        let create_reply = invoke(mut state, "project.create", CREATE)
+        assert create_reply.code == ""
+        let inspect = std.json.decode<Inspection>(invoke(mut state, "source.inspect", STATUS).data.encode())?
+        assert inspect.project_revision == 1 && inspect.source_digest == inspect.disk_digest
+        let stale = reconcile_request(inspect, "stale")
+        std.sys.write_text("$root/src/helper.blood", "namespace game\npub fn increment() -> i64 { 3 }\n")?
+        assert invoke(mut state, "source.reconcile", stale).code == "source.conflict"
+        let after = std.json.decode<Inspection>(invoke(mut state, "source.inspect", STATUS).data.encode())?
+        assert after.disk_digest != after.source_digest
+        let adopt = reconcile_request(after, "adopt")
+        let receipt = invoke(mut state, "source.reconcile", adopt)
+        assert receipt.code == ""
+        let adopted = std.json.decode<Project>(receipt.data.encode())?
+        assert adopted.project_revision == 2 && adopted.source_digest == after.disk_digest
+        let other = State.trusted(root)
+        assert invoke(mut other, "source.reconcile", adopt) == receipt
+        assert invoke(mut other, "project.create", CREATE) == create_reply
+        assert invoke(mut other, "source.reconcile", stale).code == "conflict.stale_revision"
+        assert invoke(mut other, "source.reconcile", reconcile_request(inspect, "adopt")).code == "idempotency.conflict"
+        assert invoke(mut other, "code.status", STATUS) == receipt
+        assert active(root).is_none()
+    }
+}
+
+test "pinned Blood build, restart, diagnostics and last good executable" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-code")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        let state = State.trusted(root)
+        let project = std.json.decode<Project>(invoke(mut state, "project.create", CREATE).data.encode())?
+        let build_text = build_request(project, "development", "build")
+        let candidate = invoke(mut state, "code.build", build_text)
+        assert candidate.code == ""
+        assert active(root).is_none()
+        let build = std.json.decode<Build>(candidate.data.encode())?
+        assert build.descriptor.compatible() && build.source_digest == project.source_digest
+        assert build.toolchain.starts_with("blood 0.0.19") && digest_ok(build.toolchain_digest)
+        let restart = restart_request(project, build, "activate")
+        state.content_generation = "cg-2"
+        assert invoke(mut state, "code.restart", restart).code == "build.stale"
+        assert active(root).is_none()
+        state.content_generation = "cg-1"
+        assert invoke(mut state, "code.restart", restart) == candidate
+        let other = State.trusted(root)
+        assert invoke(mut other, "code.restart", restart) == candidate
+        assert invoke(mut other, "code.build", build_text) == candidate
+        assert active(root) == .Some(build.clone())
+        assert current(root, build)
+        if std.os.target() is .MacOs {
+            let binary = executable(root, build)
+            let debug_file = symbols(binary)
+            assert digest_ok(build.symbol_digest) && file_hash(debug_file)? == build.symbol_digest
+            let binding = command("/usr/bin/lldb", root, [
+                "--no-lldbinit", "--batch", "--no-use-colors",
+                "-o", "breakpoint set --file game.blood --line 4", binary,
+            ], 30_000_000_000)?
+            assert binding.status == .Code(0) && !binding.timed_out && !binding.truncated
+            let log = std.text.from_utf8(binding.stdout)?
+            assert log.contains("game.advance") && log.contains("game.blood:4:")
+        }
+        let frame = Frame { tick: 6, x: 3, y: 4, action: -2 }
+        let request = """
+        {"project_id":"p-demo","build_digest":"${build.build_digest}","frame":${std.json.encode(frame)}}
+        """
+        let result = std.json.decode<Frame>(invoke(mut other, "code.run", request).data.encode())?
+        assert result.tick == 7 && result.x == 1 && result.y == 4
+        std.sys.write_text("$root/src/game.blood", TEMPLATE.replace("frame.action", "missing_action"))?
+        assert !current(root, build)
+        let disk = std.json.decode<Inspection>(invoke(mut state, "source.inspect", STATUS).data.encode())?
+        let changed = invoke(mut state, "source.reconcile", reconcile_request(disk, "broken"))
+        let broken = std.json.decode<Project>(changed.data.encode())?
+        let rejected = invoke(mut state, "code.build", build_request(broken, "development", "broken-build"))
+        assert rejected.code == "build.failed"
+        assert invoke(mut other, "code.build", build_request(broken, "development", "broken-build")) == rejected
+        let failure = std.json.decode<Failure>(rejected.data.encode())?
+        assert failure.source_digest == broken.source_digest
+        assert failure.diagnostics.len() >= 1 && failure.diagnostics.len() <= 16
+        let diag = failure.diagnostics[0]
+        assert diag.location.uri == "src/game.blood" && diag.location.line > 0 && diag.location.column > 0
+        assert active(root) == .Some(build.clone())
+        assert run(root, build, frame) == .Some(result)
+        let bad = Descriptor.template()
+        bad.dependency = "missing"
+        std.sys.write_text("$root/module.json", std.json.encode(bad))?
+        let disk2 = std.json.decode<Inspection>(invoke(mut state, "source.inspect", STATUS).data.encode())?
+        let changed2 = invoke(mut state, "source.reconcile", reconcile_request(disk2, "invalid-module"))
+        let invalid = std.json.decode<Project>(changed2.data.encode())?
+        assert invoke(mut state, "code.build", build_request(invalid, "release", "invalid-build")).code == "build.incompatible"
+        assert active(root) == .Some(build.clone())
+        assert invoke(mut state, "code.reload", STATUS).code == "method.unknown"
+
+        let next_module = Descriptor.template()
+        next_module.version = 2
+        std.sys.write_text("$root/module.json", std.json.encode(next_module))?
+        std.sys.write_text("$root/src/game.blood", TEMPLATE.replace("frame.action", "frame.action * 2"))?
+        let disk3 = std.json.decode<Inspection>(invoke(mut state, "source.inspect", STATUS).data.encode())?
+        let changed3 = invoke(mut state, "source.reconcile", reconcile_request(disk3, "fixed"))
+        let fixed = std.json.decode<Project>(changed3.data.encode())?
+        let release = invoke(mut state, "code.build", build_request(fixed, "release", "publish"))
+        assert release.code == ""
+        let next = std.json.decode<Build>(release.data.encode())?
+        assert next.catalog_digest != build.catalog_digest && next.descriptor.version == 2
+        assert next.profile == "release" && next.symbol_digest.is_empty()
+        assert active(root) == .Some(build.clone())
+        assert invoke(mut state, "code.restart", restart_request(fixed, build, "stale")).code == "build.stale"
+        assert active(root) == .Some(build.clone())
+        assert invoke(mut state, "code.restart", restart_request(fixed, next, "publish-start")) == release
+        assert active(root) == .Some(next.clone())
+        assert current(root, next)
+        assert invoke(mut other, "code.run", request).code == "build.stale"
+        assert invoke(mut other, "code.restart", restart) == candidate
+        assert active(root) == .Some(next.clone())
+        std.sys.Fs.rename("$root/src", "$root/src-away")?
+        let .Some(moved) = run(root, next, frame) else { assert false; return }
+        assert moved.x == -1 && moved.tick == 7
+        std.sys.write_text(executable(root, next), "damaged")?
+        assert active(root).is_none()
+        assert run(root, next, frame).is_none()
+    }
+}
