@@ -16,8 +16,9 @@ build/ichor-editor --endpoint "$session/a.grant" --project p-demo --scene scene-
 
 Start the editor without arguments to choose **Create from template** or
 **Open project**. Enter the absolute path of a folder. Review it before
-starting. Choose **Starter** for a basic movement project, **2D dungeon**
-for a roguelike or **3D arena** for a shooter. The editor invokes its sibling `ichor` launcher with the same
+starting. Choose **Starter** for basic movement, **Empty 2D** or **Empty
+3D** for a player in a new scene, **2D dungeon** for a roguelike or
+**3D arena** for a shooter. The editor invokes its sibling `ichor` launcher with the same
 `new` or `open` operation as the CLI. A new starter allows builds. Opening
 an existing project requests code access only after **Trust this project’s
 code**. Changing the folder clears that choice. A running session with
@@ -97,6 +98,15 @@ running. The welcome prompt copies text only.
   A labelled transform grid is the fallback when no compatible rendered
   image is available. **Refresh run** rereads the owner's snapshot. Close
   the run to release its progress and capacity.
+  **Inspect current recording** shows the ordered inputs for a full run
+  through 1,024 ticks. **Save recording** keeps a named copy for this
+  owner and profile before you close. Open **Saved recordings** to inspect
+  it later. Review replay verification to compare every tick against the
+  matching trusted build and engine. The report shows the first difference
+  in state or events. Request events for a specific tick, then use
+  **Point at verified events** to choose one occurrence for a task or
+  correction. **Discard saved recording** permanently removes the
+  selected ID after review. Identical names can refer to different IDs.
 - **Package project** requires a trusted project and an export grant.
   Read content, supply the scene license and attribution, then review
   staging, building and publishing content. Compare the code on disk,
@@ -208,7 +218,7 @@ The test never starts device playback. Check audible output, Stop and device
 changes manually.
 
 With `--project`, choose one template. The default is `starter`.
-`--template roguelike` or `--template shooter` also checks the in-game HUD,
+`--template 2d`, `3d`, `roguelike` and `shooter` also check the in-game HUD,
 a named checkpoint, a new tick and a rewind with a fresh observation.
 
 The `--project` case creates a temporary trusted starter directory. It

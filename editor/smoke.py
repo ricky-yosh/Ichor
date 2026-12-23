@@ -181,7 +181,7 @@ if __name__ == "__main__":
                        help="Import and assign a texture, publish a cue and compare the verified mix")
     cases.add_argument("--project", dest="scenario", action="store_const", const="project",
                        help="Build the generated starter, package it and drive an isolated scene")
-    parser.add_argument("--template", choices=("starter", "roguelike", "shooter"),
+    parser.add_argument("--template", choices=("starter", "2d", "3d", "roguelike", "shooter"),
                         help="Choose the generated project and verify game HUD and rewind for v2")
     options = parser.parse_args()
     if options.template and options.scenario != "project":
