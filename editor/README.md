@@ -32,6 +32,11 @@ running. The welcome prompt copies text only.
 - Click search or use Command-K or Control-K. Search **Split Lens** for a
   scene and inspector, **Agent Activity** to inspect transactions, or a
   method name to open its discovered schema and JSON parameter form.
+- **Agent brief** previews plain text for an external agent. Choose
+  connection instructions or a first-scene plan. Project, scene and revision
+  start excluded. The session ID has its own opt-in. Review the exact text,
+  then choose **Copy this text**. A changed target invalidates the preview.
+  Copying never connects an agent or grants it access.
 - In **Scene**, each grid cell spans one world unit. Select or drag a
   handle to propose a new position. The inspector also supports **New
   child**, which creates an entity and transform in a single transaction.
@@ -154,7 +159,7 @@ python3 editor/smoke.py build/ichord build/ichor --creator --screenshot build/tr
 python3 editor/smoke.py build/ichord-dev build/ichor --monitor --screenshot build/monitor.png
 python3 editor/smoke.py build/ichord build/ichor --capture --screenshot build/capture.png
 python3 editor/smoke.py build/ichord build/ichor --music --screenshot build/music.png
-python3 editor/smoke.py build/ichord build/ichor --project --screenshot build/project.png
+python3 editor/smoke.py build/ichord build/ichor --project --template roguelike --screenshot build/project.png
 ```
 
 The native tests use the memory frontend for input dispatch. The zoom
@@ -201,6 +206,10 @@ in the inspector, saves a three-note cue and activates its event binding.
 It compares the private render with the verified service WAV byte for byte.
 The test never starts device playback. Check audible output, Stop and device
 changes manually.
+
+With `--project`, choose one template. The default is `starter`.
+`--template roguelike` or `--template shooter` also checks the in-game HUD,
+a named checkpoint, a new tick and a rewind with a fresh observation.
 
 The `--project` case creates a temporary trusted starter directory. It
 builds and activates a release, publishes a package, checks the manifest
