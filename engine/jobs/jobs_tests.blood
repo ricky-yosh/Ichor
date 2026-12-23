@@ -261,3 +261,66 @@ test "same login, separate logical clients and rotated grants cannot share a rec
     assert submit(mut reopened, resumed, sample()).reply == accepted.reply
     assert reopened.jobs.len() == 4
 }
+
+priv fn part(mut state: State, hash: str, offset: u64, length: u64) -> ichor.rpc.Reply {
+    let params = ArtifactParams {
+        artifact_id: "art-job-1", expected_hash: hash.clone(),
+        offset: .Some(offset), length: .Some(length),
+    }
+    call(mut state, owner(), "artifact.get", std.json.encode(params))
+}
+
+test "artifact pages keep whole-object identity, truncate at EOF and reject invalid ranges" {
+    let state = State.new()
+    let id = submit(mut state, owner(), sample()).job_id
+    assert start(mut state, owner(), id).code.is_empty()
+    assert publish(mut state, owner(), id, "text/plain", "abc").code.is_empty()
+    let first = part(mut state, ABC, 0, 2)
+    assert first.data.get("offset")?.as_u64() == .Some(0)
+    assert first.data.get("data_base64")? == .Str("YWI=")
+    assert first.data.get("hash")? == .Str(ABC)
+    assert first.data.get("bytes")?.as_u64() == .Some(3)
+    let last = part(mut state, ABC, 2, 1_048_576)
+    assert last.data.get("offset")?.as_u64() == .Some(2)
+    assert last.data.get("data_base64")? == .Str("Yw==")
+    assert last.data.get("bytes")?.as_u64() == .Some(3)
+    assert part(mut state, ABC, 3, 1).data.get("data_base64")? == .Str("")
+    assert part(mut state, ABC, std.u64.MAX, 1).code == "validation.failed"
+    assert part(mut state, ABC, 0, 0).code == "validation.failed"
+    assert part(mut state, ABC, 0, 1_048_577).code == "validation.failed"
+    assert part(mut state, "wrong", 0, 1).code == "artifact.hash_mismatch"
+    let partial = ArtifactParams { artifact_id: "art-job-1", expected_hash: ABC, offset: .Some(0) }
+    assert call(mut state, owner(), "artifact.get", std.json.encode(partial)).code == "validation.failed"
+    expire(mut state, id, false)
+    assert part(mut state, ABC, 1, 1).code == "artifact.expired"
+}
+
+test "empty artifact permits one zero-offset page with no data" {
+    let state = State.new()
+    let id = submit(mut state, owner(), sample()).job_id
+    assert start(mut state, owner(), id).code.is_empty()
+    assert publish(mut state, owner(), id, "application/octet-stream", "").code.is_empty()
+    let reply = part(mut state, digest(""), 0, 1_048_576)
+    assert reply.data.get("bytes")?.as_u64() == .Some(0)
+    assert reply.data.get("data_base64")? == .Str("")
+}
+
+test "large file crosses transport limit without replacing any bytes" {
+    let state = State.new()
+    let id = submit(mut state, owner(), sample()).job_id
+    assert start(mut state, owner(), id).code.is_empty()
+    let bytes = std.bytes.Bytes.zeroed(16_777_217)
+    let last = bytes.slice_mut(16_777_216, 16_777_217)
+    last[0] = 42
+    let hash = digest(bytes)
+    assert publish(mut state, owner(), id, "application/octet-stream", bytes).code.is_empty()
+    assert retrieve(mut state, owner(), "art-job-1", hash).code == "artifact.unavailable"
+    let first = part(mut state, hash, 0, 1_048_576)
+    assert first.data.get("bytes")?.as_u64() == .Some(16_777_217)
+    assert first.data.get("hash")? == .Str(hash.clone())
+    assert first.data.encode().len() < 16_777_216
+    assert std.enc.base64_decode_vec(field(first.data, "data_base64"), .Standard)?.len() == 1_048_576
+    let tail = part(mut state, hash, 16_777_216, 1_048_576)
+    assert tail.data.get("offset")?.as_u64() == .Some(16_777_216)
+    assert tail.data.get("data_base64")? == .Str("Kg==")
+}
