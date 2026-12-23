@@ -1,0 +1,180 @@
+namespace ichor.point
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Grant {
+    priv project_id: str,
+    priv scene_id: str,
+    priv expected_revision: u64,
+    priv content_generation: str,
+    priv reference: Reference,
+    priv idempotency_key: str,
+    priv writer: str,
+    priv instruction: str,
+    priv trial: bool = false,
+    priv commit: bool = false,
+    priv operations: Option<Vec<str>>,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Correction {
+    priv project_id: str,
+    priv scene_id: str,
+    priv expected_revision: u64,
+    priv content_generation: str,
+    priv reference: Reference,
+    priv idempotency_key: str,
+    priv task_id: str,
+    priv binding_version: u64,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Revoke {
+    priv task_id: str,
+    priv binding_version: u64,
+    priv idempotency_key: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Inspect {
+    priv task_id: str,
+}
+
+@derive(std.Json, Eq)
+priv struct Task {
+    priv task_id: str,
+    priv binding_version: u64,
+    priv project_id: str,
+    priv scene_id: str,
+    priv expected_revision: u64,
+    priv content_generation: str,
+    priv reference: Reference,
+    priv owner: str,
+    priv writer: str,
+    priv instruction: str,
+    priv trial: bool,
+    priv commit: bool,
+    priv operations: Vec<str>,
+    priv expires_at_ns: u64,
+    priv revoked: bool = false,
+}
+
+priv fn selection_of(t: Task) -> Selection {
+    Selection {
+        project_id: t.project_id.clone(), scene_id: t.scene_id.clone(),
+        expected_revision: t.expected_revision, content_generation: t.content_generation.clone(),
+        reference: t.reference.clone(),
+    }
+}
+
+@derive(Eq)
+priv struct Receipt {
+    priv key: str,
+    priv fingerprint: str,
+    priv task: Task,
+}
+
+/// Session-private. Restart refuses old grants. Committed project results
+/// remain recoverable from the scene's durable writer receipts.
+@derive(Eq)
+pub struct State {
+    priv receipts: Vec<Receipt> = [],
+    priv events: Vec<Observation> = [],
+}
+
+pub fn State.new() -> State { State {} }
+
+priv fn latest(state: State, id: str) -> Option<Task> {
+    for i in 0..state.receipts.len() {
+        let task = state.receipts[state.receipts.len() - i - 1].task
+        if task.task_id == id { return .Some(task.clone()) }
+    }
+    .None
+}
+
+priv fn status_of(task: Task, now: u64) -> str {
+    if task.revoked { return "task.revoked" }
+    if now >= task.expires_at_ns { return "task.expired" }
+    ""
+}
+
+priv fn signature<T: std.Json>(method: str, request: T) -> str {
+    std.enc.hex_32(std.crypto.sha256("${method}:${std.json.encode(request)}"))
+}
+
+priv fn retry(state: State, owner: str, key: str, fingerprint: str) -> Option<ichor.rpc.Reply> {
+    if key.trim().is_empty() { return .Some(ichor.rpc.reject("validation.failed")) }
+    for receipt in state.receipts {
+        if receipt.task.owner == owner && receipt.key == key {
+            if receipt.fingerprint != fingerprint { return .Some(ichor.rpc.reject("idempotency.reused")) }
+            return .Some(ichor.rpc.success(receipt.task))
+        }
+    }
+    .None
+}
+
+priv fn save(mut state: State, key: str, fingerprint: str, task: Task) -> ichor.rpc.Reply {
+    state.receipts.push(Receipt { key: key.clone(), fingerprint: fingerprint.clone(), task: task.clone() })
+    ichor.rpc.success(task)
+}
+
+priv const LIFETIME_NS: u64 = 3_600_000_000_000
+
+priv fn grant(mut state: State, scene: ichor.scene.State, owner: str, request: Grant, now: u64) -> ichor.rpc.Reply needs { std.sys.Random } {
+    let binding = signature("point.grant", request)
+    if retry(state, owner, request.idempotency_key, binding) is .Some(previous) { return previous }
+    if request.instruction.trim().is_empty() || request.instruction.len() > 4096 ||
+        request.writer.trim().is_empty() || request.writer == owner {
+        return ichor.rpc.reject("validation.failed")
+    }
+    let allowed: Vec<str> = ["entity.rename", "entity.create", "component.set"]
+    let operations = request.operations ?? allowed.clone()
+    if operations.is_empty() { return ichor.rpc.reject("validation.failed") }
+    for op in operations {
+        if !allowed.contains(op) { return ichor.rpc.reject("validation.failed") }
+    }
+    if request.reference.occurrence.is_some() && (request.trial || request.commit) {
+        return ichor.rpc.reject("capability.denied")
+    }
+    let .Ok(id) = try std.Uuid.v4() else {
+        return ichor.rpc.reject("task.unavailable")
+    }
+    if latest(state, id.text()).is_some() { return ichor.rpc.reject("task.unavailable") }
+    let task = Task {
+        task_id: id.text(), binding_version: 1, owner: owner.clone(), writer: request.writer.clone(),
+        project_id: request.project_id.clone(), scene_id: request.scene_id.clone(),
+        expected_revision: request.expected_revision, content_generation: request.content_generation.clone(),
+        reference: request.reference.clone(), instruction: request.instruction.clone(), operations: operations.clone(),
+        trial: request.trial, commit: request.commit, expires_at_ns: now.saturating_add(LIFETIME_NS),
+    }
+    let code = resolve(state, scene, owner, selection_of(task))
+    if !code.is_empty() { return ichor.rpc.reject(code) }
+    save(mut state, request.idempotency_key, binding, task)
+}
+
+priv fn change(mut state: State, scene: ichor.scene.State, owner: str, request: Revoke,
+    replacement: Option<Correction>, binding: str, now: u64) -> ichor.rpc.Reply {
+    if retry(state, owner, request.idempotency_key, binding) is .Some(previous) { return previous }
+    let .Some(task) = latest(state, request.task_id) else { return ichor.rpc.reject("capability.denied") }
+    if task.owner != owner { return ichor.rpc.reject("capability.denied") }
+    let status = status_of(task, now)
+    if !status.is_empty() { return ichor.rpc.reject(status) }
+    if task.binding_version != request.binding_version { return ichor.rpc.reject("conflict.stale_binding") }
+    if replacement is .Some(update) {
+        if update.project_id != task.project_id || update.scene_id != task.scene_id {
+            return ichor.rpc.reject("reference.missing")
+        }
+        task.reference = update.reference.clone()
+        task.expected_revision = update.expected_revision
+        task.content_generation = update.content_generation.clone()
+        let code = resolve(state, scene, owner, selection_of(task))
+        if !code.is_empty() { return ichor.rpc.reject(code) }
+    } else {
+        task.revoked = true
+    }
+    task.binding_version += 1
+    save(mut state, request.idempotency_key, binding, task)
+}
