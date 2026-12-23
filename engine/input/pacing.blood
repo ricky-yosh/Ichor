@@ -1,0 +1,80 @@
+namespace ichor.input
+
+priv const CATCH_UP: u64 = 4
+priv const SUSPEND_NS: u64 = 5_000_000_000
+
+/// Window-local deadlines only. The installed game worker owns committed ticks.
+pub struct Pacer {
+    priv clock: ichor.schedule.Clock
+    priv idle: Option<i64>
+    priv sampled: Option<u64> = .None
+    pub dropped: u64 = 0
+}
+
+pub fn Pacer.disabled() -> Pacer {
+    Pacer { clock: ichor.schedule.Clock.new(0), idle: .None }
+}
+
+pub fn Pacer.new(spec: ichor.gamecode.GameSpec) -> Pacer {
+    let clock = ichor.schedule.Clock.new(0)
+    clock.fixed_hz = spec.fixed_hz
+    Pacer { clock, idle: ichor.gamecode.action_code(spec, "idle") }
+}
+
+pub fn Pacer.fixed_hz(p: Pacer) -> u64 { p.clock.fixed_hz }
+pub fn Pacer.running(p: Pacer) -> bool { !p.clock.paused }
+
+pub fn Pacer.available(p: Pacer) -> bool {
+    p.idle.is_some() && p.fixed_hz() > 0 && p.fixed_hz() <= 1_000_000_000
+}
+
+/// The next sample starts a fresh interval, including after a pause.
+pub fn Pacer.start(mut p: Pacer) -> bool {
+    if !p.available() { return false }
+    if p.running() { return true }
+    let hz = p.fixed_hz()
+    p.clock = ichor.schedule.Clock.new(0)
+    p.clock.fixed_hz = hz
+    p.clock.resume()
+    p.sampled = .None
+    true
+}
+
+pub fn Pacer.stop(mut p: Pacer) { p.clock.pause() }
+
+/// Focus loss, close or a change of controls invalidates queued timed
+/// presses. Preserve any ordinary manual turns when the clock is stopped.
+pub fn Pacer.cancel(mut p: Pacer, mut queued: Vec<i64>) {
+    if !p.running() { return }
+    p.stop()
+    queued.clear()
+}
+
+/// Sample even while the worker is busy to detect discontinuities. Only
+/// assign turns to a ready worker. Excess wall time drops, never queued
+/// presses. Each press is discrete and cannot latch a held action.
+pub fn Pacer.advance(mut p: Pacer, now_ns: u64, ready: bool, mut queued: Vec<i64>) -> Vec<i64> {
+    if !p.running() { return [] }
+    if p.sampled is .Some(last) {
+        if now_ns < last || now_ns - last >= SUSPEND_NS {
+            p.cancel(mut queued)
+            return []
+        }
+    } else {
+        p.clock.wall_ns = now_ns
+    }
+    p.sampled = .Some(now_ns)
+    if !ready { return [] }
+    let .Ok(frame) = try p.clock.advance_frame(now_ns, CATCH_UP, .Drop) else {
+        p.cancel(mut queued)
+        return []
+    }
+    p.dropped = p.dropped.saturating_add(frame.dropped)
+    let idle = p.idle ?? return []
+    if frame.ticks == 0 { return [] }
+    let used = std.num.min(queued.len(), frame.ticks)
+    let batch = queued.slice(0, used)
+    queued.drop_front(used)
+    for _ in used..frame.ticks { batch.push(idle) }
+    batch
+}
