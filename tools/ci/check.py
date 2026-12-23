@@ -221,6 +221,28 @@ def offscreen(out):
         command(out / f"player-{template}.log", sys.executable, "tests/player/smoke.py", template)
 
 
+def platform_delivery(out, build, mac):
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        if not mac:
+            command(out / "platform.log", sys.executable, "tests/platform/package.py", build, root / "delivery")
+            return
+        # The Mac collector runs the same package fixture plus small CPU-only
+        # samples. Keep device details, game exports and the bench tool private.
+        for name in HEADLESS:
+            shutil.copy(build / name, root / name)
+        command(out / "bench-build.log", "blood", "build", "--release", "ichorbench.main",
+                "-o", root / "ichor-bench")
+        data = root / "observations"
+        command(out / "platform.log", sys.executable, "tools/platform/collect.py",
+                "--build", root, "--out", data)
+        command(out / "platform-checks.log", sys.executable, "tests/platform/test_check.py", data)
+        summary = json.loads((data / "summary.json").read_text())
+        require(not summary["publication_allowed"] and summary["qualification"] == "incomplete"
+                and not summary["errors"], "unexpected software observation scope or errors")
+        print("Mac software observations rechecked. Hardware and shipping qualification remain incomplete.", flush=True)
+
+
 def integrations(out, editor):
     build = ROOT / "build"
     os.environ["ICHOR_BIN_DIR"] = str(build)
@@ -240,8 +262,7 @@ def integrations(out, editor):
     command(out / "preview-game.log", sys.executable, "tests/preview/game.py")
     command(out / "accounting.log", sys.executable, "tests/agent-bench/accounting.py")
     command(out / "agent-smoke.log", sys.executable, "tests/agent-bench/smoke.py")
-    with tempfile.TemporaryDirectory() as temp:
-        command(out / "platform.log", sys.executable, "tests/platform/package.py", build, Path(temp) / "delivery")
+    platform_delivery(out, build, editor)
     command(out / "restart.log", sys.executable, "storage/tests/restart.py")
     if editor:
         offscreen(out)

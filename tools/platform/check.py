@@ -192,9 +192,12 @@ def delivery(out, env, results, metrics):
     except AssertionError:
         results["release-closure"] = "fail"
         raise
-    builds = [item for item in log if item.get("method") == "code.build" and item["result"]]
-    if len(builds) != 3 or len({entry["params"]["idempotency_key"] for entry in builds}) != 3:
-        raise ValueError("three fresh compiler invocations required")
+    # The inherited saved-query test also builds two vault releases. Only the
+    # update/rollback case stages these three packages for byte comparison.
+    builds = [item for item in log if item.get("method") == "code.build" and item["result"]
+              and item["params"]["idempotency_key"] not in ("build-vault-build", "build-vault-upgrade")]
+    if [entry["params"]["idempotency_key"] for entry in builds] != ["build-a", "build-repeat", "build-b"]:
+        raise ValueError("three fresh compiler invocations required for a, repeat and b")
     for (case, (manifest, hashes)), build in zip(snapshots.items(), builds):
         if (build["result"] != manifest["build"] or env["compiler"] != manifest["build"]["toolchain"]
                 or "sha256:" + manifest["build"]["toolchain_digest"] != env["compiler_digest"]):

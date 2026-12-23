@@ -80,9 +80,28 @@ class Checker(unittest.TestCase):
         for key in ("unwind", "server-stop", "no-publication", "missing-toolchain", "unsupported-module"):
             self.assertEqual(report["assertions"][key], "fail")
 
+    def test_staged_builds_and_vertical_tick_are_independently_checked(self):
+        path = self.out / "packages/delivery.jsonl"
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        tick = next(row for row in records if row["event"] == "tick" and row["before"]["action"] == 3)
+        tick["after"]["y"] = 0
+        path.write_text("".join(json.dumps(row) + "\n" for row in records))
+        self.assertEqual(check.make_report(self.out)["assertions"]["headless-installed-ticks"], "fail")
+        tick["after"]["y"] = 1
+        repeat = next(row for row in records if row.get("method") == "code.build"
+                      and row["params"]["idempotency_key"] == "build-repeat")
+        repeat["params"]["idempotency_key"] = "build-a"
+        path.write_text("".join(json.dumps(row) + "\n" for row in records))
+        self.assertIn("three fresh compiler invocations", check.make_report(self.out)["errors"]["delivery"])
+
     def test_missing_build_revision(self):
         self.edit("game-2d-room-v1-native.json", lambda rows: rows[2]["manifest"].update(build_revision=""))
         self.assertEqual(check.make_report(self.out)["outcomes"]["PERF-01"], "incomplete")
+
+    def test_obsolete_physics_adapter_is_incompatible(self):
+        self.edit("game-3d-arena-v1-native.json",
+                  lambda rows: rows[2]["manifest"].update(backend_revision="ichor.reference/1/blood-0.0.19"))
+        self.assertIn("drift", check.make_report(self.out)["errors"]["performance"])
 
     def test_changed_seed_is_incompatible(self):
         self.edit("game-2d-room-v1-native.json", lambda rows: rows[2]["manifest"].update(seed=42))
