@@ -1,0 +1,154 @@
+namespace ichoreditor
+
+priv fn prepare_lobby(mut e: Editor, mut cat: ichor.catalog.State, mut state: ichor.scene.State) -> bool {
+    e.scene_action(.Open(1))
+    if !serve(mut e, mut cat, mut state, 1) { return false }
+    e.scene_action(.Id("lobby"))
+    e.scene_action(.Name("Lobby"))
+    e.scene_action(.Create)
+    let .Some(item) = e.client.review else { return false }
+    item.method == "author.scene.create" && text_at(item.params, "scene_id") == "lobby" &&
+        ichor.catalog.validate(cat, ichor.rpc.Access { writer: "human", edit: true }, item.method, item.params).is_empty()
+}
+
+test "Switch scenes with consent, isolate local state and reopen a saved scene through discovery" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-scenes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let cat = ichor.catalog.State.new()
+        let state = ichor.scene.State.new()
+        let e = connected(mut cat, mut state)
+        e.client.target.profiles = tmp.path()
+        let original = e.client.target.clone()
+        assert prepare_lobby(mut e, mut cat, mut state)
+        assert state.revision == 0
+        e.client.submit()
+        while e.client.pending.is_some() { assert serve(mut e, mut cat, mut state, 2) }
+        let .Some(list) = e.client.scenes.directory.clone() else { assert false; return }
+        let .Some(old) = e.client.projection.clone() else { assert false; return }
+        assert list.scenes.len() == 2 && list.scenes[1].name == "Lobby" && list.scenes[1].object_count == 1
+        assert old.snapshot.revision == 1 && old.snapshot.scene_id == "scene-main" && old.snapshot.objects[0].name != "Lobby"
+        let .Some(draft) = draft_for(old.snapshot, "root", "Name") else { assert false; return }
+        e.client.drafts.insert(2, draft)
+        e.client.forms.insert(2, "private instruction")
+        e.client.job.id = "private-job"
+        e.client.world.id = "private-world"
+        e.camera.tick = 49
+        e.speech = Speech { panel: 2, phase: .Review, transcript: "private speech" }
+        e.music.score.dirty = true
+        e.select(2, "root", old.snapshot.objects[0].generation)
+        e.scene_action(.Choose("lobby"))
+        assert serve(mut e, mut cat, mut state, 3)
+        assert e.client.scenes.candidate.is_some() && e.client.target.scene == "scene-main"
+        e.scene_action(.Cancel)
+        assert e.client.drafts.contains(2) && e.selected.contains(2) && e.music.score.dirty
+        e.scene_action(.Choose("lobby"))
+        assert serve(mut e, mut cat, mut state, 4)
+        let next = e.client.next
+        e.scene_action(.Activate("lobby"))
+        let .Some(opened) = e.client.projection.clone() else { assert false; return }
+        assert opened.snapshot.scene_id == "lobby" && opened.snapshot.objects[0].name == "Lobby"
+        assert e.client.next == next && e.client.drafts.is_empty() && e.client.forms.is_empty()
+        assert e.client.job.id.is_empty() && e.client.world.id.is_empty() && e.selected.is_empty()
+        assert e.camera.tick == 0 && e.speech.transcript.is_empty() && !e.music.score.dirty
+        e.scene_action(.Pin)
+        e.saves()
+        assert e.client.scenes.pin == "lobby"
+
+        let reopened = Editor.new(original, "reopen")
+        reopened.client.discover()
+        while reopened.client.pending.is_some() {
+            assert serve(mut reopened, mut cat, mut state, 5)
+            reopened.saves()
+        }
+        assert reopened.client.phase == .Confirm && reopened.client.target.scene == "lobby"
+        assert reopened.client.projection.is_none()
+        reopened.client.refresh()
+        assert serve(mut reopened, mut cat, mut state, 6)
+        let .Some(lobby) = reopened.client.projection.clone() else { assert false; return }
+        assert reopened.client.phase == .Live && lobby.snapshot == opened.snapshot
+        let explicit = Editor.new(original, "explicit")
+        explicit.client.target.explicit_scene = true
+        explicit.client.discover()
+        while explicit.client.pending.is_some() {
+            assert serve(mut explicit, mut cat, mut state, 7)
+            explicit.saves()
+        }
+        assert explicit.client.target.scene == "scene-main"
+
+        let undo = reversal(lobby.snapshot, "", "undo-creation")
+        let access = ichor.rpc.Access { writer: "human", edit: true }
+        assert ichor.scene.handle(mut state, access, "edit.undo", undo).code.is_empty()
+        reopened.client.poll()
+        while reopened.client.pending.is_some() { assert serve(mut reopened, mut cat, mut state, 8) }
+        assert reopened.client.phase == .Confirm && reopened.client.scenes.missing
+        reopened.scene_action(.Choose("scene-main"))
+        assert serve(mut reopened, mut cat, mut state, 9)
+        reopened.scene_action(.Activate("scene-main"))
+        assert reopened.client.phase == .Live && reopened.client.target.scene == "scene-main"
+        let missing = Editor.new(original, "missing")
+        missing.client.discover()
+        while missing.client.pending.is_some() {
+            assert serve(mut missing, mut cat, mut state, 10)
+            missing.saves()
+        }
+        assert missing.client.scenes.missing && missing.client.phase == .Confirm
+        missing.scene_action(.Choose("scene-main"))
+        missing.client.scenes.pin_checked = false
+        missing.saves()
+        assert missing.client.target.explicit_scene && missing.client.target.scene == "scene-main"
+        assert !missing.client.scenes.missing && missing.client.pending.is_none() && missing.client.phase == .Confirm
+        assert missing.client.projection.is_none()
+    }
+}
+
+test "Recover the new scene receipt without replay and reject a mismatched destination" {
+    let cat = ichor.catalog.State.new()
+    let state = ichor.scene.State.new()
+    let e = connected(mut cat, mut state)
+    assert prepare_lobby(mut e, mut cat, mut state)
+    e.client.review = .None
+    e.client.prepare(7, "state.get", std.json.object().finish(), "Inspect")
+    e.scene_action(.Create)
+    let .Some(previous) = e.client.review.clone() else { assert false; return }
+    assert previous.owner == 7 && previous.method == "state.get"
+    e.client.review = .None
+    e.client.poll()
+    e.scene_action(.Create)
+    let .Some(poll) = e.client.pending.clone() else { assert false; return }
+    assert poll.work.method == "session.subscribe" && e.client.review.is_none()
+    assert serve(mut e, mut cat, mut state, 1)
+    e.scene_action(.Create)
+    e.client.submit()
+    let .Some(req) = e.client.pending.clone() else { assert false; return }
+    let access = ichor.rpc.Access { writer: "human", edit: true }
+    assert ichor.scene.handle(mut state, access, req.work.method, req.work.params).code.is_empty()
+    e.answer(Answer { id: req.work.id, reply: ichor.rpc.reject("transport.disconnected") }, 1)
+    assert e.client.unresolved.is_some() && e.client.phase == .Lost
+    e.client.discover()
+    while e.client.pending.is_some() { assert serve(mut e, mut cat, mut state, 2) }
+    e.client.refresh()
+    while e.client.pending.is_some() { assert serve(mut e, mut cat, mut state, 3) }
+    e.client.recover()
+    let .Some(check) = e.client.pending.clone() else { assert false; return }
+    assert check.work.method == "transaction.get" && text_at(check.work.params, "scene_id") == "lobby"
+    while e.client.pending.is_some() { assert serve(mut e, mut cat, mut state, 4) }
+    assert e.client.unresolved.is_none() && state.revision == 1
+    e.scene_action(.Choose("lobby"))
+    let .Some(destination) = e.client.pending.clone() else { assert false; return }
+    let wrong = scope_params("p-demo", "scene-main").finish()
+    e.answer(Answer { id: destination.work.id, reply: ichor.scene.handle(mut state, access, "session.snapshot", wrong) }, 5)
+    e.scene_action(.Activate("lobby"))
+    assert e.client.target.scene == "scene-main" && e.client.scenes.candidate.is_none()
+    e.scene_action(.Choose("lobby"))
+    assert serve(mut e, mut cat, mut state, 6)
+    let .Some(p) = std.mem.replace(mut e.client.projection, .None) else { assert false; return }
+    p.snapshot.cursor.generation = "replaced"
+    e.client.projection = .Some(move p)
+    e.scene_action(.Activate("lobby"))
+    assert e.client.target.scene == "scene-main" && e.client.scenes.candidate.is_none()
+    e.scene_action(.Refresh)
+    let .Some(refresh) = e.client.pending.clone() else { assert false; return }
+    e.answer(Answer { id: refresh.work.id, reply: ichor.rpc.reject("capability.denied") }, 6)
+    assert e.client.scenes.directory.is_none() && e.client.catalog.is_none()
+}

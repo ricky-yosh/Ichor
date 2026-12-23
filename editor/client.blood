@@ -4,6 +4,7 @@ struct Target {
     endpoint: str = "",
     project: str = "p-demo",
     scene: str = "scene-main",
+    explicit_scene: bool = false,
     device: str = "desktop",
     profiles: str = "",
 }
@@ -49,7 +50,7 @@ struct Review {
 fn Review.project_edit(item: Review) -> bool {
     if text_at(item.params, "target") == "world" { return false }
     match item.method {
-        "author.batch.apply" | "edit.apply" | "preview.accept" | "edit.undo" | "edit.redo" => true,
+        "author.batch.apply" | "author.scene.create" | "edit.apply" | "preview.accept" | "edit.undo" | "edit.redo" => true,
         _ => false,
     }
 }
@@ -68,6 +69,7 @@ fn Review.recoverable(item: Review) -> bool {
 enum Reason {
     Discover,
     Snapshot,
+    Scenes(SceneRead),
     Poll,
     Watch(Watch),
     Game(GameRequest),
@@ -89,6 +91,7 @@ struct Session {
     catalog: Option<Catalog> = .None,
     loading: Option<Catalog> = .None,
     projection: Option<Projection> = .None,
+    scenes: SceneBrowser = SceneBrowser {},
     recovery: Option<Recovery> = .None,
     next: u64 = 1,
     nonce: str,
@@ -212,12 +215,13 @@ fn Session.recover(mut c: Session) {
         return
     }
     if !c.allowed("transaction.get") { c.status = "outcome.unknown • Reconnect to check"; return }
-    let params = scope_params(c.target.project, c.target.scene)
+    let params = scope_params(c.target.project, item.receipt_scene(c.target.scene))
     params.push("idempotency_key", string(text_at(item.params, "idempotency_key")))
     c.queue("transaction.get", params.finish(), .Recover(item.clone()))
 }
 
 fn Session.revoke(mut c: Session) {
+    c.forget_scenes()
     c.loading = .None
     c.catalog = .None
     c.projection = .None
@@ -240,6 +244,8 @@ fn Session.revoke(mut c: Session) {
 
 fn Session.lost(mut c: Session, code: str) {
     if code == "capability.denied" { c.revoke(); return }
+    c.scenes.directory = .None
+    c.scenes.candidate = .None
     c.loading = .None
     c.recovery = .None
     c.preview_epoch += 1
@@ -279,11 +285,15 @@ priv fn Session.accepted(mut c: Session, item: Review, data: std.json.Value) {
     let revision = (data.get("revision") ?? .Null).as_u64()
     if item.project_edit() {
         if tx.is_empty() || revision.is_none() || text_at(data, "project_id") != c.target.project ||
-            text_at(data, "scene_id") != c.target.scene {
+            text_at(data, "scene_id") != item.receipt_scene(c.target.scene) {
             c.unresolved = .Some(item.clone())
             c.lost("transport.bad_response")
             return
         }
+    }
+    if item.method == "author.scene.create" && c.allowed("scene.list") {
+        c.scene_created(item)
+        return
     }
     if (item.method == "job.execute" || item.method == "job.cancel") && text_at(item.params, "job_id") == c.job.id {
         c.watched(.Job, "", data)
@@ -328,6 +338,11 @@ fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
     let data = reply.reply.data
     if !code.is_empty() {
         if code == "capability.denied" { c.revoke(); return }
+        if code == "scene.missing" && (pending.reason is .Snapshot || pending.reason is .Poll) &&
+            c.catalog is .Some(cat) && cat.lookup("scene.list").is_some() {
+            c.scene_missing()
+            return
+        }
         if pending.reason is .Watch(topic) && !code.starts_with("transport.") {
             c.watched(topic, code, data)
             return
@@ -384,6 +399,7 @@ fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
                     return
                 }
                 if old.version != cat.version || old.tools != cat.tools {
+                    c.scenes = SceneBrowser {}
                     c.review = .None
                     c.results = Map.new()
                     c.bindings = Map.new()
@@ -404,6 +420,7 @@ fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
             let .Ok(snapshot) = try std.json.decode<Snapshot>(data.encode()) else { c.lost("snapshot.invalid"); return }
             c.snapshot_received(move snapshot)
         },
+        .Scenes(read) => c.scene_reply(read, data),
         .Poll => c.transactions(data, now, follow),
         .Game(request) => {
             if request.generation != c.game_generation { return }
