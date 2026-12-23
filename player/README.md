@@ -12,12 +12,11 @@ the editor, project source, developer account or compiler.
 ## Install with Finder
 
 1. Open **Ichor Player** and select **Install a new game**.
-2. Select the exported folder containing `manifest.json` in Finder and press
-   Option-Command-C. Paste into **Exported game folder**.
-3. Copy the path of a folder you own on the startup disk, such as Documents.
-   Paste into **New installation folder** and append `/My Game` or another
-   unused name. Leave that final folder for Ichor to create. Choose a path
-   outside the export and avoid symbolic links.
+2. Click **Choose export…** and select the folder containing `manifest.json`.
+3. Click **Choose parent folder…** and select a folder you own on the
+   startup disk, such as Documents. Edit the suggested `My Game` name
+   in **New installation folder**. Leave that final folder for Ichor to
+   create. Choose an unused name outside the export and avoid symbolic links.
 4. Paste the independently supplied hash into **Trusted SHA-256**. Choose
    **Review installation** and check both paths and both lines of the hash.
    **Back** lets you correct a mistake.
@@ -28,12 +27,14 @@ the editor, project source, developer account or compiler.
 If the destination already exists, use a fresh name or choose **Open an
 installed game** to play an earlier installation. To update an existing
 installation, follow the Terminal steps under **Save and recover**.
+You can type or paste full paths into either field. In Finder,
+Option-Command-C copies a selected folder's path.
 
 ## Open an installed game
 
-Open **Ichor Player** or launch `ichor-player` with no arguments. In Finder,
-select the installed folder containing `installed.json` and press
-Option-Command-C. Paste the path into **Installation folder**. Enter the
+Open **Ichor Player** or launch `ichor-player` with no arguments. Click
+**Choose installation…** and select the folder containing `installed.json`,
+or paste its path into **Installation folder**. Enter the
 64-character lowercase SHA-256 hash you received independently from the
 builder. Leave the scene and player IDs blank for the defaults.
 
