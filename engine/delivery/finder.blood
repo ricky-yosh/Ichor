@@ -1,0 +1,137 @@
+namespace ichor.delivery
+
+// Darwin's ordinary renameat may replace an empty directory. The standard
+// Blood 0.0.19 rename operation does not expose the no-replacement flag.
+pub extern service PublishNew {
+    @target(os: "macos")
+    priv fn exclusive(old_dir: i32, old_name: std.ffi.CStr, new_dir: i32, new_name: std.ffi.CStr,
+                      flags: u32) -> i32 fails { std.os.Errno } = "renameatx_np";
+}
+
+priv fn path_error() -> Error {
+    issue("install.path", "Choose a full path in a folder you own, without links or shortcuts.", 0)
+}
+
+priv fn volume_error() -> Error {
+    issue("install.volume", "Choose a new folder on the startup disk, such as one in Documents.", 0)
+}
+
+priv fn check_selection(path: str) fails { Error } {
+    if !path.starts_with("/") || path.ends_with("/") || path.contains("//") ||
+        path.contains("\\") || !ichor.input.reviewable(path) { fail path_error() }
+    for part in path.split("/") {
+        if part == "." || part == ".." || part.trim() != part { fail path_error() }
+    }
+}
+
+// Resolve each component separately with O_NOFOLLOW. Only system-owned
+// sticky directories such as /private/tmp may be writable by other users.
+priv fn physical(path: str, writing: bool) -> std.os.DirFd needs { std.os.Libc } fails { Error } {
+    let dir = std.os.DirFd.open_dir_nofollow("/") ?? fail path_error()
+    for part in path.split("/") {
+        if part.is_empty() { continue }
+        let next = dir.open_dir_at_nofollow(part) catch {
+            _ => { dir.close_quiet(); fail path_error() }
+        }
+        dir.close_quiet()
+        dir = next
+        if writing {
+            let stat = dir.borrow().fstat() catch { _ => { dir.close_quiet(); fail path_error() } }
+            let uid = std.sys.stat_uid(stat)
+            let mode = std.sys.stat_mode(stat)
+            if (uid != 0 && std.os.current_euid() != .Some(uid)) ||
+                ((mode & 0o022) != 0 && !(uid == 0 && (mode & 0o1000) != 0)) {
+                dir.close_quiet()
+                fail path_error()
+            }
+        }
+    }
+    move dir
+}
+
+priv fn folder_id(dir: std.os.DirFd) -> std.sys.FileId needs { std.os.Libc } fails { Error } {
+    let stat = dir.borrow().fstat() ?? fail path_error()
+    std.sys.stat_meta(stat).file_id() ?? fail path_error()
+}
+
+priv fn unchanged(path: str, folder: std.os.DirFd, writing: bool) needs { std.os.Libc } fails { Error } {
+    let now = physical(path, writing)?
+    defer now.close_quiet()
+    if folder_id(folder)? != folder_id(now)? { fail path_error() }
+}
+
+priv fn publish_new(temp: std.os.DirFd, name: str, parent: std.os.DirFd, leaf: str)
+    needs { PublishNew } fails { Error } {
+    if !(std.os.target() is .MacOs) { fail volume_error() }
+    provide { std.mem.Arena } {
+        let from = std.ffi.CStr.from_str(name) ?? fail path_error()
+        let to = std.ffi.CStr.from_str(leaf) ?? fail path_error()
+        // <sys/stdio.h> RENAME_EXCL | RENAME_NOFOLLOW_ANY.
+        let _ = PublishNew.exclusive(temp.raw_fd(), from, parent.raw_fd(), to, 0x04 | 0x10) catch {
+            std.os.Errno { code } => {
+                if code == std.os.EEXIST { fail issue("install.exists", "destination", 0) }
+                if code == std.os.EXDEV || code == std.os.ENOTSUP { fail volume_error() }
+                fail path_error()
+            }
+        }
+    }
+}
+
+/// Install a trusted package into a previously absent macOS folder.
+/// The regular installer builds its complete tree in private storage.
+/// Only the final exclusive rename writes to the selected parent.
+pub fn install_new(root: str, source: str, trusted_hash: str) -> Installed
+    needs { std.sys.Fs, std.os.Libc, PublishNew } fails { Error } {
+    if !identity(trusted_hash) { fail issue("export.hash", "package", 0) }
+    check_selection(root)?
+    check_selection(source)?
+    let base = std.path.parent(root) ?? fail path_error()
+    let leaf = std.path.file_name(root) ?? fail path_error()
+    let package = physical(source, false)?
+    defer package.close_quiet()
+    let parent = physical(base, true)?
+    defer parent.close_quiet()
+    let stat = parent.borrow().fstat() ?? fail path_error()
+    if std.os.current_euid() != .Some(std.sys.stat_uid(stat)) || folder_id(package)? == folder_id(parent)? {
+        fail path_error()
+    }
+    match (try parent.fstatat(leaf, std.os.AT_SYMLINK_NOFOLLOW)) {
+        .Ok(_entry) => fail issue("install.exists", "destination", 0),
+        .Err(e) if e.code != std.os.ENOENT => fail path_error(),
+        _ => (),
+    }
+    let manifest = verify(source, trusted_hash)?
+    require_host(negotiate(manifest, true), "install.capability", manifest.revision)?
+    // Never give path-based staging or cleanup a user-selected ancestor.
+    let temp = physical("/private/tmp", true)?
+    defer temp.close_quiet()
+    if folder_id(temp)?.dev != folder_id(parent)?.dev { fail volume_error() }
+    let (pid, seed) = std.sys.Fs.temp_seed("ichor")
+    let name = std.os.temp_name("", "ichor", pid, seed)
+    temp.mkdir_at_bytes(name, 0o700) ?? fail issue("export.io", "stage", 0)
+    let stage = temp.open_dir_at_nofollow(name) ?? fail path_error()
+    defer stage.close_quiet()
+    let id = folder_id(stage)?
+    let published = false
+    errdefer {
+        if !published && (try temp.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)) is .Ok(now) &&
+            std.sys.stat_meta(now).file_id() == .Some(id) {
+            let _ = try temp.remove_tree_at_bytes(name)
+        }
+    }
+    let path = "/private/tmp/$name"
+    commit_install(prepare_install(path, source, trusted_hash, .None)?)?
+    let result = installed(path)?
+    if result.package_hash != trusted_hash { fail issue("export.hash", "package", 0) }
+    unchanged(source, package, false)?
+    unchanged(base, parent, true)?
+    unchanged(path, stage, true)?
+    publish_new(temp, name, parent, leaf)?
+    published = true
+    if (try parent.sync()).is_err() || (try unchanged(base, parent, true)).is_err() ||
+        (try unchanged(root, stage, true)).is_err() {
+        fail issue("install.uncertain", "The folder was published. Check it before opening with the trusted hash.", 0)
+    }
+    result.path = "$root/releases/$trusted_hash"
+    result
+}
