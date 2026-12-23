@@ -1,0 +1,236 @@
+namespace ichor.point
+
+priv fn owner() -> ichor.rpc.Access { ichor.rpc.Access { writer: "creator", edit: true } }
+priv fn delegate() -> ichor.rpc.Access { ichor.rpc.Access { writer: "agent", edit: true, delegated: true } }
+
+priv const ROOT: str = r#"{"object_id":"root","placement_id":"root","attachment":"surface","reach":"instance"}"#
+priv const BASE: str = r#""project_id":"p-demo","scene_id":"scene-main","content_generation":"cg-1""#
+
+priv fn params(fragment: str) -> std.json.Value { std.json.Value.parse("{${fragment}}") ?? .Null }
+
+priv fn grant_params(ref: str, options: str) -> std.json.Value {
+    params("${BASE},\"expected_revision\":0,\"reference\":${ref},\"writer\":\"agent\",\"instruction\":\"Place lamp here\",\"idempotency_key\":\"bind\"${options}")
+}
+
+test "point grants are private, initially plan only and never project writes" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let scene = ichor.scene.State.new()
+        let points = State.new()
+        let q = grant_params(ROOT, "")
+        let reply = dispatch(mut points, scene, owner(), "point.grant", q)
+        assert reply.code == ""
+        assert number(reply.data, "binding_version") == .Some(1)
+        assert dispatch(mut points, scene, owner(), "point.grant", q) == reply
+        let id = field(reply.data, "task_id")
+        let lookup = params("\"task_id\":\"${id}\"")
+        assert dispatch(mut points, scene, delegate(), "point.inspect", lookup) == reply
+        assert dispatch(mut points, scene, delegate(), "point.grant", q).code == "capability.denied"
+        let stranger = ichor.rpc.Access { writer: "stranger", edit: true }
+        assert dispatch(mut points, scene, stranger, "point.inspect", lookup) == ichor.rpc.reject("capability.denied")
+        // A repeated entropy draw cannot replace a different owner's task.
+        assert dispatch(mut points, scene, stranger, "point.grant", q).code == "task.unavailable"
+        assert dispatch(mut points, scene, delegate(), "point.inspect", lookup) == reply
+        assert scene == ichor.scene.State.new()
+        assert points.receipts.len() == 1
+    }
+}
+
+test "AG-EDIT-006 a delegated surface edit cannot resolve a private relationship selector" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let scene = balcony()
+        scene.scenes[0].objects[2].reference_id = "deck-a"
+        scene.scenes[0].objects[6].name = "Private"
+        let points = State.new()
+        let id = bind(mut points, scene, ",\"commit\":true")
+        let commands = r#"[{"op":"component.set","object":{"object_id":"floor-a"},"type":"Reference","field":"target","value":{"name":"Private"}}]"#
+        let q = params("${BASE},\"target\":\"project\",\"expected_revision\":0,\"commands\":${commands},\"idempotency_key\":\"link\",\"task_id\":\"${id}\",\"binding_version\":1")
+        assert ichor.scene.prepare(scene, delegate(), "author.batch.plan", q).reply.code == ""
+        for method in ["author.batch.plan", "edit.apply"] {
+            let rejected = prepare(points, scene, delegate(), method, q)
+            assert rejected.reply == ichor.rpc.reject("capability.denied") && rejected.next.is_none()
+        }
+    }
+}
+
+priv fn correction(id: str, version: u64, revision: u64, key: str, reference: str) -> std.json.Value {
+    params("${BASE},\"expected_revision\":${revision},\"reference\":${reference},\"task_id\":\"${id}\",\"binding_version\":${version},\"idempotency_key\":\"${key}\"")
+}
+
+priv const FLOOR: str = r#"{"object_id":"floor-a","placement_id":"deck-a","attachment":"surface","reach":"instance"}"#
+priv const RAIL: str = r#"{"object_id":"rail-a","placement_id":"deck-a","attachment":"surface","reach":"instance"}"#
+
+priv fn balcony() -> ichor.scene.State {
+    let s = ichor.scene.State.new()
+    for placement in ["a", "b"] {
+        s.scenes[0].objects.push(.{ object_id: "deck-${placement}", name: "Balcony", parent_id: "root" })
+        s.scenes[0].objects.push(.{ object_id: "floor-${placement}", name: "Floor", parent_id: "deck-${placement}" })
+        s.scenes[0].objects.push(.{ object_id: "rail-${placement}", name: "Rail", parent_id: "deck-${placement}" })
+    }
+    s
+}
+
+priv fn bind(mut state: State, scene: ichor.scene.State, options: str) -> str needs { std.sys.Clock, std.sys.Random } {
+    let result = dispatch(mut state, scene, owner(), "point.grant", grant_params(FLOOR, options))
+    field(result.data, "task_id")
+}
+
+priv fn place(id: str, version: u64, parent: str, key: str, digest: str) -> std.json.Value {
+    let task = if id.is_empty() { "" } else { ",\"task_id\":\"${id}\",\"binding_version\":${version}" }
+    let token = if digest.is_empty() { "" } else { ",\"digest\":\"${digest}\"" }
+    let commands = "[{\"op\":\"entity.create\",\"temp_id\":\"light\",\"parent\":{\"object_id\":\"${parent}\"},\"name\":\"Lamp\"}]"
+    params("${BASE},\"expected_revision\":0,\"target\":\"project\",\"commands\":${commands},\"idempotency_key\":\"${key}\"${task}${token}")
+}
+
+priv fn revoke_request(id: str, version: u64) -> std.json.Value {
+    params("\"task_id\":\"${id}\",\"binding_version\":${version},\"idempotency_key\":\"revoke\"")
+}
+
+priv fn submit(mut scene: ichor.scene.State, state: State, access: ichor.rpc.Access,
+    method: str, q: std.json.Value) -> ichor.rpc.Reply needs { std.sys.Clock } {
+    let result = prepare(state, scene, access, method, q)
+    if result.next is .Some(next) { scene = next }
+    result.reply
+}
+
+test "AG-EDIT-006 correction first invalidates old plan and list even after returning to the floor" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let scene = balcony()
+        let points = State.new()
+        let id = bind(mut points, scene, ",\"commit\":true")
+        let old = place(id, 1, "floor-a", "old", "")
+        let plan = submit(mut scene, points, delegate(), "author.batch.plan", old)
+        assert plan.code == ""
+        let digest = field(plan.data, "digest")
+        assert !digest.is_empty()
+        let token = place(id, 1, "floor-a", "use", digest)
+        let change = correction(id, 1, 0, "fix", RAIL)
+        let corrected = dispatch(mut points, scene, owner(), "point.correct", change)
+        assert corrected.code == "" && number(corrected.data, "binding_version") == .Some(2)
+        assert dispatch(mut points, scene, owner(), "point.correct", change) == corrected
+        assert dispatch(mut points, scene, owner(), "point.correct", correction(id, 1, 0, "fix", FLOOR)).code == "idempotency.reused"
+        let inspect = params("\"task_id\":\"${id}\"")
+        assert dispatch(mut points, scene, delegate(), "point.inspect", inspect) == corrected
+        assert field(corrected.data, "instruction") == "Place lamp here"
+        assert field(corrected.data.get("reference")?, "object_id") == "rail-a"
+        assert points.receipts.len() == 2 && scene == balcony()
+        assert submit(mut scene, points, delegate(), "author.batch.apply", token).code == "conflict.stale_binding"
+        assert submit(mut scene, points, delegate(), "edit.apply", old).code == "conflict.stale_binding"
+        let stripped = place("", 0, "floor-a", "direct", "")
+        assert submit(mut scene, points, delegate(), "edit.apply", stripped).code == "capability.denied"
+        assert submit(mut scene, points, delegate(), "author.batch.plan", stripped).code == "capability.denied"
+        let wrong = place(id, 2, "floor-a", "reattach", "")
+        assert submit(mut scene, points, delegate(), "edit.apply", wrong).code == "capability.denied"
+        let floor = correction(id, 2, 0, "back", FLOOR)
+        assert dispatch(mut points, scene, owner(), "point.correct", floor).code == ""
+        assert submit(mut scene, points, delegate(), "author.batch.apply", token).code == "conflict.stale_binding"
+        assert submit(mut scene, points, delegate(), "edit.apply", old).code == "conflict.stale_binding"
+        let rebound = place(id, 3, "floor-a", "new", digest)
+        assert submit(mut scene, points, delegate(), "author.batch.apply", rebound).code == "conflict.plan_digest"
+        let revoke = revoke_request(id, 3)
+        let closed = dispatch(mut points, scene, owner(), "point.revoke", revoke)
+        assert closed.code == "" && dispatch(mut points, scene, owner(), "point.revoke", revoke) == closed
+        assert dispatch(mut points, scene, delegate(), "point.inspect", inspect) == ichor.rpc.reject("task.revoked")
+        assert submit(mut scene, points, delegate(), "edit.apply", place(id, 3, "floor-a", "after", "")).code == "task.revoked"
+        assert scene == balcony()
+        assert submit(mut scene, points, owner(), "edit.apply", stripped).code == ""
+        assert scene.revision == 1 && scene.sequence == 1
+    }
+}
+
+test "AG-EDIT-006 committed reply survives correction and restart once without private instruction in activity" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let scene = balcony()
+        let points = State.new()
+        let id = bind(mut points, scene, ",\"commit\":true")
+        let plan = submit(mut scene, points, delegate(), "author.batch.plan", place(id, 1, "floor-a", "plan", ""))
+        let request = place(id, 1, "floor-a", "lost", field(plan.data, "digest"))
+        let first = submit(mut scene, points, delegate(), "author.batch.apply", request)
+        assert first.code == "" && !field(first.data, "transaction_id").is_empty()
+        let saved = std.json.decode<ichor.scene.State>(std.json.encode(scene))?
+        assert saved.scenes[0].objects[7].parent_id == "floor-a"
+        let update = correction(id, 1, 1, "fix", RAIL)
+        let fixed = dispatch(mut points, scene, owner(), "point.correct", update)
+        assert fixed.code == "" && number(fixed.data, "binding_version") == .Some(2)
+        assert submit(mut scene, points, delegate(), "author.batch.apply", request) == first
+        let restart = State.new()
+        assert submit(mut scene, restart, delegate(), "author.batch.apply", request) == first
+        assert submit(mut scene, restart, delegate(), "edit.apply", place(id, 1, "floor-a", "new", "")).code == "capability.denied"
+        let history = params(r#""project_id":"p-demo","scene_id":"scene-main","after_sequence":0"#)
+        let events = submit(mut scene, points, owner(), "transaction.list", history)
+        assert events.data.get("events")?.len() == 1 && !events.data.encode().contains("Place lamp here")
+        assert !events.data.encode().contains(id)
+        assert scene == saved && scene.revision == 1 && scene.sequence == 1
+        let tx = field(first.data, "transaction_id")
+        let undo = params("${BASE},\"target\":\"project\",\"expected_revision\":1,\"transaction_id\":\"${tx}\",\"idempotency_key\":\"undo\"")
+        let reviewer = ichor.rpc.Access { writer: "creator", edit: true, reverse_others: true }
+        assert submit(mut scene, points, delegate(), "edit.undo", undo).code == "capability.denied"
+        assert submit(mut scene, points, reviewer, "edit.undo", undo).code == ""
+        assert scene.revision == 2 && scene.sequence == 2 && scene.scenes[0].objects.len() == 7
+    }
+}
+
+test "AG-EDIT-006 a deleted surface cannot follow the other placement or leak unrelated changes" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let scene = balcony()
+        let points = State.new()
+        let id = bind(mut points, scene, ",\"commit\":true")
+        let commands = r#"[{"op":"entity.delete","object":{"object_id":"floor-a"}},{"op":"entity.rename","object":{"object_id":"rail-b"},"name":"Private"}]"#
+        let erase = params("${BASE},\"target\":\"project\",\"expected_revision\":0,\"commands\":${commands},\"idempotency_key\":\"delete\"")
+        assert submit(mut scene, points, owner(), "edit.apply", erase).code == ""
+        let saved = scene.clone()
+        let old = place(id, 1, "floor-a", "late", "")
+        assert submit(mut scene, points, delegate(), "edit.apply", old) == ichor.rpc.reject("conflict.stale_revision")
+        let missing = correction(id, 1, 1, "missing", FLOOR)
+        assert dispatch(mut points, scene, owner(), "point.correct", missing) == ichor.rpc.reject("reference.missing")
+        let new_target = correction(id, 1, 1, "fix", RAIL)
+        assert dispatch(mut points, scene, owner(), "point.correct", new_target).code == ""
+        assert scene == saved && points.receipts.len() == 2
+    }
+}
+
+test "AG-EDIT-006 a grant pins writer, plan, trial, command scope, expiry and member authority" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let scene = balcony()
+        let points = State.new()
+        let id = bind(mut points, scene, ",\"operations\":[\"entity.create\"]")
+        let request = place(id, 1, "floor-a", "plan", "")
+        assert authorize(points, delegate(), "author.batch.plan", request) == ""
+        assert authorize(points, delegate(), "preview.start", request) == "capability.denied"
+        assert authorize(points, delegate(), "edit.apply", request) == "capability.denied"
+        let b = ichor.rpc.Access { writer: "agent-2", delegated: true, edit: true }
+        assert authorize(points, b, "author.batch.plan", request) == "capability.denied"
+        let forbidden = ichor.rpc.Access { writer: "agent", delegated: true, restricted: true, edit: true }
+        assert prepare(points, scene, forbidden, "author.batch.plan", request).reply == ichor.rpc.reject("capability.denied")
+        assert authorize(points, delegate(), "author.batch.plan", place(id, 1, "floor-b", "scope", "")) == "capability.denied"
+        let mixed = std.json.Value.parse(request.encode().replace("[{", "[{\"op\":\"entity.rename\",\"object\":{\"object_id\":\"floor-a\"},\"name\":\"x\"},{"))?
+        assert authorize(points, delegate(), "author.batch.plan", mixed) == "capability.denied"
+        let change = correction(id, 1, 0, "fix", RAIL)
+        assert dispatch(mut points, scene, delegate(), "point.correct", change).code == "capability.denied"
+        assert dispatch(mut points, scene, owner(), "point.correct", correction(id, 7, 0, "bad", RAIL)).code == "conflict.stale_binding"
+        std.sys.Clock.Test.advance(std.time.nanos(3_600_000_000_000))
+        assert authorize(points, delegate(), "author.batch.plan", request) == "task.expired"
+        assert dispatch(mut points, scene, owner(), "point.correct", change).code == "task.expired"
+        assert points.receipts.len() == 1 && scene == balcony()
+    }
+}
+
+test "AG-EDIT-006 same names, missing placements, deleted objects and superseded frames never retarget" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let points = State.new()
+        let scene = balcony()
+        for r in [FLOOR.clone(), FLOOR.replace("-a", "-b")] {
+            let q = params("${BASE},\"expected_revision\":0,\"reference\":${r}")
+            let resolved = dispatch(mut points, scene, owner(), "point.resolve", q)
+            assert resolved.code == ""
+            assert std.json.decode<Selection>(resolved.data.encode())? == std.json.decode<Selection>(q.encode())?
+        }
+        let missing = FLOOR.replace("deck-a", "")
+        assert dispatch(mut points, scene, owner(), "point.grant", grant_params(missing, "")).code == "reference.ambiguous"
+        for r in [FLOOR.replace("deck-a", "deck-b"), FLOOR.replace("floor-a", "Floor"), FLOOR.replace("floor-a", "deleted")] {
+            assert dispatch(mut points, scene, owner(), "point.grant", grant_params(r, "")).code == "reference.missing"
+        }
+        let framed = FLOOR.replace("}", ",\"frame\":{\"view_id\":\"editor\",\"camera_x\":0,\"camera_y\":4,\"revision\":5}}")
+        assert dispatch(mut points, scene, owner(), "point.grant", grant_params(framed, "")).code == "reference.stale"
+        assert points == State.new() && scene == balcony()
+    }
+}
