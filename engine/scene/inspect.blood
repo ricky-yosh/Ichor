@@ -1,0 +1,240 @@
+namespace ichor.scene;
+
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+priv struct At {
+    priv revision: u64,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Inspect {
+    priv target: str = "project",
+    priv project_id: str,
+    priv scene_id: str,
+    priv objects: Vec<str>,
+    priv paths: Vec<str>,
+    priv at: Option<At>,
+    priv projection: Vec<str> = ["values"],
+    priv limit: u64 = 64,
+    priv max_bytes: u64 = 65536,
+    priv cursor: Option<str>,
+}
+
+@derive(std.Json)
+priv struct Endpoint {
+    priv state: str,
+    @std.Json(omit_empty: true) priv value: Option<std.json.Value> = .None,
+    @std.Json(omit_empty: true) priv field_revision: Option<u64> = .None,
+}
+
+@derive(std.Json)
+priv struct Inspection {
+    priv object_id: str,
+    priv fields: std.json.Value,
+}
+
+@derive(std.Json)
+priv struct Page {
+    @std.Json(omit_empty: true) priv target: Option<str> = .None,
+    @std.Json(omit_empty: true) priv project_id: Option<str> = .None,
+    @std.Json(omit_empty: true) priv scene_id: Option<str> = .None,
+    @std.Json(omit_empty: true) priv revision: Option<u64> = .None,
+    @std.Json(omit_empty: true) priv catalog: Option<str> = .None,
+    @std.Json(omit_empty: true) priv content_generation: Option<str> = .None,
+    @std.Json(omit_empty: true) priv projection: Option<Vec<str>> = .None,
+    priv items: Vec<std.json.Value> = [],
+    priv next: Option<str> = .None,
+    priv cursor: Option<str> = .None,
+}
+
+@derive(Copy)
+priv struct Window {
+    priv upper: u64,
+    priv offset: u64 = 0,
+}
+
+@derive(Copy)
+priv enum Resume {
+    Pinned { window: Window },
+    Invalid,
+    Expired,
+}
+
+priv fn pin_scope(state: State, access: ichor.rpc.Access, scene: str, epoch: str) -> str {
+    let rights: Vec<bool> = [access.edit, access.reverse_others, access.restricted, access.delegated,
+        access.debug, access.build, access.world_edit]
+    let identity = fingerprint<Vec<str>>(["project.inspect/1", access.writer.clone(), access.profile.clone(),
+        std.json.encode(rights), epoch.clone(), state.project_id.clone(), scene.clone(),
+        state.catalog.clone(), state.content_generation.clone()])
+    tag(access.cursor_key, identity)
+}
+
+priv fn tag(key: str, text: str) -> str {
+    std.enc.hex_32(std.crypto.hmac_sha256(key, text))
+}
+
+// Expose only the offset among projected rows. A bounded journal lets us
+// recover the watermark without embedding a hidden revision in the cursor.
+priv fn seal(key: str, generation: str, upper: u64, offset: u64) -> str {
+    let stream = tag(key, "stream-${generation}")
+    let watermark = tag(key, "revision-${upper}")
+    let body = "${offset}.${stream}.${watermark}"
+    let signature = tag(key, body)
+    "${body}.${signature}"
+}
+
+priv fn resume(state: State, key: str, token: str) -> Resume {
+    if token.len() > 220 { return .Invalid }
+    let parts = token.split(".")
+    if parts.len() != 4 { return .Invalid }
+    let parsed: Option<u64> = try std.num.parse_u64(parts[0])
+    let .Some(offset) = parsed else { return .Invalid }
+    if parts[0] != "${offset}" { return .Invalid }
+    let body = "${offset}.${parts[1]}.${parts[2]}"
+    if !std.crypto.ct_eq(tag(key, body), parts[3]) { return .Invalid }
+    if tag(key, "stream-${state.generation}") != parts[1] { return .Expired }
+    for age in 0..=std.num.min<u64>(state.revision, RETAINED_EVENTS) {
+        let upper = state.revision - age
+        if tag(key, "revision-${upper}") == parts[2] { return .Pinned { window: Window { upper, offset } } }
+    }
+    .Expired
+}
+
+priv fn retained(state: State, after: u64) -> bool {
+    if after > state.revision || state.revision - after > RETAINED_EVENTS { return false }
+    let revision = state.revision
+    let sequence = state.sequence
+    let i = state.records.len()
+    while revision > after {
+        if i == 0 || sequence == 0 { return false }
+        i -= 1
+        if state.records[i].event.revision != revision || state.records[i].event.sequence != sequence ||
+            state.records[i].event.generation != state.generation { return false }
+        revision -= 1
+        sequence -= 1
+    }
+    true
+}
+
+priv fn valid_limits(limit: u64, max_bytes: u64) -> bool {
+    limit > 0 && limit <= 128 && max_bytes > 0 && max_bytes <= 1048576
+}
+
+priv fn paginate(move page: Page, items: Vec<std.json.Value>, window: Window, key: str,
+    generation: str, limit: u64, max_bytes: u64) -> ichor.rpc.Reply {
+    if window.offset > items.len() { return ichor.rpc.reject("read.cursor_invalid") }
+    let end = std.num.min<u64>(window.offset + limit, items.len())
+    page.items = items.slice(window.offset, end)
+    loop {
+        if end < items.len() {
+            page.next = .Some(seal(key, generation, window.upper, end))
+            page.cursor = .None
+        }
+        if std.json.encode(page).len() <= max_bytes && (!page.items.is_empty() || items.is_empty()) {
+            return ichor.rpc.success(page)
+        }
+        if page.items.len() <= 1 { return ichor.rpc.reject("read.limit_exceeded") }
+        let _ = page.items.pop() catch { NotFound {} => return ichor.rpc.reject("read.limit_exceeded") }
+        end -= 1
+    }
+}
+
+priv fn endpoint(object: Object, path: str, values: bool, revisions: bool) -> Endpoint {
+    let revision = object.revision
+    let value = match path {
+        "name" => { revision = object.name_revision; json(object.name) },
+        "parent" => { revision = object.parent_revision; json(object.parent_id) },
+        "Transform.position" if !object.position.is_empty() => {
+            revision = object.position_revision
+            json(object.position)
+        },
+        "Reference.target" if !object.reference_id.is_empty() => {
+            revision = object.reference_revision
+            json(object.reference_id)
+        },
+        "asset" if !object.asset_id.is_empty() => {
+            revision = object.asset_revision
+            json(object.asset_id)
+        },
+        "object" => json(object),
+        _ => return Endpoint { state: "unknown" },
+    }
+    Endpoint {
+        state: "value", value: if values { .Some(value) } else { .None },
+        field_revision: if revisions { .Some(revision) } else { .None },
+    }
+}
+
+priv fn at_revision(state: State, scene: str, object: str, upper: u64) -> Option<Object> {
+    let current: Option<Object> = .None
+    if state.scene_index(scene) is .Some(i) { current = find_object(state.scenes[i].objects, object) }
+    let i = state.records.len()
+    while i > 0 {
+        i -= 1
+        if state.records[i].event.revision <= upper { break }
+        if state.records[i].event.scene_id != scene { continue }
+        if state.records[i].event.removed.contains(object) ||
+            find_object(state.records[i].event.objects, object).is_some() {
+            current = find_object(state.records[i].before, object)
+        }
+    }
+    current
+}
+
+priv fn inspect(state: State, access: ichor.rpc.Access, params: std.json.Value) -> ichor.rpc.Reply {
+    if access.delegated || access.writer.is_empty() || access.cursor_key.is_empty() {
+        return ichor.rpc.reject("capability.denied")
+    }
+    let .Ok(q) = try std.json.decode<Inspect>(params.encode()) else { return ichor.rpc.reject("validation.failed") }
+    if q.target != "project" || q.project_id != state.project_id { return ichor.rpc.reject("scope.invalid") }
+    if !valid_limits(q.limit, q.max_bytes) { return ichor.rpc.reject("read.limit_exceeded") }
+    if q.objects.is_empty() || q.paths.is_empty() || q.projection.is_empty() { return ichor.rpc.reject("validation.failed") }
+    for projection in q.projection {
+        if projection != "values" && projection != "field_revisions" { return ichor.rpc.reject("validation.failed") }
+    }
+    let requested = Set.new<str>()
+    for path in q.paths {
+        if path.is_empty() || path == "object" || !requested.insert(path.clone()) {
+            return ichor.rpc.reject("validation.failed")
+        }
+    }
+    let cursor = q.cursor.clone()
+    q.cursor = .None
+    let scope = pin_scope(state, access, q.scene_id, "")
+    let key = tag(scope, "state.inspect-${std.json.encode(q)}")
+    let window = Window { upper: if q.at is .Some(at) { at.revision } else { state.revision } }
+    if cursor is .Some(token) {
+        window = match resume(state, key, token) {
+            .Invalid => return ichor.rpc.reject("read.cursor_invalid"),
+            .Expired => return ichor.rpc.reject("read.snapshot_expired"),
+            .Pinned { window: saved } => saved,
+        }
+        if window.offset == 0 { return ichor.rpc.reject("read.cursor_invalid") }
+    }
+    if !retained(state, window.upper) {
+        return ichor.rpc.reject("read.snapshot_expired")
+    }
+    let items: Vec<std.json.Value> = []
+    let seen = Set.new<str>()
+    for id in q.objects {
+        if id.is_empty() || !seen.insert(id.clone()) { return ichor.rpc.reject("validation.failed") }
+        let fields = std.json.object()
+        let current: Option<Object> = if access.restricted { .None } else { at_revision(state, q.scene_id, id, window.upper) }
+        if !access.restricted && current.is_none() { return ichor.rpc.reject("object.missing") }
+        for path in q.paths {
+            let value = if current is .Some(object) {
+                endpoint(object, path, q.projection.contains("values"), q.projection.contains("field_revisions"))
+            } else { Endpoint { state: "redacted" } }
+            fields.push(path, json(value))
+        }
+        items.push(json(Inspection { object_id: id.clone(), fields: fields.finish() }))
+    }
+    let page = Page {
+        cursor: if access.restricted { .None } else { .Some(poll_cursor(scope, state.generation, window.upper)) },
+        target: .Some("project"), project_id: .Some(state.project_id.clone()), scene_id: .Some(q.scene_id.clone()),
+        revision: .Some(window.upper), catalog: .Some(state.catalog.clone()),
+        content_generation: .Some(state.content_generation.clone()), projection: .Some(q.projection.clone()),
+    }
+    paginate(page, items, window, key, state.generation, q.limit, q.max_bytes)
+}

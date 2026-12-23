@@ -1,0 +1,382 @@
+namespace ichor.scene;
+
+priv fn reader_access(writer: str) -> ichor.rpc.Access {
+    ichor.rpc.Access { writer: writer.clone(), edit: true, cursor_key: "fixture-private-cursor-key" }
+}
+
+priv fn history_query(after: u64, limit: u64, expand: bool) -> std.json.Value {
+    let raw = r#"{"project_id":"p-demo","scene_id":"scene-main","object_id":"root","fields":["Transform.position"]"#
+    std.json.Value.parse("${raw},\"after_revision\":${after},\"limit\":${limit},\"expand\":${expand}}") ?? .Null
+}
+
+priv fn with_cursor(params: std.json.Value, key: str, token: str) -> std.json.Value {
+    let object = std.json.object()
+    if params is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] != key { object.push(keys[i], values[i]) }
+        }
+    }
+    object.push(key, .Str { value: token.clone() })
+    object.finish()
+}
+
+test "scene history pages freeze the upper watermark and distinguish a poll cursor from a continuation" {
+    let s = State.new()
+    let a = reader_access("a")
+    assert handle(mut s, a, "edit.apply", request(0, "first", MOVE, "")).code == ""
+    assert handle(mut s, a, "edit.apply", request(1, "second", PAIR, "")).code == ""
+    let query = history_query(1, 1, true)
+    let first = unchanged(mut s, a, "history.inspect", query, "")
+    let next = first.get("next")?.as_str() ?? ""
+    assert !next.is_empty() && first.get("cursor")?.is_null()
+    let row = first.get("items")?.at(0)?
+    assert row.get("field")?.as_str() == .Some("name")
+    let page = with_cursor(query, "cursor", next)
+    let _ = unchanged(mut s, reader_access("b"), "history.inspect", page, "history.cursor_invalid")
+    let other_limit = with_cursor(history_query(1, 2, true), "cursor", next)
+    let _ = unchanged(mut s, a, "history.inspect", other_limit, "history.cursor_invalid")
+    assert handle(mut s, a, "edit.undo", reverse_request(2, "undo", "")).code == ""
+    let second = unchanged(mut s, a, "history.inspect", page, "")
+    assert second.get("next")?.is_null()
+    let nested = second.get("items")?.at(0)?
+    assert nested.get("field")?.as_str() == .Some("Transform.position")
+    assert nested.get("transaction_id")? == row.get("transaction_id")?
+    let token = second.get("cursor")?.as_str() ?? ""
+    let poll = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","object_id":"root","fields":["Transform.position"]}"#)?
+    let _ = unchanged(mut s, a, "history.inspect", with_cursor(poll, "after_cursor", next), "history.cursor_invalid")
+    let third = unchanged(mut s, a, "history.inspect", with_cursor(poll, "after_cursor", token), "")
+    assert third.get("items")?.len() == 1
+    assert third.get("items")?.at(0)?.get("operation")?.as_str() == .Some("edit.undo")
+}
+
+test "scene selective inspection reads retained versions and never swaps to the latest revision during paging" {
+    let s = State.new()
+    let a = reader_access("a")
+    assert handle(mut s, a, "edit.apply", request(0, "family", FAMILY, "")).code == ""
+    let query = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","objects":["obj-1-0","obj-1-1"],"paths":["name"],"at":{"revision":1},"limit":1}"#)?
+    let first = unchanged(mut s, a, "state.inspect", query, "")
+    let next = first.get("next")?.as_str() ?? ""
+    let rename = RENAME.replace("root", "obj-1-1")
+    assert handle(mut s, a, "edit.apply", request(1, "second", rename, "")).code == ""
+    let page = with_cursor(query, "cursor", next)
+    let second = unchanged(mut s, a, "state.inspect", page, "")
+    let field = second.get("items")?.at(0)?.get("fields")?.get("name")?
+    assert field.get("value")?.as_str() == .Some("Child")
+    assert second.get("revision")?.as_u64() == .Some(1)
+    let _ = unchanged(mut s, reader_access("b"), "state.inspect", page, "read.cursor_invalid")
+}
+
+test "scene selective projection distinguishes requested, unknown, omitted and redacted fields" {
+    let s = State.new()
+    let a = reader_access("a")
+    let query = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","objects":["root"],"paths":["name","Reference.target"],"projection":["values","field_revisions"]}"#)?
+    let full = unchanged(mut s, a, "state.inspect", query, "")
+    let fields = full.get("items")?.at(0)?.get("fields")?
+    assert fields.get("name")?.get("value")?.as_str() == .Some("Root")
+    assert fields.get("name")?.get("field_revision")?.as_u64() == .Some(0)
+    assert fields.get("Reference.target")?.get("state")?.as_str() == .Some("unknown")
+    assert fields.get_view("Transform.position").is_none()
+    let restricted = ichor.rpc.Access { writer: "r", restricted: true, cursor_key: "fixture-restricted-cursor-key" }
+    let hidden = unchanged(mut s, restricted, "state.inspect", query, "")
+    let protected = hidden.get("items")?.at(0)?.get("fields")?
+    assert protected.get("name")?.encode() == r#"{"state":"redacted"}"#
+    assert protected.get("Reference.target")? == protected.get("name")?
+    let _ = unchanged(mut s, restricted, "history.inspect", history_query(0, 2, false), "capability.denied")
+}
+
+test "scene history matches persistent identity through deletion and name reuse" {
+    let s = State.new()
+    let a = reader_access("a")
+    assert handle(mut s, a, "edit.apply", request(0, "family", FAMILY, "")).code == ""
+    let first = s.scenes[0].objects[2].object_id.clone()
+    let operations: Vec<str> = [
+        r#"[{"op":"entity.rename","object":{"name":"Child"},"name":"Door"}]"#,
+        MOVE.replace(r#""object_id":"root""#, r#""name":"Door""#),
+        r#"[{"op":"entity.delete","object":{"name":"Door"}}]"#,
+        r#"[{"op":"entity.create","temp_id":"new","name":"Door","parent":{"object_id":"root"}},{"op":"component.add","object":{"temp_id":"new"},"type":"Transform","value":{"position":[9,9,9]}}]"#,
+    ]
+    for i in 0..operations.len() {
+        assert handle(mut s, a, "edit.apply", request(i + 1, "action-${i}", operations[i], "")).code == ""
+    }
+    let query = std.json.Value.parse(history_query(1, 10, false).encode().replace("root", first))?
+    let result = unchanged(mut s, a, "history.inspect", query, "")
+    assert result.get("items")?.len() == 1
+    let row = result.get("items")?.at(0)?
+    assert row.get("transaction_id")?.as_str() == .Some("tx-3")
+    assert row.get("object_id")?.as_str() == .Some(first)
+    assert row.get("before")?.get("value")?.at(0)?.as_f64() == .Some(4.0)
+    assert row.get("after")?.get("value")?.at(0)?.as_f64() == .Some(1.0)
+    assert row.get("actor")?.as_str() == .Some("self")
+    let forged = with_cursor(query, "writer", "forged")
+    let _ = unchanged(mut s, a, "history.inspect", forged, "validation.failed")
+    s.records[2].before.clear()
+    let missing = unchanged(mut s, a, "history.inspect", query, "")
+    assert missing.get("items")?.at(0)?.get("before")?.encode() == r#"{"state":"unavailable"}"#
+}
+
+test "scene history enforces the exact byte budget, detects reset and binds page context" {
+    let s = State.new()
+    let a = reader_access("a")
+    assert handle(mut s, a, "edit.apply", request(0, "batch", PAIR, "")).code == ""
+    let one = unchanged(mut s, a, "history.inspect", history_query(0, 1, true), "")
+    let size = one.encode().len()
+    let raw = history_query(0, 10, true).encode()
+    let bounded = std.json.Value.parse(raw.replace(r#"{"project_id""#, "{\"max_bytes\":${size},\"project_id\""))?
+    let page = unchanged(mut s, a, "history.inspect", bounded, "")
+    assert page.encode().len() == size && page.get("items")?.len() == 1
+    let tiny = std.json.Value.parse(raw.replace(r#"{"project_id""#, "{\"max_bytes\":${size - 1},\"project_id\""))?
+    let _ = unchanged(mut s, a, "history.inspect", tiny, "read.limit_exceeded")
+    let next = page.get("next")?.as_str() ?? ""
+    let resume = with_cursor(bounded, "cursor", next)
+    let modified = with_cursor(bounded, "cursor", "${next}x")
+    let _ = unchanged(mut s, a, "history.inspect", modified, "history.cursor_invalid")
+    let filter = std.json.Value.parse(resume.encode().replace("Transform.position", "name"))?
+    let _ = unchanged(mut s, a, "history.inspect", filter, "history.cursor_invalid")
+    s.catalog = "new"
+    let _ = unchanged(mut s, a, "history.inspect", resume, "history.cursor_invalid")
+    s.catalog = "cat-1"
+    s.generation = "rotated"
+    let _ = unchanged(mut s, a, "history.inspect", resume, "history.incomplete")
+}
+
+test "scene history includes reversals and accepts an authorized read cursor" {
+    let s = State.new()
+    let a = reader_access("a")
+    let query = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","objects":["root"],"paths":["name"]}"#)?
+    let start = unchanged(mut s, a, "state.inspect", query, "").get("cursor")?.as_str() ?? ""
+    assert handle(mut s, a, "edit.apply", request(0, "move", MOVE, "")).code == ""
+    assert handle(mut s, a, "edit.undo", reverse_request(1, "undo", "")).code == ""
+    assert handle(mut s, a, "edit.redo", reverse_request(2, "redo", "")).code == ""
+    let poll = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","object_id":"root"}"#)?
+    let result = unchanged(mut s, a, "history.inspect", with_cursor(poll, "after_cursor", start), "")
+    let rows = result.get("items")?
+    assert rows.len() == 3
+    assert rows.at(1)?.get("operation")?.as_str() == .Some("edit.undo")
+    assert rows.at(2)?.get("operation")?.as_str() == .Some("edit.redo")
+    assert rows.at(1)?.get("original")? == rows.at(0)?.get("transaction_id")?
+    assert rows.at(2)?.get("original")? == rows.at(0)?.get("transaction_id")?
+    let latest = result.get("cursor")?.as_str() ?? ""
+    let empty = unchanged(mut s, a, "history.inspect", with_cursor(poll, "after_cursor", latest), "")
+    assert empty.get("items")?.len() == 0 && empty.get("cursor")?.as_str() == .Some(latest)
+}
+
+priv fn scoped_rows(hidden: bool, expand: bool) -> Vec<std.json.Value> fails { std.json.Bad, NotFound } {
+    let s = State.new()
+    let a = reader_access("writer")
+    let reader = ichor.rpc.Access { writer: "reader", restricted: true, cursor_key: "fixture-restricted-cursor-key" }
+    let grant = HistoryGrant {
+        writer: "reader", project_id: "p-demo", scene_id: "scene-main", epoch: "first-grant", rows: [],
+    }
+    assert handle(mut s, a, "edit.apply", request(0, "initial", MOVE.replace("[1,2,3]", "[2,0,0]"), "")).code == ""
+    let baseline = history_baseline(s, reader, grant).data.get("cursor")?.as_str() ?? ""
+    assert handle(mut s, a, "edit.apply", request(1, "eight", MOVE.replace("[1,2,3]", "[8,0,0]"), "")).code == ""
+    grant.rows.push(HistoryAccess {
+        transaction_id: "tx-2", path: "scene-main/root/Transform.position",
+        label: "designer", before: true, after: true,
+    })
+    let pair = PAIR.replace("[1,2,3]", "[10,0,0]")
+    if hidden {
+        let edit = MOVE.replace("[1,2,3]", "[963,0,0]")
+        let private = reader_access("private-writer")
+        assert handle(mut s, private, "edit.apply", request(2, "private", edit, "")).code == ""
+        pair = pair.replace("]}]", r#"]},{"op":"component.add","object":{"object_id":"root"},"type":"Reference","value":{"target":{"object_id":"root"}}}]"#)
+    }
+    let revision = s.revision
+    let second = handle(mut s, a, "edit.apply", request(revision, "pair", pair, ""))
+    assert second.code == ""
+    let tx = second.data.get("transaction_id")?.as_str() ?? ""
+    grant.rows.push(HistoryAccess {
+        transaction_id: tx.clone(), path: "scene-main/root/Transform.position", label: "designer", after: true,
+    })
+    grant.rows.push(HistoryAccess {
+        transaction_id: tx.clone(), path: "scene-main/root/name", label: "designer", before: true, after: true,
+    })
+    let raw = r#"{"project_id":"p-demo","scene_id":"scene-main","object_id":"root","fields":["Transform.position"],"limit":1,"expand":"#
+    let query = with_cursor(std.json.Value.parse("${raw}${expand}}")?, "after_cursor", baseline)
+    let before = s.clone()
+    let rows: Vec<std.json.Value> = []
+    let params = query.clone()
+    let previous = ""
+    loop {
+        let reply = history(s, reader, params, .Some(grant.clone()))
+        assert reply.code == ""
+        let data = reply.data
+        assert data.get("items")?.len() == 1 && !data.encode().contains("private-writer")
+        let item = data.get("items")?.at(0)?
+        assert item.get_view("revision").is_none() && item.get("actor")?.as_str() == .Some("designer")
+        assert item.get("field")?.as_str() != .Some("Reference.target")
+        let reference = item.get("transaction_id")?.as_str() ?? ""
+        assert !reference.starts_with("tx-")
+        if rows.len() == 1 { assert reference != previous }
+        if rows.len() == 2 { assert reference == previous }
+        previous = reference.clone()
+        let normalized = item.encode().replace(reference, if rows.is_empty() { "first" } else { "second" })
+        rows.push(std.json.Value.parse(normalized)?)
+        let .Some(token) = data.get("next")?.as_str() else {
+            assert data.get("cursor")?.is_str()
+            break
+        }
+        assert data.get("cursor")?.is_null()
+        params = with_cursor(query, "cursor", token)
+        if rows.len() == 1 {
+            let revoked = grant.clone()
+            revoked.epoch = "narrower"
+            revoked.rows.retain { permission => permission.transaction_id != tx }
+            let denied = history(s, reader, params, .Some(revoked.clone()))
+            assert denied.code == "history.cursor_invalid" && denied.data.is_null()
+            assert history(s, reader, query, .Some(revoked.clone())).code == "history.cursor_invalid"
+            let fresh = revoked.clone()
+            fresh.rows.clear()
+            let start = history_baseline(s, reader, fresh).data.get("cursor")?.as_str() ?? ""
+            let replacement = with_cursor(query, "after_cursor", start)
+            let narrowed = history(s, reader, replacement, .Some(revoked))
+            assert narrowed.code == "" && narrowed.data.get("next")?.is_null()
+            assert narrowed.data.get("items")?.len() == 1
+        }
+    }
+    assert s == before
+    rows
+}
+
+test "scene scoped history conceals private occurrences, hidden siblings, and unavailable endpoints before paging" {
+    for expand in [false, true] {
+        let ordinary = scoped_rows(false, expand)?
+        let hidden = scoped_rows(true, expand)?
+        assert ordinary == hidden
+        let expected: u64 = if expand { 3 } else { 2 }
+        assert ordinary.len() == expected
+        assert ordinary[0].get("before")?.get("value")?.at(0)?.as_f64() == .Some(2.0)
+        assert ordinary[0].get("after")?.get("value")?.at(0)?.as_f64() == .Some(8.0)
+        assert ordinary[expected - 1].get("before")?.encode() == r#"{"state":"unavailable"}"#
+        assert ordinary[expected - 1].get("after")?.get("value")?.at(0)?.as_f64() == .Some(10.0)
+    }
+}
+
+test "scene inspection fails closed on a missing journal segment and on stream replacement" {
+    let s = State.new()
+    let a = reader_access("a")
+    assert handle(mut s, a, "edit.apply", request(0, "first", MOVE, "")).code == ""
+    assert handle(mut s, a, "edit.apply", request(1, "second", PAIR, "")).code == ""
+    let query = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","objects":["root"],"paths":["name"],"at":{"revision":0}}"#)?
+    let _ = unchanged(mut s, a, "state.inspect", query, "")
+    let broken = s.clone()
+    let _ = broken.records.remove(0)?
+    let _ = unchanged(mut broken, a, "state.inspect", query, "read.snapshot_expired")
+    let _ = unchanged(mut broken, a, "history.inspect", history_query(0, 1, false), "history.incomplete")
+    s.generation = "another"
+    let _ = unchanged(mut s, a, "state.inspect", query, "read.snapshot_expired")
+    let _ = unchanged(mut s, a, "history.inspect", history_query(0, 1, false), "history.incomplete")
+}
+
+test "scene cursors cannot be minted from public request and role data" {
+    let s = State.new()
+    let a = reader_access("a")
+    let rights: Vec<bool> = [true, false, false, false, false, false, false]
+    let exposed = fingerprint<Vec<str>>(["a", std.json.encode(rights), "", "p-demo", "scene-main", "cat-1", "cg-1"])
+    let poll = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","object_id":"root"}"#)?
+    let forged = with_cursor(poll, "after_cursor", poll_cursor(exposed, "g1", 0))
+    let _ = unchanged(mut s, a, "history.inspect", forged, "history.cursor_invalid")
+    let query = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","objects":["root"],"paths":["name"]}"#)?
+    let request_data = std.json.decode<Inspect>(query.encode())?
+    let context = tag(exposed, "state.inspect-${std.json.encode(request_data)}")
+    let page = with_cursor(query, "cursor", seal(context, "g1", 0, 1))
+    let _ = unchanged(mut s, a, "state.inspect", page, "read.cursor_invalid")
+}
+
+test "scene history start is limited to an authorized revision even with a valid signature" {
+    let s = State.new()
+    let a = reader_access("a")
+    let grant = HistoryGrant { writer: "a", project_id: "p-demo", scene_id: "scene-main", epoch: "epoch", rows: [] }
+    assert handle(mut s, a, "edit.apply", request(0, "hidden", RENAME, "")).code == ""
+    let query = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","object_id":"root"}"#)?
+    let scope = pin_scope(s, a, grant.scene_id, grant.epoch)
+    let invalid = with_cursor(query, "after_cursor", poll_cursor(scope, "g1", 1))
+    let result = history(s, a, invalid, .Some(grant.clone()))
+    assert result.code == "history.cursor_invalid" && result.data.is_null()
+    assert handle(mut s, a, "edit.apply", request(1, "visible", MOVE, "")).code == ""
+    grant.rows.push(HistoryAccess { transaction_id: "tx-2", path: "scene-main/root/Transform.position" })
+    let hidden = history(s, a, invalid, .Some(grant))
+    assert hidden.code == "history.cursor_invalid" && hidden.data.is_null()
+}
+
+test "scene poll cursors accept a new filter but reject other keys profiles and permissions" {
+    let s = State.new()
+    let a = reader_access("a")
+    let query = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","objects":["root"],"paths":["name"]}"#)?
+    let start = unchanged(mut s, a, "state.inspect", query, "").get("cursor")?.as_str() ?? ""
+    assert handle(mut s, a, "edit.apply", request(0, "move", MOVE, "")).code == ""
+    let filter = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","object_id":"root","fields":["Transform.position"]}"#)?
+    let poll = with_cursor(filter, "after_cursor", start)
+    let result = unchanged(mut s, a, "history.inspect", poll, "")
+    assert result.get("items")?.len() == 1
+    let different = a.clone()
+    different.profile = "another"
+    let _ = unchanged(mut s, different, "history.inspect", poll, "history.cursor_invalid")
+    different = a.clone()
+    different.edit = false
+    let _ = unchanged(mut s, different, "history.inspect", poll, "history.cursor_invalid")
+    different = a.clone()
+    different.cursor_key = "rotated"
+    let _ = unchanged(mut s, different, "history.inspect", poll, "history.cursor_invalid")
+    different.cursor_key = ""
+    let _ = unchanged(mut s, different, "history.inspect", poll, "capability.denied")
+    let _ = unchanged(mut s, different, "state.inspect", query, "capability.denied")
+}
+
+test "scene delegated access requires a scoped grant for any project history" {
+    let s = State.new()
+    let a = reader_access("delegate")
+    a.delegated = true
+    let owner = reader_access("owner")
+    assert handle(mut s, owner, "edit.apply", request(0, "write", MOVE, "")).code == ""
+    let query = history_query(0, 1, false)
+    let direct = history(s, a, query, .None)
+    assert direct.code == "capability.denied" && direct.data.is_null()
+    let inspect = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","objects":["root"],"paths":["name"]}"#)?
+    let get = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","object_id":"root"}"#)?
+    let list = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","after_sequence":0,"generation":"g1"}"#)?
+    let scope = std.json.Value.parse(SCOPE)?
+    for method in ["history.inspect", "state.inspect", "state.get", "transaction.list", "session.subscribe", "author.scene.open", "session.snapshot"] {
+        let denied = match method {
+            "history.inspect" => prepare(s, a, method, query),
+            "state.inspect" => prepare(s, a, method, inspect),
+            "state.get" => prepare(s, a, method, get),
+            "transaction.list" | "session.subscribe" => prepare(s, a, method, list),
+            _ => prepare(s, a, method, scope),
+        }
+        assert denied.reply.code == "capability.denied" && denied.reply.data.is_null() && denied.next.is_none()
+    }
+    let grant = HistoryGrant { writer: "delegate", project_id: "p-demo", scene_id: "scene-main", epoch: "task", rows: [] }
+    let token = history_baseline(s, a, grant).data.get("cursor")?.as_str() ?? ""
+    grant.rows.push(HistoryAccess { transaction_id: "tx-1", path: "scene-main/root/Transform.position", after: true })
+    let approved = history(s, a, with_cursor(get, "after_cursor", token), .Some(grant))
+    assert approved.code == "" && approved.data.get("items")?.len() == 1
+}
+
+test "scene delegated receipt recovery binds the writer, original task version and exact scene" {
+    let s = State.new()
+    let delegate = reader_access("delegate")
+    delegate.delegated = true
+    let prefix = r#"{"task_id":"task","binding_version":3,"target""#
+    let params = std.json.Value.parse(request(0, "key", RENAME, "").encode().replace(r#"{"target""#, prefix))?
+    let receipt = handle(mut s, delegate, "edit.apply", params)
+    assert receipt.code == ""
+    let scope = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","idempotency_key":"key"}"#)?
+    let get = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","idempotency_key":"key","task_id":"task","binding_version":3}"#)?
+    let restored = std.json.decode<State>(std.json.encode(s))?
+    assert handle(mut restored, delegate, "transaction.get", get) == receipt
+    assert restored == s
+    let denied = unchanged(mut s, delegate, "transaction.get", scope, "capability.denied")
+    assert denied.is_null()
+    for wrong in [get.encode().replace(":3", ":4"), get.encode().replace(r#""task""#, r#""other""#), get.encode().replace("scene-main", "other")] {
+        let result = unchanged(mut s, delegate, "transaction.get", std.json.Value.parse(wrong)?, "outcome.unknown")
+        assert result.is_null()
+    }
+    delegate.writer = "other"
+    let missing = unchanged(mut s, delegate, "transaction.get", get, "outcome.unknown")
+    assert missing.is_null()
+    delegate.writer = "delegate"
+    delegate.restricted = true
+    let restricted = unchanged(mut s, delegate, "transaction.get", get, "capability.denied")
+    assert restricted.is_null()
+}
