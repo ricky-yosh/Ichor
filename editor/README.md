@@ -45,7 +45,10 @@ running. The welcome prompt copies text only.
   then choose **Copy this text**. A changed target invalidates the preview.
   Copying never connects an agent or grants it access.
 - In **Scene**, each grid cell spans one world unit. Select or drag a
-  handle to propose a new position. The inspector also supports **New
+  handle to propose a new position. Dragging follows the grid through
+  rotated and scaled parents. Review the resulting local position in the
+  inspector. Movement markers retain the world positions from both ends
+  of the edit. The inspector also supports **New
   child**, which creates an entity and transform in a single transaction.
   Edit the local XYZ position, rotation in degrees or positive scale using
   individual fields or step buttons. **Copy object**, **Change parent**
