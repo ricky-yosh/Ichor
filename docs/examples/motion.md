@@ -1,0 +1,87 @@
+# Move an actor with physics
+
+Start a fresh [2D game](new-game.md) and turn its player into a puck.
+The first tick places a floor beneath it. Press **A** or **D** to push
+the puck and **J** to launch it away from the floor. A period advances
+the simulation without sending a command.
+
+## Build the example
+
+[Build Ichor](../getting-started.md#build) and run these commands from the
+checkout. Choose a new directory. The copy replaces the empty template's
+movement system with [puck.blood](puck.blood).
+
+```sh
+game="$HOME/Ichor Games/Puck"
+build/ichor new "$game" --template 2d --headless
+cp docs/examples/puck.blood "$game/src/game.blood"
+```
+
+In `$game/module.json`, replace the value of `game.systems` with this array.
+The system ID matches the entry in `register()`.
+
+```json
+[{"id":"puck","reads":["actors","motion"],"writes":["actors","motion","hud"]}]
+```
+
+```sh
+build/ichor build "$game"
+build/ichor play "$game" --actions .dj.
+build/ichor play "$game"
+build/ichor close "$game"
+```
+
+On the four-tick run, the puck moves right and leaves the floor. The HUD
+reports `Previous contact: end` on tick four. In terminal play, enter one
+key per line to inspect each step and **Q** to quit. The HUD reads the
+last committed tick. A pair reports `begin` on first contact, `stay`
+while touching and `end` once on separation, despawn or release of both
+bodies. Only pairs with at least one controlled actor generate contacts.
+
+## Choose who moves an actor
+
+Declare `motion` in a system's writes to send commands through
+`out.motion`. Read the last tick's bodies and contacts through
+`input.world.dynamics`. It starts as `.None`. The solver advances once
+at `game.fixed_hz` after systems run. Probes see the resulting positions.
+A body keeps its authority when you omit its command.
+
+| Operation | Actor | Arguments |
+| --- | --- | --- |
+| `kinematic` | New or kinematic | Set `vector` to an absolute position. |
+| `root` | New or kinematic | Use the published animation's root delta. Omit both vectors. |
+| `simulate` | New or kinematic | Set `vector` to the starting velocity for dynamic motion. |
+| `impulse` | Dynamic | Apply `vector` as an impulse. |
+| `velocity` | Dynamic | Set `vector` to the new velocity. |
+| `correct` | Controlled | Supply the pre-step position in `vector` and a new `velocity`. |
+| `release` | Controlled | Return the actor to ordinary game control. Omit both vectors. |
+
+Supply three finite coordinates in each required vector, with magnitudes
+at most `1e9`. In 2D, keep Z at zero. Gravity acts along positive Y at
+9.81 units per second squared. A correction still runs the ordinary solver
+step, including gravity and collisions. The body reports
+`reset = "correction"` and `previous` equals its solved position.
+
+Controlled actors must be solid, have no transformed parent and use a
+ball or box collider. An empty shape uses a box. Other solids provide
+static colliders. Keep solid children out of moving hierarchies.
+
+Send at most one command per actor and 256 commands per tick across all
+systems. The game can set the initial pose when spawning an actor. Once
+driven, leave position, rotation and scale to the host, including on the
+release tick. Direct pose edits can resume on the next tick. Conflicting
+writes reject the whole step.
+
+For `root`, bind a [published animation](animation.md) to the actor or
+its visual prototype. A system with a controlled actor named `runner`
+can submit `out.motion.push(.{ actor: runner.id.clone(), op: "root" })`.
+Each request applies the graph's XYZ displacement for the current fixed
+interval using its published blend. Facing and scale do not remap the
+displacement.
+
+The host emits `anim.marker.<name>` with the actor as source once per
+distinct marker name that tick. Use 1–84 ASCII letters, digits, periods,
+hyphens, colons or underscores for the marker name. The game and markers
+share a limit of 64 events. Avoid `anim.play.*` or `anim.blend` on that
+actor and reserve its marker events for the host while requesting root
+motion.
