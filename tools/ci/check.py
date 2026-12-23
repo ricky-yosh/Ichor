@@ -1,6 +1,8 @@
 """Run in a fresh checkout with the pinned compiler and a private package cache."""
 
 import argparse
+from contextlib import ExitStack
+import ctypes
 import hashlib
 import json
 import os
@@ -18,12 +20,11 @@ PLAN = json.loads((ROOT / "tools/qualification/manifest.json").read_text())
 SMOKE = (
     "engine/scene/types_tests.blood", "engine/scene/transaction_tests.blood",
     "engine/input/session_tests.blood", "storage/src/database_tests.blood",
-    "dev/catalog/operations_tests.blood",
+    "dev/catalog/operations_tests.blood", "dev/live/model_tests.blood",
+    "verification/model_tests.blood", "verification/tape_tests.blood",
 )
-HEADLESS_SCOPES = ("engine/", "storage/", "backend/", "cmd/", "dev/")
+HEADLESS_SCOPES = ("engine/", "storage/", "backend/", "cmd/", "dev/", "tools/platform/bench/")
 SCOPES = HEADLESS_SCOPES + ("editor/", "player/", "verification/")
-if (ROOT / "tools/platform/bench/package.blood").is_file():
-    SCOPES += ("tools/platform/bench/",)
 HEADLESS = ("ichor", "ichord", "ichor-install")
 DEBUG = ("ichor-debug", "ichord-dev")
 
@@ -33,17 +34,21 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
-def command(path, *args, cwd=ROOT):
+def command(path, *args, cwd=ROOT, env=None):
     print("+", *args, flush=True)
     start = time.time_ns()
-    with path.open("wb") as stream:
-        result = subprocess.run(args, cwd=cwd, stdout=stream,
-                                stderr=None if path.suffix == ".json" else subprocess.STDOUT)
+    with ExitStack() as logs:
+        stream = logs.enter_context(path.open("wb"))
+        errors = subprocess.STDOUT
+        if path.suffix == ".json":
+            errors = logs.enter_context(path.with_suffix(".stderr").open("wb"))
+        result = subprocess.run(args, cwd=cwd, env=env, stdout=stream, stderr=errors)
     with (path.parent / "commands.jsonl").open("a") as log:
         print(json.dumps(dict(argv=list(map(str, args)), cwd=str(cwd), output=path.name,
                               start_ns=start, end_ns=time.time_ns(), exit=result.returncode)), file=log)
     if result.returncode:
-        print(path.read_text(errors="replace")[-4000:], file=sys.stderr)
+        # Process tests may print grant paths and raw diagnostics. Keep them in evidence.
+        print(f"Command failed. See {path.name} in diagnostic evidence.", file=sys.stderr)
         result.check_returncode()
     if path.suffix == ".json":
         return json.loads(path.read_text())
@@ -60,6 +65,10 @@ def validate_lock(text):
         names.add(name)
         require(fields["url"] == '"https://github.com/anomalyco/blood.git"'
                 and json.loads(fields["commit"]) == PLAN["source"], f"unpinned source for {name}")
+        require(json.loads(fields["path"]) == "pkg/" + name.replace(".", "/")
+                and re.fullmatch(r'"\d+\.\d+\.\d+"', fields["version"])
+                and ("ref" not in fields or json.loads(fields["ref"]) == "refs/tags/v" + PLAN["compiler"]),
+                f"unexpected package path, version or tag for {name}")
         require(re.fullmatch(r'"blake3:[0-9a-f]{64}"', fields["hash"]), f"missing integrity hash for {name}")
         if name == "verify":
             require(fields["path"] == '"pkg/verify"' and fields.get("test_only") == "true",
@@ -81,6 +90,8 @@ def dependencies(out):
     require(source.is_absolute(), "use the absolute path to the pinned source checkout")
     revision = subprocess.check_output(["git", "-C", source, "rev-parse", "HEAD"], text=True).strip()
     require(revision == PLAN["source"], "unexpected Blood source checkout")
+    require(not subprocess.check_output(["git", "-C", source, "status", "--porcelain", "--", "pkg"]),
+            "modified Blood package checkout")
     # Resolve without an input lock. A stale hash or grant must not be silently rewritten.
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
@@ -129,24 +140,24 @@ def native_tests(out, editor, full):
     print(f"{len(selected)} fresh native tests passed", flush=True)
 
 
+def production_binary(path):
+    require(path.is_file() and not path.is_symlink() and os.access(path, os.X_OK), f"bad executable {path.name}")
+    data = path.read_bytes()
+    require(data, f"empty executable {path.name}")
+    for marker in (b"ichordev", b"ichorverify", b"debug.fault.arm", b"debug.fault.inspect",
+                   b"fault.precommit", b"debug.source.run", b"debug.source.breakpoint",
+                   b"pkg/verify/", b"verify.explore_dfs", b"ICHOR_MUTANT"):
+        require(marker not in data, f"{path.name} contains development marker {marker!r}")
+    return data
+
+
 def release_files(build, editor):
     regular = HEADLESS + (("ichor-editor", "ichor-player") if editor else ())
     require({p.name for p in build.iterdir()} == set(regular + DEBUG), "unexpected build contents")
-    # Negative controls keep an empty or stripped debug scan from passing unnoticed.
+    # Positive controls keep an empty or stripped debug scan from passing unnoticed.
     require(b"debug.fault.arm" in (build / "ichord-dev").read_bytes(), "missing dev fault control")
     require(b"ichordev" in (build / "ichor-debug").read_bytes(), "missing debug CLI control")
-    manifest = {}
-    for name in regular:
-        path = build / name
-        require(path.is_file() and not path.is_symlink() and os.access(path, os.X_OK), f"bad executable {name}")
-        data = path.read_bytes()
-        require(data, f"empty executable {name}")
-        for marker in (b"ichordev", b"ichorverify", b"debug.fault.arm", b"debug.fault.inspect",
-                       b"fault.precommit", b"debug.source.run", b"debug.source.breakpoint",
-                       b"pkg/verify/", b"verify.explore_dfs", b"ICHOR_MUTANT"):
-            require(marker not in data, f"{name} contains development marker {marker!r}")
-        manifest[name] = hashlib.sha256(data).hexdigest()
-    return manifest
+    return {name: hashlib.sha256(production_binary(build / name)).hexdigest() for name in regular}
 
 
 def smoke(out):
@@ -162,37 +173,89 @@ def smoke(out):
     command(out / "launcher.log", sys.executable, "tests/launcher/check.py")
 
 
-def integrations(out, editor):
+def source_manifest():
+    # Match the pilot's sorted sha256sum/shasum output over both working copies.
+    paths = [ROOT / "workspace.blood", ROOT / "package.lock"]
+    for scope in SCOPES:
+        paths.extend(p for p in (ROOT / scope).rglob("*") if p.is_file())
+    rows = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  ./{p.relative_to(ROOT)}\n" for p in paths]
+    return "".join(sorted(rows))
+
+
+def release_build(out, editor):
     build = ROOT / "build"
     require(not build.exists(), "use a clean build directory")
-    command(out / "build.log", "sh", "tools/build.sh", "dev")
-    if editor:
-        command(out / "editor.log", "blood", "build", "--release", "ichoreditor.main",
-                "-o", "build/ichor-editor")
-        command(out / "player.log", "blood", "build", "--release", "ichorplayer.main",
-                "-o", "build/ichor-player")
+    # Keep the shipping server independent from both the native tests and the mutant.
+    (out / "production.sha256").write_text(source_manifest())
+    with tempfile.TemporaryDirectory() as temp:
+        env = dict(os.environ, BLOOD_DB=str(Path(temp) / "db-production"))
+        command(out / "build.log", "sh", "tools/build.sh", "dev", env=env)
+        if editor:
+            for role in ("editor", "player"):
+                command(out / f"{role}.log", "blood", "build", "--release", f"ichor{role}.main",
+                        "-o", f"build/ichor-{role}", env=env)
     manifest = release_files(build, editor)
     (out / "release.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    return manifest
+
+
+def metal_available():
+    metal = ctypes.CDLL("/System/Library/Frameworks/Metal.framework/Metal")
+    metal.MTLCreateSystemDefaultDevice.restype = ctypes.c_void_p
+    return bool(metal.MTLCreateSystemDefaultDevice())
+
+
+def offscreen(out):
+    if not metal_available():
+        reason = "No Metal device. Editor and player offscreen checks were not run."
+        (out / "offscreen.log").write_text(reason + "\n")
+        print(f"::warning::{reason}", flush=True)
+        return
+    for case in ("editor", "creator", "monitor", "capture", "music", "starter", "roguelike", "shooter"):
+        server = "build/ichord-dev" if case == "monitor" else "build/ichord"
+        args = [] if case == "editor" else [f"--{case}"]
+        if case in ("starter", "roguelike", "shooter"):
+            args = ["--project", "--template", case]
+        command(out / f"editor-{case}.log", sys.executable, "editor/smoke.py", server, "build/ichor", *args)
+    for template in ("starter", "shooter"):
+        command(out / f"player-{template}.log", sys.executable, "tests/player/smoke.py", template)
+
+
+def integrations(out, editor):
+    build = ROOT / "build"
     os.environ["ICHOR_BIN_DIR"] = str(build)
     tests = sorted((ROOT / "tests").glob("*/check.py"))
-    require({"ipc", "export", "presets", "support"} <= {p.parent.name for p in tests}, "missing integration check")
+    require({"ipc", "export", "presets", "support", "source_debug"} <= {p.parent.name for p in tests},
+            "missing integration check")
     for path in tests:
-        command(out / (path.parent.name + ".log"), sys.executable, path.relative_to(ROOT))
+        log = out / (path.parent.name + ".log")
+        command(log, sys.executable, path.relative_to(ROOT))
+        if re.search(r"\bskipped=\d+", log.read_text(errors="replace")):
+            print(f"::warning::{path.parent.name} reported skipped tests. See {log.name}.", flush=True)
     command(out / "workflow.log", sys.executable, "tests/launcher/workflow.py")
     command(out / "templates.log", sys.executable, "tests/playback/templates.py")
     command(out / "recordings.log", sys.executable, "tests/playback/recordings.py")
     command(out / "authored.log", sys.executable, "tests/point/authored.py")
     command(out / "import.log", sys.executable, "tests/launcher/import_assets.py")
+    command(out / "preview-game.log", sys.executable, "tests/preview/game.py")
+    command(out / "accounting.log", sys.executable, "tests/agent-bench/accounting.py")
+    command(out / "agent-smoke.log", sys.executable, "tests/agent-bench/smoke.py")
+    with tempfile.TemporaryDirectory() as temp:
+        command(out / "platform.log", sys.executable, "tests/platform/package.py", build, Path(temp) / "delivery")
     command(out / "restart.log", sys.executable, "storage/tests/restart.py")
+    if editor:
+        offscreen(out)
 
 
 def pilot(out):
-    # The pilot builds fresh, isolated production and mutant trees and reruns both witnesses.
-    os.environ["TMPDIR"] = str(ROOT / "build")
+    # The emitted replay scripts use absolute paths. Keep the original working
+    # copies available locally without putting mutants or test stores in build/.
+    scratch = Path(tempfile.mkdtemp(prefix="pilot-", dir=ROOT / ".blood"))
     try:
-        command(out / "pilot.log", "sh", "verification/qualify.sh")
+        command(out / "pilot.log", "sh", "verification/qualify.sh", "--ci-server", out / "production.sha256",
+                env=dict(os.environ, TMPDIR=str(scratch)))
     finally:
-        for folder in (ROOT / "build").glob("ichor-qualify.*"):
+        for folder in scratch.glob("ichor-qualify.*"):
             for name in ("bin", "evidence"):
                 if (folder / name).exists():
                     shutil.copytree(folder / name, out / folder.name / name)
@@ -202,6 +265,9 @@ def pilot(out):
                 shutil.copyfile(record, target)
     folders = list(out.glob("ichor-qualify.*"))
     require(len(folders) == 1, "missing or ambiguous pilot run")
+    server = folders[0] / "bin/ichord"
+    require(hashlib.sha256(server.read_bytes()).hexdigest() == json.loads((out / "release.json").read_text())["ichord"],
+            "pilot used a different production server")
     for phase, count in (("tests", 7), ("original", 1), ("minimized", 1)):
         records = list(folders[0].glob(f"db-{phase}/test-runs/run-*.json"))
         require(len(records) == 1, f"missing or ambiguous pilot verdict for {phase}")
@@ -213,20 +279,26 @@ def pilot(out):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, type=Path)
-    parser.add_argument("--full", action="store_true", help="opt in to long native, integration and replay checks")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--full", action="store_true", help="run long native, integration and replay checks")
+    mode.add_argument("--package", action="store_true", help="resolve dependencies and build and scan release tools")
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True)
-    os.environ.update(BLOOD_NO_VERDICT_CACHE="1", GIT_ALLOW_PROTOCOL="file")
+    os.environ.update(BLOOD_NO_VERDICT_CACHE="1", GIT_ALLOW_PROTOCOL="file", PYTHONDONTWRITEBYTECODE="1")
     os.environ.pop("BLOOD_DB", None)
     require(Path(os.environ["BLOOD_PKG_CACHE"]).is_absolute(), "package cache must be absolute")
     require(not sys.flags.optimize, "integration tests require Python assertions")
     editor = platform.system() == "Darwin"
     dependencies(out)
-    native_tests(out, editor, args.full)
-    if args.full:
-        integrations(out, editor)
-        pilot(out)
+    if not args.package:
+        native_tests(out, editor, args.full)
+    if args.full or args.package:
+        manifest = release_build(out, editor)
+        if args.full:
+            integrations(out, editor)
+            pilot(out)
+            require(release_files(ROOT / "build", editor) == manifest, "release changed during checks")
     else:
         smoke(out)
     require((ROOT / "package.lock").read_bytes() == (out / "package.lock").read_bytes(), "lock drift")

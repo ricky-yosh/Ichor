@@ -4,6 +4,12 @@ set -eu
 umask 077
 export BLOOD_NO_VERDICT_CACHE=1
 unset ICHOR_SERVER ICHOR_DISPOSABLE ICHOR_SEED ICHOR_REPLAY ICHOR_EXPECT
+production=""
+if [ "$#" -ne 0 ]; then
+    test "$#" -eq 2 && test "$1" = "--ci-server" || exit 2
+    production=$2
+    test -f "$production"
+fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/ichor-qualify.XXXXXXXX")
 work=$(cd "$work" && pwd -P)
 export ICHOR_BIN_DIR="$work/bin"
@@ -45,6 +51,11 @@ for tree in clean mutant; do
         LC_ALL=C sort -o "$ICHOR_EVIDENCE/$tree.sha256" "$ICHOR_EVIDENCE/$tree.sha256"
     )
 done
+if [ -n "$production" ]; then
+    # CI compiled this server with a fresh store. Require the exact same sources.
+    cmp "$production" "$ICHOR_EVIDENCE/clean.sha256"
+    cp build/ichord "$ICHOR_BIN_DIR/ichord"
+fi
 {
     blood --version
     git rev-parse HEAD
@@ -60,7 +71,11 @@ done
     export BLOOD_DB="$work/db-clean"
     blood pkg fetch --offline
     blood build ichorcmd.cli.main --dev -o "$ICHOR_BIN_DIR/ichor"
-    blood build ichorcmd.server.main --release -o "$ICHOR_BIN_DIR/ichord"
+    if [ -z "$production" ]; then
+        blood build ichorcmd.server.main --release -o "$ICHOR_BIN_DIR/ichord"
+    else
+        echo "Using CI release server from tools/build.sh dev"
+    fi
     blood build ichordev.cli.main --dev -o "$ICHOR_BIN_DIR/ichor-debug"
     blood build ichordev.server.main --dev -o "$ICHOR_BIN_DIR/ichord-dev"
     cd "$work/mutant"
