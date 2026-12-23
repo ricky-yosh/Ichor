@@ -1,0 +1,156 @@
+namespace ichorchecks
+
+priv fn footsteps(h: App) -> str needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let cue = "walk.step"
+    create_cue(h, cue)?
+    let layers: Vec<std.json.Value> = []
+    for take in ["stone-a", "stone-b", "wood-a", "wood-b"] {
+        adopt(h, cue, layers.len() + 1, take, (1000 + layers.len()).to_u16())?
+        layers.push(obj([("id", str_value(take)), ("take", str_value(take)), ("surface", str_value(take.split("-")[0]))]))
+    }
+    let edit = put(put(cue_pin(cue, 5, 0, "choose"), "layers", array(layers)), "fallback", str_value("stone-a"))
+    let _ = h.call("audio.edit", edit)?
+    let _ = cook(h, cue, 6)?
+    cue
+}
+
+priv fn steps(name: str, surfaces: Vec<str>, seed: u64, split: bool) -> std.json.Value needs { std.test.Asserts } {
+    let events: Vec<std.json.Value> = []
+    for i in 0..surfaces.len() {
+        let emitter: u64 = if split && i == 2 { 2 } else { 1 }
+        events.push(merge(audio_event(name, i + 1), obj([("tick", value(i)), ("surface", str_value(surfaces[i])),
+            ("emitter", value(emitter)), ("seed", value(seed))])))
+    }
+    array(events)
+}
+
+priv fn pair(a: str, b: str, surface: str) -> bool {
+    (a == "$surface-a" && b == "$surface-b") || (a == "$surface-b" && b == "$surface-a")
+}
+
+test "audio test_surface_sequences_have_isolated_history" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let first = h.media("first")?
+        defer std.sys.IoChild.abort(move first)
+        let cue = footsteps(h)?
+        let surfaces: Vec<str> = ["stone", "stone", "stone", "wood", "wood", "unknown"]
+        let dry = listen(h, cue, 6, "preview", steps(cue, surfaces, 42, true))?
+        let choices = column(field(dry.report, "intents"), "selected")
+        assert choices.len() == 6 && pair(choices[0], choices[1], "stone") && choices[2] == choices[0]
+        assert pair(choices[3], choices[4], "wood")
+        assert flag(dry.report, "intents.5.fallback") && choices[5] == "stone-a"
+        let _ = bind_cue(h, cue, 6, "player.step")?
+        activate(h, "player.step")?
+        let played = listen(h, cue, 6, "steps", steps("player.step", surfaces, 42, true), 1)?
+        assert played.pcm == dry.pcm && column(field(played.report, "intents"), "selected") == choices
+        h.stop(mut first)?
+    }
+}
+
+test "audio test_authored_steps_and_installed_history" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let first = h.media("first")?
+        defer std.sys.IoChild.abort(move first)
+        let _ = h.call("project.create", keyed(create_game("2d"), "new"))?
+        let source = dir.join("source")?
+        overwrite("$source/src/game.blood", std.sys.Fs.read("docs/examples/footsteps.blood")?)?
+        let disk = h.call("source.inspect", project_params())?
+        let params = merge(revision(project_params(), number(disk, "project_revision")), pick(disk, ["disk_digest"]))
+        let project = h.call("source.reconcile", keyed(params, "adopt-game"))?
+        let cue = footsteps(h)?
+        let surfaces: Vec<str> = ["stone", "stone", "wood", "wood", "grass"]
+        let audition = listen(h, cue, 6, "audition", steps(cue, surfaces, 41, false))?
+        let _ = bind_cue(h, cue, 6, cue)?
+        activate(h, cue)?
+        let head = number(h.call("content.pin", project_params())?, "revision")
+        let linked = h.call("audio.link", link_args(cue, head))?
+        let stage = json(r#"{"project_id":"p-demo","expected_revision":0,"license":"Apache-2.0","notice":"Ichor footsteps example","idempotency_key":"stage"}"#)
+        let staged = h.call("project.stage", put(stage, "expected_content_revision", field(linked, "content_revision")))?
+        let content = publish_content(h, number(staged, "content_revision"))?
+        let build = media_build(h, project, content, "release", "build", "start")?
+        let scene = h.call("session.snapshot", project_scene())?
+        let world = h.call("session.snapshot", play_world())?
+        assert text(scene, "content_generation") == text(content, "content_generation")
+        let run = h.call("run.start_authored", authored_start(build, scene, world, "open"))?
+        let commands = json(r#"{"actions":[1,1,1,1,1]}"#)
+        let played = h.call("run.play", action(run, "walk", commands))?
+        let _ = h.call("run.audio", at_snapshot(played), "a", "capability.denied")?
+        let _ = h.call("run.audio", at_snapshot(run), "owner", "conflict.stale_revision")?
+        let mix = h.call("run.audio", at_snapshot(played))?
+        assert equivalent(mix, h.call("run.audio", at_snapshot(played))?)
+        let intents = field(mix, "intents")
+        assert column(intents, "event.surface") == surfaces
+        assert column(intents, "selected") == column(field(audition.report, "intents"), "selected")
+        assert flag(intents, "4.fallback")
+        let data = base64(mix, "wav_base64")
+        assert sha(data) == text(mix, "sha256") && samples(data) == audition.pcm
+
+        let pins = merge(pick(content, ["content_generation", "project_snapshot"]), pick(build, ["build_digest"]))
+        let scope = merge(merge(project_params(), pick(scene, ["revision"])), pick(staged, ["roots"]))
+        let package_args = keyed(put(merge(scope, pins), "current_only", value(true)), "export")
+        let job = h.call("export.prepare", package_args)?
+        let package = text(h.call("export.publish", pick(job, ["job_id"]))?, "package_hash")
+
+        // Publish a different fallback while the original run owns its audio and camera.
+        let view = json(r#"{"view":{"width":96,"height":60}}"#)
+        let frame = h.call("run.visual", merge(at_snapshot(played), view))?
+        assert text(frame, "evidence.pin.context.content_generation") == text(content, "content_generation")
+        let _ = h.call("audio.edit", put(cue_pin(cue, 6, 6, "change-fallback"), "fallback", str_value("wood-b")))?
+        let _ = cook(h, cue, 7, 6)?
+        let _ = bind_cue(h, cue, 7, cue, 1)?
+        activate(h, cue, 1)?
+        let rev = number(h.call("content.pin", project_params())?, "revision")
+        let replacement = h.call("audio.link", link_args(cue, rev, "relink", 2))?
+        let fresh = publish_content(h, number(replacement, "content_revision"))?
+        let generation = text(fresh, "content_generation")
+        assert generation != text(content, "content_generation")
+        let new_build = media_build(h, project, fresh, "release", "rebuild", "restart")?
+        let current = put(scene, "content_generation", str_value(generation))
+        let later = h.call("run.start_authored", authored_start(new_build, current, run, "open-later"))?
+        let walked = h.call("run.play", action(later, "walk-later", commands))?
+        let changed = h.call("run.audio", at_snapshot(walked))?
+        assert text(changed, "sha256") != text(mix, "sha256")
+        assert items(field(changed, "intents")).len() == 5 && text(changed, "intents.4.selected") == "wood-b"
+        assert flag(changed, "intents.4.fallback")
+        let wav = base64(changed, "wav_base64")
+        assert sha(wav) == text(changed, "sha256")
+        let pcm = samples(wav)
+        changed_ending(audition.pcm, pcm, 3200)
+        assert pcm.len() == 3204 && audition.pcm[3200] == 1000
+        assert pcm[3200] == 1003 && pcm[3201] == 0 && pcm[3202] == -100 && pcm[3203] == 0
+        let picture = h.call("run.visual", merge(at_snapshot(walked), view))?
+        assert text(picture, "evidence.pin.context.content_generation") == generation
+        assert equivalent(h.call("run.visual", merge(at_snapshot(played), view))?, frame)
+        assert equivalent(h.call("run.audio", at_snapshot(played))?, mix)
+        let mixed = put(at_snapshot(played), "content_generation", str_value(generation))
+        let _ = h.call("run.audio", mixed, "owner", "conflict.content_generation")?
+        let _ = h.call("run.close", action(walked, "release"))?
+        let _ = h.call("run.visual", merge(at_snapshot(walked), view), "owner", "run.closed")?
+        let _ = h.call("run.audio", at_snapshot(walked), "owner", "run.closed")?
+        let active = number(h.call("content.pin", project_params())?, "revision")
+        let _ = h.call("asset.revoke", keyed(put(revision(project_params(), active), "asset_id", str_value(cue)), "revoke"))?
+        let _ = h.call("run.audio", at_snapshot(played), "owner", "asset.rights")?
+        h.stop(mut first)?
+        std.sys.Fs.rename(source, dir.join("offline")?)?
+        let installed = dir.join("installed")?
+        let path = manifest_path(dir.join("packages")?, package)
+        let copy = installer(["install", installed.clone(), path.clone(), package.clone()])?
+        assert text(copy, "package_hash") == package
+        std.sys.Fs.rename(path, dir.join("detached")?)?
+        let observed: Vec<std.json.Value> = []
+        for batch in ["[1]", "[1,1]", "[1,1]"] {
+            let result = installer(["play", installed.clone(), package.clone(), "--actions", batch.clone()])?
+            assert text(result, "package_hash") == package
+            for entry in items(field(result, "intents")) { observed.push(entry.clone()) }
+        }
+        assert equivalent(array(observed), intents)
+        let status = installer(["status", installed])?
+        assert text(status, "package_hash") == package && items(field(status, "save.runs")).len() == 1
+    }
+}
