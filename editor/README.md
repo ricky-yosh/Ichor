@@ -33,6 +33,10 @@ running. The welcome prompt copies text only.
 - Click search or use Command-K or Control-K. Search **Split Lens** for a
   scene and inspector, **Agent Activity** to inspect transactions, or a
   method name to open its discovered schema and JSON parameter form.
+- Choose **Quiet mode** to hide the grid, live movement cues and agent
+  introduction and use instant transitions. Selection outlines, keyboard
+  focus, progress, errors and review buttons stay available. Choose it
+  again to restore your settings. **Quiet Canvas** is a separate layout.
 - **Agent brief** previews plain text for an external agent. Choose
   connection instructions or a first-scene plan. Project, scene and revision
   start excluded. The session ID has its own opt-in. Review the exact text,
@@ -235,7 +239,9 @@ running. The welcome prompt copies text only.
 - **Job monitor** watches a job ID available to your writer. It displays
   pinned inputs, current status and freshness. A retrieved artifact must
   match its ID, byte count, type and digest. Neither monitor polls while
-  its panel is hidden.
+  its panel is hidden. Switching panel layouts keeps the selected job.
+  Reopen **Job monitor** to catch up before using its actions. Closing
+  that panel explicitly stops watching the job.
 - **Workspace graphics** reads the workspace preference. Preview requests
   an offscreen frame. Saving a preset requires a separate review.
 
@@ -289,11 +295,12 @@ The test also checks that a one-run Final preview renders without changing
 the preference. Saving Fast Preview then updates the matching CLI profile
 while leaving the other profile, project revision and panel layout intact.
 
-The separate `--monitor` check uses the development service to advance
-a real world by one tick. The CLI creates a short WAV artifact. The GUI
-verifies its bytes and watches it become stale after another writer edits
-the project. This test checks independent world and project cursors and
-polls `job.get`. It cannot establish push delivery for job events.
+The separate `--monitor` check uses the development service to step a
+real world before and during a disconnect. The CLI creates a short WAV
+artifact. The GUI verifies its bytes and watches it become stale after
+another writer edits the project. After reconnecting it checks independent
+world, job and project cursors. It compares `job.get` with the watched
+state across all three layouts, then closes the monitor.
 
 The `--capture` check queues two isolated gameplay captures through the CLI
 and reviews their cancellation and execution in the editor. The CLI checks
@@ -309,6 +316,8 @@ changes manually.
 With `--project`, choose one template. The default is `starter`.
 `--template 2d`, `3d`, `roguelike` and `shooter` also check the in-game HUD,
 a named checkpoint, a new tick and a rewind with a fresh observation.
+The editor saves the rewind, closes the run and verifies its first tick.
+The CLI then checks the same recording, state and event digests.
 
 The `--project` case creates a temporary trusted starter directory. It
 builds and activates a release, publishes a package, checks the manifest
