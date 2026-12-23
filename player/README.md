@@ -1,13 +1,33 @@
 # Play an Ichor game
 
-Get the game folder, `ichor-install`, `ichor-player` and the release's
-64-character SHA-256 hash from a builder you trust. Confirm the hash
+Get **Ichor Player**, the exported game folder and the release’s 64-character
+SHA-256 hash from a builder you trust. Confirm the hash
 independently of the downloaded folder. Games run native code with your
 Mac account's permissions. A matching hash checks the files. It cannot
 confirm the publisher's identity.
 
 This local build runs on Apple silicon Macs. You can play offline without
 the editor, project source, developer account or compiler.
+
+## Install with Finder
+
+1. Open **Ichor Player** and select **Install a new game**.
+2. Select the exported folder containing `manifest.json` in Finder and press
+   Option-Command-C. Paste into **Exported game folder**.
+3. Copy the path of a folder you own on the startup disk, such as Documents.
+   Paste into **New installation folder** and append `/My Game` or another
+   unused name. Leave that final folder for Ichor to create. Choose a path
+   outside the export and avoid symbolic links.
+4. Paste the independently supplied hash into **Trusted SHA-256**. Choose
+   **Review installation** and check both paths and both lines of the hash.
+   **Back** lets you correct a mistake.
+5. Choose **Verify and install**. Ichor creates a new installation and
+   returns to the launch form with your destination and hash. The game
+   stays closed until you review and run it.
+
+If the destination already exists, use a fresh name or choose **Open an
+installed game** to play an earlier installation. To update an existing
+installation, follow the Terminal steps under **Save and recover**.
 
 ## Open an installed game
 
@@ -25,9 +45,10 @@ blank each time.
 
 ## Install and start in Terminal
 
-Open Terminal in the folder containing the two tools. Replace the example
-package location and hash below with yours. Pick a separate installation
-folder for each game. Keep it outside the downloaded game folder.
+Open Terminal in the folder containing `ichor-install` and `ichor-player`.
+Replace the example package location and hash below with yours. Pick a
+separate installation folder for each game. Keep it outside the downloaded
+game folder.
 
 ```sh
 game="$HOME/Library/Application Support/Ichor/My Game"
