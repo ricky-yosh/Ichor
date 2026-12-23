@@ -24,8 +24,17 @@ the editor leaves the service running. The welcome prompt copies text only.
 - Select an object in the inspector, edit its name or position and review
   the request. A position uses three numbers such as `[8,0,0]`. Submit the
   reviewed change or choose a playable trial when the service offers it.
+  In a trial, each input advances both sides. **Discard trial** returns
+  to the draft. **Review acceptance** prepares a separate project edit.
+  Use **Next** and **Previous** to inspect long requests before submitting.
 - Select a visible scene object for **Point & Tell**. Confirm the instance
   and recipient. Reselect after a revision, camera or surface change.
+  For a recorded moment open a successful `game.run` result. Use **Review
+  replay** to verify the ticks through the service, then **Inspect recorded
+  events**. Select an emitter and sequence, enter an instruction and
+  recipient, and review the task. Select a different event and choose
+  **Correct target** to keep the instruction and replace only the binding.
+  The typed path uses native text fields and requests no microphone access.
 - Choose **Resume following** for temporary edit cues. **Pause following**
   suppresses automatic cues while the project and Activity keep updating.
 - Pin views to restore them. **Zoom Panel** or Command-Shift-Option-Z
@@ -49,6 +58,7 @@ blood check editor
 blood lint editor
 BLOOD_NO_VERDICT_CACHE=1 blood test editor --engine native
 python3 editor/smoke.py build/ichord build/ichor --screenshot build/editor.png
+python3 editor/smoke.py build/ichord build/ichor --creator --screenshot build/trial.png
 ```
 
 The native tests use the memory frontend for input dispatch. The zoom
@@ -67,3 +77,14 @@ recovery and stale camera rejection, then submits X = 8. The CLI checks
 the final revision and value. Only the requested screenshot survives the
 fixture. This check does not exercise a physical display, monitor changes,
 VoiceOver, remote connections or independent simulation and job streams.
+
+The `--creator` case uses a separate empty project. It runs and replays a
+60-tick recording, binds a task to the player’s footstep, then corrects it
+to the door event at the same tick. The delegated agent independently reads
+both bindings. A second writer fills all four private trial slots, releases
+them after the refusal and verifies that the editor leaves the project at
+revision zero through a trial and discard. Accepting the next trial must
+produce exactly one project transaction and move the crate to `[0,2,0]`.
+The test also checks that a one-run Final preview renders without changing
+the preference. Saving Fast Preview then updates the matching CLI profile
+while leaving the other profile, project revision and panel layout intact.

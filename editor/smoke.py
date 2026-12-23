@@ -10,20 +10,23 @@ import subprocess
 import tempfile
 
 
-def smoke(server, cli, screenshot):
+def smoke(server, cli, screenshot, creator):
     with tempfile.TemporaryDirectory(prefix="ichor-ui-", dir="/tmp") as work:
-        root = Path(work)
+        root = Path(work).resolve()
         session = root / "run"
+        profile = root / "home"
+        profile.mkdir(mode=0o700)
+        isolated = dict(os.environ, HOME=str(profile), XDG_CONFIG_HOME=str(profile / "config"))
         process = subprocess.Popen(
             [server, "--session", session, "--project", root / "test.project"],
-            stdout=subprocess.PIPE,
+            stdout=subprocess.PIPE, env=isolated,
         )
 
         def call(writer, method, params):
             result = subprocess.check_output(
                 [cli, "--endpoint", session / f"{writer}.grant", "--json",
                  method, json.dumps(params)],
-                timeout=30,
+                timeout=30, env=isolated,
             )
             return json.loads(result)["result"]
 
@@ -33,13 +36,15 @@ def smoke(server, cli, screenshot):
                 if not selector.select(timeout=20) or process.stdout.readline() != b"ready\n":
                     raise RuntimeError("Local test session did not start")
             scope = {"project_id": "p-demo", "scene_id": "scene-main"}
-            call("b", "edit.apply", {
-                **scope, "target": "project", "expected_revision": 0,
-                "content_generation": "cg-1", "idempotency_key": "cli-initial",
-                "commands": [{"op": "component.set", "object": {"object_id": "root"},
-                              "type": "Transform", "field": "position", "value": [2, 0, 0]}],
-            })
+            if not creator:
+                call("b", "edit.apply", {
+                    **scope, "target": "project", "expected_revision": 0,
+                    "content_generation": "cg-1", "idempotency_key": "cli-initial",
+                    "commands": [{"op": "component.set", "object": {"object_id": "root"},
+                                  "type": "Transform", "field": "position", "value": [2, 0, 0]}],
+                })
             env = dict(os.environ, ICHOR_EDITOR_SMOKE=work, BLOOD_NO_VERDICT_CACHE="1")
+            env["ICHOR_EDITOR_CASE"] = "creator" if creator else "editor"
             result = subprocess.run(
                 ["blood", "test", "editor/host_tests.blood", "--engine", "native", "--show-output"],
                 env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -47,10 +52,12 @@ def smoke(server, cli, screenshot):
             )
             print(result.stdout, end="")
             result.check_returncode()
-            if "Ichor editor native offscreen and IPC passed" not in result.stdout:
+            marker = "creator" if creator else "editor native"
+            if f"Ichor {marker} offscreen and IPC passed" not in result.stdout:
                 raise RuntimeError("Missing native-host evidence")
             scene = call("b", "session.snapshot", scope)
-            if scene["revision"] != 2 or scene["objects"][0]["position"] != [8, 0, 0]:
+            revision, position = (1, [0, 2, 0]) if creator else (2, [8, 0, 0])
+            if scene["revision"] != revision or scene["objects"][0]["position"] != position:
                 raise RuntimeError("CLI and editor snapshots disagree")
             if screenshot:
                 shutil.copyfile(root / "editor.png", screenshot)
@@ -68,5 +75,6 @@ if __name__ == "__main__":
     parser.add_argument("server", type=Path)
     parser.add_argument("cli", type=Path)
     parser.add_argument("--screenshot", type=Path)
+    parser.add_argument("--creator", action="store_true", help="Exercise replay events and private trials")
     options = parser.parse_args()
-    smoke(options.server.resolve(), options.cli.resolve(), options.screenshot)
+    smoke(options.server.resolve(), options.cli.resolve(), options.screenshot, options.creator)
