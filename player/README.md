@@ -53,7 +53,19 @@ picture shows the game's instructions and progress. Scroll for longer text.
 | Dash or jump | X or J |
 | Restart the current game | R |
 
-Games can assign their own actions. In Lantern Vault, walk right twice to
+Scene games can replace the default actions and add their own. The buttons
+below the picture show the active game's labels. Scroll to see more. Use Tab
+to move focus and Enter to activate an action. A number in parentheses
+identifies an action with no shortcut.
+
+Select **Change keys**, choose an action, then press a letter other than Q,
+a digit or period. Reassigning a key leaves the previous action available as
+a button. Use **Remove shortcut** to clear the binding or Escape to cancel.
+Select **Back to game** to resume. The arrows follow WASD and Space follows
+period. Focused action buttons use Space to activate. Changes last for this
+window and never modify the game or its save.
+
+In Lantern Vault, walk right twice to
 reach the key and wait a turn to take it. Stand on the green gate and
 press E to open it. The arena uses a following camera. Turn with Z and C
 and press F to fire.
@@ -69,8 +81,17 @@ Mac's selected output and try **Mute** followed by **Sound on**.
 For text controls, run `./ichor-install play "$game" "$release"`. Type
 `w`, `a`, `s`, `d` or `.` and press Enter. You can combine moves.
 The same scene game letter keys work here. Enter `q` to quit. The terminal
-plays silently and saves each successful
-line. It uses the same progress as the window.
+plays silently and saves each successful line. It uses the same progress as
+the window. For a scene game, enter one command per line to assign a
+shortcut, clear it or play a numeric action. Replace 42 with a listed code.
+
+```text
+:bind 42 k
+:clear 42
+:action 42
+```
+
+Terminal shortcuts last for the current play session.
 
 ## Save and recover
 
