@@ -79,6 +79,7 @@ priv struct Candidate {
 
 @derive(std.Json, Eq)
 pub struct State {
+    pub project_id: str = "p-demo",
     pub revision: u64 = 0,
     records: Vec<Record> = [],
     archive: Vec<Record> = [],
@@ -87,6 +88,7 @@ pub struct State {
     candidate: Option<Candidate> = .None,
     revoked: Vec<str> = [],
     unreadable: str = "",
+    receipts: Vec<Receipt> = [],
 }
 
 pub fn State.new() -> State {
@@ -100,12 +102,27 @@ pub fn generation(state: State) -> str {
 }
 
 pub fn snapshot(state: State) -> str {
-    digest("${state.revision}/${hash(state.records)}")
+    digest("${std.json.encode(state.project_id)}/${state.revision}/${hash(state.records)}")
+}
+
+priv fn generation_id(number: u64, project_snapshot: str, products: Vec<Product>) -> str {
+    let identity = digest("${project_snapshot}/${hash(products)}")
+    "cg-$number-$identity"
+}
+
+priv fn compatible(g: Generation, number: u64) -> bool {
+    for item in g.products {
+        if item.recipe.schema != 2 || item.recipe.environment != (Environment {}) { return false }
+    }
+    generation_id(number, g.snapshot, g.products) == g.id
 }
 
 priv fn published(state: State, id: str) -> view Generation fails { Error } {
     for i in 0..state.generations.len() {
-        if state.generations[i].id == id { return state.generations[i] }
+        if state.generations[i].id == id {
+            if !compatible(state.generations[i], i + 2) { fail problem("content.incompatible", "", id) }
+            return state.generations[i]
+        }
     }
     fail problem("content.generation", "", id)
 }
@@ -115,7 +132,7 @@ pub fn references(state: State) -> Vec<Reference> {
     let n = state.generations.len()
     if n > 0 {
         let current = state.generations[n - 1]
-        if state.unreadable.is_empty() && snapshot(state) == current.snapshot {
+        if state.unreadable.is_empty() && snapshot(state) == current.snapshot && compatible(current, n + 1) {
             for item in current.products {
                 result.push(Reference { asset_id: item.asset_id.clone(), kind: item.kind.clone(), content_generation: current.id.clone() })
             }
@@ -170,12 +187,11 @@ priv fn guard(state: State, expected: u64, writer: str) fails { Error } {
 
 // A generated source must pass dependency discovery and decoding while still
 // private. No stored file path participates in resolving a dependency.
-pub fn adopt(mut state: State, expected: u64, writer: str, source: Source) -> str fails { Error } {
+priv fn stage_source(state: State, expected: u64, writer: str, source: Source) -> Vec<Record> fails { Error } {
     guard(state, expected, writer)?
     check_path(source.asset_id, source.path)?
     if source.bytes.len() > MAX_INPUT { fail problem("asset.limit", source.asset_id, source.path) }
     verify_origin(source)?
-    let _ = derive_data(source, scan(source)?)?
     let next = Record { source: source.clone(), source_hash: digest(source.bytes), writer: writer.clone(), revision: expected + 1 }
     let records = state.records.clone()
     for old in records {
@@ -185,16 +201,31 @@ pub fn adopt(mut state: State, expected: u64, writer: str, source: Source) -> st
     }
     if find_index(records, source.asset_id) is .Some(i) {
         if records[i].source.kind != source.kind { fail problem("asset.kind", source.asset_id, source.kind) }
-        records[i] = next.clone()
+        records[i] = move next
     } else {
-        records.push(next.clone())
+        records.push(move next)
         records.sort_by { (a: Record, b: Record) -> std.Ordering => a.source.asset_id.cmp(b.source.asset_id) }
     }
+    records
+}
+
+priv fn validate_source(records: Vec<Record>, id: str) fails { Error } {
+    let source = records[index(records, id)?].source
+    let _ = derive_data(source, scan(source)?)?
     if !source.origin.generator.is_empty() { let _ = discover(records)? }
-    if find_index(state.records, source.asset_id) is .Some(i) { state.archive.push(state.records[i].clone()) }
+}
+
+priv fn commit_source(mut state: State, id: str, move records: Vec<Record>) {
+    if find_index(state.records, id) is .Some(i) { state.archive.push(state.records[i].clone()) }
     state.records = move records
     state.revision += 1
-    next.source_hash.clone()
+}
+
+pub fn adopt(mut state: State, expected: u64, writer: str, source: Source) -> str fails { Error } {
+    let records = stage_source(state, expected, writer, source)?
+    validate_source(records, source.asset_id)?
+    commit_source(mut state, source.asset_id, move records)
+    digest(source.bytes)
 }
 
 priv fn find_index(records: Vec<Record>, id: str) -> Option<u64> {
@@ -345,21 +376,27 @@ priv fn cook(records: Vec<Record>, previous: Vec<Product>, environment: Environm
     products
 }
 
-pub fn prepare(mut state: State, expected: u64, writer: str, clean: bool) -> Ticket fails { Error } {
+priv fn begin_prepare(mut state: State, expected: u64, writer: str) -> Ticket fails { Error } {
     guard(state, expected, writer)?
     if state.attempt == std.u64.MAX { fail problem("content.limit", "", "attempt") }
     state.attempt += 1
     state.candidate = .None
     if !state.unreadable.is_empty() { fail problem("asset.unreadable", state.unreadable, "rescan required") }
-    let ticket = Ticket {
+    Ticket {
         attempt: state.attempt, expected: generation(state), project_snapshot: snapshot(state),
         writer: writer.clone(), reused: [],
     }
-    let previous: Vec<Product> = []
-    if !clean && !state.generations.is_empty() {
-        previous = state.generations[state.generations.len() - 1].products.clone()
-    }
-    let products = cook(state.records, previous, Environment {}, mut ticket.reused)?
+}
+
+priv fn cached(state: State, clean: bool) -> Vec<Product> {
+    let n = state.generations.len()
+    if clean || n == 0 || !compatible(state.generations[n - 1], n + 1) { return [] }
+    state.generations[n - 1].products.clone()
+}
+
+pub fn prepare(mut state: State, expected: u64, writer: str, clean: bool) -> Ticket fails { Error } {
+    let ticket = begin_prepare(mut state, expected, writer)?
+    let products = cook(state.records, cached(state, clean), Environment {}, mut ticket.reused)?
     state.candidate = .Some(Candidate { ticket: ticket.clone(), products: move products })
     ticket
 }
@@ -381,9 +418,17 @@ pub fn publish(mut state: State, writer: str, attempt: u64, safe: bool) -> str f
     }
     // The candidate may have crossed a persistence boundary. Validate both
     // its payloads and their exact source bindings before making it visible.
-    if c.products.len() != state.records.len() { fail problem("content.closure", "", "partial candidate") }
-    validate_products(c.products)?
-    for item in c.products {
+    validate_candidate(state, c.products)?
+    let id = generation_id(state.generations.len() + 2, c.ticket.project_snapshot, c.products)
+    state.generations.push(Generation { id: id.clone(), snapshot: c.ticket.project_snapshot.clone(), products: c.products.clone() })
+    state.candidate = .None
+    id
+}
+
+priv fn validate_candidate(state: State, products: Vec<Product>) fails { Error } {
+    if products.len() != state.records.len() { fail problem("content.closure", "", "partial candidate") }
+    validate_products(products)?
+    for item in products {
         let record = state.records[index(state.records, item.asset_id)?]
         if state.revoked.contains(item.recipe.source_hash) { fail problem("asset.rights", item.asset_id, "revoked") }
         if item.recipe.source_hash != record.source_hash || record.source_hash != digest(record.source.bytes) ||
@@ -391,9 +436,4 @@ pub fn publish(mut state: State, writer: str, attempt: u64, safe: bool) -> str f
             item.provenance != hash(record.source.origin) || item.license != record.source.origin.license ||
             item.notice != record.source.origin.notice { fail problem("content.stale", item.asset_id, "source binding") }
     }
-    let identity = digest("${c.ticket.project_snapshot}/${hash(c.products)}")
-    let id = "cg-${state.generations.len() + 2}-$identity"
-    state.generations.push(Generation { id: id.clone(), snapshot: c.ticket.project_snapshot.clone(), products: c.products.clone() })
-    state.candidate = .None
-    id
 }
