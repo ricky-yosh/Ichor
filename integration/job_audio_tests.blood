@@ -1,0 +1,114 @@
+namespace ichorchecks
+
+priv fn cook_credits(h: App) needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let song = json(r#"{"id":"credits","revision":1,"rights":{"license":"CC0","attribution":"composer",
+        "reviewer":"reviewer","modify":true,"distribute":true},"notes":[{"id":"opening","start":0,"length":96,"pitch":69}]}"#)
+    let base = json(r#"{"expected_revision":0,"expected_generation":0,"idempotency_key":"save"}"#)
+    let _ = h.job("audio.save", put(base, "source", song))?
+    let _ = h.job("audio.cook", json(r#"{"id":"credits","expected_revision":1,"expected_generation":0,"idempotency_key":"cook"}"#))?
+}
+
+priv fn credits() -> std.json.Value needs { std.test.Asserts } {
+    json(r#"{"project_id":"p-demo","project_revision":0,"content_generation":"cg-1","generation":1,"id":"credits",
+        "expected_revision":1,"event":{"id":1,"name":"credits"},"idempotency_key":"listen"}"#)
+}
+
+priv fn publish_music(h: App, rev: u64) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let ticket = h.job("content.prepare", revision(project_params(), rev))?
+    h.job("content.publish", publish_params(ticket))?
+}
+
+test "jobs test_offline_audio_is_retrievable_after_restart" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let first = h.jobs("first")?
+        defer std.sys.IoChild.abort(move first)
+        cook_credits(h)?
+        h.lose_job("audio.audition", credits())?
+        h.kill(mut first)?
+        let audio = h.jobs("audio")?
+        defer std.sys.IoChild.abort(move audio)
+        // Download the saved WAV before any retry could recreate the job.
+        let history = h.job("job.changes", json("{}"))?
+        assert flag(history, "snapshot")
+        let retained = field(by_id(field(history, "entries"), "audio.audition", "job.operation"), "job")
+        assert text(retained, "status") == "succeeded"
+        let wav = h.download(field(retained, "artifact"), "credits.wav")?
+        let report = h.job("audio.audition", credits())?
+        let job = field(report, "job")
+        assert equivalent(retained, job)
+        assert equivalent(h.job("job.get", pick(job, ["job_id"]))?, job)
+        assert h.download(field(job, "artifact"), "retried.wav")? == wav
+        let pcm = samples(wav)
+        assert pcm.len() == 24_000 && peak(pcm) > 0
+        h.stop(mut audio)?
+    }
+}
+
+test "jobs test_queued_music_keeps_original_generation_and_enforces_revocation" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let first = h.jobs("first")?
+        defer std.sys.IoChild.abort(move first)
+        cook_credits(h)?
+        let _ = h.job("audio.bind", json(r#"{"id":"credits","expected_revision":1,"expected_generation":1,
+            "event":"level.one.complete","expected_binding_revision":0,"idempotency_key":"bind"}"#))?
+        let linked = h.job("audio.link", json(r#"{"project_id":"p-demo","event":"level.one.complete","expected_binding_revision":1,
+            "expected_content_revision":0,"idempotency_key":"link"}"#))?
+        let pin = publish_music(h, number(linked, "content_revision"))?
+        let generation = pick(pin, ["content_generation"])
+        let head = merge(job_head(), generation)
+        let audition = field(h.job("audio.audition", merge(credits(), generation))?, "job.artifact")
+        let dry = h.download(audition, "credits.wav")?
+        let run = merge(merge(job_run(), generation), json(r#"{"ticks":90,"capture":false,"inputs":[
+            {"tick":1,"action":"right","pressed":true},{"tick":60,"action":"right","pressed":false},
+            {"tick":60,"action":"interact","pressed":true}]}"#))
+        let job = h.queue(job_request("game.run", "music", run, head))?
+        let _ = h.job("job.cancel", keyed(job, "cancel"), 4, "capability.denied", "agent")?
+        let queued = h.job("job.get", job)?
+        let progress = json(r#"{"completed":0,"total":90,"unit":"ticks"}"#)
+        assert flag(queued, "cancellable") && equivalent(field(queued, "progress"), progress)
+        let scene = put(revision(project_params(), number(pin, "revision")), "asset_id", field(linked, "scene_asset"))
+        let removed = h.job("asset.remove", scene)?
+        let latest = publish_music(h, number(removed, "revision"))?
+        assert text(latest, "content_generation") != text(pin, "content_generation")
+        let done = h.job("job.execute", job)?
+        assert text(done, "status") == "succeeded" && text(done, "freshness") == "stale" && !flag(done, "cancellable")
+        assert equivalent(field(done, "progress"), put(progress, "completed", json("90")))
+        let bundle = h.download_json(done, "music.json")?
+        let manifest = field(bundle, "recording.manifest")
+        assert text(manifest, "bindings.0.product_hash") == text(linked, "product_hash")
+        let sound = h.download(field(bundle, "audio"), "music.wav")?
+        assert hash(sound) == text(bundle, "recording.audio_hash")
+        let mix = samples(sound)
+        let reference = samples(dry)
+        assert mix.len() >= 90 * 800 && reference.len() == 30 * 800 && peak(reference) > 0
+        for i in 0..24000 { assert mix[60 * 800 + i] == reference[i] }
+
+        let replay = keyed(replay_request(job, manifest, done), "replay")
+        let pending = h.job("job.replay", replay)?
+        assert equivalent(field(pending, "progress"), field(queued, "progress"))
+        let revoke = put(revision(project_params(), number(latest, "revision")), "asset_id", str_value("credits"))
+        let _ = h.job("asset.revoke", revoke)?
+        h.kill(mut first)?
+        let revoked = h.jobs("revoked")?
+        defer std.sys.IoChild.abort(move revoked)
+        for ref in [field(done, "artifact"), field(bundle, "audio"), audition.clone()] {
+            let read = merge(artifact_params(ref), json(r#"{"offset":0,"length":32}"#))
+            let _ = h.job("artifact.get", read, 1, "asset.rights")?
+        }
+        let blocked = dir.join("blocked.wav")?
+        let _ = h.job("artifact.get", artifact_params(audition), 1, "asset.rights", "owner", blocked)?
+        assert !std.sys.Fs.exists(blocked)?
+        let _ = h.job("job.replay", keyed(replay, "denied"), 1, "asset.rights")?
+        let denied = h.job("job.execute", pick(pending, ["job_id"]), 1)?
+        assert text(denied, "status") == "failed" && text(denied, "code") == "asset.rights"
+        assert equivalent(h.job("job.get", job)?, done)
+        h.stop(mut revoked)?
+    }
+}
