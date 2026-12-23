@@ -178,14 +178,27 @@ class LocalDelivery(unittest.TestCase):
         paint = dict(asset_id="paint", path="paint.ppm", kind="texture", bytes=list(b"P3 1 1 255 8 75 32"),
                      origin=dict(license="CC0", notice="Swatch", distribute=True))
         self.rpc("asset.import", dict(PROJECT, expected_revision=0, source=paint))
+        self.rpc("asset.import", dict(PROJECT, expected_revision=1,
+                                     source=dict(paint, asset_id="alternate", path="other.ppm")))
+        mesh = b"v -1 -1 0\nv 1 -1 0\nv 1 1 0\nvt 0 1\nvt 1 1\nvt 1 0\nf 1/1 2/2 3/3\n"
+        self.rpc("asset.import", dict(PROJECT, expected_revision=2, source=dict(
+            paint, asset_id="face", path="face.obj", kind="mesh", bytes=list(mesh))))
         request = self.build(project, "key", "vault-build")
+        request["roots"].append("face")
         companion = self.rpc("edit.apply", dict(SCENE, expected_revision=request["revision"], idempotency_key="friend",
                              content_generation=request["content_generation"], commands=[
                                  dict(op="entity.create", parent={"object_id": "root"}, temp_id="friend", name="Friend"),
                                  dict(op="component.add", object={"temp_id": "friend"}, type="Transform",
-                                      value={"position": [-2, 0, 0]})]))
+                                      value={"position": [-2, 0, 0]}),
+                                 dict(op="asset.reference", object={"temp_id": "friend"}, type="mesh", asset_id="face"),
+                                 dict(op="entity.create", parent={"object_id": "root"}, temp_id="coat", name="Coat"),
+                                 dict(op="component.add", object={"temp_id": "friend"}, type="Reference",
+                                      value={"target": {"temp_id": "coat"}}),
+                                 dict(op="asset.reference", object={"temp_id": "coat"}, type="texture",
+                                      asset_id="paint")]))
         request["revision"] = companion["revision"]
         digest = self.publish(self.prepare(request))
+        replaced, update = self.scene_updates(project, request, paint)
         self.rpc("server.stop", {})
         self.assertEqual(self.server.wait(timeout=10), 0)
         self.source.rename(self.base / "offline")
@@ -201,16 +214,30 @@ class LocalDelivery(unittest.TestCase):
         self.assertTrue(world["hud"])
         self.installer(*play, "[1,99]", error="game.unknown_action")
         self.assertEqual(self.installer("status", self.home)["save_hash"], first["save_hash"])
-        # This new process must consume the previous query, not recreate the room.
+        original = self.migrate_scene(digest, replaced, update, first)
+        # The updated process must consume the old query, not recreate the room.
+        play = ("play", self.home, update, "--actions")
         second = self.installer(*play, "[0]")
         self.assertEqual(second["game"]["tick"], 3)
         self.assertIn("pickup", [event["name"] for event in second["game"]["events"]])
         self.assertEqual(json.loads(second["game"]["data"])["keys"], 1)
         self.assertNotEqual(second["ppm_base64"], first["ppm_base64"])
+        terminal = subprocess.run([BUILD / "ichor-install", "play", self.home, update],
+                                  input=b":bind 1 k\nk\n:clear 1\nk\n:action 6\n:bind 1 d\nddde\nq\n",
+                                  capture_output=True, timeout=20, check=True)
+        self.assertIn(b"K ", terminal.stdout)
+        self.assertIn(b"Unrecognized input", terminal.stdout)
+        self.assertIn(b"Stopped at tick 9.", terminal.stdout)
+        winner = self.installer("status", self.home)
+        self.assertIn("victory", [e["name"] for e in winner["save"]["runs"][0]["game"]["events"]])
+        self.assertEqual(self.installer("rollback", self.home, update), original)
+        self.assertEqual(self.installer("install", self.home, self.packages / update, update), winner)
+        resumed = self.installer(*play, "[0]")
+        self.assertEqual(json.loads(resumed["game"]["data"])["floor"], 2)
         # Both identities are real authored actors. A valid hash alone cannot
         # authorize a save for a different player within the same scene.
         friend = next(actor["id"] for actor in world["actors"] if actor["name"] == "Friend")
-        prior = second["save_hash"]
+        prior = resumed["save_hash"]
         old = (self.home / "saves" / prior).read_bytes()
         prefix, marker, rest = old.rpartition(b'"player_id":"root"')
         self.assertTrue(marker)
@@ -220,6 +247,55 @@ class LocalDelivery(unittest.TestCase):
         pointer = self.home / "installed.json"
         pointer.write_bytes(pointer.read_bytes().replace(prior.encode(), new.encode()))
         self.installer(*play, "[1]", error="save.incompatible")
+
+    def scene_updates(self, project, request, paint):
+        def replace(revision, asset):
+            cmd = dict(op="asset.replace", object={"path": "Root/Coat"}, type="texture", asset_id=asset)
+            edit = self.rpc("edit.apply", dict(SCENE, expected_revision=revision, idempotency_key="use-" + asset,
+                                               content_generation=request["content_generation"], commands=[cmd]))
+            return edit["revision"]
+
+        # Equal texture bytes under another identity cannot satisfy a saved prototype.
+        revision = replace(request["revision"], "alternate")
+        replaced = self.publish(self.prepare(dict(request, revision=revision, roots=["scene-main", "alternate", "face"],
+                                                  idempotency_key="replaced")))
+        replace(revision, "paint")
+        # A new cook under the original logical identity is a supported upgrade.
+        self.rpc("asset.import", dict(PROJECT, expected_revision=self.rpc("content.pin", PROJECT)["revision"],
+                                     source=dict(paint, bytes=list(b"P3 1 1 255 255 70 0"))))
+        module = self.source / "module.json"
+        module.write_text(json.dumps({**json.loads(module.read_text()), "version": 2}))
+        disk = self.rpc("source.inspect", PROJECT)
+        changed = self.rpc("source.reconcile", dict(PROJECT, expected_revision=project["project_revision"],
+                                                    disk_digest=disk["disk_digest"], idempotency_key="reconcile"))
+        update = self.build(changed, "vault-key", "vault-upgrade")
+        update["roots"].append("face")
+        return replaced, self.publish(self.prepare(update))
+
+    def migrate_scene(self, digest, replaced, update, first):
+        key = dict(id="key", asset_id="scene-main")
+        checkpoint = self.base / "checkpoint.json"
+        checkpoint.write_text(json.dumps(dict(PROJECT, version=1, progress=1, unlocks=[dict(reference=key)])))
+        original = self.installer("checkpoint", self.home, digest, first["save_hash"], checkpoint)
+        error = self.installer("install", self.home, self.packages / replaced, replaced, error="save.content")
+        self.assertEqual(error["input"], "paint")
+        self.assertIn("compatible version", error["recovery"])
+        target = dict(id="vault-key", asset_id="missing")
+        edge = dict(from_version=1, to_version=2, mappings=[dict(before=key, after=target)])
+        path = self.base / "upgrade.json"
+        install = ("install", self.home, self.packages / update, update, path)
+        path.write_text(json.dumps(edge))
+        self.assertEqual(self.installer(*install, error="save.content")["input"], "missing")
+        self.assertEqual(self.installer("status", self.home), original)
+        target["asset_id"] = "scene-main"
+        path.write_text(json.dumps(edge))
+        newer = self.installer(*install)
+        self.assertEqual(newer["save"]["runs"][0]["game"], first["game"])
+        spent = self.installer("use", self.home, update, newer["save_hash"], "vault-key")
+        self.assertEqual(spent["save"], dict(original["save"], progress=2, version=2,
+                                             unlocks=[dict(reference=target, used=True)]))
+        self.installer("use", self.home, update, spent["save_hash"], "vault-key", error="save.unavailable")
+        return original
 
     def reject_scene_upgrade(self, scene_hash, paint):
         starter = LocalDelivery()

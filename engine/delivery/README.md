@@ -150,6 +150,13 @@ The JSON response includes the full final `game` state. `frame` and
 `frames` report rounded displacement from the authored actor's position
 on XY in 2D and XZ in 3D. Save and resume use precise actor coordinates.
 The window and terminal show the game's own HUD and use the same controls.
+The terminal lists action codes and shortcuts from the verified game.
+Type `:bind 1 k` on its own line to move action 1 to K for this session.
+The previous holder of K loses its shortcut. Type `:clear 1` to remove the
+key or `:action 1` to play the action once, even without a key. Choose a
+letter other than Q, a digit or a period. Rebinding never advances the game.
+Q quits and the next session starts with the original controls.
+
 Scene batches have a shared five-second tick budget. A child already in
 flight has its own five-second timeout. Late results or a rejected tick
 discard the batch before it can change the save.
@@ -191,6 +198,14 @@ An API 2 save keeps the validated `game` state under each scene/player
 run. Older frame-only saves omit that field. An update requires the same
 game API, state schema, dimension, fixed tick rate and physics adapter.
 The unlock mapping above only changes persistent unlock references.
+The game keeps its own progress, actor settings and pending queries.
+Updating a saved scene requires the same actor IDs, hierarchy and prototype
+assets. For meshes this includes the linked surface object and its asset.
+You can recook an asset under the same ID and kind. A replacement ID or
+missing scene asset for an unlock causes `save.content`. Its `input` names
+the asset to check. Keep playing the current release until a compatible
+update or corrected unlock mapping is available.
+
 An incompatible application or state format fails with `save.incompatible`
 and leaves the previous installation and save selected. Choose a different
 installation folder to start the new game separately.
