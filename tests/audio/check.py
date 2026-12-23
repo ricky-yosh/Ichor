@@ -127,7 +127,7 @@ class Audio(unittest.TestCase):
         return samples
 
     def test_private_draft_forks_one_level_with_reversible_selection(self):
-        first, second = "one.complete", "two.complete"
+        first, second = "level.one.complete", "level.two.complete"
         original = dict(id="theme", revision=1, rights=RIGHTS, notes=[
             dict(id="opening", start=0, length=12, pitch=69),
             dict(id="ending", start=12, length=12, pitch=72),
@@ -153,8 +153,35 @@ class Audio(unittest.TestCase):
         private = self.samples(self.call("audio.draft.audition", trial))
         self.assertEqual(old[:3000], private[:3000])
         self.assertNotEqual(old[3000:], private[3000:])
+        game = self.call("game.run", dict(**PROJECT, expected_revision=0, content_generation="cg-1",
+                         genre="roguelike", seed=101, ticks=60, inputs=[
+                             dict(tick=1, action="right", pressed=True),
+                             dict(tick=60, action="interact", pressed=True),
+                         ]))
+        events = game["recording"]["ticks"][-1]["events"]
+        victory = next(event for event in events if event["name"] == "victory")
+        occurrence = dict(run_id=game["run_id"], tick=victory["tick"], emitter=victory["emitter"],
+                          ordinal=victory["sequence"], phase=victory["phase"], domain="gameplay")
+        moment = dict(trial, occurrence=occurrence)
+        del moment["idempotency_key"]
+        result = self.call("audio.draft.trial", moment)
+        self.assertEqual(result["occurrence"], occurrence)
+        self.assertEqual(result["intent"]["event"]["id"], victory["id"])
+        self.assertEqual(result["intent"]["event"]["name"], first)
+        self.assertEqual(result["intent"]["start"], victory["tick"] * 800)
+        data = base64.b64decode(result["wav_base64"], validate=True)
+        self.assertEqual(result["audio_hash"], "sha256:" + hashlib.sha256(data).hexdigest())
+        with wave.open(io.BytesIO(data), "rb") as audio:
+            self.assertEqual(audio.readframes(audio.getnframes()), struct.pack(f"<{len(private)}h", *private))
+        other = next(event for event in events if event["name"] == "footstep")
+        missed = dict(occurrence, tick=other["tick"], phase=other["phase"],
+                      emitter=other["emitter"], ordinal=other["sequence"])
+        self.call("audio.draft.trial", dict(moment, occurrence=missed), error="draft.event")
+        self.call("audio.draft.trial", dict(moment, occurrence=dict(occurrence, ordinal=900)), error="reference.missing")
+        self.assertEqual(self.call("audio.binding", dict(event=first))["revision"], 1)
         self.call("audio.draft.discard", dict(draft_id="proposal", expected_draft_revision=1,
                                                idempotency_key="discard"))
+        self.call("audio.draft.trial", moment, error="draft.closed")
         self.assertFalse(self.call("audio.draft.audition", trial)["current"])
         self.call("audio.read", dict(id="alternate"), error="audio.missing")
         draft.update(draft_id="accepted", idempotency_key="replacement")
@@ -164,6 +191,8 @@ class Audio(unittest.TestCase):
         latest = self.call("audio.draft.save", draft)
         self.restart()
         self.assertEqual(self.call("audio.draft.read", {"draft_id": "accepted"})["source"], source)
+        self.call("audio.draft.trial", dict(moment, draft_id="accepted", expected_draft_revision=2,
+                                             source_hash=latest["source_hash"]), error="reference.missing")
         accept = dict(draft_id="accepted", source_hash=info["source_hash"],
                       expected_draft_revision=1, idempotency_key="accept")
         self.call("audio.draft.accept", accept, error="draft.stale")

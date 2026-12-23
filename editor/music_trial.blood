@@ -1,0 +1,133 @@
+namespace ichoreditor
+
+// Discovery digests include the authenticated profile even when two
+// profiles have the same writer and grant exactly the same methods.
+fn Editor.guard_music(mut e: Editor, previous: str) {
+    if e.layout.canonical("Music") is .Some(panel) { let _ = e.client.results.remove(panel) }
+    if e.client.catalog.is_none() || (e.client.catalog is .Some(cat) && !previous.is_empty() && cat.version != previous) ||
+        (e.client.phase == .Live && !e.client.allowed("audio.read")) {
+        e.music = Music { epoch: e.music.epoch.wrapping_add(1) }
+        e.listen = if e.listening { .Some(.Stop) } else { .None }
+    } else if e.client.phase != .Live {
+        e.music.invalidate()
+        e.listen = if e.listening { .Some(.Stop) } else { .None }
+    } else if !e.client.allowed("artifact.get") {
+        e.music.wav.clear()
+        e.music.job = .None
+    }
+}
+
+@derive(Eq)
+struct EndingTrial {
+    scope: PreviewScope,
+    request: ichor.audio.Trial,
+    play: bool,
+}
+
+// Resolve only an explicit replay selection or the last completed Play
+// step. The service independently checks the event and the recording owner.
+fn Editor.victory(e: Editor, play: bool) -> Option<ichor.point.Occurrence> {
+    let p = e.client.projection?
+    if !play {
+        let tape = e.client.tape?
+        let i = tape.selected?
+        if !tape.current(p.snapshot) || i >= tape.events.len() || tape.events[i].name != "victory" { return .None }
+        let reference = tape.reference()?
+        let found = std.json.decode<ichor.point.Occurrence>(reference.get_view("occurrence")?.encode()) ?? return .None
+        if found.domain != "gameplay" { return .None }
+        return .Some(move found)
+    }
+    let game = e.client.game?
+    if !game.source.pin.current(p.snapshot) || game.source.generation != e.client.game_generation ||
+        e.layout.canonical("Play") != .Some(game.source.panel) { return .None }
+    let data = e.client.results.get_view(game.source.panel)?
+    let run = text_at(data, "run_id")
+    if run.is_empty() { return .None }
+    let record = std.json.decode<Recorded>(data.get_view("recording")?.encode()) ?? return .None
+    for tick in record.ticks {
+        for event in tick.events {
+            if event.name == "victory" && event.tick == tick.tick {
+                return .Some(ichor.point.Occurrence { run_id: run, domain: "gameplay", tick: event.tick,
+                    phase: event.phase.clone(), emitter: event.emitter.clone(), ordinal: event.sequence })
+            }
+        }
+    }
+    .None
+}
+
+fn Editor.current_ending(e: Editor, trial: EndingTrial) -> bool {
+    if !e.client.allowed("audio.draft.trial") || !e.showing("Music") || !e.music.bound() || !e.music.fork.current ||
+        e.preview_scope(trial.scope.panel) != .Some(trial.scope.clone()) { return false }
+    let .Some(info) = e.music.fork.info else { return false }
+    let .Some(route) = e.music.route else { return false }
+    if info.draft_id != trial.request.draft_id || info.draft_revision != trial.request.expected_draft_revision ||
+        info.source_hash != trial.request.source_hash || info.binding_revision != route.revision || info.event != route.event {
+        return false
+    }
+    if trial.play {
+        let .Some(game) = e.client.game else { return false }
+        let .Some(data) = e.client.results.get_view(game.source.panel) else { return false }
+        return game.source.generation == e.client.game_generation && text_at(data, "run_id") == trial.request.occurrence.run_id
+    }
+    e.victory(false) == .Some(trial.request.occurrence.clone())
+}
+
+fn Editor.listen_ending(mut e: Editor, panel: u64, play: bool, event: ichor.point.Occurrence) {
+    if e.client.pending.is_some() || e.listening || e.listen.is_some() || e.soundtrack.playing {
+        e.music.status = "Finish the current request or playback first."
+        return
+    }
+    let .Some(scope) = e.preview_scope(panel) else { return }
+    let .Some(info) = e.music.fork.info else { return }
+    let trial = EndingTrial { scope: scope.clone(), play, request: ichor.audio.Trial {
+        draft_id: info.draft_id.clone(), expected_draft_revision: info.draft_revision, source_hash: info.source_hash.clone(),
+        project_id: scope.project.clone(), project_revision: scope.revision, content_generation: scope.content.clone(),
+        occurrence: event.clone(),
+    } }
+    if e.victory(play) != .Some(event.clone()) || !e.current_ending(trial) || score_hash(e.music.alternate()) != info.source_hash {
+        e.music.status = "The selection changed. Select a current victory."
+        return
+    }
+    e.music.invalidate()
+    e.client.queue("audio.draft.trial", ichor.rpc.success(trial.request).data,
+        .MusicRead { panel, listen: .Some(e.music.epoch) })
+    e.music.trial = .Some(move trial)
+    e.music.status = "Checking the private victory…"
+}
+
+priv fn verified_ending(data: std.json.Value, info: ichor.audio.DraftInfo, occurrence: ichor.point.Occurrence) -> Option<Vec<u8>> {
+    let result = std.json.decode<ichor.audio.TrialResult>(data.encode()) ?? return .None
+    let intent = result.intent
+    if result.profile != ichor.audio.PROFILE || result.draft != info || result.occurrence != occurrence ||
+        intent.event.name != info.event || intent.event.tick != occurrence.tick || intent.event.id == 0 ||
+        intent.cue != info.id || intent.revision != 1 || intent.generation != 1 || intent.product_hash.is_empty() ||
+        intent.frames == 0 || intent.frames > 60 * ichor.audio.RATE || intent.start / 800 != occurrence.tick ||
+        intent.start % 800 != 0 { return .None }
+    let bytes = std.enc.base64_decode_vec(result.wav_base64, .Standard) ?? return .None
+    if bytes.len() != 44 + 2 * intent.frames || "sha256:${std.enc.hex_32(std.crypto.sha256(bytes))}" != result.audio_hash {
+        return .None
+    }
+    .Some(move bytes)
+}
+
+fn Editor.ending_reply(mut e: Editor, token: Option<u64>, reply: ichor.rpc.Reply) {
+    if token != .Some(e.music.epoch) { return }
+    let .Some(trial) = e.music.trial else { return }
+    if !reply.code.is_empty() || e.listening || !e.current_ending(trial) {
+        e.music.invalidate()
+        e.music.status = match reply.code {
+            "reference.missing" => "This recording expired. Play or replay the level and select its victory again.",
+            "draft.event" => "Choose the victory for this level’s binding.",
+            "asset.rights" => "Audio rights no longer permit this trial.",
+            _ => "The draft or recording changed. Check the selection again.",
+        }
+        return
+    }
+    let .Some(info) = e.music.fork.info else { return }
+    let .Some(bytes) = verified_ending(reply.data, info, trial.request.occurrence) else {
+        e.music.invalidate()
+        e.music.status = "Could not verify the private ending."
+        return
+    }
+    e.listen = .Some(.Verified { bytes, epoch: e.music.epoch, kind: .Ending })
+}
