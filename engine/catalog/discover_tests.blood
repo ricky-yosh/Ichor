@@ -1,0 +1,159 @@
+namespace ichor.catalog
+
+priv fn inspect(mut state: State, access: ichor.rpc.Access, query: str) -> ichor.rpc.Reply {
+    handle(mut state, access, "control.discover", std.json.Value.parse(query) ?? .Null)
+}
+
+test "catalog grants and requests filter before projection" {
+    let state = State.new()
+    let reader = ichor.rpc.Access { writer: "a" }
+    let compact = inspect(mut state, reader, "{}")
+    assert compact.code == ""
+    assert compact.data.get("entries")?.len() > 0
+    assert !compact.data.encode().contains("server.stop")
+    assert !compact.data.encode().contains("properties")
+    let forged = inspect(mut state, reader, r#"{"requested_capabilities":["reverse_others"],"ids":["server.stop"]}"#)
+    assert forged.data.get("entries")?.len() == 0
+    let params = std.json.Value.parse("{}")?
+    assert validate(state, reader, "server.stop", params) == "capability.denied"
+    let owner = ichor.rpc.Access { writer: "a", reverse_others: true }
+    assert validate(state, owner, "server.stop", params) == ""
+    let export = handle(mut state, owner, "control.openrpc", params)
+    assert export.code == ""
+    assert export.data.get("methods")?.encode().contains("server.stop")
+}
+
+test "SES-CATALOG-013 world edit authority and complete live preconditions are required" {
+    let state = State.new()
+    let editor = ichor.rpc.Access { writer: "a", edit: true }
+    let world = ichor.rpc.Access { writer: "a", world_edit: true }
+    let both = ichor.rpc.Access { writer: "a", edit: true, world_edit: true }
+    let query = r#"{"ids":["edit.apply"],"projection":["params","result","errors","examples"]}"#
+    let project = inspect(mut state, editor, query).data.get("entries")?.at(0)?
+    let live = inspect(mut state, world, query).data.get("entries")?.at(0)?
+    assert !project.encode().contains("world_id")
+    assert !live.get("params")?.encode().contains("project_id")
+    assert live.get("params")?.get("required")?.encode().contains("expected_observation")
+    let params = live.get("examples")?.at(0)?
+    assert validate(state, editor, "edit.apply", params) == "capability.denied"
+    assert validate(state, world, "edit.apply", params) == ""
+    assert validate(state, both, "edit.apply", project.get("examples")?.at(0)?) == ""
+    let missing = std.json.object()
+    for name in ["target", "world_id", "expected_revision", "content_generation", "idempotency_key", "command"] {
+        missing.push(name, params.get(name)?)
+    }
+    assert validate(state, both, "edit.apply", missing.finish()) == "validation.failed"
+    let incomplete = std.json.Value.parse(params.encode().replace("safe_point_id", "other"))?
+    assert validate(state, both, "edit.apply", incomplete) == "validation.failed"
+    let combined = inspect(mut state, both, query).data.get("entries")?.at(0)?
+    assert combined.get("params")?.get("anyOf")?.len() == 2
+    let methods = handle(mut state, both, "control.openrpc", std.json.Value.parse("{}")?).data.get("methods")?
+    let found = false
+    for i in 0..methods.len() {
+        let method = methods.at(i)?
+        if method.get("name")?.as_str() == .Some("edit.apply") {
+            assert !found
+            assert method.get("x-params-schema")? == combined.get("params")?
+            assert method.get("result")?.get("schema")? == combined.get("result")?
+            found = true
+        }
+    }
+    assert found
+}
+
+test "AG-DISC-001 summary order is stable and the transport controls the available scopes" {
+    let state = State.new()
+    let editor = ichor.rpc.Access { writer: "a", edit: true }
+    let first = inspect(mut state, editor, "{}")
+    assert first == inspect(mut state, editor, "{}")
+    let entries = first.data.get("entries")?
+    let previous = ""
+    for i in 0..entries.len() {
+        let entry = entries.at(i)?
+        let id = entry.get("id")?.as_str() ?? ""
+        assert id > previous
+        assert entry.get("version")?.as_str() == .Some("1.0")
+        assert entry.get_view("params").is_none()
+        previous = id
+    }
+    let restricted = ichor.rpc.Access { writer: "b", edit: true, restricted: true }
+    let events = inspect(mut state, restricted, "{}").data.get("entries")?.encode()
+    assert events.contains("transaction.list") && events.contains("session.subscribe")
+    assert !events.contains("session.snapshot") && !events.contains("edit.apply")
+    let forged = inspect(mut state, editor, r#"{"ids":["edit.apply"],"requested_capabilities":["world_edit"]}"#)
+    assert forged.data.get("entries")?.len() == 0
+    assert inspect(mut state, editor, r#"{"writer":"admin","edit":true}"#).code == "validation.failed"
+}
+
+test "AG-DISC-002 bounded projection, references and context-bound continuation" {
+    let state = State.new()
+    let a = ichor.rpc.Access { writer: "a", edit: true }
+    let b = ichor.rpc.Access { writer: "b", edit: true }
+    let first = inspect(mut state, a, r#"{"limit":1,"max_bytes":1024}"#)
+    assert first.code == "" && first.data.encode().len() <= 1024
+    assert first.data.get("entries")?.len() == 1
+    let cursor = first.data.get("next")?.encode()
+    let request = "{\"limit\":1,\"max_bytes\":1024,\"cursor\":$cursor}"
+    let second = inspect(mut state, a, request)
+    assert second.code == ""
+    assert first.data.get("entries")? != second.data.get("entries")?
+    assert inspect(mut state, b, request).code == "catalog.cursor_invalid"
+    for changed in [request.replace("1024", "2048"), request.replace("1,", "2,"),
+        request.replace("{", "{\"projection\":[\"params\"],"), request.replace("{", "{\"max_depth\":2,"),
+        request.replace("{", "{\"namespace\":\"state\","), request.replace("{", "{\"ids\":[\"edit.apply\"],")] {
+        assert inspect(mut state, a, changed).code == "catalog.cursor_invalid"
+    }
+    assert inspect(mut state, a, r#"{"max_bytes":12}"#).code == "catalog.limit"
+    let large = inspect(mut state, a, r#"{"ids":["edit.apply"],"projection":["params"],"max_bytes":1024}"#)
+    assert large.code == "catalog.entry_too_large"
+    assert large.data.get("entry_id")?.as_str() == .Some("edit.apply")
+    let shallow = inspect(mut state, a, r#"{"ids":["edit.apply"],"projection":["params"],"max_depth":0}"#)
+    let entry = shallow.data.get("entries")?.at(0)?
+    assert entry.get_view("result").is_none() && entry.get_view("examples").is_none()
+    assert entry.get("params")?.get(r#"$ref"#)?.as_str() == .Some("schema:edit.apply.params")
+    let nested = inspect(mut state, a, r#"{"ids":["edit.apply"],"projection":["params"],"max_depth":1}"#)
+    let props = nested.data.get("entries")?.at(0)?.get("params")?.get("properties")?
+    assert props.get("commands")?.get(r#"$ref"#)?.as_str() == .Some("schema:edit.apply.params#/properties/commands")
+    let deep = inspect(mut state, a, r#"{"catalog":"types","ids":["schema:edit.apply.params"],"projection":["schema"]}"#)
+    assert deep.data.get("entries")?.at(0)?.get("schema")?.encode().contains("commands")
+}
+
+test "AG-DISC-003 retained authorized base produces atomic additions, changes and tombstones" {
+    let state = State.new()
+    let access = ichor.rpc.Access { writer: "a", edit: true }
+    let base = inspect(mut state, access, "{}").data
+    let hash = base.get("digest")?.encode()
+    let query = "{\"since\":1,\"catalog_id\":\"cat-1\",\"base_digest\":$hash}"
+    let ops = operations()
+    ops.retain { op => op.id != "author.scene.open" }
+    for op in mut ops {
+        if op.id == "transaction.list" { op.summary = "Read committed project changes" }
+    }
+    ops.push(operation("custom.read", "Read extension state", "project", .Read, .Read,
+        [field("unit", .Choice(["seconds"]))], .Number, []))
+    assert publish(mut state, ops) == ""
+    let result = inspect(mut state, access, query)
+    assert result.code == ""
+    assert result.data.get("added")? == std.json.Value.parse(r#"["custom.read"]"#)?
+    assert result.data.get("changed")? == std.json.Value.parse(r#"["transaction.list"]"#)?
+    assert result.data.get("removed")?.at(0)?.get("id")?.as_str() == .Some("author.scene.open")
+    assert result.data.get("entries")?.len() == 2
+    assert inspect(mut state, access, query.replace("cat-1", "cat-X")).code == "catalog.revision_unavailable"
+    assert inspect(mut state, access, query.replace("sha256:", "changed:")).code == "catalog.revision_unavailable"
+    let revoked = ichor.rpc.Access { writer: "a" }
+    assert inspect(mut state, revoked, query).code == "catalog.revision_unavailable"
+    let last = ops.len() - 1
+    ops[last].params = [field("unit", .Choice(["beats"]))]
+    assert publish(mut state, ops) == "catalog.version_required"
+    assert inspect(mut state, access, query) == result
+    ops[last].version = "2.0"
+    assert publish(mut state, ops) == ""
+    ops[last].version = "1.1"
+    assert publish(mut state, ops) == "catalog.version_required"
+    ops[last].version = "2.0"
+    for i in 0..3 {
+        ops[last].summary = "Read beats $i"
+        assert publish(mut state, ops) == ""
+    }
+    assert inspect(mut state, access, query).code == "catalog.revision_unavailable"
+}

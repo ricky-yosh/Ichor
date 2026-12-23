@@ -1,0 +1,170 @@
+namespace ichor.catalog
+
+priv fn project_result() -> Shape {
+    .Record([field("target", .Choice(["project"])), field("project_id", .Text), field("scene_id", .Text),
+        field("revision", .UInt), field("content_generation", .Text), field("transaction_id", .Text),
+        field("cursor", project_cursor()), field("allocated", .Object), field("changed_paths", .List(.Text)),
+        field("original", .Text), optional("task_id", .Text), optional("binding_version", .UInt)])
+}
+
+priv fn project_cursor() -> Shape {
+    .Record([field("generation", .Text), field("sequence", .UInt)])
+}
+
+priv fn project_object() -> Shape {
+    .Record([field("object_id", .Text), field("name", .Text), field("parent_id", .Text),
+        field("position", .List(.Number)), field("reference_id", .Text), field("asset_id", .Text),
+        field("asset_kind", .Text), field("generation", .UInt), field("revision", .UInt),
+        field("name_revision", .UInt), field("parent_revision", .UInt), field("position_revision", .UInt),
+        field("reference_revision", .UInt), field("asset_revision", .UInt)])
+}
+
+priv fn project_query(extra: Vec<Field>) -> Vec<Field> {
+    let fields: Vec<Field> = [optional("target", .Choice(["project"])), field("project_id", .Text), field("scene_id", .Text)]
+    fields.append_cloned(extra)
+    fields
+}
+
+priv fn project_reads(mut entries: Vec<Operation>) {
+    let errors: Vec<str> = ["scope.invalid", "scene.missing"]
+    let snapshot: Shape = .Record([field("target", .Choice(["project"])), field("project_id", .Text),
+        field("scene_id", .Text), field("revision", .UInt), field("content_generation", .Text),
+        field("catalog", .Text), field("cursor", project_cursor()), field("projection", .Text),
+        field("objects", .List(project_object()))])
+    for method in ["session.snapshot", "author.scene.open"] {
+        entries.push(operation(method, "Read a consistent scene snapshot and cursor", "project", .Read, .Read,
+            project_query([]), snapshot, errors))
+    }
+    entries.push(operation("state.get", "Read a named object and field revisions", "project", .Read, .Read,
+        project_query([field("object_id", .Text)]), project_object(), ["scope.invalid", "scene.missing", "object.missing"]))
+    let item: Shape = .Record([field("object_id", .Text), field("fields", .Object)])
+    let cursor: Shape = .Either([.Text, .Null])
+    entries.push(operation("state.inspect", "Read selected fields at a project revision", "project", .Read, .Read,
+        project_query([field("objects", .List(.Text)), field("paths", .List(.Text)),
+            optional("at", .Record([field("revision", .UInt)])), optional("projection", .List(.Text)),
+            optional("limit", .UInt), optional("max_bytes", .UInt), optional("cursor", cursor)]),
+        .Record([field("target", .Text), field("project_id", .Text), field("scene_id", .Text),
+            field("revision", .UInt), field("catalog", .Text), field("content_generation", .Text),
+            field("items", .List(item)), field("next", cursor)]),
+        ["scope.invalid", "read.limit_exceeded", "read.cursor_invalid", "read.snapshot_expired",
+         "scene.missing", "object.missing"]))
+    let row: Shape = .Record([field("transaction_id", .Text), field("object_id", .Text), field("field", .Text),
+        field("actor", .Text), field("operation", .Text), field("before", .Any), field("after", .Any),
+        field("original", .Text), optional("revision", .UInt)])
+    entries.push(operation("history.inspect", "Read committed field changes for a persistent object", "project",
+        .Read, .Read, project_query([field("object_id", .Text), optional("fields", .List(.Text)),
+            optional("after_revision", .UInt), optional("after_cursor", .Text), optional("expand", .Bool),
+            optional("limit", .UInt), optional("max_bytes", .UInt), optional("cursor", cursor)]),
+        .Record([field("items", .List(row)), field("next", cursor), field("cursor", cursor)]),
+        ["scope.invalid", "read.limit_exceeded", "history.cursor_invalid", "history.incomplete",
+         "scene.missing", "object.missing"]))
+    entries.push(operation("transaction.get", "Recover a project edit receipt", "project", .Edit, .Read,
+        project_query([field("idempotency_key", .Text)]), project_result(), ["scope.invalid", "outcome.unknown"]))
+    let event: Shape = .Record([field("target", .Text), field("project_id", .Text), field("scene_id", .Text),
+        field("content_generation", .Text), field("catalog", .Text), field("generation", .Text),
+        field("sequence", .UInt), field("revision", .UInt), field("transaction_id", .Text),
+        field("operation", .Text), field("writer", .Text), field("changed_paths", .List(.Text)),
+        field("original", .Text), field("projection", .Text), field("redacted", .Bool),
+        field("objects", .List(project_object())), field("removed", .List(.Text))])
+    for method in ["transaction.list", "session.subscribe"] {
+        let generation = Field { name: "generation", shape: .Text, required: method == "session.subscribe" }
+        entries.push(operation(method, "Read retained edits after a cursor", "project", .Events, .Read,
+            project_query([field("after_sequence", .UInt), generation]),
+            .Record([field("cursor", project_cursor()), field("events", .List(event.clone()))]),
+            ["scope.invalid", "scene.missing", "cursor.expired"]))
+    }
+}
+
+priv fn command_shape(name: str) -> Shape {
+    let selector: Shape = .Either([.Record([field("object_id", .Text)]), .Record([field("temp_id", .Text)]),
+        .Record([field("name", .Text)]), .Record([field("path", .Text)])])
+    let fields: Vec<Field> = [field("op", .Choice([name.clone()]))]
+    if name != "scene.create" && name != "entity.create" { fields.push(field("object", selector)) }
+    match name {
+        "scene.create" => fields.push(optional("name", .Text)),
+        "entity.rename" => fields.push(field("name", .Text)),
+        "entity.create" | "entity.duplicate" => {
+            fields.push(field("temp_id", .Text))
+            fields.push(field("parent", selector))
+            fields.push(Field { name: "name", shape: .Text, required: name == "entity.create" })
+        },
+        "entity.move" => fields.push(field("parent", selector)),
+        "component.set" | "component.add" => {
+            let transform = fields.clone()
+            transform.push(field("type", .Choice(["Transform"])))
+            fields.push(field("type", .Choice(["Reference"])))
+            if name == "component.set" {
+                transform.push(field("field", .Choice(["position"])))
+                transform.push(field("value", .Position))
+                fields.push(field("field", .Choice(["target"])))
+                fields.push(field("value", selector))
+            } else {
+                transform.push(field("value", .Record([field("position", .Position)])))
+                fields.push(field("value", .Record([field("target", selector)])))
+            }
+            return .Either([.Record(transform), .Record(fields)])
+        },
+        "component.remove" => fields.push(field("type", .Choice(["Transform", "Reference"]))),
+        "asset.reference" | "asset.replace" => {
+            fields.push(field("type", .Text))
+            fields.push(field("asset_id", .Text))
+        },
+        _ => (),
+    }
+    .Record(fields)
+}
+
+priv fn project_write(method: str, commands: Shape) -> Vec<Field> {
+    let fields: Vec<Field> = [field("target", .Choice(["project"])), field("project_id", .Text),
+        field("scene_id", .Text), field("expected_revision", .UInt), field("content_generation", .Text),
+        optional("catalog", .Text), optional("expected_observation", .Null),
+        Field { name: "idempotency_key", shape: .Text, required: method != "author.batch.plan" }]
+    if method == "edit.undo" || method == "edit.redo" {
+        fields.push(optional("transaction_id", .Text))
+    } else {
+        fields.push(field("commands", .List(commands.clone())))
+        if method == "author.batch.apply" { fields.push(field("digest", .Text)) }
+        if method == "edit.apply" || method.starts_with("author.batch.") {
+            fields.push(optional("task_id", .Text))
+            fields.push(optional("binding_version", .UInt))
+        }
+    }
+    fields
+}
+
+priv fn project_writes(mut entries: Vec<Operation>) {
+    let errors: Vec<str> = ["scope.invalid", "scene.missing", "conflict.stale_revision", "conflict.stale_generation",
+        "conflict.stale_catalog", "revision.exhausted", "idempotency.reused"]
+    let result = project_result()
+    let commands: Vec<Shape> = []
+    for name in ["scene.create", "entity.create", "entity.duplicate", "entity.delete", "entity.move",
+        "entity.rename", "component.add", "component.remove", "component.set", "asset.reference", "asset.replace"] {
+        let method = "author.$name"
+        let shape = command_shape(name)
+        entries.push(operation(method, "Apply a single $name command", "project", .Edit, .Mutate,
+            project_write(method, shape), result, errors))
+        commands.push(shape)
+    }
+    let any: Shape = .Either(commands)
+    for method in ["edit.undo", "edit.redo"] {
+        let op = operation(method, "Apply a compensating transaction", "project", .Edit, .Mutate,
+            project_write(method, any), result, errors)
+        op.errors.push(if method == "edit.undo" { "conflict.undo" } else { "conflict.redo" })
+        entries.push(op)
+    }
+    let plan: Shape = .Record([field("target", .Choice(["project"])), field("project_id", .Text),
+        field("scene_id", .Text), field("revision", .UInt), field("content_generation", .Text),
+        field("catalog", .Text), field("commands", .List(any.clone())), field("digest", .Text),
+        optional("task_id", .Text), optional("binding_version", .UInt)])
+    entries.push(operation("author.batch.plan", "Validate commands and bind a plan digest", "project", .Edit, .Read,
+        project_write("author.batch.plan", any), plan, errors))
+    for method in ["edit.apply", "author.batch.apply"] {
+        let op = operation(method, "Commit an atomic edit", "project", .Edit, .Mutate,
+            project_write(method, any), result, errors)
+        if method == "author.batch.apply" { op.errors.push("conflict.plan_digest") }
+        if method == "edit.apply" {
+            op.examples.push(std.json.Value.parse(r#"{"target":"project","project_id":"p-demo","scene_id":"scene-main","expected_revision":0,"content_generation":"cg-1","idempotency_key":"rename-1","commands":[{"op":"entity.rename","object":{"object_id":"root"},"name":"Door"}]}"#) ?? .Null)
+        }
+        entries.push(op)
+    }
+}
