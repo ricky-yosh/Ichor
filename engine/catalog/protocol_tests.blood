@@ -1,0 +1,85 @@
+namespace ichor.catalog
+
+test "AG-DISC-004 JSON-RPC round trip preserves results, cursors and typed errors" {
+    let state = State.new()
+    let caller = ichor.rpc.Access { writer: "a", edit: true }
+    for raw in [r#"{"limit":2}"#, r#"{"projection":["params","errors"],"ids":["state.get"]}"#,
+        r#"{"limit":0}"#, r#"{"cursor":"other"}"#] {
+        let line = "{\"jsonrpc\":\"2.0\",\"id\":\"inspect\",\"method\":\"control.discover\",\"params\":$raw}"
+        let .Some(request) = ichor.rpc.parse(line) else { assert false; return }
+        let reply = handle(mut state, caller, request.method, request.params)
+        let result = std.json.Value.parse(ichor.rpc.respond(request.id, reply))?
+        assert result.get("id")? == request.id
+        if reply.code.is_empty() {
+            assert result.get("result")? == inspect(mut state, caller, raw).data
+        } else {
+            assert result.get("error")?.get("code")?.as_i64() == .Some(-32000)
+            assert result.get("error")?.get("data")?.get("code")?.as_str() == .Some(reply.code.clone())
+        }
+    }
+}
+
+test "AG-DISC-002 byte-limited continuation covers each authorized ID once" {
+    let state = State.new()
+    let caller = ichor.rpc.Access { writer: "名前", edit: true, build: true, world_edit: true }
+    let full = inspect(mut state, caller, "{}").data.get("entries")?
+    let cursor: Option<str> = .None
+    let index: u64 = 0
+    let pages: u64 = 0
+    loop {
+        let query = "{\"max_bytes\":2048,\"cursor\":${std.json.encode(cursor)}}"
+        let result = inspect(mut state, caller, query)
+        assert result.code == "" && result.data.encode().len() <= 2048
+        let entries = result.data.get("entries")?
+        assert entries.len() > 0
+        for i in 0..entries.len() {
+            assert full.at(index)? == entries.at(i)?
+            index += 1
+        }
+        pages += 1
+        cursor = result.data.get("next")?.as_str()
+        if cursor.is_none() { break }
+        assert index < full.len()
+    }
+    assert pages > 1 && index == full.len()
+}
+
+test "SES-DISC-001 source gating and delegated task binding constrain raw access and discovery" {
+    let state = State.new()
+    let builder = ichor.rpc.Access { writer: "a", build: true }
+    let project = std.json.Value.parse(r#"{"project_id":"p-demo"}"#)?
+    assert validate(state, builder, "code.status", project) == "capability.denied"
+    assert !inspect(mut state, builder, "{}").data.encode().contains("code.status")
+    state.trusted_source = true
+    assert validate(state, builder, "code.status", project) == ""
+    let delegated = ichor.rpc.Access { writer: "d", edit: true, delegated: true, build: true, world_edit: true }
+    let entries = inspect(mut state, delegated, "{}").data.get("entries")?.encode()
+    assert entries.contains("point.inspect") && entries.contains("author.batch.plan")
+    assert !entries.contains("point.grant") && !entries.contains("code.status") && !entries.contains("world.query")
+    let direct = ichor.rpc.Access { writer: "d", edit: true }
+    let query = r#"{"ids":["edit.apply"],"projection":["examples"]}"#
+    let example = inspect(mut state, direct, query).data.get("entries")?.at(0)?.get("examples")?.at(0)?
+    assert validate(state, delegated, "edit.apply", example) == "capability.denied"
+    let bound = std.json.Value.parse(example.encode().replace("\"target\"", "\"task_id\":\"t\",\"binding_version\":1,\"target\""))?
+    assert validate(state, delegated, "edit.apply", bound) == ""
+    assert validate(state, direct, "edit.apply", bound) == "capability.denied"
+    let revoked = ichor.rpc.Access { writer: "d", edit: true, delegated: true, restricted: true }
+    assert validate(state, revoked, "edit.apply", bound) == "capability.denied"
+}
+
+test "SES-CATALOG-013 every definition has a unique target, valid examples and a closed schema" {
+    let state = State.new()
+    let ops = operations()
+    assert publish(mut state, ops) == ""
+    for op in ops {
+        let params: Shape = .Record(op.params.clone())
+        let definition = schema(params, "schema:params#", DEPTH)
+        assert definition.get("additionalProperties")?.as_bool() == .Some(false)
+        assert !definition.encode().contains(r#"$ref"#)
+        assert !op.summary.is_empty() && !op.errors.is_empty()
+        for example in op.examples {
+            assert accepts(params, example)
+        }
+    }
+    assert std.json.decode<State>(std.json.encode(state))? == state
+}

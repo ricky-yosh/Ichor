@@ -1,0 +1,201 @@
+namespace ichor.catalog
+
+@derive(std.Json, Eq, Copy)
+pub enum Grant { Discover, Events, Read, Edit, Build, WorldEdit, Owner, Debug, Admin, TrustedSource }
+
+@derive(std.Json, Eq, Copy)
+pub enum Effect { Read, Mutate, Execute }
+
+@derive(std.Json, Eq)
+pub struct Operation {
+    pub id: str,
+    pub version: str = "1.0",
+    pub summary: str,
+    pub target: str,
+    pub grant: Grant,
+    pub effect: Effect,
+    pub params: Vec<Field>,
+    pub result: Shape,
+    pub errors: Vec<str>,
+    pub examples: Vec<std.json.Value> = [],
+}
+
+pub fn operation(id: str, summary: str, target: str, grant: Grant, effect: Effect,
+    params: Vec<Field>, result: Shape, errors: Vec<str>) -> Operation {
+    let op = Operation {
+        id: id.clone(), summary: summary.clone(), target: target.clone(), grant, effect,
+        params: params.clone(), result: result.clone(), errors: ["validation.failed", "capability.denied"],
+    }
+    for code in errors {
+        if !op.errors.contains(code) { op.errors.push(code.clone()) }
+    }
+    op
+}
+
+@derive(std.Json, Eq)
+priv struct Revision {
+    number: u64,
+    entries: Vec<Operation>,
+}
+
+@derive(std.Json, Eq)
+pub struct State {
+    priv active: Revision,
+    priv previous: Vec<Revision> = [],
+    pub session_incarnation: str = "",
+    pub trusted_source: bool = false,
+}
+
+priv fn sorted(definitions: Vec<Operation>) -> Vec<Operation> {
+    let entries = definitions.clone()
+    entries.sort_by { a, b => a.id.cmp(b.id).then(a.target.cmp(b.target)) }
+    entries
+}
+
+pub fn State.from_operations(definitions: Vec<Operation>) -> State {
+    State { active: Revision { number: 1, entries: sorted(definitions) } }
+}
+
+pub fn State.new() -> State {
+    State.from_operations(operations())
+}
+
+priv fn version_parts(version: str) -> Option<(u64, u64)> {
+    let parts = version.split(".")
+    if parts.len() != 2 { return .None }
+    let major = std.num.parse_u64(parts[0]) ?? return .None
+    let minor = std.num.parse_u64(parts[1]) ?? return .None
+    if version != "$major.$minor" { return .None }
+    .Some((major, minor))
+}
+
+priv fn compatible(old: Operation, op: Operation) -> bool {
+    let .Some((prior_major, prior_minor)) = version_parts(old.version) else { return false }
+    let .Some((major, minor)) = version_parts(op.version) else { return false }
+    if major != prior_major { return major > prior_major }
+    if minor != prior_minor { return minor > prior_minor }
+    old.params == op.params && old.result == op.result && old.errors == op.errors &&
+        old.grant == op.grant && old.effect == op.effect
+}
+
+/// Called by the trusted registration owner, never an RPC. A description edit
+/// may change the digest but a wire or policy change needs a newer version.
+pub fn publish(mut state: State, definitions: Vec<Operation>) -> str {
+    let entries = sorted(definitions)
+    for i in 0..entries.len() {
+        let op = entries[i]
+        if op.id.is_empty() || op.target.is_empty() || version_parts(op.version).is_none() ||
+            i > 0 && entries[i - 1].id == op.id &&
+                (entries[i - 1].target == op.target || entries[i - 1].version != op.version) {
+            return "catalog.invalid"
+        }
+        for old in state.active.entries {
+            if old.id != op.id || old.target != op.target { continue }
+            if !compatible(old, op) { return "catalog.version_required" }
+        }
+        // A removed target may be reintroduced while its schema is cached.
+        for revision in state.previous {
+            for old in revision.entries {
+                if old.id == op.id && old.target == op.target && !compatible(old, op) {
+                    return "catalog.version_required"
+                }
+            }
+        }
+    }
+    if state.active.entries == entries { return "" }
+    if state.active.number == std.u64.MAX { return "catalog.exhausted" }
+    if state.previous.len() == 4 { state.previous = state.previous.slice(1, 4) }
+    state.previous.push(state.active.clone())
+    state.active = Revision { number: state.active.number + 1, entries }
+    ""
+}
+
+priv fn capability(grant: Grant) -> str {
+    match grant {
+        .Discover | .Events | .Read => "",
+        .Edit => "edit",
+        .Build | .TrustedSource => "build",
+        .WorldEdit => "world_edit",
+        .Owner => "reverse_others",
+        .Debug | .Admin => "debug",
+    }
+}
+
+priv fn allowed(state: State, access: ichor.rpc.Access, op: Operation) -> bool {
+    if access.writer.is_empty() { return false }
+    if op.grant == .Discover { return true }
+    if access.delegated {
+        return access.edit && !access.restricted && (op.id.starts_with("preview.") ||
+            op.target == "project" && (op.id == "edit.apply" || op.id == "author.batch.plan" ||
+                op.id == "author.batch.apply" || op.id == "point.inspect"))
+    }
+    if access.restricted { return op.grant == .Events }
+    match op.grant {
+        .Discover | .Events | .Read => true,
+        .Edit => access.edit,
+        .Build => access.build,
+        .TrustedSource => access.build && state.trusted_source,
+        .WorldEdit => access.world_edit,
+        .Owner => access.reverse_others,
+        .Debug => access.debug,
+        .Admin => access.debug || access.reverse_others,
+    }
+}
+
+priv fn task_bound(op: Operation) -> bool {
+    op.target == "project" && (op.id == "edit.apply" || op.id == "author.batch.apply" ||
+        op.id == "author.batch.plan" || op.id == "preview.start")
+}
+
+priv fn authorized_operation(op: Operation, access: ichor.rpc.Access) -> Operation {
+    let result = op.clone()
+    if op.grant == .Admin { result.grant = if access.debug { .Debug } else { .Owner } }
+    if task_bound(op) {
+        if access.delegated {
+            result.examples.clear()
+            for f in mut result.params {
+                if f.name == "binding_version" || f.name == "task_id" { f.required = true }
+                if f.name == "commands" {
+                    f.shape = .List(.Either([command_shape("entity.rename"), command_shape("entity.create"),
+                        command_shape("component.set")]))
+                }
+            }
+        } else {
+            result.params.retain { f => f.name != "binding_version" && f.name != "task_id" }
+        }
+    }
+    result
+}
+
+/// Validate the selected target's structural contract. The called handler
+/// still checks object scope, current permissions and mutable preconditions.
+pub fn validate(state: State, access: ichor.rpc.Access, method: str, params: std.json.Value) -> str {
+    let target = params.get("target") ?? .Null
+    let failure = "method.unknown"
+    for op in state.active.entries {
+        if op.id != method { continue }
+        if failure == "method.unknown" { failure = "capability.denied" }
+        if target.is_str() && (method == "edit.apply" || method == "session.snapshot" ||
+            method == "session.subscribe" || method == "state.get") &&
+            target.as_str() != .Some(op.target.clone()) { continue }
+        if !allowed(state, access, op) { continue }
+        if task_bound(op) && (params.get_view("task_id").is_some() != access.delegated ||
+            params.get_view("binding_version").is_some() != access.delegated) { return "capability.denied" }
+        let authorized = authorized_operation(op, access)
+        if accepts(.Record(authorized.params.clone()), params) { return "" }
+        failure = "validation.failed"
+    }
+    failure
+}
+
+priv fn effects(op: Operation) -> str {
+    match op.effect { .Read => "read", .Mutate => "mutate", .Execute => "execute" }
+}
+
+priv fn retry(op: Operation) -> str {
+    if op.effect == .Read { return "read" }
+    for f in op.params {
+        if f.name == "idempotency_key" && f.required { return "idempotency_key_required" }
+    }
+    "no_automatic_retry"
+}

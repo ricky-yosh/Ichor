@@ -1,0 +1,142 @@
+namespace ichor.catalog
+
+/// The same algebra drives the wire validator, discovery and OpenRPC export.
+@derive(std.Json, Eq)
+pub enum Shape {
+    Text, UInt, Int, Byte, Number, Bool, Null, Any, Object, Position,
+    Choice(Vec<str>), List(Shape), Record(Vec<Field>), Either(Vec<Shape>),
+}
+
+@derive(std.Json, Eq)
+pub struct Field {
+    pub name: str,
+    pub shape: Shape,
+    pub required: bool = true,
+}
+
+pub fn field(name: str, shape: Shape) -> Field {
+    Field { name: name.clone(), shape: shape.clone() }
+}
+
+pub fn optional(name: str, shape: Shape) -> Field {
+    Field { name: name.clone(), shape: shape.clone(), required: false }
+}
+
+pub fn accepts(shape: Shape, value: std.json.Value) -> bool {
+    match shape {
+        .Text => value.is_str(),
+        .UInt => value.as_u64().is_some(),
+        .Int => value.as_i64().is_some(),
+        .Byte => (value.as_u64() ?? 256) <= 255,
+        .Number => value.as_f64().is_some(),
+        .Bool => value.is_bool(),
+        .Null => value.is_null(),
+        .Any => true,
+        .Object => value.is_object(),
+        .Choice(options) => {
+            let .Some(s) = value.as_str_view() else { return false }
+            options.contains(s)
+        },
+        .Position => value.len() == 3 && accepts(.List(.Number), value),
+        .List(item) => {
+            let .List { items } = value else { return false }
+            for i in 0..items.len() {
+                if !accepts(item, items[i]) { return false }
+            }
+            true
+        },
+        .Record(fields) => {
+            if !value.is_object() || value.len() > fields.len() { return false }
+            let count: u64 = 0
+            for f in fields {
+                if value.get_view(f.name) is .Some(v) {
+                    if !accepts(f.shape, v) { return false }
+                    count += 1
+                } else if f.required { return false }
+            }
+            count == value.len()
+        },
+        .Either(shapes) => {
+            for option in shapes {
+                if accepts(option, value) { return true }
+            }
+            false
+        },
+    }
+}
+
+priv fn json<T: std.Json>(data: T) -> std.json.Value {
+    std.json.Value.parse(std.json.encode(data)) ?? .Null
+}
+
+priv fn text(value: str) -> std.json.Value {
+    .Str(value.clone())
+}
+
+priv fn reference(id: str) -> std.json.Value {
+    let out = std.json.object()
+    out.push(r#"$ref"#, text(id))
+    out.finish()
+}
+
+/// Depth counts expanded schema nodes. The residual reference identifies the
+/// original schema and JSON Pointer, never a path supplied by the requester.
+pub fn schema(shape: Shape, id: str, depth: u64) -> std.json.Value {
+    if depth == 0 { return reference(id) }
+    let out = std.json.object()
+    let kind: str = match shape {
+        .Text => "string",
+        .UInt | .Byte | .Int => {
+            if shape is .Int {
+                out.push("minimum", std.json.Value.from_i64(std.i64.MIN))
+                out.push("maximum", std.json.Value.from_i64(std.i64.MAX))
+            } else {
+                out.push("minimum", std.json.Value.from_u64(0))
+                out.push("maximum", std.json.Value.from_u64(if shape is .Byte { 255 } else { std.u64.MAX }))
+            }
+            "integer"
+        },
+        .Number => "number",
+        .Bool => "boolean",
+        .Null => "null",
+        .Any => "",
+        .Object => "object",
+        .Choice(options) => {
+            out.push("enum", json(options))
+            "string"
+        },
+        .Position => {
+            out.push("minItems", std.json.Value.from_u64(3))
+            out.push("maxItems", std.json.Value.from_u64(3))
+            out.push("items", schema(.Number, "$id/items", depth - 1))
+            "array"
+        },
+        .List(item) => {
+            out.push("items", schema(item, "$id/items", depth - 1))
+            "array"
+        },
+        .Record(fields) => {
+            let props = std.json.object()
+            let names: Vec<str> = []
+            for f in fields {
+                let key = f.name.replace("~", "~0").replace("/", "~1")
+                props.push(f.name, schema(f.shape, "$id/properties/$key", depth - 1))
+                if f.required { names.push(f.name.clone()) }
+            }
+            out.push("properties", props.finish())
+            if !names.is_empty() { out.push("required", json(names)) }
+            out.push("additionalProperties", .Bool(false))
+            "object"
+        },
+        .Either(shapes) => {
+            let choices = std.buf.new<std.json.Value>()
+            for i in 0..shapes.len() {
+                choices.push(schema(shapes[i], "$id/anyOf/$i", depth - 1))
+            }
+            out.push("anyOf", .List { items: choices })
+            ""
+        },
+    }
+    if !kind.is_empty() { out.push("type", text(kind)) }
+    out.finish()
+}
