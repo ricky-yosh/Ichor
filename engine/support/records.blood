@@ -1,0 +1,257 @@
+namespace ichor.support
+
+// Retain the latest 48 operations of a run. Only the last active run survives
+// restart. Persisting a new run replaces that file after a complete flush.
+priv const LIMIT: u64 = 48
+priv const MAX_BYTES: u64 = 16_384
+priv const WEEK: i64 = 604_800
+// Supplied by the host build. Numeric fields keep arbitrary strings out of
+// persisted build IDs and allow later readers to display the original version.
+@derive(std.Json, Eq, Copy)
+@std.Json(deny_unknown_fields)
+pub struct Build {
+    pub major: u16 = 0,
+    pub minor: u16 = 1,
+    pub patch: u16 = 0,
+    pub development: bool = true,
+}
+
+priv fn version(build: Build) -> str {
+    let suffix = if build.development { "-dev" } else { "" }
+    "${build.major}.${build.minor}.${build.patch}$suffix"
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct Record {
+    schema: u64 = 1,
+    component: str = "backend",
+    build: Build,
+    number: u64,
+    operation: str,
+    phase: str = "dispatch",
+    outcome: str = "unknown",
+    code: str = "",
+    // Private expiry metadata. Never included in a report.
+    started: i64,
+}
+
+priv fn selected(method: str) -> bool {
+    match method {
+        "edit.apply" | "author.batch.plan" | "author.batch.apply" |
+        "edit.undo" | "edit.redo" | "asset.import" | "author.scene.create" |
+        "author.entity.create" | "author.entity.duplicate" | "author.entity.delete" |
+        "author.entity.move" | "author.component.add" | "author.component.remove" |
+        "author.asset.reference" | "author.asset.replace" |
+        "content.prepare" | "preview.capture" | "export.build" => true,
+        _ => false,
+    }
+}
+
+priv fn error_class(code: str) -> str {
+    match code {
+        "" | "access.denied" | "validation.failed" | "conflict.stale_revision" |
+        "conflict.undo" | "conflict.redo" | "conflict.stale_generation" | "idempotency.conflict" | "plan.stale" |
+        "scan.missing" | "scan.kind" | "scan.cycle" | "scan.depth" |
+        "scan.encoding" | "scan.malformed" | "import.scan_failed" |
+        "asset.path" | "asset.path_collision" | "asset.unreadable" |
+        "asset.rights" | "asset.provenance" | "asset.settings" |
+        "asset.limit" | "asset.kind" | "texture.limit" | "texture.magic" |
+        "texture.length" | "texture.sample" => code.clone(),
+        _ => "unknown",
+    }
+}
+
+priv fn complete(mut record: Record, code: str) {
+    record.code = error_class(code)
+    record.outcome = if record.code.is_empty() { "succeeded" } else { "failed" }
+    if record.code.starts_with("scan.") || record.code == "import.scan_failed" {
+        record.phase = "dependency_scan"
+    }
+}
+
+// Rebuild each record from allowlisted values. Never forward raw log lines
+// into the buffer, including records from a newer schema or a damaged tail.
+priv fn decode_record(line: str) -> Option<Record> {
+    let .Ok(saved) = try std.json.decode<Record>(line) else { return .None }
+    if saved.number == 0 || saved.started < 0 || !selected(saved.operation) { return .None }
+    let clean = Record { build: saved.build, number: saved.number, operation: saved.operation.clone(), started: saved.started }
+    if saved.outcome != "unknown" { complete(mut clean, saved.code) }
+    if clean != saved || std.json.encode(clean) != line { return .None }
+    .Some(clean)
+}
+
+priv fn clock() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1_000_000_000
+}
+
+priv fn allowed(access: ichor.rpc.Access) -> bool {
+    !access.restricted && !access.writer.is_empty()
+}
+
+priv fn owner_id(access: ichor.rpc.Access) -> str {
+    std.enc.hex_32(std.hash.blake3(access.writer))
+}
+
+pub struct State {
+    priv owner: str = "",
+    priv build: Build = Build {},
+    priv path: str = "",
+    priv previous: Vec<Record> = [],
+    priv current: Vec<Record> = [],
+    priv number: u64 = 0,
+    priv loss: bool = false,
+    priv damaged: bool = false,
+    priv previews: Vec<Preview> = [],
+    priv serial: u64 = 0,
+}
+
+pub fn State.new() -> State { State {} }
+
+priv fn authorize(mut state: State, access: ichor.rpc.Access) -> bool {
+    if !allowed(access) { return false }
+    let caller = owner_id(access)
+    if state.owner.is_empty() { state.owner = caller.clone() }
+    state.owner == caller
+}
+
+// Each private directory belongs to one host profile. Reserve just one
+// retained file and one staging file across all caller identities. Never
+// remove another owner's report to make room.
+priv fn check_profile(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent = std.path.parent(path) ?? "."
+    let dir = std.sys.Fs.stat(parent)?
+    if !(dir.kind is .Dir) || (dir.mode & 63) != 0 { fail std.sys.io(.Denied, "") }
+    for entry in std.sys.Fs.list(parent)? {
+        if entry.name.starts_with("support-") && entry.name.ends_with(".jsonl") &&
+            std.path.join(parent, entry.name) != path { fail std.sys.io(.Denied, "") }
+    }
+    std.path.join(parent, ".support.pending")
+}
+
+priv fn load(mut state: State) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = state.path.clone()
+    let pending = check_profile(path)?
+    if std.sys.Fs.exists(pending)? {
+        state.damaged = true
+        if std.sys.Fs.stat(pending)?.kind is .File { std.sys.Fs.remove(pending)? }
+    }
+    if !std.sys.Fs.exists(path)? { return }
+    let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move file)
+    let stat = std.sys.Fs.stat_fd(file)?
+    if !(stat.kind is .File) || stat.len > MAX_BYTES || (stat.mode & 63) != 0 {
+        fail std.sys.io(.Invalid, "")
+    }
+    let bytes = std.sys.Fs.read_exact_at(file, 0, stat.len)?
+    let start: u64 = 0
+    let last: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] != '\n' { continue }
+        let line = std.text.from_utf8_slice(bytes[start..i]) ?? ""
+        start = i + 1
+        let .Some(entry) = decode_record(line) else {
+            state.damaged = true
+            continue
+        }
+        if entry.number <= last || state.previous.len() >= LIMIT {
+            state.damaged = true
+            continue
+        }
+        if entry.number != last + 1 { state.damaged = true }
+        last = entry.number
+        state.previous.push(move entry)
+    }
+    if start != bytes.len() { state.damaged = true }
+}
+
+// One fixed staging name bounds debris after a kill. The private directory is
+// supplied by the host for one local backend and is never an RPC argument.
+priv fn store(path: str, records: Vec<Record>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let pending = check_profile(path)?
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(pending), .CreateNew, 384)?
+    errdefer { let _ = try std.sys.Fs.remove(pending) }
+    {
+        errdefer std.sys.Fs.close_quiet(move file)
+        // Repeat after exclusive staging in case another writer published
+        // between the initial profile check and acquisition of this slot.
+        let _ = check_profile(path)?
+        let text = ""
+        for entry in records {
+            text.push(std.json.encode(entry))
+            text.push("\n")
+        }
+        if text.len() > MAX_BYTES { fail std.sys.io(.Invalid, "") }
+        std.sys.Fs.write_all(file, text)?
+        std.sys.Fs.sync(file, .Stable)?
+    }
+    std.sys.Fs.close(move file)?
+    std.sys.Fs.rename(pending, path)?
+    let parent = std.path.parent(path) ?? "."
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(parent))?
+}
+
+priv fn persist(mut state: State) needs { std.sys.Fs } {
+    if state.path.is_empty() { return }
+    let result = if state.number == 0 {
+        try store(state.path, state.previous)
+    } else {
+        try store(state.path, state.current)
+    }
+    if result.is_err() { state.loss = true }
+}
+
+priv fn expire(mut state: State, now: i64) needs { std.sys.Fs } {
+    let prior = state.previous.len()
+    let active = state.current.len()
+    state.previous = state.previous.filter { e => e.started <= now && e.started > now - WEEK }
+    state.current = state.current.filter { e => e.started <= now && e.started > now - WEEK }
+    state.previews = state.previews.filter { p => p.created <= now && now < p.until }
+    if prior != state.previous.len() || active != state.current.len() { persist(mut state) }
+}
+
+pub fn State.open(private_dir: str, access: ichor.rpc.Access) -> State needs { std.sys.Fs, std.sys.Clock } {
+    State.open_build(private_dir, access, Build {})
+}
+
+pub fn State.open_build(private_dir: str, access: ichor.rpc.Access, build: Build)
+    -> State needs { std.sys.Fs, std.sys.Clock } {
+    let state = State { owner: owner_id(access), build }
+    if !allowed(access) { return state }
+    if private_dir.is_empty() {
+        state.loss = true
+        return state
+    }
+    state.path = std.path.join(private_dir, "support-${state.owner}.jsonl")
+    if (try load(mut state)).is_err() {
+        state.loss = true
+        state.path = ""
+    }
+    expire(mut state, clock())
+    state
+}
+
+// The dispatcher passes only the method name and the stable reply code.
+// Zero identifies an unrecorded request. No diagnostic failure propagates.
+pub fn begin(mut state: State, access: ichor.rpc.Access, method: str) -> u64 needs { std.sys.Fs, std.sys.Clock } {
+    if !selected(method) || !authorize(mut state, access) { return 0 }
+    let now = clock()
+    expire(mut state, now)
+    if state.current.len() == LIMIT { state.current = state.current.slice(1, LIMIT) }
+    state.number += 1
+    state.current.push(Record { build: state.build, number: state.number, operation: method.clone(), started: now })
+    persist(mut state)
+    state.number
+}
+
+pub fn finish(mut state: State, access: ichor.rpc.Access, number: u64, code: str) needs { std.sys.Fs, std.sys.Clock } {
+    if number == 0 || !authorize(mut state, access) { return }
+    expire(mut state, clock())
+    for entry in mut state.current {
+        if entry.number == number && entry.outcome == "unknown" {
+            complete(mut entry, code)
+            break
+        }
+    }
+    persist(mut state)
+}
