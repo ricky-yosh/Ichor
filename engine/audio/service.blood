@@ -20,6 +20,7 @@ pub fn State.new() -> State { State { sources: [], products: [], receipts: [], o
 @derive(std.Json, Eq)
 priv struct Receipt {
     writer: str
+    @std.Json(omit_empty: true) profile: Option<str> = .None
     key: str
     request_hash: str
     reply: ichor.rpc.Reply
@@ -163,20 +164,31 @@ priv fn publish(mut state: State, request: CookParams) fails { Error } {
     state.products.push(move product)
 }
 
-priv fn mutate(mut state: State, access: ichor.rpc.Access, key: str, hash: str,
+// Historical project receipts can still acknowledge a public edit. An
+// unscoped record cannot establish ownership of private material.
+@derive(Copy)
+priv enum Scope { Project, Private }
+
+priv fn owned(access: ichor.rpc.Access, writer: str, profile: Option<str>) -> bool {
+    writer == access.writer && profile is .Some(id) && id == access.profile
+}
+
+priv fn mutate(mut state: State, access: ichor.rpc.Access, scope: Scope, key: str, hash: str,
     apply: |mut State| -> Result<ichor.rpc.Reply, Error>) -> ichor.rpc.Reply {
     if key.trim().is_empty() || key.len() > 128 { return ichor.rpc.reject("validation.failed") }
     for receipt in state.receipts {
-        if receipt.writer == access.writer && receipt.key == key {
-            if receipt.request_hash != hash { return ichor.rpc.reject("idempotency.reused") }
-            return receipt.reply.clone()
-        }
+        if receipt.key != key || receipt.writer != access.writer { continue }
+        if receipt.profile.is_none() {
+            if scope is .Private { return ichor.rpc.reject("outcome.unknown") }
+        } else if !owned(access, receipt.writer, receipt.profile) { continue }
+        if receipt.request_hash != hash { return ichor.rpc.reject("idempotency.reused") }
+        return receipt.reply.clone()
     }
     let reply = match apply(mut state) {
         .Err(e) => return ichor.rpc.reject(e.code),
         .Ok(result) => result,
     }
-    state.receipts.push(Receipt { writer: access.writer.clone(), key: key.clone(),
+    state.receipts.push(Receipt { writer: access.writer.clone(), profile: .Some(access.profile.clone()), key: key.clone(),
         request_hash: hash.clone(), reply: reply.clone() })
     reply
 }
@@ -312,52 +324,52 @@ pub fn handle(mut state: State, mut jobs: ichor.jobs.State, access: ichor.rpc.Ac
     }
     if method == "audio.bind" {
         let .Ok(request) = try std.json.decode<BindParams>(json) else { return ichor.rpc.reject("validation.failed") }
-        return mutate(mut state, access, request.idempotency_key, digest("${method}${std.json.encode(request)}")) {
+        return mutate(mut state, access, .Project, request.idempotency_key, digest("${method}${std.json.encode(request)}")) {
             mut dst => try assign(mut dst, request)
         }
     }
     if method == "audio.activate" {
         let .Ok(request) = try std.json.decode<ActivateParams>(json) else { return ichor.rpc.reject("validation.failed") }
-        return mutate(mut state, access, request.idempotency_key, digest("${method}${std.json.encode(request)}")) {
+        return mutate(mut state, access, .Project, request.idempotency_key, digest("${method}${std.json.encode(request)}")) {
             mut dst => try activate(mut dst, request)
         }
     }
     if method == "audio.prepare" {
         let .Ok(request) = try std.json.decode<PrepareParams>(json) else { return ichor.rpc.reject("validation.failed") }
-        return mutate(mut state, access, request.idempotency_key, digest("${method}${std.json.encode(request)}")) {
-            mut dst => try prepare(mut dst, access.writer, request)
+        return mutate(mut state, access, .Private, request.idempotency_key, digest("${method}${std.json.encode(request)}")) {
+            mut dst => try prepare(mut dst, access, request)
         }
     }
     if method == "audio.edit" {
         let .Ok(request) = try std.json.decode<EditParams>(json) else { return ichor.rpc.reject("validation.failed") }
-        return mutate(mut state, access, request.idempotency_key, digest("${method}${std.json.encode(request)}")) {
+        return mutate(mut state, access, .Project, request.idempotency_key, digest("${method}${std.json.encode(request)}")) {
             mut dst => try edit(mut dst, request)
         }
     }
     if method == "audio.cancel" {
         let .Ok(request) = try std.json.decode<CancelParams>(json) else { return ichor.rpc.reject("validation.failed") }
-        return mutate(mut state, access, request.idempotency_key, digest("${method}${std.json.encode(request)}")) {
-            mut dst => try review(mut dst, access.writer, EditPin { id: request.id.clone(),
+        return mutate(mut state, access, .Private, request.idempotency_key, digest("${method}${std.json.encode(request)}")) {
+            mut dst => try review(mut dst, access, EditPin { id: request.id.clone(),
                 expected_revision: request.expected_revision, expected_generation: request.expected_generation,
                 idempotency_key: request.idempotency_key.clone() }, request.candidate_id, .None)
         }
     }
     if method == "audio.adopt" {
         let .Ok(request) = try std.json.decode<AdoptParams>(json) else { return ichor.rpc.reject("validation.failed") }
-        return mutate(mut state, access, request.idempotency_key, digest("${method}${std.json.encode(request)}")) {
-            mut dst => try review(mut dst, access.writer, EditPin { id: request.id.clone(),
+        return mutate(mut state, access, .Private, request.idempotency_key, digest("${method}${std.json.encode(request)}")) {
+            mut dst => try review(mut dst, access, EditPin { id: request.id.clone(),
                 expected_revision: request.expected_revision, expected_generation: request.expected_generation,
                 idempotency_key: request.idempotency_key.clone() }, request.candidate_id, .Some(request.digest.clone()))
         }
     }
     if method == "audio.save" {
         let .Ok(request) = try std.json.decode<SaveParams>(json) else { return ichor.rpc.reject("validation.failed") }
-        return mutate(mut state, access, request.idempotency_key, digest(std.json.encode(request))) {
+        return mutate(mut state, access, .Project, request.idempotency_key, digest(std.json.encode(request))) {
             mut destination => try { save(mut destination, request)?; ichor.rpc.success(status(destination, request.source.id)) }
         }
     }
     let .Ok(request) = try std.json.decode<CookParams>(json) else { return ichor.rpc.reject("validation.failed") }
-    mutate(mut state, access, request.idempotency_key, digest(std.json.encode(request))) {
+    mutate(mut state, access, .Project, request.idempotency_key, digest(std.json.encode(request))) {
         mut destination => try { publish(mut destination, request)?; ichor.rpc.success(status(destination, request.id)) }
     }
 }

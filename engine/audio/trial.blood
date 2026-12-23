@@ -1,0 +1,96 @@
+namespace ichor.audio;
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Trial {
+    pub draft_id: str
+    pub expected_draft_revision: u64
+    pub source_hash: str
+    pub project_id: str
+    pub project_revision: u64
+    pub content_generation: str
+    pub occurrence: ichor.point.Occurrence
+}
+
+@derive(std.Json)
+pub struct TrialResult {
+    pub draft: DraftInfo
+    pub occurrence: ichor.point.Occurrence
+    pub genre: str
+    pub intent: Intent
+    pub profile: str
+    pub peak: u64
+    pub audio_hash: str
+    pub wav_base64: str
+}
+
+/// A new level-specific selection can replace the game's fallback victory
+/// cue. A generic victory cannot override a level-specific selection.
+priv fn completion(moment: ichor.point.Moment, selection: str) -> Event fails { Error } {
+    let .Some(event) = moment.sound else { fail Error { code: "draft.event" } }
+    let level = match moment.genre {
+        "roguelike" => "level.one.complete",
+        "shooter" => "level.two.complete",
+        _ => fail Error { code: "draft.event" },
+    }
+    if moment.event.name != "victory" || event.id != moment.event.id || event.tick != moment.event.tick ||
+        (event.name != level && event.name != "victory") || (selection != level && selection != event.name) {
+        fail Error { code: "draft.event" }
+    }
+    let routed = event.clone()
+    routed.name = selection.clone()
+    routed
+}
+
+/// Render only the selected cue's dry output, retaining the causal event
+/// and absolute sample start. No playback cursor or product is published.
+priv fn trial_capture(state: State, content: ichor.content.State, draft: Draft, route: Route,
+    moment: ichor.point.Moment, input: Trial) -> TrialResult fails { Error } {
+    let .Some(source) = draft.source else { fail Error { code: "draft.closed" } }
+    let event = completion(moment, route.event)?
+    verify_audio_pin(state, content, route.saved)?
+    if revoked_asset(content, source.id, ichor.content.digest(std.json.encode(source))) {
+        fail Error { code: "asset.rights" }
+    }
+    ichor.playback.validate_music(content, input.project_id, input.content_generation, moment.genre) catch {
+        _ => fail Error { code: "asset.rights" }
+    }
+    let product = cook(source, source.revision)?
+    let mixer = Mixer.new()
+    let intent = trigger(mut mixer, bind(route.event, product)?, product, event)?
+    mixer.cursor = intent.start
+    let samples = render(mut mixer, intent.frames)?
+    let peak: u64 = 0
+    for sample in samples { peak = std.num.max(peak, sample.to_i32().abs().to_u64()) }
+    let bytes = wav(samples)?
+    TrialResult { draft: draft.info.clone(), occurrence: input.occurrence.clone(), genre: moment.genre.clone(),
+        intent, profile: PROFILE, peak, audio_hash: "sha256:${std.enc.hex_32(std.crypto.sha256(bytes))}",
+        wav_base64: std.enc.base64_str(bytes, .Standard) }
+}
+
+/// The caller supplies a locator only. Resolve the event from the service's
+/// authenticated run on every listen. A replay or an audio artifact supplied
+/// by the caller cannot certify a level completion.
+pub fn trial(state: State, content: ichor.content.State, scene: ichor.scene.State, points: ichor.point.State,
+    access: ichor.rpc.Access, params: std.json.Value) -> ichor.rpc.Reply {
+    if access.restricted || access.delegated || !access.edit || !access.build || access.writer.trim().is_empty() {
+        return ichor.rpc.reject("capability.denied")
+    }
+    if !ichor.rpc.unique(params) { return ichor.rpc.reject("validation.failed") }
+    let .Ok(input) = try std.json.decode<Trial>(params.encode()) else { return ichor.rpc.reject("validation.failed") }
+    if input.project_id != scene.project_id || input.project_id != content.project_id { return ichor.rpc.reject("scope.invalid") }
+    if input.project_revision != scene.revision { return ichor.rpc.reject("conflict.stale_revision") }
+    if input.content_generation != scene.content_generation || input.content_generation != ichor.content.generation(content) {
+        return ichor.rpc.reject("conflict.stale_generation")
+    }
+    let (i, route) = reviewed(state, access, input.draft_id, input.expected_draft_revision, input.source_hash) catch {
+        Error { code } => return ichor.rpc.reject(code)
+    }
+    let .Some(moment) = ichor.point.gameplay_moment(points, scene, access, input.occurrence) else {
+        return ichor.rpc.reject("reference.missing")
+    }
+    let result = trial_capture(state, content, state.drafts[i], state.routes[route], moment, input) catch {
+        Error { code } => return ichor.rpc.reject(code)
+    }
+    ichor.rpc.success(result)
+}
