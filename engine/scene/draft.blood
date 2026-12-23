@@ -71,12 +71,15 @@ priv fn Draft.resolve(d: Draft, selector: Option<Selector>, index: u64, field: s
     fail diagnostic(index, field, "selector.missing")
 }
 
-priv fn position(value: std.json.Value, index: u64) -> Vec<f64> fails { Diagnostic } {
+priv fn transform_vector(value: std.json.Value, field: str, index: u64) -> Vec<f64> fails { Diagnostic } {
     if !value.is_array() || value.len() != 3 { fail diagnostic(index, "value", "type.invalid") }
     let result: Vec<f64> = []
     for i in 0..3 {
         let n = value.at(i) ?? .Null
         let .Some(v) = n.as_f64() else { fail diagnostic(index, "value", "type.invalid") }
+        if (field == "scale" && (v < 0.0001 || v > 10000.0)) || (field == "rotation" && v.abs() > 360000.0) {
+            fail diagnostic(index, "value", "type.range")
+        }
         result.push(v)
     }
     result
@@ -97,6 +100,7 @@ priv fn Draft.new_scene(mut d: Draft, c: Command, index: u64) fails { Diagnostic
     d.scene.objects.push(Object {
         object_id: "root", name, position: [0.0, 0.0, 0.0], generation: d.revision,
         revision: d.revision, name_revision: d.revision, position_revision: d.revision,
+        rotation_revision: .Some(d.revision), scale_revision: .Some(d.revision),
     })
     d.changed("root", "object")
     d.scene_created = true
@@ -123,7 +127,11 @@ priv fn Draft.create(mut d: Draft, mut c: Command, index: u64) fails { Diagnosti
         object.name = source.name.clone()
         if !source.position.is_empty() {
             object.position = source.position.clone()
+            object.rotation = source.rotation.clone()
+            object.scale = source.scale.clone()
             object.position_revision = d.revision
+            object.rotation_revision = .Some(d.revision)
+            object.scale_revision = .Some(d.revision)
         }
         if !source.reference_id.is_empty() {
             object.reference_id = source.reference_id.clone()
@@ -156,43 +164,85 @@ priv fn Draft.reparent(mut d: Draft, i: u64, mut c: Command, index: u64) fails {
     d.scene.objects[i].parent_revision = d.revision
 }
 
-priv fn Draft.component(mut d: Draft, i: u64, mut c: Command, index: u64) fails { Diagnostic } {
+priv fn Draft.transform(mut d: Draft, i: u64, mut c: Command, index: u64) fails { Diagnostic } {
     let id = d.scene.objects[i].object_id.clone()
+    let add = c.op == "component.add"
+    let set = c.op == "component.set"
+    let value = (c.value ?? .Null).clone()
+    if add && (!value.is_object() || value.get_view("position").is_none()) {
+        fail diagnostic(index, "value", "type.invalid")
+    }
+    let body = std.json.object()
+    // Adding or removing the component changes the presence of all three fields.
+    // A single-field set must leave its siblings and their revisions alone.
+    for field in ["position", "rotation", "scale"] {
+        if set && c.field != .Some(field.clone()) { continue }
+        let v: Vec<f64> = []
+        if set {
+            v = transform_vector(value, field, index)?
+            c.value = .Some(json(v))
+        } else if add && value.get_view(field) is .Some(raw) {
+            v = transform_vector(raw, field, index)?
+            body.push(field, json(v))
+        }
+        match field {
+            "position" => {
+                d.scene.objects[i].position = v
+                d.scene.objects[i].position_revision = d.revision
+            },
+            "rotation" => {
+                if v == [0.0, 0.0, 0.0] { v = [] }
+                d.scene.objects[i].rotation = v
+                d.scene.objects[i].rotation_revision = .Some(d.revision)
+            },
+            _ => {
+                if v == [1.0, 1.0, 1.0] { v = [] }
+                d.scene.objects[i].scale = v
+                d.scene.objects[i].scale_revision = .Some(d.revision)
+            },
+        }
+        d.changed(id, "Transform.${field}")
+    }
+    if add {
+        let canonical = body.finish()
+        if canonical.len() != value.len() { fail diagnostic(index, "value", "type.invalid") }
+        c.value = .Some(canonical)
+    }
+}
+
+priv fn Draft.component(mut d: Draft, i: u64, mut c: Command, index: u64) fails { Diagnostic } {
     let transform = c.kind == .Some("Transform")
     if !transform && c.kind != .Some("Reference") { fail diagnostic(index, "type", "component.unknown") }
-    let field = if transform { "position" } else { "target" }
     let add = c.op == "component.add"
     let remove = c.op == "component.remove"
-    if !add && !remove && c.field != .Some(field.clone()) { fail diagnostic(index, "field", "field.unknown") }
+    if !add && !remove {
+        let known = if transform { c.field == .Some("position") || c.field == .Some("rotation") || c.field == .Some("scale") }
+            else { c.field == .Some("target") }
+        if !known { fail diagnostic(index, "field", "field.unknown") }
+    }
     let present = if transform { !d.scene.objects[i].position.is_empty() } else { !d.scene.objects[i].reference_id.is_empty() }
     if add && present { fail diagnostic(index, "type", "component.exists") }
     if !add && !present { fail diagnostic(index, "type", "component.missing") }
+    if transform { return d.transform(i, mut c, index)? }
+    let id = d.scene.objects[i].object_id.clone()
     let value = (c.value ?? .Null).clone()
     if add {
         if !value.is_object() || value.len() != 1 { fail diagnostic(index, "value", "type.invalid") }
-        value = value.get(field) ?? .Null
+        value = value.get("target") ?? .Null
     }
-    if transform {
-        let coordinates: Vec<f64> = if remove { [] } else { position(value, index)? }
-        value = json(coordinates)
-        d.scene.objects[i].position = coordinates
-        d.scene.objects[i].position_revision = d.revision
-        d.changed(id, "Transform.position")
-    } else {
-        let target = ""
-        if !remove {
-            let .Ok(s) = try std.json.decode<Selector>(value.encode()) else { fail diagnostic(index, "value", "type.invalid") }
-            let j = d.resolve(.Some(s), index, "value")?
-            target = d.scene.objects[j].object_id.clone()
-            value = json(d.symbolic(target))
-        }
-        d.scene.objects[i].reference_id = target
-        d.scene.objects[i].reference_revision = d.revision
-        d.changed(id, "Reference.target")
+    let target = ""
+    if !remove {
+        let .Ok(s) = try std.json.decode<Selector>(value.encode()) else { fail diagnostic(index, "value", "type.invalid") }
+        let j = d.resolve(.Some(s), index, "value")?
+        target = d.scene.objects[j].object_id.clone()
+        value = json(d.symbolic(target))
     }
+    d.scene.objects[i].reference_id = target
+    d.scene.objects[i].reference_revision = d.revision
+    d.changed(id, "Reference.target")
     if add {
         let body = std.json.object()
-        body.push(field, value)
+        body.push("target", value)
         c.value = .Some(body.finish())
     } else if !remove { c.value = .Some(value) }
 }
