@@ -1,0 +1,196 @@
+namespace ichor.input
+
+/// Scene starter controls shared by installed players. Vertical movement
+/// follows the starter's screen-space convention.
+pub fn starter_action(key: str) -> Option<i64> {
+    match key {
+        "a" | "left" => .Some(-1),
+        "d" | "right" => .Some(1),
+        "w" | "up" => .Some(-3),
+        "s" | "down" => .Some(3),
+        "idle" => .Some(0),
+        _ => .None,
+    }
+}
+
+/// Both surfaces mount the same controls in layout coordinates.
+pub fn inventory_layout(locale: str, count: u64) -> Layout {
+    let ja = locale == "ja"
+    let potion = if ja { "回復薬 × $count" } else { "Potion × $count" }
+    let use = if ja { "使う" } else { "Use" }
+    let close = if ja { "閉じる" } else { "Close" }
+    Layout {
+        locale: locale.clone(), fallback: "close",
+        controls: [
+            .{ id: "stack", role: .ListItem, label: potion, intent: .Select, target: "potion-stack",
+                accessible_label: if ja { "回復薬 $count 個" } else { "Potion, $count remaining" },
+                enabled: count > 0, bounds: .Some(.{ x: 12, y: 12, width: 216, height: 44 }) },
+            .{ id: "use", role: .Button, label: use, intent: .Command, command: "UseItem",
+                accessible_label: if ja { "回復薬を使う" } else { "Use potion" },
+                enabled: count > 0, bounds: .Some(.{ x: 12, y: 64, width: 104, height: 44 }) },
+            .{ id: "close", role: .Button, label: close.clone(), intent: .Close,
+                accessible_label: close, bounds: .Some(.{ x: 124, y: 64, width: 104, height: 44 }) },
+        ],
+    }
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct PlayerEvent {
+    kind: str,
+    route: str = "",
+    control: str = "",
+    instance: u64 = 0,
+    x: Option<i64> = .None,
+    y: Option<i64> = .None,
+}
+
+@derive(Eq, Copy)
+priv struct Vitals {
+    health: u64 = 50,
+    potions: u64 = 2,
+    waves: u64 = 0,
+    blocked: bool = false,
+}
+
+@derive(Eq)
+priv struct InventoryGame {
+    input: State,
+    locale: str,
+    vitals: Vitals = .{},
+}
+
+priv fn mount(mut g: InventoryGame, surface: str) fails { Invalid } {
+    let panel: Option<Panel> = if surface == "terminal" {
+        .Some(.{ origin: .{ x: 100, y: 0, z: 0 }, right: .{ x: 0, y: 0, z: 1 }, down: .{ x: 0, y: 1, z: 0 } })
+    } else { .None }
+    let _ = g.input.open("local", inventory_layout(g.locale, g.vitals.potions), panel)?
+    if g.vitals.potions > 0 { g.input.screens[0].selection = "potion-stack" }
+    g.vitals.blocked = false
+}
+
+priv fn new_game(locale: str, surface: str) -> InventoryGame fails { Invalid } {
+    if (locale != "en" && locale != "ja") || (surface != "inventory" && surface != "terminal") {
+        fail Invalid { code: "validation.failed" }
+    }
+    let s = State.new()
+    s.device("keyboard", "local", .Keyboard)?
+    s.device("controller", "local", .Gamepad)?
+    s.device("pointer", "local", .Pointer)?
+    s.device("touch", "local", .Touch)?
+    s.device("assistive", "local", .Assistive)?
+    s.device("semantic", "local", .Assistive)?
+    for device in ["keyboard", "controller"] {
+        let keyboard = device == "keyboard"
+        let confirm = if keyboard { "enter" } else { "a" }
+        let back = if keyboard { "escape" } else { "b" }
+        s.bind(.{ device: device.clone(), control: confirm.clone(), action: "wave" })?
+        s.bind(.{ device: device.clone(), control: "inventory", action: "inventory" })?
+        s.bind(.{ device: device.clone(), control: "terminal", action: "terminal" })?
+        s.bind(.{ device: device.clone(), control: confirm, action: "confirm", context: .Modal })?
+        s.bind(.{ device: device.clone(), control: back, action: "back", context: .Modal })?
+        s.bind(.{ device: device.clone(), control: "down", action: "next", context: .Modal })?
+        s.bind(.{ device: device.clone(), control: "up", action: "previous", context: .Modal })?
+    }
+    s.bind(.{ device: "keyboard", control: "tab", action: "next", context: .Modal })?
+    let game = InventoryGame { input: s, locale: locale.clone() }
+    mount(mut game, surface)?
+    game
+}
+
+/// Route identifiers describe the transport's virtual controls. Callers
+/// cannot send device identities, provider metadata or their own geometry.
+priv fn assign(mut g: InventoryGame, command: PlayerEvent) -> Frame fails { Invalid } {
+    let input = g.input
+    let screen = input.screen("local")
+    let malformed = Invalid { code: "validation.failed" }
+    let targeted = command.instance != 0
+    if targeted && command.instance != active_instance(input.screens, "local") { fail Invalid { code: "ui.stale" } }
+    let pointer = command.route == "pointer" || command.route == "touch"
+    let button = command.kind == "press" || command.kind == "release"
+    if command.x.is_some() != (pointer && button) || command.y.is_some() != (pointer && button) { fail malformed }
+    let route = command.route
+    let control = command.control
+    let event = Event {
+        time: input.cursor, sequence: input.tick + 1, device: route.clone(),
+        control: control.clone(), instance: command.instance, origin: .Virtual,
+    }
+    match command.kind {
+        "idle" => {
+            if !route.is_empty() || !control.is_empty() || targeted { fail malformed }
+        },
+        "block" | "unblock" => {
+            let .Some(view) = screen else { fail Invalid { code: "ui.stale" } }
+            if !targeted || view.panel.is_none() || !route.is_empty() || !control.is_empty() { fail malformed }
+            g.vitals.blocked = command.kind == "block"
+        },
+        "hide" | "show" | "disable" => {
+            if !targeted || !route.is_empty() { fail malformed }
+            let state: Availability = match command.kind { "hide" => .Hidden, "disable" => .Disabled, _ => .Enabled }
+            if state == .Enabled && control != "close" && g.vitals.potions == 0 { fail Invalid { code: "ui.stale" } }
+            g.input.set_control(command.instance, control, state)?
+        },
+        "activate" => {
+            if !targeted || (route != "assistive" && route != "semantic") { fail malformed }
+            let .Some(view) = screen else { fail Invalid { code: "ui.stale" } }
+            if !view.layout.eligible(control) { fail Invalid { code: "ui.stale" } }
+            event.kind = .Activate
+            if route == "assistive" { event.origin = .Assistive }
+            g.input.queue(event)?
+        },
+        "press" | "release" => {
+            event.value = if command.kind == "press" { 1000 } else { 0 }
+            if pointer {
+                if control != "primary" || !targeted { fail malformed }
+                let .Some(view) = screen else { fail Invalid { code: "ui.stale" } }
+                event.kind = .Pointer
+                event.x = command.x ?? 0
+                event.y = command.y ?? 0
+                if view.panel.is_some() {
+                    event.ray = .Some(.{
+                        origin: .{ x: 0, y: event.y, z: event.x }, direction: .{ x: 1, y: 0, z: 0 },
+                        opaque_distance: if g.vitals.blocked { .Some(50) } else { .None },
+                    })
+                }
+            } else {
+                let bound = false
+                for b in input.mapping.bindings {
+                    if b.device == route && b.control == control { bound = true }
+                }
+                if !bound { fail malformed }
+            }
+            g.input.queue(event)?
+        },
+        _ => {
+            if targeted || !control.is_empty() { fail malformed }
+            event.kind = match command.kind {
+                "blur" => .Blur, "focus" => .Focus, "disconnect" => .Disconnect,
+                "reconnect" => .Reconnect, "suspend" => .Suspend, "resume" => .Resume,
+                _ => fail malformed,
+            }
+            g.input.queue(event) catch { Invalid { .. } => fail malformed }
+        },
+    }
+    g.input.advance(g.input.cursor + 1)?
+}
+
+priv fn consume(mut g: InventoryGame, frame: Frame) fails { Invalid } {
+    if frame.screens.is_empty() { g.vitals.blocked = false }
+    for a in frame.actions {
+        if a.edge != .Press { continue }
+        if !a.ui {
+            if a.name == "wave" { g.vitals.waves += 1 }
+            if a.name == "inventory" || a.name == "terminal" { mount(mut g, a.name)? }
+        } else if a.name == "UseItem" && a.target == "potion-stack" && g.vitals.potions > 0 {
+            g.vitals.health = std.num.min(100, g.vitals.health + 25)
+            g.vitals.potions -= 1
+            let next = inventory_layout(g.locale, g.vitals.potions)
+            g.input.screens[0].layout.controls[0].label = next.controls[0].label.clone()
+            g.input.screens[0].layout.controls[0].accessible_label = next.controls[0].accessible_label.clone()
+            if g.vitals.potions == 0 {
+                g.input.set_control(a.instance, "stack", .Disabled)?
+                g.input.set_control(a.instance, "use", .Disabled)?
+            }
+        }
+    }
+}
