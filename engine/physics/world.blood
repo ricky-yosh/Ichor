@@ -1,0 +1,225 @@
+namespace ichor.physics;
+
+/// The host allocates a unique world ID per live world. Serials increase on
+/// creation, and a checkpoint restore changes epoch before reusing serials.
+@derive(Eq)
+pub struct World {
+    priv id: u64
+    priv epoch: u64 = 0
+    priv next_serial: u64 = 1
+    priv clock: u64
+    priv config: Profile
+    priv backend: ichor.schedule.Backend
+    priv fallback: Vec<str>
+    priv rows: Vec<Particle> = []
+    priv joints: Vec<Joint> = []
+    priv pairs: Vec<Pair> = []
+    priv published: Vec<Event> = []
+}
+
+@derive(Eq, std.Json)
+pub struct Particle {
+    pub serial: u64
+    pub body: Body
+    pub previous: Vector
+    pub reset: Reset
+    pub quiet: u64 = 0
+    pub sleeping: bool = false
+}
+
+/// A centre-to-centre distance constraint. Unit stiffness is rigid.
+/// A motor requests relative speed along the joint axis, limited in N.
+@derive(Eq, std.Json)
+pub struct Joint {
+    pub a: Handle
+    pub b: Handle
+    pub length: f64
+    pub stiffness: f64 = 1.0
+    pub damping: f64 = 1.0
+    pub motor_speed: f64 = 0.0
+    pub motor_force: f64 = 0.0
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Pair { pub a: u64, pub b: u64, pub sensor: bool }
+
+/// Implementations receive one staged batch. Only dynamic poses, velocity
+/// and sleep state may change. The engine retains handle and event ownership.
+pub trait Adapter {
+    fn descriptor(adapter: Self) -> ichor.schedule.Backend
+    fn solve(adapter: Self, config: Profile, mut rows: Vec<Particle>, joints: Vec<Joint>) fails { Error }
+}
+
+priv fn problem(config: Profile, backend: ichor.schedule.Backend, code: str, requirement: str) -> Error {
+    Error { code: code.clone(), requirement: requirement.clone(), profile: config.id.clone(), adapter: backend.id.clone() }
+}
+
+priv fn issue(w: World, code: str, requirement: str) -> Error {
+    problem(w.config, w.backend, code, requirement)
+}
+
+pub fn World.new(world_id: u64, config: Profile) -> World fails { Error } {
+    World.at(world_id, config, 0)?
+}
+
+pub fn World.at(world_id: u64, config: Profile, tick: u64) -> World fails { Error } {
+    World.with_adapter(world_id, config, tick, Reference {})?
+}
+
+pub fn World.with_adapter<A: Adapter>(world_id: u64, config: Profile, tick: u64, adapter: A) -> World fails { Error } {
+    let backend = adapter.descriptor()
+    let invalid = if config.id.is_empty() { "profile" }
+        else if config.convention != "si-y-up-right-handed" { "convention" }
+        else if config.precision != "f64" { "precision" }
+        else if config.hz == 0 { "hz" }
+        else if !config.tolerance.is_finite() || config.tolerance < 0.0 { "tolerance" }
+        else if !valid(config.gravity, config.dimension) { "gravity" }
+        else if config.required.is_empty() { "required" }
+        else { "" }
+    if !invalid.is_empty() { fail problem(config, backend, "profile.invalid", invalid) }
+    let requirements = ichor.schedule.Requirements {
+        dimension: if config.dimension is .D2 { 2 } else { 3 }
+        required: config.required.clone()
+        optional: config.optional.clone()
+        allow_fallback: config.allow_fallback.clone()
+    }
+    let resolution = backend.negotiate(requirements)
+    if !resolution.supported {
+        fail problem(config, backend, "capability.unsupported", std.text.join(resolution.unmet, ","))
+    }
+    World { id: world_id, clock: tick, config: config.clone(), backend, fallback: resolution.fallback }
+}
+
+pub fn World.tick(w: World) -> u64 { w.clock }
+pub fn World.events(w: World) -> Vec<Event> { w.published.clone() }
+pub fn World.fallbacks(w: World) -> Vec<str> { w.fallback.clone() }
+pub fn World.descriptor(w: World) -> ichor.schedule.Backend { w.backend.clone() }
+pub fn World.settings(w: World) -> Profile { w.config.clone() }
+
+priv fn valid_shape(shape: Shape, dimension: Dimension) -> bool {
+    match shape {
+        .Ball(r) => r.is_finite() && r > 0.0
+        .Box(h) => valid(h, dimension) && h.x > 0.0 && h.y > 0.0 && (dimension is .D2 || h.z > 0.0)
+    }
+}
+
+priv fn unit(x: f64) -> bool { x >= 0.0 && x <= 1.0 }
+
+priv fn validate_body(w: World, body: Body) fails { Error } {
+    let d = w.config.dimension
+    if !valid(body.position, d) || !valid(body.velocity, d) { fail issue(w, "body.invalid", "pose") }
+    if body.motion is .Static && body.velocity != zero() { fail issue(w, "body.invalid", "static velocity") }
+    if !valid_shape(body.shape, d) { fail issue(w, "body.invalid", "shape") }
+    for part in body.parts {
+        if !valid_shape(part.shape, d) || !valid(part.offset, d) || !valid(body.position.add(part.offset), d) {
+            fail issue(w, "body.invalid", "part")
+        }
+    }
+    if !body.mass.is_finite() || body.mass <= 0.0 || !(1.0 / body.mass).is_finite() {
+        fail issue(w, "body.invalid", "mass")
+    }
+    if !unit(body.restitution) || !body.friction.is_finite() || body.friction < 0.0 {
+        fail issue(w, "body.invalid", "material")
+    }
+    if body.layer == 0 { fail issue(w, "body.invalid", "layer") }
+}
+
+priv fn serial_at(rows: Vec<Particle>, serial: u64) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = rows.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if rows[mid].serial == serial { return .Some(mid) }
+        if rows[mid].serial < serial { lo = mid + 1 } else { hi = mid }
+    }
+    .None
+}
+
+priv fn key(w: World, serial: u64) -> Handle { Handle { world: w.id, epoch: w.epoch, serial } }
+
+priv fn locate(w: World, h: Handle) -> u64 fails { Error } {
+    if h.world != w.id { fail issue(w, "handle.world", "world") }
+    if h.epoch != w.epoch { fail issue(w, "handle.stale", "epoch") }
+    let .Some(index) = serial_at(w.rows, h.serial) else { fail issue(w, "handle.stale", "serial") }
+    index
+}
+
+pub fn World.handle(w: World, serial: u64) -> Handle fails { Error } {
+    let h = key(w, serial)
+    let _ = locate(w, h)?
+    h
+}
+
+pub fn World.spawn(mut w: World, body: Body) -> Handle fails { Error } {
+    validate_body(w, body)?
+    if w.next_serial == std.u64.MAX { fail issue(w, "handle.exhausted", "serial") }
+    let h = key(w, w.next_serial)
+    w.next_serial += 1
+    w.rows.push(Particle { serial: h.serial, body: body.clone(), previous: body.position, reset: .Spawn })
+    h
+}
+
+pub fn World.destroy(mut w: World, h: Handle) fails { Error } {
+    let index = locate(w, h)?
+    wake_neighbors(mut w.rows, w.pairs, w.joints, h)
+    let _ = w.rows.remove(index) catch { NotFound => fail issue(w, "handle.stale", "serial") }
+    w.joints.retain { joint => joint.a != h && joint.b != h }
+}
+
+pub fn World.connect(mut w: World, joint: Joint) fails { Error } {
+    let a = locate(w, joint.a)?
+    let b = locate(w, joint.b)?
+    if a == b || !joint.length.is_finite() || joint.length <= 0.0 ||
+        !unit(joint.stiffness) || !unit(joint.damping) ||
+        !joint.motor_speed.is_finite() || !joint.motor_force.is_finite() || joint.motor_force < 0.0 ||
+        (!(w.rows[a].body.motion is .Dynamic) && !(w.rows[b].body.motion is .Dynamic)) {
+        fail issue(w, "joint.invalid", "distance")
+    }
+    w.joints.push(joint.clone())
+    w.rows[a].sleeping = false
+    w.rows[b].sleeping = false
+    w.rows[a].quiet = 0
+    w.rows[b].quiet = 0
+}
+
+pub fn World.pose(w: World, h: Handle) -> Pose fails { Error } {
+    let i = locate(w, h)?
+    let body = w.rows[i].body
+    Pose { position: body.position, velocity: body.velocity, motion: body.motion, sleeping: w.rows[i].sleeping, tick: w.clock }
+}
+
+pub fn World.sample(w: World, h: Handle, alpha: f64, paused: bool) -> Sample fails { Error } {
+    if !unit(alpha) { fail issue(w, "sample.invalid", "alpha") }
+    let i = locate(w, h)?
+    let row = w.rows[i]
+    let hold = paused || w.clock == 0 || !(row.reset is .Continuous)
+    let position = if hold { row.body.position }
+        else { row.previous.scale(1.0 - alpha).add(row.body.position.scale(alpha)) }
+    Sample {
+        position
+        from_tick: if hold { w.clock } else { w.clock - 1 }
+        to_tick: w.clock
+        alpha: if hold { 1.0 } else { alpha }
+        reset: row.reset
+    }
+}
+
+priv fn wake(mut rows: Vec<Particle>, serial: u64) {
+    if serial_at(rows, serial) is .Some(i) {
+        rows[i].sleeping = false
+        rows[i].quiet = 0
+    }
+}
+
+// An edited or removed support can no longer provide its old reaction.
+priv fn wake_neighbors(mut rows: Vec<Particle>, pairs: Vec<Pair>, joints: Vec<Joint>, h: Handle) {
+    for pair in pairs {
+        if pair.sensor { continue }
+        if pair.a == h.serial { wake(mut rows, pair.b) }
+        if pair.b == h.serial { wake(mut rows, pair.a) }
+    }
+    for joint in joints {
+        if joint.a == h { wake(mut rows, joint.b.serial) }
+        if joint.b == h { wake(mut rows, joint.a.serial) }
+    }
+}
