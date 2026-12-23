@@ -44,11 +44,12 @@ priv fn game_actor(actor: Actor, dimension: u64) -> bool {
 }
 
 priv fn domains_ok(names: Vec<str>) -> bool {
-    if names.len() > 5 { return false }
+    if names.len() > 6 { return false }
     let seen: Vec<str> = []
     for name in names {
         if seen.contains(name) { return false }
-        if name != "actors" && name != "state" && name != "events" && name != "queries" && name != "hud" { return false }
+        if name != "actors" && name != "state" && name != "events" &&
+            name != "queries" && name != "hud" && name != "motion" { return false }
         seen.push(name.clone())
     }
     true
@@ -144,6 +145,14 @@ priv fn game_layout(world: PlayState, dimension: u64) -> bool {
     true
 }
 
+/// Resolve host animation bindings only for games that can drive actors.
+pub fn writes_motion(spec: GameSpec) -> bool {
+    for system in spec.systems {
+        if system.writes.contains("motion") { return true }
+    }
+    false
+}
+
 priv fn game_state(spec: GameSpec, world: PlayState) -> bool {
     if world.schema != spec.state_schema || world.scene_id.is_empty() || world.scene_id.len() > 128 ||
         world.actors.len() > 256 || world.data.len() > 16384 || world.events.len() > 64 ||
@@ -159,6 +168,7 @@ priv fn game_state(spec: GameSpec, world: PlayState) -> bool {
         } else if !actor.prototype.is_empty() && actor.prototype != actor.id { return false }
     }
     if !solids.contains(world.player_id) || !game_layout(world, spec.dimension) { return false }
+    if world.dynamics.is_some() && (!writes_motion(spec) || !valid_dynamics(spec, world)) { return false }
     for event in world.events {
         if !game_id(event.name) || !game_event_id(world.actors, event.source) || !game_event_id(world.actors, event.target) {
             return false
@@ -267,10 +277,12 @@ priv fn writes_allowed(system: GameSystem, changes: Changes) -> bool {
     if !changes.events.is_empty() && !system.writes.contains("events") { return false }
     if !changes.queries.is_empty() && !system.writes.contains("queries") { return false }
     if changes.hud.is_some() && !system.writes.contains("hud") { return false }
+    if !changes.motion.is_empty() && !system.writes.contains("motion") { return false }
     true
 }
 
-priv fn apply_actors(mut actors: Vec<Actor>, dimension: u64, changes: Changes, mut removed: Set<str>) -> Result<(), str> {
+priv fn apply_actors(mut actors: Vec<Actor>, dimension: u64, changes: Changes, mut removed: Set<str>,
+    driven: Set<str>) -> Result<(), str> {
     if changes.remove.len() > 256 || changes.put.len() > 256 { return .Err("game.limit") }
     for id in changes.remove {
         if !id.starts_with("game-") || game_actor_at(actors, id).is_none() || !removed.insert(id.clone()) {
@@ -291,6 +303,10 @@ priv fn apply_actors(mut actors: Vec<Actor>, dimension: u64, changes: Changes, m
             if !spawned && (actor.prototype != actors[i].prototype || actor.parent_id != actors[i].parent_id) {
                 return .Err("game.invalid_actor")
             }
+            if !driven.is_empty() && driven.contains(actor.id) && (actor.position != actors[i].position ||
+                actor.rotation != actors[i].rotation || actor.scale != actors[i].scale) {
+                return .Err("game.motion_invalid")
+            }
             actors[i] = actor.clone()
         } else {
             if !spawned { return .Err("game.invalid_actor") }
@@ -304,24 +320,43 @@ priv fn apply_actors(mut actors: Vec<Actor>, dimension: u64, changes: Changes, m
 /// Reduce an entire tick in a detached state. System writes are ordered by
 /// registration, while queries observe one final layout and feed the next tick.
 pub fn reduce(spec: GameSpec, input: GameInput, output: GameOutput) -> Result<PlayState, str> {
+    reduce_bound(spec, input, output, [])
+}
+
+pub fn reduce_bound(spec: GameSpec, input: GameInput, output: GameOutput, roots: Vec<RootBinding>)
+    -> Result<PlayState, str> {
     let expected = prepare(spec, input.world, input.code)?
     if input != expected { return .Err("game.invalid_input") }
     if output.changes.len() != spec.systems.len() { return .Err("game.system_order") }
+    // Collect writers first. An earlier direct edit followed by a restore must
+    // not hide a second pose writer from a command in a later system.
+    let commands: Vec<Motion> = []
+    let driven: Set<str> = []
+    for i in 0..spec.systems.len() {
+        let system = spec.systems[i]
+        let changes = output.changes[i]
+        if changes.system != system.id { return .Err("game.system_order") }
+        if !writes_allowed(system, changes) { return .Err("game.undeclared_write") }
+        if changes.motion.len() > 256 - commands.len() { return .Err("game.limit") }
+        for command in changes.motion {
+            if !game_id(command.actor) || !driven.insert(command.actor.clone()) { return .Err("game.motion_invalid") }
+            commands.push(command.clone())
+        }
+    }
+    if input.world.dynamics is .Some(dynamics) {
+        for body in dynamics.bodies { let _ = driven.insert(body.actor.clone()) }
+    }
     let next = expected.world
     next.tick += 1
     next.events.clear()
     next.hits.clear()
     let probes: Vec<Probe> = []
     let removed: Set<str> = []
-    for i in 0..spec.systems.len() {
-        let system = spec.systems[i]
-        let changes = output.changes[i]
-        if changes.system != system.id { return .Err("game.system_order") }
-        if !writes_allowed(system, changes) { return .Err("game.undeclared_write") }
+    for changes in output.changes {
         if changes.events.len() > 64 - next.events.len() || changes.queries.len() > 32 - probes.len() {
             return .Err("game.limit")
         }
-        apply_actors(mut next.actors, spec.dimension, changes, mut removed)?
+        apply_actors(mut next.actors, spec.dimension, changes, mut removed, driven)?
         for event in changes.events {
             if !game_id(event.name) { return .Err("game.invalid_event") }
             for id in [event.source.clone(), event.target.clone()] {
@@ -342,7 +377,12 @@ pub fn reduce(spec: GameSpec, input: GameInput, output: GameOutput) -> Result<Pl
             next.hud = lines.clone()
         }
     }
-    if probes.is_empty() && !game_layout(next, spec.dimension) { return .Err("game.invalid_actor") }
+    let simulate = !commands.is_empty() || input.world.dynamics.is_some()
+    if simulate {
+        resolve_motion(spec, input.world, mut next, mut commands, roots)?
+        simulate_motion(spec, input.world, mut next, commands)?
+    } else if probes.is_empty() && !game_layout(next, spec.dimension) { return .Err("game.invalid_actor") }
     next.hits = query(spec, next, probes)?
+    if simulate && !game_state(spec, next) { return .Err("game.invalid_state") }
     .Ok(next)
 }

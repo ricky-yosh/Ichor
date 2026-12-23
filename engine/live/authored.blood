@@ -50,13 +50,34 @@ priv fn attach_program(mut t: Timeline, scene: ichor.scene.Scene,
 /// Waiting for many slow ticks must not monopolize the project service.
 priv fn play_deadline() -> u64 { std.perf.now_ns().saturating_add(25_000_000_000) }
 
+/// Resolve animation only from the original run's scene and publication.
+/// A batch shares one set of graphs. The next request checks rights again.
+priv fn motion_roots(build: ichor.gamecode.Build, scene: ichor.scene.Scene, content: ichor.content.State)
+    -> Result<Vec<ichor.gamecode.RootBinding>, str> {
+    let .Some(spec) = build.descriptor.game else { return .Ok([]) }
+    if !ichor.gamecode.writes_motion(spec) { return .Ok([]) }
+    if build.project_id != content.project_id { return .Err("scope.invalid") }
+    let roots: Vec<str> = []
+    for controller in scene.objects {
+        if controller.asset_kind == "animation" && !roots.contains(controller.asset_id) {
+            roots.push(controller.asset_id.clone())
+        }
+    }
+    if roots.is_empty() { return .Ok([]) }
+    let bundle = ichor.content.published_bundle(content, build.content_generation, roots) catch {
+        ichor.content.Error { code, .. } => return .Err(code)
+    }
+    ichor.gamecode.root_bindings(scene, bundle)
+}
+
 /// The module advances displacement from the authored origin. Every frame
 /// runs on this staged timeline, including delivery and barrier validation.
-priv fn play_frames(mut t: Timeline, source: ichor.gamecode.State, actions: Vec<i64>, deadline: u64) -> str
+priv fn play_frames(mut t: Timeline, source: ichor.gamecode.State, actions: Vec<i64>, deadline: u64,
+    roots: Vec<ichor.gamecode.RootBinding>) -> str
     needs { std.sys.Fs, std.sys.Process } {
     let .Some(program) = std.mem.replace(mut t.program, .None) else { return "run.mode" }
     if program.build.descriptor.game is .Some(spec) {
-        let code = play_game(mut t, source, spec, mut program, actions, deadline)
+        let code = play_game(mut t, source, spec, mut program, actions, deadline, roots)
         if code.is_empty() { t.program = .Some(move program) }
         return code
     }
@@ -82,7 +103,7 @@ priv fn play_frames(mut t: Timeline, source: ichor.gamecode.State, actions: Vec<
     ""
 }
 
-priv fn play_run(mut run: State, source: ichor.gamecode.State, access: ichor.rpc.Access,
+priv fn play_run(mut run: State, source: ichor.gamecode.State, content: ichor.content.State, access: ichor.rpc.Access,
     request: Preconditions, actions: Vec<i64>) -> ichor.rpc.Reply
     needs { std.sys.Fs, std.sys.Process } {
     let .Some(program) = run.current.program else { return ichor.rpc.reject("run.mode") }
@@ -94,13 +115,17 @@ priv fn play_run(mut run: State, source: ichor.gamecode.State, access: ichor.rpc
         .Err(reply) => return reply,
     }
     let staged = run.current.clone()
-    let code = play_frames(mut staged, source, actions, play_deadline())
+    let .Some(scene) = run.scene else { return ichor.rpc.reject("run.mode") }
+    let code = match motion_roots(program.build, scene, content) {
+        .Ok(roots) => play_frames(mut staged, source, actions, play_deadline(), roots),
+        .Err(error) => error,
+    }
     finish_attempt(mut run, access, "run.play", request, change, move binding, move staged, code)
 }
 
 /// Only the host supplies the startup-pinned code root. Built-in runs never
 /// need to touch the filesystem or execute an authored module.
-pub fn handle_runtime(mut state: State, project: ichor.scene.State, source: ichor.gamecode.State,
+pub fn handle_runtime(mut state: State, project: ichor.scene.State, content: ichor.content.State, source: ichor.gamecode.State,
     access: ichor.rpc.Access, method: str, params: std.json.Value) -> ichor.rpc.Reply
     needs { std.sys.Fs, std.sys.Process } {
     let checkpoint = method == "run.checkpoint" || method == "run.rewind"
@@ -134,7 +159,7 @@ pub fn handle_runtime(mut state: State, project: ichor.scene.State, source: icho
             if checkpoint {
                 return game_checkpoint(mut run.state, source, access, method, request, name)
             }
-            return play_run(mut run.state, source, access, request, actions)
+            return play_run(mut run.state, source, content, access, request, actions)
         }
     }
     retired(state, access, request.world_id, .None)

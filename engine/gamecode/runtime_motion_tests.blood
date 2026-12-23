@@ -1,0 +1,80 @@
+namespace ichor.gamecode
+
+test "motion rejects double writers across systems and exposes only the solved pose to probes" {
+    let spec = test_game_spec()
+    spec.systems[0].writes.push("motion")
+    spec.systems[1].writes.push("actors")
+    let scene = ichor.scene.State.new().scenes[0]
+    let .Ok(world) = begin(spec, scene, "root") else { assert false; return }
+    let .Ok(input) = prepare(spec, world, 0) else { assert false; return }
+    let player = world.actors[0].clone()
+    player.solid = true
+    let target = Motion { actor: "root", op: "kinematic", vector: [4.0, 0.0, 0.0] }
+    let scan = Probe { id: "scan", kind: "ray", start: [2.0, 0.0, 0.0], delta: [4.0, 0.0, 0.0] }
+    let output = GameOutput { changes: [
+        .{ system: "movement", put: [player.clone()], queries: [scan] },
+        .{ system: "scoring", motion: [target.clone()] },
+    ] }
+    assert reduce(spec, input, output) == .Err("game.undeclared_write")
+    spec.systems[1].writes.push("motion")
+    output.changes[0].motion.push(target.clone())
+    assert reduce(spec, input, output) == .Err("game.motion_invalid")
+    output.changes[0].motion.clear()
+    output.changes[0].put[0].position[0] = 1.0
+    output.changes[1].put.push(player.clone())
+    assert reduce(spec, input, output) == .Err("game.motion_invalid")
+    assert input.world == world
+    output.changes[0].put[0] = player.clone()
+    output.changes[1].put.clear()
+    let .Ok(next) = reduce(spec, input, output) else { assert false; return }
+    assert next.tick == 1 && next.actors[0].position == target.vector
+    assert next.hits[0].actor == "root" && next.hits[0].distance == 1.5
+    assert next.dynamics.is_some() && valid_save(spec, scene, next)
+    assert !valid_save(test_game_spec(), scene, next) && prepare(test_game_spec(), next, 0).is_err()
+    let .Ok(later) = prepare(spec, next, 0) else { assert false; return }
+    output.changes[1].motion.clear()
+    output.changes[0].put[0] = next.actors[0].clone()
+    output.changes[0].put[0].scale = [2.0, 1.0, 1.0]
+    assert reduce(spec, later, output) == .Err("game.motion_invalid")
+    output.changes[0].put.clear()
+    output.changes[0].queries[0].delta.clear()
+    assert reduce(spec, later, output) == .Err("game.query_invalid")
+    assert later.world == next
+}
+
+test "documented puck builds in an empty project and reports real contact transitions on the next tick" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-motion")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        let .Some(source) = State.open(root) else { assert false; return }
+        let request = r#"{"project_id":"p-demo","idempotency_key":"new","template":"2d"}"#
+        assert invoke(mut source, "project.create", request).code == ""
+        let example = "docs/examples/puck.blood"
+        let path = if std.sys.Fs.exists(example)? { example } else { "../$example" }
+        std.sys.write_text("$root/src/game.blood", std.sys.Fs.read_text(path)?)?
+        let spec = blank_template(2).spec
+        spec.systems = [.{ id: "puck", reads: ["actors", "motion"], writes: ["actors", "motion", "hud"] }]
+        std.sys.write_text("$root/module.json", std.json.encode(Descriptor.scene(spec)))?
+        let disk = std.json.decode<Inspection>(invoke(mut source, "source.inspect", STATUS).data.encode())?
+        let adopted = invoke(mut source, "source.reconcile", reconcile_request(disk, "adopt"))
+        let project = std.json.decode<Project>(adopted.data.encode())?
+        let built = invoke(mut source, "code.build", build_request(project, "development", "compile"))
+        assert built.code == ""
+        let build = std.json.decode<Build>(built.data.encode())?
+        assert invoke(mut source, "code.restart", restart_request(project, build, "activate")) == built
+        let scene = ichor.scene.State.new().scenes[0]
+        let .Ok(world) = begin(spec, scene, "root") else { assert false; return }
+        for code in [0i64, 1, 8, 0] {
+            let .Ok(input) = prepare(spec, world, code) else { assert false; return }
+            let .Ok(output) = tick(source, build, input) else { assert false; return }
+            let .Ok(next) = reduce_bound(spec, input, output, []) else { assert false; return }
+            world = std.json.decode<PlayState>(std.json.encode(next))?
+            assert world == next && valid_save(spec, scene, world)
+            let .Some(state) = world.dynamics else { assert false; return }
+            if world.tick < 4 { assert state.contacts[0].kind == ["begin", "stay", "end"][world.tick - 1] }
+        }
+        assert world.tick == 4 && world.hud[1] == "Previous contact: end"
+        assert world.actors[0].position[0] > 0.0 && world.actors[0].position[1] < 0.0
+    }
+}

@@ -39,6 +39,41 @@ class Workflow(unittest.TestCase):
         self.project = self.root / name
         self.addCleanup(subprocess.run, [BIN / "ichor", "close", self.project], capture_output=True, timeout=15)
 
+    def test_motion_replay_and_installed_contacts(self):
+        self.select("Puck")
+        self.command("new", "--template", "2d", "--headless")
+        example = Path(__file__).resolve().parents[2] / "docs/examples/puck.blood"
+        (self.project / "src/game.blood").write_bytes(example.read_bytes())
+        path = self.project / "module.json"
+        module = json.loads(path.read_text())
+        module["game"]["systems"] = [
+            dict(id="puck", reads=["actors", "motion"], writes=["actors", "motion", "hud"])
+        ]
+        path.write_text(json.dumps(module))
+        package = self.command("package", "--license", "CC0", "--notice", "Puck example")
+        digest = re.search(r"^Package ([0-9a-f]{64})$", package, re.MULTILINE)[1]
+        run = self.command("play", "--actions", ".dj.", "--record", "Launch")
+        self.assertIn("Previous contact: end", run)
+        recording = run.rsplit("Recording ", 1)[1].strip()
+        verified = json.loads(self.command("replay", "--id", recording, "--json"))
+        self.assertEqual(verified["verified_ticks"], 4)
+        self.command("close")
+
+        def installer(*args):
+            return json.loads(subprocess.check_output([BIN / "ichor-install", *args], timeout=30))
+
+        install = self.root / "Installed"
+        installer("install", install, self.project / ".ichor/exports" / digest, digest)
+        self.project.rename(self.root / "Offline")
+        # Two independent processes must resume a contact without firing begin again.
+        first = installer("play", install, digest, "--actions", "[0]")["game"]
+        self.assertEqual(first["dynamics"]["contacts"][0]["kind"], "begin")
+        held = installer("play", install, digest, "--actions", "[1]")["game"]
+        self.assertEqual(held["dynamics"]["contacts"][0]["kind"], "stay")
+        launched = installer("play", install, digest, "--actions", "[8,0]")["game"]
+        self.assertEqual((launched["tick"], launched["hud"][-1]), (4, "Previous contact: end"))
+        self.assertLess(launched["dynamics"]["bodies"][0]["velocity"][1], 0)
+
     def test_scene_games(self):
         for template, keys, expected in (("roguelike", "dddddddde.", "Floor 2/3"),
                                          ("shooter", "f.wwwddtf.", "Ridge secured!")):
