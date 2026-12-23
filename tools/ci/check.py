@@ -43,8 +43,11 @@ def command(path, *args, cwd=ROOT, env=None):
         if path.suffix == ".json":
             errors = logs.enter_context(path.with_suffix(".stderr").open("wb"))
         result = subprocess.run(args, cwd=cwd, env=env, stdout=stream, stderr=errors)
+    settings = os.environ if env is None else env
+    knobs = ("BLOOD_JOBS", "BLOOD_NO_VERDICT_CACHE", "ICHOR_REQUIRE_SOURCE_DEBUG")
+    recorded = {k: settings[k] for k in knobs if k in settings}
     with (path.parent / "commands.jsonl").open("a") as log:
-        print(json.dumps(dict(argv=list(map(str, args)), cwd=str(cwd), output=path.name,
+        print(json.dumps(dict(argv=list(map(str, args)), cwd=str(cwd), output=path.name, env=recorded,
                               start_ns=start, end_ns=time.time_ns(), exit=result.returncode)), file=log)
     if result.returncode:
         # Process tests may print grant paths and raw diagnostics. Keep them in evidence.
@@ -124,19 +127,29 @@ def native_tests(out, editor, full):
     targets = list(HEADLESS_SCOPES if full else SMOKE)
     if full and editor:
         targets.extend(("editor/", "player/"))
-    args = ["blood", "test", *targets, "--engine", "native", "--timeout", "600" if full else "30", "--json"]
     listed = command(out / "discovery.json", "blood", "test", *targets, "--list", "--json")
     selected = {item["name"]: item["cases"] for item in listed["choices"]}
     require(listed["ok"] and listed["listed"] == len(selected) and not listed["refusals"],
             "test discovery failed")
-    result = command(out / "tests.json", *args)
-    require_fresh(result, len(selected))
-    require(selected == {item["name"]: item["cases"] for item in result["choices"]}, "test selection drift")
-    for item in result["choices"]:
-        obs = item["observation"]
-        require(obs["engine"] == "native" and obs["stop"] == "Complete" and not obs["budget_reached"]
-                and obs["ran"] == item["cases"] > 0 and not item["cached"],
-                f"missing native result for {item['name']}")
+    batches = [("tests.json", targets, None)]
+    if full and editor:
+        # Avoid overlapping LLDB launches on shared Mac runners. Serialize only
+        # the small development package, keeping all other native tests parallel.
+        batches = [("tests.json", [t for t in targets if t != "dev/"], None),
+                   ("dev-tests.json", ["dev/"], dict(os.environ, BLOOD_JOBS="1"))]
+    observed = {}
+    for log, scopes, environment in batches:
+        result = command(out / log, "blood", "test", *scopes, "--engine", "native",
+                         "--timeout", "600" if full else "30", "--json", env=environment)
+        require_fresh(result, len(result["choices"]))
+        for item in result["choices"]:
+            obs = item["observation"]
+            require(obs["engine"] == "native" and obs["stop"] == "Complete" and not obs["budget_reached"]
+                    and obs["ran"] == item["cases"] > 0 and not item["cached"],
+                    f"missing native result for {item['name']}")
+            require(item["name"] not in observed, "duplicate native test")
+            observed[item["name"]] = item["cases"]
+    require(selected == observed, "test selection drift")
     print(f"{len(selected)} fresh native tests passed", flush=True)
 
 
