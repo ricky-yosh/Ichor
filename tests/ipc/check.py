@@ -13,7 +13,7 @@ import time
 import unittest
 
 
-BUILD = Path(__file__).resolve().parents[2] / "build"
+BUILD = Path(os.environ.get("ICHOR_BIN_DIR", Path(__file__).resolve().parents[2] / "build"))
 SCOPE = {"project_id": "p-demo", "scene_id": "scene-main"}
 FAULT = {"phase": "precommit", "writer": "a"}
 
@@ -38,8 +38,8 @@ class LocalIPC(unittest.TestCase):
         # Keep sun_path short on both macOS and Linux.
         tmp = tempfile.TemporaryDirectory(prefix="ichor-", dir="/tmp")
         self.addCleanup(tmp.cleanup)
-        self.base = Path(tmp.name)
-        self.project = self.base / "project.json"
+        self.base = Path(tmp.name).resolve()
+        self.project = self.base / "project.db"
         self.secrets = []
 
     def check_output(self, output):
@@ -63,7 +63,7 @@ class LocalIPC(unittest.TestCase):
         self.assertEqual(self.directory.stat().st_mode, stat.S_IFDIR | 0o700)
         self.address = str(self.directory / "rpc.sock")
         self.assertEqual(os.lstat(self.address).st_mode, stat.S_IFSOCK | 0o600)
-        writers = {"a", "b", "viewer", "owner"}
+        writers = {"a", "b", "viewer", "owner", "agent"}
         if development:
             writers.add("debug")
         self.assertEqual({path.stem for path in self.directory.glob("*.grant")}, writers)
@@ -183,12 +183,80 @@ class LocalIPC(unittest.TestCase):
         self.assertEqual(self.cli("b", "session.snapshot", SCOPE), observed)
         self.stop()
 
+    def test_exclusive_project_and_disposable_separation(self):
+        self.start("main")
+        self.assertEqual(self.project.read_bytes()[:16], b"SQLite format 3\0")
+        self.assertEqual(self.project.stat().st_mode, stat.S_IFREG | 0o600)
+        initial = self.cli("owner", "session.snapshot", SCOPE)
+        second = self.base / "second"
+        for project in [self.project, os.path.relpath(self.project)]:
+            with self.subTest(project=project):
+                result = subprocess.run(
+                    [BUILD / "ichord", "--session", second, "--project", project],
+                    stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
+                )
+                self.assertEqual(result.returncode, 3)
+                self.assertFalse(second.exists())
+        self.stop()
+        saved = self.project.read_bytes()
+        result = subprocess.run(
+            [BUILD / "ichord-dev", "--session", second, "--project", self.project, "--disposable"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 4)
+        self.assertFalse(second.exists())
+        self.assertEqual(self.project.read_bytes(), saved)
+        self.start("recovered")
+        self.assertEqual(self.cli("owner", "session.snapshot", SCOPE), initial)
+        self.stop()
+
+    def test_delegation_does_not_grant_project_access(self):
+        self.start("delegated")
+        for method, params in [
+            ("server.stop", {}),
+            ("session.snapshot", SCOPE),
+            ("diagnostics.report", {}),
+            ("presentation.inspect", {"workspace_id": "p-demo"}),
+            ("point.grant", {}),
+        ]:
+            with self.subTest(method=method):
+                self.cli("agent", method, params, error="capability.denied", status=4)
+        allowed = self.cli("agent", "control.discover", {
+            "ids": ["point.inspect", "point.grant", "session.snapshot", "presentation.inspect"]
+        })
+        self.assertEqual([op["id"] for op in allowed["entries"]], ["point.inspect"])
+        self.stop()
+
     def test_debug_grant_separation(self):
         self.start("development", development=True)
         self.cli("debug", "debug.fault.arm", FAULT, error="capability.denied", status=4)
         self.cli("a", "debug.fault.arm", FAULT, debug=True, error="capability.denied", status=4)
         self.assertFalse(self.cli("debug", "debug.fault.inspect", {}, debug=True)["armed"])
         self.assertTrue(self.cli("debug", "debug.fault.arm", FAULT, debug=True)["armed"])
+        before = self.cli("b", "session.snapshot", SCOPE)
+        params = dict(SCOPE, target="project", expected_revision=0, content_generation="cg-1",
+                      commands=[
+                          {"op": "entity.rename", "object": {"object_id": "root"}, "name": "Door"},
+                          {"op": "component.set", "object": {"object_id": "root"},
+                           "type": "Transform", "field": "position", "value": [1, 2, 3]},
+                      ])
+        plan = self.cli("a", "author.batch.plan", params)
+        apply = dict(params, idempotency_key="fault-test", digest=plan["digest"])
+        self.cli("a", "author.batch.apply", apply, error="fault.precommit", status=1)
+        self.assertTrue(self.cli("debug", "debug.fault.inspect", {}, debug=True)["consumed"])
+        self.assertEqual(self.cli("b", "session.snapshot", SCOPE), before)
+        self.process.kill()
+        self.process.wait(timeout=10)
+        self.start("reopened", development=True)
+        self.assertEqual(self.cli("a", "session.snapshot", SCOPE), before)
+        self.cli("a", "transaction.get", dict(SCOPE, idempotency_key="fault-test"),
+                 error="outcome.unknown", status=5)
+        committed = self.cli("a", "author.batch.apply", apply)
+        self.assertEqual(self.cli("a", "author.batch.apply", apply), committed)
+        after = self.cli("b", "session.snapshot", SCOPE)
+        self.assertEqual(after["revision"], 1)
+        self.assertEqual(after["objects"][0]["name"], "Door")
+        self.assertEqual(after["objects"][0]["position"], [1, 2, 3])
         self.stop()
 
     def test_production_raw_debug_rejection(self):

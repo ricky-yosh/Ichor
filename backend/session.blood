@@ -1,0 +1,122 @@
+namespace ichorbackend
+
+pub trait Extension {
+    fn request(mut host: Self, mut world: ichor.live.State, access: ichor.rpc.Access, call: ichor.rpc.Request) -> ichor.rpc.Reply from {};
+    fn before_commit(mut host: Self, access: ichor.rpc.Access, call: ichor.rpc.Request) -> str from {};
+}
+
+pub fn grants() -> Vec<ichor.rpc.Access> {
+    [
+        ichor.rpc.Access { writer: "owner", profile: "personal", edit: true, build: true, world_edit: true, reverse_others: true },
+        ichor.rpc.Access { writer: "a", profile: "personal", edit: true },
+        ichor.rpc.Access { writer: "b", profile: "personal-b", edit: true },
+        ichor.rpc.Access { writer: "agent", edit: true, delegated: true },
+        ichor.rpc.Access { writer: "viewer", restricted: true },
+    ]
+}
+
+priv fn dispatch<H: Extension>(mut host: H, mut session: Session,
+    access: ichor.rpc.Access, call: ichor.rpc.Request) -> ichor.rpc.Reply
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random } {
+    let method = call.method
+    let params = call.params
+    if method == "server.stop" {
+        if !access.reverse_others { return ichor.rpc.reject("capability.denied") }
+        if params.len() != 0 { return ichor.rpc.reject("validation.failed") }
+        return ichor.rpc.success(true)
+    }
+    let extension = host.request(mut session.world, access, call)
+    if extension.code != "method.unknown" { return extension }
+    if (params.get("target") ?? .Null).as_str() == .Some("world") {
+        return ichor.live.handle(mut session.world, access, method, params)
+    }
+    if method.starts_with("diagnostics.") {
+        if access.writer != "owner" { return ichor.rpc.reject("capability.denied") }
+        return ichor.support.handle(mut session.diagnostics, access, method, params)
+    }
+    if method.starts_with("presentation.") {
+        return ichor.presets.handle_scene(mut session.presentation, session.project.scene, access, method, params)
+    }
+    if method.starts_with("job.") || method.starts_with("artifact.") {
+        return ichor.jobs.handle(mut session.project.jobs, access, method, params)
+    }
+    if method.starts_with("project.") || method.starts_with("code.") || method.starts_with("source.") {
+        session.source.content_generation = session.project.scene.content_generation.clone()
+        return ichor.gamecode.handle(mut session.source, access, method, params)
+    }
+    if method.starts_with("asset.") || method.starts_with("content.") {
+        return assets(mut session.project, access, method, params)
+    }
+    if method.starts_with("game.") { return game(mut session, access, method, params) }
+    if method.starts_with("audio.") {
+        return ichor.audio.handle(mut session.project.audio, mut session.project.jobs, access, method, params)
+    }
+    if method.starts_with("point.") {
+        return ichor.point.dispatch(mut session.points, session.project.scene, access, method, params)
+    }
+    if method.starts_with("preview.") {
+        return ichor.preview.dispatch(mut session.project.trials, mut session.project.scene,
+            session.points, access, method, params)
+    }
+    if method.starts_with("export.") {
+        return ichor.delivery.handle(mut session.project.jobs, session.project.content, session.project.scene,
+            session.roots.source, session.roots.exports, access, method, params)
+    }
+    let prepared = ichor.point.prepare(session.points, session.project.scene, access, method, params)
+    if prepared.next is .Some(next) {
+        let refusal = host.before_commit(access, call)
+        if !refusal.is_empty() { return ichor.rpc.reject(refusal) }
+        session.project.scene = next
+    }
+    prepared.reply
+}
+
+pub fn serve<H: Extension>(mut host: H, config: Config, writers: Vec<ichor.rpc.Access>,
+    mut catalog: ichor.catalog.State) -> u8
+    needs { std.os.Libc, std.sys.Random, ichor.ipc.SocketMode, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let guard = std.os.lock_file("${config.path}.lock") ?? return 3
+    defer ichor.ipc.close(move guard)
+    let grants = writers.clone()
+    for grant in mut grants {
+        let bytes = std.sys.Random.bytes(32) ?? return 5
+        grant.cursor_key = std.text.to_hex(bytes)
+        bytes.zeroize()
+    }
+    let server = ichor.ipc.listen(config.dir, grants) ?? return 5
+    defer ichor.ipc.stop(move server)
+    let .Some(session) = open(config, server.session, writers[0]) else { return 4 }
+    catalog.session_incarnation = server.session.clone()
+    catalog.trusted_source = !config.source.is_empty()
+    std.sys.Stdio.write_out("ready\n") ?? return 6
+    while true {
+        let fd = ichor.ipc.accept(server) ?? return 7
+        defer ichor.ipc.close(move fd)
+        let incoming = ichor.ipc.read(server, fd) ?? continue
+        let .Some(call) = ichor.rpc.parse(incoming.line) else {
+            let code = if (try std.json.Value.parse(incoming.line)) is .Err { "request.parse" } else { "request.invalid" }
+            ichor.ipc.send(fd, ichor.rpc.respond(.Null, ichor.rpc.reject(code))) ?? ()
+            continue
+        }
+        let access = incoming.access
+        if call.method == "control.discover" || call.method == "control.openrpc" {
+            let info = ichor.catalog.handle(mut catalog, access, call.method, call.params)
+            ichor.ipc.send(fd, ichor.rpc.respond(call.id, info)) ?? ()
+            continue
+        }
+        let number = if access.writer == "owner" {
+            ichor.support.begin(mut session.diagnostics, access, call.method)
+        } else { 0 }
+        let result = dispatch(mut host, mut session, access, call)
+        // A failed directory flush can follow a successful rename. Never
+        // serve another request until the store has been reopened.
+        ichor.jobs.sync(mut session.project.jobs, session.project.scene.project_id,
+            session.project.scene.revision, session.project.scene.content_generation)
+        let saved = session.publish()
+        if !saved { result = ichor.rpc.reject("outcome.unknown") }
+        ichor.support.finish(mut session.diagnostics, access, number, result.code)
+        ichor.ipc.send(fd, ichor.rpc.respond(call.id, result)) ?? ()
+        if !saved { return 8 }
+        if call.method == "server.stop" && result.code.is_empty() { return 0 }
+    }
+    0
+}
