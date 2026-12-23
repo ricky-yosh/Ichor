@@ -1,0 +1,70 @@
+namespace ichor.audio;
+
+test "bounded command burst drains in FIFO order outside the output callback" {
+    let inbox = Inbox.new()
+    defer Inbox.release(move inbox)
+    let mixer = Mixer.new()
+    let product = cook(door()?, 1)?
+    let binding = bind("open", product)?
+    assert inbox.submit(.Play { binding, product, event: Event { id: 1, name: "open" } })
+    for i in 1..MAX_VOICES { assert inbox.submit(.Mute { enabled: i % 2 == 0 }) }
+    assert !inbox.submit(.Stop { id: 1 })
+    assert inbox.overflow() == 1
+    let batch = inbox.drain(mut mixer)?
+    assert batch.len() == MAX_VOICES && batch[0].is_ok()
+    assert !mixer.muted && mixer.pinned() == 1
+    let output = Output.new()
+    assert output.pump(mut mixer, 4)?
+    let page: Vec<i16> = Vec.filled(6, 1)
+    assert output.pull(mut page) == 4
+    assert page == [12345, 0, -100, 0, 0, 0]
+    assert inbox.submit(.Stop { id: 1 })
+    assert inbox.drain(mut mixer)?[0].is_ok()
+    assert mixer.pinned() == 0
+    output.close()
+    assert output.quiescent()
+}
+
+test "bounded output loss preserves phase and shutdown fences a held callback" {
+    let output = Output.new()
+    let mixer = Mixer.new()
+    let _ = play(mut mixer, cook(door()?, 1)?, Event { id: 1, name: "door.open" })?
+    for i in 0..8 { assert output.pump(mut mixer, BLOCK)? }
+    assert !output.pump(mut mixer, 1)? && mixer.frame() == 4096
+    output.disconnect()
+    let page: Vec<i16> = Vec.filled(2, 1)
+    assert output.pull(mut page) == 0 && page == [0, 0]
+    assert output.underruns() == 1 && !output.pump(mut mixer, 2)?
+    output.reconnect()
+    assert output.pull(mut page) == 2 && page == [12345, 0]
+    assert output.pump(mut mixer, 2)?
+    assert enter(output, READER)
+    output.close()
+    assert !output.quiescent()
+    assert !output.pump(mut mixer, 1)?
+    leave(output, READER)
+    assert output.quiescent()
+    assert output.pull(mut page) == 0 && page == [0, 0]
+}
+
+test "scoped worker and consumer transfer PCM over the atomic queue" {
+    let output = Output.new()
+    let product = cook(door()?, 4)?
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        scope {
+            let producer = fork {
+                let mixer = Mixer.new()
+                let event = Event { id: 1, name: "door.open" }
+                (try play(mut mixer, product, event)).is_ok() && (output.pump(mut mixer, BLOCK) ?? false)
+            }
+            assert producer.join_ok()
+            let consumer = fork {
+                let samples: Vec<i16> = Vec.filled(BLOCK, 0)
+                output.pull(mut samples) == BLOCK && samples[0] == 12345 && samples[2] == -100
+            }
+            assert consumer.join_ok()
+        }
+    }
+    output.close()
+    assert output.quiescent()
+}

@@ -1,0 +1,239 @@
+namespace ichor.audio;
+
+pub const MAX_VOICES: u64 = 32
+pub const BLOCK: u64 = 512
+priv const HISTORY: u64 = 256
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Event {
+    pub id: u64
+    pub name: str
+    pub emitter: u64 = 0
+    pub tick: u64 = 0
+    pub surface: str = ""
+    pub seed: u64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct Intent {
+    pub event: Event
+    pub generation: u64
+    pub revision: u64
+    pub product_hash: str
+    pub cue: str
+    pub start: u64
+    pub selected: str
+    pub fallback: bool
+    pub frames: u64
+}
+
+pub struct Capture { pub intent: Intent, pub dry: Vec<i16> }
+
+priv struct History {
+    product: str
+    emitter: u64
+    surface: str
+    selected: str
+    count: u64
+}
+
+priv struct Voice {
+    intent: Intent
+    pcm: Vec<i16>
+    pages: Vec<str> = []
+    base: u64 = 0
+    cancelled: bool = false
+    drained: bool = false
+}
+
+/// Thread-confined offline mixer and render-worker state. A physical host
+/// uses Inbox and Output across the thread boundary.
+pub struct Mixer {
+    priv cursor: u64 = 0
+    priv voices: Vec<Voice>
+    priv seen: Vec<u64>
+    priv history: Vec<History>
+    priv silent: bool = false
+    priv active: bool = false
+    priv lost: bool = false
+    pub muted: bool = false
+    pub overflow: u64 = 0
+    pub underrun: u64 = 0
+}
+
+pub fn Mixer.new() -> Mixer { Mixer { voices: [], seen: [], history: [] } }
+
+/// Null emits intent diagnostics only. It cannot produce captures.
+pub fn Mixer.null() -> Mixer { Mixer { voices: [], seen: [], history: [], silent: true } }
+
+pub fn Mixer.pinned(mixer: Mixer) -> u64 { mixer.voices.len() }
+
+pub fn Mixer.frame(mixer: Mixer) -> u64 { mixer.cursor }
+
+priv fn choice(product: Product, event: Event, history: Vec<History>) -> (u64, bool, u64) fails { Error } {
+    if product.variants.is_empty() { fail Error { code: "product.empty" } }
+    if product.fallback.is_empty() { return (0, false, 0) }
+    let count: u64 = 0
+    let previous = ""
+    for item in history {
+        if item.product == product.product_hash && item.emitter == event.emitter && item.surface == event.surface {
+            count = item.count
+            previous = item.selected.clone()
+            break
+        }
+    }
+    let weight: u64 = 0
+    let matches: u64 = 0
+    let last: u64 = 0
+    let fallback = product.variants.len()
+    for i in 0..product.variants.len() {
+        if product.variants[i].id == product.fallback { fallback = i }
+        if product.variants[i].surface != event.surface { continue }
+        last = i
+        matches += 1
+        if product.variants[i].id != previous { weight += product.variants[i].weight }
+    }
+    if matches == 0 {
+        if fallback == product.variants.len() { fail Error { code: "surface.fallback" } }
+        return (fallback, true, count)
+    }
+    if matches == 1 { return (last, false, count) }
+    if weight == 0 { fail Error { code: "surface.weight" } }
+    let pick = std.hash.mix64(event.seed ^ count) % weight
+    for i in 0..product.variants.len() {
+        if product.variants[i].surface != event.surface || product.variants[i].id == previous { continue }
+        if pick < product.variants[i].weight { return (i, false, count) }
+        pick -= product.variants[i].weight
+    }
+    fail Error { code: "surface.invalid" }
+}
+
+/// Control side. Decode and pin owned PCM before accepting a command.
+/// Refuse the newest command on overflow. Remember the last 256 accepted
+/// causal IDs and per-product, emitter and surface histories.
+pub fn play(mut mixer: Mixer, product: Product, event: Event) -> Intent fails { Error } {
+    if event.name != product.id { fail Error { code: "event.invalid" } }
+    enqueue(mut mixer, product, event)?
+}
+
+priv fn admit(mut mixer: Mixer, event: Event, frames: u64) -> u64 fails { Error } {
+    if mixer.active { fail Error { code: "mixer.busy" } }
+    if event.id == 0 || event.tick > (std.u64.MAX - frames) / 800 || event.surface.len() > 128 {
+        fail Error { code: "event.invalid" }
+    }
+    if mixer.seen.contains(event.id) { fail Error { code: "event.duplicate" } }
+    let start = event.tick * 800
+    if start < mixer.cursor { fail Error { code: "event.late" } }
+    if mixer.voices.len() >= MAX_VOICES {
+        mixer.overflow = mixer.overflow.saturating_add(1)
+        fail Error { code: "mixer.full" }
+    }
+    start
+}
+
+priv fn remember(mut mixer: Mixer, id: u64) {
+    if mixer.seen.len() == HISTORY { mixer.seen.drop_front(1) }
+    mixer.seen.push(id)
+}
+
+priv fn enqueue(mut mixer: Mixer, product: Product, event: Event) -> Intent fails { Error } {
+    let start = admit(mut mixer, event, MAX_FRAMES)?
+    let (index, fallback, count) = choice(product, event, mixer.history)?
+    let intent = Intent { event: event.clone(), cue: product.id.clone(), generation: product.generation, revision: product.revision,
+        product_hash: product.product_hash.clone(), start, selected: product.variants[index].id.clone(),
+        fallback, frames: product.variants[index].frames }
+    if !mixer.silent {
+        let pcm = decode_variant(product.variants[index])?
+        mixer.voices.push(Voice { intent: intent.clone(), pcm })
+    }
+    remember(mut mixer, event.id)
+    if !product.fallback.is_empty() {
+        mixer.history.retain { item =>
+            item.product != product.product_hash || item.emitter != event.emitter || item.surface != event.surface
+        }
+        if mixer.history.len() == HISTORY { mixer.history.drop_front(1) }
+        mixer.history.push(History { product: product.product_hash.clone(), emitter: event.emitter,
+            surface: event.surface.clone(), selected: intent.selected.clone(), count: count.wrapping_add(1) })
+    }
+    intent
+}
+
+pub fn audition(product: Product, event: Event) -> Capture fails { Error } {
+    let mixer = Mixer.new()
+    let intent = play(mut mixer, product, event)?
+    mixer.cursor = intent.start
+    let dry = render(mut mixer, intent.frames)?
+    Capture { intent, dry }
+}
+
+pub fn compare(a: Capture, b: Capture) -> bool {
+    a.intent == b.intent && a.dry.len() == a.intent.frames && !a.dry.is_empty() && a.dry == b.dry
+}
+
+/// An active block holds all leases, including cancelled voices, until end.
+pub fn Mixer.begin(mut mixer: Mixer) fails { Error } {
+    if mixer.active { fail Error { code: "mixer.busy" } }
+    if mixer.silent { fail Error { code: "null.no_samples" } }
+    mixer.active = true
+}
+
+pub fn Mixer.stop(mut mixer: Mixer, id: u64) -> bool {
+    for voice in mut mixer.voices {
+        if voice.intent.event.id == id { voice.cancelled = true; return true }
+    }
+    false
+}
+
+/// A host can signal loss before submitting a block. Freeze the sample clock,
+/// supply silence and count missing blocks until the host reports recovery.
+pub fn Mixer.set_lost(mut mixer: Mixer, lost: bool) { mixer.lost = lost }
+
+/// Allocation-free callback kernel. Invalid buffer requests return false
+/// without advancing the sample clock. All cleanup runs outside the kernel.
+@budget(max_heap_allocs: 0)
+pub fn Mixer.mix_into(mut mixer: Mixer, mut out: [i16]) -> bool {
+    if !mixer.active || out.len() == 0 || out.len() > BLOCK || mixer.cursor > std.u64.MAX - out.len() {
+        return false
+    }
+    if mixer.lost || starved(mixer, mixer.cursor + out.len()) {
+        mixer.underrun = mixer.underrun.saturating_add(1)
+        for elem in mut out { elem = 0 }
+        return true
+    }
+    for i in 0..out.len() {
+        let frame = mixer.cursor + i
+        let sample: i32 = 0
+        for voice in mut mixer.voices {
+            if voice.cancelled || voice.drained || frame < voice.intent.start { continue }
+            let at = frame - voice.intent.start
+            sample += voice.pcm[at - voice.base].to_i32()
+            if at + 1 >= voice.intent.frames { voice.drained = true }
+        }
+        out[i] = if mixer.muted { 0 } else { std.num.clamp(sample, -32768, 32767).to_i16() }
+    }
+    mixer.cursor += out.len()
+    true
+}
+
+pub fn Mixer.end(mut mixer: Mixer) {
+    mixer.active = false
+    mixer.voices.retain { voice => !voice.cancelled && !voice.drained }
+}
+
+/// Advancing by any number of frames produces the same samples as advancing
+/// by individual blocks. Zero frames can acknowledge a cancellation.
+pub fn render(mut mixer: Mixer, frames: u64) -> Vec<i16> fails { Error } {
+    if frames > MAX_FRAMES || mixer.cursor > std.u64.MAX - frames { fail Error { code: "render.range" } }
+    mixer.begin()?
+    defer mixer.end()
+    let out: Vec<i16> = Vec.filled(frames, 0)
+    let offset: u64 = 0
+    while offset < frames {
+        let end = std.num.min(offset + BLOCK, frames)
+        let slice = out.slice_mut(offset, end)
+        if !mixer.mix_into(mut slice) { fail Error { code: "render.block" } }
+        offset = end
+    }
+    out
+}
