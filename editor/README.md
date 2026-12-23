@@ -61,6 +61,13 @@ the editor leaves the service running. The welcome prompt copies text only.
   to use the arrows, A for attack and E for interaction. **Run clock**
   advances between inputs. The service returns and verifies each frame
   against the project revision. **Stop** leaves the project untouched.
+- **Build and play** uses a source directory trusted by the local service.
+  Use `ichor open DIRECTORY --trust-code` only for code you trust. Read
+  source status, compare changes on disk, review adoption if needed,
+  build a candidate and review restarting with it. Choose a scene object
+  and review a private run. Use the arrows to advance project code and
+  view its positions on the scene grid. **Refresh run** rereads the
+  owner's snapshot. Close the run to release its progress and capacity.
 - **End session** appears only with the service owner’s grant and requires
   confirmation. Ordinary window closing leaves the service running.
 - Select a visible scene object for **Point & Tell**. Confirm the instance
