@@ -1,6 +1,6 @@
 namespace ichorplayer
 
-enum Request { Move(Vec<i64>), Save, Cue(str) }
+enum Request { Move(Vec<i64>), Save, Cue(Vec<str>) }
 enum Reply { Moved(ichor.delivery.Played), Saved, Failed(str), Wave(Vec<u8>), Silent }
 
 fn perform(mut game: ichor.delivery.LocalPlay, request: Request) -> Reply needs { std.sys.Fs, std.sys.Process } {
@@ -13,7 +13,7 @@ fn perform(mut game: ichor.delivery.LocalPlay, request: Request) -> Reply needs 
             let _ = game.save() catch { ichor.delivery.Error { code, .. } => return .Failed(code) }
             .Saved
         },
-        .Cue(event) => match move (try game.cue(event)) {
+        .Cue(events) => match move (try game.mix(events)) {
             .Ok(bytes) => .Wave(move bytes),
             .Err(_) => .Silent,
         },
@@ -48,7 +48,9 @@ struct Player {
     cues: Vec<str>,
     enabled: bool = false,
     playing: bool = false,
-    cue: str = "",
+    pending: Vec<Vec<str>> = [],
+    audio_epoch: u64 = 0,
+    request_epoch: u64 = 0,
     wave: Vec<u8> = [],
 }
 
@@ -71,6 +73,14 @@ fn Player.finished(p: Player) -> bool {
     p.starter && p.frame.x == 6 && p.frame.y == -2
 }
 
+fn Player.toggle_sound(mut p: Player) {
+    p.enabled = !p.enabled && !p.silent && !p.cues.is_empty()
+    p.audio_epoch += 1
+    p.wave.clear()
+    p.pending.clear()
+    if p.enabled && p.cues.contains("music") { p.pending.push(["music"]) }
+}
+
 fn Player.pause(mut p: Player) {
     if !p.pacer.running() { return }
     p.pacer.cancel(mut p.queued)
@@ -86,7 +96,7 @@ fn Player.can_run(p: Player) -> bool {
 // cancels pending timed input. Only a successful reply changes the frame.
 fn Player.take_request(mut p: Player, now_ns: u64 = 0) -> Option<Request> {
     let timed = p.pacer.running()
-    let sound = p.enabled && !p.cue.is_empty()
+    let sound = p.enabled && !p.pending.is_empty()
     let actions: Vec<i64> = if timed { p.pacer.advance(now_ns, !p.busy && !sound, mut p.queued) } else { [] }
     if timed && !p.pacer.running() {
         p.controls_epoch += 1
@@ -95,13 +105,16 @@ fn Player.take_request(mut p: Player, now_ns: u64 = 0) -> Option<Request> {
     if p.busy { return .None }
     let request = if !actions.is_empty() {
         Request.Move(move actions)
-    } else if !timed && !p.queued.is_empty() {
-        Request.Move(std.mem.take(mut p.queued))
-    } else if p.saving {
+    } else if p.saving && p.queued.is_empty() {
         Request.Save
     } else if sound {
-        Request.Cue(std.mem.take(mut p.cue))
+        Request.Cue(p.pending.remove(0) ?? return .None)
+    } else if !timed && !p.queued.is_empty() {
+        Request.Move(std.mem.take(mut p.queued))
     } else { return .None }
+    // Only one request can be in flight. A mute and quick re-enable must
+    // never resubmit its old sounds under the new permission.
+    p.request_epoch = p.audio_epoch
     p.busy = true
     .Some(move request)
 }
@@ -121,26 +134,25 @@ fn Player.accept(mut p: Player, move reply: Reply) {
             p.pixels = result.picture.rgba
             p.cues = result.cues
             p.silent = !result.negotiation.fallbacks.is_empty()
-            if p.silent { p.enabled = false }
             p.dirty = true
             p.status = ""
             if result.player.game is .Some(world) {
                 p.hud = world.hud.clone()
-                if p.enabled {
-                    for event in world.events {
-                        if event.name == "music" || !p.cues.contains(event.name) { continue }
-                        if event.name == "move" && (!p.cue.is_empty() || p.cues.contains("music")) { continue }
-                        p.cue = event.name.clone()
-                        if event.name == "victory" { break }
-                    }
-                }
             } else if p.finished() {
                 p.queued.clear()
-                if p.enabled && p.cues.contains("victory") { p.cue = "victory" }
-            } else if prior.x != p.frame.x || prior.y != p.frame.y {
-                if p.enabled && !p.cues.contains("music") && p.cues.contains("move") { p.cue = "move" }
-            } else if p.starter && p.frame.action != 0 {
+            } else if p.starter && prior.x == p.frame.x && prior.y == p.frame.y && p.frame.action != 0 {
                 p.status = "Wall ahead. Try moving up or down."
+            }
+            if !p.enabled || p.silent || p.request_epoch != p.audio_epoch { return }
+            if p.scene {
+                p.pending = move result.sounds
+            } else {
+                for frame in result.frames {
+                    if frame.x == prior.x && frame.y == prior.y { continue }
+                    let event = if p.starter && frame.x == 6 && frame.y == -2 { "victory" } else { "move" }
+                    if p.cues.contains(event) { p.pending.push([event]) }
+                    prior = frame
+                }
             }
         },
         .Saved => {
@@ -149,7 +161,9 @@ fn Player.accept(mut p: Player, move reply: Reply) {
             p.status = "Progress saved."
             if p.closing { p.done = true }
         },
-        .Wave(bytes) => { if p.enabled { p.wave = move bytes } },
-        .Silent => { p.status = "This sound is unavailable. Playing silently." },
+        .Wave(bytes) => { if p.enabled && p.request_epoch == p.audio_epoch { p.wave = move bytes } },
+        .Silent => {
+            if p.enabled && p.request_epoch == p.audio_epoch { p.status = "This sound is unavailable." }
+        },
     }
 }

@@ -116,13 +116,26 @@ reach the key and wait a turn to take it. Stand on the green gate and
 press E to open it. The arena uses a following camera. Turn with Z and C
 and press F to fire.
 
-Sound starts muted. Select **Sound on** to play linked music once, or hear
-movement cues if the game has no music. Scene games can play linked effects
-for events such as a pickup, shot or hit. The starter can play a victory cue
-at the exit. Select **Mute** to stop. If the game has no linked sounds,
-the sound button stays hidden. **Silent mode** means the system playback
-helper is unavailable. You can keep playing. If playback fails, check the
-Mac's selected output and try **Mute** followed by **Sound on**.
+Sound starts muted. Select **Sound on** to play linked music once. Movement,
+pickup and other linked effects can play over it. **Mute** stops all clips
+and clears queued sounds. If the game has no linked sounds, the button
+stays hidden. **Silent mode** means the system playback helper is unavailable.
+You can keep playing. If playback fails, check the Mac's selected output
+and try **Mute** followed by **Sound on**.
+
+The starter plays its victory cue at the exit. In Lantern Vault and the
+arena, a linked `level.one.complete` or `level.two.complete` takes priority
+over `victory` for the corresponding game. The vault can also play
+`gate.opened`. Direct `move` and `fire` bindings take priority, with
+`player.step` or `footstep` and `shot` as fallbacks. Custom scene games
+use their exact event names. The `music` binding plays only on enabling sound.
+
+The player mixes up to 32 linked effects per tick in event order. Each
+tick's mix and the music each use one of four playback slots. If all four
+are busy, the player skips the incoming clip. Existing clips finish on
+their original audio, with a 65-second safety timeout for the helper.
+Open the updated release to hear revised bindings. A running window
+stays on its selected release.
 
 For text controls, run `./ichor-install play "$game" "$release"`. Type
 `w`, `a`, `s`, `d` or `.` and press Enter. You can combine moves.
