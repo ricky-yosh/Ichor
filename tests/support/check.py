@@ -1,5 +1,6 @@
 """Exercise SUPPORT-001/002 against a release ichord and the ordinary CLI."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -100,6 +101,8 @@ class LocalReports(unittest.TestCase):
         path = self.retained()
         before = path.read_bytes(), self.project.read_bytes()
         report = self.call("diagnostics.report")
+        digest = hashlib.sha256((BIN / "ichord").read_bytes()).hexdigest()
+        self.assertEqual(report["text"].partition("\n")[0], f"Ichor backend SHA-256 {digest}")
         frozen = report["text"].encode()
         key = {"reference": report["reference"]}
         self.assertIn(b"edit.apply | dispatch | failed | conflict.stale_revision\n", frozen)
