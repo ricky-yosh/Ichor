@@ -111,8 +111,8 @@ linker LD 27200.0. The minimum OS is build metadata. We ran on 27.3.1.
 ## Ichor packages
 
 Use the compiler-matched `.Blood` packages and the workspace lock.
-The project database uses `bsqlite`. The native editor uses `ui` and
-`ui.app`. See the [storage and UI decision](../decisions-made/native-storage-and-ui.md).
+The project database uses `bsqlite`. The editor and player use `ui`,
+`ui.app` and `ui.desktop`. See the [storage and UI decision](../decisions-made/native-storage-and-ui.md).
 No database credentials or separate editor toolkit checkout are needed.
 Keep `verify` in test dependencies.
 

@@ -64,7 +64,7 @@ def validate_lock(text):
         if name == "verify":
             require(fields["path"] == '"pkg/verify"' and fields.get("test_only") == "true",
                     "pkg/verify must remain test-only")
-    require({"verify", "bsqlite", "ui", "ui.app"} <= names, "missing required dependency")
+    require({"verify", "bsqlite", "ui", "ui.app", "ui.desktop"} <= names, "missing required dependency")
 
 
 def dependencies(out):

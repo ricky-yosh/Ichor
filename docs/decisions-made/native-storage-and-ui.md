@@ -39,7 +39,11 @@ project sizes, recovery time or write amplification exceed approved budgets.
 Use Blood's [native UI](https://github.com/anomalyco/blood/tree/v0.0.19/pkg/ui)
 and [application host](https://github.com/anomalyco/blood/tree/v0.0.19/pkg/ui/app).
 In Ichor, Rune refers to these packages, named `ui` and `ui.app` in the
-release. The editor needs no separate Rune checkout or Rust bridge.
+release. Only the desktop apps depend on
+[`ui.desktop`](https://github.com/anomalyco/blood/tree/v0.0.19/pkg/ui/desktop)
+for native file and folder selection. Keep typed paths available on
+hosts without a native dialog. The editor needs no separate Rune checkout
+or Rust bridge.
 
 Keep focus, drafts, camera and layout in the editor. Submit operations
 through the same authorized JSON-RPC interface as the CLI. This lets
