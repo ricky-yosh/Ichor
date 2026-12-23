@@ -41,6 +41,18 @@ def request(path, name):
     data = json.loads(path.read_bytes())
     if group == "ci":
         return ci(operation, data, path.parent)
+    if group == "platform":
+        sys.path.insert(0, str(ROOT / "tools/platform"))
+        import check
+        out = path.parent / "evidence"
+        if operation == "owners":
+            return check.owners()
+        if operation == "report":
+            return check.make_report(out)
+        if operation == "snapshot" and data in ("a", "repeat", "b"):
+            return check.package_snapshot(out / "packages" / data)
+        if operation == "compare":
+            return check.package_comparison(*data)
     if group == "implementation":
         sys.path.insert(0, str(ROOT / "PROGRESS/tools"))
         import implementation
@@ -62,6 +74,6 @@ def request(path, name):
 if __name__ == "__main__":
     try:
         value = {"result": request(Path(sys.argv[1]), sys.argv[2])}
-    except (ValueError, FileExistsError, subprocess.TimeoutExpired) as error:
+    except (ValueError, FileExistsError, AssertionError, subprocess.TimeoutExpired) as error:
         value = {"exception": type(error).__name__, "message": str(error)}
     print(json.dumps(value, allow_nan=False, separators=(",", ":")))

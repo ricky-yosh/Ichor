@@ -1,0 +1,114 @@
+namespace ichorchecks
+
+// Read real bundle metadata with the platform tools. This check must not
+// launch either app or touch the user's microphone or speech permissions.
+priv fn plist(path: str) -> std.json.Value
+    needs { std.sys.Process, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let cmd = std.sys.command("/usr/bin/plutil")
+    cmd.args = ["-convert", "json", "-o", "-", path.clone()]
+    std.sys.timeout(mut cmd, 30 * SECOND)
+    json(execute(cmd)?.stdout.to_str()?)
+}
+
+priv fn load_commands(path: str) -> str needs { std.sys.Process, std.test.Asserts }
+    fails { std.sys.IoError, std.Malformed } {
+    let cmd = std.sys.command("/usr/bin/otool")
+    cmd.args = ["-l", path.clone()]
+    std.sys.timeout(mut cmd, 30 * SECOND)
+    execute(cmd)?.stdout.to_str()?
+}
+
+priv fn minimum_os(commands: str) -> u64 needs { std.test.Asserts } fails { std.Malformed, std.Overflow } {
+    let words = std.text.split_whitespace(commands)
+    for i in 1..words.len() {
+        if words[i - 1] != "minos" { continue }
+        let digits = words[i].split(".")
+        assert digits.len() == 2 || digits.len() == 3
+        let major = std.num.parse_u64(digits[0])?
+        let minor = std.num.parse_u64(digits[1])?
+        let patch = if digits.len() == 3 { std.num.parse_u64(digits[2])? } else { 0 }
+        assert major <= 65535 && minor < 256 && patch < 256
+        return major * 65536 + minor * 256 + patch
+    }
+    std.test.fail_msg("Missing minimum macOS version")
+    0
+}
+
+// package.sh builds a single-architecture helper with -sectcreate.
+// A stray XML string elsewhere in the executable cannot supply permissions.
+priv fn speech_info(commands: str, image: [u8]) -> Option<Vec<u8>> {
+    let words = std.text.split_whitespace(commands)
+    let result: Option<Vec<u8>> = .None
+    for i in 0..words.len() {
+        if words[i] != "sectname" || i + 1 >= words.len() || words[i + 1] != "__info_plist" { continue }
+        if result.is_some() || i + 9 >= words.len() || words[i + 2] != "segname" || words[i + 3] != "__TEXT" ||
+            words[i + 4] != "addr" || words[i + 6] != "size" || words[i + 8] != "offset" { return .None }
+        let hex = std.text.strip_prefix(words[i + 7], "0x") ?? return .None
+        let size = std.num.parse_u64_radix(hex, 16) ?? return .None
+        let start = std.num.parse_u64(words[i + 9]) ?? return .None
+        if size == 0 || start > image.len || size > image.len - start { return .None }
+        result = .Some(bytes_of(image[start..start + size]))
+    }
+    result
+}
+
+@tag("tools")
+test "speech section parser rejects misplaced, duplicate and truncated metadata" {
+    let section = "sectname __info_plist segname __TEXT addr 0x10 size 0x03 offset 2"
+    let image = b"00123"
+    assert speech_info(section, image) == .Some(bytes_of(b"123"))
+    assert speech_info("$section $section", image).is_none()
+    assert speech_info(section.replace("__TEXT", "__DATA"), image).is_none()
+    assert speech_info(section, b"0012").is_none()
+    assert speech_info("", b"<?xml version=\"1.0\"?>").is_none()
+    assert minimum_os("minos 15.1.1")? > minimum_os("minos 15.1")?
+}
+
+@tag("bundle")
+test "speech package deployment target, helper permissions and app closure" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let root = dir.path()
+        let base = "build/Ichor.app/Contents"
+        let editor = "$base/MacOS/ichor-editor"
+        let helper = "$base/MacOS/ichor-speech"
+        let info = "$base/Info.plist"
+        if !std.sys.Fs.exists(info)? { std.test.fail_msg("Package the real macOS app first") }
+        let files = all_files(base)?
+        assert files.contains(editor) && files.contains(helper) && files.contains(info)
+        assert files.len() == 3 || files.len() == 5
+        if files.len() == 5 {
+            for name in ["ichor", "ichord"] {
+                let path = "$base/MacOS/$name"
+                assert files.contains(path) && std.sys.Fs.read(path)? == std.sys.Fs.read("build/$name")?
+            }
+            let player = "build/Ichor Player.app/Contents"
+            let player_info = "$player/Info.plist"
+            let executable = "$player/MacOS/ichor-player"
+            let paths = all_files(player)?
+            assert paths.len() == 2 && paths.contains(executable) && paths.contains(player_info)
+            assert std.sys.Fs.read(executable)? == std.sys.Fs.read("build/ichor-player")?
+            let metadata = plist(player_info)?
+            assert text(metadata, "CFBundleExecutable") == "ichor-player"
+            assert text(metadata, "CFBundleIdentifier") == "org.ichor.player"
+            for key in key_names(metadata) { assert !key.ends_with("UsageDescription") }
+        }
+        assert std.sys.Fs.read(editor)? == std.sys.Fs.read("build/ichor-editor")?
+        let commands = load_commands(helper)?
+        assert minimum_os(commands)? <= minimum_os(load_commands(editor)?)?
+        let app = plist(info)?
+        let binary = std.sys.Fs.read(helper)?
+        let .Some(section) = speech_info(commands, binary) else { std.test.fail_msg("Missing speech plist"); return }
+        let path = "$root/embedded.plist"
+        std.sys.Fs.write(path, section)?
+        let embedded = plist(path)?
+        assert text(app, "CFBundleExecutable") == "ichor-editor"
+        assert text(app, "CFBundleIdentifier") == "org.ichor.editor"
+        assert text(embedded, "CFBundleExecutable") == "ichor-speech"
+        assert text(embedded, "CFBundleIdentifier") == "org.ichor.editor.speech"
+        for key in ["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"] {
+            assert !text(app, key).trim().is_empty() && text(app, key) == text(embedded, key)
+        }
+    }
+}
