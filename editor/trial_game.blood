@@ -1,0 +1,123 @@
+namespace ichoreditor
+
+// Only an explicit status read may offer a game trial. The service checks the
+// active build, source tree and owner again before running either side.
+@derive(Eq)
+struct TrialGame {
+    name: str,
+    build: str,
+    player: str = "root",
+    controls: Vec<ichor.input.GameControl>,
+}
+
+enum TrialChoice { Check, Player(str), Start(TrialGame) }
+
+fn Session.can_try_game(c: Session, item: Review) -> bool {
+    if item.method != "author.batch.apply" || !c.allowed("preview.start_game") ||
+        !c.allowed("code.status") || !c.allowed("preview.get") || !c.allowed("preview.step") ||
+        !c.allowed("preview.render") || !c.allowed("preview.discard") || c.unresolved.is_some() { return false }
+    let .Some(draft) = item.draft else { return false }
+    let .Some(p) = c.projection else { return false }
+    item.draft == c.drafts.lookup(item.owner) && draft.trial_id.is_empty() &&
+        draft.revision == p.snapshot.revision && draft.content == p.snapshot.content_generation &&
+        draft.catalog == p.snapshot.catalog && text_at(item.params, "project_id") == p.snapshot.project_id &&
+        text_at(item.params, "scene_id") == p.snapshot.scene_id && !text_at(item.params, "digest").is_empty()
+}
+
+fn Session.checked_trial(mut c: Session, key: str, data: std.json.Value) {
+    let .Some(item) = c.review.clone() else { return }
+    if !c.can_try_game(item) || text_at(item.params, "idempotency_key") != key { return }
+    let .Some(p) = c.projection else { return }
+    c.status = "Activate this scene's current build in Build and play, then check again."
+    let .Ok(build) = try std.json.decode<ichor.gamecode.Build>((data.get("active") ?? .Null).encode()) else { return }
+    if build.project_id != p.snapshot.project_id || text_at(data, "project_id") != build.project_id ||
+        build.source_digest != text_at(data, "source_digest") || build.content_generation != p.snapshot.content_generation ||
+        !build.descriptor.roots.contains(p.snapshot.scene_id) { return }
+    c.status = "Game trials support unmodified Empty 2D, Empty 3D, 2D dungeon and 3D arena templates."
+    let .Some(name) = ichor.gamecode.isolated_template(build) else { return }
+    let .Some(spec) = build.descriptor.game else { return }
+    let controls: Vec<ichor.input.GameControl> = []
+    for control in ichor.input.game_controls(spec) {
+        if name == "roguelike" && control.action == "jump" { continue }
+        if name == "2d" || name == "3d" {
+            match control.action {
+                "left" | "right" | "up" | "down" | "idle" | "interact" => (),
+                _ => continue,
+            }
+        }
+        controls.push(control.clone())
+    }
+    item.game = .Some(TrialGame { name, build: build.build_digest.clone(), controls })
+    c.review = .Some(move item)
+    c.status = "Choose a player with a Transform on both sides, then review the game trial."
+}
+
+fn Session.choose_trial(mut c: Session, key: str, choice: TrialChoice) {
+    let .Some(item) = c.review.clone() else { return }
+    if !c.can_try_game(item) || text_at(item.params, "idempotency_key") != key { return }
+    let .Some(p) = c.projection else { return }
+    match choice {
+        .Check => {
+            if c.pending.is_some() { c.status = "Wait for the current request, then check the build."; return }
+            let body = std.json.object()
+            body.push("project_id", string(p.snapshot.project_id))
+            item.game = .None
+            c.review = .Some(move item)
+            c.queue("code.status", body.finish(), .TrialBuild(key.clone()))
+        },
+        .Player(id) => {
+            let .Some(game) = item.game.clone() else { return }
+            game.player = id.clone()
+            item.game = .Some(move game)
+            c.review = .Some(move item)
+        },
+        .Start(game) => {
+            if item.game != .Some(game.clone()) { return }
+            if !(p.snapshot.index(game.player) is .Some(i) && p.snapshot.objects[i].position.len() == 3) {
+                c.status = "Enter an existing player object ID with a Transform."
+                return
+            }
+            let .Object { keys, values } = item.params else { return }
+            let body = std.json.object()
+            for i in 0..keys.len() { body.push(keys[i], values[i].clone()) }
+            body.push("game_build", string(game.build))
+            body.push("player_id", string(game.player))
+            let label = template_label(game.name)
+            item.method = "preview.start_game"
+            item.description = "Private $label trial · Player ${game.player}. Compare both versions of this edit. The project stays unchanged."
+            item.params = body.finish()
+            item.page = 0
+            c.review = .Some(move item)
+            c.status = "Review the player and build before starting the game trial."
+        },
+    }
+}
+
+fn game_trial_choice(mut v: ui.View<Action>, item: Review) {
+    let key = text_at(item.params, "idempotency_key")
+    v.row("game-trial", ui.Box { gap: 8.0 }) { mut v =>
+        v.button("check-build", "Check game build", .ChooseTrial { key: key.clone(), choice: .Check })
+        if item.game is .Some(game) {
+            v.field("player", "Player object ID", game.player, ui.FieldSpec {}) { move id =>
+                .ChooseTrial { key: key.clone(), choice: .Player(move id) }
+            }
+            v.button("start-game", "Review ${template_label(game.name)} trial",
+                .ChooseTrial { key: key.clone(), choice: .Start(game.clone()) })
+        } else { v.label("Check for a supported 2D or 3D template.") }
+    }
+}
+
+fn trial_issue(code: str) -> str {
+    let hint = match code {
+        "preview.unsafe" => "This build or edit cannot run in isolation. Check the template and draft.",
+        "build.stale" => "Check the active build and source in Build and play.",
+        "conflict.stale_observation" => "Another input changed the trial. Refresh both sides.",
+        "conflict.stale_generation" | "conflict.stale_revision" => "The project changed. Discard the trial and review again.",
+        "asset.rights" => "Check the rights on the assets used by both scenes.",
+        "preview.capacity" => "Trial limit reached. Discard a trial before starting another.",
+        "preview.failed" => "Could not simulate both sides. Check the player, scene and edited assets.",
+        "validation.failed" => "Check the player ID, proposed edit and trial input.",
+        _ => "Refresh and review again.",
+    }
+    "$code • $hint"
+}

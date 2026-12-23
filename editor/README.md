@@ -48,10 +48,25 @@ running. The welcome prompt copies text only.
   Pan, zoom and rotate it without writing to the scene.
 - Select an object in the inspector, edit its name or position and review
   the request. A position uses three numbers such as `[8,0,0]`. Submit the
-  reviewed change or choose a playable trial when the service offers it.
-  In a trial, each input advances both sides. **Discard trial** returns
-  to the draft. **Review acceptance** prepares a separate project edit.
-  Use **Next** and **Previous** to inspect long requests before submitting.
+  reviewed change or choose a private trial. **Review doorway trial**
+  tests movement through scene geometry. **Check game build** reads the
+  active build for a trusted project owner with edit and build access.
+  Activate an unmodified Empty 2D, Empty 3D, 2D dungeon or 3D arena template
+  in **Build and play** first. Enter the player object ID (usually `root`).
+  That player needs a Transform in both scenes. Review the named game
+  trial, then submit `preview.start_game`. Unsupported builds or edits
+  stop here. The trial uses built-in game systems and runs no project code.
+- Compare **Current** and **Proposed** in the Inspector. **Step and focus
+  both games** starts keyboard input with one wait step. Use WASD, arrows
+  or the named action buttons. Each input drives both games together.
+  **Save** and **Load** affect this pair only. Loading restores the game
+  clocks and HUD while the comparison step keeps increasing. Use
+  **Refresh both** after a stale step. **Discard trial** returns to the
+  draft even if a tools refresh hid the trial view. If discard permission
+  is gone, **Leave locally** restores the draft and leaves the server trial
+  open. **Review acceptance** prepares a separate request. Submitting it
+  applies only the edit and leaves game progress private. Use **Next** and
+  **Previous** to inspect long requests before submitting.
 - Open **Assets**, read the content revision and browse a local folder or
   enter a source file path. Choose a PNG or PPM texture, an OBJ mesh,
   or a scene, material, cue or animation JSON source. A `.animation` file
