@@ -1,0 +1,132 @@
+namespace ichor.live
+
+priv fn client() -> ichor.rpc.Access {
+    ichor.rpc.Access { writer: "owner", world_edit: true, cursor_key: "private-test-key" }
+}
+
+priv fn command(s: Snapshot, key: str, extra: str) -> std.json.Value {
+    let wire = std.json.encode(Preconditions {
+        target: s.target.clone(), world_id: s.world_id.clone(), expected_revision: s.revision,
+        expected_observation: s.observation.clone(), content_generation: s.content_generation.clone(),
+        idempotency_key: key.clone(),
+    })
+    std.json.Value.parse("${wire[0..wire.len() - 1]}$extra}") ?? .Null
+}
+
+priv fn source(project: ichor.scene.State) -> str {
+    ",\"project_id\":${std.json.encode(project.project_id)},\"scene_id\":\"scene-main\",\"expected_project_revision\":${project.revision},\"project_content_generation\":${std.json.encode(project.content_generation)}"
+}
+
+test "SES-SCOPE-008 startup captures the real project and replacement pins another generation" {
+    let project = ichor.scene.State.new()
+    project.project_id = "tundra"
+    project.scenes[0].objects[0].position = [3.0, 2.0, 1.0]
+    let state = State.start("session-one", project)?
+    let initial = state.snapshot()?
+    assert initial.world_id == "play" && initial.project_id == "tundra"
+    assert initial.tick == 0 && initial.objects[0].position == [3.0, 2.0, 1.0]
+    let q = std.json.Value.parse(r#"{"target":"world","world_id":"play","query":{}}"#)?
+    let first = handle(mut state, client(), "world.query", q)
+    let old = command(initial, "old", source(project))
+    project.revision = 1
+    project.scenes[0].objects[0].position[0] = 7.0
+    assert handle_project(mut state, project, client(), "world.open", old).code == "conflict.stale_project_revision"
+    let outdated = command(initial, "stale", source(project))
+    project.content_generation = "cg-2"
+    assert handle_project(mut state, project, client(), "world.open", outdated).code == "conflict.stale_generation"
+    assert view(state) == std.json.encode(initial)
+    let req = command(initial, "reload", source(project))
+    let viewer = ichor.rpc.Access { writer: "a", edit: true }
+    assert handle_project(mut state, project, viewer, "world.open", req).code == "capability.denied"
+    let next = handle_project(mut state, project, client(), "world.open", req)
+    assert next.code == ""
+    let after = state.snapshot()?
+    assert after.project_revision == 1 && after.content_generation == "cg-2"
+    assert after.objects[0].position[0] == 7.0
+    assert after.observation.world_incarnation != initial.observation.world_incarnation
+    assert after.objects[0].object_id != initial.objects[0].object_id
+    assert after.cursor.generation != initial.cursor.generation
+    let second = handle(mut state, client(), "world.query", q)
+    assert second.data.get("observation")?.encode() == std.json.encode(after.observation)
+    assert first.data.get("entities")?.at(0)?.get("handle")? != second.data.get("entities")?.at(0)?.get("handle")?
+    project.revision = 2
+    assert handle_project(mut state, project, client(), "world.open", req) == next
+    assert view(state) == std.json.encode(after)
+    let stale = edit(after, "test", "2").encode().replace(after.objects[0].object_id, initial.objects[0].object_id)
+    assert handle(mut state, client(), "edit.apply", std.json.Value.parse(stale)?).code == "identity.stale_handle"
+    let next_open = command(after, "reload", source(project))
+    assert handle_project(mut state, project, client(), "world.open", next_open).code == ""
+    assert state.snapshot()?.project_revision == 2
+    let prior = edit(after, "late", "3")
+    assert handle(mut state, client(), "edit.apply", prior).code == "conflict.stale_observation"
+}
+
+test "SES-DEBUG-015 w4 is an explicit sample, replaying its open cannot reset the world" {
+    let project = ichor.scene.State.new()
+    let state = State.start("fresh", project)?
+    let req = command(state.snapshot()?, "open", "${source(project)},\"fixture\":\"paused-door\"")
+    let loaded = handle_project(mut state, project, client(), "world.open", req)
+    assert loaded.code == ""
+    let demo = state.snapshot()?
+    assert demo.world_id == "w4" && demo.tick == 90 && demo.objects[0].position[0] == 2.0
+    assert handle(mut state, client(), "edit.apply", edit(demo, "edited", "8")).code == ""
+    assert handle_project(mut state, project, client(), "world.open", req) == loaded
+    assert state.snapshot()?.objects[0].position[0] == 8.0
+    let other = State.start("different", project)?
+    assert handle_project(mut other, project, client(), "world.open", req).code == "session.restarted"
+}
+
+test "VER-RUN-002 isolated input, retry and observed delivery rejection do not modify play" {
+    let project = ichor.scene.State.new()
+    let state = State.start("fresh", project)?
+    let original = view(state)
+    let reader = ichor.rpc.Access { writer: "ordinary" }
+    let launch = std.json.Value.parse(r#"{"target":"run","session_incarnation":"fresh","project_id":"p-demo","scene_id":"scene-main","expected_revision":0,"content_generation":"cg-1","idempotency_key":"r"}"#)?
+    let start = handle_project(mut state, project, reader, "run.start", launch)
+    assert start.code == ""
+    let first = std.json.decode<Snapshot>(start.data.encode())?
+    assert first.paused && first.tick == 0 && first.target == "run" && first.cursor.target == "run"
+    let queue = command(first, "q", ",\"tick\":1,\"action\":\"use\"")
+    let accepted = handle_project(mut state, project, reader, "run.queue", queue)
+    assert accepted.code == ""
+    assert handle_project(mut state, project, reader, "run.queue", queue) == accepted
+    let pending = std.json.decode<Snapshot>(accepted.data.encode())?
+    assert pending.pending.len() == 1 && pending.input_cursor == 0 && pending.tick == 0
+    let read = std.json.Value.parse("{\"target\":\"run\",\"world_id\":${std.json.encode(first.world_id)}}")?
+    assert handle_project(mut state, project, client(), "run.snapshot", read).code == "run.missing"
+    let wrong = command(pending, "negative", ",\"expected_actions\":[\"attack\"]")
+    let refused = handle_project(mut state, project, reader, "run.step", wrong)
+    assert refused.code == "run.input_mismatch"
+    assert handle_project(mut state, project, reader, "run.step", wrong) == refused
+    let still = handle_project(mut state, project, reader, "run.snapshot", read)
+    assert still.data.get("tick")?.as_u64() == .Some(0) && still.data.get("pending")?.len() == 1
+    let step = command(pending, "commit", ",\"expected_actions\":[\"use\"]")
+    let stepped = handle_project(mut state, project, reader, "run.step", step)
+    assert stepped.code == ""
+    assert handle_project(mut state, project, reader, "run.step", step) == stepped
+    let done = std.json.decode<Snapshot>(stepped.data.encode())?
+    assert done.tick == 1 && done.paused && done.action_count == 1 && done.input_cursor == 1
+    assert done.pending.is_empty() && done.deliveries[0].action == "use"
+    assert handle_project(mut state, project, reader, "run.start", launch) == start
+    assert view(state) == original
+}
+
+test "VER-RUN-002 one writer cannot consume another writer's run capacity" {
+    let project = ichor.scene.State.new()
+    let state = State.start("fresh", project)?
+    let request = Launch {
+        target: "run", session_incarnation: "fresh", project_id: project.project_id.clone(),
+        scene_id: "scene-main", expected_revision: project.revision,
+        content_generation: project.content_generation.clone(), idempotency_key: "",
+    }
+    let writer = ichor.rpc.Access { writer: "a" }
+    for i in 0..16 {
+        request.idempotency_key = "run-$i"
+        assert handle_project(mut state, project, writer, "run.start", ichor.rpc.success(request).data).code == ""
+    }
+    request.idempotency_key = "one-more"
+    let params = ichor.rpc.success(request).data
+    assert handle_project(mut state, project, writer, "run.start", params).code == "run.capacity"
+    let other = ichor.rpc.Access { writer: "b" }
+    assert handle_project(mut state, project, other, "run.start", params).code == ""
+}

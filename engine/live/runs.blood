@@ -1,0 +1,113 @@
+namespace ichor.live
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Launch {
+    target: str
+    session_incarnation: str
+    project_id: str
+    scene_id: str
+    expected_revision: u64
+    content_generation: str
+    idempotency_key: str
+}
+
+priv struct Run {
+    launch: Launch
+    initial: ichor.rpc.Reply
+    state: State
+}
+
+priv fn launch(mut host: State, project: ichor.scene.State, access: ichor.rpc.Access,
+    params: std.json.Value) -> ichor.rpc.Reply {
+    let .Ok(start) = try std.json.decode<Launch>(params.encode()) else { return invalid() }
+    if start.idempotency_key.is_empty() || start.idempotency_key.len() > 128 { return invalid() }
+    if start.session_incarnation != host.current.scope.session_incarnation {
+        return ichor.rpc.reject("session.restarted")
+    }
+    // Capacity belongs to the writer. Another observer cannot consume it.
+    let owned: u64 = 0
+    for run in host.runs {
+        if run.state.current.runner != access.writer { continue }
+        owned += 1
+        if run.launch.idempotency_key == start.idempotency_key {
+            if std.json.encode(run.launch) != std.json.encode(start) {
+                return ichor.rpc.reject("idempotency.reused")
+            }
+            return run.initial.clone()
+        }
+    }
+    if start.project_id != project.project_id { return ichor.rpc.reject("scope.invalid") }
+    if start.expected_revision != project.revision { return ichor.rpc.reject("conflict.stale_revision") }
+    if start.content_generation != project.content_generation { return ichor.rpc.reject("conflict.stale_generation") }
+    if owned >= 16 { return ichor.rpc.reject("run.capacity") }
+    let id = "run-${host.runs.len() + 1}-${start.session_incarnation}"
+    let run = State.from_scene(start.session_incarnation, id, project, start.scene_id, "") catch {
+        Error { code } => return ichor.rpc.reject(code)
+    }
+    run.current.runner = access.writer.clone()
+    run.current.clock.pause()
+    let code = run.current.sync()
+    if !code.is_empty() { return ichor.rpc.reject(code) }
+    let initial = ichor.rpc.success(run.snapshot() catch { Error { code } => return ichor.rpc.reject(code) })
+    if initial.data.is_null() { return ichor.rpc.reject("serialization.failed") }
+    host.runs.push(Run { launch: start, initial: initial.clone(), state: run })
+    initial
+}
+
+priv fn run_control(mut run: State, access: ichor.rpc.Access,
+    method: str, params: std.json.Value) -> ichor.rpc.Reply {
+    if method == "run.snapshot" {
+        if params.len() != 2 { return invalid() }
+        let snapshot = run.snapshot() catch { Error { code } => return ichor.rpc.reject(code) }
+        return ichor.rpc.success(snapshot)
+    }
+    let .Ok(request) = try std.json.decode<Preconditions>(params.encode()) else { return invalid() }
+    if method == "run.queue" {
+        let .Ok(input) = try std.json.decode<Input>(params.encode()) else { return invalid() }
+        if params.len() != 8 { return invalid() }
+        let change = Change { input: ichor.rpc.success(input).data }
+        return run.submit(access, method, request, change) { mut t => t.enqueue(input) }
+    }
+    let expected = params.get("expected_actions") ?? .Null
+    let count: u64 = if expected.is_null() { 6 } else { 7 }
+    if params.len() != count { return invalid() }
+    let .Ok(actions) = try std.json.decode<Option<Vec<str>>>(expected.encode()) else { return invalid() }
+    run.submit(access, method, request, Change { input: expected }) { mut t =>
+        if (try t.clock.step()).is_err() { return "world.exhausted" }
+        let code = t.finish_tick()
+        if !code.is_empty() { return code }
+        // Verify this frame before publication. A mismatch leaves a clean
+        // pre-attempt state to inspect or retry with a new request.
+        if actions is .Some(want) {
+            let delivered: Vec<str> = []
+            for action in t.deliveries {
+                if action.tick == t.clock.tick { delivered.push(action.action.clone()) }
+            }
+            if delivered != want { return "run.input_mismatch" }
+        }
+        ""
+    }
+}
+
+priv fn isolated(mut host: State, project: ichor.scene.State, access: ichor.rpc.Access,
+    method: str, params: std.json.Value) -> ichor.rpc.Reply {
+    match method {
+        "run.start" => return launch(mut host, project, access, params),
+        "run.snapshot" | "run.queue" | "run.step" => {},
+        _ => return ichor.rpc.reject("method.unknown"),
+    }
+    let .Some(id) = (params.get("world_id") ?? .Null).as_str() else { return invalid() }
+    if method != "run.snapshot" {
+        let .Ok(p) = try std.json.decode<Preconditions>(params.encode()) else { return invalid() }
+        if p.expected_observation.session_incarnation != host.current.scope.session_incarnation {
+            return ichor.rpc.reject("session.restarted")
+        }
+    }
+    for run in mut host.runs {
+        if run.state.current.runner == access.writer && run.state.current.scope.world_id == id {
+            return run_control(mut run.state, access, method, params)
+        }
+    }
+    ichor.rpc.reject("run.missing")
+}
