@@ -167,16 +167,17 @@ with edit and build access.
 - **M4.** [E2E-ASSET-003](../docs/architecture/delivery/asset-workflow.md#editable-game-music)
   has [CLI cases](../tests/audio/check.py) for reopening and revising a
   phrase, limiting the change to one level, and undoing or redoing the
-  selection. [SOUND-005](../editor/music_tests.blood) covers conflicting
-  gain edits and late renders.
+  selection.
 - **M5.** [E2E-RUN-007](../docs/architecture/simulation/integration-workflow.md#missing-end-to-end-checks)
   has [live and saved victory cases](../tests/audio/check.py) and a
-  [published replay case](../tests/playback/check.py). [Editor checks](../editor/music_trial_tests.blood)
-  require the selected scene victory and a recording that is still accessible.
-- **M6–M7.** The optional [editor music scenario](../editor/smoke.py)
-  compares private and service WAV bytes. [Package checks](../tests/export/check.py)
-  cover linked products, delivery requirements and fallback under
-  [EXPORT-001–005](../docs/architecture/delivery/distribution.md#export-contracts).
+  [published replay case](../tests/playback/check.py).
+- **M6.** [GUI-UX-011](../docs/architecture/tooling/canvas-experience.md#measurement-plan-and-proposed-contract-checks)
+  covers [the selected scene victory and recording access](../editor/music_trial_tests.blood).
+  The optional [editor music scenario](../editor/smoke.py) compares private
+  and service WAV bytes. [SOUND-005](../editor/music_tests.blood) covers
+  conflicting gain edits and late renders.
+- **M7.** [EXPORT-001–005](../docs/architecture/delivery/distribution.md#export-contracts)
+  covers [linked products, delivery requirements and fallback](../tests/export/check.py).
   The [installed player](../player/README.md#controls-and-sound) starts muted.
   **Sound on** enables linked music and [overlapping effects](sound-design.md#beta-workflows).
 
@@ -205,8 +206,10 @@ fixture, build and target.
   as separate integration checks. Compare old and new cue triggers
   across activation while an earlier voice is playing. Record any
   unexercised paths.
-- **M7–M8.** Separate the [release package](../docs/architecture/delivery/distribution.md#release-closure)
+- **M7.** Separate the [release package](../docs/architecture/delivery/distribution.md#release-closure)
   from authoring-tool qualification. Report device recovery under
   [QUAL-05–07](../docs/architecture/delivery/qualification-design.md#future-contract-tests)
-  and leave outstanding targets, [contention measurements](../docs/research/streaming/pressure.md#competing-trial)
-  and power-loss testing explicit.
+  for each claimed authoring target.
+- **M8.** Record excluded targets and any outstanding
+  [contention measurements](../docs/research/streaming/pressure.md#competing-trial)
+  and power-loss tests.

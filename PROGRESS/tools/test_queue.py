@@ -96,14 +96,34 @@ class QueueTests(unittest.TestCase):
 
     def test_creator_routes_follow_the_source_checklist_by_stage(self):
         plan = (self.progress / "creator-workflows.md").read_text(encoding="utf-8")
-        for section in plan.split("\n## ")[1:]:
-            title, body = section.split("\n", 1)
+        sections = dict(section.split("\n", 1) for section in plan.split("\n## ")[1:])
+        self.assertEqual(set(sections), {"Point & Tell", "Playable previews", "Music authoring", "Evidence gates"})
+        for title, body in sections.items():
             steps = self.handoffs("Authoring devices" if title == "Evidence gates" else title)
-            checks = re.findall(r"^- \[ \] \*\*(M[^*]+)\*\*(.*?)(?=^- \[ \]|\Z)", body, re.M | re.S)
-            self.assertEqual(list(steps), [stage for stage, _ in checks])
+            # Only the milestone bullet and its indented lines describe ownership.
+            # A later manual checklist can repeat the same ID without reassigning it.
+            checks = re.findall(r"^- \*\*(M\d+(?:–M\d+)?)\.\*\* (.*(?:\n  .*)*)", body, re.M)
+            self.assertEqual(list(steps), [stage for stage, _ in checks], title)
             for stage, check in checks:
                 ids = r"\b(?:[A-Z][A-Z0-9]*-)+\d+(?:[–/]\d+)*\b"
                 self.assertEqual(re.findall(ids, steps[stage]), re.findall(ids, check), (title, stage))
+
+    def test_creator_ownership_drift_survives_matrix_refresh(self):
+        path = self.progress / "capabilities.json"
+        registry = json.loads(path.read_text(encoding="utf-8"))
+        row = next(c for c in registry["capabilities"] if c["id"] == "CAP-SOUND-005")
+        row["primary_milestone"] = "M4"
+        self.replace(path, json.dumps(registry))
+        gates_path = self.progress / "gates.json"
+        gates = json.loads(gates_path.read_text(encoding="utf-8"))
+        stages = {item["id"]: item["candidate_contracts"] for item in gates["milestones"]}
+        stages["M6"].remove("SOUND-005")
+        stages["M4"].append("SOUND-005")
+        self.replace(gates_path, json.dumps(gates))
+        matrix = self.progress / "matrix.md"
+        self.addCleanup(matrix.write_bytes, matrix.read_bytes())
+        subprocess.run([sys.executable, str(self.progress / "tools/render.py")], check=True, capture_output=True)
+        self.run_queue(failure="Music authoring assigns SOUND-005 to the wrong stage M6")
 
     def test_m7_repeats_packaged_control_checks_from_m3(self):
         controls = (self.architecture / "tooling/agent-contract-map.md").read_text(encoding="utf-8")
