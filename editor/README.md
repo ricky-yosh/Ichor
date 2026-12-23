@@ -74,7 +74,11 @@ running. The welcome prompt copies text only.
   advances the current checkpoint by six ticks. Focus **Keyboard controls**
   to use the arrows, A for attack and E for interaction. **Run clock**
   advances between inputs. The service returns and verifies each frame
-  against the project revision. **Stop** leaves the project untouched.
+  against the project revision. On macOS, turn on **Capture game sound**
+  before starting to keep up to 30 seconds of generated audio in memory.
+  **Listen to game sound** pauses the clock and plays only verified audio.
+  No microphone is used. **Stop** clears the audio and leaves the project
+  untouched.
 - **Build and play** uses a source directory trusted by the local service.
   Use `ichor open DIRECTORY --trust-code` only for code you trust. Read
   source status, compare changes on disk, review adoption if needed,
