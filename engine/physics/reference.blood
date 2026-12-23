@@ -1,0 +1,139 @@
+namespace ichor.physics;
+
+@derive(Copy)
+pub struct Reference {}
+
+impl Adapter for Reference {
+    fn descriptor(adapter: Self) -> ichor.schedule.Backend {
+        ichor.schedule.Backend {
+            id: "ichor.reference"
+            version: "1"
+            build: "blood-0.0.19"
+            dimensions: [2, 3]
+            features: ["body", "ball", "box", "compound", "contacts", "sensor", "ray", "overlap", "cast", "distance", "sleep", "static-ccd"]
+        }
+    }
+
+    fn solve(adapter: Self, config: Profile, mut rows: Vec<Particle>, joints: Vec<Joint>) fails { Error } {
+        let dt = 1.0 / config.hz.to_f64()
+        for i in 0..rows.len() {
+            if !(rows[i].body.motion is .Dynamic) || rows[i].sleeping { continue }
+            let velocity = rows[i].body.velocity.add(config.gravity.scale(dt))
+            rows[i].body.velocity = velocity
+            if rows[i].body.continuous && !rows[i].body.sensor {
+                advance_continuous(mut rows, i, dt, config.dimension)
+            } else {
+                let position = rows[i].body.position.add(velocity.scale(dt))
+                rows[i].body.position = position
+            }
+        }
+        for _ in 0..8 {
+            for joint in joints { constrain(mut rows, joint, dt) }
+            for i in 0..rows.len() {
+                for j in (i + 1)..rows.len() {
+                    let a = rows[i].body
+                    let b = rows[j].body
+                    if a.sensor || b.sensor || !interact(a, b) { continue }
+                    if !(a.motion is .Dynamic) && !(b.motion is .Dynamic) { continue }
+                    let contact = closest(a, b, config.dimension)
+                    if contact.distance <= config.tolerance { resolve(mut rows, i, j, contact) }
+                }
+            }
+        }
+        for row in mut rows {
+            if !(row.body.motion is .Dynamic) || !row.body.allow_sleep || row.sleeping { continue }
+            if row.body.velocity.length() < 0.00001 {
+                if row.quiet < config.hz { row.quiet += 1 }
+                if row.quiet >= config.hz {
+                    row.sleeping = true
+                    row.body.velocity = zero()
+                }
+            } else { row.quiet = 0 }
+        }
+    }
+}
+
+priv fn inverse(body: Body) -> f64 {
+    if body.motion is .Dynamic { 1.0 / body.mass } else { 0.0 }
+}
+
+priv fn adjust(mut row: Particle, position: Vector, velocity: Vector) {
+    if !(row.body.motion is .Dynamic) { return }
+    row.body.position = row.body.position.add(position)
+    row.body.velocity = row.body.velocity.add(velocity)
+    if row.sleeping && (position != zero() || velocity != zero()) {
+        row.sleeping = false
+        row.quiet = 0
+    }
+}
+
+priv fn resolve(mut rows: Vec<Particle>, i: u64, j: u64, contact: Gap) {
+    let a = rows[i].body
+    let b = rows[j].body
+    let ma = inverse(a)
+    let mb = inverse(b)
+    let n = contact.normal
+    let correction = n.scale((-contact.distance).max(0.0) / (ma + mb))
+    let relative = a.velocity.sub(b.velocity)
+    let approach = relative.dot(n)
+    let impulse = zero()
+    if approach < 0.0 {
+        let magnitude = -(1.0 + a.restitution.max(b.restitution)) * approach / (ma + mb)
+        impulse = n.scale(magnitude)
+        let tangent = relative.sub(n.scale(approach))
+        let speed = tangent.length()
+        if speed > 0.0 {
+            let friction = magnitude * (a.friction * b.friction).sqrt()
+            impulse = impulse.sub(tangent.scale((friction / speed).min(1.0 / (ma + mb))))
+        }
+    }
+    adjust(mut rows[i], correction.scale(ma), impulse.scale(ma))
+    adjust(mut rows[j], correction.scale(-mb), impulse.scale(-mb))
+}
+
+priv fn constrain(mut rows: Vec<Particle>, joint: Joint, dt: f64) {
+    let .Some(i) = serial_at(rows, joint.a.serial) else { return }
+    let .Some(j) = serial_at(rows, joint.b.serial) else { return }
+    let a = rows[i].body
+    let b = rows[j].body
+    let ma = inverse(a)
+    let mb = inverse(b)
+    let displacement = a.position.sub(b.position)
+    let length = displacement.length()
+    let n = if length > 0.0 { displacement.scale(1.0 / length) } else { v(1.0, 0.0, 0.0) }
+    let relative = a.velocity.sub(b.velocity).dot(n)
+    let correction = n.scale((joint.length - length) * joint.stiffness / (ma + mb))
+    let limit = joint.motor_force * dt / 8.0
+    let motor = ((joint.motor_speed - relative) / (ma + mb)).max(-limit).min(limit)
+    let impulse = n.scale(motor - relative * joint.damping / (ma + mb))
+    adjust(mut rows[i], correction.scale(ma), impulse.scale(ma))
+    adjust(mut rows[j], correction.scale(-mb), impulse.scale(-mb))
+}
+
+/// Sweep every child against static solids. After each impact use the
+/// remaining time for sliding or rebound. A bounded impact budget holds
+/// the last safe position instead of tunnelling through another surface.
+priv fn advance_continuous(mut rows: Vec<Particle>, i: u64, dt: f64, d: Dimension) {
+    let remaining = dt
+    for _ in 0..4 {
+        let body = rows[i].body
+        let delta = body.velocity.scale(remaining)
+        if delta == zero() { return }
+        let nearest: Option<(u64, Sweep)> = .None
+        let limit = 2.0
+        for j in 0..=body.parts.len() {
+            let p = part(body, j)
+            let origin = body.position.add(p.offset)
+            let hit = first_hit(rows, p.shape, origin, delta, d, body.mask, .Some(i), true)
+            if hit is .Some(result) && result.1.fraction < limit {
+                nearest = .Some(result)
+                limit = result.1.fraction
+            }
+        }
+        let position = body.position.add(delta.scale(limit.min(1.0)))
+        rows[i].body.position = position
+        let .Some(result) = nearest else { return }
+        resolve(mut rows, i, result.0, Gap { distance: 0.0, normal: result.1.normal })
+        remaining *= 1.0 - limit
+    }
+}
