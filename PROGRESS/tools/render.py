@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-from contract_definitions import INDEXES, parse_definitions
+from contract_definitions import inventory
 from implementation import mappings
 
 if not __debug__:
@@ -13,12 +13,7 @@ if not __debug__:
 
 root = Path(__file__).resolve().parents[2]
 data = json.loads((root / "PROGRESS/capabilities.json").read_text(encoding="utf-8"))
-definitions = parse_definitions(
-    (path.relative_to(root).as_posix(), path.read_text(encoding="utf-8"))
-    for path in (root / "docs/architecture").rglob("*.md")
-    if path.relative_to(root).as_posix() not in INDEXES
-)
-assert all(len(items) == 1 for items in definitions.values())
+definitions = inventory(root)
 groups = {g["id"]: g for g in data["groups"]}
 assert len(groups) == len(data["groups"])
 rows = data["capabilities"]

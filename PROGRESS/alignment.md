@@ -26,8 +26,8 @@ followed in `5b79644`. The linked owners now cover these cases.
 ## Evidence limits
 
 - [Documentation tests](README.md#reproduce-the-inventory-and-matrix)
-  exercise the registry and generated view. The [reporting checks](coverage.md#report-scope-by-revision)
-  cover contract comparisons and disclosure limits. Neither tests a game.
+  exercise the registry, owner definitions, implementation references and
+  generated views. Game behavior needs separate [evidence](evidence.md).
 - The [transform study](../docs/research/engine-protocol/transforms/proxy/README.md)
   includes a C++ proxy and recorded Linux samples. Recomputing summaries
   cannot qualify an Ichor protocol. [The protocol and locomotion studies](decisions.md#pending-decisions)

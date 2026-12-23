@@ -1,4 +1,4 @@
-"""Canonical architecture contract extraction shared by the matrix and PR reports."""
+"""Canonical architecture contract extraction for the matrix and queue."""
 import collections
 import re
 
@@ -7,6 +7,35 @@ INDEXES = {"docs/architecture/contract-audit.md", "docs/architecture/audit-verdi
            "docs/architecture/decision-queue.md", "docs/architecture/tooling/agent-contract-map.md",
            "docs/architecture/tooling/canvas-contract-map.md", "docs/architecture/end-to-end-audit.md"}
 PATTERN = re.compile(r"(?:\|\s*|-\s+)`?((?:E2E|[A-Z]+)(?:-[A-Z]+)*-\d+)\b")
+
+
+def inventory(root):
+    """Read each canonical Markdown source once, without following symlinks."""
+    root = root.resolve()
+    directory = root / "docs/architecture"
+    if directory.resolve() != directory:
+        raise ValueError("architecture directory must not be a symlink")
+
+    def documents():
+        for path in directory.rglob("*.md"):
+            relative = path.relative_to(root).as_posix()
+            if relative in INDEXES:
+                continue
+            if path.resolve(strict=True) != path or not path.is_file():
+                raise ValueError("architecture source must be a regular file, not a symlink")
+            with path.open("rb") as source:
+                contents = source.read(1048577)
+            if len(contents) > 1048576:
+                raise ValueError("architecture source exceeds 1 MiB")
+            yield relative, contents.decode("utf-8")
+
+    definitions = parse_definitions(documents())
+    if not definitions:
+        raise ValueError("no canonical definitions found")
+    for key, entries in definitions.items():
+        if len(entries) != 1:
+            raise ValueError(f"duplicate canonical contract: {key}")
+    return definitions
 
 
 def parse_definitions(documents):

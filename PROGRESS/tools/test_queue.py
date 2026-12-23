@@ -96,14 +96,21 @@ class QueueTests(unittest.TestCase):
 
     def test_creator_routes_follow_the_source_checklist_by_stage(self):
         plan = (self.progress / "creator-workflows.md").read_text(encoding="utf-8")
-        for section in plan.split("\n## ")[1:]:
-            title, body = section.split("\n", 1)
+        sections = [section.split("\n", 1) for section in plan.split("\n## ")[1:]]
+        self.assertEqual([title for title, _ in sections],
+                         ["Point & Tell", "Playable previews", "Music authoring", "Evidence gates"])
+        for title, body in sections:
             steps = self.handoffs("Authoring devices" if title == "Evidence gates" else title)
-            checks = re.findall(r"^- \[ \] \*\*(M[^*]+)\*\*(.*?)(?=^- \[ \]|\Z)", body, re.M | re.S)
-            self.assertEqual(list(steps), [stage for stage, _ in checks])
+            # Milestone bullets include their indented lines. Manual checkboxes are separate.
+            checks = re.findall(r"^- \*\*(M\d+(?:–M\d+)?)\.\*\*(.*(?:\n  .*)*)", body, re.M)
+            self.assertEqual(list(steps), [stage for stage, _ in checks], title)
+            ids = r"\b(?:[A-Z][A-Z0-9]*-)+\d+(?:[–/]\d+)*\b"
             for stage, check in checks:
-                ids = r"\b(?:[A-Z][A-Z0-9]*-)+\d+(?:[–/]\d+)*\b"
                 self.assertEqual(re.findall(ids, steps[stage]), re.findall(ids, check), (title, stage))
+            if title != "Evidence gates":
+                manual = body.split("### Deferred manual acceptance")[1]
+                self.assertRegex(manual, r"(?m)^- \[[ xX]\] ", title)
+                self.assertLessEqual(set(re.findall(ids, manual)), set(re.findall(ids, " ".join(steps.values()))), title)
 
     def test_m7_repeats_packaged_control_checks_from_m3(self):
         controls = (self.architecture / "tooling/agent-contract-map.md").read_text(encoding="utf-8")

@@ -64,18 +64,14 @@ do not infer support from candidate research. No Q-level or milestone is
 qualified. The next defensible evidence is a pinned B-01 run and reviewed
 profile/fixture manifest, not a subjective progress percentage.
 
-Reproduce the audit inventory using `python PROGRESS/tools/render.py --check`.
-This checks documentation routing and consistency only, not engine behavior.
+Reproduce the audit inventory using `python3 PROGRESS/tools/render.py --check`.
+The [progress checks](README.md#reproduce-the-inventory-and-matrix) validate
+documentation routing and consistency. Engine behavior needs separate tests.
 
-## Report scope by revision
+## Historical reporting scope
 
-This checkout follows the [native PR Artifacts policy](projections-native.md#what-leaves-the-runner)
-from [`main` at 4c20df7](https://github.com/ricky-yosh/Ichor/commit/4c20df77c97a1765562fbc8f4e762fb2c7fbf36f).
-The six [sound checks](sound-design.md) count in the ordinary comparison.
-If either snapshot includes any of them, the [pending disclosure scope](tools/projection_scope.py)
-blocks the entire interactive report. Use the [current offline checks](projections-native-checks.md#local-only).
-
-At `58969e7`, the legacy Pages and ZIP workflow failed
-`test_projection_matches_registry_and_preview_allowlist` and
-`test_owner_allowlist_covers_registry` because its lists excluded the
-`SOUND` family and owner. Replacing that workflow did not approve disclosure.
+At `58969e7`, two report checks failed because the publication lists
+excluded the [sound family](sound-design.md) and its owner. The
+[policy at 4c20df7](https://github.com/ricky-yosh/Ichor/commit/4c20df77c97a1765562fbc8f4e762fb2c7fbf36f)
+kept all six checks in the inventory while withholding interactive reports
+that included them. Retiring the reports grants no disclosure approval.
