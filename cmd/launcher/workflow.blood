@@ -5,6 +5,7 @@ priv struct Problem {
     details: Option<std.json.Value> = .None
     message: str
     status: u8 = 5
+    unconfirmed: bool = false
 }
 
 priv fn say(line: str) needs { std.sys.Stdio } fails { Problem } {
@@ -69,7 +70,8 @@ priv fn invoke<P: std.Json, T: std.Json>(endpoint: str, method: str, params: P) 
         jsonrpc: "2.0", id: std.json.Value.from_u64(1), method: method.clone(),
         params: ichor.rpc.success(params).data,
     }
-    let uncertain = Problem { message: "Could not confirm $method. Check the service and the operation's outcome before retrying." }
+    let uncertain = Problem { unconfirmed: true,
+        message: "Could not confirm $method. Check the service and the operation's outcome before retrying." }
     let wire = std.json.encode(request)
     if wire.len() > 1_048_576 {
         fail Problem { status: 2, code: "cli.invalid_params", message: "The encoded $method request exceeds 1 MiB. Reduce the input size." }
@@ -104,6 +106,15 @@ priv struct Adopt {
 }
 
 @derive(std.Json)
+priv struct Code {
+    project_id: str
+    project_revision: u64
+    source_digest: str
+    candidate: Option<ichor.gamecode.Build>
+    active: Option<ichor.gamecode.Build>
+}
+
+@derive(std.Json)
 priv struct Compile {
     project_id: str
     expected_revision: u64
@@ -112,6 +123,42 @@ priv struct Compile {
     @std.Json(omit_empty: true) source_digest: str = ""
     @std.Json(omit_empty: true) profile: str = ""
     @std.Json(omit_empty: true) build_digest: str = ""
+}
+
+// Never repeat a write on a lost reply. A receipt proves the original
+// outcome, while code.status below establishes what is current.
+priv fn build_operation(endpoint: str, method: str, request: Compile) -> ichor.gamecode.Build
+    needs { std.os.Libc } fails { Problem } {
+    let first = try invoke<Compile, ichor.gamecode.Build>(endpoint, method, request)
+    match first {
+        .Ok(build) => { return build },
+        .Err(issue) => { if !issue.unconfirmed && issue.code != "outcome.unknown" { fail issue } },
+    }
+    let receipt = "${method}.receipt"
+    let recovered = try invoke<Compile, ichor.gamecode.Build>(endpoint, receipt, request)
+    match recovered {
+        .Ok(build) => build,
+        .Err(issue) => {
+            if issue.code == "build.failed" { fail issue }
+            let message = "Could not confirm $method operation ${request.idempotency_key}. Stopped without retrying. "
+            message.push("Check code.status and query $receipt with the original parameters.\n${std.json.encode(request)}")
+            fail Problem { unconfirmed: true, code: "outcome.unknown", message }
+        },
+    }
+}
+
+priv fn check_candidate(endpoint: str, request: Compile, build: ichor.gamecode.Build)
+    needs { std.os.Libc } fails { Problem } {
+    let pin = ichor.content.Pin { project_id: build.project_id.clone() }
+    let status = invoke<ichor.content.Pin, Code>(endpoint, "code.status", pin)?
+    let now = invoke<ichor.content.Pin, Source>(endpoint, "source.inspect", pin)?
+    if status.project_id != build.project_id || status.project_revision != request.expected_revision ||
+        status.source_digest != build.source_digest || status.candidate != .Some(build.clone()) ||
+        now.project_revision != request.expected_revision || now.source_digest != build.source_digest ||
+        now.disk_digest != build.source_digest {
+        fail Problem { status: 3, code: "build.stale",
+            message: "Source or candidate changed while compiling. Review source.inspect and code.status before activating." }
+    }
 }
 
 priv fn build(endpoint: str, project: str, generation: str, release: bool) -> ichor.gamecode.Build
@@ -123,22 +170,34 @@ priv fn build(endpoint: str, project: str, generation: str, release: bool) -> ic
     })?
     if source.source_digest != disk.disk_digest { fail Problem { message: "Source adoption returned a different digest." } }
     let profile = if release { "release" } else { "development" }
-    say("Building $profile from source revision ${source.project_revision}…")?
-    let candidate = invoke<Compile, ichor.gamecode.Build>(endpoint, "code.build", .{
+    let operation = key()?
+    say("Building $profile from source revision ${source.project_revision}… (operation $operation)")?
+    let active = compile_and_activate(endpoint, .{
         project_id: project.clone(), expected_revision: source.project_revision, content_generation: generation.clone(),
-        idempotency_key: key()?, source_digest: source.source_digest.clone(), profile: profile.clone(),
+        idempotency_key: operation, source_digest: source.source_digest.clone(), profile: profile.clone(),
     })?
-    if candidate.project_id != project || candidate.content_generation != generation ||
-        candidate.source_digest != source.source_digest || candidate.profile != profile ||
+    say("Active $profile build ${active.build_digest}")?
+    active
+}
+
+priv fn compile_and_activate(endpoint: str, request: Compile) -> ichor.gamecode.Build
+    needs { std.os.Libc, std.sys.Random } fails { Problem } {
+    let candidate = build_operation(endpoint, "code.build", request)?
+    if candidate.project_id != request.project_id || candidate.content_generation != request.content_generation ||
+        candidate.source_digest != request.source_digest || candidate.profile != request.profile ||
         !ichor.gamecode.digest_ok(candidate.build_digest) {
         fail Problem { message: "Build metadata differs from the selected project, source or settings." }
     }
-    let active = invoke<Compile, ichor.gamecode.Build>(endpoint, "code.restart", .{
-        project_id: project.clone(), expected_revision: source.project_revision, content_generation: generation.clone(),
+    check_candidate(endpoint, request, candidate)?
+    let active = build_operation(endpoint, "code.restart", .{
+        project_id: request.project_id.clone(), expected_revision: request.expected_revision,
+        content_generation: request.content_generation.clone(),
         idempotency_key: key()?, build_digest: candidate.build_digest.clone(),
     })?
-    if active != candidate { fail Problem { message: "Could not confirm activation of the compiled build." } }
-    say("Active $profile build ${active.build_digest}")?
+    let status = invoke<ichor.content.Pin, Code>(endpoint, "code.status", .{ project_id: request.project_id.clone() })?
+    if active != candidate || status.project_id != request.project_id || status.active != .Some(candidate.clone()) {
+        fail Problem { message: "Could not confirm activation of the compiled build. Check code.status." }
+    }
     active
 }
 

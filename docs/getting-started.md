@@ -135,6 +135,14 @@ or `job.execute`. Ordinary requests retain their 30-second deadline. On
 `blood.timeout` or a compile error the last active build remains available.
 Review the diagnostics before retrying.
 
+If a compile or activation reply is lost, the launcher checks the exact
+request once without resubmitting it. An unconfirmed operation stops the
+workflow and prints its key and parameters. Use the same trusted grant and
+those parameters with `code.build.receipt` or `code.restart.receipt`.
+An old receipt describes that request only. Check `code.status` and
+`source.inspect` for the current candidate, active build and source.
+Restarting requires the matching revision, content generation and build.
+
 ## Save and verify a run
 
 For a scene game, add `--record NAME` to keep an action log in the

@@ -18,7 +18,7 @@ CREATE = {**PROJECT, "idempotency_key": "create"}
 SCENE = {**PROJECT, "scene_id": "scene-main", "target": "project"}
 FRAME = {"tick": 9, "x": 3, "y": 5, "action": -2}
 METHODS = {"project.create", "source.inspect", "source.reconcile", "code.status",
-           "code.build", "code.restart", "code.run", "code.play"}
+           "code.build", "code.build.receipt", "code.restart", "code.restart.receipt", "code.run", "code.play"}
 
 
 def sha256(path):
@@ -254,11 +254,22 @@ class GameCode(unittest.TestCase):
         self.cli("code.build", a, writer="a", error="permission.denied")
         self.cli("code.build", {**a, "source": original}, error="validation.failed")
         self.cli("code.build", {**a, "source_digest": unadopted["disk_digest"]}, error="build.stale")
+        self.cli("code.build.receipt", a, writer="a", error="permission.denied")
+        self.cli("code.build.receipt", a, error="outcome.unknown")
+        self.assertIsNone(self.cli("code.status", PROJECT)["candidate"])
+        self.rpc("code.build", a, drop=True)
+        receipt = self.cli("code.build.receipt", a)
+        self.cli("code.build.receipt", {**a, "profile": "release"}, error="idempotency.conflict")
+        self.cli("code.build.receipt", {**a, "source_digest": unadopted["disk_digest"]}, error="idempotency.conflict")
+        self.cli("code.build.receipt", {**a, "expected_revision": 2}, error="idempotency.conflict")
         first = self.compile(a)
+        self.assertEqual(receipt, first)
         self.assertIsNone(self.cli("code.status", PROJECT)["active"])
         self.cli("code.run", {**PROJECT, "build_digest": first["build_digest"], "frame": FRAME}, error="build.stale")
         start = self.restart_args(a, first)
+        self.cli("code.restart.receipt", start, error="outcome.unknown")
         self.rpc("code.restart", start, drop=True)
+        self.assertEqual(self.cli("code.restart.receipt", start), first)
         self.assertEqual(self.cli("code.restart", start), first)
         self.active(first, 1)
         batch = {**PROJECT, "build_digest": first["build_digest"], "frame": FRAME, "actions": [1, -3, 0, 1]}
@@ -316,7 +327,9 @@ class GameCode(unittest.TestCase):
         self.assertNotEqual(candidate["catalog_digest"], first["catalog_digest"])
         self.active(first, 1)
         self.publish_content()
-        self.cli("code.restart", self.restart_args(stale, candidate), error="build.stale")
+        rejected = self.restart_args(stale, candidate)
+        self.cli("code.restart", rejected, error="build.stale")
+        self.cli("code.restart.receipt", rejected, error="outcome.unknown")
         self.active(first, 1)
         b = self.build_args(repaired, "b", "release")
         self.assertNotEqual(b["content_generation"], a["content_generation"])
@@ -324,6 +337,10 @@ class GameCode(unittest.TestCase):
         self.assertEqual(self.cli("code.restart", self.restart_args(b, second)), second)
         self.assertEqual(second["descriptor"]["version"], 2)
         self.assertEqual(self.cli("code.build", failing, error="build.failed"), failure)
+        self.assertEqual(self.cli("code.build.receipt", failing, error="build.failed"), failure)
+        self.assertEqual(self.cli("code.build.receipt", a), first)
+        self.assertEqual(self.cli("code.restart.receipt", start), first)
+        self.assertIsNone(self.cli("code.status", PROJECT)["candidate"])
         self.assertEqual(self.cli("code.restart", start), first)
         self.cli("code.run", {**PROJECT, "build_digest": first["build_digest"], "frame": FRAME}, error="build.stale")
         self.cli("code.play", batch, error="build.stale")
