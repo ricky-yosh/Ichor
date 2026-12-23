@@ -15,8 +15,9 @@ export BLOOD_PKG_OFFICIAL_REPO="$work/blood/source"
 export BLOOD_PKG_CACHE="$work/blood/pkgs"
 git ls-files --error-unmatch package.lock
 git diff --exit-code HEAD -- package.lock
-python3 -B tools/qualification/test_run.py
-python3 -B tools/ci/test_ci.py
+python3 -B PROGRESS/tools/implementation.py
+python3 -B PROGRESS/tools/render.py --check
+python3 -B PROGRESS/tools/queue.py --check
 python3 tools/ci/check.py --out "$work/workspace"
 git diff --exit-code HEAD -- package.lock
 ```
@@ -27,6 +28,14 @@ It checks the host-specific SHA-256 and archive members before extraction.
 The private install leaves the developer's default compiler alone.
 
 ## Default checks
+
+The progress checks validate implementation references, generated files
+and [creator workflow](../../PROGRESS/creator-workflows.md) stage ownership.
+After fetching the lock, both modes run [Blood tooling and progress
+checks](../../integration/README.md) against the real tool entry points.
+The Python runner records commands, discoveries and native verdicts.
+Compare `driver-inventory.json` with `tooling.json` and either `smoke.json`
+or `process.json`. Only the execution files show what actually ran.
 
 Pushes and pull requests run focused native checks of scene transactions,
 wire format, player privacy, bsqlite storage integrity and development
@@ -74,8 +83,12 @@ python3 tools/ci/check.py --full --out "$work/workspace"
   with zero failures, skips, cached verdicts, refusals or omissions.
 * The runner builds release and development tools, records release hashes
   and checks for development markers with positive controls in the debug tools.
-  It runs every `tests/*/check.py` and the storage restart test. The export
-  test checks the complete delivered file set, hashes, launch and rollback.
+  [Process tests](../../integration/README.md#selection) exercise real
+  sessions, compiler jobs, independent storage observations, delivery
+  hashes, installed launch and rollback. The separate Python debugger
+  control remains until a live session passes in both drivers. Its skip
+  appears in `source-debug.log`. Success also requires the native live case.
+  Set `ICHOR_REQUIRE_SOURCE_DEBUG=1` to make host unavailability fatal.
 * The [scene pilot](../../verification/) builds the real service and a
   mutated service separately. The gate checks native verdicts for the
   ordinary cases and both replay witnesses. Keep the evidence, binaries and

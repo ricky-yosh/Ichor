@@ -2,14 +2,11 @@
 
 import json
 import os
-from pathlib import Path
 import select
 import subprocess
-import sys
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "gamecode"))
-import check as game
+import game_fixture as game
 
 
 METHODS = ["debug.source." + name for name in ("status", "breakpoint", "clear", "run")]

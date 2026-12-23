@@ -1,0 +1,113 @@
+namespace ichorchecks
+
+// Speak the documented frame directly. A refusal in the regular CLI
+// cannot establish what a privileged method does on the release server.
+fn App.connect(h: App) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    let fd = std.os.unix_connect_nonblocking("${h.dir}/rpc.sock")?
+    errdefer std.os.close_quiet(move fd)
+    let peer = std.os.unix_peer(fd)?
+    let pid = if std.os.macos() { std.os.get_option(fd, 0, 2)? } else { peer.pid() ?? 0 }
+    if pid <= 0 || pid.to_u32() != h.pid || std.os.current_euid() != .Some(peer.uid()) {
+        fail std.os.Errno { code: std.os.EACCES }
+    }
+    fd
+}
+
+fn App.packet(h: App, writer: str) -> std.bytes.Bytes needs { std.os.Libc } fails { std.os.Errno } {
+    let root = std.os.DirFd.open_dir_nofollow(h.dir)?
+    defer root.close_quiet()
+    let endpoint = root.fstatat("rpc.sock", std.os.AT_SYMLINK_NOFOLLOW)?
+    let grant = root.open_at_bytes("$writer.grant", std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_NONBLOCK, 0)?
+    defer std.os.close_quiet(move grant)
+    let file = grant.fstat()?
+    if std.sys.stat_mode(endpoint) != 0o140600 || std.os.current_euid() != .Some(std.sys.stat_uid(endpoint)) ||
+        std.sys.stat_mode(file) != 0o100600 || std.os.current_euid() != .Some(std.sys.stat_uid(file)) ||
+        std.sys.stat_nlink(file) != 1 || std.sys.stat_size(file) != 72 { fail std.os.Errno { code: std.os.EACCES } }
+    let bytes = std.bytes.Bytes.zeroed(72)
+    errdefer bytes.zeroize()
+    let buf = bytes.slice_mut(0, 72)
+    if grant.read(mut buf)? != 72 || !std.bytes.starts_with(bytes, b"ICH1") ||
+        std.bytes.load_u32_be(bytes, 4) != h.pid ||
+        std.bytes.load_u64_be(bytes, 8) != std.sys.stat_ino(endpoint) ||
+        std.bytes.load_u64_be(bytes, 32) != std.sys.stat_ino(file) {
+        fail std.os.Errno { code: std.os.EACCES }
+    }
+    bytes
+}
+
+fn wire_ready(fd: std.os.Fd, events: i16, end: u64) needs { std.os.Libc } fails { std.os.Errno } {
+    loop {
+        let ms = std.os.remaining_ms(end, std.perf.now_ns())
+        if ms == 0 { fail std.os.Errno { code: std.os.ETIMEDOUT } }
+        let batch = std.os.poll_batch_fd(fd.borrow(), events)
+        let n = std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1), ms) catch {
+            std.os.Errno { code } if code == std.os.EINTR => continue
+            _ => ?
+        }
+        if n > 0 { return }
+    }
+}
+
+fn send(fd: std.os.Fd, bytes: [u8], seconds: u64 = 10) needs { std.os.Libc } fails { std.os.Errno } {
+    let end = std.perf.now_ns() + seconds * SECOND
+    let i: u64 = 0
+    while i < bytes.len {
+        wire_ready(fd, std.os.POLLOUT, end)?
+        let size = std.os.send(fd, bytes[i..bytes.len]) catch {
+            std.os.Errno { code } if code == std.os.EAGAIN => continue
+            _ => ?
+        }
+        if size == 0 { fail std.os.Errno { code: std.os.EPIPE } }
+        i += size
+    }
+}
+
+fn receive(fd: std.os.Fd, size: u64, seconds: u64 = 10) -> std.bytes.Bytes
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let end = std.perf.now_ns() + seconds * SECOND
+    let bytes = std.bytes.Bytes.zeroed(size)
+    let i: u64 = 0
+    while i < size {
+        wire_ready(fd, std.os.POLLIN, end)?
+        let rest = bytes.slice_mut(i, size)
+        let n = std.os.recv(fd, mut rest) catch {
+            std.os.Errno { code } if code == std.os.EAGAIN => continue
+            _ => ?
+        }
+        if n == 0 { fail std.os.Errno { code: std.os.EPIPE } }
+        i += n
+    }
+    bytes
+}
+
+fn frame(method: str, params: std.json.Value, id: u64 = 23) -> std.bytes.Bytes needs { std.test.Asserts } {
+    let request = std.json.object()
+    request.push("jsonrpc", str_value("2.0"))
+    request.push("id", std.json.Value.from_u64(id))
+    request.push("method", str_value(method))
+    request.push("params", params)
+    let body = request.finish().encode()
+    assert body.len() <= 1_048_576
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u32_be(body.len().to_u32())
+    bytes.push_str(body)
+    bytes
+}
+
+fn App.wire(h: App, writer: str, method: str, params: std.json.Value, drop_reply: bool = false, seconds: u64 = 10)
+    -> std.json.Value needs { std.os.Libc, std.test.Asserts } fails { std.os.Errno } {
+    let fd = h.connect()?
+    defer std.os.close_quiet(move fd)
+    let packet = h.packet(writer)?
+    defer packet.zeroize()
+    packet.push_bytes(frame(method, params, h.request_id))
+    send(fd, packet, seconds)?
+    let size = std.bytes.load_u32_be(receive(fd, 4, seconds)?, 0).to_u64()
+    if size == 0 || size > 16_777_216 { fail std.os.Errno { code: std.os.EINVAL } }
+    if drop_reply { return .Null }
+    let raw = receive(fd, size, seconds)?
+    h.private_output(raw)
+    let reply = json(raw.to_str() catch { std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL } })
+    assert text(reply, "jsonrpc") == "2.0" && number(reply, "id") == h.request_id
+    reply
+}

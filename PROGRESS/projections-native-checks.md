@@ -4,7 +4,8 @@
 
 ## Local only
 
-Use Python 3.11+, Git, Playwright and Chromium. Set `ICHOR_NATIVE_BIN` to
+Use the [Blood workspace](../integration/README.md), Python 3.11+, Git,
+Playwright and Chromium. Set `ICHOR_NATIVE_BIN` to
 the absolute path of [Projections v0.10.0 Linux amd64](https://github.com/githubnext/projections/releases/tag/v0.10.0).
 Verify the release digest against the [workflow pin](../.github/workflows/contract-projection-comment.yml)
 before use. Set `CHROMIUM` for a system browser.
@@ -12,14 +13,16 @@ before use. Set `CHROMIUM` for a system browser.
 ```sh
 sha256sum --check --strict .github/projections/native.sha256
 python3 -B PROGRESS/tools/render.py --check
-python3 -B -m unittest discover -s PROGRESS/tools
-python3 -B PROGRESS/tools/smoke_viewer.py
+export BLOOD_NO_VERDICT_CACHE=1
+for group in progress projections renderer browser; do
+    blood test integration/ --tag "$group" --engine native --timeout 600 || exit 1
+done
 ```
 
-Require zero skips. The [synthetic history](tools/test_native_viewer.py)
-diverges from main. The [browser](tools/smoke_viewer.py) checks
+Require zero skips. The [synthetic history](../integration/history_tests.blood)
+diverges from main. The [browser](../integration/browser_tests.blood) checks
 **3 → 5 → 3** cards, both revisions in Details and zero outside requests
-at 1280 and 390 px in a sandboxed frame. [Publisher tests](tools/test_native.py)
+at 1280 and 390 px in a sandboxed frame. [Publisher tests](../integration/native_tests.blood)
 use a simulated API for approval, stale attempts, delivery and recovery.
 These checks cannot establish live GitHub behavior.
 

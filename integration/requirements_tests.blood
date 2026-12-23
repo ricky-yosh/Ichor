@@ -1,0 +1,93 @@
+namespace ichorchecks
+
+// Change just the manifest, recomputing its trusted digest each time. File
+// hashing alone must not authorize a new lineage, format, target or capability.
+fn Delivery.requirements(d: Delivery, digest: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let package = "${d.base}/compatible"
+    let published = manifest_path(d.packages, digest)
+    copy_package(published, package)?
+    let path = "$package/manifest.json"
+    let manifest = json(std.sys.Fs.read_text(path)?)
+    let uname = std.sys.command("/usr/bin/uname")
+    uname.args = ["-sm"]
+    std.sys.timeout(mut uname, 10 * SECOND)
+    let host = execute(uname)?.stdout.to_str()?.trim()
+    assert host == "Darwin arm64" || host == "Linux x86_64"
+    let mac = host == "Darwin arm64"
+    let target = if mac { "macos-arm64-dev" } else { "linux-x86_64-dev" }
+    let format = if mac { "ichor.mac.local.1" } else { "ichor.linux.local.1" }
+    assert text(manifest, "build.target") == target && text(manifest, "format") == format
+    assert text(json(std.sys.Fs.read_text("$package/content.json")?), "target") == target
+    let products = items(field(manifest, "products"))
+    assert !products.is_empty()
+    for product in products { assert text(product, "recipe.environment.target") == target }
+
+    // An unmarked release can reopen its own slot, even after a refused
+    // update. A matching project name is not evidence for cross-release use.
+    assert lower_hex(text(manifest, "project_lineage"), 64)
+    let legacy = without_field(manifest, "project_lineage")
+    let anonymous = write_manifest(path, legacy)?
+    let archive = "${d.base}/legacy"
+    let reopen: Vec<str> = ["install", archive.clone(), package.clone(), anonymous]
+    let existing = d.run(reopen)?
+    assert field(existing, "save").get_view("project_lineage").is_none()
+    assert equivalent(d.run(reopen)?, existing)
+    let _ = d.run(["install", archive.clone(), published, digest.clone()], "save.incompatible")?
+    let changed = write_manifest(path, without_field(legacy, "requirements"))?
+    let _ = d.run(["install", archive.clone(), package.clone(), changed], "save.incompatible")?
+    assert equivalent(d.run(["status", archive])?, existing)
+
+    let spec = field(manifest, "requirements")
+    assert number(spec, "schema") == 1 && equivalent(field(spec, "optional"), json("[]"))
+    let required = items(field(spec, "required"))
+    for capability in [target.clone(), "frame.write", "play.batch", "render.offscreen", "content.scene", "content.texture"] {
+        assert required.contains(str_value(capability))
+    }
+    let implicit = without_field(manifest, "requirements")
+    let old = write_manifest(path, implicit)?
+    let root = "${d.base}/compatibility"
+    let status: Vec<str> = ["status", root.clone()]
+    let prior = d.run(["install", root.clone(), package.clone(), old.clone()])?
+    let original_path = text(prior, "path")
+    assert original_path == "$root/releases/$old" && sha(std.sys.Fs.read("$original_path/manifest.json")?) == old
+    assert equivalent(field(prior, "negotiation.selected"), field(spec, "required"))
+    let foreign = if mac { "linux-x86_64-dev" } else { "macos-arm64-dev" }
+    let other_format = if mac { "ichor.linux.local.1" } else { "ichor.mac.local.1" }
+    let bad_format = write_manifest(path, manifest_field(implicit, "format", str_value(other_format)))?
+    let _ = d.run(["verify", package.clone(), bad_format], "export.build")?
+    let build = manifest_field(field(implicit, "build"), "target", str_value(foreign))
+    let wrong = write_manifest(path, manifest_field(implicit, "build", build))?
+    let _ = d.run(["install", root.clone(), package.clone(), wrong.clone()], "export.build")?
+    assert equivalent(d.run(status)?, prior)
+
+    // A copied installation must reject the foreign executable before play.
+    copy_package(package, "$root/releases/$wrong")?
+    let pointer = "$root/installed.json"
+    let original = std.sys.Fs.read_text(pointer)?
+    assert original.contains(old)
+    overwrite(pointer, original.replace(old, wrong))?
+    let _ = d.run(["play", root.clone(), wrong.clone(), "--actions", "[1]"], "export.build")?
+    assert std.sys.Fs.read_text(pointer)? == original.replace(old, wrong)
+    overwrite(pointer, original)?
+    assert equivalent(d.run(status)?, prior)
+
+    required.push(str_value("render.unavailable"))
+    let extended = manifest_field(spec, "required", array(required))
+    let strict = write_manifest(path, manifest_field(manifest, "requirements", extended))?
+    let error = d.run(["install", root.clone(), package.clone(), strict.clone()], "install.capability")?
+    assert text(error, "input") == "render.unavailable" && equivalent(d.run(status)?, prior)
+    copy_package(package, "$root/releases/$strict")?
+    overwrite(pointer, original.replace(old, strict))?
+    let failure = d.run(["play", root, strict, "--actions", "[1]"], "install.capability")?
+    assert text(failure, "input") == "render.unavailable"
+    let current = d.run(status)?
+    assert equivalent(field(current, "negotiation.missing"), json(r#"["render.unavailable"]"#))
+    assert text(current, "save_hash") == text(prior, "save_hash")
+    let reduced: Vec<std.json.Value> = []
+    for item in required { if item != str_value("content.texture") { reduced.push(item.clone()) } }
+    let incomplete = manifest_field(spec, "required", array(reduced))
+    let stale = write_manifest(path, manifest_field(manifest, "requirements", incomplete))?
+    let _ = d.run(["verify", package, stale], "export.closure")?
+}

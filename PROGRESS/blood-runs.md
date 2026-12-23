@@ -6,14 +6,17 @@ declared mechanism. No platform, milestone or engine contract is promoted here.
 
 ## Reproduce
 
-Follow [Blood setup](../docs/research/blood-setup.md) and retain the
-v0.0.19 source checkout. Use Python 3, Git, Clang and the host linker.
+Follow [Blood setup](../docs/research/blood-setup.md). Return from
+`$work/hello` to the [Ichor workspace root](../docs/getting-started.md#build)
+in the same shell. Keep `$work` and its v0.0.19 source checkout.
+Use Python 3, Git, Clang and the host linker.
 On Linux include LLD and binutils on PATH. On macOS select Xcode or its
 command-line tools. Run as a regular user so file permissions apply.
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-python3 tools/qualification/test_run.py
+blood pkg fetch
+BLOOD_NO_VERDICT_CACHE=1 blood test integration/qualification_tests.blood --engine native
 python3 tools/qualification/run.py --out "$work/evidence" --blood-src "$work/blood"
 ```
 

@@ -156,10 +156,79 @@ def package_comparison(first, second):
     return "pass" if first == second else "fail"
 
 
+def staged_builds(log):
+    builds = [item for item in log if item.get("method") == "code.build" and item["result"]]
+    keys = [entry["params"]["idempotency_key"] for entry in builds]
+    # The independent installed-scene journey also builds two releases.
+    # They must never be counted as the reproducibility comparison.
+    if keys[:2] == ["build-vault-build", "build-vault-upgrade"]:
+        keys, builds = keys[2:], builds[2:]
+    if keys != ["build-a", "build-repeat", "build-b"]:
+        raise ValueError("three fresh compiler invocations required")
+    return builds
+
+
+def installed_ticks(log, a, b):
+    ticks = [r for r in log if r["event"] == "tick"]
+    if [r["package"] for r in ticks] != [a] * 3 + [b] * 3 + [a] * 3:
+        raise ValueError("missing installed fixed-tick run")
+    for index, tick in enumerate(ticks):
+        stride = 2 if tick["package"] == b else 1
+        step = index % 3
+        action = (1, -1, 3)[step]
+        before = {"tick": step, "x": (0, stride, 0)[step], "y": 0, "action": action}
+        after = {"tick": step + 1, "x": (stride, 0, 0)[step], "y": int(step == 2), "action": action}
+        if (tick["before"] != before or tick["after"] != after
+                or any(type(v) is not int for side in ("before", "after") for v in tick[side].values())):
+            raise AssertionError("installed fixed-tick result diverged")
+
+
+def installation_history(log, a, b):
+    """Tie the update, rollback and reinstall receipts to the same player directory."""
+    rows = [row for row in log if row["event"] == "installer"]
+    if not rows or a == b:
+        return False
+    last = rows[-1]
+    home = last["args"][1]
+    if (not home or last["args"] != ["uninstall", home, b] or "error" in last
+            or last["result"] != {"installed": False, "saves": "retained"}
+            or last["result"]["installed"] is not False):
+        return False
+    observed, steps = [], []
+    for row in rows[:-1]:
+        verb, target, *args = row["args"]
+        if target != home or verb not in ("install", "use", "rollback", "uninstall"):
+            continue
+        receipt = row["result"]
+        error = row.get("error")
+        if not isinstance(receipt, dict) or error != receipt.get("code"):
+            return False
+        requested = args[1] if verb == "install" else args[0]
+        observed.append((verb, len(row["args"]), requested, error, receipt.get("package_hash")))
+        steps.append(row)
+    if observed != [
+        ("install", 4, a, None, a),
+        ("install", 4, b, "export.hash", None),
+        ("install", 4, b, "save.migration", None),
+        ("install", 5, b, "save.reference", None),
+        ("install", 5, b, None, b),
+        ("use", 5, b, None, b),
+        ("use", 5, b, "install.stale", None),
+        ("rollback", 3, b, None, a),
+        ("install", 4, b, None, b),
+    ]:
+        return False
+    _, _, unmapped, invalid, mapped, spent, retry, _, reopened = steps
+    return (unmapped["args"] == reopened["args"] == mapped["args"][:-1]
+            and invalid["args"] == mapped["args"] and bool(mapped["args"][-1])
+            and spent["args"] == retry["args"]
+            and spent["args"][3] == mapped["result"]["save_hash"] != spent["result"]["save_hash"]
+            and reopened["result"] == spent["result"])
+
+
 def delivery(out, env, results, metrics):
     folder = out / "packages"
     log = [json.loads(line) for line in (folder / "delivery.jsonl").read_text().splitlines()]
-    errors = {item.get("error") for item in log if item["event"] == "installer"}
     for index, item in enumerate(log):
         event = item["event"]
         if event == "unwind":
@@ -192,9 +261,7 @@ def delivery(out, env, results, metrics):
     except AssertionError:
         results["release-closure"] = "fail"
         raise
-    builds = [item for item in log if item.get("method") == "code.build" and item["result"]]
-    if len(builds) != 3 or len({entry["params"]["idempotency_key"] for entry in builds}) != 3:
-        raise ValueError("three fresh compiler invocations required")
+    builds = staged_builds(log)
     for (case, (manifest, hashes)), build in zip(snapshots.items(), builds):
         if (build["result"] != manifest["build"] or env["compiler"] != manifest["build"]["toolchain"]
                 or "sha256:" + manifest["build"]["toolchain_digest"] != env["compiler_digest"]):
@@ -204,21 +271,13 @@ def delivery(out, env, results, metrics):
     results["same-inputs"] = "incomplete" if comparison == "incomplete" else "pass"
     results["same-manifest-and-files"] = comparison
     a, b = (metrics[key]["package_hash"] for key in ("a", "b"))
-    ticks = [r for r in log if r["event"] == "tick"]
-    if [r["package"] for r in ticks] != [a] * 3 + [b] * 3 + [a] * 3:
-        raise ValueError("missing installed fixed-tick run")
-    for index, tick in enumerate(ticks):
-        before = tick["before"]
-        delta = (2 if tick["package"] == b else 1) * before["action"]
-        if tick["after"] != {**before, "tick": index % 3 + 1, "x": before["x"] + delta}:
-            results["headless-installed-ticks"] = "fail"
-            raise AssertionError("installed fixed-tick result diverged")
+    try:
+        installed_ticks(log, a, b)
+    except AssertionError:
+        results["headless-installed-ticks"] = "fail"
+        raise
     results["headless-installed-ticks"] = "pass"
-    installed = [r for r in log if r["event"] == "installer" and r["result"]]
-    if ({"export.hash", "save.migration", "save.reference", "install.stale"}.issubset(errors)
-            and any(row["args"][0] == "rollback" and row["result"]["package_hash"] == a for row in installed)
-            and installed[-1]["result"] == {"installed": False, "saves": "retained"}
-            and not (out / "delivery.error.json").exists()):
+    if installation_history(log, a, b) and not (out / "delivery.error.json").exists():
         results["update-rollback-uninstall"] = "pass"
     for key in ("a", "b"):
         binary = (folder / key / "game").read_bytes()

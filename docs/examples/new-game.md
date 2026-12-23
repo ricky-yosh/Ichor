@@ -42,8 +42,11 @@ object, create two children under Root and play one of them with
 inspector. Move the other child to a different position.
 
 Each object with a Transform supplies its ID, name, nearest transformed
-parent, local XYZ position, rotation in degrees and positive scale. Keep Z
-at zero in 2D. In 3D, zero yaw faces +Z. A texture, material, mesh or scene
+parent, local XYZ position, rotation in degrees and positive scale. Each
+local component must be finite. Position magnitude per axis is at most
+`1e9`, rotation magnitude at most 360,000 degrees and scale ranges from
+0.0001 to 10,000 inclusive. These limits also apply without an Actor.
+Keep Z at zero in 2D. In 3D, zero yaw faces +Z. A texture, material, mesh or scene
 asset supplies the object's appearance. An object without a visual asset
 or shape uses a ball for the player and a box for other visible actors.
 

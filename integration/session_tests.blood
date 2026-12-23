@@ -1,0 +1,195 @@
+namespace ichorchecks
+
+// A real disposable project and its current session. The test owns each
+// process handle separately so a restart cannot silently reuse a child.
+struct App {
+    root: str,
+    project: str,
+    dir: str = "",
+    pid: u32 = 0,
+    timeout: u64 = 30,
+    server_seconds: u64 = 600,
+    cwd: str = "",
+    launch_root: str = "",
+    request_id: u64 = 23,
+    env: Option<Vec<str>> = .None,
+    secrets: Vec<Vec<u8>> = [],
+    private_marker: str = "",
+}
+
+fn App.new(root: str) -> App {
+    App { root: root.clone(), project: "$root/project.db" }
+}
+
+fn App.configure(h: App, mut cmd: std.sys.Command) {
+    if !h.cwd.is_empty() {
+        if !cmd.program.starts_with("/") { cmd.program = std.path.join(h.launch_root, cmd.program) }
+        std.sys.in_dir(mut cmd, h.cwd)
+    }
+    cmd.env = h.env.clone()
+}
+
+fn env_with(overrides: Vec<str>) -> Vec<str> needs { std.sys.Env } {
+    let result = overrides.clone()
+    for (key, value) in std.sys.Env.vars() {
+        let replaced = false
+        for entry in overrides { if entry.starts_with("$key=") { replaced = true; break } }
+        if !replaced { result.push("$key=$value") }
+    }
+    result
+}
+
+fn has_bytes(buf: [u8], needle: [u8]) -> bool {
+    std.bytes.find(buf, 0, buf.len, needle) < buf.len
+}
+
+fn App.private_output(h: App, bytes: [u8]) needs { std.test.Asserts } {
+    for secret in h.secrets {
+        if has_bytes(bytes, secret) || has_bytes(bytes, std.text.to_hex(secret)) {
+            std.test.fail_msg("Grant leaked into process output or project data")
+        }
+    }
+}
+
+fn App.check_grants(mut h: App, dev: bool)
+    needs { std.sys.Fs, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, std.os.Errno } {
+    assert std.sys.stat_mode(std.os.lstat_bytes(h.dir)?) == 0o40700
+    assert std.sys.stat_mode(std.os.lstat_bytes("${h.dir}/rpc.sock")?) == 0o140600
+    let writers: Vec<str> = ["a", "b", "viewer", "owner", "agent"]
+    if dev { writers.push("debug") }
+    let count: u64 = 0
+    for entry in std.sys.Fs.list(h.dir)? {
+        if entry.name.ends_with(".grant") { count += 1 }
+    }
+    assert count == writers.len()
+    for writer in writers {
+        let file = "${h.dir}/$writer.grant"
+        assert std.sys.stat_mode(std.os.lstat_bytes(file)?) == 0o100600
+        let bytes = std.sys.Fs.read(file)?
+        assert bytes.len() == 72 && std.bytes.starts_with(bytes, b"ICH1")
+        assert std.bytes.load_u32_be(bytes, 4) == h.pid
+        let secret = std.bytes.Bytes.new()
+        secret.push_bytes(bytes[40..72])
+        let raw = secret.into_vec()
+        assert !h.secrets.contains(raw)
+        h.secrets.push(move raw)
+    }
+}
+
+fn start_server(cmd: std.sys.Command, seconds: u64 = 30) -> std.sys.IoChild
+    needs { std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.own_group = false
+    let child = std.sys.spawn_io(cmd, options)?
+    errdefer std.sys.IoChild.abort(move child)
+    let ready = std.bytes.Bytes.new()
+    let deadline = std.perf.now_ns() + seconds * SECOND
+    while ready.len() < 6 {
+        let remaining = deadline.saturating_sub(std.perf.now_ns())
+        if remaining == 0 || child.read_stdout_within(mut ready, remaining)? == 0 {
+            std.test.fail_msg("Server exited before ready")
+            break
+        }
+    }
+    assert std.bytes.eq(ready, b"ready\n")
+    child
+}
+
+fn App.start(mut h: App, name: str = "run", extra: Vec<str> = [], dev: bool = false, seconds: u64 = 30)
+    -> std.sys.IoChild needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno } {
+    h.dir = "${h.root}/$name"
+    if !h.cwd.is_empty() { h.launch_root = std.sys.Fs.resolve(".")? }
+    let args: Vec<str> = ["--session", h.dir.clone(), "--project", h.project.clone()]
+    if dev { args.push("--disposable") }
+    for arg in extra { args.push(arg.clone()) }
+    let cmd = command(if dev { "ichord-dev" } else { "ichord" }, args, h.server_seconds)
+    h.configure(mut cmd)
+    let child = start_server(cmd, seconds)?
+    errdefer std.sys.IoChild.abort(move child)
+    h.pid = child.pid()
+    h.check_grants(dev)?
+    child
+}
+
+fn App.grant(h: App, writer: str) -> str { "${h.dir}/$writer.grant" }
+
+fn App.request(h: App, writer: str, method: str, params: std.json.Value, debug: bool = false,
+    seconds: u64 = 30) -> std.sys.Command needs { std.sys.Env } {
+    let name = if debug { "ichor-debug" } else { "ichor" }
+    let cmd = command(name, ["--endpoint", h.grant(writer), "--json", method.clone(), params.encode()], seconds)
+    h.configure(mut cmd)
+    cmd
+}
+
+fn checked_bytes(cmd: std.sys.Command) -> std.sys.BytesOutput
+    needs { std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let out = std.sys.run_bytes(cmd, 16_777_216)?
+    assert !out.timed_out && !out.truncated && out.status is .Code { .. }
+    out
+}
+
+fn App.document(h: App, out: std.sys.BytesOutput, method: str, status: u8 = 0, error: str = "") -> std.json.Value
+    needs { std.test.Asserts } {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(out.stdout)
+    bytes.push_bytes(out.stderr)
+    h.private_output(bytes)
+    let ok = if status == 0 && !error.is_empty() {
+        out.status is .Code { code } && code != 0
+    } else { out.status is .Code { code } && code == status }
+    if !ok { std.test.fail_msg("Unexpected CLI status for $method: ${out.status}") }
+    let .Some(doc) = (try std.json.Value.parse_bytes(out.stdout)).ok() else {
+        std.test.fail_msg("Invalid CLI response for $method")
+        return .Null
+    }
+    assert text(doc, "operation") == method && text(doc, "jsonrpc") == "2.0" && number(doc, "id") == 1
+    if !error.is_empty() {
+        assert doc.get_view("result").is_none() && text(doc, "error.data.code") == error
+    }
+    doc
+}
+
+fn App.call(h: App, method: str, params: std.json.Value, writer: str = "owner", error: str = "",
+    status: u8 = 0, debug: bool = false, seconds: u64 = 0) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let out = checked_bytes(h.request(writer, method, params, debug, if seconds == 0 { h.timeout } else { seconds }))?
+    let doc = h.document(out, method, status, error)
+    field(doc, if error.is_empty() { "result" } else { "error.data" })
+}
+
+fn App.reap(h: App, mut child: std.sys.IoChild, killed: bool)
+    needs { std.test.Asserts } fails { std.sys.IoError } {
+    let exit = child.wait_within(10 * SECOND)?
+    if killed { assert exit is .Some(.Signal { number: 9 }) }
+    else { assert exit is .Some(.Code { code: 0 }) }
+    let raw = std.bytes.Bytes.new()
+    while child.read_stdout_within(mut raw, SECOND)? > 0 { assert raw.len() <= 16_777_216 }
+    while child.read_stderr_within(mut raw, SECOND)? > 0 { assert raw.len() <= 16_777_216 }
+    h.private_output(raw)
+    if !h.private_marker.is_empty() { assert !has_bytes(raw, h.private_marker) }
+}
+
+fn App.kill(h: App, mut child: std.sys.IoChild)
+    needs { std.sys.Process, std.test.Asserts } fails { std.sys.IoError, std.os.Errno } {
+    assert child.pid() == h.pid && child.try_wait()?.is_none()
+    std.sys.Process.kill(h.pid.to_u64(), 9)?
+    h.reap(mut child, true)?
+}
+
+fn App.stop(h: App, mut child: std.sys.IoChild)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    assert h.call("server.stop", json("{}"))? == .Bool { value: true }
+    h.reap(mut child, false)?
+    assert !std.sys.Fs.exists(h.dir)?
+    h.private_output(std.sys.Fs.read(h.project)?)
+}
+
+fn scope_params() -> std.json.Value needs { std.test.Asserts } {
+    json(r#"{"project_id":"p-demo","scene_id":"scene-main"}"#)
+}
+
+fn project_params() -> std.json.Value needs { std.test.Asserts } {
+    json(r#"{"project_id":"p-demo"}"#)
+}

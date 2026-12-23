@@ -1,0 +1,97 @@
+namespace ichorchecks
+
+test "jobs test_import_build_and_export" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let first = h.jobs("first")?
+        defer std.sys.IoChild.abort(move first)
+        let project = h.job("project.create", create_game())?
+        let scene = r#"{"format": "scene", "version": 2, "objects": [{"object_id": "root"}]}"#
+        let asset = imported("scene-main", "scene", "main.scene", scene, "fixture")
+        let params = put(revision(project_params(), 0), "source", asset)
+        h.cancel(job_request("asset.import", "skip-import", params))?
+        assert number(h.job("content.pin", project_params())?, "revision") == 0
+        let req = job_request("asset.import", "import", params)
+        let job = h.queue(req)?
+        h.lose_job("job.execute", job)?
+        h.kill(mut first)?
+        let loaded = h.jobs("loaded")?
+        defer std.sys.IoChild.abort(move loaded)
+        let recorded = h.job("job.get", job)?
+        let original = h.job("job.submit", req)?
+        assert equivalent(recorded, original)
+        assert equivalent(h.job("job.execute", job)?, original)
+        assert equivalent(h.job("job.cancel", keyed(job, "late-import"))?, original)
+        assert text(original, "status") == "succeeded"
+        assert field(h.download_json(original, "asset.json")?, "source.bytes") == field(asset, "bytes")
+        assert number(h.job("content.pin", project_params())?, "revision") == 1
+        let cook = put(revision(project_params(), 1), "clean", value(true))
+        h.cancel(job_request("content.prepare", "skip-prepare", cook))?
+        let prepared = h.job("job.execute", h.queue(job_request("content.prepare", "prepare", cook))?)?
+        let ticket = h.download_json(prepared, "ticket.json")?
+        let pin = h.job("content.publish", publish_params(ticket))?
+        assert text(h.job("job.submit", req)?, "freshness") == "stale"
+        let scene_view = h.job("session.snapshot", scope_params())?
+        let scope = merge(project_params(), pick(pin, ["content_generation"]))
+        let head = merge(scope, pick(scene_view, ["revision"]))
+        let code = revision(scope, number(project, "project_revision"))
+        let args = put(merge(code, pick(project, ["source_digest"])), "profile", str_value("release"))
+        h.cancel(job_request("code.build", "skip-build", keyed(args, "skip-build"), head))?
+        let compile_job = h.queue(job_request("code.build", "build", keyed(args, "build"), head))?
+        let completed = h.job("job.execute", compile_job)?
+        assert text(completed, "status") == "succeeded"
+        let result = h.download_json(completed, "build.json")?
+        let digest = pick(result, ["build_digest"])
+        let _ = h.job("code.restart", keyed(merge(code, digest), "restart"))?
+        let pins = merge(merge(head, digest), pick(pin, ["project_snapshot"]))
+        let package = merge(pins, json(r#"{"roots":["scene-main"],"current_only":true,"idempotency_key":"export"}"#))
+        let running = h.job("export.prepare", package)?
+        let export = pick(running, ["job_id"])
+        assert text(h.job("job.get", export)?, "status") == "running"
+        h.lose_job("export.publish", export)?
+        h.kill(mut loaded)?
+        let exported = h.jobs("exported")?
+        defer std.sys.IoChild.abort(move exported)
+        let done = h.job("job.get", export)?
+        let published = h.job("export.prepare", package)?
+        assert text(done, "status") == "succeeded" && equivalent(field(done, "artifact"), field(published, "artifact"))
+        let manifest = h.download(field(done, "artifact"), "manifest.json")?
+        assert equivalent(json(manifest.to_str()?), field(published, "manifest"))
+        let name = text(published, "package_hash")
+        assert lower_hex(name, 64)
+        assert manifest == std.sys.Fs.read("${h.root}/exports/$name/manifest.json")?
+        h.stop(mut exported)?
+    }
+}
+
+test "jobs test_external_journal_wins_over_late_cancel" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let first = h.jobs("first")?
+        defer std.sys.IoChild.abort(move first)
+        let project = h.job("project.create", create_game())?
+        let base = revision(project_params(), number(project, "project_revision"))
+        let build = merge(merge(base, pick(project, ["source_digest"])), json(r#"{"profile":"development","content_generation":"cg-1","idempotency_key":"compile"}"#))
+        let req = job_request("code.build", "compile", build)
+        let job = h.queue(req)?
+        // Leave the project job queued after committing the real compiler journal.
+        let candidate = h.job("code.build", build)?
+        h.kill(mut first)?
+        let compiled = h.jobs("compiled")?
+        defer std.sys.IoChild.abort(move compiled)
+        let done = h.job("job.cancel", keyed(job, "late"))?
+        assert text(done, "status") == "succeeded"
+        assert equivalent(h.download_json(done, "candidate.json")?, candidate)
+        assert equivalent(h.job("job.execute", job)?, done)
+        assert equivalent(h.job("job.submit", req)?, done)
+        h.kill(mut compiled)?
+        let acknowledged = h.jobs("acknowledged")?
+        defer std.sys.IoChild.abort(move acknowledged)
+        assert equivalent(h.job("job.get", job)?, done)
+        h.stop(mut acknowledged)?
+    }
+}

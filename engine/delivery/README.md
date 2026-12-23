@@ -214,6 +214,22 @@ needs a forward migration. Every collected key or route must map once. A sample
 }
 ```
 
+### Project lineage
+
+The backend records a random `project_lineage` in the project database at
+creation or first open of an older project. Back up before opening an older
+database. The format 2 upgrade is atomic and older servers refuse it.
+Owner `session.info` reports the identity. Moves and database copies keep it.
+Treat copies as the **same game**. Either copy can update compatible saves.
+For an independent fork, create a [new project](../../docs/getting-started.md#start-a-project)
+and transfer source and assets without the database. The manifest, installation and save must agree
+before an upgrade or checkpoint can reuse progress. This check supplements
+the trusted package hash and the compatibility checks below.
+
+Older installations without lineage can resume or reinstall their exact
+releases. They cannot establish a match to an unknown release. Use a separate
+installation folder for that release and keep the original to play its saves.
+
 An API 2 save keeps the validated `game` state under each scene/player
 run. Older frame-only saves omit that field. An update requires the same
 game API, state schema, dimension, fixed tick rate and physics adapter.
@@ -254,7 +270,7 @@ Run these from the repository with Blood 0.0.19 and its locked test-only
 ```sh
 blood --json test --engine native engine/delivery --timeout 300
 sh tools/build.sh
-python3 tests/export/check.py
+BLOOD_NO_VERDICT_CACHE=1 blood test integration/export_scene_tests.blood integration/export_release_tests.blood --engine native --timeout 600
 ```
 
 The publication model starts with one running job in either current-only

@@ -1,0 +1,141 @@
+namespace ichorchecks
+
+priv fn game_command(path: str, args: Vec<str>, status: u8 = 0) -> std.sys.BytesOutput
+    needs { std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let cmd = std.sys.command("$path/game")
+    cmd.args = args.clone()
+    std.sys.in_dir(mut cmd, path)
+    std.sys.timeout(mut cmd, 10 * SECOND)
+    execute(cmd, status)?
+}
+
+priv fn installed_game(d: Delivery, installed: std.json.Value, stride: u64)
+    needs { std.sys.Process, std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let path = text(installed, "path")
+    let package = text(installed, "package_hash")
+    assert path == manifest_path("${d.home}/releases", package)
+    let expected = put(json(r#"{"tick":1,"y":0,"action":1}"#), "x", value(stride))
+    assert equivalent(json(game_command(path, [])?.stdout.to_str()?), expected)
+
+    // Run the installed executable directly for every step. The third
+    // action is vertical, unaffected by the changed horizontal multiplier.
+    let frame = json(r#"{"tick":0,"x":0,"y":0,"action":1}"#)
+    let actions: Vec<i64> = [1, -1, 3]
+    for i in 0..actions.len() {
+        let action = actions[i]
+        let before = put(frame, "action", value(action))
+        frame = json(game_command(path, [before.encode()])?.stdout.to_str()?)
+        let x: u64 = if i == 0 { stride } else { 0 }
+        let y: u64 = if i == 2 { 1 } else { 0 }
+        let after = obj([("tick", value(i + 1)), ("x", value(x)), ("y", value(y)), ("action", value(action))])
+        assert equivalent(frame, after)
+        d.record("tick", obj([("package", str_value(package)), ("before", before), ("after", frame.clone())]))?
+    }
+    let rejected = game_command(path, [r#"{"method":"debug.enable"}"#], 2)?
+    assert rejected.stdout.is_empty()
+    d.record("rejected-debug", obj([("package", str_value(package)), ("exit", json("2"))]))?
+}
+
+fn key_reference() -> std.json.Value needs { std.test.Asserts } {
+    json(r#"{"id":"key","asset_id":"scene-main"}"#)
+}
+
+fn migration(target: std.json.Value) -> str needs { std.test.Asserts } {
+    let mapping = obj([("before", key_reference()), ("after", target.clone())])
+    put(json(r#"{"from_version":1,"to_version":2}"#), "mappings", array([mapping])).encode()
+}
+
+fn spent_save(before: std.json.Value, progress: u64, ref: std.json.Value) -> std.json.Value
+    needs { std.test.Asserts } {
+    let unlock = obj([("reference", ref.clone()), ("used", value(true))])
+    let saved = put(put(before, "version", json("2")), "progress", value(progress))
+    put(saved, "unlocks", array([unlock]))
+}
+
+priv fn starter(d: Delivery, a: str, b: str) -> std.json.Value
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let player = d.load(a)?
+    installed_game(d, player, 1)?
+    let checkpoint = "${d.base}/progress.json"
+    let saved = merge(field(player, "save"), json(r#"{"progress":7,
+        "unlocks":[{"reference":{"id":"key","asset_id":"scene-main"},"used":false}]}"#))
+    let flags: Vec<str> = [a.clone(), text(player, "save_hash"), checkpoint.clone()]
+    let raw = saved.encode()
+    std.sys.write_text(checkpoint, "{\"progress\":0,${raw[1..raw.len()]}")?
+    let _ = d.player("checkpoint", flags, "save.invalid")?
+    overwrite(checkpoint, raw)?
+    let original = d.player("checkpoint", flags)?
+    assert equivalent(field(original, "save"), saved)
+    let _ = d.player("checkpoint", flags, "install.stale")?
+
+    let _ = d.play(b, "[1]", "install.stale")?
+    let _ = d.player("play", [a.clone(), "--player", "absent", "--actions", "[1]"], "play.player")?
+    let executable = "${text(original, "path")}/game"
+    overwrite(executable, b"changed")?
+    let _ = d.play(a, "[1]", "export.hash")?
+    overwrite(executable, std.sys.Fs.read("${d.packages}/$a/game")?)?
+    assert equivalent(d.player("status")?, original)
+
+    let first = d.play(a, "[1,1,1]")?
+    assert items(field(first, "frames")).len() == 3 && number(first, "frames.0.x") == 1
+    assert number(first, "frames.1.x") == 2 && number(first, "frames.2.x") == 2
+    assert equivalent(field(first, "position"), json("[2,0,0]"))
+    assert std.bytes.starts_with(base64(first, "ppm_base64"), b"P6\n400 240\n255\n")
+    assert !first.encode().contains(d.home)
+    let launcher = "${d.base}/launcher"
+    let _ = std.sys.Fs.copy_file(tool("ichor-install"), launcher)?
+    let cmd = std.sys.command(launcher)
+    cmd.args = ["play", "player", a.clone()]
+    std.sys.in_dir(mut cmd, d.base)
+    cmd.env = .Some([])
+    let stdout = terminal(cmd, "w\nq\n", 15)?
+    assert stdout.contains("Stopped at tick 4.") && stdout.contains("Reach the exit")
+    let resumed = d.player("status")?
+    assert equivalent(field(resumed, "save.runs.0.frame"), json(r#"{"x":2,"y":-1,"tick":4,"action":-3}"#))
+    resumed
+}
+
+fn Delivery.exercise(d: Delivery, a: str, b: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let original = starter(d, a, b)?
+    let damaged = "${d.base}/damaged"
+    copy_package(manifest_path(d.packages, b), damaged)?
+    overwrite("$damaged/NOTICE.txt", b"tampered")?
+    let _ = d.player("install", [damaged, b.clone()], "export.hash")?
+    let _ = d.load(b, "", "save.migration")?
+    let edge = "${d.base}/mapping.json"
+    std.sys.write_text(edge, migration(put(key_reference(), "id", str_value("missing"))))?
+    let _ = d.load(b, edge, "save.reference")?
+    assert equivalent(d.player("status")?, original)
+    let target = put(key_reference(), "id", str_value("vault-key"))
+    overwrite(edge, migration(target))?
+    let newer = d.load(b, edge)?
+    installed_game(d, newer, 2)?
+    let spend: Vec<str> = [b.clone(), text(newer, "save_hash"), "vault-key"]
+    let spent = d.player("use", spend)?
+    assert equivalent(field(spent, "save"), spent_save(field(original, "save"), 8, target))
+    let _ = d.player("use", spend, "install.stale")?
+    assert equivalent(d.player("rollback", [b.clone()])?, original)
+    installed_game(d, original, 1)?
+    assert equivalent(d.load(b)?, spent)
+    let continued = d.player("play", [b.clone(), "--scene", "scene-main", "--player", "root", "--actions", "[1]"])?
+    assert items(field(continued, "negotiation.selected")).contains(str_value("content.cue"))
+    let silent = json(r#"[{"capability":"audio.afplay","fallback":"silent"}]"#)
+    assert equivalent(field(continued, "negotiation.fallbacks"), silent)
+    assert equivalent(field(continued, "frame"), json(r#"{"x":4,"y":-1,"tick":5,"action":1}"#))
+    assert equivalent(field(continued, "position"), json("[8,4,6]"))
+    let ppm = base64(continued, "ppm_base64")
+    let header = b"P6\n400 240\n255\n"
+    assert std.bytes.starts_with(ppm, header) && ppm.len() == header.len + 400 * 240 * 3
+    let offset = header.len + (104 * 400 + 264) * 3
+    assert ppm[offset] == 8 && ppm[offset + 1] == 75 && ppm[offset + 2] == 32
+    let done = d.player("uninstall", [b.clone()])?
+    assert equivalent(done, json(r#"{"installed":false,"saves":"retained"}"#))
+    assert std.sys.Fs.list("${d.home}/releases")?.is_empty()
+    for state in [original, spent] {
+        let digest = text(state, "save_hash")
+        assert sha(std.sys.Fs.read(manifest_path("${d.home}/saves", digest))?) == digest
+    }
+}

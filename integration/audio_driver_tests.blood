@@ -1,0 +1,130 @@
+namespace ichorchecks
+
+fn App.media(mut h: App, name: str = "first") -> std.sys.IoChild
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno } {
+    h.timeout = 180
+    h.start(name, ["--trusted-source", "${h.root}/source", "--export-root", "${h.root}/packages"], false, 20)?
+}
+
+fn rights() -> std.json.Value needs { std.test.Asserts } {
+    json(r#"{"license":"CC0","attribution":"Ichor test recording","reviewer":"owner","modify":true,"distribute":true}"#)
+}
+
+fn cue_id(name: str) -> std.json.Value { obj([("id", str_value(name))]) }
+
+fn cue_pin(id: str, rev: u64, generation: u64, key: str) -> std.json.Value needs { std.test.Asserts } {
+    keyed(put(revision(cue_id(id), rev), "expected_generation", value(generation)), key)
+}
+
+fn song(id: str, notes: std.json.Value = .Null) -> std.json.Value needs { std.test.Asserts } {
+    let source = obj([("id", str_value(id)), ("revision", json("1")), ("rights", rights())])
+    if notes == .Null { return source }
+    put(source, "notes", notes)
+}
+
+fn save_song(h: App, source: std.json.Value, key: str) -> std.json.Value
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError } {
+    let save = json(r#"{"expected_revision":0,"expected_generation":0}"#)
+    h.call("audio.save", keyed(put(save, "source", source), key))?
+}
+
+fn create_cue(h: App, id: str) needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError } {
+    let saved = save_song(h, song(id), "new-$id")?
+    assert number(saved, "revision") == 1 && number(saved, "generation") == 0
+}
+
+fn cook(h: App, id: str, rev: u64, previous: u64 = 0) -> str
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError } {
+    let pin = cue_pin(id, rev, previous, "publish-$id-$rev")
+    let result = h.call("audio.cook", pin)?
+    assert number(result, "published_revision") == rev && number(result, "generation") == rev
+    text(result, "product_hash")
+}
+
+fn bind_cue(h: App, id: str, rev: u64, event: str, previous: u64 = 0) -> std.json.Value
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError } {
+    let pin = cue_pin(id, rev, rev, "assign-$event-$rev")
+    let result = h.call("audio.bind", put(put(pin, "event", str_value(event)), "expected_binding_revision", value(previous)))?
+    assert number(result, "active_revision") == previous && number(result, "revision") == previous + 1
+    field(result, "saved")
+}
+
+fn activate(h: App, event: str, previous: u64 = 0)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError } {
+    let params = obj([("event", str_value(event)), ("expected_binding_revision", value(previous + 1)),
+        ("expected_active_revision", value(previous))])
+    let result = h.call("audio.activate", keyed(params, "live-$event-$previous"))?
+    assert equivalent(field(result, "active"), field(result, "saved"))
+    assert number(result, "active_revision") == previous + 1
+}
+
+fn audio_samples(h: App, report: std.json.Value) -> Vec<i64>
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError } {
+    assert flag(report, "current") && text(report, "job.status") == "succeeded"
+    let ref = field(report, "job.artifact")
+    let download = h.call("artifact.get", artifact_params(ref))?
+    assert text(download, "media_type") == "audio/wav"
+    let data = base64(download, "data_base64")
+    assert text(ref, "hash") == hash(data)
+    let pcm = samples(data)
+    assert number(report, "peak") == peak(pcm)
+    pcm
+}
+
+struct Audition {
+    pcm: Vec<i64>,
+    report: std.json.Value,
+}
+
+fn audio_event(name: str, id: u64) -> std.json.Value needs { std.test.Asserts } {
+    obj([("name", str_value(name)), ("id", value(id))])
+}
+
+fn listen(h: App, id: str, rev: u64, key: str, events: std.json.Value = .Null, binding: u64 = 0) -> Audition
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError } {
+    let scope = json(r#"{"project_id":"p-demo","project_revision":0,"content_generation":"cg-1"}"#)
+    let base = keyed(revision(merge(scope, cue_id(id)), rev), key)
+    let params = put(base, "generation", value(rev))
+    let report = if events == .Null {
+        h.call("audio.audition", put(params, "event", audio_event(id, 1)))?
+    } else {
+        h.call("audio.sequence", put(put(params, "events", events), "binding_revision", value(binding)))?
+    }
+    Audition { pcm: audio_samples(h, report)?, report }
+}
+
+fn adopt(h: App, id: str, rev: u64, take: str, level: u16)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError } {
+    let source = obj([("take_id", str_value(take)), ("origin", str_value("stems/$take.wav")),
+        ("wav_base64", str_value(recording(level))), ("rights", put(rights(), "attribution", str_value("recordist $take")))])
+    let prepared = h.call("audio.prepare", merge(cue_pin(id, rev, 0, "prepare-$take"), source))?
+    assert number(prepared, "frames") == 4
+    let approval = merge(cue_pin(id, rev, 0, "adopt-$take"), pick(prepared, ["candidate_id", "digest"]))
+    let _ = h.call("audio.adopt", approval, "b", "candidate.closed")?
+    let _ = h.call("audio.adopt", put(approval, "digest", str_value("wrong")), "owner", "candidate.review")?
+    let done = h.call("audio.adopt", approval)?
+    assert number(done, "revision") == rev + 1 && equivalent(h.call("audio.adopt", approval)?, done)
+}
+
+fn link_args(event: str, rev: u64, key: str = "link", binding: u64 = 1) -> std.json.Value needs { std.test.Asserts } {
+    let args = obj([("event", str_value(event)), ("expected_binding_revision", value(binding)),
+        ("expected_content_revision", value(rev))])
+    keyed(merge(project_params(), args), key)
+}
+
+fn media_build(h: App, project: std.json.Value, pin: std.json.Value, profile: str, key: str = "build",
+    restart: str = "restart") -> std.json.Value needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError } {
+    let scope = revision(merge(project_params(), pick(pin, ["content_generation"])), number(project, "project_revision"))
+    let params = put(merge(scope, pick(project, ["source_digest"])), "profile", str_value(profile))
+    let build = h.call("code.build", keyed(params, key))?
+    let _ = h.call("code.restart", keyed(merge(scope, pick(build, ["build_digest"])), restart))?
+    build
+}
+
+test "known four-frame PCM recording matches the original independent WAV fixture" {
+    let expected = "UklGRiwAAABXQVZFZm10IBAAAAABAAEAgLsAAAB3AQACABAAZGF0YQgAAAA5MAAAnP8AAA=="
+    assert recording(12345) == expected
+    let frames: Vec<i64> = [12345, 0, -100, 0]
+    assert samples(std.enc.base64_decode_vec(expected, .Standard)?) == frames
+}

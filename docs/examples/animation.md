@@ -14,7 +14,7 @@ a packaged game use the same events and published clip.
    the default `root`. Put the animation on a separate controller and add
    a `Reference` to `root` on that controller. The
    [asset walkthrough](../../tests/animation/README.md) and
-   [CLI script](../../tests/animation/check.py) show these operations.
+   [CLI script](../../integration/animation_tests.blood) show these operations.
 3. In a dedicated example project, use the following system in
    `src/game.blood`. In `module.json`, set `game.dimension` to 2 and
    `game.systems` to

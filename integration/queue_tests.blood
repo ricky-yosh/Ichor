@@ -1,0 +1,274 @@
+namespace ichorchecks
+
+priv fn queue_steps(queue: str, name: str) -> Vec<str> needs { std.test.Asserts } {
+    let routes = queue.split("## Cross-stage journeys")[1].split("## Contracted work")[0]
+    for line in routes.split("\n") {
+        if line.starts_with("| [$name](") { return line.split(" | ")[1].split(" |")[0].split(" → ") }
+    }
+    std.test.fail_msg("Missing queue workflow $name")
+    []
+}
+
+priv fn amend_gate(path: str, stage: str, key: str, add: bool, contract: str)
+    needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let gates = read_json(path)?
+    let rows = items(field(gates, "milestones"))
+    let found = false
+    for i in 0..rows.len() {
+        if text(rows[i], "id") != stage { continue }
+        assert !found && has_id(rows[i], key, contract) != add
+        found = true
+        let changed: Vec<std.json.Value> = []
+        for item in items(field(rows[i], key)) {
+            if item != str_value(contract) { changed.push(item.clone()) }
+        }
+        if add { changed.push(str_value(contract)) }
+        rows[i] = put(rows[i], key, array(changed))
+    }
+    assert found
+    std.sys.write_text(path, put(gates, "milestones", array(rows)).encode())?
+}
+
+@tag("progress")
+test "queue test_complete_primary_inventory_and_candidate_split" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let root = dir.path()
+        copy_docs(root)?
+        docs_cli(root, "queue", true)?
+        let progress = "$root/PROGRESS"
+        let registry = read_json("$progress/capabilities.json")?
+        let split = std.text.split_once(std.sys.Fs.read_text("$progress/queue.md")?, "## Uncontracted candidates")?
+        let inventory = split.before
+        let candidates = std.text.split_once(split.after, "### Profile evidence gaps")?
+        assert !inventory.contains("GAP-")
+        let listed: Set<str> = Set.new()
+        for line in inventory.split("\n") {
+            if !line.starts_with("| ") { continue }
+            let cells = line.split(" | ")
+            if cells.len() >= 3 && cells[1].starts_with("CAP-") && cells[2].starts_with("[") {
+                assert !listed.contains(cells[1])
+                listed.insert(cells[1].clone())
+            }
+        }
+        let count: u64 = 0
+        for row in items(field(registry, "capabilities")) {
+            let id = text(row, "id")
+            if text(row, "kind") != "contracted" {
+                let table = if text(row, "gap_type") == "profile-evidence" { candidates.after } else { candidates.before }
+                assert std.text.count(table, "| $id |") == 1
+                continue
+            }
+            assert listed.contains(id) && items(field(row, "contract_ids")).len() == 1
+            count += 1
+            let group = text(row, "group")
+            let key = text(row, "contract_ids.0")
+            let source = text(row, "contract_source")
+            let stage = text(row, "primary_milestone")
+            let body = std.text.split_once(inventory, "### $stage\n")?.after.split("### M")[0]
+            assert body.contains("| $group | $id | [$key](../$source) |")
+        }
+        assert count == listed.len()
+    }
+}
+
+@tag("progress")
+test "queue test_reuse_and_claim_specific_evidence_do_not_reorder_stages" {
+    provide { std.sys.Host, std.os.Libc } {
+        let queue = std.sys.Fs.read_text("PROGRESS/queue.md")?
+        assert queue.contains("| [M7](#m7) | Target and release-candidate qualification | M4, M5 | M6 when")
+        assert queue.contains("| [M4](#m4) | Source, content and package pipeline | M3 |")
+        assert queue.contains("asset-workflow.md) | EXPORT-003 | CONTENT-001, CONTENT-002, CONTENT-003, CONTENT-004, CONTENT-006, CONTENT-007, CONTENT-019, CONTENT-022,")
+        assert queue.contains("QUAL-01, QUAL-04, QUAL-08, QUAL-09")
+        assert queue.contains("M4 E2E-ASSET-003 → M5 E2E-RUN-007 → M6 GUI-UX-011")
+        assert queue.contains("M3 SES-DEBUG-015 → M5 VER-RUN-002")
+    }
+}
+
+@tag("progress")
+test "queue test_game_routes_follow_the_fixture_table_and_save_trace" {
+    provide { std.sys.Host, std.os.Libc } {
+        let queue = std.sys.Fs.read_text("PROGRESS/queue.md")?
+        let games = std.sys.Fs.read_text("docs/architecture/game-development-workflows.md")?
+        let cases = json(r#"{
+            "game-2d-room-v1":["M4 pinned","M5 seeded room","M6 capture where required","M7 package"],
+            "game-3d-arena-v1":["M4 prefab","M5 ramp and two shots","M6 camera","M7 install"],
+            "game-shared-authoring-v1":["M3 two authenticated clients","M4 reimport","M6 editor parity"]}"#)
+        let trace = std.sys.Fs.read_text("docs/architecture/delivery/release-trace.md")?
+        let recovery = std.text.join(std.text.split_whitespace(trace.split("## M7 and M8")[1]), " ")
+        let phrases = std.text.split_once(recovery.split("room a ")[1], " and the arena a ")?
+        let seen: Set<str> = Set.new()
+        for line in games.split("\n") {
+            if !line.starts_with("| game-") { continue }
+            let name = line.split(" | ")[0].split("| ")[1]
+            assert !seen.contains(name)
+            seen.insert(name.clone())
+            let expected = items(field(cases, name))
+            let route = queue_steps(queue, name)
+            let recovery_stage = name != "game-shared-authoring-v1"
+            assert route.len() == expected.len() + (if recovery_stage { 1 } else { 0 })
+            for i in 0..expected.len() {
+                let match_step = std.text.split_once(expected[i].as_str() ?? "", " ")?
+                let label = match_step.before
+                assert route[i].starts_with("$label ") && route[i].contains(match_step.after)
+                assert line.contains(match_step.after)
+            }
+            if recovery_stage {
+                let save = if name == "game-2d-room-v1" { phrases.before } else { phrases.after.split(".")[0] }
+                assert route[4].starts_with("M8 ") && !save.is_empty() && route[4].contains(save)
+            }
+        }
+        assert seen.len() == cases.len()
+    }
+}
+
+@tag("progress")
+test "queue test_creator_routes_follow_the_source_checklist_by_stage" {
+    provide { std.sys.Host, std.os.Libc } {
+        let queue = std.sys.Fs.read_text("PROGRESS/queue.md")?
+        let plan = std.sys.Fs.read_text("PROGRESS/creator-workflows.md")?
+        let sections = plan.split("\n## ")
+        let titles: Vec<str> = ["Point & Tell", "Playable previews", "Music authoring", "Evidence gates"]
+        assert sections.len() == titles.len() + 1
+        let seen: Set<str> = Set.new()
+        for i in 1..sections.len() {
+            let lines = sections[i].split("\n")
+            let title = lines[0]
+            assert titles.contains(title) && !seen.contains(title)
+            seen.insert(title.clone())
+            let route = queue_steps(queue, if title == "Evidence gates" { "Authoring devices" } else { title })
+            // Only the stage bullet and its indented continuation lines own IDs.
+            let index: u64 = 0
+            for j in 1..lines.len() {
+                if !lines[j].starts_with("- **M") { continue }
+                let bullet = std.text.split_once(lines[j].split("- **")[1], ".** ")?
+                let stage = bullet.before
+                let body = bullet.after
+                let k = j + 1
+                while k < lines.len() && lines[k].starts_with("  ") { body.push("\n${lines[k]}"); k += 1 }
+                assert index < route.len() && route[index].starts_with("$stage ")
+                assert contract_refs(route[index]) == contract_refs(body)
+                index += 1
+            }
+            assert index == route.len()
+        }
+    }
+}
+
+@tag("progress")
+test "queue test_creator_ownership_drift_survives_matrix_refresh" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let root = dir.path()
+        copy_docs(root)?
+        let progress = "$root/PROGRESS"
+        let path = "$progress/capabilities.json"
+        let registry = read_json(path)?
+        let rows = items(field(registry, "capabilities"))
+        let found = false
+        for i in 0..rows.len() {
+            if text(rows[i], "id") != "CAP-SOUND-005" { continue }
+            assert !found && text(rows[i], "primary_milestone") == "M6"
+            rows[i] = put(rows[i], "primary_milestone", str_value("M4"))
+            found = true
+        }
+        assert found
+        std.sys.write_text(path, put(registry, "capabilities", array(rows)).encode())?
+        amend_gate("$progress/gates.json", "M6", "candidate_contracts", false, "SOUND-005")?
+        amend_gate("$progress/gates.json", "M4", "candidate_contracts", true, "SOUND-005")?
+        docs_cli(root, "render")?
+        docs_cli(root, "queue", false, "Music authoring assigns SOUND-005 to the wrong stage M6")?
+    }
+}
+
+@tag("progress")
+test "queue test_m7_repeats_packaged_control_checks_from_m3" {
+    provide { std.sys.Host, std.os.Libc } {
+        let queue = std.sys.Fs.read_text("PROGRESS/queue.md")?
+        let controls = std.sys.Fs.read_text("docs/architecture/tooling/agent-contract-map.md")?
+        let repeat = controls.split("- M7 checks")[1].split("Require [Blood]")[0]
+        let route = queue_steps(queue, "Jobs and diagnostics")
+        let results: Vec<Vec<str>> = []
+        for source in [repeat.clone(), route[3].clone()] {
+            let ids: Vec<str> = []
+            for id in contract_refs(source) {
+                if id.starts_with("AG-DEBUG-") || id.starts_with("SES-DEBUG-") || id.starts_with("SUPPORT-") {
+                    ids.push(id.clone())
+                }
+            }
+            results.push(ids)
+        }
+        assert route[3].starts_with("M7 ") && !results[0].is_empty() && results[0] == results[1]
+        let release = queue_steps(queue, "Package and recovery")
+        assert release[1].starts_with("M7 ") && release[1].contains("QUAL-09")
+        assert release[2].starts_with("M8 ") && release[2].contains("E2E-PROD-001")
+    }
+}
+
+@tag("progress")
+test "queue test_check_is_read_only_and_regeneration_ignores_work_log" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let root = dir.path()
+        copy_docs(root)?
+        let log = "$root/PROGRESS/work.md"
+        let target = "$root/PROGRESS/queue.md"
+        let expected = std.sys.Fs.read_text(target)?
+        std.sys.write_text(log, "Run in progress")?
+        std.sys.write_text(target, "drift")?
+        docs_cli(root, "queue", true, "queue drift")?
+        assert std.sys.Fs.read_text(target)? == "drift"
+        docs_cli(root, "queue")?
+        assert std.sys.Fs.read_text(target)? == expected && std.sys.Fs.read_text(log)? == "Run in progress"
+        docs_cli(root, "queue", true)?
+    }
+}
+
+@tag("progress")
+test "queue test_reject_overlapping_prerequisites" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let root = dir.path()
+        copy_docs(root)?
+        let target = "$root/PROGRESS/queue.md"
+        let expected = std.sys.Fs.read_text(target)?
+        amend_gate("$root/PROGRESS/gates.json", "M7", "requires", true, "M6")?
+        docs_cli(root, "queue", false, "ambiguous prerequisites for M7")?
+        assert std.sys.Fs.read_text(target)? == expected
+    }
+}
+
+@tag("progress")
+test "queue test_reject_broken_checklist_and_scope_routes" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let root = dir.path()
+        copy_docs(root)?
+        let geometry = "$root/PROGRESS/geometry.md"
+        let original = std.sys.Fs.read_text(geometry)?
+        replace_text(geometry, "CAP-CONTENT-009", "CAP-CONTENT-999")?
+        docs_cli(root, "queue", false, "unknown leaf in geometry")?
+        std.sys.write_text(geometry, original)?
+        replace_text("$root/PROGRESS/scope-review.md", "GAP-STREAM", "GAP-WORLD")?
+        docs_cli(root, "queue", false, "scope-review differs")?
+    }
+}
+
+@tag("progress")
+test "queue test_owner_drift_and_unknown_reference_after_matrix_refresh" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let root = dir.path()
+        copy_docs(root)?
+        replace_text("$root/docs/architecture/runtime/code-workflow.md", "QUAL-01/04/08/09", "QUAL-01/04/08/99")?
+        docs_cli(root, "queue", false, "matrix drift")?
+        docs_cli(root, "render")?
+        docs_cli(root, "queue", false, "unknown reference QUAL-99")?
+    }
+}

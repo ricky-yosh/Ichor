@@ -1,0 +1,97 @@
+namespace ichorcmd.launcher
+
+// Drop the connection *after* receiving the write. A second write here
+// would start an unconfirmed operation if the first had never arrived.
+priv fn dropped(server: ichor.ipc.Server, endpoint: str, method: str, request: Compile,
+    expected: ichor.gamecode.Build, known: bool) -> bool needs { std.os.Libc, std.tasks.Tasks } {
+    scope {
+        let client = fork { build_operation(endpoint, method, request)? }
+        let checked = try {
+            let sent = {
+                let fd = ichor.ipc.accept(server)?
+                defer ichor.ipc.close(move fd)
+                ichor.ipc.read(server, fd)?
+            }
+            let fd = ichor.ipc.accept(server)?
+            defer ichor.ipc.close(move fd)
+            let lookup = ichor.ipc.read(server, fd)?
+            let response = if known { ichor.rpc.success(expected) } else { ichor.rpc.reject("outcome.unknown") }
+            ichor.ipc.send(fd, ichor.rpc.respond(std.json.Value.from_u64(1), response))?
+            ichor.rpc.parse(sent.line) is .Some(write) && ichor.rpc.parse(lookup.line) is .Some(read) &&
+                write.method == method && read.method == "${method}.receipt" &&
+                write.params.encode() == read.params.encode() && write.params.encode() == std.json.encode(request)
+        }
+        let result = client.join()
+        let confirmed = if known { result is .Ok(actual) && actual == expected } else {
+            result is .Err(issue) && issue.status == 5 && issue.code == "outcome.unknown" &&
+                issue.message.contains(request.idempotency_key) && issue.message.contains(std.json.encode(request))
+        }
+        checked is .Ok(true) && confirmed
+    }
+}
+
+priv fn changed_during_recovery(server: ichor.ipc.Server, endpoint: str, request: Compile,
+    expected: ichor.gamecode.Build, change: str) -> bool needs { std.os.Libc, std.tasks.Tasks, std.sys.Random } {
+    let current = expected.clone()
+    if change == "candidate" { current.build_digest = std.text.repeat("b", 64) }
+    if change == "content" { current.content_generation = "later" }
+    let status = Code {
+        project_id: "p", source_digest: "source", project_revision: if change == "revision" { 2 } else { 1 },
+        candidate: .Some(current), active: .None,
+    }
+    let disk = Source {
+        project_revision: 1, source_digest: "source", disk_digest: if change == "disk" { "edited" } else { "source" },
+    }
+    scope {
+        let client = fork { compile_and_activate(endpoint, request)? }
+        let received = try {
+            let ok = true
+            for method in ["code.build", "code.build.receipt", "code.status", "source.inspect"] {
+                let fd = ichor.ipc.accept(server)?
+                defer ichor.ipc.close(move fd)
+                let message = ichor.ipc.read(server, fd)?
+                if !(ichor.rpc.parse(message.line) is .Some(call) && call.method == method) { ok = false }
+                if method == "code.build" { continue }
+                let reply = match method {
+                    "code.status" => ichor.rpc.success(status),
+                    "source.inspect" => ichor.rpc.success(disk),
+                    _ => ichor.rpc.success(expected),
+                }
+                ichor.ipc.send(fd, ichor.rpc.respond(std.json.Value.from_u64(1), reply))?
+            }
+            ok
+        }
+        // No restart is served. An attempted activation fails this test.
+        let result = client.join()
+        received is .Ok(true) && result is .Err(issue) && issue.code == "build.stale"
+    }
+}
+
+@timeout(ms: 15000)
+test "A lost compile or activation reply can only be confirmed by an exact read-only receipt" {
+    provide { std.os.Libc, std.sys.Random.Live, ichor.ipc.SocketMode, std.tasks.PoolTasks } {
+        let dir = "/tmp/ichor-build-${std.text.to_hex(std.sys.Random.bytes(12)?)}"
+        let server = ichor.ipc.listen(dir, [ichor.rpc.Access { writer: "owner", build: true }])?
+        defer ichor.ipc.stop(move server)
+        let expected = ichor.gamecode.Build {
+            project_id: "p", source_digest: "source", toolchain: "tool", toolchain_digest: "compiler",
+            target: "target", profile: "development", build_digest: std.text.repeat("a", 64), content_generation: "cg",
+            catalog_digest: "catalog", descriptor: ichor.gamecode.Descriptor.template(), symbol_digest: "",
+        }
+        let request = Compile {
+            project_id: "p", expected_revision: 1, content_generation: "cg",
+            source_digest: "source", profile: "development", idempotency_key: "original-compile",
+        }
+        for known in [false, true] {
+            assert dropped(server, "$dir/owner.grant", "code.build", request, expected, known)
+            let restart = Compile {
+                project_id: "p", expected_revision: 1, content_generation: "cg",
+                build_digest: expected.build_digest.clone(), idempotency_key: "original-activate",
+            }
+            assert dropped(server, "$dir/owner.grant", "code.restart", restart, expected, known)
+        }
+        for field in ["candidate", "revision", "disk", "content"] {
+            assert changed_during_recovery(server, "$dir/owner.grant", request, expected, field)
+        }
+    }
+}

@@ -1,0 +1,425 @@
+namespace ichorchecks
+
+fn texture(rev: u64, key: str, pixel: str = "rgb") -> std.json.Value needs { std.test.Asserts } {
+    let data = "P6 1 1 255 $pixel"
+    let source = imported("paint", "texture", "paint.ppm", data, "creator")
+    let spec = json(r#"{"generator":"swatch","version":"1","seed":41,"settings":"1x1","inputs":["palette"]}"#)
+    let origin = put(merge(field(source, "origin"), spec), "output_digest", str_value(sha(data)))
+    keyed(put(revision(project_params(), rev), "source", put(source, "origin", origin)), key)
+}
+
+fn publish_params(ticket: std.json.Value) -> std.json.Value needs { std.test.Asserts } {
+    merge(project_params(), pick(ticket, ["attempt"]))
+}
+
+fn publish_content(h: App, rev: u64, clean: bool = false)
+    -> std.json.Value needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let prepare = revision(project_params(), rev)
+    if clean { prepare = put(prepare, "clean", value(true)) }
+    let ticket = h.call("content.prepare", prepare)?
+    h.call("content.publish", publish_params(ticket))?
+}
+
+priv fn receipt(h: App, key: str, error: str = "", writer: str = "owner")
+    -> std.json.Value needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    h.call("content.receipt", keyed(project_params(), key), writer, error)?
+}
+
+priv fn paint(h: App, pin: std.json.Value, color: [u8]) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let args = merge(project_params(), json(r#"{"asset_id":"paint","kind":"texture"}"#))
+    let result = h.call("content.resolve", merge(args, pick(pin, ["content_generation"])))?
+    let bytes = raw_array(result, "data")
+    assert bytes.len() == 8 + color.len && std.bytes.eq(bytes[8..bytes.len()], color)
+    result
+}
+
+priv fn inspect_asset(h: App, name: str) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    h.call("asset.inspect", put(project_params(), "asset_id", str_value(name)))?
+}
+
+// Only the executable used for subsequent --content-worker jobs changes.
+// bash exec -a supplies argv[0] independently of the running authority.
+priv fn content_server(mut h: App, name: str, extra: Vec<str> = [], worker: str = "")
+    -> std.sys.IoChild needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno } {
+    h.timeout = 25
+    if worker.is_empty() { return h.start(name, extra, false, 20)? }
+    h.dir = "${h.root}/$name"
+    let cmd = std.sys.command("/bin/bash")
+    cmd.args = ["-p", "-c", r#"exec -a "$0" "$@""#, worker.clone(), std.sys.Fs.resolve(tool("ichord"))?,
+        "--session", h.dir.clone(), "--project", h.project.clone()]
+    for arg in extra { cmd.args.push(arg.clone()) }
+    let child = start_server(cmd, 20)?
+    errdefer std.sys.IoChild.abort(move child)
+    h.pid = child.pid()
+    h.check_grants(false)?
+    child
+}
+
+test "content test_workspace_rescan" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let root = dir.join("art")?
+        std.sys.Fs.create_dir(root)?
+        let names = ["paint", "ink", "other"]
+        for name in names { std.sys.write_text("$root/$name.ppm", "P6 1 1 255 rgb")? }
+        let args: Vec<str> = ["--asset-root", root.clone(), "--asset-file", "paint=paint.ppm", "--asset-file", "ink=ink.ppm"]
+        let first = content_server(mut h, "first", args)?
+        defer std.sys.IoChild.abort(move first)
+        let rev: u64 = 0
+        for name in names {
+            let source = imported(name, "texture", "$name.ppm", "P6 1 1 255 rgb", "artist")
+            let _ = h.call("asset.import", put(revision(project_params(), rev), "source", source))?
+            rev += 1
+        }
+        let pin = publish_content(h, 3)?
+        let update = keyed(revision(project_params(), 3), "sync")
+        let _ = h.call("asset.rescan", update, "b", "capability.denied")?
+        let _ = h.call("asset.rescan", put(update, "path", str_value("other.ppm")), "owner", "validation.failed")?
+        overwrite("$root/paint.ppm", "P6 1 1 255 red")?
+        overwrite("$root/ink.ppm", "P6 1 1 255 x")?
+        overwrite("$root/other.ppm", "not selected")?
+        let _ = h.call("asset.rescan", update, "owner", "texture.length")?
+        assert equivalent(h.call("content.pin", project_params())?, pin)
+        assert number(inspect_asset(h, "paint")?, "revision") == 1
+        overwrite("$root/ink.ppm", "P6 1 1 255 new")?
+        let changed = h.call("asset.rescan", update)?
+        assert number(changed, "revision") == 4
+        let _ = paint(h, changed, b"red\xff")?
+        let _ = paint(h, pin, b"rgb\xff")?
+        let ink = inspect_asset(h, "ink")?
+        assert number(ink, "revision") == 4
+        let rights = pick(field(ink, "source.origin"), ["license", "notice", "distribute"])
+        assert equivalent(rights, json(r#"{"license":"CC0","notice":"artist","distribute":true}"#))
+        assert number(inspect_asset(h, "other")?, "revision") == 3
+
+        std.sys.write_text("$root/replacement", "P6 1 1 255 sky")?
+        std.sys.Fs.rename("$root/replacement", "$root/paint.ppm")?
+        assert equivalent(h.call("asset.rescan", update)?, changed)
+        let retry = keyed(revision(project_params(), 4), "refresh")
+        let _ = h.call("asset.rescan", retry, "owner", "asset.reapprove")?
+        h.stop(mut first)?
+        let second = content_server(mut h, "second", args)?
+        defer std.sys.IoChild.abort(move second)
+        assert equivalent(h.call("content.pin", project_params())?, changed)
+        let current = h.call("asset.rescan", retry)?
+        assert number(current, "revision") == 5
+        let _ = paint(h, current, b"sky\xff")?
+        std.sys.Fs.rename(root, dir.join("moved")?)?
+        std.sys.Fs.create_dir(root)?
+        let _ = h.call("asset.rescan", revision(project_params(), 5), "owner", "asset.reapprove")?
+        assert equivalent(h.call("content.pin", project_params())?, current)
+        h.stop(mut second)?
+    }
+}
+
+priv fn from_base(hash: str) -> std.json.Value needs { std.test.Asserts } {
+    let req = texture(1, "generated")
+    let source = field(req, "source")
+    let origin = put(field(source, "origin"), "inputs", array([str_value("palette"), str_value("asset:base@$hash")]))
+    put(req, "source", put(source, "origin", origin))
+}
+
+test "content test_project_input_custody" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let first = content_server(mut h, "first")?
+        defer std.sys.IoChild.abort(move first)
+        let base = imported("base", "texture", "base.ppm", "P6 1 1 255 abc", "source artist")
+        let original = h.call("asset.import", put(revision(project_params(), 0), "source", base))?
+        let _ = h.call("asset.import", from_base(std.text.repeat("0", 64)), "owner", "asset.provenance")?
+        let request = from_base(text(original, "source_hash"))
+        let adopted = h.call("asset.import", request)?
+        let pins = items(field(adopted, "input_pins"))
+        assert pins.len() == 1 && number(pins[0], "revision") == 1 && text(pins[0], "kind") == "texture"
+        let updated = put(base, "bytes", value(bytes_of("P6 1 1 255 def")))
+        let _ = h.call("asset.import", put(revision(project_params(), 2), "source", updated))?
+        h.stop(mut first)?
+        let second = content_server(mut h, "second")?
+        defer std.sys.IoChild.abort(move second)
+        assert equivalent(h.call("asset.import", request)?, adopted)
+        let query = merge(project_params(), json(r#"{"asset_id":"base","revision":1}"#))
+        assert equivalent(h.call("asset.inspect", query)?, original)
+        let published = publish_content(h, 3, true)?
+        let product = paint(h, published, b"rgb\xff")?
+        assert field(product, "recipe.dependencies") == json("[]")
+        assert field(product, "recipe.input_notices") == json(r#"["CC0 — source artist"]"#)
+        assert !product.encode().contains("palette")
+        h.stop(mut second)?
+    }
+}
+
+test "content test_custom_project_worker_and_receipt_scope" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let scope = json(r#"{"project_id":"artist-board"}"#)
+        let task = dir.join("task")?
+        let report = dir.join("report")?
+        let worker = dir.join("observe")?
+        let server = quoted(std.sys.Fs.resolve(tool("ichord"))?)
+        let args: Vec<str> = ["--project-id", "artist-board"]
+        script(worker, "/usr/bin/tee ${quoted(task)} | $server \"$@\" | /usr/bin/tee ${quoted(report)}")?
+        let first = content_server(mut h, "first", args, worker)?
+        defer std.sys.IoChild.abort(move first)
+        let _ = h.call("asset.import", texture(0, "paint"), "owner", "project.unknown")?
+        assert !std.sys.Fs.exists(task)?
+        let source = merge(texture(0, "paint"), scope)
+        let original = h.call("asset.import", source)?
+        assert text(json(std.sys.Fs.read_text(task)?), "source_id") == "paint"
+    // Require a new worker exchange. The import has the same project ID.
+    std.sys.Fs.remove(task)?
+    std.sys.Fs.remove(report)?
+        let ticket = h.call("content.prepare", revision(scope, 1))?
+        assert text(json(std.sys.Fs.read_text(task)?), "project_id") == "artist-board"
+        let envelope = json(std.sys.Fs.read_text(report)?)
+        assert text(envelope, "project_id") == "artist-board"
+        assert text(envelope, "request_hash") == sha(std.sys.Fs.read(task)?)
+        let _ = h.call("content.publish", publish_params(ticket), "owner", "project.unknown")?
+        let pin = h.call("content.publish", merge(publish_params(ticket), scope))?
+        h.stop(mut first)?
+        let second = content_server(mut h, "second", args)?
+        defer std.sys.IoChild.abort(move second)
+        let _ = receipt(h, "paint", "project.unknown")?
+        let saved = h.call("content.receipt", keyed(scope, "paint"))?
+        assert equivalent(field(saved, "result"), original)
+        assert equivalent(h.call("asset.import", source)?, original)
+        assert equivalent(h.call("content.pin", scope)?, pin)
+        h.stop(mut second)?
+    }
+}
+
+test "content test_recover_after_import_prepare_and_publication" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let first = content_server(mut h, "first")?
+        defer std.sys.IoChild.abort(move first)
+        let source = texture(0, "add")
+        h.discard_reply("asset.import", source)?
+        h.kill(mut first)?
+        let second = content_server(mut h, "second")?
+        defer std.sys.IoChild.abort(move second)
+        // Reverse field order and make the implicit default explicit.
+        let retry = put(json("{}"), "source", put(field(source, "source"), "flip_y", value(false)))
+        retry = merge(retry, pick(source, ["idempotency_key", "expected_revision", "project_id"]))
+        let added = field(receipt(h, "add")?, "result")
+        assert equivalent(h.call("asset.import", retry)?, added)
+        let _ = h.call("asset.import", texture(0, "add", "new"), "owner", "idempotency.reused")?
+        let _ = receipt(h, "add", "outcome.unknown", "b")?
+        let _ = h.call("content.prepare", keyed(revision(project_params(), 1), "add"), "owner", "idempotency.reused")?
+        let prepare = keyed(revision(project_params(), 1), "cook")
+        h.discard_reply("content.prepare", prepare)?
+        h.kill(mut second)?
+        let third = content_server(mut h, "third")?
+        defer std.sys.IoChild.abort(move third)
+        let ticket = field(receipt(h, "cook")?, "result")
+        assert equivalent(h.call("content.prepare", prepare)?, ticket)
+        assert text(h.call("content.pin", project_params())?, "content_generation") == "cg-1"
+        let publish = keyed(publish_params(ticket), "publish")
+        h.discard_reply("content.publish", publish)?
+        h.kill(mut third)?
+        let fourth = content_server(mut h, "fourth")?
+        defer std.sys.IoChild.abort(move fourth)
+        let published = field(receipt(h, "publish")?, "result")
+        assert equivalent(h.call("content.publish", publish)?, published)
+        assert equivalent(h.call("content.pin", project_params())?, published)
+        let product = paint(h, published, b"rgb\xff")?
+        assert text(product, "product_hash") == sha(raw_array(product, "data"))
+        let _ = h.call("asset.import", texture(1, "change", "new"))?
+        assert equivalent(h.call("content.publish", publish)?, published)
+        let current = h.call("content.pin", project_params())?
+        assert number(current, "revision") == 2 && field(current, "products") == json("[]")
+        assert equivalent(paint(h, published, b"rgb\xff")?, product)
+        assert number(h.call("asset.import", retry)?, "revision") == 1
+        assert number(inspect_asset(h, "paint")?, "revision") == 2
+        h.stop(mut fourth)?
+    }
+}
+
+test "content test_cancellation_stale_publication_and_recook" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let first = content_server(mut h, "first")?
+        defer std.sys.IoChild.abort(move first)
+        let _ = h.call("asset.import", texture(0, "input"))?
+        let prepare = revision(project_params(), 1)
+        let pending = h.call("content.prepare", prepare)?
+        let publish = publish_params(pending)
+        let cancel = keyed(publish, "cancel")
+        let cancelled = h.call("content.cancel", cancel)?
+        let _ = h.call("content.publish", publish, "owner", "content.attempt")?
+        let newer = h.call("content.prepare", prepare)?
+        assert equivalent(h.call("content.cancel", cancel)?, cancelled)
+        let _ = h.call("asset.import", texture(1, "edit", "xyz"))?
+        let _ = h.call("content.publish", publish_params(newer), "owner", "content.stale")?
+        assert text(h.call("content.pin", project_params())?, "content_generation") == "cg-1"
+        let result = publish_content(h, 2, true)?
+        let _ = paint(h, result, b"xyz\xff")?
+        h.stop(mut first)?
+    }
+}
+
+priv fn interrupted_import(mut h: App, kill_server: bool)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed, std.Overflow } {
+    let root = h.root.clone()
+    let worker = "$root/barrier"
+    let server = quoted(std.sys.Fs.resolve(tool("ichord"))?)
+    let wait = r#"test "$1" = --content-worker || exit 1
+echo $$ > "$root/worker.pid"
+/bin/mv "$root/worker.pid" "$root/started"
+i=0
+while ! test -f "$root/continue"; do
+    i=$((i+1)); test "$i" -le 300 || exit 1
+    /bin/sleep 0.02
+done"#
+    script(worker, "root=${quoted(root)}\n$wait\nexec $server \"$@\"")?
+    let first = content_server(mut h, "first", [], worker)?
+    defer std.sys.IoChild.abort(move first)
+    let request = texture(0, "pending")
+    let options = std.sys.SpawnOptions.piped()
+    options.own_group = false
+    options.stdin = .Null
+    let client = std.sys.spawn_io(h.request("owner", "asset.import", request, false, 25), options)?
+    defer std.sys.IoChild.abort(move client)
+    let end = std.perf.now_ns() + 25 * SECOND
+    while !std.sys.Fs.exists("$root/started")? && client.try_wait()?.is_none() && std.perf.now_ns() < end {
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    assert std.sys.Fs.exists("$root/started")? && client.try_wait()?.is_none()
+    let pid = std.num.parse_u64(std.sys.Fs.read_text("$root/started")?.trim())?
+    assert pid > 1 && pid != h.pid.to_u64() && pid != client.pid().to_u64()
+    std.sys.Process.kill(pid, 0)?
+    if kill_server { h.kill(mut first)? }
+    else {
+        std.sys.Process.kill(client.pid().to_u64(), 9)?
+        assert client.wait_within(5 * SECOND)? is .Some(.Signal { number: 9 })
+    }
+    std.sys.write_text("$root/continue", "")?
+    let committed: std.json.Value = .Null
+    if kill_server {
+        let done = collected(mut client, std.perf.now_ns() + 10 * SECOND)?
+        assert done.status is .Code { code } && code != 0
+    } else {
+        committed = receipt(h, "pending")?
+        assert number(committed, "revision") == 1
+        h.kill(mut first)?
+    }
+    let second = content_server(mut h, "second")?
+    defer std.sys.IoChild.abort(move second)
+    if kill_server {
+        assert number(h.call("content.pin", project_params())?, "revision") == 0
+        let _ = receipt(h, "pending", "outcome.unknown")?
+    } else { assert equivalent(receipt(h, "pending")?, committed) }
+    let result = h.call("asset.import", request)?
+    assert equivalent(result, field(receipt(h, "pending")?, "result"))
+    assert number(h.call("content.pin", project_params())?, "revision") == 1
+    h.stop(mut second)?
+}
+
+test "content test_process_loss_before_import_commit" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        interrupted_import(mut h, true)?
+    }
+}
+
+test "content test_client_loss_during_import" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        interrupted_import(mut h, false)?
+    }
+}
+
+test "content test_missing_dependency_is_historical_only" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let first = content_server(mut h, "first")?
+        defer std.sys.IoChild.abort(move first)
+        let _ = h.call("asset.import", texture(0, "input"))?
+        for (rev, id, kind, dep, dep_kind) in [(1u64, "stone", "material", "paint", "texture"),
+            (2u64, "level", "scene", "stone", "material")] {
+            let dependencies = array([obj([("asset_id", str_value(dep)), ("kind", str_value(dep_kind))])])
+            let root = put(json(r#"{"object_id":"root"}"#), "assets", dependencies)
+            let doc = obj([("format", str_value(kind)), ("version", json("1")), ("objects", array([root]))])
+            let source = imported(id, kind, "$id.json", doc.encode(), "artist")
+            let _ = h.call("asset.import", put(revision(project_params(), rev), "source", source))?
+        }
+        let pin = publish_content(h, 3)?
+        let old = paint(h, pin, b"rgb\xff")?
+        let _ = h.call("asset.remove", put(revision(project_params(), 3), "asset_id", str_value("paint")))?
+        let _ = h.call("content.prepare", revision(project_params(), 4), "owner", "scan.missing")?
+        h.kill(mut first)?
+        let second = content_server(mut h, "second")?
+        defer std.sys.IoChild.abort(move second)
+        let active = h.call("content.pin", project_params())?
+        assert text(active, "content_generation") == text(pin, "content_generation") && field(active, "products") == json("[]")
+        assert equivalent(paint(h, pin, b"rgb\xff")?, old)
+        let _ = h.call("asset.import", texture(4, "restore", "new"))?
+        let rebuilt = h.call("content.prepare", revision(project_params(), 5))?
+        assert field(rebuilt, "reused") == json("[]")
+        h.stop(mut second)?
+    }
+}
+
+test "content test_worker_failures_leave_last_good_generation" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let first = content_server(mut h, "first")?
+        defer std.sys.IoChild.abort(move first)
+        let _ = h.call("asset.import", texture(0, "before"))?
+        let pin = publish_content(h, 1)?
+        let _ = h.call("asset.import", texture(1, "truncated", "x"), "owner", "texture.length")?
+        assert equivalent(h.call("content.pin", project_params())?, pin)
+        h.stop(mut first)?
+        let worker = dir.join("worker")?
+        let marker = dir.join("pid")?
+        for (name, fault, code) in [("crash", r#"kill -TERM $$"#, "worker.crashed"),
+            ("malformed", "printf '{}'", "worker.malformed"), ("timeout", "exec /bin/sleep 30", "worker.timeout")] {
+            let check = r#"test "$1" = --content-worker || exit 1
+        echo $$ > "#
+            script(worker, "$check${quoted(marker)}\n/bin/cat >/dev/null\n$fault")?
+            let process = content_server(mut h, name, [], worker)?
+            defer std.sys.IoChild.abort(move process)
+            let start = std.perf.now_ns()
+            let params = put(keyed(revision(project_params(), 1), name), "clean", value(true))
+            let _ = h.call("content.prepare", params, "owner", code)?
+            assert std.perf.now_ns() - start < 20 * SECOND
+            let pid = std.num.parse_u64(std.sys.Fs.read_text(marker)?.trim())?
+            std.sys.Fs.remove(marker)?
+            assert pid > 1
+            let gone = try {
+                std.sys.Process.kill(pid, 0)?
+                false
+            } catch { std.os.Errno { code: errno } => errno == std.os.ESRCH }
+            assert gone
+            assert equivalent(h.call("content.pin", project_params())?, pin)
+            let _ = receipt(h, name, "outcome.unknown")?
+            let _ = paint(h, pin, b"rgb\xff")?
+            h.stop(mut process)?
+        }
+        let last = content_server(mut h, "last")?
+        defer std.sys.IoChild.abort(move last)
+        assert equivalent(h.call("content.pin", project_params())?, pin)
+        h.stop(mut last)?
+    }
+}

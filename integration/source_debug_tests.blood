@@ -1,0 +1,106 @@
+namespace ichorchecks
+
+priv fn debug_request(h: App, method: str, params: std.json.Value, writer: str = "debug", error: str = "")
+    -> std.json.Value needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let raw = checked_bytes(h.request(writer, method, params, true, 30))?
+    let doc = h.document(raw, method, 0, error)
+    for bytes in [raw.stdout, raw.stderr] {
+        assert !has_bytes(bytes, h.root) && !has_bytes(bytes, b"lldb.debugger")
+    }
+    field(doc, if error.is_empty() { "result" } else { "error.data" })
+}
+
+priv fn live_steps(h: App, point: std.json.Value, launch: std.json.Value)
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let bound = debug_request(h, "debug.source.breakpoint", point)?
+    assert text(bound, "breakpoint.function") == "game.advance"
+    let unsafe = put(launch, "command", str_value("unsafe"))
+    let _ = debug_request(h, "debug.source.run", unsafe, "debug", "validation.failed")?
+    let report = debug_request(h, "debug.source.run", launch)?
+    assert text(report, "debug_status") == "exited"
+    let reasons: Vec<str> = ["breakpoint", "paused", "step", "exited"]
+    assert column(field(report, "stops"), "reason") == reasons
+    assert number(report, "stops.0.stack.0.line") == 4 && number(report, "stops.2.stack.0.line") > 4
+    let status: Vec<str> = ["available", "unavailable", "optimized_out"]
+    assert status.contains(text(report, "stops.1.locals_status"))
+    let trace = column(field(report, "trace"), "action")
+    assert trace.len() >= 4
+    let actions: Vec<str> = ["launch", "inspect", "step", "continue"]
+    for i in 0..actions.len() { assert trace[trace.len() - 4 + i] == actions[i] }
+}
+
+priv fn source_session(root: str, live: bool)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno } {
+    let h = App.new(root)
+    h.project = "$root/disposable.db"
+    h.cwd = root.clone()
+    h.timeout = 180
+    h.request_id = 81
+    let methods: Vec<str> = ["debug.source.status", "debug.source.breakpoint", "debug.source.clear", "debug.source.run"]
+    let ids = obj([("ids", value(methods))])
+    let denied = h.start("disabled", [], true)?
+    defer std.sys.IoChild.abort(move denied)
+    assert items(field(debug_request(h, "control.discover", ids)?, "entries")).is_empty()
+    let _ = debug_request(h, methods[0], project_params(), "debug", "capability.denied")?
+    h.stop(mut denied)?
+
+    let server = h.start("trusted", ["--trusted-source", h.source()], true)?
+    defer std.sys.IoChild.abort(move server)
+    assert items(field(h.call("control.discover", ids)?, "entries")).is_empty()
+    let _ = debug_request(h, methods[0], project_params(), "owner", "capability.denied")?
+    let found = column(field(debug_request(h, "control.discover", ids)?, "entries"), "id")
+    assert found.len() == methods.len()
+    for method in methods { assert found.contains(method) }
+    let project = h.call("project.create", create_game())?
+    let args = h.build_args(project, "debug")?
+    let build = h.compile(args)?
+    let _ = h.call("code.restart", restart_args(args, build))?
+    let original = h.call("session.snapshot", project_scene())?
+    let current = debug_request(h, methods[0], project_params())?
+    assert text(current, "debug_status") == "ready"
+    assert text(current, "symbol_digest") == text(build, "symbol_digest")
+    assert text(current, "sources.0.file") == "src/game.blood"
+    let pin = merge(project_params(), pick(build, ["source_digest", "build_digest"]))
+    let point = put(put(pin, "source_id", field(current, "sources.0.source_id")), "line", json("4"))
+    let launch = merge(pin, json(r#"{"frame":{"tick":9,"x":3,"y":5,"action":-2},"actions":["inspect","step","continue"]}"#))
+    if !std.sys.Fs.exists("/usr/bin/lldb")? {
+        let _ = debug_request(h, methods[1], point, "debug", "debug.unavailable")?
+        if live { std.test.fail_msg("debug.unavailable: /usr/bin/lldb is missing") }
+    } else if live {
+        live_steps(h, point, launch)?
+    }
+    assert equivalent(h.call("session.snapshot", project_scene())?, original)
+    assert field(debug_request(h, methods[2], project_params())?, "breakpoint") == .Null
+    let _ = debug_request(h, methods[3], launch, "debug", "debug.breakpoint_missing")?
+    let optimized = h.build_args(project, "optimized", "release")?
+    let release = h.compile(optimized)?
+    let _ = h.call("code.restart", restart_args(optimized, release))?
+    let _ = debug_request(h, methods[0], project_params(), "debug", "debug.optimized")?
+    h.stop(mut server)?
+
+    let ordinary = App.new(root)
+    let shipping = ordinary.game("shipping")?
+    defer std.sys.IoChild.abort(move shipping)
+    assert items(field(ordinary.call("control.discover", ids)?, "entries")).is_empty()
+    let _ = debug_request(ordinary, methods[0], project_params(), "owner", "method.unknown")?
+    ordinary.stop(mut shipping)?
+}
+
+test "source_debug capability, symbols, missing breakpoint and release separation" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        source_session(dir.path(), false)?
+    }
+}
+
+// A missing debugger or denied launch must never count as a successful session.
+@tag("lldb")
+test "source_debug test_source_debug" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        source_session(dir.path(), true)?
+    }
+}

@@ -56,7 +56,8 @@ required asset ends or a cue cannot load, check `audio.error` under
 | `disconnect`, `reconnect`, `blur`, `focus`, `suspend`, `resume` | Supply the virtual `route`. Loss neutralizes gameplay and cancels pointer capture. Held controls rearm after an observed release. |
 | `idle` | Advance without a new input. Inspect `held`, `wave_held`, `actions` and `focus`. |
 
-Run `python3 tests/input/check.py` against the built CLI and server.
+Run `blood test integration/input_tests.blood --engine native` against the
+built CLI and server.
 These virtual routes exercise semantic behavior. Physical devices,
 rendered pointer alignment, text scaling and spoken screen-reader feedback
 require separate manual checks.

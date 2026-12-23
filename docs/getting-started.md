@@ -49,7 +49,10 @@ installation](../engine/delivery/README.md).
 
 The launcher expects the tools to stay in the same directory. Choose an
 empty or new folder. The project ID starts as the folder name. Moving the
-closed project later preserves that ID.
+closed project preserves that ID and its separate, randomly assigned
+[project lineage](../engine/delivery/README.md#project-lineage). A backup
+with the database keeps the lineage. Start an independent game with
+`ichor new` and bring over its source and assets.
 
 ```sh
 game="$HOME/Ichor Games/Lantern"
@@ -126,8 +129,19 @@ add its ID to `roots` in `module.json`, rebuild, and pass `--scene ID` to
 
 The editor's **Build and play** panel uses the same project, source
 revision and build. In **Assets**, publish changes before rebuilding.
-If a build fails, review the file and line diagnostics before retrying.
-The last successfully activated build remains available.
+Synchronous builds allow up to 120 seconds for compilation, plus tool
+probes and publication. The client waits up to 170 seconds for `code.build`
+or `job.execute`. Ordinary requests retain their 30-second deadline. On
+`blood.timeout` or a compile error the last active build remains available.
+Review the diagnostics before retrying.
+
+If a compile or activation reply is lost, the launcher checks the exact
+request once without resubmitting it. An unconfirmed operation stops the
+workflow and prints its key and parameters. Use the same trusted grant and
+those parameters with `code.build.receipt` or `code.restart.receipt`.
+An old receipt describes that request only. Check `code.status` and
+`source.inspect` for the current candidate, active build and source.
+Restarting requires the matching revision, content generation and build.
 
 ## Save and verify a run
 
@@ -227,6 +241,13 @@ Use `build/ichor-install status "$installed"` to inspect the active release.
 
 ## Reopen a project
 
+**Before upgrading**, close the service and back up the whole project.
+Opening an older database assigns a [project lineage](../engine/delivery/README.md#project-lineage)
+and upgrades it to format 2. An older service cannot open that format.
+Recreate any [name-only layouts and scene pins](../editor/README.md)
+and [default workspace preset](architecture/presentation/presets/inspection.md).
+The old personal files are left in place.
+
 ```sh
 build/ichor open "$game" --headless
 build/ichor status "$game"
@@ -238,6 +259,12 @@ the scene database. The `.ichor-game` directory contains source snapshots,
 the build journal and local binaries. Back up the whole project while the
 service is closed. Keep local session locators, grant files and generated
 builds out of source control.
+
+Use matching editor and service builds. Undo preserves the original actor
+order, including scenes with custom IDs. An old deletion may lack both
+an allocation slot and a recorded position. If several sibling positions
+are possible, undo returns `conflict.undo` and leaves the scene unchanged.
+Use a pre-deletion backup to recover that order.
 
 ## Work with separate writers
 
@@ -342,15 +369,20 @@ Use `debug.step` to advance the simulation clock independently.
 
 ## Check changes
 
-Run the process tests after a development build. They create temporary
-projects and need permission to bind local sockets.
+Run the [process tests](../integration/README.md) after a development
+build. They create temporary projects and need permission to bind local
+sockets.
 
 ```sh
+export BLOOD_NO_VERDICT_CACHE=1
 blood test engine/scene --engine native --timeout 180
-python3 tests/ipc/check.py -v
-python3 tests/presets/check.py -v
-python3 tests/export/check.py -v
+blood test integration/ipc_tests.blood integration/presets_tests.blood --engine native --timeout 600
+blood test integration/export_scene_tests.blood integration/export_release_tests.blood --engine native --timeout 600
 ```
+
+Run `blood test integration/ --tag timed --engine native --timeout 600`
+separately for the delayed build and real compiler timeout checks. Allow
+about three minutes.
 
 Use the [verification design](architecture/tooling/verification-design.md)
 to select additional model, replay and integration checks for each change.

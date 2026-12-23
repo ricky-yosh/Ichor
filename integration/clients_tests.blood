@@ -1,0 +1,130 @@
+namespace ichorchecks
+
+struct Request {
+    method: str,
+    params: std.json.Value,
+    writer: str,
+}
+
+struct Reply {
+    error: str,
+    data: std.json.Value,
+}
+
+fn request(method: str, params: std.json.Value, writer: str = "owner") -> Request {
+    Request { method: method.clone(), params: params.clone(), writer: writer.clone() }
+}
+
+// Feed sensitive instructions through stdin. The CLI waits for EOF before
+// dispatch, so the caller can ready both real clients before releasing either.
+fn App.waiting(h: App, req: Request, dest: str = "", discard: bool = false) -> std.sys.IoChild
+    needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = command("ichor", ["--endpoint", h.grant(req.writer), "--json", req.method.clone(), "-"], h.timeout)
+    if !dest.is_empty() { cmd.args.push("--out"); cmd.args.push(dest.clone()) }
+    h.configure(mut cmd)
+    let opts = std.sys.SpawnOptions.piped()
+    opts.own_group = false
+    if discard { opts.stdout = .Null }
+    let client = std.sys.spawn_io(cmd, opts)?
+    errdefer std.sys.IoChild.abort(move client)
+    client.write_all(req.params.encode())?
+    client
+}
+
+fn collected(mut client: std.sys.IoChild, end: u64) -> std.sys.BytesOutput
+    needs { std.test.Asserts } fails { std.sys.IoError } {
+    let left = end.saturating_sub(std.perf.now_ns())
+    if left == 0 { fail std.sys.io(.TimedOut, "waiting for client") }
+    let .Some(status) = client.wait_within(left)? else { fail std.sys.io(.TimedOut, "waiting for client") }
+    let stdout = std.bytes.Bytes.new()
+    let stderr = std.bytes.Bytes.new()
+    while client.read_stdout_within(mut stdout, SECOND)? > 0 { assert stdout.len() <= 16_777_216 }
+    while client.read_stderr_within(mut stderr, SECOND)? > 0 { assert stderr.len() <= 16_777_216 }
+    std.sys.BytesOutput { status, stdout: stdout.into_vec(), stderr: stderr.into_vec() }
+}
+
+fn App.unpack(h: App, output: std.sys.BytesOutput, method: str, private: bool) -> Reply
+    needs { std.test.Asserts } {
+    if private { assert output.stderr.is_empty() }
+    let .Some(doc) = (try std.json.Value.parse_bytes(output.stdout)).ok() else {
+        std.test.fail_msg("Invalid response for $method")
+        return Reply { error: "invalid", data: .Null }
+    }
+    let failed = doc.get_view("error").is_some()
+    let error = if failed { text(doc, "error.data.code") } else { "" }
+    let _ = h.document(output, method, 0, error)
+    if failed {
+        assert !error.is_empty()
+        let data = field(doc, "error.data")
+        if private { assert (data.get("details") ?? .Null) == .Null }
+        return Reply { error, data }
+    }
+    assert text(doc, "status") == "succeeded"
+    Reply { error, data: field(doc, "result") }
+}
+
+fn App.submit(h: App, req: Request, private: bool = false) -> Reply
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    if !private {
+        return h.unpack(checked_bytes(h.request(req.writer, req.method, req.params, false, h.timeout))?, req.method, false)
+    }
+    let end = std.perf.now_ns() + h.timeout * SECOND
+    let client = h.waiting(req)?
+    defer std.sys.IoChild.abort(move client)
+    client.close_stdin()
+    h.unpack(collected(mut client, end)?, req.method, true)
+}
+
+fn App.compete(h: App, a: Request, b: Request, first: Option<u64> = .None, private: bool = false)
+    -> (Reply, Reply) needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    if first == .Some(0) {
+        let winner = h.submit(a, private)?
+        return (winner, h.submit(b, private)?)
+    }
+    if first == .Some(1) {
+        let winner = h.submit(b, private)?
+        return (h.submit(a, private)?, winner)
+    }
+    let end = std.perf.now_ns() + h.timeout * SECOND
+    let one = h.waiting(a)?
+    defer std.sys.IoChild.abort(move one)
+    let two = h.waiting(b)?
+    defer std.sys.IoChild.abort(move two)
+    assert one.try_wait()?.is_none() && two.try_wait()?.is_none()
+    one.close_stdin()
+    two.close_stdin()
+    let left = collected(mut one, end)?
+    let right = collected(mut two, end)?
+    (h.unpack(left, a.method, private), h.unpack(right, b.method, private))
+}
+
+fn App.checked(h: App, method: str, params: std.json.Value, writer: str = "owner", error: str = "", private: bool = true)
+    -> std.json.Value needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let reply = h.submit(request(method, params, writer), private)?
+    if reply.error != error { std.test.fail_msg("Unexpected outcome for $method") }
+    reply.data
+}
+
+fn App.by_socket(h: App, method: str, params: std.json.Value, writer: str = "owner", drop: bool = false)
+    -> std.json.Value needs { std.os.Libc, std.test.Asserts } fails { std.os.Errno } {
+    let doc = h.wire(writer, method, params, drop, h.timeout)?
+    if drop { return .Null }
+    assert doc.get_view("error").is_none()
+    field(doc, "result")
+}
+
+fn scene_base() -> std.json.Value needs { std.test.Asserts } {
+    put(scope_params(), "content_generation", str_value("cg-1"))
+}
+
+fn scene_target() -> std.json.Value needs { std.test.Asserts } {
+    put(scene_base(), "target", str_value("project"))
+}
+
+fn App.catalog(h: App, ids: Vec<str>, writer: str = "owner") needs { std.sys.Env, std.sys.Process, std.test.Asserts }
+    fails { std.sys.IoError } {
+    let data = h.checked("control.discover", obj([("ids", value(ids))]), writer)?
+    let actual = column(field(data, "entries"), "id")
+    assert ids.len() == actual.len()
+    for id in ids { assert actual.contains(id) }
+}

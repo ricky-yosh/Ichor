@@ -75,5 +75,5 @@ The reply includes `wav_base64` (mono PCM16 at 48 kHz), its SHA-256
 `audio_hash` and the routed `intent`. The file begins at the event.
 `intent.start` gives its absolute sample position in the recording.
 The trial creates no job, published product or permanent playback binding.
-See the [CLI example](../../tests/audio/check.py) for the exact request
+See the [CLI example](../../integration/audio_draft_tests.blood) for the exact request
 and checks for a discarded draft and expired recording.

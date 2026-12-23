@@ -1,0 +1,63 @@
+namespace observer
+
+// This process links only the platform SQLite, independently of ichorstore
+// and bsqlite. Open read-only with immutable=1, including inside staging.
+pub extern service Sqlite {
+    fn load(path: std.ffi.CStr, flags: i32) -> u64 = "dlopen"
+    fn symbol(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    fn unload(lib: u64) -> i32 = "dlclose"
+    @indirect fn open(fp: u64, path: std.ffi.CStr, mut db: u64, flags: i32, vfs: u64) -> i32
+    @indirect fn prepare(fp: u64, db: u64, sql: std.ffi.CStr, size: i32, mut query: u64, tail: u64) -> i32
+    @indirect fn bind(fp: u64, query: u64, column: i32, data: std.ffi.CStr, size: i32, destructor: u64) -> i32
+    @indirect fn integer(fp: u64, query: u64, column: i32) -> i32
+    @indirect fn single(fp: u64, handle: u64) -> i32
+}
+
+priv fn matches(lib: u64, db: u64, sql: std.ffi.CStr, expected: str) -> bool needs { Sqlite } {
+    provide { std.mem.Arena } {
+        let prepare = Sqlite.symbol(lib, c"sqlite3_prepare_v2")
+        let bind = Sqlite.symbol(lib, c"sqlite3_bind_text")
+        let step = Sqlite.symbol(lib, c"sqlite3_step")
+        let integer = Sqlite.symbol(lib, c"sqlite3_column_int")
+        let finalize = Sqlite.symbol(lib, c"sqlite3_finalize")
+        if prepare == 0 || bind == 0 || step == 0 || integer == 0 || finalize == 0 { return false }
+        let query: u64 = 0
+        if Sqlite.prepare(prepare, db, sql, -1, mut query, 0) != 0 { return false }
+        defer { let _ = Sqlite.single(finalize, query) }
+        if !expected.is_empty() {
+            // SQLITE_STATIC. The arena outlives the prepared statement.
+            let bytes = std.ffi.CStr.from_str(expected) ?? return false
+            if Sqlite.bind(bind, query, 1, bytes, expected.len().to_i32(), 0) != 0 { return false }
+        }
+        Sqlite.single(step, query) == 100 && Sqlite.integer(integer, query, 0) == 1 && Sqlite.single(step, query) == 101
+    }
+}
+
+priv fn observe() -> u8 needs { std.sys.Env, std.sys.Fs, Sqlite } {
+    provide { std.mem.Arena } {
+        let args = std.os.args()
+        if args.len() != 2 { return 2 }
+        let expected = std.sys.Fs.read_text(args[1]) ?? return 3
+        if expected.is_empty() || expected.len() > 8_388_608 { return 3 }
+        let uri = std.ffi.CStr.from_str("file:${args[0]}?mode=ro&immutable=1") ?? return 4
+        let lib = if std.os.macos() { Sqlite.load(c"/usr/lib/libsqlite3.dylib", 2) }
+            else { Sqlite.load(c"libsqlite3.so.0", 2) }
+        if lib == 0 { return 10 }
+        defer { let _ = Sqlite.unload(lib) }
+        let open = Sqlite.symbol(lib, c"sqlite3_open_v2")
+        let close = Sqlite.symbol(lib, c"sqlite3_close")
+        if open == 0 || close == 0 { return 11 }
+        let db: u64 = 0
+        let opened = Sqlite.open(open, uri, mut db, 0x41, 0)
+        defer { if db != 0 { let _ = Sqlite.single(close, db) } }
+        if opened != 0 { return 5 }
+        if !matches(lib, db, c"SELECT integrity_check = 'ok' FROM pragma_integrity_check", "") { return 6 }
+        // A second row, another slot, BLOB storage, or any byte mismatch fails.
+        if !matches(lib, db, c"SELECT typeof(slot) = 'integer' AND slot = 1 AND typeof(snapshot) = 'text' AND CAST(snapshot AS BLOB) = CAST(?1 AS BLOB) FROM ichor_session_v1", expected) {
+            return 7
+        }
+        0
+    }
+}
+
+pub fn main() -> u8 { provide { std.Unsafe } { provide { std.sys.Host, Sqlite } { observe() } } }

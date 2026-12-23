@@ -1,6 +1,7 @@
 """Collect local observations using the pinned Blood and delivery harnesses."""
 import argparse
 import json
+import os
 from pathlib import Path
 import platform
 import shutil
@@ -10,7 +11,44 @@ import tempfile
 import time
 
 from check import make_report, owners, ROOT, PLAN, TIMINGS, digest, save, files
+from ci.check import require_native
 from qualification.run import Run
+
+
+def collect_delivery(run, build, folder):
+    """Keep independent test processes and assemble their traces in fixture order."""
+    cases = {
+        "scene": "ichorchecks.export test_installed_scene_and_saved_query",
+        "missing": "ichorchecks.platform test_missing_requirements",
+        "release": "ichorchecks.export test_release_update_and_rollback",
+    }
+    run.gate = "delivery"
+    folder.mkdir(mode=0o700)
+    previous = run.env
+    # Run isolates HOME. Receipts are keyed by the package fetch URL, so
+    # match the workspace build's cache and any pinned local source mirror.
+    xdg = Path(os.environ.get("XDG_CACHE_HOME", ""))
+    cache = (xdg if xdg.is_absolute() else Path.home() / ".cache") / "blood/pkgs"
+    packages = Path(os.environ.get("BLOOD_PKG_CACHE") or cache).resolve()
+    env = dict(previous, ICHOR_BIN_DIR=str(build.resolve()), ICHOR_DELIVERY_OUT=str(folder.resolve()),
+               BLOOD_PKG_CACHE=str(packages), GIT_ALLOW_PROTOCOL="file")
+    if mirror := os.environ.get("BLOOD_PKG_OFFICIAL_REPO"):
+        if not Path(mirror).is_absolute():
+            raise ValueError("use an absolute path for the local Blood source mirror")
+        env["BLOOD_PKG_OFFICIAL_REPO"] = mirror
+    run.env = env
+    try:
+        result = json.loads(run.cmd("blood", "test", *cases.values(), "--engine", "native",
+                                    "--timeout", "420", "--json", cwd=ROOT, timeout=900))
+    finally:
+        run.env = previous
+    require_native(result, dict.fromkeys(cases.values(), 1))
+    with (folder / "delivery.jsonl").open("xb") as merged:
+        for lane in cases:
+            with (folder / lane / "delivery.jsonl").open("rb") as stream:
+                shutil.copyfileobj(stream, merged)
+    for stage in ("a", "repeat", "b"):
+        (folder / "release" / stage).rename(folder / stage)
 
 
 def probe_receipt(probes, compiler):
@@ -55,7 +93,8 @@ def collect(args, out, scratch):
            "resolution_ns": round(time.clock_getres(time.CLOCK_UPTIME_RAW) * 1e9)}
     env["timing_lanes"] = {key: dict(PLAN["clock"], resolution_ns=env["resolution_ns"], device=chip)
                            for key in TIMINGS + ("physics_ns",)}
-    inputs = [ROOT / "tests/export/check.py", ROOT / "tests/platform/package.py",
+    inputs = [ROOT / "workspace.blood", ROOT / "package.lock", ROOT / "tools/ci/check.py",
+              ROOT / "integration/cleanup.sh", *(ROOT / "integration").glob("*.blood"),
               ROOT / "tools/qualification/run.py", *Path(__file__).parent.glob("*.py"),
               *Path(__file__).parent.glob("bench/*.blood")]
     registration = {"profile": PLAN, "owners": owners(), "env": env, "binaries": {k: digest(p) for k, p in binaries.items()},
@@ -74,8 +113,7 @@ def collect(args, out, scratch):
         run.gate = name
         try:
             result = run.cmd(*command, timeout=420)
-            if name != "delivery":
-                save(out / (name + ".json"), json.loads(result))
+            save(out / (name + ".json"), json.loads(result))
         except (ValueError, OSError, subprocess.TimeoutExpired) as error:
             save(out / (name + ".error.json"), {"error": str(error)})
 
@@ -87,7 +125,10 @@ def collect(args, out, scratch):
             plan = {"request": fixture["request"], "mode": mode, "warmup": sampling["warmup"],
                     "repeats": sampling["repeats"]}
             attempt(f"{fixture['id']}-{mode}", bench, json.dumps(plan))
-    attempt("delivery", sys.executable, ROOT / "tests/platform/package.py", build, out / "packages")
+    try:
+        collect_delivery(run, build, out / "packages")
+    except (ValueError, KeyError, TypeError, OSError, subprocess.TimeoutExpired) as error:
+        save(out / "delivery.error.json", {"error": str(error)})
     if registration["binaries"] != {k: digest(p) for k, p in binaries.items()}:
         raise ValueError("build changed during collection")
     for case in ("a", "b"):

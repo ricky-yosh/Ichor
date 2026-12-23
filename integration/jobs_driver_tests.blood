@@ -1,0 +1,97 @@
+namespace ichorchecks
+
+fn App.jobs(mut h: App, name: str) -> std.sys.IoChild
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno } {
+    h.timeout = 180
+    h.start(name, ["--trusted-source", "${h.root}/source", "--export-root", "${h.root}/exports"])?
+}
+
+// A terminal job can return a result on a nonzero CLI exit. Check that
+// exit independently, then distinguish operation errors from job results.
+fn App.job(h: App, method: str, params: std.json.Value, status: u8 = 0, error: str = "",
+    writer: str = "owner", dest: str = "", lost: bool = false)
+    -> std.json.Value needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let end = std.perf.now_ns() + h.timeout * SECOND
+    let client = h.waiting(request(method, params, writer), dest, lost)?
+    defer std.sys.IoChild.abort(move client)
+    client.close_stdin()
+    let output = collected(mut client, end)?
+    assert output.status is .Code { code } && code == status
+    if lost { h.private_output(output.stderr); return .Null }
+    let doc = h.document(output, method, status, error)
+    field(doc, if error.is_empty() { "result" } else { "error.data" })
+}
+
+fn App.lose_job(h: App, method: str, params: std.json.Value)
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let _ = h.job(method, params, 0, "", "owner", "", true)?
+}
+
+fn job_head() -> std.json.Value needs { std.test.Asserts } {
+    json(r#"{"project_id":"p-demo","revision":0,"content_generation":"cg-1"}"#)
+}
+
+fn job_run() -> std.json.Value needs { std.test.Asserts } {
+    json(r#"{"project_id":"p-demo","expected_revision":0,"content_generation":"cg-1","genre":"roguelike",
+        "seed":101,"ticks":16,"capture":true,"inputs":[{"tick":1,"action":"right","pressed":true}]}"#)
+}
+
+fn job_request(operation: str, key: str, params: std.json.Value, head: std.json.Value = .Null)
+    -> std.json.Value needs { std.test.Asserts } {
+    let scope = if head == .Null { job_head() } else { head.clone() }
+    keyed(put(put(scope, "operation", str_value(operation)), "input", params), key)
+}
+
+fn hash(bytes: [u8]) -> str { "sha256:${sha(bytes)}" }
+
+fn artifact_params(ref: std.json.Value) -> std.json.Value needs { std.test.Asserts } {
+    obj([("artifact_id", field(ref, "id")), ("expected_hash", field(ref, "hash"))])
+}
+
+fn App.download(h: App, ref: std.json.Value, name: str) -> Vec<u8>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, std.os.Errno } {
+    let path = "${h.root}/$name"
+    let summary = h.job("artifact.get", artifact_params(ref), 0, "", "owner", path)?
+    assert summary.get_view("data_base64").is_none()
+    assert std.sys.stat_mode(std.os.lstat_bytes(path)?) == 0o100600
+    let data = std.sys.Fs.read(path)?
+    h.private_output(data)
+    assert text(summary, "hash") == hash(data) && number(summary, "bytes") == data.len()
+    assert text(ref, "hash") == hash(data)
+    if ref.get_view("bytes").is_some() { assert number(ref, "bytes") == data.len() }
+    data
+}
+
+fn App.download_json(h: App, doc: std.json.Value, name: str) -> std.json.Value
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, std.os.Errno } {
+    let data = h.download(field(doc, "artifact"), name)?
+    json(data.to_str() ?? fail std.sys.io(.Invalid, "artifact encoding"))
+}
+
+fn App.queue(h: App, params: std.json.Value) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let accepted = h.job("job.submit", params)?
+    assert text(accepted, "status") == "queued"
+    pick(accepted, ["job_id"])
+}
+
+fn App.cancel(h: App, params: std.json.Value) needs { std.sys.Env, std.sys.Process, std.test.Asserts }
+    fails { std.sys.IoError } {
+    let id = h.queue(params)?
+    let cancelled = h.job("job.cancel", keyed(id, "cancel-${text(params, "idempotency_key")}"), 6)?
+    assert text(cancelled, "status") == "cancelled" && field(cancelled, "artifact") == .Null
+    assert equivalent(h.job("job.execute", id, 6)?, cancelled)
+    assert equivalent(h.job("job.submit", params, 6)?, cancelled)
+}
+
+fn replay_request(job: std.json.Value, manifest: std.json.Value, completed: std.json.Value)
+    -> std.json.Value needs { std.test.Asserts } {
+    let versions = pick(manifest, ["source_revision", "backend_revision", "build_revision"])
+    put(merge(job, versions), "expected_hash", field(completed, "artifact.hash"))
+}
+
+fn rename_job(name: str, key: str) -> std.json.Value needs { std.test.Asserts } {
+    let edit = json(r#"{"op":"entity.rename","object":{"object_id":"root"}}"#)
+    keyed(put(revision(scene_target(), 0), "commands", array([put(edit, "name", str_value(name))])), key)
+}

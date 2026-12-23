@@ -1,0 +1,90 @@
+namespace ichorchecks
+
+priv fn App.art_rpc(h: App, endpoint: str, method: str, params: std.json.Value) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let doc = json(h.invoke(["--endpoint", endpoint.clone(), "--json", method.clone(), params.encode()], 0, h.timeout)?)
+    assert text(doc, "operation") == method && text(doc, "jsonrpc") == "2.0" && number(doc, "id") == 1
+    field(doc, "result")
+}
+
+priv fn select_asset(h: App, file: str, flags: Vec<str> = [], status: u8 = 0, approved: bool = true,
+    kind: str = "texture", id: str = "sky") -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let args: Vec<str> = ["--json", "--file", file.clone(), "--kind", kind.clone(), "--id", id.clone(),
+        "--license", "CC0", "--notice", "Studio"]
+    if approved { args.push("--distribute") }
+    for flag in flags { args.push(flag.clone()) }
+    json(h.launch("import", args, status)?)
+}
+
+test "import_assets test_import_and_publish" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let project = dir.join("Art Studio")?
+        defer close_project(project)
+        h.cwd = dir.path()
+        h.project = project.clone()
+        h.launch_root = std.sys.Fs.resolve(".")?
+        h.timeout = 45
+        let _ = h.launch("new", ["--headless"])?
+        let _ = h.launch("close")?
+        let art = dir.join("images")?
+        std.sys.Fs.create_dir(art)?
+        let sky = "$art/sky.ppm"
+        std.sys.write_text(sky, "P6 1 1 255 sky")?
+        let startup = json(h.launch("open", ["--headless", "--json", "--asset-root", art.clone(), "--asset-file", "sky=sky.ppm"])?)
+        assert !flag(startup, "trusted_source")
+        let endpoint = text(startup, "endpoint")
+        let scope = json(r#"{"project_id":"Art Studio"}"#)
+        let before = h.art_rpc(endpoint, "content.pin", scope)?
+
+        let link = "$art/link.ppm"
+        std.os.symlink(sky, link)?
+        assert text(select_asset(h, link, [], 2)?, "code") == "asset.reapprove"
+        assert text(select_asset(h, sky, ["--path", "../sky.ppm"], 2)?, "code") == "asset.path"
+        assert text(select_asset(h, sky, [], 2, false)?, "code") == "asset.rights"
+        assert text(select_asset(h, sky, [], 2, true, "mesh")?, "code") == "asset.kind"
+        let huge = "$art/huge.ppm"
+        std.sys.Fs.write(huge, Vec.filled<u8>(265000, 255))?
+        assert text(select_asset(h, huge, [], 2)?, "code") == "cli.invalid_params"
+        assert equivalent(h.art_rpc(endpoint, "content.pin", scope)?, before)
+
+        let saved = select_asset(h, "images/sky.ppm")?
+        assert !flag(saved, "published") && text(saved, "source_hash") == sha(std.sys.Fs.read(sky)?)
+        assert field(h.art_rpc(endpoint, "content.pin", scope)?, "content_generation") == field(before, "content_generation")
+        assert text(select_asset(h, sky, ["--expected-revision", "0"], 3)?, "code") == "content.revision"
+        overwrite(sky, b"P6 1 1 255 new")?
+        let _ = h.launch("rescan")?
+        let changed = h.art_rpc(endpoint, "content.pin", scope)?
+        let rev = number(changed, "revision")
+        assert rev == number(saved, "revision") + 1
+        let asset = put(scope, "asset_id", str_value("sky"))
+        let rescanned = h.art_rpc(endpoint, "asset.inspect", asset)?
+        assert text(rescanned, "source.path") == "sky.ppm"
+        assert text(rescanned, "source_hash") == sha(std.sys.Fs.read(sky)?)
+
+        let published = select_asset(h, sky, ["--publish", "--path", "tiles/day.ppm", "--flip-y", "--expected-revision",
+            "$rev", "--generator", "palette", "--version", "1", "--input", "swatch", "--settings", "1x1", "--seed", "7"])?
+        assert flag(published, "published")
+        let request = put(merge(asset, pick(published, ["content_generation"])), "kind", str_value("texture"))
+        let product = h.art_rpc(endpoint, "content.resolve", request)?
+        let pixels = raw_array(product, "data")
+        assert flag(product, "recipe.flip_y") && sha(pixels) == text(product, "product_hash")
+        assert pixels.len() == 12 && std.bytes.ends_with(pixels, b"new\xff")
+        let record = h.art_rpc(endpoint, "asset.inspect", asset)?
+        assert text(record, "source.origin.output_digest") == text(record, "source_hash")
+        assert text(record, "source.path") == "tiles/day.ppm"
+
+        let material = "$art/wall.material"
+        std.sys.write_text(material, r#"{"format":"material","version":2,"objects":[
+            {"object_id":"wall","assets":[{"asset_id":"missing","kind":"texture"}]}]}"#)?
+        let error = select_asset(h, material, ["--publish"], 1, true, "material", "wall")?
+        assert text(error, "code") == "scan.missing" && text(error, "details.asset_id") == "wall"
+        assert text(error, "details.detail") == "missing"
+        assert number(error, "imported_revision") == number(published, "revision") + 1
+        assert field(h.art_rpc(endpoint, "content.pin", scope)?, "content_generation") == field(published, "content_generation")
+        let _ = h.launch("close")?
+    }
+}

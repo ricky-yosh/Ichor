@@ -73,6 +73,7 @@ Task success is independent of qualification. No target has been approved.
   comparisons include 1,000 deterministic bootstrap resamples for p50, p95
   and p99 deltas. Each lane stays separate.
 
-`python3 tests/agent-bench/accounting.py` checks the scorer and private files
-without launching Ichor. `python3 tests/agent-bench/smoke.py` exercises the
-default workflow against built binaries.
+`blood test integration/accounting_tests.blood --engine native` checks the
+scorer and private files without launching Ichor.
+`blood test integration/ --tag bench --engine native --timeout 600`
+exercises the default workflow against built binaries.
