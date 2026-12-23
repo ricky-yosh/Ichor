@@ -129,7 +129,12 @@ running. The welcome prompt copies text only.
   [dictation setup and manual checks](../tools/speech/README.md).
 - Choose **Resume following** for temporary edit cues. **Pause following**
   suppresses automatic cues while the project and Activity keep updating.
-- Select a transaction in **Agent Activity** for a temporary detail strip.
+- Search for **Agent Activity** and type to filter by writer. If that panel
+  is in another window, switch to the indicated window. Rune can direct
+  keyboard focus within it but cannot bring a desktop window to the front.
+  Select a transaction for a temporary detail strip. Review Undo or Redo
+  against the original writer, transaction and changed paths. The service
+  checks permissions and later edits before applying a reversal.
   Escape, focus moving outside the strip, disconnect, closing the view or
   expiry after two minutes closes it. **Pin as panel** creates a separate
   panel. Only the new dock position and panel type survive the session.
