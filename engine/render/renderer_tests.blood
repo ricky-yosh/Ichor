@@ -1,0 +1,99 @@
+namespace ichor.render
+
+priv fn textured(generation: u64, color: u32) -> Scene {
+    let texture = Texture { id: 42, generation, width: 1, height: 1, pixels: [color] }
+    let s = sprite(3, 0.0, 0.0, 2.0, 2.0, 0xffffffff)
+    s.texture = 42
+    Scene { revision: 6, world_revision: 7, tick: 20,
+        interval: .Some(Interval { start: 19, end: 20, factor: 0.25 }), sprites: [s], textures: [texture] }
+}
+
+test "RENDER-SNAP-002 reload between extraction and completion never aliases pinned bytes" {
+    let r = Renderer.new(13)
+    let settings = Settings { width: 4, height: 4 }
+    let graph = pipeline(false)
+    let scene = textured(1, 0xff0000ff)
+    let first = extract(scene)?
+    scene.textures[0].generation = 2
+    scene.textures[0].pixels[0] = 0x00ff00ff
+    let a = r.submit(first, settings, graph)?
+    let second = extract(scene)?
+    scene.textures.clear()
+    assert (try extract(scene)).err() == .Some(Error { code: "missing-product", resource: "42" })
+    assert r.in_flight() == .Some(a)
+    assert (try r.submit(second, settings, graph)).is_err()
+    let old = r.complete(a)?
+    assert old.rgba[0] == 255 && old.rgba[1] == 0
+    assert old.origin.products[0].generation == 1
+    assert old.origin.interval == Interval { start: 19, end: 20, factor: 0.25 }
+    assert !old.origin.held
+    let b = r.submit(second, settings, graph)?
+    let current = r.complete(b)?
+    assert current.rgba[0] == 0 && current.rgba[1] == 255
+    assert current.origin.products[0].generation == 2
+    assert current.origin.products[0].digest != old.origin.products[0].digest
+    assert r.in_flight().is_none()
+    assert (try r.complete(a)).is_err()
+}
+
+test "RENDER-LIFETIME-001 loss and quiescence cancel fences, retain scene and invalidate history" {
+    let r = Renderer.new(1)
+    let snapshot = extract(textured(7, 0xff00ffff))?
+    let graph = pipeline(true)
+    let settings = Settings { width: 2, height: 2, aa: .Temporal }
+    let a = r.submit(snapshot, settings, graph)?
+    let initial = r.complete(a)?
+    assert initial.info.reset is .First
+    assert r.history.len() == 1
+    let b = r.submit(snapshot, settings, graph)?
+    let loss = r.lose()?
+    assert loss.invalidated == .Some(b)
+    assert loss.diagnostic.code == "device-lost" && r.status() is .Lost
+    assert r.history.is_empty() && r.in_flight().is_none()
+    assert (try r.complete(b)).is_err()
+    assert (try r.submit(snapshot, settings, graph)).is_err()
+    r.rebuild()?
+    let c = r.submit(snapshot, settings, graph)?
+    assert c.generation != b.generation
+    assert (try r.complete(b)).is_err()
+    let rebuilt = r.complete(c)?
+    assert rebuilt.info.reset is .DeviceLoss
+    assert compare(initial, rebuilt, 0)?.changed == 0
+    let d = r.submit(snapshot, settings, graph)?
+    assert r.quiesce() == .Some(d)
+    assert (try r.complete(d)).is_err()
+    let e = r.submit(snapshot, settings, graph)?
+    assert r.shutdown() == .Some(e)
+    assert r.status() is .Closed && (try r.submit(snapshot, settings, graph)).is_err()
+    assert (try r.rebuild()).is_err()
+}
+
+test "RENDER-HEADLESS-001 no graph, validation, offscreen and host-presented frames" {
+    let r = Renderer.new(8)
+    let snapshot = extract(textured(1, 0x7d0012ff))?
+    let graph = pipeline(false)
+    let invalid = Graph { passes: [] }
+    let settings = Settings { mode: .None, width: 2, height: 2 }
+    let disabled = inspect(settings, r.capabilities, invalid)?
+    assert disabled.plan.passes.is_empty() && disabled.capabilities.temporal
+    assert (try r.submit(snapshot, settings, graph)).is_err()
+    settings.mode = .Null
+    assert (try inspect(settings, r.capabilities, invalid)).is_err()
+    let validated = inspect(settings, r.capabilities, graph)?
+    assert validated.plan.passes.len() == 7 && validated.adapter == "ichor-cpu-v1"
+    assert (try r.submit(snapshot, settings, graph)).is_err()
+    assert r.in_flight().is_none()
+    settings.mode = .Offscreen
+    let a = r.submit(snapshot, settings, graph)?
+    let offscreen = r.complete(a)?
+    assert offscreen.rgba.len() == 16
+    settings.mode = .Windowed
+    let b = r.submit(snapshot, settings, graph)?
+    assert (try r.complete(b)).is_err() && r.in_flight() == .Some(b)
+    let presented = r.present(b) { frame => frame.rgba[0] == 0x7d && frame.rgba[2] == 0x12 }?
+    assert presented.rgba == offscreen.rgba
+    let c = r.submit(snapshot, settings, graph)?
+    let failure = try r.present(c) { frame => frame.rgba.is_empty() }
+    assert failure.err() == .Some(Error { code: "surface-rejected" })
+    assert r.in_flight().is_none()
+}

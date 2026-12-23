@@ -1,0 +1,91 @@
+namespace ichor.render
+
+priv fn render_once(mut r: Renderer, scene: Scene, settings: Settings, graph: Graph) -> Capture fails { Error } {
+    let snapshot = extract(scene)?
+    let fence = r.submit(snapshot, settings, graph)?
+    r.complete(fence)?
+}
+
+test "RENDER-AA-001 camera and surface reprojection, explicit invalidations and history isolation" {
+    let r = Renderer.new(4)
+    let settings = Settings { width: 16, height: 16, aa: .Temporal, jitter: Point { x: -0.25 } }
+    let scene = Scene { triangles: [receiver(3, 2.0, 0xff0000ff)] }
+    let graph = pipeline(true)
+    let start = render_once(mut r, scene, settings, graph)?
+    assert start.info.reset is .First && start.info.jitter.x == -0.25
+    settings.frame += 1
+    settings.jitter.x = 0.25
+    scene.triangles[0].rgba = 0x0000ffff
+    scene.eye.x = 0.5
+    scene.triangles[0].previous_offset.x = -0.5
+    let moved = render_once(mut r, scene, settings, graph)?
+    let center = (8 * 16 + 8) * 4
+    assert moved.info.reused > 0 && moved.info.reset is .None
+    assert moved.rgba[center] == 128 && moved.rgba[center + 2] == 128
+    settings.frame += 1
+    scene.triangles[0].id = 7
+    let exposed = render_once(mut r, scene, settings, graph)?
+    assert exposed.info.rejected > 0 && exposed.info.reused == 0
+    assert exposed.rgba[center] == 0 && exposed.rgba[center + 2] == 255
+    let reasons: Vec<Reset> = [.CameraCut, .Resize, .Teleport, .SceneLoad, .Material,
+        .Deformation, .Disocclusion, .MissingEndpoint, .Pipeline]
+    for reason in reasons {
+        settings.frame += 1
+        scene.reset = reason
+        let reset = render_once(mut r, scene, settings, graph)?
+        assert reset.info.reset == reason && reset.info.reused == 0
+    }
+    scene.reset = .None
+    settings.frame += 1
+    settings.width = 12
+    assert render_once(mut r, scene, settings, graph)?.info.reset is .Resize
+    settings.frame += 1
+    settings.view_id += 1
+    assert render_once(mut r, scene, settings, graph)?.info.reset is .ViewChange
+    settings.frame += 2
+    assert render_once(mut r, scene, settings, graph)?.info.reset is .FrameGap
+}
+
+test "RENDER-AA-002 explicit native fallback and strict Final refusal" {
+    let r = Renderer.new(3)
+    r.capabilities.temporal = false
+    let settings = Settings { width: 16, height: 16, aa: .Temporal, allow_spatial: true,
+        jitter: Point { y: 0.25 } }
+    let graph = pipeline(true)
+    let scene = Scene { triangles: [receiver(4, 2.0, 0x00ff00ff)] }
+    let fallback = render_once(mut r, scene, settings, graph)?
+    assert fallback.info.report.active is .Spatial
+    assert fallback.info.report.fallback.contains("temporal")
+    assert fallback.info.report.internal_width == fallback.width
+    assert fallback.info.jitter == Point {} && r.history.is_empty()
+    assert fallback.info.report.plan.passes[3].reads.len() == 2
+    settings.final_recipe = "cpu-strict-v1"
+    settings.allow_spatial = false
+    let failure = try render_once(mut r, scene, settings, graph)
+    assert failure.err() == .Some(Error { code: "missing-capability", pass_name: "resolve", resource: "temporal" })
+    assert r.in_flight().is_none()
+    settings.aa = .Neural
+    let missing = try render_once(mut r, scene, settings, pipeline(false))
+    assert missing.err() == .Some(Error { code: "missing-capability", pass_name: "resolve", resource: "neural" })
+    settings.final_recipe = ""
+    settings.allow_spatial = true
+    let spatial = render_once(mut r, scene, settings, pipeline(false))?
+    assert spatial.info.report.fallback.contains("neural") && spatial.rgba == fallback.rgba
+}
+
+test "RENDER-COORD-001 supersampling resolves geometry before pixel sprites and UI" {
+    let r = Renderer.new(9)
+    let settings = Settings { width: 13, height: 11, aa: .Supersample, gain: 128 }
+    let ui = sprite(8, 1.0, 1.0, 1.0, 1.0, 0xffffffff)
+    ui.ui = true
+    let scene = Scene { triangles: [receiver(3, 2.0, 0xff0000ff)], sprites: [ui] }
+    let frame = render_once(mut r, scene, settings, pipeline(false))?
+    assert frame.info.report.internal_width == 26 && frame.info.report.internal_height == 22
+    assert frame.width == 13 && frame.height == 11 && frame.info.report.pipeline == "software-forward"
+    assert frame.info.coordinates.contains("upper-left") && frame.info.depth.contains("less")
+    assert frame.info.units.contains("metres") && frame.info.color.contains("straight")
+    assert frame.info.motion.contains("previous") && frame.info.report.requested.view_id == 1
+    assert frame.pick(1, 1) == .Some(8) && frame.pick(2, 1) != .Some(8)
+    assert frame.rgba[(1 + 13) * 4] == 255
+    assert frame.info.report.plan.barriers[5].resolve
+}
