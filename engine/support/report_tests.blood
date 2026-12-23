@@ -1,0 +1,86 @@
+namespace ichor.support
+
+priv fn caller() -> ichor.rpc.Access {
+    ichor.rpc.Access { writer: "private-owner-marker" }
+}
+
+priv fn preview(mut state: State, previous: bool) -> Report
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.json.Bad } {
+    let request = std.json.Value.parse("{\"previous\":$previous}")?
+    let reply = handle(mut state, caller(), "diagnostics.report", request)
+    assert reply.code.is_empty()
+    std.json.decode<Report>(reply.data.encode())?
+}
+
+priv fn lookup(report: Report) -> std.json.Value fails { std.json.Bad } {
+    std.json.Value.parse(std.json.encode(Lookup { reference: report.reference.clone() }))?
+}
+
+test "SUPPORT-002 reviewed bytes are immutable, bounded and scoped without Debug" {
+    provide { std.sys.Host } {
+        let state = State.new()
+        let number = begin(mut state, caller(), "edit.apply")
+        finish(mut state, caller(), number, "conflict.stale_revision")
+        let reply = handle(mut state, caller(), "diagnostics.report", std.json.Value.parse("{}")?)
+        let frozen = std.json.decode<Report>(reply.data.encode())?
+        assert frozen.text == "Ichor backend build 0.1.0-dev | current run | operation 1\nedit.apply | dispatch | failed | conflict.stale_revision\n"
+        assert !frozen.text.contains(frozen.reference)
+        assert !reply.data.encode().contains("private-owner-marker")
+        let params = lookup(frozen)?
+        let other = ichor.rpc.Access { writer: "other" }
+        let revoked = ichor.rpc.Access { writer: "private-owner-marker", restricted: true }
+        assert handle(mut state, other, "diagnostics.report", std.json.Value.parse("{}")?).code == "access.denied"
+        assert handle(mut state, other, "diagnostics.get", params).code == "access.denied"
+        assert handle(mut state, other, "diagnostics.revoke", params).code == "access.denied"
+        assert handle(mut state, revoked, "diagnostics.get", params).code == "access.denied"
+        assert begin(mut state, other, "edit.apply") == 0
+        for _ in 0..60 {
+            let n = begin(mut state, caller(), "author.entity.duplicate")
+            finish(mut state, caller(), n, "conflict.stale_revision")
+        }
+        let current = preview(mut state, false)?
+        assert current.text.len() <= 8192
+        assert current.text.contains("operation 61\n")
+        assert !current.text.contains("operation 1\n")
+        assert current.text.contains("Coverage incomplete")
+        let read = handle(mut state, caller(), "diagnostics.get", params)
+        assert read == reply
+        assert handle(mut state, caller(), "diagnostics.revoke", params).code == ""
+        let expired = handle(mut state, caller(), "diagnostics.get", params)
+        assert expired.code == "diagnostics.expired"
+        assert expired.data.encode().contains("diagnostics.report")
+        assert !expired.data.encode().contains(frozen.reference)
+        assert handle(mut state, caller(), "diagnostics.get", lookup(current)?).code.is_empty()
+    }
+}
+
+test "SUPPORT-002 expire references before access and evict oldest preview" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live } {
+        let state = State.new()
+        let first = preview(mut state, false)?
+        for _ in 0..8 { let _ = preview(mut state, false)? }
+        assert state.previews.len() == 8
+        assert handle(mut state, caller(), "diagnostics.get", lookup(first)?).code == "diagnostics.expired"
+        let fresh = preview(mut state, false)?
+        std.sys.Clock.Test.advance(std.time.seconds(299))
+        assert handle(mut state, caller(), "diagnostics.get", lookup(fresh)?).code.is_empty()
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        assert handle(mut state, caller(), "diagnostics.get", lookup(fresh)?).code == "diagnostics.expired"
+        assert state.previews.is_empty()
+    }
+}
+
+test "SUPPORT-002 no save path, caller scope or transcript accepted on the wire" {
+    provide { std.sys.Host } {
+        let state = State.new()
+        for bad in [r#"{"previous":"yes"}"#, r#"{"writer":"admin"}"#, r#"{"save":"private-marker"}"#, r#"{"source":"private-marker"}"#] {
+            let reply = handle(mut state, caller(), "diagnostics.report", std.json.Value.parse(bad)?)
+            assert reply.code == "validation.failed"
+            assert !reply.data.encode().contains("private-marker")
+        }
+        let body = std.json.Value.parse("{}")?
+        assert handle(mut state, caller(), "diagnostics.get", body).code == "validation.failed"
+        assert handle(mut state, caller(), "diagnostics.save", body).code == "method.unknown"
+        assert state.previews.is_empty()
+    }
+}
