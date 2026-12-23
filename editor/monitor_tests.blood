@@ -69,7 +69,7 @@ priv fn step_world(dir: str, world: WorldWatch, command: str) -> str needs { std
     request.push("expected_revision", std.json.Value.from_u64(frame.revision))
     request.push("expected_observation", ichor.rpc.success(frame.observation).data)
     request.push("content_generation", string(frame.content_generation))
-    request.push("idempotency_key", string("worker-$command"))
+    request.push("idempotency_key", string("worker-$command-${frame.tick}"))
     peer(dir, "debug", command, request.finish()).code
 }
 
@@ -108,15 +108,59 @@ fn monitor(mut e: Editor, dir: str, job: str, inbox: std.sync.Channel<Work>, out
     }
     assert e.client.world.current is .Some(next) && next.tick == start.tick + 1 && next.paused
     assert e.client.projection is .Some(before) && before.history.is_empty() && before.snapshot.revision == 0
+    // Break the real worker connection. The other clients keep their grants.
+    let streamed = e.client.allowed("job.changes")
+    let facts = e.client.job.history.len()
+    let events = e.client.world.events.len()
+    let grant = e.client.target.endpoint.clone()
+    e.client.target.endpoint = "$dir/offline.grant"
+    e.client.poll()
+    assert exchange(mut e, inbox, outbox) && e.client.phase == .Lost
+    e.client.target.endpoint = grant
+    assert step_world(dir, e.client.world, "debug.step").is_empty()
+    if streamed {
+        let task = r#"{"operation":"content.prepare","project_id":"p-demo","revision":0,"content_generation":"cg-1","idempotency_key":"during-gap","input":{"project_id":"p-demo","expected_revision":0}}"#
+        let submitted = peer(dir, "owner", "job.submit", std.json.Value.parse(task) ?? .Null)
+        assert submitted.code.is_empty()
+        let cancel = std.json.object()
+        cancel.push("job_id", submitted.data.get("job_id") ?? .Null)
+        cancel.push("idempotency_key", string("stop-during-gap"))
+        assert peer(dir, "owner", "job.cancel", cancel.finish()).code.is_empty()
+    }
     let request = r#"{"project_id":"p-demo","scene_id":"scene-main","target":"project","content_generation":"cg-1","expected_revision":0,"idempotency_key":"monitor-b","commands":[{"op":"component.set","object":{"object_id":"root"},"type":"Transform","field":"position","value":[3,0,0]}]}"#
     assert peer(dir, "b", "edit.apply", std.json.Value.parse(request) ?? .Null).code.is_empty()
+    e.client.discover()
+    while e.client.pending.is_some() { assert exchange(mut e, inbox, outbox) }
+    assert e.client.phase == .Confirm
+    e.client.refresh()
+    assert exchange(mut e, inbox, outbox) && e.client.phase != .Live
+    assert e.client.projection is .Some(frozen) && frozen.snapshot.revision == 0
+    assert drain(mut e, inbox, outbox)
     for _ in 0..4 {
         e.poll()
         assert drain(mut e, inbox, outbox)
     }
     assert e.client.projection is .Some(p) && p.history.len() == 1 && p.snapshot.revision == 1
     assert e.client.job.current is .Some(after) && after.freshness == "stale" && after.current_revision == 1
-    assert e.client.world.current is .Some(same) && same.tick == start.tick + 1 && same.project_revision == start.project_revision
+    assert e.client.world.current is .Some(same) && same.tick == start.tick + 2 && same.project_revision == start.project_revision
+    assert e.client.world.events.len() == events + 1
+    if streamed {
+        assert e.client.job.history.len() == facts + 2
+        assert e.client.job.history[facts].kind == "job.progress"
+        let terminal = e.client.job.history[facts + 1]
+        assert terminal.kind == "job.terminal" && terminal.job.status == "cancelled"
+    }
+    let world = std.json.object()
+    world.push("target", string("world"))
+    world.push("world_id", string(e.client.world.id))
+    let live = peer(dir, "owner", "session.snapshot", world.finish())
+    let .Ok(view) = try std.json.decode<LiveFrame>(live.data.encode()) else { assert false; return }
+    assert e.client.world.current == .Some(view)
+    let query = std.json.object()
+    query.push("job_id", string(job))
+    let direct = peer(dir, "owner", "job.get", query.finish())
+    let .Ok(current) = try std.json.decode<JobStatus>(direct.data.encode()) else { assert false; return }
+    assert e.client.job.current == .Some(current)
     assert e.layout == layout && e.client.forms.lookup(3) == .Some(job.clone())
     assert draw_host(mut e, mut runner)
     let captured = false
