@@ -111,6 +111,9 @@ running. The welcome prompt copies text only.
   **Point at verified events** to choose one occurrence for a task or
   correction. **Discard saved recording** permanently removes the
   selected ID after review. Identical names can refer to different IDs.
+  If access to the original content has expired, inspect the recording
+  to review its saved details and ID. Only the owner can request removal.
+  The saved copy is removed from the project. Backups stay unchanged.
 - **Package project** requires a trusted project and an export grant.
   Read content, supply the scene license and attribution, then review
   staging, building and publishing content. Compare the code on disk,

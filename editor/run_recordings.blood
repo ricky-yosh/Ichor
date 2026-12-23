@@ -46,6 +46,7 @@ struct RunHistory {
     context: str = "",
     items: Vec<ichor.live.RecordingSummary> = [],
     listed: bool = false,
+    unavailable: str = "",
     page: u64 = 0,
     trace: Option<RunTrace> = .None,
     name: str = "",
@@ -102,6 +103,10 @@ fn Editor.check_history(mut e: Editor) {
         e.cancel_history_review()
         e.studio.history = RunHistory {}
         return
+    }
+    if !e.studio.history.unavailable.is_empty() && !e.client.allowed("run.read_recording") {
+        e.cancel_history_review()
+        e.studio.history.unavailable = ""
     }
     let .Some(trace) = e.studio.history.trace else { return }
     if !trace.id.is_empty() {
@@ -183,8 +188,9 @@ fn Editor.history_action(mut e: Editor, panel: u64, action: HistoryAction) {
             e.client.read(panel, "run.read_recording", body.finish())
         },
         .Discard(id) => {
-            let .Some(trace) = h.trace else { return }
-            if id.is_empty() || trace.id != id { return }
+            let opened = h.trace is .Some(trace) && trace.id == id
+            let unavailable = h.listed && h.unavailable == id
+            if id.is_empty() || !(opened || unavailable) { return }
             let .Some(row) = h.find(id) else { return }
             body.push("recording_id", string(id))
             body.push("idempotency_key", string(e.client.key()))
@@ -278,10 +284,36 @@ priv fn failure_message(result: ichor.rpc.Reply) -> str {
     "${result.code} · Refresh the run or saved recordings."
 }
 
+fn discarded_id(item: Review, result: ichor.rpc.Reply) -> Option<str> {
+    if item.method != "run.discard_recording" || !result.code.is_empty() { return .None }
+    let id = text_at(item.params, "recording_id")
+    if id.is_empty() || text_at(result.data, "recording_id") != id ||
+        (result.data.get("discarded") ?? .Null).as_bool() != .Some(true) { return .None }
+    .Some(move id)
+}
+
 fn RunHistory.receive(mut h: RunHistory, item: Review, result: ichor.rpc.Reply, run: Option<ProjectRun>, project: str) -> bool {
     let data = result.data
+    h.unavailable = ""
     if !result.code.is_empty() {
         h.message = failure_message(result)
+        if item.method == "run.read_recording" || item.method == "run.replay_recording" {
+            let id = text_at(item.params, "recording_id")
+            if result.code == "recording.missing" && h.trace is .Some(trace) && trace.id == id { h.trace = .None }
+            // Reading an obsolete publication can fail while its owner still
+            // has permission to remove the saved copy by exact metadata ID.
+            let expired = match result.code {
+                "asset.rights" | "asset.missing" | "content.generation" | "content.missing" |
+                    "content.incompatible" | "content.stale" | "replay.stale" => true,
+                _ => false,
+            }
+            if expired && h.listed && text_at(item.params, "project_id") == project &&
+                h.find(id) is .Some(row) && row.project_id == project {
+                h.trace = .None
+                h.unavailable = id.clone()
+                h.message = "Recording contents unavailable · ${result.code}. Only saved details are shown."
+            }
+        }
         if std.mem.replace(mut h.trace, .None) is .Some(trace) {
             if trace_request(trace, item) { trace.verdict = ""; trace.events = .None }
             h.trace = .Some(move trace)
@@ -318,9 +350,7 @@ fn RunHistory.receive(mut h: RunHistory, item: Review, result: ichor.rpc.Reply, 
             h.trace = .Some(RunTrace { record, id, observed, first })
         },
         "run.discard_recording" => {
-            let id = text_at(item.params, "recording_id")
-            if id.is_empty() || text_at(data, "recording_id") != id ||
-                (data.get("discarded") ?? .Null).as_bool() != .Some(true) { return false }
+            let .Some(id) = discarded_id(item, result) else { return false }
             for i in 0..h.items.len() {
                 if h.items[i].recording_id != id { continue }
                 let _ = h.items.remove(i) ?? return false
