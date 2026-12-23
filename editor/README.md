@@ -94,6 +94,10 @@ running. The welcome prompt copies text only.
   The dungeon and arena use the game's HUD and camera. Turn with Z/C,
   fire with F, interact with E, dash with X, restart with R, jump with J
   and aim with T. Named action buttons reflect project binding overrides.
+  **Change keys for this run** lets you select an action, then press a
+  letter other than Q, a digit or period. Assigning a used key moves it.
+  Arrow keys follow WASD and Space follows period. Rewind keeps the
+  shortcuts. Closing the run discards them.
   When available, save and rewind a named checkpoint in this private run.
   A labelled transform grid is the fallback when no compatible rendered
   image is available. **Refresh run** rereads the owner's snapshot. Close
@@ -107,6 +111,9 @@ running. The welcome prompt copies text only.
   **Point at verified events** to choose one occurrence for a task or
   correction. **Discard saved recording** permanently removes the
   selected ID after review. Identical names can refer to different IDs.
+  If access to the original content has expired, inspect the recording
+  to review its saved details and ID. Only the owner can request removal.
+  The saved copy is removed from the project. Backups stay unchanged.
 - **Package project** requires a trusted project and an export grant.
   Read content, supply the scene license and attribution, then review
   staging, building and publishing content. Compare the code on disk,
