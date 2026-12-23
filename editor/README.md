@@ -14,9 +14,19 @@ blood build --release ichoreditor.main -o build/ichor-editor
 build/ichor-editor --endpoint "$session/a.grant" --project p-demo --scene scene-main
 ```
 
-The flags prefill the connection form. Choose **Connect to a session**,
-check the local grant file, then confirm the writer and session. Closing
-the editor leaves the service running. The welcome prompt copies text only.
+Start the editor without arguments to choose **Create from starter** or
+**Open project**. Enter the absolute path of a folder. Review it before
+starting. The editor invokes its sibling `ichor` launcher with the same
+`new` or `open` operation as the CLI. A new starter allows builds. Opening
+an existing project requests code access only after **Trust this project’s
+code**. Changing the folder clears that choice. A running session with
+code access requires explicit trust or closing it first. Confirm the writer
+and code access before opening the scene.
+
+The flags above prefill a session. Use **Check this session** or choose
+**Connect to a session** to edit the grant file, project and scene.
+Confirm the writer and session. Closing the editor leaves the service
+running. The welcome prompt copies text only.
 
 - Click search or use Command-K or Control-K. Search **Split Lens** for a
   scene and inspector, **Agent Activity** to inspect transactions, or a

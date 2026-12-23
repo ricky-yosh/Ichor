@@ -1,0 +1,212 @@
+namespace ichoreditor
+
+@derive(Eq, Copy)
+enum StartPhase { Welcome, Choose, Review, Start, Pending, Ready }
+
+struct Launcher {
+    phase: StartPhase = .Welcome,
+    create: bool = false,
+    trusted: bool = false,
+    directory: str = "",
+    message: str = "",
+}
+
+enum ProjectAction { Choose(bool), Folder(str), Trust, Review, Start, Back }
+
+fn Launcher.busy(l: Launcher) -> bool { l.phase == .Start || l.phase == .Pending }
+
+fn Launcher.valid(l: Launcher) -> bool {
+    if !std.path.is_abs(l.directory) || l.directory.len() > 4096 || l.directory.trim() != l.directory { return false }
+    for i in 0..l.directory.len() { if l.directory.byte(i) < 32 || l.directory.byte(i) == 127 { return false } }
+    true
+}
+
+fn Editor.project_action(mut e: Editor, action: ProjectAction) {
+    if e.client.phase != .Welcome || e.client.pending.is_some() || e.launch.busy() { return }
+    match action {
+        .Choose(create) => e.launch = Launcher { create, phase: .Choose },
+        .Folder(value) => {
+            if e.launch.phase == .Choose && value != e.launch.directory {
+                e.launch.directory = value.clone()
+                e.launch.trusted = false
+                e.launch.message = ""
+            }
+        },
+        .Trust => {
+            if e.launch.phase == .Choose && !e.launch.create { e.launch.trusted = !e.launch.trusted }
+        },
+        .Review => {
+            if e.launch.phase != .Choose { return }
+            if e.launch.valid() { e.launch.phase = .Review; e.launch.message = "" }
+            else { e.launch.message = "Enter an absolute folder path without control characters." }
+        },
+        .Start => {
+            if e.launch.phase == .Review && e.launch.valid() {
+                e.launch.phase = .Start
+                e.dismiss()
+            }
+        },
+        .Back => {
+            if e.launch.phase == .Review { e.launch.phase = .Choose }
+            else { e.launch = Launcher {} }
+        },
+    }
+}
+
+// Fixed sibling tools only. Never look up a program through PATH, in a
+// project folder, or from service-provided launch data.
+fn launcher_path(program: str) -> Option<str> needs { std.sys.Fs } {
+    if !std.path.is_abs(program) || !program.ends_with("/ichor-editor") { return .None }
+    let bin = std.path.parent(program) ?? return .None
+    let cli = std.path.join(bin, "ichor")
+    if std.sys.Fs.exists(cli) ?? false { return .Some(cli) }
+    let bundle = "/Ichor.app/Contents/MacOS/ichor-editor"
+    if !program.ends_with("/build$bundle") { return .None }
+    .Some(std.path.join(program[0..program.len() - bundle.len()].clone(), "ichor"))
+}
+
+fn Launcher.command(l: Launcher, cli: str) -> Option<std.sys.Command> {
+    if l.phase != .Start || !l.valid() || !std.path.is_abs(cli) { return .None }
+    let cmd = std.sys.command(cli)
+    cmd.args = [if l.create { "new" } else { "open" }, l.directory.clone(), "--headless", "--json"]
+    if !l.create && l.trusted { cmd.args.push("--trust-code") }
+    cmd.timeout_ns = 45000000000
+    .Some(move cmd)
+}
+
+@derive(std.Json)
+priv struct Opened { endpoint: str, project_id: str, scene_id: str, trusted_source: bool }
+
+fn Editor.opened(mut e: Editor, value: str) -> bool {
+    if e.launch.phase != .Pending || e.client.phase != .Welcome || value.len() > 8192 { return false }
+    let .Ok(data) = try std.json.Value.parse(value) else { return false }
+    if !ichor.rpc.unique(data) { return false }
+    let .Ok(current) = try std.json.decode<Opened>(value) else { return false }
+    if !std.path.is_abs(current.endpoint) || !current.endpoint.ends_with("/owner.grant") ||
+        current.project_id.is_empty() || current.scene_id.is_empty() ||
+        ((e.launch.create || e.launch.trusted) && !current.trusted_source) { return false }
+    if !e.launch.create && !e.launch.trusted && current.trusted_source {
+        e.launch.phase = .Choose
+        e.launch.message = "This project already runs with code access. Trust it explicitly or close the running session before opening without code."
+        return false
+    }
+    e.client.target.endpoint = current.endpoint.clone()
+    e.client.target.project = current.project_id.clone()
+    e.client.target.scene = current.scene_id.clone()
+    e.launch.phase = .Ready
+    e.launch.trusted = current.trusted_source
+    e.client.discover()
+    true
+}
+
+struct Starting { child: std.sys.IoChild, bytes: std.bytes.Bytes, deadline: u64 }
+
+fn end_start(move starting: Option<Starting>) needs { std.sys.Process } {
+    match move starting {
+        .Some(s) => {
+            let Starting { child, bytes, deadline: _ } = move s
+            bytes.zeroize()
+            child.abort()
+        },
+        .None => (),
+    }
+}
+
+fn start_project(l: Launcher, cli: str, now: u64) -> Option<Starting> needs { std.sys.Process } {
+    let .Some(cmd) = l.command(cli) else { return .None }
+    let pipes = std.sys.SpawnOptions.piped()
+    pipes.stderr = .Null
+    match move (try std.sys.spawn_io(cmd, pipes)) {
+        .Ok(child) => {
+            child.close_stdin()
+            .Some(Starting { child, bytes: std.bytes.Bytes.new(), deadline: now.saturating_add(45000) })
+        },
+        .Err(_) => .None,
+    }
+}
+
+fn Editor.await_start(mut e: Editor, mut s: Starting) -> bool {
+    if e.now >= s.deadline { return false }
+    match (try s.child.read_stdout_within(mut s.bytes, 0)) {
+        .Err(error) => return error.kind == .TimedOut,
+        .Ok(0) => {
+            match (try s.child.try_wait()) {
+                .Ok(.None) => return true,
+                .Ok(.Some(exit)) if (exit == .Code { code: 0 }) => { let _ = e.opened(s.bytes.to_str() ?? "") },
+                _ => (),
+            }
+        },
+        .Ok(_) => return s.bytes.len() <= 8192,
+    }
+    false
+}
+
+fn launch_tick(move starting: Option<Starting>, mut e: Editor) -> Option<Starting> needs { std.sys.Process, std.sys.Fs } {
+    match move starting {
+        .Some(s) => {
+            if e.await_start(mut s) { return .Some(move s) }
+            end_start(.Some(move s))
+            if e.launch.phase == .Ready || e.launch.phase == .Choose { return .None }
+            e.launch.message = if e.launch.create {
+                "Could not create a project. Choose a new or empty folder. Check the directory before retrying."
+            } else { "Could not open the project. Check permissions and the session with ichor status." }
+            e.launch.phase = .Choose
+        },
+        .None => {
+            if e.launch.phase != .Start { return .None }
+            if launcher_path(std.sys.Process.self_path() ?? "") is .Some(cli) {
+                match move start_project(e.launch, cli, e.now) {
+                    .Some(s) => { e.launch.phase = .Pending; return .Some(move s) },
+                    .None => (),
+                }
+            }
+            e.launch.phase = .Choose
+            e.launch.message = "The Ichor launcher is unavailable. Install the tools together or connect to a running session."
+        },
+    }
+    .None
+}
+
+fn welcome(mut v: ui.View<Action>, e: Editor) {
+    let launch = e.launch
+    let project = e.client.target.project
+    if launch.busy() || e.client.pending.is_some() { title(mut v, "Checking project and session…"); return }
+    let operation = if launch.create { "Create project" } else { "Open project" }
+    if launch.phase == .Review || launch.phase == .Choose {
+        title(mut v, operation)
+        if launch.phase == .Choose {
+            v.label(if launch.create { "New or empty folder · absolute path" } else { "Existing project folder · absolute path" })
+            v.field("folder", "Project folder", launch.directory, ui.FieldSpec {}) { move value =>
+                .Launch(.Folder(move value))
+            }
+            if !launch.create {
+                v.button("trust", if launch.trusted { "Disable code access" } else { "Trust this project’s code…" }, .Launch(.Trust))
+            }
+            if !launch.message.is_empty() { paragraph(mut v, launch.message) }
+            v.button("review", "Review", .Launch(.Review))
+        } else {
+            paragraph(mut v, launch.directory)
+            paragraph(mut v, if launch.create {
+                "Create a Blood starter and a private project store here. The new session allows building and running the starter."
+            } else if launch.trusted {
+                "Allow the session to build and run native project code. Continue only if you trust its source."
+            } else {
+                "Open without code access. A running session with code access requires a separate trust decision."
+            })
+            v.button("start", operation, .Launch(.Start))
+        }
+        v.button("back", "Back", .Launch(.Back))
+        return
+    }
+    title(mut v, "Open a workspace")
+    v.label("Choose a project or join a running session. Use ⌘K or Ctrl K to find tools.")
+    if !e.client.target.endpoint.is_empty() {
+        v.label("$project · ${e.client.target.scene}")
+        v.button("prefilled", "Check this session", .Discover)
+    }
+    v.row("projects", ui.Box { gap: 8.0 }) { mut v =>
+        v.button("open", "Open project", .Launch(.Choose(false)))
+        v.button("create", "Create from starter", .Launch(.Choose(true)))
+    }
+    v.button("connect", "Connect to a session", .Connect)
+}
