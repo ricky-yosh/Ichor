@@ -41,6 +41,14 @@ and `NOTICE.txt`. Symbols stay in the source workspace.
 
 ## Install and update
 
+The Finder flow in [Ichor Player](../../player/README.md) is for new
+installations. Choose a new folder inside a directory you own on the Mac’s
+startup disk. Use absolute paths without links. The player checks the trusted
+digest, prepares a private install and publishes it only if the destination
+is still absent. It leaves the game stopped for a separate review.
+If `install.uncertain` appears, check the published folder in Finder before
+opening it with the original hash. Use the CLI below to update or roll back.
+
 Build the local utility in the repository. Use a private, dedicated directory
 for each game's installation. Use the package hash from the trusted job.
 
