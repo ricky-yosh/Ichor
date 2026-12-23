@@ -14,9 +14,10 @@ blood build --release ichoreditor.main -o build/ichor-editor
 build/ichor-editor --endpoint "$session/a.grant" --project p-demo --scene scene-main
 ```
 
-Start the editor without arguments to choose **Create from starter** or
+Start the editor without arguments to choose **Create from template** or
 **Open project**. Enter the absolute path of a folder. Review it before
-starting. The editor invokes its sibling `ichor` launcher with the same
+starting. Choose **Starter** for a basic movement project, **2D dungeon**
+for a roguelike or **3D arena** for a shooter. The editor invokes its sibling `ichor` launcher with the same
 `new` or `open` operation as the CLI. A new starter allows builds. Opening
 an existing project requests code access only after **Trust this project’s
 code**. Changing the folder clears that choice. A running session with
@@ -73,14 +74,24 @@ running. The welcome prompt copies text only.
   advances the current checkpoint by six ticks. Focus **Keyboard controls**
   to use the arrows, A for attack and E for interaction. **Run clock**
   advances between inputs. The service returns and verifies each frame
-  against the project revision. **Stop** leaves the project untouched.
+  against the project revision. On macOS, turn on **Capture game sound**
+  before starting to keep up to 30 seconds of generated audio in memory.
+  **Listen to game sound** pauses the clock and plays only verified audio.
+  No microphone is used. **Stop** clears the audio and leaves the project
+  untouched.
 - **Build and play** uses a source directory trusted by the local service.
   Use `ichor open DIRECTORY --trust-code` only for code you trust. Read
   source status, compare changes on disk, review adoption if needed,
   build a candidate and review restarting with it. Choose a scene object
-  and review a private run. Use the arrows to advance project code and
-  see the rendered frame. A labelled transform grid is the fallback. **Refresh run** rereads the
-  owner's snapshot. Close the run to release its progress and capacity.
+  and review a private run. **Step and focus controls** advances one tick.
+  Use arrows or WASD to move, period to wait and Q to review closing.
+  The dungeon and arena use the game's HUD and camera. Turn with Z/C,
+  fire with F, interact with E, dash with X, restart with R, jump with J
+  and aim with T. Named action buttons reflect project binding overrides.
+  When available, save and rewind a named checkpoint in this private run.
+  A labelled transform grid is the fallback when no compatible rendered
+  image is available. **Refresh run** rereads the owner's snapshot. Close
+  the run to release its progress and capacity.
 - **Package project** requires a trusted project and an export grant.
   Read content, supply the scene license and attribution, then review
   staging, building and publishing content. Compare the code on disk,

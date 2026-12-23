@@ -10,6 +10,7 @@ struct ProjectRun {
     center_x: f64 = 3.0,
     center_y: f64 = -1.0,
     requested: bool = false,
+    game: Option<GameView> = .None,
 }
 
 fn ProjectRun.run_stamp(run: ProjectRun, root: Root, panel: Panel) -> Stamp {
@@ -45,7 +46,11 @@ fn Studio.played(mut s: Studio, item: Review, data: std.json.Value, scene: Snaps
         frame.tick != frame.observation.tick || frame.cursor.target != "run" || frame.cursor.world_id != frame.world_id ||
         frame.revision != frame.cursor.revision || frame.cursor.generation.is_empty() ||
         ((program.get("frame") ?? .Null).get("tick") ?? .Null).as_u64() != .Some(frame.tick) { return false }
+    let spec: Option<ichor.gamecode.GameSpec> = .None
     let poses = if item.method == "run.start_authored" {
+        let .Some(active) = s.active(scene) else { return false }
+        if active.build_digest != digest { return false }
+        spec = active.descriptor.game.clone()
         if frame.project_revision != scene.revision || frame.content_generation != scene.content_generation ||
             controlled != text_at(item.params, "object_id") || digest != text_at(item.params, "build_digest") ||
             frame.tick != 0 { return false }
@@ -56,13 +61,25 @@ fn Studio.played(mut s: Studio, item: Review, data: std.json.Value, scene: Snaps
             frame.observation.world_incarnation != prior.frame.observation.world_incarnation ||
             frame.project_revision != prior.frame.project_revision || frame.content_generation != prior.frame.content_generation ||
             frame.cursor.generation != prior.frame.cursor.generation || frame.revision < prior.frame.revision ||
-            frame.tick < prior.frame.tick { return false }
+            (frame.tick < prior.frame.tick && frame.observation.epoch == prior.frame.observation.epoch) { return false }
+        if item.method == "run.rewind" && frame.observation.epoch == prior.frame.observation.epoch { return false }
+        if frame.observation.epoch != prior.frame.observation.epoch &&
+            item.method != "run.rewind" && item.method != "run.snapshot" { return false }
+        if prior.game is .Some(game) { spec = .Some(game.spec.clone()) }
         prior.scene.clone()
     }
+    let game: Option<GameView> = .None
+    let snapshot = program.get("game") ?? .Null
+    if spec is .Some(rules) {
+        let .Ok(state) = try std.json.decode<ichor.gamecode.PlayState>(snapshot.encode()) else { return false }
+        if !game_poses(mut poses, rules, state, controlled, frame.tick) { return false }
+        game = .Some(GameView { spec: rules.clone(), hud: state.hud.clone() })
+    } else if !snapshot.is_null() { return false }
     let resolved = Set.new<str>()
     for object in frame.objects {
         if object.position.len() != 3 || !resolved.insert(object.source_id.clone()) { return false }
         let .Some(index) = poses.index(object.source_id) else { return false }
+        if game.is_some() && poses.objects[index].position != object.position { return false }
         poses.objects[index].position = object.position.clone()
     }
     if !resolved.contains(controlled) { return false }
@@ -76,7 +93,7 @@ fn Studio.played(mut s: Studio, item: Review, data: std.json.Value, scene: Snaps
         y += scene.objects[index].position[1]
     }
     s.run = .Some(ProjectRun {
-        frame, scene: move poses, controlled, digest, catalog: text_at(data, "catalog"), center_x: x, center_y: y,
+        frame, scene: move poses, controlled, digest, game, catalog: text_at(data, "catalog"), center_x: x, center_y: y,
     })
     true
 }
@@ -116,9 +133,11 @@ fn Editor.run_action(mut e: Editor, panel: u64, method: str) {
         let view = std.json.object()
         view.push("width", std.json.Value.from_u64(FRAME_W))
         view.push("height", std.json.Value.from_u64(FRAME_H))
-        view.push("x", ichor.rpc.success(run.center_x).data)
-        view.push("y", ichor.rpc.success(run.center_y).data)
-        view.push("zoom", std.json.Value.from_u64(28))
+        if run.game.is_none() {
+            view.push("x", ichor.rpc.success(run.center_x).data)
+            view.push("y", ichor.rpc.success(run.center_y).data)
+            view.push("zoom", std.json.Value.from_u64(28))
+        }
         body.push("view", view.finish())
         e.client.read(panel, method, body.finish())
         if e.client.pending is .Some(submitted) && submitted.work.method == method {
@@ -130,7 +149,19 @@ fn Editor.run_action(mut e: Editor, panel: u64, method: str) {
         return
     }
     body.push("idempotency_key", string(e.client.key()))
-    if method == "run.close" {
+    if method == "run.checkpoint" || method == "run.rewind" {
+        if run.game.is_none() { return }
+        let name = e.client.forms.lookup(panel) ?? "quick"
+        if name.trim().is_empty() || name.len() > 128 {
+            e.studio.status = "Enter a checkpoint name within 128 bytes."
+            return
+        }
+        body.push("name", string(name))
+        e.studio.inputs.clear()
+        let description = if method == "run.checkpoint" { "Save tick ${run.frame.tick} as $name in this run." }
+            else { "Rewind to $name. This replaces current private progress without editing the project." }
+        e.client.prepare(panel, method, body.finish(), description)
+    } else if method == "run.close" {
         e.studio.inputs.clear()
         e.client.prepare(panel, method, body.finish(), "Release this private run and its unsaved progress.")
     } else if method == "run.play" && !e.studio.inputs.is_empty() && e.client.unresolved.is_none() &&
@@ -183,22 +214,22 @@ fn play_project(mut v: ui.View<Action>, e: Editor, panel: Panel, scene: Snapshot
         v.describe(0, "Project game at tick ${frame.tick}")
         if run.image.is_none() { v.label("Transform grid · Rendered game frame unavailable") }
     } else { v.label("Preparing the run frame…") }
-    if run.scene.index(run.controlled) is .Some(index) {
+    if run.game is .Some(game) {
+        if game.hud.is_empty() && frame.tick == 0 { v.label("Advance a tick to begin.") }
+        for line in game.hud { paragraph(mut v, line) }
+    } else if run.scene.index(run.controlled) is .Some(index) {
         let object = run.scene.objects[index]
         v.label("${object.name} · ${std.json.encode(object.position)}")
     }
-    if e.client.allowed("run.play") {
-        v.button("keyboard", "Use arrow keys · Space to advance one tick", .Drive { panel: id, action: 0 })
-        v.on_key(.Left, ui.Mods {}, .Drive { panel: id, action: -1 })
-        v.on_key(.Right, ui.Mods {}, .Drive { panel: id, action: 1 })
-        v.on_key(.Up, ui.Mods {}, .Drive { panel: id, action: -3 })
-        v.on_key(.Down, ui.Mods {}, .Drive { panel: id, action: 3 })
-        v.row("drive", ui.Box { gap: 6.0 }) { mut v =>
-            v.button("left", "Left", .Drive { panel: id, action: -1 })
-            v.button("right", "Right", .Drive { panel: id, action: 1 })
-            v.button("up", "Up", .Drive { panel: id, action: -3 })
-            v.button("down", "Down", .Drive { panel: id, action: 3 })
-            v.button("step", "Step", .Drive { panel: id, action: 0 })
+    if e.client.allowed("run.play") { run_controls(mut v, e, id, run) }
+    if run.game.is_some() && (e.client.allowed("run.checkpoint") || e.client.allowed("run.rewind")) {
+        v.label("Named checkpoint · private to this run")
+        v.field("checkpoint", "Checkpoint name", e.client.forms.lookup(id) ?? "quick", ui.FieldSpec {}) { move value =>
+            .Fill { panel: id, value: move value }
+        }
+        v.row("history", ui.Box { gap: 6.0 }) { mut v =>
+            if e.client.allowed("run.checkpoint") { v.button("save", "Save checkpoint…", .Run { panel: id, method: "run.checkpoint" }) }
+            if e.client.allowed("run.rewind") { v.button("load", "Rewind…", .Run { panel: id, method: "run.rewind" }) }
         }
     }
     if e.client.allowed("run.render") {
