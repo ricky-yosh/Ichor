@@ -94,6 +94,27 @@ class LocalReports(unittest.TestCase):
             })
         return path
 
+    def test_unwritable_reports_leave_project_results_intact(self):
+        self.start("unwritable")
+        self.call("edit.apply", rename(0, "first"))
+        original = self.retained()
+        before = original.read_bytes()
+        # Occupy the exclusive staging path. This fails even under a privileged CI runner.
+        pending = original.with_suffix(".jsonl.pending")
+        pending.mkdir(mode=0o700)
+        applied = self.call("edit.apply", rename(1, "second"))
+        self.call("edit.apply", rename(1, "conflict"), error="conflict.stale_revision")
+        report = self.call("diagnostics.report")["text"]
+        self.assertIn("Coverage incomplete | local storage unavailable", report)
+        self.assertIn("edit.apply | dispatch | failed | conflict.stale_revision", report)
+        self.assertNotIn(PRIVATE, report)
+        self.assertEqual(original.read_bytes(), before)
+        self.stop()
+        self.start("reopened", record=False)
+        self.assertEqual(self.call("edit.apply", rename(1, "second")), applied)
+        self.assertEqual(self.call("session.snapshot", SCOPE)["revision"], 2)
+        self.stop()
+
     def test_review_save_restart_and_revocation(self):
         self.start("initial")
         self.call("edit.apply", rename(0, "ok"))

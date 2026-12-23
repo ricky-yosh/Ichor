@@ -123,6 +123,31 @@ class LocalIPC(unittest.TestCase):
                 pass
         self.assertIsNone(self.process.poll(), "server died on rejected frame")
 
+    def test_cli_and_rpc_share_discovery_pages(self):
+        self.start("discovery")
+
+        def discover(params):
+            with self.connect() as stream:
+                stream.sendall((self.directory / "a.grant").read_bytes() + request("control.discover", params))
+                size = struct.unpack(">I", receive(stream, 4))[0]
+                raw = receive(stream, size)
+            self.check_output(raw)
+            reply = json.loads(raw)
+            self.assertEqual((reply["jsonrpc"], reply["id"]), ("2.0", 23))
+            return reply
+
+        first = self.cli("a", "control.discover", {"limit": 2})
+        self.assertEqual(discover({"limit": 2})["result"], first)
+        page = {"limit": 2, "cursor": first["next"]}
+        second = discover(page)["result"]
+        self.assertEqual(self.cli("a", "control.discover", page), second)
+        self.assertNotEqual(first["entries"], second["entries"])
+        invalid = {"cursor": "unrelated"}
+        error = discover(invalid)["error"]
+        self.assertEqual(error["data"]["code"], "catalog.cursor_invalid")
+        self.cli("a", "control.discover", invalid, error=error["data"]["code"], status=1)
+        self.stop()
+
     def test_malformed_and_stalled_peers(self):
         self.start("session")
         initial = self.cli("a", "session.snapshot", SCOPE)
