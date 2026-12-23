@@ -1,12 +1,13 @@
 namespace ichor.delivery
 
-// Save only the current displacement, not an input history or a live entity.
+// Frame games save displacement. Scene games also keep the validated world.
 @derive(std.Json, Eq)
 @std.Json(deny_unknown_fields)
 pub struct Resume {
     pub scene_id: str,
     pub player_id: str,
     pub frame: ichor.gamecode.Frame,
+    @std.Json(omit_empty: true) pub game: Option<ichor.gamecode.PlayState> = .None,
 }
 
 pub struct Controls {
@@ -30,10 +31,11 @@ pub struct Played {
 
 priv fn choose(release: Release, controls: Controls) -> (u64, u64) fails { Error } {
     let revision = release.manifest.revision
-    let scene_id = if controls.scene_id.is_empty() { release.scenes[0].scene_id.clone() } else { controls.scene_id.clone() }
+    let descriptor = release.manifest.build.descriptor
     for i in 0..release.scenes.len() {
         let scene = release.scenes[i]
-        if scene.scene_id != scene_id { continue }
+        if !controls.scene_id.is_empty() && scene.scene_id != controls.scene_id { continue }
+        if descriptor.game.is_some() && !descriptor.roots.contains(scene.scene_id) { continue }
         let player = if !controls.player_id.is_empty() { controls.player_id.clone() }
             else if scene.object_index("player").is_some() { "player" } else { "root" }
         let .Some(j) = scene.object_index(player) else { fail issue("play.player", "object_id", revision) }
@@ -55,35 +57,47 @@ priv fn resume(mut save: Save, scene_id: str, player_id: str) -> u64 {
     save.runs.len() - 1
 }
 
-priv fn draw(release: Release, index: u64, actor: u64, frame: ichor.gamecode.Frame, starter: bool)
+priv fn draw(release: Release, index: u64, actor: u64, player: Resume, starter: bool)
     -> (ichor.render.Capture, Vec<f64>) fails { Error } {
     let project = ichor.scene.State.new()
     project.project_id = release.manifest.build.project_id.clone()
     project.revision = release.manifest.revision
     project.content_generation = release.bundle.content_generation.clone()
-    project.scenes = [release.scenes[index].clone()]
+    let frame = player.frame
     let dx = frame.x.to_f64()
     let dy = frame.y.to_f64()
-    project.scenes[0].objects[actor].position[0] += dx
-    project.scenes[0].objects[actor].position[1] += dy
+    let origin = ichor.render.Point {}
+    let view = if player.game is .Some(world) && release.manifest.build.descriptor.game is .Some(spec) {
+        project.scenes = [ichor.render.game_projection(release.scenes[index], world)]
+        ichor.render.game_camera(spec, world, FRAME_WIDTH, FRAME_HEIGHT)
+    } else {
+        project.scenes = [release.scenes[index].clone()]
+        project.scenes[0].objects[actor].position[0] += dx
+        project.scenes[0].objects[actor].position[1] += dy
+        origin = ichor.render.flat_origin(project.scenes[0], player.player_id) catch {
+            ichor.render.Error { code, .. } => fail issue(code, "player", project.revision)
+        }
+        ichor.render.View {
+            width: FRAME_WIDTH, height: FRAME_HEIGHT,
+            x: origin.x - dx.clamp(-10.0, 10.0), y: origin.y - dy.clamp(-5.0, 5.0), z: origin.z - 5.0,
+        }
+    }
     let objects = project.scenes[0].objects
     let position = objects[actor].position.clone()
-    let origin = ichor.render.flat_origin(project.scenes[0], objects[actor].object_id) catch {
-        ichor.render.Error { code, .. } => fail issue(code, "player", project.revision)
-    }
-    // Keep the authored origin fixed until the player nears a screen edge.
-    let view = ichor.render.View {
-        width: FRAME_WIDTH, height: FRAME_HEIGHT,
-        x: origin.x - dx.clamp(-10.0, 10.0), y: origin.y - dy.clamp(-5.0, 5.0), z: origin.z - 5.0,
-    }
     let scene = ichor.render.from_bundle(project, release.bundle, project.scenes[0].scene_id, frame.tick, view) catch {
         ichor.render.Error { code, .. } => fail issue(code, "scene", project.revision)
     }
-    let marker = objects[actor].asset_kind.is_empty() || objects[actor].asset_kind == "cue"
-    ichor.render.player(mut scene, actor + 1, origin, view, marker)
-    if starter {
-        let spawn = ichor.render.Point { x: origin.x - dx, y: origin.y - dy }
-        ichor.render.starter(mut scene, objects.len(), spawn, view)
+    if player.game is .Some(world) && release.manifest.build.descriptor.game is .Some(spec) {
+        ichor.render.game_draw(mut scene, spec, world, view) catch {
+            ichor.render.Error { code, .. } => fail issue(code, "game", project.revision)
+        }
+    } else {
+        let marker = objects[actor].asset_kind.is_empty() || objects[actor].asset_kind == "cue"
+        ichor.render.player(mut scene, actor + 1, origin, view, marker)
+        if starter {
+            let spawn = ichor.render.Point { x: origin.x - dx, y: origin.y - dy }
+            ichor.render.starter(mut scene, objects.len(), spawn, view)
+        }
     }
     let picture = ichor.render.capture(scene, view.width, view.height) catch {
         ichor.render.Error { .. } => fail issue("play.render", "scene", release.manifest.revision)
@@ -104,21 +118,27 @@ priv fn selected(controls: Controls, state: State, desktop: bool) -> (Installed,
 @derive(Copy)
 priv enum Operation { Terminal, Window, Save }
 
-priv fn advance_install(controls: Controls, actions: Vec<i64>, pending: Option<ichor.gamecode.Frame>, mode: Operation) -> Played
+priv fn advance_install(controls: Controls, actions: Vec<i64>, pending: Option<Resume>, mode: Operation) -> Played
     needs { std.sys.Fs, std.sys.Process } fails { Error } {
     let state = state_at(controls.root)?
     let (current, release) = selected(controls, state, !(mode is .Terminal))?
     let manifest = release.manifest
-    if manifest.engine_revision != digest(ichor.gamecode.BRIDGE) {
+    if manifest.build.descriptor.game.is_none() && !ichor.gamecode.supports_play(manifest.engine_revision) {
         fail issue("code.unsupported", "rebuild", manifest.revision)
     }
     let (i, actor) = choose(release, controls)?
     let scene = release.scenes[i]
     let next = current.save.clone()
     let slot = resume(mut next, scene.scene_id, scene.objects[actor].object_id)
-    if pending is .Some(frame) { next.runs[slot].frame = frame }
+    if pending is .Some(run) { next.runs[slot] = run.clone() }
     let frames: Vec<ichor.gamecode.Frame> = []
-    if !actions.is_empty() {
+    if manifest.build.descriptor.game is .Some(spec) {
+        let result = scene_batch(mut next.runs[slot], spec, scene, actor, "${current.path}/game", manifest.build, actions)
+        match move result {
+            .Err(code) => fail issue(code, "game", manifest.revision),
+            .Ok(trace) => frames = move trace,
+        }
+    } else if !actions.is_empty() {
         let result = ichor.gamecode.play_package("${current.path}/game", manifest.build, next.runs[slot].frame, actions)
         match result {
             .Err(code) => fail issue(code, "game", manifest.revision),
@@ -130,18 +150,18 @@ priv fn advance_install(controls: Controls, actions: Vec<i64>, pending: Option<i
     }
     let player = next.runs[slot].clone()
     let starter = ichor.gamecode.starter(manifest.build)
-    let (picture, position) = draw(release, i, actor, player.frame, starter)?
+    let (picture, position) = draw(release, i, actor, player, starter)?
     let save_hash = if !(mode is .Window) && (pending.is_some() || !actions.is_empty()) {
         select(controls.root, state, state.active, next)?
     } else { current.save_hash }
     let goal_id = if starter { scene.objects.len() + 2 } else { 0 }
-    let cues = if current.negotiation.selected.contains("audio.afplay") { player_cues(manifest.products) } else { [] }
+    let cues = if current.negotiation.selected.contains("audio.afplay") { player_cues(manifest) } else { [] }
     Played { player, position, save_hash, frames, picture, goal_id, cues, negotiation: current.negotiation }
 }
 
 // Never hold a lock while waiting for input. Each batch rechecks the
 // caller's trusted identity and all package bytes under the installer lock.
-priv fn run_batch(controls: Controls, actions: Vec<i64>, pending: Option<ichor.gamecode.Frame>, mode: Operation) -> Played
+priv fn run_batch(controls: Controls, actions: Vec<i64>, pending: Option<Resume>, mode: Operation) -> Played
     needs { std.sys.Fs, std.sys.Process } fails { Error } {
     if controls.root.is_empty() || !identity(controls.package_hash) {
         fail issue("export.hash", "package", 0)
@@ -165,7 +185,7 @@ pub fn play_installed(controls: Controls, actions: Vec<i64>) -> Played
 // frame returned by this installed game on this exact branch.
 pub struct LocalPlay {
     priv controls: Controls,
-    priv pending: Option<ichor.gamecode.Frame> = .None,
+    priv pending: Option<Resume> = .None,
 }
 
 pub fn LocalPlay.open(controls: Controls) -> (LocalPlay, Played)
@@ -181,7 +201,7 @@ pub fn LocalPlay.open(controls: Controls) -> (LocalPlay, Played)
 pub fn LocalPlay.advance(mut session: LocalPlay, actions: Vec<i64>) -> Played
     needs { std.sys.Fs, std.sys.Process } fails { Error } {
     let result = run_batch(session.controls, actions, session.pending, .Window)?
-    session.pending = .Some(result.player.frame)
+    session.pending = .Some(result.player.clone())
     result
 }
 

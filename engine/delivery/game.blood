@@ -1,0 +1,84 @@
+namespace ichor.delivery
+
+// The unlock mapping cannot translate an author's opaque game data or
+// reinterpret a 2D world as a 3D one. Keep the prior branch recoverable.
+priv fn compatible_settings(before: Manifest, after: Manifest) -> bool {
+    let .Some(game) = before.build.descriptor.game else { return after.build.descriptor.game.is_none() }
+    let .Some(next) = after.build.descriptor.game else { return false }
+    game.state_schema == next.state_schema && game.dimension == next.dimension &&
+        game.fixed_hz == next.fixed_hz && game.physics == next.physics
+}
+
+// Frame is a compact trace for existing clients. Scene simulation always
+// resumes from the precise actor state, including last tick's query results.
+priv fn trace_frame(world: ichor.gamecode.PlayState, origin: ichor.scene.Object, dimension: u64, action: i64)
+    -> Option<ichor.gamecode.Frame> {
+    let axis: u64 = if dimension == 3 { 2 } else { 1 }
+    for actor in world.actors {
+        if actor.id != world.player_id { continue }
+        return .Some(ichor.gamecode.Frame {
+            tick: world.tick, action,
+            x: (actor.position[0] - origin.position[0]).round().to_i64(),
+            y: (actor.position[axis] - origin.position[axis]).round().to_i64(),
+        })
+    }
+    .None
+}
+
+priv fn compatible_run(run: Resume, release: Release, spec: ichor.gamecode.GameSpec) -> bool {
+    let .Some(world) = run.game else { return false }
+    if world.player_id != run.player_id || !release.manifest.build.descriptor.roots.contains(run.scene_id) { return false }
+    for scene in release.scenes {
+        if scene.scene_id != run.scene_id { continue }
+        let .Some(index) = scene.object_index(run.player_id) else { return false }
+        if !ichor.gamecode.valid_save(spec, scene, world) { return false }
+        return trace_frame(world, scene.objects[index], spec.dimension, run.frame.action) == .Some(run.frame)
+    }
+    false
+}
+
+priv fn validate_runs(runs: Vec<Resume>, release: Release) fails { Error } {
+    let seen: Set<str> = Set.new()
+    for run in runs {
+        if release.manifest.build.descriptor.game is .Some(spec) {
+            let key = "${run.scene_id.len()}-${run.scene_id}${run.player_id}"
+            if !seen.insert(key) || !compatible_run(run, release, spec) {
+                fail issue("save.incompatible", "Saved world does not match this scene and player.", release.manifest.revision)
+            }
+        } else if run.game.is_some() {
+            fail issue("save.incompatible", "This save requires a scene game.", release.manifest.revision)
+        }
+    }
+}
+
+// The trusted package and save stay selected under the install lock.
+// Only the detached candidate changes as each game system proposes effects.
+priv fn scene_batch(mut run: Resume, spec: ichor.gamecode.GameSpec, scene: ichor.scene.Scene, actor: u64,
+    binary: str, build: ichor.gamecode.Build, actions: Vec<i64>)
+    -> Result<Vec<ichor.gamecode.Frame>, str> needs { std.sys.Fs, std.sys.Process } {
+    if actions.len() > 1024 { return .Err("validation.failed") }
+    if !build.descriptor.roots.contains(scene.scene_id) { return .Err("scene.missing") }
+    let world = match run.game {
+        .Some(prior) => prior.clone(),
+        .None => ichor.gamecode.begin(spec, scene, run.player_id)?,
+    }
+    let frames: Vec<ichor.gamecode.Frame> = []
+    // Share a five-second budget across ticks. At most one already-running
+    // child can outlast that budget, subject to the bridge's own timeout.
+    let deadline = std.perf.now_ns().saturating_add(5_000_000_000)
+    for action in actions {
+        let input = ichor.gamecode.prepare(spec, world, action)?
+        if std.perf.now_ns() >= deadline { return .Err("code.timeout") }
+        let output = ichor.gamecode.tick_package(binary, build, input)?
+        world = ichor.gamecode.reduce(spec, input, output)?
+        if std.perf.now_ns() >= deadline { return .Err("code.timeout") }
+        let .Some(frame) = trace_frame(world, scene.objects[actor], spec.dimension, action) else {
+            return .Err("game.invalid_state")
+        }
+        run.frame = frame
+        frames.push(frame)
+    }
+    if !ichor.gamecode.valid_save(spec, scene, world) { return .Err("game.invalid_state") }
+    run.game = .Some(move world)
+    .Ok(frames)
+}
