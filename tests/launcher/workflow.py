@@ -85,6 +85,50 @@ class Workflow(unittest.TestCase):
             self.assertEqual((state["tick"], state["actors"][0]["value"]), (tick, 10))
             self.assertEqual(len(state["events"]), 2 - tick)
 
+    def test_visual_capture_and_review(self):
+        self.select("Frame comparison")
+        self.command("new", "--headless")
+        self.command("build")
+        first, next_run = self.root / "first.json", self.root / "second.json"
+        self.command("play", "--actions", "dd", "--capture", first)
+        self.command("play", "--actions", "dw", "--capture", next_run)
+        self.command("close")
+        frames = json.loads(first.read_bytes())
+        self.assertEqual([f["pin"]["origin"]["tick"] for f in frames], [1, 2])
+        self.assertEqual([f["pin"]["settings"]["frame"] for f in frames], [1, 2])
+        pin = frames[0]["pin"]["context"]
+        self.assertTrue(pin["engine_revision"])
+        self.assertEqual((pin["temporal_history"], pin["comparison"]), ("disabled", "exact-rgba8-ids"))
+        self.assertEqual(first.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(b"world_id", first.read_bytes())
+        self.assertIn(1, frames[0]["ids"])
+
+        def visual(*args, status=0):
+            result = subprocess.run([BIN / "ichor", "visual", *args], capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, status, result.stderr[:200])
+
+        policy, baseline = self.root / "policy.json", self.root / "baseline.json"
+        policy.write_text(json.dumps({"absolute": 255, "regions": [dict(
+            label="player", bounds=dict(x=0, y=0, width=192, height=120), subject={"Object": {"0": 1}})]}))
+        visual("baseline", first, baseline, "--policy", policy)
+        original = baseline.read_bytes()
+        difference = self.root / "turn upwards"
+        visual("compare", baseline, next_run, difference, status=1)
+        report = json.loads((difference / "report.json").read_bytes())
+        self.assertEqual(report["exact"]["first"]["tick"], 2)
+        self.assertEqual(report["threshold"]["failed_frames"], 0)
+        self.assertEqual(report["semantic"][0]["first"]["tick"], 2)
+        for name, check in [("exact", report["exact"]), ("region-1", report["semantic"][0])]:
+            diff = (difference / (name + ".ppm")).read_bytes()
+            self.assertEqual("sha256:" + hashlib.sha256(diff).hexdigest(), check["first"]["hash"])
+        updated = self.root / "updated.json"
+        visual("replace", baseline, next_run, updated, "--reason", "Use the upper route")
+        self.assertEqual(original, baseline.read_bytes())
+        replacement = json.loads(updated.read_bytes())
+        self.assertEqual(replacement["previous"]["baseline_hash"], json.loads(original)["hash"])
+        self.assertEqual(replacement["reason"], "Use the upper route")
+        visual("compare", updated, next_run, self.root / "matches")
+
     def test_motion_replay_and_installed_contacts(self):
         self.select("Puck")
         self.command("new", "--template", "2d", "--headless")
@@ -98,11 +142,20 @@ class Workflow(unittest.TestCase):
         path.write_text(json.dumps(module))
         package = self.command("package", "--license", "CC0", "--notice", "Puck example")
         digest = re.search(r"^Package ([0-9a-f]{64})$", package, re.MULTILINE)[1]
-        run = self.command("play", "--actions", ".dj.", "--record", "Launch")
+        capture = self.root / "motion.json"
+        run = self.command("play", "--actions", ".dje", "--record", "Launch", "--capture", capture)
         self.assertIn("Previous contact: end", run)
-        recording = run.rsplit("Recording ", 1)[1].strip()
+        recording = run.rsplit("Recording ", 1)[1].splitlines()[0]
         verified = json.loads(self.command("replay", "--id", recording, "--json"))
         self.assertEqual(verified["verified_ticks"], 4)
+        frames = json.loads(capture.read_bytes())
+        self.assertEqual([frame["pin"]["origin"]["reset"] for frame in frames],
+                         ["Spawn", "None", "None", "Correction"])
+        for tick, frame in enumerate(frames, 1):
+            origin = frame["pin"]["origin"]
+            continuous = tick in (2, 3)
+            self.assertEqual((origin["tick"], origin["held"]), (tick, not continuous))
+            self.assertEqual(origin["interval"], dict(start=tick - int(continuous), end=tick, factor=int(continuous)))
         self.command("close")
 
         def installer(*args):

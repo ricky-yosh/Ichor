@@ -16,6 +16,11 @@ pub struct Context {
     pub active_preset: str = ""
     pub plan_revision: u64 = 1
     pub recipe_revision: u64 = 0
+    // Captured runs pin the serving executable and their exact comparison.
+    // Tolerances and region subjects belong to the baseline's own policy.
+    @std.Json(omit_empty: true) pub engine_revision: str = ""
+    @std.Json(omit_empty: true) pub temporal_history: str = ""
+    @std.Json(omit_empty: true) pub comparison: str = ""
 }
 
 @derive(Eq, std.Json)
@@ -67,6 +72,25 @@ priv fn shader_artifacts(plan: Plan) -> Vec<str> {
     shaders
 }
 
+// Generic scenes may replace a pass with another reflected kernel for the same stage.
+// Captured runs always use the default plan selected by the server.
+priv fn valid_shaders(pin: FramePin, plan: Plan) -> bool {
+    if pin.shaders.len() != plan.passes.len() { return false }
+    for i in 0..plan.passes.len() {
+        let pass = plan.passes[i]
+        if pass.shader.artifact == pin.shaders[i] { continue }
+        if !pin.context.engine_revision.is_empty() { return false }
+        let found = for kernel in Kernel.values() {
+            let candidate = reflected(kernel, pin.active is .Temporal)
+            if candidate.name == pass.name && candidate.shader.artifact == pin.shaders[i] {
+                break true
+            }
+        } else { false }
+        if !found { return false }
+    }
+    true
+}
+
 priv fn frame_pin(context: Context, origin: Origin, info: FrameInfo, format: str) -> FramePin {
     let report = info.report
     FramePin {
@@ -91,20 +115,40 @@ priv fn validate_pin(pin: FramePin) fails { Error } {
         pin.adapter != "ichor-cpu-v1" || pin.pipeline != "software-forward" || pin.shaders.is_empty() {
         fail Error { code: "invalid-capture", resource: "pin" }
     }
+    if !c.engine_revision.is_empty() || !c.temporal_history.is_empty() || !c.comparison.is_empty() {
+        if c.engine_revision.len() != 64 || !std.enc.is_lower_hex(c.engine_revision) ||
+            c.temporal_history != "disabled" || c.comparison != "exact-rgba8-ids" ||
+            !(settings.aa is .Native) || !(pin.active is .Native) || pin.format != "RGBA8" ||
+            settings.frame != pin.origin.tick {
+            fail Error { code: "invalid-capture", resource: "run policy" }
+        }
+    }
     if pin.origin.publication is .Some(assets) && (assets.project_id != c.project_id ||
         assets.content_generation != c.content_generation) {
         fail Error { code: "incompatible-pin", resource: "publication" }
+    }
+    // Replay adapter inspection, including an explicit temporal-to-spatial fallback.
+    let fallback = settings.aa is .Temporal && pin.active is .Spatial
+    let report = inspect(settings, Capabilities { temporal: !fallback }, pipeline(settings.aa is .Temporal))?
+    if pin.internal_width != report.internal_width || pin.internal_height != report.internal_height ||
+        pin.active != report.active || pin.fallback != report.fallback {
+        fail Error { code: "invalid-capture", resource: "raster" }
+    }
+    if pin.origin.viewport is .Some(view) && (view.width != settings.width || view.height != settings.height) {
+        fail Error { code: "invalid-capture", resource: "viewport" }
     }
     if c.requested_preset == "final" || c.active_preset == "final" || !settings.final_recipe.is_empty() {
         if c.requested_preset != "final" || c.active_preset != "final" || c.recipe_revision != 1 ||
             settings.final_recipe != ichor.presets.recipe_digest() || !pin.fallback.is_empty() ||
             settings.width != 320 || settings.height != 180 || settings.gain != 256 ||
             !(settings.aa is .Supersample) || !(pin.active is .Supersample) ||
-            pin.shaders != shader_artifacts(compile(pipeline(false), .Supersample)?) {
+            pin.shaders != shader_artifacts(report.plan) {
             fail Error { code: "inactive-final", resource: "recipe" }
         }
     } else if c.recipe_revision != 0 {
         fail Error { code: "invalid-capture", resource: "recipe" }
+    } else if !valid_shaders(pin, report.plan) {
+        fail Error { code: "invalid-capture", resource: "shaders" }
     }
 }
 

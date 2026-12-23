@@ -155,6 +155,10 @@ recorded content. The [recordings guide](examples/recordings.md) explains
 the 1,024-tick limit, private scope and deletion. Use a game save to
 resume progress in an installation.
 
+To check the rendered result, add `--capture frames.json` to a short
+play command. [Compare frames and object masks](examples/visual.md)
+offline and save a reviewed baseline.
+
 ## Refresh local assets
 
 Import an asset in **Assets** or [with the CLI](examples/import.md).

@@ -33,7 +33,9 @@ build/ichor close "$game"
 
 On the four-tick run, the puck moves right and leaves the floor. The HUD
 reports `Previous contact: end` on tick four. In terminal play, enter one
-key per line to inspect each step and **Q** to quit. The HUD reads the
+key per line to inspect each step. After the first tick press **E** to
+reset the puck two units above its starting point or **Q** to quit.
+The HUD reads the
 last committed tick. A pair reports `begin` on first contact, `stay`
 while touching and `end` once on separation, despawn or release of both
 bodies. Only pairs with at least one controlled actor generate contacts.
@@ -61,6 +63,12 @@ at most `1e9`. In 2D, keep Z at zero. Gravity acts along positive Y at
 9.81 units per second squared. A correction still runs the ordinary solver
 step, including gravity and collisions. The body reports
 `reset = "correction"` and `previous` equals its solved position.
+
+Use `build/ichor play "$game" --actions .dje --capture puck.json` with a
+new filename to see all three handoffs. In each frame inspect
+`pin.origin.interval` and `pin.origin.reset`. The spawn and the correction
+hold at their own tick. The two continuous frames use the previous and
+current ticks at factor one. Nothing interpolates across a reset.
 
 Controlled actors must be solid, have no transformed parent and use a
 ball or box collider. An empty shape uses a box. Other solids provide

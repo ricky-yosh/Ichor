@@ -4,7 +4,7 @@ To start building, follow [Getting started](getting-started.md).
 Try an [empty game](examples/new-game.md), [the two example games](examples/editable-games.md),
 [authored actors](examples/actors.md), [asset import](examples/import.md),
 [animation cues](examples/animation.md), [physics and contacts](examples/motion.md),
-[surface footsteps](examples/footsteps.md)
+[surface footsteps](examples/footsteps.md), [visual comparisons](examples/visual.md)
 or [private replay](examples/recordings.md).
 
 Ichor's [project direction](../README.md) is a code-first, composable 2D and

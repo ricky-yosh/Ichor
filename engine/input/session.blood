@@ -9,9 +9,10 @@ pub fn Players.new() -> Players { Players {} }
 priv struct LocalRun {
     writer: str, profile: str, id: str, start: StartPlayer,
     game: InventoryGame, history: Vec<Turn> = [],
+    mixer: ichor.audio.Mixer = ichor.audio.Mixer.null(), audio: PlayerAudio = .{},
 }
 
-priv struct Turn { event: PlayerEvent, assigned: Frame, outcome: Vitals }
+priv struct Turn { event: PlayerEvent, assigned: Frame, outcome: Vitals, events: Vec<Occurrence> }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
@@ -55,11 +56,12 @@ priv struct PlayerView {
     health: u64, potions: u64, waves: u64, blocked: bool, wave_held: bool = false, replayed: bool,
     controls: Vec<PlayerControl> = [], actions: Vec<PlayerAction> = [],
     bindings: Vec<PlayerBinding> = [], held: Vec<HeldControl> = [],
+    events: Vec<Occurrence> = [], audio: PlayerAudio,
 }
 
 /// Construct the public response from semantic fields only. Routes in a
 /// local run come from its fixed virtual device list, never platform IDs.
-priv fn observe(run: LocalRun, replayed: bool) -> ichor.rpc.Reply {
+priv fn observe(run: LocalRun, replayed: bool, audio: PlayerAudio) -> ichor.rpc.Reply {
     let game = run.game
     let input = game.input
     let view = PlayerView {
@@ -67,7 +69,7 @@ priv fn observe(run: LocalRun, replayed: bool) -> ichor.rpc.Reply {
         content_generation: run.start.content_generation.clone(), revision: run.start.expected_revision,
         tick: input.tick, locale: game.locale.clone(), replayed,
         health: game.vitals.health, potions: game.vitals.potions, waves: game.vitals.waves,
-        blocked: game.vitals.blocked,
+        blocked: game.vitals.blocked, audio: audio.clone(),
     }
     if input.screen("local") is .Some(screen) {
         view.surface = if screen.panel.is_some() { "terminal" } else { "inventory" }
@@ -96,7 +98,9 @@ priv fn observe(run: LocalRun, replayed: bool) -> ichor.rpc.Reply {
         }
     }
     if !run.history.is_empty() {
-        let frame = run.history[run.history.len() - 1].assigned
+        let turn = run.history[run.history.len() - 1]
+        view.events = turn.events.clone()
+        let frame = turn.assigned
         view.wave_held = frame.poll("local", "wave") != 0
         for a in frame.actions {
             let edge = match a.edge {
@@ -114,30 +118,32 @@ priv fn replay_player(run: LocalRun) -> bool fails { Invalid } {
     for turn in run.history {
         // Validate routing independently, then consume the recorded action
         // frame. Never query a live clock or use a current device sample.
+        let before = player_focus(game)
         if assign(mut game, turn.event)? != turn.assigned { return false }
-        consume(mut game, turn.assigned)?
+        if consume(mut game, turn.assigned, before)? != turn.events { return false }
         if game.vitals != turn.outcome { return false }
     }
     game == run.game
 }
 
-priv fn step_player(mut run: LocalRun, q: StepPlayer) -> ichor.rpc.Reply fails { Invalid } {
+priv fn step_player(mut run: LocalRun, content: ichor.content.State, q: StepPlayer) -> ichor.rpc.Reply fails { Invalid } {
     let tick = run.game.input.tick
     if q.expected_tick != tick {
         // A transport retry for the last tick is safe. Different input at
         // that cursor cannot overwrite or consume a second action.
         if tick > 0 && q.expected_tick == tick - 1 && run.history[tick - 1].event == q.event {
-            return observe(run, false)
+            return observe(run, false, read_audio(run, content))
         }
         return ichor.rpc.reject("player.stale_tick")
     }
     if tick >= 2048 { return ichor.rpc.reject("player.limit") }
     let next = run.game.clone()
     let frame = assign(mut next, q.event)?
-    consume(mut next, frame)?
-    run.history.push(.{ event: q.event.clone(), assigned: frame, outcome: next.vitals })
+    let events = consume(mut next, frame, player_focus(run.game))?
+    run.audio = player_audio(mut run.mixer, run.start, content, events)
+    run.history.push(.{ event: q.event.clone(), assigned: frame, outcome: next.vitals, events })
     run.game = next
-    observe(run, false)
+    observe(run, false, run.audio)
 }
 
 priv fn valid_owner(id: str) -> bool {
@@ -153,6 +159,11 @@ priv fn current(project: ichor.scene.State, q: StartPlayer) -> str {
 
 pub fn handle(mut players: Players, project: ichor.scene.State, access: ichor.rpc.Access,
     method: str, params: std.json.Value) -> ichor.rpc.Reply {
+    handle_content(mut players, project, ichor.content.State.new(), access, method, params)
+}
+
+pub fn handle_content(mut players: Players, project: ichor.scene.State, content: ichor.content.State,
+    access: ichor.rpc.Access, method: str, params: std.json.Value) -> ichor.rpc.Reply {
     if method != "player.start" && method != "player.inspect" && method != "player.step" && method != "player.replay" {
         return ichor.rpc.reject("method.unknown")
     }
@@ -177,7 +188,7 @@ pub fn handle(mut players: Players, project: ichor.scene.State, access: ichor.rp
         let id = std.enc.hex_32(std.crypto.hmac_sha256(access.cursor_key, scope))
         let started = LocalRun { writer: access.writer.clone(), profile: access.profile.clone(), id, start: q, game }
         if at == players.runs.len() { players.runs.push(started) } else { players.runs[at] = started }
-        return observe(players.runs[at], false)
+        return observe(players.runs[at], false, players.runs[at].audio)
     }
     let project_id = (params.get("project_id") ?? .Null).as_str() ?? return bad
     if project_id != project.project_id { return ichor.rpc.reject("scope.invalid") }
@@ -190,10 +201,10 @@ pub fn handle(mut players: Players, project: ichor.scene.State, access: ichor.rp
     if !stale.is_empty() { return ichor.rpc.reject(stale) }
     if method == "player.step" {
         let q = std.json.decode<StepPlayer>(raw) ?? return bad
-        return step_player(mut players.runs[at], q) catch { Invalid { code } => ichor.rpc.reject(code) }
+        return step_player(mut players.runs[at], content, q) catch { Invalid { code } => ichor.rpc.reject(code) }
     }
     let _ = std.json.decode<InspectPlayer>(raw) ?? return bad
     let replay = method == "player.replay"
     if replay && !(replay_player(players.runs[at]) ?? false) { return ichor.rpc.reject("replay.diverged") }
-    observe(players.runs[at], replay)
+    observe(players.runs[at], replay, read_audio(players.runs[at], content))
 }

@@ -53,6 +53,8 @@ read a player's starting health in Blood and save progress in an installed game.
 a reward and tune it in the scene.
 Use `--template roguelike` or `--template shooter` to explore combat,
 camera controls and [two editable games](docs/examples/editable-games.md).
+You can [save and replay a run](docs/examples/recordings.md) or
+[compare frames and object positions](docs/examples/visual.md).
 
 [Getting started](docs/getting-started.md) covers building, packaging,
 playing without the source tree, project recovery and the Debug CLI.
