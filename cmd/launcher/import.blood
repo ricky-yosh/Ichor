@@ -1,0 +1,148 @@
+namespace ichorcmd.launcher
+
+@derive(std.Json)
+priv struct ImportResult {
+    project_id: str
+    asset_id: str
+    kind: str
+    path: str
+    source_hash: str
+    revision: u64
+    published: bool = false
+    @std.Json(omit_empty: true) content_generation: str = ""
+    @std.Json(omit_empty: true) project_snapshot: str = ""
+}
+
+@derive(std.Json)
+priv struct ImportFailure {
+    code: str
+    message: str
+    @std.Json(omit_empty: true) details: Option<std.json.Value> = .None
+    @std.Json(omit_empty: true) imported_revision: Option<u64> = .None
+}
+
+priv fn invalid_asset(code: str, message: str) -> Problem {
+    Problem { code: code.clone(), message: message.clone(), status: 2 }
+}
+
+priv fn selected_source(opts: Options) -> ichor.content.Source
+    needs { std.sys.Fs, std.os.Libc } fails { Problem } {
+    let a = opts.asset
+    if a.file.is_empty() || a.id.is_empty() || a.kind.is_empty() {
+        fail invalid_asset("cli.usage", "Provide --file FILE, --id ID and --kind KIND.")
+    }
+    if !a.distribute || opts.license.trim().is_empty() || opts.notice.trim().is_empty() {
+        fail invalid_asset("asset.rights", "Import requires --license TEXT, --notice TEXT and --distribute to confirm distribution rights.")
+    }
+    if a.flip_y && a.kind != "texture" {
+        fail invalid_asset("asset.settings", "Use --flip-y only for textures.")
+    }
+    if a.generator.is_empty() && (!a.version.is_empty() || !a.settings.is_empty() || !a.inputs.is_empty() || a.seed.is_some()) ||
+        !a.generator.is_empty() && (a.version.is_empty() || a.settings.is_empty() || a.inputs.is_empty()) {
+        fail invalid_asset("asset.provenance", "Generated files require --generator, --version, --settings and at least one --input.")
+    }
+    let path = if a.path.is_empty() { std.path.file_name(a.file) ?? "" } else { a.path.clone() }
+    let source = ichor.content.Source {
+        asset_id: a.id.clone(), kind: a.kind.clone(), path, bytes: [], flip_y: a.flip_y,
+        origin: .{
+            license: opts.license.clone(), notice: opts.notice.clone(), distribute: a.distribute,
+            generator: a.generator.clone(), version: a.version.clone(), settings: a.settings.clone(),
+            inputs: a.inputs.clone(), seed: a.seed ?? 0,
+        },
+    }
+    // The wire format uses at least two bytes per element in a JSON byte array.
+    source.bytes = ichor.content.capture_import(a.file, source, 524_288) catch {
+        ichor.content.Error { code, .. } => {
+            let help = match code {
+                "asset.kind" => "Match the file to --kind texture, mesh, cue, animation, material or scene.",
+                "asset.id" | "asset.path" => "Use a simple asset ID and a relative project path without traversal. See docs/examples/import.md.",
+                "asset.limit" => "The encoded import must fit in 1 MiB. Try a source of about 250 KiB or less.",
+                _ => "Choose an owned regular file with no links, hidden folders or reserved names.",
+            }
+            fail invalid_asset(code, help)
+        },
+    }
+    source
+}
+
+priv fn publish_import(endpoint: str, previous: str, mut result: ImportResult)
+    needs { std.os.Libc, std.sys.Random } fails { Problem } {
+    let ticket = invoke<ichor.content.Prepare, ichor.content.Ticket>(endpoint, "content.prepare", .{
+        project_id: result.project_id.clone(), expected_revision: result.revision, idempotency_key: key()?,
+    })?
+    let publish = ichor.content.Publish {
+        project_id: result.project_id.clone(), attempt: ticket.attempt, idempotency_key: key()?,
+    }
+    if ticket.expected != previous {
+        let _ = invoke<ichor.content.Publish, ichor.content.Status>(endpoint, "content.cancel", publish)?
+        fail Problem { status: 3, code: "content.stale", message: "The published generation changed. Review content.pin before publishing." }
+    }
+    let current = invoke<ichor.content.Publish, ichor.content.Status>(endpoint, "content.publish", publish)?
+    let expected = ichor.content.Reference {
+        asset_id: result.asset_id.clone(), kind: result.kind.clone(), content_generation: current.content_generation.clone(),
+    }
+    if current.revision != result.revision || current.project_snapshot != ticket.project_snapshot ||
+        current.content_generation.is_empty() || current.content_generation == previous || !current.products.contains(expected) {
+        fail Problem { code: "content.mismatch", message: "Could not confirm publication of this source. Check content.pin." }
+    }
+    result.published = true
+    result.content_generation = current.content_generation.clone()
+    result.project_snapshot = current.project_snapshot.clone()
+}
+
+priv fn import_asset(endpoint: str, project: str, opts: Options) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.os.Libc } {
+    let accepted: Option<u64> = .None
+    let outcome = try {
+        let pin = invoke<ichor.content.Pin, ichor.content.Status>(endpoint, "content.pin", .{ project_id: project.clone() })?
+        if opts.asset.revision is .Some(expected) && expected != pin.revision {
+            fail Problem { code: "content.revision", status: 3,
+                message: "Expected content revision $expected but found ${pin.revision}. Review the project before importing." }
+        }
+        let source = selected_source(opts)?
+        let hash = ichor.content.digest(source.bytes)
+        if !source.origin.generator.is_empty() { source.origin.output_digest = hash.clone() }
+        let record = invoke<ichor.content.Import, ichor.content.Record>(endpoint, "asset.import", .{
+            project_id: project.clone(), expected_revision: pin.revision, source: source.clone(), idempotency_key: key()?,
+        })?
+        if record.revision != pin.revision + 1 || record.source != source || record.source_hash != hash {
+            fail Problem { code: "asset.mismatch", message: "Could not confirm the imported bytes. Check asset.inspect before retrying." }
+        }
+        accepted = .Some(record.revision)
+        let result = ImportResult {
+            project_id: project.clone(), asset_id: source.asset_id.clone(), kind: source.kind.clone(),
+            path: source.path.clone(), source_hash: hash, revision: record.revision,
+        }
+        if opts.asset.publish { publish_import(endpoint, pin.content_generation, mut result)? }
+        result
+    }
+    let result = match outcome {
+        .Ok(value) => value,
+        .Err(problem) => {
+            let code = if problem.code.is_empty() { "cli.unavailable" } else { problem.code.clone() }
+            let message = if code == "scan.missing" && problem.details is .Some(info) {
+                let asset = info.get("asset_id") ?? .Null
+                let missing = info.get("detail") ?? .Null
+                "Asset ${asset.encode()} needs ${missing.encode()}. Import the missing asset or correct the reference before publishing."
+            } else { problem.message.clone() }
+            if opts.json {
+                std.sys.Stdio.eprintln(std.json.encode(ImportFailure {
+                    code, message, details: problem.details.clone(), imported_revision: accepted,
+                }))
+            } else {
+                if accepted is .Some(revision) { std.sys.Stdio.eprintln("Source imported at revision $revision. Publication was not confirmed.") }
+                std.sys.Stdio.eprintln("ichor: $code  $message")
+            }
+            return problem.status
+        },
+    }
+    if opts.json {
+        say(std.json.encode(result)) ?? return 5
+    } else {
+        say("Imported ${result.kind} ${result.asset_id} at ${result.path}  Content revision ${result.revision}") ?? return 5
+        say("Source SHA-256 ${result.source_hash}") ?? return 5
+        if result.published { say("Published generation ${std.json.encode(result.content_generation)}") ?? return 5 }
+        else { say("Source saved. Use the Assets panel to prepare and publish when ready.") ?? return 5 }
+    }
+    0
+}
