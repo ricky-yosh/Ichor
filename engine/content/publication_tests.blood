@@ -1,0 +1,188 @@
+namespace ichor.content;
+
+// One already-published texture. The sample in its red channel identifies
+// the source revision independently of the catalog revision and attempt.
+@derive(Eq, Hash, Copy)
+priv enum Outcome { Accepted, Stale, Absent, Unsafe, Unexpected }
+
+@derive(Eq, Hash, Copy)
+priv struct Publication {
+    revision: u64 = 1,
+    attempt: u64 = 1,
+    candidate: u64 = 0,
+    generations: u64 = 1,
+    visible: u64 = 1,
+    reader: u64 = 1,
+    outcome: Outcome = .Accepted,
+}
+
+@derive(Eq, Copy)
+priv enum Action { Edit, Prepare, Cancel, Publish, TooLate, Unsafe, Refresh }
+
+@derive(Copy)
+priv struct Publishing { limit: u64 }
+
+impl verify.Named<Action> for Publishing {
+    fn action_name(_m: Self, a: Action) -> str {
+        match a {
+            .Edit => "edit",
+            .Prepare => "prepare",
+            .Cancel => "cancel",
+            .Publish => "publish",
+            .TooLate => "publish old",
+            .Unsafe => "publish unsafe",
+            .Refresh => "refresh",
+        }
+    }
+}
+
+impl verify.Model<Publication, Action> for Publishing {
+    fn init(_m: Self, mut roots: Vec<Publication>) { roots.push(Publication {}) }
+
+    fn actions(m: Self, s: Publication, mut out: Vec<Action>) {
+        if s.revision < m.limit { out.push(.Edit) }
+        if s.attempt < m.limit { out.push(.Prepare) }
+        out.push(.Cancel)
+        out.push(.Publish)
+        out.push(.TooLate)
+        out.push(.Unsafe)
+        out.push(.Refresh)
+    }
+
+    fn step(_m: Self, s: Publication, action: Action) -> Option<Publication> {
+        let next = s
+        next.outcome = .Accepted
+        match action {
+            .Edit => next.revision += 1,
+            .Prepare => {
+                next.attempt += 1
+                next.candidate = s.revision
+            },
+            .Cancel => {
+                if s.candidate == 0 { next.outcome = .Absent }
+                next.candidate = 0
+            },
+            .Publish => {
+                if s.candidate == 0 { next.outcome = .Absent }
+                else if s.candidate != s.revision { next.outcome = .Stale }
+                else {
+                    next.generations += 1
+                    next.visible = s.candidate
+                    next.candidate = 0
+                }
+            },
+            .TooLate => next.outcome = .Absent,
+            .Unsafe => next.outcome = .Unsafe,
+            .Refresh => next.reader = s.visible,
+        }
+        .Some(next)
+    }
+
+    fn check(m: Self, s: Publication, mut broken: Vec<verify.FailureId>) {
+        if s.reader > s.visible || s.visible > s.revision || s.revision > m.limit ||
+            s.candidate > s.revision || s.generations > s.attempt || s.attempt > m.limit {
+            broken.push(verify.FailureId.invariant("generation", .Custom("invalid visibility")))
+        }
+    }
+}
+
+priv struct CatalogDriver {
+    state: State = State {},
+    handle: Handle = Handle {
+        reference: Reference { asset_id: "paint", kind: "texture", content_generation: "" },
+        value: .None,
+    },
+    outcome: Outcome = .Accepted,
+    refresh_on_publish: bool = false,
+}
+
+priv fn paint(mut driver: CatalogDriver) fails { Error } {
+    let rev = driver.state.revision
+    let source = fixture("paint", "texture", "P3 1 1 255 ${rev + 1} 0 0")
+    let _ = adopt(mut driver.state, rev, "artist", source)?
+}
+
+priv fn apply_action(mut driver: CatalogDriver, a: Action) fails { Error } {
+    let attempt = driver.state.attempt
+    let revision = driver.state.revision
+    match a {
+        .Edit => paint(mut driver)?,
+        .Prepare => { let _ = prepare(mut driver.state, revision, "builder", false)? },
+        .Cancel => cancel(mut driver.state, "builder", attempt)?,
+        .Publish | .TooLate | .Unsafe => {
+            let requested = if a is .TooLate { attempt - 1 } else { attempt }
+            let pin = publish(mut driver.state, "builder", requested, a != .Unsafe)?
+            if driver.refresh_on_publish { driver.handle.refresh(driver.state, pin)? }
+        },
+        .Refresh => driver.handle.refresh(driver.state, generation(driver.state))?,
+    }
+}
+
+impl verify.Sut<Publication, Action> for CatalogDriver {
+    fn reset(mut driver: Self) {
+        driver.state = State.new()
+        driver.outcome = .Accepted
+        for action in [Action.Edit, Action.Prepare, Action.Publish, Action.Refresh] {
+            apply_action(mut driver, action) catch {
+                Error { .. } => { driver.outcome = .Unexpected; return }
+            }
+        }
+    }
+
+    fn apply(mut driver: Self, action: Action) fails { verify.Refused } {
+        driver.outcome = .Accepted
+        apply_action(mut driver, action) catch {
+            Error { code, .. } => {
+                driver.outcome = match code {
+                    "content.attempt" => .Absent,
+                    "content.stale" => .Stale,
+                    "content.barrier" => .Unsafe,
+                    _ => .Unexpected,
+                }
+            }
+        }
+    }
+
+    fn observe(driver: Self) -> Publication {
+        let observed = Publication {
+            revision: driver.state.revision, attempt: driver.state.attempt,
+            generations: driver.state.generations.len(), outcome: driver.outcome,
+            reader: 0, visible: 0,
+        }
+        if driver.state.candidate is .Some(c) { observed.candidate = c.products[0].data[8].to_u64() }
+        if (try driver.handle.read()) is .Ok(pinned) { observed.reader = pinned.data[8].to_u64() }
+        let pin = generation(driver.state)
+        if (try resolve(driver.state, pin, "paint", "texture")) is .Ok(active) { observed.visible = active.data[8].to_u64() }
+        observed
+    }
+}
+
+test "CONTENT-009 CONTENT-017 CONTENT-020 finite publication conformance and old-reader mutation gate" {
+    let spec = verify.spec<Publishing, Publication, Action>(Publishing { limit: 3 })
+    let graph = spec.try_explore(.{ name: "content.publish", deadlock: true })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted()
+    let actual = CatalogDriver {}
+    let proof = spec.try_conform(graph.space, mut actual, .{ name: "content.publish" })
+    proof.assert_proved()
+    if proof is .Proved { stats: .Graph { states, edges, depth, .. } } {
+        assert states == graph.space.states_len() && edges == graph.space.generated_edges()
+        provide { std.sys.Host } {
+            std.sys.Stdio.eprintln("content.publish Proved states=$states edges=$edges depth=$depth")
+        }
+    }
+    let faulty = CatalogDriver { refresh_on_publish: true }
+    let bad = spec.try_conform(graph.space, mut faulty, .{ name: "content.publish" })
+    let .Violated { id, witness: .Edge { steps, .. }, .. } = bad else { assert false; return }
+    assert id == verify.FailureId.in_suite("content.publish", "publish", .ConformDrift)
+    let expected: Vec<Action> = [.Edit, .Prepare, .Publish]
+    assert steps == expected
+}
+
+test "CONTENT-020 sampled longer publication histories" {
+    let sampled = verify.spec<Publishing, Publication, Action>(Publishing { limit: 64 }).try_campaign(.{
+        name: "content.publication.histories", seed: 73, trials: 256, max_steps: 128, shrink_replays: 128,
+    })
+    sampled.assert_ok()
+    assert sampled is .Sampled { accepted: 256, rejected: 0, masked: 0 }
+}

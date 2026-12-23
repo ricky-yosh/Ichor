@@ -1,0 +1,228 @@
+namespace ichor.content;
+
+@derive(std.Json, Eq)
+pub struct Bundle {
+    pub project_snapshot: str,
+    pub content_generation: str,
+    pub target: str,
+    pub roots: Vec<str>,
+    pub products: Vec<Product>,
+    pub notices: Vec<str>,
+    pub stale: bool,
+}
+
+// Products are in topological order. Selecting roots in one backwards pass
+// includes each shared dependency exactly once, never an unused product.
+priv fn closure(products: Vec<Product>, roots: Vec<str>) -> Vec<Product> fails { Error } {
+    if roots.is_empty() { fail problem("content.roots", "", "no roots") }
+    let required: Set<str> = Set.new()
+    for root in roots {
+        if !required.insert(root.clone()) { fail problem("content.duplicate", root, "root") }
+        let _ = product(products, root)?
+    }
+    let i = products.len()
+    while i > 0 {
+        i -= 1
+        if required.contains(products[i].asset_id) {
+            for dep in products[i].recipe.dependencies {
+                let _ = required.insert(dep.asset_id.clone())
+            }
+        }
+    }
+    let selected: Vec<Product> = []
+    for item in products {
+        if required.contains(item.asset_id) { selected.push(item.clone()) }
+    }
+    if selected.len() != required.len() { fail problem("content.closure", "", "incomplete") }
+    selected
+}
+
+priv fn cue_product(item: Product) -> ichor.audio.Product fails { Error } {
+    let text = std.text.from_utf8_slice(item.data) catch {
+        std.Malformed { .. } => fail problem("content.data", item.asset_id, "cue encoding")
+    }
+    let cue = ichor.audio.load_product(text) catch {
+        ichor.audio.Error { code } => fail problem(code, item.asset_id, "cue")
+    }
+    if cue.id != item.asset_id || !item.recipe.dependencies.is_empty() || item.recipe.flip_y {
+        fail problem("content.data", item.asset_id, "cue identity")
+    }
+    cue
+}
+
+priv fn notices(products: Vec<Product>) -> Vec<str> fails { Error } {
+    let result: Vec<str> = []
+    for item in products {
+        if item.license.trim().is_empty() || item.notice.trim().is_empty() {
+            fail problem("asset.rights", item.asset_id, "missing notice or license")
+        }
+        let notice = "${item.license} — ${item.notice}"
+        if !result.contains(notice) { result.push(move notice) }
+        if item.kind == "cue" {
+            let cue = cue_product(item)?
+            for credit in cue.notices {
+                let line = "${credit.license} — ${credit.attribution}"
+                if !result.contains(line) { result.push(move line) }
+            }
+        }
+    }
+    result.sort()
+    result
+}
+
+pub fn bundle(state: State, content_generation: str, project_snapshot: str, roots: Vec<str>, current_only: bool) -> Bundle fails { Error } {
+    let g = published(state, content_generation)?
+    if g.snapshot != project_snapshot { fail problem("content.snapshot", "", project_snapshot) }
+    let stale = !state.unreadable.is_empty() || g.id != generation(state) || snapshot(state) != project_snapshot
+    if stale && current_only { fail problem("content.stale", "", project_snapshot) }
+    let sorted = roots.clone()
+    sorted.sort()
+    let products = closure(g.products, sorted)?
+    for item in products {
+        if state.revoked.contains(item.recipe.source_hash) { fail problem("asset.rights", item.asset_id, "revoked") }
+    }
+    let result = Bundle {
+        project_snapshot: project_snapshot.clone(), content_generation: content_generation.clone(),
+        target: TARGET, roots: move sorted, notices: notices(products)?, products: move products, stale,
+    }
+    cold_load(result, TARGET)?
+    result
+}
+
+priv fn validate_data(item: Product) fails { Error } {
+    if item.kind == "cue" {
+        let _ = cue_product(item)?
+        return
+    }
+    if item.kind == "texture" {
+        if item.data.len() < 8 { fail problem("content.texture", item.asset_id, "header") }
+        let w = std.bytes.load_u32_le(item.data, 0).to_u64()
+        let h = std.bytes.load_u32_le(item.data, 4).to_u64()
+        if w == 0 || h == 0 || w * h > MAX_PIXELS || item.data.len() != 8 + w * h * 4 ||
+            !item.recipe.dependencies.is_empty() { fail problem("content.texture", item.asset_id, "dimensions") }
+        return
+    }
+    let text = std.text.from_utf8_slice(item.data) catch {
+        std.Malformed { .. } => fail problem("content.data", item.asset_id, "encoding")
+    }
+    let doc = std.json.decode<Document>(text) catch {
+        std.json.Bad { .. } => fail problem("content.data", item.asset_id, "document")
+    }
+    if doc.version != 2 || doc.format != item.kind || migrate(doc)? != doc || item.recipe.flip_y {
+        fail problem("content.schema", item.asset_id, item.kind)
+    }
+    let links = links_for(doc)
+    let expected: Vec<Link> = []
+    for dep in item.recipe.dependencies {
+        expected.push(Link { asset_id: dep.asset_id.clone(), kind: dep.kind.clone() })
+    }
+    if links != expected { fail problem("content.closure", item.asset_id, "undeclared reference") }
+}
+
+priv fn validate_products(products: Vec<Product>) fails { Error } {
+    let seen: Set<str> = Set.new()
+    for item in products {
+        if !identifier(item.asset_id) || !seen.insert(item.asset_id.clone()) {
+            fail problem("content.duplicate", item.asset_id, "product")
+        }
+        if item.recipe.schema != 2 || item.recipe.environment != (Environment {}) || item.recipe.kind != item.kind {
+            fail problem("content.schema", item.asset_id, item.kind)
+        }
+        if item.recipe.rights_hash != rights_digest(item.license, item.notice, item.provenance) {
+            fail problem("asset.rights", item.asset_id, "source rights mismatch")
+        }
+        if digest(item.data) != item.product_hash || hash(item.recipe) != item.key {
+            fail problem("content.digest", item.asset_id, item.key)
+        }
+        for dep in item.recipe.dependencies {
+            if dep.asset_id == item.asset_id || !seen.contains(dep.asset_id) {
+                fail problem("content.closure", item.asset_id, dep.asset_id)
+            }
+            let child = product(products, dep.asset_id)?
+            if child.key != dep.key || child.kind != dep.kind { fail problem("content.dependency", item.asset_id, dep.asset_id) }
+        }
+        validate_data(item)?
+    }
+}
+
+pub fn cold_load(bundle: Bundle, target: str) fails { Error } {
+    if target != TARGET || bundle.target != target { fail problem("content.target", "", bundle.target) }
+    if bundle.project_snapshot.is_empty() || bundle.content_generation.is_empty() {
+        fail problem("content.snapshot", "", "missing identity")
+    }
+    validate_products(bundle.products)?
+    if closure(bundle.products, bundle.roots)? != bundle.products { fail problem("content.closure", "", "unused product") }
+    if notices(bundle.products)? != bundle.notices { fail problem("asset.rights", "", "notice mismatch") }
+}
+
+pub fn resolve(state: State, content_generation: str, asset_id: str, kind: str) -> Product fails { Error } {
+    let g = published(state, content_generation)?
+    let item = product(g.products, asset_id)?
+    if item.kind != kind { fail problem("asset.kind", asset_id, item.kind) }
+    item.to_owned()
+}
+
+// A handle owns the immutable product it observed. Evicting it frees the data
+// without rebinding the identity. Only explicit refresh can select another pin.
+pub struct Handle {
+    pub reference: Reference,
+    value: Option<Product>,
+}
+
+pub fn acquire(state: State, reference: Reference) -> Handle fails { Error } {
+    let item = resolve(state, reference.content_generation, reference.asset_id, reference.kind)?
+    Handle { reference: reference.clone(), value: .Some(move item) }
+}
+
+pub fn Handle.read(handle: Handle) -> Product fails { Error } {
+    let .Some(item) = handle.value else { fail problem("content.unavailable", handle.reference.asset_id, handle.reference.content_generation) }
+    item.clone()
+}
+
+pub fn Handle.evict(mut handle: Handle) {
+    handle.value = .None
+}
+
+pub fn Handle.refresh(mut handle: Handle, state: State, pin: str) fails { Error } {
+    let reference = handle.reference.clone()
+    reference.content_generation = pin.clone()
+    let next = acquire(state, reference)?
+    handle = move next
+}
+
+@derive(Eq, Copy)
+pub enum Reload { Preserve, Reconstruct, Restart, Refuse }
+
+pub struct World {
+    pub pin: str,
+    pub observation: u64 = 0,
+    pub instance: u64 = 0,
+    pub scene: u64 = 0,
+    pub bindings: Vec<Link>,
+}
+
+pub fn adopt_world(mut world: World, state: State, observation: u64, from: str, to: str, safe: bool, policy: Reload) fails { Error } {
+    if !safe { fail problem("content.barrier", "", "world") }
+    if world.observation != observation || world.pin != from || generation(state) != to {
+        fail problem("content.stale", "", from)
+    }
+    if observation == std.u64.MAX || world.scene == std.u64.MAX || world.instance == std.u64.MAX {
+        fail problem("content.limit", "", "world revision")
+    }
+    let g = published(state, to)?
+    if !state.unreadable.is_empty() || g.snapshot != snapshot(state) { fail problem("content.stale", "", to) }
+    for binding in world.bindings {
+        let _ = resolve(state, to, binding.asset_id, binding.kind)?
+    }
+    match policy {
+        .Refuse => fail problem("content.reload", "", to),
+        .Preserve => (),
+        .Reconstruct => world.instance += 1,
+        .Restart => {
+            world.instance += 1
+            world.scene += 1
+        },
+    }
+    world.pin = to.clone()
+    world.observation += 1
+}
