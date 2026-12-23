@@ -1,0 +1,234 @@
+namespace ichor.gamecode
+
+pub fn roguelike_template() -> GameTemplate {
+    let systems: Vec<GameSystem> = [
+        .{ id: "room", reads: ["actors", "state"], writes: ["actors", "state", "events"] },
+        .{ id: "contacts", reads: ["actors", "state", "queries"], writes: ["actors", "state", "events"] },
+        .{ id: "controls", reads: ["actors", "state"], writes: ["actors", "state", "events"] },
+        .{ id: "patrol", reads: ["actors", "state"], writes: ["actors"] },
+        .{ id: "sense", reads: ["actors", "state"], writes: ["queries"] },
+        .{ id: "hud", reads: ["actors", "state", "events"], writes: ["hud"] },
+    ]
+    GameTemplate { spec: .{ dimension: 2, state_schema: "Vault@1", systems }, source: VAULT_SOURCE }
+}
+
+priv const VAULT_SOURCE: str = """
+namespace game
+
+// Lantern Vault. Collect the gold key and open the green gate on each floor.
+// The first floor teaches the straight route. Later floors move the key.
+priv const FLOORS: i64 = 3
+
+@derive(std.Json)
+priv struct Journey {
+    origin: u64 = 0
+    floor: i64 = 1
+    keys: i64 = 0
+    next: bool = false
+    won: bool = false
+    dx: f64 = 1.0
+    dy: f64 = 0.0
+}
+
+priv fn journey(input: GameInput, prior: GameOutput) -> Journey {
+    std.json.decode<Journey>(data(input, prior)) ?? Journey {}
+}
+
+priv fn tile(id: str, name: str, x: f64, y: f64, color: u32, layer: u64) -> Actor {
+    Actor { id: id.clone(), name: name.clone(), position: [x, y, 0.0], color, layer,
+        shape: "box", scale: [0.85, 0.85, 1.0], solid: true }
+}
+
+priv fn room(input: GameInput, prior: GameOutput, mut out: Changes) {
+    let trip = journey(input, prior)
+    let fresh = input.world.data.is_empty()
+    let restart = input.action == "restart"
+    if !fresh && !restart && !trip.next { return }
+    let .Some(hero) = actor(input, prior, input.world.player_id) else { return }
+    let draw = seed(input, prior)
+    if fresh || restart {
+        if !fresh { draw = trip.origin }
+        trip = Journey { origin: draw }
+        hero.health = 3
+    } else {
+        trip.floor += 1
+        trip.next = false
+    }
+    let random = std.rand.seeded(draw)
+    let side: f64 = if random.below(2) == 0 { 1.0 } else { -1.0 }
+    let offset = random.below(3).to_f64() - 1.0
+    let row = if trip.floor == 1 { 0.0 } else { -side * 2.0 }
+    hero.name = "Lantern keeper"
+    hero.position = [-4.0, 0.0, 0.0]
+    trip.dx = 1.0
+    trip.dy = 0.0
+    hero.rotation = [0.0, 0.0, 0.0]
+    hero.scale = [0.76, 0.76, 1.0]
+    hero.shape = "box"
+    hero.color = 0x42e1d3ff
+    hero.visible = true
+    hero.solid = true
+    hero.layer = 1
+    let key = tile("game-key", "Brass key", -2.0, row, 0xffce45ff, 2)
+    key.shape = "ball"
+    key.scale = [0.56, 0.56, 1.0]
+    let wisp = tile("game-wisp", "Wisp", 2.0, side * 2.0, 0xff676fff, 4)
+    wisp.shape = "ball"
+    wisp.value = 1
+    wisp.health = 1
+    out.put = [hero.clone(), key, wisp,
+        tile("game-door", "Gate", 4.0, 0.0, 0x67ec99ff, 8),
+        tile("game-spikes", "Spikes", 0.0, 0.0, 0xf3514dff, 2),
+        tile("game-rock-a", "Basalt", -3.0, side * 2.0, 0x475477ff, 8),
+        tile("game-rock-b", "Basalt", 2.0 + offset, -side, 0x556280ff, 8)]
+    for end in [-1.0f64, 1.0] {
+        let wall = tile("game-wall-x$$end", "Wall", 5.5 * end, 0.0, 0x34445fff, 8)
+        wall.scale = [0.22, 7.2, 1.0]
+        out.put.push(move wall)
+        let rail = tile("game-wall-y$$end", "Wall", 0.0, 3.5 * end, 0x34445fff, 8)
+        rail.scale = [11.0, 0.22, 1.0]
+        out.put.push(move rail)
+    }
+    if restart { out.events.push(.{ name: "restart", source: hero.id.clone() }) }
+    out.events.push(.{ name: "enter", source: hero.id.clone(), value: trip.floor })
+    out.seed = .Some(random.next())
+    out.data = .Some(std.json.encode(trip))
+}
+
+// Results describe the layout committed last tick. Never carry a hit across rooms.
+priv fn contacts(input: GameInput, prior: GameOutput, mut out: Changes) {
+    if input.action == "restart" || input.world.hits.is_empty() { return }
+    let trip = journey(input, prior)
+    let .Some(hero) = actor(input, prior, input.world.player_id) else { return }
+    if trip.won || hero.health == 0 { return }
+    for hit in input.world.hits {
+        if hit.actor.is_empty() { continue }
+        let .Some(item) = actor(input, prior, hit.actor) else { continue }
+        if hit.id == "bolt" && item.id == "game-wisp" {
+            item.health = 0
+            item.solid = false
+            item.visible = false
+            out.events.push(.{ name: "hit", source: hero.id.clone(), target: item.id.clone() })
+            out.put.push(move item)
+        } else if hit.id == "tile" && item.id == "game-key" {
+            item.visible = false
+            item.solid = false
+            trip.keys += 1
+            out.events.push(.{ name: "pickup", source: hero.id.clone(), target: item.id.clone(), value: trip.keys })
+            out.put.push(move item)
+        } else if (hit.id == "tile" || hit.id == "sting") && hero.health > 0 {
+            hero.health -= 1
+            out.events.push(.{ name: "damage", source: item.id.clone(), target: hero.id.clone(), value: 1 })
+            if hero.health == 0 { out.events.push(.{ name: "death", source: hero.id.clone() }) }
+        }
+    }
+    out.put.push(move hero)
+    out.data = .Some(std.json.encode(trip))
+}
+
+priv fn controls(input: GameInput, prior: GameOutput, mut out: Changes) {
+    let trip = journey(input, prior)
+    let .Some(hero) = actor(input, prior, input.world.player_id) else { return }
+    if trip.won || hero.health == 0 || input.action == "restart" { return }
+    let steps: u64 = 1
+    match input.action {
+        "left" => { trip.dx = -1.0; trip.dy = 0.0 }
+        "right" => { trip.dx = 1.0; trip.dy = 0.0 }
+        "up" => { trip.dx = 0.0; trip.dy = -1.0 }
+        "down" => { trip.dx = 0.0; trip.dy = 1.0 }
+        "dash" => steps = 2
+        "turn_left" | "turn_right" => {
+            let turn = if input.action == "turn_left" { -1.0 } else { 1.0 }
+            let dx = trip.dx
+            trip.dx = -turn * trip.dy
+            trip.dy = turn * dx
+            steps = 0
+        }
+        "aim" => {
+            let .Some(wisp) = actor(input, prior, "game-wisp") else { return }
+            let dx = wisp.position[0] - hero.position[0]
+            let dy = wisp.position[1] - hero.position[1]
+            if dx.abs() > dy.abs() {
+                trip.dx = if dx < 0.0 { -1.0 } else { 1.0 }
+                trip.dy = 0.0
+            } else {
+                trip.dy = if dy < 0.0 { -1.0 } else { 1.0 }
+                trip.dx = 0.0
+            }
+            steps = 0
+        }
+        "interact" => {
+            let .Some(door) = actor(input, prior, "game-door") else { return }
+            if hero.position != door.position { return }
+            let unlocked = trip.keys == trip.floor
+            trip.next = unlocked && trip.floor < FLOORS
+            trip.won = unlocked && !trip.next
+            let name = if unlocked { "victory" } else { "locked" }
+            out.events.push(.{ name, source: hero.id.clone(), target: door.id.clone(), value: trip.floor })
+            steps = 0
+        }
+        "fire" => {
+            out.events.push(.{ name: "fire", source: hero.id.clone() })
+            return
+        }
+        _ => return
+    }
+    let .Some(a) = actor(input, prior, "game-rock-a") else { return }
+    let .Some(b) = actor(input, prior, "game-rock-b") else { return }
+    for _ in 0..steps {
+        let x = hero.position[0] + trip.dx
+        let y = hero.position[1] + trip.dy
+        let to: Vec<f64> = [x, y, 0.0]
+        if x.abs() > 5.0 || y.abs() > 3.0 || to == a.position || to == b.position { break }
+        hero.position = move to
+        out.events.push(.{ name: "move", source: hero.id.clone() })
+    }
+    hero.rotation = [0.0, 0.0, std.f64.atan2(trip.dy, trip.dx) * 180.0 / std.f64.PI]
+    out.put.push(move hero)
+    out.data = .Some(std.json.encode(trip))
+}
+
+priv fn patrol(input: GameInput, prior: GameOutput, mut out: Changes) {
+    let .Some(hero) = actor(input, prior, input.world.player_id) else { return }
+    let .Some(wisp) = actor(input, prior, "game-wisp") else { return }
+    if wisp.health == 0 || hero.health == 0 || journey(input, prior).won { return }
+    if wisp.position[0] >= 4.0 { wisp.value = -1 }
+    if wisp.position[0] <= 0.0 { wisp.value = 1 }
+    wisp.position[0] += wisp.value.to_f64()
+    out.put.push(move wisp)
+}
+
+priv fn sense(input: GameInput, prior: GameOutput, mut out: Changes) {
+    let trip = journey(input, prior)
+    let .Some(hero) = actor(input, prior, input.world.player_id) else { return }
+    if hero.health == 0 || trip.next || trip.won { return }
+    out.queries = [
+        .{ id: "tile", kind: "overlap", start: hero.position.clone(), delta: [0.32, 0.32, 0.0], mask: 2 },
+        .{ id: "sting", kind: "overlap", start: hero.position.clone(), delta: [0.32, 0.32, 0.0], mask: 4 },
+    ]
+    if input.action == "fire" {
+        out.queries.push(.{ id: "bolt", kind: "ray", start: hero.position.clone(),
+            delta: [trip.dx * 9.0, trip.dy * 9.0, 0.0], mask: 12, ignore: hero.id.clone() })
+    }
+}
+
+priv fn hud(input: GameInput, prior: GameOutput, mut out: Changes) {
+    let trip = journey(input, prior)
+    let .Some(hero) = actor(input, prior, input.world.player_id) else { return }
+    let goal = if hero.health == 0 { "Fallen. Press R to restart." }
+        else if trip.won { "Vault cleared! Press R to restart." }
+        else if trip.next { "Gate open. Step into the next room." }
+        else if trip.keys == trip.floor { "Stand on the green gate and press E." }
+        else { "Take the gold key. Avoid red or dash over it." }
+    out.hud = .Some([
+        "LANTERN VAULT   Floor $${trip.floor}/$$FLOORS   HP $${hero.health}   Keys $${trip.keys}",
+        goal, "WASD move  Z/C turn  F fire  E gate  X dash  R restart  T aim",
+    ])
+}
+
+pub fn register() -> Vec<System> {
+    [.{ id: "room", update: room }, .{ id: "contacts", update: contacts },
+        .{ id: "controls", update: controls }, .{ id: "patrol", update: patrol },
+        .{ id: "sense", update: sense }, .{ id: "hud", update: hud }]
+}
+"""
