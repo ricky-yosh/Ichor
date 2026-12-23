@@ -2,20 +2,35 @@
 
 [Drivers and selectors](../integration/README.md) · [CI](../tools/ci/README.md) · [Evidence rules](evidence.md)
 
-Use `fea80a5` for a side-by-side run. It contains both suites, including
-the [corrected platform baseline](../integration/platform_tests.blood)
-from `2a7dff4`. Compare the [inventory](../integration/python-coverage.tsv)
-with discovery and fresh execution separately. The filename in column one
-is relative to that revision. Keep the build hashes fixed. Run as a regular
-user with the [locked toolchain](../docs/research/blood-setup.md),
-`export ICHOR_BIN_DIR="$PWD/build"` and `export BLOOD_NO_VERDICT_CACHE=1`.
-Do not compare counts alone. In particular,
-the platform script reruns two inherited delivery cases with trace
-collection, and each UI script covers multiple scenarios.
+## Local comparison
+
+The [paired run](../integration/compare.md) used `fea80a5` on Linux x86-64
+with Blood 0.0.19 and Clang/LLD 19.1.7. Both suites used the same five
+tools built at `44ec930`. Their SHA-256 hashes matched before and after
+both runs. The [inventory](../integration/python-coverage.tsv) uses paths
+from `fea80a5`. In `2a7dff4` the Python platform fixture was corrected for
+vertical movement, scene builds and a missing compiler before comparison.
+
+| Observation | Result on this host |
+| --- | --- |
+| 172 distinct Python methods | 159 passed, one LLDB skip, 12 require Darwin evidence. The platform collector repeated two delivery methods. |
+| Six Python scripts | Storage, benchmark, offline browser and editor graphics passed. Installed player, other editor scenarios and speech package remain open. |
+| Blood counterparts | 167 fresh native cases plus the CPU editor case passed. These cover 163 mapped cases and five additional controls at this revision. No cached results, skips, omissions or refusals. |
+| Delivery follow-up at `e5c8233` | All 172 legacy event signatures present, five extra observations. Recovered before and after an independent rebuild. Both stage pairs matched on bytes and modes. The verifier rejected 25 trace mutations on each side. |
+
+One earlier `test_scene_games` run at `f3672cd` exited 5. Isolated retries,
+the full rerun and the paired run passed. Cause unknown. `35565cd` now
+reports the failing launcher operation without its arguments or grant.
+
+The cutover removed 39 redundant Python files. Five host scripts remain,
+with the windowless editor case moved to Blood. The [tool adapters](../integration/README.md#selection)
+still need Python for the software they exercise. No engine target depends
+on the test package.
 
 ## Pairs still required
 
 Keep these Python controls until both versions pass on matching inputs.
+Use `export ICHOR_BIN_DIR="$PWD/build"` and `export BLOOD_NO_VERDICT_CACHE=1`.
 Run each group separately with
 `blood test integration/ --tag GROUP --engine native --timeout 2100 --show-output`.
 Discovery, a missing-input failure and a host skip give no positive result.
@@ -46,4 +61,5 @@ reports `GNU-style inline assembly is disabled`. Keep that protection.
 Without the desktop headers the fail-closed host stub builds. Running
 `python3 editor/smoke.py build/ichord build/ichor` and the corresponding
 native case then reports an unavailable window host. The [CPU graphics
-case](../integration/graphics_tests.blood) exercises a separate path.
+case](../integration/graphics_tests.blood) passed separately with the
+[headless headers](../integration/compare.md#debian-13-headless-graphics).
