@@ -57,11 +57,15 @@ pub struct Timing {
     pub elapsed_ns: u64
 }
 
+@derive(Copy, Eq, std.Json)
+pub enum Executor { Serial, Pool }
+
 @derive(Eq, std.Json)
 pub struct Trace {
     pub tick: u64
     pub phase: Phase
     pub seed: u64
+    pub executor: Executor
     pub calls: Vec<Timing> = []
 }
 
@@ -114,27 +118,74 @@ priv fn invoke_bound(bindings: Vec<Binding>, id: str, mut context: Context) -> b
     false
 }
 
+priv struct Job {
+    context: Context
+    elapsed_ns: u64 = 0
+}
+
+priv fn perform(mut job: Job, invoke: (str, mut Context) -> bool) needs { std.sys.Clock } {
+    let id = job.context.system.id.clone()
+    let start = std.sys.Clock.now()
+    if !invoke(id, mut job.context) { job.context.deny(.MissingSystem(id)) }
+    job.elapsed_ns = std.sys.Clock.now() - start
+}
+
 priv fn execute(plan: Plan, mut world: Map<str, ichor.ecs.Value>, phase: Phase, tick: u64, seed: u64,
     invoke: (str, mut Context) -> bool) -> Output needs { std.sys.Clock } fails { Error } {
+    run_batches(plan, mut world, phase, tick, seed, .Serial) { mut jobs =>
+        for job in mut jobs { perform(mut job, invoke) }
+    }?
+}
+
+/// The compiler must prove that the static program can be shared across
+/// workers. Function-pointer plugin callbacks stay on the serial path.
+pub trait Program {
+    fn invoke(program: Self, id: str, mut context: Context) -> bool
+}
+
+priv fn perform_program<T: ?Discard + Program>(program: T, mut job: Job) needs { std.sys.Clock } {
+    perform(mut job) { id, mut context => program.invoke(id, mut context) }
+}
+
+pub fn Plan.run<T: ?Discard + Program + std.Shareable>(plan: Plan, program: T, mut world: Map<str, ichor.ecs.Value>,
+    phase: Phase, tick: u64, seed: u64, executor: Executor) -> Output needs { std.sys.Clock, std.tasks.Tasks } fails { Error } {
+    run_batches(plan, mut world, phase, tick, seed, executor) { mut jobs =>
+        // Singleton batches, including all opaque work, stay on the caller.
+        // par_for_chunks_mut joins every worker before reducing the batch.
+        if executor is .Pool && jobs.len() > 1 {
+            std.tasks.par_for_chunks_mut(mut jobs, 1) { _, mut chunk =>
+                perform_program(program, mut chunk[0])
+            }
+        } else {
+            for job in mut jobs { perform_program(program, mut job) }
+        }
+    }?
+}
+
+priv fn run_batches(plan: Plan, mut world: Map<str, ichor.ecs.Value>, phase: Phase, tick: u64, seed: u64,
+    executor: Executor, dispatch: (mut Vec<Job>) -> ()) -> Output fails { Error } {
     let staged = world.clone()
-    let trace = Trace { tick, phase, seed }
+    let trace = Trace { tick, phase, seed, executor }
     let events: Vec<ichor.ecs.Value> = []
     let index: u64 = 0
     for batch in plan.graph.batches {
         if batch.phase != phase { continue }
+        let jobs: Vec<Job> = []
         for id in batch.ids {
             for system in plan.graph.systems {
                 if system.id != id { continue }
                 let values = project(system, staged)
                 let context = Context { system: system.clone(), values, tick, seed, writes: [], events: [], failure: .None }
-                let start = std.sys.Clock.now()
-                if !invoke(id, mut context) { fail .MissingSystem(id.clone()) }
-                let elapsed_ns = std.sys.Clock.now() - start
-                if context.failure is .Some(error) { fail error }
-                trace.calls.push(Timing { id: id.clone(), batch: index, elapsed_ns })
-                context.writes.for_each { key, value => staged.insert(key.clone(), value.clone()) }
-                for event in move context.events { events.push(event) }
+                jobs.push(Job { context })
             }
+        }
+        dispatch(mut jobs)
+        for job in move jobs {
+            let context = job.context
+            if context.failure is .Some(error) { fail error }
+            trace.calls.push(Timing { id: context.system.id.clone(), batch: index, elapsed_ns: job.elapsed_ns })
+            context.writes.for_each { key, value => staged.insert(key.clone(), value.clone()) }
+            for event in move context.events { events.push(event) }
         }
         index += 1
     }
