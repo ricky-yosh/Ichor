@@ -1,0 +1,149 @@
+namespace ichorchecks
+
+// Compile the real store and a second executable that reads its rows
+// through the system SQLite. Neither program links the other.
+priv fn compile_store(root: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.test.Asserts } fails { std.sys.IoError } {
+    for sub in ["storage", "probe", "observer", "limits"] { std.sys.Fs.make_dir_all("$root/$sub/src")? }
+    std.sys.write_text("$root/workspace.blood", r#"Workspace { members: ["storage", "probe", "observer", "limits"], toolchain: "0.0.19" }"#)?
+    std.sys.Fs.write("$root/storage/package.blood", std.sys.Fs.read("storage/package.blood")?)?
+    for f in std.sys.Fs.list("storage/src")? {
+        if !f.name.ends_with(".blood") || f.name.ends_with("_tests.blood") { continue }
+        std.sys.Fs.write("$root/storage/src/${f.name}", std.sys.Fs.read("storage/src/${f.name}")?)?
+    }
+    std.sys.write_text("$root/probe/package.blood", r#"Package {
+        name: "storeprobe"
+        caps: [.Clock, .Env, .Fs, .Random, .Stdio]
+        ffi: Ffi {}
+        deps: [Dep { name: "ichorstore", caps: [.Clock, .Fs, .Random, .Stdio] }]
+    }"#)?
+    std.sys.write_text("$root/limits/package.blood", r#"Package {
+        name: "restricted"
+        caps: [.Env, .Process]
+        ffi: Ffi { symbols: ["signal", "setrlimit"] }
+    }"#)?
+    for (source, dest) in [("probe.blood", "probe/src/main.blood"), ("limit.blood", "limits/src/main.blood"),
+        ("observer.blood", "observer/src/main.blood"), ("observer.package", "observer/package.blood")] {
+        std.sys.Fs.write("$root/$dest", std.sys.Fs.read("storage/tests/$source.in")?)?
+    }
+    for (entry, name) in [("", ""), ("storeprobe.main", "probe-bin"), ("restricted.main", "limited"), ("observer.main", "inspect")] {
+        let cmd = std.sys.command("blood")
+        std.sys.in_dir(mut cmd, root)
+        if entry.is_empty() { cmd.args = ["pkg", "lock", "--offline"] }
+        else { cmd.args = ["build", entry.clone(), "--dev", "-o", "$root/$name"] }
+        std.sys.timeout(mut cmd, 240 * SECOND)
+        let out = checked_bytes(cmd)?
+        if !(out.status is .Code { code: 0 }) {
+            std.sys.Stdio.eprintln(out.stderr.to_str() ?? "Compiler output was not UTF-8")
+            std.test.fail_msg("Cannot build storage fixture $entry")
+        }
+    }
+}
+
+priv fn store_command(exe: str, path: str, op: str) -> std.sys.Command {
+    let cmd = std.sys.command(exe)
+    cmd.args = [path.clone(), op.clone()]
+    std.sys.timeout(mut cmd, 30 * SECOND)
+    cmd
+}
+
+priv fn reopened(root: str, db: str, expected: str)
+    needs { std.sys.Process, std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+    let read = execute(store_command("$root/probe-bin", db, "read"))?
+    assert read.stdout == std.sys.Fs.read(expected)?
+    let _ = execute(store_command("$root/inspect", db, expected))?
+}
+
+// WNOWAIT keeps the PID pinned until IoChild reaps it. A child that
+// exited, or published before SIGSTOP, cannot satisfy this observation.
+priv fn frozen(pid: u32, deadline: u64) -> bool needs { std.sys.ProcSys } fails { std.os.Errno } {
+    let stopped: i32 = if std.os.linux() { 2 } else { 8 }
+    let flags = std.sys.WNOHANG | std.sys.WNOWAIT | std.sys.WEXITED | stopped
+    while std.perf.now_ns() < deadline {
+        let info = std.sys.WaitSigInfo.zero()
+        let _ = std.sys.ProcSys.waitid(std.sys.P_PID, pid, mut info, flags) catch {
+            std.os.Errno { code } if code == std.os.EINTR => continue
+            _ => ?
+        }
+        if std.sys.decode_waitid_siginfo(std.os.linux(), info) is .Some(child) {
+            let sig = if std.os.linux() { info.word6 } else { info.word5 }
+            return child.pid == pid.to_i32() && info.code == 5 && sig == std.os.SIGSTOP
+        }
+    }
+    false
+}
+
+priv fn before_rename(root: str, db: str, expected: str, inode: u64, mut child: std.sys.IoChild)
+    -> bool needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { std.sys.IoError, std.os.Errno } {
+    let size = std.sys.Fs.stat(expected)?.len
+    let deadline = std.perf.now_ns() + 30 * SECOND
+    while std.perf.now_ns() < deadline && child.try_wait()?.is_none() {
+        for entry in std.sys.Fs.list(root)? {
+            if !entry.name.starts_with(".session.db.blood-tmp-") { continue }
+            let path = "$root/${entry.name}/session"
+            let file = std.sys.Fs.stat(path) ?? continue
+            if file.len <= size || std.sys.Fs.exists("$path-journal")? { continue }
+            std.sys.Process.kill(child.pid().to_u64(), std.os.SIGSTOP)?
+            if !frozen(child.pid(), deadline)? || std.sys.Fs.stat(db)?.inode != inode || std.sys.Fs.exists("$path-journal")? { return false }
+            let check = std.sys.run_bytes(store_command("$root/inspect", path, expected), 4096)?
+            return !check.truncated && !check.timed_out && check.status is .Code { code: 0 }
+        }
+    }
+    false
+}
+
+priv fn kill_store(mut child: std.sys.IoChild) -> bool
+    needs { std.sys.Process } fails { std.os.Errno, std.sys.IoError } {
+    if child.try_wait()?.is_some() { return false }
+    std.sys.Process.kill(child.pid().to_u64(), 9)?
+    child.wait_within(10 * SECOND)? is .Some(.Signal { number: 9 })
+}
+
+test "storage restart after failed write and kills around publication" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let root = dir.path()
+        compile_store(root)?
+        let db = dir.join("session.db")?
+        let first = dir.join("expected-initial")?
+        let next = dir.join("expected-update")?
+        std.sys.write_text(first, "revision=1|event=1|result=1")?
+        std.sys.write_text(next, "revision=2|event=2|result=2|${std.text.repeat("0123456789abcdef0123456789abcdef", 131072)}")?
+        let probe = dir.join("probe-bin")?
+        let _ = execute(store_command(probe, db, "create"))?
+        reopened(root, db, first)?
+        // Negative control: the independent reader must reject different bytes.
+        let _ = execute(store_command("$root/inspect", db, next), 7)?
+        let saved = std.sys.Fs.read(db)?
+        let _ = execute(store_command("$root/limited", db, "update"), 7)?
+        assert std.sys.Fs.read(db)? == saved
+        reopened(root, db, first)?
+        for entry in std.sys.Fs.list(root)? { assert !entry.name.starts_with(".session.db.blood-tmp-") }
+
+        // A runner timeout must kill even a probe paused between writes.
+        let options = std.sys.SpawnOptions.piped()
+        options.own_group = false
+        let inode = std.sys.Fs.stat(db)?.inode
+        let private = std.sys.spawn_io(store_command(probe, db, "update"), options)?
+        defer std.sys.IoChild.abort(move private)
+        let staged: Option<bool> = try before_rename(root, db, next, inode, mut private)
+        assert kill_store(mut private)?
+        assert staged == .Some(true) && std.sys.Fs.read(db)? == saved
+        reopened(root, db, first)?
+
+        let published = std.sys.spawn_io(store_command(probe, db, "hold"), options)?
+        defer std.sys.IoChild.abort(move published)
+        let witness = std.bytes.Bytes.new()
+        while witness.len() < 10 {
+            if published.read_stderr_within(mut witness, 30 * SECOND)? == 0 { break }
+        }
+        assert kill_store(mut published)?
+        assert std.bytes.eq(witness, b"published\n")
+        reopened(root, db, next)?
+        let committed = std.sys.Fs.read(db)?
+        let _ = execute(store_command(probe, db, "update"), 3)?
+        assert std.sys.Fs.read(db)? == committed
+        reopened(root, db, next)?
+    }
+}
