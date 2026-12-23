@@ -14,8 +14,11 @@ printf 'Qualification working copies and evidence in %s\n' "$work"
 
 # Capture the same sources for the two builds before either generates any cache files.
 cp workspace.blood package.lock "$work/clean/"
-for manifest in */package.blood; do
-    cp -R "${manifest%/package.blood}" "$work/clean/"
+for manifest in */package.blood tools/platform/bench/package.blood; do
+    [ -f "$manifest" ] || continue
+    member=${manifest%/package.blood}
+    mkdir -p "$work/clean/$(dirname "$member")"
+    cp -R "$member" "$work/clean/$member"
 done
 cp -R "$work/clean" "$work/mutant"
 source_file=engine/scene/transaction.blood
