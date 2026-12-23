@@ -1,0 +1,96 @@
+namespace ichor.live
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Command {
+    pub op: str
+    pub object_id: str
+    pub path: str
+    pub value: Vec<f64>
+}
+
+@derive(std.Json)
+priv struct Target {
+    target: str
+    world_id: str
+}
+
+priv fn invalid() -> ichor.rpc.Reply { ichor.rpc.reject("validation.failed") }
+
+priv fn inspect(state: State, method: str, params: std.json.Value) -> ichor.rpc.Reply {
+    let .Ok(target) = try std.json.decode<Target>(params.encode()) else { return invalid() }
+    if target.target != "world" || target.world_id != state.current.scope.world_id {
+        return ichor.rpc.reject("target.invalid")
+    }
+    if method == "session.subscribe" {
+        let .Some(generation) = (params.get("generation") ?? .Null).as_str() else { return invalid() }
+        let .Some(after) = (params.get("after_sequence") ?? .Null).as_u64() else { return invalid() }
+        if params.len() != 4 { return invalid() }
+        return changes(state, generation, after)
+    }
+    if method == "world.describe" {
+        if params.len() != 2 { return invalid() }
+        return ichor.rpc.success(state.current.world.descriptors())
+    }
+    if method == "world.query" {
+        let .Ok(value) = try params.get("query") else { return invalid() }
+        let .Ok(query) = try std.json.decode<ichor.ecs.Query>(value.encode()) else { return invalid() }
+        if params.len() != 3 { return invalid() }
+        let selection = state.current.world.query(query) catch {
+            ichor.ecs.Error { code, .. } => return ichor.rpc.reject(code)
+        }
+        return ichor.rpc.success(selection)
+    }
+    if method == "state.get" {
+        let .Some(id) = (params.get("object_id") ?? .Null).as_str() else { return invalid() }
+        if params.len() != 3 { return invalid() }
+        for i in 0..state.current.ids.len() {
+            let object = entity(state.current, i) catch {
+                ichor.ecs.Error { code, .. } => return ichor.rpc.reject(code)
+            }
+            if object.object_id == id { return ichor.rpc.success(object) }
+        }
+        return ichor.rpc.reject("identity.stale_handle")
+    }
+    if params.len() != 2 { return invalid() }
+    let view = state.snapshot() catch { Error { code } => return ichor.rpc.reject(code) }
+    ichor.rpc.success(view)
+}
+
+pub fn handle(mut state: State, access: ichor.rpc.Access, method: str,
+    params: std.json.Value) -> ichor.rpc.Reply {
+    let read = match method {
+        "session.snapshot" | "state.get" | "session.subscribe" | "world.describe" | "world.query" => true,
+        "edit.apply" | "session.checkpoint" | "session.restore" => false,
+        _ => return ichor.rpc.reject("method.unknown"),
+    }
+    if access.restricted || access.delegated || access.writer.is_empty() || (!read && !access.world_edit) {
+        return ichor.rpc.reject("capability.denied")
+    }
+    if !state.setup_error.is_empty() { return ichor.rpc.reject(state.setup_error) }
+    if read { return inspect(state, method, params) }
+    let .Ok(request) = try std.json.decode<Preconditions>(params.encode()) else { return invalid() }
+    if params.len() != 7 { return invalid() }
+    if method == "edit.apply" {
+        let .Ok(value) = try params.get("command") else { return invalid() }
+        let .Ok(command) = try std.json.decode<Command>(value.encode()) else { return invalid() }
+        if command.op != "set" || command.path != "transform.position" || command.value.len() != 3 {
+            return invalid()
+        }
+        let change = Change {
+            path: "${command.object_id}.${command.path}", input: ichor.rpc.success(command).data,
+        }
+        return state.submit(access, method, request, change) { mut t =>
+            t.move_object(command.object_id, command.value, false)
+        }
+    }
+    let .Some(name) = (params.get("name") ?? .Null).as_str() else { return invalid() }
+    if name.trim().is_empty() || name.len() > 128 { return invalid() }
+    let change = Change { input: ichor.rpc.success(name).data }
+    if method == "session.checkpoint" { change.save = name.clone() }
+    else {
+        change.restore = name.clone()
+        change.path = "world"
+    }
+    state.submit(access, method, request, change) { mut _t => "" }
+}
