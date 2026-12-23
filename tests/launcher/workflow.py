@@ -173,6 +173,67 @@ class Workflow(unittest.TestCase):
         self.assertEqual((launched["tick"], launched["hud"][-1]), (4, "Previous contact: end"))
         self.assertLess(launched["dynamics"]["bodies"][0]["velocity"][1], 0)
 
+    def test_generated_ridge_upgrade(self):
+        self.select("Ridge")
+        self.command("new", "--headless", "--template", "shooter")
+
+        def texture(name, channels, credit, *flags, status=0):
+            image = self.root / (name + ".ppm")
+            image.write_text(f"P3\n1 1\n255\n{channels}\n")
+            return json.loads(self.command("import", "--file", image, "--id", name, "--kind", "texture",
+                                           "--license", "CC0", "--notice", credit, "--distribute", "--json",
+                                           *flags, status=status))
+
+        sky = texture("sky", "54 140 220", "Sky swatch")
+        dusk = ("dusk", "27 70 110", "Dusk derivative", "--generator", "shade", "--version", "1",
+                "--settings", "floor(channel / 2)", "--publish", "--input")
+        denied = texture(*dusk, "asset:sky@" + "0" * 64, status=1)
+        self.assertEqual(denied["code"], "asset.provenance")
+        adopted = texture(*dusk, "asset:sky@" + sky["source_hash"])
+        self.assertEqual(adopted["revision"], sky["revision"] + 1)
+        scene = self.rpc("session.snapshot", scene_id="scene-main")
+        self.rpc("edit.apply", scene_id="scene-main", expected_revision=scene["revision"],
+                 content_generation=adopted["content_generation"], idempotency_key="paint",
+                 commands=[dict(op="asset.reference", object={"object_id": "root"}, type="texture", asset_id="dusk")])
+
+        def package():
+            receipt = self.command("package", "--license", "CC0", "--notice", "Ridge example")
+            return re.search(r"^Package ([0-9a-f]{64})$", receipt, re.MULTILINE)[1]
+
+        first = package()
+        module = self.project / "module.json"
+        module.write_text(json.dumps({**json.loads(module.read_bytes()), "version": 2}))
+        upgrade = package()
+        self.assertNotEqual(first, upgrade)
+        self.command("close")
+        releases = self.project.rename(self.root / "Offline") / ".ichor/exports"
+        for digest in (first, upgrade):
+            notices = (releases / digest / "NOTICE.txt").read_text()
+            self.assertIn("Sky swatch", notices)
+            self.assertIn("Dusk derivative", notices)
+            content = (releases / digest / "content.json").read_text()
+            self.assertNotIn("floor(channel / 2)", content)
+            products = {p["asset_id"]: p for p in json.loads(content)["products"]}
+            self.assertNotIn("sky", products)
+            self.assertTrue(products["dusk"]["provenance"])
+
+        home = self.root / "Player"
+
+        def installer(verb, *args):
+            return json.loads(subprocess.check_output([BIN / "ichor-install", verb, home, *args], timeout=30))
+
+        installer("install", releases / first, first)
+        aim = installer("play", first, "--actions", "[4,0,-3,-3,-3,1,1,9,4]")["game"]
+        self.assertEqual(aim["tick"], 9)
+        saved = installer("status")
+        rule = self.root / "upgrade.json"
+        rule.write_text(json.dumps(dict(from_version=1, to_version=2, mappings=[])))
+        migrated = installer("install", releases / upgrade, upgrade, rule)
+        self.assertEqual(migrated["save"]["runs"][0]["game"], aim)
+        won = installer("play", upgrade, "--actions", "[0]")["game"]
+        self.assertEqual([e["name"] for e in won["events"]], ["hit", "damage", "victory"])
+        self.assertEqual(installer("rollback", upgrade), saved)
+
     def test_scene_games(self):
         for template, keys, expected in (("roguelike", "dddddddde.", "Floor 2/3"),
                                          ("shooter", "f.wwwddtf.", "Ridge secured!")):
