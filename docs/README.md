@@ -7,6 +7,10 @@ Try an [empty game](examples/new-game.md), [the two example games](examples/edit
 [surface footsteps](examples/footsteps.md), [visual comparisons](examples/visual.md)
 or [private replay](examples/recordings.md).
 
+For backend checks, see [session storage and recovery](../storage/README.md),
+[headless physics fixtures](../tests/physics/README.md) and
+[published audio playback and replay](../tests/playback/README.md).
+
 Ichor's [project direction](../README.md) is a code-first, composable 2D and
 3D engine with shared development capabilities for people and agents.
 **Start with the [full engine architecture](architecture/README.md)** and

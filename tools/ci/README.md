@@ -17,6 +17,9 @@ git ls-files --error-unmatch package.lock
 git diff --exit-code HEAD -- package.lock
 python3 -B tools/qualification/test_run.py
 python3 -B tools/ci/test_ci.py
+python3 -B PROGRESS/tools/implementation.py
+python3 -B PROGRESS/tools/render.py --check
+python3 -B PROGRESS/tools/test_queue.py
 python3 tools/ci/check.py --out "$work/workspace"
 git diff --exit-code HEAD -- package.lock
 ```
@@ -27,6 +30,9 @@ It checks the host-specific SHA-256 and archive members before extraction.
 The private install leaves the developer's default compiler alone.
 
 ## Default checks
+
+The progress checks validate implementation references, generated files
+and [creator workflow](../../PROGRESS/creator-workflows.md) stage ownership.
 
 Pushes and pull requests run focused native checks of scene transactions,
 wire format, player privacy, bsqlite storage integrity and development
