@@ -1,0 +1,168 @@
+namespace ichoreditor
+
+struct ProjectRun {
+    frame: LiveFrame,
+    scene: Snapshot,
+    controlled: str,
+    digest: str,
+}
+
+fn ProjectRun.run_stamp(run: ProjectRun, root: Root, panel: Panel) -> Stamp {
+    let current = stamp(root, panel, run.scene, .None, false)
+    current.revision = run.frame.revision
+    current.generation = run.frame.cursor.generation.clone()
+    current
+}
+
+fn Studio.played(mut s: Studio, item: Review, data: std.json.Value, scene: Snapshot, session: str) -> bool {
+    if item.method == "run.close" {
+        let .Some(old) = s.run else { return false }
+        if text_at(data, "target") != "run" || text_at(data, "world_id") != old.frame.world_id ||
+            (data.get("closed") ?? .Null).as_bool() != .Some(true) { return false }
+        s.run = .None
+        s.inputs.clear()
+        return true
+    }
+    let .Ok(frame) = try std.json.decode<LiveFrame>(data.encode()) else { return false }
+    let .Some(program) = data.get_view("authored") else { return false }
+    let controlled = text_at(program, "object_id")
+    let digest = text_at(program, "build_digest")
+    if frame.target != "run" || frame.world_id.is_empty() || frame.project_id != scene.project_id ||
+        frame.scene_id != scene.scene_id || !frame.observation.valid(session, frame.observation.world_incarnation) ||
+        frame.tick != frame.observation.tick || frame.cursor.target != "run" || frame.cursor.world_id != frame.world_id ||
+        frame.revision != frame.cursor.revision || frame.cursor.generation.is_empty() ||
+        ((program.get("frame") ?? .Null).get("tick") ?? .Null).as_u64() != .Some(frame.tick) { return false }
+    let poses = if item.method == "run.start_authored" {
+        if frame.project_revision != scene.revision || frame.content_generation != scene.content_generation ||
+            controlled != text_at(item.params, "object_id") || digest != text_at(item.params, "build_digest") ||
+            frame.tick != 0 { return false }
+        scene.clone()
+    } else {
+        let .Some(prior) = s.run else { return false }
+        if frame.world_id != prior.frame.world_id || prior.digest != digest || prior.controlled != controlled ||
+            frame.observation.world_incarnation != prior.frame.observation.world_incarnation ||
+            frame.project_revision != prior.frame.project_revision || frame.content_generation != prior.frame.content_generation ||
+            frame.cursor.generation != prior.frame.cursor.generation || frame.revision < prior.frame.revision ||
+            frame.tick < prior.frame.tick { return false }
+        prior.scene.clone()
+    }
+    let resolved = Set.new<str>()
+    for object in frame.objects {
+        if object.position.len() != 3 || !resolved.insert(object.source_id.clone()) { return false }
+        let .Some(index) = poses.index(object.source_id) else { return false }
+        poses.objects[index].position = object.position.clone()
+    }
+    if !resolved.contains(controlled) { return false }
+    s.run = .Some(ProjectRun { frame, scene: move poses, controlled, digest })
+    true
+}
+
+fn Editor.run_action(mut e: Editor, panel: u64, method: str) {
+    if !e.client.allowed(method) || e.layout.canonical("Build and play") != .Some(panel) { return }
+    let .Some(p) = e.client.projection else { return }
+    let .Some(cat) = e.client.catalog else { return }
+    let body = std.json.object()
+    body.push("target", string("run"))
+    if method == "run.start_authored" {
+        let .Some(build) = e.studio.active(p.snapshot) else { return }
+        let .Some(object) = e.selection(panel, p.snapshot) else { return }
+        if object.position.len() != 3 || e.studio.run.is_some() { return }
+        body.push("session_incarnation", string(cat.session))
+        body.push("project_id", string(p.snapshot.project_id))
+        body.push("scene_id", string(p.snapshot.scene_id))
+        body.push("expected_revision", std.json.Value.from_u64(p.snapshot.revision))
+        body.push("content_generation", string(p.snapshot.content_generation))
+        body.push("object_id", string(object.object_id))
+        body.push("build_digest", string(build.build_digest))
+        body.push("idempotency_key", string(e.client.key()))
+        e.client.prepare(panel, method, body.finish(),
+            "Run trusted project code on ${object.name}. Each input advances an isolated copy of scene r${p.snapshot.revision}.")
+        return
+    }
+    let .Some(run) = e.studio.run else { return }
+    body.push("world_id", string(run.frame.world_id))
+    if method == "run.snapshot" {
+        e.client.read(panel, method, body.finish())
+        return
+    }
+    body.push("expected_revision", std.json.Value.from_u64(run.frame.revision))
+    body.push("expected_observation", ichor.rpc.success(run.frame.observation).data)
+    body.push("content_generation", string(run.frame.content_generation))
+    body.push("idempotency_key", string(e.client.key()))
+    if method == "run.close" {
+        e.studio.inputs.clear()
+        e.client.prepare(panel, method, body.finish(), "Release this private run and its unsaved progress.")
+    } else if method == "run.play" && !e.studio.inputs.is_empty() && e.client.unresolved.is_none() &&
+        e.client.pending.is_none() && e.client.review.is_none() {
+        body.push("actions", ichor.rpc.success(e.studio.inputs).data)
+        e.studio.inputs.clear()
+        let params = body.finish()
+        let item = Review {
+            owner: panel, method: method.clone(), params: params.clone(), catalog: cat.version.clone(),
+            session: cat.session.clone(), description: "Advance the running project",
+        }
+        e.client.queue(method, params, .Submit(item))
+    }
+}
+
+fn Editor.drive(mut e: Editor, panel: u64, action: i64) {
+    if !e.client.allowed("run.play") || e.layout.canonical("Build and play") != .Some(panel) ||
+        e.studio.run.is_none() || e.studio.inputs.len() >= 16 || !e.showing("Build and play") ||
+        e.client.review.is_some() || e.search.window != 0 || e.closing { return }
+    e.studio.inputs.push(action)
+    e.run_action(panel, "run.play")
+}
+
+fn Editor.drive_tick(mut e: Editor) {
+    if e.studio.inputs.is_empty() { return }
+    if !e.showing("Build and play") || e.client.phase != .Live || e.closing || e.search.window != 0 ||
+        e.client.review.is_some() || e.client.unresolved.is_some() {
+        e.studio.inputs.clear()
+        return
+    }
+    let .Some(panel) = e.layout.canonical("Build and play") else { return }
+    e.run_action(panel, "run.play")
+}
+
+fn play_project(mut v: ui.View<Action>, e: Editor, panel: Panel, scene: Snapshot, run: ProjectRun) {
+    let id = panel.id
+    let .Some(place) = e.layout.locate(id) else { return }
+    let root = e.layout.roots[place.root]
+    let frame = run.frame
+    title(mut v, "Private project run · tick ${frame.tick}")
+    if frame.project_revision != scene.revision || frame.content_generation != scene.content_generation {
+        v.label("The project changed · This run uses scene r${frame.project_revision}.")
+    }
+    if e.views.get_view(id) is .Some(view) && !view.image.is_none() && view.stamp == run.run_stamp(root, panel) {
+        v.image("positions", ui.Size { w: FRAME_W.to_f32(), h: FRAME_H.to_f32() }, view.image)
+        v.describe(0, "Scene transforms at tick ${frame.tick}")
+    } else { v.label("Preparing the run frame…") }
+    if run.scene.index(run.controlled) is .Some(index) {
+        let object = run.scene.objects[index]
+        v.label("${object.name} · ${std.json.encode(object.position)}")
+    }
+    if e.client.allowed("run.play") {
+        v.button("keyboard", "Use arrow keys · Space to advance one tick", .Drive { panel: id, action: 0 })
+        v.on_key(.Left, ui.Mods {}, .Drive { panel: id, action: -1 })
+        v.on_key(.Right, ui.Mods {}, .Drive { panel: id, action: 1 })
+        v.on_key(.Up, ui.Mods {}, .Drive { panel: id, action: -3 })
+        v.on_key(.Down, ui.Mods {}, .Drive { panel: id, action: 3 })
+        v.row("drive", ui.Box { gap: 6.0 }) { mut v =>
+            v.button("left", "Left", .Drive { panel: id, action: -1 })
+            v.button("right", "Right", .Drive { panel: id, action: 1 })
+            v.button("up", "Up", .Drive { panel: id, action: -3 })
+            v.button("down", "Down", .Drive { panel: id, action: 3 })
+            v.button("step", "Step", .Drive { panel: id, action: 0 })
+        }
+    }
+    if e.client.allowed("run.snapshot") { v.button("query", "Refresh run", .Run { panel: id, method: "run.snapshot" }) }
+    if e.client.allowed("run.close") { v.button("stop", "Review closing this run", .Run { panel: id, method: "run.close" }) }
+    paragraph(mut v, frame.world_id)
+}
+
+fn Editor.extract_view(e: Editor, scene: Snapshot, source: Stamp) -> Viewport fails { ichor.render.Error } {
+    if e.layout.canonical("Build and play") == .Some(source.panel) && e.studio.run is .Some(run) {
+        return extract(run.scene, source)?
+    }
+    extract(scene, source)?
+}
