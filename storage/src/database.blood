@@ -1,0 +1,59 @@
+namespace ichorstore
+
+@derive(Copy, Eq, Show)
+pub enum Error { Unsafe, Invalid, Stale, Io, Uncertain }
+
+priv const SCHEMA: str = "CREATE TABLE ichor_session_v1(slot INTEGER PRIMARY KEY CHECK(slot=1), snapshot TEXT NOT NULL, digest BLOB NOT NULL)"
+
+// Verify the whole catalog before issuing any write. Extra objects, including
+// triggers on an otherwise plausible table, do not belong to this format.
+priv fn snapshot(mut db: bsqlite.Database) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let schema = db.query("SELECT sql FROM sqlite_schema LIMIT 2")?
+    if schema.len() != 1 || schema.rows[0].vals[0].as_str() != .Some(SCHEMA) {
+        fail bsqlite.Error.Corrupt
+    }
+    let row = db.query("SELECT slot, snapshot, digest FROM ichor_session_v1 LIMIT 2")?
+    if row.len() != 1 || row.rows[0].vals[0].as_i64() != .Some(1) { fail bsqlite.Error.Corrupt }
+    let .Some(value) = row.rows[0].vals[1].as_str() else { fail bsqlite.Error.Corrupt }
+    let .Some(digest) = row.rows[0].vals[2].as_blob() else { fail bsqlite.Error.Corrupt }
+    if !std.bytes.eq(digest, std.hash.blake3(value)) { fail bsqlite.Error.Corrupt }
+    value
+}
+
+priv fn decode(image: Vec<u8>) -> str needs { std.sys.Fs, std.sys.Random } fails { Error } {
+    let key = try { std.crypto.SipKey.random()? } catch { _ => fail Error.Io }
+    try {
+        let db = bsqlite.Database.open_memory_with_key(image.view_of(), .Exclusive, key)?
+        defer bsqlite.Database.close(move db)
+        snapshot(mut db)?
+    } catch { _ => fail Error.Invalid }
+}
+
+// SQL rollback journals and scratch files stay in the private staging
+// directory. A failed SQL commit can never expose a partial session.
+priv fn prepare(scratch: str, fresh: bool, previous: Option<str>, value: str)
+    needs { std.sys.Fs, std.sys.Random } fails { Error }
+{
+    let key = try { std.crypto.SipKey.random()? } catch { _ => fail Error.Io }
+    let db = try { bsqlite.Database.open_writer_with_key("$scratch/session", scratch, key)? } catch {
+        bsqlite.Error.Io => fail Error.Io
+        _ => fail Error.Invalid
+    }
+    defer bsqlite.Database.close(move db)
+    let _ = try { db.exec("BEGIN IMMEDIATE")? } catch { _ => fail Error.Io }
+    // close rolls back every exit before COMMIT, including a stale reader.
+    let args = [bsqlite.OwnedVal.text(value), bsqlite.OwnedVal.blob(std.hash.blake3(value))]
+    let sql = if fresh {
+        if previous is .Some { fail Error.Stale }
+        let _ = try { db.exec(SCHEMA)? } catch { _ => fail Error.Io }
+        "INSERT INTO ichor_session_v1(slot,snapshot,digest) VALUES(1,?,?)"
+    } else {
+        let current = try { snapshot(mut db)? } catch { _ => fail Error.Invalid }
+        if previous != .Some(current) { fail Error.Stale }
+        "UPDATE ichor_session_v1 SET snapshot=?, digest=? WHERE slot=1"
+    }
+    try {
+        if db.exec_params(sql, args)? != 1 { fail bsqlite.Error.Corrupt }
+        let _ = db.exec("COMMIT")?
+    } catch { _ => fail Error.Io }
+}
