@@ -14,9 +14,10 @@ blood build --release ichoreditor.main -o build/ichor-editor
 build/ichor-editor --endpoint "$session/a.grant" --project p-demo --scene scene-main
 ```
 
-Start the editor without arguments to choose **Create from starter** or
+Start the editor without arguments to choose **Create from template** or
 **Open project**. Enter the absolute path of a folder. Review it before
-starting. The editor invokes its sibling `ichor` launcher with the same
+starting. Choose **Starter** for a basic movement project, **2D dungeon**
+for a roguelike or **3D arena** for a shooter. The editor invokes its sibling `ichor` launcher with the same
 `new` or `open` operation as the CLI. A new starter allows builds. Opening
 an existing project requests code access only after **Trust this project’s
 code**. Changing the folder clears that choice. A running session with
