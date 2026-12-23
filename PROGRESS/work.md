@@ -367,6 +367,38 @@ resuming from this ledger.
 
 ### Coverage at the beta handoff
 
+At `7d711823e4dda2afe0b3e82a3d6e22a6e07a4c7f`, the desktop apps
+use Blood's `ui.desktop` for folder selection. `b1cc3da` pins the extra
+GUI dependency. CI's clean lock comparison and offline fetch matched all
+12 packages at the pinned source revision. `9d023c9` updates the player,
+`c2e2db9` updates the editor and `7d71182` rechecks a release before
+selecting its folder in Finder. Luna reviewed the change for trust,
+revocation and privacy. Folder selection edits a draft. The editor clears
+code trust on a project change. The player needs the builder's independently
+supplied hash and separate reviews for installation and launch.
+
+On macOS arm64 the following focused checks passed.
+
+- `blood test --engine native player/setup_tests.blood` ran three cases.
+  `blood test --engine native editor/package_project_tests.blood editor/launcher_tests.blood`
+  ran seven. They cover cancellation, typed fallback, trust, stale
+  selections, manifest changes, panel visibility and revocation.
+  These used memory hosts. Native dialogs, Finder, clipboard and OS
+  accessibility still need manual QA.
+- Scoped check and lint passed for both apps. Rebuilt both release
+  executables and ran `sh tools/desktop/macos.sh`, `plutil -lint` on
+  both property lists and `python3 -B tests/speech/package.py`.
+  The release scan checked five regular binaries against the two
+  development controls. The local binaries have ad hoc signatures.
+- `python3 -B editor/smoke.py build/ichord build/ichor --project --template shooter`
+  and `python3 -B tests/player/smoke.py shooter` passed with the
+  [offscreen drivers](../editor/smoke.py) and real local processes.
+  A local package smoke installed both [example games](../docs/examples/editable-games.md)
+  from an unpacked archive and played ten actions in each. Lantern Vault
+  reached floor two. Signal Ridge reached victory. The bundled launcher
+  also created, built and played a new 3D project from a relocated app
+  with only system utilities on PATH and Blood installed locally.
+
 Luna reviewed the later matrix edits, the reporting-tool references,
 generated asset custody and upgrade paths through `1faa1ac`. Signal
 Ridge exercises upgrade, resume and rollback with an externally generated
@@ -416,9 +448,11 @@ power-loss recovery.
 
 ## Active branches and dependencies
 
-Each name below is a local `codex/` branch. Workers use separate worktrees.
-Check personal author and committer identities and preserve worker commit
-ancestry on dev. Use `git branch --no-merged dev` for outstanding tips.
+`dev` is the only active checkout. All 29 local `codex/` branch tips below
+are ancestors of `7d71182`. Their temporary worker checkouts have been
+retired. Use `git branch --no-merged dev` to check for outstanding tips.
+For further work, use isolated worktrees and verify personal author and
+committer identities before committing.
 
 | Work | Branches | Integration dependencies |
 | --- | --- | --- |

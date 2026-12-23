@@ -4,7 +4,7 @@ The [matrix](matrix.md) links 241 acceptance IDs to the groups below.
 The [independent review](work.md#beta-audit) covers all groups at
 `25b255e3b1d8a13a76b5c303d6b7bec1860a2469`. The
 [handoff](work.md#coverage-at-the-beta-handoff) accounts for changes
-through `1faa1acdec6756905702a839dbc9d9652bc6b7ff`.
+through `7d711823e4dda2afe0b3e82a3d6e22a6e07a4c7f`.
 Links open files in the checkout. The [work log](work.md) records actual
 runs. See the [evidence rules](evidence.md) for verification requirements.
 
@@ -363,7 +363,7 @@ need their respective drivers. A declaration alone cannot qualify a target.
 
 | Contract IDs | Mapping | Code | Test declaration | Remaining work |
 | --- | --- | --- | --- | --- |
-| GUI-UX-001 | recorded | [editor/launcher.blood](../editor/launcher.blood) | [Launcher output is restricted to local owner grants and requires session confirmation](../editor/launcher_tests.blood) | [Ichor.app](../tools/desktop/macos.sh) bundles the editor, launcher and project service. Opening trusted code and joining a session require explicit confirmation. **Manual QA** covers first launch and service recovery. |
+| GUI-UX-001 | recorded | [editor/launcher.blood](../editor/launcher.blood) | [Launcher output is restricted to local owner grants and requires session confirmation](../editor/launcher_tests.blood) | [Ichor.app](../tools/desktop/macos.sh) bundles the editor, launcher and project service. Choosing another project clears code trust. Session confirmation stays explicit. **Manual QA** covers native dialogs, first launch and service recovery. |
 | GUI-UX-002 | recorded | [editor/actions.blood](../editor/actions.blood) | [GUI-CMD-002 reviewed draft races a real second writer and must be explicitly rebased](../editor/rpc_tests.blood) | The real second writer leaves a stale draft for explicit review. **Manual QA** covers visible and hidden edits, follow controls and focus after reversal. |
 | GUI-UX-003 | recorded | [editor/client.blood](../editor/client.blood) | [GUI-EVENT-006 lost acknowledgement is reconciled with the stored receipt, never resubmitted](../editor/client_tests.blood) | Receipt recovery avoids a second write. Keep actionable stale, expired and denied results visible. **Manual QA** covers recovery usability. |
 | GUI-UX-004 | recorded | [editor/search.blood](../editor/search.blood) | [Search by keyboard and pointer reuses Activity, filters commits, preserves zoom and visible draft](../editor/main_tests.blood) | The memory frontend exercises alias search and keyboard access. **Research** covers keystroke and latency targets. |
@@ -447,7 +447,7 @@ need their respective drivers. A declaration alone cannot qualify a target.
 
 | Contract IDs | Mapping | Code | Test declaration | Remaining work |
 | --- | --- | --- | --- | --- |
-| E2E-PROD-001 | recorded | [engine/delivery/install.blood](../engine/delivery/install.blood) | [test_release_update_and_rollback](../tests/export/check.py) | The [3D upgrade](../tests/launcher/workflow.py) resumes tick nine after migration and restores the earlier save on rollback. The 2D case checks failed reference mapping. [Finder installation](../engine/delivery/finder_tests.blood) requires a new folder. Use the CLI for updates. |
+| E2E-PROD-001 | recorded | [engine/delivery/install.blood](../engine/delivery/install.blood) | [test_release_update_and_rollback](../tests/export/check.py) | The [3D upgrade](../tests/launcher/workflow.py) resumes tick nine and restores the earlier save on rollback. The 2D case checks failed reference mapping. [Show export in Finder](../editor/package_project_copy.blood) rechecks a local release. [Player setup](../player/setup_tests.blood) requires a trusted hash and a new installation folder. Use the CLI for updates. **Manual QA** covers Finder. |
 
 ## CAP-SOUND
 
