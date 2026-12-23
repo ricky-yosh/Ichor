@@ -129,8 +129,11 @@ add its ID to `roots` in `module.json`, rebuild, and pass `--scene ID` to
 
 The editor's **Build and play** panel uses the same project, source
 revision and build. In **Assets**, publish changes before rebuilding.
-If a build fails, review the file and line diagnostics before retrying.
-The last successfully activated build remains available.
+Synchronous builds allow up to 120 seconds for compilation, plus tool
+probes and publication. The client waits up to 170 seconds for `code.build`
+or `job.execute`. Ordinary requests retain their 30-second deadline. On
+`blood.timeout` or a compile error the last active build remains available.
+Review the diagnostics before retrying.
 
 ## Save and verify a run
 
@@ -354,6 +357,9 @@ python3 tests/ipc/check.py -v
 python3 tests/presets/check.py -v
 python3 tests/export/check.py -v
 ```
+
+Run `python3 tests/launcher/build_wait.py -v` separately for the delayed
+build and real compiler timeout checks. Allow about three minutes.
 
 Use the [verification design](architecture/tooling/verification-design.md)
 to select additional model, replay and integration checks for each change.

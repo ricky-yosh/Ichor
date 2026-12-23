@@ -1,5 +1,10 @@
 namespace ichor.gamecode
 
+priv const TOOL_NS: u64 = 10_000_000_000
+priv const COMPILE_NS: u64 = 120_000_000_000
+// Blood version and target probes precede the actual compile.
+pub const BUILD_PROCESS_NS: u64 = 2 * TOOL_NS + COMPILE_NS
+
 @derive(std.Json)
 priv struct Report {
     ok: bool,
@@ -90,9 +95,22 @@ priv fn command(program: str, cwd: str, args: Vec<str>, timeout: u64) -> std.sys
 
 priv fn tool_output(program: str, cwd: str, args: Vec<str>) -> str
     needs { std.sys.Process } fails { std.sys.IoError } {
-    let out = command(program, cwd, args, 10_000_000_000)?
+    let probe = try command(program, cwd, args, TOOL_NS)
+    let out = match probe {
+        .Ok(value) => value,
+        .Err(issue) => { if issue.kind == .TimedOut { return "" }; fail issue },
+    }
     if out.status != .Code(0) || out.truncated || out.timed_out { return "" }
     (std.text.from_utf8(out.stdout) ?? "").trim()
+}
+
+priv fn compiler_timeout(request: Params, compiler_digest: str) -> ichor.rpc.Reply {
+    let issue = diagnostic("The Blood compiler timed out after 120 seconds.")
+    issue.code = "blood.timeout"
+    issue.remediation = "Check the compiler workload. The previous active build is unchanged."
+    ichor.rpc.problem("build.failed", Failure {
+        source_digest: request.source_digest.clone(), toolchain_digest: compiler_digest.clone(), diagnostics: [issue],
+    })
 }
 
 // Finder does not load the user's shell startup files. Check the official
@@ -152,10 +170,18 @@ priv fn compile(root: str, request: Params) -> Result<Build, ichor.rpc.Reply>
         args.push("--release")
     }
     std.sys.Fs.create_dir("$dir/out")?
-    let out = command(compiler, dir, args, 120_000_000_000)?
+    let result = try command(compiler, dir, args, COMPILE_NS)
+    let out = match result {
+        .Ok(value) => value,
+        .Err(issue) => {
+            if issue.kind == .TimedOut { return .Err(compiler_timeout(request, compiler_digest)) }
+            fail issue
+        },
+    }
+    if out.timed_out { return .Err(compiler_timeout(request, compiler_digest)) }
     let fallback = Report { ok: false, error: "Compiler did not return a complete report." }
     let report = std.json.decode<Report>(std.text.from_utf8(out.stdout) ?? "") ?? fallback
-    if !report.ok || out.status != .Code(0) || out.timed_out || out.truncated {
+    if !report.ok || out.status != .Code(0) || out.truncated {
         return .Err(failed(request.source_digest, compiler_digest, report))
     }
     let binary = "$dir/out/game"
