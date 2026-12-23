@@ -1,0 +1,71 @@
+namespace ichor.playback
+
+test "game.run, game.resume and game.replay round-trip the backend JSON envelopes" {
+    let access = ichor.rpc.Access { writer: "owner" }
+    let line = r#"{"jsonrpc":"2.0","id":7,"method":"game.run","params":{"project_id":"p-demo","expected_revision":12,"content_generation":"cg-1","genre":"roguelike","seed":101,"ticks":16,"capture":true,"inputs":[{"tick":1,"action":"right","pressed":true}]}}"#
+    let .Some(r) = ichor.rpc.parse(line) else { assert false; return }
+    let reply = handle(access, r.method, r.params)
+    assert reply.code.is_empty()
+    let result = std.json.decode<Response>(reply.data.encode())?
+    assert result.checkpoint.snapshot.state.key && result.ppm_base64.is_some()
+    let retry = Replay { project_id: "p-demo", expected_revision: 12, content_generation: "cg-1",
+        recording: result.recording.clone() }
+    let again = handle(access, "game.replay", json(retry))
+    assert again.data == reply.data
+    let more = Resume { project_id: "p-demo", expected_revision: 12, content_generation: "cg-1",
+        checkpoint: result.checkpoint.clone(), ticks: 1 }
+    let continued = handle(access, "game.resume", json(more))
+    assert continued.code.is_empty()
+    let resumed = std.json.decode<Response>(continued.data.encode())?
+    assert resumed.checkpoint.snapshot.tick == 17 && resumed.recording.ticks[0].frame.x == 1000
+    assert handle(.{ writer: "guest", restricted: true }, r.method, r.params).code == "permission.denied"
+    assert handle(access, "debug.step", r.params).code == "method.unknown"
+    assert handle(access, "game.run", json(retry)).code == "validation.failed"
+}
+
+test "VER-VIS-001 exact image and audio remain independent replay claims" {
+    let r = request("roguelike", 12, [issue(1, "right", true)])
+    r.capture = true
+    let rec = run(r)?.recording
+    let .Some(capture) = rec.capture else { assert false; return }
+    assert capture.tick == 12 && capture.history == "disabled"
+    let changed = rec.clone()
+    let image = capture.clone()
+    image.hash = "other"
+    changed.capture = .Some(image)
+    let .Err(pixel) = try recheck(changed) else { assert false; return }
+    assert pixel.requirement == "capture" && pixel.tick == 12
+    changed.capture = .None
+    let .Err(missing) = try recheck(changed) else { assert false; return }
+    assert missing.code == "replay.incompatible"
+    changed = rec.clone()
+    changed.audio_hash = "other"
+    let .Err(audio) = try recheck(changed) else { assert false; return }
+    assert audio.requirement == "audio"
+}
+
+test "ordinary RPC accepts a replay of exactly one MiB and refuses one extra byte" {
+    let r = request("shooter", 0, [])
+    r.seed = 9
+    let base = run(r)?
+    let gap = REQUEST_BYTES - replay_bytes(base.recording)
+    // The project ID appears in params and in the manifest. The seed
+    // appears once. Grow each independently to hit an exact byte count.
+    r.project_id.push(std.text.repeat("x", gap / 2))
+    if gap % 2 != 0 { r.seed = 10 }
+    let access = ichor.rpc.Access { writer: "operator" }
+    let reply = handle(access, "game.run", json(r))
+    assert reply.code.is_empty()
+    let accepted = std.json.decode<Response>(reply.data.encode())?
+    let params = Replay { project_id: r.project_id.clone(), expected_revision: r.expected_revision,
+        content_generation: r.content_generation.clone(), recording: accepted.recording.clone() }
+    let wire = ichor.rpc.Request {
+        jsonrpc: "2.0", id: std.json.Value.from_u64(1), method: "game.replay", params: json(params)
+    }
+    assert std.json.encode(wire).len() == REQUEST_BYTES
+    assert replay_bytes(accepted.recording) == REQUEST_BYTES
+    assert handle(access, wire.method, wire.params).code.is_empty()
+    r.seed = if r.seed == 9 { 10 } else { 100 }
+    assert replay_bytes(run(r)?.recording) == REQUEST_BYTES + 1
+    assert handle(access, "game.run", json(r)).code == "validation.failed"
+}
