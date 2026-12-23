@@ -106,3 +106,97 @@ test "E2E-ASSET-003 editable audio cue exports playable products and specific no
     assert (try adopt(mut state, 2, "composer", fixture("ending", "cue", std.json.encode(source)))).is_err()
     assert generation(state) == second && state.revision == 2
 }
+
+priv fn params<T: std.Json>(value: T) -> std.json.Value {
+    std.json.Value.parse(std.json.encode(value)) ?? .Null
+}
+
+test "SES-RETRY-006 E2E-ASSET-002 durable receipts recheck grants and never replay publication effects" {
+    let owner = ichor.rpc.Access { writer: "owner", edit: true, build: true }
+    let observer = ichor.rpc.Access { writer: "owner" }
+    let other = ichor.rpc.Access { writer: "other", edit: true, build: true }
+    let state = State.new()
+    let source = fixture("blue", "texture", "P6 1 1 255 rgb")
+    let input = Import { project_id: "p-demo", expected_revision: 0, source, idempotency_key: "i" }
+    let imported = handle(mut state, owner, "asset.import", params(input))
+    assert imported.code.is_empty()
+    let request = Prepare { project_id: "p-demo", expected_revision: 1, idempotency_key: "p" }
+    let job = handle(mut state, owner, "content.prepare", params(request))
+    assert job.code.is_empty()
+    let publish = Publish { project_id: "p-demo", attempt: 1, idempotency_key: "publish" }
+    let saved = handle(mut state, owner, "content.publish", params(publish))
+    assert saved.code.is_empty()
+    let next = commit_generation(mut state)?
+    let restored = std.json.decode<State>(std.json.encode(state))?
+    assert handle(mut restored, owner, "asset.import", params(input)) == imported
+    assert handle(mut restored, owner, "content.prepare", params(request)) == job
+    assert handle(mut restored, owner, "content.publish", params(publish)) == saved
+    let lookup = ReceiptQuery { project_id: "p-demo", idempotency_key: "publish" }
+    assert handle(mut restored, other, "content.receipt", params(lookup)).code == "outcome.unknown"
+    assert handle(mut restored, observer, "content.receipt", params(lookup)).code == "access.denied"
+    assert handle(mut restored, observer, "content.publish", params(publish)).code == "access.denied"
+    assert handle(mut restored, owner, "content.cancel", params(publish)).code == "idempotency.reused"
+    input.source.flip_y = true
+    assert handle(mut restored, owner, "asset.import", params(input)).code == "idempotency.reused"
+    assert restored == state && generation(restored) == next
+}
+
+test "CONTENT-021 old recipes retain sources for recook but cannot resolve or satisfy a current binding" {
+    let state = setup()?
+    let first = commit_generation(mut state)?
+    let original = snapshot(state)
+    let older = state.generations[0].clone()
+    older.products[0].recipe.environment.implementation = digest("old importer")
+    older.products[0].recipe.schema = 1
+    older.products[0].key = hash(older.products[0].recipe)
+    older.id = generation_id(2, original, older.products)
+    let legacy = older.id.clone()
+    state.generations[0] = older.clone()
+    let reopened = std.json.decode<State>(std.json.encode(state))?
+    assert references(reopened).is_empty()
+    assert (try resolve(reopened, legacy, "dye", "texture")).err() is .Some(Error { code: "content.incompatible", .. })
+    assert (try bundle(reopened, legacy, original, ["scene-main"], false)).is_err()
+    let restored = prepare(mut reopened, 4, "builder", false)?
+    assert restored.reused.is_empty()
+    assert generation(reopened) == legacy
+    let next = publish(mut reopened, "builder", restored.attempt, true)?
+    assert first != next && reopened.generations[0] == older
+    assert resolve(reopened, next, "dye", "texture")?.recipe.schema == 2
+    cold_load(bundle(reopened, next, original, ["scene-main"], true)?, TARGET)?
+}
+
+test "CONTENT-016 partial reports never enter the prepared state" {
+    let owner = ichor.rpc.Access { writer: "owner", edit: true, build: true }
+    let state = setup()?
+    let prior = commit_generation(mut state)?
+    let request = Prepare { project_id: "p-demo", expected_revision: 4, idempotency_key: "p" }
+    let .Run(pending) = begin(mut state, owner, "content.prepare", params(request)) else { assert false; return }
+    let report = run_task(pending.task)?
+    let _ = report.products.pop()?
+    assert (try finish(mut state, pending, report)).is_err()
+    assert generation(state) == prior && state.candidate.is_none() && state.receipts.is_empty()
+}
+
+test "custom project scopes bind the worker, snapshots and receipts" {
+    let state = State { project_id: "artist-board" }
+    let owner = ichor.rpc.Access { writer: "owner", edit: true, build: true }
+    let source = fixture("paint", "texture", "P6 1 1 255 abc")
+    let input = Import { project_id: "artist-board", expected_revision: 0, idempotency_key: "i", source }
+    let .Run(pending) = begin(mut state, owner, "asset.import", params(input)) else { assert false; return }
+    assert pending.task.project_id == state.project_id
+    let report = run_task(pending.task)?
+    let reply = finish(mut state, pending, report)?
+    assert reply.code.is_empty()
+    let before = state.clone()
+    let query = ReceiptQuery { project_id: "p-demo", idempotency_key: "i" }
+    input.project_id = "p-demo"
+    assert handle(mut state, owner, "asset.import", params(input)).code == "project.unknown"
+    assert handle(mut state, owner, "content.receipt", params(query)).code == "project.unknown"
+    assert handle(mut state, owner, "content.pin", params(Pin { project_id: "p-demo" })).code == "project.unknown"
+    assert state == before
+    let other = State.new()
+    assert handle(mut other, owner, "asset.import", params(input)).code.is_empty()
+    assert snapshot(state) != snapshot(other)
+    query.project_id = state.project_id.clone()
+    assert handle(mut state, owner, "content.receipt", params(query)).code.is_empty()
+}

@@ -3,6 +3,7 @@ namespace ichor.content;
 @derive(std.Json, Eq)
 @std.Json(deny_unknown_fields)
 pub struct Import {
+    pub idempotency_key: str = "",
     pub project_id: str,
     pub expected_revision: u64,
     pub source: Source,
@@ -19,6 +20,7 @@ pub struct Inspect {
 @derive(std.Json, Eq)
 @std.Json(deny_unknown_fields)
 pub struct Change {
+    pub idempotency_key: str = "",
     pub project_id: str,
     pub expected_revision: u64,
     pub asset_id: str,
@@ -27,6 +29,7 @@ pub struct Change {
 @derive(std.Json, Eq)
 @std.Json(deny_unknown_fields)
 pub struct Prepare {
+    pub idempotency_key: str = "",
     pub project_id: str,
     pub expected_revision: u64,
     pub clean: bool = false,
@@ -35,6 +38,7 @@ pub struct Prepare {
 @derive(std.Json, Eq)
 @std.Json(deny_unknown_fields)
 pub struct Publish {
+    pub idempotency_key: str = "",
     pub project_id: str,
     pub attempt: u64,
 }
@@ -66,65 +70,206 @@ pub fn status(state: State) -> Status {
     Status { revision: state.revision, project_snapshot: snapshot(state), content_generation: generation(state), products: references(state) }
 }
 
-priv fn dispatch(mut state: State, access: ichor.rpc.Access, method: str, params: std.json.Value) -> ichor.rpc.Reply fails { Error, std.json.Bad } {
-    let edit = method == "asset.import" || method == "asset.remove" || method == "asset.revoke"
-    let build = method == "content.prepare" || method == "content.publish" || method == "content.cancel"
-    if !edit && !build && method != "asset.inspect" && method != "content.pin" && method != "content.resolve" {
-        return ichor.rpc.reject("method.unknown")
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct ReceiptQuery {
+    pub project_id: str,
+    pub idempotency_key: str,
+}
+
+@derive(std.Json, Eq)
+pub struct ReceiptOutcome {
+    pub operation: str,
+    pub revision: u64,
+    pub content_generation: str,
+    pub result: std.json.Value,
+}
+
+@derive(std.Json, Eq)
+priv struct Binding {
+    project_id: str = "p-demo",
+    writer: str,
+    key: str,
+    method: str,
+    digest: str,
+}
+
+@derive(std.Json, Eq)
+priv struct Receipt {
+    binding: Binding,
+    outcome: ReceiptOutcome,
+}
+
+priv fn binding<T: std.Json>(project_id: str, access: ichor.rpc.Access, key: str, method: str, request: T) -> Binding fails { Error } {
+    if key.len() > 256 || (!key.is_empty() && key.trim().is_empty()) {
+        fail problem("validation.failed", "", "idempotency_key")
     }
-    if access.restricted || access.writer.is_empty() || (edit && !access.edit) || (build && !access.build) {
-        return ichor.rpc.reject("access.denied")
+    Binding {
+        project_id: project_id.clone(), writer: access.writer.clone(), key: key.clone(), method: method.clone(),
+        digest: if key.is_empty() { "" } else { hash(request) },
     }
+}
+
+priv fn find_receipt(state: State, writer: str, key: str) -> Option<u64> {
+    if !key.is_empty() {
+        for i in 0..state.receipts.len() {
+            let b = state.receipts[i].binding
+            if b.project_id == state.project_id && b.writer == writer && b.key == key { return .Some(i) }
+        }
+    }
+    .None
+}
+
+// The typed request normalizes field order and default settings. Replays
+// resolve before checking today's revision, attempt or generation.
+priv fn replay(state: State, b: Binding) -> Option<ichor.rpc.Reply> {
+    let .Some(i) = find_receipt(state, b.writer, b.key) else { return .None }
+    let prior = state.receipts[i]
+    if prior.binding != b { return .Some(ichor.rpc.reject("idempotency.reused")) }
+    .Some(ichor.rpc.success(prior.outcome.result))
+}
+
+priv fn committed(mut state: State, b: Binding, result: ichor.rpc.Reply) -> ichor.rpc.Reply {
+    if !b.key.is_empty() {
+        let outcome = ReceiptOutcome {
+            operation: b.method.clone(), revision: state.revision, content_generation: generation(state),
+            result: result.data.clone(),
+        }
+        state.receipts.push(Receipt { binding: b.clone(), outcome: move outcome })
+    }
+    result.clone()
+}
+
+priv fn allowed(access: ichor.rpc.Access, method: str) -> bool {
+    if access.restricted || access.delegated || access.writer.is_empty() { return false }
+    match method {
+        "asset.import" | "asset.remove" | "asset.revoke" => access.edit,
+        "content.prepare" | "content.publish" | "content.cancel" => access.build,
+        _ => true,
+    }
+}
+
+priv struct Pending {
+    task: Task,
+    binding: Binding,
+    ticket: Option<Ticket> = .None,
+}
+
+priv enum Step {
+    Done(ichor.rpc.Reply),
+    Run(Pending),
+}
+
+priv fn dispatch(mut state: State, access: ichor.rpc.Access, method: str, params: std.json.Value) -> Step fails { Error, std.json.Bad } {
+    if !method.starts_with("asset.") && !method.starts_with("content.") {
+        return .Done(ichor.rpc.reject("method.unknown"))
+    }
+    if !allowed(access, method) { return .Done(ichor.rpc.reject("access.denied")) }
     let text = params.encode()
-    if std.json.Cursor.new(text).field("project_id")?.as_str()? != "p-demo" { return ichor.rpc.reject("project.unknown") }
+    if std.json.Cursor.new(text).field("project_id")?.as_str()? != state.project_id {
+        return .Done(ichor.rpc.reject("project.unknown"))
+    }
     match method {
         "asset.import" => {
             let p = std.json.decode<Import>(text)?
-            let _ = adopt(mut state, p.expected_revision, access.writer, p.source)?
-            ichor.rpc.success(inspect(state, p.source.asset_id)?)
+            let b = binding(state.project_id, access, p.idempotency_key, method, p)?
+            if replay(state, b) is .Some(reply) { return .Done(reply.clone()) }
+            let records = stage_source(state, p.expected_revision, access.writer, p.source)?
+            .Run(Pending { task: Task { project_id: state.project_id.clone(), records: move records, source_id: p.source.asset_id.clone() }, binding: move b })
         },
         "asset.inspect" => {
             let p = std.json.decode<Inspect>(text)?
-            if p.revision == 0 { ichor.rpc.success(inspect(state, p.asset_id)?) }
-            else { ichor.rpc.success(source_revision(state, p.asset_id, p.revision)?) }
+            if p.revision == 0 { .Done(ichor.rpc.success(inspect(state, p.asset_id)?)) }
+            else { .Done(ichor.rpc.success(source_revision(state, p.asset_id, p.revision)?)) }
         },
         "asset.remove" | "asset.revoke" => {
             let p = std.json.decode<Change>(text)?
+            let b = binding(state.project_id, access, p.idempotency_key, method, p)?
+            if replay(state, b) is .Some(reply) { return .Done(reply.clone()) }
             if method == "asset.remove" {
                 remove(mut state, p.expected_revision, access.writer, p.asset_id)?
             } else {
                 revoke(mut state, p.expected_revision, access.writer, p.asset_id)?
             }
-            ichor.rpc.success(status(state))
+            let reply = ichor.rpc.success(status(state))
+            .Done(committed(mut state, b, reply))
         },
         "content.prepare" => {
             let p = std.json.decode<Prepare>(text)?
-            ichor.rpc.success(prepare(mut state, p.expected_revision, access.writer, p.clean)?)
+            let b = binding(state.project_id, access, p.idempotency_key, method, p)?
+            if replay(state, b) is .Some(reply) { return .Done(reply.clone()) }
+            let ticket = begin_prepare(mut state, p.expected_revision, access.writer)?
+            let task = Task { project_id: state.project_id.clone(), records: state.records.clone(), previous: cached(state, p.clean) }
+            .Run(Pending { task: move task, binding: move b, ticket: .Some(move ticket) })
         },
         "content.publish" | "content.cancel" => {
             let p = std.json.decode<Publish>(text)?
+            let b = binding(state.project_id, access, p.idempotency_key, method, p)?
+            if replay(state, b) is .Some(reply) { return .Done(reply.clone()) }
             if method == "content.publish" {
                 // The serial project authority dispatches this in maintenance.
                 let _ = publish(mut state, access.writer, p.attempt, true)?
             } else {
                 cancel(mut state, access.writer, p.attempt)?
             }
-            ichor.rpc.success(status(state))
+            let reply = ichor.rpc.success(status(state))
+            .Done(committed(mut state, b, reply))
+        },
+        "content.receipt" => {
+            let p = std.json.decode<ReceiptQuery>(text)?
+            let .Some(i) = find_receipt(state, access.writer, p.idempotency_key) else {
+                return .Done(ichor.rpc.reject("outcome.unknown"))
+            }
+            let receipt = state.receipts[i]
+            if !allowed(access, receipt.binding.method) { return .Done(ichor.rpc.reject("access.denied")) }
+            .Done(ichor.rpc.success(receipt.outcome))
         },
         "content.resolve" => {
             let p = std.json.decode<Resolve>(text)?
-            ichor.rpc.success(resolve(state, p.content_generation, p.asset_id, p.kind)?)
+            .Done(ichor.rpc.success(resolve(state, p.content_generation, p.asset_id, p.kind)?))
         },
-        _ => {
+        "content.pin" => {
             let _ = std.json.decode<Pin>(text)?
-            ichor.rpc.success(status(state))
+            .Done(ichor.rpc.success(status(state)))
         },
+        _ => .Done(ichor.rpc.reject("method.unknown")),
     }
 }
 
-pub fn handle(mut state: State, access: ichor.rpc.Access, method: str, params: std.json.Value) -> ichor.rpc.Reply {
+priv fn begin(mut state: State, access: ichor.rpc.Access, method: str, params: std.json.Value) -> Step {
     dispatch(mut state, access, method, params) catch {
-        std.json.Bad { .. } => ichor.rpc.reject("validation.failed"),
-        Error { code, asset_id, detail } => ichor.rpc.problem(code, problem(code, asset_id, detail)),
+        std.json.Bad { .. } => .Done(ichor.rpc.reject("validation.failed")),
+        Error { code, asset_id, detail } => .Done(ichor.rpc.problem(code, problem(code, asset_id, detail))),
+    }
+}
+
+priv fn finish(mut state: State, pending: Pending, report: Report) -> ichor.rpc.Reply fails { Error } {
+    if pending.ticket is .Some(t) {
+        validate_candidate(state, report.products)?
+        let ticket = t.clone()
+        ticket.reused = report.reused.clone()
+        state.candidate = .Some(Candidate { ticket: ticket.clone(), products: report.products.clone() })
+        return committed(mut state, pending.binding, ichor.rpc.success(ticket))
+    }
+    if !report.products.is_empty() || !report.reused.is_empty() {
+        fail problem("worker.malformed", pending.task.source_id, "unexpected product")
+    }
+    let id = pending.task.source_id
+    let record = pending.task.records[index(pending.task.records, id)?]
+    commit_source(mut state, id, pending.task.records.clone())
+    committed(mut state, pending.binding, ichor.rpc.success(record))
+}
+
+// In-process entry for trusted callers, sharing admission and publication
+// with the isolated host entry. Worker results never carry authority.
+pub fn handle(mut state: State, access: ichor.rpc.Access, method: str, params: std.json.Value) -> ichor.rpc.Reply {
+    match begin(mut state, access, method, params) {
+        .Done(reply) => reply,
+        .Run(pending) => try {
+            let report = run_task(pending.task)?
+            finish(mut state, pending, report)?
+        } catch {
+            Error { code, asset_id, detail } => ichor.rpc.problem(code, problem(code, asset_id, detail))
+        },
     }
 }
