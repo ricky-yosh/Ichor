@@ -28,10 +28,11 @@ The private install leaves the developer's default compiler alone.
 
 ## Default checks
 
-Pushes and pull requests run focused native checks of scene state, wire format,
-draft validation and development catalog visibility. A CLI smoke test uses
-development builds of the ordinary server and client to check that a raw
-fault request is rejected and leaves the scene unchanged. The launcher
+Pushes and pull requests run focused native checks of scene transactions,
+wire format, player privacy, bsqlite storage integrity and development
+catalog visibility. CLI smoke tests use development builds of the ordinary
+server and client to check delegation boundaries and rejection of raw
+debug requests without changing the scene. The launcher
 check creates, edits, closes and reopens a temporary project. It verifies
 session identity and compares discovery with actual playback. The benchmark
 collector and device tests are excluded from hosted CI.
@@ -45,9 +46,10 @@ The SDK check compares the editable game's generated declarations with
 with `python3 tests/gamecode/sync_sdk.py --write` and review compatibility
 with existing source snapshots and releases.
 
-The opt-in full checks also run the launcher workflows and the editable
-game journeys. These exercise the actual compiler, executable, CLI and
-service. Offscreen Rune scenarios run separately from physical device QA.
+The opt-in full checks also run source import, editable game journeys,
+private recordings and Point & Tell on verified events. These exercise
+the actual compiler, executable, CLI and service. Offscreen Rune scenarios
+run separately from physical device QA.
 
 ## Manual qualification
 

@@ -15,7 +15,11 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 PLAN = json.loads((ROOT / "tools/qualification/manifest.json").read_text())
-SMOKE = ("engine/scene/types_tests.blood", "dev/catalog/operations_tests.blood")
+SMOKE = (
+    "engine/scene/types_tests.blood", "engine/scene/transaction_tests.blood",
+    "engine/input/session_tests.blood", "storage/src/database_tests.blood",
+    "dev/catalog/operations_tests.blood",
+)
 HEADLESS_SCOPES = ("engine/", "storage/", "backend/", "cmd/", "dev/")
 SCOPES = HEADLESS_SCOPES + ("editor/", "player/", "verification/")
 if (ROOT / "tools/platform/bench/package.blood").is_file():
@@ -152,7 +156,8 @@ def smoke(out):
                 f"ichorcmd.{entry}.main", "-o", build / binary)
     os.environ["ICHOR_BIN_DIR"] = str(build)
     command(out / "ipc.log", sys.executable, "tests/ipc/check.py",
-            "LocalIPC.test_production_raw_debug_rejection")
+            "LocalIPC.test_production_raw_debug_rejection",
+            "LocalIPC.test_delegation_does_not_grant_project_access")
     command(out / "launcher.log", sys.executable, "tests/launcher/check.py")
 
 
@@ -174,6 +179,9 @@ def integrations(out, editor):
         command(out / (path.parent.name + ".log"), sys.executable, path.relative_to(ROOT))
     command(out / "workflow.log", sys.executable, "tests/launcher/workflow.py")
     command(out / "templates.log", sys.executable, "tests/playback/templates.py")
+    command(out / "recordings.log", sys.executable, "tests/playback/recordings.py")
+    command(out / "authored.log", sys.executable, "tests/point/authored.py")
+    command(out / "import.log", sys.executable, "tests/launcher/import_assets.py")
     command(out / "restart.log", sys.executable, "storage/tests/restart.py")
 
 
