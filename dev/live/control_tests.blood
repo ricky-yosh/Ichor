@@ -1,0 +1,288 @@
+namespace ichordev.live
+
+priv fn developer() -> ichor.rpc.Access {
+    ichor.rpc.Access { writer: "dev", debug: true }
+}
+
+priv fn author() -> ichor.rpc.Access {
+    ichor.rpc.Access { writer: "author", world_edit: true }
+}
+
+priv fn request(s: ichor.live.Snapshot, key: str, extra: str) -> std.json.Value {
+    let fields = ichor.live.Preconditions {
+        target: "world", world_id: s.world_id.clone(), expected_revision: s.revision,
+        expected_observation: s.observation.clone(), content_generation: s.content_generation.clone(),
+        idempotency_key: key.clone(),
+    }
+    let text = std.json.encode(fields)
+    let body = text[0..text.len() - 1].clone()
+    body.push(extra)
+    body.push("}")
+    std.json.Value.parse(body) ?? .Null
+}
+
+priv fn move_to(id: str, x: u64) -> str {
+    ",\"command\":{\"op\":\"set\",\"path\":\"transform.position\",\"object_id\":${std.json.encode(id)},\"value\":[$x,0,0]}"
+}
+
+priv fn observed(state: ichor.live.State) -> str {
+    let .Ok(s) = try state.snapshot() else { return "error" }
+    std.json.encode(s)
+}
+
+test "SES-DEBUG-015 pause queue ordinary edit and Step survive reply loss" {
+    let state = ichor.live.State.new()
+    let before = state.snapshot()?
+    let pause = request(before, "pause", "")
+    let paused = handle(mut state, developer(), "debug.pause", pause)
+    assert paused.code == ""
+    assert handle(mut state, developer(), "debug.pause", pause) == paused
+    let s = state.snapshot()?
+    assert s.paused && s.phase == "maintenance" && s.tick == 90
+    assert s.cursor.sequence == 1 && s.input_cursor == 0 && s.action_count == 0
+    let queue = request(s, "queue", ",\"tick\":91,\"action\":\"use\"")
+    let queued = handle(mut state, developer(), "debug.queue", queue)
+    assert queued.code == ""
+    assert handle(mut state, developer(), "debug.queue", queue) == queued
+    let pending = state.snapshot()?
+    assert pending.paused && pending.tick == 90 && pending.pending.len() == 1
+    assert pending.input_cursor == 0 && pending.deliveries.is_empty()
+    let edit = request(pending, "move", move_to(pending.objects[0].object_id, 8))
+    let moved = ichor.live.handle(mut state, author(), "edit.apply", edit)
+    assert moved.code == ""
+    assert ichor.live.handle(mut state, author(), "edit.apply", edit) == moved
+    let edited = state.snapshot()?
+    assert edited.objects[0].position[0] == 8.0 && edited.revision == 1
+    assert edited.tick == 90 && edited.fixed_hz == 60 && edited.paused
+    assert edited.physics_ticks == .Some(0) && edited.gameplay_ticks == 0
+    assert edited.objects[0].physics is .Some(old) && old.position.x == 2.0 && old.tick == 90
+    assert edited.input_cursor == 0 && edited.pending == pending.pending
+    assert edited.project_revision == before.project_revision
+    let step = request(edited, "step", "")
+    let stepped = handle(mut state, developer(), "debug.step", step)
+    assert stepped.code == ""
+    assert handle(mut state, developer(), "debug.step", step) == stepped
+    let after = state.snapshot()?
+    assert after.paused && after.tick == 91 && after.phase == "after_simulation"
+    assert after.physics_ticks == .Some(1) && after.gameplay_ticks == 1
+    assert after.objects[0].physics is .Some(p) && p.position.x == 8.0 && p.tick == 91 && p.phase is .PostPhysics
+    assert after.revision == 1 && after.cursor.sequence == 4
+    assert after.input_cursor == 1 && after.action_count == 1 && after.pending.is_empty()
+    assert after.deliveries == pending.pending && after.deliveries[0].tick == 91
+    assert after.deliveries[0].action == "use" && after.objects[0].position[0] == 8.0
+    let history = std.json.Value.parse(r#"{"target":"world","world_id":"w4","generation":"2:w4:sess-1","after_sequence":0}"#)?
+    let events = ichor.live.handle(mut state, author(), "session.subscribe", history)
+    assert events.code == ""
+    let records = std.json.decode<ichor.live.Changes>(events.data.encode())?
+    assert records.events.len() == 4 && records.cursor == after.cursor
+    assert records.events[2].transaction_id != "" && records.events[3].transaction_id == ""
+    assert records.events[3].observation.tick == 91
+}
+
+test "SES-DEBUG-011 ordinary control denial and named override" {
+    let state = ichor.live.State.new()
+    let pause = request(state.snapshot()?, "pause", "")
+    let before = observed(state)
+    assert handle(mut state, author(), "debug.pause", pause).code == "capability.denied"
+    assert observed(state) == before
+    assert handle(mut state, developer(), "debug.pause", pause).code == ""
+    let paused = state.snapshot()?
+    let preserved = observed(state)
+    let player = paused.objects[1].object_id
+    let teleport = request(paused, "teleport",
+        ",\"object_id\":${std.json.encode(player)},\"position\":[12,0,0],\"reason\":\"locked door\"")
+    let queue = request(paused, "queue", ",\"tick\":91,\"action\":\"use\"")
+    let resume = request(paused, "resume", "")
+    let step = request(paused, "step", "")
+    assert handle(mut state, author(), "debug.queue", queue).code == "capability.denied"
+    assert handle(mut state, author(), "debug.step", step).code == "capability.denied"
+    assert handle(mut state, author(), "debug.resume", resume).code == "capability.denied"
+    assert handle(mut state, author(), "debug.override.teleport", teleport).code == "capability.denied"
+    let edit = request(paused, "forbidden", move_to(player, 12))
+    assert ichor.live.handle(mut state, author(), "edit.apply", edit).code == "capability.denied"
+    assert observed(state) == preserved
+    let accepted = handle(mut state, developer(), "debug.override.teleport", teleport)
+    assert accepted.code == ""
+    assert handle(mut state, developer(), "debug.override.teleport", teleport) == accepted
+    let after = state.snapshot()?
+    assert after.revision == 1 && after.paused && after.tick == 90
+    assert after.objects[1].position[0] == 12.0 && after.objects[0].position[0] == 2.0
+    assert handle(mut state, author(), "debug.override.teleport", teleport).code == "capability.denied"
+    let go = request(after, "resume", "")
+    assert handle(mut state, developer(), "debug.resume", go).code == ""
+    assert !state.snapshot()?.paused
+}
+
+test "SES-OBS-017 stale observation after Step at the same revision" {
+    let state = ichor.live.State.new()
+    let pause = request(state.snapshot()?, "pause", "")
+    assert handle(mut state, developer(), "debug.pause", pause).code == ""
+    let paused = state.snapshot()?
+    let edit = request(paused, "move", move_to(paused.objects[0].object_id, 8))
+    let step = request(paused, "step", "")
+    assert handle(mut state, developer(), "debug.step", step).code == ""
+    let after = observed(state)
+    assert state.snapshot()?.revision == paused.revision
+    assert ichor.live.handle(mut state, author(), "edit.apply", edit).code == "conflict.stale_observation"
+    assert observed(state) == after
+    let updated = request(state.snapshot()?, "current", move_to(paused.objects[0].object_id, 8))
+    assert ichor.live.handle(mut state, author(), "edit.apply", updated).code == ""
+    assert state.snapshot()?.tick == 91 && state.snapshot()?.revision == 1
+}
+
+test "SES-CHECKPOINT-014 restores at 90 and 91 rebase pending frames and stale handles" {
+    let state = ichor.live.State.new()
+    let pause = request(state.snapshot()?, "pause", "")
+    assert handle(mut state, developer(), "debug.pause", pause).code == ""
+    let queue92 = request(state.snapshot()?, "later", ",\"tick\":92,\"action\":\"release\"")
+    assert handle(mut state, developer(), "debug.queue", queue92).code == ""
+    let future_only = state.clone()
+    let step = request(future_only.snapshot()?, "step", "")
+    assert handle(mut future_only, developer(), "debug.step", step).code == ""
+    let future = future_only.snapshot()?
+    assert future.tick == 91 && future.pending.len() == 1 && future.action_count == 0
+    let queue91 = request(state.snapshot()?, "next", ",\"tick\":91,\"action\":\"use\"")
+    assert handle(mut state, developer(), "debug.queue", queue91).code == ""
+    let door = state.snapshot()?.objects[0].object_id.clone()
+    let move_door = request(state.snapshot()?, "move", move_to(door, 8))
+    assert ichor.live.handle(mut state, author(), "edit.apply", move_door).code == ""
+    for i in 90..=91 {
+        let save = request(state.snapshot()?, "save-$i", ",\"name\":\"at$i\"")
+        assert ichor.live.handle(mut state, author(), "session.checkpoint", save).code == ""
+        let next = request(state.snapshot()?, "step-$i", "")
+        assert handle(mut state, developer(), "debug.step", next).code == ""
+    }
+    let control = state.snapshot()?
+    assert control.tick == 92 && control.action_count == 2 && control.pending.is_empty()
+    assert control.deliveries[0].tick == 91 && control.deliveries[1].tick == 92
+    for i in 90..=91 {
+        let previous = state.snapshot()?
+        let restore = request(previous, "restore-$i", ",\"name\":\"at$i\"")
+        let restored = ichor.live.handle(mut state, author(), "session.restore", restore)
+        assert restored.code == ""
+        assert ichor.live.handle(mut state, author(), "session.restore", restore) == restored
+        let current = state.snapshot()?
+        assert current.observation.epoch != previous.observation.epoch
+        assert current.tick == i && current.paused && current.pending.len() == 92 - i
+        assert current.input_cursor == i - 90 && current.objects[0].position[0] == 8.0
+        assert current.revision == previous.revision + 1
+        assert current.cursor.sequence == previous.cursor.sequence + 1
+        let obsolete = request(current, "obsolete-$i", move_to(door, 4))
+        assert ichor.live.handle(mut state, author(), "edit.apply", obsolete).code == "identity.stale_handle"
+        for tick in i..92 {
+            let replay = request(state.snapshot()?, "again-$i-$tick", "")
+            assert handle(mut state, developer(), "debug.step", replay).code == ""
+        }
+        let end = state.snapshot()?
+        assert end.deliveries == control.deliveries && end.input_cursor == control.input_cursor
+        assert end.tick == 92 && end.action_count == 2 && end.pending.is_empty()
+    }
+}
+
+test "SES-DEBUG-015 failure after input staging is bound and leaves no effects" {
+    let state = ichor.live.State.new()
+    let pause = request(state.snapshot()?, "pause", "")
+    assert handle(mut state, developer(), "debug.pause", pause).code == ""
+    let queue = request(state.snapshot()?, "queue", ",\"tick\":91,\"action\":\"use\"")
+    assert handle(mut state, developer(), "debug.queue", queue).code == ""
+    let original = observed(state)
+    let step = request(state.snapshot()?, "attempt", "")
+    let pre = std.json.decode<ichor.live.Preconditions>(step.encode())?
+    let failed = state.submit(developer(), "debug.step", pre, ichor.live.Change {}) { mut t =>
+        if (try t.clock.step()).is_err() { return "clock.failed" }
+        t.deliver()
+        if t.action_count != 1 || !t.pending.is_empty() { return "witness.missing" }
+        "tick.failed"
+    }
+    assert failed.code == "tick.failed"
+    assert failed.data.get("attempted_tick")?.as_u64() == .Some(91)
+    assert failed.data.get("recovery")?.as_str() == .Some("fresh_attempt")
+    assert observed(state) == original
+    assert handle(mut state, developer(), "debug.step", step) == failed
+    assert observed(state) == original
+    let fresh = request(state.snapshot()?, "fresh", "")
+    assert handle(mut state, developer(), "debug.step", fresh).code == ""
+    assert state.snapshot()?.tick == 91 && state.snapshot()?.action_count == 1
+}
+
+test "SES-RETRY-006 changed payload revoked grant and prior incarnation" {
+    let state = ichor.live.State.open("first")
+    let pause = request(state.snapshot()?, "pause", "")
+    assert handle(mut state, developer(), "debug.pause", pause).code == ""
+    let original = state.snapshot()?
+    let once = request(original, "queue", ",\"tick\":91,\"action\":\"use\"")
+    let twice = request(original, "queue", ",\"tick\":92,\"action\":\"use\"")
+    assert handle(mut state, developer(), "debug.queue", once).code == ""
+    let saved = observed(state)
+    assert handle(mut state, developer(), "debug.queue", twice).code == "idempotency.reused"
+    let revoked = ichor.rpc.Access { writer: "dev" }
+    assert handle(mut state, revoked, "debug.queue", once).code == "capability.denied"
+    assert observed(state) == saved
+    let restarted = ichor.live.State.open("second")
+    let clean = observed(restarted)
+    assert handle(mut restarted, developer(), "debug.pause", pause).code == "session.restarted"
+    assert observed(restarted) == clean
+}
+
+test "SES-OBS-017 paused host frames cannot accumulate simulation during a live edit" {
+    let state = ichor.live.State.new()
+    let pause = request(state.snapshot()?, "pause", "")
+    assert handle(mut state, developer(), "debug.pause", pause).code == ""
+    let queue = request(state.snapshot()?, "queue", ",\"tick\":91,\"action\":\"use\"")
+    assert handle(mut state, developer(), "debug.queue", queue).code == ""
+    let paused = observed(state)
+    assert !state.advance(1_000_000_000)?
+    assert !state.advance(2_000_000_000)?
+    assert observed(state) == paused
+    let resume = request(state.snapshot()?, "resume", "")
+    assert handle(mut state, developer(), "debug.resume", resume).code == ""
+    let running = state.snapshot()?
+    assert !state.advance(2_016_666_666)?
+    assert state.advance(2_016_666_667)?
+    assert !state.advance(2_016_666_667)?
+    let after = state.snapshot()?
+    assert after.tick == 91 && !after.paused && after.input_cursor == 1
+    assert after.action_count == 1 && after.gameplay_ticks == 1 && after.pending.is_empty()
+    assert after.revision == running.revision && after.cursor == running.cursor
+    assert after.observation.sequence == running.observation.sequence + 1
+    let late = request(running, "late", move_to(running.objects[0].object_id, 8))
+    assert ichor.live.handle(mut state, author(), "edit.apply", late).code == "conflict.stale_observation"
+    let clock_before = observed(state)
+    assert (try state.advance(0)).is_err()
+    assert observed(state) == clock_before
+}
+
+test "SES-CHECKPOINT-014 Resume after restore keeps the current wall-time anchor" {
+    let state = ichor.live.State.new()
+    let pause = request(state.snapshot()?, "pause", "")
+    assert handle(mut state, developer(), "debug.pause", pause).code == ""
+    let name = ",\"name\":\"copy\""
+    let save = request(state.snapshot()?, "save", name)
+    assert ichor.live.handle(mut state, author(), "session.checkpoint", save).code == ""
+    assert !state.advance(2_000_000_000)?
+    let restore = request(state.snapshot()?, "restore", name)
+    assert ichor.live.handle(mut state, author(), "session.restore", restore).code == ""
+    let resume = request(state.snapshot()?, "resume", "")
+    assert handle(mut state, developer(), "debug.resume", resume).code == ""
+    assert !state.advance(2_000_000_000)?
+    assert state.advance(2_016_666_667)?
+    assert state.snapshot()?.tick == 91
+    let from_running = request(state.snapshot()?, "running", name)
+    assert ichor.live.handle(mut state, author(), "session.restore", from_running).code == "world.running"
+    assert !state.snapshot()?.paused
+}
+
+test "SES-DEBUG-011 delegated and restricted requests cannot recover world authority" {
+    let state = ichor.live.State.new()
+    let command = request(state.snapshot()?, "pause", "")
+    let snapshot = std.json.Value.parse(r#"{"target":"world","world_id":"w4"}"#)?
+    let a = ichor.rpc.Access { writer: "dev", debug: true, world_edit: true, delegated: true }
+    let b = ichor.rpc.Access { writer: "dev", debug: true, world_edit: true, restricted: true }
+    assert handle(mut state, developer(), "debug.pause", command).code == ""
+    let original = observed(state)
+    for access in [a, b] {
+        assert handle(mut state, access, "debug.pause", command).code == "capability.denied"
+        assert ichor.live.handle(mut state, access, "session.snapshot", snapshot).code == "capability.denied"
+        assert observed(state) == original
+    }
+}

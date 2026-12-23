@@ -1,0 +1,121 @@
+namespace ichordev.live
+
+// One count per tick models the frame boundary independently of the runtime
+// action list. Up to 16 steps and two ticks of lookahead fit this domain.
+priv fn compare_history(mut tape: std.Tape, count: u64, fault: bool) -> bool {
+    let state = ichor.live.State.new()
+    let paused = false
+    let steps: u64 = 0
+    let queued: u64 = 0
+    let delivered: u64 = 0
+    let frames: u64 = 0
+    let events: u64 = 0
+    let due: Vec<u64> = []
+    for _ in 0..19 { due.push(0) }
+    for n in 0..count {
+        let .Ok(before) = try state.snapshot() else { return false }
+        let start = tape.at
+        let choice = tape.pick(7)
+        let retry = tape.bool()
+        tape.mark(0, start)
+        let method = match choice {
+            0 => "debug.pause",
+            1 => "debug.resume",
+            2 | 3 => "debug.step",
+            _ => "debug.queue",
+        }
+        let code = ""
+        let extras = ""
+        if choice == 0 {
+            if paused { code = "world.paused" } else { paused = true }
+        } else if choice == 1 {
+            if !paused { code = "world.running" } else { paused = false }
+        } else if choice < 4 {
+            if !paused { code = "world.running" }
+            else {
+                steps += 1
+                if due[steps] > 0 {
+                    delivered += due[steps]
+                    frames += 1
+                }
+            }
+        } else {
+            let assigned = steps + choice - 4
+            extras = ",\"tick\":${90 + assigned},\"action\":\"a$n\""
+            if !paused { code = "world.running" }
+            else if assigned == steps { code = "input.late" }
+            else {
+                due[assigned] += 1
+                queued += 1
+            }
+        }
+        if code.is_empty() { events += 1 }
+        let command = request(before, "sample-$n", extras)
+        let result = handle(mut state, developer(), method, command)
+        if result.code != code { return false }
+        if retry && handle(mut state, developer(), method, command) != result { return false }
+        let .Ok(after) = try state.snapshot() else { return false }
+        // Negative control in the observation adapter only.
+        let tick = if fault && method == "debug.step" && code.is_empty() {
+            after.tick + 1
+        } else { after.tick }
+        if tick != steps + 90 {
+            tape.show("assertion", "debug.step.tick")
+            return false
+        }
+        if after.paused != paused || after.input_cursor != frames ||
+            after.action_count != delivered || after.pending.len() != queued - delivered ||
+            after.cursor.sequence != events || after.revision != 0 { return false }
+    }
+    true
+}
+
+test "SES-DEBUG-015 assigned frames and retried controls against a clock model" {
+    verify.property(name: "live.clock.v1", seed: 15015, trials: 64, shrink_replays: 128) { mut tape =>
+        compare_history(mut tape, 16, false)
+    }
+}
+
+priv fn clock_sample(budget: u64, replay: str, count: u64, fault: bool) -> verify.Proof<()> {
+    verify.check(name: "live.clock.v1", seed: 15015, trials: 64, replay: replay.clone(),
+        shrink_replays: budget) { mut tape =>
+        compare_history(mut tape, count, fault)
+    }
+}
+
+test "SES-DEBUG-015 qualify the live clock adapter against a planted Step offset" {
+    // Retain both action tapes. Each pair encodes a control and its retry bit.
+    let original_token = "bt1_13_live.clock.v1_15015_3_0_6_0_6_1_2_1_3_0_3_1_1_0_0_1_5_1_2_0"
+    let minimum_token = "bt1_13_live.clock.v1_15015_0_0_2_0"
+    let original = clock_sample(0, "", 16, true)
+    let reduced = clock_sample(128, "", 16, true)
+    let first: Vec<u64> = []
+    for proof in [move original, move reduced] {
+        let .Violated { id, detail, witness: .Tape { witness }, .. } = proof else {
+            assert false
+            return
+        }
+        assert id == verify.FailureId.in_suite("live.clock.v1", "property", .Custom("falsified"))
+        assert detail.contains("debug.step.tick")
+        let .Trial { campaign_seed, draws, token: .Some(token), .. } = witness.origin else {
+            assert false
+            return
+        }
+        assert campaign_seed == 15015 && draws.len() >= 4 && draws.len() % 2 == 0
+        let decoded = std.tape.decode_token(token)?
+        assert decoded.suite == "live.clock.v1" && decoded.seed == 15015 && decoded.draws == draws
+        if first.is_empty() {
+            assert token == original_token
+            first = draws.clone()
+        } else {
+            assert token == minimum_token && draws == [0, 0, 2, 0]
+            assert witness.shrink.draws_before == first.len()
+            assert witness.shrink.replays > 0 && witness.shrink.replays <= 128
+            assert !witness.shrink.stopped && draws.len() < first.len()
+        }
+        let broken = clock_sample(0, token, draws.len() / 2, true)
+        assert broken is .Violated { id: same, detail: why, .. } && same == id && why.contains("debug.step.tick")
+        let clean = clock_sample(0, token, draws.len() / 2, false)
+        assert clean is .Sampled { accepted: 1, rejected: 0, masked: 0 }
+    }
+}

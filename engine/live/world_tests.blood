@@ -1,0 +1,209 @@
+namespace ichor.live
+
+test "SES-SCOPE-008 scene snapshot at a live barrier" {
+    let state = State.new()
+    let s = state.snapshot()?
+    assert s.tick == 90 && !s.paused && s.revision == 0
+    assert s.objects.len() == 2 && s.objects[0].position[0] == 2.0
+    assert s.observation.phase == s.phase && s.content_generation == "cg-1"
+}
+
+priv fn view(state: State) -> str {
+    let .Ok(snapshot) = try state.snapshot() else { return "error" }
+    std.json.encode(snapshot)
+}
+
+priv fn edit(s: Snapshot, key: str, x: str) -> std.json.Value {
+    let body = std.json.encode(Preconditions {
+        target: "world", world_id: s.world_id.clone(), expected_revision: s.revision,
+        expected_observation: s.observation.clone(), content_generation: s.content_generation.clone(),
+        idempotency_key: key.clone(),
+    })
+    let params = body[0..body.len() - 1].clone()
+    let id = std.json.encode(s.objects[0].object_id)
+    params.push(",\"command\":{\"value\":[$x,0,0],\"op\":\"set\",\"path\":\"transform.position\",\"object_id\":$id}}")
+    std.json.Value.parse(params) ?? .Null
+}
+
+test "SES-SCOPE-008 live edits isolate saved scenes, handles, revision and products" {
+    let project = ichor.scene.State.new()
+    project.scenes[0].objects = [.{ object_id: "door", name: "Door", position: [2.0, 0.0, 0.0] }]
+    let saved = std.json.encode(project)
+    let state = State.from_scene("a", "one", project, "scene-main", "")?
+    let s = state.snapshot()?
+    let user = ichor.rpc.Access { writer: "author", world_edit: true }
+    let change = edit(s, "first", "8.5")
+    assert handle(mut state, user, "edit.apply", change).code == ""
+    assert state.snapshot()?.objects[0].position[0] == 8.5
+    assert std.json.encode(project) == saved
+    let fresh = State.from_scene("a", "two", project, "scene-main", "")?
+    assert fresh.snapshot()?.objects[0].position[0] == 2.0
+    assert fresh.snapshot()?.revision == 0 && fresh.snapshot()?.cursor.sequence == 0
+    assert handle(mut fresh, user, "edit.apply", change).code == "target.invalid"
+    assert fresh.snapshot()?.objects[0].position[0] == 2.0
+    project.scenes[0].objects[0].position[0] = 25.0
+    project.revision = 1
+    assert state.snapshot()?.objects[0].position[0] == 8.5 && state.snapshot()?.project_revision == 0
+}
+
+test "SES-TYPE-002 strict live edits require scope, pin, observation and typed finite values" {
+    let state = State.new()
+    let user = ichor.rpc.Access { writer: "author", world_edit: true }
+    let s = state.snapshot()?
+    let original = view(state)
+    let valid = edit(s, "key", "8")
+    let project_only = ichor.rpc.Access { writer: "author", edit: true }
+    assert handle(mut state, project_only, "edit.apply", valid).code == "capability.denied"
+    let invalid = [
+        valid.encode().replace("transform.position", "wrong"),
+        valid.encode().replace("expected_observation", "missing"),
+        valid.encode().replace("\"path\"", "\"unexpected\":true,\"path\""),
+        valid.encode().replace("\"command\"", "\"unexpected\":true,\"command\""),
+        edit(s, "typed", "\"8\"").encode(),
+    ]
+    for input in invalid {
+        let params = std.json.Value.parse(input)?
+        assert handle(mut state, user, "edit.apply", params).code == "validation.failed"
+    }
+    let pin = std.json.Value.parse(valid.encode().replace("cg-1", "cg-2"))?
+    assert handle(mut state, user, "edit.apply", pin).code == "conflict.content_generation"
+    let tampered = std.json.Value.parse(valid.encode().replace("sp-90", "sp-91"))?
+    assert handle(mut state, user, "edit.apply", tampered).code == "conflict.stale_observation"
+    assert view(state) == original
+    assert handle(mut state, user, "edit.apply", valid).code == ""
+    let changed = edit(s, "key", "9")
+    assert handle(mut state, user, "edit.apply", changed).code == "idempotency.reused"
+    let other = ichor.rpc.Access { writer: "peer", world_edit: true }
+    let conflict = handle(mut state, other, "edit.apply", changed)
+    assert conflict.code == "conflict.stale_revision"
+    assert conflict.data.get("current_revision")?.as_u64() == .Some(1)
+    assert conflict.data.get("changed_paths")?.len() == 1
+    let restricted = ichor.rpc.Access { writer: "author", world_edit: true, restricted: true }
+    assert handle(mut state, restricted, "edit.apply", valid).code == "capability.denied"
+    assert state.snapshot()?.objects[0].position[0] == 8.0
+}
+
+test "SES-READ-003 authorized live inspection and semantic queries" {
+    let state = State.new()
+    let reader = ichor.rpc.Access { writer: "reader" }
+    let target = std.json.Value.parse(r#"{"target":"world","world_id":"w4"}"#)?
+    let snap = handle(mut state, reader, "session.snapshot", target)
+    assert snap.code == ""
+    let s = std.json.decode<Snapshot>(snap.data.encode())?
+    let id = s.objects[0].object_id
+    let get = std.json.Value.parse("{\"target\":\"world\",\"world_id\":\"w4\",\"object_id\":\"$id\"}")?
+    let door = handle(mut state, reader, "state.get", get)
+    assert door.code == "" && door.data.get("position_revision")?.as_u64() == .Some(0)
+    let query = std.json.Value.parse(r#"{"target":"world","world_id":"w4","query":{"required":["Transform"]}}"#)?
+    let result = handle(mut state, reader, "world.query", query)
+    assert result.code == "" && result.data.get("entities")?.len() == 2
+    let descriptors = handle(mut state, reader, "world.describe", target)
+    assert descriptors.code == "" && descriptors.data.get("types")?.len() == 1
+    let bad = std.json.Value.parse(query.encode().replace("required", "arbitrary"))?
+    assert handle(mut state, reader, "world.query", bad).code == "validation.failed"
+    assert view(state) == std.json.encode(s)
+}
+
+test "SES-RETRY-006 expired world receipts and invalid cursors never execute" {
+    let state = State.new()
+    let writer = ichor.rpc.Access { writer: "author", world_edit: true }
+    let first = edit(state.snapshot()?, "first", "1")
+    assert handle(mut state, writer, "edit.apply", first).code == ""
+    for i in 1..=256 {
+        let command = edit(state.snapshot()?, "key-$i", "${i + 1}")
+        assert handle(mut state, writer, "edit.apply", command).code == ""
+    }
+    let after = view(state)
+    assert handle(mut state, writer, "edit.apply", first).code == "outcome.unknown"
+    let prefix = std.json.Value.parse(r#"{"target":"world","world_id":"w4","generation":"2:w4:sess-1","after_sequence":0}"#)?
+    assert handle(mut state, writer, "session.subscribe", prefix).code == "cursor.expired"
+    let latest = std.json.Value.parse(prefix.encode().replace("sequence\":0", "sequence\":256"))?
+    let reply = handle(mut state, writer, "session.subscribe", latest)
+    assert reply.data.get("events")?.len() == 1
+    assert view(state) == after
+}
+
+test "SES-CHECKPOINT-014 incompatible source pins and fabricated observations cannot restore" {
+    let state = State.new()
+    state.current.clock.pause()
+    assert state.current.sync().is_empty()
+    let user = ichor.rpc.Access { writer: "author", world_edit: true }
+    let pre = Preconditions {
+        target: "world", world_id: "w4", content_generation: "cg-1", expected_revision: 0,
+        expected_observation: state.current.observation(), idempotency_key: "restore",
+    }
+    let json = std.json.encode(pre)
+    let restore = std.json.Value.parse("${json[0..json.len() - 1]},\"name\":\"copy\"}")?
+    let snapshot = ichor.rpc.success(state.snapshot()?).data
+    assert handle(mut state, user, "session.restore", snapshot).code == "validation.failed"
+    assert handle(mut state, user, "session.restore", restore).code == "checkpoint.missing"
+    for pin in ["build", "schema", "content_generation", "fixed_hz"] {
+        let other = state.clone()
+        let wrong = state.current.clone()
+        if pin == "build" { wrong.scope.build = "another" }
+        if pin == "schema" { wrong.scope.schema = "other" }
+        if pin == "content_generation" { wrong.scope.content_generation = "cg-2" }
+        if pin == "fixed_hz" { wrong.clock.fixed_hz = 30 }
+        other.saved.push(Saved { name: "copy", timeline: wrong })
+        let params = std.json.Value.parse(restore.encode().replace("restore", pin))?
+        assert handle(mut other, user, "session.restore", params).code == "checkpoint.incompatible"
+        assert view(other) == view(state)
+    }
+}
+
+test "SES-DEBUG-015 failed publication after physics discards the entire staged tick" {
+    let state = State.new()
+    state.current.clock.pause()
+    assert state.current.sync().is_empty()
+    state.current.pending = [.{ tick: 91, action: "use" }, .{ tick: 92, action: "release" }]
+    let writer = ichor.rpc.Access { writer: "author", world_edit: true }
+    let params = edit(state.snapshot()?, "door", "8")
+    assert handle(mut state, writer, "edit.apply", params).code == ""
+    let confirmed = view(state)
+    let dev = ichor.rpc.Access { writer: "developer", debug: true }
+    let request = Preconditions {
+        target: "world", world_id: "w4", content_generation: "cg-1", expected_revision: 1,
+        expected_observation: state.current.observation(), idempotency_key: "attempt",
+    }
+    let hit = state.submit(dev, "debug.step", request, Change {}) { mut t =>
+        if (try t.clock.step()).is_err() { return "clock.failed" }
+        let code = t.finish_tick()
+        if !code.is_empty() { return code }
+        let .Some(sim) = t.simulation else { return "physics.missing" }
+        if sim.world.tick() != 91 || sim.bodies[0].pose.position.x != 8.0 ||
+            t.input_cursor != 1 || t.pending.len() != 1 || t.action_count != 1 {
+            return "witness.missing"
+        }
+        "publication.failed"
+    }
+    assert hit.code == "publication.failed"
+    assert hit.data.get("attempted_tick")?.as_u64() == .Some(91)
+    assert hit.data.get("confirmed")?.get("tick")?.as_u64() == .Some(90)
+    let retry = state.submit(dev, "debug.step", request, Change {}) { mut _t => "ran.twice" }
+    assert retry == hit && view(state) == confirmed
+    assert state.current.simulation is .Some(before) && before.world.tick() == 90
+    request.idempotency_key = "fresh"
+    let next = state.submit(dev, "debug.step", request, Change {}) { mut t =>
+        if (try t.clock.step()).is_err() { return "clock.failed" }
+        t.finish_tick()
+    }
+    assert next.code == ""
+    let after = state.snapshot()?
+    assert after.tick == 91 && after.paused && after.action_count == 1
+    assert after.physics_ticks == .Some(1) && after.gameplay_ticks == 1
+    assert after.pending.len() == 1 && after.pending[0].tick == 92
+    assert after.objects[0].physics is .Some(p) && p.tick == 91 && p.position.x == 8.0
+}
+
+test "SES-CHECKPOINT-014 stale native handles cannot address the restored simulation" {
+    let state = State.new()
+    let restored = state.current.clone()
+    rebind_simulation(mut restored, state.current)?
+    assert state.current.simulation.is_some() && restored.simulation.is_some()
+    if state.current.simulation is .Some(before) && restored.simulation is .Some(after) {
+        let expired = before.bodies[0].handle
+        assert (try after.world.pose(expired)).is_err()
+        assert after.bodies[0].handle.epoch > expired.epoch
+        assert after.world.pose(after.bodies[0].handle)? == before.bodies[0].pose
+    }
+}
