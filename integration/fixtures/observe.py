@@ -57,6 +57,8 @@ def request(path, name):
             return check.package_snapshot(out / "packages" / data)
         if operation == "compare":
             return check.package_comparison(*data)
+        if operation == "installation":
+            return check.installation_history(data["events"], data["a"], data["b"])
     if group == "implementation":
         sys.path.insert(0, str(ROOT / "PROGRESS/tools"))
         import implementation

@@ -183,10 +183,52 @@ def installed_ticks(log, a, b):
             raise AssertionError("installed fixed-tick result diverged")
 
 
+def installation_history(log, a, b):
+    """Tie the update, rollback and reinstall receipts to the same player directory."""
+    rows = [row for row in log if row["event"] == "installer"]
+    if not rows or a == b:
+        return False
+    last = rows[-1]
+    home = last["args"][1]
+    if (not home or last["args"] != ["uninstall", home, b] or "error" in last
+            or last["result"] != {"installed": False, "saves": "retained"}
+            or last["result"]["installed"] is not False):
+        return False
+    observed, steps = [], []
+    for row in rows[:-1]:
+        verb, target, *args = row["args"]
+        if target != home or verb not in ("install", "use", "rollback", "uninstall"):
+            continue
+        receipt = row["result"]
+        error = row.get("error")
+        if not isinstance(receipt, dict) or error != receipt.get("code"):
+            return False
+        requested = args[1] if verb == "install" else args[0]
+        observed.append((verb, len(row["args"]), requested, error, receipt.get("package_hash")))
+        steps.append(row)
+    if observed != [
+        ("install", 4, a, None, a),
+        ("install", 4, b, "export.hash", None),
+        ("install", 4, b, "save.migration", None),
+        ("install", 5, b, "save.reference", None),
+        ("install", 5, b, None, b),
+        ("use", 5, b, None, b),
+        ("use", 5, b, "install.stale", None),
+        ("rollback", 3, b, None, a),
+        ("install", 4, b, None, b),
+    ]:
+        return False
+    _, _, unmapped, invalid, mapped, spent, retry, _, reopened = steps
+    return (unmapped["args"] == reopened["args"] == mapped["args"][:-1]
+            and invalid["args"] == mapped["args"] and bool(mapped["args"][-1])
+            and spent["args"] == retry["args"]
+            and spent["args"][3] == mapped["result"]["save_hash"] != spent["result"]["save_hash"]
+            and reopened["result"] == spent["result"])
+
+
 def delivery(out, env, results, metrics):
     folder = out / "packages"
     log = [json.loads(line) for line in (folder / "delivery.jsonl").read_text().splitlines()]
-    errors = {item.get("error") for item in log if item["event"] == "installer"}
     for index, item in enumerate(log):
         event = item["event"]
         if event == "unwind":
@@ -235,11 +277,7 @@ def delivery(out, env, results, metrics):
         results["headless-installed-ticks"] = "fail"
         raise
     results["headless-installed-ticks"] = "pass"
-    installed = [r for r in log if r["event"] == "installer" and r["result"]]
-    if ({"export.hash", "save.migration", "save.reference", "install.stale"}.issubset(errors)
-            and any(row["args"][0] == "rollback" and row["result"]["package_hash"] == a for row in installed)
-            and installed[-1]["result"] == {"installed": False, "saves": "retained"}
-            and not (out / "delivery.error.json").exists()):
+    if installation_history(log, a, b) and not (out / "delivery.error.json").exists():
         results["update-rollback-uninstall"] = "pass"
     for key in ("a", "b"):
         binary = (folder / key / "game").read_bytes()
