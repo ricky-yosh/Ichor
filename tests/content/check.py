@@ -140,6 +140,12 @@ class Content(unittest.TestCase):
         current = self.cli("asset.rescan", retry)
         self.assertEqual(current["revision"], 5)
         self.assertEqual(bytes(self.resolve(current["content_generation"])["data"])[8:], b"sky\xff")
+        # Open descriptors still point to the original directory after a
+        # rename. The registered path must match it on both Linux and macOS.
+        root.rename(self.root / "moved")
+        root.mkdir()
+        self.cli("asset.rescan", dict(SCOPE, expected_revision=5), error="asset.reapprove")
+        self.assertEqual(self.cli("content.pin", SCOPE), current)
         self.stop()
 
     def test_custom_project_worker_and_receipt_scope(self):
