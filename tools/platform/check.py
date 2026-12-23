@@ -208,9 +208,12 @@ def delivery(out, env, results, metrics):
     if [r["package"] for r in ticks] != [a] * 3 + [b] * 3 + [a] * 3:
         raise ValueError("missing installed fixed-tick run")
     for index, tick in enumerate(ticks):
-        before = tick["before"]
-        delta = (2 if tick["package"] == b else 1) * before["action"]
-        if tick["after"] != {**before, "tick": index % 3 + 1, "x": before["x"] + delta}:
+        step = index % 3
+        stride = 2 if tick["package"] == b else 1
+        # Check the complete recorded path independently of the game and fixture.
+        before = {"tick": step, "x": (0, stride, 0)[step], "y": 0, "action": (1, -1, 3)[step]}
+        after = {**before, "tick": step + 1, "x": (stride, 0, 0)[step], "y": (0, 0, 1)[step]}
+        if tick["before"] != before or tick["after"] != after:
             results["headless-installed-ticks"] = "fail"
             raise AssertionError("installed fixed-tick result diverged")
     results["headless-installed-ticks"] = "pass"

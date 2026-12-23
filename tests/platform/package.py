@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "export"))
 import check as delivery
@@ -41,12 +42,9 @@ class Platform(delivery.LocalDelivery):
         unwound = not session.exists()
         self.assertTrue(unwound)
         project.rename(self.base / "invalid")
-        path = os.environ["PATH"]
-        try:
-            os.environ["PATH"] = str(self.base / "no-compiler")
+        # Finder launches also search $HOME/.blood/bin. Isolate both lookup paths.
+        with patch.dict(os.environ, PATH=str(self.base / "no-compiler"), HOME=str(self.base)):
             self.start("missing")
-        finally:
-            os.environ["PATH"] = path
         self.record("unwind", exit=bad.returncode, removed=unwound, reopened=session.is_dir())
         p = delivery.PROJECT
         source = self.rpc("project.create", {**p, "idempotency_key": "create"})
@@ -118,7 +116,10 @@ class Platform(delivery.LocalDelivery):
             child = subprocess.run([path / "game", json.dumps(frame)], cwd=path,
                                    stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=10)
             observed = json.loads(child.stdout)
-            self.assertEqual(observed, {**frame, "tick": frame["tick"] + 1, "x": frame["x"] + x * action})
+            # Template action 3 goes up. Only horizontal movement changes in release B.
+            dx, dy = (0, 1) if action == 3 else (x * action, 0)
+            self.assertEqual(observed, {**frame, "tick": frame["tick"] + 1,
+                                        "x": frame["x"] + dx, "y": frame["y"] + dy})
             self.record("tick", package=installed["package_hash"], before=frame, after=observed)
             frame = observed
         refused = subprocess.run([path / "game", '{"method":"debug.enable"}'], cwd=path,
