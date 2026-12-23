@@ -1,0 +1,195 @@
+namespace ichor.scene;
+
+priv fn select_record(state: State, access: ichor.rpc.Access, q: Write, redo: bool) -> Option<u64> {
+    let selected: Option<u64> = .None
+    let newest: u64 = 0
+    for i in 0..state.records.len() {
+        let record = state.records[i].clone()
+        if !record.event.original.is_empty() || record.event.scene_id != q.scene_id { continue }
+        if redo {
+            if record.active || record.undone_by != access.writer { continue }
+        } else {
+            if !record.active { continue }
+            if q.transaction_id is .Some(id) {
+                if record.event.transaction_id != id { continue }
+            } else if record.event.writer != access.writer { continue }
+        }
+        // A different writer's reversal must not reorder the author's edits.
+        let order = if redo { record.last_action } else { record.event.revision }
+        if order > newest {
+            newest = order
+            selected = .Some(i)
+        }
+    }
+    if redo && q.transaction_id is .Some(id) && selected is .Some(i) {
+        if state.records[i].event.transaction_id != id { return .None }
+    }
+    selected
+}
+
+priv fn find_object(objects: Vec<Object>, id: str) -> Option<Object> {
+    for object in objects {
+        if object.object_id == id { return .Some(object.clone()) }
+    }
+    .None
+}
+
+priv fn dependency(objects: Vec<Object>, owner: str, field: str, target: str) -> bool {
+    let .Some(object) = find_object(objects, owner) else { return false }
+    if field == "object" || field == "parent" {
+        if object.parent_id == target { return true }
+    }
+    if field == "object" || field == "Reference.target" {
+        if object.reference_id == target { return true }
+    }
+    false
+}
+
+priv fn references(record: Record, owner: str, field: str, target: str) -> bool {
+    dependency(record.before, owner, field, target) || dependency(record.event.objects, owner, field, target)
+}
+
+priv fn overlaps(original: Record, other: Record) -> bool {
+    if original.scene_created || other.scene_created { return true }
+    for path in original.event.changed_paths {
+        let a = path.split("/")
+        for changed in other.event.changed_paths {
+            let b = changed.split("/")
+            if a.len() != 3 || b.len() != 3 { return true }
+            if a[1] == b[1] {
+                if a[2] == b[2] || a[2] == "object" || b[2] == "object" { return true }
+                if a[2] == "name" && (b[2] == "parent" || b[2] == "Reference.target") { return true }
+            }
+            if a[2] == "name" || a[2] == "object" {
+                if references(other, b[1], b[2], a[1]) { return true }
+            }
+            if b[2] == "name" || b[2] == "object" {
+                if a[2] == "name" {
+                    if references(original, a[1], "object", b[1]) { return true }
+                } else if references(original, a[1], a[2], b[1]) { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn collision(state: State, original: Record, writer: str) -> bool {
+    if original.event.catalog != state.catalog || original.event.content_generation != state.content_generation {
+        return true
+    }
+    for record in state.records {
+        if record.event.revision <= original.last_action || record.event.scene_id != original.event.scene_id { continue }
+        if !overlaps(original, record) { continue }
+        // Allow walking one's own stack past a balanced edit and its inverse.
+        // A later write by another actor is still a conflict even after ABA.
+        if record.event.writer != writer { return true }
+        let id = if record.event.original.is_empty() { record.event.transaction_id.clone() }
+            else { record.event.original.clone() }
+        let balanced = false
+        for root in state.records {
+            if root.event.transaction_id != id || root.event.writer != writer { continue }
+            // Clearing redo affects eligibility only. The later edit and
+            // its inverse still cancel, even after a fresh branch.
+            balanced = if root.event.revision > original.event.revision { !root.active } else { root.active }
+            break
+        }
+        if !balanced { return true }
+    }
+    false
+}
+
+priv fn restore_fields(mut current: Object, expected: Object, target: Object, fields: Vec<str>, revision: u64) -> bool {
+    if current.generation != expected.generation { return false }
+    for field in fields {
+        match field {
+            "name" => {
+                if current.name != expected.name { return false }
+                current.name = target.name.clone()
+                current.name_revision = revision
+            },
+            "parent" => {
+                if current.parent_id != expected.parent_id { return false }
+                current.parent_id = target.parent_id.clone()
+                current.parent_revision = revision
+            },
+            "Transform.position" => {
+                if current.position != expected.position { return false }
+                current.position = target.position.clone()
+                current.position_revision = revision
+            },
+            "Reference.target" => {
+                if current.reference_id != expected.reference_id { return false }
+                current.reference_id = target.reference_id.clone()
+                current.reference_revision = revision
+            },
+            "asset" => {
+                if current.asset_id != expected.asset_id || current.asset_kind != expected.asset_kind { return false }
+                current.asset_id = target.asset_id.clone()
+                current.asset_kind = target.asset_kind.clone()
+                current.asset_revision = revision
+            },
+            _ => return false,
+        }
+    }
+    current.revision = revision
+    true
+}
+
+priv fn restore_object(mut scene: Scene, id: str, from: Vec<Object>, to: Vec<Object>,
+    fields: Vec<str>, revision: u64) -> bool {
+    let current = scene.object_index(id)
+    let source = find_object(from, id)
+    let target = find_object(to, id)
+    if source is .Some(expected) {
+        let .Some(i) = current else { return false }
+        if target is .Some(value) {
+            return restore_fields(mut scene.objects[i], expected, value, fields, revision)
+        }
+        if scene.objects[i].generation != expected.generation { return false }
+        let _ = scene.objects.remove(i) catch { NotFound {} => return false }
+        return true
+    }
+    if current.is_some() { return false }
+    let .Some(value) = target else { return false }
+    let restored = value.clone()
+    restored.revision = revision
+    restored.name_revision = revision
+    if !value.parent_id.is_empty() { restored.parent_revision = revision }
+    if !value.position.is_empty() { restored.position_revision = revision }
+    if !value.reference_id.is_empty() { restored.reference_revision = revision }
+    if !value.asset_id.is_empty() { restored.asset_revision = revision }
+    scene.objects.push(restored)
+    true
+}
+
+priv fn reverse_draft(state: State, original: Record, redo: bool) -> Option<Draft> {
+    let scene = if state.scene_index(original.event.scene_id) is .Some(i) {
+        if redo && original.scene_created { return .None }
+        state.scenes[i].clone()
+    } else {
+        if !redo || !original.scene_created { return .None }
+        Scene { scene_id: original.event.scene_id.clone() }
+    }
+    let draft = Draft { scene, revision: state.revision + 1,
+        changed_paths: original.event.changed_paths.clone(), scene_created: original.scene_created }
+    for path in original.event.changed_paths {
+        let parts = path.split("/")
+        if parts.len() != 3 { return .None }
+        if !draft.touched.contains(parts[1]) { draft.touched.push(parts[1].clone()) }
+    }
+    for id in draft.touched {
+        let fields: Vec<str> = []
+        for path in original.event.changed_paths {
+            let parts = path.split("/")
+            if parts[1] == id { fields.push(parts[2].clone()) }
+        }
+        let applied = if redo {
+            restore_object(mut draft.scene, id, original.before, original.event.objects, fields, draft.revision)
+        } else {
+            restore_object(mut draft.scene, id, original.event.objects, original.before, fields, draft.revision)
+        }
+        if !applied { return .None }
+    }
+    if !valid_graph(draft.scene) { return .None }
+    .Some(draft)
+}

@@ -1,0 +1,146 @@
+namespace ichor.scene;
+
+priv const FAMILY: str = r#"[
+ {"op":"component.set","object":{"temp_id":"child"},"type":"Transform","field":"position","value":[1,2,3]},
+ {"op":"entity.create","temp_id":"child","parent":{"temp_id":"parent"},"name":"Child"},
+ {"op":"entity.create","temp_id":"parent","parent":{"object_id":"root"},"name":"Parent"},
+ {"op":"component.set","object":{"temp_id":"child"},"type":"Transform","field":"position","value":[4,5,6]},
+ {"op":"component.add","object":{"temp_id":"child"},"type":"Transform","value":{"position":[0,0,0]}}
+]"#;
+
+test "scene resolves dependencies and preserves repeated writes without reserving IDs" {
+    let s = State.new()
+    let a = editor("a")
+    let plan = unchanged(mut s, a, "author.batch.plan", request(0, "", FAMILY, ""), "")
+    let commands = plan.get("commands")?
+    assert commands.at(0)?.get("temp_id")?.as_str() == .Some("parent")
+    assert commands.at(1)?.get("temp_id")?.as_str() == .Some("child")
+    assert commands.at(2)?.get("op")?.as_str() == .Some("component.add")
+    assert !commands.encode().contains("obj-")
+    let digest = plan.get("digest")?.as_str() ?? ""
+    let params = request(0, "family", commands.encode(), digest)
+    let prepared = prepare(s, a, "author.batch.apply", params)
+    assert prepared.next.is_some() && s == State.new()
+    let result = handle(mut s, a, "author.batch.apply", params)
+    assert result.code == ""
+    let ids = result.data.get("allocated")?
+    let parent = ids.get("parent")?.as_str() ?? ""
+    let child = ids.get("child")?.as_str() ?? ""
+    assert child != parent && !child.is_empty() && !parent.is_empty()
+    assert s.scenes[0].objects[2].object_id == child
+    assert s.scenes[0].objects[2].parent_id == parent
+    assert s.scenes[0].objects[2].position[0] == 4.0
+    assert s.revision == 1 && s.sequence == 1
+    assert handle(mut s, a, "author.batch.apply", params) == result
+    assert s.scenes[0].objects.len() == 3
+}
+
+test "scene convenience requests match canonical edits through duplicate move remove and delete" {
+    let left = State.new()
+    let right = State.new()
+    let a = editor("a")
+    let examples: Vec<str> = [
+        r#"{"op":"entity.create","parent":{"object_id":"root"},"temp_id":"x","name":"A"}"#,
+        r#"{"op":"component.add","object":{"name":"A"},"type":"Transform","value":{"position":[1,2,3]}}"#,
+        r#"{"op":"entity.duplicate","object":{"path":"Root/A"},"temp_id":"copy","parent":{"object_id":"root"},"name":"B"}"#,
+        r#"{"op":"entity.move","object":{"name":"B"},"parent":{"name":"A"}}"#,
+        r#"{"op":"entity.rename","object":{"path":"Root/A/B"},"name":"C"}"#,
+        r#"{"op":"component.remove","object":{"name":"C"},"type":"Transform"}"#,
+        r#"{"op":"entity.delete","object":{"name":"C"}}"#,
+    ]
+    for i in 0..examples.len() {
+        let example = examples[i].clone()
+        let op = std.json.Value.parse(example)?.get("op")?.as_str() ?? ""
+        let params = request(i, "key-${i}", "[${example}]", "")
+        let direct = handle(mut left, a, "author.${op}", params)
+        let edit = handle(mut right, a, "edit.apply", params)
+        assert direct.code == "" && direct == edit
+        assert left.scenes == right.scenes
+        if i == 2 {
+            assert left.scenes[0].objects[2].position[0] == 1.0
+            assert left.scenes[0].objects[2].object_id != left.scenes[0].objects[1].object_id
+        }
+    }
+    assert left.scenes[0].objects.len() == 2
+}
+
+test "scene rejects ambiguous selectors, cycles, missing references and guessed IDs" {
+    let s = State.new()
+    let a = editor("a")
+    assert handle(mut s, a, "edit.apply", request(0, "family", FAMILY, "")).code == ""
+    let bad: Vec<str> = [
+        r#"[{"op":"entity.move","object":{"name":"Parent"},"parent":{"name":"Child"}}]"#,
+        r#"[{"op":"entity.delete","object":{"name":"Parent"}}]"#,
+        r#"[{"op":"entity.delete","object":{"object_id":"root"}}]"#,
+        r#"[{"op":"entity.create","parent":{"temp_id":"b"},"temp_id":"a","name":"A"},{"op":"entity.create","parent":{"temp_id":"a"},"temp_id":"b","name":"B"}]"#,
+        r#"[{"op":"entity.create","parent":{"object_id":"root"},"temp_id":"p","name":"Parent"},{"op":"entity.rename","object":{"name":"Parent"},"name":"Other"}]"#,
+        r#"[{"op":"entity.create","parent":{"object_id":"root"},"temp_id":"p","name":"Test"},{"op":"entity.rename","object":{"object_id":"obj-2-0"},"name":"Other"}]"#,
+        r#"[{"op":"component.add","object":{"object_id":"root"},"type":"Reference","value":{"target":{"name":"Child"}}},{"op":"entity.delete","object":{"name":"Child"}}]"#,
+        r#"[{"op":"entity.rename","object":{"object_id":"root","name":"Child"},"name":"Other"}]"#,
+    ]
+    for commands in bad {
+        let _ = unchanged(mut s, a, "author.batch.plan", request(1, "", commands, ""), "validation.failed")
+        let _ = unchanged(mut s, a, "edit.apply", request(1, "bad", commands, ""), "validation.failed")
+    }
+}
+
+test "scene creation is scoped to its scene and current project revision" {
+    let s = State.new()
+    let a = editor("a")
+    let create = request(0, "new", r#"[{"op":"scene.create","name":"Lobby"}]"#, "")
+    let params = std.json.Value.parse(create.encode().replace("scene-main", "other"))?
+    assert handle(mut s, a, "author.scene.create", params).code == ""
+    let open = std.json.Value.parse(SCOPE.replace("scene-main", "other"))?
+    let snapshot = unchanged(mut s, a, "author.scene.open", open, "")
+    assert snapshot.get("objects")?.at(0)?.get("name")?.as_str() == .Some("Lobby")
+    assert s.scenes.len() == 2 && s.scenes[0].objects[0].name == "Root"
+    let _ = unchanged(mut s, a, "edit.apply", request(0, "stale", RENAME, ""), "conflict.stale_revision")
+}
+
+test "scene references require a published compatible product in the pinned generation" {
+    let s = State.new()
+    let a = editor("a")
+    let command = r#"[{"op":"asset.reference","object":{"object_id":"root"},"type":"texture","asset_id":"tile"}]"#
+    let params = request(0, "tile", command, "")
+    let _ = unchanged(mut s, a, "author.asset.reference", params, "validation.failed")
+    s.products.push(Product { asset_id: "tile", kind: "texture", content_generation: "old" })
+    let _ = unchanged(mut s, a, "author.asset.reference", params, "validation.failed")
+    s.products[0].content_generation = "cg-1"
+    let wrong = request(0, "tile", command.replace("texture", "material"), "")
+    let _ = unchanged(mut s, a, "author.asset.reference", wrong, "validation.failed")
+    let products = s.products.clone()
+    assert handle(mut s, a, "author.asset.reference", params).code == ""
+    assert s.products == products && s.scenes[0].objects[0].asset_id == "tile"
+}
+
+test "scene delegated plan and reply bind the task and reviewed version" {
+    let s = State.new()
+    let a = editor("a")
+    let prefix = r#"{"task_id":"task","binding_version":1,"target""#
+    let plan = std.json.Value.parse(request(0, "", PAIR, "").encode().replace(r#"{"target""#, prefix))?
+    let data = unchanged(mut s, a, "author.batch.plan", plan, "")
+    let digest = data.get("digest")?.as_str() ?? ""
+    let direct = request(0, "k", PAIR, digest)
+    let _ = unchanged(mut s, a, "author.batch.apply", direct, "conflict.plan_digest")
+    let apply = std.json.Value.parse(direct.encode().replace(r#"{"target""#, prefix))?
+    let reply = handle(mut s, a, "author.batch.apply", apply)
+    assert reply.code == ""
+    assert reply.data.get("task_id")?.as_str() == .Some("task")
+    assert reply.data.get("binding_version")?.as_u64() == .Some(1)
+    let _ = unchanged(mut s, a, "author.batch.apply", direct, "idempotency.reused")
+}
+
+test "scene preview acceptance uses a separate trial binding and attributed event" {
+    let s = State.new()
+    let a = editor("a")
+    let plan = unchanged(mut s, a, "author.batch.plan", request(0, "", PAIR, ""), "")
+    let digest = plan.get("digest")?.as_str() ?? ""
+    let params = request(0, "accept", PAIR, digest)
+    let prepared = prepare_preview(s, a, params, "trial-a")
+    assert prepared.reply.code == ""
+    let .Some(next) = prepared.next else { assert false; return }
+    assert next.records[0].event.operation == "preview.accept"
+    assert prepare_preview(next, a, params, "trial-a").reply == prepared.reply
+    assert prepare_preview(next, a, params, "trial-b").reply.code == "idempotency.reused"
+    assert prepare(next, a, "author.batch.apply", params).reply.code == "idempotency.reused"
+}
