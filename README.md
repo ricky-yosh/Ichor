@@ -7,8 +7,12 @@ It stores projects locally with Blood's bsqlite.
 
 ## Try the beta on Apple silicon
 
+[Download verified builds](tools/ci/README.md#download-a-verified-build) for the
+Mac editor, player and CLI or the Linux headless tools. Development Mac builds
+are ad-hoc signed. Check the receipt and installation notes before opening them.
+
 Install [Blood 0.0.19](docs/research/blood-setup.md) and Xcode Command
-Line Tools. Build both native macOS apps from this checkout.
+Line Tools to build game code. To build Ichor itself from this checkout, run
 
 ```sh
 blood pkg fetch

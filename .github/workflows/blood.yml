@@ -3,78 +3,294 @@ on:
   pull_request:
   push:
     branches: [dev, main]
+    tags: ['v[0-9]*']
   workflow_dispatch:
     inputs:
-      full:
-        description: Run the long compiler, native, integration and replay qualification
-        type: boolean
-        default: false
+      mode:
+        description: Validation, packaging or strict Linux desktop reproduction
+        type: choice
+        options: [focused, full, package, linux-desktop]
+        default: focused
+      platform:
+        description: Native targets (the desktop reproduction always runs on Linux)
+        type: choice
+        options: [both, linux, macos]
+        default: both
 
 permissions:
   contents: read
 
+concurrency:
+  group: ichor-blood-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || '' }}
+  SUITE: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag') && 'full' || inputs.mode || 'focused' }}
+
 jobs:
-  check:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.full && 120 || 20 }}
+  plan:
+    if: inputs.mode != 'linux-desktop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      hosts: ${{ steps.plan.outputs.hosts }}
+      package: ${{ steps.plan.outputs.package }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-
-      - name: Select the Linux native toolchain
-        if: runner.os == 'Linux'
+          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '2' }}
+      - name: Check version, release ancestry and target selection
+        id: plan
+        env:
+          PLATFORM: ${{ inputs.platform || 'both' }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang-18 lld-18
-          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
-
-      - name: Verify and install Blood in a private directory
+          python3 -B tools/ci/release.py
+          case "$PLATFORM" in
+            both) hosts='["ubuntu-24.04","macos-15"]' ;;
+            linux) hosts='["ubuntu-24.04"]' ;;
+            macos) hosts='["macos-15"]' ;;
+            *) exit 1 ;;
+          esac
+          echo "hosts=$hosts" >> "$GITHUB_OUTPUT"
+          case "$SUITE" in
+            focused) echo 'package=false' >> "$GITHUB_OUTPUT" ;;
+            full|package) echo 'package=true' >> "$GITHUB_OUTPUT" ;;
+            *) exit 1 ;;
+          esac
+      - name: Check whitespace and progress records
         run: |
-          sh tools/ci/install.sh "$RUNNER_TEMP/blood"
-          echo "$RUNNER_TEMP/blood/compiler/bin" >> "$GITHUB_PATH"
-          echo "BLOOD_PKG_OFFICIAL_REPO=$RUNNER_TEMP/blood/source" >> "$GITHUB_ENV"
-          echo "BLOOD_PKG_CACHE=$RUNNER_TEMP/blood/pkgs" >> "$GITHUB_ENV"
-
-      - name: Check progress and the committed lock
-        run: |
-          git ls-files --error-unmatch package.lock
-          git diff --exit-code HEAD -- package.lock
+          git diff --check HEAD^ HEAD
           python3 -B PROGRESS/tools/implementation.py
           python3 -B PROGRESS/tools/render.py --check
           python3 -B PROGRESS/tools/queue.py --check
+          python3 -B -m unittest discover -s PROGRESS/tools -p 'test_*.py'
 
-      - name: Run native harness checks, focused tests and local CLI smoke
-        if: github.event_name != 'workflow_dispatch' || !inputs.full
-        run: python3 tools/ci/check.py --out "$RUNNER_TEMP/ichor-evidence/workspace"
-
-      - name: Qualify the pinned compiler
-        if: github.event_name == 'workflow_dispatch' && inputs.full
+  policy:
+    if: inputs.mode != 'linux-desktop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Validate workflows with actionlint
         run: |
-          python3 tools/qualification/run.py --out "$RUNNER_TEMP/ichor-evidence/probes" \
+          curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 90 --retry 3 \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            -o "$RUNNER_TEMP/actionlint.tar.gz"
+          (cd "$RUNNER_TEMP" && echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz' | sha256sum --check --strict)
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint"
+      - name: Exercise CI and packaging harnesses
+        run: |
+          if ! /usr/bin/python3 -c 'import yaml'; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends python3-yaml
+          fi
+          /usr/bin/python3 -B -m unittest discover -s tools/ci -p 'test_*.py'
+      - name: Scan pinned Actions and Blood against GitHub advisories and OSV
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: /usr/bin/python3 -B tools/ci/advisories.py
+
+  check:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.plan.outputs.hosts) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ needs.plan.outputs.package == 'true' && 120 || 20 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/blood
+      - name: Check the committed lock and native tools
+        run: |
+          git ls-files --error-unmatch package.lock
+          git diff --exit-code HEAD -- package.lock
+          uname -smr
+          clang --version
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            ld.lld --version
+          else
+            xcodebuild -version
+            xcrun ld -v
+            /usr/bin/lldb --version
+          fi
+      - name: Enable Linux debugger coverage
+        if: runner.os == 'Linux' && env.SUITE == 'full'
+        run: |
+          if ! test -x /usr/bin/lldb; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends lldb python3-lldb-18
+          fi
+          /usr/bin/lldb --version
+      - name: Qualify the pinned compiler
+        if: env.SUITE == 'full'
+        run: |
+          python3 -B -u tools/qualification/run.py --out "$RUNNER_TEMP/ichor-evidence/probes" \
             --blood-src "$BLOOD_PKG_OFFICIAL_REPO"
+      - name: Run native checks and build once
+        env:
+          ICHOR_REQUIRE_SOURCE_DEBUG: "1"
+        run: |
+          flags=()
+          if [[ "$SUITE" != focused ]]; then flags+=("--$SUITE"); fi
+          python3 -B tools/ci/check.py "${flags[@]}" --out "$RUNNER_TEMP/ichor-evidence/workspace"
+          git diff --exit-code HEAD -- package.lock
+      - name: Scan linked Ubuntu libraries
+        if: runner.os == 'Linux' && needs.plan.outputs.package == 'true'
+        run: python3 -B tools/ci/advisories.py --native build
+      - name: Assemble and check desktop bundles before signing
+        if: runner.os == 'macOS' && needs.plan.outputs.package == 'true'
+        run: |
+          sh tools/desktop/macos.sh
+          python3 -B tests/speech/package.py
+      - name: Package CLI or ad-hoc development applications
+        if: needs.plan.outputs.package == 'true' && (runner.os != 'macOS' || env.RELEASE_TAG == '')
+        run: |
+          python3 -B tools/ci/distribute.py build "$RUNNER_TEMP/candidate" \
+            --scan "$RUNNER_TEMP/ichor-evidence/workspace/release.json"
+      - name: Package macOS release with configured credentials
+        if: runner.os == 'macOS' && github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_NOTARY_KEY_BASE64: ${{ secrets.MACOS_NOTARY_KEY_BASE64 }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+        run: |
+          python3 -B tools/ci/distribute.py build "$RUNNER_TEMP/candidate" \
+            --scan "$RUNNER_TEMP/ichor-evidence/workspace/release.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.plan.outputs.package == 'true'
+        with:
+          name: candidate-${{ matrix.os }}
+          path: ${{ runner.temp }}/candidate/
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
 
-      - name: Run full native tests, integration and replay
-        if: github.event_name == 'workflow_dispatch' && inputs.full
-        run: python3 tools/ci/check.py --full --out "$RUNNER_TEMP/ichor-evidence/workspace"
-
-      - name: Verify the lock stayed unchanged
-        run: git diff --exit-code HEAD -- package.lock
-
-      # Preserve executable modes and hidden replay traces in a single artifact.
+      # Preserve hidden traces and executable modes, separately from the product.
       - name: Bundle available evidence
         if: always()
         run: |
           mkdir -p "$RUNNER_TEMP/ichor-evidence"
           tar -cf "$RUNNER_TEMP/evidence.tar" -C "$RUNNER_TEMP/ichor-evidence" .
-
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: blood-${{ matrix.os }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/evidence.tar
+          retention-days: 14
           if-no-files-found: error
+
+  verify:
+    needs: [plan, policy, check]
+    if: needs.plan.outputs.package == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.plan.outputs.hosts) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      # Only the verifier, installer and pin metadata. No Ichor application source tree.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/blood/
+            /tools/ci/
+            /tools/qualification/manifest.json
+            /tools/speech/Info.plist
+            /engine/support/records.blood
+            /LICENSE
+            /workspace.blood
+            /package.lock
+      - uses: ./.github/actions/blood
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: candidate-${{ matrix.os }}
+          path: ${{ runner.temp }}/download
+          digest-mismatch: error
+      - name: Validate checksums and run the extracted product outside the checkout
+        id: receipt
+        working-directory: ${{ runner.temp }}
+        run: |
+          python3 -B "$GITHUB_WORKSPACE/tools/ci/distribute.py" verify "$RUNNER_TEMP/download"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: product
+        with:
+          name: ${{ steps.receipt.outputs.name }}
+          path: ${{ runner.temp }}/download/
+          compression-level: 0
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: error
+
+      - name: Link the verified download and publish its SHA-256 values
+        env:
+          PRODUCT: ${{ steps.receipt.outputs.name }}
+          DOWNLOAD: ${{ steps.product.outputs.artifact-url }}
+          SIGNING: ${{ steps.receipt.outputs.signing }}
+          WINDOWS: ${{ steps.receipt.outputs.windows }}
+        run: |
+          {
+            echo "### [$PRODUCT]($DOWNLOAD)"
+            echo
+            echo "$SUITE checks · $SIGNING · windows $WINDOWS · manual QA outstanding"
+            echo
+            echo '~~~text'
+            cat "$RUNNER_TEMP/download/"*.sha256
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: [plan, verify]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: verified-Ichor-*
+          path: ${{ runner.temp }}/verified
+          digest-mismatch: error
+      - name: Check both verified receipts against this tag and every final byte
+        id: promotion
+        run: python3 -B tools/ci/release.py --collect "$RUNNER_TEMP/verified" "$RUNNER_TEMP/assets"
+      - name: Publish the checked assets and generated notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+          MAC_SIGNING: ${{ steps.promotion.outputs.mac_signing }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/assets/"* --verify-tag \
+            --generate-notes --prerelease="$PRERELEASE" --title "Ichor $GITHUB_REF_NAME" \
+            --notes "macOS arm64 editor, player and CLI ($MAC_SIGNING). Linux x86-64 CLI and terminal runtime only (unsigned). See the manifests for verification scope and the attached SHA-256 files before installing."
+
+  linux-desktop:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'linux-desktop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/blood
+      - name: Reproduce native editor and player builds with Rune and wgpu
+        run: sh tools/ci/linux-desktop.sh

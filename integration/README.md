@@ -23,10 +23,9 @@ outside shipped binaries.
 
 ## Selection
 
-The [migration inventory](python-coverage.tsv) maps the 44 Python sources
-in `fea80a5` to 189 named cases. Each of the 172 methods keeps its original
-name after a suite prefix. Six scripts contribute 17 cases, including 11
-editor scenarios and two installed games. Prefix the last column with
+The [migration inventory](python-coverage.tsv) maps 38 Python sources
+to 150 active cases. The historical comparison includes 39 additional
+cases for the retired Projections tools. Prefix the last column with
 `ichorchecks.` for an exact selector. Legacy paths identify the baseline.
 Native-only controls need no legacy row.
 
@@ -41,13 +40,12 @@ platform gate.
 | smoke | Raw debug rejection, delegation and launcher reopen |
 | full | Smoke plus portable process cases, including crash recovery, delivery and recordings |
 | tools, progress | Tool APIs and generated documentation in disposable copies |
-| bench, timed | [Agent workflow](../tools/agent-bench/README.md) and [compiler delay](build_wait_tests.blood), on demand |
-| projections, renderer, browser | [Offline report checks](../PROGRESS/projections-native-checks.md) |
+| bench, timed | [Agent workflow](../tools/agent-bench/README.md) in full CI and [compiler delay](build_wait_tests.blood), on demand |
 | graphics | [CPU editor settings](graphics_tests.blood) across restart |
 | rune, lldb, bundle, platform | [Host-specific pairs](../PROGRESS/native-parity.md) |
 
 The process drivers use Blood and ordinary system tools. Tests of existing
 Python tooling invoke the real command or use [narrow API adapters](fixtures/observe.py).
-The optional browser driver uses Python Playwright. Blood owns the inputs,
+Blood owns the inputs,
 actions and assertions. Record the selected revision, tool versions and any
 unavailable gate with the [verification evidence](../PROGRESS/evidence.md).

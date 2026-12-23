@@ -38,7 +38,8 @@ class SourceDebug(unittest.TestCase):
                                  "--json", method, json.dumps(params)], timeout=30, cwd=local.root,
                                 stdin=subprocess.DEVNULL, capture_output=True)
         secret = grant.read_bytes()[-32:]
-        for private in (secret, secret.hex().encode(), bytes(local.root), b"lldb.debugger"):
+        for private in (secret, secret.hex().encode(), bytes(local.root), b"lldb.debugger",
+                        b"lldb.SBDebugger", b"ICHOR_DEBUG_RESULT"):
             self.assertFalse(private in result.stdout + result.stderr, "private debug data exposed")
         doc = json.loads(result.stdout)
         if "error" in doc:
@@ -90,6 +91,12 @@ class SourceDebug(unittest.TestCase):
             self.assertIn(stops[1]["locals_status"], ["available", "unavailable", "optimized_out"])
             self.assertEqual([event["action"] for event in report["trace"][-4:]],
                              ["launch", "inspect", "step", "continue"])
+            # Relaunch on the same binding. Each LLDB session must consume all
+            # its own stop events, including the source step before exit.
+            again = self.debug("debug.source.run", launch)
+            self.assertEqual(again["debug_status"], "exited")
+            self.assertEqual([(s["action"], s["reason"], s["stack"]) for s in again["stops"]],
+                             [(s["action"], s["reason"], s["stack"]) for s in stops])
         self.assertEqual(self.local.cli("session.snapshot", game.SCENE), original)
         self.assertIsNone(self.debug("debug.source.clear", game.PROJECT)["breakpoint"])
         self.assertEqual(self.debug("debug.source.run", launch, errors=["debug.breakpoint_missing"]),

@@ -29,7 +29,7 @@ and code to playing, packaging, installing and resuming a save. Check shared des
 | [editor/](editor/README.md) | Rune authoring client and personal workspace. |
 | [player/](player/README.md) | Installed games and separate saves without the project service. |
 | [verification/](verification/README.md) | Two-client scene model, process adapter and replay. |
-| `tests/` · `tools/` | Python integration and smoke drivers · builds, CI, packaging and qualification. |
+| [integration/](integration/README.md) · `tests/` · `tools/` | Native process checks and host smoke drivers · builds, CI, packaging and qualification. |
 | [docs/](docs/architecture/README.md) · [PROGRESS/](PROGRESS/README.md) | Decisions, contracts and walkthroughs · implementation tracking and evidence. |
 
 ## Boundaries to preserve
@@ -93,7 +93,7 @@ End the session with `build/ichor close "$game"`.
 - **Unit tests.** Put regressions in sibling `*_tests.blood`. For scene edits run `blood test engine/scene/transaction_tests.blood --engine native`.
   Finish with `blood check engine/scene` and `blood lint engine/scene`. Adjust paths and rebuild affected binaries.
 - **Integration.** Test real CLI/JSON-RPC processes and external systems at each affected boundary. With a dev build and
-  local sockets run `python3 tests/ipc/check.py -v` or `python3 tests/launcher/check.py`. For delivery run `python3 tests/export/check.py`.
+  local sockets run `blood test integration/ipc_tests.blood --engine native --timeout 600`. See [process checks](integration/README.md#selection) for delivery and other suites.
 - **Smoke.** Run periodically and for affected journeys. With a desktop build and Metal on macOS run
   `python3 editor/smoke.py build/ichord build/ichor --project` and `python3 tests/player/smoke.py`. Check [pixels and masks](docs/examples/visual.md)
   for rendering changes. Track physical displays, device behavior, power loss and extensive benchmarks as outstanding [manual QA](tools/platform/README.md#manual-beta-checks).
@@ -130,10 +130,10 @@ For `blocked`, name the prerequisite, owner and next step. Keep `fail` visible. 
 
 ## Delivery and review
 
-[Blood CI](.github/workflows/blood.yml) checks PRs and pushes to `dev` and `main` on Ubuntu and macOS.
-It checks harnesses, lock, generators, types, lint, focused native tests and CLI smoke.
-[Manual full runs](tools/ci/README.md) add probes, integration, release scans and replay. Keep `evidence.tar` for diagnosis only.
-Formal evidence automation is proposed. CI publishes no releases. Projections is discontinued despite legacy workflows. Do not introduce or restore it.
+[Blood CI](.github/workflows/blood.yml) runs focused checks on PRs and `dev` pushes. Pushes to `main` and version tags
+add compiler probes, full native tests, integrations, replay and [download verification](tools/ci/README.md).
+Use verified artifacts for development. Keep `evidence.tar` for diagnosis. Only matching release tags can publish.
+Report missing display, Metal and manual checks. Do not restore Projections.
 
 Complete routine work independently without extra review rounds. Fix root causes. Flag consequential decisions and blockers while continuing safe work.
 If parallel work helps, prefer Luna for exploration and Astra for implementation.

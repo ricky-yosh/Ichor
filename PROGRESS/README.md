@@ -88,6 +88,7 @@ copies without engine files. The three validators need only Python.
 python3 PROGRESS/tools/implementation.py
 python3 PROGRESS/tools/render.py --check
 python3 PROGRESS/tools/queue.py --check
+python3 -m unittest discover -s PROGRESS/tools -p 'test_*.py'
 ```
 
 With the [Blood workspace](../integration/README.md) ready, run the
@@ -100,30 +101,17 @@ BLOOD_NO_VERDICT_CACHE=1 blood test integration/ --tag progress --engine native 
 The renderer also compares the dependency rows in `gates.json`
 with the [subsystem map](../docs/architecture/dependencies.md). Update
 the map first and refresh those rows from it before rendering. These
-checks supply no runtime evidence. See [report scope by revision](coverage.md#report-scope-by-revision)
-before comparing the separate Projections checks across branches.
+checks supply no runtime evidence. [Blood CI](../tools/ci/README.md)
+runs them without publishing contract text or posting PR comments.
 
-## Inspect canonical contract changes in pull requests
+## Inspect canonical contract changes
 
-The read-only [comparison](../.github/workflows/contract-projection.yml)
-compares the PR merge base to its head with the base revision's definition
-and pinned Projections v0.5.0. Its Actions summary gives counts and up to
-20 IDs per change type. No report is uploaded by this job.
-
-The [shared parser](tools/contract_definitions.py) reads Markdown under
+The [parser](tools/contract_definitions.py) reads Markdown under
 `docs/architecture/` recursively. It recognizes ID-leading table rows and
 bullets (including indented continuations), plus the service table's
 second-column IDs. The six listed indexes and `B-*` probes are excluded.
-It compares the owner path and definition text for each ID. A moved owner
-can count as a modification. The parser includes links in a definition
-but does not follow them. It ignores surrounding prose, registry routing
-and engine results.
 
-For an eligible same-repository PR to `main`, one bot comment shows the
-current comparison status, counts when available, **Files changed** and
-the Actions run. **Open interactive report** appears only after approval
-and confirmation of the exact head under [PR Artifacts](projections-native.md).
-Merging this workflow authorizes no report.
-
-[Disclosure policy](projections-native.md#what-leaves-the-runner) ·
-[Offline checks and rollout](projections-native-checks.md)
+Review changes to the owner files alongside the generated matrix and queue.
+The definition digest covers the owner path and definition text for each ID,
+including links as written. It excludes the linked pages, surrounding prose,
+registry routing and engine results. The renderer checks routing separately.

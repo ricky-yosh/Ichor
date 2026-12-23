@@ -25,7 +25,8 @@ Run focused regressions for core behavior, data integrity, permissions and
 player privacy. Exercise integrated user journeys periodically. Use independent
 Luna review for consequential architecture and high-risk changes. Keep
 exploratory QA and formal qualification separate from feature status.
-The [CI workflow](../tools/ci/README.md) keeps the longer checks opt-in.
+[CI](../tools/ci/README.md#when-checks-run) keeps PRs focused and runs the longer
+automated suite on `main`, version tags and manual full runs.
 
 ## Integration and verification
 
@@ -452,9 +453,44 @@ The integrated `sh verification/qualify.sh` invocation exited 2 after both
 replays. Its final shell command was read during an edit to the running
 script. Keep this invocation incomplete. The updated copy step in `2d2a057`
 passed `sh -n` and reproduced the lock from an isolated copy including
-the nested platform package. The long suite remains available on demand.
+the nested platform package. See [continuous builds](#continuous-builds)
+for the subsequent replay run.
 The pilot excludes uncontrolled scheduling, restricted projections and
 power-loss recovery.
+
+## Continuous builds
+
+- On [the delivery branch](https://github.com/ricky-yosh/Ichor/pull/19),
+  [focused CI at 5bdda35](https://github.com/ricky-yosh/Ichor/actions/runs/51289605473)
+  passed on both hosts with 22 fresh native tests apiece, IPC, launcher,
+  lock, generator and progress checks.
+- A local macOS arm64 `--full` run at `0490ab9` passed B-01 through B-08,
+  611 fresh native tests, integrations, eight editor and two player offscreen
+  cases. Seven scene pilot tests and both replay witnesses passed with the
+  scanned server and a separate mutant. Ad-hoc ZIPs passed extraction,
+  signature and launch-argument checks. No active console was available
+  for a visible window check.
+- [Full CI at 5bdda35](https://github.com/ricky-yosh/Ichor/actions/runs/51289596261)
+  passed 533 Linux and 611 Mac native tests, replay and separate verification of
+  all four downloaded archives. The Mac verifier observed editor and installed
+  player windows. The first Mac attempt failed with `debug.unavailable`.
+  A retry passed on the same commit, but the [Linux integration at aa7e610](https://github.com/ricky-yosh/Ichor/actions/runs/51304131925/job/158486532972)
+  later returned the same error on an isolated launch.
+- A local Mac reproduction returned the expected breakpoint, pause, step
+  and exit in 39 of 42 launches. A diagnostic build then recorded two LLDB
+  crashes and four missing steps in 72 attempts. Crash reports implicated
+  the CLI event handler processing stop notifications. The [development
+  debugger](../tests/source_debug/README.md) now uses a private debugger
+  and one listener. All 128 subsequent local launches through the development
+  service reported the four stops in order. CI retains parallel native tests
+  and requires the real debugger integration to repeat the launch successfully.
+- The [Mac observation fixture](../tools/platform/README.md) now checks the
+  current reference physics adapter, the three retained release stages and the
+  full movement path. Its local collector and 14 offline checks passed.
+  The checker returned 2 for incomplete target qualification as expected.
+- The [Linux desktop probe](../tools/ci/README.md#linux-desktop-blocker)
+  failed for both Rune applications. Linux artifacts cover the headless
+  tools and terminal runtime only.
 
 ## Branches before the merge
 
@@ -477,7 +513,7 @@ the temporary worker checkouts. The table records their dependencies.
 macOS arm64 is a development host. No shipping profile, performance
 budget or release approval has been granted. LLDB launch and stepping
 are distinct from process attachment, which macOS denied.
-The [merge run](https://github.com/ricky-yosh/Ichor/actions/runs/51255809750)
-left macOS hosted checks incomplete. Physical displays and projectors, device audio, power loss,
+Hosted checks and temporary download receipts do not establish shipping
+profile support. Physical displays and projectors, device audio, power loss,
 hardware-specific behavior and extensive benchmarks remain manual QA.
 Keep visual design decisions with the project owner.

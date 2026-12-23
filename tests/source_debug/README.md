@@ -29,7 +29,11 @@ A mismatched API returns `debug.input_version`. Never give the debugger
 another player's private state.
 
 The local host needs `/usr/bin/lldb` with its Python API and permission to launch
-its own child. A sandboxed macOS probe on this host returned `debug.launch_failed`.
+its own child. Each request uses a private LLDB debugger and its listener, so
+the LLDB command-line event thread cannot consume the same process stops.
+Keep startup files, symbol-file scripts and inherited child environment disabled.
+
+A sandboxed macOS probe on this host returned `debug.launch_failed`.
 The authorized native check bound, stopped, inspected the stack, stepped and
 continued successfully. Missing tools return `debug.unavailable`. A launch
 rejected by the platform can return `debug.launch_denied`. No host security
@@ -48,6 +52,7 @@ debugger. The second requires a live session. Keep the Python comparison
 until the strict cases both pass on the same revision and host.
 `ICHOR_REQUIRE_SOURCE_DEBUG=1` makes an unavailable or denied host fail
 the Python comparison too.
+Full CI requires both launches on the same binding to reproduce the complete stop sequence and source stack.
 
 ```sh
 export ICHOR_BIN_DIR="$PWD/build" BLOOD_NO_VERDICT_CACHE=1

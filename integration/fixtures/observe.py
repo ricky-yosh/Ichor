@@ -69,11 +69,6 @@ def request(path, name):
     if group == "agent":
         from agent_api import call
         return call(operation, data, path.parent)
-    if group == "projection":
-        sys.path.insert(0, str(ROOT / ".github/projections/canonical-contracts"))
-        sys.path.insert(0, str(ROOT / "PROGRESS/tools"))
-        from projection_api import call
-        return call(operation, data, path.parent)
     raise KeyError(name)
 
 

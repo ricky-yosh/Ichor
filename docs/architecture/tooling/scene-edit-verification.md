@@ -3,8 +3,8 @@
 **M3 · Development pilot implemented.** The [Blood harness](../../../verification/)
 exercises two real command clients and a local service. See the
 [integration results and limits](../../../PROGRESS/work.md#scene-edit-pilot)
-and [tool experiments](../../research/blood-verification.md). The pilot runs
-on demand. Hosted CI and formal fixture approval remain open.
+and [tool experiments](../../research/blood-verification.md). The [full CI suite](../../../tools/ci/README.md#when-checks-run)
+runs the pilot and both replays. Formal fixture approval remains open.
 
 ## One model and two kinds of evidence
 
