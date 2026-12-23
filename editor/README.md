@@ -267,8 +267,10 @@ The personal layout directory defaults to `~/.ichor/profiles`.
 profile. Layouts and scene pins use the writer, device profile and opaque
 `workspace_scope` returned by discovery for this profile and project
 [lineage](../engine/delivery/README.md#project-lineage). Without that scope
-the editor skips local persistence. Older name-only layouts and pins stay
-on disk and are never picked up by a namesake. Layouts exclude
+the editor skips local persistence. After upgrading from name-only storage,
+even the original project opens with a fresh layout and no scene pins.
+The old files stay on disk. Their names cannot distinguish two projects
+with the same name. Recreate the layout and pins once per profile. Layouts exclude
 grants, drafts, command results, selection, history and comparison frames.
 A failed read tries the previous saved layout. A failed write leaves a
 visible warning. A lost edit reply offers a receipt check without an

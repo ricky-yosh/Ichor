@@ -241,6 +241,13 @@ Use `build/ichor-install status "$installed"` to inspect the active release.
 
 ## Reopen a project
 
+**Before upgrading**, close the service and back up the whole project.
+Opening an older database assigns a [project lineage](../engine/delivery/README.md#project-lineage)
+and upgrades it to format 2. An older service cannot open that format.
+Recreate any [name-only layouts and scene pins](../editor/README.md)
+and [default workspace preset](architecture/presentation/presets/inspection.md).
+The old personal files are left in place.
+
 ```sh
 build/ichor open "$game" --headless
 build/ichor status "$game"
