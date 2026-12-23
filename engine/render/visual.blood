@@ -1,0 +1,264 @@
+namespace ichor.render
+
+/// RGB compares exact 0xRRGGBB membership. Object compares the visible picking
+/// mask. Both ignore pixels outside the declared region.
+@derive(Copy, Eq, std.Json)
+pub enum Subject { Rgb(u32), Object(u64) }
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Region {
+    pub label: str
+    pub bounds: Bounds
+    pub subject: Subject
+}
+
+/// A channel is outside tolerance when it exceeds both limits. Relative error
+/// is measured against the reference channel in millionths. Count pixels once.
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Policy {
+    pub absolute: u8 = 0
+    pub relative_ppm: u64 = 0
+    pub allowed_pixels: u64 = 0
+    pub regions: Vec<Region> = []
+}
+
+@derive(Eq, std.Json)
+pub struct Witness {
+    pub frame: u64
+    pub tick: u64
+    pub changed: u64
+    pub bounds: Bounds
+    pub ppm_base64: str
+    pub hash: str
+}
+
+/// Recover the first difference as a P6 image for inspection or export.
+pub fn Witness.ppm(witness: Witness) -> Vec<u8> fails { Error } {
+    let invalid = Error { code: "hash-mismatch", resource: "diff" }
+    let bytes = std.enc.base64_decode_vec(witness.ppm_base64, .Standard) ?? fail invalid
+    if digest(bytes) != witness.hash { fail invalid }
+    bytes
+}
+
+@derive(Eq, std.Json)
+pub struct Check {
+    pub label: str
+    pub failed_frames: u64 = 0
+    pub changed_pixels: u64 = 0
+    pub first: Option<Witness> = Option.None
+}
+
+@derive(Eq, std.Json)
+pub struct Observation {
+    pub frame: u64
+    pub tick: u64
+    pub expected: str
+    pub actual: str
+    pub state_hash: str
+    pub recording_hash: str
+    pub max_error: u8
+}
+
+@derive(Eq, std.Json)
+pub struct VisualReport {
+    pub baseline_hash: str
+    pub policy: Policy
+    pub frames: Vec<Observation> = []
+    pub exact: Check = Check { label: "exact" }
+    pub threshold: Check = Check { label: "threshold" }
+    pub semantic: Vec<Check> = []
+}
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Baseline {
+    pub revision: u64
+    pub policy: Policy
+    pub frames: Vec<Evidence>
+    pub previous: Option<VisualReport> = Option.None
+    pub reason: str = ""
+    pub hash: str = ""
+}
+
+priv fn validate_sequence(frames: [Evidence], policy: Policy) fails { Error } {
+    if frames.is_empty() { fail Error { code: "missing-frames" } }
+    let first = frames[0].pin
+    let w = first.settings.width
+    let h = first.settings.height
+    validate_pin(first)?
+    if policy.allowed_pixels > w * h || policy.relative_ppm > 1000000 {
+        fail Error { code: "invalid-tolerance" }
+    }
+    let labels: Set<str> = []
+    for probe in policy.regions {
+        let b = probe.bounds
+        if probe.label.trim().is_empty() || !labels.insert(probe.label.clone()) ||
+            b.width == 0 || b.height == 0 || b.x >= w || b.y >= h || b.width > w - b.x || b.height > h - b.y {
+            fail Error { code: "invalid-region", resource: probe.label.clone() }
+        }
+        if probe.subject is .Object(id) && (id == 0 || first.format != "RGBA8") {
+            fail Error { code: "missing-object-buffer", resource: probe.label.clone() }
+        }
+        if probe.subject is .Rgb(color) && color > 0xffffff {
+            fail Error { code: "invalid-rgb", resource: probe.label.clone() }
+        }
+    }
+    for i in 0..frames.len() {
+        let p = frames[i].pin
+        validate_pin(p)?
+        if p.context != first.context || p.settings.view_id != first.settings.view_id ||
+            p.settings.width != w || p.settings.height != h || p.format != first.format {
+            fail Error { code: "incompatible-sequence", resource: "${p.settings.frame}" }
+        }
+        if i > 0 {
+            let before = frames[i - 1].pin
+            if p.settings.frame == 0 || before.settings.frame != p.settings.frame - 1 ||
+                p.origin.tick < before.origin.tick {
+                fail Error { code: "misaligned-frame", resource: "${p.settings.frame}" }
+            }
+        }
+        if p.active is .Temporal && p.reset is .None {
+            if i == 0 || !(frames[i - 1].pin.active is .Temporal) ||
+                frames[i - 1].pin.device_generation != p.device_generation {
+                fail Error { code: "missing-history", resource: "${p.settings.frame}" }
+            }
+        }
+    }
+}
+
+pub fn baseline(frames: [Evidence], policy: Policy) -> Baseline fails { Error } {
+    validate_sequence(frames, policy)?
+    let items: Vec<Evidence> = []
+    for frame in frames {
+        let _ = image_bytes(frame)?
+        items.push(frame.clone())
+    }
+    let reference = Baseline { revision: 1, policy: policy.clone(), frames: items }
+    reference.hash = digest(std.json.encode(reference))
+    reference
+}
+
+/// Red marks each differing pixel, including changes only to ID or alpha.
+priv fn record(mut check: Check, pin: FramePin, changed: [u64], allowed: u64) {
+    check.changed_pixels += changed.len()
+    if changed.len() <= allowed { return }
+    check.failed_frames += 1
+    if check.first.is_some() { return }
+    let width = pin.settings.width
+    let height = pin.settings.height
+    let x = width
+    let y = height
+    let right: u64 = 0
+    let bottom: u64 = 0
+    let ppm = std.bytes.Bytes.with_capacity(width * height * 3 + 64)
+    ppm.push_str("P6\n$width $height\n255\n")
+    let next: u64 = 0
+    for i in 0..width * height {
+        if next < changed.len() && changed[next] == i {
+            let col = i % width
+            let row = i / width
+            x = std.num.min(x, col)
+            y = std.num.min(y, row)
+            right = std.num.max(right, col + 1)
+            bottom = std.num.max(bottom, row + 1)
+            ppm.push_byte(255)
+            next += 1
+        } else { ppm.push_byte(0) }
+        ppm.push_u16_be(0)
+    }
+    let bounds = Bounds { x, y, width: right - x, height: bottom - y }
+    check.first = .Some(Witness { frame: pin.settings.frame, tick: pin.origin.tick,
+        changed: changed.len(), bounds, hash: digest(ppm), ppm_base64: std.enc.base64_str(ppm, .Standard) })
+}
+
+priv fn matches(subject: Subject, ids: [u64], pixels: [u8], i: u64, stride: u64) -> bool {
+    match subject {
+        .Object(id) => ids[i] == id,
+        .Rgb(color) => {
+            let j = i * stride
+            let rgb = (pixels[j].to_u32() << 16) | (pixels[j + 1].to_u32() << 8) | pixels[j + 2].to_u32()
+            rgb == color
+        },
+    }
+}
+
+priv fn score(mut report: VisualReport, a: Evidence, b: Evidence) fails { Error } {
+    let pin = a.pin
+    if pin != b.pin { fail Error { code: "incompatible-pin", resource: "${pin.settings.frame}" } }
+    let left = image_bytes(a)?
+    let right = image_bytes(b)?
+    let stride: u64 = if pin.format == "RGBA8" { 4 } else { 3 }
+    let exact: Vec<u64> = []
+    let threshold: Vec<u64> = []
+    let max_error: u8 = 0
+    for i in 0..pin.settings.width * pin.settings.height {
+        let differs = false
+        let exceeds = false
+        for k in 0..stride {
+            let l = left[i * stride + k]
+            let r = right[i * stride + k]
+            let delta = if l >= r { l - r } else { r - l }
+            if delta != 0 { differs = true }
+            if delta > report.policy.absolute && delta.to_u64() * 1000000 > l.to_u64() * report.policy.relative_ppm {
+                exceeds = true
+            }
+            max_error = std.num.max(max_error, delta)
+        }
+        if differs { exact.push(i) }
+        if exceeds { threshold.push(i) }
+    }
+    record(mut report.exact, pin, exact, 0)
+    let allowed = report.policy.allowed_pixels
+    record(mut report.threshold, pin, threshold, allowed)
+    for k in 0..report.policy.regions.len() {
+        let probe = report.policy.regions[k]
+        let area = probe.bounds
+        let changed: Vec<u64> = []
+        for y in area.y..area.y + area.height {
+            for x in area.x..area.x + area.width {
+                let i = y * pin.settings.width + x
+                if matches(probe.subject, a.ids, left, i, stride) != matches(probe.subject, b.ids, right, i, stride) {
+                    changed.push(i)
+                }
+            }
+        }
+        record(mut report.semantic[k], pin, changed, 0)
+    }
+    report.frames.push(Observation { frame: pin.settings.frame, tick: pin.origin.tick, max_error,
+        expected: a.image_hash.clone(), actual: b.image_hash.clone(), state_hash: b.state_hash.clone(),
+        recording_hash: b.recording_hash.clone() })
+}
+
+pub fn verify_frames(reference: Baseline, actual: [Evidence]) -> VisualReport fails { Error } {
+    if reference.frames.len() != actual.len() { fail Error { code: "frame-count-mismatch" } }
+    let stored = reference.clone()
+    stored.hash = ""
+    if digest(std.json.encode(stored)) != reference.hash {
+        fail Error { code: "hash-mismatch", resource: "baseline" }
+    }
+    validate_sequence(actual, reference.policy)?
+    let report = VisualReport { baseline_hash: reference.hash.clone(), policy: reference.policy.clone() }
+    for probe in report.policy.regions { report.semantic.push(Check { label: probe.label.clone() }) }
+    for i in 0..actual.len() { score(mut report, reference.frames[i], actual[i])? }
+    report
+}
+
+/// Return a new manifest. Preserve the previous digest and its reviewable diff.
+pub fn replace_baseline(reference: Baseline, frames: [Evidence], revision: u64, reason: str) -> Baseline fails { Error } {
+    if revision <= reference.revision || reason.trim().is_empty() {
+        fail Error { code: "baseline-update-required" }
+    }
+    let previous = verify_frames(reference, frames)?
+    let changed = previous.exact.first.is_some()
+    for probe in previous.semantic { if probe.first.is_some() { changed = true } }
+    if !changed { fail Error { code: "unchanged-baseline" } }
+    let next = baseline(frames, reference.policy)?
+    next.revision = revision
+    next.reason = reason.trim()
+    next.previous = .Some(previous)
+    next.hash = ""
+    next.hash = digest(std.json.encode(next))
+    next
+}

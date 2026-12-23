@@ -1,0 +1,71 @@
+namespace ichor.render
+
+@derive(std.Json)
+priv struct GameResult {
+    status: str
+    recording: ichor.playback.Recording
+    checkpoint: ichor.playback.Checkpoint
+    ppm_base64: Option<str>
+}
+
+/// Accept a saved CLI envelope or the result of game.run, game.resume or game.replay.
+pub fn game_result(value: std.json.Value) -> Evidence fails { Error } {
+    let payload = if value.get_view("result") is .Some(result) { result.encode() } else { value.encode() }
+    let invalid = Error { code: "invalid-capture", resource: "game" }
+    let reply = std.json.decode<GameResult>(payload) ?? fail invalid
+    if reply.status != "succeeded" { fail invalid }
+    let .Some(encoded) = reply.ppm_base64 else { fail Error { code: "missing-capture", resource: "game" } }
+    let bytes = std.enc.base64_decode_vec(encoded, .Standard) ?? fail invalid
+    game_image(reply.recording, reply.checkpoint.snapshot, bytes)?
+}
+
+pub fn game_frame(outcome: ichor.playback.Outcome) -> Evidence fails { Error } {
+    game_image(outcome.recording, outcome.checkpoint.snapshot, outcome.ppm)?
+}
+
+/// The reference games capture one native, history-free frame at the final tick.
+priv fn game_image(rec: ichor.playback.Recording, snapshot: ichor.playback.Snapshot, ppm: [u8])
+    -> Evidence fails { Error } {
+    let manifest = rec.manifest
+    let .Some(image) = rec.capture else { fail Error { code: "missing-capture", resource: "game" } }
+    let expected_camera = if manifest.genre == "shooter" { "shoulder-v1" } else { "room-v1" }
+    if (manifest.genre != "shooter" && manifest.genre != "roguelike") || !rec.capture_required ||
+        image.eye.len() != 3 || image.camera != expected_camera ||
+        image.content_generation != manifest.content_generation || image.tick != snapshot.tick ||
+        snapshot.manifest != manifest || image.history != "disabled" ||
+        image.format != "P6-sRGB8" || image.comparison != "exact-bytes" ||
+        image.width != 128 || image.height != 80 || rec.count != rec.ticks.len() ||
+        image.hash != digest(ppm) {
+        fail Error { code: "invalid-capture", resource: "game" }
+    }
+    let settings = Settings { width: image.width, height: image.height, frame: image.tick }
+    let report = inspect(settings, Capabilities {}, pipeline(false))?
+    if image.adapter != report.adapter || image.shader != digest(std.json.encode(shader_artifacts(report.plan))) {
+        fail Error { code: "invalid-capture", resource: "shader" }
+    }
+    let context = Context {
+        project_id: manifest.project_id.clone(), content_generation: manifest.content_generation.clone(),
+        source_revision: manifest.source_revision.clone(), build_revision: manifest.build_revision.clone(),
+        target: manifest.target.clone(), camera: image.camera.clone(), seed: .Some(manifest.seed),
+        backend_revision: manifest.backend_revision.clone(),
+    }
+    let interval = Interval { start: image.tick, end: image.tick, factor: 0.0 }
+    if rec.count > 0 {
+        let last = rec.ticks[rec.count - 1]
+        if last.tick != image.tick || last.state != snapshot.state {
+            fail Error { code: "invalid-capture", resource: "tick" }
+        }
+        interval = Interval { start: last.sample.from_tick, end: last.sample.to_tick, factor: last.sample.alpha }
+    }
+    let origin = Origin { revision: manifest.revision, world_revision: image.tick, tick: image.tick,
+        interval, held: rec.count == 0, reset: .None, products: [] }
+    let info = FrameInfo { report, generation: 1, eye: Point { x: image.eye[0], y: image.eye[1], z: image.eye[2] },
+        jitter: Point {}, reset: .None, color: "sRGB primaries and transfer, RGB8 (no alpha)" }
+    let pin = frame_pin(context, origin, info, image.format)
+    validate_pin(pin)?
+    let frame = Evidence { pin, image_hash: image.hash.clone(), image_base64: std.enc.base64_str(ppm, .Standard),
+        ids: [], state_hash: digest(std.json.encode(snapshot.state)),
+        recording_hash: digest(std.json.encode(rec)) }
+    let _ = image_bytes(frame)?
+    frame
+}

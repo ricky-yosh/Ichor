@@ -1,0 +1,135 @@
+namespace ichor.render
+
+/// Immutable target and camera identity supplied by the invoking project.
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Context {
+    pub project_id: str
+    pub content_generation: str
+    pub source_revision: str
+    pub build_revision: str
+    pub target: str
+    pub camera: str
+    pub backend_revision: str = ""
+    pub seed: Option<u64> = Option.None
+    pub requested_preset: str = ""
+    pub active_preset: str = ""
+    pub plan_revision: u64 = 1
+    pub recipe_revision: u64 = 0
+}
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct FramePin {
+    pub context: Context
+    pub origin: Origin
+    pub settings: Settings
+    pub active: AA
+    pub fallback: str
+    pub eye: Point
+    pub jitter: Point
+    pub reset: Reset
+    pub device_generation: u64
+    pub adapter: str
+    pub pipeline: str
+    pub internal_width: u64
+    pub internal_height: u64
+    pub shaders: Vec<str>
+    pub color: str
+    pub format: str
+    pub coordinates: str
+    pub units: str
+    pub depth: str
+    pub motion: str
+    pub phase: str
+}
+
+/// Keep content bytes with their pinned inputs. P6 has three channels and no
+/// object buffer. Never manufacture object IDs or alpha evidence for that path.
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Evidence {
+    pub pin: FramePin
+    pub image_hash: str
+    pub image_base64: str
+    pub ids: Vec<u64>
+    pub state_hash: str = ""
+    pub recording_hash: str = ""
+}
+
+priv fn digest(bytes: [u8]) -> str {
+    "sha256:${std.enc.hex_32(std.crypto.sha256(bytes))}"
+}
+
+priv fn shader_artifacts(plan: Plan) -> Vec<str> {
+    let shaders: Vec<str> = []
+    for pass in plan.passes { shaders.push(pass.shader.artifact.clone()) }
+    shaders
+}
+
+priv fn frame_pin(context: Context, origin: Origin, info: FrameInfo, format: str) -> FramePin {
+    let report = info.report
+    FramePin {
+        context: context.clone(), origin: origin.clone(), settings: report.requested.clone(),
+        active: report.active, fallback: report.fallback.clone(), eye: info.eye, jitter: info.jitter,
+        reset: info.reset, device_generation: info.generation, adapter: report.adapter.clone(),
+        pipeline: report.pipeline.clone(), internal_width: report.internal_width,
+        internal_height: report.internal_height, shaders: shader_artifacts(report.plan),
+        color: info.color.clone(), coordinates: info.coordinates.clone(), motion: info.motion.clone(),
+        units: info.units.clone(), depth: info.depth.clone(),
+        format: format.clone(), phase: "after_presentation",
+    }
+}
+
+priv fn validate_pin(pin: FramePin) fails { Error } {
+    let c = pin.context
+    let settings = pin.settings
+    if c.project_id.trim().is_empty() || c.target.trim().is_empty() || c.camera.trim().is_empty() ||
+        c.content_generation.trim().is_empty() || c.source_revision.trim().is_empty() ||
+        c.build_revision.trim().is_empty() || c.plan_revision == 0 || pin.device_generation == 0 ||
+        !finite(pin.eye) || !extent(settings.width, settings.height) || !(settings.mode is .Offscreen) ||
+        pin.adapter != "ichor-cpu-v1" || pin.pipeline != "software-forward" || pin.shaders.is_empty() {
+        fail Error { code: "invalid-capture", resource: "pin" }
+    }
+    if c.requested_preset == "final" || c.active_preset == "final" || !settings.final_recipe.is_empty() {
+        if c.requested_preset != "final" || c.active_preset != "final" || c.recipe_revision != 1 ||
+            settings.final_recipe != ichor.presets.recipe_digest() || !pin.fallback.is_empty() ||
+            settings.width != 320 || settings.height != 180 || settings.gain != 256 ||
+            !(settings.aa is .Supersample) || !(pin.active is .Supersample) ||
+            pin.shaders != shader_artifacts(compile(pipeline(false), .Supersample)?) {
+            fail Error { code: "inactive-final", resource: "recipe" }
+        }
+    } else if c.recipe_revision != 0 {
+        fail Error { code: "invalid-capture", resource: "recipe" }
+    }
+}
+
+pub fn evidence(frame: Capture, context: Context) -> Evidence fails { Error } {
+    let pin = frame_pin(context, frame.origin, frame.info, "RGBA8")
+    validate_pin(pin)?
+    if pin.settings.width != frame.width || pin.settings.height != frame.height ||
+        frame.rgba.len() != frame.width * frame.height * 4 || frame.ids.len() != frame.width * frame.height {
+        fail Error { code: "invalid-capture", resource: "pixels" }
+    }
+    Evidence { pin, image_hash: digest(frame.rgba), image_base64: std.enc.base64_str(frame.rgba, .Standard),
+        ids: frame.ids.clone() }
+}
+
+priv fn image_bytes(frame: Evidence) -> Vec<u8> fails { Error } {
+    let settings = frame.pin.settings
+    let count = settings.width * settings.height
+    let invalid = Error { code: "invalid-capture", resource: "pixels" }
+    if frame.image_base64.len() > 6 * count + 64 { fail invalid }
+    let data = std.enc.base64_decode_vec(frame.image_base64, .Standard) ?? fail invalid
+    if frame.image_hash != digest(data) { fail Error { code: "hash-mismatch", resource: "pixels" } }
+    if frame.pin.format == "RGBA8" {
+        if data.len() != count * 4 || frame.ids.len() != count { fail invalid }
+        return data
+    }
+    let header = "P6\n${settings.width} ${settings.height}\n255\n"
+    if frame.pin.format != "P6-sRGB8" || data.len() != header.len() + count * 3 ||
+        !data[0..header.len()].eq(std.bytes.of_str(header)) || !frame.ids.is_empty() {
+        fail invalid
+    }
+    data.slice(header.len(), data.len())
+}

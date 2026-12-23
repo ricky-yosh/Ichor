@@ -1,0 +1,83 @@
+namespace ichor.render
+
+priv fn launch_game(genre: str) -> ichor.playback.Outcome fails { ichor.playback.Error } {
+    let start = ichor.playback.Run { project_id: "p-demo", expected_revision: 0,
+        content_generation: "cg-1", genre: genre.clone(), seed: 101, ticks: 1, capture: true }
+    if genre == "shooter" {
+        start.ticks = 35
+        start.inputs = [
+            .{ tick: 1, action: "up", pressed: true },
+            .{ tick: 11, action: "up", pressed: false },
+            .{ tick: 11, action: "right", pressed: true },
+        ]
+    }
+    ichor.playback.run(start)?
+}
+
+priv fn next_game(before: ichor.playback.Outcome, inputs: Vec<ichor.playback.Input>) -> ichor.playback.Outcome
+    fails { ichor.playback.Error } {
+    ichor.playback.resume(.{ project_id: "p-demo", expected_revision: 0,
+        content_generation: "cg-1", ticks: 1, capture: true, inputs: inputs.clone(),
+        checkpoint: before.checkpoint.clone() })?
+}
+
+priv fn replay_game(before: ichor.playback.Outcome) -> Evidence fails { Error } {
+    let request = ichor.playback.Replay { project_id: "p-demo", expected_revision: 0,
+        content_generation: "cg-1", recording: before.recording.clone() }
+    let params = std.json.Value.parse(std.json.encode(request)) ?? fail Error { code: "invalid-json" }
+    let replayed = ichor.playback.handle(.{ writer: "player" }, "game.replay", params)
+    assert replayed.code.is_empty()
+    game_result(replayed.data)?
+}
+
+priv fn game_series(genre: str, action: str) -> (Baseline, Vec<Evidence>, Vec<Evidence>)
+    fails { Error, ichor.playback.Error } {
+    let a = launch_game(genre)?
+    let tick = a.checkpoint.snapshot.tick + 1
+    let b = next_game(a, [])?
+    let changed = next_game(a, [.{ tick, action: action.clone(), pressed: true }])?
+    let restart: Vec<ichor.playback.Input> = [.{ tick: tick + 1, action: "restart", pressed: true }]
+    let c = next_game(b, restart)?
+    let reset = next_game(changed, restart)?
+    let control: Vec<Evidence> = [game_frame(a)?, game_frame(b)?, game_frame(c)?]
+    let clean: Vec<Evidence> = [replay_game(a)?, replay_game(b)?, replay_game(c)?]
+    let negative: Vec<Evidence> = [replay_game(a)?, replay_game(changed)?, replay_game(reset)?]
+    let regions: Vec<Region> = []
+    if genre == "roguelike" {
+        regions.push(Region { label: "coat", bounds: Bounds { x: 15, y: 35, width: 16, height: 16 },
+            subject: .Rgb(0x57cbcb) })
+    }
+    (baseline(control, Policy { regions })?, clean, negative)
+}
+
+test "VER-VIS-002 gameplay replay retains the first visual mismatch despite a shared restart" {
+    let (reference, clean, negative) = game_series("roguelike", "right")?
+    let exact = verify_frames(reference, clean)?
+    let visual = verify_frames(reference, negative)?
+    assert exact.exact.failed_frames == 0 && exact.threshold.failed_frames == 0
+    assert exact.semantic[0].failed_frames == 0
+    assert visual.exact.failed_frames == 1 && visual.semantic[0].failed_frames == 1
+    let .Some(witness) = visual.exact.first else { assert false; return }
+    assert witness.frame == 2 && witness.tick == 2 && witness.changed > 0
+    assert visual.frames[2].expected == visual.frames[2].actual
+    assert visual.frames[1].state_hash != exact.frames[1].state_hash
+    assert visual.frames[1].recording_hash != exact.frames[1].recording_hash
+    assert (try baseline(clean, policy())).err() is .Some(e) && e.code == "missing-object-buffer"
+}
+
+test "RENDER-CAPTURE-001 3D gameplay replay catches an actual shot and refuses an unpinned camera" {
+    let (reference, clean, negative) = game_series("shooter", "attack")?
+    assert verify_frames(reference, clean)?.exact.failed_frames == 0
+    let changed = verify_frames(reference, negative)?
+    let .Some(first) = changed.exact.first else { assert false; return }
+    assert first.tick == 36 && changed.exact.failed_frames == 1
+    assert changed.frames[2].expected == changed.frames[2].actual
+    let outcome = launch_game("shooter")?
+    let moved = next_game(outcome, [.{ tick: 36, action: "right", pressed: false }])?
+    let other = clean.clone()
+    other[1] = replay_game(moved)?
+    assert other[1].pin.eye != clean[1].pin.eye
+    assert (try verify_frames(reference, other)).err() == .Some(Error { code: "incompatible-pin", resource: "36" })
+    outcome.ppm[0] = 0
+    assert (try game_frame(outcome)).is_err()
+}
