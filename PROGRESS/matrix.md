@@ -80,7 +80,7 @@ Recorded mappings point to a specific implementation and test. Pending mappings 
 | CAP-SES-TYPE-002 | [SES-TYPE-002](../docs/architecture/tooling/session-design.md) | M3 | [recorded](implementation.md#cap-session) |
 | CAP-SES-UNDO-009 | [SES-UNDO-009](../docs/architecture/tooling/session-design.md) | M3 | [recorded](implementation.md#cap-session) |
 | CAP-SES-UNDO-REF-018 | [SES-UNDO-REF-018](../docs/architecture/tooling/session-design.md) | M3 | [recorded](implementation.md#cap-session) |
-| CAP-SES-VERIFY-016 | [SES-VERIFY-016](../docs/architecture/tooling/session-design.md) | M3 | [pending](implementation.md#cap-session) |
+| CAP-SES-VERIFY-016 | [SES-VERIFY-016](../docs/architecture/tooling/session-design.md) | M3 | [recorded](implementation.md#cap-session) |
 | GAP-SESSION-PREVIEW | [Typed CBOR for dense transient transform previews only (unqualified)](../docs/research/engine-protocol/transforms/README.md) | M6 | scope review / missing contract |
 
 ## CAP-CONTENT — Asset identity, import, generation, schema and product migration
@@ -233,29 +233,29 @@ Recorded mappings point to a specific implementation and test. Pending mappings 
 | CAP-VER-ART-001 | [VER-ART-001](../docs/architecture/tooling/verification-design.md) | M5 | [recorded](implementation.md#cap-verify) |
 | CAP-VER-ART-002 | [VER-ART-002](../docs/architecture/tooling/verification-design.md) | M5 | [recorded](implementation.md#cap-verify) |
 | CAP-VER-OBS-001 | [VER-OBS-001](../docs/architecture/tooling/verification-design.md) | M5 | [recorded](implementation.md#cap-verify) |
-| CAP-VER-OBS-002 | [VER-OBS-002](../docs/architecture/tooling/verification-design.md) | M5 | [pending](implementation.md#cap-verify) |
+| CAP-VER-OBS-002 | [VER-OBS-002](../docs/architecture/tooling/verification-design.md) | M5 | [recorded](implementation.md#cap-verify) |
 | CAP-VER-REPLAY-001 | [VER-REPLAY-001](../docs/architecture/tooling/verification-design.md) | M5 | [recorded](implementation.md#cap-verify) |
 | CAP-VER-REPLAY-002 | [VER-REPLAY-002](../docs/architecture/tooling/verification-design.md) | M5 | [recorded](implementation.md#cap-verify) |
 | CAP-VER-REPLAY-003 | [VER-REPLAY-003](../docs/architecture/tooling/verification-design.md) | M5 | [recorded](implementation.md#cap-verify) |
 | CAP-VER-REPLAY-004 | [VER-REPLAY-004](../docs/architecture/tooling/verification-design.md) | M5 | [recorded](implementation.md#cap-verify) |
 | CAP-VER-REPLAY-005 | [VER-REPLAY-005](../docs/architecture/tooling/verification-design.md) | M5 | [recorded](implementation.md#cap-verify) |
 | CAP-VER-RUN-001 | [VER-RUN-001](../docs/architecture/tooling/verification-design.md) | M5 | [recorded](implementation.md#cap-verify) |
-| CAP-VER-RUN-002 | [VER-RUN-002](../docs/architecture/tooling/verification-design.md) | M5 | [pending](implementation.md#cap-verify) |
+| CAP-VER-RUN-002 | [VER-RUN-002](../docs/architecture/tooling/verification-design.md) | M5 | [recorded](implementation.md#cap-verify) |
 | CAP-VER-RUN-003 | [VER-RUN-003](../docs/architecture/tooling/verification-design.md) | M5 | [recorded](implementation.md#cap-verify) |
 | CAP-VER-VIS-001 | [VER-VIS-001](../docs/architecture/tooling/verification-design.md) | M6 | [recorded](implementation.md#cap-verify) |
-| CAP-VER-VIS-002 | [VER-VIS-002](../docs/architecture/tooling/verification-design.md) | M6 | [pending](implementation.md#cap-verify) |
-| CAP-VER-VIS-003 | [VER-VIS-003](../docs/architecture/tooling/verification-design.md) | M6 | [pending](implementation.md#cap-verify) |
+| CAP-VER-VIS-002 | [VER-VIS-002](../docs/architecture/tooling/verification-design.md) | M6 | [recorded](implementation.md#cap-verify) |
+| CAP-VER-VIS-003 | [VER-VIS-003](../docs/architecture/tooling/verification-design.md) | M6 | [recorded](implementation.md#cap-verify) |
 
 ## CAP-PERF — Performance measurement and regression contracts
 
 | Leaf | Owner / design source | Milestone | Mapping or gap |
 | --- | --- | --- | --- |
-| CAP-PERF-01 | [PERF-01](../docs/architecture/performance-design.md) | M7 | [pending](implementation.md#cap-perf) |
-| CAP-PERF-02 | [PERF-02](../docs/architecture/performance-design.md) | M7 | [pending](implementation.md#cap-perf) |
-| CAP-PERF-03 | [PERF-03](../docs/architecture/performance-design.md) | M7 | [pending](implementation.md#cap-perf) |
+| CAP-PERF-01 | [PERF-01](../docs/architecture/performance-design.md) | M7 | [recorded](implementation.md#cap-perf) |
+| CAP-PERF-02 | [PERF-02](../docs/architecture/performance-design.md) | M7 | [recorded](implementation.md#cap-perf) |
+| CAP-PERF-03 | [PERF-03](../docs/architecture/performance-design.md) | M7 | [recorded](implementation.md#cap-perf) |
 | CAP-PERF-04 | [PERF-04](../docs/architecture/performance-design.md) | M7 | [pending](implementation.md#cap-perf) |
-| CAP-PERF-05 | [PERF-05](../docs/architecture/performance-design.md) | M7 | [pending](implementation.md#cap-perf) |
-| CAP-PERF-06 | [PERF-06](../docs/architecture/performance-design.md) | M7 | [pending](implementation.md#cap-perf) |
+| CAP-PERF-05 | [PERF-05](../docs/architecture/performance-design.md) | M7 | [recorded](implementation.md#cap-perf) |
+| CAP-PERF-06 | [PERF-06](../docs/architecture/performance-design.md) | M7 | [recorded](implementation.md#cap-perf) |
 | GAP-PERF-BUDGET | [Approved profile CPU/GPU/memory/latency/content budgets, baselines and variance](../docs/architecture/performance-design.md) | M7 | profile evidence missing |
 | GAP-PERF-WORKLOAD | [2D and 3D workloads, shader warm-up, streaming and combined frame pressure](../docs/architecture/performance-design.md) | M7 | scope review / missing contract |
 
@@ -263,7 +263,7 @@ Recorded mappings point to a specific implementation and test. Pending mappings 
 
 | Leaf | Owner / design source | Milestone | Mapping or gap |
 | --- | --- | --- | --- |
-| CAP-QUAL-01 | [QUAL-01](../docs/architecture/delivery/qualification-design.md) | M7 | [pending](implementation.md#cap-qual) |
+| CAP-QUAL-01 | [QUAL-01](../docs/architecture/delivery/qualification-design.md) | M7 | [recorded](implementation.md#cap-qual) |
 | CAP-QUAL-02 | [QUAL-02](../docs/architecture/delivery/qualification-design.md) | M7 | [pending](implementation.md#cap-qual) |
 | CAP-QUAL-03 | [QUAL-03](../docs/architecture/delivery/qualification-design.md) | M7 | [pending](implementation.md#cap-qual) |
 | CAP-QUAL-04 | [QUAL-04](../docs/architecture/delivery/qualification-design.md) | M7 | [recorded](implementation.md#cap-qual) |
@@ -299,10 +299,10 @@ Recorded mappings point to a specific implementation and test. Pending mappings 
 | CAP-AG-DISC-002 | [AG-DISC-002](../docs/architecture/tooling/agent-discovery.md) | M3 | [recorded](implementation.md#cap-agent-disc) |
 | CAP-AG-DISC-003 | [AG-DISC-003](../docs/architecture/tooling/agent-discovery.md) | M3 | [recorded](implementation.md#cap-agent-disc) |
 | CAP-AG-DISC-004 | [AG-DISC-004](../docs/architecture/tooling/agent-discovery.md) | M3 | [recorded](implementation.md#cap-agent-disc) |
-| CAP-AG-READ-001 | [AG-READ-001](../docs/architecture/tooling/agent-discovery.md) | M3 | [pending](implementation.md#cap-agent-disc) |
-| CAP-AG-READ-002 | [AG-READ-002](../docs/architecture/tooling/agent-discovery.md) | M3 | [pending](implementation.md#cap-agent-disc) |
-| CAP-AG-READ-003 | [AG-READ-003](../docs/architecture/tooling/agent-discovery.md) | M3 | [pending](implementation.md#cap-agent-disc) |
-| CAP-AG-READ-004 | [AG-READ-004](../docs/architecture/tooling/agent-discovery.md) | M3 | [pending](implementation.md#cap-agent-disc) |
+| CAP-AG-READ-001 | [AG-READ-001](../docs/architecture/tooling/agent-discovery.md) | M3 | [recorded](implementation.md#cap-agent-disc) |
+| CAP-AG-READ-002 | [AG-READ-002](../docs/architecture/tooling/agent-discovery.md) | M3 | [recorded](implementation.md#cap-agent-disc) |
+| CAP-AG-READ-003 | [AG-READ-003](../docs/architecture/tooling/agent-discovery.md) | M3 | [recorded](implementation.md#cap-agent-disc) |
+| CAP-AG-READ-004 | [AG-READ-004](../docs/architecture/tooling/agent-discovery.md) | M3 | [recorded](implementation.md#cap-agent-disc) |
 | GAP-AGENT-SURFACE | [Renderer, camera/frame, animation graph/pose inspection and plugin tool exposure](../docs/research/subsystems/tools/control.md) | M3 | scope review / missing contract |
 
 ## CAP-AGENT-EDIT — Agent authoring and atomic batch workflow
@@ -322,8 +322,8 @@ Recorded mappings point to a specific implementation and test. Pending mappings 
 | Leaf | Owner / design source | Milestone | Mapping or gap |
 | --- | --- | --- | --- |
 | CAP-AG-DEBUG-001 | [AG-DEBUG-001](../docs/architecture/tooling/agent-debug.md) | M3 | [recorded](implementation.md#cap-debug) |
-| CAP-AG-DIAG-001 | [AG-DIAG-001](../docs/architecture/tooling/agent-debug.md) | M3 | [pending](implementation.md#cap-debug) |
-| CAP-AG-DIAG-002 | [AG-DIAG-002](../docs/architecture/tooling/agent-debug.md) | M3 | [pending](implementation.md#cap-debug) |
+| CAP-AG-DIAG-001 | [AG-DIAG-001](../docs/architecture/tooling/agent-debug.md) | M3 | [recorded](implementation.md#cap-debug) |
+| CAP-AG-DIAG-002 | [AG-DIAG-002](../docs/architecture/tooling/agent-debug.md) | M3 | [recorded](implementation.md#cap-debug) |
 
 ## CAP-SUPPORT — Local app diagnostics and support reports
 
@@ -345,7 +345,7 @@ Recorded mappings point to a specific implementation and test. Pending mappings 
 | --- | --- | --- | --- |
 | CAP-AG-UX-001 | [AG-UX-001](../docs/architecture/tooling/agent-ux.md) | M7 | [pending](implementation.md#cap-agent-ux) |
 | CAP-AG-UX-002 | [AG-UX-002](../docs/architecture/tooling/agent-ux.md) | M7 | [pending](implementation.md#cap-agent-ux) |
-| CAP-AG-UX-003 | [AG-UX-003](../docs/architecture/tooling/agent-ux.md) | M7 | [pending](implementation.md#cap-agent-ux) |
+| CAP-AG-UX-003 | [AG-UX-003](../docs/architecture/tooling/agent-ux.md) | M7 | [recorded](implementation.md#cap-agent-ux) |
 | CAP-AG-UX-004 | [AG-UX-004](../docs/architecture/tooling/agent-ux.md) | M7 | [pending](implementation.md#cap-agent-ux) |
 | CAP-AG-UX-005 | [AG-UX-005](../docs/architecture/tooling/agent-ux.md) | M7 | [pending](implementation.md#cap-agent-ux) |
 
@@ -362,9 +362,9 @@ Recorded mappings point to a specific implementation and test. Pending mappings 
 | Leaf | Owner / design source | Milestone | Mapping or gap |
 | --- | --- | --- | --- |
 | CAP-GUI-UX-001 | [GUI-UX-001](../docs/architecture/tooling/canvas-experience.md) | M6 | [pending](implementation.md#cap-gui-ux) |
-| CAP-GUI-UX-002 | [GUI-UX-002](../docs/architecture/tooling/canvas-experience.md) | M6 | [pending](implementation.md#cap-gui-ux) |
-| CAP-GUI-UX-003 | [GUI-UX-003](../docs/architecture/tooling/canvas-experience.md) | M6 | [pending](implementation.md#cap-gui-ux) |
-| CAP-GUI-UX-004 | [GUI-UX-004](../docs/architecture/tooling/canvas-experience.md) | M6 | [pending](implementation.md#cap-gui-ux) |
+| CAP-GUI-UX-002 | [GUI-UX-002](../docs/architecture/tooling/canvas-experience.md) | M6 | [recorded](implementation.md#cap-gui-ux) |
+| CAP-GUI-UX-003 | [GUI-UX-003](../docs/architecture/tooling/canvas-experience.md) | M6 | [recorded](implementation.md#cap-gui-ux) |
+| CAP-GUI-UX-004 | [GUI-UX-004](../docs/architecture/tooling/canvas-experience.md) | M6 | [recorded](implementation.md#cap-gui-ux) |
 | CAP-GUI-UX-005 | [GUI-UX-005](../docs/architecture/tooling/canvas-experience.md) | M6 | [pending](implementation.md#cap-gui-ux) |
 | CAP-GUI-UX-006 | [GUI-UX-006](../docs/architecture/tooling/canvas-experience.md) | M6 | [pending](implementation.md#cap-gui-ux) |
 | CAP-GUI-UX-007 | [GUI-UX-007](../docs/architecture/tooling/canvas-experience.md) | M6 | [pending](implementation.md#cap-gui-ux) |
@@ -395,7 +395,7 @@ Recorded mappings point to a specific implementation and test. Pending mappings 
 | --- | --- | --- | --- |
 | CAP-GUI-EVENT-001 | [GUI-EVENT-001](../docs/architecture/tooling/canvas-events.md) | M6 | [recorded](implementation.md#cap-gui-event) |
 | CAP-GUI-EVENT-002 | [GUI-EVENT-002](../docs/architecture/tooling/canvas-events.md) | M6 | [recorded](implementation.md#cap-gui-event) |
-| CAP-GUI-EVENT-003 | [GUI-EVENT-003](../docs/architecture/tooling/canvas-events.md) | M6 | [pending](implementation.md#cap-gui-event) |
+| CAP-GUI-EVENT-003 | [GUI-EVENT-003](../docs/architecture/tooling/canvas-events.md) | M6 | [recorded](implementation.md#cap-gui-event) |
 | CAP-GUI-EVENT-004 | [GUI-EVENT-004](../docs/architecture/tooling/canvas-events.md) | M6 | [recorded](implementation.md#cap-gui-event) |
 | CAP-GUI-EVENT-005 | [GUI-EVENT-005](../docs/architecture/tooling/canvas-events.md) | M6 | [pending](implementation.md#cap-gui-event) |
 | CAP-GUI-EVENT-006 | [GUI-EVENT-006](../docs/architecture/tooling/canvas-events.md) | M6 | [recorded](implementation.md#cap-gui-event) |
@@ -436,7 +436,7 @@ Recorded mappings point to a specific implementation and test. Pending mappings 
 | CAP-E2E-RUN-003 | [E2E-RUN-003](../docs/architecture/simulation/integration-workflow.md) | M5 | [recorded](implementation.md#cap-run-flow) |
 | CAP-E2E-RUN-004 | [E2E-RUN-004](../docs/architecture/simulation/integration-workflow.md) | M5 | [recorded](implementation.md#cap-run-flow) |
 | CAP-E2E-RUN-005 | [E2E-RUN-005](../docs/architecture/simulation/integration-workflow.md) | M5 | [recorded](implementation.md#cap-run-flow) |
-| CAP-E2E-RUN-006 | [E2E-RUN-006](../docs/architecture/simulation/integration-workflow.md) | M6 | [pending](implementation.md#cap-run-flow) |
+| CAP-E2E-RUN-006 | [E2E-RUN-006](../docs/architecture/simulation/integration-workflow.md) | M6 | [recorded](implementation.md#cap-run-flow) |
 | GAP-RUN-RUBBLE | [Persistent rubble, collision and navigation through streaming and restore](../docs/architecture/simulation/destruction/rubble.md) | M5 | scope review / missing contract |
 | GAP-RUN-WEATHER | [Weather evolution and gameplay concealment independent of graphics settings](../docs/architecture/simulation/weather.md) | M5 | scope review / missing contract |
 | GAP-RUN-WATER | [Playable water boundaries, swimming, currents and buoyancy](../docs/architecture/simulation/water.md) | M5 | scope review / missing contract |
@@ -476,7 +476,7 @@ Recorded mappings point to a specific implementation and test. Pending mappings 
 | Leaf | Owner / design source | Milestone | Mapping or gap |
 | --- | --- | --- | --- |
 | CAP-AG-EDIT-006 | [AG-EDIT-006](../docs/architecture/tooling/agent-authoring.md) | M3 | [recorded](implementation.md#cap-point-tell) |
-| CAP-GUI-UX-009 | [GUI-UX-009](../docs/architecture/tooling/canvas-experience.md) | M6 | [pending](implementation.md#cap-point-tell) |
+| CAP-GUI-UX-009 | [GUI-UX-009](../docs/architecture/tooling/canvas-experience.md) | M6 | [recorded](implementation.md#cap-point-tell) |
 
 ## CAP-PLAYABLE-PREVIEW — Playable previews before committing
 
@@ -484,7 +484,7 @@ Recorded mappings point to a specific implementation and test. Pending mappings 
 | --- | --- | --- | --- |
 | CAP-VER-RUN-004 | [VER-RUN-004](../docs/architecture/tooling/verification-design.md) | M5 | [recorded](implementation.md#cap-playable-preview) |
 | CAP-SES-PREVIEW-024 | [SES-PREVIEW-024](../docs/architecture/tooling/session-design.md) | M5 | [recorded](implementation.md#cap-playable-preview) |
-| CAP-GUI-UX-010 | [GUI-UX-010](../docs/architecture/tooling/canvas-experience.md) | M6 | [pending](implementation.md#cap-playable-preview) |
+| CAP-GUI-UX-010 | [GUI-UX-010](../docs/architecture/tooling/canvas-experience.md) | M6 | [recorded](implementation.md#cap-playable-preview) |
 
 ## CAP-MUSIC — Music composition and authoring
 
