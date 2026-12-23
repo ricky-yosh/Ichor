@@ -18,16 +18,42 @@ vertical movement, scene builds and a missing compiler before comparison.
 | Blood counterparts | 167 fresh native cases plus the CPU editor case passed. These cover 163 mapped cases and five additional controls at this revision. No cached results, skips, omissions or refusals. |
 | Delivery follow-up at `e5c8233` | All 172 legacy event signatures present, five extra observations. Recovered before and after an independent rebuild. Both stage pairs matched on bytes and modes. The verifier rejected 25 trace mutations on each side. |
 
-One earlier `test_scene_games` run at `f3672cd` exited 5. Isolated retries,
-the full rerun and the paired run passed. Cause unknown. `35565cd` now
-reports the failing launcher operation without its arguments or grant.
+One earlier `test_scene_games` run at `f3672cd` exited 5. The full rerun,
+the paired run and ten fresh repetitions at `c223e7c` passed. The cause
+remains unknown. Since `35565cd`, failures identify the launcher operation
+without printing its arguments or grant.
 
 The cutover removed 39 redundant Python files. Five host scripts remain,
 with the windowless editor case moved to Blood. The [tool adapters](../integration/README.md#selection)
 still need Python for the software they exercise. No engine target depends
 on the test package.
 
+## After the migration
+
+On Debian 13 x86-64, **170 of 196** distinct native driver cases passed
+across the runs below. Matching by name removes overlap between runs.
+That covers 163 mapped cases plus seven native controls. The remaining
+26 need the host pairs below. These local results leave release gates open.
+
+| Revision | Fresh observations |
+| --- | --- |
+| `6c5c4f7` | Separate clean [CI checkouts](../tools/ci/README.md) passed smoke (17 focused, 37 tooling, 3 process) and the full selection (541 headless, 37 tooling, 91 process). Five rebuilt binaries matched the paired hashes. The separate LLDB session skipped. |
+| `f1d30d1` | All 91 portable process cases and the delayed compiler case passed with failing `python` and `python3` probes first on `PATH`. Both probes fired on demand and neither ran during testing. Separately, 84 editor and player memory tests and the CPU graphics restart case passed. |
+| `c223e7c` | 64 progress, offline Projections, renderer, browser and agent checks passed, including 24 progress checks also in CI. |
+
+The full run also passed seven [edit pilot](audit-fixes.md#edit-pilot-at-44ec930)
+tests and both fresh replays. The five-action and two-action histories
+passed on the clean server and caught the partial commit on the mutant.
+The tokens, actions, fault witness, expected and observed values matched
+the earlier run at `44ec930`.
+
 ## Pairs still required
+
+At `c223e7c` all 26 strict native cases failed on this Linux host.
+The Python attempts reached the same missing prerequisites. Both sides
+used the same binaries. Window cases reached the unavailable host,
+strict debugging returned `debug.unavailable`, and the bundle and report
+checks lacked their macOS inputs. No substitute data was supplied.
 
 Keep these Python controls until both versions pass on matching inputs.
 Use `export ICHOR_BIN_DIR="$PWD/build"` and `export BLOOD_NO_VERDICT_CACHE=1`.
