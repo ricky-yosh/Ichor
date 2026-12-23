@@ -1,0 +1,139 @@
+namespace ichor.audio;
+
+@derive(std.Json, Eq)
+pub struct Route {
+    pub event: str
+    pub revision: u64
+    pub saved: Binding
+    pub active_revision: u64 = 0
+    pub active: Option<Binding> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct BindParams {
+    pub id: str
+    pub expected_revision: u64
+    pub expected_generation: u64
+    pub idempotency_key: str
+    pub event: str
+    pub expected_binding_revision: u64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ActivateParams {
+    pub event: str
+    pub expected_binding_revision: u64
+    pub expected_active_revision: u64
+    pub idempotency_key: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct BindingParams { pub event: str }
+
+priv fn route_index(state: State, event: str) -> Option<u64> {
+    for i in 0..state.routes.len() {
+        if state.routes[i].event == event { return .Some(i) }
+    }
+    .None
+}
+
+priv fn route_current(state: State, binding: Binding) -> bool {
+    let head = status(state, binding.cue)
+    head.revision == binding.revision && head.published_revision == binding.revision &&
+        head.generation == binding.generation && head.product_hash == binding.product_hash
+}
+
+priv fn assign(mut state: State, request: BindParams) -> ichor.rpc.Reply fails { Error } {
+    let .Some(index) = find_product(state, request.id, request.expected_generation) else {
+        fail Error { code: "audio.missing" }
+    }
+    let selected = bind(request.event, state.products[index])?
+    if selected.revision != request.expected_revision || selected.generation != request.expected_generation ||
+        !route_current(state, selected) { fail Error { code: "audio.stale" } }
+    if route_index(state, request.event) is .Some(i) {
+        if state.routes[i].revision != request.expected_binding_revision || request.expected_binding_revision == std.u64.MAX {
+            fail Error { code: "binding.stale" }
+        }
+        state.routes[i].revision += 1
+        state.routes[i].saved = move selected
+        return ichor.rpc.success(state.routes[i])
+    }
+    if request.expected_binding_revision != 0 { fail Error { code: "binding.stale" } }
+    let route = Route { event: request.event.clone(), revision: 1, saved: selected }
+    let result = ichor.rpc.success(route)
+    state.routes.push(move route)
+    result
+}
+
+priv fn activate(mut state: State, request: ActivateParams) -> ichor.rpc.Reply fails { Error } {
+    let .Some(index) = route_index(state, request.event) else { fail Error { code: "audio.missing" } }
+    if state.routes[index].revision != request.expected_binding_revision ||
+        state.routes[index].active_revision != request.expected_active_revision ||
+        !route_current(state, state.routes[index].saved) { fail Error { code: "binding.stale" } }
+    let selected = state.routes[index].saved.clone()
+    state.routes[index].active = .Some(move selected)
+    state.routes[index].active_revision = request.expected_binding_revision
+    ichor.rpc.success(state.routes[index])
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct SequenceParams {
+    pub id: str
+    pub expected_revision: u64
+    pub generation: u64
+    pub events: Vec<Event>
+    pub binding_revision: u64 = 0
+    pub idempotency_key: str
+    pub project_id: str
+    pub project_revision: u64
+    pub content_generation: str
+}
+
+@derive(std.Json)
+pub struct SequenceReport {
+    pub job: ichor.jobs.Summary
+    pub intents: Vec<Intent>
+    pub peak: u64
+    pub profile: str
+    pub current: bool
+}
+
+priv fn selected_route(state: State, request: SequenceParams, product: Product) -> Option<Binding> {
+    if request.binding_revision == 0 || request.events.is_empty() { return .None }
+    let .Some(index) = route_index(state, request.events[0].name) else { return .None }
+    if state.routes[index].active_revision != request.binding_revision { return .None }
+    let .Some(active) = state.routes[index].active else { return .None }
+    if active.cue != product.id || active.product_hash != product.product_hash { return .None }
+    .Some(active.clone())
+}
+
+/// One fresh variation history per capture. The same evaluator handles a
+/// published audition and an adopted game binding, including overlapping cues.
+priv fn schedule(mut mixer: Mixer, product: Product, events: Vec<Event>, route: Option<Binding>)
+    -> (Vec<Intent>, u64) fails { Error } {
+    let intents: Vec<Intent> = []
+    let end: u64 = 0
+    let tick: u64 = 0
+    for event in events {
+        if event.tick < tick { fail Error { code: "event.order" } }
+        tick = event.tick
+        let intent = if route is .Some(binding) {
+            trigger(mut mixer, binding, product, event)?
+        } else {
+            play(mut mixer, product, event)?
+        }
+        end = std.num.max(end, intent.start + intent.frames)
+        intents.push(move intent)
+    }
+    (move intents, end)
+}
+
+priv fn sequence(product: Product, events: Vec<Event>, route: Option<Binding>) -> (Vec<Intent>, Vec<i16>) fails { Error } {
+    let mixer = Mixer.new()
+    let (intents, end) = schedule(mut mixer, product, events, route)?
+    (move intents, render(mut mixer, end)?)
+}

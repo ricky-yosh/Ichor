@@ -9,6 +9,8 @@ pub struct State {
     priv products: Vec<Product>
     priv receipts: Vec<Receipt>
     priv observations: Vec<Observation>
+    priv pending: Vec<Pending> = []
+    priv routes: Vec<Route> = []
 }
 
 pub fn State.new() -> State { State { sources: [], products: [], receipts: [], observations: [] } }
@@ -130,11 +132,20 @@ priv fn save(mut state: State, request: SaveParams) fails { Error } {
     if request.expected_revision != head.revision || request.expected_generation != head.generation {
         fail Error { code: "audio.stale" }
     }
+    // A full-source save may preserve an adoption record. Only review()
+    // can create one or attach it to different original bytes.
+    for take in request.source.takes {
+        if take.adopted_by.is_empty() && take.adopted_revision == 0 { continue }
+        let .Some(index) = find_source(state, request.source.id, 0) else {
+            fail Error { code: "candidate.review" }
+        }
+        if !state.sources[index].takes.contains(take) { fail Error { code: "candidate.review" } }
+    }
     if find_source(state, request.source.id, 0) is .Some(index) {
         let _ = revise_json(std.json.encode(state.sources[index]), head.revision, std.json.encode(request.source))?
     } else {
         if request.source.revision != 1 { fail Error { code: "source.revision" } }
-        let _ = cook(request.source, 1)?
+        validate_saved(request.source)?
     }
     state.sources.push(request.source.clone())
 }
@@ -142,14 +153,20 @@ priv fn save(mut state: State, request: SaveParams) fails { Error } {
 priv fn publish(mut state: State, request: CookParams) fails { Error } {
     let .Some(index) = find_source(state, request.id, 0) else { fail Error { code: "audio.missing" } }
     let head = status(state, request.id)
-    if head.revision != request.expected_revision || head.generation != request.expected_generation
-        || head.generation == std.u64.MAX { fail Error { code: "audio.stale" } }
-    let product = cook(state.sources[index], head.generation + 1)?
+    if head.revision != request.expected_revision || head.generation != request.expected_generation {
+        fail Error { code: "audio.stale" }
+    }
+    // Preserve the exact published pin on a retry, including legacy IDs.
+    if head.published_revision == head.revision { return }
+    // An older project may have repeatedly cooked a single revision.
+    // Never alias an existing generation to a new product.
+    if head.generation >= head.revision { fail Error { code: "audio.stale" } }
+    let product = cook(state.sources[index], head.revision)?
     state.products.push(move product)
 }
 
-priv fn mutate(mut state: State, access: ichor.rpc.Access, id: str, key: str, hash: str,
-    apply: |mut State| -> Result<(), Error>) -> ichor.rpc.Reply {
+priv fn mutate(mut state: State, access: ichor.rpc.Access, key: str, hash: str,
+    apply: |mut State| -> Result<ichor.rpc.Reply, Error>) -> ichor.rpc.Reply {
     if key.trim().is_empty() || key.len() > 128 { return ichor.rpc.reject("validation.failed") }
     for receipt in state.receipts {
         if receipt.writer == access.writer && receipt.key == key {
@@ -157,55 +174,79 @@ priv fn mutate(mut state: State, access: ichor.rpc.Access, id: str, key: str, ha
             return receipt.reply.clone()
         }
     }
-    if apply(mut state) is .Err(e) { return ichor.rpc.reject(e.code) }
-    let reply = ichor.rpc.success(status(state, id))
+    let reply = match apply(mut state) {
+        .Err(e) => return ichor.rpc.reject(e.code),
+        .Ok(result) => result,
+    }
     state.receipts.push(Receipt { writer: access.writer.clone(), key: key.clone(),
         request_hash: hash.clone(), reply: reply.clone() })
     reply
 }
 
 @derive(std.Json, Eq)
-priv struct Observation { job_id: str, intent: Intent, peak: u64 }
+priv struct Observation { job_id: str, intent: Intent, peak: u64, sequence: Vec<Intent> = [] }
 
 @derive(std.Json)
-priv struct Pin { request: AuditionParams, product_hash: str, profile: str }
+priv struct Pin { request: std.json.Value, product_hash: str, profile: str }
 
 /// The job manifest pins both the project head and the requested audio
 /// revision. Only an explicit retrieval transfers sample bytes to a client.
 priv fn capture_job(mut state: State, mut jobs: ichor.jobs.State, access: ichor.rpc.Access,
-    request: AuditionParams) -> ichor.rpc.Reply {
-    if request.generation == 0 || request.expected_revision == 0 || request.event.name != request.id {
+    method: str, request: SequenceParams, payload: std.json.Value) -> ichor.rpc.Reply {
+    if request.generation == 0 || request.expected_revision == 0 || request.events.is_empty()
+        || request.events.len() > MAX_VOICES {
         return ichor.rpc.reject("validation.failed")
     }
     let .Some(index) = find_product(state, request.id, request.generation) else {
         return ichor.rpc.reject("audio.missing")
     }
     let head = status(state, request.id)
-    let current = head.revision == request.expected_revision && head.generation == request.generation
+    let route = selected_route(state, request, state.products[index])
+    let current = if request.binding_revision > 0 { route.is_some() } else {
+        head.revision == request.expected_revision && head.generation == request.generation
+    }
     if state.products[index].revision != request.expected_revision ||
         (!current && ichor.jobs.by_key(jobs, access, request.idempotency_key).is_none()) {
         return ichor.rpc.reject("audio.stale")
     }
-    let input = ichor.rpc.success(Pin { request: request.clone(),
+    // Validate causality, routing and timeline limits before allocating a
+    // job or decoding voices. A retry of a previous pin may be historical.
+    if current {
+        let probe = Mixer.null()
+        let (_, end) = schedule(mut probe, state.products[index], request.events, route) catch {
+            Error { code } => return ichor.rpc.reject(code)
+        }
+        if method == "audio.sequence" && end > MAX_FRAMES { return ichor.rpc.reject("render.range") }
+    }
+    let input = ichor.rpc.success(Pin { request: payload.clone(),
         product_hash: state.products[index].product_hash.clone(), profile: PROFILE }).data
-    let submitted = ichor.jobs.submit(mut jobs, access, ichor.jobs.Request { operation: "audio.audition",
+    let submitted = ichor.jobs.submit(mut jobs, access, ichor.jobs.Request { operation: method.clone(),
         project_id: request.project_id.clone(), revision: request.project_revision, current_only: true,
         content_generation: request.content_generation.clone(), idempotency_key: request.idempotency_key.clone(), input })
     if !submitted.reply.code.is_empty() { return submitted.reply.clone() }
     if submitted.created {
         let started = ichor.jobs.start(mut jobs, access, submitted.job_id)
         if !started.code.is_empty() { return started }
-        let capture = audition(state.products[index], request.event) catch {
-            Error { code } => return ichor.jobs.fail_job(mut jobs, access, submitted.job_id, code)
+        let (intents, dry) = if method == "audio.audition" {
+            let capture = audition(state.products[index], request.events[0]) catch {
+                Error { code } => return ichor.jobs.fail_job(mut jobs, access, submitted.job_id, code)
+            }
+            let single: Vec<Intent> = [capture.intent]
+            (move single, capture.dry)
+        } else {
+            sequence(state.products[index], request.events, route) catch {
+                Error { code } => return ichor.jobs.fail_job(mut jobs, access, submitted.job_id, code)
+            }
         }
-        let bytes = wav(capture.dry) catch {
+        let bytes = wav(dry) catch {
             Error { code } => return ichor.jobs.fail_job(mut jobs, access, submitted.job_id, code)
         }
         let result = ichor.jobs.publish(mut jobs, access, submitted.job_id, "audio/wav", bytes)
         if !result.code.is_empty() { return result }
         let peak: u64 = 0
-        for sample in capture.dry { peak = std.num.max(peak, sample.to_i32().abs().to_u64()) }
-        state.observations.push(Observation { job_id: submitted.job_id.clone(), intent: capture.intent, peak })
+        for sample in dry { peak = std.num.max(peak, sample.to_i32().abs().to_u64()) }
+        state.observations.push(Observation { job_id: submitted.job_id.clone(), intent: intents[0].clone(),
+            peak, sequence: if method == "audio.sequence" { move intents } else { [] } })
     }
     for item in state.observations {
         if item.job_id != submitted.job_id { continue }
@@ -213,6 +254,10 @@ priv fn capture_job(mut state: State, mut jobs: ichor.jobs.State, access: ichor.
             return ichor.rpc.reject("capability.denied")
         }
         let fresh = current && job.freshness == "current"
+        if method == "audio.sequence" {
+            return ichor.rpc.success(SequenceReport { job, intents: item.sequence.clone(), peak: item.peak,
+                profile: PROFILE, current: fresh })
+        }
         return ichor.rpc.success(Report { job, intent: item.intent.clone(), peak: item.peak, profile: PROFILE, current: fresh })
     }
     submitted.reply.clone()
@@ -220,11 +265,15 @@ priv fn capture_job(mut state: State, mut jobs: ichor.jobs.State, access: ichor.
 
 pub fn handle(mut state: State, mut jobs: ichor.jobs.State, access: ichor.rpc.Access,
     method: str, params: std.json.Value) -> ichor.rpc.Reply {
-    if method != "audio.read" && method != "audio.save" && method != "audio.cook" && method != "audio.audition" {
+    let editing = method == "audio.save" || method == "audio.edit" || method == "audio.prepare"
+        || method == "audio.cancel" || method == "audio.adopt" || method == "audio.bind"
+    let building = method == "audio.cook" || method == "audio.audition" || method == "audio.sequence"
+        || method == "audio.activate"
+    if method != "audio.read" && method != "audio.binding" && !editing && !building {
         return ichor.rpc.reject("method.unknown")
     }
-    if access.restricted || access.delegated || access.writer.trim().is_empty() || (method == "audio.save" && !access.edit)
-        || ((method == "audio.cook" || method == "audio.audition") && !access.build) {
+    if access.restricted || access.delegated || access.writer.trim().is_empty() || (editing && !access.edit)
+        || (building && !access.build) {
         return ichor.rpc.reject("capability.denied")
     }
     let json = params.encode()
@@ -235,16 +284,70 @@ pub fn handle(mut state: State, mut jobs: ichor.jobs.State, access: ichor.rpc.Ac
     }
     if method == "audio.audition" {
         let .Ok(request) = try std.json.decode<AuditionParams>(json) else { return ichor.rpc.reject("validation.failed") }
-        return capture_job(mut state, mut jobs, access, request)
+        if request.event.name != request.id { return ichor.rpc.reject("validation.failed") }
+        let payload = ichor.rpc.success(request).data
+        let single = SequenceParams { id: request.id, generation: request.generation, expected_revision: request.expected_revision,
+            events: [request.event], idempotency_key: request.idempotency_key, project_id: request.project_id,
+            project_revision: request.project_revision, content_generation: request.content_generation }
+        return capture_job(mut state, mut jobs, access, method, single, payload)
+    }
+    if method == "audio.sequence" {
+        let .Ok(request) = try std.json.decode<SequenceParams>(json) else { return ichor.rpc.reject("validation.failed") }
+        return capture_job(mut state, mut jobs, access, method, request, ichor.rpc.success(request).data)
+    }
+    if method == "audio.binding" {
+        let .Ok(request) = try std.json.decode<BindingParams>(json) else { return ichor.rpc.reject("validation.failed") }
+        let .Some(i) = route_index(state, request.event) else { return ichor.rpc.reject("audio.missing") }
+        return ichor.rpc.success(state.routes[i])
+    }
+    if method == "audio.bind" {
+        let .Ok(request) = try std.json.decode<BindParams>(json) else { return ichor.rpc.reject("validation.failed") }
+        return mutate(mut state, access, request.idempotency_key, digest("${method}${std.json.encode(request)}")) {
+            mut dst => try assign(mut dst, request)
+        }
+    }
+    if method == "audio.activate" {
+        let .Ok(request) = try std.json.decode<ActivateParams>(json) else { return ichor.rpc.reject("validation.failed") }
+        return mutate(mut state, access, request.idempotency_key, digest("${method}${std.json.encode(request)}")) {
+            mut dst => try activate(mut dst, request)
+        }
+    }
+    if method == "audio.prepare" {
+        let .Ok(request) = try std.json.decode<PrepareParams>(json) else { return ichor.rpc.reject("validation.failed") }
+        return mutate(mut state, access, request.idempotency_key, digest("${method}${std.json.encode(request)}")) {
+            mut dst => try prepare(mut dst, access.writer, request)
+        }
+    }
+    if method == "audio.edit" {
+        let .Ok(request) = try std.json.decode<EditParams>(json) else { return ichor.rpc.reject("validation.failed") }
+        return mutate(mut state, access, request.idempotency_key, digest("${method}${std.json.encode(request)}")) {
+            mut dst => try edit(mut dst, request)
+        }
+    }
+    if method == "audio.cancel" {
+        let .Ok(request) = try std.json.decode<CancelParams>(json) else { return ichor.rpc.reject("validation.failed") }
+        return mutate(mut state, access, request.idempotency_key, digest("${method}${std.json.encode(request)}")) {
+            mut dst => try review(mut dst, access.writer, EditPin { id: request.id.clone(),
+                expected_revision: request.expected_revision, expected_generation: request.expected_generation,
+                idempotency_key: request.idempotency_key.clone() }, request.candidate_id, .None)
+        }
+    }
+    if method == "audio.adopt" {
+        let .Ok(request) = try std.json.decode<AdoptParams>(json) else { return ichor.rpc.reject("validation.failed") }
+        return mutate(mut state, access, request.idempotency_key, digest("${method}${std.json.encode(request)}")) {
+            mut dst => try review(mut dst, access.writer, EditPin { id: request.id.clone(),
+                expected_revision: request.expected_revision, expected_generation: request.expected_generation,
+                idempotency_key: request.idempotency_key.clone() }, request.candidate_id, .Some(request.digest.clone()))
+        }
     }
     if method == "audio.save" {
         let .Ok(request) = try std.json.decode<SaveParams>(json) else { return ichor.rpc.reject("validation.failed") }
-        return mutate(mut state, access, request.source.id, request.idempotency_key, digest(std.json.encode(request))) {
-            mut destination => try save(mut destination, request)
+        return mutate(mut state, access, request.idempotency_key, digest(std.json.encode(request))) {
+            mut destination => try { save(mut destination, request)?; ichor.rpc.success(status(destination, request.source.id)) }
         }
     }
     let .Ok(request) = try std.json.decode<CookParams>(json) else { return ichor.rpc.reject("validation.failed") }
-    mutate(mut state, access, request.id, request.idempotency_key, digest(std.json.encode(request))) {
-        mut destination => try publish(mut destination, request)
+    mutate(mut state, access, request.idempotency_key, digest(std.json.encode(request))) {
+        mut destination => try { publish(mut destination, request)?; ichor.rpc.success(status(destination, request.id)) }
     }
 }
