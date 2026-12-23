@@ -1,0 +1,76 @@
+namespace ichorcmd.visual
+
+priv struct Created {
+    path: str
+    id: std.sys.FileId
+}
+
+priv fn identify(path: str, stat: std.sys.Stat, kind: std.sys.FileKind) -> Created fails { Problem } {
+    let .Some(id) = stat.file_id() else { fail Problem { message: "Cannot identify output." } }
+    if stat.kind != kind || (stat.mode & 63) != 0 { fail Problem { message: "Output must be private." } }
+    Created { path: path.clone(), id }
+}
+
+priv fn retained(entry: Created) -> bool needs { std.sys.Fs } {
+    let current = std.sys.Fs.lstat(entry.path) ?? return false
+    current.file_id() == .Some(entry.id)
+}
+
+priv fn discard(entry: Created) needs { std.sys.Fs } {
+    if retained(entry) { let _ = try std.sys.Fs.remove(entry.path) }
+}
+
+priv fn discard_report(dir: Created, files: Vec<Created>) needs { std.sys.Fs } {
+    if !retained(dir) { return }
+    for file in files { discard(file) }
+    discard(dir)
+}
+
+priv fn create(path: str, data: [u8]) -> Created needs { std.sys.Fs } fails { Problem } {
+    if data.len() > MAX_OUTPUT { fail Problem { message: "Output exceeds 64 MiB." } }
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384) ?? fail Problem { message: "Cannot create output. Choose a new file in a writable directory." }
+    let entry = {
+        errdefer std.sys.Fs.close_quiet(move file)
+        let stat = std.sys.Fs.stat_fd(file) ?? fail Problem { message: "Cannot inspect new file." }
+        identify(path, stat, .File)?
+    }
+    errdefer discard(entry)
+    {
+        errdefer std.sys.Fs.close_quiet(move file)
+        std.sys.Fs.write_all(file, data) ?? fail Problem { message: "Cannot write output." }
+    }
+    std.sys.Fs.close(move file) ?? fail Problem { message: "Cannot finish output." }
+    if !retained(entry) { fail Problem { message: "Output changed during write." } }
+    entry
+}
+
+priv fn publish(path: str, report: ichor.render.VisualReport) -> Summary
+    needs { std.sys.Fs } fails { Problem, ichor.render.Error } {
+    let json = std.json.encode(report)
+    let size = json.len()
+    if size > MAX_OUTPUT { fail Problem { message: "Report exceeds 64 MiB." } }
+    std.sys.Fs.create_dir_mode(path, 448) ?? fail Problem { message: "Cannot create report. Choose a new directory in a writable location." }
+    let stat = std.sys.Fs.lstat(path) ?? fail Problem { message: "Cannot inspect report directory." }
+    let dir = identify(path, stat, .Dir)?
+    let files: Vec<Created> = []
+    errdefer discard_report(dir, files)
+    let summary = Summary { text: "Compared ${report.frames.len()} frames\n" }
+    for i in 0..report.semantic.len() + 2 {
+        // The policy label is user text. Only fixed names and indices enter paths and terminal output.
+        let name = if i == 0 { "exact" } else if i == 1 { "threshold" } else { "region-${i - 1}" }
+        let check = if i == 0 { report.exact } else if i == 1 { report.threshold } else { report.semantic[i - 2] }
+        if check.first is .Some(diff) {
+            let bytes = diff.ppm()?
+            size += bytes.len()
+            if size > MAX_OUTPUT { fail Problem { message: "Report exceeds 64 MiB." } }
+            files.push(create(std.path.join(path, "$name.ppm"), bytes)?)
+            summary.text.push("$name fail, ${check.changed_pixels} changed pixels, first frame ${diff.frame} tick ${diff.tick}, ${diff.changed} pixels in $name.ppm\n")
+            if i != 0 { summary.status = 1 }
+        } else {
+            summary.text.push("$name pass, ${check.changed_pixels} changed pixels\n")
+        }
+    }
+    if !retained(dir) { fail Problem { message: "Report directory changed." } }
+    files.push(create(std.path.join(path, "report.json"), json)?)
+    summary
+}
