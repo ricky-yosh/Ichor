@@ -1,0 +1,170 @@
+namespace ichorcmd.launcher
+
+priv struct Options {
+    action: str,
+    directory: str = "",
+    headless: bool = false,
+    trusted: bool = false,
+}
+
+priv fn parse(args: Vec<str>) -> Option<Options> {
+    let opts = Options { action: args[0].clone() }
+    for i in 1..args.len() {
+        let arg = args[i]
+        if arg == "--headless" && !opts.headless && (opts.action == "new" || opts.action == "open") {
+            opts.headless = true
+        } else if arg == "--trust-code" && !opts.trusted && opts.action == "open" {
+            opts.trusted = true
+        } else if opts.directory.is_empty() && !arg.is_empty() && !arg.starts_with("-") {
+            opts.directory = arg.clone()
+        } else { return .None }
+    }
+    if opts.directory.is_empty() {
+        if opts.action == "new" { return .None }
+        opts.directory = "."
+    }
+    .Some(opts)
+}
+
+priv fn error(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("ichor: $message")
+    5
+}
+
+priv fn request(endpoint: str, method: str, params: std.json.Value) -> Option<std.json.Value> needs { std.os.Libc } {
+    let call = ichor.rpc.Request { jsonrpc: "2.0", id: std.json.Value.from_i64(1), method: method.clone(), params: params.clone() }
+    let wire = ichor.ipc.call(endpoint, std.json.encode(call)) ?? return .None
+    let reply = std.json.Value.parse(wire) ?? return .None
+    if (reply.get("jsonrpc") ?? .Null).as_str() != .Some("2.0") ||
+        (reply.get("id") ?? .Null).as_u64() != .Some(1) || reply.get_view("error").is_some() { return .None }
+    (try reply.get("result")).ok()
+}
+
+priv fn info(endpoint: str, database: str) -> Option<ichor.rpc.SessionInfo> needs { std.os.Libc } {
+    let result = request(endpoint, "session.info", std.json.object().finish()) ?? return .None
+    let current = std.json.decode<ichor.rpc.SessionInfo>(result.encode()) ?? return .None
+    if current.database_identity != ichor.rpc.database_identity(database) { return .None }
+    .Some(current)
+}
+
+priv fn stop(endpoint: str) -> bool needs { std.os.Libc } {
+    let reply = request(endpoint, "server.stop", std.json.object().finish()) ?? return false
+    reply.as_bool() ?? false
+}
+
+priv fn editor(bin: str, endpoint: str, current: ichor.rpc.SessionInfo) -> u8
+    needs { std.sys.Process, std.sys.Stdio } {
+    let command = std.sys.command("$bin/ichor-editor")
+    command.args = ["--endpoint", endpoint.clone(), "--project", current.project_id.clone(),
+        "--scene", current.scene_id.clone()]
+    command.stdout = .Inherit
+    command.stderr = .Inherit
+    let output = std.sys.Process.run_status(command) ?? return error("Could not start ichor-editor. The project remains open for CLI access.")
+    if output.status != .Code(0) { return error("The editor exited with an error. Use ichor status to check the service.") }
+    0
+}
+
+/// Store only a random directory identifier. Grants stay in the private
+/// session directory. An old locator is useless without a live, matching owner.
+pub fn run(args: Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Process, std.os.Libc } {
+    let .Some(opts) = parse(args) else {
+        std.sys.Stdio.eprintln("Use ichor new DIRECTORY, ichor open [DIRECTORY], ichor status or ichor close. See ichor --help.")
+        return 2
+    }
+    let create = opts.action == "new"
+    if create { std.sys.Fs.make_dir_all(opts.directory) ?? return error("Could not create the project directory.") }
+    let root = std.sys.Fs.resolve(opts.directory) ?? return error("Project directory missing. Use ichor new DIRECTORY.")
+    let local = std.path.join(root, ".ichor")
+    let database = "$local/project.db"
+    let id = std.path.file_name(root) ?? ""
+    if create {
+        if id.trim() != id || id.is_empty() || id.len() > 128 {
+            return error("Choose a directory name of 1 to 128 bytes with no surrounding whitespace.")
+        }
+        let files = std.sys.Fs.list_lossless(root) ?? return error("Could not inspect the project directory.")
+        if !files.entries.is_empty() || !files.invalid.is_empty() { return error("Choose a new or empty directory for this project.") }
+        std.sys.Fs.create_dir_mode(local, 448) ?? return error("Could not create the private project store.")
+    } else if !(std.sys.Fs.exists(database) ?? false) {
+        return error("No .ichor/project.db here. Use ichor new DIRECTORY to create a project.")
+    }
+    let folder = std.sys.Fs.stat(local) ?? return error("Could not inspect the project store.")
+    if folder.kind != .Dir || (folder.mode & 63) != 0 { return error("The .ichor directory must be a private directory owned by this user.") }
+    let tmp = std.sys.Fs.resolve("/tmp") ?? return error("Local session directory unavailable.")
+    let path = "$local/local-session"
+    let locator = (try std.sys.Fs.read_regular_bounded_nofollow(path, 32)).ok()
+    let key = if locator is .Some(bytes) { bytes.to_str() ?? "" } else { "" }
+    let endpoint = "$tmp/ichor-$key/owner.grant"
+    let current: Option<ichor.rpc.SessionInfo> = if key.len() == 32 && std.enc.is_lower_hex(key) {
+        info(endpoint, database)
+    } else { .None }
+    if opts.action == "close" {
+        if current.is_none() { return error("No matching session is running.") }
+        if !stop(endpoint) { return error("Could not confirm shutdown. Check ichor status before retrying.") }
+        std.sys.Stdio.write_out("Project closed.\n") ?? return 5
+        return 0
+    }
+    let program = std.sys.Process.self_path() ?? return error("Could not locate the installed tools.")
+    let bin = std.path.parent(program) ?? return error("Could not locate the installed tools.")
+    if current.is_none() && opts.action != "status" {
+        let nonce = std.sys.Random.bytes(16) ?? return error("Could not allocate a new local session.")
+        key = std.text.to_hex(nonce)
+        let run_dir = "$tmp/ichor-$key"
+        endpoint = "$run_dir/owner.grant"
+        let command = std.sys.command("$bin/ichord")
+        command.args = ["--session", run_dir.clone(), "--project", database.clone()]
+        if create {
+            command.args.push("--project-id")
+            command.args.push(id.clone())
+        }
+        if create || opts.trusted {
+            command.args.push("--trusted-source")
+            command.args.push(root.clone())
+            command.args.push("--export-root")
+            command.args.push("$local/exports")
+        }
+        let options = std.sys.SpawnOptions.piped()
+        options.detached = true
+        options.stderr = .Null
+        let child = std.sys.spawn_io(command, options) ?? return error("Could not start the sibling ichord executable.")
+        child.close_stdin()
+        let ready = std.bytes.Bytes.new()
+        while ready.len() < 6 {
+            if (child.read_stdout_within(mut ready, 15_000_000_000) ?? 0) == 0 { break }
+        }
+        if (ready.to_str() ?? "") != "ready\n" {
+            child.abort()
+            return error("Service startup failed. Check the project lock, database and directory permissions.")
+        }
+        current = info(endpoint, database)
+        if current.is_none() || (try std.sys.Fs.write_atomic(path, key)).is_err() {
+            let _ = stop(endpoint)
+            child.abort()
+            return error("Could not confirm the project session.")
+        }
+        match std.sys.IoChild.detach(move child) {
+            .Ok(_) => (),
+            .Err(std.sys.IoDetachError { child: leftover, .. }) => {
+                leftover.abort()
+                return error("Could not keep the service open.")
+            },
+        }
+    }
+    let .Some(session) = current else { return error("No matching session is running. Use ichor open.") }
+    if create {
+        let params = std.json.object()
+        params.push("project_id", .Str { value: session.project_id.clone() })
+        params.push("idempotency_key", .Str { value: "initial-project" })
+        if request(endpoint, "project.create", params.finish()).is_none() {
+            let _ = stop(endpoint)
+            return error("Could not create the Blood project. Inspect the directory before retrying.")
+        }
+    }
+    if opts.trusted && !session.trusted_source {
+        return error("This session was opened without code access. Close it, then reopen with --trust-code.")
+    }
+    let trust = if session.trusted_source { "enabled" } else { "disabled" }
+    std.sys.Stdio.write_out("Project ${std.json.encode(session.project_id)} at revision ${session.revision}\nCode access $trust\nEndpoint $endpoint\n") ?? return 5
+    if opts.headless || opts.action == "status" { return 0 }
+    editor(bin, endpoint, session)
+}

@@ -12,19 +12,56 @@ official packages to the release source commit and content hashes.
 ```sh
 blood --version
 blood pkg fetch
-blood check
-sh tools/build.sh release
+sh tools/build.sh desktop
 ```
 
-This builds the service, command client and local installer under `build/`.
-For the native Rune editor, also build the
-[editor entry point](../editor/README.md).
+This builds the service, command client, local installer and
+[Rune editor](../editor/README.md) together under `build/`. Use
+`sh tools/build.sh release` to build the three headless tools only.
+
+## Start a project
+
+The launcher expects the tools to stay in the same directory. Choose an
+empty or new folder. The project ID starts as the folder name. Moving the
+closed project later preserves that ID.
 
 ```sh
-blood build --release ichoreditor.main -o build/ichor-editor
+game="$HOME/Ichor Games/Lantern"
+build/ichor new "$game" --headless
+build/ichor status "$game"
+endpoint=$(build/ichor status "$game" | sed -n 's/^Endpoint //p')
+build/ichor --endpoint "$endpoint" help
+build/ichor --endpoint "$endpoint" --json session.info '{}'
+build/ichor --endpoint "$endpoint" --json session.snapshot \
+  '{"project_id":"Lantern","scene_id":"scene-main"}'
 ```
 
-## Edit and reopen a project
+Omit `--headless` on `new` or `open` to launch the editor. Choose
+**Connect to a session** and confirm the prefilled fields. The editor and
+CLI can work at the same time. Closing a window leaves the service running.
+
+```sh
+build/ichor open "$game"
+build/ichor close "$game"
+build/ichor open "$game" --headless
+build/ichor close "$game"
+```
+
+`new` creates a Blood starter project and enables code access for that
+session. Edit `src/game.blood` to change its fixed update. After closing,
+`open` starts a fresh service with code and export disabled by default.
+Only for a project whose code you trust, use
+`build/ichor open "$game" --trust-code`. The compiler and game run with
+your account's permissions. To change trust, close the existing service
+first. Obtain a new endpoint after each restart.
+
+Keep the project folder together. The private `.ichor` directory includes
+the scene database. The `.ichor-game` directory contains source snapshots,
+the build journal and local binaries. Back up the whole project while the
+service is closed. Keep local session locators, grant files and generated
+builds out of source control.
+
+## Work with separate writers
 
 Choose a private directory for the project. Use a physical path without
 symlink components. The example creates the database in a temporary

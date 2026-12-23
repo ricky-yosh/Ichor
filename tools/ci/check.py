@@ -151,6 +151,7 @@ def smoke(out):
     os.environ["ICHOR_BIN_DIR"] = str(build)
     command(out / "ipc.log", sys.executable, "tests/ipc/check.py",
             "LocalIPC.test_production_raw_debug_rejection")
+    command(out / "launcher.log", sys.executable, "tests/launcher/check.py")
 
 
 def integrations(out, editor):
