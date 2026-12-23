@@ -1,0 +1,141 @@
+namespace ichor.render
+
+/// Columns of the affine map. Keep the full basis under nonuniform parent
+/// scaling, which can introduce shear after a child rotation.
+priv struct Transform {
+    x: Point = Point { x: 1.0 }
+    y: Point = Point { y: 1.0 }
+    z: Point = Point { z: 1.0 }
+    origin: Point = Point {}
+}
+
+priv fn vector(m: Transform, p: Point) -> Point {
+    along(along(along(Point {}, m.x, p.x), m.y, p.y), m.z, p.z)
+}
+
+priv fn transform(m: Transform, p: Point) -> Point {
+    along(m.origin, vector(m, p), 1.0)
+}
+
+priv fn compose(parent: Transform, local: Transform) -> Transform {
+    Transform { x: vector(parent, local.x), y: vector(parent, local.y), z: vector(parent, local.z),
+        origin: transform(parent, local.origin) }
+}
+
+priv fn local_transform(object: ichor.scene.Object, flat: bool) -> Transform fails { Error } {
+    if object.position.is_empty() && object.rotation.is_empty() && object.scale.is_empty() { return Transform {} }
+    if object.position.len() != 3 || (!object.scale.is_empty() && object.scale.len() != 3) ||
+        (!object.rotation.is_empty() && object.rotation.len() != 3) {
+        fail Error { code: "invalid-transform", resource: object.object_id.clone() }
+    }
+    for i in 0..3 {
+        let scale = object.scale_factor(i)
+        if !(scale >= 0.0001 && scale <= 10000.0 && object.rotation_degrees(i).abs() <= 360000.0 &&
+            object.position[i].abs() <= 1.0e9) {
+            fail Error { code: "invalid-transform", resource: object.object_id.clone() }
+        }
+    }
+    let k = std.f64.PI / 180.0
+    let x = if flat { 0.0 } else { object.rotation_degrees(0) * k }
+    let y = if flat { 0.0 } else { object.rotation_degrees(1) * k }
+    let z = object.rotation_degrees(2) * k
+    let sx = x.sin()
+    let cx = x.cos()
+    let sy = y.sin()
+    let cy = y.cos()
+    let sz = z.sin()
+    let cz = z.cos()
+    let origin = Point { x: object.position[0], y: object.position[1], z: object.position[2] }
+    Transform {
+        x: along(Point {}, Point { x: cz * cy, y: sz * cy, z: -sy }, object.scale_factor(0)),
+        y: along(Point {}, Point { x: cz * sy * sx - sz * cx, y: sz * sy * sx + cz * cx, z: cy * sx },
+            object.scale_factor(1)),
+        z: along(Point {}, Point { x: cz * sy * cx + sz * sx, y: sz * sy * cx - cz * sx, z: cy * cx },
+            object.scale_factor(2)),
+        origin,
+    }
+}
+
+priv struct WorldTransform {
+    flat: Transform = Transform {}
+    spatial: Transform = Transform {}
+}
+
+priv fn child_transform(parent: WorldTransform, object: ichor.scene.Object) -> WorldTransform fails { Error } {
+    let world = WorldTransform {
+        flat: compose(parent.flat, local_transform(object, true)?),
+        spatial: compose(parent.spatial, local_transform(object, false)?),
+    }
+    if !valid_transform(world.spatial) || !valid_transform(world.flat) {
+        fail Error { code: "invalid-transform", resource: object.object_id.clone() }
+    }
+    world
+}
+
+priv fn valid_transform(m: Transform) -> bool {
+    finite(m.origin) && finite(m.x) && finite(m.y) && finite(m.z)
+}
+
+/// Resolve a hierarchy once, in source order even when a parent follows a child.
+priv fn transforms(objects: [ichor.scene.Object]) -> Vec<WorldTransform> fails { Error } {
+    let index: Map<str, u64> = []
+    let done: Vec<bool> = []
+    let worlds: Vec<WorldTransform> = []
+    for i in 0..objects.len() {
+        let id = objects[i].object_id
+        if id.is_empty() || index.contains(id) { fail Error { code: "invalid-object", resource: id.clone() } }
+        index.insert(id.clone(), i)
+        done.push(false)
+        worlds.push(WorldTransform {})
+    }
+    let chain: Vec<u64> = []
+    for i in 0..objects.len() {
+        if done[i] { continue }
+        let at = i
+        let parent = WorldTransform {}
+        loop {
+            if done[at] {
+                parent = worlds[at].clone()
+                break
+            }
+            if chain.len() >= objects.len() { fail Error { code: "hierarchy-cycle", resource: objects[i].object_id.clone() } }
+            chain.push(at)
+            let id = objects[at].parent_id
+            if id.is_empty() { break }
+            at = index.get(id) ?? fail Error { code: "missing-parent", resource: id.clone() }
+        }
+        while (try chain.pop()).ok() is .Some(j) {
+            parent = child_transform(parent, objects[j])?
+            worlds[j] = parent.clone()
+            done[j] = true
+        }
+    }
+    worlds
+}
+
+/// Inverse camera orientation in +X right, +Y down, +Z forward coordinates.
+priv fn orientation(camera: View) -> Transform {
+    let cy = camera.yaw.cos()
+    let sy = camera.yaw.sin()
+    let cp = camera.pitch.cos()
+    let sp = camera.pitch.sin()
+    Transform {
+        x: Point { x: cy, y: -sy * sp, z: sy * cp },
+        y: Point { y: cp, z: sp },
+        z: Point { x: -sy, y: -cy * sp, z: cy * cp },
+    }
+}
+
+priv fn check_camera(camera: View) fails { Error } {
+    if !extent(camera.width, camera.height) || !finite(Point { x: camera.x, y: camera.y, z: camera.z }) ||
+        !(camera.zoom > 0.0 && camera.zoom <= 65536.0 && (65536.0 / camera.zoom).is_finite() &&
+            camera.yaw.abs() <= std.f64.TAU && camera.pitch.abs() <= std.f64.TAU) {
+        fail Error { code: "invalid-view", resource: "camera" }
+    }
+}
+
+/// World position under the same parent transforms used for sprite placement.
+pub fn flat_origin(scene: ichor.scene.Scene, object_id: str) -> Point fails { Error } {
+    let at = scene.object_index(object_id) ?? fail Error { code: "missing-object", resource: object_id.clone() }
+    transforms(scene.objects)?[at].flat.origin
+}
