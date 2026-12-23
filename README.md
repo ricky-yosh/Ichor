@@ -12,8 +12,9 @@ Debug CLI. The editor follows as a live client of that
 The [creator workflow plan](PROGRESS/creator-workflows.md) covers Point & Tell,
 playable previews before committing and composing music for games.
 
-This repository contains the engine design, proposed acceptance checks and
-documentation tools. [Set up Blood and run its examples](docs/research/blood-setup.md)
+The [implementation queue](PROGRESS/queue.md) and [local work ledger](PROGRESS/work.md)
+track implementation against the proposed checks. The project selects
+[Blood bsqlite for persistence and native Blood UI for the editor](docs/decisions-made/native-storage-and-ui.md). [Set up Blood and run its examples](docs/research/blood-setup.md)
 on Linux x86-64 or macOS on Apple Silicon. [Target qualification](docs/research/blood.md)
 and engine verification are still pending.
 

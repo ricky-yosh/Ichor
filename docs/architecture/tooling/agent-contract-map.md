@@ -122,7 +122,7 @@ stage these proposed fixtures separately. All are unverified.
   run cannot qualify the release build.
   Require [Blood](../../research/blood-experiment-plan.md) B-01 builds,
   B-05 schemas and applicable B-07 filesystem and transport evidence.
-  Add a clipboard probe for GUI profiles. No Rune binding is assumed.
+  Add a clipboard probe for GUI profiles. Use the [native Blood UI](../../decisions-made/native-storage-and-ui.md#editor) path.
 
 Register separate fixtures per claim under the [evidence rules](../../../PROGRESS/evidence.md).
 The primary milestone identifies the first assessment. It cannot qualify

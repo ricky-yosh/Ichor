@@ -10,4 +10,4 @@ image on this target? Try a small program that displays a shape and
 changes it on input. Record the binding, device and
 [probe evidence](../../research/blood.md#proposed-qualification-probes).
 Check [real viewport integration](../../architecture/tooling/frontend-integration.md#contract-routing-and-end-to-end-ui-checks)
-separately. No window toolkit or Rune binding has qualified.
+separately. Qualify the [selected Blood UI](../../decisions-made/native-storage-and-ui.md#editor) on the actual device.

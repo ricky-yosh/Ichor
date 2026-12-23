@@ -22,8 +22,8 @@ routes keyboard and accessibility actions to a shared handler. Its Rust
 adapters need platform tests. In particular, [macOS list selection](https://github.com/AccessKit/accesskit/issues/520)
 may go unannounced. Check the potion with VoiceOver.
 
-[Rune's Rust embedding API](https://github.com/anomalyco/rune/blob/6463342f71b2b5f75c8eb97df742371567d0577d/crates/rune-embed/src/lib.rs)
-supports patches and headless inspection. We found no verified Blood game
-integration. Reconsider after [Blood qualification](../../blood.md#proposed-qualification-probes)
-covers packaging, callbacks, ownership, thread affinity, schemas and graphics
-interop on a target device.
+[A separate Rust embedding API](https://github.com/anomalyco/rune/blob/6463342f71b2b5f75c8eb97df742371567d0577d/crates/rune-embed/src/lib.rs)
+supports patches and headless inspection. This is a design reference.
+The [native editor toolkit](../../../decisions-made/native-storage-and-ui.md#editor)
+is independent of the game's player UI. Verify packaging, callbacks,
+ownership, thread affinity, schemas and graphics interop on each target.

@@ -63,10 +63,10 @@ are alternatives to test, independent of the initial Follow preference.
 
 ## What still needs a prototype
 
-Rune exposes a [split tree](https://github.com/anomalyco/rune/blob/b443c77ec957f0b401152e629067f7f82e307930/crates/rune-headless/src/dock.rs#L1-L11)
+The separate Rust project used as design precedent exposes a [split tree](https://github.com/anomalyco/rune/blob/b443c77ec957f0b401152e629067f7f82e307930/crates/rune-headless/src/dock.rs#L1-L11)
 and an [application-owned dock](https://github.com/anomalyco/rune/blob/b443c77ec957f0b401152e629067f7f82e307930/crates/rune-kit-core/src/shell/dock.rs#L66-L93). The application
 supplies tab grouping and persistence policy. Verify keyboard docking,
 focus and input composition, screen readers, mixed DPI, viewport detachment
 and restore on each claimed platform. The [Blood probes](blood.md) must
 establish builds, lifetime and callback rules, affinity, schemas and native
-surfaces. No Blood/Rune binding or editor behavior has been verified.
+surfaces. Exercise those checks with the [selected Blood UI](../decisions-made/native-storage-and-ui.md#editor).
