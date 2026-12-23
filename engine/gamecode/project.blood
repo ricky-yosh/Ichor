@@ -4,11 +4,30 @@ namespace ichor.gamecode
 /// program, project path, compiler flag, command line or source fragment.
 pub struct State {
     priv root: str,
+    priv identity: Option<std.sys.FileId> = .None,
     pub content_generation: str = "cg-1",
 }
 
 pub fn State.new() -> State { State { root: "" } }
 pub fn State.trusted(root: str) -> State { State { root: root.clone() } }
+
+/// Bind the server to the directory selected at startup. A later rename or
+/// substitution must not confer authority on a different directory.
+pub fn State.open(root: str) -> Option<State> needs { std.sys.Fs } {
+    if root.is_empty() { return .Some(State.new()) }
+    ensure_dir(root) ?? return .None
+    let path = std.sys.Fs.resolve(root) ?? return .None
+    let info = std.sys.Fs.stat(path) ?? return .None
+    let .Some(id) = info.file_id() else { return .None }
+    .Some(State { root: path, identity: .Some(id) })
+}
+
+priv fn authorized(state: State) -> bool needs { std.sys.Fs } {
+    if state.root.is_empty() { return false }
+    if state.identity.is_none() { return true }
+    let info = std.sys.Fs.stat(state.root) ?? return false
+    info.kind == .Dir && info.file_id() == state.identity
+}
 
 @derive(std.Json)
 priv struct Receipt {
@@ -178,13 +197,8 @@ priv fn transact(root: str, access: ichor.rpc.Access, generation: str, method: s
         let .Some(next) = run(root, build, frame) else { return ichor.rpc.reject("code.failed") }
         return ichor.rpc.success(next)
     }
+    if previous(journal, access, method, p) is .Some(outcome) { return outcome }
     let fingerprint = hash("$method/${std.json.encode(p)}")
-    for receipt in journal.receipts {
-        if receipt.writer == access.writer && receipt.key == p.idempotency_key {
-            if receipt.fingerprint != fingerprint { return ichor.rpc.reject("idempotency.conflict") }
-            return receipt.reply.clone()
-        }
-    }
     let reply = change(root, mut journal.project, method, p, generation)?
     if !reply.code.is_empty() && reply.code != "build.failed" { return reply }
     journal.receipts.push(Receipt {
@@ -210,19 +224,59 @@ priv fn dispatch(state: State, access: ichor.rpc.Access, method: str, p: Params)
     }?
 }
 
+priv fn validate(state: State, access: ichor.rpc.Access, method: str, params: std.json.Value)
+    -> Result<Params, ichor.rpc.Reply> needs { std.sys.Fs } {
+    let keys = fields(method)
+    if keys.is_empty() { return .Err(ichor.rpc.reject("method.unknown")) }
+    if !access.build || access.restricted || access.delegated || access.writer.is_empty() {
+        return .Err(ichor.rpc.reject("permission.denied"))
+    }
+    if !authorized(state) { return .Err(ichor.rpc.reject("source.untrusted")) }
+    if params.len() != keys.len() { return .Err(ichor.rpc.reject("validation.failed")) }
+    for key in keys {
+        if params.get_view(key).is_none() { return .Err(ichor.rpc.reject("validation.failed")) }
+    }
+    let .Ok(p) = try std.json.decode<Params>(params.encode()) else {
+        return .Err(ichor.rpc.reject("validation.failed"))
+    }
+    if !valid(p, method) { return .Err(ichor.rpc.reject("validation.failed")) }
+    .Ok(p)
+}
+
+priv fn previous(journal: Journal, access: ichor.rpc.Access, method: str, p: Params) -> Option<ichor.rpc.Reply> {
+    for receipt in journal.receipts {
+        if receipt.writer == access.writer && receipt.key == p.idempotency_key {
+            if receipt.fingerprint != hash("$method/${std.json.encode(p)}") {
+                return .Some(ichor.rpc.reject("idempotency.conflict"))
+            }
+            return .Some(receipt.reply.clone())
+        }
+    }
+    .None
+}
+
+/// The job store can lag a durable build after interruption. Resolve the
+/// exact original outcome without compiling or publishing another candidate.
+pub fn build_receipt(state: State, access: ichor.rpc.Access, params: std.json.Value)
+    -> Option<ichor.rpc.Reply> needs { std.sys.Fs } {
+    match validate(state, access, "code.build", params) {
+        .Err(reply) => .Some(reply),
+        .Ok(p) => {
+            let root = state.root
+            if (try directory("$root/.ichor-game")).is_err() { return .Some(ichor.rpc.reject("code.io")) }
+            let .Ok(journal) = try read_journal(root) else { return .Some(ichor.rpc.reject("code.io")) }
+            if journal.project.project_id != p.project_id { return .Some(ichor.rpc.reject("project.missing")) }
+            previous(journal, access, "code.build", p)
+        },
+    }
+}
+
 pub fn handle(mut state: State, access: ichor.rpc.Access, method: str, params: std.json.Value)
     -> ichor.rpc.Reply needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
-    let keys = fields(method)
-    if keys.is_empty() { return ichor.rpc.reject("method.unknown") }
-    if !access.build || access.restricted || access.delegated || access.writer.is_empty() { return ichor.rpc.reject("permission.denied") }
-    if state.root.is_empty() { return ichor.rpc.reject("source.untrusted") }
-    if params.len() != keys.len() { return ichor.rpc.reject("validation.failed") }
-    for key in keys {
-        if params.get_view(key).is_none() { return ichor.rpc.reject("validation.failed") }
+    match validate(state, access, method, params) {
+        .Err(reply) => reply,
+        .Ok(p) => dispatch(state, access, method, p) ?? ichor.rpc.reject("code.io"),
     }
-    let .Ok(p) = try std.json.decode<Params>(params.encode()) else { return ichor.rpc.reject("validation.failed") }
-    if !valid(p, method) { return ichor.rpc.reject("validation.failed") }
-    dispatch(state, access, method, p) ?? ichor.rpc.reject("code.io")
 }
 
 /// Current-only distribution additionally requires the latest authoring inputs.
