@@ -53,3 +53,151 @@ test "GUI-UX-010 Pair one trial tick and drop a late frame after permission loss
     assert e.trials.frames.is_empty() && e.trials.request.is_none()
     assert e.client.review.is_none() && e.client.pending.is_none() && scene.revision == 0
 }
+
+// Use the real creation snapshot and service. Only the active executable
+// metadata comes from this test instead of a native compiler.
+test "VER-RUN-004 GUI-UX-010 Compare a template interaction and accept only the reviewed edit" {
+    let owner = ichor.rpc.Access { writer: "human", profile: "desk", edit: true, build: true }
+    let build = provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("ichor-editor-game")?
+        defer dir.close_quiet()
+        let source = ichor.gamecode.State.trusted(dir.path())
+        let params = std.json.Value.parse(r#"{"project_id":"p-demo","template":"2d","idempotency_key":"new"}"#)?
+        let created = ichor.gamecode.handle(mut source, owner, "project.create", params)
+        assert created.code.is_empty()
+        let module = std.sys.Fs.read_text("${dir.path()}/module.json")?
+        let digest = ichor.gamecode.hash("test")
+        ichor.gamecode.Build {
+            project_id: "p-demo", source_digest: text_at(created.data, "source_digest"),
+            catalog_digest: ichor.gamecode.hash(module), descriptor: std.json.decode<ichor.gamecode.Descriptor>(module)?,
+            toolchain: "0.0.19", toolchain_digest: digest.clone(), target: "test", profile: "development",
+            symbol_digest: digest.clone(), build_digest: digest, content_generation: "cg-1",
+        }
+    }
+    let catalog = ichor.catalog.State.new()
+    catalog.trusted_source = true
+    catalog.owner_writer = owner.writer.clone()
+    catalog.owner_profile = owner.profile.clone()
+    catalog.session_incarnation = "session-a"
+    let scene = ichor.scene.State.new()
+    let trials = ichor.preview.State.new()
+    let e = Editor.new(Target { endpoint: "test/owner.grant" }, "fixture")
+    e.client.discover()
+    while e.client.pending.clone() is .Some(request) {
+        let reply = ichor.catalog.handle(mut catalog, owner, request.work.method, request.work.params)
+        assert reply.code.is_empty()
+        e.answer(Answer { id: request.work.id, reply }, 0)
+    }
+    e.client.refresh()
+    assert serve(mut e, mut catalog, mut scene, 0)
+    e.change(.Open { window: 1, kind: "Inspector" })
+    let .Some(panel) = e.layout.canonical("Inspector") else { assert false; return }
+    let cmds = ui.Cmds.new<Action>()
+    update(mut e, .Select { panel, id: "root", generation: 0 }, mut cmds)
+    update(mut e, .Edit { panel, axis: "New child" }, mut cmds)
+    update(mut e, .Type { panel, value: "Lamp" }, mut cmds)
+    update(mut e, .Plan(panel), mut cmds)
+    assert serve(mut e, mut catalog, mut scene, 0)
+    let .Some(original) = e.client.review.clone() else { assert false; return }
+    let key = text_at(original.params, "idempotency_key")
+    assert e.client.can_try_game(original)
+    update(mut e, .ChooseTrial { key: key.clone(), choice: .Check }, mut cmds)
+    let .Some(read) = e.client.pending.clone() else { assert false; return }
+    assert read.work.method == "code.status"
+    let state = std.json.object()
+    state.push("project_id", string("p-demo"))
+    state.push("source_digest", string(build.source_digest))
+    state.push("active", ichor.rpc.success(build).data)
+    e.answer(Answer { id: read.work.id, reply: ichor.rpc.Reply { code: "", data: state.finish() } }, 0)
+    let .Some(checked) = e.client.review.clone() else { assert false; return }
+    let .Some(game) = checked.game else { assert false; return }
+    assert game.name == "2d" && game.controls.len() == 6 && e.client.pending.is_none()
+    update(mut e, .ChooseTrial { key: key.clone(), choice: .Player("missing") }, mut cmds)
+    update(mut e, .ChooseTrial { key: key.clone(), choice: .Start(game.clone()) }, mut cmds)
+    assert e.client.review is .Some(prior) && prior.method == "author.batch.apply" && e.client.pending.is_none()
+    update(mut e, .ChooseTrial { key: key.clone(), choice: .Player("root") }, mut cmds)
+    update(mut e, .ChooseTrial { key, choice: .Start(game) }, mut cmds)
+    let .Some(start) = e.client.review.clone() else { assert false; return }
+    assert start.method == "preview.start_game" && e.client.pending.is_none()
+    assert text_at(start.params, "game_build") == build.build_digest && text_at(start.params, "player_id") == "root"
+    assert text_at(start.params, "digest") == text_at(original.params, "digest")
+    update(mut e, .Submit, mut cmds)
+    for method in ["preview.start_game", "preview.step", "preview.accept"] {
+        let .Some(request) = e.client.pending.clone() else { assert false; return }
+        assert request.work.method == method
+        if method == "preview.step" { assert (request.work.params.get("tick") ?? .Null).as_u64() == .Some(0) }
+        let reply = provide { std.sys.Host } {
+            ichor.preview.dispatch_project(mut trials, mut scene, ichor.point.State.new(), ichor.content.State.new(),
+                .Some(build.clone()), true, owner, method, request.work.params)
+        }
+        assert reply.code.is_empty()
+        e.answer(Answer { id: request.work.id, reply }, 0)
+        assert serve(mut e, mut catalog, mut scene, 0)
+        if method == "preview.accept" { break }
+        for side in ["base", "candidate"] {
+            let .Some(read) = e.client.pending.clone() else { assert false; return }
+            assert read.work.method == "preview.render" && (read.work.params.get("view") ?? .Null).len() == 2
+            assert text_at(read.work.params, "side") == side
+            let image = provide { std.sys.Host } {
+                ichor.preview.dispatch_project(mut trials, mut scene, ichor.point.State.new(), ichor.content.State.new(),
+                    .Some(build.clone()), true, owner, read.work.method, read.work.params)
+            }
+            assert image.code.is_empty()
+            e.answer(Answer { id: read.work.id, reply: image }, 0)
+        }
+        let .Some(pin) = e.trial_pin(panel) else { assert false; return }
+        let action = Action.TrialStep { panel, id: pin.trial_id.clone(), tick: 0, input: "interact" }
+        update(mut e, move action, mut cmds)
+        if method == "preview.step" {
+            assert pin.tick == 1 && e.client.pending.is_none()
+            let .Some(frames) = e.trials.frames.get_view(panel) else { assert false; return }
+            assert frames.sides.len() == 2 && frames.sides[0] != frames.sides[1]
+            let .Some(data) = e.client.results.get_view(panel) else { assert false; return }
+            assert trial_world(data, "base") is .Some(base) && base.event.is_empty()
+            let .Some(changed) = trial_world(data, "candidate") else { assert false; return }
+            assert changed.event == "interact" && changed.game is .Some(hud) && !hud.hud.is_empty()
+            e.trial_action(panel, "preview.accept", "")
+            assert e.client.review is .Some(item) && item.method == "preview.accept" && scene.revision == 0 && e.client.pending.is_none()
+            let revoked = e.clone()
+            let .Some(cat) = revoked.client.catalog.clone() else { assert false; return }
+            let .Some(get) = cat.lookup("preview.get") else { assert false; return }
+            let .Some(accept) = cat.lookup("preview.accept") else { assert false; return }
+            let .Some(discard) = cat.lookup("preview.discard") else { assert false; return }
+            cat.tools = [get, accept]
+            revoked.client.catalog = .Some(move cat)
+            update(mut revoked, .Submit, mut cmds)
+            assert revoked.client.pending.is_none() && revoked.client.review.is_none()
+            // Refreshing tools clears observations. A draft retains only its
+            // own discard target, even if reading is no longer permitted.
+            revoked.client.results = Map.new()
+            let local = revoked.clone()
+            update(mut local, .LeaveTrial { panel, id: pin.trial_id.clone() }, mut cmds)
+            assert local.client.open_trial(panel).is_none() && local.client.pending.is_none() && local.client.drafts.contains(panel)
+            let .Some(access) = revoked.client.catalog.clone() else { assert false; return }
+            access.tools = [discard]
+            revoked.client.catalog = .Some(move access)
+            assert revoked.client.open_trial(panel) == .Some(pin.trial_id.clone()) && revoked.trial_pin(panel).is_none()
+            revoked.trial_action(panel, "preview.discard", "different")
+            assert revoked.client.pending.is_none()
+            revoked.trial_action(panel, "preview.discard", pin.trial_id)
+            let .Some(close) = revoked.client.pending.clone() else { assert false; return }
+            assert close.work.method == "preview.discard" && text_at(close.work.params, "trial_id") == pin.trial_id
+            let stale = revoked.clone()
+            let wrong = std.json.Value.parse(r#"{"trial_id":"different","outcome":"expired"}"#)?
+            stale.answer(Answer { id: close.work.id, reply: ichor.rpc.problem("preview.closed", wrong) }, 0)
+            assert stale.client.open_trial(panel) == .Some(pin.trial_id.clone())
+            let expired = trials.clone()
+            ichor.preview.restart(mut expired)
+            let terminal = provide { std.sys.Host } {
+                ichor.preview.dispatch_project(mut expired, mut scene, ichor.point.State.new(), ichor.content.State.new(),
+                    .None, true, owner, close.work.method, close.work.params)
+            }
+            assert terminal.code == "preview.closed"
+            revoked.answer(Answer { id: close.work.id, reply: terminal }, 0)
+            assert revoked.client.open_trial(panel).is_none() && revoked.client.drafts.contains(panel)
+            update(mut e, .Submit, mut cmds)
+        }
+    }
+    assert scene.revision == 1 && scene.scenes[0].objects.len() == 2
+    assert scene.scenes[0].objects[0].position == [0.0, 0.0, 0.0] && !e.client.drafts.contains(panel)
+}

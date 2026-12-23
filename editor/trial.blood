@@ -9,6 +9,7 @@ struct TrialPin {
     trial_id: str,
     digest: str,
     tick: u64,
+    game: Option<TrialGame>,
     view: ichor.render.View,
 }
 
@@ -48,6 +49,52 @@ priv fn trial_camera(a: TrialWorld, b: TrialWorld, d: Draft) -> ichor.render.Vie
     }
 }
 
+fn Draft.end_trial(mut d: Draft) {
+    d.trial_id = ""
+    d.trial_digest = ""
+    d.trial_game = .None
+}
+
+// Catalog changes drop the observation. Keep only the discard handle on
+// the draft. A writer or session change revokes both together.
+fn Session.open_trial(c: Session, panel: u64) -> Option<str> {
+    if c.drafts.get_view(panel) is .Some(d) && !d.trial_id.is_empty() { return .Some(d.trial_id.clone()) }
+    // A reply may also have arrived while the writer was changing the draft.
+    let data = c.results.get_view(panel)?
+    let id = text_at(data, "trial_id")
+    if id.is_empty() || !text_at(data, "outcome").is_empty() { return .None }
+    .Some(id)
+}
+
+priv fn Session.clear_trial(mut c: Session, panel: u64) {
+    if c.drafts.lookup(panel) is .Some(draft) {
+        draft.end_trial()
+        c.drafts.insert(panel, move draft)
+    }
+    let _ = c.results.remove(panel)
+}
+
+fn Session.closed_trial(mut c: Session, item: Review, data: std.json.Value) -> bool {
+    let id = text_at(item.params, "trial_id")
+    if !item.method.starts_with("preview.") || id.is_empty() || text_at(data, "trial_id") != id ||
+        c.open_trial(item.owner) != .Some(id.clone()) { return false }
+    let outcome = text_at(data, "outcome")
+    match outcome {
+        "expired" | "revoked" | "failed" | "accepted" | "discarded" => (),
+        _ => return false,
+    }
+    c.clear_trial(item.owner)
+    c.status = "Trial already $outcome. Check the current project before reviewing the draft again."
+    true
+}
+
+fn Session.leave_trial(mut c: Session, panel: u64, id: str) {
+    if c.phase != .Live || c.allowed("preview.discard") || c.pending.is_some() || c.review.is_some() ||
+        c.unresolved.is_some() || c.open_trial(panel) != .Some(id.clone()) { return }
+    c.clear_trial(panel)
+    c.status = "Returned to the draft. The private trial remains open on the server."
+}
+
 fn Editor.trial_pin(e: Editor, panel: u64) -> Option<TrialPin> {
     if !e.client.allowed("preview.get") || e.closing { return .None }
     let scope = e.preview_scope(panel)?
@@ -63,16 +110,24 @@ fn Editor.trial_pin(e: Editor, panel: u64) -> Option<TrialPin> {
         return .None
     }
     let digest = text_at(data, "digest")
-    if draft.trial_id.is_empty() || draft.trial_id != text_at(data, "trial_id") || digest.is_empty() ||
+    if draft.trial_id.is_empty() || draft.trial_id != text_at(data, "trial_id") || digest.is_empty() || digest != draft.trial_digest ||
         draft.content != scope.content || draft.revision != scope.revision || draft.catalog != text_at(data, "catalog") ||
         text_at(data, "content_generation") != scope.content || !text_at(data, "outcome").is_empty() ||
         (data.get("base_revision") ?? .Null).as_u64() != .Some(scope.revision) { return .None }
     let base = trial_world(data, "base")?
     let candidate = trial_world(data, "candidate")?
     if base.tick != candidate.tick { return .None }
+    let mode = text_at(data, "mode")
+    if draft.trial_game is .Some(game) {
+        if !e.client.allowed("preview.start_game") || mode != "game" || game.build != text_at(data, "game_build") ||
+            game.player != text_at(data, "player_id") || game.name != text_at(data, "template") ||
+            base.game.is_none() || candidate.game.is_none() { return .None }
+    } else if (!mode.is_empty() && mode != "geometry") || base.game.is_some() || candidate.game.is_some() {
+        return .None
+    }
     .Some(TrialPin {
         scope, window: root.id, trial_id: draft.trial_id.clone(), digest, tick: base.tick,
-        view: trial_camera(base, candidate, draft),
+        game: draft.trial_game.clone(), view: trial_camera(base, candidate, draft),
     })
 }
 
@@ -145,7 +200,13 @@ fn Editor.request_trials(mut e: Editor) {
         body.push("digest", string(pin.digest))
         body.push("tick", std.json.Value.from_u64(pin.tick))
         body.push("side", string(side))
-        body.push("view", ichor.rpc.success(pin.view).data)
+        if pin.game.is_some() {
+            // Omitting pose selects each game's own camera.
+            let view = std.json.object()
+            view.push("width", std.json.Value.from_u64(PREVIEW_W))
+            view.push("height", std.json.Value.from_u64(PREVIEW_H))
+            body.push("view", view.finish())
+        } else { body.push("view", ichor.rpc.success(pin.view).data) }
         e.client.read(panel, "preview.render", body.finish())
         if e.client.pending is .Some(work) {
             e.trials.request = .Some(TrialRead { id: work.work.id, pin, side })
