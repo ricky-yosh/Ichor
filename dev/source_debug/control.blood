@@ -1,0 +1,168 @@
+namespace ichordev.source_debug
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Request {
+    project_id: str,
+    build_digest: str = "",
+    source_digest: str = "",
+    source_id: u64 = 0,
+    line: u64 = 0,
+    frame: Option<ichor.gamecode.Frame> = .None,
+    actions: Vec<str> = [],
+}
+
+@derive(std.Json)
+priv struct Source { source_id: u64, file: str, lines: u64 }
+
+@derive(std.Json)
+priv struct Point {
+    source_id: u64, line: u64, function: str,
+    build_digest: str, source_digest: str, symbol_digest: str,
+}
+
+@derive(std.Json)
+priv struct Event {
+    utc_ns: i64, action: str, status: str,
+    build_digest: str, source_digest: str, source_id: u64, line: u64,
+}
+
+@derive(std.Json)
+priv struct Report {
+    debug_status: str = "ready",
+    build_digest: str = "",
+    source_digest: str = "",
+    symbol_digest: str = "",
+    sources: Vec<Source> = [],
+    breakpoint: Option<Point> = .None,
+    stops: Vec<Stop> = [],
+    trace: Vec<Event> = [],
+}
+
+/// This disposable debugger holds one breakpoint and its own bounded audit.
+/// It has no reference to a world, tick cursor or replay recorder.
+pub struct State {
+    priv writer: str = "",
+    priv breakpoint: Option<Point> = .None,
+    priv trace: Vec<Event> = [],
+}
+
+pub fn State.new() -> State { State {} }
+
+priv fn record(mut state: State, audit_ns: i64, action: str, status: str, report: Report, id: u64, line: u64) {
+    if state.trace.len() == 64 { let _ = state.trace.try_remove(0) }
+    state.trace.push(Event {
+        utc_ns: audit_ns, action: action.clone(), status: status.clone(),
+        build_digest: report.build_digest.clone(), source_digest: report.source_digest.clone(),
+        source_id: id, line,
+    })
+}
+
+priv fn valid(request: Request, method: str, params: std.json.Value) -> bool {
+    if request.project_id.is_empty() || request.project_id.len() > 128 { return false }
+    if method == "debug.source.status" || method == "debug.source.clear" { return params.len() == 1 }
+    if params.len() != 5 || !ichor.gamecode.digest_ok(request.build_digest) ||
+        !ichor.gamecode.digest_ok(request.source_digest) { return false }
+    if method == "debug.source.breakpoint" { return request.source_id > 0 && request.line > 0 }
+    let .Some(frame) = request.frame else { return false }
+    if frame.tick == std.u64.MAX || params.get_view("actions").is_none() || request.actions.len() > 8 { return false }
+    for action in request.actions {
+        if action != "step" && action != "inspect" && action != "continue" { return false }
+    }
+    true
+}
+
+priv fn perform(mut state: State, source: ichor.gamecode.State, root: str, method: str, q: Request, mut result: Report)
+    -> str needs { std.sys.Fs, std.sys.Process } {
+    let .Some(build) = ichor.gamecode.active_build(source) else { return "build.stale" }
+    if build.project_id != q.project_id { return "scope.invalid" }
+    result.build_digest = build.build_digest.clone()
+    result.source_digest = build.source_digest.clone()
+    result.symbol_digest = build.symbol_digest.clone()
+    if method == "debug.source.clear" {
+        state.breakpoint = .None
+        return "cleared"
+    }
+    if method != "debug.source.status" {
+        if build.build_digest != q.build_digest { return "build.stale" }
+        if build.source_digest != q.source_digest { return "source.stale" }
+    }
+    let code = verify(root, build)
+    if !code.is_empty() { return code }
+    let .Some(files) = sources(root, build.source_digest) else { return "source.stale" }
+    result.sources = files
+    if method == "debug.source.status" { return "ready" }
+    let id = q.source_id
+    let line = q.line
+    if method == "debug.source.run" {
+        let .Some(point) = state.breakpoint else { return "debug.breakpoint_missing" }
+        if point.build_digest != build.build_digest || point.source_digest != build.source_digest ||
+            point.symbol_digest != build.symbol_digest { return "debug.breakpoint_stale" }
+        id = point.source_id
+        line = point.line
+    }
+    if id > result.sources.len() || line > result.sources[id - 1].lines { return "debug.unbound" }
+    let launch = Launch {
+        program: ichor.gamecode.executable(root, build), file: result.sources[id - 1].file.clone(),
+        line, frame: q.frame, actions: q.actions.clone(),
+    }
+    let outcome = invoke(launch)
+    if source.pinned_root().is_none() { return "source.untrusted" }
+    let changed = verify(root, build)
+    if !changed.is_empty() { return changed }
+    result.stops = outcome.stops
+    if outcome.status == "bound" && method == "debug.source.breakpoint" {
+        state.breakpoint = .Some(Point {
+            source_id: id, line, function: outcome.function,
+            build_digest: build.build_digest, source_digest: build.source_digest, symbol_digest: build.symbol_digest,
+        })
+        return "bound"
+    }
+    if outcome.status == "paused" || outcome.status == "exited" { return outcome.status }
+    "debug.${outcome.status}"
+}
+
+priv fn locked(mut state: State, source: ichor.gamecode.State, root: str, method: str, q: Request, mut result: Report)
+    -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists("$root/.ichor-game")? { return "build.stale" }
+    if std.sys.Fs.lstat("$root/.ichor-game")?.kind != .Dir { return "source.untrusted" }
+    std.sys.Fs.with_lock("$root/.ichor-game/lock", .SharedNonBlocking) {
+        perform(mut state, source, root, method, q, mut result)
+    }?
+}
+
+pub fn handle(mut state: State, source: ichor.gamecode.State, access: ichor.rpc.Access,
+    method: str, params: std.json.Value, audit_ns: i64) -> ichor.rpc.Reply needs { std.sys.Fs, std.sys.Process } {
+    match method {
+        "debug.source.status" | "debug.source.clear" | "debug.source.breakpoint" | "debug.source.run" => {},
+        _ => return ichor.rpc.reject("method.unknown"),
+    }
+    if access.writer.trim().is_empty() || !access.debug || access.delegated || access.restricted ||
+        (!state.writer.is_empty() && state.writer != access.writer) { return ichor.rpc.reject("capability.denied") }
+    let .Some(root) = source.pinned_root() else { return ichor.rpc.reject("source.untrusted") }
+    state.writer = access.writer.clone()
+    let result = Report { debug_status: "validation.failed" }
+    let id: u64 = 0
+    let line: u64 = 0
+    if (try std.json.decode<Request>(params.encode())) is .Ok(q) && valid(q, method, params) {
+        id = q.source_id
+        line = q.line
+        if method == "debug.source.run" && state.breakpoint is .Some(point) {
+            id = point.source_id
+            line = point.line
+        }
+        result.debug_status = locked(mut state, source, root, method, q, mut result) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => "debug.busy",
+            std.sys.IoError { .. } => "debug.unavailable",
+        }
+    }
+    record(mut state, audit_ns, method, result.debug_status, result, id, line)
+    for stop in result.stops {
+        record(mut state, audit_ns, stop.action, stop.reason, result, id, line)
+    }
+    result.trace = state.trace.clone()
+    result.breakpoint = state.breakpoint.clone()
+    if result.debug_status == "ready" || result.debug_status == "bound" || result.debug_status == "cleared" ||
+        result.debug_status == "paused" || result.debug_status == "exited" { return ichor.rpc.success(result) }
+    ichor.rpc.problem(result.debug_status, result)
+}
