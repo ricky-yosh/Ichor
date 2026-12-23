@@ -1,0 +1,228 @@
+namespace ichoreditor
+
+// A listening choice belongs to one focused, private Scene run. Never
+// carry it over a session change, panel move, rewind or permission loss.
+@derive(Eq)
+struct SoundOwner {
+    scope: PreviewScope, window: u64, grant: str, id: str, incarnation: str, epoch: str, build: str,
+}
+
+@derive(Eq)
+struct SoundBatch { revision: u64, observation: SafePoint }
+
+enum RunListen { Latest(SoundBatch), Enable, Stop }
+
+struct RunSound {
+    owner: Option<SoundOwner> = .None,
+    epoch: u64 = 0,
+    automatic: bool = false,
+    first_request: u64 = 0,
+    batch: Option<SoundBatch> = .None,
+    deadline: u64 = 0,
+    wave: Option<Wave> = .None,
+    playing: bool = false,
+    status: str = "",
+}
+
+fn RunSound.active(s: RunSound) -> bool { s.owner.is_some() }
+
+fn RunSound.stop(mut s: RunSound, message: str) {
+    s = RunSound { epoch: s.epoch + 1, status: message.clone() }
+}
+
+fn ProjectRun.batch(run: ProjectRun) -> SoundBatch {
+    SoundBatch { revision: run.frame.revision, observation: run.frame.observation.clone() }
+}
+
+priv fn Editor.sound_owner(e: Editor, panel: u64) -> Option<SoundOwner> {
+    if !e.clock_focused(panel) || !e.client.allowed("run.audio") || !e.client.allowed("run.play") ||
+        !e.client.allowed("code.status") || e.closing || e.reload || e.client.review.is_some() ||
+        e.client.unresolved.is_some() || e.transient.window != 0 || e.search.window != 0 ||
+        e.listening || e.listen.is_some() || e.running || e.soundtrack.playing || e.soundtrack.requested { return .None }
+    let run = e.studio.run?
+    let frame = run.frame
+    let p = e.client.projection?
+    let scope = e.preview_scope(panel)?
+    if run.keys.editing || run.game.is_none() || frame.target != "run" || frame.project_id != scope.project ||
+        frame.scene_id != scope.scene || frame.project_revision != scope.revision || frame.content_generation != scope.content ||
+        scope.session != frame.observation.session_incarnation || frame.tick != frame.observation.tick ||
+        e.client.target.project != scope.project || e.client.target.scene != scope.scene ||
+        e.studio.active(p.snapshot)?.build_digest != run.digest { return .None }
+    let identity: Vec<str> = [e.client.target.endpoint.clone(), e.layout.profile.clone()]
+    .Some(SoundOwner {
+        scope, window: e.focused_window, grant: std.enc.hex_32(std.crypto.sha256(std.json.encode(identity))),
+        id: frame.world_id.clone(), incarnation: frame.observation.world_incarnation.clone(),
+        epoch: frame.observation.epoch.clone(), build: run.digest.clone(),
+    })
+}
+
+fn Editor.guard_run_sound(mut e: Editor) {
+    let .Some(owner) = e.run_sound.owner else { return }
+    if e.run_sound.batch.is_some() && e.now >= e.run_sound.deadline {
+        e.run_sound.stop("Sound arrived too late. Listen again to hear the latest turn.")
+        return
+    }
+    if e.sound_owner(owner.scope.panel) != e.run_sound.owner ||
+        (e.run_sound.batch is .Some(batch) && !(e.studio.run is .Some(run) && batch == run.batch())) {
+        e.run_sound.stop("Run sound stopped. Check focus, access and the current build.")
+    }
+}
+
+fn Editor.listen_run(mut e: Editor, panel: u64, choice: RunListen) {
+    if choice is .Stop { e.run_sound.stop("Run sound off."); return }
+    if e.run_sound.active() { return }
+    let .Some(owner) = e.sound_owner(panel) else {
+        e.run_sound.status = "Focus the current run and finish other auditions first."
+        return
+    }
+    let .Some(run) = e.studio.run else { return }
+    e.run_sound.stop("")
+    if choice is .Latest(batch) {
+        if batch != run.batch() || e.studio.pacer.running() || !e.studio.inputs.is_empty() ||
+            (e.client.pending is .Some(p) && p.work.method == "run.play") {
+            e.run_sound.status = "Pause and wait for the latest turn before listening."
+            return
+        }
+        e.run_sound.deadline = e.now.saturating_add(5000)
+        e.run_sound.batch = .Some(batch.clone())
+        e.run_sound.status = "Checking the latest turn…"
+    } else {
+        e.run_sound.automatic = true
+        e.run_sound.first_request = e.client.next
+        e.run_sound.status = "Listening for sounds on new turns."
+    }
+    e.run_sound.owner = .Some(owner)
+}
+
+// Arm once for a newly acknowledged play. A read, replay, checkpoint,
+// status refresh or turn already in flight at opt-in cannot trigger sound.
+fn Editor.hear_turn(mut e: Editor, item: Review) {
+    if !e.run_sound.automatic || item.method != "run.play" { return }
+    let .Some(request) = e.client.pending else { return }
+    if request.work.id < e.run_sound.first_request || request.work.method != "run.play" ||
+        e.sound_owner(item.owner) != e.run_sound.owner { return }
+    let .Some(run) = e.studio.run else { return }
+    e.run_sound.first_request = request.work.id + 1
+    e.run_sound.deadline = e.now.saturating_add(5000)
+    e.run_sound.batch = .Some(run.batch())
+}
+
+fn Editor.request_run_sound(mut e: Editor) {
+    e.guard_run_sound()
+    if e.client.pending.is_some() || e.run_sound.batch.is_none() || e.run_sound.wave.is_some() { return }
+    let .Some(run) = e.studio.run else { return }
+    e.client.queue("run.audio", run_params(run).finish(), .RunSound(e.run_sound.epoch))
+}
+
+// The server chooses all sounds. A valid empty batch is distinct from
+// malformed or stale audio, and leaves the previous voice free to finish.
+priv fn ProjectRun.verify_sound(run: ProjectRun, data: std.json.Value) -> Option<Vec<u8>> {
+    if text_at(data, "target") != "run" { return .None }
+    let audio = std.json.decode<ichor.live.RunAudio>(data.encode()) ?? return .None
+    let frame = run.frame
+    if audio.world_id != frame.world_id || audio.revision != frame.revision ||
+        std.json.encode(audio.observation) != std.json.encode(frame.observation) ||
+        audio.project_id != frame.project_id || audio.scene_id != frame.scene_id ||
+        audio.project_revision != frame.project_revision || audio.content_generation != frame.content_generation ||
+        audio.tick != frame.tick || audio.build_digest != run.digest || audio.intents.len() > ichor.audio.MAX_VOICES {
+        return .None
+    }
+    if audio.intents.is_empty() {
+        if !audio.wav_base64.is_empty() || !audio.sha256.is_empty() { return .None }
+        return .Some([])
+    }
+    let start = audio.intents[0].start
+    let previous = start
+    let id: u64 = 0
+    let length: u64 = 0
+    for sound in audio.intents {
+        if sound.event.id <= id || sound.event.tick == 0 || sound.event.tick > frame.tick ||
+            sound.start < previous || sound.frames == 0 { return .None }
+        id = sound.event.id
+        previous = sound.start
+        length = std.num.max(length, (sound.start - start).saturating_add(sound.frames))
+    }
+    if length > ichor.audio.RATE * 60 || audio.wav_base64.len() != ((44 + 2 * length + 2) / 3) * 4 { return .None }
+    let bytes = std.enc.base64_decode_vec(audio.wav_base64, .Standard) ?? return .None
+    if std.enc.hex_32(std.crypto.sha256(bytes)) != audio.sha256 { return .None }
+    let pcm = ichor.audio.decode_wav(bytes) ?? return .None
+    if pcm.len() != length { return .None }
+    .Some(move bytes)
+}
+
+fn Editor.run_sound_reply(mut e: Editor, answer: Answer) {
+    let .Some(request) = e.client.pending else { return }
+    let .RunSound(epoch) = request.reason else { return }
+    if request.work.id != answer.id || epoch != e.run_sound.epoch { return }
+    e.guard_run_sound()
+    if !e.run_sound.active() || e.run_sound.batch.is_none() { return }
+    let .Some(run) = e.studio.run else { return }
+    if !answer.reply.code.is_empty() {
+        e.run_sound.stop("Sound unavailable · ${answer.reply.code}. Check published cues and run access.")
+        return
+    }
+    let .Some(bytes) = run.verify_sound(answer.reply.data) else {
+        e.run_sound.stop("The sound did not match this turn. Playback stopped.")
+        return
+    }
+    if bytes.is_empty() {
+        e.run_sound.batch = .None
+        let message = "No sound on this turn."
+        if e.run_sound.automatic { e.run_sound.status = message.clone() } else { e.run_sound.stop(message) }
+        return
+    }
+    e.run_sound.wave = .Some(Wave { epoch, bytes })
+}
+
+fn run_audio_tick(move prior: Option<Output>, mut e: Editor) -> Option<Output>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc } {
+    e.request_run_sound()
+    match move prior {
+        .Some(player) => {
+            if e.run_sound.active() && player.epoch == e.run_sound.epoch && e.run_sound.wave.is_none() {
+                if e.now < player.started.saturating_add(65000) {
+                    match (try player.child.try_wait()) {
+                        .Ok(.None) => return .Some(move player),
+                        .Ok(.Some(exit)) if (exit == .Code { code: 0 }) => {
+                            if e.run_sound.automatic { e.run_sound.status = "Listening for sounds on new turns." }
+                            else { e.run_sound.stop("Playback complete.") }
+                        },
+                        _ => e.run_sound.stop("Audio output unavailable."),
+                    }
+                } else { e.run_sound.stop("Playback timed out.") }
+            }
+            e.run_sound.playing = false
+            stop_sound(.Some(move player))
+        },
+        .None => (),
+    }
+    let .Some(wave) = std.mem.replace(mut e.run_sound.wave, .None) else { return .None }
+    if !e.run_sound.active() || wave.epoch != e.run_sound.epoch { return .None }
+    e.run_sound.batch = .None
+    let next = start_sound(wave, e.now)
+    if next.is_some() {
+        e.run_sound.playing = true
+        e.run_sound.status = "Playing verified run sound."
+    } else { e.run_sound.stop("Audio output unavailable.") }
+    move next
+}
+
+fn run_sound_controls(mut v: ui.View<Action>, e: Editor, id: u64, run: ProjectRun) {
+    if !(std.os.target() is .MacOs) || run.game.is_none() || !e.client.allowed("run.audio") { return }
+    let owner = run.key_owner(id)
+    let audio = e.run_sound
+    v.row("run-sound", ui.Box { gap: 6.0 }) { mut v =>
+        if audio.active() {
+            v.button("stop", "Stop run sound", owner.route(.Sound(.Stop)))
+            panel_control(mut v, id)
+        } else {
+            v.button("enable", "Enable sound for new turns", owner.route(.Sound(.Enable)))
+            panel_control(mut v, id)
+            if !e.studio.pacer.running() && run.frame.tick > 0 {
+                v.button("listen", "Listen to latest turn", owner.route(.Sound(.Latest(run.batch()))))
+                panel_control(mut v, id)
+            }
+        }
+    }
+    if !audio.status.is_empty() { paragraph(mut v, audio.status) }
+}
