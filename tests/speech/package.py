@@ -16,7 +16,21 @@ contents = Path("build/Ichor.app/Contents")
 editor = contents / "MacOS/ichor-editor"
 helper = contents / "MacOS/ichor-speech"
 info = contents / "Info.plist"
-assert {path for path in contents.rglob("*") if path.is_file()} == {editor, helper, info}
+files = {path for path in contents.rglob("*") if path.is_file()}
+tools = {contents / "MacOS" / name for name in ("ichor", "ichord")}
+assert files in ({editor, helper, info}, {editor, helper, info} | tools)
+if tools <= files:
+    for tool in tools:
+        assert tool.read_bytes() == (Path("build") / tool.name).read_bytes()
+    player = Path("build/Ichor Player.app/Contents")
+    player_info = player / "Info.plist"
+    binary = player / "MacOS/ichor-player"
+    assert {path for path in player.rglob("*") if path.is_file()} == {binary, player_info}
+    assert binary.read_bytes() == Path("build/ichor-player").read_bytes()
+    metadata = plistlib.loads(player_info.read_bytes())
+    assert metadata["CFBundleExecutable"] == binary.name
+    assert metadata["CFBundleIdentifier"] == "org.ichor.player"
+    assert not any(key.endswith("UsageDescription") for key in metadata)
 assert editor.read_bytes() == Path("build/ichor-editor").read_bytes()
 assert minimum_os(helper) <= minimum_os(editor), "Helper requires a newer macOS than the editor"
 app = plistlib.loads(info.read_bytes())

@@ -5,8 +5,7 @@ macOS editor. Build from the workspace root with the pinned Blood
 toolchain, macOS 15 or later and Xcode Command Line Tools.
 
 ```sh
-blood build --release ichoreditor.main -o build/ichor-editor
-sh tools/speech/package.sh
+sh tools/build.sh desktop
 open build/Ichor.app
 ```
 
