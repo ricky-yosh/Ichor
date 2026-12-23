@@ -253,6 +253,12 @@ the build journal and local binaries. Back up the whole project while the
 service is closed. Keep local session locators, grant files and generated
 builds out of source control.
 
+Use matching editor and service builds. Undo preserves the original actor
+order, including scenes with custom IDs. An old deletion may lack both
+an allocation slot and a recorded position. If several sibling positions
+are possible, undo returns `conflict.undo` and leaves the scene unchanged.
+Use a pre-deletion backup to recover that order.
+
 ## Work with separate writers
 
 Choose a private directory for the project. Use a physical path without
