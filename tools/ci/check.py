@@ -1,6 +1,7 @@
 """Run in a fresh checkout with the pinned compiler and a private package cache."""
 
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
@@ -26,6 +27,15 @@ if (ROOT / "tools/platform/bench/package.blood").is_file():
     SCOPES += ("tools/platform/bench/",)
 HEADLESS = ("ichor", "ichord", "ichor-install")
 DEBUG = ("ichor-debug", "ichord-dev")
+PROCESS_SMOKE = (
+    "ichorchecks.ipc test_production_raw_debug_rejection",
+    "ichorchecks.ipc test_delegation_does_not_grant_project_access",
+    "ichorchecks.launcher test_create_edit_reopen",
+)
+TOOL_TESTS = tuple(f"integration/{name}_tests.blood" for name in
+                   ("ci", "qualification", "accounting", "queue", "render", "implementation", "speech"))
+SEPARATE = ("tools", "progress", "projections", "renderer", "browser", "bench",
+            "timed", "graphics", "rune", "lldb", "platform", "bundle")
 
 
 def require(condition, reason):
@@ -115,6 +125,53 @@ def require_native(result, selected):
                 f"missing native result for {item['name']}")
 
 
+def discover(out, label, targets):
+    listing = command(out / f"{label}.json", "blood", "test", *targets, "--list", "--json")
+    selected = {item["name"]: item["cases"] for item in listing["choices"]}
+    require(listing["ok"] and listing["listed"] == len(listing["choices"]) == len(selected) > 0
+            and not listing["refusals"] and all(count > 0 for count in selected.values()),
+            f"{label} discovery failed")
+    return selected
+
+
+def parse_coverage(text):
+    """Frozen migration inventory. Future native-only additions need no Python entry."""
+    header, *lines = text.splitlines()
+    require(header == "legacy_source\tgroup\tnative_case", "invalid coverage header")
+    coverage = {}
+    for line in lines:
+        source, group, name = line.split("\t")
+        name = "ichorchecks." + name
+        require(source.endswith(".py") and group in ("smoke", "full", *SEPARATE)
+                and name not in coverage, f"invalid coverage entry {source} {name}")
+        coverage[name] = group
+    require(Counter(coverage.values()) == {
+        "smoke": 3, "full": 85, "tools": 9, "progress": 24, "projections": 36,
+        "renderer": 2, "browser": 1, "bench": 1, "timed": 1, "graphics": 1,
+        "rune": 12, "lldb": 1, "platform": 12, "bundle": 1,
+    }, "Python migration group counts changed")
+    return coverage
+
+
+def driver_coverage():
+    return parse_coverage((ROOT / "integration/python-coverage.tsv").read_text(encoding="utf-8"))
+
+
+def require_coverage(selected, coverage, groups):
+    expected = {name for name, group in coverage.items() if group in groups}
+    actual = set(selected) & coverage.keys()
+    require(expected and expected == actual, f"driver group drift: {sorted(expected ^ actual)}")
+
+
+def drivers(out, label, targets, groups):
+    selected = discover(out, f"{label}-discovery", targets)
+    require_coverage(selected, driver_coverage(), groups)
+    result = command(out / f"{label}.json", "blood", "test", *targets, "--engine", "native",
+                     "--timeout", "600", "--json")
+    require_native(result, selected)
+    print(f"{len(selected)} fresh {label} tests passed", flush=True)
+
+
 def native_tests(out, editor, full):
     command(out / "sdk.log", sys.executable, "tests/gamecode/sync_sdk.py")
     command(out / "templates-sync.log", sys.executable, "tests/gamecode/sync_templates.py")
@@ -126,13 +183,14 @@ def native_tests(out, editor, full):
     if full and editor:
         targets.extend(("editor/", "player/"))
     args = ["blood", "test", *targets, "--engine", "native", "--timeout", "600" if full else "30", "--json"]
-    listed = command(out / "discovery.json", "blood", "test", *targets, "--list", "--json")
-    selected = {item["name"]: item["cases"] for item in listed["choices"]}
-    require(listed["ok"] and listed["listed"] == len(selected) and not listed["refusals"],
-            "test discovery failed")
+    selected = discover(out, "discovery", targets)
     result = command(out / "tests.json", *args)
     require_native(result, selected)
     print(f"{len(selected)} fresh native tests passed", flush=True)
+    # Discover even manual cases, but do not claim execution for those hosts.
+    inventory = discover(out, "driver-inventory", ["integration/"])
+    require_coverage(inventory, driver_coverage(), ("smoke", "full", *SEPARATE))
+    drivers(out, "tooling", (*TOOL_TESTS, "--skip-tag", "bundle"), ("tools", "progress"))
 
 
 def release_files(build, editor):
@@ -162,10 +220,7 @@ def smoke(out):
         command(out / (binary + ".log"), "blood", "build", "--dev",
                 f"ichorcmd.{entry}.main", "-o", build / binary)
     os.environ["ICHOR_BIN_DIR"] = str(build)
-    command(out / "ipc.log", sys.executable, "tests/ipc/check.py",
-            "LocalIPC.test_production_raw_debug_rejection",
-            "LocalIPC.test_delegation_does_not_grant_project_access")
-    command(out / "launcher.log", sys.executable, "tests/launcher/check.py")
+    drivers(out, "smoke", PROCESS_SMOKE, ("smoke",))
 
 
 def integrations(out, editor):
@@ -180,16 +235,20 @@ def integrations(out, editor):
     manifest = release_files(build, editor)
     (out / "release.json").write_text(json.dumps(manifest, indent=2) + "\n")
     os.environ["ICHOR_BIN_DIR"] = str(build)
-    tests = sorted((ROOT / "tests").glob("*/check.py"))
-    require({"ipc", "export", "presets", "support"} <= {p.parent.name for p in tests}, "missing integration check")
-    for path in tests:
-        command(out / (path.parent.name + ".log"), sys.executable, path.relative_to(ROOT))
-    command(out / "workflow.log", sys.executable, "tests/launcher/workflow.py")
-    command(out / "templates.log", sys.executable, "tests/playback/templates.py")
-    command(out / "recordings.log", sys.executable, "tests/playback/recordings.py")
-    command(out / "authored.log", sys.executable, "tests/point/authored.py")
-    command(out / "import.log", sys.executable, "tests/launcher/import_assets.py")
-    command(out / "restart.log", sys.executable, "storage/tests/restart.py")
+    excludes = [arg for tag in SEPARATE for arg in ("--skip-tag", tag)]
+    drivers(out, "process", ["integration/", *excludes], ("smoke", "full"))
+    # Preserve the prior host-dependent LLDB check until matched runs succeed.
+    # A skipped session cannot satisfy the strict native live-debug case.
+    log = out / "source-debug.log"
+    command(log, sys.executable, "-B", "tests/source_debug/check.py", "-v")
+    report = log.read_text(encoding="utf-8")
+    require("Ran 1 test in " in report, "missing debugger control")
+    if "OK (skipped=1)" in report:
+        require(os.environ.get("ICHOR_REQUIRE_SOURCE_DEBUG") != "1", "required LLDB check skipped")
+        print("LLDB session skipped. See source-debug.log. Live native parity unverified.", flush=True)
+    else:
+        require(report.rstrip().endswith("OK"), "unknown debugger verdict")
+        drivers(out, "lldb", ("integration/", "--tag", "lldb"), ("lldb",))
 
 
 def pilot(out):
@@ -224,7 +283,8 @@ def main():
     out = args.out.resolve()
     out.mkdir(parents=True)
     os.environ.update(BLOOD_NO_VERDICT_CACHE="1", GIT_ALLOW_PROTOCOL="file")
-    os.environ.pop("BLOOD_DB", None)
+    for key in ("BLOOD_DB", "ICHOR_BIN_DIR", "ICHOR_DELIVERY_OUT"):
+        os.environ.pop(key, None)
     require(Path(os.environ["BLOOD_PKG_CACHE"]).is_absolute(), "package cache must be absolute")
     require(not sys.flags.optimize, "integration tests require Python assertions")
     editor = platform.system() == "Darwin"

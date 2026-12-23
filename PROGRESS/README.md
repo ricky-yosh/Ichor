@@ -13,6 +13,7 @@ deadline or feature cut.
 | Which capabilities are planned and which checks cover them | [Capability registry](capabilities.json) · [generated matrix](matrix.md) |
 | Where each check has code, a test or a remaining gap | [Implementation references](implementation.md) · [Integration work](work.md) |
 | How to choose tests and replay failures | [Verification strategy](../docs/architecture/tooling/verification-design.md#choosing-a-test) · [Regression evidence](evidence.md#reproduce-a-failure) |
+| How to run process checks and which host pairs remain | [Native drivers](../integration/README.md) · [Migration evidence](native-parity.md) |
 | What to measure before promoting an uncontracted candidate | [Scope and profile review](scope-review.md) |
 | What implementation work depends on what | [Implementation queue](queue.md) · [Milestone dependency map](milestones.md) · [gate registry](gates.json) |
 | How the headless backend and CLIs lead to the editor | [Module map](../docs/architecture/dependencies.md) · [Control fixtures](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile) · [Live editing](../docs/architecture/tooling/canvas-contract-map.md#character-comparison-fixture) |
