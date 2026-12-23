@@ -118,7 +118,9 @@ and press F to fire.
 
 Sound starts muted. Select **Sound on** to play linked music once. Movement,
 pickup and other linked effects can play over it. **Mute** stops all clips
-and clears queued sounds. If the game has no linked sounds, the button
+and clears queued sounds. Losing focus also mutes the player. Returning
+to the window or opening a save never replays old sounds.
+If the game has no linked sounds, the button
 stays hidden. **Silent mode** means the system playback helper is unavailable.
 You can keep playing. If playback fails, check the Mac's selected output
 and try **Mute** followed by **Sound on**.
@@ -130,8 +132,12 @@ over `victory` for the corresponding game. The vault can also play
 `player.step` or `footstep` and `shot` as fallbacks. Custom scene games
 use their exact event names. The `music` binding plays only on enabling sound.
 
-The player mixes up to 32 linked effects per tick in event order. Each
-tick's mix and the music each use one of four playback slots. If all four
+When the game names a surface, the linked cue selects a matching variation
+or its declared fallback. Each saved player keeps a separate no-repeat
+history for each emitter and surface, even while muted.
+
+The player mixes up to 32 linked effects per input batch in event order.
+Each batch’s mix and the music each use one of four playback slots. If all four
 are busy, the player skips the incoming clip. Existing clips finish on
 their original audio, with a 65-second safety timeout for the helper.
 Open the updated release to hear revised bindings. A running window
@@ -140,7 +146,10 @@ stays on its selected release.
 For text controls, run `./ichor-install play "$game" "$release"`. Type
 `w`, `a`, `s`, `d` or `.` and press Enter. You can combine moves.
 The same scene game letter keys work here. Enter `q` to quit. The terminal
-plays silently and saves each successful line. It uses the same progress as
+plays silently and saves each successful line. With `--actions`, scene games
+can return `intents` for the current batch or `audio_error` such as
+`mixer.full` above 32 effects. These observations omit samples and private
+history. Shorter batches retain sound timing. The terminal uses the same progress as
 the window. For a scene game, enter one command per line to assign a
 shortcut, clear it or play a numeric action. Replace 42 with a listed code.
 

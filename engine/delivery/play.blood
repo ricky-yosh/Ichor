@@ -8,6 +8,7 @@ pub struct Resume {
     pub player_id: str,
     pub frame: ichor.gamecode.Frame,
     @std.Json(omit_empty: true) pub game: Option<ichor.gamecode.PlayState> = .None,
+    @std.Json(omit_empty: true) pub history: Vec<ichor.audio.History> = [],
 }
 
 pub struct Controls {
@@ -28,7 +29,8 @@ pub struct Played {
     pub picture: ichor.render.Capture,
     pub goal_id: u64,
     pub cues: Vec<str>,
-    pub sounds: Vec<Vec<str>> = [],
+    pub intents: Vec<ichor.audio.Intent> = [],
+    pub audio_error: str = "",
     pub negotiation: Negotiation,
 }
 
@@ -136,11 +138,11 @@ priv fn advance_install(controls: Controls, actions: Vec<i64>, pending: Option<R
     let slot = resume(mut next, scene.scene_id, scene.objects[actor].object_id)
     if pending is .Some(run) { next.runs[slot] = run.clone() }
     let frames: Vec<ichor.gamecode.Frame> = []
-    let cues = if current.negotiation.selected.contains("audio.afplay") { player_cues(manifest) } else { [] }
-    let sounds: Vec<Vec<str>> = []
+    let names = player_cues(manifest, true)
+    let audio = SceneAudio {}
     if manifest.build.descriptor.game is .Some(spec) {
         let result = scene_batch(mut next.runs[slot], spec, scene, actor, "${current.path}/game", manifest.build,
-            release.bundle, actions, cues, mut sounds)
+            release.bundle, actions, names, mut audio)
         match move result {
             .Err(code) => fail issue(code, "game", manifest.revision),
             .Ok(trace) => frames = move trace,
@@ -162,8 +164,10 @@ priv fn advance_install(controls: Controls, actions: Vec<i64>, pending: Option<R
         select(controls.root, state, state.active, next)?
     } else { current.save_hash }
     let goal_id = if starter { scene.objects.len() + 2 } else { 0 }
+    let cues = if current.negotiation.selected.contains("audio.afplay") { names } else { [] }
     Played {
-        player, position, save_hash, frames, picture, goal_id, cues, sounds, negotiation: current.negotiation,
+        player, position, save_hash, frames, picture, goal_id, cues, negotiation: current.negotiation,
+        intents: audio.intents, audio_error: audio.error,
         game_spec: manifest.build.descriptor.game.clone(), build_digest: manifest.build.build_digest.clone(),
     }
 }
@@ -195,6 +199,7 @@ pub fn play_installed(controls: Controls, actions: Vec<i64>) -> Played
 pub struct LocalPlay {
     priv controls: Controls,
     priv pending: Option<Resume> = .None,
+    priv sounds: Vec<ichor.audio.Intent> = [],
 }
 
 pub fn LocalPlay.open(controls: Controls) -> (LocalPlay, Played)
@@ -209,17 +214,38 @@ pub fn LocalPlay.open(controls: Controls) -> (LocalPlay, Played)
 
 pub fn LocalPlay.advance(mut session: LocalPlay, actions: Vec<i64>) -> Played
     needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    session.sounds.clear()
     let result = run_batch(session.controls, actions, session.pending, .Window)?
     session.pending = .Some(result.player.clone())
+    session.sounds = result.intents.clone()
     result
 }
 
 pub fn LocalPlay.save(mut session: LocalPlay) -> Played
     needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    session.sounds.clear()
     let result = run_batch(session.controls, [], session.pending, .Save)?
     session.controls.expected_save = result.save_hash.clone()
     session.pending = .None
     result
+}
+
+/// A window may consume its latest selection once. Recheck the installed
+/// branch and its products before mixing. Callers cannot supply intents.
+pub fn LocalPlay.take_scene_wav(mut session: LocalPlay) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    let sounds = std.mem.take(mut session.sounds)
+    if sounds.is_empty() { return [] }
+    let controls = session.controls
+    std.sys.Fs.with_lock("${controls.root}/install.lock", .Exclusive) {
+        let (current, release) = selected(controls, state_at(controls.root)?, true)?
+        if !current.negotiation.selected.contains("audio.afplay") { fail issue("install.capability", "audio.afplay", 0) }
+        let bank = ichor.audio.scene_bank(release.bundle, player_cues(release.manifest, true))?
+        ichor.audio.scene_wav(bank, sounds)?
+    } catch {
+        std.sys.IoError { .. } => fail issue("export.io", "install.lock", 0),
+        ichor.audio.Error { code } => fail issue(code, "cue", 0),
+        _ => ?,
+    }
 }
 
 pub fn LocalPlay.cue(session: LocalPlay, event: str) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
@@ -244,7 +270,11 @@ pub fn mix_cues(bundle: ichor.content.Bundle, events: Vec<str>) -> Vec<u8> fails
 pub fn LocalPlay.mix(session: LocalPlay, events: Vec<str>) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
     let controls = session.controls
     std.sys.Fs.with_lock("${controls.root}/install.lock", .Exclusive) {
-        let (_, release) = selected(controls, state_at(controls.root)?, true)?
+        let (current, release) = selected(controls, state_at(controls.root)?, true)?
+        if !current.negotiation.selected.contains("audio.afplay") { fail issue("install.capability", "audio.afplay", 0) }
+        if release.manifest.build.descriptor.game.is_some() && events != ["music"] {
+            fail issue("binding.invalid", "cue", 0)
+        }
         mix_cues(release.bundle, events)?
     } catch {
         std.sys.IoError { .. } => fail issue("export.io", "install.lock", 0),

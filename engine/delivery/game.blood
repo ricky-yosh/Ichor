@@ -79,20 +79,47 @@ priv fn validate_runs(runs: Vec<Resume>, release: Release) fails { Error } {
     for run in runs {
         if release.manifest.build.descriptor.game is .Some(spec) {
             let key = "${run.scene_id.len()}-${run.scene_id}${run.player_id}"
-            if !seen.insert(key) || !compatible_run(run, release, spec) {
+            if !seen.insert(key) || !compatible_run(run, release, spec) ||
+                !ichor.audio.scene_history_valid(run.history) || (run.frame.tick == 0 && !run.history.is_empty()) {
                 fail issue("save.incompatible", "Saved world does not match this scene and player.", release.manifest.revision)
             }
-        } else if run.game.is_some() {
+        } else if run.game.is_some() || !run.history.is_empty() {
             fail issue("save.incompatible", "This save requires a scene game.", release.manifest.revision)
         }
     }
+}
+
+// Only the selected run owns the no-repeat history. Intent observations are
+// bounded per batch and never committed to the save or fed back to game code.
+priv struct SceneAudio {
+    intents: Vec<ichor.audio.Intent> = [],
+    error: str = "",
+}
+
+priv fn record_tick(mut audio: SceneAudio, bank: ichor.audio.SceneBank, spec: ichor.gamecode.GameSpec,
+    world: ichor.gamecode.PlayState, mut history: Vec<ichor.audio.History>) {
+    let tick = ichor.audio.scene_intents(bank, spec, world, mut history) catch {
+        ichor.audio.Error { code } => {
+            audio.intents.clear()
+            audio.error = code
+            return
+        }
+    }
+    // Subsequent ticks still advance history after an observation overflow.
+    if !audio.error.is_empty() { return }
+    if audio.intents.len() + tick.len() > ichor.audio.MAX_VOICES {
+        audio.intents.clear()
+        audio.error = "mixer.full"
+        return
+    }
+    for item in move tick { audio.intents.push(move item) }
 }
 
 // The trusted package and save stay selected under the install lock.
 // Only the detached candidate changes as each game system proposes effects.
 priv fn scene_batch(mut run: Resume, spec: ichor.gamecode.GameSpec, scene: ichor.scene.Scene, actor: u64,
     binary: str, build: ichor.gamecode.Build, bundle: ichor.content.Bundle, actions: Vec<i64>,
-    cues: Vec<str>, mut sounds: Vec<Vec<str>>)
+    cues: Vec<str>, mut audio: SceneAudio)
     -> Result<Vec<ichor.gamecode.Frame>, str> needs { std.sys.Fs, std.sys.Process } {
     if actions.len() > 1024 { return .Err("validation.failed") }
     if !build.descriptor.roots.contains(scene.scene_id) { return .Err("scene.missing") }
@@ -104,6 +131,11 @@ priv fn scene_batch(mut run: Resume, spec: ichor.gamecode.GameSpec, scene: ichor
     let roots = if !actions.is_empty() && ichor.gamecode.writes_motion(spec) {
         ichor.gamecode.root_bindings(scene, bundle)?
     } else { [] }
+    let bank: Option<ichor.audio.SceneBank> = if cues.is_empty() || actions.is_empty() { .None }
+        else { match move (try ichor.audio.scene_bank(bundle, cues)) {
+            .Ok(selected) => .Some(move selected),
+            .Err(e) => { audio.error = e.code; .None },
+        } }
     // Never grant the next child a fresh five seconds midway through a batch.
     let deadline = std.perf.now_ns().saturating_add(5_000_000_000)
     for action in actions {
@@ -119,11 +151,9 @@ priv fn scene_batch(mut run: Resume, spec: ichor.gamecode.GameSpec, scene: ichor
         frames.push(frame)
         // The next reduction replaces world.events. Only a committed batch
         // returns this transient trace, so reopening a save cannot replay it.
-        if !cues.is_empty() {
-            let tick = ichor.audio.scene_cues(spec.state_schema, cues, world.events)
-            if !tick.is_empty() { sounds.push(move tick) }
-        }
+        if bank is .Some(selected) { record_tick(mut audio, selected, spec, world, mut run.history) }
     }
+    if !ichor.audio.scene_history_valid(run.history) { return .Err("save.incompatible") }
     if !ichor.gamecode.valid_save(spec, scene, world) { return .Err("game.invalid_state") }
     run.game = .Some(move world)
     .Ok(frames)
