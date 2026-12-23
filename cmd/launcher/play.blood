@@ -1,5 +1,12 @@
 namespace ichorcmd.launcher
 
+priv const PLAY_USAGE: str = """
+ichor play [DIRECTORY] [--scene ID] [--player ID] [--record NAME]
+           [--actions wasd. | --action-names right,idle] [--capture FILE]
+Use --capture with 1 to 128 actions. The new private JSON file contains
+one 192x120 frame and object mask per action for ichor visual baseline.
+"""
+
 @derive(std.Json)
 priv struct Code {
     active: Option<ichor.gamecode.Build>
@@ -136,7 +143,11 @@ priv fn matches(frame: Frame, build: ichor.gamecode.Build, player: str, scene: s
 }
 
 priv fn play(endpoint: str, current: ichor.rpc.SessionInfo, opts: Options)
-    needs { std.os.Libc, std.sys.Stdio, std.sys.Random } fails { Problem } {
+    needs { std.os.Libc, std.sys.Stdio, std.sys.Random, std.sys.Fs } fails { Problem } {
+    let capturing = !opts.capture.is_empty()
+    if capturing && !((try std.sys.Fs.lstat(opts.capture)) is .Err(e) && e.kind is .NotFound) {
+        fail Problem { message: "Choose a new --capture file in a writable directory. Existing files and links are never replaced." }
+    }
     let interactive = opts.actions.is_empty() && opts.action_names.is_empty()
     if interactive && !std.sys.Stdio.is_tty(0) {
         fail Problem { message: "Use --actions wasd. or start play in a terminal.", status: 2 }
@@ -161,6 +172,15 @@ priv fn play(endpoint: str, current: ichor.rpc.SessionInfo, opts: Options)
     if !active.descriptor.roots.contains(level) {
         fail Problem { message: "Add ${std.json.encode(level)} to roots in module.json and run ichor build. Use ichor scenes to list scene IDs.", status: 2 }
     }
+    let context: Option<ichor.render.Context> = .None
+    if capturing {
+        let catalog = invoke<CaptureQuery, CaptureCatalog>(endpoint, "control.discover", CaptureQuery {})?
+        context = capture_context(catalog, current, active, level)
+        if context.is_none() {
+            fail Problem { message: "Cannot confirm run.visual for the current project and build. Check the service and active build." }
+        }
+    }
+    let images = VisualSequence {}
     let frame = invoke<Launch, Frame>(endpoint, "run.start_authored", .{
         project_id: current.project_id.clone(), scene_id: level.clone(), object_id: selected.clone(),
         session_incarnation: current.session_incarnation.clone(), expected_revision: current.revision,
@@ -185,12 +205,18 @@ priv fn play(endpoint: str, current: ichor.rpc.SessionInfo, opts: Options)
         loop {
             if interactive { moves = prompt(scene_game)? }
             if moves.is_empty() { break }
-            let next = invoke<Control, Frame>(endpoint, "run.play", control(frame, moves)?)?
-            if next.world_id != frame.world_id || next.tick != frame.tick + moves.len() ||
+            let batch = if capturing { control(frame, [moves[images.frames.len()]])? } else { control(frame, moves)? }
+            let next = invoke<Control, Frame>(endpoint, "run.play", batch)?
+            if next.world_id != frame.world_id || next.tick != frame.tick + batch.actions.len() ||
                 !matches(next, active, selected, level) {
                 fail Problem { message: "Could not confirm the expected run, player or tick count." }
             }
             frame = next
+            if context is .Some(pins) {
+                capture_frame(mut images, endpoint, current, pins, frame)?
+                if images.frames.len() < moves.len() { continue }
+                validate_capture(images)?
+            }
             status(frame)?
             if starter && frame.authored.frame.x == 6 && frame.authored.frame.y == -2 {
                 say("Exit reached!")?
@@ -212,4 +238,10 @@ priv fn play(endpoint: str, current: ichor.rpc.SessionInfo, opts: Options)
         }
     }
     close_run(endpoint, frame)?
+    if capturing {
+        save_capture(images, opts.capture) catch {
+            std.sys.IoError { .. } => fail Problem { message: "Could not save the capture. Choose an unused file in a writable directory." }
+        }
+        say("Saved a 192x120 capture through tick ${frame.tick}.")?
+    }
 }

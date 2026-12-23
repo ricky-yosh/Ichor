@@ -1,0 +1,88 @@
+namespace ichorcmd.launcher
+
+test "VER-VIS-001 capture requires a bounded, noninteractive play sequence" {
+    let .Some(opts) = parse(["play", "demo", "--actions", "d.d", "--capture", "frames.json",
+        "--record", "intro"]) else { assert false; return }
+    assert opts.capture == "frames.json" && opts.record == "intro"
+    assert parse(["play", "--capture", "frames", "--action-names", "left,idle"]).is_some()
+    assert parse(["play", "--actions", std.text.repeat(".", 128), "--capture", "frames"]).is_some()
+    assert parse(["play", "--actions", std.text.repeat(".", 129), "--capture", "frames"]).is_none()
+    let names = std.text.repeat("left,", 128)
+    assert parse(["play", "--action-names", "${names}idle", "--capture", "frames"]).is_none()
+    assert parse(["play", "--capture", "frames"]).is_none()
+    assert parse(["play", "--actions", ".", "--capture", "a", "--capture", "b"]).is_none()
+    assert parse(["build", "--capture", "frames"]).is_none()
+    assert parse(["play", "--actions", std.text.repeat(".", 1024)]).is_some()
+}
+
+test "VER-VIS-001 capture checks the requested run, context and tick before publishing verified pixels" {
+    let request = CaptureRequest {
+        world_id: "private-world", expected_revision: 2, content_generation: "cg-1",
+        expected_observation: ichor.live.Observation {
+            epoch: "e", session_incarnation: "s", world_incarnation: "w", sequence: 2, tick: 1,
+            phase: "paused", safe_point_id: "safe",
+        },
+    }
+    let wire = std.json.Value.parse(std.json.encode(request))?
+    assert wire.len() == 6 && wire.get("view")?.len() == 2
+    let current = ichor.rpc.SessionInfo {
+        project_id: "project", revision: 5, scene_id: "scene", session_incarnation: "s",
+        database_identity: "db", trusted_source: true, content_generation: "cg-1",
+    }
+    let build = ichor.gamecode.Build {
+        project_id: "project", source_digest: ichor.gamecode.hash("source"), content_generation: "cg-1",
+        build_digest: ichor.gamecode.hash("build"), descriptor: ichor.gamecode.Descriptor.template(),
+        toolchain: "", toolchain_digest: "", target: "", profile: "", catalog_digest: "", symbol_digest: "",
+    }
+    let pins = ichor.catalog.VerificationPins {
+        project_id: "project", project_revision: 5, content_generation: "cg-1",
+        engine_revision: ichor.gamecode.hash("engine"), build_revision: build.build_digest.clone(),
+        backend_revision: ichor.playback.backend_revision((ichor.physics.Reference {}).descriptor()),
+    }
+    let catalog = CaptureCatalog { catalog: "verification", session_incarnation: "s",
+        entries: [CaptureEntry { id: "run.visual", pins }] }
+    let .Some(context) = capture_context(catalog, current, build, "scene") else { assert false; return }
+    catalog.entries[0].pins.engine_revision = ""
+    assert capture_context(catalog, current, build, "scene").is_none()
+    let renderer = ichor.render.Renderer.new(1)
+    let scene = ichor.render.Scene { revision: 5, world_revision: 2, tick: 1,
+        viewport: .Some(ichor.render.View { width: 192, height: 120 }) }
+    let settings = ichor.render.Settings { width: 192, height: 120, frame: 1 }
+    let fence = renderer.submit(ichor.render.extract(scene)?, settings, ichor.render.pipeline(false))?
+    let reply = ichor.live.RunVisual {
+        target: "run", world_id: request.world_id.clone(), revision: 2, observation: request.expected_observation.clone(),
+        project_id: "project", scene_id: "scene", project_revision: 5, content_generation: "cg-1",
+        build_digest: build.build_digest.clone(), tick: 1, evidence: ichor.render.evidence(renderer.complete(fence)?, context)?,
+    }
+    assert confirms_capture(reply, request, 5, context)
+    request.expected_observation.sequence += 1
+    assert !confirms_capture(reply, request, 5, context)
+    request.expected_observation.sequence -= 1
+    reply.evidence.pin.settings.frame += 1
+    assert !confirms_capture(reply, request, 5, context)
+    reply.evidence.pin.settings.frame -= 1
+    context.engine_revision = ichor.gamecode.hash("other-engine")
+    assert !confirms_capture(reply, request, 5, context)
+
+    let images = VisualSequence { frames: [reply.evidence] }
+    validate_capture(images)?
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-visual")?
+        defer tmp.close_quiet()
+        let path = tmp.join("frames.json")?
+        save_capture(images, path)?
+        let text = std.sys.Fs.read_text(path)?
+        assert !text.contains("private-world")
+        assert std.json.decode<Vec<ichor.render.Evidence>>(text)? == images.frames
+        assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o600
+        assert (try save_capture(images, path)).is_err()
+        let link = tmp.join("link")?
+        let absent = tmp.join("absent")?
+        std.os.symlink(absent, link)?
+        assert (try save_capture(images, link)).is_err()
+        assert !std.sys.Fs.exists(absent)? && std.sys.Fs.list(tmp.path())?.len() == 2
+        images.frames[0].image_base64 = ""
+        assert (try validate_capture(images)).is_err()
+        assert std.sys.Fs.read_text(path)? == text
+    }
+}
