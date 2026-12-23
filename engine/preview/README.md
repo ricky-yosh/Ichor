@@ -22,7 +22,7 @@ For a successful paired simulation step, `execution` in the result
 identifies the trusted built-in template plugin. The host validates the
 plugin before activation and removes its registrations at a safe point.
 For the empty 2D template the two calls run the current and proposed
-scenes. The [process check](../../tests/preview/game.py) reads the same
+scenes. The [process check](../../integration/draft_tests.blood) reads the same
 receipt.
 
 ```json

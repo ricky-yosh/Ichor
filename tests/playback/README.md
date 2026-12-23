@@ -1,7 +1,8 @@
 # Play a published song
 
 Build the ordinary CLI and server with `sh tools/build.sh`. Run
-`python3 tests/playback/check.py` for a temporary project that saves a
+`blood test 'ichorchecks.playback test_cold_ending' --engine native --timeout 600`
+for a temporary project that saves a
 two-note piece, cooks it, links it to a level and publishes the content.
 The test restarts the server, compares the in-game ending with the audition
 and replays the recording. Set `ICHOR_BIN_DIR` to use another build.

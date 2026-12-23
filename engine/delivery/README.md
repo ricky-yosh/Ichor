@@ -270,7 +270,7 @@ Run these from the repository with Blood 0.0.19 and its locked test-only
 ```sh
 blood --json test --engine native engine/delivery --timeout 300
 sh tools/build.sh
-python3 tests/export/check.py
+BLOOD_NO_VERDICT_CACHE=1 blood test integration/export_scene_tests.blood integration/export_release_tests.blood --engine native --timeout 600
 ```
 
 The publication model starts with one running job in either current-only

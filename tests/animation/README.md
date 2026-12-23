@@ -1,7 +1,7 @@
 # Animate a published scene
 
 [beacon.json](beacon.json) is an editable two-frame clip. Run
-`python3 tests/animation/check.py` against a matching CLI and service in
+`blood test integration/animation_tests.blood --engine native` against a matching CLI and service in
 `build/`, or set `ICHOR_BIN_DIR` to their directory. The test creates a
 temporary project, imports the clip and a red/green texture, publishes both,
 attaches them to the scene, and checks the sampled pose and rendered pixels.

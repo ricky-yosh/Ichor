@@ -15,7 +15,7 @@ The [implementation ledger](implementation.md#cap-sound) links each SOUND
 ID to code and a test declaration. The [work log](work.md#current-integration)
 records which checks ran.
 
-- **Edit a cue.** [CLI cases](../tests/audio/check.py) cover WAV stems,
+- **Edit a cue.** [CLI cases](../integration/audio_package_tests.blood) cover WAV stems,
   rights, candidate cancellation, layer gains and publication. The
   [Music panel](creator-workflows.md#music-authoring) keeps a private edit
   when another writer changes the saved gain. Original WAVs and generated
@@ -26,7 +26,7 @@ records which checks ran.
   compare dry samples, door timing and surface-specific footstep choices.
   A [scene event](../engine/gamecode/runtime_tests.blood) can carry an
   optional surface name. The [footsteps example](../docs/examples/footsteps.md)
-  carries that choice into the game. In the [process case](../tests/audio/check.py),
+  carries that choice into the game. In the [process case](../integration/footsteps_tests.blood),
   changing the fallback affects a newly built run. The previous run keeps
   its cue and picture until closed or access ends. Installed gameplay
   resumes the sequence across launches.

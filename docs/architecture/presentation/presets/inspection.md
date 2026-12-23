@@ -71,7 +71,7 @@ Use the same personal profile and workspace throughout.
 
 Use the [editor smoke test](../../../../integration/graphics_tests.blood)
 for the review, restart and offscreen CPU frames below. The
-[CLI suite](../../../../tests/presets/check.py) also checks conflicts,
+[CLI suite](../../../../integration/presets_tests.blood) also checks conflicts,
 cancellation and project bytes. Qualify physical presentation separately.
 
 1. Select **Fast Preview** for the workspace in the editor. Wait for

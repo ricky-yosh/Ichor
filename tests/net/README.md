@@ -63,4 +63,5 @@ discards movement and replay data. Use a fresh key for the next match.
 This profile uses the two reference games and the local service's grant
 roster. Internet play, separate avatars, account providers and persistent
 replay archives remain outside this mode. To run the targeted smoke test,
-build the ordinary server and CLI and run `python3 tests/net/check.py`.
+build the ordinary server and CLI and run
+`blood test integration/net_tests.blood --engine native`.

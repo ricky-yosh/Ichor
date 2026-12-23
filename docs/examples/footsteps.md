@@ -58,6 +58,6 @@ For automation use `run.audio` with the same world, revision, observation
 and content generation as the last successful `run.play`. It requires
 the original writer, profile and build permission. An empty turn returns
 no audio. Use shorter batches if the mix exceeds 32 voices or 60 seconds.
-The [end-to-end test](../../tests/audio/check.py) compares the actual
+The [end-to-end test](../../integration/footsteps_tests.blood) compares the actual
 samples with an audition, revokes the source rights and checks that a
 previously installed copy keeps its own sequence.

@@ -369,18 +369,20 @@ Use `debug.step` to advance the simulation clock independently.
 
 ## Check changes
 
-Run the process tests after a development build. They create temporary
-projects and need permission to bind local sockets.
+Run the [process tests](../integration/README.md) after a development
+build. They create temporary projects and need permission to bind local
+sockets.
 
 ```sh
+export BLOOD_NO_VERDICT_CACHE=1
 blood test engine/scene --engine native --timeout 180
-python3 tests/ipc/check.py -v
-python3 tests/presets/check.py -v
-python3 tests/export/check.py -v
+blood test integration/ipc_tests.blood integration/presets_tests.blood --engine native --timeout 600
+blood test integration/export_scene_tests.blood integration/export_release_tests.blood --engine native --timeout 600
 ```
 
-Run `python3 tests/launcher/build_wait.py -v` separately for the delayed
-build and real compiler timeout checks. Allow about three minutes.
+Run `blood test integration/ --tag timed --engine native --timeout 600`
+separately for the delayed build and real compiler timeout checks. Allow
+about three minutes.
 
 Use the [verification design](architecture/tooling/verification-design.md)
 to select additional model, replay and integration checks for each change.
