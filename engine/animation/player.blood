@@ -1,0 +1,118 @@
+namespace ichor.animation
+
+/// Tick and parameters belong to an instance. A correction discards interpolation
+/// history, while the external effect cursor never moves backward.
+@derive(Copy, std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Player {
+    priv pin: u64
+    pub tick: u64
+    pub blend: f64
+    priv previous: Option<f64>
+    priv committed: u64
+}
+
+@derive(std.Json, Eq)
+pub struct Frame {
+    pub tick: u64
+    pub pose: Pose
+    pub root_motion: Vec3
+    pub events: Vec<Marker>
+    pub effects: Vec<Marker>
+}
+
+pub fn start(graph: Graph) -> Player {
+    Player { pin: graph.pin, tick: 0, blend: 0.0, previous: .None, committed: 0 }
+}
+
+pub fn validate(player: Player, graph: Graph) fails { Error } {
+    if player.pin != graph.pin { fail Error { code: "animation.content_mismatch" } }
+    if !weight_ok(player.blend) || player.committed < player.tick {
+        fail Error { code: "animation.invalid_state" }
+    }
+    if player.previous is .Some(blend) && (!weight_ok(blend) || player.tick == 0) {
+        fail Error { code: "animation.invalid_state" }
+    }
+}
+
+/// Change a graph at a fixed tick boundary. Preserve time and delivery history.
+pub fn adopt(mut player: Player, graph: Graph) {
+    player.pin = graph.pin
+    player.previous = .None
+}
+
+pub fn rewind(mut player: Player, tick: u64) fails { Error } {
+    if tick > player.tick { fail Error { code: "animation.invalid_tick" } }
+    player.tick = tick
+    player.previous = .None
+}
+
+pub fn restore(mut player: Player, snapshot: Player, graph: Graph) fails { Error } {
+    validate(player, graph)?
+    validate(snapshot, graph)?
+    let committed = std.num.max(player.committed, snapshot.committed)
+    player = snapshot
+    player.committed = committed
+    player.previous = .None
+}
+
+priv fn finish(key: Key, graph: Graph) -> Pose fails { Error } {
+    let pose = Pose {
+        local: key.local.clone(), world: [], sprite: key.sprite, morphs: key.morphs.clone()
+    }
+    propagate(mut pose, graph.source.rig, graph.source.is_3d)?
+    pose
+}
+
+/// Side-effect-free scrubbing never consumes markers, including on looping clips.
+pub fn preview(graph: Graph, tick: u64, blend: f64) -> Pose fails { Error } {
+    finish(evaluate(graph, tick, tick, blend)?.key, graph)?
+}
+
+/// Interpolate local transforms, then rebuild the hierarchy. Missing history holds
+/// the current pose. A step sprite changes at the exact fixed tick.
+pub fn present(player: Player, graph: Graph, alpha: f64) -> Pose fails { Error } {
+    validate(player, graph)?
+    if !weight_ok(alpha) { fail Error { code: "animation.invalid_alpha" } }
+    if player.previous is .Some(previous) && alpha < 1.0 {
+        let a = evaluate(graph, player.tick - 1, player.tick - 1, previous)?
+        let b = evaluate(graph, player.tick, player.tick, player.blend)?
+        return finish(between(a.key, b.key, alpha), graph)?
+    }
+    preview(graph, player.tick, player.blend)?
+}
+
+/// The parameter is constant over (previous tick, tick]. Delivery commits on
+/// successful return. Catch-up is bounded so a bad timestamp cannot flood a queue.
+pub fn advance(mut player: Player, graph: Graph, tick: u64, blend: f64) -> Frame fails { Error } {
+    validate(player, graph)?
+    if tick < player.tick || tick - player.tick > 4096 { fail Error { code: "animation.invalid_tick" } }
+    if !weight_ok(blend) { fail Error { code: "animation.invalid_blend" } }
+    let current = if tick == player.tick { player.blend } else { blend }
+    let result = evaluate(graph, player.tick, tick, current)?
+    let pose = finish(result.key, graph)?
+    let events: Vec<Marker> = []
+    let effects: Vec<Marker> = []
+    let clip = graph.source.clips[result.dominant]
+    let end = duration(clip)
+    for offset in 0..(tick - player.tick) {
+        let at = player.tick + offset + 1
+        if !clip.looping && at > end { break }
+        let phase = (at - 1) % end + 1
+        for marker in clip.markers {
+            if marker.tick == phase {
+                events.push(Marker { name: marker.name.clone(), tick: at })
+                if at > player.committed { effects.push(Marker { name: marker.name.clone(), tick: at }) }
+            }
+        }
+    }
+    let root_motion = result.motion
+    if !finite(root_motion) { fail Error { code: "animation.invalid_transform" } }
+    if tick > player.tick {
+        player.previous = if tick - player.tick == 1 { .Some(player.blend) } else { .None }
+        player.tick = tick
+        player.committed = std.num.max(player.committed, tick)
+        player.blend = blend
+    }
+    Frame { tick, pose, root_motion, events, effects }
+}

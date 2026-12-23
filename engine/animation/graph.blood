@@ -1,0 +1,186 @@
+namespace ichor.animation
+
+@derive(std.Json, Eq)
+pub struct Marker { pub tick: u64, pub name: str }
+
+/// Keys use absolute local transforms, step sprites and normalized morph weights.
+@derive(std.Json, Eq)
+pub struct Key {
+    pub tick: u64
+    pub local: Vec<Transform>
+    pub sprite: u64 = 0
+    pub morphs: Vec<f64> = []
+}
+
+@derive(std.Json, Eq)
+pub struct Clip {
+    pub id: str
+    pub version: u64
+    pub keys: Vec<Key>
+    pub markers: Vec<Marker> = []
+    pub looping: bool = true
+    /// Linear root displacement over the clip, extracted from the render pose.
+    pub displacement: Vec3 = Vec3 {}
+}
+
+/// Nodes refer to earlier nodes. The last node supplies the published result.
+/// Blend selects the dominant clip's markers and stepped sprite at weight 0.5.
+/// Layer applies bind-relative transforms only on its joint mask.
+@derive(std.Json, Eq)
+pub enum Node {
+    Sample(u64)
+    Blend { low: u64, high: u64 }
+    Layer { base: u64, overlay: u64, joints: Vec<u64>, weight: f64 }
+}
+
+@derive(std.Json, Eq)
+pub struct Source {
+    pub id: str
+    pub version: u64
+    pub is_3d: bool
+    pub rig: Vec<Joint>
+    pub clips: Vec<Clip>
+    pub nodes: Vec<Node>
+}
+
+/// Only a validated graph can reach sampling. The fingerprint also distinguishes
+/// edits that mistakenly reused a clip version.
+pub struct Graph { priv source: Source, priv pin: u64 }
+
+pub fn Graph.inspect(graph: Graph) -> Source { graph.source.clone() }
+
+priv fn weight_ok(value: f64) -> bool { value >= 0.0 && value <= 1.0 }
+
+priv fn check_clip(clip: Clip, source: Source, morph_count: u64) -> bool {
+    if clip.id.is_empty() || clip.version == 0 || clip.keys.len() < 2 ||
+        clip.keys[0].tick != 0 || !finite(clip.displacement) ||
+        (!source.is_3d && clip.displacement.z != 0.0) { return false }
+    for i in 0..clip.keys.len() {
+        let key = clip.keys[i]
+        if (i > 0 && key.tick <= clip.keys[i - 1].tick) ||
+            key.local.len() != source.rig.len() || key.morphs.len() != morph_count { return false }
+        for t in key.local { if !valid(t, source.is_3d) { return false } }
+        for value in key.morphs { if !weight_ok(value) { return false } }
+    }
+    let last: u64 = 0
+    for marker in clip.markers {
+        if marker.name.is_empty() || marker.tick == 0 || marker.tick < last ||
+            marker.tick > duration(clip) { return false }
+        last = marker.tick
+    }
+    true
+}
+
+pub fn compile(move source: Source) -> Graph fails { Error } {
+    if source.id.is_empty() || source.version == 0 || source.rig.is_empty() ||
+        source.nodes.is_empty() || source.clips.is_empty() || source.clips[0].keys.is_empty() {
+        fail Error { code: "animation.invalid_graph" }
+    }
+    let names: Set<str> = []
+    for i in 0..source.rig.len() {
+        let joint = source.rig[i]
+        if joint.name.is_empty() || !names.insert(joint.name.clone()) ||
+            !valid(joint.bind, source.is_3d) || (i == 0 && joint.parent != 0) ||
+            (i > 0 && joint.parent >= i) { fail Error { code: "animation.invalid_rig" } }
+    }
+    let clips: Set<str> = []
+    for clip in source.clips {
+        if !clips.insert(clip.id.clone()) || !check_clip(clip, source, source.clips[0].keys[0].morphs.len()) {
+            fail Error { code: "animation.invalid_clip" }
+        }
+    }
+    for i in 0..source.nodes.len() {
+        match source.nodes[i] {
+            .Sample(index) => {
+                if index >= source.clips.len() { fail Error { code: "animation.invalid_clip" } }
+            },
+            .Blend { low, high } => {
+                if low >= i || high >= i { fail Error { code: "animation.invalid_blend" } }
+            },
+            .Layer { base, overlay, joints, weight } => {
+                if base >= i || overlay >= i || joints.is_empty() || !weight_ok(weight) {
+                    fail Error { code: "animation.invalid_layer" }
+                }
+                let seen: Set<u64> = []
+                for joint in joints {
+                    if joint >= source.rig.len() || !seen.insert(joint) {
+                        fail Error { code: "animation.invalid_layer" }
+                    }
+                }
+            },
+        }
+    }
+    let pin = std.hash.xxh64(std.json.encode(source), 0)
+    Graph { source, pin }
+}
+
+priv fn duration(clip: Clip) -> u64 { clip.keys[clip.keys.len() - 1].tick }
+
+priv fn between(a: Key, b: Key, t: f64) -> Key {
+    let local: Vec<Transform> = []
+    for i in 0..a.local.len() { local.push(interpolate(a.local[i], b.local[i], t)) }
+    let morphs: Vec<f64> = []
+    for i in 0..a.morphs.len() { morphs.push(a.morphs[i] * (1.0 - t) + b.morphs[i] * t) }
+    Key { tick: a.tick, local, sprite: a.sprite, morphs }
+}
+
+priv fn sample(clip: Clip, tick: u64) -> Key {
+    let end = duration(clip)
+    let at = if clip.looping { tick % end } else { std.num.min(tick, end) }
+    let lo: u64 = 0
+    let hi = clip.keys.len() - 1
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2
+        if clip.keys[mid].tick <= at { lo = mid } else { hi = mid }
+    }
+    if at == end { return clip.keys[hi].clone() }
+    let fraction = (at - clip.keys[lo].tick).to_f64() / (clip.keys[hi].tick - clip.keys[lo].tick).to_f64()
+    between(clip.keys[lo], clip.keys[hi], fraction)
+}
+
+priv struct Sample { key: Key, motion: Vec3, dominant: u64 }
+
+priv fn evaluate(graph: Graph, from_tick: u64, tick: u64, blend: f64) -> Sample fails { Error } {
+    if !weight_ok(blend) { fail Error { code: "animation.invalid_blend" } }
+    let values: Vec<Sample> = []
+    for node in graph.source.nodes {
+        let value = match node {
+            .Sample(index) => {
+                let clip = graph.source.clips[index]
+                let end = duration(clip)
+                let elapsed = if clip.looping { tick - from_tick }
+                    else { std.num.min(tick, end) - std.num.min(from_tick, end) }
+                let motion = scale(clip.displacement, elapsed.to_f64() / end.to_f64())
+                Sample { key: sample(clip, tick), motion, dominant: index }
+            },
+            .Blend { low, high } => {
+                let key = between(values[low].key, values[high].key, blend)
+                let chosen = if blend < 0.5 { low } else { high }
+                key.sprite = values[chosen].key.sprite
+                Sample {
+                    key, dominant: values[chosen].dominant,
+                    motion: mix(values[low].motion, values[high].motion, blend)
+                }
+            },
+            .Layer { base, overlay, joints, weight } => {
+                let result = values[base].clone()
+                for i in joints {
+                    let bind = graph.source.rig[i].bind
+                    let delta = values[overlay].key.local[i]
+                    let inverse = Rotation { axis: scale(bind.rotation.axis, -1.0), w: bind.rotation.w }
+                    let original = result.key.local[i]
+                    let offset = add(delta.translation, scale(bind.translation, -1.0))
+                    let target = Transform {
+                        translation: add(original.translation, offset),
+                        rotation: product(original.rotation, product(inverse, delta.rotation)),
+                        scale: original.scale * (delta.scale / bind.scale)
+                    }
+                    result.key.local[i] = interpolate(original, target, weight)
+                }
+                result
+            },
+        }
+        values.push(value)
+    }
+    values.pop() ?? fail Error { code: "animation.invalid_graph" }
+}
