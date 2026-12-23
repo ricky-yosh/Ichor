@@ -1,0 +1,109 @@
+namespace ichorchecks
+
+// The test package has no link to Ichor. Every operation crosses the public
+// process boundary. Never interpolate grants, params or raw output in errors.
+const SECOND: u64 = 1_000_000_000
+
+fn temporary() -> std.r#test.TempDir needs { std.sys.Fs } fails { std.sys.IoError } {
+    let base = if std.os.target() is .MacOs { "/private/tmp" } else { "/tmp" }
+    std.r#test.TempDir.new_in(base, "ichor")?
+}
+
+fn tool(name: str) -> str needs { std.sys.Env } {
+    let bin = std.sys.Env.var("ICHOR_BIN_DIR") ?? "./build"
+    "$bin/$name"
+}
+
+fn command(name: str, args: Vec<str>, seconds: u64 = 30) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = std.sys.command(tool(name))
+    cmd.args = args.clone()
+    std.sys.timeout(mut cmd, seconds * SECOND)
+    cmd
+}
+
+fn execute(cmd: std.sys.Command, status: u8 = 0, limit: u64 = 16_777_216) -> std.sys.BytesOutput
+    needs { std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let out = std.sys.run_bytes(cmd, limit)?
+    assert !out.timed_out && !out.truncated
+    if !(out.status is .Code { code } && code == status) {
+        std.test.fail_msg("Child exit $status expected, got ${out.status}")
+    }
+    out
+}
+
+fn cli(args: Vec<str>, status: u8 = 0, seconds: u64 = 30) -> str
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let out = execute(command("ichor", args, seconds), status)?
+    let .Some(text) = (try out.stdout.to_str()).ok() else { std.test.fail_msg("Invalid CLI output encoding"); return "" }
+    text
+}
+
+fn close_project(project: str) needs { std.sys.Env, std.sys.Process } {
+    let _ = try std.sys.run_bytes(command("ichor", ["close", project.clone()], 10), 4096)
+}
+
+fn json(raw: str) -> std.json.Value needs { std.test.Asserts } {
+    std.json.Value.parse(raw) catch { std.json.Bad { .. } => { std.test.fail_msg("Invalid JSON"); .Null } }
+}
+
+fn str_value(value: str) -> std.json.Value { .Str { value: value.clone() } }
+
+// A missing value must not pass an expected null, false, empty or zero.
+fn field(value: std.json.Value, path: str) -> std.json.Value needs { std.test.Asserts } {
+    let v = value.clone()
+    for part in path.split(".") {
+        let next = if v.is_array() {
+            (try v.at(std.num.parse_u64(part) ?? 0xffffffffffffffff)).ok()
+        } else { (try v.get(part)).ok() }
+        let .Some(item) = next else { std.test.fail_msg("Missing JSON path $path"); return .Null }
+        v = move item
+    }
+    v
+}
+
+fn text(value: std.json.Value, path: str) -> str needs { std.test.Asserts } {
+    let .Some(s) = field(value, path).as_str() else { std.test.fail_msg("Expected string at $path"); return "" }
+    s
+}
+
+fn number(value: std.json.Value, path: str) -> u64 needs { std.test.Asserts } {
+    let .Some(n) = field(value, path).as_u64() else { std.test.fail_msg("Expected uint at $path"); return 0 }
+    n
+}
+
+fn flag(value: std.json.Value, path: str) -> bool needs { std.test.Asserts } {
+    let .Some(b) = field(value, path).as_bool() else { std.test.fail_msg("Expected bool at $path"); return false }
+    b
+}
+
+fn merge(base: std.json.Value, fields: std.json.Value) -> std.json.Value needs { std.test.Asserts } {
+    let out = std.json.object()
+    let .Object { keys, values } = base else { std.test.fail_msg("Expected object"); return .Null }
+    for i in 0..keys.len() {
+        if fields.get_view(keys[i]).is_none() { out.push(keys[i], values[i]) }
+    }
+    let .Object { keys: extra, values: added } = fields else { std.test.fail_msg("Expected fields"); return .Null }
+    for i in 0..extra.len() { out.push(extra[i], added[i]) }
+    out.finish()
+}
+
+fn put(base: std.json.Value, name: str, value: std.json.Value) -> std.json.Value needs { std.test.Asserts } {
+    let patch = std.json.object()
+    patch.push(name, value)
+    merge(base, patch.finish())
+}
+
+fn lower_hex(s: str, length: u64) -> bool {
+    s.len() == length && std.enc.is_lower_hex(s)
+}
+
+fn rpc(grant: str, method: str, params: std.json.Value, status: u8 = 0, error: str = "")
+    -> std.json.Value needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let doc = json(cli(["--endpoint", grant.clone(), "--json", method.clone(), params.encode()], status)?)
+    assert text(doc, "operation") == method && text(doc, "jsonrpc") == "2.0" && number(doc, "id") == 1
+    if !error.is_empty() {
+        assert status != 0 && doc.get_view("result").is_none() && text(doc, "error.data.code") == error
+        return field(doc, "error.data")
+    }
+    field(doc, "result")
+}
