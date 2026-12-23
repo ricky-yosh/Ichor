@@ -1,0 +1,157 @@
+namespace ichor.schedule
+
+priv fn fixture_manifest() -> Manifest {
+    Manifest {
+        id: "demo", version: "1", api: 1, source: "static.game", trust: .Blood
+        capabilities: ["simulate"], stage: .Game, lifetime: .RestartOnly
+    }
+}
+
+priv fn fixture_approval() -> Approval {
+    Approval {
+        id: "demo", version: "1", source: "static.game", trust: .Blood
+        verified: true, grants: ["simulate"]
+    }
+}
+
+priv fn register_count(mut registration: Registration) { registration.bind(counter()) }
+
+priv fn read_value(value: ichor.ecs.Value) -> ichor.ecs.Value { value.clone() }
+
+priv fn activate_count(mut scope: Scope) {
+    scope.own("data", .Integer(21))
+    scope.queue("query", false, read_value)
+    scope.queue("once", true, read_value)
+}
+
+priv fn fail_registration(mut registration: Registration) {
+    register_count(mut registration)
+    let other = System { id: "read", group: "game", phase: .Fixed, reads: ["n"] }
+    registration.bind(Binding { system: other, run: inspect })
+    registration.reject("unavailable schema")
+}
+
+priv fn fail_activation(mut scope: Scope) {
+    activate_count(mut scope)
+    scope.reject("out of resources")
+}
+
+test "EXE-PLUGIN-001 and EXE-PLUGIN-004 verify independent provenance before loading" {
+    let host = Host.new()
+    let m = fixture_manifest()
+    let p = fixture_approval()
+    p.verified = false
+    assert (try host.install(m, p, register_count, activate_count)).err() == .Some(.Denied("demo"))
+    p.verified = true
+    p.source = "another-build"
+    assert (try host.install(m, p, register_count, activate_count)).err() == .Some(.Denied("demo"))
+    p = fixture_approval()
+    p.grants = []
+    assert (try host.install(m, p, register_count, activate_count)).err() == .Some(.Denied("simulate"))
+    p = fixture_approval()
+    m.dependencies = [Dependency { id: "missing", version: "3" }]
+    assert (try host.install(m, p, register_count, activate_count)).err() == .Some(.MissingDependency("missing"))
+    m.api = 2
+    assert (try host.install(m, p, register_count, activate_count)).err() == .Some(.Invalid("demo"))
+    for transition in host.transitions() { assert transition.action is .Discover }
+}
+
+test "EXE-PLUGIN-002 scoped callbacks tasks and actual scheduled game execution" {
+    provide { std.sys.Clock.Fixed } {
+        let host = Host.new()
+        let world: Map<str, ichor.ecs.Value> = []
+        assert (try host.run(mut world, .Fixed, 3, 5)).err() == .Some(.Inactive)
+        host.install(fixture_manifest(), fixture_approval(), register_count, activate_count)?
+        assert host.run(mut world, .Fixed, 3, 5)?.events == [ichor.ecs.Value.Integer(3)]
+        assert host.dispatch("demo", "once", "data")? == .Integer(21)
+        assert (try host.dispatch("demo", "once", "data")).err() == .Some(.MissingSystem("once"))
+        assert host.dispatch("demo", "query", "data")? == .Integer(21)
+        host.quiesce()
+        assert (try host.dispatch("demo", "query", "data")).err() == .Some(.Inactive)
+        assert (try host.run(mut world, .Fixed, 4, 5)).err() == .Some(.Inactive)
+        host.shutdown()
+        host.shutdown()
+        let actions: Vec<Action> = []
+        for t in host.transitions() { actions.push(t.action) }
+        assert actions == [Action.Discover, .Load, .Register, .Validate, .Activate, .Run, .Quiesce,
+            .SafePoint, .Cancel, .Remove, .Release, .Deactivate, .Unload]
+    }
+}
+
+test "EXE-PLUGIN-003 rollback removes only provisional registrations in reverse" {
+    let host = Host.new()
+    let m = fixture_manifest()
+    let p = fixture_approval()
+    assert (try host.install(m, p, fail_registration, activate_count)).err() == .Some(.Failed("unavailable schema"))
+    let history = host.transitions()
+    assert history[3].action is .Remove && history[3].item == "read"
+    assert history[4].action is .Remove && history[4].item == "count"
+    assert history[5].action is .Unload
+    assert (try host.install(m, p, register_count, fail_activation)).err() == .Some(.Failed("out of resources"))
+    assert (try host.dispatch("demo", "query", "data")).err() == .Some(.MissingDependency("demo"))
+    host.install(m, p, register_count, activate_count)?
+    m.id = "collision"
+    p.id = "collision"
+    assert (try host.install(m, p, register_count, activate_count)).err() == .Some(.Duplicate("count"))
+    assert host.dispatch("demo", "query", "data")? == .Integer(21)
+    host.shutdown()
+}
+
+priv fn register_sink(mut registration: Registration) {
+    let sink = System { id: "sink", group: "trace", phase: .Fixed, after: ["count"] }
+    registration.bind(Binding { system: sink, run: inspect })
+}
+
+test "EXE-PLUGIN-004 verified native bindings become exclusive before activation" {
+    provide { std.sys.Clock.Fixed } {
+        let host = Host.new()
+        host.install(fixture_manifest(), fixture_approval(), register_count, activate_count)?
+        let native = fixture_manifest()
+        native.id = "sink"
+        native.trust = .Native
+        native.dependencies = [Dependency { id: "demo", version: "1" }]
+        let grant = fixture_approval()
+        grant.id = "sink"
+        assert (try host.install(native, grant, register_sink, activate_count)).err() == .Some(.Denied("sink"))
+        grant.trust = .Native
+        host.install(native, grant, register_sink, activate_count)?
+        let world: Map<str, ichor.ecs.Value> = []
+        assert host.dump().exclusions[0].reason is .OpaqueExclusive
+        let result = host.run(mut world, .Fixed, 5, 1)?
+        assert result.events == [ichor.ecs.Value.Integer(5), .Integer(5)]
+        let count = host.transitions().len()
+        let _ = host.run(mut world, .Fixed, 6, 1)?
+        assert host.transitions().len() == count
+        host.shutdown()
+        assert host.dump().systems.is_empty()
+    }
+}
+
+priv fn access_private(mut c: Context) {
+    // Even bypassing the accessor in this same-namespace test cannot reveal
+    // a resource that the host did not project into the callback.
+    if c.values.contains("private") {
+        c.reject("private data leaked")
+        return
+    }
+    c.write("private", .Integer(0))
+}
+
+priv fn request_opaque(mut registration: Registration) {
+    let system = System { id: "overreach", group: "game", phase: .Fixed, opaque: true }
+    registration.bind(Binding { system, run: access_private })
+}
+
+test "EXE-PLUGIN-004 Blood registration cannot grant itself opaque world access" {
+    provide { std.sys.Clock.Fixed } {
+        let host = Host.new()
+        host.install(fixture_manifest(), fixture_approval(), request_opaque, activate_count)?
+        let world: Map<str, ichor.ecs.Value> = []
+        world.insert("private", .Integer(27))
+        let result = try host.run(mut world, .Fixed, 3, 1)
+        assert result.err() == .Some(.Undeclared("overreach", "private"))
+        assert !host.dump().systems[0].opaque
+        assert world.lookup("private") == .Some(.Integer(27))
+        host.shutdown()
+    }
+}

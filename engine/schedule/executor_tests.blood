@@ -1,0 +1,77 @@
+namespace ichor.schedule
+
+priv fn increment(mut c: Context) {
+    let prior = if c.read("n") is .Some(.Integer(n)) { n } else { 0 }
+    let next = ichor.ecs.Value.Integer(prior + c.tick.to_i64())
+    c.write("n", next.clone())
+    c.emit(next)
+}
+
+priv fn inspect(mut c: Context) {
+    let n = c.read("n") ?? ichor.ecs.Value.Integer(0)
+    c.emit(n)
+}
+
+priv fn counter() -> Binding {
+    Binding { system: System { id: "count", phase: .Fixed, group: "game", writes: ["n"] }, run: increment }
+}
+
+test "EXE-SCHED-003 fixed publishes to extraction after simulation" {
+    provide { std.sys.Clock.Fixed } {
+        let snapshot = System { id: "snapshot", phase: .Extract, group: "graphics", reads: ["n"] }
+        let bindings: Vec<Binding> = [counter(), Binding { system: snapshot, run: inspect }]
+        let scheduler = Scheduler.new(move bindings)?
+        let world: Map<str, ichor.ecs.Value> = []
+        let result = scheduler.run(mut world, .Fixed, 5, 42)?
+        assert result.events == [ichor.ecs.Value.Integer(5)]
+        let render = scheduler.run(mut world, .Extract, 5, 42)?
+        assert render.events == [ichor.ecs.Value.Integer(5)] && render.trace.calls[0].id == "snapshot"
+    }
+}
+
+priv fn reject_after_write(mut c: Context) {
+    c.write("n", .Integer(0))
+    c.emit(.Text("uncommitted"))
+    c.reject("unavailable")
+}
+
+test "EXE-SCHED-002 access checks and failed callbacks discard provisional state" {
+    provide { std.sys.Clock.Fixed } {
+        let world: Map<str, ichor.ecs.Value> = []
+        world.insert("n", .Integer(8))
+        let late = System { id: "late", group: "check", phase: .Fixed, after: ["count"] }
+        let read = Scheduler.new([counter(), Binding { system: late.clone(), run: inspect }])?
+        assert (try read.run(mut world, .Fixed, 1, 1)).err() == .Some(.Undeclared("late", "n"))
+        late.reads = ["n"]
+        let write = Scheduler.new([counter(), Binding { system: late.clone(), run: increment }])?
+        assert (try write.run(mut world, .Fixed, 1, 1)).err() == .Some(.Undeclared("late", "n"))
+        late.writes = ["n"]
+        let broken = Scheduler.new([counter(), Binding { system: late, run: reject_after_write }])?
+        assert (try broken.run(mut world, .Fixed, 1, 1)).err() == .Some(.Failed("unavailable"))
+        assert world.lookup("n") == .Some(.Integer(8))
+    }
+}
+
+test "EXE-OBS-001 pause, one live Step, then bounded isolated ticks with per-system trace" {
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.set_step(std.time.nanos(7))
+        let clock = Clock.new(90)
+        let scheduler = Scheduler.new([counter()])?
+        let world: Map<str, ichor.ecs.Value> = []
+        let paused = clock.advance_frame(100_000_000, 2, .Drop)?
+        assert paused.ticks == 0
+        clock.step()?
+        let result = scheduler.run(mut world, .Fixed, clock.tick, 17)?
+        assert result.trace.tick == 91 && result.trace.calls[0].elapsed_ns == 7
+        assert result.trace.calls[0].id == "count" && clock.paused
+        let restored: Trace = std.json.decode(std.json.encode(result.trace))?
+        assert restored == result.trace
+        clock.resume()
+        let batch = clock.advance_frame(200_000_000, 2, .Drop)?
+        assert batch.ticks == 2 && batch.dropped == 4
+        for i in 0..batch.ticks {
+            let _ = scheduler.run(mut world, .Fixed, clock.tick - batch.ticks + 1 + i, 17)?
+        }
+        assert world.lookup("n") == .Some(.Integer(276))
+    }
+}

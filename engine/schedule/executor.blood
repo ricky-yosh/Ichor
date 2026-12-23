@@ -1,0 +1,143 @@
+namespace ichor.schedule
+
+/// Noncapturing, effect-free Blood handlers operate on owned projections.
+/// Resource values must be snapshot data without shared mutable handles.
+pub struct Binding {
+    pub system: System
+    pub run: fn(mut Context) -> ()
+}
+
+pub struct Context {
+    priv system: System
+    priv values: Map<str, ichor.ecs.Value>
+    priv writes: Map<str, ichor.ecs.Value>
+    priv events: Vec<ichor.ecs.Value>
+    priv failure: Option<Error>
+    pub tick: u64
+    pub seed: u64
+}
+
+priv fn Context.deny(mut context: Context, move error: Error) {
+    if context.failure.is_none() { context.failure = .Some(error) }
+}
+
+pub fn Context.reject(mut context: Context, move message: str) {
+    context.deny(.Failed(message))
+}
+
+pub fn Context.read(mut context: Context, key: str) -> Option<ichor.ecs.Value> {
+    let system = context.system
+    if !system.opaque && !system.reads.contains(key) && !system.writes.contains(key) {
+        context.deny(.Undeclared(system.id.clone(), key.clone()))
+        return .None
+    }
+    if context.writes.lookup(key) is .Some(value) { return .Some(value) }
+    context.values.lookup(key)
+}
+
+pub fn Context.write(mut context: Context, key: str, move value: ichor.ecs.Value) {
+    let system = context.system
+    if system.phase is .Extract {
+        context.deny(.ReadOnly(system.id.clone()))
+    } else if !system.opaque && !system.writes.contains(key) {
+        context.deny(.Undeclared(system.id.clone(), key.clone()))
+    } else {
+        context.writes.insert(key.clone(), value)
+    }
+}
+
+pub fn Context.emit(mut context: Context, move value: ichor.ecs.Value) {
+    context.events.push(value)
+}
+
+@derive(Eq, std.Json)
+pub struct Timing {
+    pub id: str
+    pub batch: u64
+    pub elapsed_ns: u64
+}
+
+@derive(Eq, std.Json)
+pub struct Trace {
+    pub tick: u64
+    pub phase: Phase
+    pub seed: u64
+    pub calls: Vec<Timing> = []
+}
+
+pub struct Output {
+    pub events: Vec<ichor.ecs.Value>
+    pub trace: Trace
+}
+
+pub struct Scheduler {
+    priv plan: Plan
+    priv bindings: Vec<Binding>
+}
+
+pub fn Scheduler.new(move bindings: Vec<Binding>) -> Scheduler fails { Error } {
+    let systems: Vec<System> = []
+    for b in bindings { systems.push(b.system.clone()) }
+    let plan = Plan.compile(move systems)?
+    Scheduler { plan, bindings }
+}
+
+pub fn Scheduler.dump(scheduler: Scheduler) -> Graph { scheduler.plan.dump() }
+
+priv fn project(system: System, world: Map<str, ichor.ecs.Value>) -> Map<str, ichor.ecs.Value> {
+    if system.opaque { return world.clone() }
+    let values: Map<str, ichor.ecs.Value> = []
+    for key in world.keys_view() {
+        if system.reads.contains(key) || system.writes.contains(key) {
+            if world.lookup(key) is .Some(v) { values.insert(key.clone(), v) }
+        }
+    }
+    values
+}
+
+/// Within a run, reductions and emitted events follow batch, stable ID and
+/// local emission order. Timing is diagnostic only. Publish after all batches.
+pub fn Scheduler.run(scheduler: Scheduler, mut world: Map<str, ichor.ecs.Value>, phase: Phase, tick: u64, seed: u64) -> Output needs { std.sys.Clock } fails { Error } {
+    execute(scheduler.plan, mut world, phase, tick, seed) { id, mut context =>
+        invoke_bound(scheduler.bindings, id, mut context)
+    }?
+}
+
+priv fn invoke_bound(bindings: Vec<Binding>, id: str, mut context: Context) -> bool {
+    for binding in bindings {
+        if binding.system.id == id {
+            let invoke = binding.run
+            invoke(mut context)
+            return true
+        }
+    }
+    false
+}
+
+priv fn execute(plan: Plan, mut world: Map<str, ichor.ecs.Value>, phase: Phase, tick: u64, seed: u64,
+    invoke: (str, mut Context) -> bool) -> Output needs { std.sys.Clock } fails { Error } {
+    let staged = world.clone()
+    let trace = Trace { tick, phase, seed }
+    let events: Vec<ichor.ecs.Value> = []
+    let index: u64 = 0
+    for batch in plan.graph.batches {
+        if batch.phase != phase { continue }
+        for id in batch.ids {
+            for system in plan.graph.systems {
+                if system.id != id { continue }
+                let values = project(system, staged)
+                let context = Context { system: system.clone(), values, tick, seed, writes: [], events: [], failure: .None }
+                let start = std.sys.Clock.now()
+                if !invoke(id, mut context) { fail .MissingSystem(id.clone()) }
+                let elapsed_ns = std.sys.Clock.now() - start
+                if context.failure is .Some(error) { fail error }
+                trace.calls.push(Timing { id: id.clone(), batch: index, elapsed_ns })
+                context.writes.for_each { key, value => staged.insert(key.clone(), value.clone()) }
+                for event in move context.events { events.push(event) }
+            }
+        }
+        index += 1
+    }
+    world = staged
+    Output { events, trace }
+}
