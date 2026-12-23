@@ -47,7 +47,10 @@ running. The welcome prompt copies text only.
   Use **Next** and **Previous** to inspect long requests before submitting.
 - Open **Assets**, read the content revision and browse a local folder or
   enter a source file path. Choose a PNG or PPM texture, an OBJ mesh,
-  or a scene, material or cue JSON source. Enter a logical project path, license and attribution, then
+  or a scene, material, cue or animation JSON source. A `.animation` file
+  selects **animation**. Check that the asset ID matches `graph.id` in the
+  `ichor.animation/1` file. Use the tick controls in **Workspace graphics**
+  to inspect the result. Enter a logical project path, license and attribution, then
   confirm distribution rights. Generated sources also need provenance.
   The review sends only the logical path, bytes and source metadata. The
   encoded request must fit the 1 MiB transport limit. Review the import,
