@@ -1,0 +1,91 @@
+namespace ichoreditor
+
+test "SOUND-002 Music reviews exact original bytes, places a layer and cancels a stale sweep" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("private-take")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = "${tmp.path()}/personal-name.WAV"
+        let wav = ichor.audio.wav([2000, -5000, 8000, 0])?
+        let catalog = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let e = connected(mut catalog, mut scene)
+        e.change(.Open { window: 1, kind: "Music" })
+        let .Some(panel) = e.layout.canonical("Music") else { assert false; return }
+        let access = ichor.rpc.Access { writer: "human", edit: true }
+        let audio = ichor.audio.State.new()
+        let jobs = ichor.jobs.State.new()
+        let rights = ichor.audio.Rights { license: "CC0", attribution: "Ichor", reviewer: "composer", modify: true, distribute: true }
+        let source = ichor.audio.Source { id: "chime", revision: 1, rights, notes: [], takes: [], layers: [] }
+        let save = ichor.audio.SaveParams { source, expected_revision: 0, expected_generation: 0, idempotency_key: "first" }
+        assert ichor.audio.handle(mut audio, mut jobs, access, "audio.save", ichor.rpc.success(save).data).code.is_empty()
+        e.music_action(panel, .Field { key: "id", value: "chime" })
+        e.music_action(panel, .Command("audio.read"))
+        music_reply(mut e, mut audio, mut jobs, mut catalog, mut scene)
+        std.sys.Fs.write(path, std.bytes.of_str("private metadata"))?
+        for action in [TakeAction.Open(true), .File(path.clone()), .Field { key: "id", value: "bell" }, .Inspect] {
+            e.music_action(panel, .Take(action.clone()))
+        }
+        e.take_files()
+        assert e.music.take.clip.is_none() && e.music.status.contains("rights")
+        for action in [TakeAction.Modify, .Distribute, .Inspect] { e.music_action(panel, .Take(action.clone())) }
+        e.take_files()
+        assert e.music.take.clip.is_none() && e.music.status.contains("PCM16") && e.client.review.is_none()
+        std.sys.Fs.write(path, wav)?
+        e.music_action(panel, .Take(.Inspect))
+        e.take_files()
+        let .Some(clip) = e.music.take.clip.clone() else { std.test.fail_msg(e.music.status); return }
+        assert e.client.pending.is_none() && e.client.review.is_none()
+        std.sys.Fs.write(path, std.bytes.of_str("different bytes"))?
+        e.music_action(panel, .Take(.Listen(clip.take.digest.clone())))
+        let .Some(.Verified { bytes, epoch, kind }) = std.mem.replace(mut e.listen, .None) else { assert false; return }
+        assert bytes == wav && e.audible(epoch, kind)
+        for method in ["audio.prepare", "audio.adopt"] {
+            e.music_action(panel, .Take(.Review { method: method.clone(), digest: clip.take.digest.clone() }))
+            let .Some(review) = e.client.review else { std.test.fail_msg(e.music.status); return }
+            assert review.method == method && e.client.pending.is_none() && e.music.head == 1
+            assert !review.params.encode().contains("personal-name") && !review.params.encode().contains(tmp.path())
+            assert !review.description.contains("personal-name") && !review.description.contains(tmp.path())
+            e.client.submit()
+            music_reply(mut e, mut audio, mut jobs, mut catalog, mut scene)
+        }
+        assert e.music.head == 2 && e.music.published == 0 && e.music.score.source.layers.is_empty()
+        assert !e.music.take.open && !e.music.score.dirty && !e.audible(epoch, kind)
+        let saved = e.music.score.source.takes[0]
+        assert saved.origin == "recording:bell" && saved.adopted_by == "human" && saved.adopted_revision == 2
+        assert std.enc.base64_decode_vec(saved.wav_base64, .Standard)? == wav
+        e.music_action(panel, .Take(.Place { cue: "chime", revision: 2, id: "bell", digest: clip.take.digest.clone() }))
+        assert e.music.score.dirty && e.music.score.source.layers[0].take == "bell"
+        e.music_action(panel, .Take(.Open(false)))
+        assert !e.music.take.open
+        e.music_action(panel, .Command("audio.edit"))
+        e.client.submit()
+        music_reply(mut e, mut audio, mut jobs, mut catalog, mut scene)
+        assert e.music.head == 3 && !e.music.score.dirty && e.music.published == 0
+
+        for action in [TakeAction.Open(false), .Field { key: "id", value: "rising" },
+            .Field { key: "duration", value: "25" }, .Modify, .Distribute, .Inspect] {
+            e.music_action(panel, .Take(action.clone()))
+        }
+        e.take_files()
+        let .Some(sweep) = e.music.take.clip.clone() else { std.test.fail_msg(e.music.status); return }
+        e.music_action(panel, .Take(.Review { method: "audio.prepare", digest: sweep.take.digest.clone() }))
+        let .Some(request) = e.client.review else { std.test.fail_msg(e.music.status); return }
+        assert text_at(request.params, "wav_base64").is_empty() && request.params.get_view("sweep").is_some()
+        e.client.submit()
+        music_reply(mut e, mut audio, mut jobs, mut catalog, mut scene)
+        let .Some(ready) = e.music.take.clip.clone() else { assert false; return }
+        let .Some(report) = ready.report else { std.test.fail_msg(e.music.status); return }
+        assert report.digest == sweep.take.digest && report.frames == 1200
+        let edit = ichor.audio.EditParams { id: "chime", expected_revision: 3, expected_generation: 0,
+            idempotency_key: "external", tempo: .Some(72) }
+        assert ichor.audio.handle(mut audio, mut jobs, access, "audio.edit", ichor.rpc.success(edit).data).code.is_empty()
+        e.music_action(panel, .Command("Refresh"))
+        music_reply(mut e, mut audio, mut jobs, mut catalog, mut scene)
+        e.music_action(panel, .Take(.Review { method: "audio.adopt", digest: sweep.take.digest.clone() }))
+        assert e.client.review.is_none() && e.music.head == 4
+        e.music_action(panel, .Take(.Review { method: "audio.cancel", digest: sweep.take.digest.clone() }))
+        e.client.submit()
+        music_reply(mut e, mut audio, mut jobs, mut catalog, mut scene)
+        assert !e.music.take.open && e.music.head == 4 && e.music.score.source.takes.len() == 1 && e.music.published == 0
+    }
+}
