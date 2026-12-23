@@ -128,6 +128,9 @@ class WorkspaceTest(unittest.TestCase):
 
         second = self.start("second")
         self.assertEqual(self.cli(second, "presentation.inspect", SCOPE, writer="owner"), saved)
+        reopened = self.cli(second, "presentation.preview", SCOPE)
+        self.assertEqual((reopened["source"], reopened["requested"]["preset"], reopened["active"]["aa"]),
+                         ("workspace", "fast_preview", "native"))
         self.cli(second, "presentation.workspace.set", FAST, writer="owner", error="conflict.stale_revision")
         self.assertEqual(self.cli(second, "presentation.workspace.set", FAST), saved)
         once = self.cli(second, "presentation.preview", dict(FINAL, include_pixels=True))
@@ -138,6 +141,7 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(len(rgba), 320 * 180 * 4)
         self.assertEqual(once["active"], reference)
         self.assertEqual(self.cli(second, "presentation.inspect", SCOPE), saved)
+        self.assertEqual(self.cli(second, "presentation.preview", SCOPE), reopened)
         for source, field, value in [("session", "shadow_px", 512), ("view", "aa", reference["aa"])]:
             params = {**FINAL, f"{source}_{field}": value}
             issue = self.cli(second, "presentation.preview", params, error="presentation.override_conflict")

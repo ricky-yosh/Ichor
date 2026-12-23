@@ -253,8 +253,9 @@ running. The welcome prompt copies text only.
   its panel is hidden. Switching panel layouts keeps the selected job.
   Reopen **Job monitor** to catch up before using its actions. Closing
   that panel explicitly stops watching the job.
-- **Workspace graphics** reads the workspace preference. Preview requests
-  an offscreen frame. Saving a preset requires a separate review.
+- **Workspace graphics** reads the workspace preference. **Preview scene**
+  and camera moves render with the current saved choice. A named preview
+  applies to one frame. Saving a preset requires a separate review.
 
 The personal layout directory defaults to `~/.ichor/profiles`.
 `--profiles-dir DIR` changes it and `--profile NAME` selects a device
@@ -274,6 +275,7 @@ automatic resubmission. Inspect an unresolved operation before dismissing it.
 blood check editor
 blood lint editor
 BLOOD_NO_VERDICT_CACHE=1 blood test editor --engine native
+python3 editor/smoke.py build/ichord build/ichor --graphics
 python3 editor/smoke.py build/ichord build/ichor --screenshot build/editor.png
 python3 editor/smoke.py build/ichord build/ichor --creator --screenshot build/trial.png
 python3 editor/smoke.py build/ichord-dev build/ichor --monitor --screenshot build/monitor.png

@@ -66,8 +66,15 @@ def smoke(server, cli, screenshot, scenario, template):
             (root / "private.ppm").write_bytes(b"P6 1 1 255 rgb")
         if scenario == "monitor":
             launch.append("--disposable")
-        process = None if scenario == "project" else subprocess.Popen(
-            launch, stdout=subprocess.PIPE, env=isolated)
+        process = None
+
+        def start():
+            nonlocal process
+            process = subprocess.Popen(launch, stdout=subprocess.PIPE, env=isolated)
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ)
+                if not selector.select(timeout=20) or process.stdout.readline() != b"ready\n":
+                    raise RuntimeError("Local test session did not start")
 
         def call(writer, method, params, expected=0):
             result = subprocess.run(
@@ -80,12 +87,18 @@ def smoke(server, cli, screenshot, scenario, template):
             return json.loads(result.stdout)["result"]
 
         try:
-            if process is not None:
-                with selectors.DefaultSelector() as selector:
-                    selector.register(process.stdout, selectors.EVENT_READ)
-                    if not selector.select(timeout=20) or process.stdout.readline() != b"ready\n":
-                        raise RuntimeError("Local test session did not start")
+            if scenario != "project":
+                start()
             scope = {"project_id": project_id, "scene_id": "scene-main"}
+            if scenario == "graphics":
+                workspace = {"workspace_id": project_id}
+                saved = call("owner", "presentation.workspace.set", dict(
+                    workspace, expected_revision=0, idempotency_key="fast", preset="fast_preview"))
+                call("owner", "server.stop", {})
+                if process.wait(timeout=10):
+                    raise RuntimeError("Session shutdown failed")
+                process.stdout.close()
+                start()
             if scenario == "editor":
                 call("b", "edit.apply", {
                     **scope, "target": "project", "expected_revision": 0,
@@ -116,6 +129,8 @@ def smoke(server, cli, screenshot, scenario, template):
             marker = "editor native" if scenario == "editor" else scenario
             if f"Ichor {marker} offscreen and IPC passed" not in result.stdout:
                 raise RuntimeError("Missing native-host evidence")
+            if scenario == "graphics" and call("owner", "presentation.inspect", workspace) != saved:
+                raise RuntimeError("The editor changed the workspace during a temporary preview")
             if scenario == "project":
                 # The owner just ended the service using the editor. Verify
                 # the package and saved run through a fresh trusted session.
@@ -124,6 +139,7 @@ def smoke(server, cli, screenshot, scenario, template):
                 session = Path(json.loads(status.stdout)["endpoint"]).parent
             scene = call("owner" if scenario in {"music", "project"} else "b", "session.snapshot", scope)
             revision, position = {
+                "graphics": (0, [0, 0, 0]),
                 "project": (0, [0, 0, 0]), "music": (1, [0, 0, 0]), "capture": (0, [0, 0, 0]), "editor": (2, [8, 0, 0]), "creator": (1, [0, 2, 0]), "monitor": (1, [3, 0, 0]),
             }[scenario]
             if scene["revision"] != revision or scene["objects"][0]["position"] != position:
@@ -186,6 +202,8 @@ if __name__ == "__main__":
     parser.add_argument("cli", type=Path)
     parser.add_argument("--screenshot", type=Path)
     cases = parser.add_mutually_exclusive_group()
+    cases.add_argument("--graphics", dest="scenario", action="store_const", const="graphics",
+                       help="Verify editor preview pixels after restart and a one-off Final without a window")
     cases.add_argument("--creator", dest="scenario", action="store_const", const="creator",
                        help="Exercise replay events and private trials")
     cases.add_argument("--monitor", dest="scenario", action="store_const", const="monitor",
@@ -199,6 +217,8 @@ if __name__ == "__main__":
     parser.add_argument("--template", choices=("starter", "2d", "3d", "roguelike", "shooter"),
                         help="Choose the generated project and verify game HUD and rewind for v2")
     options = parser.parse_args()
+    if options.screenshot and options.scenario == "graphics":
+        parser.error("--graphics has no window to capture")
     if options.template and options.scenario != "project":
         parser.error("--template requires --project")
     smoke(options.server.resolve(), options.cli.resolve(), options.screenshot,

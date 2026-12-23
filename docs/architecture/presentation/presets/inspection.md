@@ -81,6 +81,10 @@ Use the same personal profile and workspace throughout.
    choice must still be Fast Preview.
 4. After the run exits, use a new CLI process without overrides and
    reopen the editor. Both must resolve Fast Preview from the workspace.
+   Render the first **Preview scene** frame, try Final once in the panel,
+   then move the camera. Require both ordinary frames to use the workspace
+   plan (native AA on the CPU fixture). Only the trial sends a preset or
+   target override. Check the presented frame as well as the saved choice.
    Check that the preference revision stayed fixed during and after the
    run and the shipping digest and revision stayed fixed throughout.
 
