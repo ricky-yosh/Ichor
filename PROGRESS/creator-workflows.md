@@ -165,9 +165,8 @@ with edit and build access.
    link to project content separately.
 
 - **M4.** [E2E-ASSET-003](../docs/architecture/delivery/asset-workflow.md#editable-game-music)
-  has [CLI cases](../integration/audio_music_tests.blood) for reopening and revising a
-  phrase, limiting the change to one level, and undoing or redoing the
-  selection.
+  covers [reopening and revising a phrase](../integration/audio_music_tests.blood)
+  and [limiting a change to one level, undo and redo](../integration/audio_draft_tests.blood).
 - **M5.** [E2E-RUN-007](../docs/architecture/simulation/integration-workflow.md#missing-end-to-end-checks)
   has [live and saved victory cases](../integration/audio_draft_tests.blood) and a
   [published replay case](../integration/audio_music_tests.blood).
