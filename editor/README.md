@@ -130,8 +130,10 @@ running. The welcome prompt copies text only.
   Use `ichor open DIRECTORY --trust-code` only for code you trust. Read
   source status, compare changes on disk, review adoption if needed,
   build a candidate and review restarting with it. Choose a scene object
-  and review a private run. **Step and focus controls** advances one tick.
-  Use arrows or WASD to move, period to wait and Q to review closing.
+  and review a private run. **Step and focus controls** advances one tick
+  with the game's idle action. If the game has no idle action, **Focus
+  controls** only sets focus. The default bindings use arrows or WASD to
+  move, period to wait and Q to review closing.
   The dungeon and arena use the game's HUD and camera. Turn with Z/C,
   fire with F, interact with E, dash with X, restart with R, jump with J
   and aim with T. Named action buttons reflect project binding overrides.
