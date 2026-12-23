@@ -1,0 +1,130 @@
+namespace ichor.presets
+
+// One initially empty workspace, one selection and its retry, and one pending
+// invocation at a time. The preference may change while the CPU fence waits.
+@derive(Copy, Eq, Hash)
+priv struct ModelState {
+    fast: bool = false,
+    pinned: Option<bool> = .None,
+}
+
+@derive(Copy, Eq, std.Json)
+priv enum Action { Save, Stale, Queue, Present, Cancel, Restart, Reject }
+
+@derive(Copy)
+priv struct Workflow {}
+
+impl verify.Named<Action> for Workflow {
+    fn action_name(_m: Self, a: Action) -> str { std.json.encode(a) }
+}
+
+impl verify.Model<ModelState, Action> for Workflow {
+    fn init(_m: Self, mut out: Vec<ModelState>) { out.push(ModelState {}) }
+
+    fn actions(_m: Self, s: ModelState, mut out: Vec<Action>) {
+        out.push(.Save)
+        if s.fast { out.push(.Stale) }
+        out.push(.Queue)
+        out.push(.Present)
+        out.push(.Cancel)
+        out.push(.Restart)
+        out.push(.Reject)
+    }
+
+    fn step(_m: Self, s: ModelState, a: Action) -> Option<ModelState> {
+        let next = s
+        match a {
+            .Save => next.fast = true,
+            .Queue => if s.pinned.is_none() { next.pinned = .Some(s.fast) },
+            .Present | .Cancel | .Restart => next.pinned = .None,
+            .Stale | .Reject => (),
+        }
+        .Some(next)
+    }
+
+    fn check(_m: Self, s: ModelState, mut failures: Vec<verify.FailureId>) {
+        if s.pinned == .Some(true) && !s.fast {
+            failures.push(verify.FailureId.invariant("preview", .Custom("future revision")))
+        }
+    }
+}
+
+priv fn expected(s: ModelState, a: Action) -> str {
+    match a {
+        .Stale => "conflict.stale_revision",
+        .Queue if s.pinned.is_some() => "presentation.busy",
+        .Cancel | .Present if s.pinned.is_none() => "presentation.run_missing",
+        .Present if s.pinned != .Some(s.fast) => "presentation.stale",
+        .Reject => "presentation.override_conflict",
+        _ => "",
+    }
+}
+
+priv fn replay(root: str, actions: Vec<Action>, misroute_cancel: bool) -> bool
+    needs { std.sys.Fs, std.sys.Env } {
+    let state = State.at(root)
+    let scene = ichor.scene.State.new()
+    let s = ModelState {}
+    let token = "missing"
+    for a in actions {
+        let complete = std.json.encode(Complete { workspace_id: "w", run_id: token.clone() })
+        let reply = match a {
+            .Save => call(mut state, scene, "workspace.set", FAST),
+            .Stale => call(mut state, scene, "workspace.set",
+                r#"{"workspace_id":"w","expected_revision":0,"preset":"balanced","idempotency_key":"other"}"#),
+            .Queue => call(mut state, scene, "preview", PENDING),
+            .Present | .Cancel => call(mut state, scene,
+                if a is .Present || misroute_cancel { "present" } else { "cancel" }, complete),
+            .Restart => {
+                state = State.at(root)
+                call(mut state, scene, "inspect", READ)
+            },
+            .Reject => call(mut state, scene, "preview",
+                r#"{"workspace_id":"w","preset":"final","target_id":"ichor-cpu-v1","view_aa":"supersample"}"#),
+        }
+        if reply.code != expected(s, a) { return false }
+        if reply.code.is_empty() {
+            let actual = std.json.decode<Status>(reply.data.encode()) ?? return false
+            if actual.active.is_some() != (a is .Present) { return false }
+            if a is .Queue { token = actual.pending.clone() ?? return false }
+        }
+        s = verify.Model.step(Workflow {}, s, a) ?? return false
+        let observed = call(mut state, scene, "inspect", READ)
+        let actual = std.json.decode<Status>(observed.data.encode()) ?? return false
+        if actual.preference_revision != (if s.fast { 1 } else { 0 }) ||
+            actual.saved.is_some() != s.fast || actual.active.is_some() ||
+            actual.requested.preset != (if s.fast { "fast_preview" } else { "balanced" }) ||
+            actual.pending.is_some() != s.pinned.is_some() { return false }
+        if actual.pending is .Some(id) && id != token { return false }
+    }
+    true
+}
+
+test "SES-PREVIEW-023 replay every finite workspace edge and detect a misrouted cancellation" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-preset-model")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let spec = verify.spec<Workflow, ModelState, Action>(Workflow {})
+        let graph = spec.try_explore(.{ name: "ichor.presets.workspace", deadlock: true })
+        graph.verdict.assert_proved()
+        assert graph.space.is_exhausted() && graph.space.states_len() == 5
+        let count: u64 = 0
+        for i in 0..graph.space.states_len() {
+            let .Some(s) = graph.space.get_cloned(i) else { break }
+            let cases: Vec<Action> = []
+            verify.Model.actions(Workflow {}, s, mut cases)
+            for a in cases {
+                let trace = graph.space.trace(std.arena.Ordinal.of(i))
+                trace.push(a)
+                if !replay(tmp.join("case-$count")?, trace, false) {
+                    std.test.fail_msg("workspace trace ${std.json.encode(trace)}")
+                }
+                count += 1
+            }
+        }
+        assert count == 33 && count == graph.space.generated_edges()
+        let witness: Vec<Action> = [.Queue, .Cancel]
+        assert replay(tmp.join("clean")?, witness, false)
+        assert !replay(tmp.join("misrouted")?, witness, true)
+    }
+}

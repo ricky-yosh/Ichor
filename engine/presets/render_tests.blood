@@ -1,0 +1,159 @@
+namespace ichor.presets
+
+priv const FINAL: str = r#"{"workspace_id":"w","preset":"final","target_id":"ichor-cpu-v1"}"#
+priv const PENDING: str = r#"{"workspace_id":"w","preset":"final","target_id":"ichor-cpu-v1","pending":true}"#
+priv const FAST: str = r#"{"workspace_id":"w","expected_revision":0,"idempotency_key":"cli:1","preset":"fast_preview"}"#
+priv const READ: str = r#"{"workspace_id":"w"}"#
+
+priv fn call(mut state: State, scene: ichor.scene.State, method: str, params: str) -> ichor.rpc.Reply
+    needs { std.sys.Fs, std.sys.Env } {
+    let access = ichor.rpc.Access { writer: "editor", profile: "personal" }
+    let values = std.json.Value.parse(params) ?? return ichor.rpc.reject("test.invalid")
+    handle_scene(mut state, scene, access, "presentation.$method", values)
+}
+
+test "SES-PREVIEW-023 CPU Final returns the actual frame and expires after one invocation" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-final")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let state = State.at(tmp.path())
+        let project = ichor.scene.State.new()
+        let initial = call(mut state, project, "inspect", READ)
+        let defaults = std.json.decode<Status>(initial.data.encode())?
+        assert defaults.saved.is_none() && defaults.source == "default" && defaults.requested.preset == "balanced"
+        assert defaults.active.is_none() && defaults.preference_revision == 0
+        let recipe = recipe_digest()
+        let saved = call(mut state, project, "workspace.set", FAST)
+        assert saved.code.is_empty()
+        let bytes = std.sys.Fs.read(record_path(tmp.path(), "personal", "w"))?
+        let next = State.at(tmp.path())
+        let q = r#"{"workspace_id":"w","preset":"final","target_id":"ichor-cpu-v1","include_pixels":true}"#
+        let reply = call(mut next, project, "preview", q)
+        assert reply.code.is_empty()
+        let final = std.json.decode<Status>(reply.data.encode())?
+        assert final.source == "invocation" && final.preference_revision == 1
+        assert final.saved == .Some(Choice { preset: "fast_preview" })
+        assert final.requested == Choice { preset: "final", target_id: "ichor-cpu-v1" }
+        let .Some(frame) = final.active else { std.test.fail_msg("missing CPU frame"); return }
+        assert frame.aa == "supersample" && frame.aa_source == "recipe"
+        assert frame.recipe_digest == recipe && frame.adapter == "ichor-cpu-v1" && frame.mode == "offscreen"
+        assert frame.revision == project.revision && frame.content_generation == project.content_generation
+        let pixels = std.enc.base64_decode_vec(frame.rgba_base64 ?? "", .Standard)?
+        assert pixels.len() == 320 * 180 * 4
+        assert std.enc.hex_32(std.hash.blake3(pixels)) == frame.rgba_digest
+        let renderer = ichor.render.Renderer.new(2)
+        let camera = ichor.render.View { width: 320, height: 180 }
+        let scene = ichor.render.from_objects(project.scenes[0].objects, 0, 0, camera)
+        let settings = ichor.render.Settings { width: 320, height: 180, aa: .Supersample }
+        let fence = renderer.submit(ichor.render.extract(scene)?, settings, ichor.render.pipeline(false))?
+        let reference = renderer.complete(fence)?
+        assert reference.rgba == pixels && reference.pick_object(160, 90) == .Some("root")
+        assert call(mut next, project, "inspect", READ) == saved
+        let reopened = State.at(tmp.path())
+        let preview = call(mut reopened, project, "preview", READ)
+        let after = std.json.decode<Status>(preview.data.encode())?
+        assert after.source == "workspace" && after.requested.preset == "fast_preview"
+        assert after.active is .Some(a) && a.aa == "native" && a.recipe_digest == "" && a.rgba_base64.is_none()
+        assert bytes == std.sys.Fs.read(record_path(tmp.path(), "personal", "w"))?
+        assert recipe_digest() == recipe && project == ichor.scene.State.new()
+    }
+}
+
+test "SES-PREVIEW-023 Final refuses all field overrides and unknown targets without publication" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-refusal")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let state = State.at(tmp.path())
+        let project = ichor.scene.State.new()
+        let saved = call(mut state, project, "workspace.set", FAST)
+        for source in ["session", "view"] {
+            for field in ["aa", "shadow_px"] {
+                let value = if field == "aa" { "\"supersample\"" } else { "1024" }
+                let q = "{\"workspace_id\":\"w\",\"preset\":\"final\",\"target_id\":\"ichor-cpu-v1\",\"${source}_$field\":$value}"
+                let refused = call(mut state, project, "preview", q)
+                assert refused.code == "presentation.override_conflict"
+                let issue = std.json.decode<Issue>(refused.data.encode())?
+                assert issue.field == field && issue.source == source && !issue.remedy.is_empty()
+                assert call(mut state, project, "inspect", READ) == saved
+            }
+        }
+        let unsupported = r#"{"workspace_id":"w","preset":"final","target_id":"macos-arm64-dev"}"#
+        assert call(mut state, project, "preview", unsupported).code == "presentation.unsupported"
+        let no_target = r#"{"workspace_id":"w","preset":"final"}"#
+        assert call(mut state, project, "preview", no_target).code == "validation.failed"
+        assert call(mut state, project, "inspect", READ) == saved && state.runs.is_empty()
+    }
+}
+
+test "SES-PREVIEW-023 pending runs are private, cancellable and revision bound" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-pending")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let state = State.at(tmp.path())
+        let project = ichor.scene.State.new()
+        let saved = call(mut state, project, "workspace.set", FAST)
+        let queued = call(mut state, project, "preview", PENDING)
+        let status = std.json.decode<Status>(queued.data.encode())?
+        assert status.source == "invocation" && status.pending.is_some() && status.active.is_none()
+        let finish = Complete { workspace_id: "w", run_id: status.pending.clone() ?? "" }
+        let params = std.json.encode(finish)
+        let other = ichor.rpc.Access { writer: "other", profile: "personal" }
+        let raw = std.json.Value.parse(params)?
+        assert handle_scene(mut state, project, other, "presentation.cancel", raw).code == "presentation.run_missing"
+        let separate = ichor.rpc.Access { writer: "editor", profile: "separate" }
+        assert handle_scene(mut state, project, separate, "presentation.present", raw).code == "presentation.run_missing"
+        assert call(mut state, project, "preview", FINAL).code == "presentation.busy"
+        assert call(mut state, project, "cancel", params) == saved
+        assert call(mut state, project, "present", params).code == "presentation.run_missing"
+        assert call(mut state, project, "inspect", READ) == saved
+        for stale in ["generation", "revision", "none"] {
+            let run = call(mut state, project, "preview", PENDING)
+            let current = std.json.decode<Status>(run.data.encode())?
+            assert current.pending.is_some() && current.pending != status.pending
+            let request = std.json.encode(Complete { workspace_id: "w", run_id: current.pending.clone() ?? "" })
+            let modified = project.clone()
+            if stale == "generation" { modified.content_generation = "cg-new" }
+            if stale == "revision" { modified.revision += 1 }
+            let reply = call(mut state, modified, "present", request)
+            if stale == "none" {
+                assert reply.code.is_empty() && std.json.decode<Status>(reply.data.encode())?.active.is_some()
+            } else { assert reply.code == "presentation.stale" }
+            assert call(mut state, project, "inspect", READ) == saved
+        }
+    }
+}
+
+test "view AA precedes session AA and both expire without affecting gameplay" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-overrides")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let state = State.at(tmp.path())
+        let project = ichor.scene.State.new()
+        let view = r#"{"workspace_id":"w","session_aa":"temporal","view_aa":"native"}"#
+        let session = r#"{"workspace_id":"w","session_aa":"temporal"}"#
+        let invalid = r#"{"workspace_id":"w","session_aa":"unknown","view_aa":"native"}"#
+        assert call(mut state, project, "preview", invalid).code == "presentation.unsupported"
+        let reqs = [view, session, READ.clone()]
+        let names = ["native", "temporal", "spatial"]
+        let sources = ["view", "session", "preset"]
+        for i in 0..3 {
+            let reply = call(mut state, project, "preview", reqs[i])
+            let actual = std.json.decode<Status>(reply.data.encode())?
+            assert actual.active is .Some(frame) && frame.aa == names[i] && frame.aa_source == sources[i]
+            assert actual.requested.preset == "balanced" && actual.saved.is_none()
+        }
+        assert std.sys.Fs.list(tmp.path())?.is_empty()
+        assert project == ichor.scene.State.new()
+    }
+}
+
+test "the pinned CPU recipe rejects a changed shader artifact or adapter" {
+    let settings = ichor.render.Settings { width: 320, height: 180, aa: .Supersample }
+    let report = ichor.render.inspect(settings, ichor.render.Capabilities {}, ichor.render.pipeline(false))?
+    assert exact_pipeline(report, Recipe {})
+    report.plan.passes[0].shader.artifact = "cpu/opaque/modified"
+    assert !exact_pipeline(report, Recipe {})
+    report.plan.passes[0].shader.artifact = "cpu/opaque/v1"
+    report.adapter = "unknown"
+    assert !exact_pipeline(report, Recipe {})
+}

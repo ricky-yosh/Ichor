@@ -1,0 +1,71 @@
+namespace ichor.presets
+
+pub struct State {
+    priv root: Option<str> = .None,
+    priv runs: Map<(str, str), Run> = Map.new(),
+    priv sequence: u64 = 0,
+}
+
+pub fn State.new() -> State { State {} }
+
+/// Only the host chooses the settings directory. A request cannot redirect writes.
+pub fn State.at(root: str) -> State { State { root: .Some(root.clone()) } }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Inspect {
+    workspace_id: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Complete {
+    workspace_id: str,
+    run_id: str,
+}
+
+pub fn handle_scene(mut state: State, project: ichor.scene.State, access: ichor.rpc.Access,
+    method: str, params: std.json.Value) -> ichor.rpc.Reply needs { std.sys.Fs, std.sys.Env } {
+    match method {
+        "presentation.inspect" | "presentation.workspace.set" | "presentation.preview" |
+        "presentation.cancel" | "presentation.present" => (),
+        _ => return ichor.rpc.reject("method.unknown"),
+    }
+    if access.restricted || access.delegated || !valid_id(access.writer) || !valid_id(access.profile) {
+        return ichor.rpc.reject("capability.denied")
+    }
+    let root = directory(state) ?? return storage_error()
+    let raw = params.encode()
+    if method == "presentation.workspace.set" {
+        let q = std.json.decode<Selection>(raw) ?? return ichor.rpc.reject("validation.failed")
+        return save(root, access, q)
+    }
+    let workspace_id = (params.get("workspace_id") ?? .Null).as_str() ?? return ichor.rpc.reject("validation.failed")
+    if !valid_id(workspace_id) { return ichor.rpc.reject("validation.failed") }
+    let w = load(root, access.profile, workspace_id) ?? return storage_error()
+    // A personal preference is shared. An in-flight renderer belongs to the initiating client.
+    let client = (access.profile.clone(), access.writer.clone())
+    let status = snapshot(w, w.entries.len())
+    if method == "presentation.inspect" {
+        let _ = std.json.decode<Inspect>(raw) ?? return ichor.rpc.reject("validation.failed")
+        if state.runs.get_view(client) is .Some(run) && run.status.workspace_id == workspace_id {
+            status.pending = .Some(run.id.clone())
+        }
+        return ichor.rpc.success(status)
+    }
+    if method == "presentation.preview" {
+        let q = std.json.decode<Preview>(raw) ?? return ichor.rpc.reject("validation.failed")
+        return begin(mut state, project, client, move status, q)
+    }
+    let q = std.json.decode<Complete>(raw) ?? return ichor.rpc.reject("validation.failed")
+    let missing = ichor.rpc.reject("presentation.run_missing")
+    let current = state.runs.get_view(client) ?? return missing
+    if current.status.workspace_id != q.workspace_id || current.id != q.run_id { return missing }
+    let run = state.runs.remove(client) ?? return missing
+    if method == "presentation.cancel" {
+        let _ = run.renderer.quiesce()
+        return ichor.rpc.success(status)
+    }
+    if !fresh(run, project, status.preference_revision) { return ichor.rpc.reject("presentation.stale") }
+    finish(mut run)
+}
