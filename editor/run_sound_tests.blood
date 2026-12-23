@@ -1,0 +1,117 @@
+namespace ichoreditor
+
+// Stop at the verified Wave handoff. This test never starts a host player.
+test "Scene run sound follows only new confirmed turns and invalidates delayed private WAVs" {
+    let catalog = ichor.catalog.State.new()
+    let state = ichor.scene.State.new()
+    let access = ichor.rpc.Access { writer: "human", profile: "desk", edit: true, build: true }
+    catalog.trusted_source = true
+    catalog.session_incarnation = "session-a"
+    let e = Editor.new(Target { endpoint: "test/owner.grant" }, "fixture")
+    e.client.discover()
+    while e.client.pending.clone() is .Some(request) {
+        let reply = ichor.catalog.handle(mut catalog, access, request.work.method, request.work.params)
+        assert reply.code.is_empty()
+        e.answer(Answer { id: request.work.id, reply }, 0)
+    }
+    e.client.refresh()
+    assert serve(mut e, mut catalog, mut state, 0) && e.client.allowed("run.audio")
+    let .Some(p) = e.client.projection.clone() else { assert false; return }
+    e.change(.Open { window: 1, kind: "Build and play" })
+    let spec = ichor.gamecode.GameSpec { dimension: 2, state_schema: "room@1", systems: [.{ id: "walk" }] }
+    let build = ModuleBuild {
+        project_id: "p-demo", source_digest: "s1", build_digest: "b1", profile: "development",
+        content_generation: "cg-1", descriptor: ModuleRoots { roots: ["scene-main"], game: .Some(spec.clone()) },
+    }
+    e.studio.builds = .Some(BuildState {
+        project_id: "p-demo", project_revision: 1, source_digest: "s1", candidate: .None, active: .Some(build),
+    })
+    let fixture = r#"{"target":"run","world_id":"private","project_id":"p-demo","scene_id":"scene-main","project_revision":0,"content_generation":"cg-1","revision":TICK,"tick":TICK,"phase":"idle","paused":true,"cursor":{"target":"run","world_id":"private","generation":"g1","sequence":TICK,"revision":TICK},"observation":{"epoch":"1","session_incarnation":"session-a","world_incarnation":"w1","sequence":TICK,"tick":TICK,"phase":"idle","safe_point_id":"s"},"objects":[{"object_id":"live-root","source_id":"root","position":[0,0,0]}],"authored":{"object_id":"root","build_digest":"b1","frame":{"tick":TICK},"game":{"schema":"room@1","tick":TICK,"scene_id":"scene-main","player_id":"root","seed":41,"actors":[{"id":"root","position":[0,0,0]}]}}}"#
+    let run = ProjectRun {
+        frame: std.json.decode<LiveFrame>(fixture.replace("TICK", "0"))?, scene: p.snapshot.clone(), controlled: "root",
+        digest: "b1", game: .Some(GameView { spec, hud: [] }),
+    }
+    e.studio.run = .Some(run.clone())
+    let cmds = ui.Cmds.new<Action>()
+    let info = ui.WindowInfo { w: 1120.0, h: 1300.0, focused: true }
+    update(mut e, .Window { id: 1, info }, mut cmds)
+    let owner = run.key_owner(2)
+    let before = std.json.Value.parse(fixture.replace("TICK", "1"))?
+    e.request_run_sound()
+    assert !e.run_sound.active() && e.client.pending.is_none()
+    let muted = e.clone()
+    muted.drive(2, 1)
+    let .Some(sent) = muted.client.pending.clone() else { assert false; return }
+    // Enabling after submission cannot play an older turn.
+    update(mut muted, owner.route(.Sound(.Enable)), mut cmds)
+    muted.answer(Answer { id: sent.work.id, reply: ichor.rpc.success(before) }, 0)
+    assert serve(mut muted, mut catalog, mut state, 0)
+    muted.request_run_sound()
+    assert muted.run_sound.automatic && muted.client.pending.is_none()
+    update(mut e, owner.route(.Sound(.Enable)), mut cmds)
+    assert e.run_sound.automatic && e.client.pending.is_none()
+    e.drive(2, 1)
+    let .Some(sent) = e.client.pending.clone() else { assert false; return }
+    e.answer(Answer { id: sent.work.id, reply: ichor.rpc.success(before) }, 0)
+    assert serve(mut e, mut catalog, mut state, 0)
+    let .Some(played) = e.studio.run.clone() else { assert false; return }
+    e.request_run_sound()
+    let .Some(read) = e.client.pending.clone() else { assert false; return }
+    assert read.work.method == "run.audio" && read.work.params == run_params(played).finish()
+    assert ichor.catalog.validate(catalog, access, read.work.method, read.work.params).is_empty()
+    let samples: Vec<i16> = [0, 500, 0, -500]
+    let bytes = ichor.audio.wav(samples)?
+    let audio = ichor.live.RunAudio {
+        world_id: "private", revision: 1, project_id: "p-demo", scene_id: "scene-main", project_revision: 0,
+        content_generation: "cg-1", tick: 1, build_digest: "b1",
+        observation: std.json.decode<ichor.live.Observation>(std.json.encode(played.frame.observation))?,
+        intents: [ichor.audio.Intent {
+            event: ichor.audio.Event { id: 1, tick: 1, name: "walk.step", emitter: 7, surface: "stone" },
+            generation: 1, revision: 1, product_hash: "cue", cue: "step", selected: "stone-a",
+            fallback: false, start: 800, frames: samples.len(),
+        }],
+        wav_base64: std.enc.base64_str(bytes, .Standard), sha256: std.enc.hex_32(std.crypto.sha256(bytes)),
+    }
+    let answer = Answer { id: read.work.id, reply: ichor.rpc.success(audio) }
+    let stopped = e.clone()
+    update(mut stopped, owner.route(.Sound(.Stop)), mut cmds)
+    stopped.answer(answer, 0)
+    assert !stopped.run_sound.active() && stopped.run_sound.wave.is_none()
+    let background = e.clone()
+    update(mut background, .Window { id: 1, info: .{ focused: false, ..info } }, mut cmds)
+    update(mut background, .Window { id: 1, info }, mut cmds)
+    background.answer(answer, 0)
+    assert !background.run_sound.active() && background.run_sound.wave.is_none()
+    let late = e.clone()
+    late.now = late.run_sound.deadline
+    late.answer(answer, late.now)
+    assert !late.run_sound.active() && late.run_sound.wave.is_none()
+    let corrupt = e.clone()
+    let damaged = audio.clone()
+    damaged.sha256 = "wrong"
+    corrupt.answer(Answer { id: read.work.id, reply: ichor.rpc.success(damaged) }, 0)
+    assert !corrupt.run_sound.active() && corrupt.run_sound.wave.is_none()
+    e.answer(answer, 0)
+    assert e.run_sound.wave is .Some(result) && result.bytes == bytes && !e.run_sound.playing
+    assert e.client.results.get_view(2) is .Some(result) && !result.encode().contains("wav_base64")
+    let rewound = e.clone()
+    played.frame.observation.epoch = "2"
+    rewound.studio.run = .Some(played)
+    rewound.guard_run_sound()
+    assert !rewound.run_sound.active() && rewound.run_sound.wave.is_none()
+    e.client.revoke()
+    e.guard_run_sound()
+    assert !e.run_sound.active() && e.run_sound.wave.is_none()
+    // A fresh manual request must recheck current rights even on the same tick.
+    update(mut muted, owner.route(.Sound(.Stop)), mut cmds)
+    let .Some(current) = muted.studio.run.clone() else { assert false; return }
+    update(mut muted, owner.route(.Sound(.Latest(current.batch()))), mut cmds)
+    muted.request_run_sound()
+    let .Some(manual) = muted.client.pending.clone() else { assert false; return }
+    assert manual.work.method == "run.audio" && !muted.run_sound.automatic
+    audio.intents = []
+    audio.sha256 = ""
+    audio.wav_base64 = ""
+    muted.answer(Answer { id: manual.work.id, reply: ichor.rpc.success(audio) }, 0)
+    assert !muted.run_sound.active() && muted.run_sound.wave.is_none() && muted.run_sound.status.contains("No sound")
+}

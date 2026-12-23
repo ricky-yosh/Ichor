@@ -135,6 +135,18 @@ running. The welcome prompt copies text only.
   past that tick clears the full recording for this run. Saved copies stay
   available.
 
+  On macOS, sound starts off. Focus **Build and play**. With the clock
+  paused and automatic sound off, **Listen to latest turn** checks and
+  plays the last confirmed batch once. **Enable sound for new turns**
+  follows future manual turns and continuous play. The service resolves
+  published event bindings and rechecks rights for each batch. A new
+  audible batch replaces the previous one. A late, stale or damaged response stops listening.
+  **Stop run sound**, losing focus, reviewing another operation or
+  changing the run turns sound off. Rewinding and replaying recordings
+  never start playback. Listening uses the local macOS player and a
+  temporary WAV. It does not record your microphone or change system
+  volume.
+
   When available, save and rewind a named checkpoint in this private run.
   A labelled transform grid is the fallback when no compatible rendered
   image is available. **Refresh run** rereads the owner's snapshot. Close
