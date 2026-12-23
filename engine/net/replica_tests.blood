@@ -1,0 +1,100 @@
+namespace ichor.net
+
+test "SVC-NET-002 E2E-RUN-003 dropped input corrects prediction and defers audio until confirmation" {
+    let local = open(fixture())?
+    let host = local.host(53, local.manifest())?
+    let client = local.join(41, local.manifest())?
+    let first = client.predict(.{ attack: true })?
+    let _ = client.predict(.{ x: 1 })?
+    let third = client.predict(.{ x: 1, attack: true })?
+    let fourth = client.predict(.{ y: 1 })?
+    assert host.submit(53, fourth)? == .Queued
+    assert host.submit(53, third)? == .Queued
+    assert host.submit(53, first)? == .Queued
+    assert host.submit(53, first)? == .Duplicate
+    let conflict = first
+    conflict.controls.x = 1
+    let rejected = try host.submit(53, conflict)
+    assert rejected is .Err(Error { code: "net.conflict", .. })
+    let initial = host.step()?
+    let late = try host.submit(53, first)
+    assert late is .Err(Error { code: "net.late", .. })
+    let committed = client.receive(41, initial)?
+    assert committed.intents.len() == 1 && committed.replayed == 3
+    let effect = committed.intents[0]
+    assert effect.session == 17 && effect.owner == "audio.offline" && effect.phase == "after_simulation"
+    assert effect.audio.event.name == "shot" && effect.audio.event.id == 1 && effect.audio.event.tick == 1
+    let position = client.position()
+    let lost = host.step()?
+    let corrected = host.step()?
+    assert corrected.frames == [.Some(first.controls), .None, .Some(third.controls)]
+    let result = client.receive(41, corrected)?
+    assert result.corrected_from == .Some(2) && result.replayed == 1 && client.tick() == 4
+    assert result.intents.len() == 1 && result.intents[0].audio.event.id == 2
+    assert result.intents[0].audio.event.tick == 3 && result.intents[0].audio.event.name == "shot"
+    assert client.position().x < position.x
+    let stale = client.receive(41, lost)?
+    let retry = client.receive(41, corrected)?
+    assert stale.delivery == .Superseded && stale.intents.is_empty()
+    assert retry.delivery == .Duplicate && retry.intents.is_empty()
+    let final = host.step()?
+    let settled = client.receive(41, final)?
+    assert settled.intents.is_empty() && settled.corrected_from.is_none()
+    assert client.confirmed_hash() == final.checkpoint_hash && client.position() == final.position
+}
+
+test "SVC-NET-002 forged observations and invalid histories are atomic" {
+    let local = open(fixture())?
+    let host = local.host(53, local.manifest())?
+    let client = local.join(41, local.manifest())?
+    let first = client.predict(.{ attack: true })?
+    assert host.submit(53, first)? == .Queued
+    let one = host.step()?
+    let prior = client.confirmed_hash()
+    let denied = try client.receive(53, one)
+    assert denied is .Err(Error { code: "net.unauthorized", .. })
+    let altered = one.clone()
+    altered.position.x += 1.0
+    let divergence = try client.receive(41, altered)
+    assert divergence is .Err(Error { code: "net.diverged", .. })
+    assert client.confirmed_hash() == prior && client.tick() == 1
+    assert client.receive(41, one)?.intents.len() == 1
+    let two = host.step()?
+    altered = two.clone()
+    altered.frames[0] = .None
+    let changed = try client.receive(41, altered)
+    assert changed is .Err(Error { code: "net.conflict", requirement: "history", .. })
+    altered = two.clone()
+    altered.frames.clear()
+    let broken = try client.receive(41, altered)
+    assert broken is .Err(Error { code: "net.invalid", requirement: "history", .. })
+    altered = two.clone()
+    altered.tick = std.u64.MAX
+    while altered.frames.len() < WINDOW { altered.frames.push(.None) }
+    let gap = try client.receive(41, altered)
+    assert gap is .Err(Error { code: "net.resync_required", .. })
+    assert client.confirmed_hash() == one.checkpoint_hash
+    assert client.receive(41, two)?.intents.is_empty()
+}
+
+test "SVC-NET-002 prediction stops at the history limit and recovers on a valid update" {
+    let settings = fixture()
+    settings.genre = "roguelike"
+    let local = open(settings)?
+    let host = local.host(53, local.manifest())?
+    let client = local.join(41, local.manifest())?
+    for _ in 0..WINDOW {
+        let input = client.predict(.{ x: 1 })?
+        assert host.submit(53, input)? == .Queued
+        let _ = host.step()?
+    }
+    let full = try client.predict(.{ x: 1 })
+    assert full is .Err(Error { code: "net.window_full", .. })
+    let snapshot = host.snapshot()
+    assert snapshot.frames.len() == WINDOW && client.receive(41, snapshot)?.confirmed == WINDOW
+    let command = client.predict(.{ x: 1 })?
+    assert host.submit(53, command)? == .Queued
+    let rolled = host.step()?
+    assert rolled.frames.len() == WINDOW && client.receive(41, rolled)?.confirmed == WINDOW + 1
+    assert client.confirmed_hash() == rolled.checkpoint_hash && client.position().z == 0.0
+}

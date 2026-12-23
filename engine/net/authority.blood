@@ -1,0 +1,105 @@
+namespace ichor.net
+
+/// Twelve 60 Hz ticks. A replaceable datagram repeats the last 200 ms of
+/// accepted frames. A longer gap requires a new synchronization boundary.
+pub const WINDOW: u64 = 12
+
+/// Complete held state for one tick. Missing commands release all controls.
+/// Clients cannot send positions, damage, restart commands or device events.
+@derive(Copy, Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Controls {
+    pub x: i64 = 0
+    pub y: i64 = 0
+    pub attack: bool = false
+    pub interact: bool = false
+}
+
+@derive(Copy, Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Command {
+    pub target: Target
+    pub tick: u64
+    pub controls: Controls
+}
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Snapshot {
+    pub target: Target
+    pub tick: u64
+    pub position: ichor.physics.Vector
+    pub checkpoint_hash: str
+    pub frames: Vec<Option<Controls>>
+}
+
+priv fn validate(c: Controls, tick: u64) fails { Error } {
+    if c.x < -1 || c.x > 1 || c.y < -1 || c.y > 1 {
+        fail problem("net.invalid", "controls", tick)
+    }
+}
+
+/// Use the same single-step checkpoint boundary on both peers. No remote
+/// checkpoint bytes, physics handles or external effects enter the simulation.
+priv fn advance(cp: ichor.playback.Checkpoint, c: Controls) -> ichor.playback.Outcome fails { Error } {
+    let pin = cp.snapshot.manifest
+    let tick = cp.snapshot.tick + 1
+    validate(c, tick)?
+    ichor.playback.resume(.{
+        project_id: pin.project_id.clone(), expected_revision: pin.revision,
+        content_generation: pin.content_generation.clone(), checkpoint: cp.clone(), ticks: 1,
+        inputs: [
+            .{ tick, action: "left", pressed: c.x < 0 },
+            .{ tick, action: "right", pressed: c.x > 0 },
+            .{ tick, action: "down", pressed: c.y < 0 },
+            .{ tick, action: "up", pressed: c.y > 0 },
+            .{ tick, action: "attack", pressed: c.attack },
+            .{ tick, action: "interact", pressed: c.interact },
+        ]
+    }) catch { ichor.playback.Error { code, requirement, .. } => fail problem(code, requirement, tick) }
+}
+
+pub struct Host {
+    priv grant: Manifest
+    priv current: ichor.playback.Checkpoint
+    priv pending: Map<u64, Controls> = Map.new()
+    priv history: Vec<Option<Controls>> = []
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum Admission { Queued, Duplicate }
+
+/// The command key is (session, entity generation, tick). Receive order
+/// cannot change tick assignment. Only an exact retry shares the same key.
+pub fn Host.submit(mut h: Host, source: u64, cmd: Command) -> Admission fails { Error } {
+    check_peer(source, h.grant.player, cmd.target, h.grant.target, cmd.tick)?
+    let committed = h.current.snapshot.tick
+    if cmd.tick <= committed { fail problem("net.late", "tick", cmd.tick) }
+    if cmd.tick - committed > WINDOW { fail problem("net.too_early", "tick", cmd.tick) }
+    validate(cmd.controls, cmd.tick)?
+    if h.pending.lookup(cmd.tick) is .Some(previous) {
+        if previous != cmd.controls { fail problem("net.conflict", "command", cmd.tick) }
+        return .Duplicate
+    }
+    h.pending.insert(cmd.tick, cmd.controls)
+    .Queued
+}
+
+pub fn Host.snapshot(h: Host) -> Snapshot {
+    Snapshot {
+        target: h.grant.target, tick: h.current.snapshot.tick, position: h.current.snapshot.state.player,
+        checkpoint_hash: h.current.hash.clone(), frames: h.history.clone()
+    }
+}
+
+/// Only the fixed-tick scheduler calls step. A failed tick retains its input.
+pub fn Host.step(mut h: Host) -> Snapshot fails { Error } {
+    let tick = h.current.snapshot.tick + 1
+    let command = h.pending.lookup(tick)
+    let batch = advance(h.current, command ?? Controls {})?
+    let _ = h.pending.remove(tick)
+    if h.history.len() == WINDOW { h.history = h.history.slice(1, WINDOW) }
+    h.history.push(command)
+    h.current = batch.checkpoint.clone()
+    h.snapshot()
+}
