@@ -1,0 +1,87 @@
+namespace ichorchecks
+
+fn App.source(h: App) -> str { "${h.root}/local game" }
+
+fn App.game(mut h: App, name: str, trusted: bool = true, exports: str = "")
+    -> std.sys.IoChild needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno } {
+    h.cwd = h.root.clone()
+    h.timeout = 180
+    h.request_id = 81
+    let args: Vec<str> = []
+    if trusted { args.push("--trusted-source"); args.push(h.source()) }
+    if !exports.is_empty() { args.push("--export-root"); args.push(exports.clone()) }
+    h.start(name, args)?
+}
+
+fn create_game(template: str = "") -> std.json.Value needs { std.test.Asserts } {
+    let base = keyed(project_params(), "create")
+    if template.is_empty() { return base }
+    put(base, "template", str_value(template))
+}
+
+fn project_scene() -> std.json.Value needs { std.test.Asserts } {
+    put(scope_params(), "target", str_value("project"))
+}
+
+fn App.disk(h: App) -> std.json.Value
+    needs { std.sys.Process, std.sys.Env, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, std.os.Errno } {
+    let observed = h.call("source.inspect", project_params())?
+    assert equivalent(observed, h.by_socket("source.inspect", project_params())?)
+    observed
+}
+
+fn App.reconcile(h: App, key: str) -> std.json.Value
+    needs { std.sys.Process, std.sys.Env, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, std.os.Errno } {
+    let disk = h.disk()?
+    let rev = number(disk, "project_revision")
+    let params = keyed(merge(revision(project_params(), rev), pick(disk, ["disk_digest"])), key)
+    let _ = h.by_socket("source.reconcile", params, "owner", true)?
+    let persisted = h.by_socket("code.status", project_params())?
+    let result = h.call("source.reconcile", params)?
+    assert text(result, "source_digest") == text(disk, "disk_digest")
+    assert number(result, "project_revision") == rev + 1
+    assert equivalent(result, persisted) && equivalent(result, h.by_socket("code.status", project_params())?)
+    let _ = h.call("source.reconcile", keyed(params, "stale-$key"), "owner", "conflict.stale_revision")?
+    result
+}
+
+fn App.build_args(h: App, project: std.json.Value, key: str, profile: str = "development")
+    -> std.json.Value needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError } {
+    let scene = h.call("session.snapshot", project_scene())?
+    let base = merge(revision(project_params(), number(project, "project_revision")), pick(project, ["source_digest"]))
+    keyed(put(merge(base, pick(scene, ["content_generation"])), "profile", str_value(profile)), key)
+}
+
+fn App.compile(h: App, args: std.json.Value) -> std.json.Value
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, std.os.Errno } {
+    let candidate = h.call("code.build", args)?
+    let status = h.by_socket("code.status", project_params())?
+    assert equivalent(candidate, field(status, "candidate"))
+    for key in ["source_digest", "content_generation", "profile"] { assert text(candidate, key) == text(args, key) }
+    assert text(candidate, "toolchain").starts_with("blood 0.0.19 ")
+    assert lower_hex(text(candidate, "toolchain_digest"), 64)
+    let root = "${h.source()}/.ichor-game"
+    let digest = text(candidate, "build_digest")
+    let source = text(args, "source_digest")
+    assert lower_hex(digest, 64) && lower_hex(source, 64)
+    assert sha(std.sys.Fs.read("$root/builds/$digest/game")?) == digest
+    assert sha(std.sys.Fs.read("$root/$source.json")?) == source
+    assert sha(field(candidate, "descriptor").encode()) == text(candidate, "catalog_digest")
+    candidate
+}
+
+fn restart_args(args: std.json.Value, build: std.json.Value) -> std.json.Value needs { std.test.Asserts } {
+    let pins = pick(args, ["expected_revision", "content_generation"])
+    let restart = merge(merge(project_params(), pins), pick(build, ["build_digest"]))
+    keyed(restart, "restart-${text(args, "idempotency_key")}")
+}
+
+fn App.build_game(h: App, project: std.json.Value, key: str = "build") -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let args = h.build_args(project, key)?
+    let build = h.call("code.build", args)?
+    let activated = h.call("code.restart", restart_args(args, build))?
+    assert equivalent(activated, build)
+    build
+}
