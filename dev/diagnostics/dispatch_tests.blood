@@ -1,0 +1,64 @@
+namespace ichordev.diagnostics
+
+priv fn request(s: ichor.live.Snapshot) -> Settings {
+    Settings {
+        target: "world", world_id: s.world_id.clone(), session_incarnation: s.observation.session_incarnation.clone(),
+        through_tick: s.tick, duration_ms: 30_000, sample_every: 1, categories: ["clock"], max_bytes: 16_384,
+    }
+}
+
+test "AG-DIAG-001 raw artifacts are private to the issuing debug writer and session" {
+    let world = ichor.live.State.new()
+    let state = State.new()
+    let dev = ichor.rpc.Access { writer: "one", debug: true, cursor_key: "private-material" }
+    let q = request(world.snapshot()?)
+    let started = handle(mut state, mut world, dev, "debug.dump", ichor.rpc.success(q).data, 123)
+    assert started.code.is_empty()
+    let summary = std.json.decode<Report>(started.data.encode())?
+    assert summary.status == "succeeded" && summary.artifact.is_none() && summary.sample_count == 1
+    let get = ichor.rpc.success(Lookup { reference: summary.reference.clone() }).data
+    let other = ichor.rpc.Access { writer: "two", debug: true }
+    let status = handle(mut state, mut world, other, "debug.diagnostics.status", std.json.object().finish(), 124)
+    assert status.code.is_empty() && status.data.get_view("reference").is_none()
+    assert handle(mut state, mut world, other, summary.retrieve, get, 124).code == "diagnostic.missing"
+    let revoked = ichor.rpc.Access { writer: "one", debug: true, restricted: true }
+    assert handle(mut state, mut world, revoked, summary.retrieve, get, 125).code == "capability.denied"
+    let result = handle(mut state, mut world, dev, summary.retrieve, get, 126)
+    assert result.code.is_empty() && !result.data.encode().contains("private-material")
+    let sample = state.records[0].raw.samples[0]
+    assert sample.paused.is_some() && sample.queued.is_none() && sample.geometry.is_none()
+    let next = ichor.live.State.open("next")
+    assert handle(mut state, mut next, dev, summary.retrieve, get, 127).code == "diagnostic.missing"
+}
+
+test "AG-DIAG-002 sampling, tick, monotonic expiry and exact byte limits" {
+    let world = ichor.live.State.new()
+    let current = world.snapshot()?
+    let state = State.new()
+    let dev = ichor.rpc.Access { writer: "one", debug: true }
+    let q = request(current)
+    q.sample_every = 2
+    assert handle(mut state, mut world, dev, "debug.trace", ichor.rpc.success(q).data, 20).code.is_empty()
+    for i in 0..3 {
+        let bad = handle(mut state, mut world, dev, "debug.step", .Null, i.to_i64())
+        assert bad.code == "validation.failed"
+    }
+    assert state.records[0].raw.samples.len() == 2 && state.records[0].raw.samples[1].command_sequence == 3
+    assert state.records[0].raw.samples[0].error == "validation.failed"
+    assert state.records[0].bytes == std.json.encode(state.records[0].raw).len()
+    let start = state.records[0].start_ns
+    let later = current.clone()
+    later.tick += 1
+    expire(mut state.records[0], later, start)
+    assert state.records[0].status == "succeeded"
+    q.max_bytes = state.records[0].bytes
+    assert handle(mut state, mut world, dev, "debug.trace", ichor.rpc.success(q).data, 20).code.is_empty()
+    let end = state.records[0].start_ns + q.duration_ms * 1_000_000
+    expire(mut state.records[0], current, end)
+    assert state.records[0].error == "diagnostic.no_samples"
+    q.max_bytes = state.records[0].bytes
+    assert handle(mut state, mut world, dev, "debug.trace", ichor.rpc.success(q).data, 20).code.is_empty()
+    let failed = handle(mut state, mut world, dev, "debug.step", .Null, 21)
+    assert failed.code == "validation.failed" && state.records[0].error == "diagnostic.byte_limit"
+    assert state.records[0].raw.samples.is_empty() && state.records[0].bytes <= q.max_bytes
+}

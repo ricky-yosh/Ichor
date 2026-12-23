@@ -1,0 +1,175 @@
+namespace ichordev.diagnostics
+
+// No request or response payloads, authenticated access records, object
+// names, input strings, user-supplied IDs or override reasons enter a sample.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Settings {
+    target: str,
+    world_id: str,
+    session_incarnation: str,
+    duration_ms: u64,
+    through_tick: u64,
+    sample_every: u64,
+    categories: Vec<str>,
+    max_bytes: u64,
+}
+
+@derive(std.Json)
+priv struct Manifest {
+    version: u64 = 1,
+    operation: str,
+    trace_id: str,
+    engine: str = "Ichor",
+    backend: str = "ichord-dev",
+    profile: str = "development",
+    capability: str = "debug",
+    baseline: bool = false,
+    build: str,
+    schema: str,
+    content_generation: str,
+    revision: u64,
+    observation: ichor.live.Observation,
+    started_utc_ns: i64,
+    settings: Settings,
+    instrumented: bool = true,
+    perturbation: Vec<str> = ["scheduling", "allocation"],
+    retention: str = "memory_until_replaced_or_session_end",
+    upload: bool = false,
+}
+
+@derive(std.Json)
+priv struct Sample {
+    operation: str,
+    command_sequence: u64 = 0,
+    status: str = "succeeded",
+    error: str = "",
+    utc_ns: i64,
+    revision: u64,
+    observation: ichor.live.Observation,
+    @std.Json(omit_empty: true) live_trace_id: Option<str> = .None,
+    @std.Json(omit_empty: true) elapsed_ns: Option<u64> = .None,
+    @std.Json(omit_empty: true) paused: Option<bool> = .None,
+    @std.Json(omit_empty: true) queued: Option<u64> = .None,
+    @std.Json(omit_empty: true) deliveries: Option<u64> = .None,
+    @std.Json(omit_empty: true) entities: Option<u64> = .None,
+    @std.Json(omit_empty: true) geometry: Option<Vec<Vec<f64>>> = .None,
+}
+
+@derive(std.Json)
+priv struct Artifact {
+    manifest: Manifest,
+    samples: Vec<Sample> = [],
+}
+
+priv struct Recording {
+    writer: str,
+    raw: Artifact,
+    start_ns: u64,
+    bytes: u64,
+    eligible: u64 = 0,
+    status: str = "running",
+    error: str = "",
+}
+
+pub struct State {
+    priv serial: u64 = 0,
+    priv records: Vec<Recording> = [],
+}
+
+pub fn State.new() -> State { State {} }
+
+@derive(std.Json)
+priv struct Report {
+    status: str,
+    error: str,
+    manifest: Manifest,
+    reference: str,
+    retrieve: str = "debug.diagnostics.get",
+    bytes: u64,
+    sample_count: u64,
+    @std.Json(omit_empty: true) artifact: Option<Artifact> = .None,
+}
+
+priv fn report(record: Recording, include: bool) -> ichor.rpc.Reply {
+    ichor.rpc.success(Report {
+        status: record.status.clone(), error: record.error.clone(),
+        manifest: record.raw.manifest.clone(), reference: record.raw.manifest.trace_id.clone(),
+        bytes: record.bytes, sample_count: record.raw.samples.len(),
+        artifact: if include { .Some(record.raw.clone()) } else { .None },
+    })
+}
+
+priv fn finish(mut record: Recording, error: str) {
+    if record.status != "running" { return }
+    if !error.is_empty() || record.raw.samples.is_empty() {
+        record.status = "incomplete"
+        record.error = if error.is_empty() { "diagnostic.no_samples" } else { error.clone() }
+    } else { record.status = "succeeded" }
+}
+
+priv fn expired(record: Recording, now: u64) -> bool {
+    now < record.start_ns || now - record.start_ns >= record.raw.manifest.settings.duration_ms * 1_000_000
+}
+
+// Both bounds apply. The requested final tick is inclusive. Audit timestamps
+// never affect expiry, which uses the monotonic clock.
+priv fn expire(mut record: Recording, view_now: ichor.live.Snapshot, now: u64) {
+    if record.status != "running" { return }
+    let manifest = record.raw.manifest
+    if manifest.observation.session_incarnation != view_now.observation.session_incarnation ||
+        manifest.observation.epoch != view_now.observation.epoch ||
+        manifest.observation.world_incarnation != view_now.observation.world_incarnation ||
+        manifest.settings.world_id != view_now.world_id || manifest.content_generation != view_now.content_generation {
+        finish(mut record, "diagnostic.scope_changed")
+    } else if expired(record, now) || view_now.tick > manifest.settings.through_tick {
+        finish(mut record, "")
+    }
+}
+
+priv fn append(mut record: Recording, move sample: Sample) {
+    // Charge the exact compact UTF-8 length, including the comma between
+    // records. The manifest and empty array were already charged at start.
+    let comma: u64 = if record.raw.samples.is_empty() { 0 } else { 1 }
+    let extra = comma + std.json.encode(sample).len()
+    if extra > record.raw.manifest.settings.max_bytes - record.bytes {
+        finish(mut record, "diagnostic.byte_limit")
+        return
+    }
+    record.raw.samples.push(move sample)
+    record.bytes += extra
+    if record.raw.samples.len() == 128 { finish(mut record, "diagnostic.sample_limit") }
+}
+
+priv fn sample_at(method: str, current: ichor.live.Snapshot, audit_ns: i64) -> Sample {
+    Sample {
+        operation: method.clone(), utc_ns: audit_ns, revision: current.revision,
+        observation: current.observation.clone(),
+    }
+}
+
+priv fn snapshot(mut record: Recording, current: ichor.live.Snapshot, audit_ns: i64) {
+    let sample = sample_at(record.raw.manifest.operation, current, audit_ns)
+    for category in record.raw.manifest.settings.categories {
+        match category {
+            "clock" => sample.paused = .Some(current.paused),
+            "input" => {
+                sample.queued = .Some(current.pending.len())
+                sample.deliveries = .Some(current.action_count)
+            },
+            "scene" => sample.entities = .Some(current.objects.len()),
+            "geometry" => {
+                if current.objects.len() > 64 {
+                    finish(mut record, "diagnostic.geometry_limit")
+                    return
+                }
+                let geometry: Vec<Vec<f64>> = []
+                for object in current.objects { geometry.push(object.position.clone()) }
+                sample.geometry = .Some(geometry)
+            },
+            _ => {},
+        }
+    }
+    append(mut record, move sample)
+    finish(mut record, "")
+}
