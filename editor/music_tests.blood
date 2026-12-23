@@ -85,3 +85,106 @@ fn studio(mut e: Editor, dir: str, inbox: std.sync.Channel<Work>, outbox: std.sy
     assert drain(mut e, inbox, outbox)
     assert e.music.score.source.notes.len() == 3 && e.music.head == 1 && e.music.ready()
 }
+
+priv fn music_reply(mut e: Editor, mut audio: ichor.audio.State, mut jobs: ichor.jobs.State,
+    mut catalog: ichor.catalog.State, mut scene: ichor.scene.State) needs { std.test.Asserts } {
+    let .Some(pending) = e.client.pending.clone() else { std.test.fail_msg(e.client.status); return }
+    let .Some(q) = ichor.rpc.parse(pending.work.line()) else { assert false; return }
+    let access = ichor.rpc.Access { writer: "human", edit: true }
+    let reply = ichor.audio.handle(mut audio, mut jobs, access, q.method, q.params)
+    if !reply.code.is_empty() { std.test.fail_msg("${q.method} · ${reply.code}"); return }
+    e.answer(Answer { id: pending.work.id, reply }, 10)
+    if pending.reason is .Submit(_) {
+        if e.music.status != "${q.method} complete" { std.test.fail_msg("${q.method} · ${e.music.status}"); return }
+        assert serve(mut e, mut catalog, mut scene, 11)
+    }
+}
+
+test "SOUND-005 the Music panel retains a private gain through an external edit and rejects late playback" {
+    let catalog = ichor.catalog.State.new()
+    let scene = ichor.scene.State.new()
+    let e = connected(mut catalog, mut scene)
+    e.change(.Open { window: 1, kind: "Music" })
+    let .Some(panel) = e.layout.canonical("Music") else { assert false; return }
+    let .Some(p) = e.client.projection.clone() else { assert false; return }
+    let audio = ichor.audio.State.new()
+    let jobs = ichor.jobs.State.new()
+    let cli = ichor.rpc.Access { writer: "composer", edit: true, build: true }
+    let rights = ichor.audio.Rights { license: "CC0", attribution: "Ichor", reviewer: "composer", modify: true, distribute: true }
+    let take = ichor.audio.import_take("tap", "tap.wav", rights, ichor.audio.wav([12000, 6000, 0, -1000])?)?
+    let source = ichor.audio.Source { id: "finish", revision: 1, rights, takes: [take], notes: [],
+        layers: [ichor.audio.Layer { id: "beat", take: "tap", gain_db: -6 }] }
+    let save = ichor.audio.SaveParams { source, expected_revision: 0, expected_generation: 0, idempotency_key: "save" }
+    assert ichor.audio.handle(mut audio, mut jobs, cli, "audio.save", ichor.rpc.success(save).data).code.is_empty()
+    let publish = ichor.audio.CookParams { id: "finish", expected_revision: 1, expected_generation: 0, idempotency_key: "cook" }
+    assert ichor.audio.handle(mut audio, mut jobs, cli, "audio.cook", ichor.rpc.success(publish).data).code.is_empty()
+    let audition = ichor.audio.AuditionParams { id: "finish", expected_revision: 1, generation: 1,
+        event: ichor.audio.Event { id: 1, name: "finish" }, idempotency_key: "render",
+        project_id: p.snapshot.project_id.clone(), project_revision: p.snapshot.revision,
+        content_generation: p.snapshot.content_generation.clone() }
+    let report = ichor.audio.handle(mut audio, mut jobs, cli, "audio.audition", ichor.rpc.success(audition).data)
+    e.music_action(panel, .Field { key: "id", value: "finish" })
+    e.music_action(panel, .Command("audio.read"))
+    music_reply(mut e, mut audio, mut jobs, mut catalog, mut scene)
+    assert e.music.observed("audio.audition", report.data, p.snapshot)
+    e.music_action(panel, .Gain { cue: "finish", layer: "beat", revision: 1, db: -12 })
+    assert e.music.job.is_none() && e.music.score.dirty
+    let epoch = e.music.epoch
+    e.music_action(panel, .Command("audio.edit"))
+    assert e.client.review.is_some()
+    let edit = ichor.audio.EditParams { id: "finish", expected_revision: 1, expected_generation: 1,
+        idempotency_key: "cli", layers: [ichor.audio.Layer { id: "beat", take: "tap", offset: 9, gain_db: -4 }] }
+    assert ichor.audio.handle(mut audio, mut jobs, cli, "audio.edit", ichor.rpc.success(edit).data).code.is_empty()
+    for follow in [false, true] {
+        e.layout.follow = follow
+        let layout = e.layout.clone()
+        e.rotation = 0
+        e.poll()
+        music_reply(mut e, mut audio, mut jobs, mut catalog, mut scene)
+        let .Some(current) = e.music.incoming else { assert false; return }
+        assert current.head_revision == 2 && current.source.layers[0].gain_db == -4
+        assert e.music.score.source.layers[0].gain_db == -12 && e.music.head == 1
+        assert e.layout == layout && e.client.review.is_none() && e.listen.is_none()
+    }
+    assert !e.audible(epoch, false) && !e.music.observed("audio.audition", report.data, p.snapshot)
+    e.music_action(panel, .Command("Reapply"))
+    e.music_action(panel, .Gain { cue: "finish", layer: "beat", revision: 1, db: 12 })
+    assert e.music.score.source.layers[0].gain_db == -12 && e.music.score.source.layers[0].offset == 9
+    e.music_action(panel, .Command("audio.edit"))
+    e.client.submit()
+    music_reply(mut e, mut audio, mut jobs, mut catalog, mut scene)
+    let read = ichor.rpc.success(ichor.audio.ReadParams { id: "finish" }).data
+    let latest = ichor.audio.handle(mut audio, mut jobs, cli, "audio.read", read)
+    let saved = std.json.decode<OpenCue>(latest.data.encode())?
+    assert saved.source == e.music.score.source && saved.head_revision == 3 && saved.published_revision == 1
+    assert !e.music.ready() && !e.music.score.dirty && e.listen.is_none()
+
+    // The same score can become a level-specific ending without changing
+    // the active binding, or replacing the original editable source.
+    let republish = ichor.audio.CookParams { id: "finish", expected_revision: 3, expected_generation: 1, idempotency_key: "again" }
+    assert ichor.audio.handle(mut audio, mut jobs, cli, "audio.cook", ichor.rpc.success(republish).data).code.is_empty()
+    let bind = ichor.audio.BindParams { id: "finish", expected_revision: 3, expected_generation: 3, event: "victory",
+        expected_binding_revision: 0, idempotency_key: "bind" }
+    assert ichor.audio.handle(mut audio, mut jobs, cli, "audio.bind", ichor.rpc.success(bind).data).code.is_empty()
+    let activate = ichor.audio.ActivateParams { event: "victory", expected_binding_revision: 1,
+        expected_active_revision: 0, idempotency_key: "activate" }
+    assert ichor.audio.handle(mut audio, mut jobs, cli, "audio.activate", ichor.rpc.success(activate).data).code.is_empty()
+    e.music_action(panel, .Field { key: "event", value: "victory" })
+    for method in ["Refresh", "audio.binding"] {
+        e.music_action(panel, .Command(method.clone()))
+        music_reply(mut e, mut audio, mut jobs, mut catalog, mut scene)
+    }
+    e.music_action(panel, .Field { key: "fork", value: "finish-b" })
+    e.music_action(panel, .Key(7))
+    for method in ["audio.draft.save", "audio.draft.accept", "audio.undo", "audio.redo"] {
+        e.music_action(panel, .Command(method.clone()))
+        e.client.submit()
+        music_reply(mut e, mut audio, mut jobs, mut catalog, mut scene)
+        let .Some(route) = e.music.route else { assert false; return }
+        let .Some(active) = route.active else { assert false; return }
+        assert active.cue == "finish" && route.active_revision == 1
+        assert route.saved.cue == if method == "audio.draft.save" || method == "audio.undo" { "finish" } else { "finish-b" }
+    }
+    assert !e.music.ready() && e.music.head == 2 && e.music.score.source.notes.len() == 1
+    assert ichor.audio.status(audio, "finish").source_hash == score_hash(saved.source)
+}

@@ -1,12 +1,7 @@
 namespace ichoreditor
 
 @derive(std.Json)
-priv struct AudioHead {
-    id: str, revision: u64, generation: u64, published_revision: u64, product_hash: str,
-}
-
-@derive(std.Json)
-priv struct OpenCue {
+struct OpenCue {
     source: ichor.audio.Source, head_revision: u64, generation: u64, published_revision: u64, product_hash: str,
 }
 
@@ -45,9 +40,27 @@ fn Editor.music_request(mut e: Editor, panel: u64, method: str) {
         e.client.read(panel, method, body.finish())
         return
     }
+    if m.incoming.is_some() || m.unavailable {
+        e.music.status = "Review the saved cue before continuing."
+        return
+    }
+    if method.starts_with("audio.draft.") || method == "audio.undo" || method == "audio.redo" {
+        e.fork_request(panel, method)
+        return
+    }
     let id = m.score.source.id
+    if method == "audio.edit" {
+        let .Some(patch) = m.patch(e.client.key()) else { return }
+        if !m.score.dirty { return }
+        let params = ichor.rpc.success(patch).data
+        if params.encode().len() + 256 > 1048576 { e.music.status = "Edit exceeds the 1 MiB request limit."; return }
+        let summary = "$id · r${m.head} · ${patch.layers.len()} layers · ${patch.notes.len()} notes · ${patch.remove.len()} removed"
+        e.client.prepare(panel, method, params, summary)
+        return
+    }
     body.push("idempotency_key", string(e.client.key()))
     if method == "audio.save" {
+        if m.head != 0 { return }
         let source = m.score.source.clone()
         if id.trim().is_empty() || !source.rights.modify || !source.rights.distribute ||
             source.rights.license.trim().is_empty() || source.rights.attribution.trim().is_empty() ||
@@ -108,19 +121,27 @@ fn Editor.music_request(mut e: Editor, panel: u64, method: str) {
     e.client.prepare(panel, method, params, "$id · source r${m.head} · ${m.score.source.notes.len()} notes · ${m.score.source.tempo} BPM")
 }
 
-priv fn Music.report(mut m: Music, data: std.json.Value, snapshot: Snapshot) -> bool {
+priv fn Music.report(mut m: Music, method: str, data: std.json.Value, snapshot: Snapshot) -> bool {
     let .Ok(report) = try std.json.decode<MixReport>(data.encode()) else { return false }
     let intent = if report.intent is .Some(single) { single.clone() }
         else if report.intents is .Some(events) && events.len() == 1 { events[0].clone() }
         else { return false }
     let .Some(file) = report.job.artifact else { return false }
-    if !report.current || report.profile != ichor.audio.PROFILE || file.media_type != "audio/wav" ||
+    if !m.ready() || report.job.operation != method || report.job.project_id != snapshot.project_id ||
+        report.job.input_revision != snapshot.revision || report.job.content_generation != snapshot.content_generation ||
+        report.job.freshness != "current" || intent.frames > 60 * ichor.audio.RATE ||
+        !report.current || report.profile != ichor.audio.PROFILE || file.media_type != "audio/wav" ||
         report.job.status != "succeeded" || intent.cue != m.score.source.id || intent.product_hash != m.hash ||
         intent.generation != m.generation || intent.revision != m.head || file.bytes != 44 + intent.frames * 2 { return false }
+    if method == "audio.sequence" {
+        let .Some(route) = m.route else { return false }
+        let .Some(active) = route.active else { return false }
+        if active.event != intent.event.name || active.product_hash != intent.product_hash { return false }
+    }
+    m.invalidate()
     m.job = .Some(report.job.clone())
     m.peak = report.peak
-    m.wav.clear()
-    m.current(snapshot)
+    true
 }
 
 fn Music.observed(mut m: Music, method: str, data: std.json.Value, snapshot: Snapshot) -> bool {
@@ -128,16 +149,18 @@ fn Music.observed(mut m: Music, method: str, data: std.json.Value, snapshot: Sna
         "audio.read" => {
             let .Ok(cue) = try std.json.decode<OpenCue>(data.encode()) else { return false }
             if m.score.dirty || cue.source.id != m.lookup || cue.source.revision != cue.head_revision { return false }
-            m = Music {
-                lookup: cue.source.id.clone(), score: Composition { source: cue.source.clone() }, head: cue.head_revision,
-                generation: cue.generation, published: cue.published_revision, hash: cue.product_hash.clone(),
-            }
-            m.score.cursor = m.score.end()
+            let epoch = m.epoch
+            m = Music { lookup: cue.source.id.clone(), epoch }
+            m.install(cue)
         },
-        "audio.save" | "audio.cook" => {
-            let .Ok(head) = try std.json.decode<AudioHead>(data.encode()) else { return false }
-            let revision = if method == "audio.save" { m.head.saturating_add(1) } else { m.head }
+        "audio.save" | "audio.edit" | "audio.cook" => {
+            let .Ok(head) = try std.json.decode<ichor.audio.Status>(data.encode()) else { return false }
+            let revision = if method == "audio.cook" { m.head } else { m.head.saturating_add(1) }
             if head.id != m.score.source.id || head.revision != revision { return false }
+            let saved = m.score.source.clone()
+            saved.revision = revision
+            if head.source_hash != score_hash(saved) || head.generation < m.generation ||
+                (method == "audio.cook" && head.published_revision != revision) { return false }
             m.head = head.revision
             m.score.source.revision = head.revision
             m.lookup = head.id.clone()
@@ -146,10 +169,16 @@ fn Music.observed(mut m: Music, method: str, data: std.json.Value, snapshot: Sna
             m.published = head.published_revision
             m.generation = head.generation
             m.hash = head.product_hash.clone()
-            m.job = .None
-            m.wav.clear()
+            if method != "audio.cook" {
+                m.switch = .None
+                m.fork = Fork {}
+            }
+            m.base = .Some(move saved)
+            m.invalidate()
         },
-        "audio.audition" | "audio.sequence" => return m.report(data, snapshot),
+        "audio.draft.read" | "audio.draft.save" | "audio.draft.discard" => return m.private_score(method, data),
+        "audio.draft.accept" | "audio.undo" | "audio.redo" => return m.switched(method, data),
+        "audio.audition" | "audio.sequence" => return m.report(method, data, snapshot),
         "artifact.get" => {
             let .Some(job) = m.job else { return false }
             let .Some(file) = job.artifact else { return false }
@@ -159,8 +188,9 @@ fn Music.observed(mut m: Music, method: str, data: std.json.Value, snapshot: Sna
             m.wav = move bytes
         },
         "audio.binding" | "audio.bind" | "audio.activate" => {
-            let .Ok(route) = try std.json.decode<MusicRoute>(data.encode()) else { return false }
+            let .Ok(route) = try std.json.decode<ichor.audio.Route>(data.encode()) else { return false }
             if route.event != m.event { return false }
+            if m.route != .Some(route.clone()) { m.invalidate() }
             m.route = .Some(move route)
         },
         _ => return true,
