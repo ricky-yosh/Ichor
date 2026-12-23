@@ -17,8 +17,8 @@ open build/Ichor.app
 ```
 
 Choose **Create from template**. Pick **2D dungeon** for Lantern Vault
-or **3D arena** for Signal Ridge. Enter the full path to a new folder,
-review the project and confirm the local session. Open **Build and play**
+or **3D arena** for Signal Ridge. Use **Choose parent folder…** and name
+the new project. Review it and confirm the local session. Open **Build and play**
 to compile and try the game. Use **Package project** to make a release.
 [Ichor Player](player/README.md#install-with-finder) installs it from
 Finder and saves progress separately from the project.

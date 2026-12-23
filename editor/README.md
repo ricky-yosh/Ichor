@@ -194,9 +194,11 @@ running. The welcome prompt copies text only.
   rechecks the published manifest and copies its 64-character hash once.
   A stale or changed release needs a fresh review.
 - To install your local release, open **Ichor Player**, choose **Install a
-  new game** and paste the hash into **Trusted SHA-256**. For a standard
-  launcher project, open its folder in Finder and press Shift-Command-.
-  to show hidden folders. The exported folder is
+  new game** and paste the hash into **Trusted SHA-256**. In **Ichor**,
+  choose **Show export in Finder**. This rechecks the release and selects
+  the folder for a project opened through the editor launcher. If you
+  connected directly to a service, open the project in Finder and press
+  Shift-Command-. to show hidden folders. The usual export location is
   `.ichor/exports/<release SHA-256>` under the project. If you configured
   a custom export root, look for the same hash folder there. Select the
   folder containing `manifest.json`, press Option-Command-C and paste

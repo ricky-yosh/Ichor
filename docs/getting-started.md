@@ -26,21 +26,22 @@ or later and Xcode Command Line Tools. Typing needs no microphone. Use
 ## Work from Finder
 
 Open **Ichor** in `build` or run `open build/Ichor.app`. Choose
-**Create from template** and enter the full path to a new folder. In
-Finder, Option-Command-C copies a folder's path. Paste it and append a
-new name. Choose **Review**, check the folder and template, then
+**Create from template**, then **Choose parent folder…**. Edit the
+suggested `My Project` name, or type the full path to a new folder.
+Choose **Review**, check the folder and template, then
 **Create project**. Confirm the local writer and session.
 
 Open **Build and play** to activate a build and start a private run.
 When ready, open **Package project**. Review the scene license and
 notice, publish the content, activate a release build and publish the
-package. Choose **Copy release SHA-256**. Use Go to Folder in Finder
-to reach `.ichor/exports` inside the project and select the folder
-named after that hash. Save the hash separately before copying the path.
+package. Choose **Copy release SHA-256**. Keep this hash for future launches.
 
 Open **Ichor Player** or run `open "build/Ichor Player.app"`.
-[Install a new game](../player/README.md#install-with-finder) into an
-unused folder on the startup disk. Installation and running native code
+Choose **Install a new game** and paste the hash into **Trusted SHA-256**.
+In **Ichor**, choose **Show export in Finder**. With the export selected,
+press Option-Command-C. Paste into **Exported game folder** in the player.
+[Choose a parent folder](../player/README.md#install-with-finder) on the
+startup disk and name your installation. Installation and running native code
 require separate confirmation. The CLI supports [updating an existing
 installation](../engine/delivery/README.md).
 

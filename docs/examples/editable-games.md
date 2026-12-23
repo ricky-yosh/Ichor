@@ -18,7 +18,7 @@ It creates both templates with the regular CLI, writes original scores
 and sound effects through the project service, links them to game events
 and packages each game. The two printed hashes identify these releases.
 
-- In **Ichor**, choose **Open project** and enter the full path to
+- In **Ichor**, use **Open project** and **Choose project folder…**. Select
   `Projects/Lantern Vault` or `Projects/Signal Ridge` inside the output
   folder. Review code access before building. In **Music**, open
   `roguelike-music` or `shooter-music` to change the score.
