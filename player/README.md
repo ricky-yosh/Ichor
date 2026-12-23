@@ -9,7 +9,21 @@ confirm the publisher's identity.
 This local build runs on Apple silicon Macs. You can play offline without
 the editor, project source, developer account or compiler.
 
-## Install and start
+## Open an installed game
+
+Open **Ichor Player** or launch `ichor-player` with no arguments. In Finder,
+select the installed folder containing `installed.json` and press
+Option-Command-C. Paste the path into **Installation folder**. Enter the
+64-character lowercase SHA-256 hash you received independently from the
+builder. Leave the scene and player IDs blank for the defaults.
+
+Select **Review game**. Check both lines of the hash, the folder and any
+IDs. Select **Back** to make changes or close the window to cancel.
+Choose **Verify and run game** only if you trust the builder. The player
+checks the installed release before starting it. The setup form starts
+blank each time.
+
+## Install and start in Terminal
 
 Open Terminal in the folder containing the two tools. Replace the example
 package location and hash below with yours. Pick a separate installation
