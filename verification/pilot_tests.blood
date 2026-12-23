@@ -1,0 +1,218 @@
+namespace ichorverify
+
+priv const BUDGET: u64 = 128
+
+priv fn authority(disposable: bool) -> Server needs { std.sys.Env } {
+    let bin = std.sys.Env.var("ICHOR_BIN_DIR") ?? "./build"
+    Server { path: std.path.join(bin, if disposable { "ichord-dev" } else { "ichord" }), disposable }
+}
+
+priv fn evidence() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let parent = std.sys.Env.var("ICHOR_EVIDENCE") ?? "/tmp"
+    std.sys.Fs.make_dir_all(parent)?
+    let dir = std.r#test.TempDir.new_in(parent, "scene-evidence")?
+    let path = std.r#test.TempDir.keep(move dir)
+    std.sys.Stdio.eprintln("scene CLI evidence $path")
+    path
+}
+
+priv fn quote(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
+
+@derive(std.Json)
+priv struct Record {
+    priv suite: str,
+    priv seed: u64,
+    priv token: str,
+    priv actions: Vec<Action>,
+    priv server: Server,
+    priv command: str,
+    priv trial: Trial,
+}
+
+priv fn signature(t: Trial) -> str {
+    if t.failure.is_none() { return "pass" }
+    std.enc.hex_32(std.crypto.sha256(std.json.encode(t.failure)))
+}
+
+priv fn save(dir: str, label: str, server: Server, seed: u64, actions: Vec<Action>, t: Trial)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let token = std.tape.replay_token(SUITE, seed, tape_for(actions).draws)
+    let bin = std.sys.Env.var("ICHOR_BIN_DIR") ?? "./build"
+    let want = signature(t)
+    let disposable = if server.disposable { "1" } else { "0" }
+    let command = if complete(t) {
+        "BLOOD_NO_VERDICT_CACHE=1 ICHOR_BIN_DIR=${quote(bin)} ICHOR_SERVER=${quote(server.path)} ICHOR_DISPOSABLE=$disposable ICHOR_SEED=$seed ICHOR_REPLAY='$token' ICHOR_EXPECT=$want blood test verification/ -k 'scene CLI replay' --engine native --timeout 600 --show-output"
+    } else { "" }
+    let record = Record {
+        suite: SUITE.clone(), seed, token, actions: actions.clone(), server: server.clone(), command: command.clone(), trial: t.clone(),
+    }
+    std.sys.write_text("$dir/${label}.json", std.json.encode(record))?
+    if !t.incomplete.is_empty() {
+        std.sys.Stdio.eprintln("$label incomplete ${t.incomplete}")
+    } else if t.failure is .Some(f) {
+        std.sys.write_text("$dir/${label}.sh", "$command\n")?
+        std.sys.Stdio.eprintln("$label ${f.operation} ${f.assertion} after ${t.hits.len()} checked actions\n$command")
+    } else {
+        std.sys.Stdio.eprintln("$label seed=$seed checked=${t.hits.len()} calls=${t.calls.len()}")
+    }
+}
+
+priv fn complete(t: Trial) -> bool { t.incomplete.is_empty() && t.stopped }
+
+// The opener must reproduce before deletion. A different assertion, operation, client,
+// fault phase or first divergent state cannot replace the original witness.
+priv fn reduce(dir: str, server: Server, seed: u64, actions: Vec<Action>, first: Trial) -> Vec<Action>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.test.Asserts } fails { std.sys.IoError } {
+    let shrink = verify.ShrinkCursor.new(tape_for(actions), BUDGET)
+    let reproduced = false
+    let ran: u64 = 0
+    loop {
+        let .Some(probe) = shrink.next_candidate() else { break }
+        let tape = std.Tape.replaying_strict(probe.draws)
+        let .Some(candidate) = decode(mut tape) else {
+            shrink.record_reject()
+            continue
+        }
+        let run = trial(server, candidate, .Nothing)
+        ran += 1
+        if !complete(run) || run.failure != first.failure {
+            shrink.record_reject()
+            if !reproduced {
+                save(dir, "drift", server, seed, candidate, run)?
+                std.test.fail_msg("initial divergence did not reproduce")
+                return []
+            }
+            continue
+        }
+        reproduced = true
+        let _ = shrink.record_tape(move tape)
+    }
+    let stats = shrink.stats()
+    std.sys.Stdio.eprintln("reduction budget=$BUDGET attempts=${stats.steps} real=$ran accepted=${stats.accepted} exhausted=${stats.exhausted}")
+    let token = std.tape.replay_token(SUITE, seed, shrink.best().draws)
+    let .Some(best) = replay(token, seed) else {
+        std.test.fail_msg("reduced token drift")
+        return []
+    }
+    let final_run = trial(server, best, .Nothing)
+    save(dir, "minimized", server, seed, best, final_run)?
+    assert reproduced && complete(final_run) && final_run.failure == first.failure
+    best
+}
+
+priv fn exercise(dir: str, label: str, server: Server, seed: u64, actions: Vec<Action>) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.test.Asserts } fails { std.sys.IoError } {
+    let tape = tape_for(actions)
+    let .Some(history) = decode(mut tape) else {
+        std.test.fail_msg("invalid original history")
+        return []
+    }
+    assert history == actions
+    let run = trial(server, history, .Nothing)
+    save(dir, label, server, seed, history, run)?
+    if complete(run) && run.failure.is_some() {
+        let _ = reduce(dir, server, seed, history, run)?
+    }
+    assert complete(run)
+    assert run.failure.is_none()
+    assert run.hits.len() == actions.len()
+    run.hits
+}
+
+priv fn require_cases(hits: Vec<str>) needs { std.test.Asserts } {
+    for kind in [Kind.Rename, .Position, .WrongType, .UnknownField, .InvalidPair, .PlanPair, .Apply, .Contend] {
+        let code = match kind {
+            .WrongType | .UnknownField | .InvalidPair => "validation.failed"
+            .Contend => "conflict.stale_revision"
+            _ => ""
+        }
+        assert hits.contains("${std.json.encode(kind)}.$code")
+    }
+    assert hits.contains("\"Apply\".conflict.stale_revision")
+}
+
+test "scene CLI fixed and generated two-client histories" {
+    provide { std.sys.Host } {
+        let dir = evidence()?
+        let server = authority(false)
+        require_cases(exercise(dir, "regression", server, 0, regressions())?)
+        let hits: Vec<str> = []
+        let seeds: Vec<u64> = [8, 15, 22, 30]
+        for seed in seeds {
+            let checked = exercise(dir, "generated-$seed", server, seed, generate(seed))?
+            for hit in checked { hits.push(hit.clone()) }
+        }
+        require_cases(hits)
+    }
+}
+
+test "scene CLI precommit rollback and unarmed control" {
+    provide { std.sys.Host } {
+        let dir = evidence()?
+        let server = authority(true)
+        let fault = exercise(dir, "precommit", server, 0, fault_history(true))?
+        assert fault.contains("\"Precommit\".fault.precommit")
+        let clean = exercise(dir, "unarmed", server, 0, fault_history(false))?
+        assert clean.len() == 4 && clean[3] == "\"Apply\"."
+    }
+}
+
+test "scene CLI replay" {
+    provide { std.sys.Host } {
+        let dir = evidence()?
+        let mode = std.sys.Env.var("ICHOR_DISPOSABLE") ?? "0"
+        assert mode == "0" || mode == "1"
+        let server = authority(mode == "1")
+        if std.sys.Env.var("ICHOR_SERVER") is .Some(path) { server.path = path }
+        let seed = std.num.parse_u64(std.sys.Env.var("ICHOR_SEED") ?? "0")?
+        let token = std.sys.Env.var("ICHOR_REPLAY") ?? "bt1_18_ichor.scene.cli.v1_0_2_5_0_1_1_6_0_0_0"
+        let want = std.sys.Env.var("ICHOR_EXPECT") ?? "pass"
+        let .Some(history) = replay(token, seed) else {
+            std.test.fail_msg("scene CLI replay refused incompatible token, seed or incomplete draws")
+            return
+        }
+        let run = trial(server, history, .Nothing)
+        save(dir, "replayed", server, seed, history, run)?
+        assert complete(run)
+        assert signature(run) == want
+    }
+}
+
+test "scene CLI evidence controls" {
+    provide { std.sys.Host } {
+        let dir = evidence()?
+        let server = authority(false)
+        let pair = fault_history(false)
+        let gap = trial(server, pair, .Segment)
+        save(dir, "missing-segment", server, 0, pair, gap)?
+        assert gap.incomplete == "incomplete.stream"
+        let fault = fault_history(true)
+        let disposable = authority(true)
+        let absent = trial(disposable, fault, .Witness)
+        save(dir, "missing-witness", disposable, 0, fault, absent)?
+        assert absent.incomplete == "incomplete.fault_witness"
+        let .Some(path) = std.sys.Env.var("ICHOR_MUTANT") else {
+            std.sys.Stdio.eprintln("planted build excluded from this run. Use verification/qualify.sh")
+            return
+        }
+        let mutant = Server { path }
+        let actions: Vec<Action> = [
+            .{ kind: .WrongType, b: true },
+            .{ kind: .InvalidPair, b: false, name: 1 },
+            .{ kind: .PlanPair, b: false, name: 1, position: 1 },
+            .{ kind: .UnknownField, b: true },
+            .{ kind: .Apply, b: false },
+        ]
+        let run = trial(mutant, actions, .Nothing)
+        save(dir, "original", mutant, 0, actions, run)?
+        if !complete(run) || !(run.failure is .Some(f) && f.assertion == "root.values_or_versions"
+            && f.operation == "author.batch.apply" && f.action.kind is .Apply) {
+            std.test.fail_msg("planted partial commit escaped detection or had a different failure")
+            return
+        }
+        let best = reduce(dir, mutant, 0, actions, run)?
+        assert best.len() == 2 && best[0].kind is .PlanPair && best[1].kind is .Apply
+        let _ = exercise(dir, "original-clean", server, 0, actions)?
+        let _ = exercise(dir, "minimized-clean", server, 0, best)?
+    }
+}

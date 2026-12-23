@@ -1,0 +1,208 @@
+namespace ichorverify
+
+// Only symbolic values live in this model. The adapter binds each client's digest separately.
+// Zero is the fixture's untouched value. Revisions, field versions and the pending plans matter.
+@derive(Eq, Hash, Copy, std.Json)
+priv struct Plan {
+    priv revision: u64,
+    priv name: u64,
+    priv position: u64,
+}
+
+@derive(Eq, Hash, std.Json)
+priv struct Scene {
+    priv revision: u64 = 0,
+    priv name: u64 = 0,
+    priv position: u64 = 0,
+    priv name_revision: u64 = 0,
+    priv position_revision: u64 = 0,
+    priv last_rename: Option<bool> = .None,
+    priv plan_a: Option<Plan> = .None,
+    priv plan_b: Option<Plan> = .None,
+}
+
+@derive(Eq, Copy, std.Json)
+priv enum Kind { Rename, Position, WrongType, UnknownField, InvalidPair, PlanPair, Apply, Contend, Precommit }
+
+@derive(Eq, Copy, std.Json)
+priv struct Action {
+    priv kind: Kind,
+    priv b: bool,
+    priv name: u64 = 0,
+    priv position: u64 = 0,
+}
+
+priv fn writer(a: Action) -> str { if a.b { "b" } else { "a" } }
+
+priv fn operation(a: Action) -> str {
+    match a.kind {
+        .PlanPair | .InvalidPair => "author.batch.plan"
+        .Apply | .Precommit => "author.batch.apply"
+        _ => "edit.apply"
+    }
+}
+
+priv fn held_plan(s: Scene, b: bool) -> Option<Plan> { if b { s.plan_b } else { s.plan_a } }
+
+priv struct Prediction {
+    priv next: Scene,
+    priv base: u64,
+    priv code: str = "",
+}
+
+// A refusal is an explicit observation and a self-loop. None means a dangling symbolic action.
+priv fn predict(s: Scene, a: Action) -> Option<Prediction> {
+    let p = Prediction { next: s.clone(), base: s.revision }
+    let name = a.name
+    let position = a.position
+    match a.kind {
+        .WrongType | .UnknownField | .InvalidPair => {
+            p.code = "validation.failed"
+            return .Some(p)
+        }
+        .Contend => {
+            if s.last_rename != .Some(!a.b) || name == s.name { return .None }
+            p.base = s.revision - 1
+            p.code = "conflict.stale_revision"
+            return .Some(p)
+        }
+        .PlanPair => {
+            if name == s.name || position == s.position { return .None }
+            let plan = Plan { revision: s.revision, name, position }
+            if a.b { p.next.plan_b = .Some(plan) } else { p.next.plan_a = .Some(plan) }
+            return .Some(p)
+        }
+        .Apply | .Precommit => {
+            let .Some(plan) = held_plan(s, a.b) else { return .None }
+            p.base = plan.revision
+            if plan.revision != s.revision {
+                if a.kind is .Precommit { return .None }
+                p.code = "conflict.stale_revision"
+                return .Some(p)
+            }
+            if a.kind is .Precommit {
+                p.code = "fault.precommit"
+                return .Some(p)
+            }
+            name = plan.name
+            position = plan.position
+            if a.b { p.next.plan_b = .None } else { p.next.plan_a = .None }
+        }
+        .Rename => { if name == s.name { return .None } }
+        .Position => { if position == s.position { return .None } }
+    }
+    p.next.revision += 1
+    p.next.last_rename = if a.kind is .Rename { .Some(a.b) } else { .None }
+    if name != 0 {
+        p.next.name = name
+        p.next.name_revision = p.next.revision
+    }
+    if position != 0 {
+        p.next.position = position
+        p.next.position_revision = p.next.revision
+    }
+    .Some(p)
+}
+
+@derive(Copy)
+priv struct Edits {
+    priv commits: u64,
+    priv values: u64,
+}
+
+impl verify.Named<Action> for Edits {
+    fn action_name(_m: Self, a: Action) -> str { operation(a) }
+}
+
+impl verify.Model<Scene, Action> for Edits {
+    fn init(_m: Self, mut out: Vec<Scene>) { out.push(Scene {}) }
+
+    fn actions(m: Self, s: Scene, mut out: Vec<Action>) {
+        // The finite domain admits a fixed number of commits. Even at the boundary all
+        // read-only actions, validation failures, stale attempts and failed commits remain.
+        for b in [false, true] {
+            out.push(.{ kind: .WrongType, b })
+            out.push(.{ kind: .UnknownField, b })
+            if held_plan(s, b) is .Some(plan) {
+                if plan.revision < s.revision || s.revision < m.commits { out.push(.{ kind: .Apply, b }) }
+                if plan.revision == s.revision { out.push(.{ kind: .Precommit, b }) }
+            }
+            for x in 1..=m.values {
+                if x != s.position && s.revision < m.commits { out.push(.{ kind: .Position, b, position: x }) }
+                if x == s.name { continue }
+                if s.revision < m.commits { out.push(.{ kind: .Rename, b, name: x }) }
+                if s.last_rename == .Some(!b) { out.push(.{ kind: .Contend, b, name: x }) }
+                out.push(.{ kind: .InvalidPair, b, name: x })
+                for y in 1..=m.values {
+                    if y != s.position { out.push(.{ kind: .PlanPair, b, name: x, position: y }) }
+                }
+            }
+        }
+    }
+
+    fn step(m: Self, s: Scene, a: Action) -> Option<Scene> {
+        let .Some(p) = predict(s, a) else { return .None }
+        if p.next.revision > m.commits { return .None }
+        .Some(p.next)
+    }
+
+    fn check(m: Self, s: Scene, mut broken: Vec<verify.FailureId>) {
+        if s.revision > m.commits || s.name > m.values || s.position > m.values
+            || s.revision != std.num.max(s.name_revision, s.position_revision)
+            || (s.name == 0) != (s.name_revision == 0)
+            || (s.position == 0) != (s.position_revision == 0)
+            || (s.last_rename.is_some() != (s.name_revision > s.position_revision)) {
+            broken.push(verify.FailureId.invariant("scene", .Custom("field versions")))
+        }
+        for b in [false, true] {
+            if held_plan(s, b) is .Some(plan) {
+                if plan.revision > s.revision || plan.name == 0 || plan.position == 0
+                    || plan.name > m.values || plan.position > m.values
+                    || (plan.revision == s.revision && (plan.name == s.name || plan.position == s.position)) {
+                    broken.push(verify.FailureId.invariant("plan", .Custom("invalid precondition")))
+                }
+            }
+        }
+    }
+}
+
+test "scene finite two-client graph" {
+    provide { std.sys.Host } {
+        let m = Edits { commits: 2, values: 2 }
+        let explored = verify.spec<Edits, Scene, Action>(m).try_explore(.{ name: "ichor.scene.graph", deadlock: true })
+        explored.verdict.assert_proved()
+        assert explored.space.is_exhausted()
+        let .Proved { stats: .Graph { states, edges, depth, .. } } = explored.verdict else { return }
+        std.sys.Stdio.eprintln("model Proved states=$states edges=$edges depth=$depth")
+        let cases: Set<str> = Set.new()
+        let actions: Vec<Action> = []
+        let visited: u64 = 0
+        for i in 0..states {
+            let .Some(s) = explored.space.get_cloned(i) else { break }
+            actions.clear()
+            verify.Model.actions(m, s, mut actions)
+            for a in actions {
+                let .Some(p) = predict(s, a) else { continue }
+                visited += 1
+                let _ = cases.insert("${std.json.encode(a.kind)}.${p.code}")
+                if p.code != "" { assert p.next == s }
+                else if a.kind is .PlanPair { assert p.next.revision == s.revision }
+                else { assert p.next.revision == s.revision + 1 }
+            }
+        }
+        assert visited == edges
+        assert cases.len() == 10
+    }
+}
+
+test "scene sampled histories" {
+    provide { std.sys.Host } {
+        let m = Edits { commits: 64, values: 4 }
+        let proof = verify.spec<Edits, Scene, Action>(m).try_campaign(.{
+            name: "ichor.scene.histories", seed: 41, trials: 256, max_steps: 64, shrink_replays: 128,
+        })
+        proof.assert_ok()
+        assert proof is .Sampled { accepted: 256, rejected: 0, masked: 0 }
+        std.sys.Stdio.eprintln("model Sampled seed=41 accepted=256 rejected=0 masked=0 max_steps=64")
+    }
+}
