@@ -1,0 +1,145 @@
+namespace ichor.preview;
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Pixel { priv x: u64, priv y: u64 }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RenderRequest {
+    priv trial_id: str,
+    priv digest: str,
+    priv tick: u64,
+    priv side: str,
+    priv view: ichor.render.View,
+    priv pick: Option<Pixel>,
+}
+
+@derive(std.Json)
+priv struct Pick {
+    priv kind: str,
+    priv object_id: str = "",
+    priv temp_id: str = "",
+    priv name: str,
+}
+
+@derive(std.Json)
+priv struct Picture {
+    priv trial_id: str,
+    priv digest: str,
+    priv tick: u64,
+    priv side: str,
+    priv project_id: str,
+    priv scene_id: str,
+    priv base_revision: u64,
+    priv content_generation: str,
+    priv width: u64,
+    priv height: u64,
+    priv pick: Option<Pick>,
+    priv sha256: str,
+    priv ppm_base64: str,
+}
+
+priv fn draw(play: Playing, run: Run, content: ichor.content.State, view: ichor.render.View)
+    -> ichor.render.Capture fails { ichor.render.Error } {
+    let project = ichor.scene.State.new()
+    project.project_id = field(play.params, "project_id")
+    project.revision = play.base_revision
+    project.content_generation = play.content_generation.clone()
+    project.scenes = [run.source.clone()]
+    let scene = ichor.render.pinned(project, content, play.scene_id, run.frame.tick, view)?
+    // A mixed scene still needs handles for crates without a visual component.
+    if scene.publication.is_some() {
+        let handles = ichor.render.from_objects(run.source.objects, play.base_revision, run.frame.tick, view)
+        for handle in handles.sprites {
+            let kind = run.source.objects[handle.id - 1].asset_kind
+            if kind.is_empty() || kind == "cue" { scene.sprites.push(handle.clone()) }
+        }
+    }
+    let n = run.source.objects.len()
+    let player = ichor.render.Point { x: run.frame.player.to_f64(), y: run.frame.player_y.to_f64() }
+    ichor.render.player(mut scene, n + 1, player, view, true)
+    if !run.frame.pickup {
+        let x = view.width.to_f64() * 0.5 + (2.0 - view.x) * view.zoom
+        let y = view.height.to_f64() * 0.5 - view.y * view.zoom
+        let goal = ichor.render.sprite(n + 2, x - 5.0, y - 5.0, 10.0, 10.0, 0x56e5b6ff)
+        goal.layer = -1
+        scene.sprites.push(goal)
+    }
+    ichor.render.capture(scene, view.width, view.height)?
+}
+
+priv fn selected(play: Playing, run: Run, frame: ichor.render.Capture, pixel: Option<Pixel>) -> Option<Pick> {
+    let .Some(p) = pixel else { return .None }
+    let id = frame.pick(p.x, p.y)?
+    let n = run.source.objects.len()
+    if id == n + 1 { return .Some(Pick { kind: "player", name: "Player" }) }
+    if id == n + 2 { return .Some(Pick { kind: "pickup", name: "Pickup" }) }
+    let source = frame.pick_object(p.x, p.y)?
+    let object = run.source.objects[run.source.object_index(source)?]
+    if play.base.source.object_index(source).is_some() {
+        return .Some(Pick { kind: "object", name: object.name.clone(), object_id: source })
+    }
+    // A prospective allocation is private until accept. Only the plan's
+    // symbolic selector may leave the trial, even if the scene has since changed.
+    if play.allocated is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if values[i].as_str() == .Some(source.clone()) {
+                return .Some(Pick { kind: "object", name: object.name.clone(), temp_id: keys[i].clone() })
+            }
+        }
+    }
+    .None
+}
+
+priv fn present(play: Playing, run: Run, content: ichor.content.State, q: RenderRequest) -> ichor.rpc.Reply {
+    let view = q.view
+    if view.width == 0 || view.height == 0 || view.width > 8192 || view.height > 8192 ||
+        view.width * view.height > 2_097_152 { return ichor.rpc.reject("read.limit_exceeded") }
+    if q.pick is .Some(p) && (p.x >= view.width || p.y >= view.height) {
+        return ichor.rpc.reject("validation.failed")
+    }
+    let frame = draw(play, run, content, view) catch {
+        ichor.render.Error { code, .. } => {
+            if code == "invalid-view" { return ichor.rpc.reject("validation.failed") }
+            if code == "asset.rights" || code == "content.stale" || code == "content.generation" {
+                return ichor.rpc.reject(code)
+            }
+            return ichor.rpc.reject("render.failed")
+        }
+    }
+    let pick = selected(play, run, frame, q.pick)
+    let ppm = frame.ppm()
+    ichor.rpc.success(Picture {
+        trial_id: q.trial_id.clone(), digest: q.digest.clone(), tick: q.tick, side: q.side.clone(),
+        project_id: field(play.params, "project_id"), scene_id: play.scene_id.clone(),
+        base_revision: play.base_revision, content_generation: play.content_generation.clone(),
+        width: frame.width, height: frame.height, pick, sha256: std.enc.hex_32(std.crypto.sha256(ppm)),
+        ppm_base64: std.enc.base64_str(ppm, .Standard),
+    })
+}
+
+/// A trial read returns only the owner's exact observation. Re-resolve pinned
+/// products against current rights on each read, including repeated picks.
+pub fn render(state: State, content: ichor.content.State, access: ichor.rpc.Access,
+    params: std.json.Value) -> ichor.rpc.Reply {
+    if access.writer.is_empty() || access.restricted || access.delegated || !access.edit {
+        return ichor.rpc.reject("capability.denied")
+    }
+    let .Ok(q) = try std.json.decode<RenderRequest>(params.encode()) else {
+        return ichor.rpc.reject("validation.failed")
+    }
+    let .Some(i) = lookup(state, access, q.trial_id) else { return ichor.rpc.reject("preview.missing") }
+    let trial = state.trials[i]
+    let .Some(play) = trial.playing else { return closed(trial) }
+    if state.native_extensions || state.build != play.build { return ichor.rpc.reject("preview.unsafe") }
+    if trial.digest != q.digest { return ichor.rpc.reject("conflict.plan_digest") }
+    if q.tick != play.base.frame.tick || q.tick != play.candidate.frame.tick {
+        return ichor.rpc.reject("conflict.stale_observation")
+    }
+    match q.side {
+        "base" => present(play, play.base, content, q),
+        "candidate" => present(play, play.candidate, content, q),
+        _ => ichor.rpc.reject("validation.failed"),
+    }
+}
