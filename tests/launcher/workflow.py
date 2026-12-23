@@ -51,8 +51,17 @@ class Workflow(unittest.TestCase):
                 self.assertIn("Tick 10 ", output)
                 if template == "shooter":
                     self.assertIn("Unknown action", self.command("play", "--action-names", "fly", status=2))
-                    named = self.command("play", "--action-names", "fire,idle,up,up,up,right,right,aim,fire,idle")
-                    self.assertEqual(named, output)
+                    named = self.command("play", "--action-names", "fire,idle,up,up,up,right,right,aim,fire,idle",
+                                         "--record", "Upper deck")
+                    route, saved = named.rsplit("Recording ", 1)
+                    self.assertEqual(route, output)
+                    self.command("close")
+                    self.command("open", "--trust-code", "--headless")
+                    entry, = json.loads(self.command("recordings", "--json"))
+                    self.assertEqual((entry["name"], entry["recording_id"]), ("Upper deck", saved.strip()))
+                    verified = json.loads(self.command("replay", "--id", saved.strip(), "--tick", "10", "--json"))
+                    self.assertEqual(verified["verified_ticks"], 10)
+                    self.assertEqual([e["name"] for e in verified["moment"]["events"]], ["hit", "damage", "victory"])
 
     def test_trusted_project(self):
         self.select("Maze Studio")
