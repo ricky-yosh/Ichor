@@ -1,7 +1,7 @@
 namespace ichor.support
 
 priv fn caller() -> ichor.rpc.Access {
-    ichor.rpc.Access { writer: "private-owner-marker" }
+    ichor.rpc.Access { writer: "private-owner-marker", profile: "local" }
 }
 
 priv fn preview(mut state: State, previous: bool) -> Report
@@ -18,7 +18,7 @@ priv fn lookup(report: Report) -> std.json.Value fails { std.json.Bad } {
 
 test "SUPPORT-002 reviewed bytes are immutable, bounded and scoped without Debug" {
     provide { std.sys.Host } {
-        let state = State.new()
+        let state = State.for_owner(caller(), Build {})
         let number = begin(mut state, caller(), "edit.apply")
         finish(mut state, caller(), number, "conflict.stale_revision")
         let reply = handle(mut state, caller(), "diagnostics.report", std.json.Value.parse("{}")?)
@@ -27,8 +27,8 @@ test "SUPPORT-002 reviewed bytes are immutable, bounded and scoped without Debug
         assert !frozen.text.contains(frozen.reference)
         assert !reply.data.encode().contains("private-owner-marker")
         let params = lookup(frozen)?
-        let other = ichor.rpc.Access { writer: "other" }
-        let revoked = ichor.rpc.Access { writer: "private-owner-marker", restricted: true }
+        let other = ichor.rpc.Access { writer: "other", profile: "local" }
+        let revoked = ichor.rpc.Access { writer: "private-owner-marker", profile: "local", restricted: true }
         assert handle(mut state, other, "diagnostics.report", std.json.Value.parse("{}")?).code == "access.denied"
         assert handle(mut state, other, "diagnostics.get", params).code == "access.denied"
         assert handle(mut state, other, "diagnostics.revoke", params).code == "access.denied"
@@ -56,7 +56,7 @@ test "SUPPORT-002 reviewed bytes are immutable, bounded and scoped without Debug
 
 test "SUPPORT-002 expire references before access and evict oldest preview" {
     provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live } {
-        let state = State.new()
+        let state = State.for_owner(caller(), Build {})
         let first = preview(mut state, false)?
         for _ in 0..8 { let _ = preview(mut state, false)? }
         assert state.previews.len() == 8
@@ -72,7 +72,7 @@ test "SUPPORT-002 expire references before access and evict oldest preview" {
 
 test "SUPPORT-002 no save path, caller scope or transcript accepted on the wire" {
     provide { std.sys.Host } {
-        let state = State.new()
+        let state = State.for_owner(caller(), Build {})
         for bad in [r#"{"previous":"yes"}"#, r#"{"writer":"admin"}"#, r#"{"save":"private-marker"}"#, r#"{"source":"private-marker"}"#] {
             let reply = handle(mut state, caller(), "diagnostics.report", std.json.Value.parse(bad)?)
             assert reply.code == "validation.failed"
@@ -82,5 +82,49 @@ test "SUPPORT-002 no save path, caller scope or transcript accepted on the wire"
         assert handle(mut state, caller(), "diagnostics.get", body).code == "validation.failed"
         assert handle(mut state, caller(), "diagnostics.save", body).code == "method.unknown"
         assert state.previews.is_empty()
+    }
+}
+
+test "SUPPORT-002 only a host-bound owner context may record, preview or revoke" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live } {
+        let empty = std.json.Value.parse("{}")?
+        let owner = ichor.rpc.Access { writer: "operator", profile: "profile-A" }
+        let delegate = owner.clone()
+        delegate.delegated = true
+        let restricted = owner.clone()
+        restricted.restricted = true
+        let changed = owner.clone()
+        changed.profile = "profile-B"
+        let absent = owner.clone()
+        absent.profile = " "
+        let unbound = State.new()
+        for access in [delegate.clone(), restricted.clone(), changed.clone(), absent.clone(), owner.clone()] {
+            assert begin(mut unbound, access, "edit.apply") == 0
+            assert handle(mut unbound, access, "diagnostics.report", empty).code == "access.denied"
+        }
+        assert unbound.owner.is_empty()
+        std.sys.Fs.create_dir_mode("/private", 448)?
+        let local = State.open_build("/private", owner, Build { development: false })
+        let n = begin(mut local, owner, "edit.apply")
+        let result = handle(mut local, owner, "diagnostics.report", empty)
+        let frozen = std.json.decode<Report>(result.data.encode())?
+        assert frozen.text.contains("build 0.1.0 |")
+        let query = lookup(frozen)?
+        for access in [delegate, restricted, changed, absent] {
+            assert begin(mut local, access, "asset.import") == 0
+            finish(mut local, access, n, "validation.failed")
+            assert handle(mut local, access, "diagnostics.report", empty).code == "access.denied"
+            assert handle(mut local, access, "diagnostics.get", query).code == "access.denied"
+            assert handle(mut local, access, "diagnostics.revoke", query).code == "access.denied"
+            let reopened = State.open("/private", access)
+            assert reopened.previous.is_empty()
+        }
+        assert local.current.len() == 1 && local.current[0].outcome == "unknown"
+        assert handle(mut local, owner, "diagnostics.get", query) == result
+        finish(mut local, owner, n, "conflict.stale_revision")
+        let recovered = State.open("/private", owner)
+        assert recovered.previous[0].code == "conflict.stale_revision"
+        assert handle(mut recovered, owner, "diagnostics.get", query).code == "diagnostics.expired"
+        assert !std.sys.Fs.read_text(recovered.path)?.contains("profile-A")
     }
 }
