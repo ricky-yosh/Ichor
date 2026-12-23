@@ -81,8 +81,9 @@ and leave the run outcome open. The last column distinguishes implementation
 limits from checks, **Manual QA**, **Conditional** profiles and **Research**.
 
 `python3 PROGRESS/tools/implementation.py` checks paths and declarations.
-The optional [editor scenarios](../editor/smoke.py) and [player case](../tests/player/smoke.py)
-need their respective drivers. A declaration alone cannot qualify a target.
+The [process drivers](../integration/README.md) check real tools. Run the
+[host-specific pairs](native-parity.md#pairs-still-required) separately.
+A declaration alone cannot qualify a target.
 
 ## CAP-ECS
 
@@ -140,7 +141,7 @@ need their respective drivers. A declaration alone cannot qualify a target.
 | SES-DISC-001 | recorded | [engine/catalog/registry.blood](../engine/catalog/registry.blood) | [SES-DISC-001 game trials require trusted owner access and preserve ordinary geometry trials](../engine/catalog/dispatch_tests.blood) | Discovery gates paired template play on direct owner, edit, build and source access. [Motion discovery](../engine/catalog/verification_tests.blood) exposes solver state and play or replay errors. Compare shipping and development catalogs. |
 | SES-OBS-017 | recorded | [engine/live/transactions.blood](../engine/live/transactions.blood) | [SES-OBS-017 stale observation after Step at the same revision](../dev/live/control_tests.blood) | Submit stale and fresh world edits through the ordinary CLI at the same revision. |
 | SES-PREVIEW-020 | recorded | [engine/delivery/export.blood](../engine/delivery/export.blood) | [test_release_update_and_rollback](../tests/export/check.py) | Current-only export refuses an intervening edit. Historical output keeps its pinned hash and stale label. Preserve the same distinction when content is republished. |
-| SES-PREVIEW-023 | recorded | [editor/graphics.blood](../editor/graphics.blood) | [Editor service worker and optional native offscreen exercise](../editor/host_tests.blood) | Run [the graphics smoke](../editor/smoke.py) with `--graphics` for a reviewed save, restart, first frame, temporary Final and return to the saved plan. [CLI tests](../tests/presets/check.py) exercise namesakes and moves. Keep cancellation and refusal independent of project and export settings. |
+| SES-PREVIEW-023 | recorded | [editor/graphics.blood](../editor/graphics.blood) | [editor graphics preference survives restart and one-off Final](../integration/graphics_tests.blood) | The [editor worker](../editor/host_tests.blood) checks the reviewed save, restart, first frame, temporary Final and return to the saved plan. [CLI tests](../tests/presets/check.py) exercise namesakes and moves. Keep cancellation and refusal independent of project and export settings. |
 | SES-READ-003 | recorded | [engine/scene/read.blood](../engine/scene/read.blood) | [scene browsing and recovery preserve scene identity across interleaved project transactions](../engine/scene/scenes_tests.blood) | Multiple scenes share a project revision. Check that the selected scene, observed changes and field revisions still agree after switching. |
 | SES-REDACT-022 | recorded | [engine/scene/inspect.blood](../engine/scene/inspect.blood) | [scene scoped history conceals private occurrences, hidden siblings, and unavailable endpoints before paging](../engine/scene/inspect_tests.blood) | [Custom component projections](../engine/catalog/components_tests.blood) filter restricted event data and delegated operations. Compare authorized snapshots and hidden history again after a grant changes. |
 | SES-REDO-010 | recorded | [engine/scene/undo.blood](../engine/scene/undo.blood) | [scene undo and redo preserve unrelated fields and append attributed events](../engine/scene/undo_tests.blood) | [Agent Activity](../editor/navigation_tests.blood) reviews the original transaction for Undo and Redo. Check history after a retry, a fresh edit or a change of permission. |

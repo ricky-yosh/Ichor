@@ -278,11 +278,15 @@ automatic resubmission. Inspect an unresolved operation before dismissing it.
 
 ## Verification
 
+Run from the repository root with a matching `sh tools/build.sh dev` build.
+Use the same `build/` tools for both drivers.
+
 ```sh
+export ICHOR_BIN_DIR="$PWD/build"
 blood check editor
 blood lint editor
 BLOOD_NO_VERDICT_CACHE=1 blood test editor --engine native
-python3 editor/smoke.py build/ichord build/ichor --graphics
+BLOOD_NO_VERDICT_CACHE=1 blood test integration/graphics_tests.blood --engine native --timeout 2100
 python3 editor/smoke.py build/ichord build/ichor --screenshot build/editor.png
 python3 editor/smoke.py build/ichord build/ichor --creator --screenshot build/trial.png
 python3 editor/smoke.py build/ichord-dev build/ichor --monitor --screenshot build/monitor.png
@@ -300,13 +304,20 @@ mutation that writes the layout on the first toggle must fail with the
 one-step edge `First`. Reproduce both verdicts with
 `BLOOD_NO_VERDICT_CACHE=1 blood test editor/zoom_tests.blood --engine native`.
 
-The `--graphics` smoke test uses the native worker and CPU renderer without
+The [graphics smoke](../integration/graphics_tests.blood) uses the native worker and CPU renderer without
 opening a window. It saves Fast Preview through editor review, restarts the
 service, compares a one-off CLI Final with its original shipping recipe,
 then checks pixels and settings in a fresh editor before and after a Final
 trial. The saved choice, second profile and project revision must be intact.
 
-The cases exercising the native window host require a macOS Metal device.
+For the window cases, use a macOS Metal device and compare the scripts
+above with the [native host checks](../PROGRESS/native-parity.md#pairs-still-required).
+Run `--project` once per template (`starter`, `2d`, `3d`, `roguelike`,
+`shooter`). The `rune` tag includes both [installed player cases](../integration/player_tests.blood).
+For their Python controls run `python3 tests/player/smoke.py starter`
+and `python3 tests/player/smoke.py shooter`. To retain PNGs from the native
+editor checks, set `ICHOR_EDITOR_SCREENSHOT_DIR` to a new private directory.
+
 The default starts a temporary server, runs a CLI edit from writer b to
 X = 2, connects the native editor as writer a, presents two offscreen
 windows, verifies image

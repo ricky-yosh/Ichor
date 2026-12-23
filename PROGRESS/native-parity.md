@@ -7,8 +7,9 @@ the [corrected platform baseline](../integration/platform_tests.blood)
 from `2a7dff4`. Compare the [inventory](../integration/python-coverage.tsv)
 with discovery and fresh execution separately. The filename in column one
 is relative to that revision. Keep the build hashes fixed. Run as a regular
-user with the [locked toolchain](../docs/research/blood-setup.md) and
-`BLOOD_NO_VERDICT_CACHE=1`. Do not compare counts alone. In particular,
+user with the [locked toolchain](../docs/research/blood-setup.md),
+`export ICHOR_BIN_DIR="$PWD/build"` and `export BLOOD_NO_VERDICT_CACHE=1`.
+Do not compare counts alone. In particular,
 the platform script reruns two inherited delivery cases with trace
 collection, and each UI script covers multiple scenarios.
 
@@ -24,7 +25,7 @@ Discovery, a missing-input failure and a host skip give no positive result.
 | lldb | `ICHOR_REQUIRE_SOURCE_DEBUG=1 python3 tests/source_debug/check.py -v` and the [live case](../integration/source_debug_tests.blood) | No `/usr/bin/lldb` on this Linux host. Check the breakpoint, paused frame, step and exit on a permitted host. Portable controls still run in full CI. |
 | rune | [Editor scenarios](../editor/README.md#verification) including all five project templates and [installed player](../tests/player/smoke.py) with both starter and shooter | Twelve window cases. Match scene, job and installed state. Retain screenshots separately. Physical display QA remains open. |
 | bundle | `sh tools/build.sh desktop` then [speech package check](../tests/speech/package.py) and [bundle case](../integration/speech_tests.blood) | Requires macOS, real apps, `otool` and `plutil`. The portable section parser cannot check a deployed app. |
-| platform | [Collect](../tools/platform/README.md) on Darwin arm64 and run [both report checks](../tests/platform/test_check.py) on copies of the same evidence | Twelve negative controls require genuine `build/platform-evidence` or the same path supplied to Python and via `ICHOR_PLATFORM_EVIDENCE`. |
+| platform | [Collect](../tools/platform/README.md) on Darwin arm64 and run the [Python](../tests/platform/test_check.py) and [Blood](../integration/platform_report_tests.blood) cases on copies of the same evidence | Twelve negative controls require genuine `build/platform-evidence` or the same path supplied to Python and via `ICHOR_PLATFORM_EVIDENCE`. |
 
 ## Linux reproduction
 

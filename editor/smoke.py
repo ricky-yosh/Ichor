@@ -106,31 +106,6 @@ def smoke(server, cli, screenshot, scenario, template):
             scope = {"project_id": project_id, "scene_id": "scene-main"}
             env = dict(os.environ, ICHOR_EDITOR_SMOKE=work, BLOOD_NO_VERDICT_CACHE="1",
                        ICHOR_EDITOR_CASE=scenario, ICHOR_EDITOR_PROJECT=project_id)
-            if scenario == "graphics":
-                workspace = {"workspace_id": project_id}
-                final = dict(workspace, preset="final", target_id="ichor-cpu-v1")
-                initial = call("owner", "presentation.inspect", workspace)
-                recipe = call("owner", "presentation.preview", final)["active"]
-                if not recipe["recipe_digest"] or recipe["recipe_revision"] != 1:
-                    raise RuntimeError("Missing reference shipping recipe")
-                run_editor(dict(env, ICHOR_EDITOR_CASE="graphics-save"))
-                saved = call("owner", "presentation.inspect", workspace)
-                if (saved["source"] != "workspace" or saved["preference_revision"] != 1
-                        or saved["saved"]["preset"] != "fast_preview"
-                        or saved["requested"]["preset"] != "fast_preview"):
-                    raise RuntimeError("CLI did not see the reviewed editor choice")
-                call("owner", "server.stop", {})
-                if process.wait(timeout=10):
-                    raise RuntimeError("Session shutdown failed")
-                process.stdout.close()
-                start()
-                if call("owner", "presentation.inspect", workspace) != saved:
-                    raise RuntimeError("Workspace preference did not survive restart")
-                trial = call("owner", "presentation.preview", final)
-                if trial["source"] != "invocation" or trial["active"] != recipe:
-                    raise RuntimeError("One-off CLI Final did not match the original shipping recipe")
-                if call("owner", "presentation.inspect", workspace) != saved:
-                    raise RuntimeError("One-off CLI Final overwrote the saved preference")
             if scenario == "editor":
                 call("b", "edit.apply", {
                     **scope, "target": "project", "expected_revision": 0,
@@ -139,6 +114,9 @@ def smoke(server, cli, screenshot, scenario, template):
                                   "type": "Transform", "field": "position", "value": [2, 0, 0]}],
                 })
             if scenario == "project":
+                # Keep the fetched package receipts visible when isolating HOME.
+                if not env.get("BLOOD_PKG_CACHE") and not os.path.isabs(env.get("XDG_CACHE_HOME", "")):
+                    env["BLOOD_PKG_CACHE"] = str(Path.home() / ".cache/blood/pkgs")
                 env.update(HOME=isolated["HOME"], XDG_CONFIG_HOME=isolated["XDG_CONFIG_HOME"],
                            ICHOR_EDITOR_CLI=str(cli.resolve()), ICHOR_EDITOR_TEMPLATE=template)
             if scenario == "monitor":
@@ -149,12 +127,6 @@ def smoke(server, cli, screenshot, scenario, template):
                 env["ICHOR_EDITOR_CANCEL"] = queue_capture(call, "early")
                 env["ICHOR_EDITOR_JOB"] = queue_capture(call, "capture")
             result = run_editor(env)
-            if scenario == "graphics":
-                if call("owner", "presentation.preview", final)["active"] != recipe:
-                    raise RuntimeError("The editor changed the shipping recipe")
-                if (call("owner", "presentation.inspect", workspace) != saved
-                        or call("b", "presentation.inspect", workspace) != initial):
-                    raise RuntimeError("A preview changed the workspace or another profile")
             if scenario == "project":
                 # The owner just ended the service using the editor. Verify
                 # the package and saved run through a fresh trusted session.
@@ -163,7 +135,6 @@ def smoke(server, cli, screenshot, scenario, template):
                 session = Path(json.loads(status.stdout)["endpoint"]).parent
             scene = call("owner" if scenario in {"music", "project"} else "b", "session.snapshot", scope)
             revision, position = {
-                "graphics": (0, [0, 0, 0]),
                 "project": (0, [0, 0, 0]), "music": (1, [0, 0, 0]), "capture": (0, [0, 0, 0]), "editor": (2, [8, 0, 0]), "creator": (1, [0, 2, 0]), "monitor": (1, [3, 0, 0]),
             }[scenario]
             if scene["revision"] != revision or scene["objects"][0]["position"] != position:
@@ -226,8 +197,6 @@ if __name__ == "__main__":
     parser.add_argument("cli", type=Path)
     parser.add_argument("--screenshot", type=Path)
     cases = parser.add_mutually_exclusive_group()
-    cases.add_argument("--graphics", dest="scenario", action="store_const", const="graphics",
-                       help="Verify editor preview pixels after restart and a one-off Final without a window")
     cases.add_argument("--creator", dest="scenario", action="store_const", const="creator",
                        help="Exercise replay events and private trials")
     cases.add_argument("--monitor", dest="scenario", action="store_const", const="monitor",
@@ -241,8 +210,6 @@ if __name__ == "__main__":
     parser.add_argument("--template", choices=("starter", "2d", "3d", "roguelike", "shooter"),
                         help="Choose the generated project and verify game HUD and rewind for v2")
     options = parser.parse_args()
-    if options.screenshot and options.scenario == "graphics":
-        parser.error("--graphics has no window to capture")
     if options.template and options.scenario != "project":
         parser.error("--template requires --project")
     smoke(options.server.resolve(), options.cli.resolve(), options.screenshot,

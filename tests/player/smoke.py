@@ -5,10 +5,10 @@ from pathlib import Path
 import subprocess
 import sys
 
+from delivery_fixture import LocalDelivery, PROJECT, SCENE
+
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tests/export"))
-from check import LocalDelivery, PROJECT, SCENE
 
 
 def smoke(template="starter"):

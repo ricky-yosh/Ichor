@@ -31,9 +31,14 @@ blood lint tools/platform/bench
 sh tools/build.sh
 blood build --release ichorbench.main -o build/ichor-bench
 python3 tools/platform/collect.py --out build/platform-evidence --probes "$work/evidence"
-python3 tests/platform/test_check.py build/platform-evidence
-python3 tools/platform/check.py build/platform-evidence
+export ICHOR_PLATFORM_EVIDENCE="$PWD/build/platform-evidence"
+python3 tests/platform/test_check.py "$ICHOR_PLATFORM_EVIDENCE"
+blood test integration/ --tag platform --engine native --timeout 2100
+python3 tools/platform/check.py "$ICHOR_PLATFORM_EVIDENCE"
 ```
+
+Keep the [two report checks](../../PROGRESS/native-parity.md#pairs-still-required)
+on the same input. Each mutates only its own copies.
 
 The collector accepts `--build DIRECTORY` with these four binaries from
 the intended revision. It still runs native tests from this checkout.

@@ -69,7 +69,7 @@ supported shipping target. Confirm Balanced with no saved choice.
 Record the project's shipping configuration digest and revision.
 Use the same personal profile and workspace throughout.
 
-Use the [editor smoke test](../../../../editor/smoke.py) with `--graphics`
+Use the [editor smoke test](../../../../integration/graphics_tests.blood)
 for the review, restart and offscreen CPU frames below. The
 [CLI suite](../../../../tests/presets/check.py) also checks conflicts,
 cancellation and project bytes. Qualify physical presentation separately.
