@@ -1,0 +1,145 @@
+namespace ichor.audio;
+
+test "offline fixture SVC-AUDIO-002 play and audition produce the same dry samples" {
+    let product = cook(score(), 4)?
+    let event = Event { id: 1, name: "credits" }
+    let a = audition(product, event)?
+    let mixer = Mixer.new()
+    let intent = play(mut mixer, product, event)?
+    let b = Capture { intent, dry: render(mut mixer, 48000)? }
+    assert compare(a, b)
+    assert mixer.pinned() == 0 && mixer.frame() == 48000
+    assert (try play(mut mixer, product, event)).is_err()
+    let null_mixer = Mixer.null()
+    assert play(mut null_mixer, product, event)? == a.intent
+    assert (try render(mut null_mixer, 48000)).is_err()
+}
+
+priv fn impulse_take(id: str, value: i16) -> Take fails { Error } {
+    let pcm: Vec<i16> = [value, 0, -100, 0]
+    let rights = clearance()
+    rights.attribution = "recordist-$id"
+    import_take(id, "takes/$id.wav", rights, wav(pcm)?)?
+}
+
+priv fn door() -> Source fails { Error } {
+    Source { id: "door.open", revision: 12, rights: clearance(), notes: [],
+        takes: [impulse_take("latch", 12345)?, impulse_take("motor", 10000)?],
+        layers: [Layer { id: "click", take: "latch" },
+            Layer { id: "sweep", take: "motor", offset: 1920, gain_db: -3, fade_out: 2 }] }
+}
+
+test "offline fixture SOUND-001/003 door timing and gain cross block boundaries, stale captures fail" {
+    let source = door()?
+    let reopened = parse_source(std.json.encode(source))?
+    let product = cook(reopened, 4)?
+    assert product == cook(source, 4)?
+    let event = Event { id: 11, name: "door.open", tick: 1 }
+    let sample = audition(product, event)?
+    assert sample.intent.start == 800
+    assert sample.dry.len() == 1924 && sample.dry[0] == 12345
+    assert sample.dry[1919] == 0 && sample.dry[1920] == 7079
+    assert sample.dry[1922] == -35 && sample.dry[1923] == 0
+    let mixer = Mixer.new()
+    let intent = play(mut mixer, product, event)?
+    assert (try play(mut mixer, product, event)).is_err()
+    assert render(mut mixer, 800)? == Vec.filled<i16>(800, 0)
+    let game = Capture { intent, dry: render(mut mixer, sample.dry.len())? }
+    assert compare(game, sample)
+    let next = audition(cook(source, 5)?, event)?
+    assert !compare(next, sample)
+    game.dry.clear()
+    assert !compare(game, sample)
+}
+
+test "offline fixture SVC-AUDIO-001 overflow refuses newest, loss holds playhead, stop waits for callback end" {
+    let product = cook(door()?, 4)?
+    let mixer = Mixer.new()
+    for i in 1..=MAX_VOICES {
+        let _ = play(mut mixer, product, Event { id: i, name: "door.open" })?
+    }
+    let extra = Event { id: MAX_VOICES + 1, name: "door.open" }
+    assert (try play(mut mixer, product, extra)).is_err()
+    assert mixer.overflow == 1 && mixer.pinned() == MAX_VOICES
+    mixer.set_lost(true)
+    assert render(mut mixer, BLOCK + 1)? == Vec.filled<i16>(BLOCK + 1, 0)
+    assert mixer.underrun == 2 && mixer.frame() == 0
+    mixer.set_lost(false)
+    mixer.begin()?
+    assert mixer.stop(1)
+    assert mixer.pinned() == MAX_VOICES
+    let buffer: Vec<i16> = Vec.filled(4, 0)
+    assert mixer.mix_into(mut buffer)
+    assert buffer[0] == 32767 && buffer[2] == -3100
+    assert mixer.pinned() == MAX_VOICES
+    mixer.end()
+    assert mixer.pinned() == MAX_VOICES - 1
+    let _ = render(mut mixer, 1920)?
+    assert mixer.pinned() == 0 && mixer.frame() == 1924
+}
+
+test "offline fixture SVC-AUDIO-002 suppressing an event and muting the final bus differ before the bus" {
+    let product = cook(door()?, 4)?
+    let event = Event { id: 1, name: "door.open" }
+    let reference = audition(product, event)?
+    let muted = Mixer.new()
+    muted.muted = true
+    let _ = play(mut muted, product, event)?
+    assert muted.voices[0].pcm == reference.dry
+    let absent = Mixer.new()
+    assert absent.pinned() == 0
+    assert render(mut muted, 1924)? == render(mut absent, 1924)?
+}
+
+priv fn footsteps() -> Source fails { Error } {
+    Source { id: "walk.step", revision: 14, rights: clearance(), notes: [],
+        takes: [impulse_take("s1", 101)?, impulse_take("s2", 102)?,
+            impulse_take("w1", 201)?, impulse_take("w2", 202)?],
+        layers: [Layer { id: "stoneA", take: "s1", surface: "stone" },
+            Layer { id: "stoneB", take: "s2", surface: "stone" },
+            Layer { id: "woodA", take: "w1", surface: "wood" },
+            Layer { id: "woodB", take: "w2", surface: "wood", trim_end: 1, gain_db: -2 }],
+        fallback: "stoneA" }
+}
+
+test "offline fixture SOUND-004 seeded foot contacts alternate by surface and emitter after cold load" {
+    let product = cook(footsteps()?, 7)?
+    let package = export_product(product)?
+    let cold = load_product(package)?
+    let preview = Mixer.new()
+    let game = Mixer.new()
+    let surfaces: Vec<str> = ["stone", "stone", "wood", "wood", "sand", "stone"]
+    let selected: Vec<str> = []
+    for i in 0..surfaces.len() {
+        let emitter: u64 = if i == 5 { 2 } else { 1 }
+        let event = Event { id: i + 1, name: "walk.step", tick: i, seed: 37, emitter, surface: surfaces[i].clone() }
+        let a = play(mut preview, product, event)?
+        let b = play(mut game, cold, event)?
+        assert a == b && a.fallback == (i == 4)
+        let x = render(mut preview, 800)?
+        let y = render(mut game, 800)?
+        assert x == y && x[0] > 0
+        if a.selected == "woodB" { assert x[0] == 160 && a.frames == 3 }
+        selected.push(a.selected.clone())
+    }
+    assert selected[0] != selected[1] && selected[2] != selected[3]
+    assert selected[0] == selected[5] && selected[4] == "stoneA"
+}
+
+test "offline fixture SOUND-006 two cold products exclude originals and unused takes, detect tampering" {
+    let source = door()?
+    let unused = impulse_take("unused", 888)?
+    unused.recipe = "private-prompt"
+    source.takes.push(move unused)
+    let product = cook(source, 5)?
+    let encoded = export_product(product)?
+    assert encoded.contains("recordist-latch") && encoded.contains("recordist-motor")
+    assert !encoded.contains("unused") && !encoded.contains("private-prompt") && !encoded.contains("takes/")
+    assert !encoded.contains(source.takes[0].wav_base64)
+    assert (try load_product(encoded.replace("recordist-motor", "altered"))).is_err()
+    assert load_product(encoded)? == product
+    let steps = cook(footsteps()?, 5)?
+    assert load_product(export_product(steps)?)? == steps
+    source.takes[0].rights.distribute = false
+    assert (try cook(source, 6)).is_err()
+}

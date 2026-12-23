@@ -1,0 +1,124 @@
+namespace ichor.audio;
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Sweep {
+    pub wave: str
+    pub hz_start: u64
+    pub hz_end: u64
+    pub frames: u64
+    pub attack: u64 = 0
+    pub release: u64 = 0
+    pub seed: u64 = 0
+}
+
+priv fn envelope(frame: u64, frames: u64, attack: u64, release: u64) -> f64 {
+    if frame < attack { return frame.to_f64() / attack.to_f64() }
+    if frame >= frames - release { return (frames - 1 - frame).to_f64() / release.to_f64() }
+    1.0
+}
+
+priv fn oscillator(wave: str, phase: f64, seed: u64, frame: u64) -> f64 {
+    if wave == "triangle" { return 1.0 - 4.0 * (phase - 0.5).abs() }
+    if wave == "square" { return if phase < 0.5 { 1.0 } else { -1.0 } }
+    if wave == "noise" { return (std.hash.mix64(seed ^ frame) & 65535).to_f64() / 32767.5 - 1.0 }
+    std.f64.sin(phase * 6.283185307179586)
+}
+
+priv fn check_wave(wave: str) fails { Error } {
+    if wave != "sine" && wave != "triangle" && wave != "square" && wave != "noise" {
+        fail Error { code: "synth.wave" }
+    }
+}
+
+/// Retain the rendered original and recipe together. Recooking reads the WAV
+/// so that replacing a generator never silently changes a saved sound.
+pub fn synthesize(id: str, sweep: Sweep, rights: Rights) -> Take fails { Error } {
+    check_wave(sweep.wave)?
+    check_rights(rights)?
+    if sweep.frames == 0 || sweep.frames > MAX_FRAMES || sweep.hz_start < 1 || sweep.hz_start > 20000
+        || sweep.hz_end < 1 || sweep.hz_end > 20000 || sweep.attack > sweep.frames
+        || sweep.release > sweep.frames - sweep.attack {
+        fail Error { code: "synth.range" }
+    }
+    let phase: f64 = 0.0
+    let output: Vec<i16> = Vec.with_capacity(sweep.frames)
+    let delta = sweep.hz_end.to_f64() - sweep.hz_start.to_f64()
+    for i in 0..sweep.frames {
+        let amp = envelope(i, sweep.frames, sweep.attack, sweep.release)
+        output.push((oscillator(sweep.wave, phase, sweep.seed, i) * amp * 16384.0).round().to_i16())
+        let hz = sweep.hz_start.to_f64() + delta * i.to_f64() / sweep.frames.to_f64()
+        phase += hz / RATE.to_f64()
+        if phase >= 1.0 { phase -= 1.0 }
+    }
+    let take = import_take(id, "ichor:sweep", rights, wav(output)?)?
+    take.provider = "ichor.sweep.v1"
+    take.recipe = std.json.encode(sweep)
+    take
+}
+
+priv fn extend(mut mix: Vec<i32>, size: u64) {
+    if size <= mix.len() { return }
+    mix.reserve(size - mix.len())
+    while mix.len() < size { mix.push(0) }
+}
+
+priv fn add_note(mut mix: Vec<i32>, note: Note, tempo: u64, mut budget: u64) -> Timing fails { Error } {
+    check_wave(note.wave)?
+    if note.pitch > 127 || note.velocity == 0 || note.velocity > 127 || note.start > 28800
+        || note.length == 0 || note.length > 28800 {
+        fail Error { code: "note.range" }
+    }
+    // Round absolute boundaries, avoiding cumulative error at fractional tempos.
+    let first = (note.start * 30000 + tempo / 2) / tempo
+    let end = ((note.start + note.length) * 30000 + tempo / 2) / tempo
+    let frames = end - first
+    if end > MAX_FRAMES || frames > budget { fail Error { code: "source.limit" } }
+    budget -= frames
+    extend(mut mix, end)
+    let step = 440.0 * std.f64.exp2((note.pitch.to_f64() - 69.0) / 12.0) / RATE.to_f64()
+    let amp = 16384.0 * note.velocity.to_f64() / 127.0
+    let phase: f64 = 0.0
+    let attack = std.num.min(96, frames / 4)
+    let release = std.num.min(960, frames / 2)
+    for i in 0..frames {
+        let shape = envelope(i, frames, attack, release)
+        mix[first + i] += (amp * shape * oscillator(note.wave, phase, note.pitch, i)).round().to_i32()
+        phase += step
+        if phase >= 1.0 { phase -= 1.0 }
+    }
+    Timing { id: note.id.clone(), start: first, frames }
+}
+
+priv fn add_layer(mut mix: Vec<i32>, layer: Layer, pcm: [i16], mut budget: u64) -> Timing fails { Error } {
+    if layer.trim_start >= pcm.len() || layer.trim_end >= pcm.len() - layer.trim_start
+        || layer.gain_db < -120 || layer.gain_db > 12 || layer.semitones < -24 || layer.semitones > 24 {
+        fail Error { code: "layer.range" }
+    }
+    let step = std.f64.exp2(layer.semitones.to_f64() / 12.0)
+    let end = pcm.len() - layer.trim_end
+    let frames = ((end - layer.trim_start).to_f64() / step).ceil().to_u64()
+    if frames > MAX_FRAMES || layer.offset > MAX_FRAMES - frames || frames > budget
+        || layer.fade_in > frames || layer.fade_out > frames - layer.fade_in {
+        fail Error { code: "layer.duration" }
+    }
+    budget -= frames
+    extend(mut mix, layer.offset + frames)
+    let gain = std.f64.pow(10.0, layer.gain_db.to_f64() / 20.0)
+    for i in 0..frames {
+        let position = i.to_f64() * step
+        let index = std.num.min(layer.trim_start + position.to_u64(), end - 1)
+        let next = std.num.min(index + 1, end - 1)
+        let frac = position - position.floor()
+        let sample = pcm[index].to_f64() * (1.0 - frac) + pcm[next].to_f64() * frac
+        let scale = gain * envelope(i, frames, layer.fade_in, layer.fade_out)
+        mix[layer.offset + i] += (sample * scale).round().to_i32()
+    }
+    Timing { id: layer.id.clone(), start: layer.offset, frames, gain_db: layer.gain_db }
+}
+
+priv fn pcm16(mix: [i32]) -> Vec<i16> {
+    let out: Vec<i16> = Vec.with_capacity(mix.len())
+    for sample in mix { out.push(std.num.clamp(sample, -32768, 32767).to_i16()) }
+    out
+}

@@ -1,0 +1,114 @@
+/// Long, pre-encoded WAVs use an immutable page manifest instead of embedding
+/// full PCM in a short-cue product. File handles belong to the asset host.
+namespace ichor.audio;
+
+priv const PAGE_FRAMES: u64 = 4096
+
+@derive(std.Json, Eq)
+pub struct StreamSource {
+    pub id: str
+    pub revision: u64
+    pub origin: str
+    pub rights: Rights
+}
+
+@derive(std.Json, Eq)
+pub struct StreamProduct {
+    pub id: str
+    pub generation: u64
+    pub revision: u64
+    pub frames: u64
+    pub profile: str
+    pub credit: Notice
+    pub source_hash: str
+    pub product_hash: str
+    priv pages: Vec<str>
+}
+
+/// Validate the input and bind the exact pages without keeping PCM resident.
+/// The caller retains the original media independently of the editable source.
+pub fn cook_stream(source: StreamSource, generation: u64, fd: std.os.Fd) -> StreamProduct
+    needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    check_rights(source.rights)?
+    check_origin(source.id, source.origin)?
+    if source.id.len() > 128 || source.revision == 0 || generation == 0 {
+        fail Error { code: "source.invalid" }
+    }
+    let frames = wav_frames(std.sys.Fs.read_exact_at(fd, 0, 44)?)?
+    if std.sys.Fs.size(fd)? != 44 + 2 * frames { fail Error { code: "wav.invalid" } }
+    let pages: Vec<str> = []
+    let base: u64 = 0
+    while base < frames {
+        let n = std.num.min(PAGE_FRAMES, frames - base)
+        let bytes = std.sys.Fs.read_exact_at(fd, 44 + 2 * base, 2 * n)?
+        pages.push(digest(bytes))
+        base += n
+    }
+    let product = StreamProduct { id: source.id.clone(), generation, revision: source.revision,
+        frames, profile: PROFILE, credit: notice(source.rights), source_hash: digest(std.json.encode(source)),
+        product_hash: "", pages }
+    product.product_hash = digest(std.json.encode(product))
+    product
+}
+
+pub fn StreamProduct.bind(product: StreamProduct, event: str) -> Binding fails { Error } {
+    if event.trim().is_empty() || event.len() > 128 { fail Error { code: "binding.event" } }
+    Binding { event: event.clone(), cue: product.id.clone(), revision: product.revision,
+        generation: product.generation, product_hash: product.product_hash.clone() }
+}
+
+/// The accepted voice owns its page pins even if the catalog is replaced.
+pub fn trigger_stream(mut mixer: Mixer, binding: Binding, product: StreamProduct, event: Event) -> Intent fails { Error } {
+    if binding.event != event.name || binding != product.bind(event.name)? {
+        fail Error { code: "binding.stale" }
+    }
+    let pin = product.clone()
+    pin.product_hash = ""
+    if product.profile != PROFILE || product.frames == 0 || product.frames > 2147483647
+        || product.pages.len() != (product.frames + PAGE_FRAMES - 1) / PAGE_FRAMES
+        || product.credit.license.trim().is_empty() || product.credit.attribution.trim().is_empty()
+        || product.product_hash != digest(std.json.encode(pin)) {
+        fail Error { code: "product.invalid" }
+    }
+    let start = admit(mut mixer, event, product.frames)?
+    let intent = Intent { event: event.clone(), cue: product.id.clone(), generation: product.generation,
+        revision: product.revision, product_hash: product.product_hash.clone(), start,
+        selected: product.id.clone(), fallback: false, frames: product.frames }
+    if !mixer.silent {
+        mixer.voices.push(Voice { intent: intent.clone(), pcm: [], pages: pin.pages })
+    }
+    remember(mut mixer, event.id)
+    intent
+}
+
+/// On the render worker, verify and queue at most two pages per stream.
+/// A mismatched or truncated page leaves the previous window untouched.
+pub fn Mixer.refill(mut mixer: Mixer, event_id: u64, fd: std.os.Fd) -> bool
+    needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if mixer.active { fail Error { code: "mixer.busy" } }
+    for voice in mut mixer.voices {
+        if voice.intent.event.id != event_id || voice.cancelled || voice.drained || voice.pages.is_empty() { continue }
+        let next = voice.base + voice.pcm.len()
+        let consumed = mixer.cursor.saturating_sub(voice.intent.start)
+        if next >= voice.intent.frames || next - consumed > PAGE_FRAMES { return false }
+        let frames = std.num.min(PAGE_FRAMES, voice.intent.frames - next)
+        let bytes = std.sys.Fs.read_exact_at(fd, 44 + next * 2, frames * 2)?
+        if digest(bytes) != voice.pages[next / PAGE_FRAMES] { fail Error { code: "stream.changed" } }
+        voice.pcm.drop_front(consumed - voice.base)
+        voice.base = consumed
+        voice.pcm.reserve(frames)
+        for i in 0..frames { voice.pcm.push(std.bytes.load_i16_le(bytes, i * 2)) }
+        return true
+    }
+    fail Error { code: "voice.missing" }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn starved(mixer: Mixer, through: u64) -> bool {
+    for voice in mixer.voices {
+        if voice.cancelled || voice.drained || voice.pages.is_empty() { continue }
+        let needed = std.num.min(voice.intent.frames, through.saturating_sub(voice.intent.start))
+        if needed > voice.base + voice.pcm.len() { return true }
+    }
+    false
+}
