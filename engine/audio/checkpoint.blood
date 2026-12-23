@@ -1,0 +1,110 @@
+namespace ichor.audio;
+
+/// A short-cue checkpoint contains no sample buffers. The package supplies
+/// the exact products again when a world resumes.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Checkpoint {
+    pub cursor: u64
+    pub intents: Vec<Intent>
+    pub seen: Vec<u64>
+    pub accepted: u64
+    pub history: Vec<History>
+    pub muted: bool
+    pub silent: bool
+    pub lost: bool
+    pub overflow: u64
+    pub underrun: u64
+}
+
+pub fn checkpoint(mixer: Mixer) -> Checkpoint fails { Error } {
+    if mixer.active { fail Error { code: "mixer.busy" } }
+    let intents: Vec<Intent> = []
+    for voice in mixer.voices {
+        if !voice.pages.is_empty() { fail Error { code: "checkpoint.stream" } }
+        if voice.cancelled || voice.drained { fail Error { code: "mixer.busy" } }
+        intents.push(voice.intent.clone())
+    }
+    Checkpoint { cursor: mixer.cursor, intents, seen: mixer.seen.clone(), accepted: mixer.accepted,
+        history: mixer.history.clone(), muted: mixer.muted, silent: mixer.silent, lost: mixer.lost,
+        overflow: mixer.overflow, underrun: mixer.underrun }
+}
+
+priv fn pinned_product(products: Vec<Product>, hash: str, mut checked: Vec<str>) -> u64 fails { Error } {
+    for i in 0..products.len() {
+        if products[i].product_hash != hash { continue }
+        if !checked.contains(hash) {
+            let product = products[i].clone()
+            verify_product(mut product)?
+            checked.push(hash.clone())
+        }
+        return i
+    }
+    fail Error { code: "checkpoint.product" }
+}
+
+priv fn pinned_variant(product: Product, surface: str, selected: str) -> (u64, bool) fails { Error } {
+    let fallback = !product.fallback.is_empty()
+    let index = product.variants.len()
+    for i in 0..product.variants.len() {
+        if product.variants[i].surface == surface { fallback = false }
+        if product.variants[i].id == selected { index = i }
+    }
+    if index == product.variants.len() || (fallback && product.fallback != selected) ||
+        (!fallback && !product.fallback.is_empty() && product.variants[index].surface != surface) {
+        fail Error { code: "checkpoint.variant" }
+    }
+    (index, fallback)
+}
+
+pub fn restore(saved: Checkpoint, products: Vec<Product>) -> Mixer fails { Error } {
+    if saved.seen.len() != std.num.min(saved.accepted, HISTORY) || saved.intents.len() > MAX_VOICES ||
+        saved.history.len() > HISTORY || (saved.silent && !saved.intents.is_empty()) {
+        fail Error { code: "checkpoint.invalid" }
+    }
+    let mixer = Mixer.new()
+    for id in saved.seen {
+        if id == 0 || mixer.seen.contains(id) { fail Error { code: "checkpoint.invalid" } }
+        mixer.seen.push(id)
+    }
+    let checked: Vec<str> = []
+    let remaining = saved.accepted
+    for item in saved.history {
+        let index = pinned_product(products, item.product, mut checked)?
+        if item.surface.len() > 128 || item.count == 0 || item.count > remaining || products[index].fallback.is_empty() {
+            fail Error { code: "checkpoint.history" }
+        }
+        remaining -= item.count
+        for old in mixer.history {
+            if old.product == item.product && old.emitter == item.emitter && old.surface == item.surface {
+                fail Error { code: "checkpoint.history" }
+            }
+        }
+        let _ = pinned_variant(products[index], item.surface, item.selected)?
+        mixer.history.push(item.clone())
+    }
+    let ids: Vec<u64> = []
+    for intent in saved.intents {
+        let event = intent.event
+        let i = pinned_product(products, intent.product_hash, mut checked)?
+        let (variant, fallback) = pinned_variant(products[i], event.surface, intent.selected)?
+        if event.id == 0 || ids.contains(event.id) || event.surface.len() > 128 ||
+            (saved.accepted <= HISTORY && !mixer.seen.contains(event.id)) ||
+            event.tick > (std.u64.MAX - MAX_FRAMES) / 800 || event.tick * 800 != intent.start ||
+            intent.cue != products[i].id || intent.generation != products[i].generation ||
+            intent.revision != products[i].revision || intent.frames != products[i].variants[variant].frames ||
+            fallback != intent.fallback || intent.start + intent.frames <= saved.cursor {
+            fail Error { code: "checkpoint.voice" }
+        }
+        ids.push(event.id)
+        mixer.voices.push(Voice { intent: intent.clone(), pcm: decode_variant(products[i].variants[variant])? })
+    }
+    mixer.cursor = saved.cursor
+    mixer.accepted = saved.accepted
+    mixer.muted = saved.muted
+    mixer.silent = saved.silent
+    mixer.lost = saved.lost
+    mixer.overflow = saved.overflow
+    mixer.underrun = saved.underrun
+    mixer
+}

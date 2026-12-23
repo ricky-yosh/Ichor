@@ -110,6 +110,9 @@ class Audio(unittest.TestCase):
             report = self.call("audio.audition", dict(request, event=dict(name=cue, id=1)))
         else:
             report = self.call("audio.sequence", dict(request, events=events, binding_revision=binding))
+        return self.samples(report), report
+
+    def samples(self, report):
         self.assertTrue(report["current"])
         self.assertEqual(report["job"]["status"], "succeeded")
         artifact = report["job"]["artifact"]
@@ -121,7 +124,78 @@ class Audio(unittest.TestCase):
             count = audio.getnframes()
             samples = struct.unpack(f"<{count}h", audio.readframes(count))
         self.assertEqual(report["peak"], max(map(abs, samples)))
-        return samples, report
+        return samples
+
+    def test_private_draft_forks_one_level_with_reversible_selection(self):
+        first, second = "one.complete", "two.complete"
+        original = dict(id="theme", revision=1, rights=RIGHTS, notes=[
+            dict(id="opening", start=0, length=12, pitch=69),
+            dict(id="ending", start=12, length=12, pitch=72),
+        ])
+        self.call("audio.save", dict(source=original, expected_revision=0, expected_generation=0,
+                                    idempotency_key="theme"))
+        self.cook("theme", 1)
+        for event in (first, second):
+            self.bind("theme", 1, event)
+            self.activate(event)
+        old, _ = self.listen("theme", 1, "original")
+        source = self.call("audio.read", dict(id="theme"))["source"]
+        source["id"] = "alternate"
+        source["notes"][1]["pitch"] = 77
+        draft = dict(draft_id="proposal", expected_draft_revision=0, expected_binding_revision=1,
+                     event=first, source=source, idempotency_key="draft")
+        info = self.call("audio.draft.save", draft)
+        self.call("audio.draft.read", {"draft_id": "proposal"}, writer="b", error="draft.missing")
+        self.call("audio.read", dict(id="alternate"), error="audio.missing")
+        self.assertEqual(self.call("audio.binding", dict(event=first))["revision"], 1)
+        trial = dict(draft_id="proposal", expected_draft_revision=1, source_hash=info["source_hash"],
+                     idempotency_key="listen-draft", project_revision=0, content_generation="cg-1", **PROJECT)
+        private = self.samples(self.call("audio.draft.audition", trial))
+        self.assertEqual(old[:3000], private[:3000])
+        self.assertNotEqual(old[3000:], private[3000:])
+        self.call("audio.draft.discard", dict(draft_id="proposal", expected_draft_revision=1,
+                                               idempotency_key="discard"))
+        self.assertFalse(self.call("audio.draft.audition", trial)["current"])
+        self.call("audio.read", dict(id="alternate"), error="audio.missing")
+        draft.update(draft_id="accepted", idempotency_key="replacement")
+        self.call("audio.draft.save", draft)
+        source["notes"][1]["pitch"] = 79
+        draft.update(expected_draft_revision=1, idempotency_key="adjust")
+        latest = self.call("audio.draft.save", draft)
+        self.restart()
+        self.assertEqual(self.call("audio.draft.read", {"draft_id": "accepted"})["source"], source)
+        accept = dict(draft_id="accepted", source_hash=info["source_hash"],
+                      expected_draft_revision=1, idempotency_key="accept")
+        self.call("audio.draft.accept", accept, error="draft.stale")
+        accept.update(expected_draft_revision=2, source_hash=latest["source_hash"])
+        change = self.call("audio.draft.accept", accept)
+        self.assertEqual(self.call("audio.draft.accept", accept), change)
+        self.assertEqual(change["source"]["generation"], 0)
+        self.assertEqual(change["binding"]["saved"]["cue"], "alternate")
+        self.assertEqual(change["binding"]["active"]["cue"], "theme")
+        self.call("audio.activate", dict(event=first, expected_active_revision=1,
+                  expected_binding_revision=2, idempotency_key="too-early"), error="binding.stale")
+        undo = dict(transaction_id=change["transaction_id"], expected_binding_revision=2, idempotency_key="undo")
+        self.call("audio.undo", undo, writer="b", error="draft.missing")
+        self.assertTrue(self.call("audio.undo", undo)["undone"])
+        self.call("audio.read", dict(id="alternate"), error="audio.missing")
+        redo = self.call("audio.redo", dict(undo, expected_binding_revision=3, idempotency_key="redo"))
+        self.assertEqual((redo["source"]["revision"], redo["binding"]["revision"]), (2, 4))
+        self.call("audio.cook", pin("alternate", 1, 0, "late"), error="audio.stale")
+        self.cook("alternate", 2)
+        revised, _ = self.listen("alternate", 2, "new-theme")
+        self.assertEqual(revised[:3000], old[:3000])
+        self.assertNotEqual(revised[3000:], old[3000:])
+        event = [dict(id=6, name=first)]
+        self.assertEqual(self.listen("theme", 1, "before", events=event, binding=1)[0], old)
+        self.call("audio.activate", dict(event=first, expected_binding_revision=4,
+                  expected_active_revision=1, idempotency_key="switch"))
+        self.assertEqual(self.listen("alternate", 2, "after", events=event, binding=4)[0], revised)
+        self.assertEqual(self.listen("theme", 1, "other", events=[dict(id=7, name=second)], binding=1)[0], old)
+        result = self.call("audio.undo", dict(undo, expected_binding_revision=4, idempotency_key="undo-live"))
+        self.assertEqual(result["binding"]["active"]["cue"], "alternate")
+        self.assertEqual(result["binding"]["saved"]["cue"], "theme")
+        self.assertEqual(self.listen("alternate", 2, "leased", events=event, binding=4)[0], revised)
 
     def test_music_edit_and_per_level_adoption(self):
         cue = "credits"

@@ -1,0 +1,116 @@
+namespace ichor.audio;
+
+priv fn ending() -> DraftSave {
+    let source = score()
+    source.id = "alternate"
+    source.notes[1].pitch = 78
+    DraftSave { draft_id: "ending", event: "victory", expected_binding_revision: 1,
+        expected_draft_revision: 0, source, idempotency_key: "propose" }
+}
+
+test "music fork preserves rights, rejects dependent undo and stale package roots" {
+    let state = State.new()
+    let jobs = ichor.jobs.State.new()
+    let content = ichor.content.State.new()
+    let _ = publish_fixture(mut state, mut jobs, score(), "victory")?
+    assert attach_fixture(mut state, mut content, "victory", 1).code.is_empty()
+    let original = ichor.content.inspect(content, "credits")?
+    let roots: Vec<str> = ["binding.victory"]
+    assert package_roots(state, content)? == roots
+    let input = ending()
+    input.source.rights.attribution = "unapproved"
+    assert request(mut state, mut jobs, author(), "audio.draft.save", input).code == "draft.source"
+    let proposal = request(mut state, mut jobs, author(), "audio.draft.save", ending())
+    let info = std.json.decode<DraftInfo>(proposal.data.encode())?
+    assert package_roots(state, content)? == roots
+    let accept = Accept { draft_id: "ending", expected_draft_revision: 1, source_hash: info.source_hash,
+        idempotency_key: "accept" }
+    let receipt = request(mut state, mut jobs, author(), "audio.draft.accept", accept)
+    let change = std.json.decode<Change>(receipt.data.encode())?
+    assert change.binding.revision == 2 && change.source.generation == 0
+    assert (try package_roots(state, content)).is_err()
+    let publish = CookParams { id: "alternate", expected_revision: 1, expected_generation: 0, idempotency_key: "publish" }
+    assert request(mut state, mut jobs, author(), "audio.cook", publish).code.is_empty()
+    assert attach_fixture(mut state, mut content, "victory", 2).code.is_empty()
+    assert package_roots(state, content)? == roots
+    let other = BindParams { id: "alternate", expected_revision: 1, expected_generation: 1, event: "second",
+        expected_binding_revision: 0, idempotency_key: "second" }
+    assert request(mut state, mut jobs, author(), "audio.bind", other).code.is_empty()
+    let before = state.clone()
+    let undo = Reverse { transaction_id: change.transaction_id, expected_binding_revision: 2, idempotency_key: "undo" }
+    assert request(mut state, mut jobs, author(), "audio.undo", undo).code == "draft.conflict"
+    assert state == before
+    let revision = content.revision
+    ichor.content.revoke(mut content, revision, "composer", original.source.asset_id)?
+    let .Err(block) = try package_roots(state, content) else { assert false; return }
+    assert block.code == "asset.rights"
+}
+
+test "resuming a voice across a checkpoint preserves variation history without storing PCM" {
+    let mixer = Mixer.new()
+    let theme = cook(score(), 1)?
+    let steps = cook(footsteps()?, 2)?
+    let step = Event { id: 1, name: steps.id.clone(), surface: "stone", seed: 22 }
+    let first = play(mut mixer, steps, step)?
+    let _ = play(mut mixer, theme, Event { id: 2, name: theme.id.clone() })?
+    let _ = render(mut mixer, 800)?
+    let json = std.json.encode(checkpoint(mixer)?)
+    assert !json.contains("wav_base64") && !json.contains("pcm")
+    let saved = std.json.decode<Checkpoint>(json)?
+    let products: Vec<Product> = [theme.clone(), steps.clone()]
+    let resumed = restore(saved, products)?
+    step.tick = 1
+    step.id = 3
+    let next = play(mut resumed, steps, step)?
+    assert next == play(mut mixer, steps, step)? && next.selected != first.selected
+    assert render(mut resumed, 1600)? == render(mut mixer, 1600)?
+    assert (try restore(saved, [theme])).is_err()
+    saved.history[0].count += 50
+    assert (try restore(saved, products)).is_err()
+    saved.history[0].count -= 50
+    saved.intents[0].frames += 1
+    assert (try restore(saved, products)).is_err()
+}
+
+test "ordinary saves cannot rewrite source rights or the provenance of an unchanged recording" {
+    let state = State.new()
+    let jobs = ichor.jobs.State.new()
+    let _ = publish_fixture(mut state, mut jobs, door()?, "gate")?
+    let before = state.clone()
+    let proposed = state.sources[0].clone()
+    proposed.revision += 1
+    let save = SaveParams { source: proposed.clone(), expected_revision: 1, expected_generation: 1, idempotency_key: "retag" }
+    save.source.takes[0].rights.license = "another license"
+    assert request(mut state, mut jobs, author(), "audio.save", save).code == "candidate.review"
+    save.source = proposed.clone()
+    save.source.takes[0].origin = "elsewhere.wav"
+    assert request(mut state, mut jobs, author(), "audio.save", save).code == "candidate.review"
+    save.source = move proposed
+    save.source.rights.reviewer = "different reviewer"
+    assert request(mut state, mut jobs, author(), "audio.save", save).code == "candidate.review"
+    assert state == before
+}
+
+test "retained WAV authorizations observe current recording review and content revocation" {
+    let state = State.new()
+    let jobs = ichor.jobs.State.new()
+    let content = ichor.content.State.new()
+    let _ = publish_fixture(mut state, mut jobs, door()?, "gate")?
+    assert attach_fixture(mut state, mut content, "gate", 1).code.is_empty()
+    let listen = AuditionParams { id: "door.open", expected_revision: 1, generation: 1,
+        event: Event { id: 1, name: "door.open" }, idempotency_key: "record", project_id: "p-demo",
+        project_revision: 0, content_generation: "cg-1" }
+    let reply = request(mut state, mut jobs, author(), "audio.audition", listen)
+    let report = std.json.decode<Report>(reply.data.encode())?
+    let .Some(job) = ichor.jobs.input(jobs, author(), report.job.job_id) else { assert false; return }
+    assert validate_artifact(state, content, job.operation, job.input).is_empty()
+    let legacy = state.clone()
+    let current = legacy.sources[0].clone()
+    current.revision += 1
+    current.takes[0].rights.distribute = false
+    legacy.sources.push(move current)
+    assert validate_artifact(legacy, content, job.operation, job.input) == "asset.rights"
+    let revision = content.revision
+    ichor.content.revoke(mut content, revision, "composer", "door.open")?
+    assert validate_artifact(state, content, job.operation, job.input) == "asset.rights"
+}
