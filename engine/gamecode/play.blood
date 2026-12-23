@@ -1,0 +1,72 @@
+namespace ichor.gamecode
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Play {
+    pub frame: Frame,
+    pub frames: Vec<Frame>,
+}
+
+@derive(std.Json)
+priv struct Input {
+    frame: Frame,
+    actions: Vec<i64>,
+}
+
+/// Existing projects can still be reconciled and rebuilt with the new
+/// launcher. A previously installed single-frame binary cannot run batches.
+pub fn supports_revision(digest: str) -> bool {
+    digest == hash(BRIDGE) || digest == "6db8d14720be8edf343b491744494dcaf7a45a752bd91b9792cab886acbe170f"
+}
+
+priv fn valid_batch(frame: Frame, count: u64) -> bool {
+    count > 0 && count <= 1024 && frame.tick <= std.u64.MAX - count
+}
+
+pub fn active_build(state: State) -> Option<Build> needs { std.sys.Fs } {
+    let .Some(root) = state.pinned_root() else { return .None }
+    active(root)
+}
+
+pub fn play(state: State, build: Build, frame: Frame, actions: Vec<i64>)
+    -> Result<Play, str> needs { std.sys.Fs, std.sys.Process } {
+    let .Some(root) = state.pinned_root() else { return .Err("source.untrusted") }
+    if (try directory("$root/.ichor-game")).is_err() { return .Err("code.io") }
+    // Hold the activation pin until the child exits. Refuse a busy writer
+    // instead of blocking a preview behind an in-progress build.
+    try {
+        std.sys.Fs.with_lock("$root/.ichor-game/lock", .SharedNonBlocking, || -> Result<Play, str> {
+            if !authorized(state) { return .Err("source.untrusted") }
+            let journal = read_journal(root)?
+            if journal.project.project_id != build.project_id || journal.project.active != .Some(build.clone()) {
+                return .Err("build.stale")
+            }
+            let .Some(program) = local_program(root, build) else { return .Err("build.stale") }
+            play_package(program, build, frame, actions)
+        })?
+    } catch { std.sys.IoError { .. } => .Err("code.io") }
+}
+
+priv fn decode_play(bytes: Vec<u8>, frame: Frame, actions: Vec<i64>) -> Result<Play, str> {
+    let .Ok(text) = try std.text.from_utf8(bytes) else { return .Err("code.protocol") }
+    let .Ok(result) = try std.json.decode<Play>(text) else { return .Err("code.protocol") }
+    if result.frames.len() != actions.len() || result.frames.is_empty() { return .Err("code.protocol") }
+    for i in 0..actions.len() {
+        let next = result.frames[i]
+        if next.tick != frame.tick + i + 1 || next.action != actions[i] { return .Err("code.protocol") }
+    }
+    if result.frames[actions.len() - 1] != result.frame { return .Err("code.protocol") }
+    .Ok(result)
+}
+
+/// The installer supplies a program from its independently verified package
+/// and the exact build from its pinned manifest. No path comes from RPC.
+pub fn play_package(binary: str, build: Build, frame: Frame, actions: Vec<i64>)
+    -> Result<Play, str> needs { std.sys.Fs, std.sys.Process } {
+    if !valid_batch(frame, actions.len()) { return .Err("validation.failed") }
+    let args = std.json.encode(Input { frame, actions: actions.clone() })
+    match execute(binary, build, ["--play", args], 131072) {
+        .Err(code) => .Err(code),
+        .Ok(bytes) => decode_play(bytes, frame, actions),
+    }
+}

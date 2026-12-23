@@ -18,7 +18,7 @@ CREATE = {**PROJECT, "idempotency_key": "create"}
 SCENE = {**PROJECT, "scene_id": "scene-main", "target": "project"}
 FRAME = {"tick": 9, "x": 3, "y": 5, "action": -2}
 METHODS = {"project.create", "source.inspect", "source.reconcile", "code.status",
-           "code.build", "code.restart", "code.run"}
+           "code.build", "code.restart", "code.run", "code.play"}
 
 
 def sha256(path):
@@ -248,12 +248,28 @@ class GameCode(unittest.TestCase):
         self.rpc("code.restart", start, drop=True)
         self.assertEqual(self.cli("code.restart", start), first)
         self.active(first, 1)
+        batch = {**PROJECT, "build_digest": first["build_digest"], "frame": FRAME, "actions": [1, -3, 0, 1]}
+        self.cli("code.play", batch, writer="a", error="permission.denied")
+        self.cli("code.play", {**batch, "binary": str(self.root)}, error="validation.failed")
+        self.cli("code.play", {**batch, "actions": []}, error="validation.failed")
+        trace = self.cli("code.play", batch)
+        self.assertEqual([f["tick"] for f in trace["frames"]], [10, 11, 12, 13])
+        self.assertEqual(trace["frame"], {"tick": 13, "x": 5, "y": 4, "action": 1})
+        # A link to byte-identical code outside the chosen source is still outside the pin.
+        binary_dir = self.source / ".ichor-game" / "builds" / first["build_digest"]
+        moved = binary_dir.rename(self.root / "moved")
+        binary_dir.symlink_to(moved, target_is_directory=True)
+        self.cli("code.play", batch, error="build.stale")
+        binary_dir.unlink()
+        moved.rename(binary_dir)
         self.server.kill()
         self.server.wait(timeout=10)
         self.start("reopened")
         self.assertEqual(self.cli("code.restart", start), first)
         self.assertEqual(self.inspect(), unadopted)
         self.active(first, 1)
+        resumed = self.rpc("code.play", {**batch, "frame": trace["frames"][1], "actions": [0, 1]})
+        self.assertEqual(resumed, {"frame": trace["frame"], "frames": trace["frames"][2:]})
 
         game.write_text(game.read_text() + "\n")
         self.cli("source.reconcile", {**PROJECT, "expected_revision": 1, "idempotency_key": "race",
@@ -297,6 +313,9 @@ class GameCode(unittest.TestCase):
         self.assertEqual(self.cli("code.build", failing, error="build.failed"), failure)
         self.assertEqual(self.cli("code.restart", start), first)
         self.cli("code.run", {**PROJECT, "build_digest": first["build_digest"], "frame": FRAME}, error="build.stale")
+        self.cli("code.play", batch, error="build.stale")
+        edited = self.cli("code.play", {**batch, "build_digest": second["build_digest"]})
+        self.assertEqual(edited["frame"], {**trace["frame"], "x": 9})
         self.cli("code.reload", PROJECT, error="method.unknown")
         self.active(second, -3)
         self.stop()
