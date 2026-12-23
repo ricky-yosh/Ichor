@@ -46,6 +46,7 @@ class ImplementationTests(unittest.TestCase):
         for replacement in (self.shared.replace("recorded", "verified"),
                             self.shared.rsplit("|", 2)[0] + "|  |",
                             self.shared.replace("ecs/transform.blood", "ecs/world_tests.blood"),
+                            self.shared.replace("engine/ecs/transform.blood", "tools/agent-bench/bench.py"),
                             self.shared.replace("../engine/ecs/transform", "../../engine/ecs/transform"),
                             self.shared.replace("engine/ecs/world_tests.blood", "engine/ecs/world.blood")):
             with self.subTest(replacement=replacement), self.assertRaises(ValueError):

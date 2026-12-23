@@ -10,7 +10,7 @@ HEADER = "| Contract IDs | Mapping | Code | Test declaration | Remaining work |"
 
 
 def reference(cell):
-    link = re.fullmatch(r"\[([^\]]+)\]\(\.\./([a-z0-9_/]+\.(?:blood|py))\)", cell)
+    link = re.fullmatch(r"\[([^\]]+)\]\(\.\./([a-z0-9_/-]+\.(?:blood|py))\)", cell)
     if not link or Path(link[2]).is_absolute():
         raise ValueError(f"invalid repository reference {cell}")
     return link[1], link[2]
@@ -36,7 +36,8 @@ def mappings(document, capabilities):
             raise ValueError(f"invalid mapping or missing gap for {ids}")
         label, path = reference(code)
         name, case = reference(test)
-        if label != path or not path.endswith(".blood") or path.endswith(("_tests.blood", "package.blood")):
+        dev_tool = group == "CAP-AGENT-UX" and path.startswith("tools/agent-bench/") and path.endswith(".py")
+        if label != path or not (path.endswith(".blood") or dev_tool) or path.endswith(("_tests.blood", "package.blood")):
             raise ValueError(f"invalid implementation path {path}")
         if not (case.endswith("_tests.blood") or case.endswith(".py") and name.startswith("test_")):
             raise ValueError(f"invalid test path {case}")

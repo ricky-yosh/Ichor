@@ -6,7 +6,7 @@ Contract definition digest: `sha256:173ec410b6ed22afeb324e41d741744d696a1fa30b7e
 
 **241 proposed checks and 68 uncontracted candidates.**
 
-The [ledger](implementation.md#reading-the-references) links 232 IDs to tests that exercise at least part of the assertion (recorded). For 9 IDs it points to related work (pending). Neither label establishes a [verified result](evidence.md#what-a-status-means) or gate approval. Groups and candidates add no acceptance IDs.
+The [ledger](implementation.md#reading-the-references) links 237 IDs to tests that exercise at least part of the assertion (recorded). For 4 IDs it points to related work (pending). Neither label establishes a [verified result](evidence.md#what-a-status-means) or gate approval. Groups and candidates add no acceptance IDs.
 
 ## CAP-ECS — World/ECS, persistent and live identity
 
@@ -343,11 +343,11 @@ The [ledger](implementation.md#reading-the-references) links 232 IDs to tests th
 
 | Leaf | Owner / design source | Milestone | Mapping or gap |
 | --- | --- | --- | --- |
-| CAP-AG-UX-001 | [AG-UX-001](../docs/architecture/tooling/agent-ux.md) | M7 | [pending](implementation.md#cap-agent-ux) |
-| CAP-AG-UX-002 | [AG-UX-002](../docs/architecture/tooling/agent-ux.md) | M7 | [pending](implementation.md#cap-agent-ux) |
+| CAP-AG-UX-001 | [AG-UX-001](../docs/architecture/tooling/agent-ux.md) | M7 | [recorded](implementation.md#cap-agent-ux) |
+| CAP-AG-UX-002 | [AG-UX-002](../docs/architecture/tooling/agent-ux.md) | M7 | [recorded](implementation.md#cap-agent-ux) |
 | CAP-AG-UX-003 | [AG-UX-003](../docs/architecture/tooling/agent-ux.md) | M7 | [recorded](implementation.md#cap-agent-ux) |
-| CAP-AG-UX-004 | [AG-UX-004](../docs/architecture/tooling/agent-ux.md) | M7 | [pending](implementation.md#cap-agent-ux) |
-| CAP-AG-UX-005 | [AG-UX-005](../docs/architecture/tooling/agent-ux.md) | M7 | [pending](implementation.md#cap-agent-ux) |
+| CAP-AG-UX-004 | [AG-UX-004](../docs/architecture/tooling/agent-ux.md) | M7 | [recorded](implementation.md#cap-agent-ux) |
+| CAP-AG-UX-005 | [AG-UX-005](../docs/architecture/tooling/agent-ux.md) | M7 | [recorded](implementation.md#cap-agent-ux) |
 
 ## CAP-GUI-CMD — GUI command bar and action routing
 
@@ -386,7 +386,7 @@ The [ledger](implementation.md#reading-the-references) links 232 IDs to tests th
 | CAP-GUI-LAYOUT-010 | [GUI-LAYOUT-010](../docs/architecture/tooling/canvas-layout.md) | M6 | [recorded](implementation.md#cap-gui-layout) |
 | CAP-GUI-LAYOUT-011 | [GUI-LAYOUT-011](../docs/architecture/tooling/canvas-layout.md) | M6 | [recorded](implementation.md#cap-gui-layout) |
 | CAP-GUI-LAYOUT-012 | [GUI-LAYOUT-012](../docs/architecture/tooling/canvas-layout.md) | M6 | [recorded](implementation.md#cap-gui-layout) |
-| CAP-GUI-LAYOUT-013 | [GUI-LAYOUT-013](../docs/architecture/tooling/canvas-layout.md) | M6 | [pending](implementation.md#cap-gui-layout) |
+| CAP-GUI-LAYOUT-013 | [GUI-LAYOUT-013](../docs/architecture/tooling/canvas-layout.md) | M6 | [recorded](implementation.md#cap-gui-layout) |
 | CAP-GUI-LAYOUT-014 | [GUI-LAYOUT-014](../docs/architecture/tooling/canvas-layout.md) | M6 | [recorded](implementation.md#cap-gui-layout) |
 
 ## CAP-GUI-EVENT — Typed event projection, recovery and motion budgets

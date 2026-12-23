@@ -2,7 +2,9 @@
 
 The [matrix](matrix.md) links 241 acceptance IDs to the groups below.
 The [independent review](work.md#beta-audit) covers all groups at
-`25b255e3b1d8a13a76b5c303d6b7bec1860a2469` and lists changes since then.
+`25b255e3b1d8a13a76b5c303d6b7bec1860a2469`. The
+[handoff](work.md#coverage-at-the-beta-handoff) accounts for changes
+through `1faa1acdec6756905702a839dbc9d9652bc6b7ff`.
 Links open files in the checkout. The [work log](work.md) records actual
 runs. See the [evidence rules](evidence.md) for verification requirements.
 
@@ -343,9 +345,11 @@ need their respective drivers. A declaration alone cannot qualify a target.
 
 | Contract IDs | Mapping | Code | Test declaration | Remaining work |
 | --- | --- | --- | --- | --- |
-| AG-UX-001, AG-UX-002, AG-UX-005 | pending | [engine/cli/main.blood](../engine/cli/main.blood) | [stdin accepts a replay larger than an argv entry and rejects malformed or oversized input](../engine/cli/main_tests.blood) | **Research.** The [agent workflow tool](../tools/agent-bench/README.md) records calls, timing and input and output units. Token accounting and independent baseline limits remain open. |
+| AG-UX-001 | recorded | [tools/agent-bench/bench.py](../tools/agent-bench/bench.py) | [test_visible_tokens](../tests/agent-bench/accounting.py) | [Run a fixture](../tools/agent-bench/README.md) to count discovery, actions, recovery, structured replies and inline artifacts separately. The deterministic tokenizer measures lexical tokens. Model billing is outside this measure. |
+| AG-UX-002 | recorded | [tools/agent-bench/evidence.py](../tools/agent-bench/evidence.py) | [test_evidence_is_exclusive_and_revalidated](../tests/agent-bench/accounting.py) | Private evidence is opt-in for disposable fixtures. Missing evidence leaves comparison incomplete. **Research** covers the useful-field policy and long-term evidence retention. |
 | AG-UX-003 | recorded | [engine/cli/response_recovery.blood](../engine/cli/response_recovery.blood) | [AG-UX-003 recovery follows the operation and avoids guessing for unknown codes](../engine/cli/response_tests.blood) | Hints distinguish stale previews, catalog or license issues, uncertain writes, replay and installation failures. The CLI preserves the original code and exit class. **Research** covers diagnostic quality across workflows. |
-| AG-UX-004 | pending | [engine/playback/commands.blood](../engine/playback/commands.blood) | [game.run, game.resume and game.replay round-trip the backend JSON envelopes](../engine/playback/commands_tests.blood) | The [agent workflow tool](../tools/agent-bench/bench.py) runs both game fixtures and retains replay artifacts. **Research** covers comparable workflow results with pinned builds and evidence. |
+| AG-UX-004 | recorded | [tools/agent-bench/bench.py](../tools/agent-bench/bench.py) | [test_missing_artifact_and_explicit_diagnosis](../tests/agent-bench/accounting.py) | The [playback service](../engine/playback/commands.blood) runs both game fixtures. The tool checks manifest, replay and retained artifact hashes. A timed report cannot substitute for gameplay results. |
+| AG-UX-005 | recorded | [tools/agent-bench/agent_report.py](../tools/agent-bench/agent_report.py) | [test_independent_comparison](../tests/agent-bench/accounting.py) | Compare compatible reports offline by token counts, latency, recovery, diagnosis, success and provenance. **Research** covers threshold approval and repeated measurements. |
 
 ## CAP-GUI-CMD
 
@@ -382,7 +386,7 @@ need their respective drivers. A declaration alone cannot qualify a target.
 | GUI-LAYOUT-010 | recorded | [editor/client.blood](../editor/client.blood) | [GUI-CMD-003 revoking a registered tool retains pinned geometry and clears stale action forms](../editor/client_tests.blood) | Check presets against missing field permissions and blocked actions without a capability or revision change. |
 | GUI-LAYOUT-011 | recorded | [editor/diagnostics.blood](../editor/diagnostics.blood) | [GUI-LAYOUT-011 exposes structural health without grant paths, command names or panel data](../editor/main_tests.blood) | The structural report excludes grants, commands and panel payloads. Keep the separate support report under its own review and copy flow. |
 | GUI-LAYOUT-012 | recorded | [editor/client.blood](../editor/client.blood) | [GUI-LAYOUT-012 access loss purges protected history, drafts, selections, and personal workspace](../editor/client_tests.blood) | Reconnect as a different principal and check queued deliveries and private subscriptions before the first frame. |
-| GUI-LAYOUT-013 | pending | [editor/actions.blood](../editor/actions.blood) | [Read disconnects do not create writes, and an unknown receipt remains inspectable](../editor/client_tests.blood) | The primary window blocks a pending submission and asks before discarding a draft or unresolved result. **Manual QA** covers actual window closure and explicit service shutdown. |
+| GUI-LAYOUT-013 | recorded | [editor/exit.blood](../editor/exit.blood) | [GUI-LAYOUT-013 End session and generic server.stop require the same live owner review](../editor/exit_tests.blood) | The [editor project scenario](../editor/authored_tests.blood) confirms owner shutdown over IPC. Reopening from the CLI verifies the saved game recording. **Manual QA** covers operating-system window closure and physical display changes. |
 | GUI-LAYOUT-014 | recorded | [editor/layout.blood](../editor/layout.blood) | [GUI-LAYOUT-014 two windows zoom independently and never write to saved layout or service](../editor/zoom_tests.blood) | Exercise both invocation paths on real windows during an offscreen edit. Compare focus and saved geometry. |
 
 ## CAP-GUI-EVENT
@@ -408,7 +412,7 @@ need their respective drivers. A declaration alone cannot qualify a target.
 | --- | --- | --- | --- | --- |
 | E2E-CODE-001 | recorded | [editor/launcher.blood](../editor/launcher.blood) | [New projects select a known template and freeze it during review](../editor/launcher_tests.blood) | The editor offers Starter, Empty 2D, Empty 3D, 2D dungeon and 3D arena. [Empty projects](../engine/gamecode/templates_blank_tests.blood) include editable movement and interaction. The [launcher case](../tests/launcher/workflow.py) reopens a trusted project. |
 | E2E-CODE-002 | recorded | [editor/builds.blood](../editor/builds.blood) | [Editor service worker and optional native offscreen exercise](../editor/host_tests.blood) | The optional project scenario builds, activates and plays an isolated release. A [failed physics selection](../engine/gamecode/queries_tests.blood) returns a scoped diagnostic. Check that a failed rebuild leaves the previous build available. |
-| E2E-CODE-003 | pending | [engine/gamecode/project.blood](../engine/gamecode/project.blood) | [pinned Blood build, restart, diagnostics and last good executable](../engine/gamecode/project_tests.blood) | **Conditional.** Restart is available. State-preserving hot reload needs an eligible profile and safe recovery of the last active build. |
+| E2E-CODE-003 | pending | [engine/gamecode/project.blood](../engine/gamecode/project.blood) | [test_build_reconcile_and_restart](../tests/gamecode/check.py) | The current build profile restarts from an activated catalog. The case recovers a lost activation reply, rejects a stale candidate and checks a compile error. **Conditional.** State-preserving hot reload requires B-02, B-04 and B-06. No profile for that path is qualified. |
 | E2E-CODE-004 | recorded | [dev/source_debug/debugger.blood](../dev/source_debug/debugger.blood) | [test_source_debug](../tests/source_debug/check.py) | The Debug CLI binds and steps a protected child. [Host limits](../tests/source_debug/README.md) include denied launches and absent local-variable records. An unavailable local is distinct from a readable value. |
 | E2E-CODE-005 | recorded | [engine/gamecode/bridge.blood](../engine/gamecode/bridge.blood) | [Scene 2 activates ordered systems and runs the exact authored child in project and package](../engine/gamecode/bridge_tests.blood) | The same compiled game runs in project and package. [Native calls](../engine/gamecode/bridge.blood) share a deadline across a batch. Check release exclusions against the development symbol store. |
 

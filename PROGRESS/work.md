@@ -322,6 +322,27 @@ and still need hands-on QA or release evidence.
   retained the job, stale artifact and project transaction. Reopening
   withheld actions until catch-up. Closing the panel cleared its watch
   (GUI-UX-008).
+- `2e2663b` integrates the independently reviewed owner shutdown and
+  last-window handling (GUI-LAYOUT-013). The two focused native tests in
+  `editor/exit_tests.blood` passed on the worker. On dev the shooter
+  `--project` scenario clicked **End session for everyone** on its
+  temporary service, received confirmation and cleared the editor’s
+  authorized view. A new trusted service reopened the database. Its CLI
+  still matched the editor’s saved tick and ordered events.
+- `1faa1ac` integrates the [workflow report](../tools/agent-bench/README.md)
+  (AG-UX-001–005). `python3 -B tests/agent-bench/accounting.py` passed four
+  cases. Use `python3 -B tools/agent-bench/bench.py --task live-stale-v1 --evidence build/debug-sample`
+  with a new private directory. The previous setup requested the door
+  before opening it and compared a receipt with a snapshot. Revision two
+  explicitly opens the fixture, compares snapshots across the rejected
+  step and checks that a single corrected step reaches tick 91.
+  One trial passed. A self-comparison through `--compare` reported
+  incomplete evidence for the one sample, as required.
+  One invocation each with `game-2d-room-v1` and `game-3d-arena-v1`
+  and distinct fresh evidence directories saved both replay records and
+  the 3D frame and passed the fixture checks. These runs checked behavior.
+  No latency, token-efficiency or other benchmark target is qualified.
+  Disposable transcripts were removed with the temporary directory.
 
 ## Beta audit
 
@@ -343,6 +364,34 @@ owner’s reduced beta verification plan keeps manual testing and formal
 target qualification separate. The current dev checkout includes
 the integrated workers listed below. Check for unmerged tips before
 resuming from this ledger.
+
+### Coverage at the beta handoff
+
+Luna reviewed the later matrix edits, the reporting-tool references,
+generated asset custody and upgrade paths through `1faa1ac`. Signal
+Ridge exercises upgrade, resume and rollback with an externally generated
+texture. The 2D save fixture separately exercises explicit unlock migration
+and missing-target refusal. The 3D run did not exercise unlock migration.
+
+At `1faa1acdec6756905702a839dbc9d9652bc6b7ff`, all worker tips are
+ancestors of dev. The matrix has 237 direct references and four pending
+references. The latter have the following dependencies.
+
+| ID | Current path | Pending work |
+| --- | --- | --- |
+| PERF-04 | The platform collector can record resident samples. | Preregister the cache allowance and steady-state bound, then measure repeated load and unload in manual performance QA. |
+| QUAL-07 | Software cases cover renderer and audio loss, resume and stale resources. | Exercise interruption, resource recreation and recovery on physical target devices. |
+| E2E-CODE-003 | Activate a compatible build by restarting it. | State-preserving hot reload needs a profile qualified under B-02, B-04 and B-06. No such profile is selected. |
+| E2E-UI-002 | Local private IPC checks grants and freshness. | A separately authorized remote profile and its transport are required for remote reconnect and revocation. |
+
+For the other 237 IDs, see each entry’s remaining work in the
+[implementation ledger](implementation.md). Direct coverage ranges from
+a single assertion to an integrated journey. It does not mean 237
+acceptance checks passed. Run `python3 PROGRESS/tools/implementation.py`,
+`python3 PROGRESS/tools/render.py --check` and
+`python3 PROGRESS/tools/queue.py --check` to check mapping, ownership
+and generated files. The five cases in
+`python3 PROGRESS/tools/test_implementation.py` exercise the validator.
 
 ## Scene edit pilot
 
