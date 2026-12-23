@@ -1,0 +1,277 @@
+namespace ichoreditor
+
+// The local browser is opt-in. The wire request carries a logical project
+// path, source bytes and provenance. No host path enters the saved layout.
+struct Browser {
+    path: str = ".",
+    entries: Vec<std.sys.DirEntry> = [],
+    offset: u64 = 0,
+    list: bool = false,
+    submit: bool = false,
+}
+
+@derive(std.Json)
+struct AssetRef { asset_id: str, kind: str, content_generation: str }
+
+struct AssetForm {
+    browser: Browser = Browser {},
+    id: str = "",
+    path: str = "",
+    kind: str = "texture",
+    license: str = "",
+    notice: str = "",
+    distribute: bool = false,
+    flip: bool = false,
+    generator: str = "",
+    version: str = "",
+    inputs: str = "",
+    settings: str = "",
+    revision: Option<u64> = .None,
+    attempt: Option<u64> = .None,
+    published: Vec<AssetRef> = [],
+}
+
+enum AssetAction {
+    Read, Browse, Folder(str), File(str), Page(u64), Import, Prepare, Publish, Cancel,
+    Field { key: str, value: str }, Flip, Distribute, Assign(AssetRef),
+}
+
+fn AssetForm.observed(mut a: AssetForm, method: str, data: std.json.Value) {
+    if method == "content.prepare" {
+        a.attempt = (data.get("attempt") ?? .Null).as_u64()
+        return
+    }
+    if method == "content.publish" || method == "content.cancel" { a.attempt = .None }
+    if (data.get("revision") ?? .Null).as_u64() is .Some(n) { a.revision = .Some(n) }
+    if data.get_view("products") is .Some(items) {
+        a.published = std.json.decode<Vec<AssetRef>>(items.encode()) ?? []
+    }
+}
+
+fn Session.read(mut c: Session, owner: u64, method: str, params: std.json.Value) {
+    let .Some(cat) = c.catalog else { return }
+    let .Some(tool) = cat.lookup(method) else { c.status = "method.unavailable"; return }
+    if !tool.read || c.phase != .Live { return }
+    let request = Review {
+        owner, method: method.clone(), params: params.clone(), catalog: cat.version.clone(),
+        session: cat.session.clone(), description: tool.effect.clone(),
+    }
+    c.queue(method, params, .Submit(move request))
+}
+
+priv fn Editor.assign(mut e: Editor, asset: AssetRef) {
+    let .Some(p) = e.client.projection else { return }
+    let .Some(id) = e.layout.canonical("Inspector") else { e.client.status = "Select an object in Inspector first."; return }
+    let .Some(item) = e.selection(id, p.snapshot) else { e.client.status = "Select an object in Inspector first."; return }
+    if e.client.drafts.contains(id) { e.client.status = "Finish the inspector draft first."; return }
+    if p.snapshot.content_generation != asset.content_generation {
+        e.client.status = "content.stale • Refresh the scene and published assets."
+        return
+    }
+    let .Some(next) = draft_for(p.snapshot, item.object_id, "Asset") else { return }
+    next.value = asset.asset_id.clone()
+    next.asset_kind = asset.kind.clone()
+    e.client.drafts.insert(id, move next)
+    e.change(.Show(id))
+    e.client.status = "Review the proposed asset reference in Inspector."
+}
+
+fn Editor.asset_action(mut e: Editor, panel: u64, move action: AssetAction) {
+    if e.layout.canonical("Assets") != .Some(panel) || !e.client.allowed("content.pin") { return }
+    e.client.review = .None
+    let body = std.json.object()
+    body.push("project_id", string(e.client.target.project))
+    match action {
+        .Read => e.client.read(panel, "content.pin", body.finish()),
+        .Browse => e.assets.browser.list = true,
+        .Folder(path) => e.assets.browser = Browser { path: path.clone(), list: true },
+        .Page(offset) => e.assets.browser.offset = offset,
+        .File(path) => {
+            e.assets.browser = Browser { path: path.clone() }
+            let name = std.path.file_name(path) ?? ""
+            e.assets.path = name.clone()
+            if e.assets.id.is_empty() { e.assets.id = name.clone() }
+            e.assets.distribute = false
+        },
+        .Flip => e.assets.flip = !e.assets.flip,
+        .Distribute => e.assets.distribute = !e.assets.distribute,
+        .Field { key, value } => {
+            match key {
+                "local" => { e.assets.browser = Browser { path: value.clone() }; e.assets.distribute = false },
+                "path" => e.assets.path = value.clone(),
+                "id" => e.assets.id = value.clone(),
+                "kind" => e.assets.kind = value.clone(),
+                "license" => e.assets.license = value.clone(),
+                "notice" => e.assets.notice = value.clone(),
+                "generator" => e.assets.generator = value.clone(),
+                "version" => e.assets.version = value.clone(),
+                "inputs" => e.assets.inputs = value.clone(),
+                "settings" => e.assets.settings = value.clone(),
+                _ => (),
+            }
+        },
+        .Import => e.assets.browser.submit = true,
+        .Prepare => {
+            let .Some(rev) = e.assets.revision else { return }
+            body.push("expected_revision", std.json.Value.from_u64(rev))
+            body.push("idempotency_key", string(e.client.key()))
+            e.client.prepare(panel, "content.prepare", body.finish(), "Cook content revision $rev")
+        },
+        .Publish | .Cancel => {
+            let .Some(attempt) = e.assets.attempt else { return }
+            if action is .Publish && !e.client.drafts.is_empty() { e.client.status = "Finish open drafts before publishing."; return }
+            body.push("attempt", std.json.Value.from_u64(attempt))
+            body.push("idempotency_key", string(e.client.key()))
+            let method = if action is .Publish { "content.publish" } else { "content.cancel" }
+            e.client.prepare(panel, method, body.finish(), "Prepared generation · attempt $attempt")
+        },
+        .Assign(asset) => e.assign(asset),
+    }
+}
+
+priv fn AssetForm.source(a: AssetForm, bytes: Vec<u8>) -> std.json.Value {
+    let origin = std.json.object()
+    origin.push("license", string(a.license))
+    origin.push("notice", string(a.notice))
+    origin.push("distribute", .Bool(a.distribute))
+    if !a.generator.is_empty() {
+        origin.push("generator", string(a.generator))
+        origin.push("version", string(a.version))
+        origin.push("settings", string(a.settings))
+        let ids: Vec<str> = []
+        for token in a.inputs.split(",") {
+            if !token.trim().is_empty() { ids.push(token.trim().clone()) }
+        }
+        origin.push("inputs", ichor.rpc.success(ids).data)
+        origin.push("output_digest", string(std.enc.hex_32(std.crypto.sha256(bytes))))
+    }
+    let source = std.json.object()
+    source.push("asset_id", string(a.id))
+    source.push("path", string(a.path))
+    source.push("kind", string(a.kind))
+    source.push("origin", origin.finish())
+    source.push("bytes", ichor.rpc.success(bytes).data)
+    if a.kind == "texture" { source.push("flip_y", .Bool(a.flip)) }
+    source.finish()
+}
+
+fn Editor.local_files(mut e: Editor) needs { std.sys.Fs } {
+    if !e.showing("Assets") || !e.client.allowed("content.pin") {
+        e.assets.browser.list = false
+        e.assets.browser.submit = false
+        return
+    }
+    let .Some(panel) = e.layout.canonical("Assets") else { return }
+    if e.assets.browser.list {
+        e.assets.browser.list = false
+        e.assets.browser.offset = 0
+        e.assets.browser.entries.clear()
+        let .Ok(files) = try std.sys.Fs.list(e.assets.browser.path) else {
+            e.client.status = "Enter a readable folder or paste the full source path."
+            return
+        }
+        for item in files {
+            if item.hidden || item.name.starts_with(".") || (item.kind != .Dir && item.kind != .File) { continue }
+            e.assets.browser.entries.push(item.clone())
+        }
+    }
+    if !e.assets.browser.submit { return }
+    e.assets.browser.submit = false
+    if !e.client.allowed("asset.import") { return }
+    let .Some(revision) = e.assets.revision else { e.client.status = "Read the content revision first."; return }
+    let a = e.assets
+    if !a.distribute || a.license.trim().is_empty() || a.notice.trim().is_empty() {
+        e.client.status = "Supply the license and notice and confirm distribution rights."
+        return
+    }
+    for part in a.path.split("/") {
+        if part == ".." || part == "." || part.is_empty() { e.client.status = "Enter a relative project path."; return }
+    }
+    if a.id.trim().is_empty() || a.path.trim().is_empty() || a.path.starts_with("/") || a.path.contains("\\") {
+        e.client.status = "Enter an asset ID and a relative project path."
+        return
+    }
+    let .Ok(file) = try std.sys.Fs.read_regular_bounded_nofollow(a.browser.path, 1048576) else {
+        e.client.status = "Choose a readable regular source file within the 1 MiB request limit."
+        return
+    }
+    let bytes = std.bytes.Bytes.into_vec(move file)
+    let body = std.json.object()
+    body.push("project_id", string(e.client.target.project))
+    body.push("expected_revision", std.json.Value.from_u64(revision))
+    body.push("idempotency_key", string(e.client.key()))
+    body.push("source", a.source(bytes))
+    let params = body.finish()
+    let wire = Work { endpoint: "", id: std.u64.MAX, method: "asset.import", params: params.clone() }
+    if wire.line().len() > 1048576 { e.client.status = "Encoded source exceeds the 1 MiB request limit."; return }
+    e.client.prepare(panel, "asset.import", params, "${a.kind} · ${a.id} · ${a.path} · ${bytes.len()} bytes")
+}
+
+priv fn asset_field(mut v: ui.View<Action>, id: u64, key: str, label: str, value: str) {
+    v.label(label)
+    v.field(key, label, value, ui.FieldSpec {}) { move text =>
+        .Asset { panel: id, action: .Field { key: key.clone(), value: move text } }
+    }
+}
+
+fn asset_panel(mut v: ui.View<Action>, e: Editor, id: u64) {
+    if !e.client.allowed("content.pin") { v.label("Content unavailable."); return }
+    let a = e.assets
+    v.button("read", "Read content and published assets", .Asset { panel: id, action: .Read })
+    if a.revision is .Some(n) { v.label("Content revision $n") }
+    if a.attempt is .Some(ticket) {
+        v.label("Prepared generation · attempt $ticket")
+        v.button("publish", "Review publication", .Asset { panel: id, action: .Publish })
+        v.button("cancel", "Review cancellation", .Asset { panel: id, action: .Cancel })
+    } else if a.revision.is_some() && e.client.allowed("content.prepare") {
+        v.button("prepare", "Review build", .Asset { panel: id, action: .Prepare })
+    }
+    for asset in a.published {
+        v.button("asset-${asset.asset_id}", "Assign ${asset.kind} · ${asset.asset_id}",
+            .Asset { panel: id, action: .Assign(asset.clone()) })
+    }
+    if !e.client.allowed("asset.import") { return }
+    title(mut v, "Import a source")
+    asset_field(mut v, id, "local", "Local folder or file", a.browser.path)
+    v.row("browse", ui.Box { gap: 6.0 }) { mut v =>
+        v.button("open", "Browse folder", .Asset { panel: id, action: .Browse })
+        if (try std.path.parent(a.browser.path)) is .Ok(parent) {
+            v.button("up", "Parent", .Asset { panel: id, action: .Folder(parent) })
+        }
+    }
+    let first = a.browser.offset
+    let end = std.num.min<u64>(first + 8, a.browser.entries.len())
+    if first > 0 { v.button("prev", "Previous files", .Asset { panel: id, action: .Page(first.saturating_sub(8)) }) }
+    for i in first..end {
+        let item = a.browser.entries[i]
+        let path = std.path.join(a.browser.path, item.name)
+        let action: AssetAction = if item.kind == .Dir { .Folder(path) } else { .File(path) }
+        let label = if item.kind == .Dir { "${item.name}/" } else { item.name.clone() }
+        v.button("file-$i", label, .Asset { panel: id, action })
+    }
+    if end < a.browser.entries.len() { v.button("next", "More files", .Asset { panel: id, action: .Page(end) }) }
+    v.label("Source type · ${a.kind}")
+    v.row("kinds", ui.Box { gap: 6.0 }) { mut v =>
+        for kind in ["texture", "scene", "material", "cue"] {
+            v.button(kind, kind, .Asset { panel: id, action: .Field { key: "kind", value: kind.clone() } })
+        }
+    }
+    if a.kind == "texture" {
+        v.button("flip", if a.flip { "Flip Y · on" } else { "Flip Y · off" }, .Asset { panel: id, action: .Flip })
+        v.describe_switch(a.flip)
+    }
+    asset_field(mut v, id, "id", "Asset ID", a.id)
+    asset_field(mut v, id, "path", "Relative project path", a.path)
+    asset_field(mut v, id, "license", "License", a.license)
+    asset_field(mut v, id, "notice", "Attribution notice", a.notice)
+    asset_field(mut v, id, "generator", "Generator, if used", a.generator)
+    if !a.generator.is_empty() {
+        asset_field(mut v, id, "version", "Generator version", a.version)
+        asset_field(mut v, id, "settings", "Generator settings", a.settings)
+        asset_field(mut v, id, "inputs", "Input IDs, comma separated", a.inputs)
+    }
+    v.button("rights", if a.distribute { "Distribution authorized" } else { "Confirm distribution rights" },
+        .Asset { panel: id, action: .Distribute })
+    v.describe_switch(a.distribute)
+    v.button("import", "Review source import", .Asset { panel: id, action: .Import })
+}

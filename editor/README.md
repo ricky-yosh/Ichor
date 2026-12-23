@@ -30,6 +30,14 @@ the editor leaves the service running. The welcome prompt copies text only.
   In a trial, each input advances both sides. **Discard trial** returns
   to the draft. **Review acceptance** prepares a separate project edit.
   Use **Next** and **Previous** to inspect long requests before submitting.
+- Open **Assets**, read the content revision and browse a local folder or
+  enter a source file path. Choose a PPM texture, scene, material or cue
+  JSON source. Enter a logical project path, license and attribution, then
+  confirm distribution rights. Generated sources also need provenance.
+  The review sends only the logical path, bytes and source metadata. The
+  encoded request must fit the 1 MiB transport limit. Review the import,
+  build and publication separately. Select an object in **Inspector**
+  and choose a published asset to draft its reference.
 - **Play** starts a private roguelike or shooter using a seed. Each input
   advances the current checkpoint by six ticks. Focus **Keyboard controls**
   to use the arrows, A for attack and E for interaction. **Run clock**
