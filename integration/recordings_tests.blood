@@ -1,0 +1,122 @@
+namespace ichorchecks
+
+test "recordings test_private_recording" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = h.game("roguelike")?
+        defer std.sys.IoChild.abort(move server)
+        let play = launch(h, "roguelike")?
+        let _ = play.play(h, [1, 1, 1])?
+        let current = play.state
+        let project = project_params()
+        assert h.call("run.recordings", project)? == json("[]")
+        let active = h.call("run.recording", at_snapshot(current))?
+        let save = action(current, "save", json(r#"{"name":"Key pickup"}"#))
+        let summary = h.call("run.record", save)?
+        assert text(summary, "sha256") == text(active, "sha256") && number(summary, "ticks") == 3
+        assert equivalent(h.call("run.record", save)?, summary)
+        let _ = h.call("run.record", put(save, "name", str_value("Other")), "owner", "idempotency.reused")?
+        let _ = h.call("run.play", action(current, "save", json(r#"{"actions":[0]}"#)), "owner", "idempotency.reused")?
+        let _ = h.call("run.close", action(current, "close"))?
+        h.stop(mut server)?
+
+        let reopened = h.game("reopened")?
+        defer std.sys.IoChild.abort(move reopened)
+        assert equivalent(h.call("run.recordings", project)?, array([summary.clone()]))
+        assert equivalent(h.call("run.record", save)?, summary)
+        let id = pick(summary, ["recording_id"])
+        let read = merge(project, id)
+        let _ = h.call("run.read_recording", read, "a", "capability.denied")?
+        let _ = h.call("run.read_recording", put(read, "project_id", str_value("other")), "owner", "scope.invalid")?
+        assert equivalent(h.call("run.read_recording", read)?, active)
+        let _ = h.call("run.replay_recording", put(read, "event_tick", json("4")), "owner", "validation.failed")?
+        let verified = h.call("run.replay_recording", put(read, "event_tick", json("3")))?
+        assert equivalent(field(verified, "moment.events"), field(current, "authored.game.events"))
+        assert text(verified, "sha256") == text(active, "sha256") && number(verified, "verified_ticks") == 3
+        let ticks = items(field(active, "ticks"))
+        assert !ticks.is_empty() && text(verified, "final_digest") == text(ticks[ticks.len() - 1], "digest")
+        let discard = keyed(read, "discard")
+        let _ = h.call("run.discard_recording", discard, "a", "capability.denied")?
+        let result = h.call("run.discard_recording", discard)?
+        assert equivalent(result, put(id, "discarded", value(true)))
+        h.stop(mut reopened)?
+
+        let discarded = h.game("discarded")?
+        defer std.sys.IoChild.abort(move discarded)
+        assert h.call("run.recordings", project)? == json("[]")
+        assert equivalent(h.call("run.discard_recording", discard)?, result)
+        assert h.call("run.recordings", project)? == json("[]")
+        let _ = h.call("run.read_recording", read, "owner", "recording.missing")?
+        let _ = h.call("run.record", save, "owner", "recording.missing")?
+        h.stop(mut discarded)?
+    }
+}
+
+priv fn selection(trace: std.json.Value, events: std.json.Value, name: str)
+    -> std.json.Value needs { std.test.Asserts } {
+    let run = "authored-v2:${text(trace, "sha256")}"
+    let ordinal: u64 = 0
+    for event in items(events) {
+        ordinal += 1
+        if text(event, "name") != name { continue }
+        let source = (event.get("source") ?? .Null).as_str() ?? ""
+        if source.is_empty() { source = "@world" }
+        let at = json(r#"{"tick":3,"phase":"tick","domain":"authored"}"#)
+        let occurrence = merge(at, obj([("run_id", str_value(run)), ("emitter", str_value(source)), ("ordinal", value(ordinal))]))
+        let ref = merge(json(r#"{"attachment":"event","reach":"take"}"#), obj([("object_id", str_value(source)),
+            ("placement_id", str_value(run)), ("occurrence", occurrence)]))
+        let scope = pick(trace, ["project_id", "scene_id", "content_generation"])
+        return put(revision(scope, number(trace, "project_revision")), "reference", ref)
+    }
+    std.test.fail_msg("Missing event on tick 3")
+    .Null
+}
+
+test "authored test_private_replay_correction" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = h.game("roguelike")?
+        defer std.sys.IoChild.abort(move server)
+        let play = launch(h, "roguelike")?
+        let _ = play.play(h, [1, 1, 1])?
+        let current = play.state
+        let project = project_params()
+        let trace = h.call("run.recording", at_snapshot(current))?
+        let events = field(current, "authored.game.events")
+        let movement = selection(trace, events, "move")
+        let pickup = selection(trace, events, "pickup")
+        let _ = h.call("point.resolve", movement, "owner", "reference.missing")?
+        let verify = put(action(current, "verify", pick(trace, ["sha256"])), "event_tick", json("3"))
+        let verified = h.call("run.replay", verify)?
+        assert equivalent(field(verified, "moment.events"), events)
+        assert equivalent(h.checked("point.resolve", movement)?, movement)
+        let _ = h.call("point.resolve", movement, "a", "reference.missing")?
+        let grant = merge(movement, json(r#"{"instruction":"Check the pickup cue","writer":"agent","idempotency_key":"grant"}"#))
+        let issued = h.checked("point.grant", grant)?
+        let lookup = pick(issued, ["task_id"])
+        assert equivalent(h.checked("point.inspect", lookup, "agent")?, issued)
+        let correction = keyed(put(merge(pickup, lookup), "binding_version", json("1")), "fix")
+        let corrected = h.checked("point.correct", correction)?
+        assert number(corrected, "binding_version") == 2
+        assert equivalent(field(corrected, "reference"), field(pickup, "reference"))
+        assert text(corrected, "instruction") == text(grant, "instruction")
+        assert equivalent(h.checked("point.inspect", lookup, "agent")?, corrected)
+
+        let saved = h.call("run.record", action(current, "save", json(r#"{"name":"Key pickup"}"#)))?
+        let _ = h.call("run.close", action(current, "close"))?
+        let _ = h.checked("point.inspect", lookup, "agent", "reference.missing")?
+        let _ = h.checked("point.grant", grant, "owner", "reference.missing")?
+        let read = merge(project, pick(saved, ["recording_id"]))
+        let _ = h.call("run.replay_recording", put(read, "event_tick", json("3")))?
+        assert equivalent(h.checked("point.inspect", lookup, "agent")?, corrected)
+        let _ = h.call("run.discard_recording", keyed(read, "discard"))?
+        let _ = h.checked("point.inspect", lookup, "agent", "reference.missing")?
+        let revoke = keyed(put(lookup, "binding_version", json("2")), "revoke")
+        assert flag(h.checked("point.revoke", revoke)?, "revoked")
+        h.stop(mut server)?
+    }
+}
