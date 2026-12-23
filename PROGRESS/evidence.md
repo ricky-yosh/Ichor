@@ -1,9 +1,17 @@
 # Progress and evidence ledger
 
-**Status: documentation-only design.** This page defines how progress may be
-reported; it is not evidence that Ichor, Blood, a target platform, or any
-contract is implemented or passing. A design page, a review, a proposed test,
-or a claimed count is not an execution result.
+This page defines how to report progress. The [implementation ledger](implementation.md)
+traces code and tests to the [matrix](matrix.md). The [work log](work.md)
+and [Blood probes](blood-runs.md) describe local observations within
+their stated scope.
+
+A `recorded` mapping points to a test of part or all of an assertion.
+A `pending` mapping gives the closest related example and identifies the
+missing check. These labels describe references. The [ledger checker](tools/implementation.py)
+validates paths and test names without executing a test or assessing its
+oracle. Review the source revision and the exact behavior separately.
+Never infer implementation of the whole contract, a run outcome or a gate
+approval from either label.
 
 ## What a status means
 

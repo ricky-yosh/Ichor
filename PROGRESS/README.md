@@ -1,7 +1,7 @@
 # Ichor progress
 
 Start with the [decision-to-check guide](decisions.md#approved-decisions),
-[generated matrix](matrix.md) and [coverage audit](coverage.md). The milestones
+[generated matrix](matrix.md) and [implementation ledger](implementation.md). The milestones
 sequence evidence for the full code-first 2D and 3D engine. They set no
 deadline or feature cut.
 
@@ -11,9 +11,10 @@ deadline or feature cut.
 | --- | --- |
 | What is agreed, what still needs a decision and what changed since earlier audits | [Decisions](decisions.md) · [Alignment findings](alignment.md) · [Coverage](coverage.md) |
 | Which capabilities are planned and which checks cover them | [Capability registry](capabilities.json) · [generated matrix](matrix.md) |
+| Where each check has code, a test or a remaining gap | [Implementation references](implementation.md) · [Integration work](work.md) |
 | How to choose tests and replay failures | [Verification strategy](../docs/architecture/tooling/verification-design.md#choosing-a-test) · [Regression evidence](evidence.md#reproduce-a-failure) |
 | What to measure before promoting an uncontracted candidate | [Scope and profile review](scope-review.md) |
-| What implementation work depends on what | [Milestone dependency map](milestones.md) · [gate registry](gates.json) |
+| What implementation work depends on what | [Implementation queue](queue.md) · [Milestone dependency map](milestones.md) · [gate registry](gates.json) |
 | How the headless backend and CLIs lead to the editor | [Module map](../docs/architecture/dependencies.md) · [Control fixtures](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile) · [Live editing](../docs/architecture/tooling/canvas-contract-map.md#character-comparison-fixture) |
 | How to check Point & Tell, playable previews before committing and music composition | [Approved creator workflows and acceptance checklist](creator-workflows.md) |
 | Which traffic warrants a codec trial | [JSON-RPC boundary](../docs/architecture/tooling/session-design.md#control-and-preview-data) · [Dense preview candidate](../docs/research/engine-protocol/transforms/README.md) |
@@ -41,15 +42,16 @@ deadline or feature cut.
 - The [registry](capabilities.json) routes each contracted leaf to one explicit ID in its owner file. Additional scope and profile-evidence candidates own no contract IDs and require review before promotion. Map new or moved IDs exactly once. Cross-domain fixtures can reuse an ID without counting it again.
 - Milestones refer to capabilities and progressively scoped fixture gates, not independently maintained feature percentages or dates.
 - Decisions remain in [accepted decisions](../docs/decisions-made/README.md) and [decision queue](../docs/architecture/decision-queue.md); Blood probes remain in [research](../docs/research/blood.md).
-- Future implementation, fixture manifests and immutable runner records are evidence sources. Generate status from records for the exact profile and build, never manually mark a whole capability passing.
+- The [implementation ledger](implementation.md) records links to code and test declarations. Keep integration observations in the [work log](work.md). Derive verified results from the approved scope and immutable run records for the exact profile and build.
 
 ### Baseline status
 
-The [generated matrix](matrix.md) reports current counts. All contract leaves
-are planned. No fixture manifest, runner result or verified profile is
-registered. M0 design review can proceed. M1 needs an accessible toolchain
-and B-01 evidence to exit. [Later stages](milestones.md) depend on the
-decisions and probes needed by each profile.
+Development is underway. The [matrix](matrix.md) shows which owner checks have
+a direct implementation and test reference (`recorded`) and which still have
+only related examples (`pending`). Even a direct reference can cover a small
+part of a contract. Neither label qualifies a target or closes a milestone.
+See [local Blood observations](blood-runs.md) for probe scope and limitations.
+Use the [gate registry](gates.json) for profile prerequisites.
 
 ## Traceability and future automation
 
@@ -65,17 +67,32 @@ Humans and agents update the relevant canonical owner document, decision or fixt
 
 ### Reproduce the inventory and matrix
 
-From the repository root:
+Update [implementation.md](implementation.md) when a check gains a direct
+test, a test moves or its remaining work changes. List each contracted ID
+once in its registry group. Share a row only when the code, test and gap
+apply to every listed ID. Keep uncontracted candidates in [scope review](scope-review.md).
+Regenerate the matrix and queue from the repository root.
 
 ```sh
-python PROGRESS/tools/render.py
-python PROGRESS/tools/render.py --check
-python PROGRESS/tools/test_render.py
+python3 PROGRESS/tools/render.py
+python3 PROGRESS/tools/queue.py
 ```
 
-The first command rebuilds the matrix. For a read-only review run just the
-last two commands. They check for matrix drift and exercise the documentation
-validator. The renderer also compares the dependency rows in `gates.json`
+For a read-only review, run the following checks. The implementation
+checker resolves source paths and exact test names in this checkout.
+The matrix renderer also checks the ID and group mapping in documentation
+copies without engine files. These commands run only the progress tooling.
+
+```sh
+python3 PROGRESS/tools/implementation.py
+python3 PROGRESS/tools/render.py --check
+python3 PROGRESS/tools/queue.py --check
+python3 PROGRESS/tools/test_implementation.py
+python3 PROGRESS/tools/test_render.py
+python3 PROGRESS/tools/test_queue.py
+```
+
+The renderer also compares the dependency rows in `gates.json`
 with the [subsystem map](../docs/architecture/dependencies.md). Update
 the map first and refresh those rows from it before rendering. These
 checks supply no runtime evidence. See [report scope by revision](coverage.md#report-scope-by-revision)
