@@ -132,6 +132,64 @@ class LiveIPC(unittest.TestCase):
 
 
 class AuthoredIPC(unittest.TestCase):
+    def test_scene_game_checkpoint_and_spawned_picks(self):
+        app = gamecode.GameCode()
+        app.setUp()
+        self.addCleanup(app.doCleanups)
+        app.start("scene-game")
+        source = app.cli("project.create", dict(gamecode.CREATE, template="roguelike"))
+        args = app.build_args(source, "game-build")
+        build = app.cli("code.build", args)
+        app.cli("code.restart", app.restart_args(args, build))
+        project = app.cli("session.snapshot", gamecode.SCENE)
+        shared = app.cli("session.snapshot", PLAY)
+        start = app.cli("run.start_authored", dict(
+            ipc.SCOPE, target="run", object_id="root", build_digest=build["build_digest"],
+            session_incarnation=shared["observation"]["session_incarnation"],
+            expected_revision=project["revision"], content_generation=project["content_generation"],
+            idempotency_key="open",
+        ))
+        target = {"target": "run", "world_id": start["world_id"]}
+        app.cli("run.snapshot", target, writer="a", error="run.missing")
+        initial = app.cli("run.snapshot", target)
+        failed = app.cli("run.play", command(start, "bad", actions=[1, 999]),
+                         error="game.unknown_action")
+        self.assertEqual(failed["attempted_tick"], 2)
+        self.assertEqual(app.cli("run.snapshot", target), initial)
+
+        first = app.cli("run.play", command(start, "enter", actions=[1]))
+        game = first["authored"]["game"]
+        self.assertEqual((game["tick"], first["tick"], first["input_cursor"]), (1, 1, 1))
+        self.assertTrue(game["hud"])
+        actors = {actor["id"]: actor for actor in game["actors"]}
+        objects = {obj["source_id"]: obj for obj in first["objects"]}
+        self.assertEqual(actors.keys(), objects.keys())
+        self.assertEqual(actors["root"]["position"], first["player"]["position"])
+        view = {"width": 256, "height": 160}
+        image = app.cli("run.render", dict(at_snapshot(first), view=view))
+        self.assertEqual(image["origin"]["tick"], 1)
+        door = actors["game-door"]
+        pick = app.cli("run.render", dict(at_snapshot(first), pick={"x": 128, "y": 80},
+                       view=dict(view, x=door["position"][0], y=door["position"][1], zoom=16)))
+        self.assertEqual(pick["pick"]["object_id"], objects["game-door"]["object_id"])
+
+        save = command(first, "save", name="entry")
+        app.cli("run.checkpoint", save, writer="a", error="capability.denied")
+        saved = app.cli("run.checkpoint", save)
+        later = app.cli("run.play", command(saved, "walk", actions=[1, 1]))
+        rewind = command(later, "back", name="entry")
+        app.rpc("run.rewind", rewind, drop=True)
+        restored = app.cli("run.rewind", rewind)
+        self.assertEqual(restored["authored"]["game"], game)
+        self.assertEqual(restored["world_id"], first["world_id"])
+        self.assertNotEqual(restored["observation"]["epoch"], first["observation"]["epoch"])
+        self.assertNotEqual(restored["player"]["object_id"], first["player"]["object_id"])
+        repeated = app.cli("run.play", command(restored, "again", actions=[1, 1]))
+        self.assertEqual(repeated["authored"]["game"], later["authored"]["game"])
+        self.assertEqual(app.cli("session.snapshot", PLAY), shared)
+        app.cli("run.close", command(repeated, "end"))
+        app.stop()
+
     def test_starter_render(self):
         app = gamecode.GameCode()
         app.setUp()
