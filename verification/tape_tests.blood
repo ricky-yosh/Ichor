@@ -1,0 +1,132 @@
+namespace ichorverify
+
+priv const SUITE: str = "ichor.scene.cli.v1"
+priv const MAX_STEPS: u64 = 32
+
+// Stable symbol numbers keep deletion of a plan from silently rebinding its apply to a rename.
+// One tape span covers the operation, client and both payloads. Decode against the model again
+// before starting any subprocess, including during reduction.
+priv fn kinds() -> Vec<Kind> {
+    [.Rename, .Position, .WrongType, .UnknownField, .InvalidPair, .PlanPair, .Apply, .Contend, .Precommit]
+}
+
+priv fn tape_for(actions: Vec<Action>) -> std.Tape {
+    let tags = kinds()
+    let draws: Vec<u64> = [actions.len()]
+    for a in actions {
+        for i in 0..tags.len() {
+            if a.kind == tags[i] { draws.push(i) }
+        }
+        draws.push(if a.b { 1 } else { 0 })
+        draws.push(a.name)
+        draws.push(a.position)
+    }
+    std.Tape.replaying_strict(draws)
+}
+
+priv fn decode(mut t: std.Tape) -> Option<Vec<Action>> {
+    t.set_draw_limit(1 + 4 * MAX_STEPS)
+    let n = t.pick(MAX_STEPS + 1)
+    if n == 0 { return .None }
+    let tags = kinds()
+    let m = Edits { commits: MAX_STEPS, values: 4 }
+    let scene = Scene {}
+    let actions: Vec<Action> = []
+    let offered: Vec<Action> = []
+    for _ in 0..n {
+        let at = t.at
+        let a = Action {
+            kind: tags[t.pick(tags.len())], b: t.pick(2) == 1,
+            name: t.pick(m.values + 1), position: t.pick(m.values + 1),
+        }
+        t.mark(0, at)
+        offered.clear()
+        verify.Model.actions(m, scene, mut offered)
+        if !offered.contains(a) { return .None }
+        let .Some(next) = verify.Model.step(m, scene, a) else { return .None }
+        scene = next
+        actions.push(a)
+    }
+    if t.rejected || t.draw_limit_triggered || std.tape.check_exact(t).is_some() { return .None }
+    .Some(actions)
+}
+
+priv fn replay(token: str, seed: u64) -> Option<Vec<Action>> {
+    let saved = std.tape.decode_token(token) ?? return .None
+    if saved.suite != SUITE || saved.seed != seed { return .None }
+    let tape = std.Tape.replaying_strict(saved.draws)
+    decode(mut tape)
+}
+
+priv fn generate(seed: u64) -> Vec<Action> {
+    let random = std.tape.fresh(seed)
+    let m = Edits { commits: MAX_STEPS, values: 4 }
+    let scene = Scene {}
+    let actions: Vec<Action> = []
+    for _ in 0..(12 + random.pick(9)) {
+        let offered: Vec<Action> = []
+        verify.Model.actions(m, scene, mut offered)
+        // Draw the operation first so the many valid pair payloads cannot swamp stale writes.
+        let available: Vec<Kind> = []
+        for a in offered {
+            if !(a.kind is .Precommit) && !available.contains(a.kind) { available.push(a.kind) }
+        }
+        let kind = available[random.pick(available.len())]
+        let choices = offered.filter { a => a.kind == kind }
+        let action = choices[random.pick(choices.len())]
+        let .Some(next) = verify.Model.step(m, scene, action) else { return [] }
+        actions.push(action)
+        scene = next
+    }
+    actions
+}
+
+priv fn regressions() -> Vec<Action> {
+    [
+        .{ kind: .Rename, b: false, name: 1 },
+        .{ kind: .Contend, b: true, name: 2 },
+        .{ kind: .Position, b: true, position: 1 },
+        .{ kind: .WrongType, b: false },
+        .{ kind: .UnknownField, b: true },
+        .{ kind: .InvalidPair, b: true, name: 2 },
+        .{ kind: .PlanPair, b: true, name: 2, position: 2 },
+        .{ kind: .Apply, b: true },
+        .{ kind: .PlanPair, b: true, name: 3, position: 3 },
+        .{ kind: .Rename, b: false, name: 4 },
+        .{ kind: .Apply, b: true },
+        .{ kind: .PlanPair, b: true, name: 3, position: 3 },
+        .{ kind: .Apply, b: true },
+    ]
+}
+
+priv fn fault_history(armed: bool) -> Vec<Action> {
+    let steps: Vec<Action> = [
+        .{ kind: .PlanPair, b: true, name: 1, position: 1 },
+        .{ kind: .Apply, b: true },
+        .{ kind: .PlanPair, b: false, name: 2, position: 2 },
+    ]
+    if armed { steps.push(.{ kind: .Precommit, b: false }) }
+    steps.push(.{ kind: .Apply, b: false })
+    steps
+}
+
+test "scene strict replay and shrinking preconditions" {
+    let history = regressions()
+    let t = tape_for(history)
+    let token = std.tape.replay_token(SUITE, 7, t.draws)
+    assert replay(token, 7) == .Some(history)
+    assert replay(token, 6).is_none()
+    assert replay(std.tape.replay_token("other", 7, t.draws), 7).is_none()
+    assert replay("${token}_0", 7).is_none()
+    let invalid: Vec<Vec<u64>> = [[0], [1, 0, 0], [1, 0, 0, 5, 0], [1, 6, 0, 0, 0], [1, 7, 1, 1, 0]]
+    for bad in invalid {
+        assert replay(std.tape.replay_token(SUITE, 7, bad), 7).is_none()
+    }
+    for seed in 0..16 {
+        let actions = generate(seed)
+        let trial = tape_for(actions)
+        assert actions.len() >= 12
+        assert decode(mut trial) == .Some(actions.clone())
+        assert trial.spans.len() == actions.len()
+    }
+}
