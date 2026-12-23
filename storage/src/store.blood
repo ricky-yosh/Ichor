@@ -1,0 +1,130 @@
+namespace ichorstore
+
+// Walk every directory with O_NOFOLLOW. Bind the final rename to this parent
+// descriptor. The server must keep the private staging path stable during SQL.
+priv fn open_parent(path: str) -> std.os.DirFd needs { std.os.Libc } fails { Error } {
+    if path.contains("\0") || path.ends_with("/") { fail Error.Unsafe }
+    let parent = std.path.parent(path) ?? ""
+    let dir = try { std.os.DirFd.open_dir_nofollow(if path.starts_with("/") { "/" } else { "." })? }
+        catch { _ => fail Error.Io }
+    for part in parent.split("/") {
+        if part == "" || part == "." { continue }
+        let next = try { dir.open_dir_at_nofollow(part)? } catch { _ => {
+            std.os.DirFd.close_quiet(move dir)
+            fail Error.Unsafe
+        } }
+        std.os.DirFd.close_quiet(move dir)
+        dir = next
+    }
+    let st = try { dir.borrow().fstat()? } catch { _ => {
+        std.os.DirFd.close_quiet(move dir)
+        fail Error.Io
+    } }
+    // Group and other must have no write access to the publication directory.
+    if std.os.current_euid() != .Some(std.sys.stat_uid(st)) || (std.sys.stat_mode(st) & 0x12) != 0 {
+        std.os.DirFd.close_quiet(move dir)
+        fail Error.Unsafe
+    }
+    dir
+}
+
+priv fn entry(dir: std.os.DirFd, leaf: str) -> Option<std.sys.CStat>
+    needs { std.os.Libc } fails { Error }
+{
+    try { .Some(dir.fstatat(leaf, std.os.AT_SYMLINK_NOFOLLOW)?) } catch {
+        std.os.Errno { code } => if code == std.os.ENOENT { .None } else { fail Error.Io }
+    }
+}
+
+priv fn check_file(st: std.sys.CStat) fails { Error } {
+    // Exactly a regular 0600 file, no special bits and no aliases.
+    if std.sys.stat_mode(st) != 0x8180 || std.sys.stat_nlink(st) != 1 ||
+        std.os.current_euid() != .Some(std.sys.stat_uid(st)) {
+        fail Error.Unsafe
+    }
+}
+
+priv fn load(dir: std.os.DirFd, leaf: str) -> Vec<u8> needs { std.os.Libc } fails { Error } {
+    for suffix in ["-journal", "-wal", "-shm"] {
+        if entry(dir, "$leaf$suffix")? is .Some { fail Error.Unsafe }
+    }
+    let .Some(named) = entry(dir, leaf)? else { return [] }
+    check_file(named)?
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow()
+    let fd = try { dir.open_at_bytes(leaf, flags, 0)? } catch { _ => fail Error.Io }
+    defer std.os.close_quiet(move fd)
+    let st = try { fd.fstat()? } catch { _ => fail Error.Io }
+    check_file(st)?
+    if std.sys.stat_ino(st) != std.sys.stat_ino(named) || std.sys.stat_dev(st) != std.sys.stat_dev(named) {
+        fail Error.Unsafe
+    }
+    let size = std.sys.stat_size(st)
+    if size < 100 || size > MAX_IMAGE { fail Error.Invalid }
+    let image: Vec<u8> = []
+    while image.len() < size.to_u64() {
+        let left = size.to_u64() - image.len()
+        let n = try { image.read_from_fd_upto(fd, left)? } catch { _ => fail Error.Io }
+        if n == 0 { fail Error.Io }
+    }
+    if !std.bytes.starts_with(image.view_of(), "SQLite format 3\0") { fail Error.Invalid }
+    image
+}
+
+// Bound whole-image validation before allocating for an existing file.
+priv const MAX_IMAGE: i64 = 134_217_728
+
+/// Read one committed session. Only an absent file means a new session.
+pub fn read(path: str) -> Option<str> needs { std.sys.Fs, std.sys.Random, std.os.Libc } fails { Error } {
+    let leaf = try { std.path.file_name(path)? } catch { _ => fail Error.Unsafe }
+    let dir = open_parent(path)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let image = load(dir, leaf)?
+    if image.is_empty() { return .None }
+    .Some(decode(image)?)
+}
+
+priv fn seed(stage: std.os.DirFd, image: Vec<u8>) needs { std.os.Libc } fails { Error } {
+    try {
+        let fd = stage.open_at_bytes("session", std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL, 384)?
+        let wrote = try std.os.write_all(fd, image.view_of())
+        std.os.close(move fd)?
+        if wrote is .Err(e) { fail e }
+    } catch { _ => fail Error.Io }
+}
+
+/// The server holds its exclusive session lock across read, edit and publish.
+/// On Uncertain, stop serving and reopen before resolving the saved outcome.
+pub fn publish(path: str, previous: Option<str>, value: str) needs { std.sys.Fs, std.sys.Random, std.os.Libc } fails { Error } {
+    let leaf = try { std.path.file_name(path)? } catch { _ => fail Error.Unsafe }
+    let dir = open_parent(path)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let image = load(dir, leaf)?
+    if !image.is_empty() { let _ = decode(image)? }
+    let (pid, nonce) = std.sys.Fs.temp_seed(leaf)
+    let temp = std.os.temp_name("", leaf, pid, nonce)
+    try { dir.mkdir_at_bytes(temp, 448)? } catch { _ => fail Error.Io }
+    defer { let _ = try dir.unlink_at(temp, std.os.AT_REMOVEDIR) }
+    let stage = try { dir.open_dir_at_nofollow(temp)? } catch { _ => fail Error.Io }
+    defer std.os.DirFd.close_quiet(move stage)
+    // A failed SQLite flush can leave a hot journal beside our private copy.
+    defer {
+        let _ = try stage.unlink_at("session-journal", 0)
+        let _ = try stage.unlink_at("session", 0)
+    }
+    seed(stage, image)?
+    let scratch = std.path.join(std.path.parent(path) ?? "", temp)
+    prepare(scratch, image.is_empty(), previous, value)?
+    let committed = load(stage, "session")?
+    if committed.is_empty() || decode(committed)? != value { fail Error.Invalid }
+    try {
+        let fd = stage.open_at_bytes("session", std.os.O_RDONLY | std.os.o_nofollow(), 0)?
+        defer std.os.close_quiet(move fd)
+        std.os.sync(fd)?
+        stage.sync()?
+    } catch { _ => fail Error.Io }
+    if !std.bytes.eq(load(dir, leaf)?.view_of(), image.view_of()) { fail Error.Stale }
+    try {
+        stage.rename_at_bytes("session", dir, leaf)?
+        dir.sync()?
+    } catch { _ => fail Error.Uncertain }
+}
