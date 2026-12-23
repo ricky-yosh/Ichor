@@ -1,0 +1,111 @@
+namespace ichor.gamecode
+
+priv fn query_world(spec: GameSpec) -> Result<ichor.physics.World, str> {
+    if spec.dimension != 2 && spec.dimension != 3 { return .Err("game.physics_unavailable") }
+    let dimension: ichor.physics.Dimension = if spec.dimension == 2 { .D2 } else { .D3 }
+    let profile = ichor.physics.profile(dimension, spec.fixed_hz)
+    profile.required = ["body", "box", "ball", "ray", "overlap"]
+    // This world is local to a single staged layout. No handle leaves query.
+    let .Ok(world) = try ichor.physics.World.select(1, profile, spec.physics) else {
+        return .Err("game.physics_unavailable")
+    }
+    .Ok(world)
+}
+
+pub fn physics_ok(spec: GameSpec) -> bool { query_world(spec).is_ok() }
+
+priv fn query_vector(v: Vec<f64>) -> ichor.physics.Vector {
+    ichor.physics.v(v[0], v[1], v[2])
+}
+
+priv fn collider(actor: Actor, dimension: u64) -> ichor.physics.Body {
+    let size = if actor.scale.is_empty() { ichor.physics.v(1.0, 1.0, 1.0) } else { query_vector(actor.scale) }
+    if dimension == 2 { size.z = 0.0 }
+    let half = size.scale(0.5)
+    let shape: ichor.physics.Shape = if actor.shape == "ball" {
+        .Ball(half.x.max(half.y).max(half.z))
+    } else { .Box(half) }
+    ichor.physics.Body { motion: .Static, position: query_vector(actor.position), shape, layer: actor.layer }
+}
+
+priv fn cast_probe(layout: ichor.physics.World, probe: Probe, ignore: Option<ichor.physics.Handle>)
+    -> Option<(ichor.physics.Handle, f64)> fails { ichor.physics.Error } {
+    let start = query_vector(probe.start)
+    let delta = query_vector(probe.delta)
+    if probe.kind == "overlap" {
+        let overlap = layout.overlap(.Box(delta), start, probe.mask)?
+        for h in overlap.handles {
+            if ignore != .Some(h) { return .Some((h, 0.0)) }
+        }
+        return .None
+    }
+    // Exclude before casting so a farther hit can still be selected.
+    let nearest = if ignore is .Some(h) {
+        let filtered = layout.clone()
+        filtered.destroy(h)?
+        filtered.ray(start, delta, probe.mask)?
+    } else { layout.ray(start, delta, probe.mask)? }
+    let .Some(hit) = nearest else { return .None }
+    .Some((hit.handle, hit.fraction * delta.length()))
+}
+
+/// Project the staged actor order into the adapter's stable handle order.
+/// Emit one result per probe in request order, including filtered misses.
+pub fn query(spec: GameSpec, world: PlayState, probes: Vec<Probe>) -> Result<Vec<Hit>, str> {
+    if probes.is_empty() { return .Ok([]) }
+    if probes.len() > 32 || world.actors.len() > 256 { return .Err("game.query_invalid") }
+    let layout = query_world(spec)?
+    // Use the renderer's composed centers and axis lengths only for a
+    // hierarchy. Unparented lists already use world coordinates.
+    let placed: Vec<Actor> = []
+    for actor in world.actors {
+        if !actor.parent_id.is_empty() {
+            let .Ok(resolved) = try ichor.render.game_world_actors(world, spec.dimension) else {
+                return .Err("game.query_invalid")
+            }
+            placed = resolved
+            break
+        }
+    }
+    let actors: Map<str, Option<ichor.physics.Handle>> = []
+    let names: Map<u64, str> = []
+    for i in 0..world.actors.len() {
+        let actor = world.actors[i]
+        if !game_actor(actor, spec.dimension) || actors.contains(actor.id) {
+            return .Err("game.query_invalid")
+        }
+        let handle: Option<ichor.physics.Handle> = .None
+        if actor.solid {
+            let body = if placed.is_empty() { collider(actor, spec.dimension) }
+                else { collider(placed[i], spec.dimension) }
+            let .Ok(h) = try layout.spawn(body) else {
+                return .Err("game.query_invalid")
+            }
+            names.insert(h.serial, actor.id.clone())
+            handle = .Some(h)
+        }
+        actors.insert(actor.id.clone(), handle)
+    }
+    let seen: Set<str> = []
+    let hits: Vec<Hit> = []
+    for probe in probes {
+        if !game_id(probe.id) || !seen.insert(probe.id.clone()) ||
+            (probe.kind != "ray" && probe.kind != "overlap") ||
+            !game_position(probe.start, spec.dimension) || !game_position(probe.delta, spec.dimension) ||
+            (!probe.ignore.is_empty() && !actors.contains(probe.ignore)) {
+            return .Err("game.query_invalid")
+        }
+        let hit = Hit { id: probe.id.clone() }
+        if probe.mask != 0 {
+            let ignored = actors.lookup(probe.ignore) ?? .None
+            let .Ok(result) = try cast_probe(layout, probe, ignored) else { return .Err("game.query_invalid") }
+            if result is .Some((handle, distance)) {
+                let .Some(name) = names.lookup(handle.serial) else { return .Err("game.physics_unavailable") }
+                hit.actor = name
+                hit.distance = distance
+            }
+        }
+        hits.push(hit)
+    }
+    .Ok(hits)
+}
