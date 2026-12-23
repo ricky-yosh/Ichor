@@ -75,3 +75,132 @@ test "EXE-OBS-001 pause, one live Step, then bounded isolated ticks with per-sys
         assert world.lookup("n") == .Some(.Integer(276))
     }
 }
+
+priv fn produce(mut c: Context) {
+    let n = c.seed.to_i64()
+    c.write("m", .Integer(n))
+    c.emit(.Integer(n))
+}
+
+priv fn reduce(mut c: Context) {
+    let a = if c.read("n") is .Some(.Integer(n)) { n } else { 0 }
+    let b = if c.read("m") is .Some(.Integer(m)) { m } else { 0 }
+    c.write("sum", .Integer(a + b))
+    c.emit(.Integer(a + b))
+}
+
+@derive(Copy)
+priv struct Simulation {}
+
+impl Program for Simulation {
+    fn invoke(program: Self, id: str, mut context: Context) -> bool {
+        if id == "count" { increment(mut context) }
+        else if id == "produce" { produce(mut context) }
+        else if id == "reduce" { reduce(mut context) }
+        else { return false }
+        true
+    }
+}
+
+priv fn reduction_plan() -> Plan fails { Error } {
+    let p = System { id: "produce", phase: .Fixed, group: "game", writes: ["m"] }
+    let r = System { id: "reduce", phase: .Fixed, group: "summary", after_groups: ["game"], opaque: true }
+    let count = System { id: "count", phase: .Fixed, group: "game", writes: ["n"] }
+    Plan.compile([r, p, count])?
+}
+
+// Pin the built-in integer workload and compare exact semantic state and
+// event order, never wall-time diagnostics or worker completion order.
+priv fn compare_reductions(plan: Plan, seeds: Vec<u64>, change: u64) -> Option<u64> needs { std.sys.Clock, std.tasks.Tasks } fails { Error } {
+    let serial: Map<str, ichor.ecs.Value> = []
+    let pooled: Map<str, ichor.ecs.Value> = []
+    for i in 0..seeds.len() {
+        let tick = i + 1
+        let seed = seeds[i]
+        let b_seed = if tick == change { seed + 1 } else { seed }
+        let a = plan.run(Simulation {}, mut serial, .Fixed, tick, seed, .Serial)?
+        let b = plan.run(Simulation {}, mut pooled, .Fixed, tick, b_seed, .Pool)?
+        assert b.trace.calls.len() == 3 && b.trace.calls[2].batch == 1
+        if a.events != b.events || pooled.len() != serial.len() { return .Some(tick) }
+        for key in serial.keys_view() {
+            if pooled.lookup(key) != serial.lookup(key) { return .Some(tick) }
+        }
+    }
+    assert pooled.lookup("sum") == .Some(.Integer(22))
+    .None
+}
+
+test "EXE-CONCUR-001 EXE-DET-001 exact integer reductions report first divergent tick" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let plan = reduction_plan()?
+        let seeds: Vec<u64> = [5, 1, 4, 3, 7]
+        assert compare_reductions(plan, seeds, 0)?.is_none()
+        assert compare_reductions(plan, seeds, 3)? == .Some(3)
+    }
+}
+
+priv struct Overlap {
+    caller: u64
+    left: std.sync.Channel<u64>
+    right: std.sync.Channel<u64>
+}
+
+impl Program for Overlap {
+    fn invoke(program: Self, id: str, mut context: Context) -> bool {
+        let here = std.perf.thread_id()
+        if id == "count" {
+            assert program.left.try_send(here) is .Ok(_)
+            assert program.right.recv_timeout(5_000_000_000) is .Ok(other) && here != other
+            increment(mut context)
+        } else if id == "produce" {
+            assert program.right.try_send(here) is .Ok(_)
+            assert program.left.recv_timeout(5_000_000_000) is .Ok(other) && here != other
+            produce(mut context)
+        } else {
+            assert here == program.caller
+            reduce(mut context)
+        }
+        true
+    }
+}
+
+test "EXE-CONCUR-001 EXE-SCHED-004 worker rendezvous precedes opaque caller-thread reduction" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let plan = reduction_plan()?
+        let values: Map<str, ichor.ecs.Value> = []
+        let probe = Overlap {
+            caller: std.perf.thread_id()
+            left: std.sync.Channel.new<u64>(1)
+            right: std.sync.Channel.new<u64>(1)
+        }
+        let result = try plan.run(probe, mut values, .Fixed, 2, 3, .Pool)
+        std.sync.Channel.release(move probe.left)
+        std.sync.Channel.release(move probe.right)
+        assert result is .Ok(output) && output.events == [ichor.ecs.Value.Integer(2), .Integer(3), .Integer(5)]
+    }
+}
+
+@derive(Copy)
+priv struct Rejecting {}
+
+impl Program for Rejecting {
+    fn invoke(program: Self, id: str, mut context: Context) -> bool {
+        if id == "count" { increment(mut context) }
+        else if id == "produce" {
+            produce(mut context)
+            context.reject("failed producer")
+        } else { assert false }
+        true
+    }
+}
+
+test "EXE-CONCUR-001 failed pooled batch rejects all writes before reduction" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let plan = reduction_plan()?
+        let values: Map<str, ichor.ecs.Value> = []
+        values.insert("n", .Integer(9))
+        let result = try plan.run(Rejecting {}, mut values, .Fixed, 2, 3, .Pool)
+        assert result.err() == .Some(.Failed("failed producer"))
+        assert values.len() == 1 && values.lookup("n") == .Some(.Integer(9))
+    }
+}
