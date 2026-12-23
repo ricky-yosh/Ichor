@@ -12,19 +12,24 @@ remain open.
 ## Beta workflows
 
 The [implementation ledger](implementation.md#cap-sound) links each SOUND
-ID to code and a test declaration. These references describe behavior at
-`fc92bf9`. The work log records which checks ran.
+ID to code and a test declaration. The [work log](work.md#current-integration)
+records which checks ran.
 
 - **Edit a cue.** [CLI cases](../tests/audio/check.py) cover WAV stems,
   rights, candidate cancellation, layer gains and publication. The
   [Music panel](creator-workflows.md#music-authoring) keeps a private edit
-  when another writer changes the saved gain. A [private ending trial](../engine/audio/README.md)
+  when another writer changes the saved gain. Original WAVs and generated
+  sweeps share a review step. Audition individual layers, a loop or the
+  full arrangement. A [private ending trial](../engine/audio/README.md)
   can use a verified victory from a current or saved 60 Hz scene.
 - **Compare what plays.** [Offline cases](../engine/audio/mixer_tests.blood)
   compare dry samples, door timing and surface-specific footstep choices.
   A [scene event](../engine/gamecode/runtime_tests.blood) can carry an
-  optional surface name. Check the actual contact and chosen take together
-  before drawing conclusions about gameplay.
+  optional surface name. The [footsteps example](../docs/examples/footsteps.md)
+  carries that choice into the game. In the [process case](../tests/audio/check.py),
+  changing the fallback affects a newly built run. The previous run keeps
+  its cue and picture until closed or access ends. Installed gameplay
+  resumes the sequence across launches.
 - **Play a release.** The [macOS player](../player/README.md#controls-and-sound)
   starts muted. **Sound on** enables linked music and event effects.
   Up to 32 effects from a tick share one mix. Music and tick mixes use

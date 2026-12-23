@@ -18,6 +18,26 @@ systems. Trials never compile or launch project code. A changed source,
 unsupported module, stale build, changed scene or revoked product blocks
 play. The owner can still discard the trial.
 
+For a successful paired simulation step, `execution` in the result
+identifies the trusted built-in template plugin. The host validates the
+plugin before activation and removes its registrations at a safe point.
+For the empty 2D template the two calls run the current and proposed
+scenes. The [process check](../../tests/preview/game.py) reads the same
+receipt.
+
+```json
+{
+  "plugin": "ichor.template.2d",
+  "calls": 2,
+  "lifecycle": ["Discover", "Load", "Register", "Validate", "Activate", "Run",
+                "Quiesce", "SafePoint", "Remove", "Deactivate", "Unload"]
+}
+```
+
+The field is absent at launch. Treat a failed step as a rejection.
+The host accepts no user-supplied library paths. To run a custom game,
+review the source and use **Build and play** in a trusted session.
+
 Send the last `base.tick` as `tick` with every `preview.step`. Both
 sides advance together or both stay at their previous state. To interact
 with a nearby object in the movement template, send

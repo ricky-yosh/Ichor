@@ -31,18 +31,21 @@ remain separate from the default beta checks. Keep verification tools out of rel
 ## Pending decisions
 
 The [decision queue](../docs/architecture/decision-queue.md) lists proposals for review.
+The [local beta](implementation.md#beta-workflows) makes working choices
+for these workflows. The table tracks decisions about supported profiles
+and approval to ship. It does not measure implementation progress.
 
 | Area | Status and next decision | Canonical scope/evidence |
 | --- | --- | --- |
 | Identity/ECS, execution and session policies | Pending review | [P0.1–P0.3](../docs/architecture/decision-queue.md) cover identity, barriers and [revision, retry and reversal policies](../docs/open-questions/tooling/shared-session.md) within the agreed shared backend. |
-| Code/build lifecycle, content/publication | Pending review | [`decision-queue.md` P0.4–P0.5](../docs/architecture/decision-queue.md); implementation claims wait for the relevant Blood gates and pinned publication/content evidence. |
+| Code/build lifecycle, content/publication | Pending review | [P0.4–P0.5](../docs/architecture/decision-queue.md) cover the release policy. Local builds use explicit restart and pinned publication. |
 | Frontend/canvas, verification, rendering | Pending review | [`decision-queue.md` P1.1–P1.3](../docs/architecture/decision-queue.md); P1.2a headless replay evidence at M5; P1.2b visual capture at M6 for presentation profiles. Qualify native/remote profiles separately. |
 | Targets/performance and runtime integration | Pending review | [`decision-queue.md` P1.4–P1.5](../docs/architecture/decision-queue.md); P1.4a approves target, workload and thresholds before M7; P1.4b reviews the resulting evidence before M8. Service capability profiles are not selected. |
 | Local app recording and retention | Open for support profiles | [D-LOCAL-DIAGNOSTICS](../docs/architecture/tooling/copy-diagnostics.md#recording-policy) |
-| Backend/library/dependency choices | Deferred | Compare candidates only after required capability coverage, fixtures, and Blood evidence are approved; see [`qualification-design.md`](../docs/architecture/delivery/qualification-design.md). |
-| Asset/update/save policy and optional richer profiles | Design may proceed; implementation deferred | [`decision-queue.md` parallel decisions](../docs/architecture/decision-queue.md) and the linked delivery workflows. |
+| Additional libraries and backends | Candidate selection deferred | The [native database and UI](../docs/decisions-made/native-storage-and-ui.md) are selected. Additional candidates follow [qualification design](../docs/architecture/delivery/qualification-design.md). |
+| Asset/update/save policy and optional richer profiles | Release policy open | The [local installer](../engine/delivery/README.md#install-and-update) supports update, migration and rollback. Review [parallel decisions](../docs/architecture/decision-queue.md) before expanding the support policy. |
 | Sound cue design and audition | Open for profiles that include it | [D-SOUND-DESIGN](sound-design.md#open-decisions) |
-| Creator workflow implementation | Reference and speech handling, trial isolation and music tools remain open | [Options to compare](../docs/research/creator-workflows.md) |
+| Creator workflow qualification | Device and hands-on review open | [Point & Tell, trials and Music](creator-workflows.md) have local implementation paths. Compare alternatives in [creator workflow research](../docs/research/creator-workflows.md). |
 
 **Research candidates.** Compare [typed CBOR for dense previews only](../docs/research/engine-protocol/transforms/README.md)
 with batched JSON. Compare [learned balance and fully learned locomotion](../docs/research/physics/locomotion/checks.md)
@@ -77,7 +80,8 @@ claim. Until then, implementation and performance claims remain unqualified.
 
 ### Now vs deferred
 
-At M0 select the first scenario and intended target, review P0.1–P0.5
-and approve the fixture manifest and result rules. Defer toolchain and
-hardware claims to the applicable experiments. See the platform qualification
-ladder for dependency ordering: [`qualification-design.md`](../docs/architecture/delivery/qualification-design.md).
+Use the [local beta checks](work.md#beta-audit) for development feedback.
+Formal qualification still calls for selecting a target, reviewing
+P0.1–P0.5 and approving fixture manifests and result rules. See the
+[platform qualification ladder](../docs/architecture/delivery/qualification-design.md)
+for dependency ordering.

@@ -6,7 +6,7 @@ Contract definition digest: `sha256:173ec410b6ed22afeb324e41d741744d696a1fa30b7e
 
 **241 proposed checks and 68 uncontracted candidates.**
 
-The [ledger](implementation.md#reading-the-references) links 230 IDs to tests that exercise at least part of the assertion (recorded). For 11 IDs it points to related work (pending). Neither label establishes a [verified result](evidence.md#what-a-status-means) or gate approval. Groups and candidates add no acceptance IDs.
+The [ledger](implementation.md#reading-the-references) links 232 IDs to tests that exercise at least part of the assertion (recorded). For 9 IDs it points to related work (pending). Neither label establishes a [verified result](evidence.md#what-a-status-means) or gate approval. Groups and candidates add no acceptance IDs.
 
 ## CAP-ECS — World/ECS, persistent and live identity
 
@@ -366,9 +366,9 @@ The [ledger](implementation.md#reading-the-references) links 230 IDs to tests th
 | CAP-GUI-UX-003 | [GUI-UX-003](../docs/architecture/tooling/canvas-experience.md) | M6 | [recorded](implementation.md#cap-gui-ux) |
 | CAP-GUI-UX-004 | [GUI-UX-004](../docs/architecture/tooling/canvas-experience.md) | M6 | [recorded](implementation.md#cap-gui-ux) |
 | CAP-GUI-UX-005 | [GUI-UX-005](../docs/architecture/tooling/canvas-experience.md) | M6 | [recorded](implementation.md#cap-gui-ux) |
-| CAP-GUI-UX-006 | [GUI-UX-006](../docs/architecture/tooling/canvas-experience.md) | M6 | [pending](implementation.md#cap-gui-ux) |
+| CAP-GUI-UX-006 | [GUI-UX-006](../docs/architecture/tooling/canvas-experience.md) | M6 | [recorded](implementation.md#cap-gui-ux) |
 | CAP-GUI-UX-007 | [GUI-UX-007](../docs/architecture/tooling/canvas-experience.md) | M6 | [recorded](implementation.md#cap-gui-ux) |
-| CAP-GUI-UX-008 | [GUI-UX-008](../docs/architecture/tooling/canvas-experience.md) | M6 | [pending](implementation.md#cap-gui-ux) |
+| CAP-GUI-UX-008 | [GUI-UX-008](../docs/architecture/tooling/canvas-experience.md) | M6 | [recorded](implementation.md#cap-gui-ux) |
 
 ## CAP-GUI-LAYOUT — Independent layout and windows
 

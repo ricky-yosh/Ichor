@@ -81,7 +81,9 @@ matches the change.
   `root`) for an object with a Transform on both sides. Review the named
   trial and submit `preview.start_game`.
 
-Game trials run the matching built-in systems. Modified native projects
+Game trials run the matching built-in systems. A paired step reports
+[plugin activation and teardown](../engine/preview/README.md#game-mode)
+for the two scenes. Modified native projects
 are ineligible. Use **Build and play** to run trusted custom code. If the
 source changes during a trial, the service blocks further steps, rendering
 and acceptance. Discard the trial and review the project again.
@@ -128,6 +130,15 @@ authored change enters history. Authorized CLI writes can proceed directly.
 ### Implemented path
 
 Open **Music**, enter notes and choose **Listen to private draft**.
+To use an original recording, first save the cue. In **Original takes**
+choose a 48 kHz mono PCM16 WAV with a standard 44-byte header, or
+generate a sweep. Keep files short. Seven seconds generally leaves room
+for metadata in the 1 MiB request. **Prepare local preview** checks
+the whole request. Review preparation, then adopt or cancel the take.
+Layer it, adjust the fades and gain, then try **Solo draft** or **Loop 4×**.
+Use [footsteps](../docs/examples/footsteps.md) to select variations by
+surface and choose a fallback for an unmatched step.
+
 Save the source, publish the cue and bind it to a completion event.
 For a [private ending trial](../engine/audio/README.md) use a profile
 with edit and build access.
