@@ -94,6 +94,10 @@ running. The welcome prompt copies text only.
   The dungeon and arena use the game's HUD and camera. Turn with Z/C,
   fire with F, interact with E, dash with X, restart with R, jump with J
   and aim with T. Named action buttons reflect project binding overrides.
+  **Change keys for this run** lets you select an action, then press a
+  letter other than Q, a digit or period. Assigning a used key moves it.
+  Arrow keys follow WASD and Space follows period. Rewind keeps the
+  shortcuts. Closing the run discards them.
   When available, save and rewind a named checkpoint in this private run.
   A labelled transform grid is the fallback when no compatible rendered
   image is available. **Refresh run** rereads the owner's snapshot. Close
