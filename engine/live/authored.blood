@@ -1,0 +1,106 @@
+namespace ichor.live
+
+@derive(std.Json)
+pub struct Authored {
+    pub object_id: str
+    pub build_digest: str
+    pub frame: ichor.gamecode.Frame
+}
+
+priv struct Program {
+    build: ichor.gamecode.Build
+    live_id: str
+    origin: Vec<f64>
+    frame: ichor.gamecode.Frame
+}
+
+priv fn attach_program(mut t: Timeline, build: ichor.gamecode.Build, digest: str) -> str {
+    if build.project_id != t.scope.project_id || build.build_digest != digest ||
+        build.content_generation != t.scope.content_generation { return "build.stale" }
+    if !build.descriptor.roots.contains(t.scope.scene_id) { return "build.incompatible" }
+    for i in 0..t.ids.len() {
+        if t.ids[i] != t.scope.controlled { continue }
+        let object = entity(t, i) catch { ichor.ecs.Error { code, .. } => return code }
+        t.program = .Some(Program {
+            build: build.clone(), live_id: object.object_id, origin: object.position,
+            frame: ichor.gamecode.Frame { tick: 0, x: 0, y: 0, action: 0 },
+        })
+        return ""
+    }
+    "identity.unknown_object"
+}
+
+/// The module advances displacement from the authored origin. Every frame
+/// runs on this staged timeline, including delivery and barrier validation.
+priv fn play_frames(mut t: Timeline, source: ichor.gamecode.State, actions: Vec<i64>) -> str
+    needs { std.sys.Fs, std.sys.Process } {
+    let .Some(program) = std.mem.replace(mut t.program, .None) else { return "run.mode" }
+    let play = match ichor.gamecode.play(source, program.build, program.frame, actions) {
+        .Ok(batch) => batch,
+        .Err(code) => return code,
+    }
+    for frame in play.frames {
+        let position: Vec<f64> = [
+            program.origin[0] + frame.x.to_f64(),
+            program.origin[1] + frame.y.to_f64(),
+            program.origin[2],
+        ]
+        let moved = t.move_object(program.live_id, position, true)
+        if !moved.is_empty() { return moved }
+        if (try t.clock.step()).is_err() { return "world.exhausted" }
+        t.pending.push(Input { tick: frame.tick, action: "${frame.action}" })
+        let code = t.finish_tick()
+        if !code.is_empty() { return code }
+    }
+    program.frame = play.frame
+    t.program = .Some(move program)
+    ""
+}
+
+priv fn play_run(mut run: State, source: ichor.gamecode.State, access: ichor.rpc.Access,
+    request: Preconditions, actions: Vec<i64>) -> ichor.rpc.Reply
+    needs { std.sys.Fs, std.sys.Process } {
+    let .Some(program) = run.current.program else { return ichor.rpc.reject("run.mode") }
+    let change = Change {
+        input: ichor.rpc.success(actions).data, path: "${program.live_id}.transform.position",
+    }
+    let binding = match begin_attempt(run, access, "run.play", request, change) {
+        .Ok(value) => value,
+        .Err(reply) => return reply,
+    }
+    let staged = run.current.clone()
+    let code = play_frames(mut staged, source, actions)
+    finish_attempt(mut run, access, "run.play", request, change, move binding, move staged, code)
+}
+
+/// Only the host supplies the startup-pinned code root. Built-in runs never
+/// need to touch the filesystem or execute an authored module.
+pub fn handle_runtime(mut state: State, project: ichor.scene.State, source: ichor.gamecode.State,
+    access: ichor.rpc.Access, method: str, params: std.json.Value) -> ichor.rpc.Reply
+    needs { std.sys.Fs, std.sys.Process } {
+    if method != "run.start_authored" && method != "run.play" {
+        return handle_project(mut state, project, access, method, params)
+    }
+    if !access.build || access.writer.is_empty() || access.restricted || access.delegated {
+        return ichor.rpc.reject("capability.denied")
+    }
+    if source.pinned_root().is_none() { return ichor.rpc.reject("source.untrusted") }
+    if method == "run.start_authored" {
+        if params.len() != 9 { return invalid() }
+        return launch(mut state, project, access, params, ichor.gamecode.active_build(source))
+    }
+    let .Ok(request) = try std.json.decode<Preconditions>(params.encode()) else { return invalid() }
+    if params.len() != 7 || request.target != "run" { return invalid() }
+    let .Ok(input) = try params.get("actions") else { return invalid() }
+    let .Ok(actions) = try std.json.decode<Vec<i64>>(input.encode()) else { return invalid() }
+    if actions.is_empty() || actions.len() > 1024 { return invalid() }
+    if request.expected_observation.session_incarnation != state.current.scope.session_incarnation {
+        return ichor.rpc.reject("session.restarted")
+    }
+    for run in mut state.runs {
+        if run.state.current.runner == access.writer && run.state.current.scope.world_id == request.world_id {
+            return play_run(mut run.state, source, access, request, actions)
+        }
+    }
+    retired(state, access.writer, request.world_id, .None)
+}

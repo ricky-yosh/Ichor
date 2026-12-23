@@ -1,12 +1,18 @@
 """Targeted Unix IPC smoke checks. Build both servers and CLIs first."""
 
+import runpy
 import struct
-import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ipc"))
-import check as ipc
+
+def harness(name):
+    return SimpleNamespace(**runpy.run_path(str(Path(__file__).resolve().parents[1] / name / "check.py")))
+
+
+ipc = harness("ipc")
+gamecode = harness("gamecode")
 
 
 PLAY = {"target": "world", "world_id": "play"}
@@ -117,6 +123,76 @@ class LiveIPC(unittest.TestCase):
         self.assertEqual(fresh["tick"], 0)
         self.assertNotEqual(fresh["objects"][0]["object_id"], play["objects"][0]["object_id"])
         self.app.stop()
+
+
+class AuthoredIPC(unittest.TestCase):
+    def test_project_code_only_advances_the_authorized_run(self):
+        app = gamecode.GameCode()
+        app.setUp()
+        self.addCleanup(app.doCleanups)
+        app.start("local")
+        app.cli("project.create", gamecode.CREATE)
+        # Distinct behavior proves that the run executes the selected project.
+        (app.source / "src" / "game.blood").write_text("""namespace game
+
+pub fn advance(mut frame: Frame) {
+    frame.x += 1
+    frame.y += frame.action * 2
+}
+
+pub fn register() -> System {
+    System { fixed_update: advance }
+}
+""")
+        disk = app.cli("source.inspect", gamecode.PROJECT)
+        code = app.cli("source.reconcile", dict(gamecode.PROJECT, disk_digest=disk["disk_digest"],
+                       expected_revision=disk["project_revision"], idempotency_key="adopt"))
+        args = app.build_args(code, "build")
+        build = app.cli("code.build", args)
+        app.cli("code.restart", app.restart_args(args, build))
+        project = app.cli("session.snapshot", gamecode.SCENE)
+        app.cli("edit.apply", dict(gamecode.SCENE, expected_revision=project["revision"],
+                content_generation=project["content_generation"], idempotency_key="origin",
+                commands=[{"op": "component.set", "object": {"object_id": "root"},
+                           "type": "Transform", "field": "position", "value": [3.5, 2, 1]}]))
+        project = app.cli("session.snapshot", gamecode.SCENE)
+        play = app.cli("session.snapshot", PLAY)
+        launch = dict(ipc.SCOPE, target="run", object_id="root", build_digest=build["build_digest"],
+                      session_incarnation=play["observation"]["session_incarnation"],
+                      expected_revision=project["revision"], content_generation=project["content_generation"],
+                      idempotency_key="launch")
+        app.cli("run.start_authored", launch, writer="agent", error="capability.denied")
+        run = app.cli("run.start_authored", launch)
+        self.assertEqual(run["player"]["position"], [3.5, 2, 1])
+        read = {"target": "run", "world_id": run["world_id"]}
+        batch = command(run, "batch", actions=[1, 2, -1])
+        app.cli("run.play", batch, writer="a", error="capability.denied")
+        app.cli("run.step", command(run, "skip"), error="run.mode")
+        app.rpc("run.play", batch, drop=True)
+        binary = app.source / ".ichor-game" / "builds" / build["build_digest"] / "game"
+        moved = binary.rename(binary.with_suffix(".unavailable"))
+        # Recovering a committed receipt cannot depend on running the program again.
+        done = app.cli("run.play", batch)
+        self.assertEqual(done["player"]["position"], [6.5, 6, 1])
+        self.assertEqual(done["authored"]["frame"], {"tick": 3, "x": 3, "y": 4, "action": -1})
+        self.assertEqual((done["observation"]["tick"], done["input_cursor"]), (3, 3))
+        failed = command(done, "blocked", actions=[2])
+        app.cli("run.play", failed, error="build.stale")
+        moved.rename(binary)
+        app.cli("run.play", failed, error="build.stale")
+        self.assertEqual(app.cli("run.snapshot", read)["observation"], done["observation"])
+        resumed = app.cli("run.play", command(done, "resume", actions=[2]))
+        self.assertEqual(resumed["player"]["position"], [7.5, 10, 1])
+        self.assertEqual(app.cli("session.snapshot", PLAY), play)
+        self.assertEqual(app.cli("session.snapshot", gamecode.SCENE), project)
+        app.source.rename(app.root / "original")
+        app.source.mkdir()
+        app.cli("run.play", command(resumed, "untrusted", actions=[1]), error="source.untrusted")
+        close = command(resumed, "close")
+        app.rpc("run.close", close, drop=True)
+        self.assertTrue(app.cli("run.close", close)["closed"])
+        app.cli("run.snapshot", read, error="run.closed")
+        app.stop()
 
 
 if __name__ == "__main__":

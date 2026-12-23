@@ -1,6 +1,6 @@
 namespace ichor.live
 
-@derive(std.Json)
+@derive(std.Json, Eq)
 pub struct Preconditions {
     pub target: str
     pub world_id: str
@@ -51,6 +51,7 @@ pub struct State {
     priv saved: Vec<Saved> = []
     priv history: Vec<Retained> = []
     priv runs: Vec<Run> = []
+    priv closed: Vec<ClosedRun> = []
 }
 
 pub struct Change {
@@ -151,50 +152,9 @@ priv fn State.commit(mut state: State, writer: str, method: str, change: Change,
 /// volatile session ends, even after their payloads have been discarded.
 pub fn State.submit(mut state: State, access: ichor.rpc.Access, method: str,
     request: Preconditions, change: Change, apply: (mut Timeline) -> str) -> ichor.rpc.Reply {
-    let permitted = if state.current.runner.is_empty() {
-        access.world_edit || access.debug
-    } else { access.writer == state.current.runner }
-    if access.restricted || access.delegated || access.writer.is_empty() || !permitted {
-        return ichor.rpc.reject("capability.denied")
-    }
-    if !state.setup_error.is_empty() { return ichor.rpc.reject(state.setup_error) }
-    if request.target != target_kind(state.current) {
-        return ichor.rpc.reject("target.invalid")
-    }
-    if request.idempotency_key.is_empty() || request.idempotency_key.len() > 128 {
-        return ichor.rpc.reject("validation.failed")
-    }
-    if request.expected_observation.session_incarnation != state.current.scope.session_incarnation {
-        return ichor.rpc.reject("session.restarted")
-    }
-    let binding = "$method|${std.json.encode(request)}|${change.input.encode()}"
-    for prior in state.receipts {
-        if prior.writer == access.writer && prior.key == request.idempotency_key &&
-            prior.instance == request.expected_observation.world_incarnation {
-            if prior.binding.is_empty() { return ichor.rpc.reject("outcome.unknown") }
-            if prior.binding != binding { return ichor.rpc.reject("idempotency.reused") }
-            return prior.result.clone()
-        }
-    }
-    if request.world_id != state.current.scope.world_id { return ichor.rpc.reject("target.invalid") }
-    if request.content_generation != state.current.scope.content_generation {
-        return ichor.rpc.reject("conflict.content_generation")
-    }
-    if request.expected_revision != state.current.world.revision() {
-        return state.conflict("conflict.stale_revision", request.expected_revision)
-    }
-    if request.expected_observation != state.current.observation() {
-        return state.conflict("conflict.stale_observation", request.expected_revision)
-    }
-    if state.attempts == std.u64.MAX { return ichor.rpc.reject("world.exhausted") }
-    if (!change.save.is_empty() || !change.restore.is_empty()) && !state.current.clock.paused {
-        return ichor.rpc.reject("world.running")
-    }
-    if !change.save.is_empty() {
-        if state.saved.len() >= 32 { return ichor.rpc.reject("checkpoint.capacity") }
-        for saved in state.saved {
-            if saved.name == change.save { return ichor.rpc.reject("checkpoint.exists") }
-        }
+    let binding = match begin_attempt(state, access, method, request, change) {
+        .Ok(value) => value,
+        .Err(reply) => return reply,
     }
     let staged = state.current.clone()
     let code = if change.restore.is_empty() {
@@ -202,6 +162,64 @@ pub fn State.submit(mut state: State, access: ichor.rpc.Access, method: str,
     } else {
         state.restore(change.restore, mut staged)
     }
+    finish_attempt(mut state, access, method, request, change, move binding, move staged, code)
+}
+
+/// Gate side effects as well as publication. A lost reply must be recovered
+/// before a request can start another process.
+priv fn begin_attempt(state: State, access: ichor.rpc.Access, method: str,
+    request: Preconditions, change: Change) -> Result<str, ichor.rpc.Reply> {
+    let permitted = if state.current.runner.is_empty() {
+        access.world_edit || access.debug
+    } else { access.writer == state.current.runner }
+    if access.restricted || access.delegated || access.writer.is_empty() || !permitted {
+        return .Err(ichor.rpc.reject("capability.denied"))
+    }
+    if !state.setup_error.is_empty() { return .Err(ichor.rpc.reject(state.setup_error)) }
+    if request.target != target_kind(state.current) {
+        return .Err(ichor.rpc.reject("target.invalid"))
+    }
+    if request.idempotency_key.is_empty() || request.idempotency_key.len() > 128 {
+        return .Err(ichor.rpc.reject("validation.failed"))
+    }
+    if request.expected_observation.session_incarnation != state.current.scope.session_incarnation {
+        return .Err(ichor.rpc.reject("session.restarted"))
+    }
+    let binding = "$method|${std.json.encode(request)}|${change.input.encode()}"
+    for prior in state.receipts {
+        if prior.writer == access.writer && prior.key == request.idempotency_key &&
+            prior.instance == request.expected_observation.world_incarnation {
+            if prior.binding.is_empty() { return .Err(ichor.rpc.reject("outcome.unknown")) }
+            if prior.binding != binding { return .Err(ichor.rpc.reject("idempotency.reused")) }
+            return .Err(prior.result.clone())
+        }
+    }
+    if request.world_id != state.current.scope.world_id { return .Err(ichor.rpc.reject("target.invalid")) }
+    if request.content_generation != state.current.scope.content_generation {
+        return .Err(ichor.rpc.reject("conflict.content_generation"))
+    }
+    if request.expected_revision != state.current.world.revision() {
+        return .Err(state.conflict("conflict.stale_revision", request.expected_revision))
+    }
+    if request.expected_observation != state.current.observation() {
+        return .Err(state.conflict("conflict.stale_observation", request.expected_revision))
+    }
+    if state.attempts == std.u64.MAX { return .Err(ichor.rpc.reject("world.exhausted")) }
+    if (!change.save.is_empty() || !change.restore.is_empty()) && !state.current.clock.paused {
+        return .Err(ichor.rpc.reject("world.running"))
+    }
+    if !change.save.is_empty() {
+        if state.saved.len() >= 32 { return .Err(ichor.rpc.reject("checkpoint.capacity")) }
+        for saved in state.saved {
+            if saved.name == change.save { return .Err(ichor.rpc.reject("checkpoint.exists")) }
+        }
+    }
+    .Ok(binding)
+}
+
+priv fn finish_attempt(mut state: State, access: ichor.rpc.Access, method: str,
+    request: Preconditions, change: Change, move binding: str, move staged: Timeline,
+    code: str) -> ichor.rpc.Reply {
     state.attempts += 1
     let trace_id = "live-${state.current.scope.world_id}:${state.current.scope.session_incarnation}:${state.attempts}"
     let result = if code.is_empty() {
