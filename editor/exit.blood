@@ -1,0 +1,167 @@
+namespace ichoreditor
+
+// Only fixed descriptions and counts go into rows. The fingerprint binds
+// confirmation to the local work and session without putting either in a label.
+@derive(Eq)
+struct ExitPrompt {
+    token: u64 = 0,
+    ending: bool = false,
+    rows: Vec<str> = [],
+    fingerprint: str = "",
+}
+
+priv fn Editor.exit_prompt(e: Editor, ending: bool, token: u64) -> ExitPrompt {
+    let c = e.client
+    let rows: Vec<str> = []
+    let pins: Vec<str> = [c.target.endpoint.clone(), c.target.project.clone(), c.target.scene.clone(),
+        e.layout.profile.clone(), "${c.next}", "${c.preview_epoch}"]
+    if c.catalog is .Some(cat) { pins.push(cat.session.clone()); pins.push(cat.writer.clone()); pins.push(cat.version.clone()) }
+    if c.projection is .Some(p) {
+        pins.push(p.snapshot.cursor.generation.clone())
+        pins.push("${p.snapshot.revision}")
+        pins.push(p.snapshot.content_generation.clone())
+    }
+    if c.unresolved is .Some(unknown) {
+        rows.push("One submission has an unknown outcome. Closing loses the local recovery details. Reconnect and check the result before retrying.")
+        pins.push(unknown.params.encode())
+    }
+    if c.review is .Some(item) {
+        rows.push("One request is still under review. Closing drops it without submitting.")
+        pins.push(item.params.encode())
+    }
+    if !c.drafts.is_empty() { rows.push("Unsaved scene edits to discard · ${c.drafts.len()}") }
+    let trials = Set.new<str>()
+    for panel in c.drafts.keys_view().to_vec() {
+        let .Some(d) = c.drafts.get_view(panel) else { continue }
+        pins.push("$panel/${d.generation}/${d.revision}")
+        pins.push(d.object_id.clone())
+        pins.push(d.axis.clone())
+        pins.push(d.value.clone())
+        if !d.trial_id.is_empty() && trials.insert(d.trial_id.clone()) { pins.push(d.trial_id.clone()) }
+    }
+    if e.music.score.dirty {
+        rows.push("Unsaved music edits will be lost.")
+        pins.push(score_hash(e.music.score.source))
+    }
+    if e.music.take.clip is .Some(clip) && clip.report.is_some() {
+        rows.push("An audio take awaits review on the service. This loses the local review without adopting or discarding the take.")
+    } else if e.music.take.open { rows.push("The current audio import form will be lost. Source files stay on disk.") }
+    if c.game.is_some() { rows.push("The private Play checkpoint and local playback will be lost.") }
+    if !c.forms.is_empty() || !c.scenes.id.is_empty() || !c.scenes.name.is_empty() ||
+        !e.assets.id.is_empty() || !e.assets.path.is_empty() || !e.assets.license.is_empty() || !e.assets.notice.is_empty() ||
+        !e.delivery.license.is_empty() || !e.delivery.notice.is_empty() || !e.studio.history.name.is_empty() {
+        rows.push("Entered form values will be cleared.")
+    }
+    if !e.profile_path.is_empty() && e.saved_revision != e.layout.revision {
+        rows.push("The latest workspace layout has yet to save. It may be lost.")
+    }
+
+    // Results include tools opened through the general RPC form. Prefer
+    // the latest monitor observations over earlier submission receipts.
+    let jobs = Map.new<str, bool>()
+    let runs = Set.new<str>()
+    for panel in c.results.keys_view().to_vec() {
+        if c.open_trial(panel) is .Some(id) && trials.insert(id.clone()) { pins.push(id.clone()) }
+        let .Some(data) = c.results.get_view(panel) else { continue }
+        let job = text_at(data, "job_id")
+        let state = text_at(data, "status")
+        if !job.is_empty() && (state == "queued" || state == "running") { jobs.insert(job, true) }
+        if text_at(data, "target") == "run" && data.get_view("observation").is_some() &&
+            (data.get("closed") ?? .Null).as_bool() != .Some(true) {
+            let world = text_at(data, "world_id")
+            if !world.is_empty() && runs.insert(world.clone()) { pins.push(world) }
+        }
+    }
+    if e.studio.run is .Some(run) {
+        let _ = runs.insert(run.frame.world_id.clone())
+        pins.push(run.frame.world_id.clone())
+        pins.push("${run.frame.revision}")
+    }
+    if e.delivery.job is .Some(job) { jobs.insert(job.job_id.clone(), job.status == "queued" || job.status == "running") }
+    if e.music.job is .Some(job) { jobs.insert(job.job_id.clone(), job.active()) }
+    for fact in c.job.history { jobs.insert(fact.job.job_id.clone(), fact.job.active()) }
+    if c.job.current is .Some(job) { jobs.insert(job.job_id.clone(), job.active()) }
+    let active = 0u64
+    for id in jobs.keys_view().to_vec() {
+        if jobs.lookup(id) == .Some(true) { active += 1; pins.push(id.clone()) }
+    }
+    if active != 0 {
+        let effect = if ending { "Stopping may interrupt them. Check results after reconnecting." } else { "Closing does not cancel them." }
+        rows.push("Jobs last seen queued or running · $active. $effect")
+    }
+    if !runs.is_empty() || !trials.is_empty() {
+        let effect = if ending { "Stopping loses private progress." } else { "These stay on the service. Local controls and references will be lost." }
+        rows.push("Private runs · ${runs.len()}   Edit trials · ${trials.len()}   $effect")
+    }
+    if e.assets.attempt.is_some() || e.delivery.attempt.is_some() || (e.delivery.staged.is_some() && e.delivery.published.is_none()) {
+        rows.push("Content awaits publication on the service. This action does not publish it.")
+    }
+    if e.studio.builds is .Some(builds) && builds.candidate.is_some() {
+        rows.push("A candidate build awaits activation on the service. This action does not activate it.")
+    }
+    if e.music.fork.info.is_some() { rows.push("A private music draft was saved. This action does not apply it.") }
+    ExitPrompt { token, ending, rows: move rows, fingerprint: std.enc.hex_32(std.crypto.sha256(std.json.encode(pins))) }
+}
+
+priv fn Editor.exit_blocker(e: Editor, ending: bool) -> str {
+    if e.launch.busy() { return "Wait for project startup to finish." }
+    if e.assets.browser.submit || e.music.take.browser.submit { return "Wait for the file review to finish." }
+    if e.speech.panel != 0 && e.speech.phase != .Denied && e.speech.phase != .Unavailable {
+        return "Finish or cancel dictation first."
+    }
+    if e.client.pending is .Some(pending) {
+        match pending.reason {
+            .Poll | .Watch(_) | .RunSound(_) | .MusicRead { .. } | .RefreshCatalog => (),
+            _ => return "Request pending • Wait for the reply before closing.",
+        }
+    }
+    if ending {
+        if e.client.unresolved.is_some() { return "Check the unknown outcome before ending the session." }
+        if e.client.review.is_some() { return "Submit or cancel the open review before ending the session." }
+        if !e.client.allowed("server.stop") { return "End session is unavailable. Check your connection and permissions." }
+    }
+    ""
+}
+
+fn Editor.request_exit(mut e: Editor, ending: bool) {
+    e.studio.pause_clock("Reviewing unfinished work.")
+    e.running = false
+    let issue = e.exit_blocker(ending)
+    if !issue.is_empty() { e.client.status = issue; return }
+    e.exit = e.exit_prompt(ending, e.exit.token + 1)
+    e.closing = true
+}
+
+fn Editor.confirm_exit(mut e: Editor, token: u64, mut cmds: ui.Cmds<Action>) {
+    if !e.closing || token != e.exit.token { return }
+    e.closing = false
+    let ending = e.exit.ending
+    let issue = e.exit_blocker(ending)
+    if !issue.is_empty() { e.client.status = issue; return }
+    if e.exit != e.exit_prompt(ending, token) {
+        e.client.status = "Work or session changed • Review again before closing."
+        return
+    }
+    if !ending { cmds.quit(); return }
+    if e.client.pending.is_some() { e.client.status = "Wait for the current read, then review End session again."; return }
+    let .Some(cat) = e.client.catalog else { return }
+    let item = Review { owner: 0, method: "server.stop", params: std.json.object().finish(),
+        description: "End session", session: cat.session.clone(), catalog: cat.version.clone() }
+    e.client.queue(item.method, item.params, .Submit(item.clone()), true)
+    if e.client.pending.is_some() { e.client.status = "Ending the session • Awaiting acknowledgement." }
+}
+
+fn exit_dialog(mut v: ui.View<Action>, prompt: ExitPrompt) {
+    v.key(.Escape, ui.Mods {}, .Cancel)
+    title(mut v, if prompt.ending { "End the session for everyone?" } else { "Close all editor windows?" })
+    paragraph(mut v, if prompt.ending {
+        "This stops the shared service and disconnects all clients. Local drafts are discarded."
+    } else { "Closing the editor sends no stop request to the service. Reopen the project to reconnect." })
+    paragraph(mut v, "Only work visible to this editor is listed. Other clients may have unfinished work.")
+    v.scroll("pending", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        if prompt.rows.is_empty() { paragraph(mut v, "No unfinished work found in this editor.") }
+        for row in prompt.rows { paragraph(mut v, row) }
+    }
+    v.button("stay", "Keep editing", .Cancel)
+    v.button("quit", if prompt.ending { "End session for everyone" } else { "Close editor" }, .Quit(prompt.token))
+}
