@@ -25,6 +25,7 @@ pub struct Played {
     pub picture: ichor.render.Capture,
     pub goal_id: u64,
     pub cues: Vec<str>,
+    pub negotiation: Negotiation,
 }
 
 priv fn choose(release: Release, controls: Controls) -> (u64, u64) fails { Error } {
@@ -72,7 +73,7 @@ priv fn draw(release: Release, index: u64, actor: u64, frame: ichor.gamecode.Fra
     }
     // Keep the authored origin fixed until the player nears a screen edge.
     let view = ichor.render.View {
-        width: 400, height: 240,
+        width: FRAME_WIDTH, height: FRAME_HEIGHT,
         x: origin.x - dx.clamp(-10.0, 10.0), y: origin.y - dy.clamp(-5.0, 5.0), z: origin.z - 5.0,
     }
     let scene = ichor.render.from_bundle(project, release.bundle, project.scenes[0].scene_id, frame.tick, view) catch {
@@ -90,19 +91,23 @@ priv fn draw(release: Release, index: u64, actor: u64, frame: ichor.gamecode.Fra
     (picture, position)
 }
 
-priv fn selected(controls: Controls, state: State) -> (Installed, Release) needs { std.sys.Fs } fails { Error } {
+priv fn selected(controls: Controls, state: State, desktop: bool) -> (Installed, Release) needs { std.sys.Fs } fails { Error } {
     if state.active != controls.package_hash { fail issue("install.stale", "package", 0) }
-    let (current, release) = load_slot(controls.root, state, state.active)?
+    let (current, release) = load_slot(controls.root, state, state.active, desktop)?
     if !controls.expected_save.is_empty() && current.save_hash != controls.expected_save {
         fail issue("install.stale", "save", current.save.version)
     }
+    require_host(current.negotiation, "install.capability", release.manifest.revision)?
     (current, release)
 }
 
-priv fn advance_install(controls: Controls, actions: Vec<i64>, pending: Option<ichor.gamecode.Frame>, save: bool) -> Played
+@derive(Copy)
+priv enum Operation { Terminal, Window, Save }
+
+priv fn advance_install(controls: Controls, actions: Vec<i64>, pending: Option<ichor.gamecode.Frame>, mode: Operation) -> Played
     needs { std.sys.Fs, std.sys.Process } fails { Error } {
     let state = state_at(controls.root)?
-    let (current, release) = selected(controls, state)?
+    let (current, release) = selected(controls, state, !(mode is .Terminal))?
     let manifest = release.manifest
     if manifest.engine_revision != digest(ichor.gamecode.BRIDGE) {
         fail issue("code.unsupported", "rebuild", manifest.revision)
@@ -126,29 +131,24 @@ priv fn advance_install(controls: Controls, actions: Vec<i64>, pending: Option<i
     let player = next.runs[slot].clone()
     let starter = ichor.gamecode.starter(manifest.build)
     let (picture, position) = draw(release, i, actor, player.frame, starter)?
-    let save_hash = if save && (pending.is_some() || !actions.is_empty()) {
+    let save_hash = if !(mode is .Window) && (pending.is_some() || !actions.is_empty()) {
         select(controls.root, state, state.active, next)?
     } else { current.save_hash }
     let goal_id = if starter { scene.objects.len() + 2 } else { 0 }
-    let cues: Vec<str> = []
-    for item in manifest.products {
-        for event in ["music", "move", "victory"] {
-            if item.kind == "scene" && item.asset_id == "binding.$event" { cues.push(event.clone()) }
-        }
-    }
-    Played { player, position, save_hash, frames, picture, goal_id, cues }
+    let cues = if current.negotiation.selected.contains("audio.afplay") { player_cues(manifest.products) } else { [] }
+    Played { player, position, save_hash, frames, picture, goal_id, cues, negotiation: current.negotiation }
 }
 
 // Never hold a lock while waiting for input. Each batch rechecks the
 // caller's trusted identity and all package bytes under the installer lock.
-priv fn run_batch(controls: Controls, actions: Vec<i64>, pending: Option<ichor.gamecode.Frame>, save: bool) -> Played
+priv fn run_batch(controls: Controls, actions: Vec<i64>, pending: Option<ichor.gamecode.Frame>, mode: Operation) -> Played
     needs { std.sys.Fs, std.sys.Process } fails { Error } {
     if controls.root.is_empty() || !identity(controls.package_hash) {
         fail issue("export.hash", "package", 0)
     }
     if !exists("${controls.root}/installed.json")? { fail issue("install.unavailable", "release", 0) }
     std.sys.Fs.with_lock("${controls.root}/install.lock", .Exclusive) {
-        advance_install(controls, actions, pending, save)?
+        advance_install(controls, actions, pending, mode)?
     } catch {
         std.sys.IoError { .. } => fail issue("export.io", "install.lock", 0),
         _ => ?,
@@ -158,7 +158,7 @@ priv fn run_batch(controls: Controls, actions: Vec<i64>, pending: Option<ichor.g
 // The terminal keeps its original save-on-each-batch policy.
 pub fn play_installed(controls: Controls, actions: Vec<i64>) -> Played
     needs { std.sys.Fs, std.sys.Process } fails { Error } {
-    run_batch(controls, actions, .None, true)?
+    run_batch(controls, actions, .None, .Terminal)?
 }
 
 // The windowed player stages progress privately. A caller can only commit a
@@ -170,7 +170,7 @@ pub struct LocalPlay {
 
 pub fn LocalPlay.open(controls: Controls) -> (LocalPlay, Played)
     needs { std.sys.Fs, std.sys.Process } fails { Error } {
-    let initial = run_batch(controls, [], .None, false)?
+    let initial = run_batch(controls, [], .None, .Window)?
     let session = LocalPlay { controls: controls.clone() }
     session.controls.expected_save = initial.save_hash.clone()
     session.controls.scene_id = initial.player.scene_id.clone()
@@ -180,14 +180,14 @@ pub fn LocalPlay.open(controls: Controls) -> (LocalPlay, Played)
 
 pub fn LocalPlay.advance(mut session: LocalPlay, actions: Vec<i64>) -> Played
     needs { std.sys.Fs, std.sys.Process } fails { Error } {
-    let result = run_batch(session.controls, actions, session.pending, false)?
+    let result = run_batch(session.controls, actions, session.pending, .Window)?
     session.pending = .Some(result.player.frame)
     result
 }
 
 pub fn LocalPlay.save(mut session: LocalPlay) -> Played
     needs { std.sys.Fs, std.sys.Process } fails { Error } {
-    let result = run_batch(session.controls, [], session.pending, true)?
+    let result = run_batch(session.controls, [], session.pending, .Save)?
     session.controls.expected_save = result.save_hash.clone()
     session.pending = .None
     result
@@ -196,7 +196,7 @@ pub fn LocalPlay.save(mut session: LocalPlay) -> Played
 pub fn LocalPlay.cue(session: LocalPlay, event: str) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
     let controls = session.controls
     std.sys.Fs.with_lock("${controls.root}/install.lock", .Exclusive) {
-        let (_, release) = selected(controls, state_at(controls.root)?)?
+        let (_, release) = selected(controls, state_at(controls.root)?, true)?
         let (binding, product) = ichor.audio.load_binding(release.bundle, event)?
         let mixer = ichor.audio.Mixer.new()
         let intent = ichor.audio.trigger(mut mixer, binding, product, ichor.audio.Event { id: 1, name: event.clone() })?

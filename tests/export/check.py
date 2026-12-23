@@ -64,9 +64,10 @@ class LocalDelivery(unittest.TestCase):
                                 capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 1 if error else 0, result.stderr)
         if error:
-            self.assertEqual(json.loads(result.stderr)["code"], error)
+            failure = json.loads(result.stderr)
+            self.assertEqual(failure["code"], error)
             self.assertFalse(result.stdout)
-            return
+            return failure
         return json.loads(result.stdout)
 
     def build(self, project, key, name):
@@ -122,6 +123,55 @@ class LocalDelivery(unittest.TestCase):
                                 capture_output=True, check=True, timeout=10)
         self.assertEqual(json.loads(result.stdout), {"tick": 1, "x": x, "y": 0, "action": 1})
 
+    def link_victory(self):
+        rights = dict(license="CC0", attribution="Test chime", reviewer="owner", modify=True, distribute=True)
+        source = dict(id="chime", revision=1, rights=rights, notes=[dict(id="win", start=0, length=4, pitch=69)])
+        self.rpc("audio.save", dict(source=source, expected_revision=0, expected_generation=0, idempotency_key="chime"))
+        self.rpc("audio.cook", dict(id="chime", expected_revision=1, expected_generation=0, idempotency_key="cook"))
+        self.rpc("audio.bind", dict(id="chime", expected_revision=1, expected_generation=1,
+                                    event="victory", expected_binding_revision=0, idempotency_key="bind"))
+        self.rpc("audio.link", dict(PROJECT, event="victory", expected_binding_revision=1, idempotency_key="link",
+                                    expected_content_revision=self.rpc("content.pin", PROJECT)["revision"]))
+
+    def check_requirements(self, digest):
+        # Keep the actual payload bytes and vary only the independently trusted
+        # manifest. A legacy package must still install under its original hash.
+        package = shutil.copytree(self.packages / digest, self.base / "compatible")
+        path = package / "manifest.json"
+        manifest = json.loads(path.read_bytes())
+        spec = manifest.pop("requirements")
+        self.assertEqual(spec["schema"], 1)
+        self.assertTrue({"macos-arm64-dev", "frame.write", "play.batch", "render.offscreen",
+                         "content.scene", "content.texture"}.issubset(spec["required"]))
+        self.assertEqual(spec["optional"], [])
+        path.write_bytes(json.dumps(manifest, separators=(",", ":")).encode())
+        old = sha256(path)
+        root = self.base / "compatibility"
+        prior = self.installer("install", root, package, old)
+        self.assertEqual(sha256(Path(prior["path"]) / "manifest.json"), old)
+        self.assertEqual(prior["negotiation"]["selected"], spec["required"])
+
+        # A stricter requirement must block both installation and a later
+        # launch on an incompatible host, leaving the current save untouched.
+        manifest["requirements"] = spec
+        spec["required"].append("render.unavailable")
+        path.write_bytes(json.dumps(manifest, separators=(",", ":")).encode())
+        strict = sha256(path)
+        error = self.installer("install", root, package, strict, error="install.capability")
+        self.assertEqual(error["input"], "render.unavailable")
+        self.assertEqual(self.installer("status", root), prior)
+        shutil.copytree(package, root / "releases" / strict)
+        pointer = root / "installed.json"
+        pointer.write_bytes(pointer.read_bytes().replace(old.encode(), strict.encode()))
+        error = self.installer("play", root, strict, "--actions", "[1]", error="install.capability")
+        self.assertEqual(error["input"], "render.unavailable")
+        current = self.installer("status", root)
+        self.assertEqual(current["negotiation"]["missing"], ["render.unavailable"])
+        self.assertEqual(current["save_hash"], prior["save_hash"])
+        spec["required"].remove("content.texture")
+        path.write_bytes(json.dumps(manifest, separators=(",", ":")).encode())
+        self.installer("verify", package, sha256(path), error="export.closure")
+
     def test_release_update_and_rollback(self):
         self.start("first")
         project = self.rpc("project.create", {**PROJECT, "idempotency_key": "create"})
@@ -160,12 +210,16 @@ class LocalDelivery(unittest.TestCase):
         disk = self.rpc("source.inspect", PROJECT)
         changed = self.rpc("source.reconcile", {**PROJECT, "expected_revision": project["project_revision"],
                                                 "disk_digest": disk["disk_digest"], "idempotency_key": "reconcile"})
-        b = self.publish(self.prepare(self.build(changed, "vault-key", "b")))
+        self.link_victory()
+        update = self.build(changed, "vault-key", "b")
+        update["roots"].append("binding.victory")
+        b = self.publish(self.prepare(update))
         self.assertNotEqual(a, b)
         self.assertIs(self.rpc("server.stop", {}), True)
         self.assertEqual(self.server.wait(timeout=10), 0)
         self.source.rename(self.base / "offline")
 
+        self.check_requirements(a)
         self.exercise_installer(a, b)
 
     def exercise_installer(self, a, b):
@@ -231,6 +285,8 @@ class LocalDelivery(unittest.TestCase):
         self.launch(original, 1)
         self.assertEqual(self.installer(*update), spent)
         continued = self.installer("play", home, b, "--scene", "scene-main", "--player", "root", "--actions", "[1]")
+        self.assertIn("content.cue", continued["negotiation"]["selected"])
+        self.assertEqual(continued["negotiation"]["fallbacks"], [{"capability": "audio.afplay", "fallback": "silent"}])
         self.assertEqual(continued["frame"], {"x": 4, "y": -1, "tick": 5, "action": 1})
         self.assertEqual(continued["position"], [8, 4, 6])
         pixels = base64.b64decode(continued["ppm_base64"], validate=True).split(b"\n", 3)[3]
