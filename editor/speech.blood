@@ -1,0 +1,209 @@
+namespace ichoreditor
+
+// One private, in-memory take. Only Use text copies it into the ordinary
+// instruction field. Review task and Submit remain separate user actions.
+@derive(Copy, Eq)
+enum Dictation { Start, Stop, Cancel, Use }
+
+@derive(Copy, Eq)
+enum SpeechPhase { Idle, Start, Permission, Listening, Stop, Finishing, Review, Denied, Unavailable }
+
+@derive(Eq)
+enum SpeechBinding { Scene { object: str, parent: str, generation: u64 }, Event(std.json.Value) }
+
+@derive(Eq)
+struct SpeechTarget {
+    project: str,
+    scene: str,
+    generation: str,
+    content: str,
+    binding: SpeechBinding,
+}
+
+struct Speech {
+    target: Option<SpeechTarget> = .None,
+    panel: u64 = 0,
+    session: str = "",
+    writer: str = "",
+    phase: SpeechPhase = .Idle,
+    transcript: str = "",
+}
+
+priv fn Editor.speech_target(e: Editor, id: u64) -> Option<SpeechTarget> {
+    if !e.client.allowed("point.grant") || e.closing || e.search.window != 0 || e.client.review.is_some() { return .None }
+    let .Some(p) = e.client.projection else { return .None }
+    if p.snapshot.project_id != e.client.target.project || p.snapshot.scene_id != e.client.target.scene { return .None }
+    let pos = e.layout.locate(id)?
+    let root = e.layout.roots[pos.root]
+    let tabs = root.groups[pos.group]
+    if tabs.active != id || !e.visible(root, tabs) { return .None }
+    let binding: SpeechBinding = match tabs.panels[pos.tab].kind {
+        "Scene" => {
+            if e.replay.contains(id) { return .None }
+            let item = e.selection(id, p.snapshot)?
+            .Scene { object: item.object_id.clone(), parent: item.parent_id.clone(), generation: item.generation }
+        },
+        "Recorded events" => {
+            let .Some(tape) = e.client.tape else { return .None }
+            if !tape.current(p.snapshot) { return .None }
+            .Event(tape.reference()?)
+        },
+        _ => return .None,
+    }
+    .Some(SpeechTarget {
+        project: p.snapshot.project_id.clone(), scene: p.snapshot.scene_id.clone(),
+        generation: p.snapshot.cursor.generation.clone(), content: p.snapshot.content_generation.clone(), binding,
+    })
+}
+
+priv fn Editor.speech_current(e: Editor) -> bool {
+    let .Some(cat) = e.client.catalog else { return false }
+    cat.writer == e.speech.writer && cat.session == e.speech.session &&
+        e.speech.target.is_some() && e.speech_target(e.speech.panel) == e.speech.target
+}
+
+fn Editor.dictate(mut e: Editor, panel: u64, command: Dictation) {
+    if command == .Start {
+        let .Some(target) = e.speech_target(panel) else { return }
+        match e.speech.phase { .Idle | .Denied | .Unavailable => (), _ => return }
+        let .Some(cat) = e.client.catalog else { return }
+        e.speech = Speech { panel, target: .Some(target), writer: cat.writer.clone(), session: cat.session.clone(), phase: .Start }
+        return
+    }
+    if panel != e.speech.panel { return }
+    if command == .Cancel || !e.speech_current() { e.speech = Speech {}; return }
+    if command == .Stop && e.speech.phase == .Listening { e.speech.phase = .Stop }
+    if command == .Use && e.speech.phase == .Review {
+        let prior = e.client.forms.lookup(panel) ?? ""
+        let next = if prior.is_empty() { e.speech.transcript.clone() } else { "$prior ${e.speech.transcript}" }
+        if next.len() > 4096 { return }
+        e.client.forms.insert(panel, move next)
+        e.speech = Speech {}
+    }
+}
+
+fn speech_controls(mut v: ui.View<Action>, e: Editor, id: u64) {
+    if !(std.os.target() is .MacOs) || !e.client.allowed("point.grant") { return }
+    let phase = e.speech.phase
+    if phase == .Idle || phase == .Denied || phase == .Unavailable {
+        if e.speech.panel == id && phase == .Denied {
+            paragraph(mut v, "Permission denied. Type your instruction or check Privacy & Security in System Settings.")
+        } else if e.speech.panel == id && phase == .Unavailable {
+            paragraph(mut v, "No transcript. Type instead or check the Ichor app, input and on-device language support.")
+        }
+        v.button("dictate", "Dictate on this Mac · 20 s", .Dictate { panel: id, command: .Start })
+        return
+    }
+    if e.speech.panel != id || !e.speech_current() { return }
+    match phase {
+        .Review => {
+            v.label("Private transcript · Review before adding")
+            paragraph(mut v, e.speech.transcript)
+            let prior = e.client.forms.lookup(id) ?? ""
+            if prior.is_empty() || prior.len() + 1 + e.speech.transcript.len() <= 4096 {
+                v.button("use-text", if prior.is_empty() { "Use text" } else { "Append to instruction" },
+                    .Dictate { panel: id, command: .Use })
+            } else { v.label("Shorten the instruction before appending.") }
+        },
+        .Listening => {
+            v.label("Microphone on · Listening on this Mac")
+            v.button("stop-speech", "Stop and review", .Dictate { panel: id, command: .Stop })
+        },
+        .Stop | .Finishing => v.label("Finishing on this Mac…"),
+        _ => v.label("Waiting for microphone and speech access…"),
+    }
+    v.button("cancel-speech", if phase == .Review { "Discard transcript" } else { "Cancel dictation" },
+        .Dictate { panel: id, command: .Cancel })
+}
+
+struct Microphone { child: std.sys.IoChild, bytes: std.bytes.Bytes, deadline: u64 }
+
+fn cancel_speech(move microphone: Option<Microphone>) needs { std.sys.Process } {
+    match move microphone {
+        .Some(m) => {
+            let Microphone { child, bytes, deadline: _ } = move m
+            bytes.zeroize()
+            child.abort()
+        },
+        .None => (),
+    }
+}
+
+priv fn open_microphone(now: u64) -> Option<Microphone> needs { std.sys.Process } {
+    if !(std.os.target() is .MacOs) { return .None }
+    let path = std.sys.Process.self_path() ?? return .None
+    if !std.path.is_abs(path) || !path.ends_with(".app/Contents/MacOS/ichor-editor") { return .None }
+    let dir = std.path.parent(path) ?? return .None
+    let command = std.sys.argv_command([std.path.join(dir, "ichor-speech"), "--dictate"])
+    command.env = .Some([])
+    command.cwd = "/"
+    command.timeout_ns = 90000000000
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Null
+    match move (try std.sys.spawn_io(command, options)) {
+        .Ok(child) => .Some(Microphone { child, bytes: std.bytes.Bytes.new(), deadline: now.saturating_add(90000) }),
+        .Err(_) => .None,
+    }
+}
+
+// A single '!' announces actual input. Only a clean exit can deliver
+// final UTF-8 text. No partial results, recognizer errors or audio cross.
+fn Speech.finish(mut s: Speech, exit: std.sys.Exit, payload: str) {
+    s.phase = .Unavailable
+    if (exit == .Code { code: 2 }) { s.phase = .Denied; return }
+    if (exit != .Code { code: 0 }) || !payload.starts_with("!") || payload.len() > 4097 { return }
+    let text = payload[1..payload.len()].trim()
+    if text.is_empty() { return }
+    s.transcript = text.clone()
+    s.phase = .Review
+}
+
+priv fn Speech.poll_microphone(mut s: Speech, mut m: Microphone, now: u64) -> bool {
+    if now >= m.deadline { s.phase = .Unavailable; return false }
+    if s.phase == .Stop {
+        if (m.child.write_some("S") ?? 0) != 1 { s.phase = .Unavailable; return false }
+        s.phase = .Finishing
+    }
+    match (try m.child.read_stdout_within(mut m.bytes, 0)) {
+        .Err(error) => {
+            if error.kind == .TimedOut { return true }
+        },
+        .Ok(0) => {
+            match (try m.child.try_wait()) {
+                .Ok(.None) => return true,
+                .Ok(.Some(exit)) => { s.finish(exit, m.bytes.to_str() ?? ""); return false },
+                .Err(_) => (),
+            }
+        },
+        .Ok(_) => {
+            if m.bytes.len() <= 4097 && m.bytes.byte(0) == 33 {
+                if s.phase == .Permission { s.phase = .Listening }
+                return true
+            }
+        },
+    }
+    s.phase = .Unavailable
+    false
+}
+
+fn speech_tick(move microphone: Option<Microphone>, mut e: Editor) -> Option<Microphone> needs { std.sys.Process } {
+    if e.speech.panel == 0 || !e.speech_current() {
+        e.speech = Speech {}
+        cancel_speech(move microphone)
+        return .None
+    }
+    if e.speech.phase == .Start {
+        cancel_speech(move microphone)
+        let opened = open_microphone(e.now)
+        e.speech.phase = if opened.is_some() { .Permission } else { .Unavailable }
+        return move opened
+    }
+    match move microphone {
+        .Some(m) => {
+            if e.speech.poll_microphone(mut m, e.now) { return .Some(move m) }
+            cancel_speech(.Some(move m))
+        },
+        .None => (),
+    }
+    .None
+}

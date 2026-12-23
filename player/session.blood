@@ -1,0 +1,189 @@
+namespace ichorplayer
+
+enum Request { Move(Vec<i64>), Save, Cue(Vec<str>), SceneAudio }
+enum Reply { Moved(ichor.delivery.Played), Saved, Failed(str), Wave(Vec<u8>), Silent }
+
+fn perform(mut game: ichor.delivery.LocalPlay, request: Request) -> Reply needs { std.sys.Fs, std.sys.Process } {
+    match request {
+        .Move(actions) => match move (try game.advance(actions)) {
+            .Ok(frame) => .Moved(move frame),
+            .Err(e) => .Failed(e.code.clone()),
+        },
+        .Save => {
+            let _ = game.save() catch { ichor.delivery.Error { code, .. } => return .Failed(code) }
+            .Saved
+        },
+        .Cue(events) => match move (try game.mix(events)) {
+            .Ok(bytes) => .Wave(move bytes),
+            .Err(_) => .Silent,
+        },
+        .SceneAudio => match move (try game.take_scene_wav()) {
+            .Ok(bytes) => .Wave(move bytes),
+            .Err(_) => .Silent,
+        },
+    }
+}
+
+struct Player {
+    frame: ichor.gamecode.Frame,
+    starter: bool,
+    scene: bool,
+    build: str = "",
+    controls: Vec<ichor.input.GameControl> = [],
+    controls_epoch: u64 = 0,
+    pacer: ichor.input.Pacer = ichor.input.Pacer.disabled(),
+    focused: bool = false,
+    editing_keys: bool = false,
+    binding: Option<i64> = .None,
+    hud: Vec<str>,
+    width: u64,
+    height: u64,
+    pixels: Vec<u8>,
+    image: ui.ImageId = ui.ImageId.none(),
+    scale: f32 = 2.0,
+    queued: Vec<i64> = [],
+    busy: bool = false,
+    dirty: bool = false,
+    saving: bool = false,
+    closing: bool = false,
+    done: bool = false,
+    status: str = "",
+    silent: bool = false,
+    cues: Vec<str>,
+    enabled: bool = false,
+    playing: bool = false,
+    pending: Vec<Vec<str>> = [],
+    pending_scene: bool = false,
+    audio_epoch: u64 = 0,
+    request_epoch: u64 = 0,
+    wave: Vec<u8> = [],
+}
+
+fn Player.new(move first: ichor.delivery.Played) -> Player {
+    let scene = first.player.game.is_some()
+    Player {
+        frame: first.player.frame, starter: first.goal_id != 0,
+        scene, scale: if scene { 1.5 } else { 2.0 },
+        build: first.build_digest,
+        controls: if first.game_spec is .Some(spec) { ichor.input.game_controls(spec) } else { [] },
+        pacer: if first.game_spec is .Some(spec) { ichor.input.Pacer.new(spec) } else { ichor.input.Pacer.disabled() },
+        hud: if first.player.game is .Some(world) { world.hud.clone() } else { [] },
+        width: first.picture.width, height: first.picture.height,
+        pixels: first.picture.rgba, cues: first.cues,
+        silent: !first.negotiation.fallbacks.is_empty(),
+    }
+}
+
+fn Player.finished(p: Player) -> bool {
+    p.starter && p.frame.x == 6 && p.frame.y == -2
+}
+
+fn Player.mute(mut p: Player) {
+    p.enabled = false
+    p.audio_epoch += 1
+    p.wave.clear()
+    p.pending.clear()
+    p.pending_scene = false
+}
+
+fn Player.toggle_sound(mut p: Player) {
+    let enable = !p.enabled && !p.silent && !p.cues.is_empty() && p.focused && !p.closing
+    p.mute()
+    p.enabled = enable
+    if p.enabled && p.cues.contains("music") { p.pending.push(["music"]) }
+}
+
+fn Player.pause(mut p: Player) {
+    if !p.pacer.running() { return }
+    p.pacer.cancel(mut p.queued)
+    p.controls_epoch += 1
+}
+
+fn Player.can_run(p: Player) -> bool {
+    p.scene && p.pacer.available() && !p.pacer.running() && p.focused && !p.editing_keys && !p.closing &&
+        !p.saving && !p.busy && p.queued.is_empty()
+}
+
+// Even while the worker is busy, sample the host clock so a suspension
+// cancels pending timed input. Only a successful reply changes the frame.
+fn Player.take_request(mut p: Player, now_ns: u64 = 0) -> Option<Request> {
+    let timed = p.pacer.running()
+    let sound = p.enabled && (p.pending_scene || !p.pending.is_empty())
+    let actions: Vec<i64> = if timed { p.pacer.advance(now_ns, !p.busy && !sound, mut p.queued) } else { [] }
+    if timed && !p.pacer.running() {
+        p.controls_epoch += 1
+        p.status = "Continuous play paused after an interruption."
+    }
+    if p.busy { return .None }
+    let request = if !actions.is_empty() {
+        Request.Move(move actions)
+    } else if p.saving && p.queued.is_empty() {
+        p.pending_scene = false
+        Request.Save
+    } else if sound && p.pending_scene {
+        p.pending_scene = false
+        Request.SceneAudio
+    } else if sound {
+        Request.Cue(p.pending.remove(0) ?? return .None)
+    } else if !timed && !p.queued.is_empty() {
+        Request.Move(std.mem.take(mut p.queued))
+    } else { return .None }
+    // Only one request can be in flight. A mute and quick re-enable must
+    // never resubmit its old sounds under the new permission.
+    p.request_epoch = p.audio_epoch
+    p.busy = true
+    .Some(move request)
+}
+
+fn Player.accept(mut p: Player, move reply: Reply) {
+    p.busy = false
+    match move reply {
+        .Failed(code) => {
+            p.pending_scene = false
+            p.pause()
+            p.status = explain(code)
+            p.queued.clear()
+            p.saving = false
+        },
+        .Moved(result) => {
+            let prior = p.frame
+            p.frame = result.player.frame
+            p.pixels = result.picture.rgba
+            p.cues = result.cues
+            p.silent = !result.negotiation.fallbacks.is_empty()
+            if p.silent && p.enabled { p.mute() }
+            p.dirty = true
+            p.status = ""
+            if result.player.game is .Some(world) {
+                p.hud = world.hud.clone()
+            } else if p.finished() {
+                p.queued.clear()
+            } else if p.starter && prior.x == p.frame.x && prior.y == p.frame.y && p.frame.action != 0 {
+                p.status = "Wall ahead. Try moving up or down."
+            }
+            if !p.enabled || p.silent || p.request_epoch != p.audio_epoch { return }
+            if p.scene {
+                if !result.audio_error.is_empty() {
+                    p.status = "Sound unavailable for this batch (${result.audio_error})."
+                } else { p.pending_scene = !result.intents.is_empty() }
+            } else {
+                for frame in result.frames {
+                    if frame.x == prior.x && frame.y == prior.y { continue }
+                    let event = if p.starter && frame.x == 6 && frame.y == -2 { "victory" } else { "move" }
+                    if p.cues.contains(event) { p.pending.push([event]) }
+                    prior = frame
+                }
+            }
+        },
+        .Saved => {
+            p.dirty = false
+            p.saving = false
+            p.status = "Progress saved."
+            if p.closing { p.done = true }
+        },
+        .Wave(bytes) => { if p.enabled && p.request_epoch == p.audio_epoch { p.wave = move bytes } },
+        .Silent => {
+            if p.enabled && p.request_epoch == p.audio_epoch { p.status = "This sound is unavailable." }
+        },
+    }
+}

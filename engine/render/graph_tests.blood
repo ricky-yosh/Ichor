@@ -1,0 +1,121 @@
+namespace ichor.render
+
+test "RENDER-GRAPH-001 topology and interface validation" {
+    let g = pipeline(false)
+    let plan = compile(g, .Supersample)?
+    assert plan.passes.len() == 7
+    assert plan.passes[0].name == "opaque" && plan.passes[6].name == "ui"
+    assert plan.resources[0].binding.lifetime is .Imported
+    assert plan.resources[1].last == 1
+    assert plan.resources[1].slot == 0 && plan.resources[4].slot == 1
+    assert plan.barriers[1].transfer
+    g.passes[0].after = "ui"
+    assert (try compile(g, .Native)).err() is .Some(e) && e.code == "cycle"
+    g.passes[0].after = ""
+    g.passes[1].write.depth = .Reversed
+    assert (try compile(g, .Native)).err() ==
+        .Some(Error { code: "incompatible-semantics", pass_name: "shadow", resource: "lit" })
+    g.passes[1].write.depth = .Forward
+    g.passes[4].write.alpha = .Premultiplied
+    assert (try compile(g, .Native)).err() ==
+        .Some(Error { code: "incompatible-semantics", pass_name: "sprites", resource: "canvas" })
+    g.passes[4].write.alpha = .Straight
+    g.passes[5].write.format = .Rgba16F
+    assert (try compile(g, .Native)).err() ==
+        .Some(Error { code: "incompatible-format", pass_name: "post", resource: "graded" })
+}
+test "RENDER-GRAPH-001 invalid access, missing and duplicate production fail before submission" {
+    let r = Renderer.new(3)
+    let settings = Settings { width: 8, height: 8 }
+    let scene = Scene {}
+    let graph = pipeline(false)
+    graph.passes[4].reads.push(Binding { name: "private" })
+    let failure = try render_once(mut r, scene, settings, graph)
+    assert failure.err() == .Some(Error { code: "undeclared", pass_name: "sprites", resource: "private" })
+    assert r.in_flight().is_none()
+    graph = pipeline(false)
+    graph.passes[1].write.name = "secret"
+    assert (try compile(graph, .Native)).err() ==
+        .Some(Error { code: "undeclared", pass_name: "shadow", resource: "secret" })
+    graph = pipeline(false)
+    graph.passes = graph.passes.slice(1, 7)
+    assert (try compile(graph, .Native)).err() ==
+        .Some(Error { code: "missing-producer", pass_name: "shadow", resource: "geometry" })
+    graph = pipeline(false)
+    let duplicate = graph.passes[0].clone()
+    graph.passes.push(duplicate)
+    assert (try compile(graph, .Native)).err() ==
+        .Some(Error { code: "duplicate-producer", pass_name: "opaque", resource: "geometry" })
+    assert (try graph.replace("shadow", .UI)).is_err()
+}
+
+priv fn replacement(scene: Scene, name: str, kernel: Kernel) -> Capture fails { Error } {
+    let r = Renderer.new(88)
+    let graph = pipeline(false)
+    let settings = Settings { width: 16, height: 16, gain: 192, mask: 1 }
+    let a = render_once(mut r, scene, settings, graph)?
+    graph.replace(name, kernel)?
+    let b = render_once(mut r, scene, settings, graph)?
+    assert a.origin == b.origin && a.ids == b.ids
+    assert a.info.report.plan.resources == b.info.report.plan.resources
+    assert a.info.report.plan.barriers == b.info.report.plan.barriers
+    for i in 0..a.info.report.plan.passes.len() {
+        let original = a.info.report.plan.passes[i]
+        let changed = b.info.report.plan.passes[i]
+        if changed.name == name {
+            assert original.shader.artifact != changed.shader.artifact
+            assert original.reads == changed.reads && original.write == changed.write
+        } else {
+            assert original == changed
+        }
+    }
+    assert compare(a, b, 0)?.changed == 0
+    b
+}
+
+test "RENDER-GRAPH-002 sprite and post replacements preserve anchors, tie order, masks and alpha" {
+    let front = sprite(5, 8.0, 8.0, 6.0, 6.0, 0xff000080)
+    front.anchor_x = 0.5
+    front.anchor_y = 0.5
+    front.clip = .Some(Bounds { x: 6, y: 6, width: 3, height: 4 })
+    let back = sprite(2, 5.0, 8.0, 6.0, 6.0, 0x0000ffff)
+    let hidden = sprite(9, 0.0, 0.0, 16.0, 16.0, 0xffffffff)
+    hidden.layer = 2
+    hidden.mask = 2
+    let scene = Scene { sprites: [front, back, hidden] }
+    let frame = replacement(scene, "sprites", .SpriteColumns)?
+    let post_frame = replacement(scene, "post", .GainTable)?
+    assert frame.rgba == post_frame.rgba
+    assert frame.pick(6, 8) == .Some(5) && frame.pick(5, 8) == .Some(2)
+    assert frame.pick(6, 5).is_none() && frame.pick(6, 6) == .Some(5)
+    let i = (8 * 16 + 6) * 4
+    assert frame.rgba[i] == 96 && frame.rgba[i + 2] == 95
+    // Negative control. A premultiplied sample mislabeled as straight must differ.
+    scene.sprites[0].rgba = 0x80000080
+    let incorrect = replacement(scene, "sprites", .SpriteColumns)?
+    assert compare(frame, incorrect, 0)?.changed == 12
+}
+
+test "RENDER-GRAPH-002 off-camera caster survives independent shadow and post replacements" {
+    let floor = receiver(1, 2.0, 0xffffffff)
+    floor.lit = true
+    let caster = triangle(2, Point { x: 2.5, y: -0.5, z: 1.0 }, Point { x: 3.0, y: 0.5, z: 1.0 },
+        Point { x: 3.5, y: -0.5, z: 1.0 }, 0xff0000ff)
+    let scene = Scene { sun: Point { x: 3.0, z: -1.0 }, triangles: [floor, caster] }
+    let frame = replacement(scene, "shadow", .ShadowCasters)?
+    let post_frame = replacement(scene, "post", .GainTable)?
+    assert frame.rgba == post_frame.rgba
+    assert frame.pick(8, 8) == .Some(1) && !frame.ids.contains(2)
+    scene.triangles[1].casts = false
+    let control = replacement(scene, "shadow", .ShadowCasters)?
+    assert compare(frame, control, 0)?.changed > 0
+    let center = (8 * 16 + 8) * 4
+    assert control.rgba[center] > frame.rgba[center]
+    // A wrong-side caster must not reproduce the reference occlusion.
+    scene.triangles[1].casts = true
+    scene.triangles[1].a.z = 3.0
+    scene.triangles[1].b.z = 3.0
+    scene.triangles[1].c.z = 3.0
+    let wrong = replacement(scene, "shadow", .ShadowCasters)?
+    assert wrong.rgba[center] != frame.rgba[center]
+}

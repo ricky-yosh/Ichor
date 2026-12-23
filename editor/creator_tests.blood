@@ -1,0 +1,248 @@
+namespace ichoreditor
+
+fn peer(dir: str, writer: str, method: str, params: std.json.Value) -> ichor.rpc.Reply needs { std.os.Libc } {
+    let w = Work { endpoint: "$dir/run/$writer.grant", method: method.clone(), id: 7, params: params.clone() }
+    let body = ichor.ipc.call(w.endpoint, w.line()) ?? return ichor.rpc.reject("transport.disconnected")
+    decode_reply(w.id, body)
+}
+
+fn drain(mut e: Editor, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) -> bool {
+    let count: u64 = 0
+    while e.client.pending.is_some() {
+        if count > 16 || !exchange(mut e, inbox, outbox) { return false }
+        count += 1
+    }
+    count > 0 && e.client.phase == .Live
+}
+
+fn send(mut runner: ui.app.Runner<u64, Action>, mut e: Editor, move action: Action)
+    needs { ui.WindowHost, std.test.Asserts } {
+    assert runner.send(mut e, 1, move action, update)
+}
+
+priv fn snapshot_revision(dir: str) -> Option<u64> needs { std.os.Libc } {
+    let scope = scope_params("p-demo", "scene-main")
+    let reply = peer(dir, "b", "session.snapshot", scope.finish())
+    (reply.data.get("revision") ?? .Null).as_u64()
+}
+
+priv fn inspect_task(e: Editor, dir: str, emitter: str, version: u64) -> bool needs { std.os.Libc } {
+    let .Some(binding) = e.client.bindings.get_view(5) else { return false }
+    let query = std.json.object()
+    query.push("task_id", binding.get("task_id") ?? .Null)
+    let lookup = peer(dir, "agent", "point.inspect", query.finish())
+    lookup.code.is_empty() && lookup.data == binding &&
+        text_at(binding.get("reference") ?? .Null, "object_id") == emitter &&
+        (binding.get("binding_version") ?? .Null).as_u64() == .Some(version) &&
+        text_at(binding, "instruction") == "Change this cue."
+}
+
+fn draw_host(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) -> bool needs { ui.WindowHost } {
+    runner.invalidate(1)
+    runner.wake_now()
+    if !runner.next(mut e, shell, draw, update) || !runner.is_open(1) { return false }
+    synchronize(mut e, mut runner)
+    runner.invalidate(1)
+    runner.wake_now()
+    runner.next(mut e, shell, draw, update)
+}
+
+priv fn review_playback(mut e: Editor, mut runner: ui.app.Runner<u64, Action>, dir: str,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) needs { ui.WindowHost, std.os.Libc, std.test.Asserts } {
+    let q = r#"{"project_id":"p-demo","expected_revision":0,"content_generation":"cg-1","genre":"roguelike","seed":101,"ticks":60,"inputs":[{"tick":1,"action":"right","pressed":true},{"tick":60,"action":"interact","pressed":true}]}"#
+    let list = matches(e.client, "game.run")
+    assert !list.is_empty()
+    send(mut runner, mut e, .Choose { window: 1, tool: list[0].clone() })
+    send(mut runner, mut e, .Fill { panel: 4, value: q })
+    send(mut runner, mut e, .Prepare { panel: 4, method: "game.run" })
+    send(mut runner, mut e, .Submit)
+    assert drain(mut e, inbox, outbox)
+    let .Some(result) = e.client.results.get_view(4) else { std.test.fail_msg(e.client.status); return }
+    let run_id = text_at(result, "run_id")
+    assert !run_id.is_empty()
+    send(mut runner, mut e, .Recording { window: 1, panel: 4, id: run_id.clone(), replay: true })
+    assert e.client.review is .Some(item) && item.method == "game.replay"
+    send(mut runner, mut e, .ReviewPage(1))
+    assert e.client.review is .Some(next) && next.page == 1
+    assert draw_host(mut e, mut runner)
+    send(mut runner, mut e, .Submit)
+    assert drain(mut e, inbox, outbox)
+    assert e.client.status.starts_with("game.replay")
+    send(mut runner, mut e, .Recording { window: 1, panel: 4, id: run_id.clone(), replay: false })
+    let .Some(tape) = e.client.tape else { std.test.fail_msg(e.client.status); return }
+    let n = tape.events.len()
+    assert n >= 2 && tape.events[n - 2].tick == 60 && tape.events[n - 1].tick == 60
+    send(mut runner, mut e, .Moment { id: run_id.clone(), index: n - 2, page: true })
+    send(mut runner, mut e, .Moment { id: run_id.clone(), index: n - 2, page: false })
+    send(mut runner, mut e, .Fill { panel: 5, value: "Change this cue." })
+    send(mut runner, mut e, .Writer { panel: 5, writer: "agent" })
+    send(mut runner, mut e, .Point { panel: 5, method: "point.grant" })
+    assert e.client.pending.is_none() && e.client.bindings.is_empty()
+    send(mut runner, mut e, .Submit)
+    assert drain(mut e, inbox, outbox)
+    assert inspect_task(e, dir, "player", 1)
+    send(mut runner, mut e, .Moment { id: run_id, index: n - 1, page: false })
+    for action in ["point.resolve", "point.correct"] {
+        send(mut runner, mut e, .Point { panel: 5, method: action.clone() })
+        send(mut runner, mut e, .Submit)
+        assert drain(mut e, inbox, outbox)
+    }
+    assert inspect_task(e, dir, "door", 2)
+    assert snapshot_revision(dir) == .Some(0)
+    assert draw_host(mut e, mut runner)
+}
+
+priv fn try_capacity(mut e: Editor, mut runner: ui.app.Runner<u64, Action>, dir: str,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) needs { ui.WindowHost, std.os.Libc, std.test.Asserts } {
+    let .Some(proposal) = e.client.review.clone() else { std.test.fail_msg(e.client.status); return }
+    let .Some(p) = e.client.projection else { assert false; return }
+    let .Some(draft) = e.client.drafts.lookup(3) else { assert false; return }
+    let .Some(plan) = draft.params(p.snapshot, "", "") else { assert false; return }
+    let prepared = peer(dir, "b", "author.batch.plan", plan)
+    let digest = text_at(prepared.data, "digest")
+    assert !digest.is_empty() && digest != text_at(proposal.params, "digest")
+    let ids: Vec<str> = []
+    for i in 0..4 {
+        let .Some(params) = draft.params(p.snapshot, "fill-$i", digest) else { assert false; return }
+        let trial = peer(dir, "b", "preview.start", params)
+        if !trial.code.is_empty() { std.test.fail_msg(trial.code); return }
+        ids.push(text_at(trial.data, "trial_id"))
+    }
+    send(mut runner, mut e, .Submit)
+    assert drain(mut e, inbox, outbox)
+    assert e.client.status.starts_with("preview.capacity") && snapshot_revision(dir) == .Some(0)
+    for id in ids {
+        let request = std.json.object()
+        request.push("trial_id", string(id))
+        assert peer(dir, "b", "preview.discard", request.finish()).code.is_empty()
+    }
+}
+
+priv fn check_graphics(mut e: Editor, mut runner: ui.app.Runner<u64, Action>, dir: str,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) needs { ui.WindowHost, std.os.Libc, std.test.Asserts } {
+    send(mut runner, mut e, .Change(.Open { window: 1, kind: "Workspace graphics" }))
+    let .Some(panel) = e.layout.canonical("Workspace graphics") else { assert false; return }
+    let layout = e.layout.clone()
+    send(mut runner, mut e, .Graphics { panel, preset: "", save: false })
+    assert drain(mut e, inbox, outbox)
+    let .Some(pref) = e.client.results.lookup(panel) else { std.test.fail_msg(e.client.status); return }
+    assert (pref.get("preference_revision") ?? .Null).as_u64() == .Some(0)
+    send(mut runner, mut e, .Graphics { panel, preset: "final", save: false })
+    assert drain(mut e, inbox, outbox)
+    if !e.client.status.starts_with("presentation.preview") { std.test.fail_msg(e.client.status); return }
+    assert draw_host(mut e, mut runner)
+    assert e.picture is .Some(frame) && frame.panel == panel && !frame.image.is_none()
+    let scope = std.json.object()
+    scope.push("workspace_id", string("p-demo"))
+    let params = scope.finish()
+    assert peer(dir, "owner", "presentation.inspect", params).data == pref
+    send(mut runner, mut e, .Graphics { panel, preset: "fast_preview", save: true })
+    assert e.client.pending.is_none() && e.client.review.is_some()
+    send(mut runner, mut e, .Submit)
+    assert drain(mut e, inbox, outbox)
+    assert draw_host(mut e, mut runner)
+    let result = peer(dir, "owner", "presentation.inspect", params)
+    assert text_at(result.data.get("saved") ?? .Null, "preset") == "fast_preview"
+    assert peer(dir, "b", "presentation.inspect", params).data == pref
+    assert e.layout == layout && e.picture.is_none() && snapshot_revision(dir) == .Some(1)
+}
+
+fn creator(mut e: Editor, dir: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { ui.WindowHost, std.os.Libc, std.test.Asserts } {
+    let runner = ui.app.Runner.open_headless<u64, Action>(.Scale1x)
+    defer runner.close()
+    assert runner.next(mut e, shell, draw, update)
+    send(mut runner, mut e, .Change(.Preset("Split Lens")))
+    assert draw_host(mut e, mut runner)
+    review_playback(mut e, mut runner, dir, inbox, outbox)
+    send(mut runner, mut e, .Change(.Show(3)))
+    send(mut runner, mut e, .Select { panel: 3, id: "root", generation: 0 })
+    send(mut runner, mut e, .Edit { panel: 3, axis: "Position" })
+    send(mut runner, mut e, .Type { panel: 3, value: "[0,2,0]" })
+    let before = e.layout.clone()
+    let draft = e.client.drafts.lookup(3)
+    for branch in ["refuse", "discard", "accept"] {
+        send(mut runner, mut e, .Plan(3))
+        assert drain(mut e, inbox, outbox)
+        send(mut runner, mut e, .Trial)
+        assert e.client.review is .Some(item) && item.method == "preview.start"
+        if branch == "refuse" {
+            try_capacity(mut e, mut runner, dir, inbox, outbox)
+            assert e.layout == before && e.client.drafts.lookup(3) == draft
+            continue
+        }
+        send(mut runner, mut e, .Submit)
+        assert drain(mut e, inbox, outbox)
+        for input in ["forward", "forward", "forward", "forward"] {
+            send(mut runner, mut e, .TrialAction { panel: 3, method: "preview.step", input: input.clone() })
+            assert drain(mut e, inbox, outbox)
+        }
+        let .Some(trial) = e.client.results.get_view(3) else { std.test.fail_msg(e.client.status); return }
+        assert trial_world(trial, "base") is .Some(base) && base.blocked && !base.pickup && base.player == -1
+        assert trial_world(trial, "candidate") is .Some(next) && !next.blocked && next.pickup && next.player == 2
+        assert draw_host(mut e, mut runner)
+        let captured = false
+        let _ = runner.with_window(1) { mut host => captured = host.screenshot("$dir/editor.png") }
+        assert captured
+        for input in ["save", "external", "load"] {
+            send(mut runner, mut e, .TrialAction { panel: 3, method: "preview.step", input: input.clone() })
+            assert drain(mut e, inbox, outbox)
+        }
+        assert snapshot_revision(dir) == .Some(0)
+        send(mut runner, mut e, .TrialAction { panel: 3, method: "preview.$branch", input: "" })
+        if branch == "accept" {
+            assert e.client.pending.is_none() && e.client.review.is_some()
+            send(mut runner, mut e, .Submit)
+        }
+        assert drain(mut e, inbox, outbox)
+        assert e.layout == before && e.selected.lookup(3) is .Some(selected) && selected.object_id == "root"
+        if branch == "discard" {
+            assert e.client.drafts.lookup(3) == draft && snapshot_revision(dir) == .Some(0)
+        }
+    }
+    assert e.client.drafts.is_empty() && snapshot_revision(dir) == .Some(1)
+    assert e.client.projection is .Some(p) && p.history.len() == 1 && p.history[0].event.writer == "a"
+    check_graphics(mut e, mut runner, dir, inbox, outbox)
+}
+
+test "A recorded reference distinguishes emitters, rejects duplicate ordinals and refuses stale revisions" {
+    let raw = r#"{"status":"succeeded","run_id":"record-a","recording":{"manifest":{"project_id":"p-demo","revision":0,"content_generation":"cg-1"},"ticks":[{"tick":60,"events":[{"tick":60,"name":"footstep","emitter":"player","phase":"after_simulation","sequence":1},{"tick":60,"name":"victory","emitter":"door","phase":"after_simulation","sequence":2}]}]}}"#
+    let .Some(tape) = read_tape(std.json.Value.parse(raw)?, "scene-main") else { assert false; return }
+    let state = ichor.scene.State.new()
+    let project = initial(mut state)?
+    assert tape.current(project.snapshot)
+    project.snapshot.scene_id = "other"
+    assert !tape.current(project.snapshot)
+    project.snapshot.scene_id = "scene-main"
+    let pinned = raw.replace(r#""revision":0"#, r#""revision":0,"scene_id":"other""#)
+    assert read_tape(std.json.Value.parse(pinned)?, "scene-main").is_none()
+    assert tape.events.len() == 2 && tape.reference().is_none()
+    tape.selected = .Some(0)
+    let .Some(foot) = tape.reference() else { assert false; return }
+    assert text_at(foot, "object_id") == "player" && text_at(foot, "attachment") == "event"
+    tape.selected = .Some(1)
+    let .Some(door) = tape.reference() else { assert false; return }
+    assert text_at(door, "object_id") == "door" && text_at(door, "reach") == "take"
+    let occurrence = door.get("occurrence") ?? .Null
+    assert text_at(occurrence, "run_id") == "record-a" && (occurrence.get("ordinal") ?? .Null).as_u64() == .Some(2)
+    project.snapshot.revision = 1
+    assert !tape.current(project.snapshot)
+    let duplicate = raw.replace("\"sequence\":2", "\"sequence\":1")
+    assert read_tape(std.json.Value.parse(duplicate)?, "scene-main").is_none()
+}
+
+test "Review pages do not expose an empty suffix on an exact boundary" {
+    let e = Editor.new(Target {}, "test")
+    let value = std.json.object()
+    value.push("v", string("a".repeat(2 * REVIEW_PAGE - 8)))
+    let params = value.finish()
+    assert params.encode().len() == 2 * REVIEW_PAGE
+    e.client.review = .Some(Review {
+        owner: 7, method: "state.get", params, description: "Inspect", catalog: "test", session: "test",
+    })
+    let cmds = ui.Cmds.new<Action>()
+    update(mut e, .ReviewPage(1), mut cmds)
+    assert e.client.review is .Some(valid) && valid.page == 1
+    update(mut e, .ReviewPage(2), mut cmds)
+    assert e.client.review is .Some(unchanged) && unchanged.page == 1
+}

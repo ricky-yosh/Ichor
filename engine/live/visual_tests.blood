@@ -1,0 +1,77 @@
+namespace ichor.live
+
+priv fn visual_request(s: Snapshot, size: str) -> std.json.Value {
+    let pins = listen_request(s).encode()
+    std.json.Value.parse("${pins[0..pins.len() - 1]},\"view\":{$size}}") ?? .Null
+}
+
+test "VER-VIS-001 private scene evidence matches run.render and keeps stable launch pins" {
+    let content = ichor.content.State.new()
+    let engine = ichor.gamecode.hash("test renderer")
+    let project = ichor.scene.State.new()
+    project.content_generation = publish_texture(mut content, "P3 1 1 255 255 128 0")?
+    project.scenes[0].objects[0].asset_kind = "texture"
+    project.scenes[0].objects[0].asset_id = "tile"
+    let build = ichor.gamecode.preview_test_build("2d")
+    build.content_generation = project.content_generation.clone()
+    let access = ichor.rpc.Access { writer: "creator", profile: "studio", build: true }
+    let host = State.start("local", project)?
+    let start = ichor.rpc.success(Launch {
+        target: "run", session_incarnation: "local", project_id: project.project_id.clone(),
+        scene_id: "scene-main", object_id: "root", expected_revision: project.revision,
+        build_digest: build.build_digest.clone(), content_generation: project.content_generation.clone(),
+        idempotency_key: "start",
+    }).data
+    assert launch(mut host, project, access, start, .Some(build.clone())).code.is_empty()
+    let size = "\"width\":64,\"height\":48"
+    let previous = visual_request(host.runs[0].state.snapshot()?, size)
+    let peer = ichor.rpc.Access { writer: "peer", profile: "studio", build: true }
+    assert visual(host, content, engine, peer, previous).code == "run.missing"
+    let first = std.json.decode<RunVisual>(visual(host, content, engine, access, previous).data.encode())?
+    let staged = host.runs[0].state.current.clone()
+    let .Some(program) = std.mem.replace(mut staged.program, .None) else { assert false; return }
+    let .Some(game) = std.mem.replace(mut program.game, .None) else { assert false; return }
+    staged.clock.step()?
+    game.tick = staged.clock.tick
+    game.seed += 1
+    program.frame.tick = game.tick
+    program.game = .Some(move game)
+    staged.program = .Some(move program)
+    assert staged.sync().is_empty()
+    host.runs[0].state.current = move staged
+    assert visual(host, content, engine, access, previous).code == "conflict.stale_observation"
+    let now = host.runs[0].state.snapshot()?
+    let request = visual_request(now, size)
+    let second = std.json.decode<RunVisual>(visual(host, content, engine, access, request).data.encode())?
+    let frame = second.evidence
+    let pin = frame.pin
+    assert second.observation == now.observation && second.tick == 1
+    assert pin.origin.tick == 1 && pin.settings.frame == 1 && pin.active is .Native
+    assert pin.context.source_revision == build.source_digest && pin.context.build_revision == build.build_digest
+    assert pin.context.target == "scene-main" && pin.context.camera == "game"
+    assert pin.context.engine_revision == engine && pin.context.temporal_history == "disabled"
+    assert pin.context.comparison == "exact-rgba8-ids"
+    let .Some(spec) = build.descriptor.game else { assert false; return }
+    assert pin.context.seed == .Some(spec.seed) && pin.context.content_generation == now.content_generation
+    assert pin.context.backend_revision == ichor.playback.backend_revision((ichor.physics.Reference {}).descriptor())
+    let baseline = ichor.render.baseline([first.evidence, frame.clone()], ichor.render.Policy {})?
+    let changed = baseline.frames.clone()
+    changed[1].pin.context.engine_revision = ichor.gamecode.hash("different renderer")
+    assert (try ichor.render.verify_frames(baseline, changed)).is_err()
+    let ordinary = render(host, content, access, "run.render", request)
+    let picture = std.json.decode<Picture>(ordinary.data.encode())?
+    let rgba = std.enc.base64_decode_vec(frame.image_base64, .Standard)?
+    let ppm = std.bytes.Bytes.new()
+    ppm.push_str("P6\n64 48\n255\n")
+    for i in 0..frame.ids.len() { ppm.push_bytes(rgba[4 * i..4 * i + 3]) }
+    assert picture.origin == pin.origin && picture.sha256 == ichor.gamecode.hash(ppm)
+    assert frame.ids.len() == 64 * 48 && frame.ids.contains(1)
+    assert visual(host, content, engine, access, visual_request(now, "$size,\"x\":0")).code == "validation.failed"
+    let large = visual(host, content, engine, access, visual_request(now, "\"width\":800,\"height\":500"))
+    assert large.code.is_empty() && large.data.get("evidence")?.get("ids")?.len() == 400_000
+    let too_large = visual_request(now, "\"width\":800,\"height\":501")
+    assert visual(host, content, engine, access, too_large).code == "read.limit_exceeded"
+    let revision = content.revision
+    ichor.content.revoke(mut content, revision, "artist", "tile")?
+    assert visual(host, content, engine, access, request).code == "asset.rights"
+}

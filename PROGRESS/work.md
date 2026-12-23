@@ -1,0 +1,475 @@
+# Local integration ledger
+
+The integration branch is `dev`, based on public `ricky-yosh/Ichor` main
+`14c5001e6906ddb6a730acb915635737e9535afc`. Nothing has been pushed.
+The [queue](queue.md) joins the registry to the gate graph and journey
+handoffs. The [matrix](matrix.md) links all 241 acceptance IDs to their
+[implementation references](implementation.md). Keep the 62 scope and six
+profile candidates separate. A partial test below does not close an ID.
+
+## Beta scope
+
+Start with [a local project](../docs/getting-started.md) and the
+[Rune editor](../editor/README.md). Develop against the full feature set.
+Run focused regressions for core behavior, data integrity, permissions and
+player privacy. Exercise integrated user journeys periodically. Use independent
+Luna review for consequential architecture and high-risk changes. Keep
+exploratory QA and formal qualification separate from feature status.
+The [CI workflow](../tools/ci/README.md) keeps the longer checks opt-in.
+
+## Integration and verification
+
+- `286e785` pinned Blood 0.0.19. Local fast-forward from
+  `codex/toolchain` retained the worker commit unchanged. The installed
+  macOS arm64 archive receipt matched [setup](../docs/research/blood-setup.md).
+  Tagged source `2d107f137191b2c89b36998034017627a48fbf34` differs from
+  the installed skill only in the manual install version. With that checkout
+  outside Ichor, `bash skills/blood/check-examples` passed 49 tests in
+  16 examples. These are upstream tool checks.
+- `04333bf` added the command envelope for SES-TYPE-002. After independent
+  review, duplicate detection sorts decoded keys. From that checkout,
+  `blood test --engine native` and `blood test --engine vm` each passed
+  two tests, with no skips or refusals. `blood check` and `blood lint`
+  passed. This exercises parsing and response correlation only.
+- `5145dee` integrated the ordinary client, service, development-only tools
+  and installer. `d822223` bound publication to the trusted source
+  directory identity. A real directory replacement reproduced the original
+  issue. The integrated fix passed the gamecode process checks, update and
+  rollback, three report checks and six IPC checks on macOS arm64.
+- `c8433fa` connects content publication, jobs, scoped audio links,
+  project-backed worlds, isolated runs, physics and development diagnostics.
+  `3730187` adds the launcher. On this integration, `sh tools/build.sh dev`
+  produced the two server and CLI pairs. Run `python3 tests/launcher/check.py`,
+  `python3 tests/live/check.py` and `python3 tests/diagnostics/check.py`
+  to exercise project creation, conflict-free reopening, project and run
+  isolation, step recovery and protected diagnostics. Two live workflows,
+  one launcher workflow and one diagnostics workflow passed. The launcher
+  compared verification pins to a one-tick recording and inspected the joint
+  fixture. A copied locator could not shut down the other project.
+- `285a0e1` integrates scene transforms, typed PNG and OBJ sources, local
+  co-op and native editor controls. `b033e0a` adds scene-based rendering,
+  presentation cameras, installed game play, batch game code and the
+  corresponding discovery contracts. `413107b` adds isolated authored
+  runs and the CLI workflow code. These are integration points. Backend
+  routes and tests for the combined paths are tracked separately.
+- `0fdba30` connects the ordinary service and the development extension.
+  It adds scene staging, linked music checks and destination identity to
+  publication. `b859950` builds the editor, on-device dictation helper and
+  installed player. Both server/CLI pairs, installer, editor and player
+  built on macOS arm64. The five regular binaries passed the development
+  marker scan. `python3 tests/speech/package.py` inspected the deployment
+  targets and usage descriptions. No microphone or consent prompt was used.
+- On those integrated tools, `python3 tests/launcher/check.py -v` verified
+  creation and reopening with spaces in the path, local endpoint identity
+  and explicit code trust (E2E-CODE-001, E2E-UI-001). The original
+  `tests/launcher/workflow.py` ran the starter to the exit in eight ticks
+  and verified the release manifest and executable. `python3 tests/input/check.py`
+  exercised private inventory and terminal controls (SVC-INPUT-001,
+  SVC-UI-001). `python3 tests/animation/check.py` compared poses, picks
+  and real rendered pixels before and after a tick and refused access after
+  revocation (SVC-ANIM-001, RENDER-CAPTURE-001).
+- `python3 tests/gamecode/check.py GameCode.test_export_requires_original_destination_directory GameCode.test_export_requires_original_source_directory`
+  rejected both swapped roots. `python3 tests/audio/check.py Audio.test_stems_rights_cancellation_and_package_link`
+  verified the cue payload and notices, invalidated a pending release
+  after an edit and marked the last release stale (EXPORT-001–005,
+  SOUND-005). The linked ending case `python3 tests/playback/check.py`
+  passed on the earlier integrated game service.
+- `ICHOR_REQUIRE_SOURCE_DEBUG=1 python3 tests/source_debug/check.py -v`
+  launched a trusted development target, bound a source line, inspected
+  its stack, stepped and continued to exit. The production and disposable
+  databases must be separate. The first test used the same database and
+  failed at production startup. After separating them, the scenario passed,
+  including production rejection (E2E-CODE-004, SES-DEBUG-015). Blood
+  0.0.19 did not emit local-variable records for this starter.
+- `python3 tests/player/smoke.py` ran the native offscreen player harness
+  against a real installed release with its source directory moved aside.
+  Movement affected the cooked image, saving required an explicit action,
+  reopening recovered the frame and a stale writer could not replace it
+  (E2E-PROD-001). The inner test reported one pass with no skips. The
+  enclosing log wrapper then failed assigning a read-only zsh variable.
+  The editor monitor case in `2efe3be` recovered an edit, a world step,
+  an artifact and a cancelled job over the integrated development service
+  after a disconnect (GUI-EVENT-003/007/014).
+
+## Current integration
+
+The registered work queue remains [the 241 checks](matrix.md). The
+[implementation index](implementation.md) links the source
+and test declarations. An entry can have feature code
+and still need hands-on QA or release evidence.
+
+- `6f0f791` and `447af36` provide scoped scene browsing and recovery.
+  `0753348` adds selectable 2D and 3D XPBD alongside the reference
+  adapter. Unsupported shape and joint requests are rejected. Native
+  portability checks cover a bounded fixture (EXE-BACKEND-002, PHYS-CAP-001).
+- `5931f13` and `25f7ed9` implement frozen report review and verified
+  copy (SUPPORT-002). The focused editor test covered stale replies,
+  cancellation and changed bytes. Physical clipboard behavior is pending.
+  `f610b71` exposes animation source import from Assets.
+- `c7e61c9` rechecks published rights for cue-only and mixed scenes.
+  `d4e3473` binds private trial retries, reads and acceptance to the
+  caller profile and supplies paired rendered views (SES-PREVIEW-024).
+  Legacy receipts without that profile still load but cannot be replayed.
+  Trial collisions use static unit boxes at parent-adjusted positions.
+  Mesh surfaces and animation offsets affect the image only.
+- `c3f6538` adds scene selection and explicit rescan. `dd9ae92` and
+  `81e910d` keep the reviewed source and parent directory open for
+  the session. `python3 tests/content/check.py Content.test_workspace_rescan`
+  accepted the original and refused replacements of either (CONTENT-014).
+- `9706d8d` through `287f126` connect the Scene@2 interface, physics,
+  actors, camera and game rules. `66318d3` and `6179b40` expose them
+  through the service and launcher. `python3 tests/playback/templates.py`
+  passed both games. The dungeon reached floor two on `dddddddde.` and
+  the arena reached victory on `f.wwwddtf.`. The original Frame@1 game
+  remains available. `e489743` adds private Scene@2 debugger input.
+- At `6958d04`, `python3 editor/smoke.py build/ichord build/ichor --project --template roguelike --screenshot build/project.png`
+  created, compiled, ran and packaged a project through the offscreen
+  Rune editor. `python3 tests/player/smoke.py shooter` ran the installed
+  3D game with its source moved, recovered query state and ammunition
+  and blocked a stale save. Both export process tests passed. Five native
+  editor tests covered music, scene selection and paired trials.
+- `f21e345` and `6124aa3` expose verified replay through `play --record`,
+  `recordings` and `replay`. The recording belongs to its writer and
+  profile. Verification checks the engine, game build and current rights.
+  A recording can hold 1,024 ticks. The archive allows 64 recordings,
+  16 MiB and 256 deletion receipts. Play can continue beyond the recording
+  limit. `addc768` allows confirmed removal after products expire.
+  `54e1f8a` keeps job ownership across restart. Legacy private drafts
+  with no profile remain inaccessible.
+- `d4be264` and `a92927c` connect typed Actor fields and the inspector.
+  `fcdda40` binds game events to clips in foreground and installed play.
+  `ce54c7c` and `07d7644` add window and terminal remapping and preserve
+  compatible saves across recooks. A changed schema needs a separate
+  save root. `b903b5f` adds blank 2D and 3D games. `e0dbe3d` separates
+  granting distribution rights from explicit publication.
+- Integrated process checks after `579f584` covered
+  `tests/point/authored.py`, `tests/playback/recordings.py`,
+  `tests/launcher/workflow.py`, `tests/launcher/import_assets.py`,
+  `LocalDelivery.test_installed_scene_and_saved_query`,
+  `Jobs.test_job_stream_resumes_without_duplicate_terminals` and
+  `LocalIPC.test_delegation_does_not_grant_project_access` (eight passes).
+  The [Actor example](../docs/examples/actors.md) built with a minimal
+  system PATH, packaged and ran twice without source. The saved health
+  went from eight to seven to six.
+- At `85adc6b` with `6c50b63`, three process tests exercised private music
+  forks, doorway recovery and rejection of a corrected asset binding.
+  Eight native tests exercised launcher, navigation, music, recording
+  and player setup. A relocated Ichor.app built and played a blank 3D
+  project under the system PATH. The tools found the installed Blood
+  compiler. Neither app requires development binaries.
+- `d8ff001` adds continuous installed play with pause on focus loss or
+  a gap over five seconds. `6185caf` includes Finder installation to a
+  new directory on the startup disk. `e116b79` mixes simultaneous events
+  and retains overlapping audio. `6a6dff5` bounds native processes.
+  `3c1da55` includes release identity in local reports. `6b9a95b` adds
+  CLI recovery hints. `ed03638` pins generator inputs to exact asset
+  revisions. Reimport ambiguous legacy inputs before publication.
+- `9e757ac` integrates opt-in fixed-step motion with published animation,
+  contacts, replay and installed play. Four native tests passed in
+  `engine/gamecode/{root_motion,dynamics,runtime_motion}_tests.blood`.
+  `python3 tests/launcher/workflow.py Workflow.test_motion_replay_and_installed_contacts`
+  built [the puck](../docs/examples/puck.blood), replayed four ticks,
+  installed it and observed contact begin, continue and end across three
+  launches with the source moved aside. The same build passed
+  `Content.test_project_input_custody`,
+  `LocalReports.test_review_save_restart_and_revocation` and both IPC
+  checks for raw Debug access and delegated project access. A 2D project
+  from before the motion extension played on its old build and after
+  recompilation with identical movement and unchanged game source.
+- At `0bfe8f3`, `python3 tests/preview/game.py -v` exercised an edited
+  scene through an unmodified 2D template. The authorized owner compared
+  the same action, picked the proposed object and observed the other
+  writer's denial. Changing a source byte blocked stepping, rendering
+  and accepting. Restoring the source allowed one accepted edit. A
+  restarted service recovered the same receipt. The separate doorway
+  process check passed. `cdc9bca` adds both choices to the inspector.
+  The two editor module tests use fixture build metadata and real
+  template source. Only the four known template systems can run in this
+  private comparison. Unrecognized native code returns `preview.unsafe`.
+- At `d70a7b8`, `python3 tests/audio/check.py Audio.test_authored_victory_trial Audio.test_private_draft_forks_one_level_with_reversible_selection`
+  and `python3 tests/point/authored.py` passed. These compared the exact
+  live and saved victory, rejected a damage event on the same tick and
+  checked a reversible private fork. The authored music path requires
+  60 Hz. This checks the rendered sound data and event selection.
+- `6aa0bce` selects the development host for content, packages and
+  installation. The worker's five native checks and Mac update/rollback
+  case passed, including rejection of a foreign target. Linux x86-64
+  remains untested here. `4c2ac5e` reports the physics selector's
+  diagnostic without echoing arbitrary adapter text. Five focused
+  native checks passed on the worker.
+
+- `31f160b` adds optional continuous play. The clock pauses on focus
+  loss, a review or an error. It also pauses at tick 1,024 before the
+  run outgrows the recording limit. On the combined editor at `733087e`,
+  five focused native checks passed in `editor/component_data_tests.blood`,
+  `editor/authored_clock_tests.blood` and `editor/trial_tests.blood`.
+  These exercise editor state changes without a physical display.
+- `aeafc2b` integrates versioned component edits, world queries and reads
+  from game systems through recording and installed play. With the
+  release tools, `python3 tests/launcher/workflow.py Workflow.test_typed_scene_components -v`
+  created a typed value, reopened the project, checked the receipt and
+  live query, replayed the reward and ran the installation twice without
+  source. The [Loot example](../docs/examples/components.md) also changed
+  a reward from 10 to 16 without recompiling. `python3 tests/preview/game.py -v`
+  and `python3 tests/export/check.py LocalDelivery.test_release_update_and_rollback -v`
+  passed on that build. A motion-era game ran on its existing executable
+  and rebuilt from the unchanged source with the same movement.
+- `fc92bf9` adds an optional event surface. Two focused native checks
+  passed in `engine/gamecode/runtime_tests.blood` and
+  `engine/gamecode/bridge_tests.blood` with the filters
+  `-k "optional surface" -k "Frame 1 pins"`. An invalid surface rejects
+  the whole tick. Events with no surface keep their previous encoding.
+
+- `56a7822` connects the last acknowledged run batch, content rights
+  and saved player history to the published cue mixer (SOUND-003/004/006,
+  E2E-RUN-004/005). On the merged release tools,
+  `python3 tests/audio/check.py Audio.test_authored_steps_and_installed_history Audio.test_surface_sequences_have_isolated_history -v`
+  passed. Five [steps](../docs/examples/footsteps.md) matched the audition
+  samples and fallback choice. Another writer, a stale revision and then
+  revoked rights all failed. Three separate installed player commands
+  resumed the same selections after moving the source aside. Status
+  withheld private history. Component editing and release rollback passed
+  on the same build.
+- `25b255e` integrates `55b5281`, `a3f7974` and `14533fc`. Eight native
+  tests passed using `blood test --engine native editor/music_take_tests.blood editor/music_layers_tests.blood editor/run_sound_tests.blood editor/game_audio_tests.blood editor/music_tests.blood editor/music_trial_tests.blood --timeout 180`.
+  The local checks cover the verified WAV handoff, file replacement,
+  reviewed adoption, cancellation, solo, looping, private endings and
+  conflicting edits. At `c22a742` a WAV whose base64 alone filled 1 MiB
+  reproduced a preview that could never be submitted. The focused
+  `editor/music_take_tests.blood` case passed after moving the complete
+  request size check to inspection.
+- The `25b255e` workspace resolved 11 pinned dependencies offline. Type
+  checking, scoped lint and all seven builds passed on macOS arm64.
+  The five regular binaries passed the development marker scan. Both
+  app property lists and `python3 tests/speech/package.py` passed. The
+  bundled CLI in a relocated **Ichor.app** built and played an empty
+  3D game with only system tools on PATH.
+  `python3 editor/smoke.py build/ichord build/ichor --project --template shooter`,
+  the same command with `--music` instead of the project options and
+  `python3 tests/player/smoke.py shooter` passed using Rune offscreen.
+  `python3 tests/diagnostics/check.py -v` and `python3 tests/point/authored.py -v`
+  passed. The two [editable games](../docs/examples/editable-games.md)
+  also played from installed releases with original linked cues. With
+  the projects moved aside, the ten-action routes produced 12 offline
+  intents for Lantern Vault and 10 for Signal Ridge. No device output
+  or physical display was checked.
+- `8c1c880` adds `python3 tests/ipc/check.py LocalIPC.test_cli_and_rpc_share_discovery_pages -v`
+  and `python3 tests/support/check.py LocalReports.test_unwritable_reports_leave_project_results_intact -v`.
+  Both passed on those tools. The ordinary CLI and an independent socket
+  client shared two catalog pages and a cursor rejection. Occupying the
+  diagnostics staging path left the original log intact, disclosed loss,
+  preserved the edit and conflict outcomes and kept the durable receipt
+  through restart (AG-DISC-004, SUPPORT-001).
+
+- `033d69e` routes an authorized owner’s paired game trial through a
+  static template host (EXE-PLUGIN-001–004). On the integrated release
+  service `python3 tests/preview/game.py -v` passed. Two calls, lifecycle
+  through unload, a changed source rejection and acceptance of the
+  reviewed edit are observable. The trust boundary remains exact
+  template code and restart. Arbitrary libraries are outside this host.
+- `ae79c45` labels **E** as **Open gate** and **Reload** for the two
+  example bindings. The two focused native shortcut cases include
+  an authored override.
+- `d52331b` integrates private frame capture, offline comparison,
+  motion history and semantic input intents. Run
+  `python3 tests/launcher/workflow.py Workflow.test_visual_capture_and_review Workflow.test_motion_replay_and_installed_contacts -v`.
+  Both passed on the integrated release tools. The changed route
+  produced a tick-two exact diff and object failure even though its
+  pixel threshold passed. Replacing the baseline retained the original.
+  The Puck example saved and verified four ticks through a correction,
+  then resumed contacts across installed launches (VER-VIS-001–003,
+  E2E-RUN-002). Four native cases passed with
+  `blood test --engine native engine/catalog/verification_tests.blood cmd/visual/command_tests.blood engine/render/visual_tests.blood -k "authored play requires" -k "offline visual" -k "actual camera"`.
+  `python3 tests/input/check.py -v` passed. The process case covers the
+  initial disabled sound generation. The [native case](../engine/input/session_tests.blood)
+  checks matching published intent and focus IDs across retries and
+  replay (E2E-RUN-004). Neither establishes device output.
+- `f3770bc` adds
+  `python3 tests/launcher/workflow.py Workflow.test_generated_ridge_upgrade -v`.
+  The case passed. A stale generator input failed before adoption.
+  Both Signal Ridge releases carried the original and derived credits.
+  With the project offline the installer migrated a save on tick nine.
+  The resumed shot won the game on tick ten. Rollback restored the
+  saved installation (E2E-ASSET-001/002, E2E-PROD-001).
+- `a6051cb` extends
+  `python3 tests/audio/check.py Audio.test_authored_steps_and_installed_history -v`.
+  An old and a new authored run stayed open across publication and
+  restart of the active game code. The old run retained its exact mix
+  and picture. The second run used the new fallback. The service rejected
+  a mismatched generation, reads after close and revoked audio. The
+  installed first release retained five original intents across three
+  launches (E2E-RUN-005). The run lease uses the owning writer and profile,
+  session incarnation, world ID and content generation. It expires on
+  close or service exit. Rights can expire sooner.
+- `a6a9259` extends
+  `python3 editor/smoke.py build/ichord build/ichor --project --template shooter`.
+  This passed with Rune offscreen. After a checkpoint, another step
+  and a rewind, the editor saved one tick and closed the private run.
+  It reopened the recording. The ordinary CLI matched its ID, recording
+  hash, final digest and ordered event digest (E2E-RUN-006).
+- `380cc12` adds `python3 tools/desktop/examples.py build/Examples`.
+  Use a fresh destination. Both projects reopened with their saved scores.
+  On the rebuilt macOS arm64 tools, playing `dddddddde.` reached floor
+  two in Lantern Vault and `f.wwwddtf.` secured Signal Ridge. The
+  two package hashes matched the earlier local examples.
+- `4759ea5` hides the scene grid in quiet mode without dropping the selected
+  outline, picks or status signals. Two cases passed with
+  `blood test --engine native editor/main_tests.blood editor/viewport_tests.blood -k "GUI-UX-006"`.
+  They examine the Rune accessibility tree and scene pixels.
+  `python3 editor/smoke.py build/ichord-dev build/ichor --monitor`
+  passed after checking the verified hash before explicit monitor closure.
+  Layout changes between Quiet Canvas, Split Lens and Orbit / Timeline
+  retained the job, stale artifact and project transaction. Reopening
+  withheld actions until catch-up. Closing the panel cleared its watch
+  (GUI-UX-008).
+- `2e2663b` integrates the independently reviewed owner shutdown and
+  last-window handling (GUI-LAYOUT-013). The two focused native tests in
+  `editor/exit_tests.blood` passed on the worker. On dev the shooter
+  `--project` scenario clicked **End session for everyone** on its
+  temporary service, received confirmation and cleared the editor’s
+  authorized view. A new trusted service reopened the database. Its CLI
+  still matched the editor’s saved tick and ordered events.
+- `1faa1ac` integrates the [workflow report](../tools/agent-bench/README.md)
+  (AG-UX-001–005). `python3 -B tests/agent-bench/accounting.py` passed four
+  cases. Use `python3 -B tools/agent-bench/bench.py --task live-stale-v1 --evidence build/debug-sample`
+  with a new private directory. The previous setup requested the door
+  before opening it and compared a receipt with a snapshot. Revision two
+  explicitly opens the fixture, compares snapshots across the rejected
+  step and checks that a single corrected step reaches tick 91.
+  One trial passed. A self-comparison through `--compare` reported
+  incomplete evidence for the one sample, as required.
+  One invocation each with `game-2d-room-v1` and `game-3d-arena-v1`
+  and distinct fresh evidence directories saved both replay records and
+  the 3D frame and passed the fixture checks. These runs checked behavior.
+  No latency, token-efficiency or other benchmark target is qualified.
+  Disposable transcripts were removed with the temporary directory.
+
+## Beta audit
+
+Five independent Luna source reviews divided the 241 IDs in the
+[matrix](matrix.md) by capability group at
+`25b255e3b1d8a13a76b5c303d6b7bec1860a2469`. The counts describe the
+review scope. Each ID retains its own [test and limitations](implementation.md).
+
+| Groups (CAP prefix omitted) | IDs | Follow-up |
+| --- | ---: | --- |
+| SESSION, AGENT-DISC, AGENT-EDIT, AGENT-UX, JOBS, DEBUG, SUPPORT | 48 | Catalog cursor and reporting failure cases in `8c1c880`. The monitor compares an authorized job and artifact with the CLI across reconnect. |
+| CONTENT, EXPORT, ASSET-FLOW, CODE-FLOW, PERF, QUAL, PRODUCT | 52 | Generated art and 3D saved progress in `f3770bc`. Physical host measurements remain manual. |
+| ANIM, AUDIO, RENDER, SOUND, MUSIC, PLAYABLE-PREVIEW | 28 | Complete WAV request sizing in `c22a742`, leased audio and camera reads in `a6051cb`. |
+| GUI-CMD, GUI-UX, GUI-LAYOUT, GUI-EVENT, FRONTEND, POINT-TELL, UI | 46 | Reopened recording in `a6a9259`. Native screen readers and physical displays remain manual. |
+| ECS, EXEC, PHYS, INPUT, NET, SCRIPT, VERIFY, RUN-FLOW | 67 | Template lifecycle, motion, frame comparison, semantic event and adoption follow-ups reviewed again on `a6051cb`. |
+
+The source audit and the checks above carry no release approval. The
+owner’s reduced beta verification plan keeps manual testing and formal
+target qualification separate. The current dev checkout includes
+the integrated workers listed below. Check for unmerged tips before
+resuming from this ledger.
+
+### Coverage at the beta handoff
+
+At `7d711823e4dda2afe0b3e82a3d6e22a6e07a4c7f`, the desktop apps
+use Blood's `ui.desktop` for folder selection. `b1cc3da` pins the extra
+GUI dependency. CI's clean lock comparison and offline fetch matched all
+12 packages at the pinned source revision. `9d023c9` updates the player,
+`c2e2db9` updates the editor and `7d71182` rechecks a release before
+selecting its folder in Finder. Luna reviewed the change for trust,
+revocation and privacy. Folder selection edits a draft. The editor clears
+code trust on a project change. The player needs the builder's independently
+supplied hash and separate reviews for installation and launch.
+
+On macOS arm64 the following focused checks passed.
+
+- `blood test --engine native player/setup_tests.blood` ran three cases.
+  `blood test --engine native editor/package_project_tests.blood editor/launcher_tests.blood`
+  ran seven. They cover cancellation, typed fallback, trust, stale
+  selections, manifest changes, panel visibility and revocation.
+  These used memory hosts. Native dialogs, Finder, clipboard and OS
+  accessibility still need manual QA.
+- Scoped check and lint passed for both apps. Rebuilt both release
+  executables and ran `sh tools/desktop/macos.sh`, `plutil -lint` on
+  both property lists and `python3 -B tests/speech/package.py`.
+  The release scan checked five regular binaries against the two
+  development controls. The local binaries have ad hoc signatures.
+- `python3 -B editor/smoke.py build/ichord build/ichor --project --template shooter`
+  and `python3 -B tests/player/smoke.py shooter` passed with the
+  [offscreen drivers](../editor/smoke.py) and real local processes.
+  A local package smoke installed both [example games](../docs/examples/editable-games.md)
+  from an unpacked archive and played ten actions in each. Lantern Vault
+  reached floor two. Signal Ridge reached victory. The bundled launcher
+  also created, built and played a new 3D project from a relocated app
+  with only system utilities on PATH and Blood installed locally.
+
+Luna reviewed the later matrix edits, the reporting-tool references,
+generated asset custody and upgrade paths through `1faa1ac`. Signal
+Ridge exercises upgrade, resume and rollback with an externally generated
+texture. The 2D save fixture separately exercises explicit unlock migration
+and missing-target refusal. The 3D run did not exercise unlock migration.
+
+At `1faa1acdec6756905702a839dbc9d9652bc6b7ff`, all worker tips are
+ancestors of dev. The matrix has 237 direct references and four pending
+references. The latter have the following dependencies.
+
+| ID | Current path | Pending work |
+| --- | --- | --- |
+| PERF-04 | The platform collector can record resident samples. | Preregister the cache allowance and steady-state bound, then measure repeated load and unload in manual performance QA. |
+| QUAL-07 | Software cases cover renderer and audio loss, resume and stale resources. | Exercise interruption, resource recreation and recovery on physical target devices. |
+| E2E-CODE-003 | Activate a compatible build by restarting it. | State-preserving hot reload needs a profile qualified under B-02, B-04 and B-06. No such profile is selected. |
+| E2E-UI-002 | Local private IPC checks grants and freshness. | A separately authorized remote profile and its transport are required for remote reconnect and revocation. |
+
+For the other 237 IDs, see each entry’s remaining work in the
+[implementation ledger](implementation.md). Direct coverage ranges from
+a single assertion to an integrated journey. It does not mean 237
+acceptance checks passed. Run `python3 PROGRESS/tools/implementation.py`,
+`python3 PROGRESS/tools/render.py --check` and
+`python3 PROGRESS/tools/queue.py --check` to check mapping, ownership
+and generated files. The five cases in
+`python3 PROGRESS/tools/test_implementation.py` exercise the validator.
+
+## Scene edit pilot
+
+The development harness at `45eda20` uses the pinned Blood compiler and
+test-only `pkg/verify`. The integrated macOS run used the real bsqlite
+store, both normal clients and the separate development controls. The
+finite domain reached 1,781 states and 23,148 edges at depth six. Its
+exhaustion applies to that model alone. The sampled run accepted 256
+histories at seed 41. The real process run checked 13 fixed and 61 generated
+actions. Missing stream segments and missing fault witnesses reported
+incomplete evidence. A planted partial commit produced a five-action failure.
+Reduction retained two actions in 87 attempts. Both histories passed on
+the clean binary. Seven native tests and both replay processes passed.
+
+The integrated `sh verification/qualify.sh` invocation exited 2 after both
+replays. Its final shell command was read during an edit to the running
+script. Keep this invocation incomplete. The updated copy step in `2d2a057`
+passed `sh -n` and reproduced the lock from an isolated copy including
+the nested platform package. The long suite remains available on demand.
+The pilot excludes uncontrolled scheduling, restricted projections and
+power-loss recovery.
+
+## Active branches and dependencies
+
+`dev` is the only active checkout. All 29 local `codex/` branch tips below
+are ancestors of `7d71182`. Their temporary worker checkouts have been
+retired. Use `git branch --no-merged dev` to check for outstanding tips.
+For further work, use isolated worktrees and verify personal author and
+committer identities before committing.
+
+| Work | Branches | Integration dependencies |
+| --- | --- | --- |
+| Inventory and qualification | ledger, probes, platform | Registry, gate definitions, tagged compiler |
+| Runtime and world | ecs, schedule, live, physics | Identity, clock and safe-point checks |
+| Session and tools | scene, ipc, cli, catalog, support, jobs | RPC, local grants, durable publication |
+| Scene pilot | model | Two CLI clients, one authority, retained stream and witnessed development failure |
+| Build, assets, distribution | gamecode, content, export | Pinned compiler, product generation, jobs |
+| Game execution | input, animation, audio, render, playback, net | Fixed ticks, scene and versioned content |
+| Creator workflows | point, preview, ui, presets | Authoritative edits, isolated playback, authorized views |
+
+## Open qualification
+
+macOS arm64 is a development host. No shipping profile, performance
+budget or release approval has been granted. LLDB launch and stepping
+are distinct from process attachment, which macOS denied.
+Hosted CI awaits an authorized push. Local checks do not establish remote
+profile support. Physical displays and projectors, device audio, power loss,
+hardware-specific behavior and extensive benchmarks remain manual QA.
+Keep visual design decisions with the project owner.

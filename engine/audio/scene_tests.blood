@@ -1,0 +1,120 @@
+namespace ichor.audio;
+
+pub fn scene_test_content() -> ichor.content.State fails { Error } {
+    scene_test_binding("gate.opened")?
+}
+
+pub fn scene_test_binding(event: str) -> ichor.content.State fails { Error } {
+    let audio = State.new()
+    let jobs = ichor.jobs.State.new()
+    let content = ichor.content.State.new()
+    let _ = publish_fixture(mut audio, mut jobs, footsteps()?, "walk.step")?
+    let _ = publish_fixture(mut audio, mut jobs, door()?, event)?
+    for name in ["walk.step", event.clone()] {
+        let result = attach_fixture(mut audio, mut content, name, 1)
+        if !result.code.is_empty() { fail Error { code: result.code } }
+    }
+    let revision = content.revision
+    let ticket = ichor.content.prepare(mut content, revision, "composer", false) catch {
+        ichor.content.Error { code, .. } => fail Error { code }
+    }
+    let _ = ichor.content.publish(mut content, "composer", ticket.attempt, true) catch {
+        ichor.content.Error { code, .. } => fail Error { code }
+    }
+    content
+}
+
+priv fn scene_step() -> ichor.gamecode.PlayState {
+    ichor.gamecode.PlayState {
+        schema: "Vault@1", scene_id: "scene-main", player_id: "root", actors: [], seed: 37, tick: 1,
+        events: [.{ name: "walk.step", source: "root", surface: "stone" }],
+    }
+}
+
+test "SOUND-003/004 published and cold scene ticks share surface history, explicit fallback and sample timing" {
+    let content = scene_test_content()?
+    let generation = ichor.content.generation(content)
+    let bank = published_bank(content, "p-demo", generation)?
+    let package = ichor.content.published_bundle(content, generation, ["binding.walk.step", "binding.gate.opened"])?
+    let cold = scene_bank(std.json.decode<ichor.content.Bundle>(std.json.encode(package))?,
+        ["gate.opened", "walk.step", "music"])?
+    let spec = ichor.gamecode.roguelike_template().spec
+    spec.fixed_hz = 59
+    let world = scene_step()
+    world.events.push(.{ name: "walk.step", source: "other", surface: "stone" })
+    world.events.push(.{ name: "walk.step", source: "root", surface: "wood" })
+    world.events.push(.{ name: "walk.step", source: "root", surface: "sand" })
+    world.events.push(.{ name: "music" })
+    let history: Vec<History> = []
+    let first = scene_intents(bank, spec, world, mut history)?
+    assert first.len() == 4 && history.len() == 4 && first[0].start == 813
+    assert first[0].event.id == 1 && first[1].event.id == 2 && first[0].event.seed == world.seed
+    assert first[0].event.emitter != first[1].event.emitter && first[0].selected == first[1].selected
+    assert first[2].selected.starts_with("wood") && !first[2].fallback
+    assert first[3].fallback && first[3].selected == "stoneA"
+    let resumed = std.json.decode<Vec<History>>(std.json.encode(history))?
+    world.tick = 2
+    world.events = [world.events[0].clone(), .{ name: "victory", source: "root" }]
+    let next = scene_intents(bank, spec, world, mut history)?
+    assert scene_intents(cold, spec, world, mut resumed)? == next && resumed == history
+    assert next.len() == 2 && next[0].event.id > first[3].event.id && next[0].start == 1627
+    assert next[0].selected != first[0].selected && next[1].event.name == "gate.opened"
+    let batch = first.clone()
+    batch.append_cloned(next)
+    let bytes = scene_wav(bank, batch)?
+    assert scene_wav(cold, batch)? == bytes
+    let pcm = decode_wav(bytes)?
+    assert pcm.len() == 814 + 1924 && pcm[0] > 0 && pcm[500] == 0 && pcm[814] > 12345
+    assert pcm[814 + 1920] == 7079
+}
+
+test "SOUND-006 scene bank enforces current rights and exact pinned cue identities" {
+    let content = scene_test_content()?
+    let generation = ichor.content.generation(content)
+    let bank = published_bank(content, "p-demo", generation)?
+    let world = scene_step()
+    let spec = ichor.gamecode.roguelike_template().spec
+    let history: Vec<History> = []
+    let empty = published_bank(content, "p-demo", "cg-1")?
+    assert scene_intents(empty, spec, world, mut history)?.is_empty() && scene_wav(empty, [])?.is_empty()
+    assert (try published_bank(content, "other", generation)).is_err()
+    let intents = scene_intents(bank, spec, world, mut history)?
+    assert (try scene_wav(empty, intents)).is_err()
+    let wrong = intents.clone()
+    wrong[0].generation += 1
+    assert (try scene_wav(bank, wrong)).is_err()
+    wrong = intents.clone()
+    wrong[0].selected = "woodA"
+    assert (try scene_wav(bank, wrong)).is_err()
+    let revision = content.revision
+    ichor.content.revoke(mut content, revision, "composer", "walk.step")?
+    let .Err(block) = try published_bank(content, "p-demo", generation) else { assert false; return }
+    assert block.code == "asset.rights"
+}
+
+test "SVC-AUDIO-002 scene admission is bounded and failed ticks leave history unchanged" {
+    let content = scene_test_content()?
+    let bank = published_bank(content, "p-demo", ichor.content.generation(content))?
+    let spec = ichor.gamecode.roguelike_template().spec
+    let world = scene_step()
+    let history: Vec<History> = []
+    let first = scene_intents(bank, spec, world, mut history)?
+    let saved = history.clone()
+    let duplicate: Vec<History> = [history[0].clone(), history[0].clone()]
+    assert !scene_history_valid(duplicate)
+    world.tick = std.u64.MAX / RATE + 1
+    let later = scene_intents(bank, spec, world, mut history)?
+    assert later[0].start == world.tick * 800
+    let .Err(range) = try scene_wav(bank, [first[0].clone(), later[0].clone()]) else { assert false; return }
+    assert range.code == "render.range"
+    world.tick = 2
+    history[0].count = std.u64.MAX - MAX_VOICES
+    let previous = history.clone()
+    assert (try scene_intents(bank, spec, world, mut history)).is_err() && previous == history
+    history = saved.clone()
+    world.events = Vec.filled(MAX_VOICES + 1, world.events[0].clone())
+    let .Err(full) = try scene_intents(bank, spec, world, mut history) else { assert false; return }
+    assert full.code == "mixer.full" && history == saved
+    spec.fixed_hz = 0
+    assert (try scene_intents(bank, spec, world, mut history)).is_err() && history == saved
+}

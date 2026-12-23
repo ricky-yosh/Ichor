@@ -1,0 +1,197 @@
+namespace ichor.audio;
+
+@derive(std.Json, Eq)
+pub struct EditPin {
+    pub id: str
+    pub expected_revision: u64
+    pub expected_generation: u64
+    pub idempotency_key: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct EditParams {
+    pub id: str
+    pub expected_revision: u64
+    pub expected_generation: u64
+    pub idempotency_key: str
+    pub notes: Vec<Note> = []
+    pub layers: Vec<Layer> = []
+    pub remove: Vec<str> = []
+    @std.Json(omit_empty: true) pub tempo: Option<u64> = .None
+    @std.Json(omit_empty: true) pub fallback: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct PrepareParams {
+    pub id: str
+    pub expected_revision: u64
+    pub expected_generation: u64
+    pub idempotency_key: str
+    pub take_id: str
+    pub rights: Rights
+    pub origin: str = ""
+    pub wav_base64: str = ""
+    @std.Json(omit_empty: true) pub sweep: Option<Sweep> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct CancelParams {
+    pub id: str
+    pub expected_revision: u64
+    pub expected_generation: u64
+    pub idempotency_key: str
+    pub candidate_id: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct AdoptParams {
+    pub id: str
+    pub expected_revision: u64
+    pub expected_generation: u64
+    pub idempotency_key: str
+    pub candidate_id: str
+    pub digest: str
+}
+
+@derive(std.Json, Eq)
+priv struct Pending {
+    candidate_id: str
+    writer: str
+    @std.Json(omit_empty: true) profile: Option<str> = .None
+    pin: EditPin
+    source_hash: str
+    take: Take
+}
+
+@derive(std.Json, Eq)
+pub struct CandidateReport {
+    pub candidate_id: str
+    pub take_id: str
+    pub digest: str
+    pub frames: u64
+}
+
+/// Empty pieces and unplaced recordings are editable. Cooking still requires
+/// a playable arrangement. Every adopted original must remain retrievable.
+priv fn validate_saved(source: Source) fails { Error } {
+    check_rights(source.rights)?
+    if source.schema != 1 || source.revision == 0 || source.id.trim().is_empty() || source.id.len() > 128
+        || source.tempo < 20 || source.tempo > 300 || source.takes.len() > 64 || std.json.encode(source).len() > MAX_BYTES {
+        fail Error { code: "source.invalid" }
+    }
+    let ids: Vec<str> = []
+    for take in source.takes {
+        reserve_id(mut ids, take.id)?
+        let _ = samples(take)?
+    }
+    if source.notes.is_empty() && source.layers.is_empty() {
+        if !source.fallback.is_empty() { fail Error { code: "surface.fallback" } }
+        return
+    }
+    let _ = cook(source, source.revision)?
+}
+
+priv fn current_index(state: State, pin: EditPin) -> u64 fails { Error } {
+    let .Some(index) = find_source(state, pin.id, 0) else { fail Error { code: "audio.missing" } }
+    let head = status(state, pin.id)
+    if pin.expected_revision != head.revision || pin.expected_generation != head.generation
+        || head.revision == std.u64.MAX { fail Error { code: "audio.stale" } }
+    index
+}
+
+priv fn edit(mut state: State, request: EditParams) -> ichor.rpc.Reply fails { Error } {
+    let pin = EditPin { id: request.id.clone(), expected_revision: request.expected_revision,
+        expected_generation: request.expected_generation, idempotency_key: request.idempotency_key.clone() }
+    let index = current_index(state, pin)?
+    if request.notes.len() > 1024 || request.layers.len() > 64 || request.remove.len() > 1088 {
+        fail Error { code: "source.limit" }
+    }
+    let source = state.sources[index].clone()
+    let changed: Vec<str> = []
+    for id in request.remove {
+        reserve_id(mut changed, id)?
+        let count = source.notes.len() + source.layers.len()
+        source.notes.retain { note => note.id != id }
+        source.layers.retain { layer => layer.id != id }
+        if source.notes.len() + source.layers.len() == count { fail Error { code: "source.missing" } }
+    }
+    for note in request.notes {
+        reserve_id(mut changed, note.id)?
+        let replaced = for slot in mut source.notes {
+            if slot.id == note.id { slot = note.clone(); break true }
+        } else { false }
+        if !replaced { source.notes.push(note.clone()) }
+    }
+    for layer in request.layers {
+        reserve_id(mut changed, layer.id)?
+        let replaced = for slot in mut source.layers {
+            if slot.id == layer.id { slot = layer.clone(); break true }
+        } else { false }
+        if !replaced { source.layers.push(layer.clone()) }
+    }
+    if request.tempo is .Some(tempo) { source.tempo = tempo }
+    if request.fallback is .Some(id) { source.fallback = id.clone() }
+    if source == state.sources[index] { fail Error { code: "source.unchanged" } }
+    source.revision += 1
+    validate_saved(source)?
+    state.sources.push(move source)
+    ichor.rpc.success(status(state, request.id))
+}
+
+priv fn prepare(mut state: State, access: ichor.rpc.Access, request: PrepareParams) -> ichor.rpc.Reply fails { Error } {
+    let pin = EditPin { id: request.id.clone(), expected_revision: request.expected_revision,
+        expected_generation: request.expected_generation, idempotency_key: request.idempotency_key.clone() }
+    let index = current_index(state, pin)?
+    if request.take_id.len() > 128 || request.take_id.trim().is_empty() { fail Error { code: "source.id" } }
+    let pending: u64 = 0
+    for item in state.pending {
+        if owned(access, item.writer, item.profile) { pending += 1 }
+    }
+    if pending >= 64 || state.sources[index].takes.len() >= 64 { fail Error { code: "source.limit" } }
+    for old in state.sources[index].takes {
+        if old.id == request.take_id { fail Error { code: "source.id" } }
+    }
+    let take = if request.sweep is .Some(sweep) {
+        if !request.wav_base64.is_empty() || !request.origin.is_empty() { fail Error { code: "validation.failed" } }
+        synthesize(request.take_id, sweep, request.rights)?
+    } else {
+        let bytes = std.enc.base64_decode_vec(request.wav_base64, .Standard) catch {
+            std.Malformed { .. } => fail Error { code: "take.encoding" }
+        }
+        import_take(request.take_id, request.origin, request.rights, bytes)?
+    }
+    let identity: Vec<str> = [access.writer.clone(), access.profile.clone(), request.idempotency_key.clone(), take.digest.clone()]
+    let candidate_id = digest(std.json.encode(identity))
+    let report = CandidateReport { candidate_id: candidate_id.clone(), take_id: take.id.clone(),
+        digest: take.digest.clone(), frames: samples(take)?.len() }
+    state.pending.push(Pending { candidate_id, writer: access.writer.clone(), profile: .Some(access.profile.clone()), pin,
+        source_hash: digest(std.json.encode(state.sources[index])), take })
+    ichor.rpc.success(report)
+}
+
+priv fn review(mut state: State, access: ichor.rpc.Access, pin: EditPin, candidate_id: str,
+    approval: Option<str>) -> ichor.rpc.Reply fails { Error } {
+    for i in 0..state.pending.len() {
+        if state.pending[i].candidate_id != candidate_id || !owned(access, state.pending[i].writer, state.pending[i].profile) { continue }
+        if state.pending[i].pin.id != pin.id || state.pending[i].pin.expected_revision != pin.expected_revision
+            || state.pending[i].pin.expected_generation != pin.expected_generation {
+            fail Error { code: "audio.stale" }
+        }
+        if approval is .Some(hash) {
+            let index = current_index(state, pin)?
+            let source = state.sources[index].clone()
+            let candidate = Candidate { source_hash: state.pending[i].source_hash.clone(),
+                output: .Some(state.pending[i].take.clone()) }
+            candidate.adopt(mut source, hash, access.writer)?
+            validate_saved(source)?
+            state.sources.push(move source)
+        }
+        state.pending.retain { item => item.candidate_id != candidate_id || !owned(access, item.writer, item.profile) }
+        return ichor.rpc.success(status(state, pin.id))
+    }
+    fail Error { code: "candidate.closed" }
+}

@@ -1,0 +1,149 @@
+/// Control producers send owned commands to one render worker. Only that
+/// worker accesses Mixer. Device callbacks pull copies from Output and never
+/// touch commands, assets, world locks, the allocator or the file system.
+namespace ichor.audio;
+
+pub enum Command {
+    Play { binding: Binding, product: Product, event: Event }
+    Stream { binding: Binding, product: StreamProduct, event: Event }
+    Stop { id: u64 }
+    Mute { enabled: bool }
+}
+
+pub linear struct Inbox {
+    priv queue: std.sync.Channel<Command>
+    priv rejected: Atomic<u64>
+}
+
+pub fn Inbox.new() -> Inbox {
+    Inbox { queue: std.sync.Channel.new(MAX_VOICES), rejected: Atomic.new(0) }
+}
+
+/// Refuse the newest command if the worker has not drained the previous burst.
+pub fn Inbox.submit(inbox: Inbox, move command: Command) -> bool {
+    if inbox.queue.try_send(move command).is_ok() { return true }
+    let _ = inbox.rejected.fetch_add(1, .Relaxed)
+    false
+}
+
+pub fn Inbox.overflow(inbox: Inbox) -> u64 { inbox.rejected.load(.Relaxed) }
+
+pub fn Inbox.release(move inbox: Inbox) {
+    let Inbox { queue, .. } = move inbox
+    std.sync.Channel.release(move queue)
+}
+
+priv fn dispatch(mut mixer: Mixer, command: Command) -> Option<Intent> fails { Error } {
+    match command {
+        .Play { binding, product, event } => .Some(trigger(mut mixer, binding, product, event)?),
+        .Stream { binding, product, event } => .Some(trigger_stream(mut mixer, binding, product, event)?),
+        .Stop { id } => {
+            if !mixer.stop(id) { fail Error { code: "voice.missing" } }
+            .None
+        },
+        .Mute { enabled } => { mixer.muted = enabled; .None },
+    }
+}
+
+/// Bounded work even if a producer is continuously refilling the channel.
+pub fn Inbox.drain(inbox: Inbox, mut mixer: Mixer) -> Vec<Result<Option<Intent>, Error>> fails { Error } {
+    if mixer.active { fail Error { code: "mixer.busy" } }
+    let results: Vec<Result<Option<Intent>, Error>> = []
+    while results.len() < MAX_VOICES {
+        let .Ok(command) = inbox.queue.try_recv() else { break }
+        results.push(try dispatch(mut mixer, command))
+    }
+    mixer.end()
+    results
+}
+
+priv const CAPACITY: u64 = BLOCK * 8
+priv const READER: u32 = 1
+priv const WRITER: u32 = 2
+priv const CLOSED: u32 = 4
+
+/// Single producer, single consumer. Publish a completed span with release
+/// ordering, and make it reusable only after the callback has copied it.
+pub struct Output {
+    priv pcm: Vec<Atomic<u32>>
+    priv head: Atomic<u64>
+    priv tail: Atomic<u64>
+    priv gate: Atomic<u32>
+    priv lost: Atomic<bool>
+    priv short_reads: Atomic<u64>
+}
+
+pub fn Output.new() -> Output {
+    Output { pcm: Vec.zeroed_atomic_u32(CAPACITY), head: Atomic.new(0), tail: Atomic.new(0),
+        gate: Atomic.new(0), lost: Atomic.new(false), short_reads: Atomic.new(0) }
+}
+
+priv fn leave(output: Output, side: u32) {
+    let _ = output.gate.fetch_and(std.u32.MAX ^ side, .Release)
+}
+
+priv fn enter(output: Output, side: u32) -> bool {
+    let previous = output.gate.fetch_or(side, .AcqRel)
+    if previous & side != 0 { return false }
+    if previous & CLOSED == 0 { return true }
+    leave(output, side)
+    false
+}
+
+pub fn Output.disconnect(output: Output) { output.lost.store(true, .Release) }
+pub fn Output.reconnect(output: Output) { output.lost.store(false, .Release) }
+pub fn Output.underruns(output: Output) -> u64 { output.short_reads.load(.Relaxed) }
+
+/// Stop the host from issuing new callbacks, close, then wait off-callback
+/// for quiescence before dropping the output. Closing discards queued copies.
+pub fn Output.close(output: Output) { let _ = output.gate.fetch_or(CLOSED, .AcqRel) }
+
+pub fn Output.quiescent(output: Output) -> bool { output.gate.load(.Acquire) == CLOSED }
+
+priv fn room(output: Output, frames: u64) -> bool {
+    if frames == 0 || frames > BLOCK || output.lost.load(.Acquire) { return false }
+    let used = output.tail.load(.Relaxed).wrapping_sub(output.head.load(.Acquire))
+    used <= CAPACITY - frames
+}
+
+priv fn write_block(output: Output, pcm: [i16]) {
+    let cells: [Atomic<u32>] = output.pcm.view_of()
+    let tail = output.tail.load(.Relaxed)
+    for i in 0..pcm.len() {
+        let sample = (pcm[i].to_i32() + 32768).to_u32()
+        cells[tail.wrapping_add(i) % CAPACITY].store(sample, .Relaxed)
+    }
+    output.tail.store(tail.wrapping_add(pcm.len()), .Release)
+}
+
+/// Backpressure never advances the mixer. Voice storage is no longer shared
+/// with the device after this copy. A queued stop affects future blocks.
+pub fn Output.pump(output: Output, mut mixer: Mixer, frames: u64) -> bool fails { Error } {
+    if !enter(output, WRITER) { return false }
+    defer leave(output, WRITER)
+    if !room(output, frames) { return false }
+    let pcm = render(mut mixer, frames)?
+    write_block(output, pcm)
+    true
+}
+
+/// Return frames delivered. Underflow, loss or shutdown zero-fills the rest.
+/// Host buffers must contain one through BLOCK mono samples.
+@budget(max_heap_allocs: 0)
+pub fn Output.pull(output: Output, mut dst: [i16]) -> u64 {
+    if dst.len() > BLOCK { return 0 }
+    for item in mut dst { item = 0 }
+    if !enter(output, READER) { return 0 }
+    defer leave(output, READER)
+    let cells: [Atomic<u32>] = output.pcm.view_of()
+    let head = output.head.load(.Relaxed)
+    let ready = output.tail.load(.Acquire).wrapping_sub(head)
+    let n = if output.lost.load(.Acquire) { 0 } else { std.num.min(ready, dst.len()) }
+    for i in 0..n {
+        let sample = cells[head.wrapping_add(i) % CAPACITY].load(.Relaxed)
+        dst[i] = (sample.to_i32() - 32768).to_i16()
+    }
+    output.head.store(head.wrapping_add(n), .Release)
+    if n < dst.len() { let _ = output.short_reads.fetch_add(1, .Relaxed) }
+    n
+}

@@ -1,0 +1,107 @@
+namespace ichor.net
+
+/// Independent oracle for the first four unobstructed ticks of the arena.
+/// Count horizontal steps and rising attack edges. A missing frame returns
+/// both controls to neutral. An impostor can neither move nor fire.
+priv fn history(mut tape: std.Tape, local: Opening, admit_lost: bool) -> bool fails { Error } {
+    let server = local.host(53, local.manifest())?
+    let client = local.join(41, local.manifest())?
+    let inputs: Vec<Command> = []
+    let delivered: Vec<bool> = []
+    for _ in 0..4 {
+        let c = Controls { x: tape.int_span(-1, 1), attack: tape.bool() }
+        inputs.push(client.predict(c)?)
+        delivered.push(tape.bool())
+    }
+    let snapshots: Vec<bool> = [tape.bool(), tape.bool(), tape.bool(), true]
+    for i in 0..4 {
+        let cmd = inputs[3 - i]
+        let denied = try server.submit(99, cmd)
+        if !(denied is .Err(Error { code: "net.unauthorized", .. })) { return false }
+        if delivered[3 - i] {
+            if server.submit(53, cmd)? != .Queued || server.submit(53, cmd)? != .Duplicate { return false }
+        } else if admit_lost && cmd.tick == 1 {
+            // Planted defect. A lost input spuriously queues movement.
+            let _ = server.submit(53, .{ target: cmd.target, tick: 1, controls: .{ x: 1 } })?
+        }
+    }
+    let distance: i64 = 0
+    let shots: Vec<u64> = []
+    let down = false
+    let issued: u64 = 0
+    for i in 0..4 {
+        let c = inputs[i].controls
+        if delivered[i] { distance += c.x }
+        let pressed = delivered[i] && c.attack
+        if pressed && !down { shots.push(i + 1) }
+        down = pressed
+        let snapshot = server.step()?
+        if (snapshot.position.x - distance.to_f64() / 10.0).abs() > 0.000001 {
+            tape.show<u64>("position_tick", i + 1)
+            tape.show<str>("controls", std.json.encode(inputs))
+            tape.show<str>("inputs_delivered", std.json.encode(delivered))
+            tape.show<str>("snapshots_delivered", std.json.encode(snapshots))
+            return false
+        }
+        if snapshots[i] {
+            let report = client.receive(41, snapshot)?
+            for effect in report.intents {
+                if issued >= shots.len() || effect.audio.event.name != "shot" ||
+                    effect.audio.event.id != issued + 1 || effect.audio.event.tick != shots[issued] { return false }
+                issued += 1
+            }
+            if issued != shots.len() || !client.receive(41, snapshot)?.intents.is_empty() { return false }
+        }
+    }
+    client.confirmed_hash() == server.snapshot().checkpoint_hash && client.position() == server.snapshot().position
+}
+
+test "SVC-NET-002 sampled loss model and strict replay" {
+    let local = open(fixture())?
+    let proof = verify.check(.{ name: "ichor.net.history", seed: 127, trials: 32 }) { mut t =>
+        history(mut t, local, false) ?? false
+    }
+    proof.assert_ok()
+    assert proof is .Sampled { accepted: 32, rejected: 0, masked: 0 }
+    let t = std.tape.fresh(127)
+    assert history(mut t, local, false)?
+    let token = std.tape.replay_token("ichor.net.history", 127, t.draws)
+    let repeated = verify.check(.{ name: "ichor.net.history", replay: token }) { mut rx =>
+        history(mut rx, local, false) ?? false
+    }
+    assert repeated is .Sampled { accepted: 1, rejected: 0, masked: 0 }
+    let cut = std.tape.replay_token("ichor.net.history", 127, t.draws.slice(0, t.draws.len() - 1))
+    let drift = verify.check(.{ name: "ichor.net.history", replay: cut }) { mut rx =>
+        history(mut rx, local, false) ?? false
+    }
+    assert drift is .Unknown { reason: .DriftedReplay, .. }
+}
+
+test "SVC-NET-002 qualification catches a lost-frame admission and replays both witnesses" {
+    let local = open(fixture())?
+    let name = "ichor.net.history"
+    let fault = verify.check(.{ name: name.clone(), seed: 127, trials: 32, shrink_replays: 512 }) { mut t =>
+        history(mut t, local, true) ?? false
+    }
+    let .Violated { id, detail, witness: .Tape { witness }, .. } = fault else { assert false; return }
+    assert id == verify.FailureId.in_suite(name, "property", .Custom("falsified"))
+    assert detail.contains("position_tick=1") && witness.shrink.replays > 0 && !witness.shrink.stopped
+    let .Trial { trial_seed, draws, token: .Some(reduced), .. } = witness.origin else { assert false; return }
+    let initial = std.tape.fresh(trial_seed)
+    assert !history(mut initial, local, true)?
+    assert initial.draws.len() == witness.shrink.draws_before && draws.len() == witness.shrink.draws_after
+    assert initial.draws != draws
+    let original = std.tape.replay_token(name, trial_seed, initial.draws)
+    for token in [original, reduced] {
+        let broken = verify.check(.{ name: name.clone(), replay: token.clone() }) { mut rx =>
+            history(mut rx, local, true) ?? false
+        }
+        let .Violated { id: repeated, detail: trace, .. } = broken else { assert false; return }
+        assert repeated == id && trace.contains("position_tick=1")
+        let clean = verify.check(.{ name: name.clone(), replay: token.clone() }) { mut rx =>
+            history(mut rx, local, false) ?? false
+        }
+        assert clean is .Sampled { accepted: 1, rejected: 0, masked: 0 }
+        provide { std.sys.Host } { std.sys.Stdio.write_out("$trace\n")? }
+    }
+}

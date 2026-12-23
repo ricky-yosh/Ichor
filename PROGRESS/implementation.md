@@ -1,0 +1,484 @@
+# Implementation references by contract
+
+The [matrix](matrix.md) links 241 acceptance IDs to the groups below.
+The [independent review](work.md#beta-audit) covers all groups at
+`25b255e3b1d8a13a76b5c303d6b7bec1860a2469`. The
+[handoff](work.md#coverage-at-the-beta-handoff) accounts for changes
+through `7d711823e4dda2afe0b3e82a3d6e22a6e07a4c7f`.
+Links open files in the checkout. The [work log](work.md) records actual
+runs. See the [evidence rules](evidence.md) for verification requirements.
+
+### Beta workflows
+
+- **Start a project.** On macOS the [desktop build](../tools/desktop/macos.sh)
+  produces **Ichor** and **Ichor Player**. In the [editor](../editor/README.md)
+  choose **Open project** or **Create from template**. Start with **Starter**,
+  [Empty 2D or Empty 3D](../docs/examples/new-game.md), or an editable game.
+  [Lantern Vault and Signal Ridge](../docs/examples/editable-games.md) include
+  a three-floor dungeon and a 3D arena. [Build both with sound](../docs/examples/editable-games.md#try-both-games-with-sound)
+  to try the editable scores and separately installed games.
+- **Edit a scene.** Set [Actor properties](../docs/examples/actors.md) or
+  add a [versioned component](../docs/examples/components.md) such as `Loot@1`.
+  Inspect its fields in a live world and read them from a Blood system.
+  Use Assets or [`ichor import`](../docs/examples/import.md) to add files.
+  For generated art, [record exact project inputs](../docs/examples/import.md#pin-a-generator-input)
+  so exported work carries its required credits.
+- **Move actors.** Use [game events](../docs/examples/animation.md) to play
+  or blend clips. [Fixed-step motion](../docs/examples/motion.md) lets a
+  system request a position, root displacement or simulation. Probes see
+  the solved pose. The next tick can react to contacts.
+- **Play and record.** **Build and play** runs trusted project code privately.
+  Step manually or choose **Run continuously** if the game defines an idle
+  action. The editor pauses at tick 1,024 so you can [save a recording](../docs/examples/recordings.md)
+  before continuing. Reopen it with the original writer and profile to
+  verify a selected tick. **Play** runs a seeded example.
+- **Compare pictures.** [Capture a sequence](../docs/examples/visual.md)
+  using `ichor play --capture`. Review exact pixels, tolerances and
+  object masks with `ichor visual`. A game recording separately checks
+  actions, state and ordered events.
+- **Create together.** [Point & Tell, playable previews and Music](creator-workflows.md)
+  let you correct an event target, play both versions of an edit in a
+  supported template or audition a private cue at a verified victory.
+  **Agent Activity** lets you review Undo and Redo against the original edit.
+  The [agent brief](../editor/brief.blood) and [support report](../editor/support.blood)
+  have separate copy actions.
+- **Install a release.** In **Package project** refresh the export, then
+  choose **Copy release SHA-256**. On macOS [install with Finder](../player/README.md#install-with-finder)
+  into a new folder. Check the hash independently and run only code from
+  a trusted builder. Launch requires a separate review. The [desktop player](../player/README.md#controls-and-sound)
+  can play music and overlapping effects. The terminal player shares
+  saved progress and runs silently. Use the CLI for [updates and rollback](../engine/delivery/README.md#install-and-update).
+- **Inspect a session.** Separate grants control [local shared play](../tests/net/README.md),
+  [input sessions](../engine/input/README.md) and [source debugging](../tests/source_debug/README.md).
+  The debugger requires a trusted development build and LLDB launch permission.
+  [CLI recovery hints](../engine/cli/response_recovery.blood) explain how to
+  inspect a failed request or recover its original outcome.
+
+### Remaining product work
+
+- **Current limits.** [Paired game trials](../engine/preview/README.md#game-mode)
+  run built-in systems for the four unmodified scene templates. Use
+  **Build and play** for custom code. [Private scene ending trials](../engine/audio/README.md#try-a-victory-from-build-and-play)
+  require a verified victory at 60 Hz and the original published binding.
+- **Host support.** [Local packages](../engine/delivery/README.md) target
+  the build host. macOS arm64 and Linux x86-64 have separate package
+  formats. Linux targets headless and terminal use. Its runtime still
+  needs host verification. Finder installation and desktop sound use macOS.
+- **Conditional profiles.** Code changes can restart a build. Preserving
+  state during hot reload and editing over a remote transport depend on
+  separate profiles. Local grants apply to the local service.
+- **Decisions and verification.** [Target selection and release approvals](decisions.md#pending-decisions)
+  remain open. The [68 scope candidates](scope-review.md) are separate
+  from the contract IDs. [Agent workflow comparisons](#cap-agent-ux) need
+  agreed baselines. Physical displays, microphones, device audio, power loss
+  and extended benchmarks remain [manual QA](../tools/platform/README.md#manual-beta-checks).
+
+### Reading the references
+
+A **recorded** mapping names a test of at least part of the assertion.
+A **pending** mapping points to related work. These labels track references
+and leave the run outcome open. The last column distinguishes implementation
+limits from checks, **Manual QA**, **Conditional** profiles and **Research**.
+
+`python3 PROGRESS/tools/implementation.py` checks paths and declarations.
+The optional [editor scenarios](../editor/smoke.py) and [player case](../tests/player/smoke.py)
+need their respective drivers. A declaration alone cannot qualify a target.
+
+## CAP-ECS
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| ECS-CHANGE-001, ECS-MUT-002 | recorded | [engine/ecs/transform.blood](../engine/ecs/transform.blood) | [ECS-MUT-002 ECS-CHANGE-001 reject stale writes and report semantic changes](../engine/ecs/world_tests.blood) | Repeat against session revisions from two writers and compare field identities after reload. |
+| ECS-COMP-001 | recorded | [engine/ecs/authored.blood](../engine/ecs/authored.blood) | [ECS-COMP-001 versioned component commands preserve the four ECS wire constraints](../engine/catalog/components_tests.blood) | The [inspector](../editor/component_data_tests.blood) can add a versioned schema and edit integer, flag, text and vector fields. [Treasure](../docs/examples/components.md) reads the same data from a Blood system. Use a new version for incompatible field changes. |
+| ECS-COMP-002, ECS-EVENT-001 | recorded | [engine/ecs/edit.blood](../engine/ecs/edit.blood) | [ECS-COMP-002 ECS-EVENT-001 one structural barrier publishes stable command order and immutable reads](../engine/ecs/edit_tests.blood) | Observe a reader across a mixed spawn and removal barrier. Replay under varied worker completion order. |
+| ECS-ID-001, ECS-ID-003 | recorded | [engine/ecs/query.blood](../engine/ecs/query.blood) | [ECS-ID-001 ECS-ID-003 rename, reparent, duplicate and file move retain durable references](../engine/ecs/relations_tests.blood) | Repeat the persisted hierarchy round trip through the project service and inspect remapped references. |
+| ECS-ID-002 | recorded | [engine/ecs/world.blood](../engine/ecs/world.blood) | [ECS-ID-002 exact placement and nested override lookup remap forward references](../engine/ecs/relations_tests.blood) | Discover both placements through an authorized client and reject stale overrides. |
+| ECS-ID-004 | recorded | [engine/content/catalog.blood](../engine/content/catalog.blood) | [CONTENT-001 CONTENT-003 CONTENT-004 CONTENT-007 CONTENT-022 E2E-ASSET-001 rename and package typed closure](../engine/content/catalog_tests.blood) | Reimport changed bytes after the move and resolve the original scene reference. |
+| ECS-MUT-001 | recorded | [engine/ecs/edit.blood](../engine/ecs/edit.blood) | [ECS-MUT-001 late invalid values and foreign links roll back all effects including event allocation](../engine/ecs/edit_tests.blood) | Check the same typed rejections and event cursor through the process boundary. |
+| ECS-OBS-001 | recorded | [engine/ecs/edit.blood](../engine/ecs/edit.blood) | [ECS-OBS-001 every safe-point field is checked after simulation advances without a revision](../engine/ecs/edit_tests.blood) | Race a real world step against an edit and compare the accepted and rejected observations. |
+| ECS-OWN-001, ECS-REL-001 | recorded | [engine/ecs/relations.blood](../engine/ecs/relations.blood) | [ECS-OWN-001 ECS-REL-001 reject references to descendants, detach and cascade in key order](../engine/ecs/relations_tests.blood) | Retain the deletion order, cycle policy and cross-world refusals for the selected descriptor set. |
+| ECS-QUERY-001 | recorded | [engine/ecs/query.blood](../engine/ecs/query.blood) | [ECS-QUERY-001 component, relationship and singleton projections survive storage reordering](../engine/ecs/world_tests.blood) | [Treasure](../tests/launcher/workflow.py) reads the registered Loot@1 schema and queries entities that have it. Compare required, optional and excluded fields across the selected storage backends. |
+| ECS-SCHED-001 | recorded | [engine/schedule/executor.blood](../engine/schedule/executor.blood) | [EXE-CONCUR-001 EXE-DET-001 exact integer reductions report first divergent tick](../engine/schedule/executor_tests.blood) | Extend the integer comparison to a game command log with conflicting writes. Verify rejection or ordering and compare contract-visible results between serial and parallel runs. |
+| ECS-SCHED-002 | recorded | [engine/schedule/plan.blood](../engine/schedule/plan.blood) | [EXE-SCHED-002 and EXE-SCHED-004 shared reads, write conflicts and opaque isolation](../engine/schedule/plan_tests.blood) | Exercise exclusive access with native work in flight. Verify that a declaration alone cannot permit overlapping world mutation. |
+| ECS-SNAP-001 | recorded | [engine/ecs/query.blood](../engine/ecs/query.blood) | [ECS-SNAP-001 semantic snapshots remap live handles](../engine/ecs/world_tests.blood) | Record a diagnostic round trip after a process restart with independent handle allocation. |
+| ECS-WORLD-001 | recorded | [engine/ecs/world.blood](../engine/ecs/world.blood) | [ECS-WORLD-001 foreign, retired, reused and rebased handles never resolve](../engine/ecs/edit_tests.blood) | Check stale handles after a full service restart and world recreation. |
+
+## CAP-EXEC
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| EXE-BACKEND-001 | recorded | [engine/schedule/backend.blood](../engine/schedule/backend.blood) | [EXE-BACKEND-001 reject missing requirements and undeclared fallbacks](../engine/schedule/backend_tests.blood) | Check negotiation before world creation and retain the reported dimensions and optional fallback. |
+| EXE-BACKEND-002 | recorded | [engine/physics/selection.blood](../engine/physics/selection.blood) | [EXE-BACKEND-002 portable world and the same game operations across selected adapters](../engine/physics/selection_tests.blood) | The reference and XPBD adapters share engine handles and a portable scene. Check dimensions, tolerances and event policy for the selected profile. |
+| EXE-BACKEND-003 | recorded | [engine/schedule/backend.blood](../engine/schedule/backend.blood) | [EXE-BACKEND-003 extensions need a declared version and matching schemas](../engine/schedule/backend_tests.blood) | Exercise namespaced extension discovery and refusal through a real client. |
+| EXE-BACKEND-004 | recorded | [engine/physics/selection.blood](../engine/physics/selection.blood) | [EXE-BACKEND-002 portable world and the same game operations across selected adapters](../engine/physics/selection_tests.blood) | A portable restore allocates fresh handles. Keep pinned checkpoints tied to the original adapter and build. |
+| EXE-BARRIER-001 | recorded | [engine/schedule/barrier.blood](../engine/schedule/barrier.blood) | [EXE-BARRIER-001 structural writes apply once in admission order across lost replies](../engine/schedule/barrier_tests.blood) | Repeat queue, stale rejection and lost replies with two processes at a live barrier. |
+| EXE-CONCUR-001 | recorded | [engine/schedule/executor.blood](../engine/schedule/executor.blood) | [EXE-CONCUR-001 EXE-DET-001 exact integer reductions report first divergent tick](../engine/schedule/executor_tests.blood) | Pin the backend and build. Repeat with a game command log and retain the state and event comparison for each tick. |
+| EXE-DET-001 | recorded | [engine/schedule/executor.blood](../engine/schedule/executor.blood) | [EXE-CONCUR-001 EXE-DET-001 exact integer reductions report first divergent tick](../engine/schedule/executor_tests.blood) | Declare the supported determinism boundary. Check input order and external commands through the same seeded run. |
+| EXE-OBS-001 | recorded | [engine/schedule/executor.blood](../engine/schedule/executor.blood) | [EXE-OBS-001 pause, one live Step, then bounded isolated ticks with per-system trace](../engine/schedule/executor_tests.blood) | Record capability status and timing provenance beside the ordered trace on the selected host. |
+| EXE-PLUGIN-001, EXE-PLUGIN-004 | recorded | [engine/schedule/plugins.blood](../engine/schedule/plugins.blood) | [EXE-PLUGIN-001 and EXE-PLUGIN-004 verify independent provenance before loading](../engine/schedule/plugins_tests.blood) | The [trusted template host](../engine/gamecode/template_host.blood) validates the active build and registered systems before activation. **Conditional.** Loading an arbitrary native or guest binary requires a separate host profile. |
+| EXE-PLUGIN-002 | recorded | [engine/gamecode/template_host.blood](../engine/gamecode/template_host.blood) | [test_interactive_draft](../tests/preview/game.py) | A [paired game trial](../engine/preview/README.md#game-mode) executes two calls and reports the lifecycle through unload. The [scheduler cases](../engine/schedule/plugins_tests.blood) cover stale and quiescent callbacks. |
+| EXE-PLUGIN-003 | recorded | [engine/schedule/plugins.blood](../engine/schedule/plugins.blood) | [EXE-PLUGIN-003 rollback removes only provisional registrations in reverse](../engine/schedule/plugins_tests.blood) | Retain cleanup evidence with pending callbacks, resources and a failing native initializer. |
+| EXE-SCHED-001 | recorded | [engine/schedule/plan.blood](../engine/schedule/plan.blood) | [EXE-SCHED-001 graph order and set dependencies ignore registration order](../engine/schedule/plan_tests.blood) | Capture graph edge reasons for a project containing user systems and extension sets. |
+| EXE-SCHED-002 | recorded | [engine/schedule/executor.blood](../engine/schedule/executor.blood) | [EXE-SCHED-002 access checks and failed callbacks discard provisional state](../engine/schedule/executor_tests.blood) | Exercise undeclared access with overlapping native callbacks and verify publication remains atomic. |
+| EXE-SCHED-003 | recorded | [engine/schedule/plan.blood](../engine/schedule/plan.blood) | [EXE-SCHED-003 reject ambiguous and cross-phase dependency graphs](../engine/schedule/plan_tests.blood) | Trace all four contexts across a live frame and check read visibility. |
+| EXE-SCHED-004 | recorded | [engine/schedule/executor.blood](../engine/schedule/executor.blood) | [EXE-CONCUR-001 EXE-SCHED-004 worker rendezvous precedes opaque caller-thread reduction](../engine/schedule/executor_tests.blood) | Check the lane and reason in exported diagnostics. Exercise a native callback with other world access in flight. |
+| EXE-TIME-001 | recorded | [engine/schedule/clock.blood](../engine/schedule/clock.blood) | [EXE-TIME-001 paused maintenance and single live step](../engine/schedule/clock_tests.blood) | The editor and installed player start in manual mode. The [editor clock](../editor/authored_clock_tests.blood) waits for presentation and pauses when focus leaves. Compare wall, simulation and frame times for a retried Step. |
+| EXE-TIME-002 | recorded | [engine/input/pacing.blood](../engine/input/pacing.blood) | [EXE-TIME-002 busy worker defers input and bounded catch-up drops excess time only](../engine/input/pacing_tests.blood) | The player and [editor](../editor/authored_clock_tests.blood) process up to four ticks per batch and report missed intervals. A busy worker retains queued input. The [scheduler tests](../engine/schedule/clock_tests.blood) cover both overload policies. |
+
+## CAP-SESSION
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| SES-ATOMIC-019 | recorded | [engine/scene/transaction.blood](../engine/scene/transaction.blood) | [scene CLI precommit rollback and unarmed control](../verification/pilot_tests.blood) | The process fixture compares an injected precommit failure with an unarmed control. Keep this focused rollback check. **Manual QA** covers physical power loss. |
+| SES-CATALOG-013 | recorded | [engine/catalog/registry.blood](../engine/catalog/registry.blood) | [SES-CATALOG-013 every definition has a unique target, valid examples and a closed schema](../engine/catalog/protocol_tests.blood) | Compare generated OpenRPC, CLI help and client types. Reject an incompatible schema change in CI. |
+| SES-CHECKPOINT-014 | recorded | [engine/live/game.blood](../engine/live/game.blood) | [test_scene_game_checkpoint_and_spawned_picks](../tests/live/check.py) | An authored run restores the saved state under a new observation epoch, even after a lost rewind reply. Keep stale handles invalid after further play. |
+| SES-CONFLICT-005 | recorded | [engine/scene/read.blood](../engine/scene/read.blood) | [GUI-CMD-002 reviewed draft races a real second writer and must be explicitly rebased](../editor/rpc_tests.blood) | Repeat the two-client race with restricted changed paths and a lost reply. |
+| SES-CONVERGE-012 | recorded | [editor/recovery.blood](../editor/recovery.blood) | [Editor service worker and optional native offscreen exercise](../editor/host_tests.blood) | The optional monitor scenario disconnects the editor while another writer edits, advances the world and cancels a job. Compare the restored authorized projection after an access change. |
+| SES-CURSOR-021, SES-EVENT-004 | recorded | [engine/scene/read.blood](../engine/scene/read.blood) | [Project cursor delivers committed changes exactly once, no visual replays, no draft writes](../editor/projection_tests.blood) | Stall preview delivery during edit, Undo and Redo. Compare both clients and retained audit IDs. |
+| SES-DEBUG-011 | recorded | [dev/live/control.blood](../dev/live/control.blood) | [SES-DEBUG-011 ordinary control denial and named override](../dev/live/control_tests.blood) | Pair the traced override with the identical raw request on a packaged release. Confirm refusal without any immediate or later effect. |
+| SES-DEBUG-015 | recorded | [dev/live/control.blood](../dev/live/control.blood) | [test_paused_door_step_and_restart](../tests/live/check.py) | The CLI case covers a failed physics step, a lost reply and a restart. Keep the edit, observer and simulation clock aligned when adding live controls. |
+| SES-DISC-001 | recorded | [engine/catalog/registry.blood](../engine/catalog/registry.blood) | [SES-DISC-001 game trials require trusted owner access and preserve ordinary geometry trials](../engine/catalog/dispatch_tests.blood) | Discovery gates paired template play on direct owner, edit, build and source access. [Motion discovery](../engine/catalog/verification_tests.blood) exposes solver state and play or replay errors. Compare shipping and development catalogs. |
+| SES-OBS-017 | recorded | [engine/live/transactions.blood](../engine/live/transactions.blood) | [SES-OBS-017 stale observation after Step at the same revision](../dev/live/control_tests.blood) | Submit stale and fresh world edits through the ordinary CLI at the same revision. |
+| SES-PREVIEW-020 | recorded | [engine/delivery/export.blood](../engine/delivery/export.blood) | [test_release_update_and_rollback](../tests/export/check.py) | Current-only export refuses an intervening edit. Historical output keeps its pinned hash and stale label. Preserve the same distinction when content is republished. |
+| SES-PREVIEW-023 | recorded | [editor/graphics.blood](../editor/graphics.blood) | [Editor service worker and optional native offscreen exercise](../editor/host_tests.blood) | The optional creator scenario covers a one-off Final preview and a private preset save. Keep cancellation and refusal independent of project and export settings. |
+| SES-READ-003 | recorded | [engine/scene/read.blood](../engine/scene/read.blood) | [scene browsing and recovery preserve scene identity across interleaved project transactions](../engine/scene/scenes_tests.blood) | Multiple scenes share a project revision. Check that the selected scene, observed changes and field revisions still agree after switching. |
+| SES-REDACT-022 | recorded | [engine/scene/inspect.blood](../engine/scene/inspect.blood) | [scene scoped history conceals private occurrences, hidden siblings, and unavailable endpoints before paging](../engine/scene/inspect_tests.blood) | [Custom component projections](../engine/catalog/components_tests.blood) filter restricted event data and delegated operations. Compare authorized snapshots and hidden history again after a grant changes. |
+| SES-REDO-010 | recorded | [engine/scene/undo.blood](../engine/scene/undo.blood) | [scene undo and redo preserve unrelated fields and append attributed events](../engine/scene/undo_tests.blood) | [Agent Activity](../editor/navigation_tests.blood) reviews the original transaction for Undo and Redo. Check history after a retry, a fresh edit or a change of permission. |
+| SES-RESUME-007 | recorded | [editor/recovery.blood](../editor/recovery.blood) | [GUI-EVENT-003 expired world cursor reinstalls only its own authorized snapshot and catches up](../editor/recovery_tests.blood) | The editor installs a fresh snapshot for an expired world cursor. Keep the unaffected stream positions intact when resuming a project subscription. |
+| SES-RETRY-006 | recorded | [engine/scene/transaction.blood](../engine/scene/transaction.blood) | [test_lost_reply_crash_and_writer_resume](../tests/ipc/check.py) | Repeat after cursor expiry, principal revocation and volatile session replacement. |
+| SES-SCOPE-008 | recorded | [engine/live/authored.blood](../engine/live/authored.blood) | [test_project_code_only_advances_the_authorized_run](../tests/live/check.py) | The active build advances the requesting writer's isolated run. Verify the project, live world and other writers stay unchanged on failed input. |
+| SES-TYPE-002 | recorded | [engine/scene/components.blood](../engine/scene/components.blood) | [scene custom components reject malformed commands, forbidden grants and orphaned placement](../engine/scene/components_tests.blood) | Typed components require a Transform. [Inspector checks](../editor/component_data_tests.blood) keep an invalid draft editable. The [Actor controls](../editor/actor_tests.blood) use the same reviewed batch path. Compare structured failures through RPC. |
+| SES-UNDO-009 | recorded | [engine/scene/undo.blood](../engine/scene/undo.blood) | [scene reversal of another writer is explicit, authorized, exclusive and rechecked on redo](../engine/scene/undo_tests.blood) | [Versioned components](../engine/scene/components_tests.blood) support field-level reversal after restart. Compare authorized histories when another writer has changed a different field. |
+| SES-UNDO-REF-018 | recorded | [engine/scene/undo.blood](../engine/scene/undo.blood) | [scene reversal conflicts on ABA writes, generation changes and incoming references](../engine/scene/undo_tests.blood) | Repeat deletion and recreation with changed outgoing references after a restart. |
+| SES-VERIFY-016 | recorded | [engine/catalog/verification.blood](../engine/catalog/verification.blood) | [SES-VERIFY-016 authored play requires trusted build access and keeps its own build pins](../engine/catalog/verification_tests.blood) | Authored verification needs the recorded source and active build. [Saved recording metadata](../engine/catalog/verification_tests.blood) is available to the trusted owner before activation. Keep metadata access separate from replay authority. |
+
+## CAP-CONTENT
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| CONTENT-001 | recorded | [engine/content/visual.blood](../engine/content/visual.blood) | [CONTENT-001 E2E-ASSET-001 render assets load PNG, OBJ and a material from a published scene](../engine/content/visual_tests.blood) | The published scene resolves PNG, OBJ and material inputs. Compare its asset identities with the manifest after export. |
+| CONTENT-003, CONTENT-004 | recorded | [engine/content/catalog.blood](../engine/content/catalog.blood) | [CONTENT-001 CONTENT-003 CONTENT-004 CONTENT-007 CONTENT-022 E2E-ASSET-001 rename and package typed closure](../engine/content/catalog_tests.blood) | Moving a source preserves identity. Check that duplicating it allocates a separate identity in the reopened project. |
+| CONTENT-002 | recorded | [engine/content/catalog.blood](../engine/content/catalog.blood) | [SVC-ANIM-001 CONTENT-002 animation edits invalidate dependent scenes and preserve older poses](../engine/content/animation_tests.blood) | An animation edit invalidates dependent scenes. Check that unrelated products retain their hashes after a clean build. |
+| CONTENT-008 | recorded | [engine/content/catalog.blood](../engine/content/catalog.blood) | [CONTENT-002 CONTENT-008 CONTENT-019 dependency keys and cache invalidation follow implementation and settings](../engine/content/catalog_tests.blood) | Compare importer settings and implementation revisions with the cache keys for an unchanged source. |
+| CONTENT-005, CONTENT-023 | recorded | [engine/content/operations.blood](../engine/content/operations.blood) | [test_missing_dependency_is_historical_only](../tests/content/check.py) | Keep the old product available only as history. Confirm an export refuses to substitute that product for a current dependency. |
+| CONTENT-006 | recorded | [engine/content/catalog.blood](../engine/content/catalog.blood) | [CONTENT-006 normalized outputs are independent of candidate attempts and cache policy](../engine/content/catalog_tests.blood) | Repeat in two clean processes with pinned codecs, locale and file enumeration. Compare diagnostics and fingerprints. |
+| CONTENT-007, CONTENT-022 | recorded | [engine/content/runtime.blood](../engine/content/runtime.blood) | [CONTENT-001 CONTENT-003 CONTENT-004 CONTENT-007 CONTENT-022 E2E-ASSET-001 rename and package typed closure](../engine/content/catalog_tests.blood) | Compare two on-disk manifests after removing an input, then cold-load on a host without source, display or audio. |
+| CONTENT-009, CONTENT-017 | recorded | [engine/content/runtime.blood](../engine/content/runtime.blood) | [CONTENT-009 CONTENT-017 CONTENT-020 finite publication conformance and old-reader mutation gate](../engine/content/publication_tests.blood) | Queue a real command across replacement and verify its generation and the catalog event at the world barrier. |
+| CONTENT-010, CONTENT-018 | recorded | [engine/content/runtime.blood](../engine/content/runtime.blood) | [CONTENT-009 CONTENT-010 CONTENT-017 CONTENT-018 explicit adoption keeps old handles and commands pinned](../engine/content/catalog_tests.blood) | Check each reload policy and handle refresh through the active game and resource cache. |
+| CONTENT-011, CONTENT-012 | recorded | [engine/content/source.blood](../engine/content/source.blood) | [CONTENT-011 CONTENT-012 schema migration preserves optional data and resolves cyclic objects](../engine/content/source_tests.blood) | Retain repeated migrations, duplicate-ID rejection, forward references and unknown required field errors for each supported schema. |
+| CONTENT-013 | recorded | [engine/content/source.blood](../engine/content/source.blood) | [CONTENT-013 CONTENT-016 CONTENT-021 E2E-ASSET-002 generated candidate refusal, publication race and revocation](../engine/content/catalog_tests.blood) | Repeat case and Unicode alias checks on each actual target filesystem. |
+| CONTENT-014 | recorded | [cmd/launcher/import.blood](../cmd/launcher/import.blood) | [test_import_and_publish](../tests/launcher/import_assets.py) | The owner can import a file and [pin generator inputs](../docs/examples/import.md#pin-a-generator-input) by ID and source hash. An explicit rescan covers files approved at startup. Replaced files require fresh approval. Publication remains separate. |
+| CONTENT-015 | recorded | [engine/content/source.blood](../engine/content/source.blood) | [CONTENT-011 CONTENT-015 migration errors are typed and leave the document intact](../engine/content/operations_tests.blood) | Exercise missing owners, broken upgrade chains and incompatible versions with an active world still pinned. |
+| CONTENT-016 | recorded | [engine/content/worker.blood](../engine/content/worker.blood) | [test_worker_failures_leave_last_good_generation](../tests/content/check.py) | Preserve source bytes and the last good generation across worker refusal. Keep worker cleanup separate from publishing a replacement. |
+| CONTENT-021 | recorded | [engine/content/operations.blood](../engine/content/operations.blood) | [CONTENT-021 old recipes retain sources for recook but cannot resolve or satisfy a current binding](../engine/content/operations_tests.blood) | Show why a retained source needs a new cook when the current recipe cannot use the old product. |
+| CONTENT-019 | recorded | [engine/content/catalog.blood](../engine/content/catalog.blood) | [CONTENT-019 pin importer implementation independently of its semantic version](../engine/content/catalog_tests.blood) | Retain cache and dependency traces across an implementation-only change, including a cyclic product graph. |
+| CONTENT-020 | recorded | [engine/content/operations.blood](../engine/content/operations.blood) | [test_recover_after_import_prepare_and_publication](../tests/content/check.py) | Check that active readers finish on their original generation while reopened clients see the committed replacement. |
+
+## CAP-RENDER
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| RENDER-AA-001 | recorded | [engine/render/history.blood](../engine/render/history.blood) | [RENDER-AA-001 camera and surface reprojection, explicit invalidations and history isolation](../engine/render/history_tests.blood) | Exercise every reset reason on a moving camera and record jitter, depth and motion across multiple views. |
+| RENDER-AA-002 | recorded | [engine/render/settings.blood](../engine/render/settings.blood) | [RENDER-AA-002 explicit native fallback and strict Final refusal](../engine/render/history_tests.blood) | The software renderer reports the fallback or refuses a strict Final request. **Manual QA** covers the selected hardware. |
+| RENDER-CAPTURE-001 | recorded | [engine/render/game_frame.blood](../engine/render/game_frame.blood) | [RENDER-CAPTURE-001 3D gameplay replay catches an actual shot and refuses an unpinned camera](../engine/render/game_frame_tests.blood) | Bind the retained capture to the same camera and product generation displayed in the editor. **Manual QA** covers physical display fidelity. |
+| RENDER-COORD-001 | recorded | [engine/render/scene.blood](../engine/render/scene.blood) | [RENDER-COORD-001 supersampling resolves geometry before pixel sprites and UI](../engine/render/history_tests.blood) | Compare exported coordinates, color, depth and pipeline metadata against the displayed target frame. |
+| RENDER-GRAPH-001 | recorded | [engine/render/graph.blood](../engine/render/graph.blood) | [RENDER-GRAPH-001 invalid access, missing and duplicate production fail before submission](../engine/render/graph_tests.blood) | Swap a pass in a running scene, reject an incompatible same-format replacement and verify no GPU submission. |
+| RENDER-GRAPH-002 | recorded | [engine/render/graph.blood](../engine/render/graph.blood) | [RENDER-GRAPH-002 off-camera caster survives independent shadow and post replacements](../engine/render/graph_tests.blood) | Trace transient allocations, queue transfers, fences and pass timings during live replacement. |
+| RENDER-HEADLESS-001 | recorded | [player/window.blood](../player/window.blood) | [player requires an explicit release and saves only on request](../player/host_tests.blood) | The [player smoke driver](../tests/player/smoke.py) supplies an installed release to an offscreen window. Compare this path with simulation-only execution and the [renderer modes](../engine/render/renderer_tests.blood). **Manual QA** covers physical presentation. |
+| RENDER-LIFETIME-001 | recorded | [engine/render/renderer.blood](../engine/render/renderer.blood) | [RENDER-LIFETIME-001 loss and quiescence cancel fences, retain scene and invalidate history](../engine/render/renderer_tests.blood) | Software recovery invalidates stale handles. **Manual QA** covers physical device loss, teardown and recovery during submission. |
+| RENDER-SHADER-001 | recorded | [engine/render/graph.blood](../engine/render/graph.blood) | [RENDER-SHADER-001 reject a missing CPU artifact, unsupported target or altered bindings](../engine/render/shader_tests.blood) | Validate the target compiler artifacts and reflected bindings before submitting a real device shader. |
+| RENDER-SHADER-002 | recorded | [engine/render/shader.blood](../engine/render/shader.blood) | [RENDER-SHADER-002 frozen CPU profile for direct and table post variants](../engine/render/shader_tests.blood) | Measure the same precision and color fixtures across supported shader backends. |
+| RENDER-SNAP-001 | recorded | [engine/render/scene.blood](../engine/render/scene.blood) | [RENDER-SNAP-001 extraction owns camera, geometry, tick and pixels](../engine/render/scene_tests.blood) | Extraction preserves camera, geometry and pixels. Compare a retained frame with a later [game camera](../engine/render/game.blood) change to keep picks tied to their original tick. |
+| RENDER-SNAP-002 | recorded | [engine/live/render.blood](../engine/live/render.blood) | [isolated run rendering retains its own publication and never bypasses a revoked texture](../engine/live/render_tests.blood) | An isolated run uses its retained publication and rejects revoked textures. Check the lease until the final frame consumer releases it. |
+
+## CAP-PHYS
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| PHYS-CAP-001 | recorded | [engine/gamecode/queries.blood](../engine/gamecode/queries.blood) | [PHYS-CAP-001 code.build reports the adapter selection failure without echoing paths or source](../engine/gamecode/queries_tests.blood) | An unsupported adapter stops the build with a selection diagnostic. Keep untrusted names, source and paths out of that diagnostic. |
+| PHYS-EVENT-001 | recorded | [engine/gamecode/dynamics.blood](../engine/gamecode/dynamics.blood) | [test_motion_replay_and_installed_contacts](../tests/launcher/workflow.py) | The [puck](../docs/examples/motion.md) produces contact begin, stay and end across saved turns. Compare membership and ordering under each selected adapter’s tolerances. |
+| PHYS-HANDLE-001 | recorded | [engine/physics/world.blood](../engine/physics/world.blood) | [PHYS-HANDLE-001 stale, cross-world and retired handles](../engine/physics/world_tests.blood) | Repeat creation, retirement and reuse across service restart with an old client handle. |
+| PHYS-OBS-001 | recorded | [engine/gamecode/queries.blood](../engine/gamecode/queries.blood) | [PHYS-OBS-001 shots filter the player and distinguish a hidden pillar from the target](../engine/gamecode/queries_tests.blood) | The 3D shot excludes the player and reports the pillar or target. The [Ridge case](../tests/playback/templates.py) exercises a blocked shot and a hit. Compare the reported target with the displayed reticle. |
+| PHYS-SNAPSHOT-001 | recorded | [engine/physics/snapshot.blood](../engine/physics/snapshot.blood) | [PHYS-SNAPSHOT-001 continuation at 0 60 300 600 matches the uninterrupted run](../engine/physics/snapshot_tests.blood) | Exercise portable and native snapshot compatibility across real adapter and build changes. |
+| PHYS-TRANSFORM-001 | recorded | [engine/gamecode/dynamics.blood](../engine/gamecode/dynamics.blood) | [motion rejects double writers across systems and exposes only the solved pose to probes](../engine/gamecode/runtime_motion_tests.blood) | A single system controls an actor’s motion for a tick. Probes see the solved pose. Compare [correction metadata](../engine/gamecode/dynamics_tests.blood) with the interpolated frame and the last paused pose. |
+
+## CAP-INPUT
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| SVC-INPUT-001 | recorded | [engine/input/session.blood](../engine/input/session.blood) | [test_private_inventory_and_terminal](../tests/input/check.py) | Virtual controls cover focus, device loss and replay. [Player shortcuts](../player/controls_tests.blood) apply to one window. [Project shortcuts](../editor/authored_tests.blood) last for one private run. **Manual QA** covers physical controllers. |
+
+## CAP-ANIM
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| SVC-ANIM-001 | recorded | [engine/render/motion.blood](../engine/render/motion.blood) | [game events move only the selected published instances in live and packaged frames](../engine/render/game_motion_tests.blood) | [Per-actor events](../docs/examples/animation.md) choose a published clip, its local tick and a blend weight. The [CLI case](../tests/animation/check.py) covers sampling and revocation. Compare the displayed pose and marker tick. |
+| SVC-ANIM-002 | recorded | [engine/gamecode/root_motion.blood](../engine/gamecode/root_motion.blood) | [E2E-RUN-002 published root motion owns one target and marker before simulation and correction](../engine/gamecode/root_motion_tests.blood) | A root request uses the published graph’s displacement and emits one marker per distinct name for that actor and tick. Check that rewinding restores presentation without repeating external effects. |
+
+## CAP-AUDIO
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| SVC-AUDIO-001 | recorded | [engine/audio/output.blood](../engine/audio/output.blood) | [bounded output loss preserves phase and shutdown fences a held callback](../engine/audio/output_tests.blood) | The service handles software disconnects. [Player output](../player/sound_tests.blood) keeps earlier clips alive during overlap and rejects late clips after mute. **Manual QA** covers actual device changes and output timing. |
+| SVC-AUDIO-002 | recorded | [engine/playback/published.blood](../engine/playback/published.blood) | [test_cold_ending](../tests/playback/check.py) | The game and replay return an offline WAV for the published ending. A [private scene trial](../engine/audio/trial_tests.blood) checks the event, cue binding and 60 Hz sample clock. **Manual QA** covers listening and device changes. |
+
+## CAP-NET
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| SVC-NET-001 | recorded | [engine/net/rpc.blood](../engine/net/rpc.blood) | [test_shared_play](../tests/net/check.py) | Two local clients negotiate the invitation and reject a mismatched schema. **Conditional.** Wider network transports need separate authentication and connection policies. |
+| SVC-NET-002 | recorded | [engine/net/cooperative.blood](../engine/net/cooperative.blood) | [test_shared_play](../tests/net/check.py) | The host corrects a prediction and both clients converge on the same replay hash. Keep late input distinct from a second accepted tick. |
+
+## CAP-UI
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| SVC-UI-001 | recorded | [engine/input/player.blood](../engine/input/player.blood) | [test_private_inventory_and_terminal](../tests/input/check.py) | The terminal and inventory expose focus and semantic actions. **Manual QA** covers real screen readers, visible hit areas and text scaling. |
+
+## CAP-SCRIPT
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| SVC-SCRIPT-001 | recorded | [engine/gamecode/bridge.blood](../engine/gamecode/bridge.blood) | [Scene 2 activates ordered systems and runs the exact authored child in project and package](../engine/gamecode/bridge_tests.blood) | Blood systems opt in to [typed component reads](../engine/gamecode/runtime_tests.blood) and [motion writes](../docs/examples/motion.md#choose-who-moves-an-actor). Keep saved component values tied to the authored scene and reject incompatible replacements. |
+
+## CAP-VERIFY
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| VER-ART-001 | recorded | [engine/jobs/run.blood](../engine/jobs/run.blood) | [run bundle pins log, ticks and external bytes across reload without replacement](../engine/jobs/run_tests.blood) | Register capture requirements and verify the full retained bundle including errors, samples and excluded lanes. |
+| VER-ART-002 | recorded | [engine/jobs/retained.blood](../engine/jobs/retained.blood) | [test_replay_retained_bundle_without_uploading_inputs](../tests/jobs/check.py) | Retained job inputs support process replay. A [private recording](../tests/playback/recordings.py) can also survive closing the run and restarting the service. Distinguish an expired input from a replay mismatch. |
+| VER-OBS-001 | recorded | [engine/playback/replay.blood](../engine/playback/replay.blood) | [VER-OBS-001 seeded room, unit movement, event order and offscreen object identity](../engine/playback/contract_tests.blood) | Pin numeric comparison and check both event membership and order against an independent trace for each game. |
+| VER-OBS-002 | recorded | [editor/recovery.blood](../editor/recovery.blood) | [GUI-EVENT-003 expired world cursor reinstalls only its own authorized snapshot and catches up](../editor/recovery_tests.blood) | An expired world cursor triggers resnapshot and catch-up without advancing the project stream. Preserve active authorization before releasing the frozen view. |
+| VER-REPLAY-001 | recorded | [engine/live/replay.blood](../engine/live/replay.blood) | [replay distinguishes event-only divergence from game state changes](../engine/live/replay_tests.blood) | The editor reports the first changed tick and separates state and event differences. [Archive checks](../engine/live/archive_tests.blood) reject a different writer, profile or engine. Retain the original inputs with any divergence report. |
+| VER-REPLAY-002 | recorded | [engine/live/game.blood](../engine/live/game.blood) | [test_scene_game_checkpoint_and_spawned_picks](../tests/live/check.py) | Rewind restores a game under a fresh observation. The [puck case](../tests/launcher/workflow.py) replays fixed-step motion before installed play. Check incompatible builds before restoration. |
+| VER-REPLAY-003 | recorded | [dev/live/control.blood](../dev/live/control.blood) | [SES-DEBUG-015 failure after input staging is bound and leaves no effects](../dev/live/control_tests.blood) | Join the intervention, reversal and failed Step traces with release rejection using the same raw request. |
+| VER-REPLAY-004 | recorded | [engine/playback/replay.blood](../engine/playback/replay.blood) | [VER-REPLAY-004 VER-REPLAY-005 reject mismatched target, content, schedule, RNG and missing streams](../engine/playback/replay_tests.blood) | Compare builds on a second target and retain the declared bitwise, tolerance or unsupported outcome. |
+| VER-REPLAY-005 | recorded | [engine/playback/replay.blood](../engine/playback/replay.blood) | [VER-REPLAY-004 VER-REPLAY-005 reject mismatched target, content, schedule, RNG and missing streams](../engine/playback/replay_tests.blood) | A [saved scene recording](../engine/live/archive.blood) requires its original engine, build and retained content for replay. Its owner can still [review removal](../editor/run_recordings_tests.blood) after content expires. Keep missing streams distinct from a replay mismatch. |
+| VER-RUN-001 | recorded | [cmd/launcher/play.blood](../cmd/launcher/play.blood) | [test_scene_games](../tests/launcher/workflow.py) | The launcher plays both editable games. It can record named actions, reopen the project and [verify a selected tick](../cmd/launcher/recordings.blood). Keep the recording ID and build with reported results. |
+| VER-RUN-002 | recorded | [engine/live/runs.blood](../engine/live/runs.blood) | [test_project_and_isolated_run](../tests/live/check.py) | The regular CLI queues input and steps a private run. [Authored play](../editor/authored_clock_tests.blood) supports manual and timed turns, pausing at tick 1,024 for recording. Confirm the same retry identity after a lost reply. |
+| VER-RUN-003 | recorded | [engine/playback/replay.blood](../engine/playback/replay.blood) | [VER-RUN-003 required capability is refused before tick zero](../engine/playback/replay_tests.blood) | Compare the diagnostic and unchanged world through the packaged runner and public CLI. |
+| VER-VIS-001 | recorded | [engine/live/render.blood](../engine/live/render.blood) | [VER-VIS-001 live transforms and exact picks keep the pinned graph and enforce revocations](../engine/live/render_tests.blood) | [Visual capture](../engine/live/visual.blood) binds pixels and picks to the requesting writer, observed tick, build, camera, content, render plan and reset reason. Capture history is disabled. |
+| VER-VIS-002 | recorded | [cmd/visual/command.blood](../cmd/visual/command.blood) | [test_visual_capture_and_review](../tests/launcher/workflow.py) | [Review a baseline](../docs/examples/visual.md) with first-difference images. A replacement requires a reason and retains the previous digest. |
+| VER-VIS-003 | recorded | [engine/render/visual.blood](../engine/render/visual.blood) | [VER-VIS-003 exact, absolute and relative thresholds, allowed count and object coverage are independent](../engine/render/visual_tests.blood) | The [CLI comparison](../tests/launcher/workflow.py) reports exact differences, threshold failures and region changes independently. **Research** covers target-specific tolerances. |
+
+## CAP-PERF
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| PERF-01 | recorded | [tools/platform/bench/main.blood](../tools/platform/bench/main.blood) | [test_missing_sample_is_incomplete](../tests/platform/test_check.py) | **Manual QA.** The local collector reports missing observations. Record timings and environment on the intended target before comparing workloads. |
+| PERF-02 | recorded | [tools/platform/bench/main.blood](../tools/platform/bench/main.blood) | [test_changed_seed_is_incompatible](../tests/platform/test_check.py) | **Research.** A changed workload invalidates comparisons. Approved baselines and variance limits remain open. |
+| PERF-03 | recorded | [tools/platform/bench/main.blood](../tools/platform/bench/main.blood) | [test_unavailable_timing_keeps_independent_observations](../tests/platform/test_check.py) | **Manual QA.** Local CPU spans do not measure GPU completion. Record clock calibration and unavailable lanes on the selected hardware. |
+| PERF-04 | pending | [tools/platform/bench/main.blood](../tools/platform/bench/main.blood) | [test_missing_memory_counter_and_false_fallback](../tests/platform/test_check.py) | **Manual QA.** A memory counter alone cannot establish steady-state use. Check repeated load and unload against a declared cache allowance. |
+| PERF-05 | recorded | [tools/platform/bench/main.blood](../tools/platform/bench/main.blood) | [PERF-03 PERF-05 PERF-06 bounded capture and explicit fallback preserve gameplay](../tools/platform/bench/main_tests.blood) | **Manual QA.** The software case compares capture and gameplay. Measure overhead separately on the intended device. |
+| PERF-06 | recorded | [tools/platform/bench/main.blood](../tools/platform/bench/main.blood) | [PERF-03 PERF-05 PERF-06 bounded capture and explicit fallback preserve gameplay](../tools/platform/bench/main_tests.blood) | **Manual QA.** The software case records a neural-to-spatial fallback. Compare equivalent active settings on the selected device. |
+
+## CAP-QUAL
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| QUAL-01 | recorded | [engine/gamecode/compiler.blood](../engine/gamecode/compiler.blood) | [test_missing_requirements](../tests/platform/package.py) | [Package targets](../engine/delivery/README.md) follow the build host, macOS arm64 or Linux x86-64. Missing toolchains stop the build. **Manual QA** covers setup and Linux runtime behavior. |
+| QUAL-02 | recorded | [engine/delivery/requirements.blood](../engine/delivery/requirements.blood) | [test_release_update_and_rollback](../tests/export/check.py) | The installer checks capabilities and rejects packages built for another host. Optional audio can fall back to silence. **Manual QA** covers device availability and output. |
+| QUAL-03 | recorded | [engine/physics/selection.blood](../engine/physics/selection.blood) | [EXE-BACKEND-002 portable world and the same game operations across selected adapters](../engine/physics/selection_tests.blood) | Both selected adapters consume the same portable 2D and 3D scene. **Conditional.** A portability claim still depends on the capabilities and tolerances of the declared target. |
+| QUAL-04 | recorded | [engine/delivery/game.blood](../engine/delivery/game.blood) | [test_installed_scene_and_saved_query](../tests/export/check.py) | The installer advances an installed scene and restores saved queries after the authoring directory moves offline. **Manual QA** covers the intended headless environment. |
+| QUAL-05 | recorded | [engine/render/renderer.blood](../engine/render/renderer.blood) | [QUAL-02 QUAL-05 QUAL-06 QUAL-07 reject missing capabilities and stale software handles](../tools/platform/bench/main_tests.blood) | Software loss and stale-handle checks cover simulated resources. **Manual QA** covers real graphics and audio device loss and recovery. |
+| QUAL-06 | recorded | [engine/schedule/plugins.blood](../engine/schedule/plugins.blood) | [EXE-PLUGIN-003 rollback removes only provisional registrations in reverse](../engine/schedule/plugins_tests.blood) | Verify native adapters, callbacks and service handles after failed initialization and application shutdown. |
+| QUAL-07 | pending | [tools/platform/bench/lifecycle.blood](../tools/platform/bench/lifecycle.blood) | [QUAL-02 QUAL-05 QUAL-06 QUAL-07 reject missing capabilities and stale software handles](../tools/platform/bench/main_tests.blood) | The software lifecycle case exercises resume after loss. **Manual QA** covers application interrupts on each supported device. |
+| QUAL-08 | recorded | [engine/delivery/export.blood](../engine/delivery/export.blood) | [EXPORT-001-006 native package pins rights exact closure failure recovery and source-free launch](../engine/delivery/export_tests.blood) | Repeat clean builds including compilation. Retain the normalized files and every declared exception for the target. |
+| QUAL-09 | recorded | [engine/delivery/install.blood](../engine/delivery/install.blood) | [test_release_update_and_rollback](../tests/export/check.py) | The installer handles updates, failed migration and rollback. [Finder setup](../player/setup_tests.blood) separates installation from launch. **Manual QA** covers macOS file selection and the declared driver matrix. |
+
+## CAP-EXPORT
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| EXPORT-001 | recorded | [engine/content/stage.blood](../engine/content/stage.blood) | [EXPORT-001 stage authored dependencies once with a durable scoped receipt](../engine/content/stage_tests.blood) | Staging records dependencies and a scoped receipt. [Copy release SHA-256](../editor/package_project_tests.blood) rechecks the published manifest, owner and visible panel. Confirm the hash independently before launch. |
+| EXPORT-005 | recorded | [engine/delivery/closure.blood](../engine/delivery/closure.blood) | [EXPORT-001-006 native package pins rights exact closure failure recovery and source-free launch](../engine/delivery/export_tests.blood) | The exporter checks product rights and [input credits](../engine/content/custody_tests.blood). A revoked project input can block package export even when the generated source has not changed. |
+| EXPORT-002 | recorded | [engine/delivery/export.blood](../engine/delivery/export.blood) | [EXPORT-002 and EXPORT-006 model and real publisher agree on every bounded edge](../engine/delivery/publication_tests.blood) | Kill the exporter before and after publication on the target filesystem. Verify receipt recovery and any required signature. |
+| EXPORT-003 | recorded | [engine/delivery/export.blood](../engine/delivery/export.blood) | [EXPORT-003 workspace preset invocation and session AA leave shipping bytes unchanged](../engine/delivery/presets_tests.blood) | Repeat the isolation comparison in two clean build environments and retain the normalized manifest differences. |
+| EXPORT-004 | recorded | [engine/delivery/closure.blood](../engine/delivery/closure.blood) | [E2E-PROD-001 and EXPORT-004 release update interrupted conversion ambiguity rollback retry and uninstall](../engine/delivery/install_tests.blood) | Compare the full staged and published trees after root removal with the fresh manifest. |
+| EXPORT-006 | recorded | [engine/delivery/export.blood](../engine/delivery/export.blood) | [EXPORT-001-006 native package pins rights exact closure failure recovery and source-free launch](../engine/delivery/export_tests.blood) | Race a second real client against export and confirm separate failure, historical output and rights diagnostics. |
+
+## CAP-AGENT-DISC
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| AG-DISC-001 | recorded | [engine/catalog/discover.blood](../engine/catalog/discover.blood) | [AG-DISC-001 summary order is stable and the transport controls the available scopes](../engine/catalog/discover_tests.blood) | Compare fresh CLI responses under different grants, including a forged capability request. |
+| AG-DISC-002 | recorded | [engine/catalog/discover.blood](../engine/catalog/discover.blood) | [AG-DISC-002 bounded projection, references and context-bound continuation](../engine/catalog/discover_tests.blood) | Exercise oversized entries and cursor changes across byte, depth, identity and scope constraints through RPC. |
+| AG-DISC-003 | recorded | [engine/catalog/discover.blood](../engine/catalog/discover.blood) | [AG-DISC-003 retained authorized base produces atomic additions, changes and tombstones](../engine/catalog/discover_tests.blood) | Expire a retained base across restart and verify refusal without guessing removed or renamed operations. |
+| AG-DISC-004 | recorded | [engine/cli/request.blood](../engine/cli/request.blood) | [test_cli_and_rpc_share_discovery_pages](../tests/ipc/check.py) | The release CLI and an independent socket client share catalog continuations and rejection codes. [Typed envelope cases](../engine/catalog/protocol_tests.blood) check protocol fields. |
+| AG-READ-001 | recorded | [engine/scene/inspect.blood](../engine/scene/inspect.blood) | [scene selective inspection reads retained versions and never swaps to the latest revision during paging](../engine/scene/inspect_tests.blood) | The reader holds the requested revision through paging. Keep the editor on that revision until a complete replacement arrives. |
+| AG-READ-003 | recorded | [engine/scene/inspect.blood](../engine/scene/inspect.blood) | [scene history enforces the exact byte budget, detects reset and binds page context](../engine/scene/inspect_tests.blood) | Surface history expiry separately from a changed filter or authorization. Preserve the original query when refreshing a page. |
+| AG-READ-002 | recorded | [engine/scene/inspect.blood](../engine/scene/inspect.blood) | [scene selective projection distinguishes requested, unknown, omitted and redacted fields](../engine/scene/inspect_tests.blood) | Keep omitted, unavailable and redacted values distinct in client displays. Do not expose hidden values when expanding a transaction. |
+| AG-READ-004 | recorded | [engine/live/observations.blood](../engine/live/observations.blood) | [test_paused_door_step_and_restart](../tests/live/check.py) | A client can inspect the exact earlier pose after Step. Preserve the stale result if a retained observation expires. |
+
+## CAP-AGENT-EDIT
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| AG-EDIT-001, AG-EDIT-002 | recorded | [engine/scene/draft.blood](../engine/scene/draft.blood) | [scene resolves dependencies and preserves repeated writes without reserving IDs](../engine/scene/crud_tests.blood) | Run plans and real batches with forward references, ambiguous selectors and a precommit fault. Verify no leaked IDs. |
+| AG-EDIT-003 | recorded | [engine/scene/draft.blood](../engine/scene/draft.blood) | [scene convenience requests match canonical edits through duplicate move remove and delete](../engine/scene/crud_tests.blood) | Compare CLI and RPC commands on independent project copies with different ID allocations. |
+| AG-EDIT-004 | recorded | [engine/scene/draft.blood](../engine/scene/draft.blood) | [scene references require a published compatible product in the pinned generation](../engine/scene/crud_tests.blood) | Check that stale product references never schedule implicit imports or change an active generation. |
+| AG-EDIT-005 | recorded | [engine/scene/transaction.blood](../engine/scene/transaction.blood) | [scene pilot digest binds the writer, scope, catalog, revision, generation and command values](../engine/scene/transaction_tests.blood) | [Custom component discovery](../engine/catalog/components_tests.blood) limits delegated operations and filters restricted events. Recheck the plan’s writer, catalog and project revision after a grant changes. |
+
+## CAP-DEBUG
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| AG-DEBUG-001 | recorded | [engine/cli/request.blood](../engine/cli/request.blood) | [test_debug_grant_separation](../tests/ipc/check.py) | Inspect the packaged commands and direct backend rejection. Verify absence of privileged registrations, hooks and fallback. |
+| AG-DIAG-001 | recorded | [dev/diagnostics/dispatch.blood](../dev/diagnostics/dispatch.blood) | [test_opt_in_and_protected_retrieval](../tests/diagnostics/check.py) | The Debug client retrieves a private capture. Keep inaccessible references out of shared exports and check provenance on the displayed result. |
+| AG-DIAG-002 | recorded | [dev/diagnostics/record.blood](../dev/diagnostics/record.blood) | [AG-DIAG-002 sampling, tick, monotonic expiry and exact byte limits](../dev/diagnostics/dispatch_tests.blood) | Sampling and size limits exist. Retain the instrumentation and perturbation labels when exporting a bounded capture. |
+
+## CAP-SUPPORT
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| SUPPORT-001 | recorded | [engine/support/records.blood](../engine/support/records.blood) | [test_unwritable_reports_leave_project_results_intact](../tests/support/check.py) | Report storage failure preserves the project receipt and discloses missing data. The same suite checks interruption during a write. **Manual QA** covers disk exhaustion and physical power loss. |
+| SUPPORT-002 | recorded | [editor/support.blood](../editor/support.blood) | [SUPPORT-002 Rune copies only an explicitly confirmed, still accessible frozen report](../editor/support_tests.blood) | A [local report](../engine/support/report.blood) identifies the emitting backend by SHA-256 when available. The editor rechecks access before copying the frozen report. [CLI checks](../tests/support/check.py) cover restart and revocation. **Manual QA** covers the system clipboard. |
+
+## CAP-JOBS
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| AG-JOB-001 | recorded | [engine/jobs/changes.blood](../engine/jobs/changes.blood) | [test_job_stream_resumes_without_duplicate_terminals](../tests/jobs/check.py) | The [Rune monitor](../editor/monitor_tests.blood) compares a CLI job and its artifact through reconnect and a stale input. [Profile checks](../engine/jobs/jobs_tests.blood) isolate retries, receipts, artifacts and updates for one writer. |
+| AG-JOB-002 | recorded | [engine/audio/artifacts.blood](../engine/audio/artifacts.blood) | [test_queued_music_keeps_original_generation_and_enforces_revocation](../tests/jobs/check.py) | Queued music keeps the original inputs and rechecks access. [Draft receipts](../engine/audio/trial_tests.blood) belong to the saving profile. Report an accepted edit separately from a failed or expired derived job. |
+
+## CAP-AGENT-UX
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| AG-UX-001 | recorded | [tools/agent-bench/bench.py](../tools/agent-bench/bench.py) | [test_visible_tokens](../tests/agent-bench/accounting.py) | [Run a fixture](../tools/agent-bench/README.md) to count discovery, actions, recovery, structured replies and inline artifacts separately. The deterministic tokenizer measures lexical tokens. Model billing is outside this measure. |
+| AG-UX-002 | recorded | [tools/agent-bench/evidence.py](../tools/agent-bench/evidence.py) | [test_evidence_is_exclusive_and_revalidated](../tests/agent-bench/accounting.py) | Private evidence is opt-in for disposable fixtures. Missing evidence leaves comparison incomplete. **Research** covers the useful-field policy and long-term evidence retention. |
+| AG-UX-003 | recorded | [engine/cli/response_recovery.blood](../engine/cli/response_recovery.blood) | [AG-UX-003 recovery follows the operation and avoids guessing for unknown codes](../engine/cli/response_tests.blood) | Hints distinguish stale previews, catalog or license issues, uncertain writes, replay and installation failures. The CLI preserves the original code and exit class. **Research** covers diagnostic quality across workflows. |
+| AG-UX-004 | recorded | [tools/agent-bench/bench.py](../tools/agent-bench/bench.py) | [test_missing_artifact_and_explicit_diagnosis](../tests/agent-bench/accounting.py) | The [playback service](../engine/playback/commands.blood) runs both game fixtures. The tool checks manifest, replay and retained artifact hashes. A timed report cannot substitute for gameplay results. |
+| AG-UX-005 | recorded | [tools/agent-bench/agent_report.py](../tools/agent-bench/agent_report.py) | [test_independent_comparison](../tests/agent-bench/accounting.py) | Compare compatible reports offline by token counts, latency, recovery, diagnosis, success and provenance. **Research** covers threshold approval and repeated measurements. |
+
+## CAP-GUI-CMD
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| GUI-CMD-001 | recorded | [editor/search.blood](../editor/search.blood) | [GUI-CMD-001 filtered catalog drives every result and local aliases, selection does not run tools](../editor/client_tests.blood) | Search the complete versioned fixture catalog through keyboard and pointer with restricted commands. |
+| GUI-CMD-002 | recorded | [editor/actions.blood](../editor/actions.blood) | [GUI-CMD-002 reviewed draft races a real second writer and must be explicitly rebased](../editor/rpc_tests.blood) | Compare stale world observations and explicit resubmission with an independent CLI observer. |
+| GUI-CMD-003 | recorded | [editor/client.blood](../editor/client.blood) | [GUI-CMD-003 revoking a registered tool retains pinned geometry and clears stale action forms](../editor/client_tests.blood) | Unload a real plugin and check the stale panel, reason and recovery action without changing pinned geometry. |
+
+## CAP-GUI-UX
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| GUI-UX-001 | recorded | [editor/launcher.blood](../editor/launcher.blood) | [Launcher output is restricted to local owner grants and requires session confirmation](../editor/launcher_tests.blood) | [Ichor.app](../tools/desktop/macos.sh) bundles the editor, launcher and project service. Choosing another project clears code trust. Session confirmation stays explicit. **Manual QA** covers native dialogs, first launch and service recovery. |
+| GUI-UX-002 | recorded | [editor/actions.blood](../editor/actions.blood) | [GUI-CMD-002 reviewed draft races a real second writer and must be explicitly rebased](../editor/rpc_tests.blood) | The real second writer leaves a stale draft for explicit review. **Manual QA** covers visible and hidden edits, follow controls and focus after reversal. |
+| GUI-UX-003 | recorded | [editor/client.blood](../editor/client.blood) | [GUI-EVENT-006 lost acknowledgement is reconciled with the stored receipt, never resubmitted](../editor/client_tests.blood) | Receipt recovery avoids a second write. Keep actionable stale, expired and denied results visible. **Manual QA** covers recovery usability. |
+| GUI-UX-004 | recorded | [editor/search.blood](../editor/search.blood) | [Search by keyboard and pointer reuses Activity, filters commits, preserves zoom and visible draft](../editor/main_tests.blood) | The memory frontend exercises alias search and keyboard access. **Research** covers keystroke and latency targets. |
+| GUI-UX-005 | recorded | [editor/navigation.blood](../editor/navigation.blood) | [Activity redo names the original transaction and restores keyboard focus on cancel or close](../editor/navigation_tests.blood) | Canceling a review returns focus to its transaction. Closing a detached panel falls back to Search. **Manual QA** covers end-to-end keyboard and screen-reader navigation. |
+| GUI-UX-006 | recorded | [editor/canvas.blood](../editor/canvas.blood) | [GUI-UX-006 quiet mode keeps focus, identity, error, pending operation and confirmation accessible](../editor/main_tests.blood) | The [scene grid](../editor/viewport_tests.blood) disappears while the selected outline and picks remain. The Rune semantic tree retains the named signals. **Manual QA** covers native screen readers and device settings. |
+| GUI-UX-007 | recorded | [editor/brief.blood](../editor/brief.blood) | [GUI-UX-007 copies only the previewed onboarding text and explicitly selected public IDs](../editor/brief_tests.blood) | The agent brief shares the previewed text and explicitly selected public identifiers. A changed target invalidates the preview. **Manual QA** covers clipboard behavior. |
+| GUI-UX-008 | recorded | [editor/editor.blood](../editor/editor.blood) | [Editor service worker and optional native offscreen exercise](../editor/host_tests.blood) | Run [the monitor scenario](../editor/monitor_tests.blood) with `--monitor` to compare history and job freshness across layouts after reconnect. The [creator scenario](../editor/creator_tests.blood) checks personal graphics settings separately. Inspect the same profile after restarting the desktop. |
+
+## CAP-GUI-LAYOUT
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| GUI-LAYOUT-001, GUI-LAYOUT-002 | recorded | [editor/layout.blood](../editor/layout.blood) | [Independent view IDs, duplicate camera, grouping, floating, rehome and atomic rejection](../editor/layout_tests.blood) | Exercise invalid hierarchy and split constraints and recover the latest complete local change after an interrupted save. |
+| GUI-LAYOUT-003 | recorded | [editor/layout.blood](../editor/layout.blood) | [Independent view IDs, duplicate camera, grouping, floating, rehome and atomic rejection](../editor/layout_tests.blood) | Duplicate views have separate IDs. [Scene switching](../editor/scenes.blood) also checks for unfinished local work. Compare camera, selection and cursor state between views after switching. |
+| GUI-LAYOUT-004 | recorded | [editor/projection.blood](../editor/projection.blood) | [Gaps, altered duplicates, wrong scope, redactions and malformed tails block delivery atomically](../editor/projection_tests.blood) | The [recovery path](../editor/recovery.blood) waits for fresh authorized snapshots after expiry. Keep duplicated views consistent while a stream is catching up. |
+| GUI-LAYOUT-005 | recorded | [editor/navigation.blood](../editor/navigation.blood) | [Activity redo names the original transaction and restores keyboard focus on cancel or close](../editor/navigation_tests.blood) | Opening, detaching and closing Agent Activity select a control within the target window. Bringing another window forward still requires the user. **Manual QA** covers native focus after permission loss. |
+| GUI-LAYOUT-006 | recorded | [editor/transient.blood](../editor/transient.blood) | [GUI-LAYOUT-006 binds activity to one owner and promotes only the panel type](../editor/main_tests.blood) | Agent Activity details belong to one owner. Pinning keeps the panel type, without carrying the selected transaction into the saved profile. Check dismissal on window focus changes. |
+| GUI-LAYOUT-007, GUI-LAYOUT-009 | recorded | [editor/profile.blood](../editor/profile.blood) | [Profile fallback retains unrecognized kinds and isolates principals](../editor/layout_tests.blood) | Restart two principals on disk, migrate old layouts and retain repair reports for missing panels and sanitized imports. |
+| GUI-LAYOUT-008 | recorded | [editor/layout.blood](../editor/layout.blood) | [Independent view IDs, duplicate camera, grouping, floating, rehome and atomic rejection](../editor/layout_tests.blood) | **Manual QA.** Remove a monitor during a scale change and check focus and bounds recovery when starting without that display. |
+| GUI-LAYOUT-010 | recorded | [editor/client.blood](../editor/client.blood) | [GUI-CMD-003 revoking a registered tool retains pinned geometry and clears stale action forms](../editor/client_tests.blood) | Check presets against missing field permissions and blocked actions without a capability or revision change. |
+| GUI-LAYOUT-011 | recorded | [editor/diagnostics.blood](../editor/diagnostics.blood) | [GUI-LAYOUT-011 exposes structural health without grant paths, command names or panel data](../editor/main_tests.blood) | The structural report excludes grants, commands and panel payloads. Keep the separate support report under its own review and copy flow. |
+| GUI-LAYOUT-012 | recorded | [editor/client.blood](../editor/client.blood) | [GUI-LAYOUT-012 access loss purges protected history, drafts, selections, and personal workspace](../editor/client_tests.blood) | Reconnect as a different principal and check queued deliveries and private subscriptions before the first frame. |
+| GUI-LAYOUT-013 | recorded | [editor/exit.blood](../editor/exit.blood) | [GUI-LAYOUT-013 End session and generic server.stop require the same live owner review](../editor/exit_tests.blood) | The [editor project scenario](../editor/authored_tests.blood) confirms owner shutdown over IPC. Reopening from the CLI verifies the saved game recording. **Manual QA** covers operating-system window closure and physical display changes. |
+| GUI-LAYOUT-014 | recorded | [editor/layout.blood](../editor/layout.blood) | [GUI-LAYOUT-014 two windows zoom independently and never write to saved layout or service](../editor/zoom_tests.blood) | Exercise both invocation paths on real windows during an offscreen edit. Compare focus and saved geometry. |
+
+## CAP-GUI-EVENT
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| GUI-EVENT-001, GUI-EVENT-002, GUI-EVENT-004 | recorded | [editor/projection.blood](../editor/projection.blood) | [Gaps, altered duplicates, wrong scope, redactions and malformed tails block delivery atomically](../editor/projection_tests.blood) | Repeat ordering, envelope and duplicate-mismatch cases on observation and lifecycle streams as well as project transactions. |
+| GUI-EVENT-003 | recorded | [editor/recovery.blood](../editor/recovery.blood) | [GUI-EVENT-003 expired world cursor reinstalls only its own authorized snapshot and catches up](../editor/recovery_tests.blood) | The editor replaces an expired world snapshot and catches up independently. Check that a simultaneously changed authorization still yields a consistent view. |
+| GUI-EVENT-007 | recorded | [editor/recovery.blood](../editor/recovery.blood) | [Editor service worker and optional native offscreen exercise](../editor/host_tests.blood) | The optional monitor scenario resumes project, world and available job streams behind a frozen view. Keep the fallback for a service without job.changes explicit. |
+| GUI-EVENT-005 | recorded | [editor/graphics.blood](../editor/graphics.blood) | [GUI-EVENT-005 only the latest camera view survives a bounded, contiguous preview span](../editor/recovery_tests.blood) | Contiguous camera previews can coalesce. Keep edits, retained observations and terminal job outcomes outside that path. |
+| GUI-EVENT-006 | recorded | [editor/client.blood](../editor/client.blood) | [GUI-EVENT-006 lost acknowledgement is reconciled with the stored receipt, never resubmitted](../editor/client_tests.blood) | Race remote edits, dropped replies and retries across actual processes and preserve one attributed outcome. |
+| GUI-EVENT-008 | recorded | [editor/client.blood](../editor/client.blood) | [GUI-LAYOUT-012 access loss purges protected history, drafts, selections, and personal workspace](../editor/client_tests.blood) | Inject delayed old-epoch events after revocation and verify no stale delta or secret reappears. |
+| GUI-EVENT-009 | recorded | [editor/projection.blood](../editor/projection.blood) | [GUI-EVENT-009 selection is never redirected by stale contextual feedback](../editor/recovery_tests.blood) | A stale cue leaves the explicit selection alone. Verify contextual actions still identify the intended object after deletion and recreation. |
+| GUI-EVENT-010 | recorded | [editor/projection.blood](../editor/projection.blood) | [Project cursor delivers committed changes exactly once, no visual replays, no draft writes](../editor/projection_tests.blood) | **Manual QA.** Check focus, motion preferences and bounded feedback during an edit burst. Keep extended timing measurements separate from functional checks. |
+| GUI-EVENT-011 | recorded | [editor/projection.blood](../editor/projection.blood) | [Project cursor delivers committed changes exactly once, no visual replays, no draft writes](../editor/projection_tests.blood) | The editor retains transaction and job history separately. Check that expiry, denial and resync markers never surface an unauthorized payload. |
+| GUI-EVENT-012 | recorded | [editor/authored.blood](../editor/authored.blood) | [Game HUD and dynamic actors follow the private frame and request the game camera](../editor/authored_tests.blood) | Rewind refuses the old observation epoch. The optional [project scenario](../editor/smoke.py) restores the HUD and scene, then renders a fresh frame. Check repeated effects separately. **Manual QA** covers device loss. |
+| GUI-EVENT-013 | recorded | [editor/actions.blood](../editor/actions.blood) | [GUI-CMD-002 reviewed draft races a real second writer and must be explicitly rebased](../editor/rpc_tests.blood) | Attempt direct panel mutation and verify every write passes catalog validation and idempotency checks. |
+| GUI-EVENT-014 | recorded | [editor/streams.blood](../editor/streams.blood) | [Editor service worker and optional native offscreen exercise](../editor/host_tests.blood) | The optional monitor scenario compares the recovered view with an independent client. Compare redacted fields and diagnostics at matching watermarks before claiming full parity. |
+
+## CAP-CODE-FLOW
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| E2E-CODE-001 | recorded | [editor/launcher.blood](../editor/launcher.blood) | [New projects select a known template and freeze it during review](../editor/launcher_tests.blood) | The editor offers Starter, Empty 2D, Empty 3D, 2D dungeon and 3D arena. [Empty projects](../engine/gamecode/templates_blank_tests.blood) include editable movement and interaction. The [launcher case](../tests/launcher/workflow.py) reopens a trusted project. |
+| E2E-CODE-002 | recorded | [editor/builds.blood](../editor/builds.blood) | [Editor service worker and optional native offscreen exercise](../editor/host_tests.blood) | The optional project scenario builds, activates and plays an isolated release. A [failed physics selection](../engine/gamecode/queries_tests.blood) returns a scoped diagnostic. Check that a failed rebuild leaves the previous build available. |
+| E2E-CODE-003 | pending | [engine/gamecode/project.blood](../engine/gamecode/project.blood) | [test_build_reconcile_and_restart](../tests/gamecode/check.py) | The current build profile restarts from an activated catalog. The case recovers a lost activation reply, rejects a stale candidate and checks a compile error. **Conditional.** State-preserving hot reload requires B-02, B-04 and B-06. No profile for that path is qualified. |
+| E2E-CODE-004 | recorded | [dev/source_debug/debugger.blood](../dev/source_debug/debugger.blood) | [test_source_debug](../tests/source_debug/check.py) | The Debug CLI binds and steps a protected child. [Host limits](../tests/source_debug/README.md) include denied launches and absent local-variable records. An unavailable local is distinct from a readable value. |
+| E2E-CODE-005 | recorded | [engine/gamecode/bridge.blood](../engine/gamecode/bridge.blood) | [Scene 2 activates ordered systems and runs the exact authored child in project and package](../engine/gamecode/bridge_tests.blood) | The same compiled game runs in project and package. [Native calls](../engine/gamecode/bridge.blood) share a deadline across a batch. Check release exclusions against the development symbol store. |
+
+## CAP-ASSET-FLOW
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| E2E-ASSET-001 | recorded | [engine/content/custody.blood](../engine/content/custody.blood) | [test_project_input_custody](../tests/content/check.py) | [Generated assets](../docs/examples/import.md#pin-a-generator-input) pin project input revisions, hashes and credits. [Signal Ridge](../tests/launcher/workflow.py) packages the derivative and its credits without the input texture or generator settings. |
+| E2E-ASSET-002 | recorded | [engine/content/custody.blood](../engine/content/custody.blood) | [E2E-ASSET-002 custody rejects invalid references atomically and revokes retained derivatives](../engine/content/custody_tests.blood) | A stale digest fails before adoption in the [3D upgrade](../tests/launcher/workflow.py). Adopted results retain their input revision. Revocation blocks derived releases. [Legacy inputs](../docs/examples/import.md#pin-a-generator-input) with ambiguous references need review and reimport. |
+
+## CAP-RUN-FLOW
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| E2E-RUN-001 | recorded | [editor/authored.blood](../editor/authored.blood) | [authored clock waits for presentation, clears stale presses and protects the last recordable tick](../editor/authored_clock_tests.blood) | In Build and play the clock waits for the current frame, clears timed presses on focus loss and pauses at tick 1,024. The [installed player](../player/controls_tests.blood) also supports timed and manual turns. Compare assigned ticks with replay. |
+| E2E-RUN-002 | recorded | [engine/gamecode/dynamics.blood](../engine/gamecode/dynamics.blood) | [test_motion_replay_and_installed_contacts](../tests/launcher/workflow.py) | [Root motion](../engine/gamecode/root_motion_tests.blood) hands a published pose and marker to simulation. A correction resets interpolation in the captured frames. [Camera history](../engine/render/game_history_tests.blood) follows the actor and attachment. |
+| E2E-RUN-003 | recorded | [engine/net/replay.blood](../engine/net/replay.blood) | [test_shared_play](../tests/net/check.py) | The invited player predicts movement and replays a correction with one host intent. **Conditional.** Physical network loss and transport timing depend on the declared multiplayer profile. |
+| E2E-RUN-004 | recorded | [engine/input/sound.blood](../engine/input/sound.blood) | [E2E-RUN-004 potion focus and private offline intent share one occurrence across retry, redraw and replay](../engine/input/session_tests.blood) | [Player observations](../tests/input/check.py) include the occurrence and focus. Intent timing follows current content rights. **Manual QA** covers physical output, voice loss and reconnect. |
+| E2E-RUN-005 | recorded | [engine/live/audio.blood](../engine/live/audio.blood) | [test_authored_steps_and_installed_history](../tests/audio/check.py) | Concurrent authored runs keep distinct sound and visual generations across a fallback change. Closure expires the session and world pin. New rights checks still apply. [Animation](../engine/animation/publication_tests.blood) has separate adoption coverage. |
+| E2E-RUN-006 | recorded | [editor/run_recordings.blood](../editor/run_recordings.blood) | [Inspect and verify the pinned run, bind only verified tick events, discard one reviewed ID](../editor/run_recordings_tests.blood) | The [Rune project scenario](../editor/smoke.py) saves a rewind, closes the run and verifies the same recording ID, final state and ordered event hashes as the regular CLI. Reconnection and revocation have separate coverage. |
+
+## CAP-FRONTEND
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| E2E-UI-001 | recorded | [editor/authored.blood](../editor/authored.blood) | [Game HUD and dynamic actors follow the private frame and request the game camera](../editor/authored_tests.blood) | The editor follows the private frame and game camera. [Ichor Player](../player/setup_tests.blood) verifies a reviewed export before installing. Starting the game requires a separate review. Compare view and build identity across launches. |
+| E2E-UI-002 | pending | [engine/ipc/grants.blood](../engine/ipc/grants.blood) | [reject forged, stale and revoked capabilities even with matching peer UID](../engine/ipc/transport_tests.blood) | **Conditional.** The local protected transport covers local grants only. Remote profiles require authentication, revocation and recovery from lost replies. |
+| E2E-UI-003 | recorded | [editor/monitor.blood](../editor/monitor.blood) | [Editor service worker and optional native offscreen exercise](../editor/host_tests.blood) | The optional capture scenario compares editor and CLI artifact digests. The monitor scenario checks stale output. Keep the original camera and revision visible during a concurrent edit. |
+| E2E-UI-004 | recorded | [editor/main.blood](../editor/main.blood) | [Editor service worker and optional native offscreen exercise](../editor/host_tests.blood) | The optional editor scenario detaches a duplicate view and recovers a missing upload. **Manual QA** covers physical displays, projector changes and monitor loss. |
+
+## CAP-PRODUCT
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| E2E-PROD-001 | recorded | [engine/delivery/install.blood](../engine/delivery/install.blood) | [test_release_update_and_rollback](../tests/export/check.py) | The [3D upgrade](../tests/launcher/workflow.py) resumes tick nine and restores the earlier save on rollback. The 2D case checks failed reference mapping. [Show export in Finder](../editor/package_project_copy.blood) rechecks a local release. [Player setup](../player/setup_tests.blood) requires a trusted hash and a new installation folder. Use the CLI for updates. **Manual QA** covers Finder. |
+
+## CAP-SOUND
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| SOUND-001 | recorded | [engine/audio/authoring.blood](../engine/audio/authoring.blood) | [test_stems_rights_cancellation_and_package_link](../tests/audio/check.py) | The CLI edits layers, rejects missing takes and links a cooked cue. The [editor](../editor/music_layers_tests.blood) keeps private layer changes and solo playback through conflicting saves. |
+| SOUND-002 | recorded | [engine/audio/authoring.blood](../engine/audio/authoring.blood) | [SOUND-002 adoption requires the original writer, digest and source across a restart](../engine/audio/authoring_tests.blood) | [Original takes](../editor/music_take_tests.blood) check the complete preparation size, exact bytes and candidate identity before adoption. **Conditional.** External generation requires permission, attribution and an offline path. |
+| SOUND-003 | recorded | [engine/audio/mixer.blood](../engine/audio/mixer.blood) | [offline fixture SOUND-001/003 door timing and gain cross block boundaries, stale captures fail](../engine/audio/mixer_tests.blood) | Compare the dry cue and gameplay intent at the opening tick. **Manual QA** covers start, stop and voice release on an actual device. |
+| SOUND-004 | recorded | [engine/audio/routes.blood](../engine/audio/routes.blood) | [test_surface_sequences_have_isolated_history](../tests/audio/check.py) | [Footsteps](../docs/examples/footsteps.md) use the authored surface and an explicit fallback. A [process case](../tests/audio/check.py) compares the chosen sequence across audition, private play and three installed launches. |
+| SOUND-005 | recorded | [editor/music_refresh.blood](../editor/music_refresh.blood) | [SOUND-005 the Music panel retains a private gain through an external edit and rejects late playback](../editor/music_tests.blood) | The Music panel shows another writer's saved layer gain alongside the private edit. It offers reapply or use saved and refuses late playback. **Manual QA** covers focus and audible behavior. |
+| SOUND-006 | recorded | [engine/audio/link.blood](../engine/audio/link.blood) | [SOUND-006 cold published scene roots play exactly the linked cues with only reachable obligations](../engine/audio/authoring_tests.blood) | The release carries linked products and notices. The [macOS player](../player/sound_tests.blood) starts muted, mixes up to 32 linked effects per tick and allows four concurrent clips. **Manual QA** covers audible overlap, mute and recovery. |
+
+## CAP-POINT-TELL
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| AG-EDIT-006 | recorded | [engine/point/authored.blood](../engine/point/authored.blood) | [test_private_replay_correction](../tests/point/authored.py) | A verified event identifies the scene, tick, emitter and ordinal. Correction keeps the instruction and updates the recipient's view. [Grant checks](../engine/point/authored_tests.blood) require an exact delegated profile. Discard invalidates the reference. |
+| GUI-UX-009 | recorded | [editor/speech.blood](../editor/speech.blood) | [GUI-UX-009 Denied, malformed, cancelled and stale speech leave typing available](../editor/speech_tests.blood) | A creator can point to a scene object or [verified event](../editor/run_recordings_tests.blood). Typing remains available after cancellation or denial. **Manual QA** covers [on-device dictation](../tools/speech/README.md), consent and correction. |
+
+## CAP-PLAYABLE-PREVIEW
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| VER-RUN-004 | recorded | [engine/preview/game.blood](../engine/preview/game.blood) | [test_interactive_draft](../tests/preview/game.py) | Game trials step an exact template against both scenes and apply only the reviewed edit. [Geometry trials](../engine/preview/actors_tests.blood) compare collisions without game rules. Check the live session against its independent control after discard. |
+| SES-PREVIEW-024 | recorded | [engine/preview/game.blood](../engine/preview/game.blood) | [private game rechecks the active exact build and rolls back a failed candidate tick](../engine/preview/game_tests.blood) | Trusted owner access, scene, build, source and content must still match. Changed [source](../tests/preview/game.py) blocks stepping, rendering and acceptance. [Recovery cases](../tests/preview/check.py) cover discard, revocation and lost replies. |
+| GUI-UX-010 | recorded | [editor/trial_game.blood](../editor/trial_game.blood) | [VER-RUN-004 GUI-UX-010 Compare a template interaction and accept only the reviewed edit](../editor/trial_tests.blood) | The inspector offers a doorway or a supported template trial. The paired views share inputs and keep saves private. **Manual QA** covers restoring focus, camera, layout and draft. |
+
+## CAP-MUSIC
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| E2E-ASSET-003 | recorded | [engine/audio/transactions.blood](../engine/audio/transactions.blood) | [test_private_draft_forks_one_level_with_reversible_selection](../tests/audio/check.py) | Acceptance creates the new source and selects it for one event. [Profile guards](../engine/audio/trial_tests.blood) cover the private source, audio and decision receipts. Compare saved and active selections after a failed cook. |
+| E2E-RUN-007 | recorded | [engine/audio/trial.blood](../engine/audio/trial.blood) | [test_authored_victory_trial](../tests/audio/check.py) | A [60 Hz scene victory](../engine/audio/README.md#try-a-victory-from-build-and-play) can trigger the private ending before acceptance. Verification distinguishes other events at the same tick. Compare [published gameplay](../tests/playback/check.py) and leased voices across activation. |
+| GUI-UX-011 | recorded | [editor/music_trial.blood](../editor/music_trial.blood) | [Music resolves only the selected authored victory while its recording remains accessible](../editor/music_trial_tests.blood) | **Listen at scene victory** uses an exact event from a live or saved recording. The [Music panel](../editor/music_tests.blood) rejects stale results after a selection or profile change. **Manual QA** covers listening to the draft and release. |

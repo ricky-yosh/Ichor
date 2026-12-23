@@ -1,0 +1,131 @@
+namespace ichor.catalog
+
+priv fn occurrence() -> Shape {
+    .Record([field("run_id", .Text), field("tick", .UInt), field("phase", .Text),
+        field("domain", .Text), field("emitter", .Text), field("ordinal", .UInt)])
+}
+
+priv fn point_operations(mut entries: Vec<Operation>) {
+    let frame: Shape = .Record([field("view_id", .Text), field("camera_x", .Number),
+        field("camera_y", .Number), field("revision", .UInt)])
+    let ref: Shape = .Record([field("object_id", .Text), field("placement_id", .Text), field("attachment", .Text),
+        field("reach", .Text), optional("frame", frame), optional("occurrence", occurrence())])
+    let selection: Vec<Field> = [field("project_id", .Text), field("scene_id", .Text), field("expected_revision", .UInt),
+        field("content_generation", .Text), field("reference", ref)]
+    let operations: Shape = .List(.Choice(["entity.rename", "entity.create", "component.set"]))
+    let task: Vec<Field> = [field("task_id", .Text), field("binding_version", .UInt), field("owner", .Text),
+        field("writer", .Text), field("instruction", .Text), field("trial", .Bool), field("commit", .Bool),
+        field("operations", operations), field("expires_at_ns", .UInt), field("revoked", .Bool)]
+    task.append_cloned(selection)
+    let result: Shape = .Record(task)
+    let errors: Vec<str> = ["conflict.stale_revision", "conflict.stale_generation", "conflict.stale_binding",
+        "idempotency.reused", "reference.missing", "reference.ambiguous", "reference.stale", "task.unavailable",
+        "task.expired", "task.revoked"]
+    entries.push(operation("point.resolve", "Resolve a scene or recorded event reference", "project", .Read,
+        .Read, selection, .Record(selection.clone()), errors))
+    entries.push(operation("point.inspect", "Read the current authorized task binding", "project", .Edit, .Read,
+        [field("task_id", .Text)], result, errors))
+    let grant: Vec<Field> = [field("instruction", .Text), field("writer", .Text), field("idempotency_key", .Text),
+        optional("trial", .Bool), optional("commit", .Bool), optional("operations", operations)]
+    grant.append_cloned(selection)
+    entries.push(operation("point.grant", "Grant a task against a resolved reference", "project", .Edit, .Mutate,
+        grant, result, errors))
+    let binding: Vec<Field> = [field("task_id", .Text), field("binding_version", .UInt), field("idempotency_key", .Text)]
+    entries.push(operation("point.revoke", "Revoke a task at its current binding", "project", .Edit, .Mutate,
+        binding, result, errors))
+    binding.append_cloned(selection)
+    entries.push(operation("point.correct", "Replace a stale or incorrect task reference", "project", .Edit, .Mutate,
+        binding, result, errors))
+}
+
+priv fn trial_observation(game: bool) -> Shape {
+    let frame: Vec<Field> = [field("tick", .UInt), field("player", .Int), field("player_y", .Int),
+        field("pickup", .Bool), field("blocked", .Bool), field("saved", .Bool), field("event", .Text),
+        field("blocked_writes", .UInt)]
+    let mode = if game { "game" } else { "geometry" }
+    let fields: Vec<Field> = [field("trial_id", .Text), field("digest", .Text), field("base_revision", .UInt),
+        field("content_generation", .Text), field("catalog", .Text), field("build", .Text), field("mode", .Choice([mode]))]
+    if game {
+        let action: Shape = .Choice(["Discover", "Load", "Register", "Validate", "Activate", "Run", "Quiesce",
+            "SafePoint", "Cancel", "Remove", "Release", "Deactivate", "Unload"])
+        fields.push(optional("execution", .Record([field("plugin", .Text), field("calls", .UInt),
+            field("lifecycle", .BoundedList(action, 1, 32))])))
+        fields.append_cloned([field("game_build", .Text), field("player_id", .Text),
+            field("template", .Choice(["2d", "3d", "roguelike", "shooter"]))])
+        frame.push(field("game", .Record([field("tick", .UInt), field("health", .Int), field("value", .Int),
+            field("hud", .List(.Text))])))
+    }
+    fields.push(field("base", .Record(frame.clone())))
+    fields.push(field("candidate", .Record(frame)))
+    .Record(fields)
+}
+
+priv fn game_trial_inputs() -> Vec<str> {
+    ["left", "right", "turn_left", "turn_right", "fire", "interact", "dash", "jump", "aim", "restart"]
+}
+
+// Existing trial operations keep their edit grant. Only a caller who can
+// start a game in this catalog revision may see or send game-only controls.
+priv fn game_trials(state: State, revision: Revision, access: ichor.rpc.Access) -> bool {
+    for op in revision.entries {
+        if op.id == "preview.start_game" { return allowed(state, access, op) }
+    }
+    false
+}
+
+priv fn trial_step(game: bool) -> Vec<Field> {
+    let inputs: Vec<str> = ["forward", "back", "up", "down", "wait", "save", "load", "external"]
+    if game { inputs.append_cloned(game_trial_inputs()) }
+    [field("trial_id", .Text), field("input", .Choice(inputs)), Field { name: "tick", shape: .UInt, required: game }]
+}
+
+priv fn game_trial_errors(mut op: Operation) {
+    for code in ["build.stale", "preview.unsafe", "preview.failed", "preview.capacity", "asset.rights",
+        "content.stale", "content.generation", "conflict.stale_generation", "conflict.stale_revision",
+        "conflict.stale_observation", "conflict.plan_digest", "conflict.stale_catalog", "scene.missing"] {
+        if !op.errors.contains(code) { op.errors.push(code.clone()) }
+    }
+}
+
+priv fn trial_variants(op: Operation) -> Vec<Operation> {
+    let game = op.clone()
+    game_trial_errors(mut game)
+    if op.id == "preview.accept" || op.id == "preview.render" { return [game] }
+    game.result = trial_observation(true)
+    let geometry = op.clone()
+    if op.id == "preview.step" {
+        geometry.summary = "Advance both sides of a private trial. Game trials require the current tick."
+        game.params = trial_step(true)
+    }
+    [geometry, game]
+}
+
+priv fn preview_operations(mut entries: Vec<Operation>) {
+    let errors: Vec<str> = ["preview.closed", "preview.missing", "preview.capacity", "preview.unsafe",
+        "preview.failed", "conflict.plan_digest", "conflict.stale_revision", "conflict.stale_generation",
+        "conflict.stale_catalog", "idempotency.reused", "conflict.stale_binding", "task.expired", "task.revoked",
+        "scope.invalid", "scene.missing", "revision.exhausted"]
+    let trial = field("trial_id", .Text)
+    let observed = trial_observation(false)
+    let start: Vec<Field> = []
+    for op in entries {
+        if op.id == "author.batch.apply" { start = op.params.clone() }
+    }
+    entries.push(operation("preview.start", "Start a private geometry trial of a reviewed plan", "project", .Edit,
+        .Execute, start, observed, errors))
+    start.append_cloned([field("game_build", .Text), field("player_id", .Text)])
+    let game = operation("preview.start_game", "Compare a reviewed edit in a game trial. Build and activate a supported template first.",
+        "project", .EditBuild, .Execute, start, trial_observation(true), errors)
+    game_trial_errors(mut game)
+    entries.push(game)
+    entries.push(operation("preview.get", "Read both sides of a private trial", "trial", .Edit,
+        .Read, [trial.clone()], observed, errors))
+    let step = operation("preview.step", "Advance both sides of a private trial", "trial", .Edit, .Mutate,
+        trial_step(false), observed, errors)
+    step.errors.push("conflict.stale_observation")
+    entries.push(step)
+    entries.push(operation("preview.discard", "Close a trial without applying its changes", "trial", .Edit,
+        .Mutate, [trial.clone()], .Record([trial.clone(), field("outcome", .Choice(["discarded"]))]), errors))
+    entries.push(operation("preview.accept", "Commit the reviewed trial to the project", "project", .Edit,
+        .Mutate, [trial, field("digest", .Text), field("idempotency_key", .Text)], project_result(), errors))
+}

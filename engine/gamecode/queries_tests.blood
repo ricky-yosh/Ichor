@@ -1,0 +1,122 @@
+namespace ichor.gamecode
+
+priv fn probe_spec(dimension: u64) -> GameSpec {
+    GameSpec { dimension, state_schema: "Game@1", systems: [GameSystem { id: "sense", writes: ["queries"] }] }
+}
+
+priv fn probe_state(move actors: Vec<Actor>) -> PlayState {
+    PlayState { schema: "Game@1", scene_id: "scene-main", player_id: "player", seed: 41, actors }
+}
+
+test "PHYS-OBS-001 shots filter the player and distinguish a hidden pillar from the target" {
+    let state = probe_state([
+        Actor { id: "player", position: [0.0, 0.0, 0.0], solid: true },
+        Actor { id: "target", position: [0.0, 0.0, 8.0], solid: true, shape: "box", layer: 4 },
+        Actor { id: "pillar", position: [0.0, 0.0, 4.0], solid: true, visible: false, layer: 2, scale: [1.0, 4.0, 2.0] },
+        Actor { id: "scenery", position: [0.0, 0.0, 2.0], shape: "box", layer: 2 },
+    ])
+    let ray = Probe { id: "shot", kind: "ray", start: [0.0, 0.0, 0.0], delta: [0.0, 0.0, 10.0], ignore: "player", mask: 7 }
+    let beams: Vec<Probe> = [
+        ray.clone(),
+        Probe { id: "through", mask: 4, ..ray.clone() },
+        Probe { id: "self", ignore: "", ..ray.clone() },
+        Probe { id: "disabled", mask: 0, ..ray.clone() },
+        Probe { id: "short", delta: [0.0, 0.0, 1.0], ..ray.clone() },
+    ]
+    for backend in ["ichor.reference", "ichor.xpbd"] {
+        let spec = probe_spec(3)
+        spec.physics = backend.clone()
+        assert physics_ok(spec)
+        let expected: Vec<Hit> = [
+            Hit { id: "shot", actor: "pillar", distance: 3.0 },
+            Hit { id: "through", actor: "target", distance: 7.5 },
+            Hit { id: "self", actor: "player" },
+            Hit { id: "disabled" },
+            Hit { id: "short" },
+        ]
+        assert query(spec, state, beams) == .Ok(expected)
+    }
+    state.actors[2].position[0] = 2.0
+    assert query(probe_spec(3), state, [ray]) == .Ok([Hit { id: "shot", actor: "target", distance: 7.5 }])
+}
+
+test "PHYS-OBS-001 D2 overlaps use half sizes and stable actor order" {
+    let state = probe_state([
+        Actor { id: "player", position: [0.0, 0.0, 0.0] },
+        Actor { id: "pickup", position: [1.0, 0.0, 0.0], solid: true, shape: "ball", scale: [0.5, 1.6, 9.0], layer: 2 },
+        Actor { id: "enemy", position: [0.0, 0.0, 0.0], solid: true, layer: 4 },
+    ])
+    let box = Probe { id: "touch", kind: "overlap", start: [0.0, 0.0, 0.0], delta: [0.25, 0.25, 0.0], mask: 6 }
+    let probes: Vec<Probe> = [
+        box.clone(),
+        Probe { id: "enemy", ignore: "pickup", ..box.clone() },
+        Probe { id: "outside", mask: 2, delta: [0.1, 0.1, 0.0], ..box },
+    ]
+    assert query(probe_spec(2), state, probes) == .Ok([
+        Hit { id: "touch", actor: "pickup" }, Hit { id: "enemy", actor: "enemy" }, Hit { id: "outside" }
+    ])
+}
+
+test "PHYS-CAP-001 unknown adapters and malformed probe batches fail closed" {
+    let spec = probe_spec(2)
+    let state = probe_state([Actor { id: "player", position: [0.0, 0.0, 0.0] }])
+    let p = Probe { id: "ray", kind: "ray", start: [0.0, 0.0, 0.0], delta: [1.0, 0.0, 0.0] }
+    assert query(spec, state, []) == .Ok([])
+    assert !physics_ok(probe_spec(4))
+    let bad = GameSpec { physics: "unknown", ..spec.clone() }
+    assert !physics_ok(bad)
+    assert query(bad, state, [p.clone()]) == .Err("game.physics_unavailable")
+    let invalid: Vec<Probe> = [
+        Probe { id: "bad", ignore: "not-here", ..p.clone() },
+        Probe { id: "bad", kind: "custom", ..p.clone() },
+        Probe { id: "bad", delta: [0.0, 0.0, 0.0], ..p.clone() },
+        Probe { id: "bad", delta: [0.0, 1.0, 1.0], ..p.clone() },
+        Probe { id: "bad", kind: "overlap", delta: [-0.5, 1.0, 0.0], ..p.clone() },
+        Probe { id: "bad", start: [0.0], mask: 0, ..p.clone() },
+        p.clone(),
+    ]
+    for probe in invalid {
+        assert query(spec, state, [p.clone(), probe.clone()]) == .Err("game.query_invalid")
+    }
+}
+
+test "PHYS-TRANSFORM-001 parent transforms place query shapes without rewriting local positions" {
+    let state = probe_state([
+        Actor { id: "child", position: [1.0, 0.0, 0.0], parent_id: "player", solid: true },
+        Actor { id: "player", position: [4.0, 0.0, 0.0], rotation: [0.0, 0.0, 90.0], scale: [2.0, 1.0, 1.0] },
+    ])
+    let beam = Probe { id: "test", kind: "ray", start: [0.0, 2.0, 0.0], delta: [8.0, 0.0, 0.0] }
+    let result = query(probe_spec(2), state, [beam.clone()])
+    assert result is .Ok(hits) && hits[0].actor == "child" && (hits[0].distance - 3.0).abs() < 0.0000001
+    assert state.actors[0].position == [1.0, 0.0, 0.0]
+    state.actors[0].parent_id = "missing"
+    assert query(probe_spec(2), state, [beam]) == .Err("game.query_invalid")
+}
+
+test "PHYS-CAP-001 code.build reports the adapter selection failure without echoing paths or source" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-physics-build")?
+        defer tmp.close_quiet()
+        let root = tmp.path()
+        let .Some(state) = State.open(root) else { assert false; return }
+        let request = r#"{"project_id":"p-demo","idempotency_key":"new","template":"2d"}"#
+        assert invoke(mut state, "project.create", request).code == ""
+        let spec = blank_template(2).spec
+        for i in 0..3 {
+            spec.physics = ["ichor.missing", "ichor.xpbd", "$root/src/game.blood\nnamespace game"][i].clone()
+            spec.fixed_hz = if i == 1 { 0 } else { 60 }
+            std.sys.write_text("$root/module.json", std.json.encode(Descriptor.scene(spec)))?
+            let disk = std.json.decode<Inspection>(invoke(mut state, "source.inspect", STATUS).data.encode())?
+            let adopted = invoke(mut state, "source.reconcile", reconcile_request(disk, "adopt-$i"))
+            let project = std.json.decode<Project>(adopted.data.encode())?
+            let result = invoke(mut state, "code.build", build_request(project, "development", "build-$i"))
+            assert result.code == "build.incompatible"
+            let expected = ichor.physics.Error {
+                code: if i == 1 { "profile.invalid" } else { "capability.unsupported" },
+                requirement: if i == 1 { "hz" } else { "backend" },
+                profile: "si-2d-v1", adapter: if i == 2 { "<invalid>" } else { spec.physics.clone() },
+            }
+            assert result.data.encode() == std.json.encode(expected)
+        }
+    }
+}

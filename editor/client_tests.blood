@@ -1,0 +1,182 @@
+namespace ichoreditor
+
+fn serve(mut e: Editor, mut catalog: ichor.catalog.State, mut state: ichor.scene.State, time: u64) -> bool {
+    let .Some(req) = e.client.pending.clone() else { return false }
+    let .Some(query) = ichor.rpc.parse(req.work.line()) else { return false }
+    let access = ichor.rpc.Access { writer: "human", edit: true }
+    let result = if query.method == "control.discover" {
+        ichor.catalog.handle(mut catalog, access, query.method, query.params)
+    } else { ichor.scene.handle(mut state, access, query.method, query.params) }
+    let line = ichor.rpc.respond(query.id, result)
+    e.answer(Answer { id: req.work.id, reply: decode_reply(req.work.id, line) }, time)
+    true
+}
+
+fn connected(mut catalog: ichor.catalog.State, mut state: ichor.scene.State) -> Editor {
+    let e = Editor.new(Target { endpoint: "test/artist.grant" }, "fixture")
+    catalog.session_incarnation = "session-a"
+    e.client.discover()
+    while e.client.pending.is_some() {
+        if !serve(mut e, mut catalog, mut state, 0) { break }
+    }
+    if e.client.phase == .Confirm {
+        e.client.refresh()
+        let _ = serve(mut e, mut catalog, mut state, 0)
+    }
+    e
+}
+
+test "GUI-CMD-001 filtered catalog drives every result and local aliases, selection does not run tools" {
+    let catalog = ichor.catalog.State.new()
+    let state = ichor.scene.State.new()
+    let e = connected(mut catalog, mut state)
+    assert e.client.phase == .Live
+    assert !e.client.allowed("server.stop")
+    let .Some(cat) = e.client.catalog.clone() else { assert false; return }
+    assert cat.tools.len() > 5
+    for tool in cat.tools {
+        let result = matches(e.client, tool.name)
+        assert !result.is_empty() && result[0] == tool
+        if !tool.alias.is_empty() { assert matches(e.client, tool.alias)[0] == tool }
+        let sample = e.clone()
+        sample.choose(1, result[0])
+        assert sample.layout.canonical("rpc/${tool.name}").is_some()
+        assert sample.client.pending.is_none() && sample.client.review.is_none()
+    }
+    assert state.revision == 0
+    e.choose(1, matches(e.client, "ACT")[0])
+    e.choose(1, matches(e.client, "Agent Activity")[0])
+    assert e.layout.revision == 1 && e.layout.canonical("Agent Activity") == .Some(2)
+}
+
+test "GUI-CMD-003 revoking a registered tool retains pinned geometry and clears stale action forms" {
+    let catalog = ichor.catalog.State.new()
+    let state = ichor.scene.State.new()
+    let e = connected(mut catalog, mut state)
+    e.choose(1, matches(e.client, "get")[0])
+    e.change(.Pin(2))
+    let before = e.layout.clone()
+    e.client.prepare(2, "state.get", std.json.object().finish(), "review")
+    assert e.client.review.is_some()
+    let ops: Vec<ichor.catalog.Operation> = []
+    for op in ichor.catalog.operations() {
+        if op.id != "state.get" { ops.push(op.clone()) }
+    }
+    assert ichor.catalog.publish(mut catalog, ops) == ""
+    e.choose(1, matches(e.client, "sync")[0])
+    assert serve(mut e, mut catalog, mut state, 10)
+    assert e.client.review.is_none() && !e.client.allowed("state.get") && e.layout == before
+    e.client.submit()
+    assert e.client.pending.is_none() && state.revision == 0
+}
+
+test "GUI-EVENT-006 lost acknowledgement is reconciled with the stored receipt, never resubmitted" {
+    let catalog = ichor.catalog.State.new()
+    let state = ichor.scene.State.new()
+    let e = connected(mut catalog, mut state)
+    let .Some(p) = e.client.projection.clone() else { assert false; return }
+    let .Some(draft) = draft_for(p.snapshot, "root", "Name") else { assert false; return }
+    draft.value = "Mira"
+    e.client.drafts.insert(2, draft)
+    e.client.plan(2)
+    assert serve(mut e, mut catalog, mut state, 0)
+    assert e.client.review.is_some() && state.revision == 0
+    e.client.submit()
+    let .Some(request) = e.client.pending.clone() else { assert false; return }
+    let access = ichor.rpc.Access { writer: "human", edit: true }
+    let reply = ichor.scene.handle(mut state, access, request.work.method, request.work.params)
+    assert reply.code.is_empty() && state.revision == 1
+    e.answer(Answer { id: request.work.id, reply: ichor.rpc.reject("transport.disconnected") }, 0)
+    assert e.client.phase == .Lost && e.client.unresolved.is_some() && e.client.drafts.contains(2)
+    e.client.discover()
+    assert serve(mut e, mut catalog, mut state, 10)
+    e.client.refresh()
+    assert serve(mut e, mut catalog, mut state, 20)
+    assert e.client.phase == .Live && e.client.unresolved.is_some() && e.client.pending.is_none()
+    e.client.recover()
+    assert serve(mut e, mut catalog, mut state, 30)
+    assert e.client.unresolved.is_none() && !e.client.drafts.contains(2)
+    assert state.revision == 1 && state.scenes[0].objects[0].name == "Mira"
+}
+
+test "GUI-LAYOUT-012 access loss purges protected history, drafts, selections, and personal workspace" {
+    let catalog = ichor.catalog.State.new()
+    let state = ichor.scene.State.new()
+    let e = connected(mut catalog, mut state)
+    e.change(.Preset("Split Lens"))
+    e.selected.insert(3, Selection { object_id: "root", generation: 0 })
+    let cmds = ui.Cmds.new<Action>()
+    update(mut e, .Edit { panel: 3, axis: "Name" }, mut cmds)
+    assert e.client.drafts.contains(3)
+    e.client.poll()
+    let .Some(request) = e.client.pending.clone() else { assert false; return }
+    e.answer(Answer { id: request.work.id, reply: ichor.rpc.reject("capability.denied") }, 0)
+    assert e.client.catalog.is_none() && e.client.projection.is_none() && e.client.drafts.is_empty()
+    assert e.layout.roots[0].groups.is_empty() && e.selected.is_empty() && e.client.phase == .Lost
+}
+
+test "Read disconnects do not create writes, and an unknown receipt remains inspectable" {
+    let catalog = ichor.catalog.State.new()
+    let state = ichor.scene.State.new()
+    let e = connected(mut catalog, mut state)
+    let read = e.clone()
+    read.client.prepare(7, "state.get", std.json.object().finish(), "Inspect")
+    read.client.submit()
+    let .Some(r) = read.client.pending.clone() else { assert false; return }
+    read.answer(Answer { id: r.work.id, reply: ichor.rpc.reject("transport.disconnected") }, 10)
+    assert read.client.unresolved.is_none() && read.client.phase == .Lost
+    let .Some(p) = e.client.projection.clone() else { assert false; return }
+    e.client.prepare(2, "edit.undo", reversal(p.snapshot, "", "lost"), "My last change")
+    e.client.submit()
+    let .Some(write) = e.client.pending.clone() else { assert false; return }
+    e.answer(Answer { id: write.work.id, reply: ichor.rpc.reject("transport.disconnected") }, 10)
+    e.client.discover()
+    while e.client.pending.is_some() { assert serve(mut e, mut catalog, mut state, 20) }
+    e.client.refresh()
+    assert serve(mut e, mut catalog, mut state, 30)
+    e.client.recover()
+    assert serve(mut e, mut catalog, mut state, 40)
+    assert e.client.unresolved.is_some() && e.client.phase == .Live
+    e.client.prepare(2, "edit.redo", reversal(p.snapshot, "", "new"), "Another change")
+    assert e.client.review.is_none() && e.client.pending.is_none()
+    e.client.prepare(7, "state.get", scope_params("p-demo", "scene-main").finish(), "Inspect")
+    e.client.submit()
+    assert serve(mut e, mut catalog, mut state, 50)
+    assert e.client.unresolved.is_some() && state.revision == 0
+}
+
+test "Changing draft bytes during a submission keeps the draft after the receipt" {
+    let catalog = ichor.catalog.State.new()
+    let state = ichor.scene.State.new()
+    let e = connected(mut catalog, mut state)
+    let .Some(p) = e.client.projection.clone() else { assert false; return }
+    let .Some(draft) = draft_for(p.snapshot, "root", "Position") else { assert false; return }
+    draft.value = "[8,0,0]"
+    e.client.drafts.insert(2, draft)
+    e.client.plan(2)
+    assert serve(mut e, mut catalog, mut state, 1)
+    e.client.submit()
+    let cmds = ui.Cmds.new<Action>()
+    update(mut e, .Type { panel: 2, value: "[8, 0, 0]" }, mut cmds)
+    assert serve(mut e, mut catalog, mut state, 2)
+    assert state.revision == 1 && e.client.drafts.lookup(2) is .Some(saved) && saved.value == "[8, 0, 0]"
+}
+
+test "A new child and its transform share one reviewed project transaction" {
+    let catalog = ichor.catalog.State.new()
+    let state = ichor.scene.State.new()
+    let e = connected(mut catalog, mut state)
+    let .Some(p) = e.client.projection.clone() else { assert false; return }
+    let .Some(draft) = draft_for(p.snapshot, "root", "New child") else { assert false; return }
+    draft.value = "Lamp"
+    e.client.drafts.insert(2, draft)
+    e.client.plan(2)
+    assert serve(mut e, mut catalog, mut state, 1)
+    if e.client.review.is_none() { std.test.fail_msg(e.client.status); return }
+    assert state.revision == 0
+    e.client.submit()
+    assert serve(mut e, mut catalog, mut state, 2)
+    assert state.revision == 1 && state.scenes[0].objects.len() == 2
+    let child = state.scenes[0].objects[1]
+    assert child.name == "Lamp" && child.parent_id == "root" && child.position[0] == 1.0
+}

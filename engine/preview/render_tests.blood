@@ -1,0 +1,93 @@
+namespace ichor.preview;
+
+priv fn tile_content(mut f: Fixture) -> ichor.content.State fails { ichor.content.Error } {
+    let content = ichor.content.State.new()
+    let tile = ichor.content.Source {
+        asset_id: "tile", kind: "texture", path: "art/tile.ppm", bytes: std.bytes.of_str("P3 1 1 255 255 0 0"),
+        origin: ichor.content.Origin { license: "CC0", notice: "artist", distribute: true },
+    }
+    let initial = content.revision
+    let _ = ichor.content.adopt(mut content, initial, "artist", tile)?
+    let revision = content.revision
+    let ticket = ichor.content.prepare(mut content, revision, "artist", false)?
+    let generation = ichor.content.publish(mut content, "artist", ticket.attempt, true)?
+    f.scene.content_generation = generation.clone()
+    f.scene.products.push(ichor.scene.Product { asset_id: "tile", kind: "texture", content_generation: generation })
+    f.scene.scenes[0].objects[0].asset_id = "tile"
+    f.scene.scenes[0].objects[0].asset_kind = "texture"
+    content
+}
+
+test "SES-PREVIEW-024 paired pixels and picks stay private, exact and subject to current rights" {
+    let f = Fixture {}
+    let content = tile_content(mut f)?
+    let commands = r#"[
+        {"op":"component.set","object":{"object_id":"root"},"type":"Transform","field":"position","value":[1,1,0]},
+        {"op":"entity.create","temp_id":"box","parent":{"object_id":"root"},"name":"Box"},
+        {"op":"component.add","object":{"temp_id":"box"},"type":"Transform","value":{"position":[-1,1,0]}}
+    ]"#
+    let params = proposal(f.scene, owner(), "play", commands, "")
+    let opened = call(mut f, "preview.start", params)
+    assert opened.code == ""
+    let q = RenderRequest {
+        trial_id: field(opened.data, "trial_id"), digest: field(opened.data, "digest"), tick: 0, side: "base",
+        view: ichor.render.View { width: 96, height: 72, zoom: 12.0 }, pick: .Some(Pixel { x: 48, y: 36 }),
+    }
+    let request = ichor.rpc.success(q).data
+    let other = ichor.rpc.Access { writer: "other", edit: true }
+    assert render(f.state, content, other, request) == ichor.rpc.reject("preview.missing")
+    let peer = ichor.rpc.Access { writer: "artist", profile: "second", edit: true }
+    let points = ichor.point.State.new()
+    let second = dispatch_at(mut f.state, mut f.scene, points, peer, "preview.start", params, 0)
+    assert second.code == "" && field(second.data, "trial_id") != q.trial_id
+    let hidden = ichor.rpc.reject("preview.missing")
+    assert dispatch_at(mut f.state, mut f.scene, points, peer, "preview.get", by_id(q.trial_id), 0) == hidden
+    assert render(f.state, content, peer, request) == hidden
+    assert dispatch_at(mut f.state, mut f.scene, points, peer, "preview.accept", acceptance(opened, "keep"), 0) == hidden
+    let delegated = ichor.rpc.Access { writer: "artist", edit: true, delegated: true }
+    assert render(f.state, content, delegated, request) == ichor.rpc.reject("capability.denied")
+    let wrong = std.json.Value.parse(request.encode().replace(q.digest, "wrong"))?
+    assert render(f.state, content, owner(), wrong) == ichor.rpc.reject("conflict.plan_digest")
+    let before = render(f.state, content, owner(), request)
+    assert before.code == "" && field(before.data.get("pick")?, "object_id") == "root"
+    f.scene.scenes[0].objects.clear()
+    assert render(f.state, content, owner(), request) == before
+    q.side = "candidate"
+    q.pick = .Some(Pixel { x: 60, y: 48 })
+    let after = render(f.state, content, owner(), ichor.rpc.success(q).data)
+    assert after.code == "" && field(after.data.get("pick")?, "object_id") == "root"
+    assert field(before.data, "sha256") != field(after.data, "sha256")
+    let pixels = std.enc.base64_decode_vec(field(after.data, "ppm_base64"), .Standard)?
+    assert std.enc.hex_32(std.crypto.sha256(pixels)) == field(after.data, "sha256")
+    let i = pixels.len() - 96 * 72 * 3 + (48 * 96 + 60) * 3
+    assert pixels[i] == 255 && pixels[i + 1] == 0 && pixels[i + 2] == 0
+    q.pick = .Some(Pixel { x: 48, y: 60 })
+    let picked = render(f.state, content, owner(), ichor.rpc.success(q).data).data.get("pick")?
+    assert field(picked, "temp_id") == "box" && field(picked, "object_id") == "" && field(picked, "name") == "Box"
+    assert call(mut f, "preview.step", step_params(q.trial_id, "up")).code == ""
+    assert render(f.state, content, owner(), request) == ichor.rpc.reject("conflict.stale_observation")
+    q.tick = 1
+    q.pick = .Some(Pixel { x: 24, y: 24 })
+    let current = ichor.rpc.success(q).data
+    let moved = render(f.state, content, owner(), current)
+    assert field(moved.data.get("pick")?, "kind") == "player"
+    // Walk into the child at its parent-relative world position (0, 2).
+    for input in ["down", "down", "down", "forward"] {
+        assert call(mut f, "preview.step", step_params(q.trial_id, input)).code == ""
+    }
+    let collision = call(mut f, "preview.step", step_params(q.trial_id, "forward"))
+    assert collision.data.get("base")?.get("blocked")?.as_bool() == .Some(false)
+    assert collision.data.get("candidate")?.get("blocked")?.as_bool() == .Some(true)
+    q.tick = 6
+    let fresh = ichor.rpc.success(q).data
+    let latest = content.revision
+    ichor.content.revoke(mut content, latest, "artist", "tile")?
+    assert render(f.state, content, owner(), fresh) == ichor.rpc.reject("asset.rights")
+    assert call(mut f, "preview.discard", by_id(q.trial_id)).code == ""
+    assert render(f.state, content, owner(), fresh).code == "preview.closed"
+    // The earlier durable shape is unchanged, but v1 IDs have no profile binding.
+    let old: Vec<str> = ["trial-v1", "artist", fingerprint(params)]
+    let unbound = std.enc.hex_32(std.crypto.sha256(std.json.encode(old)))
+    let historical = std.json.decode<State>(std.json.encode(f.state).replace(q.trial_id, unbound))?
+    assert historical.trials[0].trial_id == unbound && lookup(historical, owner(), unbound).is_none()
+}

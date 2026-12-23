@@ -1,0 +1,179 @@
+namespace ichor.delivery
+
+// Two roots, one pending job. At most one edit and one rights revocation
+// before completion. Cancellation and publication retries remain enabled
+// in every terminal state. Neither the model nor the oracle reads job data.
+@derive(Copy, Eq, Hash)
+priv enum Outcome { Running, Cancelled, Published, Stale, Denied }
+
+@derive(Copy, Eq, Hash)
+priv struct Publication {
+    strict: bool,
+    edited: bool = false,
+    revoked: bool = false,
+    outcome: Outcome = .Running,
+}
+
+@derive(Copy, Eq, std.Json)
+priv enum Action { Edit, Revoke, Cancel, Publish }
+
+@derive(Copy)
+priv struct Exports {}
+
+impl verify.Named<Action> for Exports {
+    fn action_name(_m: Self, action: Action) -> str { std.json.encode(action) }
+}
+
+impl verify.Model<Publication, Action> for Exports {
+    fn init(_m: Self, mut out: Vec<Publication>) {
+        out.push(Publication { strict: true })
+        out.push(Publication { strict: false })
+    }
+
+    fn actions(_m: Self, s: Publication, mut out: Vec<Action>) {
+        if s.outcome == .Running {
+            if !s.edited { out.push(.Edit) }
+            if !s.revoked { out.push(.Revoke) }
+        }
+        out.push(.Cancel)
+        out.push(.Publish)
+    }
+
+    fn step(_m: Self, s: Publication, action: Action) -> Option<Publication> {
+        if s.outcome != .Running { return .Some(s) }
+        let next = s
+        match action {
+            .Edit => next.edited = true,
+            .Revoke => next.revoked = true,
+            .Cancel => next.outcome = .Cancelled,
+            .Publish => {
+                next.outcome = if s.strict && (s.edited || s.revoked) { .Stale }
+                    else if s.revoked { .Denied } else { .Published }
+            },
+        }
+        .Some(next)
+    }
+
+    fn check(_m: Self, s: Publication, mut broken: Vec<verify.FailureId>) {
+        if s.outcome == .Published && (s.revoked || s.edited && s.strict) {
+            broken.push(verify.FailureId.invariant("publication", .Custom("lost authority")))
+        }
+    }
+}
+
+priv fn drive(mut f: Fixture, job: Job, action: Action) -> str
+    needs { std.sys.Fs } fails { std.json.Bad, ichor.content.Error } {
+    match action {
+        .Edit => {
+            let params = """
+            {"target":"project","project_id":"p-demo","scene_id":"scene-main","expected_revision":0,
+             "content_generation":"${f.scene.content_generation}","idempotency_key":"edit",
+             "commands":[{"op":"entity.rename","object":{"object_id":"root"},"name":"Edited"}]}
+            """
+            ichor.scene.handle(mut f.scene, f.access, "edit.apply", std.json.Value.parse(params)?).code
+        },
+        .Revoke => {
+            let revision = f.content.revision
+            ichor.content.revoke(mut f.content, revision, f.access.writer, "atlas")?
+            ""
+        },
+        .Cancel => {
+            let params = std.json.Value.parse("{\"job_id\":\"${job.job_id}\",\"idempotency_key\":\"cancel\"}")?
+            ichor.jobs.handle(mut f.jobs, f.access, "job.cancel", params).code
+        },
+        .Publish => handle(mut f.jobs, f.content, f.scene, ichor.audio.State.new(), f.source, f.output, f.access, "export.publish", ichor.rpc.success(job).data).code,
+    }
+}
+
+priv fn response(before: Publication, action: Action, next: Publication) -> str {
+    if action != .Publish || before.outcome == .Published { return "" }
+    if before.outcome != .Running { return "job.invalid_state" }
+    match next.outcome {
+        .Stale => "stale_preview",
+        .Denied => "asset.rights",
+        _ => "",
+    }
+}
+
+priv fn matches(expected: Publication, actual: Status, path: str, hash: str) -> bool
+    needs { std.sys.Fs } fails { Error } {
+    let state = match expected.outcome {
+        .Running => "running",
+        .Cancelled => "cancelled",
+        .Published => "succeeded",
+        _ => "failed",
+    }
+    let code = match expected.outcome {
+        .Stale => "stale_preview",
+        .Denied => "asset.rights",
+        _ => "",
+    }
+    let freshness = if expected.edited || expected.revoked { "stale" } else { "current" }
+    if state != actual.status || code != actual.code || freshness != actual.freshness { return false }
+    if expected.outcome != .Published {
+        return actual.package_hash.is_empty() && actual.manifest.is_none() && actual.artifact.is_none() && !exists(path)?
+    }
+    actual.package_hash == hash && actual.artifact.is_some() && actual.manifest == .Some(verify(path, hash)?)
+}
+
+test "EXPORT-002 and EXPORT-006 model and real publisher agree on every bounded edge" {
+    provide { std.sys.Host } {
+        let model = Exports {}
+        let graph = verify.spec<Exports, Publication, Action>(model).try_explore(.{
+            name: "delivery.publication", deadlock: true,
+        })
+        graph.verdict.assert_proved()
+        assert graph.space.is_exhausted()
+        let .Proved { stats: .Graph { states, edges, depth, .. } } = graph.verdict else {
+            assert false
+            return
+        }
+        // The deepest expanded edge retries after edit, revoke and completion.
+        assert states == 24 && edges == 56 && depth == 4
+        let tmp = std.r#test.TempDir.with_prefix("ichor-publication")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let initial = fixture(root)
+        cook(mut initial, 1)?
+        let binary = build(mut initial, 1, "release")?
+        let checked: u64 = 0
+        for i in 0..states {
+            let .Some(s) = graph.space.get_cloned(i) else { break }
+            let prefix = graph.space.trace(std.arena.Ordinal.of(i))
+            let actions: Vec<Action> = []
+            verify.Model.actions(model, s, mut actions)
+            for last in actions {
+                let sequence = prefix.clone()
+                sequence.push(last)
+                let run = fixture(root)
+                run.output = "$root/attempt-$checked"
+                run.scene = initial.scene.clone()
+                run.content = initial.content.clone()
+                let inputs = request(run, binary, "prepare")
+                inputs.current_only = s.strict
+                let job = begin(mut run, inputs)?
+                let pin = pin_for(run.jobs, run.access, job.job_id)?
+                let path = "${run.output}/${pin.package_hash}"
+                let state = Publication { strict: s.strict }
+                for step in 0..sequence.len() {
+                    if step == prefix.len() { assert state == s }
+                    let action = sequence[step]
+                    let .Some(next) = verify.Model.step(model, state, action) else {
+                        assert false
+                        return
+                    }
+                    let code = drive(mut run, job, action)?
+                    let observed = call(mut run, "export.get", job)?
+                    if code != response(state, action, next) || !matches(next, observed, path, pin.package_hash)? {
+                        std.sys.Stdio.eprintln("edge=$checked strict=${s.strict} actions=${std.json.encode(sequence)} step=$step code=$code status=${observed.status}")
+                        assert false
+                    }
+                    state = next
+                }
+                checked += 1
+            }
+        }
+        assert checked == edges
+        std.sys.Stdio.eprintln("publication model Proved states=$states edges=$edges depth=$depth native edges=$checked")
+    }
+}

@@ -1,0 +1,116 @@
+namespace ichor.preview;
+
+test "SES-PREVIEW-024 stale base generation catalog build candidate bytes and retry key refuse without publication" {
+    let f = Fixture {}
+    let opened = open_trial(mut f, "play")
+    let key = acceptance(opened, "keep")
+    let altered = std.json.Value.parse(key.encode().replace(field(key, "digest"), "changed"))?
+    assert call(mut f, "preview.accept", altered).code == "conflict.plan_digest"
+    let injected = std.json.Value.parse(key.encode().replace("\"digest\"", "\"commands\":[],\"digest\""))?
+    assert call(mut f, "preview.accept", injected).code == "validation.failed"
+    let stale = f.clone()
+    stale.scene.content_generation = "cg-2"
+    assert call(mut stale, "preview.accept", key).code == "conflict.stale_generation"
+    stale = f.clone()
+    stale.scene.catalog = "cat-2"
+    assert call(mut stale, "preview.accept", key).code == "conflict.stale_catalog"
+    stale = f.clone()
+    stale.state.build = "ichor-2"
+    assert call(mut stale, "preview.accept", key).code == "conflict.plan_digest"
+    stale = f.clone()
+    stale.scene.scenes[0].objects[0].position[0] = 1.0
+    assert call(mut stale, "preview.accept", key).code == "conflict.plan_digest"
+    assert stale.scene.revision == 0 && stale.scene.sequence == 0
+    let peer = ichor.rpc.Access { writer: "other", edit: true }
+    let write = body("${PROJECT},\"commands\":${MOVE},\"idempotency_key\":\"direct\"")
+    assert ichor.scene.handle(mut f.scene, peer, "edit.apply", write).code == ""
+    let saved = f.scene.clone()
+    assert call(mut f, "preview.accept", key).code == "conflict.stale_revision"
+    assert f.scene == saved
+}
+
+test "SES-PREVIEW-024 accepted temporary crate mapping exactly matches authored placement reference and undo" {
+    let f = Fixture {}
+    let commands = r#"[
+        {"op":"entity.create","temp_id":"crate","parent":{"object_id":"root"},"name":"Crate"},
+        {"op":"component.add","object":{"temp_id":"crate"},"type":"Transform","value":{"position":[0,3,0]}},
+        {"op":"component.add","object":{"object_id":"root"},"type":"Reference","value":{"target":{"temp_id":"crate"}}}
+    ]"#
+    let params = proposal(f.scene, owner(), "play", commands, "")
+    let opened = call(mut f, "preview.start", params)
+    assert opened.code == "" && f.scene == ichor.scene.State.new()
+    let keep = acceptance(opened, "keep")
+    let reply = call(mut f, "preview.accept", keep)
+    assert reply.code == ""
+    let id = field(reply.data.get("allocated")?, "crate")
+    assert !id.is_empty()
+    assert f.scene.scenes[0].objects[1].object_id == id
+    assert f.scene.scenes[0].objects[1].parent_id == "root"
+    assert f.scene.scenes[0].objects[1].position[1] == 3.0
+    assert f.scene.scenes[0].objects[0].reference_id == id
+    let direct = with_key(params, "keep")
+    assert ichor.scene.handle(mut f.scene, owner(), "author.batch.apply", direct).code == "idempotency.reused"
+    let reverse = PROJECT.replace("revision\":0", "revision\":1")
+    let undo = body("${reverse},\"idempotency_key\":\"undo\"")
+    assert ichor.scene.handle(mut f.scene, owner(), "edit.undo", undo).code == ""
+    assert f.scene.scenes[0].objects.len() == 1 && f.scene.scenes[0].objects[0].reference_id.is_empty()
+    let redo = body("${PROJECT},\"idempotency_key\":\"redo\"")
+    let redo2 = std.json.Value.parse(redo.encode().replace("revision\":0", "revision\":2"))?
+    assert ichor.scene.handle(mut f.scene, owner(), "edit.redo", redo2).code == ""
+    assert f.scene.scenes[0].objects[1].object_id == id
+    assert call(mut f, "preview.accept", keep) == reply
+    assert f.scene.revision == 3 && f.scene.sequence == 3
+}
+
+test "SES-PREVIEW-024 delegated acceptance rechecks correction revocation expiry and commit authority" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let f = Fixture {}
+        let agent = ichor.rpc.Access { writer: "agent", edit: true, delegated: true }
+        let points = ichor.point.State.for_grants([agent.clone()])
+        let scope = r#""project_id":"p-demo","scene_id":"scene-main","content_generation":"cg-1","expected_revision":0"#
+        let target = r#""reference":{"object_id":"root","placement_id":"root","attachment":"surface","reach":"instance"}"#
+        let grant = body("${scope},${target},\"writer\":\"agent\",\"instruction\":\"move crate\",\"idempotency_key\":\"bind\",\"trial\":true,\"commit\":true")
+        let issued = ichor.point.dispatch(mut points, f.scene, owner(), "point.grant", grant)
+        assert issued.code == ""
+        let id = field(issued.data, "task_id")
+        let binding = "\"task_id\":\"${id}\",\"binding_version\":1"
+        let params = proposal(f.scene, agent, "play", MOVE, ",${binding}")
+        let opened = dispatch(mut f.state, mut f.scene, points, agent, "preview.start", params)
+        assert opened.code == ""
+        let accept = acceptance(opened, "keep")
+        let changed = points.clone()
+        let correct = body("${scope},${target},${binding},\"idempotency_key\":\"correct\"")
+        assert ichor.point.dispatch(mut changed, f.scene, owner(), "point.correct", correct).code == ""
+        let old = f.clone()
+        assert dispatch(mut old.state, mut old.scene, changed, agent, "preview.accept", accept).code == "conflict.stale_binding"
+        assert old.scene == ichor.scene.State.new()
+        let revoked = points.clone()
+        let cancel = body("${binding},\"idempotency_key\":\"revoke\"")
+        assert ichor.point.dispatch(mut revoked, f.scene, owner(), "point.revoke", cancel).code == ""
+        let denied = f.clone()
+        assert dispatch(mut denied.state, mut denied.scene, revoked, agent, "preview.accept", accept).code == "task.revoked"
+        assert denied.scene == ichor.scene.State.new()
+        let expired = f.clone()
+        assert dispatch_at(mut expired.state, mut expired.scene, points, agent, "preview.accept", accept, std.u64.MAX).code == "task.expired"
+        assert expired.scene == ichor.scene.State.new()
+        let result = dispatch(mut f.state, mut f.scene, points, agent, "preview.accept", accept)
+        assert result.code == ""
+        assert dispatch(mut f.state, mut f.scene, changed, agent, "preview.accept", accept) == result
+        assert f.scene.revision == 1 && f.scene.sequence == 1
+    }
+}
+
+test "SES-PREVIEW-024 reference pins reject unpublished inputs and stale products without publishing" {
+    let f = Fixture {}
+    f.scene.scenes[0].objects[0].asset_id = "tile"
+    f.scene.scenes[0].objects[0].asset_kind = "texture"
+    assert open_trial(mut f, "play").code == "validation.failed"
+    assert f.state.trials.is_empty()
+    f.scene.products.push(.{ asset_id: "tile", kind: "texture", content_generation: "cg-1" })
+    let started = open_trial(mut f, "play")
+    assert started.code == ""
+    f.scene.products[0].content_generation = "retired"
+    let before = f.scene.clone()
+    assert call(mut f, "preview.accept", acceptance(started, "keep")).code == "conflict.plan_digest"
+    assert f.scene == before
+}

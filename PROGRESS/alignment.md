@@ -1,10 +1,11 @@
 # Architecture alignment · 22 December 2026
 
-Start with the [eight accepted directions](decisions.md#approved-decisions).
+Start with the [accepted directions](decisions.md#approved-decisions).
 Follow the [module map](../docs/architecture/dependencies.md) to a
 contract owner. Use the [matrix](matrix.md) for its primary milestone
 and the [cross-stage checks](milestones.md#cross-stage-checks) for repeats.
-This review changes proposed checks. No runtime result is registered.
+This review covered proposed checks. The [implementation references](implementation.md)
+show current source paths. The [work log](work.md) records subsequent local runs.
 
 ## Where the prior plan left gaps
 

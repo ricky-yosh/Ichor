@@ -1,0 +1,169 @@
+namespace ichor.render
+
+priv fn import_visual(mut state: ichor.content.State, id: str, kind: str, text: str)
+    fails { ichor.content.Error } {
+    let revision = state.revision
+    let source = ichor.content.Source {
+        asset_id: id.clone(), path: "art/$id.raw", kind: kind.clone(), bytes: std.bytes.of_str(text),
+        origin: ichor.content.Origin { license: "CC0", notice: "artist-$id", distribute: true },
+    }
+    let _ = ichor.content.adopt(mut state, revision, "artist", source)?
+}
+
+priv fn publish_visual(mut state: ichor.content.State) -> str fails { ichor.content.Error } {
+    import_visual(mut state, "albedo", "texture", "P3 2 1 255 255 0 0 0 255 0")?
+    let surface = ichor.content.Object { object_id: "surface",
+        assets: [ichor.content.Link { asset_id: "albedo", kind: "texture" }],
+        fields: [
+            ichor.content.Field { id: 4, name: "rgba", value: std.json.Value.from_u64(0x80ffffff) },
+            ichor.content.Field { id: 5, name: "lit", value: .Bool(false) },
+        ] }
+    let material = ichor.content.Document { format: "material", version: 2, objects: [surface] }
+    import_visual(mut state, "paint", "material", std.json.encode(material))?
+    let revision = state.revision
+    let ticket = ichor.content.prepare(mut state, revision, "artist", false)?
+    ichor.content.publish(mut state, "artist", ticket.attempt, true)?
+}
+
+test "published material pixels and picks follow the full parent transform and camera" {
+    let state = ichor.content.State.new()
+    let project = ichor.scene.State.new()
+    project.content_generation = publish_visual(mut state)?
+    project.scenes[0].objects[0].position = [1.0, 0.0, 0.0]
+    project.scenes[0].objects[0].rotation = [0.0, 0.0, 90.0]
+    project.scenes[0].objects[0].scale = [2.0, 1.0, 1.0]
+    project.scenes[0].objects.push(ichor.scene.Object { object_id: "child", name: "Sign",
+        parent_id: "root", position: [0.5, 0.0, 0.0], asset_kind: "material", asset_id: "paint" })
+    let camera = View { width: 64, height: 64, zoom: 8.0 }
+    let scene = authored(project, state, "scene-main", 0, camera)?
+    let frame = capture(scene, 64, 64)?
+    assert frame.bounds("child") == .Some(Bounds { x: 36, y: 24, width: 8, height: 32 })
+    assert frame.pick_object(40, 30) == .Some("child")
+    assert frame.rgba[(30 * 64 + 40) * 4] == 128
+    assert frame.rgba[(45 * 64 + 40) * 4 + 1] == 255
+    assert flat_origin(project.scenes[0], "child")?.y == 1.0
+    import_visual(mut state, "albedo", "texture", "P3 1 1 255 0 0 255")?
+    camera.x = 1.0
+    let shifted = capture(authored(project, state, "scene-main", 1, camera)?, 64, 64)?
+    assert shifted.pick(40, 30).is_none() && shifted.rgba[(30 * 64 + 32) * 4] == 128
+    assert shifted.origin.publication == frame.origin.publication
+    let revision = state.revision
+    let next = ichor.content.prepare(mut state, revision, "artist", false)?
+    let _ = ichor.content.publish(mut state, "artist", next.attempt, true)?
+    assert (try authored(project, state, "scene-main", 2, camera)).is_err()
+    let historical = pinned(project, state, "scene-main", 1, camera)?
+    assert capture(historical, 64, 64)?.rgba == shifted.rgba
+    camera.zoom = 0.0
+    assert (try pinned(project, state, "scene-main", 2, camera)).is_err()
+    project.content_generation = "unpublished"
+    assert (try validate_authored(project, state, "scene-main")).is_err()
+}
+
+test "published OBJ samples UVs in perspective and packaged playback preserves colors and picks" {
+    let state = ichor.content.State.new()
+    let project = ichor.scene.State.new()
+    let quad = "v -1 -1 0\nv 1 -1 0\nv 1 1 0\nv -1 1 0\nvt 0 1\nvt 1 1\nvt 1 0\nvt 0 0\nf 1/1 2/2 3/3 4/4\n"
+    import_visual(mut state, "face", "mesh", quad)?
+    project.content_generation = publish_visual(mut state)?
+    project.scenes[0].objects[0].asset_kind = "mesh"
+    project.scenes[0].objects[0].asset_id = "face"
+    project.scenes[0].objects[0].rotation = [0.0, 20.0, 0.0]
+    project.scenes[0].objects[0].reference_id = "coat"
+    project.scenes[0].objects.push(ichor.scene.Object { object_id: "coat", name: "Paint",
+        asset_kind: "material", asset_id: "paint" })
+    let camera = View { width: 64, height: 64 }
+    let scene = authored(project, state, "scene-main", 1, camera)?
+    assert scene.sprites.is_empty() && scene.triangles.len() == 2
+    let frame = capture(scene, 64, 64)?
+    assert frame.pick_object(28, 32) == .Some("root")
+    assert frame.rgba[(32 * 64 + 28) * 4] == 128 && frame.rgba[(32 * 64 + 36) * 4 + 1] == 255
+    let bundle = ichor.content.published_bundle(state, project.content_generation, ["face", "paint"])?
+    let offline = capture(from_bundle(project, bundle, "scene-main", 1, camera)?, 64, 64)?
+    assert offline.rgba == frame.rgba && offline.bounds("root") == frame.bounds("root")
+    camera.yaw = 0.6
+    let panned = capture(authored(project, state, "scene-main", 2, camera)?, 64, 64)?
+    assert panned.pick(32, 32).is_none() && panned.bounds("root").is_some()
+}
+
+test "published animated atlas keeps actor identity, tick and product across capture and playback" {
+    let state = ichor.content.State.new()
+    let project = ichor.scene.State.new()
+    let graph = ichor.animation.locomotion(false, 1.0, 12)?.inspect()
+    let clip = ichor.animation.Asset { format: "ichor.animation/1", graph: graph.clone(), blend: 1.0,
+        atlas: ichor.animation.Atlas { columns: 5 } }
+    import_visual(mut state, graph.id, "animation", std.json.encode(clip))?
+    import_visual(mut state, "walk", "texture", "P3 5 1 255 0 0 0 255 0 0 0 255 0 0 0 255 0 0 0")?
+    project.content_generation = publish_visual(mut state)?
+    project.scenes[0].objects[0].asset_id = "walk"
+    project.scenes[0].objects[0].asset_kind = "texture"
+    project.scenes[0].objects.push(ichor.scene.Object { object_id: "controller", name: "Walk",
+        reference_id: "root", asset_kind: "animation", asset_id: graph.id.clone() })
+    let camera = View { width: 64, height: 64, zoom: 16.0, y: 0.85 }
+    let frame = capture(authored(project, state, "scene-main", 0, camera)?, 64, 64)?
+    assert frame.bounds("root") == .Some(Bounds { x: 24, y: 24, width: 16, height: 16 })
+    let next = capture(pinned(project, state, "scene-main", 3, camera)?, 64, 64)?
+    assert next.origin.tick == 3 && next.origin.publication == frame.origin.publication
+    assert next.bounds("root") == .Some(Bounds { x: 24, y: 25, width: 16, height: 16 })
+    assert next.pick_object(32, 40) == .Some("root") && next.pick(32, 24).is_none()
+    assert frame.rgba[(32 * 64 + 32) * 4] == 255 && next.rgba[(32 * 64 + 32) * 4 + 1] == 255
+    let package = ichor.content.published_bundle(state, project.content_generation, ["walk", graph.id.clone()])?
+    let offline = capture(from_bundle(project, package, "scene-main", 3, camera)?, 64, 64)?
+    assert next.rgba == offline.rgba && offline.origin == next.origin
+    let revision = state.revision
+    ichor.content.revoke(mut state, revision, "artist", graph.id)?
+    assert (try pinned(project, state, "scene-main", 3, camera)).is_err()
+}
+
+test "a 3D joint moves its mesh out of occlusion without applying root displacement twice" {
+    let state = ichor.content.State.new()
+    let project = ichor.scene.State.new()
+    let mesh = "v -0.4 -0.4 0\nv 0.4 -0.4 0\nv 0.4 0.4 0\nv -0.4 0.4 0\nf 1 2 3 4"
+    import_visual(mut state, "quad", "mesh", mesh)?
+    let clip = r#"{"format":"ichor.animation/1","graph":{"id":"swing","version":1,"is_3d":true,
+        "rig":[{"name":"pivot","parent":0},{"name":"blade","parent":0}],
+        "clips":[{"id":"sweep","version":1,"looping":false,"displacement":{"x":5},
+            "keys":[{"tick":0,"local":[{"translation":{"x":-1,"z":1}},{"translation":{"x":1}}]},
+                    {"tick":4,"local":[{"translation":{"x":1,"z":1},"rotation":{"axis":{"z":0.7071067811865476},"w":0.7071067811865476}},{"translation":{"x":1}}]}]}],
+        "nodes":[{"Sample":{"clip":0}}]}}"#
+    import_visual(mut state, "swing", "animation", clip)?
+    project.content_generation = publish_visual(mut state)?
+    project.scenes[0].objects[0].asset_id = "swing"
+    project.scenes[0].objects[0].asset_kind = "animation"
+    project.scenes[0].objects.push(ichor.scene.Object { object_id: "blade", name: "Attached",
+        parent_id: "root", position: [0.0, 0.0, 0.0], asset_kind: "mesh", asset_id: "quad" })
+    project.scenes[0].objects.push(ichor.scene.Object { object_id: "screen", name: "Foreground",
+        position: [0.0, 0.0, 0.0], asset_kind: "mesh", asset_id: "quad" })
+    let camera = View { width: 64, height: 64 }
+    let hidden = capture(authored(project, state, "scene-main", 0, camera)?, 64, 64)?
+    assert hidden.pick_object(32, 32) == .Some("screen") && hidden.bounds("blade").is_none()
+    let visible = capture(authored(project, state, "scene-main", 4, camera)?, 64, 64)?
+    assert visible.pick_object(37, 37) == .Some("blade")
+    assert visible.pick_object(32, 32) == .Some("screen")
+    assert visible.bounds("blade") == .Some(Bounds { x: 35, y: 35, width: 4, height: 4 })
+    camera.z = 1.0
+    assert capture(authored(project, state, "scene-main", 4, camera)?, 64, 64)?.bounds("blade").is_none()
+}
+
+test "revoked cues block both retained handles and mixed visual scenes" {
+    let content = ichor.content.State.new()
+    let cue = r#"{"id":"bell","revision":1,"rights":{"license":"CC0","attribution":"composer","reviewer":"review","modify":true,"distribute":true},"notes":[{"id":"a","start":0,"length":1,"pitch":69}]}"#
+    import_visual(mut content, "bell", "cue", cue)?
+    let project = ichor.scene.State.new()
+    project.content_generation = publish_visual(mut content)?
+    project.scenes[0].objects[0].asset_kind = "cue"
+    project.scenes[0].objects[0].asset_id = "bell"
+    let view = View { width: 32, height: 32 }
+    let handles = pinned(project, content, "scene-main", 0, view)?
+    assert capture(handles, 32, 32)?.pick_object(16, 16) == .Some("root")
+    let mixed = project.clone()
+    mixed.scenes[0].objects.push(ichor.scene.Object { object_id: "sign", name: "Sign",
+        position: [0.0, 0.0, 0.0], asset_kind: "texture", asset_id: "albedo" })
+    let visual = authored(mixed, content, "scene-main", 0, view)?
+    assert capture(visual, 32, 32)?.pick_object(16, 16) == .Some("sign")
+    let revision = content.revision
+    ichor.content.revoke(mut content, revision, "artist", "bell")?
+    let refusal = Error { code: "asset.rights", resource: "bell" }
+    assert (try pinned(project, content, "scene-main", 0, view)).err() == .Some(refusal.clone())
+    assert (try pinned(mixed, content, "scene-main", 0, view)).err() == .Some(refusal.clone())
+    assert (try validate_authored(mixed, content, "scene-main")).err() == .Some(refusal)
+}

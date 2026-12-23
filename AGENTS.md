@@ -16,9 +16,14 @@ checks wherever the observable behavior crosses a process boundary.
 No Tear setup is required. See the [comparison](docs/research/blood-verification.md)
 before proposing any additional runner.
 
-Start with [edit atomicity and stale revisions](docs/architecture/tooling/scene-edit-verification.md).
-Qualify each harness on its actual path. Once qualified, run the relevant
-model, regression and integration checks on every covered stateful change.
+For beta development run targeted regressions and periodic end-to-end smoke
+tests. Keep automated coverage for core behavior, data integrity, permissions
+and player privacy. Use independent Luna review for significant architectural
+changes and high-risk work. Routine changes need no extra review round.
+Keep [edit atomicity and stale revisions](docs/architecture/tooling/scene-edit-verification.md)
+as the model pilot. Run longer exploration and qualification on demand.
+Defer physical displays, power loss, device-specific qualification and
+extensive benchmarks to manual QA. Record these checks as outstanding.
 Retain original and minimized actions, replay token or engine-specific
 witness, exact command and pinned tool versions in the
 [evidence workflow](PROGRESS/evidence.md#evidence-record). Report missing

@@ -1,0 +1,144 @@
+namespace ichor.render
+
+@derive(Copy)
+priv struct Pixel {
+    rgba: u32
+    id: u64 = 0
+    depth: f64 = 0.0
+    surface: u64 = 0
+}
+
+priv struct Raster {
+    width: u64
+    height: u64
+    pixels: Vec<Pixel>
+    jitter: Point = Point {}
+    zoom: f64 = 1.0
+}
+
+priv fn blank(width: u64, height: u64, clear: u32) -> Raster {
+    let pixels = Vec.with_capacity<Pixel>(width * height)
+    for i in 0..width * height { pixels.push(Pixel { rgba: clear }) }
+    Raster { width, height, pixels }
+}
+
+priv fn channel(rgba: u32, shift: u32) -> u32 { (rgba >> shift) & 255 }
+
+/// Straight alpha, source over destination, rounded once per output channel.
+priv fn over(src: u32, dst: u32) -> u32 {
+    let a = src & 255
+    if a == 255 { return src }
+    if a == 0 { return dst }
+    let b = (dst & 255) * (255 - a)
+    let total = a * 255 + b
+    let value = (total + 127) / 255
+    let shift: u32 = 8
+    while shift <= 24 {
+        let mixed = channel(src, shift) * a * 255 + channel(dst, shift) * b
+        value |= ((mixed + total / 2) / total) << shift
+        shift += 8
+    }
+    value
+}
+
+priv fn tint(src: u32, color: u32) -> u32 {
+    let value: u32 = 0
+    let shift: u32 = 0
+    while shift <= 24 {
+        value |= ((channel(src, shift) * channel(color, shift) + 127) / 255) << shift
+        shift += 8
+    }
+    value
+}
+
+priv fn edge(v: f64, limit: u64) -> u64 {
+    (v - 0.5).ceil().clamp(0.0, limit.to_f64()).to_u64()
+}
+
+priv fn texture_index(scene: Scene, id: u64) -> u64 {
+    if id != 0 {
+        for i in 0..scene.textures.len() {
+            if scene.textures[i].id == id { return i }
+        }
+    }
+    scene.textures.len()
+}
+
+priv fn texel(t: Texture, u: f64, v: f64, source: Option<Bounds>) -> u32 {
+    let rect = source ?? Bounds { x: 0, y: 0, width: t.width, height: t.height }
+    let x = (u.clamp(0.0, 1.0) * rect.width.to_f64()).to_u64()
+    let y = (v.clamp(0.0, 1.0) * rect.height.to_f64()).to_u64()
+    let col = rect.x + std.num.min(x, rect.width - 1)
+    let row = rect.y + std.num.min(y, rect.height - 1)
+    t.pixels[col + row * t.width]
+}
+
+priv fn composite(mut raster: Raster, scene: Scene, mask: u64, ui: bool, vertical: bool) {
+    let list: Vec<Sprite> = []
+    for s in scene.sprites {
+        if s.mask & mask != 0 && s.ui == ui { list.push(s.clone()) }
+    }
+    list.sort_by { (a: Sprite, b: Sprite) -> Ordering =>
+        if a.layer != b.layer { a.layer.cmp(b.layer) }
+        else if a.y < b.y { .Less }
+        else if a.y > b.y { .Greater }
+        else { a.id.cmp(b.id) }
+    }
+    for s in list {
+        let m = s.basis
+        let det = m.xx * m.yy - m.xy * m.yx
+        let ux = s.width * m.xx
+        let uy = s.width * m.xy
+        let vx = s.height * m.yx
+        let vy = s.height * m.yy
+        let left = s.x - s.anchor_x * ux - s.anchor_y * vx
+        let top = s.y - s.anchor_x * uy - s.anchor_y * vy
+        let x0 = edge(left + ux.min(0.0) + vx.min(0.0), raster.width)
+        let y0 = edge(top + uy.min(0.0) + vy.min(0.0), raster.height)
+        let x1 = edge(left + ux.max(0.0) + vx.max(0.0), raster.width)
+        let y1 = edge(top + uy.max(0.0) + vy.max(0.0), raster.height)
+        if s.clip is .Some(rect) {
+            x0 = std.num.max(rect.x, x0)
+            y0 = std.num.max(rect.y, y0)
+            if x0 >= x1 || y0 >= y1 { continue }
+            x1 = rect.x + std.num.min(rect.width, x1 - rect.x)
+            y1 = rect.y + std.num.min(rect.height, y1 - rect.y)
+        }
+        let texture = texture_index(scene, s.texture)
+        let rows = if vertical { x1 - x0 } else { y1 - y0 }
+        let columns = if vertical { y1 - y0 } else { x1 - x0 }
+        for row in 0..rows {
+            for column in 0..columns {
+                let x = x0 + (if vertical { row } else { column })
+                let y = y0 + (if vertical { column } else { row })
+                if s.background && raster.pixels[y * raster.width + x].depth != 0.0 { continue }
+                let dx = x.to_f64() + 0.5 - left
+                let dy = y.to_f64() + 0.5 - top
+                let u = (dx * m.yy - dy * m.yx) / (det * s.width)
+                let v = (dy * m.xx - dx * m.xy) / (det * s.height)
+                if u < 0.0 || v < 0.0 || u >= 1.0 || v >= 1.0 { continue }
+                let rgba = if texture < scene.textures.len() {
+                    tint(texel(scene.textures[texture], u, v, s.source), s.rgba)
+                } else { s.rgba }
+                if rgba & 255 != 0 {
+                    let i = y * raster.width + x
+                    let color = over(rgba, raster.pixels[i].rgba)
+                    if s.pickable { raster.pixels[i] = Pixel { rgba: color, id: s.id } }
+                    else { raster.pixels[i].rgba = color }
+                }
+            }
+        }
+    }
+}
+
+priv fn export_frame(raster: Raster, snapshot: Snapshot, move info: FrameInfo) -> Capture {
+    let data = std.bytes.Bytes.with_capacity(raster.pixels.len() * 4)
+    let ids = Vec.with_capacity<u64>(raster.pixels.len())
+    for pixel in raster.pixels {
+        data.push_u32_be(pixel.rgba)
+        ids.push(pixel.id)
+    }
+    Capture { info, width: raster.width, height: raster.height,
+        rgba: std.bytes.Bytes.into_vec(move data), ids,
+        names: snapshot.scene.names.clone(), origin: snapshot.provenance() }
+}

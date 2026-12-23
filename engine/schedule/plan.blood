@@ -1,0 +1,158 @@
+namespace ichor.schedule
+
+@derive(Copy, Eq, std.Json)
+pub enum Phase { Fixed, Frame, Extract, Maintenance }
+
+@derive(Eq, std.Json)
+pub struct System {
+    pub id: str
+    pub group: str
+    pub phase: Phase
+    pub reads: Vec<str> = []
+    pub writes: Vec<str> = []
+    pub after: Vec<str> = []
+    pub after_groups: Vec<str> = []
+    pub opaque: bool = false
+}
+
+@derive(Eq, std.Json)
+pub enum Reason {
+    After
+    AfterGroup(str)
+    WriteConflict(str)
+    OpaqueExclusive
+}
+
+/// Only After and AfterGroup guarantee direction. A conflict is symmetric.
+@derive(Eq, std.Json)
+pub struct Edge {
+    pub a: str
+    pub b: str
+    pub reason: Reason
+}
+
+@derive(Eq, std.Json)
+pub struct Batch {
+    pub phase: Phase
+    pub ids: Vec<str>
+}
+
+@derive(Eq, std.Json)
+pub struct Graph {
+    pub systems: Vec<System>
+    pub dependencies: Vec<Edge> = []
+    pub exclusions: Vec<Edge> = []
+    pub batches: Vec<Batch> = []
+    pub unconstrained_order: str = "unspecified"
+}
+
+@derive(Eq)
+pub enum Error {
+    Invalid(str)
+    Duplicate(str)
+    MissingDependency(str)
+    Cycle(str)
+    ReadOnly(str)
+    Undeclared(str, str)
+    MissingResource(str)
+    MissingSystem(str)
+    Failed(str)
+    Denied(str)
+    Inactive
+}
+
+pub struct Plan { priv graph: Graph }
+
+pub fn Plan.dump(plan: Plan) -> Graph { plan.graph.clone() }
+
+priv fn exclusion(a: System, b: System) -> Option<Reason> {
+    if a.opaque || b.opaque { return .Some(.OpaqueExclusive) }
+    for key in a.writes {
+        if b.reads.contains(key) || b.writes.contains(key) {
+            return .Some(.WriteConflict(key.clone()))
+        }
+    }
+    for key in b.writes {
+        if a.reads.contains(key) { return .Some(.WriteConflict(key.clone())) }
+    }
+    .None
+}
+
+priv fn dependencies(systems: Vec<System>, s: System, mut edges: Vec<Edge>) fails { Error } {
+    for id in s.after {
+        let found = false
+        for other in systems {
+            if other.phase == s.phase && other.id == id { found = true }
+        }
+        if !found { fail .MissingDependency(id.clone()) }
+        edges.push(Edge { a: id.clone(), b: s.id.clone(), reason: .After })
+    }
+    for group in s.after_groups {
+        let found = false
+        for other in systems {
+            if other.phase == s.phase && other.group == group {
+                found = true
+                edges.push(Edge { a: other.id.clone(), b: s.id.clone(), reason: .AfterGroup(group.clone()) })
+            }
+        }
+        if !found { fail .MissingDependency(group.clone()) }
+    }
+}
+
+priv fn ready(edges: Vec<Edge>, id: str, done: Set<str>) -> bool {
+    for edge in edges {
+        if edge.b == id && !done.contains(edge.a) { return false }
+    }
+    true
+}
+
+priv fn fits(exclusions: Vec<Edge>, id: str, batch: Vec<str>) -> bool {
+    // Both loops visit systems in stable ID order.
+    for edge in exclusions {
+        if edge.b == id && batch.contains(edge.a) { return false }
+    }
+    true
+}
+
+pub fn Plan.compile(move systems: Vec<System>) -> Plan fails { Error } {
+    systems.sort_by { a, b => a.id.cmp(b.id) }
+    let graph = Graph { systems }
+    for i in 0..graph.systems.len() {
+        let s = graph.systems[i]
+        if s.id.is_empty() || s.group.is_empty() || s.reads.contains("") || s.writes.contains("") {
+            fail .Invalid(s.id.clone())
+        }
+        if s.phase is .Extract && !s.writes.is_empty() { fail .ReadOnly(s.id.clone()) }
+        if i > 0 && graph.systems[i - 1].id == s.id { fail .Duplicate(s.id.clone()) }
+        dependencies(graph.systems, s, mut graph.dependencies)?
+        for j in 0..i {
+            let prior = graph.systems[j]
+            if prior.phase != s.phase { continue }
+            if exclusion(prior, s) is .Some(reason) {
+                graph.exclusions.push(Edge { a: prior.id.clone(), b: s.id.clone(), reason })
+            }
+        }
+    }
+    let done: Set<str> = []
+    for phase in [Phase.Fixed, Phase.Frame, Phase.Extract, Phase.Maintenance] {
+        loop {
+            let ids: Vec<str> = []
+            let waiting = ""
+            for s in graph.systems {
+                if s.phase != phase || done.contains(s.id) { continue }
+                if !ready(graph.dependencies, s.id, done) {
+                    waiting = s.id.clone()
+                    continue
+                }
+                if fits(graph.exclusions, s.id, ids) { ids.push(s.id.clone()) }
+            }
+            if ids.is_empty() {
+                if !waiting.is_empty() { fail .Cycle(waiting) }
+                break
+            }
+            for id in ids { let _ = done.insert(id.clone()) }
+            graph.batches.push(Batch { phase, ids })
+        }
+    }
+    Plan { graph }
+}

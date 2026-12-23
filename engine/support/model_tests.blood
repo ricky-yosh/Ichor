@@ -1,0 +1,130 @@
+namespace ichor.support
+
+// One operation, one reviewed snapshot and two callers. All refusals are
+// explicit observable replies and must leave the snapshot unchanged.
+@derive(Eq, Ord, Hash, Copy)
+priv enum Action { Record, Review, Read, Stranger, Revoke }
+
+@derive(Eq, Ord, Hash, Copy)
+priv enum View { None, Empty, Failure, Expired, Denied }
+
+@derive(Eq, Ord, Hash, Copy)
+priv struct ModelState {
+    recorded: bool = false,
+    reviewed: View = .None,
+    reply: View = .None,
+}
+
+@derive(Copy)
+priv struct Rules {}
+
+impl verify.Named<Action> for Rules {
+    fn action_name(_m: Self, action: Action) -> str {
+        match action {
+            .Record => "record",
+            .Review => "review",
+            .Read => "read",
+            .Stranger => "other caller",
+            .Revoke => "revoke",
+        }
+    }
+}
+
+impl verify.Model<ModelState, Action> for Rules {
+    fn init(_m: Self, mut out: Vec<ModelState>) { out.push(ModelState {}) }
+    fn actions(_m: Self, s: ModelState, mut out: Vec<Action>) {
+        if !s.recorded { out.push(.Record) }
+        if s.reviewed == .None {
+            out.push(.Review)
+        } else {
+            out.push(.Read)
+            out.push(.Stranger)
+            out.push(.Revoke)
+        }
+    }
+    fn step(_m: Self, s: ModelState, action: Action) -> Option<ModelState> {
+        let next = s
+        next.reply = .None
+        match action {
+            .Record => next.recorded = true,
+            .Review => {
+                next.reviewed = if s.recorded { .Failure } else { .Empty }
+                next.reply = next.reviewed
+            },
+            .Read => next.reply = s.reviewed,
+            .Stranger => next.reply = .Denied,
+            .Revoke => {
+                if s.reviewed == .Expired { next.reply = .Expired }
+                next.reviewed = .Expired
+            },
+        }
+        .Some(next)
+    }
+}
+
+priv struct Adapter {
+    backend: State,
+    query: std.json.Value = .Null,
+    reply: View = .None,
+    leak: bool,
+}
+
+priv fn projection(text: str) -> View {
+    if text.contains("conflict.stale_revision") { .Failure } else { .Empty }
+}
+
+impl verify.Sut<ModelState, Action> for Adapter {
+    fn reset(mut a: Self) {
+        a.backend = State.for_owner(caller(), Build {})
+        a.query = .Null
+        a.reply = .None
+    }
+    fn apply(mut a: Self, action: Action) fails { verify.Refused } {
+        provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+            a.reply = .None
+            if action == .Record {
+                let n = begin(mut a.backend, caller(), "edit.apply")
+                finish(mut a.backend, caller(), n, "conflict.stale_revision")
+                return
+            }
+            let access = if action == .Stranger && !a.leak {
+                ichor.rpc.Access { writer: "other", profile: "local" }
+            } else { caller() }
+            let result = match action {
+                .Review => handle(mut a.backend, access, "diagnostics.report", std.json.Value.parse("{}") ?? .Null),
+                .Revoke => handle(mut a.backend, access, "diagnostics.revoke", a.query),
+                _ => handle(mut a.backend, access, "diagnostics.get", a.query),
+            }
+            if result.code == "access.denied" { a.reply = .Denied }
+            else if result.code == "diagnostics.expired" { a.reply = .Expired }
+            else if !result.code.is_empty() { fail verify.Refused {} }
+            else if action != .Revoke {
+                let .Ok(report) = try std.json.decode<Report>(result.data.encode()) else { fail verify.Refused {} }
+                a.reply = projection(report.text)
+                if action == .Review { a.query = lookup(report) ?? .Null }
+            }
+        }
+    }
+    fn observe(a: Self) -> ModelState {
+        let reviewed: View = if a.query.is_null() { .None }
+            else if a.backend.previews.is_empty() { .Expired }
+            else { projection(a.backend.previews[0].report.text) }
+        ModelState { recorded: !a.backend.current.is_empty(), reviewed, reply: a.reply }
+    }
+}
+
+test "SUPPORT-002 one-snapshot model detects a cross-caller leak" {
+    let spec = verify.spec<Rules, ModelState, Action>(Rules {})
+    let graph = spec.try_explore(.{ name: "support", deadlock: true })
+    graph.verdict.assert_proved()
+    assert graph.space.states_len() == 15
+    assert graph.space.generated_edges() == 47
+    let adapter = Adapter { backend: State.new(), leak: false }
+    spec.try_conform(graph.space, mut adapter, .{ name: "support" }).assert_proved()
+    adapter.leak = true
+    let broken = spec.try_conform(graph.space, mut adapter, .{ name: "support" })
+    if broken is verify.Proof.Violated { id, witness: verify.Witness.Edge { steps, .. }, .. } {
+        assert id == verify.FailureId.in_suite("support", "other caller", .ConformDrift)
+        assert steps == [Action.Review, Action.Stranger]
+    } else { assert false }
+}

@@ -22,6 +22,11 @@ retries and translations. A request ID identifies only one exchange.
 Validate fields at the source and again on read. Map unknown values to
 fixed categories. Never pass through caller strings.
 
+The backend identifies the executable once per report with the same SHA-256
+digest it uses for replay. Retained records keep the original digest across
+upgrades. Older records and runs without a readable executable show
+`unavailable`. The report never includes the executable path.
+
 Keep records outside project files. Scope reads to the authorized local user
 and context, including after restart. Exclude source, assets, names, paths,
 secrets, arguments, IDs supplied by clients, exception text, stacks and dumps
@@ -51,7 +56,8 @@ open an issue or attach files.
 An illustrative report uses a sample build and error code.
 
 ```text
-Ichor backend build 1042 | previous run | operation 7
+Ichor backend SHA-256 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+Ichor backend build 0.1.0 | previous run | operation 7
 asset.import | dependency_scan | failed | import.scan_failed
 Coverage incomplete | damaged final record skipped
 ```

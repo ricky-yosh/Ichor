@@ -1,0 +1,341 @@
+namespace ichor.gamecode
+
+/// Construct only from local host configuration. No RPC parameter names a
+/// program, project path, compiler flag, command line or source fragment.
+pub struct State {
+    priv root: str,
+    priv identity: Option<std.sys.FileId> = .None,
+    pub content_generation: str = "cg-1",
+}
+
+pub fn State.new() -> State { State { root: "" } }
+pub fn State.trusted(root: str) -> State { State { root: root.clone() } }
+
+/// Bind the server to the directory selected at startup. A later rename or
+/// substitution must not confer authority on a different directory.
+pub fn State.open(root: str) -> Option<State> needs { std.sys.Fs } {
+    if root.is_empty() { return .Some(State.new()) }
+    ensure_dir(root) ?? return .None
+    let path = std.sys.Fs.resolve(root) ?? return .None
+    let info = std.sys.Fs.stat(path) ?? return .None
+    let .Some(id) = info.file_id() else { return .None }
+    .Some(State { root: path, identity: .Some(id) })
+}
+
+priv fn authorized(state: State) -> bool needs { std.sys.Fs } {
+    if state.root.is_empty() { return false }
+    if state.identity.is_none() { return true }
+    let info = std.sys.Fs.stat(state.root) ?? return false
+    info.kind == .Dir && info.file_id() == state.identity
+}
+
+/// Host services must use the same directory identity as code operations.
+pub fn State.pinned_root(state: State) -> Option<str> needs { std.sys.Fs } {
+    if state.identity.is_none() || !authorized(state) { return .None }
+    .Some(state.root.clone())
+}
+
+@derive(std.Json)
+priv struct Receipt {
+    writer: str,
+    key: str,
+    fingerprint: str,
+    reply: ichor.rpc.Reply,
+}
+
+@derive(std.Json)
+priv struct Project {
+    project_id: str,
+    project_revision: u64 = 0,
+    source_digest: str = "",
+    active: Option<Build> = .None,
+    candidate: Option<Build> = .None,
+}
+
+@derive(std.Json)
+priv struct Journal {
+    project: Project,
+    receipts: Vec<Receipt> = [],
+}
+
+@derive(std.Json)
+priv struct Inspection {
+    project_id: str,
+    project_revision: u64,
+    source_digest: str,
+    disk_digest: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Params {
+    project_id: str,
+    idempotency_key: str = "",
+    expected_revision: u64 = 0,
+    source_digest: str = "",
+    disk_digest: str = "",
+    content_generation: str = "",
+    profile: str = "",
+    build_digest: str = "",
+    frame: Option<Frame> = .None,
+    @std.Json(omit_empty: true) actions: Vec<i64> = [],
+    @std.Json(omit_empty: true) template: str = "",
+}
+
+priv fn fields(method: str) -> Vec<str> {
+    match method {
+        "project.create" => ["project_id", "idempotency_key"],
+        "code.status" | "source.inspect" => ["project_id"],
+        "source.reconcile" => ["project_id", "idempotency_key", "expected_revision", "disk_digest"],
+        "code.build" => ["project_id", "idempotency_key", "expected_revision", "source_digest", "content_generation", "profile"],
+        "code.restart" => ["project_id", "idempotency_key", "expected_revision", "build_digest", "content_generation"],
+        "code.run" => ["project_id", "build_digest", "frame"],
+        "code.play" => ["project_id", "build_digest", "frame", "actions"],
+        _ => [],
+    }
+}
+
+priv fn valid(p: Params, method: str) -> bool {
+    if p.project_id.is_empty() || p.project_id.len() > 128 { return false }
+    if method == "code.status" || method == "source.inspect" { return true }
+    if method == "code.run" { return p.frame.is_some() && digest_ok(p.build_digest) }
+    if method == "code.play" {
+        let .Some(frame) = p.frame else { return false }
+        return valid_batch(frame, p.actions.len()) && digest_ok(p.build_digest)
+    }
+    if p.idempotency_key.is_empty() || p.idempotency_key.len() > 128 { return false }
+    match method {
+        "project.create" => true,
+        "source.reconcile" => digest_ok(p.disk_digest),
+        "code.build" => digest_ok(p.source_digest) && (p.profile == "development" || p.profile == "release"),
+        "code.restart" => digest_ok(p.build_digest),
+        _ => false,
+    }
+}
+
+priv fn read_journal(root: str) -> Journal needs { std.sys.Fs } fails { std.sys.IoError } {
+    directory("$root/.ichor-game")?
+    let text = read_text("$root/.ichor-game/project.json", 16_777_216)?
+    let .Ok(journal) = try std.json.decode<Journal>(text) else { fail std.sys.io(.Invalid, root) }
+    journal
+}
+
+pub fn active(root: str) -> Option<Build> needs { std.sys.Fs } {
+    if root.is_empty() { return .None }
+    let .Ok(journal) = try read_journal(root) else { return .None }
+    let .Some(build) = journal.project.active else { return .None }
+    if build.project_id != journal.project.project_id || !intact(root, build) { return .None }
+    .Some(build)
+}
+
+priv fn new_file(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .CreateNew)?
+    defer { let _ = (try std.sys.Fs.close(move fd)).ok() }
+    std.sys.Fs.write_all(fd, text)?
+    std.sys.Fs.sync(fd, .Stable)?
+}
+
+priv fn create(root: str, mut project: Project, template: str) -> ichor.rpc.Reply
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    if project.project_revision != 0 || std.sys.Fs.exists("$root/src")? ||
+        std.sys.Fs.exists("$root/module.json")? || std.sys.Fs.exists("$root/package.blood")? ||
+        std.sys.Fs.exists("$root/workspace.blood")? { return ichor.rpc.reject("project.exists") }
+    let source = match template {
+        "2d" => scene_source(blank_template(2)),
+        "3d" => scene_source(blank_template(3)),
+        "roguelike" => scene_source(roguelike_template()),
+        "shooter" => scene_source(shooter_template()),
+        _ => initial(),
+    }
+    std.sys.Fs.create_dir("$root/src")?
+    new_file("$root/package.blood", source.manifest)?
+    new_file("$root/module.json", source.module)?
+    new_file("$root/src/entry.blood", source.bridge)?
+    new_file("$root/src/game.blood", source.files[0].text)?
+    project.source_digest = pin(root, source)?
+    project.project_revision = 1
+    ichor.rpc.success(project)
+}
+
+priv fn change(root: str, mut project: Project, method: str, p: Params, generation: str)
+    -> ichor.rpc.Reply needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    if method == "project.create" { return create(root, mut project, p.template)? }
+    if p.expected_revision != project.project_revision {
+        return ichor.rpc.problem("conflict.stale_revision", project)
+    }
+    if method == "source.reconcile" {
+        let source = snapshot(root)?
+        if source.manifest != MANIFEST || !supports_revision(hash(source.bridge)) || hash(std.json.encode(source)) != p.disk_digest {
+            return ichor.rpc.reject("source.conflict")
+        }
+        if p.disk_digest != project.source_digest {
+            if project.project_revision == std.u64.MAX { return ichor.rpc.reject("source.conflict") }
+            project.source_digest = pin(root, source)?
+            project.project_revision += 1
+            project.candidate = .None
+        }
+        return ichor.rpc.success(project)
+    }
+    if generation.is_empty() || p.content_generation != generation { return ichor.rpc.reject("build.stale") }
+    if method == "code.build" {
+        if project.source_digest != p.source_digest { return ichor.rpc.reject("build.stale") }
+        return match compile(root, p)? {
+            .Ok(build) => {
+                project.candidate = .Some(build.clone())
+                ichor.rpc.success(build)
+            },
+            .Err(reply) => reply,
+        }
+    }
+    let .Some(build) = project.candidate.clone() else { return ichor.rpc.reject("build.stale") }
+    if build.source_digest != project.source_digest || build.content_generation != generation ||
+        build.build_digest != p.build_digest || build.project_id != p.project_id ||
+        !intact(root, build) { return ichor.rpc.reject("build.stale") }
+    if build.descriptor.game is .Some(spec) {
+        if !registered(root, build, spec) { return ichor.rpc.reject("build.incompatible") }
+    } else {
+        let probe = Frame { tick: 0, x: 0, y: 0, action: 0 }
+        if run(root, build, probe).is_none() { return ichor.rpc.reject("code.failed") }
+    }
+    project.active = .Some(build.clone())
+    project.candidate = .None
+    ichor.rpc.success(build)
+}
+
+priv fn transact(root: str, access: ichor.rpc.Access, generation: str, method: str, p: Params)
+    -> ichor.rpc.Reply needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let path = "$root/.ichor-game/project.json"
+    let journal = Journal { project: Project { project_id: p.project_id.clone() } }
+    if std.sys.Fs.exists(path)? {
+        journal = read_journal(root)?
+        if journal.project.project_id != p.project_id { return ichor.rpc.reject("project.missing") }
+    } else if method != "project.create" {
+        return ichor.rpc.reject("project.missing")
+    }
+    if method == "code.status" { return ichor.rpc.success(journal.project) }
+    if method == "source.inspect" {
+        return ichor.rpc.success(Inspection {
+            project_id: p.project_id.clone(), project_revision: journal.project.project_revision,
+            source_digest: journal.project.source_digest.clone(), disk_digest: hash(std.json.encode(snapshot(root)?)),
+        })
+    }
+    if method == "code.run" || method == "code.play" {
+        let .Some(build) = journal.project.active else { return ichor.rpc.reject("build.stale") }
+        if build.build_digest != p.build_digest || build.project_id != p.project_id { return ichor.rpc.reject("build.stale") }
+        if build.descriptor.game.is_some() { return ichor.rpc.reject("code.unsupported") }
+        let .Some(frame) = p.frame else { return ichor.rpc.reject("validation.failed") }
+        if method == "code.play" {
+            let .Some(program) = local_program(root, build) else { return ichor.rpc.reject("build.stale") }
+            return match play_package(program, build, frame, p.actions) {
+                .Ok(result) => ichor.rpc.success(result),
+                .Err(code) => ichor.rpc.reject(code),
+            }
+        }
+        let .Some(next) = run(root, build, frame) else { return ichor.rpc.reject("code.failed") }
+        return ichor.rpc.success(next)
+    }
+    if previous(journal, access, method, p) is .Some(outcome) { return outcome }
+    let fingerprint = hash("$method/${std.json.encode(p)}")
+    let reply = change(root, mut journal.project, method, p, generation)?
+    if !reply.code.is_empty() && reply.code != "build.failed" { return reply }
+    journal.receipts.push(Receipt {
+        writer: access.writer.clone(), key: p.idempotency_key.clone(), fingerprint, reply: reply.clone(),
+    })
+    // One durable rename publishes the build, descriptor and retry outcome.
+    let text = std.json.encode(journal)
+    if text.len() > 16_777_216 { return ichor.rpc.reject("code.io") }
+    write(path, text)?
+    reply
+}
+
+priv fn dispatch(state: State, access: ichor.rpc.Access, method: str, p: Params)
+    -> ichor.rpc.Reply needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    if method == "project.create" { ensure_dir(state.root)? }
+    if !std.sys.Fs.exists(state.root)? { return ichor.rpc.reject("project.missing") }
+    let root = std.sys.Fs.resolve(state.root)?
+    if method == "project.create" { ensure_dir("$root/.ichor-game")? }
+    if !std.sys.Fs.exists("$root/.ichor-game")? { return ichor.rpc.reject("project.missing") }
+    directory("$root/.ichor-game")?
+    std.sys.Fs.with_lock("$root/.ichor-game/lock", .Exclusive) {
+        // A writer may have held the lock while the startup path was replaced.
+        if state.identity.is_some() && (root != state.root || !authorized(state)) {
+            ichor.rpc.reject("source.untrusted")
+        } else {
+            transact(root, access, state.content_generation, method, p)?
+        }
+    }?
+}
+
+priv fn validate(state: State, access: ichor.rpc.Access, method: str, params: std.json.Value)
+    -> Result<Params, ichor.rpc.Reply> needs { std.sys.Fs } {
+    let keys = fields(method)
+    if keys.is_empty() { return .Err(ichor.rpc.reject("method.unknown")) }
+    if !access.build || access.restricted || access.delegated || access.writer.is_empty() {
+        return .Err(ichor.rpc.reject("permission.denied"))
+    }
+    if !authorized(state) || (method == "code.play" && state.identity.is_none()) {
+        return .Err(ichor.rpc.reject("source.untrusted"))
+    }
+    if method == "project.create" && params.get_view("template").is_some() { keys.push("template") }
+    if params.len() != keys.len() { return .Err(ichor.rpc.reject("validation.failed")) }
+    for key in keys {
+        if params.get_view(key).is_none() { return .Err(ichor.rpc.reject("validation.failed")) }
+    }
+    let .Ok(p) = try std.json.decode<Params>(params.encode()) else {
+        return .Err(ichor.rpc.reject("validation.failed"))
+    }
+    if method == "project.create" && keys.contains("template") &&
+        p.template != "starter" && p.template != "2d" && p.template != "3d" &&
+        p.template != "roguelike" && p.template != "shooter" {
+        return .Err(ichor.rpc.reject("validation.failed"))
+    }
+    if !valid(p, method) { return .Err(ichor.rpc.reject("validation.failed")) }
+    .Ok(p)
+}
+
+priv fn previous(journal: Journal, access: ichor.rpc.Access, method: str, p: Params) -> Option<ichor.rpc.Reply> {
+    for receipt in journal.receipts {
+        if receipt.writer == access.writer && receipt.key == p.idempotency_key {
+            if receipt.fingerprint != hash("$method/${std.json.encode(p)}") {
+                return .Some(ichor.rpc.reject("idempotency.conflict"))
+            }
+            return .Some(receipt.reply.clone())
+        }
+    }
+    .None
+}
+
+/// The job store can lag a durable build after interruption. Resolve the
+/// exact original outcome without compiling or publishing another candidate.
+pub fn build_receipt(state: State, access: ichor.rpc.Access, params: std.json.Value)
+    -> Option<ichor.rpc.Reply> needs { std.sys.Fs } {
+    match validate(state, access, "code.build", params) {
+        .Err(reply) => .Some(reply),
+        .Ok(p) => {
+            let root = state.root
+            if (try directory("$root/.ichor-game")).is_err() { return .Some(ichor.rpc.reject("code.io")) }
+            let .Ok(journal) = try read_journal(root) else { return .Some(ichor.rpc.reject("code.io")) }
+            if journal.project.project_id != p.project_id { return .Some(ichor.rpc.reject("project.missing")) }
+            previous(journal, access, "code.build", p)
+        },
+    }
+}
+
+pub fn handle(mut state: State, access: ichor.rpc.Access, method: str, params: std.json.Value)
+    -> ichor.rpc.Reply needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    match validate(state, access, method, params) {
+        .Err(reply) => reply,
+        .Ok(p) => dispatch(state, access, method, p) ?? ichor.rpc.reject("code.io"),
+    }
+}
+
+/// Current-only distribution additionally requires the latest authoring inputs.
+/// Historical exports may still use the previous known-good active build.
+pub fn current(root: str, build: Build) -> bool needs { std.sys.Fs } {
+    if root.is_empty() { return false }
+    let .Ok(journal) = try read_journal(root) else { return false }
+    if journal.project.active != .Some(build.clone()) || journal.project.source_digest != build.source_digest ||
+        !intact(root, build) { return false }
+    let .Ok(source) = try snapshot(root) else { return false }
+    hash(std.json.encode(source)) == build.source_digest
+}

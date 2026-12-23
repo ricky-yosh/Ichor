@@ -1,0 +1,110 @@
+namespace ichor.gamecode
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Play {
+    pub frame: Frame,
+    pub frames: Vec<Frame>,
+}
+
+@derive(std.Json)
+priv struct Input {
+    frame: Frame,
+    actions: Vec<i64>,
+}
+
+/// Previously installed single-frame binaries remain verifiable. Rebuilding
+/// their source adds batch support without switching to the scene API.
+priv const SINGLE_FRAME: str = "6db8d14720be8edf343b491744494dcaf7a45a752bd91b9792cab886acbe170f"
+// The original Scene@2 program sees exactly its old wire format when
+// motion is absent. Never pass a motion-enabled scene to that program.
+priv const FIRST_SCENE: str = "d5f49a11e5beaadba07d727765875b79a0d1107e5cfdcd2a81b4107399a5b02a"
+// The second SDK supports motion but predates typed scene properties.
+priv const MOTION_SCENE: str = "14266d6aa1f10e7f327ec5ae6c4f22d7d258d6ec8795eb9c5e53d040ffd802fc"
+priv const COMPONENT_SCENE: str = "c140c6a086adcda029537c46cf78a865f16f8c146b70a26b01b7d37e73b2185b"
+
+priv fn prior_scene(digest: str) -> bool {
+    digest == FIRST_SCENE || digest == MOTION_SCENE || digest == COMPONENT_SCENE
+}
+
+pub fn bridge_digest(descriptor: Descriptor) -> str {
+    if descriptor.game.is_some() { hash(scene_bridge()) } else { hash(BRIDGE) }
+}
+
+pub fn supports_play(digest: str) -> bool { digest == hash(BRIDGE) }
+
+pub fn supports_revision(digest: str) -> bool {
+    digest == SINGLE_FRAME || supports_play(digest) || prior_scene(digest) || digest == hash(scene_bridge())
+}
+
+pub fn compatible_revision(descriptor: Descriptor, digest: str) -> bool {
+    if prior_scene(digest) && descriptor.game is .Some(spec) {
+        for system in spec.systems {
+            if digest != COMPONENT_SCENE && system.reads.contains("components") { return false }
+            if system.writes.contains("components") { return false }
+            if digest == FIRST_SCENE && (system.reads.contains("motion") || system.writes.contains("motion")) { return false }
+        }
+        return true
+    }
+    digest == bridge_digest(descriptor) || (descriptor.game.is_none() && digest == SINGLE_FRAME)
+}
+
+priv fn valid_batch(frame: Frame, count: u64) -> bool {
+    count > 0 && count <= 1024 && frame.tick <= std.u64.MAX - count
+}
+
+pub fn active_build(state: State) -> Option<Build> needs { std.sys.Fs } {
+    let .Some(root) = state.pinned_root() else { return .None }
+    active(root)
+}
+
+// Both execution paths hold a shared journal lock until the child exits.
+// Recheck the startup identity and complete activation pin under that lock.
+priv fn active_path(state: State, root: str, build: Build) -> Result<str, str> needs { std.sys.Fs } {
+    if !authorized(state) { return .Err("source.untrusted") }
+    let .Ok(journal) = try read_journal(root) else { return .Err("code.io") }
+    if journal.project.project_id != build.project_id || journal.project.active != .Some(build.clone()) {
+        return .Err("build.stale")
+    }
+    let .Some(program) = local_program(root, build) else { return .Err("build.stale") }
+    .Ok(program)
+}
+
+pub fn play(state: State, build: Build, frame: Frame, actions: Vec<i64>)
+    -> Result<Play, str> needs { std.sys.Fs, std.sys.Process } {
+    let .Some(root) = state.pinned_root() else { return .Err("source.untrusted") }
+    if (try directory("$root/.ichor-game")).is_err() { return .Err("code.io") }
+    try {
+        std.sys.Fs.with_lock("$root/.ichor-game/lock", .SharedNonBlocking, || -> Result<Play, str> {
+            match active_path(state, root, build) {
+                .Err(code) => .Err(code),
+                .Ok(program) => play_package(program, build, frame, actions),
+            }
+        })?
+    } catch { std.sys.IoError { .. } => .Err("code.io") }
+}
+
+priv fn decode_play(bytes: Vec<u8>, frame: Frame, actions: Vec<i64>) -> Result<Play, str> {
+    let .Ok(text) = try std.text.from_utf8(bytes) else { return .Err("code.protocol") }
+    let .Ok(result) = try std.json.decode<Play>(text) else { return .Err("code.protocol") }
+    if result.frames.len() != actions.len() || result.frames.is_empty() { return .Err("code.protocol") }
+    for i in 0..actions.len() {
+        let next = result.frames[i]
+        if next.tick != frame.tick + i + 1 || next.action != actions[i] { return .Err("code.protocol") }
+    }
+    if result.frames[actions.len() - 1] != result.frame { return .Err("code.protocol") }
+    .Ok(result)
+}
+
+/// The installer supplies a program from its independently verified package
+/// and the exact build from its pinned manifest. No path comes from RPC.
+pub fn play_package(binary: str, build: Build, frame: Frame, actions: Vec<i64>)
+    -> Result<Play, str> needs { std.sys.Fs, std.sys.Process } {
+    if build.descriptor.game.is_some() { return .Err("code.unsupported") }
+    if !valid_batch(frame, actions.len()) { return .Err("validation.failed") }
+    let args = std.json.encode(Input { frame, actions: actions.clone() })
+    match execute(binary, build, ["--play", args], 131072) {
+        .Err(code) => .Err(code),
+        .Ok(bytes) => decode_play(bytes, frame, actions),
+    }
+}

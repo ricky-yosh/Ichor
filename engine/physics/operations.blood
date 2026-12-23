@@ -1,0 +1,361 @@
+namespace ichor.physics;
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Inspect {
+    pub project_id: str
+    pub expected_revision: u64
+    pub content_generation: str
+    pub fixture_id: str
+    pub backend: str = "ichor.reference"
+    pub required: Vec<str> = []
+    pub optional: Vec<str> = []
+    pub allow_fallback: Vec<str> = []
+}
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Benchmark {
+    pub project_id: str
+    pub expected_revision: u64
+    pub content_generation: str
+    pub fixture_id: str
+    pub expected_observation: u64
+    pub idempotency_key: str
+    pub backend: str = "ichor.reference"
+    pub required: Vec<str> = []
+    pub optional: Vec<str> = []
+    pub allow_fallback: Vec<str> = []
+    pub ticks: Option<u64> = .None
+    pub impulse: Option<Impulse> = .None
+    pub max_penetration: Option<f64> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Observe { pub job_id: str, pub cursor: Option<u64> = .None }
+
+@derive(std.Json)
+priv struct Inspection {
+    pub manifest: Manifest
+    pub observation_sequence: u64
+    pub body: Particle
+    pub joint: std.json.Value
+}
+
+@derive(std.Json)
+priv struct Pin { pub request: Benchmark, pub manifest: Manifest }
+
+@derive(std.Json)
+priv struct Report { pub job: ichor.jobs.Summary, pub summary: Summary }
+
+@derive(std.Json)
+priv struct Replay {
+    pub job_id: str
+    pub fixture_id: str
+    pub status: str
+    pub ticks: u64
+    pub first_divergence: Option<u64>
+}
+
+@derive(std.Json)
+priv struct Detail {
+    pub operation: str
+    pub target: str = "project"
+    pub fixture_id: str
+    pub lane: str = "ichor.reference"
+    @std.Json(omit_empty: true) pub profile: str = ""
+    @std.Json(omit_empty: true) pub adapter: str = ""
+    pub path: str
+    pub requirement: str
+    pub expected: str
+    pub current: str
+    pub retry: str = "physics.inspect"
+    pub job_id: str = ""
+}
+
+priv fn invalid(method: str, params: std.json.Value) -> ichor.rpc.Reply {
+    let id = (params.get("fixture_id") ?? .Null).as_str() ?? ""
+    ichor.rpc.problem("validation.failed", Detail {
+        operation: method.clone(), fixture_id: id.clone(), path: "params"
+        requirement: "control.discover", expected: "declared request schema", current: "invalid"
+    })
+}
+
+priv fn failure(method: str, id: str, error: Error) -> ichor.rpc.Reply {
+    let path = if error.code == "capability.unsupported" && error.requirement != "backend" {
+        "required"
+    } else { error.requirement.clone() }
+    let code = if error.code == "profile.invalid" { "validation.failed" } else { error.code.clone() }
+    ichor.rpc.problem(code, Detail {
+        operation: method.clone(), fixture_id: id.clone(), path
+        adapter: error.adapter.clone(), profile: error.profile.clone(), lane: error.adapter.clone()
+        requirement: error.requirement.clone(), expected: error.profile.clone(), current: error.adapter.clone()
+    })
+}
+
+priv fn current(method: str, scene: ichor.scene.State, pin: Inspect) -> Option<ichor.rpc.Reply> {
+    if scene.project_id != pin.project_id { return .Some(ichor.rpc.reject("capability.denied")) }
+    if scene.revision != pin.expected_revision {
+        return .Some(ichor.rpc.problem("conflict.stale_revision", Detail {
+            lane: pin.backend.clone()
+            operation: method.clone(), fixture_id: pin.fixture_id.clone(), path: "expected_revision"
+            requirement: "revision", expected: "${pin.expected_revision}", current: "${scene.revision}"
+        }))
+    }
+    if scene.content_generation != pin.content_generation {
+        return .Some(ichor.rpc.problem("conflict.stale_generation", Detail {
+            lane: pin.backend.clone()
+            operation: method.clone(), fixture_id: pin.fixture_id.clone(), path: "content_generation"
+            requirement: "content_generation", expected: pin.content_generation.clone(), current: scene.content_generation.clone()
+        }))
+    }
+    .None
+}
+
+priv fn configure(initial: Manifest, pin: Inspect) -> Manifest fails { Error } {
+    let m = initial.clone()
+    for required in pin.required {
+        if !m.profile.required.contains(required) { m.profile.required.push(required.clone()) }
+    }
+    m.profile.optional = pin.optional.clone()
+    m.profile.allow_fallback = pin.allow_fallback.clone()
+    let selected = World.select(1, m.profile, pin.backend)?
+    m.backend = selected.descriptor()
+    m.fallbacks = selected.fallbacks()
+    m
+}
+
+priv fn inspect(scene: ichor.scene.State, pin: Inspect) -> ichor.rpc.Reply {
+    let method = "physics.inspect"
+    if current(method, scene, pin) is .Some(error) { return error }
+    let .Some(initial) = fixture(pin.fixture_id, scene) else {
+        return ichor.rpc.problem("fixture.unknown", Detail {
+            lane: pin.backend.clone()
+            operation: method.clone(), fixture_id: pin.fixture_id.clone(), path: "fixture_id"
+            requirement: "registered fixture", expected: "", current: pin.fixture_id.clone()
+        })
+    }
+    let m = configure(initial, pin) catch { e => return failure(method, pin.fixture_id, e) }
+    let w = instantiate(m) catch { e => return failure(method, pin.fixture_id, e) }
+    let snapshot = w.snapshot(.Pinned) catch { e => return failure(method, pin.fixture_id, e) }
+    let manifest = m.clone()
+    manifest.available = backends()
+    manifest.scene_hash = digest(std.json.encode(snapshot))
+    let joint: std.json.Value = if !w.joints.is_empty() {
+        ichor.rpc.success(w.joints[w.joints.len() - 1]).data
+    } else if !w.hinges.is_empty() {
+        ichor.rpc.success(w.hinges[w.hinges.len() - 1]).data
+    } else { .Null }
+    ichor.rpc.success(Inspection {
+        manifest, observation_sequence: w.tick(), body: w.rows[m.inspect_serial - 1].clone(), joint
+    })
+}
+
+@derive(std.Json)
+priv struct Header { pub manifest: Manifest }
+
+@derive(std.Json)
+priv struct Totals { pub summary: Summary }
+
+priv fn archive(manifest: Manifest, result: RunResult) -> str {
+    let data = std.json.encode(Header { manifest: manifest.clone() })
+    data.push("\n")
+    data.push(std.json.encode(Totals { summary: result.summary.clone() }))
+    for tick in result.ticks {
+        data.push("\n")
+        data.push(std.json.encode(tick))
+    }
+    data.push("\n")
+    data
+}
+
+priv fn read_archive(mut jobs: ichor.jobs.State, access: ichor.rpc.Access, job: ichor.jobs.Summary) -> Option<Vec<str>> {
+    let .Some(artifact) = job.artifact else { return .None }
+    let query = ichor.jobs.ArtifactParams { artifact_id: artifact.id.clone(), expected_hash: artifact.hash.clone() }
+    let reply = ichor.jobs.handle(mut jobs, access, "artifact.get", ichor.rpc.success(query).data)
+    if !reply.code.is_empty() { return .None }
+    let data = reply.data.get("data_base64") ?? return .None
+    let encoded = data.as_str() ?? return .None
+    let bytes = std.enc.base64_decode_vec(encoded, .Standard) ?? return .None
+    let text = std.text.from_utf8(bytes) ?? return .None
+    .Some(text.trim().lines())
+}
+
+priv fn response(job: ichor.jobs.Summary, summary: Summary, manifest: Manifest, launch: bool) -> ichor.rpc.Reply {
+    if launch && summary.quality == "failed" {
+        let limit = manifest.max_penetration ?? 0.0
+        return ichor.rpc.problem("quality.failed", Detail {
+            lane: manifest.backend.id.clone()
+            operation: "physics.benchmark", fixture_id: manifest.fixture_id.clone(), path: "max_penetration"
+            requirement: "maximum penetration in metres", expected: "$limit", current: "${summary.max_penetration}"
+            retry: "physics.observe", job_id: job.job_id.clone()
+        })
+    }
+    ichor.rpc.success(Report { job: job.clone(), summary: summary.clone() })
+}
+
+priv fn compare(job_id: str, manifest: Manifest, lines: Vec<str>) -> ichor.rpc.Reply needs { std.sys.Clock } {
+    let method = "physics.replay"
+    let id = manifest.fixture_id
+    let w = instantiate(manifest) catch { e => return failure(method, id, e) }
+    let initial = w.snapshot(.Pinned) catch { e => return failure(method, id, e) }
+    if w.backend != manifest.backend || manifest.scene_hash != digest(std.json.encode(initial)) {
+        return ichor.rpc.problem("replay.incompatible", Detail {
+            lane: manifest.backend.id.clone()
+            operation: method.clone(), fixture_id: id.clone(), path: "manifest"
+            requirement: "scene and backend", expected: manifest.scene_hash.clone(), current: ""
+            retry: "physics.observe", job_id: job_id.clone()
+        })
+    }
+    for i in 0..manifest.ticks {
+        let .Ok(expected) = try std.json.decode<Tick>(lines[i + 2]) else { return ichor.rpc.reject("artifact.unavailable") }
+        let actual = record_tick(mut w, manifest) catch { e => return failure(method, id, e) }
+        let recorded = expected.clone()
+        recorded.elapsed_ns = actual.elapsed_ns
+        if actual != recorded {
+            return ichor.rpc.problem("replay.diverged", Replay {
+                job_id: job_id.clone(), fixture_id: id.clone(), status: "diverged", ticks: actual.tick
+                first_divergence: .Some(actual.tick)
+            })
+        }
+    }
+    ichor.rpc.success(Replay {
+        job_id: job_id.clone(), fixture_id: id.clone(), status: "matched", ticks: w.tick(), first_divergence: .None
+    })
+}
+
+priv fn retrieve(mut jobs: ichor.jobs.State, access: ichor.rpc.Access, method: str, request: Observe)
+    -> ichor.rpc.Reply needs { std.sys.Clock } {
+    let .Some(job) = ichor.jobs.inspect(jobs, access, request.job_id) else { return ichor.rpc.reject("capability.denied") }
+    if job.operation != "physics.benchmark" { return ichor.rpc.reject("capability.denied") }
+    if !job.code.is_empty() { return ichor.rpc.reject(job.code) }
+    let missing = ichor.rpc.reject("artifact.unavailable")
+    let .Some(lines) = read_archive(mut jobs, access, job) else { return missing }
+    if lines.len() < 3 { return missing }
+    let .Ok(header) = try std.json.decode<Header>(lines[0]) else { return missing }
+    let .Ok(totals) = try std.json.decode<Totals>(lines[1]) else { return missing }
+    if header.manifest.ticks != lines.len() - 2 || totals.summary.ticks != header.manifest.ticks { return missing }
+    if method == "physics.replay" { return compare(request.job_id, header.manifest, lines) }
+    let observed = totals.summary.observation_sequence
+    if request.cursor is .Some(cursor) && cursor != observed {
+        let code = if cursor < observed { "cursor.expired" } else { "validation.failed" }
+        return ichor.rpc.problem(code, Detail {
+            lane: header.manifest.backend.id.clone()
+            operation: method.clone(), fixture_id: header.manifest.fixture_id.clone(), path: "cursor"
+            requirement: "latest observation", expected: "$cursor", current: "$observed"
+            retry: "physics.observe", job_id: job.job_id.clone()
+        })
+    }
+    response(job, totals.summary, header.manifest, method == "physics.benchmark")
+}
+
+priv fn launch(mut jobs: ichor.jobs.State, scene: ichor.scene.State, access: ichor.rpc.Access, request: Benchmark)
+    -> ichor.rpc.Reply needs { std.sys.Clock } {
+    let method = "physics.benchmark"
+    let id = request.fixture_id
+    if ichor.jobs.by_key(jobs, access, request.idempotency_key) is .Some(previous) {
+        let .Some(old) = ichor.jobs.input(jobs, access, previous) else { return ichor.rpc.reject("artifact.unavailable") }
+        if old.operation != method { return ichor.rpc.reject("idempotency.reused") }
+        let .Ok(original) = try std.json.decode<Pin>(old.input.encode()) else { return ichor.rpc.reject("artifact.unavailable") }
+        if original.request != request { return ichor.rpc.reject("idempotency.reused") }
+        return retrieve(mut jobs, access, method, Observe { job_id: previous })
+    }
+    let scope = Inspect {
+        project_id: request.project_id.clone(), expected_revision: request.expected_revision
+        content_generation: request.content_generation.clone(), fixture_id: id.clone()
+        backend: request.backend.clone(), required: request.required.clone()
+        optional: request.optional.clone(), allow_fallback: request.allow_fallback.clone()
+    }
+    if current(method, scene, scope) is .Some(error) { return error }
+    let .Some(initial) = fixture(id, scene) else {
+        return ichor.rpc.problem("fixture.unknown", Detail {
+            lane: request.backend.clone()
+            operation: method.clone(), fixture_id: id.clone(), path: "fixture_id"
+            requirement: "registered fixture", expected: "", current: id.clone()
+        })
+    }
+    let m = configure(initial, scope) catch { e => return failure(method, id, e) }
+    if request.expected_observation != 0 {
+        return ichor.rpc.problem("conflict.stale_observation", Detail {
+            lane: request.backend.clone()
+            operation: method.clone(), fixture_id: id.clone(), path: "expected_observation"
+            requirement: "fixture start", expected: "${request.expected_observation}", current: "0"
+        })
+    }
+    if request.ticks is .Some(ticks) { m.ticks = ticks }
+    if m.ticks == 0 || m.ticks > m.duration_ticks {
+        return ichor.rpc.problem("validation.failed", Detail {
+            lane: request.backend.clone()
+            operation: method.clone(), fixture_id: id.clone(), path: "ticks"
+            requirement: "fixture range", expected: "1..${m.duration_ticks}", current: "${m.ticks}"
+        })
+    }
+    if request.impulse != m.impulse && (request.impulse.is_some() || m.ticks >= 60) {
+        return ichor.rpc.problem("validation.failed", Detail {
+            lane: request.backend.clone()
+            operation: method.clone(), fixture_id: id.clone(), path: "impulse"
+            requirement: "registered impulse only", expected: std.json.encode(m.impulse), current: std.json.encode(request.impulse)
+        })
+    }
+    if request.max_penetration is .Some(limit) {
+        if !limit.is_finite() || limit < 0.0 {
+            return ichor.rpc.problem("validation.failed", Detail {
+                lane: request.backend.clone()
+                operation: method.clone(), fixture_id: id.clone(), path: "max_penetration"
+                requirement: "finite metres", expected: ">=0", current: "$limit"
+            })
+        }
+        m.max_penetration = .Some(limit)
+    }
+    let w = instantiate(m) catch { e => return failure(method, id, e) }
+    let snapshot = w.snapshot(.Pinned) catch { e => return failure(method, id, e) }
+    m.scene_hash = digest(std.json.encode(snapshot))
+    let pin = Pin { request: request.clone(), manifest: m.clone() }
+    let job = ichor.jobs.submit(mut jobs, access, ichor.jobs.Request {
+        operation: method.clone(), project_id: scene.project_id.clone(), revision: scene.revision
+        content_generation: scene.content_generation.clone(), idempotency_key: request.idempotency_key.clone()
+        input: ichor.rpc.success(pin).data, current_only: true
+    })
+    if !job.created { return job.reply }
+    let started = ichor.jobs.start(mut jobs, access, job.job_id)
+    if !started.code.is_empty() { return started }
+    let result = execute(mut w, m) catch {
+        e => {
+            let _ = ichor.jobs.fail_job(mut jobs, access, job.job_id, e.code)
+            return failure(method, id, e)
+        }
+    }
+    let raw = archive(m, result)
+    let finished = ichor.jobs.publish(mut jobs, access, job.job_id, "application/x-ndjson", raw)
+    if !finished.code.is_empty() { return finished }
+    let .Some(receipt) = ichor.jobs.inspect(jobs, access, job.job_id) else { return ichor.rpc.reject("artifact.unavailable") }
+    response(receipt, result.summary, m, true)
+}
+
+pub fn handle(mut jobs: ichor.jobs.State, scene: ichor.scene.State, access: ichor.rpc.Access, method: str,
+    params: std.json.Value) -> ichor.rpc.Reply needs { std.sys.Clock } {
+    if !access.build || access.restricted || access.delegated || access.writer.trim().is_empty() {
+        return ichor.rpc.reject("capability.denied")
+    }
+    let raw = params.encode()
+    match method {
+        "physics.inspect" => {
+            let pin = std.json.decode<Inspect>(raw) ?? return invalid(method, params)
+            inspect(scene, pin)
+        }
+        "physics.benchmark" => {
+            let request = std.json.decode<Benchmark>(raw) ?? return invalid(method, params)
+            launch(mut jobs, scene, access, request)
+        }
+        "physics.observe" => {
+            let request = std.json.decode<Observe>(raw) ?? return invalid(method, params)
+            retrieve(mut jobs, access, method, request)
+        }
+        "physics.replay" => {
+            let request = std.json.decode<ichor.jobs.GetParams>(raw) ?? return invalid(method, params)
+            retrieve(mut jobs, access, method, Observe { job_id: request.job_id })
+        }
+        _ => ichor.rpc.reject("method.unknown")
+    }
+}

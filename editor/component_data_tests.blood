@@ -1,0 +1,93 @@
+namespace ichoreditor
+
+priv fn commit_data(mut e: Editor, mut cat: ichor.catalog.State, mut state: ichor.scene.State) -> bool {
+    let writer = ichor.rpc.Access { writer: "human", edit: true }
+    let revision = state.revision
+    e.client.plan(3)
+    let .Some(plan) = e.client.pending.clone() else { return false }
+    if !ichor.catalog.validate(cat, writer, plan.work.method, plan.work.params).is_empty() ||
+        !serve(mut e, mut cat, mut state, 1) { return false }
+    let .Some(review) = e.client.review.clone() else { return false }
+    if state.revision != revision || review.method != "author.batch.apply" ||
+        !ichor.catalog.validate(cat, writer, review.method, review.params).is_empty() { return false }
+    let command = (review.params.get("commands") ?? .Null).at(0) ?? return false
+    if text_at(command, "type") != "Loot@1" || command.encode().contains("revisions") { return false }
+    e.client.submit()
+    while e.client.pending.is_some() {
+        if !serve(mut e, mut cat, mut state, 2) { return false }
+    }
+    state.revision == revision + 1 && e.client.drafts.is_empty() && e.selected.contains(3)
+}
+
+test "Custom data inspector preserves malformed drafts and reviews typed edits against the shared scene" {
+    let cat = ichor.catalog.State.new()
+    let state = ichor.scene.State.new()
+    let e = connected(mut cat, mut state)
+    e.change(.Preset("Split Lens"))
+    e.select(3, "root", 0)
+    let cmds = ui.Cmds.new<Action>()
+    update(mut e, .Edit { panel: 3, axis: "Data add" }, mut cmds)
+    update(mut e, .DataInput { panel: 3, input: .Kind("Loot@1") }, mut cmds)
+    for (i, kind, name, initial) in [
+        (0u64, "Integer", "coins", "5"), (1u64, "Text", "label", "Gem"),
+        (2u64, "Flag", "rare", "true"), (3u64, "Vector", "offset", "[1,2]"),
+    ] {
+        update(mut e, .DataInput { panel: 3, input: .Append(kind.clone()) }, mut cmds)
+        update(mut e, .DataInput { panel: 3, input: .Cell { row: i, key: "name", text: name.clone() } }, mut cmds)
+        update(mut e, .DataInput { panel: 3, input: .Cell { row: i, key: "initial", text: initial.clone() } }, mut cmds)
+    }
+    let original = e.client.drafts.lookup(3)
+    update(mut e, .Type { panel: 3, value: "stale field input" }, mut cmds)
+    update(mut e, .Plan(3), mut cmds)
+    assert e.client.pending.is_none() && e.client.status.contains("offset") && e.client.status.contains("3 finite") && state.revision == 0
+    update(mut e, .Select { panel: 3, id: "other", generation: 0 }, mut cmds)
+    let .Some(selected) = e.selected.lookup(3) else { assert false; return }
+    assert e.client.drafts.lookup(3) == original && selected.object_id == "root"
+    update(mut e, .DataInput { panel: 3, input: .Cell { row: 3, key: "initial", text: "[1,2,3]" } }, mut cmds)
+    assert commit_data(mut e, mut cat, mut state)
+    let first = state.scenes[0].objects[0].components[0].clone()
+    assert first.fields.len() == 4 && first.values.get("rare")?.as_bool() == .Some(true)
+    assert text_at(first.values, "label") == "Gem" && first.values.get("offset")?.len() == 3
+    update(mut e, .Edit { panel: 3, axis: "Data Loot@1.coins" }, mut cmds)
+    update(mut e, .Type { panel: 3, value: "101" }, mut cmds)
+    update(mut e, .Plan(3), mut cmds)
+    assert e.client.pending.is_none() && e.client.status.contains("coins") && state.revision == 1
+    update(mut e, .Type { panel: 3, value: "6" }, mut cmds)
+    assert commit_data(mut e, mut cat, mut state)
+    let .Some(p) = e.client.projection.clone() else { assert false; return }
+    let next = p.snapshot.objects[0].components[0]
+    assert next.values.get("coins")?.as_i64() == .Some(6) && next.values.get("offset")? == first.values.get("offset")?
+    assert next.revisions == [2u64, 1, 1, 1].to_vec()
+    update(mut e, .Edit { panel: 3, axis: "Data remove Loot@1" }, mut cmds)
+    assert commit_data(mut e, mut cat, mut state)
+    assert state.scenes[0].objects[0].components.is_empty() && state.scenes[0].objects[0].position.len() == 3
+}
+
+test "Delegated discovery retains batch methods without custom draft, plan or submit authority" {
+    let cat = ichor.catalog.State.new()
+    let state = ichor.scene.State.new()
+    let e = connected(mut cat, mut state)
+    e.change(.Preset("Split Lens"))
+    e.select(3, "root", 0)
+    let cmds = ui.Cmds.new<Action>()
+    update(mut e, .Edit { panel: 3, axis: "Data add" }, mut cmds)
+    update(mut e, .DataInput { panel: 3, input: .Kind("Loot@1") }, mut cmds)
+    update(mut e, .DataInput { panel: 3, input: .Append("Integer") }, mut cmds)
+    update(mut e, .DataInput { panel: 3, input: .Cell { row: 0, key: "name", text: "coins" } }, mut cmds)
+    e.client.plan(3)
+    assert serve(mut e, mut cat, mut state, 0) && e.client.review.is_some()
+    let .Some(draft) = e.client.drafts.lookup(3) else { assert false; return }
+    let access = ichor.rpc.Access { writer: "agent", edit: true, delegated: true }
+    let page = ichor.catalog.handle(mut cat, access, "control.discover", discovery_params(.None))
+    let .Some((limited, _)) = decode_catalog(page.data) else { assert false; return }
+    e.client.catalog = .Some(limited)
+    assert e.client.allowed("author.batch.apply") && !e.client.data_allowed("Data add")
+    e.client.submit()
+    assert e.client.pending.is_none() && e.client.review.is_none()
+    update(mut e, .DataInput { panel: 3, input: .Kind("Secret@1") }, mut cmds)
+    update(mut e, .Plan(3), mut cmds)
+    assert e.client.pending.is_none() && e.client.drafts.lookup(3) == .Some(draft)
+    update(mut e, .Discard(3), mut cmds)
+    update(mut e, .Edit { panel: 3, axis: "Data add" }, mut cmds)
+    assert e.client.drafts.is_empty() && state.revision == 0
+}

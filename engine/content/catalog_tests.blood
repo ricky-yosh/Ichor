@@ -1,0 +1,285 @@
+namespace ichor.content;
+
+priv fn fixture(id: str, kind: str, bytes: str) -> Source {
+    Source {
+        asset_id: id.clone(), path: "art/$id.raw", kind: kind.clone(), bytes: std.bytes.of_str(bytes),
+        origin: Origin { license: "CC0", notice: "artist-$id", distribute: true },
+    }
+}
+
+priv fn document_source(id: str, kind: str, links: Vec<Link>) -> Source {
+    let doc = Document {
+        format: kind.clone(), version: 1, objects: [Object { object_id: "root", assets: links.clone() }],
+    }
+    fixture(id, kind, std.json.encode(doc))
+}
+
+priv fn setup() -> State fails { Error } {
+    let state = State.new()
+    let texture = fixture("dye", "texture", "P3 1 2 255 1 2 3 4 5 6")
+    texture.origin.generator = "paint"
+    texture.origin.version = "1"
+    texture.origin.inputs = ["swatch-blue"]
+    texture.origin.settings = "width=1"
+    texture.origin.seed = 73
+    texture.origin.output_digest = digest(texture.bytes)
+    let _ = adopt(mut state, 0, "author", texture)?
+    let _ = adopt(mut state, 1, "author", document_source("stone", "material", [Link { asset_id: "dye", kind: "texture" }]))?
+    let _ = adopt(mut state, 2, "author", document_source("scene-main", "scene", [Link { asset_id: "stone", kind: "material" }]))?
+    let _ = adopt(mut state, 3, "author", fixture("unused", "texture", "P6 1 1 255 xyz"))?
+    state
+}
+
+priv fn commit_generation(mut state: State) -> str fails { Error } {
+    let expected = state.revision
+    let ticket = prepare(mut state, expected, "builder", false)?
+    publish(mut state, "builder", ticket.attempt, true)?
+}
+
+test "CONTENT-001 CONTENT-003 CONTENT-004 CONTENT-007 CONTENT-022 E2E-ASSET-001 rename and package typed closure" {
+    let state = setup()?
+    let source = inspect(state, "dye")?.source
+    source.path = "paints/blue.ppm"
+    let _ = adopt(mut state, 4, "author", source)?
+    source.asset_id = "copy"
+    source.path = "paints/blue-copy.ppm"
+    let _ = adopt(mut state, 5, "author", source)?
+    let gen = commit_generation(mut state)?
+    let product = resolve(state, gen, "dye", "texture")?
+    assert inspect(state, "dye")?.source.path == "paints/blue.ppm"
+    assert product.product_hash == digest(product.data)
+    assert product.recipe.source_hash == source.origin.output_digest
+    assert resolve(state, gen, "copy", "texture")?.key == product.key
+    let package = bundle(state, gen, snapshot(state), ["scene-main"], true)?
+    assert package == bundle(state, gen, snapshot(state), ["scene-main"], true)?
+    assert package.products.len() == 3 && package.products[0].asset_id == "dye"
+    assert package.products[2].recipe.dependencies[0].key == package.products[1].key
+    assert package.products[1].recipe.dependencies[0].key == product.key
+    assert package.notices.contains("CC0 — artist-dye")
+    let serialized = std.json.encode(package)
+    assert !serialized.contains("swatch-blue") && !serialized.contains("unused")
+    cold_load(std.json.decode<Bundle>(serialized)?, TARGET)?
+    package.products[0].data[8] = 180
+    assert (try cold_load(package, TARGET)).is_err()
+}
+
+test "CONTENT-002 CONTENT-008 CONTENT-019 dependency keys and cache invalidation follow implementation and settings" {
+    let state = setup()?
+    let first = commit_generation(mut state)?
+    let warm = prepare(mut state, 4, "builder", false)?
+    assert warm.reused.len() == 4
+    let texture = inspect(state, "dye")?.source
+    texture.flip_y = true
+    let _ = adopt(mut state, 4, "author", texture)?
+    let replacement = prepare(mut state, 5, "builder", false)?
+    assert replacement.reused.len() == 1 && replacement.reused[0] == "unused"
+    let second = publish(mut state, "builder", replacement.attempt, true)?
+    for id in ["stone","scene-main"] {
+        let kind = if id == "stone" { "material" } else { "scene" }
+        assert resolve(state, first, id, kind)?.key != resolve(state, second, id, kind)?.key
+    }
+    assert resolve(state, first, "dye", "texture")?.data[8] == 1
+    assert resolve(state, second, "dye", "texture")?.data[8] == 4
+    let changed = Environment { implementation: digest("other implementation") }
+    let reused: Vec<str> = []
+    let previous = published(state, second)?.products
+    let recooked = cook(state.records, previous, changed, mut reused)?
+    assert reused.is_empty() && recooked[0].key != previous[0].key
+    changed.importer_version = 2
+    assert cook(state.records, recooked, changed, mut reused)?[0].key != recooked[0].key
+}
+
+test "CONTENT-005 CONTENT-019 CONTENT-020 CONTENT-023 scan failures preserve historical products only" {
+    let state = setup()?
+    let first = commit_generation(mut state)?
+    let original = snapshot(state)
+    let pending = prepare(mut state, 4, "builder", false)?
+    remove(mut state, 4, "author", "dye")?
+    let .Err(error) = try prepare(mut state, 5, "builder", false) else { assert false; return }
+    assert error.code == "scan.missing" && error.asset_id == "stone" && error.detail == "dye"
+    assert state.candidate.is_none()
+    assert (try publish(mut state, "builder", pending.attempt, true)).is_err()
+    assert generation(state) == first
+    assert (try bundle(state, first, snapshot(state), ["scene-main"], true)).is_err()
+    assert (try bundle(state, first, original, ["scene-main"], true)).is_err()
+    assert bundle(state, first, original, ["scene-main"], false)?.stale
+    let cyclic = State.new()
+    let north = document_source("north", "scene", [Link { asset_id: "south", kind: "scene" }])
+    let south = document_source("south", "scene", [Link { asset_id: "north", kind: "scene" }])
+    let _ = adopt(mut cyclic, 0, "author", north)?
+    let _ = adopt(mut cyclic, 1, "author", south)?
+    let .Err(cycle) = try prepare(mut cyclic, 2, "builder", false) else { assert false; return }
+    assert cycle.code == "scan.cycle" && cycle.detail == "north -> south -> north"
+    let _ = adopt(mut state, 5, "author", document_source("stone", "material", []))?
+    let next = commit_generation(mut state)?
+    let rebuilt = bundle(state, next, snapshot(state), ["scene-main"], true)?
+    assert rebuilt.products.len() == 2 && rebuilt.products[0].recipe.dependencies.is_empty()
+    assert rebuilt.products[1].key != resolve(state, first, "scene-main", "scene")?.key
+}
+
+test "CONTENT-009 CONTENT-010 CONTENT-017 CONTENT-018 explicit adoption keeps old handles and commands pinned" {
+    let state = setup()?
+    let first = commit_generation(mut state)?
+    let reference = Reference { asset_id: "dye", kind: "texture", content_generation: first.clone() }
+    let old = acquire(state, reference)?
+    let world = World { pin: first.clone(), bindings: [Link { asset_id: "dye", kind: "texture" }] }
+    let changed = fixture("dye", "texture", "P6 1 1 255 red")
+    let _ = adopt(mut state, 4, "author", changed)?
+    let t = prepare(mut state, 5, "builder", false)?
+    assert (try publish(mut state, "builder", t.attempt, false)).is_err()
+    assert generation(state) == first
+    let second = publish(mut state, "builder", t.attempt, true)?
+    assert world.pin == first && old.read()? == resolve(state, first, "dye", "texture")?
+    assert (try adopt_world(mut world, state, 0, first, second, false, .Preserve)).is_err()
+    assert (try adopt_world(mut world, state, 0, first, second, true, .Refuse)).is_err()
+    assert world.pin == first && world.observation == 0
+    adopt_world(mut world, state, 0, first, second, true, .Preserve)?
+    assert world.pin == second && world.instance == 0 && world.scene == 0
+    assert resolve(state, world.pin, "dye", "texture")? != old.read()?
+    old.evict()
+    assert (try old.read()).is_err()
+    old.refresh(state, world.pin)?
+    assert old.read()? == resolve(state, second, "dye", "texture")?
+    let third = commit_generation(mut state)?
+    assert (try adopt_world(mut world, state, 0, second, third, true, .Reconstruct)).is_err()
+    adopt_world(mut world, state, 1, second, third, true, .Reconstruct)?
+    assert world.instance == 1 && world.scene == 0
+    let fourth = commit_generation(mut state)?
+    adopt_world(mut world, state, 2, third, fourth, true, .Restart)?
+    assert world.instance == 2 && world.scene == 1
+}
+
+test "CONTENT-013 CONTENT-016 CONTENT-021 E2E-ASSET-002 generated candidate refusal, publication race and revocation" {
+    let state = setup()?
+    let g = commit_generation(mut state)?
+    let s = snapshot(state)
+    let source = inspect(state, "dye")?.source
+    source.bytes = std.bytes.of_str("P6 8 8 255 xyz")
+    source.origin.output_digest = digest(source.bytes)
+    assert (try adopt(mut state, 4, "author", source)).is_err()
+    source = inspect(state, "dye")?.source
+    source.origin.distribute = false
+    assert (try adopt(mut state, 4, "author", source)).is_err()
+    source.origin.distribute = true
+    source.asset_id = "different"
+    for path in ["art/Dye.raw", "../file", "/root", "é", "é"] {
+        source.path = path.clone()
+        assert (try adopt(mut state, 4, "author", source)).is_err()
+    }
+    assert snapshot(state) == s && generation(state) == g
+    let job = prepare(mut state, 4, "builder", false)?
+    cancel(mut state, "builder", job.attempt)?
+    assert (try publish(mut state, "builder", job.attempt, true)).is_err()
+    let retry = prepare(mut state, 4, "builder", false)?
+    let _ = adopt(mut state, 4, "author", fixture("unused", "texture", "P6 1 1 255 abc"))?
+    assert (try publish(mut state, "builder", retry.attempt, true)).is_err()
+    assert generation(state) == g && bundle(state, g, s, ["scene-main"], false)?.stale
+    revoke(mut state, 5, "author", "dye")?
+    assert (try bundle(state, g, s, ["scene-main"], false)).is_err()
+}
+
+test "CONTENT-019 local development targets require a matching host and bundle" {
+    assert supported_host(.MacOs, .Some(.Aarch64)) && supported_host(.Linux, .Some(.X86_64))
+    assert !supported_host(.MacOs, .Some(.X86_64)) && !supported_host(.Linux, .Some(.Aarch64))
+    assert !supported_host(.Linux, .None) && !supported_host(.Windows, .Some(.X86_64))
+    let other = if std.os.target() is .MacOs { "linux-x86_64-dev" } else { "macos-arm64-dev" }
+    let state = setup()?
+    let reused: Vec<str> = []
+    let foreign = Environment { target: other.clone() }
+    assert (try cook(state.records, [], foreign, mut reused)).err() is .Some(Error { code: "content.target", .. })
+    let id = commit_generation(mut state)?
+    let package = published_bundle(state, id, ["scene-main"])?
+    assert package.target == TARGET && package.products[0].recipe.environment.target == TARGET
+    package.target = other.clone()
+    assert (try cold_load(package, other)).err() is .Some(Error { code: "content.target", .. })
+    assert (try cold_load(package, TARGET)).err() is .Some(Error { code: "content.target", .. })
+}
+
+test "CONTENT-019 earlier pinned generator notices remain readable only on the original Mac target" {
+    let state = State.new()
+    let sha = adopt(mut state, 0, "artist", fixture("sky", "texture", "P6 1 1 255 abc"))?
+    let _ = adopt(mut state, 1, "artist", generated("paint", "P6 1 1 255 xyz", "asset:sky@$sha"))?
+    let reused: Vec<str> = []
+    let products = cook(state.records, [], Environment { implementation: PINNED_INPUTS_IMPORTER }, mut reused)?
+    let s = snapshot(state)
+    let id = generation_id(2, s, products)
+    state.generations.push(Generation { id: id.clone(), snapshot: s.clone(), products: move products })
+    if std.os.target() is .MacOs {
+        let previous = published_bundle(state, id, ["paint"])?
+        assert previous.notices.contains("CC0 — artist-sky")
+        let legacy = state.generations[0].products
+        assert (try validate_candidate(state, legacy)).err() is .Some(Error { code: "content.incompatible", .. })
+    } else {
+        assert (try published_bundle(state, id, ["paint"])).err() is .Some(Error { code: "content.incompatible", .. })
+    }
+}
+
+test "CONTENT-019 pin importer implementation independently of its semantic version" {
+    provide { std.sys.Host } {
+        let bytes = std.bytes.Bytes.new()
+        let prefix = if std.sys.Fs.exists("engine/content/source.blood")? { "engine/" } else { "" }
+        for part in [
+            "content/source", "content/catalog", "content/custody", "content/worker", "content/visual", "content/mesh",
+            "audio/source", "audio/wav", "audio/dsp", "audio/cook",
+            "animation/asset", "animation/graph", "animation/pose",
+        ] {
+            bytes.push_bytes(std.sys.Fs.read("${prefix}$part.blood")?)
+        }
+        let lock = std.sys.Fs.read_text(if prefix.is_empty() { "../package.lock" } else { "package.lock" })?
+        let dep = std.text.split_once(lock, "name: \"image\"")?.after
+        let hash = std.text.split_once(dep, "hash: \"")?.after
+        bytes.push_bytes(std.text.split_once(hash, "\"")?.before)
+        assert digest(bytes.view_of()) == IMPORTER_DIGEST
+    }
+}
+
+test "CONTENT-016 CONTENT-021 incomplete or corrupt staged products cannot replace the last good manifest" {
+    let state = setup()?
+    let first = commit_generation(mut state)?
+    let original = snapshot(state)
+    let attempt = prepare(mut state, 4, "builder", true)?
+    let .Some(candidate) = state.candidate else { assert false; return }
+    let changed = candidate.clone()
+    changed.products[0].data[8] = 128
+    state.candidate = .Some(changed.clone())
+    assert (try publish(mut state, "builder", attempt.attempt, true)).is_err()
+    let _ = changed.products.pop()?
+    state.candidate = .Some(move changed)
+    assert (try publish(mut state, "builder", attempt.attempt, true)).is_err()
+    assert generation(state) == first
+    let old = bundle(state, first, original, ["scene-main"], true)?
+    old.products[0].recipe.schema = 1
+    assert (try cold_load(old, TARGET)).is_err()
+    let retry = prepare(mut state, 4, "builder", true)?
+    assert retry.reused.is_empty()
+    let next = publish(mut state, "builder", retry.attempt, true)?
+    assert bundle(state, next, original, ["scene-main"], true)?.products[0].recipe.schema == 2
+    assert generation(state) != first
+}
+
+test "CONTENT-006 normalized outputs are independent of candidate attempts and cache policy" {
+    let a = setup()?
+    let b = setup()?
+    let first = commit_generation(mut a)?
+    let pending = prepare(mut b, 4, "builder", false)?
+    cancel(mut b, "builder", pending.attempt)?
+    let clean = prepare(mut b, 4, "builder", true)?
+    let second = publish(mut b, "builder", clean.attempt, true)?
+    assert first == second
+    let an = bundle(a, first, snapshot(a), ["scene-main", "unused"], true)?
+    let bn = bundle(b, second, snapshot(b), ["unused", "scene-main"], true)?
+    assert std.json.encode(an) == std.json.encode(bn)
+    assert (try cold_load(bn, "different-target")).is_err()
+    bn.notices.clear()
+    assert (try cold_load(bn, TARGET)).is_err()
+}
+
+test "E2E-ASSET-002 cold loading rejects paired notice and product rights substitution" {
+    let state = setup()?
+    let g = commit_generation(mut state)?
+    let b = bundle(state, g, snapshot(state), ["dye"], true)?
+    b.products[0].license = "replaced"
+    b.products[0].notice = "unrelated author"
+    b.notices[0] = "replaced — unrelated author"
+    assert (try cold_load(b, TARGET)).err() is .Some(Error { code: "asset.rights", .. })
+}

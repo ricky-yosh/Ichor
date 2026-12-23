@@ -1,0 +1,130 @@
+namespace ichor.playback
+
+/// Bodies are spawned in fixture order. Restore resolves the stable serial
+/// against the new physics epoch, never a caller-supplied live handle.
+priv const HERO: u64 = 1
+priv const FOE: u64 = 2
+priv const PILLAR: u64 = 3
+priv const KEY: u64 = 3
+priv const TRAP: u64 = 4
+priv const DOOR: u64 = 5
+
+priv fn origin() -> ichor.physics.Vector { ichor.physics.v(0.0, 0.0, 0.0) }
+
+priv fn initial(shooter: bool, seed: u64) -> State {
+    let rng = std.rand.seeded(seed)
+    let enemy = if shooter { ichor.physics.v(0.0, 1.5, 8.0) }
+        else { ichor.physics.v(4.5, rng.range_f64(-1.5, 1.5), 0.0) }
+    State {
+        player: if shooter { ichor.physics.v(0.0, 1.0, 0.0) } else { origin() }
+        motion: .Kinematic, sprite: 0, clip_origin: 0, health: 3, room: 1, loot: 0, key: false,
+        exit_open: false, enemy, enemy_health: 1, next_attack: 0, rng_state: rng.next(), sequence: 0
+    }
+}
+
+priv fn profile(shooter: bool, generation: str) -> ichor.physics.Profile {
+    let config = ichor.physics.profile(if shooter { .D3 } else { .D2 }, 60)
+    config.gravity = origin()
+    config.content_generation = generation.clone()
+    config
+}
+
+priv fn world(shooter: bool, generation: str, state: State, tick: u64) -> ichor.physics.World
+    fails { ichor.physics.Error } {
+    let w = ichor.physics.World.at(1, profile(shooter, generation), tick)?
+    let _ = w.spawn(.{ motion: .Kinematic, position: state.player, shape: .Ball(0.25), layer: 1 })?
+    let _ = w.spawn(.{
+        motion: if shooter { .Static } else { .Kinematic }, position: state.enemy,
+        shape: .Ball(if shooter { 0.65 } else { 0.3 }), layer: 2, sensor: !shooter,
+    })?
+    if shooter {
+        let _ = w.spawn(.{ motion: .Static, position: ichor.physics.v(0.0, 1.5, 4.0),
+            shape: .Box(ichor.physics.v(0.7, 1.5, 0.7)), layer: 4 })?
+    } else {
+        for x in [1.5f64, 3.0, 6.0] {
+            let _ = w.spawn(.{ motion: .Static, position: ichor.physics.v(x, 0.0, 0.0),
+                shape: .Box(ichor.physics.v(0.2, 0.6, 0.0)), layer: 4, sensor: true })?
+        }
+    }
+    w
+}
+
+priv fn emit(mut events: Vec<Event>, mut state: State, tick: u64, name: str, target: str) {
+    state.sequence += 1
+    let emitter = if name == "damage" && target == "player" { "enemy" }
+        else if target == "trap" { "trap" } else if target == "door" { "door" } else { "player" }
+    events.push(.{ id: state.sequence, name: name.clone(), target: target.clone(), emitter, tick,
+        phase: "after_simulation", sequence: events.len() + 1 })
+}
+
+priv fn shoot(w: ichor.physics.World, mut state: State, mut events: Vec<Event>) fails { ichor.physics.Error } {
+    let tick = w.tick()
+    let ray = state.enemy.sub(state.player)
+    if ray.length() < 0.000001 { return }
+    let aim = Ray { origin: state.player, delta: ray, mask: 6 }
+    let .Some(hit) = w.ray(aim.origin, aim.delta, aim.mask)? else { return }
+    if hit.handle.serial == PILLAR {
+        emit(mut events, mut state, tick, "shot", "pillar")
+    } else {
+        emit(mut events, mut state, tick, "shot", "target")
+    }
+    let shot = events.len() - 1
+    events[shot].hit = .Some(hit.position)
+    events[shot].aim = .Some(aim)
+    if hit.handle.serial == FOE && state.enemy_health != 0 {
+        state.enemy_health = 0
+        emit(mut events, mut state, tick, "damage", "target")
+        emit(mut events, mut state, tick, "victory", "arena")
+    }
+}
+
+priv fn room(w: ichor.physics.World, mut state: State, frame: Frame, mut events: Vec<Event>) {
+    let tick = w.tick()
+    if frame.presses.contains("attack") && state.enemy_health != 0 && state.player.sub(state.enemy).length() < 1.4 {
+        state.enemy_health = 0
+        emit(mut events, mut state, tick, "damage", "enemy")
+    }
+    for contact in w.events() {
+        if contact.a.serial != HERO || contact.kind == .End || state.health == 0 { continue }
+        let other = contact.b.serial
+        if other == KEY && !state.key {
+            state.key = true
+            state.loot += 1
+            emit(mut events, mut state, tick, "pickup", "key")
+        }
+        if other == TRAP && contact.kind == .Begin {
+            state.health -= 1
+            emit(mut events, mut state, tick, "damage", "trap")
+        }
+        if other == FOE && state.enemy_health != 0 && tick >= state.next_attack {
+            state.health -= 1
+            state.next_attack = tick + 24
+            emit(mut events, mut state, tick, "damage", "player")
+        }
+        if other == DOOR && frame.presses.contains("interact") {
+            state.exit_open = state.key
+            let result = if state.key { "victory" } else { "locked" }
+            emit(mut events, mut state, tick, result, "door")
+        }
+        if state.health == 0 { emit(mut events, mut state, tick, "death", "player") }
+    }
+}
+
+priv fn approach(from: ichor.physics.Vector, to: ichor.physics.Vector) -> ichor.physics.Vector {
+    let delta = to.sub(from)
+    if delta.length() <= 0.025 { to } else { from.add(delta.scale(0.025 / delta.length())) }
+}
+
+priv fn move_to(shooter: bool, position: ichor.physics.Vector, frame: Frame, step: f64) -> ichor.physics.Vector {
+    let dx = frame.x.to_f64() / 1000.0
+    let dy = frame.y.to_f64() / 1000.0
+    let scale = step / std.num.max(1.0, (dx * dx + dy * dy).sqrt())
+    let x = position.x + dx * scale
+    if shooter {
+        let z = std.num.clamp(position.z + dy * scale, 0.0, 7.0)
+        let height = 1.0 + std.num.min(2.0, z) * 0.25
+        ichor.physics.v(std.num.clamp(x, -5.0, 5.0), height, z)
+    } else {
+        ichor.physics.v(std.num.clamp(x, -0.5, 6.0), std.num.clamp(position.y + dy * scale, -2.0, 2.0), 0.0)
+    }
+}

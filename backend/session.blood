@@ -1,0 +1,249 @@
+namespace ichorbackend
+
+pub trait Extension {
+    fn request(mut host: Self, mut world: ichor.live.State, access: ichor.rpc.Access, call: ichor.rpc.Request, audit_ns: i64) -> ichor.rpc.Reply from {};
+    fn before_commit(mut host: Self, access: ichor.rpc.Access, call: ichor.rpc.Request) -> str from {};
+}
+
+pub service SourceTools {
+    fn request(source: ichor.gamecode.State, project: str, access: ichor.rpc.Access,
+        call: ichor.rpc.Request, audit_ns: i64) -> ichor.rpc.Reply
+}
+
+pub fn grants() -> Vec<ichor.rpc.Access> {
+    [
+        ichor.rpc.Access { writer: "owner", profile: "personal", edit: true, build: true, world_edit: true, reverse_others: true },
+        ichor.rpc.Access { writer: "a", profile: "personal", edit: true },
+        ichor.rpc.Access { writer: "b", profile: "personal-b", edit: true },
+        ichor.rpc.Access { writer: "agent", edit: true, delegated: true },
+        ichor.rpc.Access { writer: "viewer", restricted: true },
+    ]
+}
+
+priv fn dispatch<H: Extension>(mut host: H, mut session: Session, workspace: ichor.content.Workspace, engine: str,
+    owner: bool, access: ichor.rpc.Access, call: ichor.rpc.Request) -> ichor.rpc.Reply
+    needs { SourceTools, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random } {
+    let method = call.method
+    let params = call.params
+    if method == "server.stop" {
+        if !access.reverse_others { return ichor.rpc.reject("capability.denied") }
+        if params.len() != 0 { return ichor.rpc.reject("validation.failed") }
+        return ichor.rpc.success(true)
+    }
+    let audit_ns = if access.debug { std.time.wall_ns() } else { 0 }
+    if access.debug {
+        let tool = SourceTools.request(session.source, session.project.scene.project_id, access, call, audit_ns)
+        if tool.code != "method.unknown" { return tool }
+    }
+    let extension = host.request(mut session.world, access, call, audit_ns)
+    if extension.code != "method.unknown" { return extension }
+    if method.starts_with("player.") {
+        return ichor.input.handle_content(mut session.players, session.project.scene,
+            session.project.content, access, method, params)
+    }
+    if method == "run.audio" {
+        return ichor.live.listen(session.world, session.project.content, access, params)
+    }
+    if method == "run.visual" {
+        return ichor.live.visual(session.world, session.project.content, engine, access, params)
+    }
+    if method == "run.render" || method == "world.render" {
+        return ichor.live.render(session.world, session.project.content, access, method, params)
+    }
+    if method == "animation.sample" {
+        return ichor.animation.handle(session.project.scene, session.project.content, access, method, params)
+    }
+    let active_recording = method == "run.recording" || method == "run.replay"
+    if active_recording || method == "run.record" || method == "run.recordings" ||
+        method == "run.read_recording" || method == "run.replay_recording" || method == "run.discard_recording" {
+        session.source.content_generation = session.project.scene.content_generation.clone()
+        let reply = if active_recording {
+            ichor.live.replay(mut session.world, session.project.content, session.source, access, method, params)
+        } else {
+            ichor.live.handle_archive(mut session.project.recordings, mut session.world,
+                session.project.content, session.source, engine, access, method, params)
+        }
+        if reply.code.is_empty() && (method == "run.replay" || method == "run.replay_recording") {
+            ichor.point.remember_verified(mut session.points, access, params, reply)
+        }
+        return reply
+    }
+    let target = (params.get("target") ?? .Null).as_str()
+    if target == .Some("world") || target == .Some("run") {
+        session.source.content_generation = session.project.scene.content_generation.clone()
+        return ichor.live.handle_runtime(mut session.world, session.project.scene, session.project.content,
+            session.source, access, method, params)
+    }
+    if method.starts_with("physics.") {
+        return ichor.physics.handle(mut session.project.jobs, session.project.scene, access, method, params)
+    }
+    if method.starts_with("diagnostics.") {
+        if access.writer != "owner" { return ichor.rpc.reject("capability.denied") }
+        return ichor.support.handle(mut session.diagnostics, access, method, params)
+    }
+    if method.starts_with("presentation.") {
+        return ichor.presets.handle_project(mut session.presentation, session.project.scene,
+            session.project.content, access, method, params)
+    }
+    if method == "job.changes" {
+        return ichor.jobs.changes(session.job_monitor, session.project.jobs, access, params)
+    }
+    if method.starts_with("job.") || method.starts_with("artifact.") {
+        session.source.content_generation = session.project.scene.content_generation.clone()
+        return ichor.jobs.dispatch(mut session.project.jobs, mut session.project.content, session.project.audio, mut session.source,
+            !session.roots.source.is_empty(), access, method, params)
+    }
+    if method == "project.stage" {
+        if session.source.pinned_root().is_none() { return ichor.rpc.reject("source.untrusted") }
+        return ichor.content.stage_project(mut session.project.content, mut session.project.authored,
+            session.project.scene, session.project.audio, access, params)
+    }
+    if method.starts_with("project.") || method.starts_with("code.") || method.starts_with("source.") {
+        if (params.get("project_id") ?? .Null).as_str() != .Some(session.project.scene.project_id.clone()) {
+            return ichor.rpc.reject("scope.invalid")
+        }
+        session.source.content_generation = session.project.scene.content_generation.clone()
+        return ichor.gamecode.handle(mut session.source, access, method, params)
+    }
+    if method == "asset.rescan" {
+        return ichor.content.workspace_handle(mut session.project.content, workspace, access, method, params)
+    }
+    if method.starts_with("asset.") || method.starts_with("content.") {
+        return ichor.content.handle_isolated(mut session.project.content, access, method, params)
+    }
+    if method.starts_with("net.") {
+        return ichor.net.handle(mut session.network, session.project.scene, access, method, params)
+    }
+    if method.starts_with("game.") { return game(mut session, access, method, params) }
+    if method == "audio.link" {
+        return ichor.audio.link(mut session.project.audio, mut session.project.content, access, params)
+    }
+    if method == "audio.draft.trial" {
+        session.source.content_generation = session.project.scene.content_generation.clone()
+        return ichor.audio.trial_verified(session.project.audio, session.project.content, session.project.scene,
+            session.points, session.world, session.project.recordings, session.source, engine, access, params)
+    }
+    if method.starts_with("audio.") {
+        return ichor.audio.handle(mut session.project.audio, mut session.project.jobs, access, method, params)
+    }
+    if method.starts_with("point.") {
+        session.source.content_generation = session.project.scene.content_generation.clone()
+        return ichor.point.dispatch_verified(mut session.points, session.project.scene, session.world,
+            session.project.recordings, session.project.content, session.source, engine, access, method, params)
+    }
+    if method.starts_with("preview.") {
+        // Only the host identifies the active game. Never invoke a project
+        // executable to inspect a proposed edit.
+        let active: Option<ichor.gamecode.Build> = .None
+        if owner && ichor.preview.needs_game(session.project.trials, access, method, params) {
+            if session.source.pinned_root() is .Some(root) && ichor.gamecode.active_build(session.source) is .Some(game) &&
+                ichor.gamecode.current(root, game) {
+                active = .Some(move game)
+            }
+        }
+        return ichor.preview.dispatch_project(mut session.project.trials, mut session.project.scene,
+            session.points, session.project.content, active, owner, access, method, params)
+    }
+    if method.starts_with("export.") {
+        if !access.build || access.restricted || access.delegated { return ichor.rpc.reject("capability.denied") }
+        let .Some(source) = session.source.pinned_root() else { return ichor.rpc.reject("source.untrusted") }
+        let info = std.sys.Fs.stat(session.roots.exports) ?? return ichor.rpc.reject("export.unavailable")
+        if info.kind != .Dir || session.export_identity.is_none() || info.file_id() != session.export_identity {
+            return ichor.rpc.reject("export.unavailable")
+        }
+        return ichor.delivery.handle(mut session.project.jobs, session.project.content, session.project.scene, session.project.audio,
+            source, session.roots.exports, access, method, params)
+    }
+    let prepared = ichor.point.prepare(session.points, session.project.scene, access, method, params)
+    if prepared.next is .Some(next) {
+        let refusal = host.before_commit(access, call)
+        if !refusal.is_empty() { return ichor.rpc.reject(refusal) }
+        session.project.scene = next
+    }
+    prepared.reply
+}
+
+pub fn serve<H: Extension>(mut host: H, config: Config, writers: Vec<ichor.rpc.Access>,
+    mut catalog: ichor.catalog.State) -> u8
+    needs { SourceTools, std.os.Libc, std.sys.Random, ichor.ipc.SocketMode, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let guard = std.os.lock_file("${config.path}.lock") ?? return 3
+    defer ichor.ipc.close(move guard)
+    let grants = writers.clone()
+    for grant in mut grants {
+        let bytes = std.sys.Random.bytes(32) ?? return 5
+        grant.cursor_key = std.text.to_hex(bytes)
+        bytes.zeroize()
+    }
+    let server = ichor.ipc.listen(config.dir, grants) ?? return 5
+    defer ichor.ipc.stop(move server)
+    let .Some(workspace) = ichor.content.Workspace.open(config.asset_root, config.asset_files, writers[0]) else { return 4 }
+    defer workspace.close()
+    let binary = std.sys.Process.self_path() ?? ""
+    let engine = ichor.gamecode.file_hash(binary) ?? ""
+    let .Some(session) = open(config, server.session, writers[0], engine) else { return 4 }
+    session.points = ichor.point.State.for_grants(writers)
+    session.network.bind_players(writers)
+    catalog.session_incarnation = server.session.clone()
+    catalog.trusted_source = !config.source.is_empty()
+    catalog.export_root = !config.exports.is_empty()
+    catalog.asset_workspace = workspace.enabled()
+    catalog.owner_writer = writers[0].writer.clone()
+    catalog.owner_profile = writers[0].profile.clone()
+    std.sys.Stdio.write_out("ready\n") ?? return 6
+    while true {
+        let fd = ichor.ipc.accept(server) ?? return 7
+        defer ichor.ipc.close(move fd)
+        let incoming = ichor.ipc.read(server, fd) ?? continue
+        let .Some(call) = ichor.rpc.parse(incoming.line) else {
+            let code = if (try std.json.Value.parse(incoming.line)) is .Err { "request.parse" } else { "request.invalid" }
+            ichor.ipc.send(fd, ichor.rpc.respond(.Null, ichor.rpc.reject(code))) ?? ()
+            continue
+        }
+        let access = incoming.access
+        if call.method == "control.discover" || call.method == "control.openrpc" {
+            if (call.params.get("catalog") ?? .Null).as_str() == .Some("verification") {
+                verification_pins(mut catalog, session, engine)
+            }
+            let info = ichor.catalog.handle(mut catalog, access, call.method, call.params)
+            ichor.ipc.send(fd, ichor.rpc.respond(call.id, info)) ?? ()
+            continue
+        }
+        let denial = ichor.catalog.authorize(catalog, access, call.method, call.params)
+        if !denial.is_empty() {
+            // Keep the source service's distinct permission and host diagnostics.
+            if denial == "capability.denied" && (call.method.starts_with("project.") ||
+                call.method.starts_with("code.") || call.method.starts_with("source.")) {
+                denial = if access.build { "source.untrusted" } else { "permission.denied" }
+            }
+            ichor.ipc.send(fd, ichor.rpc.respond(call.id, ichor.rpc.reject(denial))) ?? ()
+            continue
+        }
+        if call.method == "session.info" {
+            let info = connection(session, catalog, call.params)
+            ichor.ipc.send(fd, ichor.rpc.respond(call.id, info)) ?? ()
+            continue
+        }
+        let number = if access.writer == "owner" {
+            ichor.support.begin(mut session.diagnostics, access, call.method)
+        } else { 0 }
+        let prior = session.project.content.revision
+        let owner = access.writer == catalog.owner_writer && access.profile == catalog.owner_profile
+        let result = dispatch(mut host, mut session, workspace, engine, owner, access, call)
+        if prior != session.project.content.revision || call.method == "content.publish" ||
+            (call.method == "asset.rescan" && result.code.is_empty()) {
+            refresh_products(mut session.project)
+        }
+        // A failed directory flush can follow a successful rename. Never
+        // serve another request until the store has been reopened.
+        ichor.jobs.sync(mut session.project.jobs, session.project.scene.project_id,
+            session.project.scene.revision, session.project.scene.content_generation)
+        let saved = session.publish()
+        if saved { ichor.jobs.observe(mut session.job_monitor, session.project.jobs) }
+        else { result = ichor.rpc.reject("outcome.unknown") }
+        ichor.support.finish(mut session.diagnostics, access, number, result.code)
+        ichor.ipc.send(fd, ichor.rpc.respond(call.id, result)) ?? ()
+        if !saved { return 8 }
+        if call.method == "server.stop" && result.code.is_empty() { return 0 }
+    }
+    0
+}

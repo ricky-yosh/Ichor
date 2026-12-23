@@ -1,0 +1,57 @@
+namespace ichor.audio;
+
+test "long WAV on disk uses rights, pinned binding, mixer lease and bounded verified pages" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("ichor-stream")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let fd = std.sys.Fs.open(temp.join("music.wav")?, .ReadWriteCreateNew)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let frames = MAX_FRAMES + BLOCK + 1
+        let wav_page = wav(Vec.filled<i16>(BLOCK, -1234))?
+        std.bytes.store_u32_le(mut wav_page.items, 4, (frames * 2 + 36).to_u32())
+        std.bytes.store_u32_le(mut wav_page.items, 40, (frames * 2).to_u32())
+        std.sys.Fs.write_all(fd, wav_page[0..44])?
+        for i in 0..(frames / BLOCK) { std.sys.Fs.write_all(fd, wav_page[44..wav_page.len()])? }
+        let source = StreamSource { id: "music.loop", revision: 7, origin: "music.wav", rights: clearance() }
+        let truncated = try { let _ = cook_stream(source, 8, fd)?; "" } catch {
+            Error { code } => code, std.sys.IoError { .. } => "unexpected.io"
+        }
+        assert truncated == "wav.invalid"
+        std.sys.Fs.write_all(fd, wav_page[44..46])?
+        source.rights.distribute = false
+        let denied = try { let _ = cook_stream(source, 8, fd)?; "" } catch {
+            Error { code } => code, std.sys.IoError { .. } => "unexpected.io"
+        }
+        assert denied == "rights.unresolved"
+        source.rights.distribute = true
+        let product = cook_stream(source, 8, fd)?
+        let event = Event { id: 9, name: "scene.start" }
+        let binding = product.bind(event.name)?
+        let mixer = Mixer.new()
+        let inbox = Inbox.new()
+        defer Inbox.release(move inbox)
+        assert inbox.submit(.Stream { binding, product, event })
+        assert inbox.drain(mut mixer)?[0].is_ok() && mixer.pinned() == 1
+        assert render(mut mixer, BLOCK)? == Vec.filled<i16>(BLOCK, 0)
+        assert mixer.frame() == 0 && mixer.underrun == 1
+        std.sys.Fs.write_at(fd, 44, b"XX")?
+        let changed = try { let _ = mixer.refill(9, fd)?; "" } catch {
+            Error { code } => code, std.sys.IoError { .. } => "unexpected.io"
+        }
+        assert changed == "stream.changed"
+        std.sys.Fs.write_at(fd, 44, wav_page[44..46])?
+        let output = Output.new()
+        let buffer: Vec<i16> = Vec.filled(BLOCK, 0)
+        for i in 0..(frames / BLOCK) {
+            if i % (PAGE_FRAMES / BLOCK) == 0 { assert mixer.refill(9, fd)? }
+            assert mixer.voices[0].pcm.len() <= PAGE_FRAMES * 2
+            assert output.pump(mut mixer, BLOCK)?
+            assert output.pull(mut buffer) == BLOCK
+            assert buffer[0] == -1234 && buffer[BLOCK - 1] == -1234
+        }
+        assert render(mut mixer, 1)? == [-1234]
+        assert mixer.pinned() == 0 && mixer.frame() == frames && mixer.underrun == 1
+        output.close()
+        assert output.quiescent()
+    }
+}

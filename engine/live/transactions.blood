@@ -1,0 +1,261 @@
+namespace ichor.live
+
+@derive(std.Json, Eq)
+pub struct Preconditions {
+    pub target: str
+    pub world_id: str
+    pub expected_revision: u64
+    pub expected_observation: Observation
+    pub content_generation: str
+    pub idempotency_key: str
+}
+
+@derive(std.Json)
+priv struct Conflict {
+    current_revision: u64
+    current_observation: Observation
+    changed_paths: Vec<str>
+}
+
+@derive(std.Json)
+priv struct FailedTick {
+    attempted_tick: u64
+    attempted_phase: str
+    staged_input_cursor: u64
+    staged_physics_tick: Option<u64>
+    confirmed: Observation
+    recovery: str = "fresh_attempt"
+    trace_id: str
+}
+
+priv struct Receipt {
+    owner: Owner
+    instance: str
+    key: str
+    binding: str
+    result: ichor.rpc.Reply
+}
+
+priv struct Saved {
+    name: str
+    timeline: Timeline
+}
+
+pub struct State {
+    priv current: Timeline
+    // Immutable for the lifetime of an instance. Keep it outside Timeline so
+    // staging, checkpoints and tick retries do not duplicate scene metadata.
+    priv scene: Option<ichor.scene.Scene> = .None
+    priv setup_error: str = ""
+    priv sequence: u64 = 0
+    priv attempts: u64 = 0
+    priv events: Vec<Event> = []
+    priv receipts: Vec<Receipt> = []
+    priv saved: Vec<Saved> = []
+    priv history: Vec<Retained> = []
+    priv runs: Vec<Run> = []
+    priv closed: Vec<ClosedRun> = []
+}
+
+pub struct Change {
+    pub path: str = ""
+    pub input: std.json.Value = .Null
+    pub save: str = ""
+    pub restore: str = ""
+    pub replace: bool = false
+    pub attempt_phase: str = ""
+}
+
+priv fn State.conflict(state: State, code: str, expected: u64) -> ichor.rpc.Reply {
+    let paths: Vec<str> = []
+    for event in state.events {
+        if event.cursor.revision > expected {
+            for path in event.changed {
+                if !paths.contains(path) { paths.push(path.clone()) }
+            }
+        }
+    }
+    ichor.rpc.problem(code, Conflict {
+        current_revision: state.current.world.revision(),
+        current_observation: state.current.observation(), changed_paths: paths,
+    })
+}
+
+priv fn restore_checkpoint(state: State, name: str, mut staged: Timeline) -> str {
+    for saved in state.saved {
+        if saved.name != name { continue }
+        if saved.timeline.scope != state.current.scope ||
+            saved.timeline.simulation.is_some() != state.current.simulation.is_some() ||
+            saved.timeline.clock.fixed_hz != state.current.clock.fixed_hz {
+            return "checkpoint.incompatible"
+        }
+        let epoch = staged.world.observe().epoch
+        let revision = staged.world.revision()
+        if epoch == std.u64.MAX || revision == std.u64.MAX { return "world.exhausted" }
+        staged = saved.timeline.clone()
+        // Restore simulation time without replaying wall time since the save.
+        staged.clock.wall_ns = state.current.clock.wall_ns
+        staged.clock.frame_ns = state.current.clock.frame_ns
+        staged.clock.frames = state.current.clock.frames
+        if (try rebind_simulation(mut staged, state.current)).is_err() {
+            return "checkpoint.incompatible"
+        }
+        staged.world.rebase(epoch + 1, revision + 1) catch {
+            ichor.ecs.Error { code, .. } => return code
+        }
+        for version in mut staged.versions { version = revision + 1 }
+        return ""
+    }
+    "checkpoint.missing"
+}
+
+priv fn State.commit(mut state: State, writer: str, method: str, change: Change,
+    trace_id: str, move staged: Timeline) -> ichor.rpc.Reply {
+    let next = if change.replace { 1 } else { state.sequence + 1 }
+    let reset = change.replace || !change.restore.is_empty()
+    let observed = !reset && staged.world.observe() != state.current.world.observe()
+    if reset { staged.sequence = 0 }
+    else if observed { staged.sequence += 1 }
+    let snapshot = observe_world(staged, next) catch {
+        ichor.ecs.Error { code, .. } => return ichor.rpc.reject(code)
+    }
+    snapshot.trace_id = trace_id.clone()
+    if !change.replace && snapshot.revision != state.current.world.revision() {
+        snapshot.transaction_id = "world-${snapshot.cursor.generation}:${snapshot.revision}"
+    }
+    if !change.path.is_empty() { snapshot.changed.push(change.path.clone()) }
+    let event = Event {
+        operation: method.clone(), writer: writer.clone(), cursor: snapshot.cursor.clone(),
+        observation: snapshot.observation.clone(), transaction_id: snapshot.transaction_id.clone(),
+        trace_id: trace_id.clone(), changed: snapshot.changed.clone(), input: change.input.clone(),
+    }
+    let reply = ichor.rpc.success(snapshot)
+    if reply.data.is_null() { return ichor.rpc.reject("serialization.failed") }
+    if reset { state.history.clear() }
+    if observed && staged.runner.writer.is_empty() {
+        archive(mut state) catch { ichor.ecs.Error { code, .. } => return ichor.rpc.reject(code) }
+    }
+    if change.replace {
+        state.saved.clear()
+        state.events.clear()
+    }
+    if !change.save.is_empty() {
+        let timeline = staged.clone()
+        if std.mem.replace(mut timeline.program, .None) is .Some(program) {
+            program.sound = SoundBatch {}
+            timeline.program = .Some(move program)
+        }
+        state.saved.push(Saved { name: change.save.clone(), timeline: move timeline })
+    }
+    state.current = move staged
+    state.sequence = next
+    state.events.push(move event)
+    if state.events.len() > 256 { state.events = state.events.slice(1, 257) }
+    reply
+}
+
+/// The caller checks the operation capability before entering this path.
+/// A single writer owns State throughout validation, staging and publication.
+/// The last 256 replies are resumable. Expired keys stay reserved until the
+/// volatile session ends, even after their payloads have been discarded.
+pub fn State.submit(mut state: State, access: ichor.rpc.Access, method: str,
+    request: Preconditions, change: Change, apply: (mut Timeline) -> str) -> ichor.rpc.Reply {
+    let binding = match begin_attempt(state, access, method, request, change) {
+        .Ok(value) => value,
+        .Err(reply) => return reply,
+    }
+    let staged = state.current.clone()
+    let code = if change.restore.is_empty() {
+        apply(mut staged)
+    } else {
+        restore_checkpoint(state, change.restore, mut staged)
+    }
+    finish_attempt(mut state, access, method, request, change, move binding, move staged, code)
+}
+
+/// Gate side effects as well as publication. A lost reply must be recovered
+/// before a request can start another process.
+priv fn begin_attempt(state: State, access: ichor.rpc.Access, method: str,
+    request: Preconditions, change: Change) -> Result<str, ichor.rpc.Reply> {
+    let permitted = if state.current.runner.writer.is_empty() {
+        access.world_edit || access.debug
+    } else { owns(state.current.runner, access) }
+    if access.restricted || access.delegated || access.writer.is_empty() || !permitted {
+        return .Err(ichor.rpc.reject("capability.denied"))
+    }
+    if !state.setup_error.is_empty() { return .Err(ichor.rpc.reject(state.setup_error)) }
+    if request.target != target_kind(state.current) {
+        return .Err(ichor.rpc.reject("target.invalid"))
+    }
+    if request.idempotency_key.is_empty() || request.idempotency_key.len() > 128 {
+        return .Err(ichor.rpc.reject("validation.failed"))
+    }
+    if request.expected_observation.session_incarnation != state.current.scope.session_incarnation {
+        return .Err(ichor.rpc.reject("session.restarted"))
+    }
+    let binding = "$method|${std.json.encode(request)}|${change.input.encode()}"
+    for prior in state.receipts {
+        if owns(prior.owner, access) && prior.key == request.idempotency_key &&
+            prior.instance == request.expected_observation.world_incarnation {
+            if prior.binding.is_empty() { return .Err(ichor.rpc.reject("outcome.unknown")) }
+            if prior.binding != binding { return .Err(ichor.rpc.reject("idempotency.reused")) }
+            return .Err(prior.result.clone())
+        }
+    }
+    if request.world_id != state.current.scope.world_id { return .Err(ichor.rpc.reject("target.invalid")) }
+    if request.content_generation != state.current.scope.content_generation {
+        return .Err(ichor.rpc.reject("conflict.content_generation"))
+    }
+    if request.expected_revision != state.current.world.revision() {
+        return .Err(state.conflict("conflict.stale_revision", request.expected_revision))
+    }
+    if request.expected_observation != state.current.observation() {
+        return .Err(state.conflict("conflict.stale_observation", request.expected_revision))
+    }
+    if state.attempts == std.u64.MAX { return .Err(ichor.rpc.reject("world.exhausted")) }
+    if (!change.save.is_empty() || !change.restore.is_empty()) && !state.current.clock.paused {
+        return .Err(ichor.rpc.reject("world.running"))
+    }
+    if !change.save.is_empty() {
+        if state.saved.len() >= 32 { return .Err(ichor.rpc.reject("checkpoint.capacity")) }
+        for saved in state.saved {
+            if saved.name == change.save { return .Err(ichor.rpc.reject("checkpoint.exists")) }
+        }
+    }
+    .Ok(binding)
+}
+
+priv fn finish_attempt(mut state: State, access: ichor.rpc.Access, method: str,
+    request: Preconditions, change: Change, move binding: str, move staged: Timeline,
+    code: str) -> ichor.rpc.Reply {
+    state.attempts += 1
+    let trace_id = "live-${state.current.scope.world_id}:${state.current.scope.session_incarnation}:${state.attempts}"
+    let result = if code.is_empty() {
+        state.commit(access.writer, method, change, trace_id, move staged)
+    } else if change.restore.is_empty() && !change.replace && staged.clock.tick > state.current.clock.tick {
+        ichor.rpc.problem(code, FailedTick {
+            attempted_tick: staged.clock.tick, confirmed: state.current.observation(),
+            attempted_phase: if change.attempt_phase.is_empty() { staged.clock.phase.clone() } else { change.attempt_phase.clone() },
+            staged_input_cursor: staged.input_cursor, staged_physics_tick: staged.physics_tick(),
+            trace_id: trace_id.clone(),
+        })
+    } else {
+        ichor.rpc.reject(code)
+    }
+    remember(mut state, access, request, move binding, move result)
+}
+
+priv fn remember(mut state: State, access: ichor.rpc.Access, request: Preconditions,
+    move binding: str, move result: ichor.rpc.Reply) -> ichor.rpc.Reply {
+    state.receipts.push(Receipt {
+        owner: owner(access), key: request.idempotency_key.clone(),
+        instance: request.expected_observation.world_incarnation.clone(),
+        binding, result: result.clone(),
+    })
+    let n = state.receipts.len()
+    if n > 256 {
+        state.receipts[n - 257].binding = ""
+        state.receipts[n - 257].result = ichor.rpc.reject("outcome.unknown")
+    }
+    result
+}

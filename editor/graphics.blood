@@ -1,0 +1,202 @@
+namespace ichoreditor
+
+// Offscreen presentation.preview returns one verified CPU recipe. Pixels
+// belong to that invocation and surface, never to a personal layout.
+const PREVIEW_W: u64 = 320
+const PREVIEW_H: u64 = 180
+
+@derive(Eq)
+struct Picture {
+    window: u64,
+    surface: u64,
+    panel: u64,
+    digest: str,
+    image: ui.ImageId = ui.ImageId.none(),
+}
+
+fn compatible(active: std.json.Value, snapshot: Snapshot) -> bool {
+    text_at(active, "project_id") == snapshot.project_id &&
+        text_at(active, "scene_id") == snapshot.scene_id &&
+        text_at(active, "content_generation") == snapshot.content_generation &&
+        (active.get("revision") ?? .Null).as_u64() == .Some(snapshot.revision) &&
+        (active.get("width") ?? .Null).as_u64() == .Some(PREVIEW_W) &&
+        (active.get("height") ?? .Null).as_u64() == .Some(PREVIEW_H) &&
+        text_at(active, "rgba_digest").len() == 64
+}
+
+fn preview_pixels(active: std.json.Value) -> Option<Vec<u8>> {
+    let encoded = text_at(active, "rgba_base64")
+    if encoded.len() != PREVIEW_W * PREVIEW_H * 4 / 3 * 4 { return .None }
+    let pixels = std.enc.base64_decode_vec(encoded, .Standard) ?? return .None
+    if pixels.len() != PREVIEW_W * PREVIEW_H * 4 ||
+        std.enc.hex_32(std.hash.blake3(pixels)) != text_at(active, "rgba_digest") { return .None }
+    .Some(move pixels)
+}
+
+fn synchronize_preview(mut e: Editor, mut runner: ui.app.Runner<u64, Action>, source: Option<Picture>)
+    needs { ui.WindowHost } {
+    if e.picture is .Some(previous) {
+        if source is .Some(next) {
+            if next.surface == previous.surface && next.window == previous.window &&
+                next.panel == previous.panel && next.digest == previous.digest { return }
+        }
+        release(mut runner, previous.window, previous.surface, previous.image)
+        e.picture = .None
+    }
+    let .Some(next) = source.clone() else { return }
+    let .Some(result) = e.client.results.get_view(next.panel) else { return }
+    let .Some(active) = result.get_view("active") else { return }
+    let .Some(pixels) = preview_pixels(active) else {
+        e.client.status = "presentation.invalid_frame • Check the preview again"
+        return
+    }
+    let window = next.window
+    let _ = runner.with_window(window) { mut host =>
+        next.image = host.upload_image(pixels, PREVIEW_W, PREVIEW_H)
+    }
+    if !next.image.is_none() {
+        e.picture = .Some(move next)
+        runner.invalidate(window)
+        runner.wake_now()
+    }
+}
+
+@derive(Copy, std.Json, Eq)
+struct Lens {
+    x: f64 = 0.0, y: f64 = 0.0, z: f64 = -5.0,
+    zoom: f64 = 16.0, yaw: f64 = 0.0, pitch: f64 = 0.0,
+}
+
+// Only the local, disposable camera preview accepts latest-value delivery.
+// Captured edits, safe points and job facts never pass through this queue.
+@derive(Eq)
+struct PreviewScope {
+    panel: u64, writer: str, session: str, catalog: str, epoch: u64,
+    project: str, scene: str, generation: str, content: str, revision: u64,
+}
+
+@derive(Eq)
+struct PreviewSpan {
+    scope: PreviewScope, first: u64, last: u64, count: u64, latest: Lens, tick: u64,
+}
+
+struct Camera {
+    view: Lens = Lens {},
+    tick: u64 = 0,
+    pending: bool = false,
+    preset: str = "balanced",
+    queued: Option<PreviewSpan> = .None,
+    applied: Option<PreviewSpan> = .None,
+}
+
+fn Editor.preview_scope(e: Editor, panel: u64) -> Option<PreviewScope> {
+    let cat = e.client.catalog?
+    let snap = e.client.projection?.snapshot
+    .Some(PreviewScope {
+        panel, writer: cat.writer.clone(), session: cat.session.clone(), catalog: cat.version.clone(),
+        epoch: e.client.preview_epoch, project: snap.project_id.clone(), scene: snap.scene_id.clone(),
+        generation: snap.cursor.generation.clone(), content: snap.content_generation.clone(), revision: snap.revision,
+    })
+}
+
+fn Camera.offer(mut camera: Camera, scope: PreviewScope, view: Lens, tick: u64) {
+    let next = if camera.applied is .Some(last) && last.scope == scope { last.last + 1 } else { 1 }
+    let span = PreviewSpan { scope: scope.clone(), first: next, last: next, count: 1, latest: view, tick }
+    if camera.pending && camera.queued is .Some(older) && older.scope == scope {
+        span.last = older.last + 1
+        span.count = older.count + 1
+    }
+    camera.view = view
+    camera.tick = tick
+    camera.queued = .Some(move span)
+    camera.pending = true
+}
+
+fn Camera.apply(mut camera: Camera, scope: PreviewScope, move span: PreviewSpan) -> str {
+    if span.scope != scope { return "preview.stale" }
+    if camera.applied is .Some(previous) && previous == span { return "preview.duplicate" }
+    let next = if camera.applied is .Some(last) && last.scope == scope { last.last + 1 } else { 1 }
+    if span.first != next || span.last < span.first || span.count != span.last - span.first + 1 {
+        return "preview.gap"
+    }
+    camera.view = span.latest
+    camera.tick = span.tick
+    camera.applied = .Some(move span)
+    ""
+}
+
+fn Editor.publish_preview(mut e: Editor, panel: u64) -> bool {
+    if !e.camera.pending { return true }
+    e.camera.pending = false
+    let .Some(scope) = e.preview_scope(panel) else { return false }
+    let .Some(span) = std.mem.replace(mut e.camera.queued, .None) else { return false }
+    let issue = e.camera.apply(scope, move span)
+    if issue.is_empty() { return true }
+    if issue != "preview.duplicate" { e.client.status = "$issue • Refresh the preview" }
+    false
+}
+
+fn Editor.preview_scene(mut e: Editor, window: u64, panel: u64) {
+    if !e.client.allowed("presentation.preview") { return }
+    let .Some(pos) = e.layout.locate(panel) else { return }
+    let source = e.layout.roots[pos.root].groups[pos.group].panels[pos.tab].clone()
+    e.change(.Open { window, kind: "Workspace graphics" })
+    let .Some(id) = e.layout.canonical("Workspace graphics") else { return }
+    let .Some(scope) = e.preview_scope(id) else { return }
+    e.camera.offer(scope, Lens { x: source.x.to_f64(), y: source.y.to_f64() }, 0)
+}
+
+fn Editor.turn(mut e: Editor, panel: u64, action: str) {
+    if !e.client.allowed("presentation.preview") || e.layout.canonical("Workspace graphics") != .Some(panel) { return }
+    let view = e.camera.view
+    let tick = e.camera.tick
+    let angle = 0.08726646259971647
+    match action {
+        "Left" => view.x -= 1.0,
+        "Right" => view.x += 1.0,
+        "Up" => view.y -= 1.0,
+        "Down" => view.y += 1.0,
+        "Forward" => view.z += 1.0,
+        "Back" => view.z -= 1.0,
+        "Zoom in" => view.zoom = std.num.min<f64>(65536.0, view.zoom * 2.0),
+        "Zoom out" => view.zoom = std.num.max<f64>(0.0625, view.zoom / 2.0),
+        "Yaw −" => view.yaw -= angle,
+        "Yaw +" => view.yaw += angle,
+        "Pitch −" => view.pitch -= angle,
+        "Pitch +" => view.pitch += angle,
+        "First frame" => tick = 0,
+        "−12" => tick = tick.saturating_sub(12),
+        "−1" => tick = tick.saturating_sub(1),
+        "+1" => tick = std.num.min<u64>(1000000000, tick + 1),
+        "+12" => tick = std.num.min<u64>(1000000000, tick + 12),
+        "Reset camera" => view = Lens {},
+        _ => return,
+    }
+    if view.yaw.abs() > 6.283185307179586 || view.pitch.abs() > 6.283185307179586 { return }
+    let .Some(scope) = e.preview_scope(panel) else { return }
+    e.camera.offer(scope, view, tick)
+}
+
+fn Editor.preview_tick(mut e: Editor) {
+    if !e.camera.pending || !e.showing("Workspace graphics") || e.client.pending.is_some() ||
+        !e.client.allowed("presentation.preview") || e.client.review.is_some() { return }
+    let .Some(id) = e.layout.canonical("Workspace graphics") else { return }
+    let preset = e.camera.preset.clone()
+    e.graphics(id, preset, false)
+}
+
+fn camera_controls(mut v: ui.View<Action>, panel: u64, lens: Lens) {
+    v.row("timeline", ui.Box { gap: 6.0 }) { mut v =>
+        for label in ["First frame", "−12", "−1", "+1", "+12"] {
+            v.button(label, label, .Camera { panel, action: label.clone() })
+        }
+    }
+    v.label("Camera · ${lens.x}, ${lens.y}, ${lens.z} · ${lens.zoom} px/unit")
+    v.label("Yaw ${(lens.yaw * 57.295779513).round()}° · Pitch ${(lens.pitch * 57.295779513).round()}°")
+    for controls in [["Left", "Right", "Up", "Down"], ["Forward", "Back", "Zoom in", "Zoom out"], ["Yaw −", "Yaw +", "Pitch −", "Pitch +"]] {
+        v.row(controls[0], ui.Box { gap: 6.0 }) { mut v =>
+            for label in controls { v.button(label, label, .Camera { panel, action: label.clone() }) }
+        }
+    }
+    v.button("reset", "Reset camera", .Camera { panel, action: "Reset camera" })
+}

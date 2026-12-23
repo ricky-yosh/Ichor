@@ -1,0 +1,76 @@
+namespace ichor.point
+
+// The model tracks only which surface is selected, what version the agent
+// last saw, and whether authority remains open. It never reads the backend
+// to choose the expected target or version.
+priv fn history(start: State, scene: ichor.scene.State, id: str, mut tape: std.Tape) -> bool {
+    let points = start.clone()
+    let version: u64 = 1
+    let floor = true
+    let seen: u64 = 1
+    let seen_floor = true
+    let revoked = false
+    for n in 0..24 {
+        let op = tape.uint_span(0, 6)
+        if op == 0 {
+            let query = Inspect { task_id: id.clone() }
+            let reply = inspect(points, scene, delegate(), query, 0, .None)
+            if revoked {
+                if reply != ichor.rpc.reject("task.revoked") { return false }
+            } else {
+                let reference = reply.data.get("reference") ?? .Null
+                let expected = if floor { "floor-a" } else { "rail-a" }
+                if !reply.code.is_empty() || number(reply.data, "binding_version") != .Some(version) ||
+                    field(reference, "object_id") != expected || field(reply.data, "instruction") != "Place lamp here" {
+                    return false
+                }
+                seen = version
+                seen_floor = floor
+            }
+            continue
+        }
+        if op <= 3 {
+            let key = "step-${n}"
+            let revoking = op == 3
+            let update: Option<Correction> = .None
+            if !revoking {
+                let r = if op == 1 { FLOOR } else { RAIL }
+                let q = correction(id, version, 0, key, r)
+                let .Ok(parsed) = try std.json.decode<Correction>(q.encode()) else { return false }
+                update = .Some(parsed)
+            }
+            let command = Revoke { task_id: id.clone(), binding_version: version, idempotency_key: key.clone() }
+            let reply = change(mut points, scene, Reader { owner: principal(owner()) }, command, update, key, 0)
+            if revoked {
+                if reply.code != "task.revoked" { return false }
+            } else {
+                version += 1
+                revoked = revoking
+                floor = op == 1
+                if !reply.code.is_empty() || number(reply.data, "binding_version") != .Some(version) { return false }
+            }
+        } else {
+            let destination = if op == 6 { "floor-b" } else if seen_floor { "floor-a" } else { "rail-a" }
+            let request = place(id, seen, destination, "check", "")
+            let method = if op == 4 { "author.batch.plan" } else { "edit.apply" }
+            let code = authorize_at(points, delegate(), method, request, 0)
+            let expected = if revoked { "task.revoked" } else if version != seen { "conflict.stale_binding" }
+                else if op == 6 { "capability.denied" } else { "" }
+            if code != expected { return false }
+        }
+        if points.receipts.len() != version { return false }
+    }
+    true
+}
+
+test "AG-EDIT-006 generated correction, disconnect, resubmission and revocation histories" {
+    let scene = balcony()
+    let state = point_state()
+    let id = provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+        bind(mut state, scene, ",\"commit\":true")
+    }
+    assert !id.is_empty()
+    verify.property(name: "point-grant", seed: 6006, trials: 128, shrink_replays: 512) { mut tape =>
+        history(state, scene, id, mut tape)
+    }
+}

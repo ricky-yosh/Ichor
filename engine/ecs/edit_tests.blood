@@ -1,0 +1,117 @@
+namespace ichor.ecs
+
+priv fn buffered(w: World, move commands: Vec<Command>) -> Edit {
+    Edit { target: w.target(), revision: w.revision(), observation: w.observe(), commands }
+}
+
+priv fn commit(mut w: World, move commands: Vec<Command>) -> Vec<Event> fails { Error } {
+    let edit = buffered(w, move commands)
+    w.apply("maintenance", edit)?
+}
+
+test "ECS-WORLD-001 foreign, retired, reused and rebased handles never resolve" {
+    let w = seeded()?
+    let h = w.handle("door")?
+    let foreign = World.restore(w.snapshot(), "preview", 4, "maintenance")?
+    let rejected = try foreign.position(h)
+    assert rejected is .Err(Error { code: "identity.foreign_world", .. })
+    let _ = commit(mut w, [.Despawn(h.clone())])?
+    assert (try w.position(h)).is_err()
+    let _ = commit(mut w, [.Spawn { key: Key { source: "new" }, name: "New" }])?
+    let next = w.handle("new")?
+    assert next.slot == h.slot && next.generation > h.generation
+    let stale = try commit(mut w, [.Rename { handle: h.clone(), name: "Wrong" }])
+    assert stale is .Err(Error { code: "identity.stale_handle", .. })
+    assert w.query(Query {})?.entities[0].object.name == "New"
+    assert (try w.rebase(4, 3)).is_err()
+    assert (try w.rebase(5, 1)).is_err()
+    w.rebase(5, 3)?
+    assert w.observe().sequence == 0 && w.revision() == 3
+    assert (try commit(mut w, [.Despawn(next.clone())])).is_err()
+    assert w.handle("new")?.epoch == 5
+}
+
+test "ECS-MUT-001 late invalid values and foreign links roll back all effects including event allocation" {
+    let w = seeded()?
+    let h = w.handle("door")?
+    let foreign = World.restore(w.snapshot(), "foreign", 4, "maintenance")?
+    let before = w.query(Query {})?
+    let rename = Command.Rename { handle: h.clone(), name: "Never" }
+    let invalid: Vec<Value> = [.Integer(3), .Vector([1.0]), .Vector([1.0, std.f64.NAN, 0.0])]
+    for value in invalid {
+        let result = try commit(mut w, [
+            rename.clone()
+            .Set { handle: h.clone(), kind: "Transform", field: "position", value: value.clone() }
+        ])
+        assert result is .Err(Error { code: "component.invalid_value", path: "Transform.position" })
+        assert w.query(Query {})? == before
+    }
+    let other = foreign.handle("door")?
+    let link_result = try commit(mut w, [rename.clone(), .Link { handle: h.clone(), kind: "parent", target: other }])
+    assert link_result is .Err(Error { code: "identity.foreign_world", .. })
+    assert w.query(Query {})? == before
+    let removed = try commit(mut w, [.Despawn(h.clone()), rename.clone()])
+    assert removed is .Err(Error { code: "identity.stale_handle", .. })
+    assert w.query(Query {})? == before
+    let events = commit(mut w, [move rename])?
+    assert events[0].sequence == 1 && events[0].revision == 1
+}
+
+test "ECS-OBS-001 every safe-point field is checked after simulation advances without a revision" {
+    let w = seeded()?
+    let h = w.handle("door")?
+    let old = w.observe()
+    w.advance(91, "sp-8", "maintenance")?
+    let current = w.observe()
+    let observations: Vec<Observation> = [
+        old.clone()
+        Observation { epoch: 3, ..current.clone() }
+        Observation { sequence: 0, ..current.clone() }
+        Observation { tick: 90, ..current.clone() }
+        Observation { safe_point: "sp-7", ..current.clone() }
+        Observation { phase: "physics", ..current.clone() }
+    ]
+    for observation in observations {
+        let rejected = try w.set_position(h, [10.0, 0.0, 0.0], 0, observation)
+        assert rejected is .Err(Error { code: "conflict.stale_observation", .. })
+        assert w.observe() == current && w.revision() == 0
+        assert w.position(h)? == [2.0, 0.0, 0.0]
+    }
+    let _ = w.set_position(h, [10.0, 0.0, 0.0], 0, current)?
+    assert w.revision() == 1 && w.observe().sequence == 2
+    assert (try w.advance(89, "sp-6", "maintenance")).is_err()
+    w.advance(92, "sp-9", "physics")?
+    let during_tick = w.observe()
+    let refused = try w.set_position(h, [12.0, 0.0, 0.0], 1, during_tick)
+    assert refused is .Err(Error { code: "world.wrong_barrier", .. })
+    assert w.observe() == during_tick && w.position(h)? == [10.0, 0.0, 0.0]
+}
+
+test "ECS-COMP-002 ECS-EVENT-001 one structural barrier publishes stable command order and immutable reads" {
+    let w = seeded()?
+    let h = w.handle("door")?
+    let before = w.query(Query { required: ["Transform"] })?
+    let edit = buffered(w, [
+        .Remove { handle: h.clone(), kind: "Transform" }
+        .Spawn { key: Key { source: "crate" }, name: "Crate" }
+        .Despawn(w.handle("player")?)
+    ])
+    let refused = try w.apply("physics", edit)
+    assert refused is .Err(Error { code: "world.wrong_barrier", .. })
+    assert w.query(Query { required: ["Transform"] })? == before
+    let replay = w.clone()
+    let events = w.apply("maintenance", edit)?
+    assert events == replay.apply("maintenance", edit)?
+    assert before.entities.len() == 2
+    assert w.query(Query { required: ["Transform"] })?.entities.is_empty()
+    assert events.len() == 3
+    assert events[0].operation == "remove" && events[1].operation == "spawn" && events[2].operation == "despawn"
+    for i in 0..events.len() {
+        assert events[i].sequence == i + 1 && events[i].barrier == "maintenance"
+        assert events[i].target == "w4" && events[i].revision == 1
+        assert events[i].observation == w.observe()
+    }
+    let result = commit(mut w, [.Add { handle: h.clone(), component: before.entities[0].object.components[0].clone() }])?
+    assert result[0].sequence == 4
+    assert w.position(h)? == [2.0, 0.0, 0.0]
+}

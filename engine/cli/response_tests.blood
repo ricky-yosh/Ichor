@@ -1,0 +1,108 @@
+namespace ichor.cli
+
+test "AG-DISC-004 keeps catalog identity, cursor and explicit nulls intact" {
+    let line = r#"{"jsonrpc":"2.0","id":1,"result":{"digest":"abc","entries":[{"id":"state.get"}],"next":"c1","optional":null}}"#
+    let response = present("control.discover", line)
+    let doc = std.json.Value.parse(std.json.encode(response))?
+    assert exit_code(response) == 0
+    assert doc.get("cli_version")?.as_u64() == .Some(1)
+    assert doc.get("id")?.as_u64() == .Some(1)
+    assert doc.get("operation")?.as_str() == .Some("control.discover")
+    assert doc.get("status")?.as_str() == .Some("succeeded")
+    assert doc.get("result")? == std.json.Value.parse(line)?.get("result")?
+    assert doc.get_view("error").is_none()
+    assert doc.get_view("next_action").is_none()
+}
+
+test "AG-EDIT-005 stale errors retain backend diagnostics and changed paths" {
+    let line = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32009,"message":"stale","data":{"code":"conflict.stale_revision","current":8,"changed_paths":["root/name"]}}}"#
+    let response = present("edit.apply", line)
+    let doc = std.json.Value.parse(std.json.encode(response))?
+    assert exit_code(response) == 3
+    assert doc.get("status")?.as_str() == .Some("conflict")
+    assert response.next_action.contains("session.snapshot")
+    assert doc.get("error")? == std.json.Value.parse(line)?.get("error")?
+    assert doc.get_view("result").is_none()
+}
+
+test "AG-JOB-001 process status distinguishes queued work from terminal failure" {
+    let queued = present("job.get", r#"{"jsonrpc":"2.0","id":1,"result":{"job_id":"j1","status":"queued"}}"#)
+    assert exit_code(queued) == 0
+    assert std.json.Value.parse(std.json.encode(queued))?.get("status")?.as_str() == .Some("queued")
+    assert exit_code(present("job.get", r#"{"jsonrpc":"2.0","id":1,"result":{"status":"failed"}}"#)) == 1
+    assert exit_code(present("job.get", r#"{"jsonrpc":"2.0","id":1,"result":{"status":"incomplete"}}"#)) == 5
+    assert exit_code(present("job.get", r#"{"jsonrpc":"2.0","id":1,"result":{"status":"cancelled"}}"#)) == 6
+}
+
+test "missing, malformed, mismatched and ambiguous replies cannot pass" {
+    for line in [
+        "",
+        r#"{"jsonrpc":"2.0","id":2,"result":{}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"result":{"x":0,"x":1}}"#,
+        r#"{"jsonrpc":"1.0","id":1,"result":{}}"#,
+        r#"{"jsonrpc":"2.0","id":1}"#,
+        r#"{"jsonrpc":"2.0","id":1,"error":{},"result":{}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"error":{"code":"bad","message":"private","data":{"code":"validation.failed"}}}"#,
+    ] {
+        let response = present("state.get", line)
+        assert exit_code(response) == 5
+        assert std.json.encode(response).contains("cli.bad_response")
+        assert !std.json.encode(response).contains("private")
+    }
+}
+
+test "method guide describes target alternatives and hides privileged commands in ordinary mode" {
+    let line = r#"{"jsonrpc":"2.0","id":1,"result":{"entries":[{"id":"debug.pause","summary":"Pause","effects":"mutate"},{"id":"session.snapshot","summary":"Read\u001b a snapshot","effects":"read","params":{"anyOf":[{"properties":{"project_id":{"type":"string"},"target":{"enum":["project"]}},"required":["project_id"]},{"properties":{"world_id":{"type":"string"}},"required":["world_id"]}]}}]}}"#
+    let doc = present("control.discover", line)
+    let guide = guide_text(doc, false) ?? ""
+    assert !guide.contains("debug.pause")
+    assert guide.contains("Read a snapshot")
+    assert guide.contains("project_id  string\n")
+    assert guide.contains("target  [\"project\"] (optional)")
+    assert guide.contains("world_id  string")
+    assert (guide_text(doc, true) ?? "").contains("debug.pause")
+}
+
+test "AG-UX-003 catalog, license and content recovery keeps the server error and exit class" {
+    let id = std.json.Value.from_u64(1)
+    let stale = present("control.discover", ichor.rpc.respond(id, ichor.rpc.reject("catalog.revision_unavailable")))
+    assert stale.status == "unavailable" && exit_code(stale) == 5
+    assert stale.next_action.contains("control.discover") && stale.next_action.contains("without since")
+    let line = ichor.rpc.respond(id, ichor.rpc.problem("asset.rights", "private-marker"))
+    let rights = present("artifact.get", line)
+    assert rights.status == "failed" && exit_code(rights) == 1
+    let doc = std.json.Value.parse(std.json.encode(rights))?
+    assert doc.get("error")? == std.json.Value.parse(line)?.get("error")?
+    let advice = doc.get("next_action")?.as_str() ?? ""
+    assert advice.contains("distribution rights") && !advice.contains("private-marker")
+    let denied = present("artifact.get", ichor.rpc.respond(id, ichor.rpc.reject("capability.denied")))
+    assert denied.status == "denied" && exit_code(denied) == 4 && denied.next_action.contains("grant")
+    let generation = present("content.resolve", ichor.rpc.respond(id, ichor.rpc.reject("content.generation")))
+    assert generation.status == "unavailable" && exit_code(generation) == 5
+    assert generation.next_action.contains("content.pin") && generation.next_action.contains("original generation")
+}
+
+test "AG-UX-003 terminal job advice preserves the result and never overrides the job status" {
+    let line = r#"{"jsonrpc":"2.0","id":1,"result":{"status":"failed","job_id":"private-marker","code":"content.generation"}}"#
+    let job = present("job.get", line)
+    assert job.status == "failed" && exit_code(job) == 1
+    assert job.next_action.contains("content.pin") && !job.next_action.contains("private-marker")
+    let doc = std.json.Value.parse(std.json.encode(job))?
+    assert doc.get("result")? == std.json.Value.parse(line)?.get("result")?
+    assert doc.get_view("error").is_none()
+}
+
+test "AG-UX-003 recovery follows the operation and avoids guessing for unknown codes" {
+    assert recovery("run.play", "conflict.stale_revision").contains("run.snapshot")
+    assert recovery("preview.accept", "conflict.stale_revision").contains("preview.get")
+    assert recovery("content.publish", "outcome.unknown").contains("content.receipt")
+    assert recovery("run.replay_recording", "replay.diverged").contains("first differing tick")
+    assert recovery("ichor-install", "install.stale").contains("ichor-install status")
+    assert recovery("ichor-install", "export.build").contains("trusted hash")
+    assert recovery("physics.benchmark", "quality.failed").contains("physics.observe")
+    assert recovery("private-marker", "unknown.code").is_empty()
+    let untrusted = local_error("code.build", "source.untrusted", "private-marker")
+    assert exit_code(untrusted) == 4 && untrusted.next_action.contains("reviewed")
+    let build = local_error("code.restart", "build.stale", "stale")
+    assert exit_code(build) == 3 && build.next_action.contains("code.status")
+}

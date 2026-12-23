@@ -1,0 +1,159 @@
+namespace ichoreditor
+
+// Point at an event returned by the service. A tick alone cannot identify
+// the emitter or distinguish two occurrences at a shared safe point.
+@derive(std.Json, Eq)
+struct Moment {
+    name: str,
+    emitter: str,
+    phase: str,
+    tick: u64,
+    sequence: u64,
+}
+
+@derive(std.Json)
+priv struct RecordedTick { tick: u64, events: Vec<Moment> }
+
+@derive(std.Json)
+priv struct RecordingPins {
+    project_id: str, revision: u64, content_generation: str, scene_id: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct Recorded { manifest: RecordingPins, ticks: Vec<RecordedTick> }
+
+struct Tape {
+    run_id: str,
+    project: str,
+    revision: u64,
+    generation: str,
+    domain: str = "gameplay",
+    observed: Option<SafePoint> = .None,
+    recording_id: str = "",
+    scene: str = "scene-main",
+    events: Vec<Moment> = [],
+    selected: Option<u64> = .None,
+    page: u64 = 0,
+}
+
+fn read_tape(result: std.json.Value, scene: str) -> Option<Tape> {
+    let id = text_at(result, "run_id")
+    if id.is_empty() || text_at(result, "status") != "succeeded" { return .None }
+    let recording = result.get_view("recording")?
+    let .Ok(data) = try std.json.decode<Recorded>(recording.encode()) else { return .None }
+    // Project-wide game.run has no scene pin. Bind those results to the
+    // scene owning the result panel, which is cleared on scene switches.
+    if scene.is_empty() || (data.manifest.scene_id is .Some(pin) && pin != scene) { return .None }
+    let tape = Tape {
+        scene: scene.clone(), run_id: id, project: data.manifest.project_id.clone(), revision: data.manifest.revision,
+        generation: data.manifest.content_generation.clone(),
+    }
+    let last: Option<u64> = .None
+    for tick in data.ticks {
+        if last is .Some(prior) {
+            if tick.tick <= prior { return .None }
+        }
+        last = .Some(tick.tick)
+        let seen = Set.new<u64>()
+        for event in tick.events {
+            if event.tick != tick.tick || event.name.is_empty() || event.phase.is_empty() || event.emitter.is_empty() ||
+                !seen.insert(event.sequence) { return .None }
+            tape.events.push(event.clone())
+        }
+    }
+    .Some(tape)
+}
+
+fn Tape.current(t: Tape, s: Snapshot) -> bool {
+    t.project == s.project_id && t.revision == s.revision && t.generation == s.content_generation &&
+        t.scene == s.scene_id
+}
+
+fn Tape.reference(t: Tape) -> Option<std.json.Value> {
+    let index = t.selected?
+    if index >= t.events.len() { return .None }
+    let event = t.events[index]
+    let occurrence = std.json.object()
+    occurrence.push("run_id", string(t.run_id))
+    occurrence.push("tick", std.json.Value.from_u64(event.tick))
+    occurrence.push("phase", string(event.phase))
+    occurrence.push("domain", string(t.domain))
+    occurrence.push("emitter", string(event.emitter))
+    occurrence.push("ordinal", std.json.Value.from_u64(event.sequence))
+    let reference = std.json.object()
+    reference.push("object_id", string(event.emitter))
+    reference.push("placement_id", string(t.run_id))
+    reference.push("attachment", string("event"))
+    reference.push("reach", string("take"))
+    reference.push("occurrence", occurrence.finish())
+    .Some(reference.finish())
+}
+
+fn Editor.recording(mut e: Editor, window: u64, panel: u64, run_id: str, replay: bool) {
+    let .Some(p) = e.client.projection else { return }
+    let .Some(data) = e.client.results.get_view(panel) else { return }
+    let .Some(tape) = read_tape(data, p.snapshot.scene_id) else { e.client.status = "recording.invalid"; return }
+    if tape.run_id != run_id || !tape.current(p.snapshot) {
+        e.client.status = "reference.stale • Choose a recording for this revision"
+        return
+    }
+    if replay {
+        let params = std.json.object()
+        params.push("project_id", string(tape.project))
+        params.push("expected_revision", std.json.Value.from_u64(tape.revision))
+        params.push("content_generation", string(tape.generation))
+        params.push("recording", data.get("recording") ?? .Null)
+        e.client.prepare(panel, "game.replay", params.finish(), "Verify the recorded ticks of $run_id")
+    } else if e.client.allowed("point.resolve") {
+        e.change(.Open { window, kind: "Recorded events" })
+        if e.layout.canonical("Recorded events").is_some() {
+            e.client.tape = .Some(tape)
+            e.client.review = .None
+        }
+    }
+}
+
+const EVENT_PAGE: u64 = 8
+
+fn Session.choose_moment(mut c: Session, id: str, index: u64, page: bool) {
+    let .Some(tape) = std.mem.replace(mut c.tape, .None) else { return }
+    if tape.run_id == id && index < tape.events.len() {
+        if page { tape.page = index / EVENT_PAGE }
+        else {
+            tape.selected = .Some(index)
+            c.review = .None
+        }
+    }
+    c.tape = .Some(move tape)
+}
+
+fn recorded_events(mut v: ui.View<Action>, e: Editor, panel: u64, p: Projection) {
+    let .Some(tape) = e.client.tape else {
+        v.label("Choose a verified tick in Build and play, or open a successful game.run or game.replay result.")
+        return
+    }
+    paragraph(mut v, "Recording · r${tape.revision} · ${tape.run_id}")
+    if !tape.current(p.snapshot) { v.label("Recording stale · Run this revision before selecting."); return }
+    if tape.events.is_empty() { v.label("No gameplay events in this recording."); return }
+    let start = tape.page * EVENT_PAGE
+    let end = std.num.min<u64>(start + EVENT_PAGE, tape.events.len())
+    v.row("pages", ui.Box { gap: 8.0 }) { mut v =>
+        if start > 0 {
+            v.button("previous", "Previous", .Moment { id: tape.run_id.clone(), index: start - 1, page: true })
+        }
+        v.label("${start + 1}–$end of ${tape.events.len()}")
+        if end < tape.events.len() {
+            v.button("next", "Next", .Moment { id: tape.run_id.clone(), index: end, page: true })
+        }
+    }
+    for i in start..end {
+        let event = tape.events[i]
+        let mark = if tape.selected == .Some(i) { "Selected · " } else { "" }
+        v.button("event-$i", "${mark}Tick ${event.tick} · #${event.sequence} · ${event.emitter} · ${event.name}",
+            .Moment { id: tape.run_id.clone(), index: i, page: false })
+    }
+    if tape.selected is .Some(index) && index < tape.events.len() {
+        let chosen = tape.events[index]
+        point_fields(mut v, e, panel, "${chosen.emitter} · ${chosen.name} · tick ${chosen.tick} · #${chosen.sequence} · This take")
+    }
+}

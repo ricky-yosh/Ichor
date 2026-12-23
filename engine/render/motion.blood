@@ -1,0 +1,121 @@
+namespace ichor.render
+
+priv struct Sample {
+    graph: ichor.animation.Graph
+    pose: u64
+}
+
+priv struct MotionTarget {
+    animation: str = ""
+    pose: u64 = 0
+}
+
+priv struct Rig {
+    target: MotionTarget
+    base: Transform
+}
+
+priv struct Motion {
+    clips: Map<str, Sample> = Map.new()
+    targets: Map<str, MotionTarget> = Map.new()
+    poses: Vec<ichor.animation.Pose> = []
+}
+
+/// Retain the simulation's origin. Only pose transforms belong in the image.
+/// Root displacement and gameplay events are consumed by simulation separately.
+priv fn sample_clip(mut motion: Motion, item: ichor.content.Product, tick: u64) fails { ichor.content.Error } {
+    let graph = ichor.content.read_animation(item)?
+    let pose = ichor.animation.sample_at(graph, tick, 1.0) catch {
+        ichor.animation.Error { code } => fail ichor.content.Error { code, asset_id: item.asset_id.clone(), detail: "pose" }
+    }
+    motion.clips.insert(item.asset_id.clone(), Sample { graph, pose: motion.poses.len() })
+    motion.poses.push(move pose)
+}
+
+priv fn bind_motion(mut motion: Motion, scene: ichor.scene.Scene) fails { Error } {
+    for object in scene.objects {
+        if object.asset_kind != "animation" { continue }
+        let id = if object.reference_id.is_empty() { object.object_id.clone() } else { object.reference_id.clone() }
+        let index = scene.object_index(id) ?? fail Error { code: "missing-object", resource: id.clone() }
+        if motion.targets.contains(id) { fail Error { code: "ambiguous-binding", resource: id.clone() } }
+        let .Some(clip) = motion.clips.get_view(object.asset_id) else { fail missing(object.asset_id) }
+        let kind = scene.objects[index].asset_kind
+        check_pose_dimension(clip, kind == "mesh", kind == "texture" || kind == "material", id)?
+        motion.targets.insert(id, MotionTarget { animation: object.asset_id.clone(), pose: clip.pose })
+    }
+}
+
+/// A spawn inherits the prototype's published binding. Always start at the
+/// shared graph pose, even if the prototype also reacts on this tick.
+priv fn game_motion(mut motion: Motion, tick: u64, actors: [ichor.gamecode.Actor], events: [ichor.gamecode.GameEvent])
+    fails { Error } {
+    if motion.targets.is_empty() { return }
+    for actor in actors {
+        let id = if actor.prototype.is_empty() { actor.id.clone() } else { actor.prototype.clone() }
+        let .Some(target) = motion.targets.get_cloned(id) else { continue }
+        let .Some(clip) = motion.clips.get_view(target.animation) else { fail missing(target.animation) }
+        target.pose = clip.pose
+        let response = ichor.animation.game_pose(clip.graph, tick, actor.id, events) catch {
+            ichor.animation.Error { code } => fail Error { code, resource: actor.id.clone() }
+        }
+        if response is .Some(pose) {
+            target.pose = motion.poses.len()
+            motion.poses.push(move pose)
+        }
+        motion.targets.insert(actor.id.clone(), target)
+    }
+}
+
+priv fn check_pose_dimension(clip: Sample, mesh: bool, sprite: bool, id: str) fails { Error } {
+    if (mesh && !clip.graph.is_3d()) || (sprite && clip.graph.is_3d()) {
+        fail Error { code: "animation.dimension", resource: id.clone() }
+    }
+}
+
+priv fn point(v: ichor.animation.Vec3) -> Point { Point { x: v.x, y: v.y, z: v.z } }
+
+priv fn pose_transform(t: ichor.animation.Transform) -> Transform {
+    Transform {
+        x: point(t.apply_vector(ichor.animation.Vec3 { x: 1.0 })),
+        y: point(t.apply_vector(ichor.animation.Vec3 { y: 1.0 })),
+        z: point(t.apply_vector(ichor.animation.Vec3 { z: 1.0 })),
+        origin: point(t.translation),
+    }
+}
+
+/// A clip drives its target and descendants. A named attachment starts at
+/// model-space joint coordinates; inherited root motion must enter only once.
+priv fn apply_pose(mut world: WorldTransform, object: ichor.scene.Object, motion: Motion, source: MotionTarget)
+    fails { Error } {
+    if !source.animation.is_empty() {
+        let .Some(sample) = motion.clips.get_view(source.animation) else { fail missing(source.animation) }
+        let spatial = sample.graph.is_3d()
+        let base = if spatial { world.spatial.clone() } else { world.flat.clone() }
+        let current = compose(base, pose_transform(motion.poses[source.pose].world[0]))
+        if spatial { world.spatial = current } else { world.flat = current }
+        world.rig = .Some(Rig { target: source.clone(), base })
+    } else if world.rig is .Some(rig) {
+        let .Some(sample) = motion.clips.get_view(rig.target.animation) else { fail missing(rig.target.animation) }
+        let joint = sample.graph.joint_index(object.object_id) ?? return
+        if joint == 0 { return }
+        let spatial = sample.graph.is_3d()
+        let anchor = compose(rig.base, pose_transform(motion.poses[rig.target.pose].world[joint]))
+        let current = compose(anchor, local_transform(object, !spatial)?)
+        if spatial { world.spatial = current } else { world.flat = current }
+    }
+}
+
+priv fn sprite_cell(world: WorldTransform, motion: Motion, texture: Texture) -> Bounds fails { Error } {
+    let all = Bounds { x: 0, y: 0, width: texture.width, height: texture.height }
+    let .Some(rig) = world.rig else { return all }
+    let .Some(sample) = motion.clips.get_view(rig.target.animation) else { fail missing(rig.target.animation) }
+    if sample.graph.is_3d() { return all }
+    let grid = sample.graph.atlas()
+    if texture.width % grid.columns != 0 || texture.height % grid.rows != 0 {
+        fail Error { code: "animation.invalid_atlas", resource: rig.target.animation.clone() }
+    }
+    let width = texture.width / grid.columns
+    let height = texture.height / grid.rows
+    let sprite = motion.poses[rig.target.pose].sprite
+    Bounds { x: sprite % grid.columns * width, y: sprite / grid.columns * height, width, height }
+}

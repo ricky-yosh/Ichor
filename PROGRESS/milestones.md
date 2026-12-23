@@ -5,6 +5,12 @@ define the direction. [Architecture owners](../docs/architecture/README.md)
 define proposed checks, mapped by the [registry](capabilities.json).
 Milestones stage evidence without cutting scope. None has passed.
 
+For the beta, use the [implementation ledger](implementation.md) to
+select unfinished features across stages. Keep qualification results
+separate. Run [focused regressions](../AGENTS.md#model-based-testing)
+and periodic end-to-end checks. Track device QA and performance qualification
+without delaying development on other paths.
+
 ## Dependency DAG
 
 The [gate registry](gates.json) is the authored graph; the table summarizes the profile-dependent sequence. Entry means preparation/implementation work may proceed subject to relevant decisions and available mechanisms. For M0, exit means approval of the first design manifest. For execution gates, require current passing evidence for the named, preregistered fixtures. Unregistered required fixtures are incomplete. A primary milestone in the registry identifies where a capability is integrated/assessed, **not** a requirement to finish every family member before later stages can start. Work and independent probes can overlap; do not make an implementation feature depend on later evidence of that same feature.

@@ -1,0 +1,66 @@
+namespace ichoreditor
+
+fn initial(mut state: ichor.scene.State) -> Projection fails { std.json.Bad } {
+    let params = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main"}"#)?
+    let reply = ichor.scene.handle(mut state, ichor.rpc.Access { writer: "human" }, "session.snapshot", params)
+    Projection { snapshot: std.json.decode<Snapshot>(reply.data.encode())? }
+}
+
+fn move_x(mut state: ichor.scene.State, writer: str, x: u64) -> ichor.rpc.Reply fails { std.json.Bad } {
+    let command = r#"{"target":"project","project_id":"p-demo","scene_id":"scene-main","content_generation":"cg-1","expected_revision":REV,"idempotency_key":"test-REV","commands":[{"op":"component.set","object":{"object_id":"root"},"type":"Transform","field":"position","value":[VALUE,0,0]}]}"#
+    let params = std.json.Value.parse(command.replace("REV", "${state.revision}").replace("VALUE", "$x"))?
+    ichor.scene.handle(mut state, ichor.rpc.Access { writer: writer.clone(), edit: true }, "edit.apply", params)
+}
+
+fn changes(mut state: ichor.scene.State, after: u64, restricted: bool) -> Transactions fails { std.json.Bad } {
+    let scope = r#"{"project_id":"p-demo","scene_id":"scene-main","after_sequence":SEQ,"generation":"g1"}"#
+    let params = std.json.Value.parse(scope.replace("SEQ", "$after"))?
+    let reply = ichor.scene.handle(mut state, ichor.rpc.Access { writer: "human", restricted }, "session.subscribe", params)
+    std.json.decode<Transactions>(reply.data.encode())?
+}
+
+test "Project cursor delivers committed changes exactly once, no visual replays, no draft writes" {
+    let state = ichor.scene.State.new()
+    let projection = initial(mut state)?
+    assert projection.snapshot.valid("p-demo", "scene-main")
+    for i in 0..3 {
+        assert move_x(mut state, "agent", i * 2 + 4)?.code.is_empty()
+        let batch = changes(mut state, i, false)?
+        assert projection.receive(batch, i * 100, "human", true)
+        assert projection.receive(batch, i * 100 + 90, "human", true)
+        assert projection.history.len() == i + 1
+    }
+    let .Some(delta) = projection.cue else { assert false; return }
+    assert delta.before.position[0] == 0.0 && delta.after.position[0] == 8.0 && delta.expires == 2200
+    assert projection.snapshot == initial(mut state)?.snapshot
+    assert move_x(mut state, "human", 9)?.code.is_empty()
+    assert projection.receive(changes(mut state, 3, false)?, 300, "human", true)
+    assert projection.cue.is_none()
+    assert move_x(mut state, "agent", 12)?.code.is_empty()
+    assert projection.receive(changes(mut state, 4, false)?, 400, "human", false)
+    assert projection.cue.is_none() && projection.history.len() == 5
+}
+
+test "Gaps, altered duplicates, wrong scope, redactions and malformed tails block delivery atomically" {
+    let state = ichor.scene.State.new()
+    let empty = initial(mut state)?
+    assert move_x(mut state, "agent", 1)?.code.is_empty()
+    assert move_x(mut state, "agent", 2)?.code.is_empty()
+    let batch = changes(mut state, 0, false)?
+    let gap = empty.clone()
+    assert !gap.receive(changes(mut state, 1, false)?, 0, "human", true)
+    assert gap.stale == "event.gap" && gap.snapshot == empty.snapshot
+    let altered = batch.clone()
+    altered.events[1].project_id = "another"
+    let bad = empty.clone()
+    assert !bad.receive(altered, 0, "human", true)
+    assert bad.stale == "event.identity" && bad.snapshot == empty.snapshot && bad.history.is_empty()
+    let good = empty.clone()
+    assert good.receive(batch, 0, "human", true)
+    assert !good.receive(altered, 0, "human", true)
+    assert good.stale == "event.duplicate_mismatch" && good.snapshot == initial(mut state)?.snapshot
+    let revoked = empty.clone()
+    assert !revoked.receive(changes(mut state, 0, true)?, 0, "human", true)
+    assert revoked.stale == "capability.denied" && revoked.snapshot.objects.is_empty()
+    assert revoked.history.is_empty() && !revoked.receive(batch, 0, "human", true)
+}

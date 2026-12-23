@@ -1,0 +1,118 @@
+namespace ichor.jobs
+
+/// Bind a replay to the exact run, including retained attachments. Only
+/// the small reference crosses the wire, irrespective of recording size.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ReplayParams {
+    pub job_id: str,
+    pub expected_hash: str,
+    pub source_revision: str,
+    pub backend_revision: str,
+    pub build_revision: str,
+    pub idempotency_key: str,
+}
+
+priv fn retained(state: State, access: ichor.rpc.Access, p: ReplayParams) -> ichor.rpc.Reply {
+    verified_recording(state, access, p.job_id, p.expected_hash, Revisions {
+        source_revision: p.source_revision.clone(), backend_revision: p.backend_revision.clone(),
+        build_revision: p.build_revision.clone(),
+    })
+}
+
+priv fn music_rights(content: ichor.content.State, job: Job, recording: std.json.Value) -> str {
+    let .Some(manifest) = recording.get_view("manifest") else { return "input.unavailable" }
+    let .Ok(pin) = try std.json.decode<Manifest>(manifest.encode()) else { return "input.unavailable" }
+    if !matches(job.request, pin) { return "input.unavailable" }
+    let genre = manifest.get("genre") ?? .Null
+    ichor.playback.validate_music(content, pin.project_id, pin.content_generation, genre.as_str() ?? "") catch {
+        e => return e.code.clone()
+    }
+    ""
+}
+
+// Every chunk of a published game bundle or attachment uses the original
+// recording's binding selection. A revocation never rewrites the receipt.
+priv fn output_rights(content: ichor.content.State, audio: ichor.audio.State, job: Job, artifact: Artifact) -> str {
+    if digest(std.json.encode(job.request)) != job.manifest_hash { return "input.unavailable" }
+    let op = job.request.operation
+    if op == "audio.audition" || op == "audio.sequence" || op == "audio.draft.audition" {
+        if artifact.media_type != "audio/wav" || artifact.id != "art-${job.job_id}" { return "asset.rights" }
+        let .Some(pin) = job.request.input.get_view("request") else { return "asset.rights" }
+        if job.request.project_id != content.project_id ||
+            (pin.get("project_id") ?? .Null).as_str() != .Some(job.request.project_id.clone()) ||
+            (pin.get("project_revision") ?? .Null).as_u64() != .Some(job.request.revision) ||
+            (pin.get("content_generation") ?? .Null).as_str() != .Some(job.request.content_generation.clone()) {
+            return "asset.rights"
+        }
+        return ichor.audio.validate_artifact(audio, content, op, job.request.input)
+    }
+    if job.request.operation != "job.replay" && !job.request.operation.starts_with("game.") { return "" }
+    if job.request.content_generation == "cg-1" { return "" }
+    // A rejected game attempt has only a diagnostic, not playable content.
+    if job.status == "failed" && job.code != "run.failed" { return "" }
+    let .Some(bytes) = checked_bytes(job.outputs[0]) else { return "artifact.unavailable" }
+    let .Ok(bundle) = try std.json.decode_bytes<Bundle>(bytes) else { return "input.unavailable" }
+    if bundle.manifest_hash != job.manifest_hash || bundle.hashes.recording != digest(bundle.recording.encode()) {
+        return "input.unavailable"
+    }
+    music_rights(content, job, bundle.recording)
+}
+
+priv fn enqueue_replay(mut state: State, content: ichor.content.State, access: ichor.rpc.Access,
+    params: std.json.Value) -> ichor.rpc.Reply {
+    let .Ok(p) = try std.json.decode<ReplayParams>(params.encode()) else {
+        return ichor.rpc.reject("validation.failed")
+    }
+    if p.idempotency_key.len() > 128 || p.job_id.is_empty() || p.expected_hash.is_empty() ||
+        p.source_revision.trim().is_empty() || p.backend_revision.trim().is_empty() ||
+        p.build_revision.trim().is_empty() { return ichor.rpc.reject("validation.failed") }
+    let .Some(i) = index(state, access, p.job_id) else { return ichor.rpc.reject("capability.denied") }
+    let old = state.jobs[i].request
+    let request = Request {
+        operation: "job.replay", project_id: old.project_id.clone(), revision: old.revision,
+        content_generation: old.content_generation.clone(), idempotency_key: p.idempotency_key.clone(),
+        input: params.clone(),
+    }
+    // Resolve prior acknowledgements before checking today's retention.
+    let count = state.jobs.len()
+    let accepted = submit(mut state, access, request)
+    if !accepted.created { return accepted.reply }
+    let checked = retained(state, access, p)
+    if !checked.code.is_empty() {
+        state.jobs.truncate(count)
+        return checked
+    }
+    let issue = if state.jobs[i].request.content_generation == "cg-1" { "" }
+        else { music_rights(content, state.jobs[i], checked.data) }
+    if !issue.is_empty() {
+        state.jobs.truncate(count)
+        return ichor.rpc.reject(issue)
+    }
+    accepted.reply
+}
+
+priv fn run_retained(mut state: State, content: ichor.content.State, access: ichor.rpc.Access,
+    i: u64, request: Request) -> ichor.rpc.Reply {
+    // The source may have expired after admission. Never silently rerun
+    // the original game when the exact evidence has disappeared.
+    let .Ok(p) = try std.json.decode<ReplayParams>(request.input.encode()) else {
+        return failed(mut state, i, ichor.rpc.reject("input.unavailable"))
+    }
+    let checked = retained(state, access, p)
+    if !checked.code.is_empty() {
+        stop(mut state.jobs[i], "incomplete", checked.code)
+        return summary(state, state.jobs[i])
+    }
+    let .Ok(recording) = try std.json.decode<ichor.playback.Recording>(checked.data.encode()) else {
+        return failed(mut state, i, ichor.rpc.reject("input.unavailable"))
+    }
+    let replay = ichor.playback.Replay {
+        project_id: request.project_id.clone(), expected_revision: request.revision,
+        content_generation: request.content_generation.clone(), recording,
+    }
+    let outcome = ichor.playback.replay_project(content, replay) catch {
+        e => return failed(mut state, i, ichor.rpc.problem(e.code, e)),
+    }
+    record_outcome(mut state, access, i, outcome)
+}

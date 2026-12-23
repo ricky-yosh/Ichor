@@ -1,0 +1,243 @@
+namespace ichor.audio;
+
+priv fn publish_fixture(mut state: State, mut jobs: ichor.jobs.State, source: Source,
+    event: str) -> Result<Binding, Error> {
+    try {
+        let first = source.clone()
+        first.revision = 1
+        let saved = SaveParams { source: first, expected_revision: 0, expected_generation: 0,
+            idempotency_key: "save-$event" }
+        let cook_request = CookParams { id: source.id.clone(), expected_revision: 1, expected_generation: 0,
+            idempotency_key: "cook-$event" }
+        let binding = BindParams { id: source.id.clone(), event: event.clone(), expected_revision: 1,
+            expected_generation: 1, expected_binding_revision: 0, idempotency_key: "bind-$event" }
+        let save_reply = request(mut state, mut jobs, author(), "audio.save", saved)
+        if !save_reply.code.is_empty() { fail Error { code: save_reply.code } }
+        let cooked = request(mut state, mut jobs, author(), "audio.cook", cook_request)
+        if !cooked.code.is_empty() { fail Error { code: cooked.code } }
+        let result = request(mut state, mut jobs, author(), "audio.bind", binding)
+        if !result.code.is_empty() { fail Error { code: result.code } }
+        let .Some(i) = route_index(state, event) else { fail Error { code: "audio.missing" } }
+        state.routes[i].saved.clone()
+    }
+}
+
+priv fn attach_fixture(mut state: State, mut content: ichor.content.State, event: str,
+    revision: u64) -> ichor.rpc.Reply {
+    let input = LinkParams { project_id: "p-demo", event: event.clone(), expected_binding_revision: revision,
+        expected_content_revision: content.revision, idempotency_key: "link-$event-$revision" }
+    link(mut state, mut content, author(), ichor.rpc.success(input).data)
+}
+
+test "audio links honor the selected project before looking up prior receipts" {
+    let state = State.new()
+    let jobs = ichor.jobs.State.new()
+    let custom = ichor.content.State.new()
+    custom.project_id = "gallery"
+    let _ = publish_fixture(mut state, mut jobs, door()?, "gate.opened")?
+    let request = LinkParams { project_id: "p-demo", event: "gate.opened",
+        expected_binding_revision: 1, expected_content_revision: 0, idempotency_key: "link" }
+    assert link(mut state, mut custom, author(), ichor.rpc.success(request).data).code == "project.unknown"
+    assert custom.revision == 0
+    request.project_id = "gallery"
+    assert link(mut state, mut custom, author(), ichor.rpc.success(request).data).code.is_empty()
+    assert custom.revision == 2
+    let different = ichor.content.State.new()
+    assert link(mut state, mut different, author(), ichor.rpc.success(request).data).code == "project.unknown"
+    assert different.revision == 0
+}
+
+test "SOUND-006 cold published scene roots play exactly the linked cues with only reachable obligations" {
+    let state = State.new()
+    let jobs = ichor.jobs.State.new()
+    let content = ichor.content.State.new()
+    let opening = door()?
+    let unused = impulse_take("unused", 77)?
+    unused.recipe = "private-prompt"
+    opening.takes.push(move unused)
+    let gate = publish_fixture(mut state, mut jobs, opening, "gate.opened")?
+    let steps = publish_fixture(mut state, mut jobs, footsteps()?, "player.step")?
+    assert attach_fixture(mut state, mut content, "gate.opened", 1).code.is_empty()
+    assert attach_fixture(mut state, mut content, "player.step", 1).code.is_empty()
+    let revision = content.revision
+    let ticket = ichor.content.prepare(mut content, revision, "composer", false)?
+    let gen = ichor.content.publish(mut content, "composer", ticket.attempt, true)?
+    let roots: Vec<str> = ["binding.gate.opened", "binding.player.step"]
+    let package = ichor.content.bundle(content, gen, ticket.project_snapshot, roots, true)?
+    let cold = std.json.decode<ichor.content.Bundle>(std.json.encode(package))?
+    assert cold.products.len() == 4
+    assert cold.notices.contains("CC0 — recordist-latch")
+    assert cold.notices.contains("CC0 — recordist-motor")
+    assert !cold.notices.contains("CC0 — recordist-unused")
+    for product in cold.products {
+        let text = std.text.from_utf8_slice(product.data)?
+        assert !text.contains("private-prompt") && !text.contains("recordist-unused")
+        assert !text.contains("adopted_by") && !text.contains("recipe")
+    }
+    let (binding, product) = load_binding(cold, "gate.opened")?
+    assert binding == gate
+    let mixer = Mixer.new()
+    let step = Event { id: 1, name: "gate.opened" }
+    let _ = trigger(mut mixer, binding, product, step)?
+    let dry = render(mut mixer, 1924)?
+    assert dry[0] == 12345 && dry[1920] == 7079
+    let (walk, variants) = load_binding(cold, "player.step")?
+    assert walk == steps
+    let combined = decode_wav(ichor.delivery.mix_cues(cold, ["gate.opened", "player.step"])?)?
+    assert combined.len() == dry.len() && combined[0] == 12345 + 101 && combined[1920] == dry[1920]
+    let footfall = trigger(mut mixer, walk, variants, Event { id: 2, name: "player.step", tick: 3, surface: "stone" })?
+    assert footfall.product_hash == steps.product_hash
+    assert (try load_binding(cold, "absent")).is_err()
+    let without_credit = cold.clone()
+    without_credit.notices.clear()
+    assert (try load_binding(without_credit, "gate.opened")).is_err()
+    assert (try ichor.delivery.mix_cues(without_credit, ["gate.opened", "player.step"])).is_err()
+    cold.products.drop_front(1)
+    assert (try load_binding(cold, "player.step")).is_err()
+}
+
+test "SOUND-005 invalid scene after cue stage, stale handoff and duplicate edits are atomic" {
+    let state = State.new()
+    let jobs = ichor.jobs.State.new()
+    let content = ichor.content.State.new()
+    let _ = publish_fixture(mut state, mut jobs, door()?, "bad/event")?
+    let before = state.clone()
+    assert attach_fixture(mut state, mut content, "bad/event", 1).code == "asset.id"
+    assert content == ichor.content.State.new() && state == before
+    let edit = EditParams { id: "door.open", expected_revision: 1, expected_generation: 1,
+        idempotency_key: "drag", remove: ["sweep"],
+        layers: [Layer { id: "sweep", take: "motor", offset: 2880, gain_db: -5 }] }
+    assert request(mut state, mut jobs, author(), "audio.edit", edit).code == "source.id"
+    assert state == before
+    edit.remove.clear()
+    let ack = request(mut state, mut jobs, author(), "audio.edit", edit)
+    assert ack.code.is_empty() && request(mut state, mut jobs, author(), "audio.edit", edit) == ack
+    edit.idempotency_key = "stale-drag"
+    assert request(mut state, mut jobs, author(), "audio.edit", edit).code == "audio.stale"
+    assert attach_fixture(mut state, mut content, "bad/event", 1).code == "binding.stale"
+    assert state.sources.len() == 2 && state.sources[1].layers[0] == state.sources[0].layers[0]
+    assert state.sources[1].layers[1].gain_db == -5 && state.sources[1].layers[1].offset == 2880
+    assert state.products.len() == 1
+}
+
+test "SOUND-002 adoption requires the original writer, digest and source across a restart" {
+    let state = State.new()
+    let jobs = ichor.jobs.State.new()
+    let _ = publish_fixture(mut state, mut jobs, score(), "credits.ended")?
+    let preview = PrepareParams { id: "credits", expected_revision: 1, expected_generation: 1,
+        idempotency_key: "draft", take_id: "bell", rights: clearance(),
+        sweep: .Some(Sweep { wave: "sine", hz_start: 900, hz_end: 540, frames: 2048 }) }
+    let reply = request(mut state, mut jobs, author(), "audio.prepare", preview)
+    let draft = std.json.decode<CandidateReport>(reply.data.encode())?
+    let restored = std.json.decode<State>(std.json.encode(state))?
+    let adoption = AdoptParams { id: "credits", expected_revision: 1, expected_generation: 1,
+        candidate_id: draft.candidate_id.clone(), digest: draft.digest.clone(), idempotency_key: "accept" }
+    let actor = author()
+    actor.writer = "stranger"
+    assert request(mut restored, mut jobs, actor, "audio.adopt", adoption).code == "candidate.closed"
+    assert state == restored
+    let edit = EditParams { id: "credits", expected_revision: 1, expected_generation: 1,
+        idempotency_key: "tempo", tempo: .Some(110) }
+    assert request(mut state, mut jobs, author(), "audio.edit", edit).code.is_empty()
+    assert request(mut state, mut jobs, author(), "audio.adopt", adoption).code == "audio.stale"
+    assert request(mut restored, mut jobs, author(), "audio.adopt", adoption).code.is_empty()
+    assert restored.pending.is_empty()
+    let take = restored.sources[1].takes[0]
+    assert take.digest == draft.digest && take.provider == "ichor.sweep.v1" && take.adopted_by == "composer"
+    let edited = restored.sources[1].clone()
+    edited.revision += 1
+    edited.takes[0].adopted_by = "other"
+    let forged = SaveParams { source: edited, expected_revision: 2, expected_generation: 1, idempotency_key: "forge" }
+    assert request(mut restored, mut jobs, author(), "audio.save", forged).code == "candidate.review"
+}
+
+test "SOUND-004 misordered, duplicate and overlong sequences never allocate a job" {
+    let state = State.new()
+    let jobs = ichor.jobs.State.new()
+    let _ = publish_fixture(mut state, mut jobs, footsteps()?, "player.step")?
+    let before = std.json.encode(jobs)
+    let event = Event { id: 1, name: "walk.step", surface: "stone", tick: 2 }
+    let seq = SequenceParams { id: "walk.step", expected_revision: 1, generation: 1,
+        events: [event.clone(), event], project_id: "p-demo", project_revision: 0,
+        content_generation: "cg-1", idempotency_key: "steps" }
+    assert request(mut state, mut jobs, author(), "audio.sequence", seq).code == "event.duplicate"
+    seq.events[1].id = 2
+    seq.events[1].tick = 1
+    assert request(mut state, mut jobs, author(), "audio.sequence", seq).code == "event.order"
+    seq.events[1].tick = 3600
+    assert request(mut state, mut jobs, author(), "audio.sequence", seq).code == "render.range"
+    assert std.json.encode(jobs) == before
+}
+
+test "E2E-ASSET-003 linking a revision never changes another packaged level behind its binding" {
+    let state = State.new()
+    let jobs = ichor.jobs.State.new()
+    let content = ichor.content.State.new()
+    let _ = publish_fixture(mut state, mut jobs, score(), "level.one")?
+    let route = BindParams { id: "credits", expected_revision: 1, expected_generation: 1,
+        event: "level.two", expected_binding_revision: 0, idempotency_key: "two" }
+    assert request(mut state, mut jobs, author(), "audio.bind", route).code.is_empty()
+    assert attach_fixture(mut state, mut content, "level.one", 1).code.is_empty()
+    assert attach_fixture(mut state, mut content, "level.two", 1).code.is_empty()
+    let before = content.clone()
+    let edit = EditParams { id: "credits", expected_revision: 1, expected_generation: 1,
+        notes: [Note { id: "ending", start: 96, length: 96, pitch: 78 }], idempotency_key: "rewrite" }
+    assert request(mut state, mut jobs, author(), "audio.edit", edit).code.is_empty()
+    let recook = CookParams { id: "credits", expected_revision: 2, expected_generation: 1, idempotency_key: "recook" }
+    assert request(mut state, mut jobs, author(), "audio.cook", recook).code.is_empty()
+    route.expected_revision = 2
+    route.expected_generation = 2
+    route.expected_binding_revision = 1
+    route.event = "level.one"
+    route.idempotency_key = "one"
+    assert request(mut state, mut jobs, author(), "audio.bind", route).code.is_empty()
+    assert attach_fixture(mut state, mut content, "level.one", 2).code == "binding.stale"
+    assert content == before
+    // A separate editable cue can safely replace just this level's ending.
+    let fork = state.sources[1].clone()
+    fork.id = "credits.alt"
+    fork.revision = 1
+    let save_alt = SaveParams { source: fork, expected_revision: 0, expected_generation: 0,
+        idempotency_key: "save-alt" }
+    assert request(mut state, mut jobs, author(), "audio.save", save_alt).code.is_empty()
+    let cook_alt = CookParams { id: "credits.alt", expected_revision: 1, expected_generation: 0,
+        idempotency_key: "cook-alt" }
+    assert request(mut state, mut jobs, author(), "audio.cook", cook_alt).code.is_empty()
+    route.id = "credits.alt"
+    route.expected_revision = 1
+    route.expected_generation = 1
+    route.expected_binding_revision = 2
+    route.idempotency_key = "bind-alt"
+    assert request(mut state, mut jobs, author(), "audio.bind", route).code.is_empty()
+    assert attach_fixture(mut state, mut content, "level.one", 3).code.is_empty()
+    let revision = content.revision
+    let ticket = ichor.content.prepare(mut content, revision, "composer", false)?
+    let gen = ichor.content.publish(mut content, "composer", ticket.attempt, true)?
+    let roots: Vec<str> = ["binding.level.one", "binding.level.two"]
+    let bundle = ichor.content.bundle(content, gen, ticket.project_snapshot, roots, true)?
+    let (_, first) = load_binding(bundle, "level.one")?
+    let (_, second) = load_binding(bundle, "level.two")?
+    assert first.id == "credits.alt" && second.id == "credits"
+    let updated = decode_variant(first.variants[0])?
+    let original = decode_variant(second.variants[0])?
+    assert updated[0..24000] == original[0..24000]
+    assert updated[24000..48000] != original[24000..48000]
+}
+
+test "legacy repeated cook IDs cannot be rebound to new bytes" {
+    let state = State.new()
+    let jobs = ichor.jobs.State.new()
+    state.sources.push(score())
+    state.products.push(cook(score(), 2)?)
+    let unchanged = CookParams { id: "credits", expected_revision: 1, expected_generation: 2,
+        idempotency_key: "legacy-noop" }
+    let retry = request(mut state, mut jobs, author(), "audio.cook", unchanged)
+    assert retry.code.is_empty() && request(mut state, mut jobs, author(), "audio.cook", unchanged) == retry
+    assert state.products.len() == 1 && state.products[0].generation == 2
+    let edit = EditParams { id: "credits", expected_revision: 1, expected_generation: 2,
+        idempotency_key: "legacy-edit", tempo: .Some(115) }
+    assert request(mut state, mut jobs, author(), "audio.edit", edit).code.is_empty()
+    let publish = CookParams { id: "credits", expected_revision: 2, expected_generation: 2, idempotency_key: "legacy" }
+    assert request(mut state, mut jobs, author(), "audio.cook", publish).code == "audio.stale"
+    assert state.products.len() == 1 && state.products[0].revision == 1
+}

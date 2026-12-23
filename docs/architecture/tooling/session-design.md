@@ -21,6 +21,13 @@ cursor, or take a fresh snapshot when retention has expired. Optimistic
 revision checks make stale writes explicit conflicts. Undo and redo are
 first-class compensating transactions, never silent rewrites of history.
 
+## Project storage
+
+Use [Blood bsqlite](../../decisions-made/native-storage-and-ui.md#project-persistence)
+behind the project authority. The durable transaction includes the event
+and the idempotency receipt. Keep live ticks, client grants and private
+trial execution outside the saved scene.
+
 ## Control and preview data
 
 Keep commands on [typed JSON-RPC](../../decisions-made/engine-control.md).

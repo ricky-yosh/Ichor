@@ -1,0 +1,273 @@
+namespace ichoreditor
+
+@derive(std.Json)
+priv struct GameInput { tick: u64, action: str, pressed: bool }
+
+@derive(std.Json, Eq)
+struct GamePin { project_id: str, revision: u64, content_generation: str, genre: str }
+
+@derive(std.Json)
+struct GameState {
+    player: std.json.Value,
+    health: u64,
+    room: u64,
+    loot: u64,
+    key: bool,
+    exit_open: bool,
+    enemy_health: u64,
+}
+
+@derive(std.Json)
+priv struct Captured {
+    tick: u64,
+    content_generation: str,
+    format: str,
+    width: u64,
+    height: u64,
+    hash: str,
+}
+
+struct GameRequest { generation: u64, panel: u64, pin: GamePin, tick: u64, from_hash: str, audio: bool = false }
+struct Playing {
+    source: GameRequest,
+    state: GameState,
+    hash: str,
+    width: u64,
+    height: u64,
+    rgba: Vec<u8>,
+    samples: Vec<i16> = [],
+}
+
+fn GamePin.current(pin: GamePin, s: Snapshot) -> bool {
+    pin.project_id == s.project_id && pin.revision == s.revision && pin.content_generation == s.content_generation
+}
+
+priv fn prefix_matches(bytes: Vec<u8>, header: [u8]) -> bool {
+    for i in 0..header.len { if bytes[i] != header[i] { return false } }
+    true
+}
+
+fn ppm_pixels(bytes: Vec<u8>, width: u64, height: u64) -> Option<Vec<u8>> {
+    if width == 0 || height == 0 || width > 4096 || height > 4096 { return .None }
+    let header = "P6\n$width $height\n255\n"
+    if bytes.len() != header.len() + width * height * 3 { return .None }
+    if !prefix_matches(bytes, header) { return .None }
+    let out: Vec<u8> = []
+    out.reserve(width * height * 4)
+    for i in 0..width * height {
+        let at = header.len() + 3 * i
+        out.push(bytes[at])
+        out.push(bytes[at + 1])
+        out.push(bytes[at + 2])
+        out.push(255)
+    }
+    .Some(move out)
+}
+
+fn game_result(request: GameRequest, data: std.json.Value) -> Option<Playing> {
+    if text_at(data, "status") != "succeeded" { return .None }
+    let rec = data.get_view("recording")?
+    let pin = std.json.decode<GamePin>(rec.get_view("manifest")?.encode()) ?? return .None
+    if pin != request.pin || (!request.from_hash.is_empty() && text_at(rec, "start_hash") != request.from_hash) { return .None }
+    let capture = std.json.decode<Captured>(rec.get_view("capture")?.encode()) ?? return .None
+    let checkpoint = data.get_view("checkpoint")?.get_view("snapshot")?
+    if capture.tick != request.tick || capture.format != "P6-sRGB8" || capture.content_generation != pin.content_generation ||
+        (checkpoint.get("tick") ?? .Null).as_u64() != .Some(request.tick) { return .None }
+    let state = std.json.decode<GameState>(checkpoint.get_view("state")?.encode()) ?? return .None
+    let bytes = std.enc.base64_decode_vec(text_at(data, "ppm_base64"), .Standard) ?? return .None
+    if "sha256:${std.enc.hex_32(std.crypto.sha256(bytes))}" != capture.hash { return .None }
+    let rgba = ppm_pixels(bytes, capture.width, capture.height)?
+    let samples: Vec<i16> = if request.audio {
+        verified_audio(text_at(data, "wav_base64"), text_at(rec, "audio_hash"), request.from_hash.is_empty())?
+    } else { [] }
+    .Some(Playing {
+        samples, source: request.clone(), state, hash: capture.hash.clone(), width: capture.width, height: capture.height, rgba,
+    })
+}
+
+fn Editor.play(mut e: Editor, panel: u64, command: str) {
+    if !e.showing("Play") || e.layout.canonical("Play") != .Some(panel) || !e.client.allowed("game.run") { return }
+    if command == "sound" {
+        if e.client.game.is_none() && e.client.allowed("game.resume") &&
+            !(e.client.pending is .Some(req) && req.reason is .Game(_)) {
+            e.soundtrack = GameAudio { capture: !e.soundtrack.capture }
+        }
+        return
+    }
+    if command == "stop-sound" {
+        e.soundtrack.requested = false
+        e.soundtrack.playing = false
+        return
+    }
+    if command == "listen" {
+        if e.game_audio_valid() && !e.soundtrack.playing && e.client.pending.is_none() {
+            e.running = false
+            e.inputs.clear()
+            e.soundtrack.requested = true
+        } else if e.run_sound.active() { e.soundtrack.status = "Stop run sound in Build and play first." }
+        else { e.soundtrack.status = "Pause play and finish any other audition first." }
+        return
+    }
+    if command == "stop" {
+        e.soundtrack = GameAudio {}
+        e.client.game_generation += 1
+        e.client.game = .None
+        e.inputs.clear()
+        e.running = false
+        let _ = e.client.results.remove(panel)
+        return
+    }
+    if command == "pause" { e.running = !e.running; return }
+    let starting = command == "roguelike" || command == "shooter"
+    if e.client.pending.is_some() {
+        if command != "wait" && e.inputs.len() < 8 { e.inputs.push(command.clone()) }
+        return
+    }
+    let .Some(p) = e.client.projection else { return }
+    let s = p.snapshot
+    let params = std.json.object()
+    params.push("project_id", string(s.project_id))
+    params.push("expected_revision", std.json.Value.from_u64(s.revision))
+    params.push("content_generation", string(s.content_generation))
+    params.push("capture", .Bool(true))
+    let audio = e.soundtrack.capture && e.client.allowed("game.resume")
+    if audio { params.push("audio", .Bool(true)) }
+    let request = GameRequest {
+        audio,
+        generation: e.client.game_generation, panel, tick: 1, from_hash: "", pin: GamePin {
+            project_id: s.project_id.clone(), revision: s.revision, content_generation: s.content_generation.clone(),
+            genre: command.clone(),
+        },
+    }
+    if starting {
+        let seed = e.client.forms.lookup(panel) ?? "1"
+        let .Ok(value) = try std.json.decode<u64>(seed) else { e.client.status = "Enter an integer seed."; return }
+        params.push("genre", string(command))
+        params.push("seed", std.json.Value.from_u64(value))
+        params.push("ticks", std.json.Value.from_u64(1))
+        e.running = false
+        e.inputs.clear()
+        e.soundtrack = GameAudio { capture: audio }
+        e.client.queue("game.run", params.finish(), .Game(request))
+    } else {
+        let .Some(active) = e.client.game else { return }
+        let .Some(data) = e.client.results.get_view(panel) else { return }
+        let .Some(cp) = data.get_view("checkpoint") else { return }
+        if active.source.panel != panel || !active.source.pin.current(s) || active.source.tick > std.u64.MAX - 6 {
+            e.client.status = "Game inputs changed • Start this revision again"
+            e.running = false
+            return
+        }
+        let tick = active.source.tick
+        request.pin = active.source.pin.clone()
+        request.from_hash = text_at(cp, "hash")
+        request.tick = tick + 6
+        params.push("checkpoint", cp)
+        params.push("ticks", std.json.Value.from_u64(6))
+        if command != "wait" {
+            let inputs: Vec<GameInput> = [
+                GameInput { tick: tick + 1, action: command.clone(), pressed: true },
+                GameInput { tick: tick + 6, action: command.clone(), pressed: false },
+            ]
+            params.push("inputs", ichor.rpc.success(inputs).data)
+        }
+        e.client.queue("game.resume", params.finish(), .Game(request))
+    }
+}
+
+fn Editor.play_tick(mut e: Editor) {
+    if !e.showing("Play") || e.client.phase != .Live || e.closing || e.client.review.is_some() || e.search.window != 0 {
+        e.running = false
+        e.inputs.clear()
+        return
+    }
+    let .Some(panel) = e.layout.canonical("Play") else { return }
+    if e.client.pending.is_some() { return }
+    if !e.inputs.is_empty() {
+        let command = e.inputs.remove(0) ?? return
+        e.play(panel, command)
+    } else if e.running && e.now >= e.next_step {
+        e.next_step = e.now.saturating_add(100)
+        e.play(panel, "wait")
+    }
+}
+
+fn game_panel(mut v: ui.View<Action>, e: Editor, window: u64, panel: u64, s: Snapshot) {
+    if !e.client.allowed("game.run") { v.label("Gameplay unavailable."); return }
+    v.label("Private game · Seed")
+    v.field("seed", "Seed", e.client.forms.lookup(panel) ?? "1", ui.FieldSpec {}) { move value =>
+        .Fill { panel, value: move value }
+    }
+    v.row("new", ui.Box { gap: 6.0 }) { mut v =>
+        v.button("dungeon", "Start roguelike", .Play { panel, command: "roguelike" })
+        v.button("arena", "Start shooter", .Play { panel, command: "shooter" })
+        if e.client.game.is_some() { v.button("stop", "Stop", .Play { panel, command: "stop" }) }
+    }
+    sound_controls(mut v, e, panel)
+    let .Some(game) = e.client.game else { return }
+    if game.source.panel != panel || !game.source.pin.current(s) { v.label("Project changed · Start a new game."); return }
+    if e.game_image is .Some(pic) && pic.panel == panel && pic.digest == game.hash {
+        let w = 384.0f32
+        let h = w * game.height.to_f32() / game.width.to_f32()
+        v.image("game", ui.Size { w, h }, pic.image)
+        v.describe(0, "${game.source.pin.genre} game at tick ${game.source.tick}")
+    } else { v.label("Preparing the game frame…") }
+    let state = game.state
+    v.label("Tick ${game.source.tick} · Health ${state.health} · Room ${state.room} · Loot ${state.loot}")
+    v.label("Key ${state.key} · Exit open ${state.exit_open} · Enemy health ${state.enemy_health}")
+    v.button("control", "Keyboard controls · Arrows to move, A to attack, E to interact", .Play { panel, command: "wait" })
+    v.on_key(.Left, ui.Mods {}, .Play { panel, command: "left" })
+    v.on_key(.Right, ui.Mods {}, .Play { panel, command: "right" })
+    v.on_key(.Up, ui.Mods {}, .Play { panel, command: "up" })
+    v.on_key(.Down, ui.Mods {}, .Play { panel, command: "down" })
+    v.on_key(.Char { ch: 97 }, ui.Mods {}, .Play { panel, command: "attack" })
+    v.on_key(.Char { ch: 101 }, ui.Mods {}, .Play { panel, command: "interact" })
+    v.row("move", ui.Box { gap: 6.0 }) { mut v =>
+        for command in ["left", "up", "down", "right"] {
+            v.button(command, command, .Play { panel, command: command.clone() })
+        }
+    }
+    v.row("actions", ui.Box { gap: 6.0 }) { mut v =>
+        for command in ["attack", "interact", "wait"] {
+            v.button(command, command, .Play { panel, command: command.clone() })
+        }
+        v.button("pause", if e.running { "Pause" } else { "Run clock" }, .Play { panel, command: "pause" })
+    }
+    if e.client.results.get_view(panel) is .Some(result) && e.client.allowed("point.resolve") {
+        v.button("events", "Inspect latest events", .Recording {
+            window, panel, id: text_at(result, "run_id"), replay: false,
+        })
+    }
+}
+
+fn synchronize_play(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) needs { ui.WindowHost } {
+    let next: Option<Picture> = .None
+    if e.client.phase == .Live && e.showing("Play") && e.client.game is .Some(game) &&
+        e.client.projection is .Some(p) && game.source.pin.current(p.snapshot) &&
+        e.layout.locate(game.source.panel) is .Some(pos) {
+        let window = e.layout.roots[pos.root].id
+        if runner.is_open(window) {
+            next = .Some(Picture {
+                panel: game.source.panel, digest: game.hash.clone(), window, surface: runner.window_handle(window),
+            })
+        }
+    }
+    if e.game_image is .Some(old) {
+        if next is .Some(current) {
+            if old.window == current.window && old.surface == current.surface && old.panel == current.panel &&
+                old.digest == current.digest { return }
+        }
+        release(mut runner, old.window, old.surface, old.image)
+        e.game_image = .None
+    }
+    let .Some(pic) = next else { return }
+    let .Some(game) = e.client.game else { return }
+    let _ = runner.with_window(pic.window) { mut host =>
+        pic.image = host.upload_image(game.rgba, game.width, game.height)
+    }
+    if !pic.image.is_none() {
+        runner.invalidate(pic.window)
+        runner.wake_now()
+        e.game_image = .Some(move pic)
+    }
+}

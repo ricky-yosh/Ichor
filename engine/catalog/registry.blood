@@ -1,0 +1,278 @@
+namespace ichor.catalog
+
+@derive(std.Json, Eq, Copy)
+pub enum Grant {
+    Discover, Events, Read, Profile, Edit, Build, WorldEdit, Owner, Debug, Admin, TrustedSource, Export,
+    Diagnostics, DebugSource, AssetWorkspace, EditBuild,
+}
+
+@derive(std.Json, Eq, Copy)
+pub enum Effect { Read, Mutate, Execute }
+
+@derive(std.Json, Eq)
+pub struct Operation {
+    pub id: str,
+    pub version: str = "1.0",
+    pub summary: str,
+    pub target: str,
+    pub grant: Grant,
+    pub effect: Effect,
+    pub params: Vec<Field>,
+    pub result: Shape,
+    pub errors: Vec<str>,
+    pub examples: Vec<std.json.Value> = [],
+    pub verification_contracts: Vec<str> = [],
+}
+
+pub fn operation(id: str, summary: str, target: str, grant: Grant, effect: Effect,
+    params: Vec<Field>, result: Shape, errors: Vec<str>) -> Operation {
+    let op = Operation {
+        id: id.clone(), summary: summary.clone(), target: target.clone(), grant, effect,
+        params: params.clone(), result: result.clone(), errors: ["validation.failed", "capability.denied"],
+    }
+    for code in errors {
+        if !op.errors.contains(code) { op.errors.push(code.clone()) }
+    }
+    op
+}
+
+@derive(std.Json, Eq)
+priv struct Revision {
+    number: u64,
+    entries: Vec<Operation>,
+}
+
+@derive(std.Json, Eq)
+pub struct State {
+    priv active: Revision,
+    priv previous: Vec<Revision> = [],
+    pub session_incarnation: str = "",
+    pub trusted_source: bool = false,
+    pub export_root: bool = false,
+    pub asset_workspace: bool = false,
+    pub owner_writer: str = "",
+    pub owner_profile: str = "",
+    pub verification_project: Option<VerificationPins> = .None,
+    pub verification_code: Option<VerificationPins> = .None,
+    pub verification_world: Option<VerificationPins> = .None,
+}
+
+priv fn sorted(definitions: Vec<Operation>) -> Vec<Operation> {
+    let entries = definitions.clone()
+    entries.sort_by { a, b => a.id.cmp(b.id).then(a.target.cmp(b.target)) }
+    entries
+}
+
+pub fn State.from_operations(definitions: Vec<Operation>) -> State {
+    State { active: Revision { number: 1, entries: sorted(definitions) } }
+}
+
+pub fn State.new() -> State {
+    State.from_operations(operations())
+}
+
+priv fn version_parts(version: str) -> Option<(u64, u64)> {
+    let parts = version.split(".")
+    if parts.len() != 2 { return .None }
+    let major = std.num.parse_u64(parts[0]) ?? return .None
+    let minor = std.num.parse_u64(parts[1]) ?? return .None
+    if version != "$major.$minor" { return .None }
+    .Some((major, minor))
+}
+
+priv fn compatible(old: Operation, op: Operation) -> bool {
+    let .Some((prior_major, prior_minor)) = version_parts(old.version) else { return false }
+    let .Some((major, minor)) = version_parts(op.version) else { return false }
+    if major != prior_major { return major > prior_major }
+    if minor != prior_minor { return minor > prior_minor }
+    old.params == op.params && old.result == op.result && old.errors == op.errors &&
+        old.grant == op.grant && old.effect == op.effect && old.verification_contracts == op.verification_contracts
+}
+
+/// Called by the trusted registration owner, never an RPC. A description edit
+/// may change the digest but a wire or policy change needs a newer version.
+pub fn publish(mut state: State, definitions: Vec<Operation>) -> str {
+    let entries = sorted(definitions)
+    for i in 0..entries.len() {
+        let op = entries[i]
+        if op.id.is_empty() || op.target.is_empty() || version_parts(op.version).is_none() ||
+            i > 0 && entries[i - 1].id == op.id &&
+                (entries[i - 1].target == op.target || entries[i - 1].version != op.version) {
+            return "catalog.invalid"
+        }
+        for old in state.active.entries {
+            if old.id != op.id || old.target != op.target { continue }
+            if !compatible(old, op) { return "catalog.version_required" }
+        }
+        // A removed target may be reintroduced while its schema is cached.
+        for revision in state.previous {
+            for old in revision.entries {
+                if old.id == op.id && old.target == op.target && !compatible(old, op) {
+                    return "catalog.version_required"
+                }
+            }
+        }
+    }
+    if state.active.entries == entries { return "" }
+    if state.active.number == std.u64.MAX { return "catalog.exhausted" }
+    if state.previous.len() == 4 { state.previous = state.previous.slice(1, 4) }
+    state.previous.push(state.active.clone())
+    state.active = Revision { number: state.active.number + 1, entries }
+    ""
+}
+
+priv fn required_capabilities(grant: Grant) -> Vec<str> {
+    match grant {
+        .Discover | .Events | .Read => [],
+        .Profile => ["profile"],
+        .Edit => ["edit"],
+        .EditBuild => ["edit", "build"],
+        .Build | .TrustedSource | .Export => ["build"],
+        .AssetWorkspace => ["edit", "build", "reverse_others"],
+        .Diagnostics => ["diagnostics"],
+        .WorldEdit => ["world_edit"],
+        .Owner => ["reverse_others"],
+        .Debug | .DebugSource | .Admin => ["debug"],
+    }
+}
+
+priv fn valid_profile_id(id: str) -> bool {
+    !id.is_empty() && id.len() <= 256 && id.trim() == id && !id.contains("\0")
+}
+
+priv fn allowed(state: State, access: ichor.rpc.Access, op: Operation) -> bool {
+    if access.writer.trim().is_empty() { return false }
+    if op.grant == .Discover { return true }
+    if (op.id == "state.inspect" || op.id == "history.inspect" || op.id == "job.changes") && access.cursor_key.is_empty() {
+        return false
+    }
+    if access.delegated {
+        if !access.edit || access.restricted || op.grant != .Edit { return false }
+        return match op.id {
+            "edit.apply" | "author.batch.plan" | "author.batch.apply" | "transaction.get" |
+            "point.inspect" | "preview.start" | "preview.accept" => op.target == "project",
+            "preview.get" | "preview.step" | "preview.discard" => op.target == "trial",
+            _ => false,
+        }
+    }
+    if access.restricted { return op.grant == .Events }
+    if op.id == "preview.start_game" && (!state.trusted_source || access.writer != state.owner_writer ||
+        access.profile != state.owner_profile) { return false }
+    if op.id.starts_with("net.") {
+        if state.owner_writer.is_empty() { return false }
+        let host = access.world_edit && access.writer == state.owner_writer && access.profile == state.owner_profile
+        let player = access.edit && access.writer != state.owner_writer
+        return match op.grant {
+            .WorldEdit => host,
+            .Edit => player,
+            .Read => host || player,
+            _ => false,
+        }
+    }
+    match op.grant {
+        .Discover | .Events | .Read => true,
+        .Profile => valid_profile_id(access.writer) && valid_profile_id(access.profile),
+        .Edit => access.edit,
+        .EditBuild => access.edit && access.build,
+        .Build => access.build,
+        .TrustedSource => access.build && state.trusted_source,
+        .Export => access.build && state.trusted_source && state.export_root,
+        .AssetWorkspace => state.asset_workspace && access.edit && access.build && access.reverse_others &&
+            access.writer == state.owner_writer && access.profile == state.owner_profile && !access.profile.trim().is_empty(),
+        .Diagnostics => access.writer == state.owner_writer && access.profile == state.owner_profile &&
+            !access.profile.trim().is_empty(),
+        .WorldEdit => access.world_edit,
+        .Owner => access.reverse_others,
+        .Debug => access.debug,
+        .DebugSource => access.debug && state.trusted_source,
+        .Admin => access.debug || access.reverse_others,
+    }
+}
+
+priv fn task_bound(op: Operation) -> bool {
+    op.target == "project" && (op.id == "edit.apply" || op.id == "author.batch.apply" ||
+        op.id == "author.batch.plan" || op.id == "preview.start" || op.id == "preview.start_game" ||
+        op.id == "transaction.get")
+}
+
+priv fn authorized_operation(state: State, op: Operation, access: ichor.rpc.Access) -> Operation {
+    let result = op.clone()
+    if access.restricted && op.target == "project" && (op.id == "transaction.list" || op.id == "session.subscribe") {
+        result.result = project_events(true)
+    }
+    if op.grant == .Admin { result.grant = if access.debug { .Debug } else { .Owner } }
+    if op.id.starts_with("net.") && op.grant == .Read {
+        result.grant = if access.writer == state.owner_writer { .WorldEdit } else { .Edit }
+    }
+    if task_bound(op) {
+        if access.delegated {
+            result.examples.clear()
+            for f in mut result.params {
+                if f.name == "binding_version" || f.name == "task_id" { f.required = true }
+                if f.name == "commands" {
+                    let commands: Shape = .Either([command_shape("entity.rename", true),
+                        command_shape("entity.create", true), command_shape("component.set", true)])
+                    if op.id == "author.batch.plan" { result.result = project_plan(commands) }
+                    f.shape = .List(commands)
+                }
+            }
+        } else {
+            result.params.retain { f => f.name != "binding_version" && f.name != "task_id" }
+        }
+    }
+    result
+}
+
+priv fn permission(state: State, access: ichor.rpc.Access, method: str, params: std.json.Value, check_shape: bool) -> str {
+    let world = (params.get("target") ?? .Null).as_str() == .Some("world")
+    let failure = "method.unknown"
+    for op in state.active.entries {
+        if op.id != method { continue }
+        if failure == "method.unknown" { failure = "capability.denied" }
+        if (method == "edit.apply" || method == "session.snapshot" || method == "session.subscribe" ||
+            method == "state.get" || method == "state.inspect") && world != (op.target == "world") { continue }
+        if !allowed(state, access, op) { continue }
+        if task_bound(op) && (params.get_view("task_id").is_some() != access.delegated ||
+            params.get_view("binding_version").is_some() != access.delegated) { return "capability.denied" }
+        if access.delegated && task_bound(op) && custom_commands(params) { return "capability.denied" }
+        if method == "preview.step" && game_trial_inputs().contains((params.get("input") ?? .Null).as_str() ?? "") {
+            if !game_trials(state, state.active, access) { return "capability.denied" }
+            if check_shape && !accepts(.Record(trial_step(true)), params) { return "validation.failed" }
+            return ""
+        }
+        if !check_shape { return "" }
+        let authorized = authorized_operation(state, op, access)
+        if op.id == "job.submit" {
+            for variant in submissions(state, state.active, access, authorized) {
+                if accepts(.Record(variant.params.clone()), params) { return "" }
+            }
+            return "validation.failed"
+        }
+        if accepts(.Record(authorized.params.clone()), params) { return "" }
+        failure = "validation.failed"
+    }
+    failure
+}
+
+/// Check the host's route and grant. Domain handlers retain their own
+/// validation order, diagnostics, object checks and mutable preconditions.
+pub fn authorize(state: State, access: ichor.rpc.Access, method: str, params: std.json.Value) -> str {
+    permission(state, access, method, params, false)
+}
+
+/// Also check the catalog's structural contract for this granted variant.
+pub fn validate(state: State, access: ichor.rpc.Access, method: str, params: std.json.Value) -> str {
+    permission(state, access, method, params, true)
+}
+
+priv fn effects(op: Operation) -> str {
+    match op.effect { .Read => "read", .Mutate => "mutate", .Execute => "execute" }
+}
+
+priv fn retry(op: Operation) -> str {
+    if op.effect == .Read { return "read" }
+    for f in op.params {
+        if f.name == "idempotency_key" && f.required { return "idempotency_key_required" }
+    }
+    "no_automatic_retry"
+}

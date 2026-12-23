@@ -1,0 +1,428 @@
+namespace ichor.jobs
+
+priv fn owner() -> ichor.rpc.Access {
+    ichor.rpc.Access { writer: "writer-A", build: true }
+}
+
+priv fn sample() -> Request {
+    Request {
+        operation: "preview.capture", project_id: "p-demo", revision: 0,
+        content_generation: "cg-1", idempotency_key: "first",
+        input: .Str("frame"), transaction_id: "tx-1",
+    }
+}
+
+priv fn call(mut state: State, access: ichor.rpc.Access, method: str, body: str) -> ichor.rpc.Reply {
+    let line = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"${method}\",\"params\":${body}}"
+    let .Some(request) = ichor.rpc.parse(line) else { return ichor.rpc.reject("request.invalid") }
+    handle(mut state, access, request.method, request.params)
+}
+
+priv fn field(params: std.json.Value, key: str) -> str {
+    let .Some(value) = params.get_view(key) else { return "" }
+    value.as_str() ?? ""
+}
+
+priv fn get(mut state: State) -> std.json.Value {
+    call(mut state, owner(), "job.get", r#"{"job_id":"job-1"}"#).data
+}
+
+priv fn retrieve(mut state: State, access: ichor.rpc.Access, id: str, hash: str) -> ichor.rpc.Reply {
+    call(mut state, access, "artifact.get",
+        "{\"artifact_id\":\"${id}\",\"expected_hash\":\"${hash}\"}")
+}
+
+priv const CANCEL: str = r#"{"job_id":"job-1","idempotency_key":"cancel"}"#
+priv const ABC: str = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+test "durable lost acknowledgement, canonical retry and exact snapshot recovery" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-jobs")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("jobs.json")?
+        let state = State.new()
+        let request = sample()
+        request.current_only = true
+        request.input = std.json.Value.parse(r#"{"b":{"z":1,"a":2},"a":[3,4]}"#)?
+        let accepted = submit(mut state, owner(), request)
+        assert accepted.created
+        assert accepted.reply.data.get("status")? == .Str("queued")
+        std.sys.write_text(path, std.json.encode(state))?
+        let reopened = std.json.decode<State>(std.sys.Fs.read_text(path)?)?
+        assert pending(reopened, owner()) == [accepted.job_id.clone()]
+        request.input = std.json.Value.parse(r#"{"a":[3,4],"b":{"a":2,"z":1}}"#)?
+        assert input(reopened, owner(), accepted.job_id) == .Some(request.clone())
+        let retry = submit(mut reopened, owner(), request)
+        assert !retry.created
+        assert accepted.reply == retry.reply
+        assert start(mut reopened, owner(), accepted.job_id).code == ""
+        assert pending(reopened, owner()).is_empty()
+        assert start(mut reopened, owner(), accepted.job_id).code == "job.invalid_state"
+        assert !submit(mut reopened, owner(), request).created
+        assert publish(mut reopened, owner(), accepted.job_id, "text/plain", "abc").code == ""
+        std.sys.write_text(path, std.json.encode(reopened))?
+        let complete = std.json.decode<State>(std.sys.Fs.read_text(path)?)?
+        sync(mut complete, "p-demo", 1, "cg-2")
+        let after = submit(mut complete, owner(), request)
+        assert !after.created && after.job_id == accepted.job_id
+        assert after.reply.data.get("freshness")? == .Str("stale")
+        assert after.reply.data.get("status")? == .Str("succeeded")
+        let artifact = after.reply.data.get("artifact")?
+        assert artifact.get("hash")? == .Str(ABC)
+        let bytes = retrieve(mut complete, owner(), "art-job-1", ABC).data
+        assert bytes.get("data_base64")? == .Str("YWJj")
+        assert bytes.get("bytes")?.as_u64() == .Some(3)
+        assert bytes.get("freshness")? == .Str("stale")
+        let manifest = retrieve(mut complete, owner(), field(after.reply.data, "manifest_ref"),
+            field(after.reply.data, "manifest_hash"))
+        let encoded = field(manifest.data, "data_base64")
+        let decoded = std.enc.base64_decode_vec(encoded, .Standard)?
+        assert std.json.decode_bytes<Request>(decoded)? == request
+        request.input = .Str("replacement")
+        assert submit(mut complete, owner(), request).reply.code == "idempotency.reused"
+        request.idempotency_key = "second"
+        assert submit(mut complete, owner(), request).reply.code == "stale_preview"
+        assert complete.jobs.len() == 1
+    }
+}
+
+test "cancel wins before publication, cannot roll back a committed artifact" {
+    for operation in ["asset.import", "build.run", "preview.capture"] {
+        for cut in 0..3 {
+            let state = State.new()
+            let request = sample()
+            request.operation = operation.clone()
+            let id = submit(mut state, owner(), request).job_id
+            if cut >= 1 { assert start(mut state, owner(), id).code.is_empty() }
+            if cut >= 2 { assert publish(mut state, owner(), id, "text/plain", "abc").code.is_empty() }
+            let stopped = call(mut state, owner(), "job.cancel", CANCEL)
+            let retry = call(mut state, owner(), "job.cancel", CANCEL)
+            assert stopped == retry
+            assert state.jobs[0].cancel_keys.len() == 1
+            assert start(mut state, owner(), id).code == "job.invalid_state"
+            assert publish(mut state, owner(), id, "text/plain", "later").code == "job.invalid_state"
+            assert fail_job(mut state, owner(), id, "late.failure").code == "job.invalid_state"
+            let observed = get(mut state)
+            if cut == 2 {
+                assert observed.get("status")? == .Str("succeeded")
+                assert retrieve(mut state, owner(), "art-job-1", ABC).code.is_empty()
+            } else {
+                assert observed.get("status")? == .Str("cancelled")
+                assert observed.get("artifact")?.is_null()
+                assert state.jobs[0].outputs.is_empty()
+            }
+            request.idempotency_key = "cancel"
+            assert submit(mut state, owner(), request).reply.code == "idempotency.reused"
+            request.idempotency_key = "again"
+            assert submit(mut state, owner(), request).created
+            let other = r#"{"job_id":"job-2","idempotency_key":"cancel"}"#
+            assert call(mut state, owner(), "job.cancel", other).code == "idempotency.reused"
+        }
+    }
+}
+
+test "job failure preserves transaction attribution and earlier retained output" {
+    let state = State.new()
+    let first = submit(mut state, owner(), sample()).job_id
+    assert start(mut state, owner(), first).code.is_empty()
+    assert publish(mut state, owner(), first, "text/plain", "abc").code.is_empty()
+    sync(mut state, "p-demo", 1, "cg-2")
+    let cook = sample()
+    cook.operation = "asset.cook"
+    cook.transaction_id = "tx-2"
+    cook.idempotency_key = "cook"
+    cook.content_generation = "cg-2"
+    cook.revision = 1
+    let second = submit(mut state, owner(), cook).job_id
+    assert start(mut state, owner(), second).code.is_empty()
+    let failed = fail_job(mut state, owner(), second, "asset.invalid")
+    assert failed.data.get("status")? == .Str("failed")
+    assert failed.data.get("transaction_id")? == .Str("tx-2")
+    assert failed.data.get("artifact")?.is_null()
+    assert submit(mut state, owner(), cook).reply == failed
+    assert retrieve(mut state, owner(), "art-job-1", ABC).data.get("freshness")? == .Str("stale")
+    expire(mut state, second, true)
+    assert submit(mut state, owner(), cook).reply.code == "outcome.unknown"
+    assert state.jobs.len() == 2
+}
+
+test "lost input, altered bytes, expiry and wrong hash fail closed" {
+    let state = State.new()
+    let id = submit(mut state, owner(), sample()).job_id
+    let corrupt = state.clone()
+    corrupt.jobs[0].request.input = .Null
+    assert input(corrupt, owner(), id).is_none()
+    assert start(mut corrupt, owner(), id).code == "input.unavailable"
+    assert get(mut corrupt).get("status")? == .Str("incomplete")
+    assert start(mut state, owner(), id).code.is_empty()
+    assert publish(mut state, owner(), id, "text/plain", "abc").code.is_empty()
+    assert retrieve(mut state, owner(), "art-job-1", "wrong").code == "artifact.hash_mismatch"
+    for bad in [Option.Some("YWJk"), .Some("%%%"), .None] {
+        let missing = state.clone()
+        missing.jobs[0].outputs[0].data_base64 = bad.clone()
+        assert retrieve(mut missing, owner(), "art-job-1", ABC).code == "artifact.unavailable"
+    }
+    expire(mut state, id, false)
+    assert retrieve(mut state, owner(), "art-job-1", ABC).code == "artifact.expired"
+    assert get(mut state).get("status")? == .Str("succeeded")
+}
+
+test "job and artifact APIs deny unrelated and revoked readers before lookup" {
+    let state = State.new()
+    let id = submit(mut state, owner(), sample()).job_id
+    assert start(mut state, owner(), id).code.is_empty()
+    assert publish(mut state, owner(), id, "text/plain", "abc").code.is_empty()
+    let before = state.clone()
+    for access in [
+        ichor.rpc.Access { writer: "writer-A", edit: true },
+        ichor.rpc.Access { writer: "writer-A", build: true, restricted: true },
+        ichor.rpc.Access { writer: "writer-A", build: true, delegated: true },
+        ichor.rpc.Access { writer: "writer-B", build: true },
+    ] {
+        let denied = ichor.rpc.reject("capability.denied")
+        assert call(mut state, access, "job.get", r#"{"job_id":"job-1"}"#) == denied
+        assert call(mut state, access, "job.get", r#"{"job_id":"absent"}"#) == denied
+        assert call(mut state, access, "job.cancel", CANCEL) == denied
+        assert retrieve(mut state, access, "art-job-1", ABC) == denied
+        assert retrieve(mut state, access, "absent", ABC) == denied
+        assert input(state, access, id).is_none()
+        assert state == before
+    }
+    let forged = r#"{"job_id":"job-1","writer":"writer-A"}"#
+    assert call(mut state, owner(), "job.get", forged).code == "validation.failed"
+    assert call(mut state, owner(), "artifact.get", r#"{"artifact_id":"art-job-1"}"#).code == "validation.failed"
+    assert call(mut state, owner(), "artifact.put", "{}").code == "method.unknown"
+    let other = ichor.rpc.Access { writer: "writer-B", build: true }
+    assert submit(mut state, other, sample()).created
+    sync(mut state, "other", 0, "cg-1")
+    assert retrieve(mut state, owner(), "art-job-1", ABC).code == "capability.denied"
+}
+
+test "a delegated edit cannot acquire build authority at any job phase" {
+    let state = State.new()
+    let delegated = ichor.rpc.Access { writer: "writer-A", build: true, edit: true, delegated: true }
+    let denied = ichor.rpc.reject("capability.denied")
+    assert submit(mut state, delegated, sample()).reply == denied
+    assert state == State.new()
+    let id = submit(mut state, owner(), sample()).job_id
+    let before = state.clone()
+    assert submit(mut state, delegated, sample()).reply == denied
+    assert pending(state, delegated).is_empty()
+    assert by_key(state, delegated, "first").is_none()
+    assert start(mut state, delegated, id) == denied
+    assert state == before
+    assert start(mut state, owner(), id).code.is_empty()
+    let running = state.clone()
+    assert publish(mut state, delegated, id, "text/plain", "abc") == denied
+    assert fail_job(mut state, delegated, id, "unavailable") == denied
+    assert state == running
+}
+
+test "current-only and revoked dispatch or publication stop without output" {
+    for cause in ["revision", "generation", "revoked"] {
+        for running in [false, true] {
+            let state = State.new()
+            let request = sample()
+            request.current_only = true
+            let id = submit(mut state, owner(), request).job_id
+            if running { assert start(mut state, owner(), id).code.is_empty() }
+            let access = owner()
+            if cause == "revision" { sync(mut state, "p-demo", 1, "cg-1") }
+            if cause == "generation" { sync(mut state, "p-demo", 0, "cg-2") }
+            if cause == "revoked" { access.build = false }
+            let before = state.clone()
+            let reply = if running { publish(mut state, access, id, "text/plain", "abc") }
+                else { start(mut state, access, id) }
+            assert reply.code == (if cause == "revoked" { "capability.denied" } else { "stale_preview" })
+            if cause == "revoked" {
+                assert state == before
+                assert fail_job(mut state, access, id, "denied").code == "capability.denied"
+                assert state == before
+            } else {
+                assert get(mut state).get("status")? == .Str("failed")
+            }
+            assert get(mut state).get("artifact")?.is_null()
+            assert !submit(mut state, owner(), request).created
+        }
+    }
+}
+
+test "cold recovery preserves pending attempts, exposes interrupted work without retry" {
+    let state = State.new()
+    let first = submit(mut state, owner(), sample()).job_id
+    assert start(mut state, owner(), first).code.is_empty()
+    let another = sample()
+    another.idempotency_key = "queued"
+    let next = submit(mut state, owner(), another).job_id
+    let reopened = std.json.decode<State>(std.json.encode(state))?
+    interrupt_running(mut reopened)
+    assert pending(reopened, owner()) == [next]
+    let retry = submit(mut reopened, owner(), sample())
+    assert !retry.created
+    assert retry.reply.data.get("status")? == .Str("incomplete")
+    assert retry.reply.data.get("code")? == .Str("job.interrupted")
+    assert publish(mut reopened, owner(), first, "text/plain", "abc").code == "job.invalid_state"
+}
+
+test "same login, separate logical clients and rotated grants cannot share a receipt" {
+    let state = State.new()
+    let initial = ichor.rpc.Access { writer: "p1-clientA-epoch1", build: true }
+    let accepted = submit(mut state, initial, sample())
+    let reopened = std.json.decode<State>(std.json.encode(state))?
+    for id in ["p1-clientB-epoch1", "p1-clientA-epoch2", "p2-clientA-epoch1"] {
+        let other = ichor.rpc.Access { writer: id.clone(), build: true }
+        assert by_key(reopened, other, "first").is_none()
+        assert inspect(reopened, other, accepted.job_id).is_none()
+        assert start(mut reopened, other, accepted.job_id).code == "capability.denied"
+        let fresh = submit(mut reopened, other, sample())
+        assert fresh.created && fresh.job_id != accepted.job_id
+    }
+    let resumed = ichor.rpc.Access { writer: "p1-clientA-epoch1", build: true }
+    assert by_key(reopened, resumed, "first") == .Some(accepted.job_id.clone())
+    assert submit(mut reopened, resumed, sample()).reply == accepted.reply
+    assert reopened.jobs.len() == 4
+}
+
+test "profile scope isolates stale receipts, mutation keys, manifests and job changes" {
+    let a = ichor.rpc.Access { writer: "owner", profile: "personal", build: true, edit: true, cursor_key: "key-A" }
+    let b = a.clone()
+    b.profile = "personal-b"
+    b.cursor_key = "key-B"
+    let state = State.new()
+    let request = sample()
+    request.current_only = true
+    let first = submit(mut state, a, request)
+    assert pending(state, b).is_empty()
+    assert start(mut state, a, first.job_id).code.is_empty()
+    let done = publish(mut state, a, first.job_id, "text/plain", "abc").data
+    assert call(mut state, a, "job.cancel", CANCEL).data == done
+    let saved = std.json.decode<State>(std.json.encode(state))?
+    sync(mut saved, "p-demo", 1, "cg-2")
+    let before = saved.clone()
+    assert field(submit(mut saved, a, request).reply.data, "freshness") == "stale"
+    assert submit(mut saved, b, request).reply.code == "stale_preview"
+    assert by_key(saved, b, request.idempotency_key).is_none()
+    assert input(saved, b, first.job_id).is_none()
+    assert inspect(saved, b, first.job_id).is_none()
+    assert call(mut saved, b, "job.cancel", CANCEL).code == "capability.denied"
+    let retire = r#"{"job_id":"job-1","kind":"artifact","idempotency_key":"evict"}"#
+    assert call(mut saved, b, "job.expire", retire).code == "capability.denied"
+    assert retrieve(mut saved, b, "art-job-1", ABC).code == "capability.denied"
+    assert retrieve(mut saved, b, field(done, "manifest_ref"), field(done, "manifest_hash")).code == "capability.denied"
+    assert before == saved
+    let monitor = Monitor.new(b)
+    observe(mut monitor, saved)
+    let baseline = read_changes(monitor, saved, b, "").data
+    assert baseline.get("entries")?.len() == 0
+    request.revision = 1
+    request.content_generation = "cg-2"
+    let second = submit(mut saved, b, request)
+    assert second.created && second.job_id != first.job_id
+    assert call(mut saved, b, "job.cancel", CANCEL.replace("job-1", second.job_id)).code.is_empty()
+    observe(mut monitor, saved)
+    let delta = read_changes(monitor, saved, b, field(baseline, "cursor")).data
+    assert delta.get("entries")?.len() == 1
+    assert field(delta.get("entries")?.at(0)?.get("job")?, "job_id") == second.job_id
+    assert retrieve(mut saved, a, "art-job-1", ABC).code.is_empty()
+}
+
+test "profile scope distinguishes an explicit empty profile from an unowned legacy draft" {
+    let a = ichor.rpc.Access { writer: "owner", profile: "", build: true, edit: true, cursor_key: "session-key" }
+    let personal = a.clone()
+    personal.profile = "personal"
+    let state = State.new()
+    let draft = sample()
+    draft.operation = "audio.draft.audition"
+    draft.idempotency_key = "private"
+    let id = submit(mut state, a, draft).job_id
+    let ordinary = submit(mut state, a, sample()).job_id
+    let text = std.json.encode(state)
+    let scoped = std.json.decode<State>(text)?
+    assert input(scoped, a, id).is_some() && input(scoped, personal, id).is_none()
+    let reduced = a.clone()
+    reduced.edit = false
+    assert input(scoped, reduced, id).is_none()
+    assert submit(mut scoped, reduced, draft).reply.code == "capability.denied"
+    let reuse = sample()
+    reuse.idempotency_key = "private"
+    assert submit(mut scoped, reduced, reuse).reply.code == "outcome.unknown"
+    assert submit(mut scoped, personal, reuse).created
+    let legacy = std.json.decode<State>(text.replace(",\"profile\":\"\"", ""))?
+    assert legacy.jobs[0].profile.is_none()
+    assert input(legacy, personal, ordinary).is_some() && input(legacy, a, ordinary).is_none()
+    let conflict = CANCEL.replace("job-1", ordinary).replace("cancel", "private")
+    assert call(mut legacy, personal, "job.cancel", conflict).code == "outcome.unknown"
+    for actor in [a.clone(), personal.clone()] {
+        assert input(legacy, actor, id).is_none()
+        assert by_key(legacy, actor, "private").is_none()
+        assert submit(mut legacy, actor, draft).reply.code == "outcome.unknown"
+        assert !pending(legacy, actor).contains(id)
+        let monitor = Monitor.new(actor)
+        observe(mut monitor, legacy)
+        assert !read_changes(monitor, legacy, actor, "").data.encode().contains(id)
+    }
+    assert legacy.jobs.len() == 2
+}
+
+priv fn part(mut state: State, hash: str, offset: u64, length: u64) -> ichor.rpc.Reply {
+    let params = ArtifactParams {
+        artifact_id: "art-job-1", expected_hash: hash.clone(),
+        offset: .Some(offset), length: .Some(length),
+    }
+    call(mut state, owner(), "artifact.get", std.json.encode(params))
+}
+
+test "artifact pages keep whole-object identity, truncate at EOF and reject invalid ranges" {
+    let state = State.new()
+    let id = submit(mut state, owner(), sample()).job_id
+    assert start(mut state, owner(), id).code.is_empty()
+    assert publish(mut state, owner(), id, "text/plain", "abc").code.is_empty()
+    let first = part(mut state, ABC, 0, 2)
+    assert first.data.get("offset")?.as_u64() == .Some(0)
+    assert first.data.get("data_base64")? == .Str("YWI=")
+    assert first.data.get("hash")? == .Str(ABC)
+    assert first.data.get("bytes")?.as_u64() == .Some(3)
+    let last = part(mut state, ABC, 2, 1_048_576)
+    assert last.data.get("offset")?.as_u64() == .Some(2)
+    assert last.data.get("data_base64")? == .Str("Yw==")
+    assert last.data.get("bytes")?.as_u64() == .Some(3)
+    assert part(mut state, ABC, 3, 1).data.get("data_base64")? == .Str("")
+    assert part(mut state, ABC, std.u64.MAX, 1).code == "validation.failed"
+    assert part(mut state, ABC, 0, 0).code == "validation.failed"
+    assert part(mut state, ABC, 0, 1_048_577).code == "validation.failed"
+    assert part(mut state, "wrong", 0, 1).code == "artifact.hash_mismatch"
+    let partial = ArtifactParams { artifact_id: "art-job-1", expected_hash: ABC, offset: .Some(0) }
+    assert call(mut state, owner(), "artifact.get", std.json.encode(partial)).code == "validation.failed"
+    expire(mut state, id, false)
+    assert part(mut state, ABC, 1, 1).code == "artifact.expired"
+}
+
+test "empty artifact permits one zero-offset page with no data" {
+    let state = State.new()
+    let id = submit(mut state, owner(), sample()).job_id
+    assert start(mut state, owner(), id).code.is_empty()
+    assert publish(mut state, owner(), id, "application/octet-stream", "").code.is_empty()
+    let reply = part(mut state, digest(""), 0, 1_048_576)
+    assert reply.data.get("bytes")?.as_u64() == .Some(0)
+    assert reply.data.get("data_base64")? == .Str("")
+}
+
+test "large file crosses transport limit without replacing any bytes" {
+    let state = State.new()
+    let id = submit(mut state, owner(), sample()).job_id
+    assert start(mut state, owner(), id).code.is_empty()
+    let bytes = std.bytes.Bytes.zeroed(16_777_217)
+    let last = bytes.slice_mut(16_777_216, 16_777_217)
+    last[0] = 42
+    let hash = digest(bytes)
+    assert publish(mut state, owner(), id, "application/octet-stream", bytes).code.is_empty()
+    assert retrieve(mut state, owner(), "art-job-1", hash).code == "artifact.unavailable"
+    let first = part(mut state, hash, 0, 1_048_576)
+    assert first.data.get("bytes")?.as_u64() == .Some(16_777_217)
+    assert first.data.get("hash")? == .Str(hash.clone())
+    assert first.data.encode().len() < 16_777_216
+    assert std.enc.base64_decode_vec(field(first.data, "data_base64"), .Standard)?.len() == 1_048_576
+    let tail = part(mut state, hash, 16_777_216, 1_048_576)
+    assert tail.data.get("offset")?.as_u64() == .Some(16_777_216)
+    assert tail.data.get("data_base64")? == .Str("Kg==")
+}

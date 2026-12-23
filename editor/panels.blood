@@ -1,0 +1,365 @@
+namespace ichoreditor
+
+fn feedback_visible(e: Editor, p: Projection) -> bool {
+    for root in e.layout.roots {
+        for tabs in root.groups {
+            if !e.visible(root, tabs) { continue }
+            for panel in tabs.panels {
+                if tabs.active != panel.id { continue }
+                let .Some(cue) = e.feedback(panel.id, p) else { continue }
+                if panel.kind == "Inspector" && e.selection(panel.id, p.snapshot) is .Some(item) &&
+                    item.object_id == cue.after.object_id { return true }
+                if panel.kind == "Scene" && e.views.get_view(panel.id) is .Some(view) &&
+                    !view.image.is_none() && view.destination.is_some() && !view.stamp.historical && view.stamp == e.frame(root, panel, p) { return true }
+            }
+        }
+    }
+    false
+}
+
+fn delta_label(mut v: ui.View<Action>, delta: Comparison) {
+    for i in 0..3 {
+        if delta.before.position[i] != delta.after.position[i] {
+            let axis = if i == 0 { "X" } else if i == 1 { "Y" } else { "Z" }
+            v.label("$axis  ${delta.before.position[i]} → ${delta.after.position[i]}")
+        }
+    }
+}
+
+priv fn inspector(mut v: ui.View<Action>, e: Editor, id: u64, p: Projection) {
+    if e.client.open_trial(id) is .Some(trial_id) {
+        trial(mut v, e, id, trial_id)
+        return
+    }
+    if e.selection(id, p.snapshot) is .Some(item) {
+        title(mut v, item.name)
+        v.label("${item.object_id} · generation ${item.generation}")
+        let note = ""
+        if e.feedback(id, p) is .Some(delta) && delta.after.object_id == item.object_id {
+            for i in 0..3 {
+                if delta.before.position[i] == delta.after.position[i] { continue }
+                let axis = if i == 0 { "X" } else if i == 1 { "Y" } else { "Z" }
+                note = "$note · $axis ${delta.before.position[i]} → ${delta.after.position[i]}"
+            }
+        }
+        v.label("Committed · r${p.snapshot.revision} · ${std.json.encode(item.position)}$note")
+        if !item.parent_id.is_empty() { v.label("Parent · ${item.parent_id}") }
+        if !item.rotation.is_empty() { v.label("Rotation ° · ${std.json.encode(item.rotation)}") }
+        if !item.scale.is_empty() { v.label("Scale · ${std.json.encode(item.scale)}") }
+        if !item.asset_id.is_empty() { v.label("Asset · ${item.asset_kind} · ${item.asset_id}") }
+        if !e.client.drafts.contains(id) && e.client.allowed("author.batch.apply") {
+            v.row("edit", ui.Box { gap: 8.0 }) { mut v =>
+                v.button("rename", "Edit name", .Edit { panel: id, axis: "Name" })
+                v.button("move", if item.position.len() == 3 { "Edit position" } else { "Add position" }, .Edit { panel: id, axis: "Position" })
+                v.button("child", "New child", .Edit { panel: id, axis: "New child" })
+            }
+            if item.position.len() == 3 {
+                v.row("transform", ui.Box { gap: 6.0 }) { mut v =>
+                    v.button("rotate", "Edit rotation", .Edit { panel: id, axis: "Rotation" })
+                    v.button("scale", "Edit scale", .Edit { panel: id, axis: "Scale" })
+                }
+            }
+            v.row("tree", ui.Box { gap: 6.0 }) { mut v =>
+                v.button("copy", "Copy object", .Edit { panel: id, axis: "Duplicate" })
+                if !item.parent_id.is_empty() {
+                    v.button("parent", "Change parent", .Edit { panel: id, axis: "Parent" })
+                    v.button("delete", "Delete…", .Edit { panel: id, axis: "Delete" })
+                }
+            }
+        }
+        actor_inspector(mut v, e.client, id, item)
+        component_data(mut v, e.client, id, item)
+    } else if e.selected.contains(id) {
+        v.label("The selected object is unavailable. Choose a current object.")
+    } else { v.label("Select an object to inspect it.") }
+    if e.client.drafts.get_view(id) is .Some(d) {
+        v.label("Draft · ${d.axis} · based on r${d.revision}")
+        if d.axis == "Delete" {
+            paragraph(mut v, "Delete ${d.old} and its transform after review. Reparent children before submitting.")
+        } else if d.axis == "Parent" {
+            v.label("Proposed parent · ${d.value}")
+            for target in p.snapshot.objects {
+                if target.object_id != d.object_id {
+                    v.button("parent-${target.object_id}", "Under ${target.name} · ${target.object_id}",
+                        .Type { panel: id, value: target.object_id.clone() })
+                }
+            }
+        } else if d.axis == "Asset" { v.label("${d.asset_kind} · ${d.value}") }
+        else if d.axis.starts_with("Actor ") { actor_fields(mut v, id, d) }
+        else if d.axis.starts_with("Data ") { component_draft(mut v, e.client, id, d, p.snapshot) }
+        else if d.vector() { vector_fields(mut v, id, d) }
+        else {
+            v.field("draft", "Draft ${d.axis}", d.value, ui.FieldSpec {}) { move value => .Type { panel: id, value: move value } }
+        }
+        if d.revision != p.snapshot.revision {
+            v.label("Revision changed • Check committed values")
+            v.button("rebase", "Use current revision for this draft", .Rebase(id))
+        }
+        v.row("plan", ui.Box { gap: 8.0 }) { mut v =>
+            v.button("discard", "Discard draft", .Discard(id))
+            v.button("review", "Review change", .Plan(id))
+        }
+    }
+    objects(mut v, id, p)
+}
+
+priv fn objects(mut v: ui.View<Action>, panel: u64, p: Projection) {
+    for obj in p.snapshot.objects {
+        v.button("object-${obj.object_id}", "${obj.name} · ${obj.object_id}", .Select {
+            panel, id: obj.object_id.clone(), generation: obj.generation,
+        })
+    }
+}
+
+priv fn activity(mut v: ui.View<Action>, e: Editor, panel: Panel, p: Projection) {
+    let id = panel.id
+    v.field("filter", "Filter activity by writer", panel.filter, ui.FieldSpec {}) { move value =>
+        .Change(.Filter { id, value: move value })
+    }
+    panel_control(mut v, id)
+    if !panel.filter.is_empty() {
+        v.button("clear", "Clear writer filter", .Change(.Filter { id, value: "" }))
+    }
+    if p.evicted { v.label("Older activity is unavailable.") }
+    if e.client.allowed("edit.undo") || e.client.allowed("edit.redo") {
+        v.row("mine", ui.Box { gap: 8.0 }) { mut v =>
+            if e.client.allowed("edit.undo") { v.button("undo", "Review my Undo", .Reverse { panel: id, method: "edit.undo", transaction: "" }) }
+            if e.client.allowed("edit.redo") { v.button("redo", "Review my Redo", .Reverse { panel: id, method: "edit.redo", transaction: "" }) }
+        }
+    }
+    let query = std.text.lower(panel.filter)
+    let count: u64 = 0
+    for i in 0..p.history.len() {
+        let item = p.history[p.history.len() - 1 - i]
+        if !std.text.lower(item.event.writer).contains(query) { continue }
+        count += 1
+        let event = item.event
+        if event.redacted { v.label("Restricted transaction"); continue }
+        v.button("tx-${event.sequence}", "r${event.revision}   ${event.writer} · ${event.operation}", .Inspect {
+            panel: id, transaction: event.transaction_id.clone(),
+        })
+        panel_control(mut v, id)
+    }
+    if count == 0 {
+        v.label(if query.is_empty() { "No changes since this view connected." } else { "No changes match this writer." })
+    }
+}
+
+priv fn scene(mut v: ui.View<Action>, e: Editor, root: Root, panel: Panel, p: Projection) {
+    let id = panel.id
+    if e.client.allowed("scene.list") { scene_menu(mut v, e, root.id, id) }
+    let expected = e.frame(root, panel, p)
+    v.label("Camera  ${panel.x}, ${panel.y}  ·  r${p.snapshot.revision}")
+    if e.views.get_view(id) is .Some(view) && view.stamp == expected && !view.image.is_none() {
+        v.image("frame", ui.Size { w: FRAME_W.to_f32(), h: FRAME_H.to_f32() }, view.image)
+        v.on_input { move input =>
+            if input.kind is .Down { .. } && input.x >= 0.0 && input.y >= 0.0 &&
+                input.x < input.rect.w && input.y < input.rect.h {
+                .Send(.Pick { source: expected.clone(), x: input.x.to_u64(), y: input.y.to_u64() })
+            } else if input.kind is .Up { .. } && input.x >= 0.0 && input.y >= 0.0 &&
+                input.x < input.rect.w && input.y < input.rect.h {
+                .Send(.Drop { source: expected.clone(), x: input.x.to_u64(), y: input.y.to_u64() })
+            } else if input.kind is .Cancel || input.kind is .Up { .. } { .Send(.CancelDrag) }
+            else { .Pass }
+        }
+    } else {
+        if e.views.get_view(id) is .Some(waiting) && waiting.stamp == expected && waiting.image.is_none() {
+            v.label("Viewport upload failed · Retrying")
+        } else { v.label("Waiting for a compatible viewport frame.") }
+        v.spacer("space", .Fill, .Fixed(218.0))
+    }
+    if expected.historical {
+        if expected.emphasis is .Some(delta) {
+            v.label("Historical · r${delta.first_revision} to r${delta.revision}")
+            delta_label(mut v, delta)
+        } else { v.label("Historical detail unavailable.") }
+        v.button("live", "End comparison", .EndReplay(id))
+    }
+    v.row("camera", ui.Box { gap: 6.0 }) { mut v =>
+        v.button("left", "Left", .Change(.Pan { id, dx: -2, dy: 0 }))
+        v.button("right", "Right", .Change(.Pan { id, dx: 2, dy: 0 }))
+        v.button("up", "Up", .Change(.Pan { id, dx: 0, dy: -2 }))
+        v.button("down", "Down", .Change(.Pan { id, dx: 0, dy: 2 }))
+    }
+    if !expected.historical && e.client.allowed("code.status") {
+        v.button("build", "Build and play project", .Change(.Open { window: root.id, kind: "Build and play" }))
+    }
+    if !expected.historical && e.client.allowed("presentation.preview") {
+        v.button("preview", "Preview scene and materials", .PreviewScene { window: root.id, panel: id })
+    }
+    if !expected.historical && e.selection(id, p.snapshot) is .Some(selected) {
+        v.label("${selected.name} · ${std.json.encode(selected.position)}")
+        v.button("inspect", "Inspect selection", .InspectSelection(id))
+    } else if !expected.historical { v.label("Drag a handle to propose a move · 1 unit per cell") }
+    if !expected.historical && e.client.allowed("point.resolve") && e.selection(id, p.snapshot) is .Some(item) {
+        point_fields(mut v, e, id, "${item.name} · Surface · This instance")
+    }
+    objects(mut v, id, p)
+}
+
+fn point_fields(mut v: ui.View<Action>, e: Editor, id: u64, description: str) {
+    title(mut v, "Point & Tell")
+    paragraph(mut v, description)
+    v.field("instruction", "Instruction", e.client.forms.lookup(id) ?? "", ui.FieldSpec {}) { move value =>
+        .Fill { panel: id, value: move value }
+    }
+    speech_controls(mut v, e, id)
+    v.field("writer", "Recipient writer", e.recipients.lookup(id) ?? "", ui.FieldSpec {}) { move value =>
+        .Writer { panel: id, writer: move value }
+    }
+    v.row("point", ui.Box { gap: 6.0 }) { mut v =>
+        v.button("resolve", "Check reference", .Point { panel: id, method: "point.resolve" })
+        if e.client.allowed("point.grant") { v.button("grant", "Review task", .Point { panel: id, method: "point.grant" }) }
+        if e.client.bindings.contains(id) && e.client.allowed("point.correct") {
+            v.button("correct", "Correct target", .Point { panel: id, method: "point.correct" })
+        }
+    }
+    if e.client.results.get_view(id) is .Some(data) { paragraph(mut v, data.encode()) }
+}
+
+priv fn form(mut v: ui.View<Action>, e: Editor, window: u64, id: u64, method: str) {
+    if e.client.catalog is .Some(cat) && cat.lookup(method) is .Some(tool) {
+        paragraph(mut v, tool.effect)
+        if method == "run.audio" {
+            paragraph(mut v, "Listen to the latest confirmed turn from your focused private game.")
+            v.button("run-sound", "Build and play", .Change(.Open { window, kind: "Build and play" }))
+            return
+        }
+        paragraph(mut v, tool.schema)
+        v.label("Named parameters · JSON")
+        v.field("params", "Named parameters", e.client.forms.lookup(id) ?? "{}", ui.FieldSpec {}) { move value =>
+            .Fill { panel: id, value: move value }
+        }
+        v.button("review", "Review $method", .Prepare { panel: id, method: method.clone() })
+        if e.client.results.get_view(id) is .Some(data) {
+            title(mut v, "Result")
+            if method.starts_with("game.") && !text_at(data, "run_id").is_empty() {
+                let run = text_at(data, "run_id")
+                paragraph(mut v, run)
+                if e.client.allowed("game.replay") {
+                    v.button("verify", "Review replay", .Recording { window, panel: id, id: run.clone(), replay: true })
+                }
+                if e.client.allowed("point.resolve") {
+                    v.button("events", "Inspect recorded events", .Recording { window, panel: id, id: run.clone(), replay: false })
+                }
+            }
+            paragraph(mut v, data.encode())
+        }
+    } else {
+        v.label("Tool unavailable for this profile.")
+        v.button("refresh", "Refresh tools", .Choose { window: 1, tool: Tool { name: "Refresh tools", effect: "", local: true } })
+    }
+}
+
+priv fn graphics(mut v: ui.View<Action>, e: Editor, panel: u64) {
+    if !e.client.allowed("presentation.inspect") { v.label("Graphics settings unavailable for this session."); return }
+    v.label("Shared workspace preference · ${e.client.target.project}")
+    v.button("inspect", "Read saved preference", .Graphics { panel, preset: "", save: false })
+    if e.client.results.get_view(panel) is .Some(result) {
+        let saved = result.get("saved") ?? .Null
+        let requested = result.get("requested") ?? .Null
+        paragraph(mut v, "Saved ${saved.encode()}")
+        paragraph(mut v, "Requested ${requested.encode()}")
+        if e.camera.pending { v.label("Updating preview camera…") }
+        else if result.get_view("active") is .Some(active) && active.is_object() &&
+            e.client.projection is .Some(p) {
+            if compatible(active, p.snapshot) && ((active.get("tick") ?? .Null).as_u64() ?? 0) == e.camera.tick {
+                let aa = text_at(active, "aa")
+                let adapter = text_at(active, "adapter")
+                v.label("Preview · $adapter · $aa · r${p.snapshot.revision}")
+                if e.picture is .Some(pic) && pic.panel == panel && pic.digest == text_at(active, "rgba_digest") {
+                    v.image("preview-frame", ui.Size { w: PREVIEW_W.to_f32(), h: PREVIEW_H.to_f32() }, pic.image)
+                } else { v.label("Waiting for preview pixels.") }
+            } else { v.label("Preview stale · Request a new preview.") }
+        } else { v.label("No active preview.") }
+        if e.client.allowed("presentation.preview") {
+            v.label("Animation tick · ${e.camera.tick}")
+            camera_controls(mut v, panel, e.camera.view)
+        }
+        v.field("target", "Final target ID", e.client.forms.lookup(panel) ?? "ichor-cpu-v1", ui.FieldSpec {}) { move value =>
+            .Fill { panel, value: move value }
+        }
+        for preset in ["fast_preview", "balanced", "final"] {
+            v.row(preset, ui.Box { gap: 8.0 }) { mut v =>
+                if e.client.allowed("presentation.preview") {
+                    v.button("preview", "Preview $preset", .Graphics { panel, preset: preset.clone(), save: false })
+                }
+                if e.client.allowed("presentation.workspace.set") {
+                    v.button("save", "Review saving $preset", .Graphics { panel, preset: preset.clone(), save: true })
+                }
+            }
+        }
+    }
+}
+
+priv fn content(mut v: ui.View<Action>, e: Editor, root: Root, panel: Panel) {
+    let .Some(p) = e.client.projection else { v.label("Snapshot unavailable."); return }
+    if panel_capability(e.client, panel.kind) == "unavailable" {
+        v.label("Panel unavailable for this session · Settings retained")
+        return
+    }
+    match panel.kind {
+        "Scene" => scene(mut v, e, root, panel, p),
+        "Workspace graphics" => graphics(mut v, e, panel.id),
+        "Agent brief" => brief_panel(mut v, e, root.id, panel.id),
+        "Agent Activity" => activity(mut v, e, panel, p),
+        "Transaction" => {
+            if e.history.lookup(panel.id) is .Some(tx) { detail(mut v, e, root.id, panel.id, tx, 0) }
+            else {
+                v.label("Private transaction details stay in the session.")
+                v.button("choose", "Choose in Agent Activity", .Change(.Open { window: root.id, kind: "Agent Activity" }))
+            }
+        },
+        "Package project" => package_panel(mut v, e, panel, p.snapshot),
+        "Build and play" => build_panel(mut v, e, panel, p.snapshot),
+        "Music" => music_panel(mut v, e, panel.id, p.snapshot),
+        "Assets" => asset_panel(mut v, e, panel.id),
+        "Play" => game_panel(mut v, e, root.id, panel.id, p.snapshot),
+        "Live world" => live_world(mut v, e, panel.id, p.snapshot),
+        "Job monitor" => job_monitor(mut v, e, panel.id, p.snapshot),
+        "Recorded events" => recorded_events(mut v, e, panel.id, p),
+        "Inspector" => inspector(mut v, e, panel.id, p),
+        "Layout diagnostics" => {
+            support_panel(mut v, e, root.id, panel.id)
+            v.label("Layout r${e.layout.revision} · ${e.layout.roots.len()} windows")
+            v.label("Includes structural IDs and stream health. Project and panel content stay private.")
+            v.button("copy-report", "Copy sanitized report", .CopyReport(root.id))
+            paragraph(mut v, e.layout_report())
+        },
+        kind if kind.starts_with("rpc/") => form(mut v, e, root.id, panel.id, kind[4..kind.len()].clone()),
+        _ => v.label("Unknown panel • Settings retained"),
+    }
+}
+
+fn group(mut v: ui.View<Action>, e: Editor, root: Root, index: u64) {
+    let tabs = root.groups[index]
+    let style = v.style(ui.Style { bg: .Some(ui.Theme.dark().surface), border_w: 1.0, radius: 6.0, clip_children: true })
+    v.col("group-$index", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0), h: .Fill, style }) { mut v =>
+        v.scroll("tabs", ui.Box { h: .Fixed(if tabs.panels.len() > 1 { 72.0 } else { 34.0 }), gap: 4.0 }) { mut v =>
+            for tab in tabs.panels {
+                let mark = if tab.id == tabs.active { "▸ " } else { "" }
+                let pin = if tab.pinned { " · Pinned" } else { "" }
+                v.button("tab-${tab.id}", "$mark${tab.kind}$pin", .Change(.Show(tab.id)))
+                if tab.id == tabs.active { panel_control(mut v, tab.id) }
+            }
+        }
+        for panel in tabs.panels {
+            if panel.id != tabs.active { continue }
+            let id = panel.id
+            v.row("manage", ui.Box { gap: 6.0 }) { mut v =>
+                v.button("pin", if panel.pinned { "Unpin" } else { "Pin" }, .Change(.Pin(id)))
+                if panel.kind == "Scene" || panel.kind == "Inspector" { v.button("dup", "Duplicate", .Change(.Duplicate(id))) }
+                if root.id != 1 || index == 1 { v.button("dock", "Dock", .Change(.Dock(id))) }
+                if tabs.panels.len() > 1 {
+                    v.button("next", "Reorder", .Change(.Reorder(id)))
+                    if root.groups.len() == 1 { v.button("split", "Split", .Change(.Split(id))) }
+                }
+                v.button("detach", "Detach", .Change(.Detach(id)))
+                v.button("close", "Close", .Change(.Close(id)))
+            }
+            v.scroll("view-$id", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+                content(mut v, e, root, panel)
+            }
+        }
+    }
+}

@@ -1,0 +1,257 @@
+namespace ichor.gamecode
+
+// Both game projections use +Y down. Reflect both positions and
+// displacements at the adapter boundary so the solver remains SI, Y up.
+priv fn motion_vector(v: ichor.physics.Vector) -> ichor.physics.Vector {
+    ichor.physics.v(v.x, -v.y, v.z)
+}
+
+priv fn motion_input(v: Vec<f64>) -> ichor.physics.Vector {
+    motion_vector(query_vector(v))
+}
+
+priv fn motion_output(v: ichor.physics.Vector) -> Vec<f64> {
+    let p = motion_vector(v)
+    [p.x, p.y, p.z]
+}
+
+priv fn motion_actors(state: PlayState, dimension: u64, driven: Set<str>) -> Result<Vec<Actor>, str> {
+    let parents: Map<str, str> = []
+    let hierarchy = false
+    for actor in state.actors {
+        if !actor.parent_id.is_empty() { hierarchy = true }
+        if driven.contains(actor.id) && (!actor.solid || !actor.parent_id.is_empty()) {
+            return .Err("game.motion_invalid")
+        }
+        parents.insert(actor.id.clone(), actor.parent_id.clone())
+    }
+    if !hierarchy { return .Ok(state.actors.clone()) }
+    let .Ok(placed) = try ichor.render.game_world_actors(state, dimension) else { return .Err("game.motion_invalid") }
+    for actor in placed {
+        if !actor.solid { continue }
+        let parent = actor.parent_id.clone()
+        while !parent.is_empty() {
+            if driven.contains(parent) { return .Err("game.motion_invalid") }
+            parent = parents.lookup(parent) ?? return .Err("game.motion_invalid")
+        }
+    }
+    .Ok(placed)
+}
+
+priv fn motion_world(spec: GameSpec, tick: u64) -> Result<ichor.physics.World, str> {
+    let dimension: ichor.physics.Dimension = if spec.dimension == 2 { .D2 } else { .D3 }
+    let profile = ichor.physics.profile(dimension, spec.fixed_hz)
+    profile.required = ["body", "box", "ball", "contacts", "sleep"]
+    let .Ok(world) = try ichor.physics.World.select_at(1, profile, tick, spec.physics) else {
+        return .Err("game.physics_unavailable")
+    }
+    .Ok(world)
+}
+
+priv fn motion_collider(actor: Actor, dimension: u64) -> Result<ichor.physics.Body, str> {
+    let .Ok(body) = collider(actor, dimension) else { return .Err("game.motion_invalid") }
+    body.position = motion_vector(body.position)
+    .Ok(body)
+}
+
+priv fn motion_args(request: Motion, prior: Option<BodyState>, dimension: u64) -> bool {
+    let dynamic = prior is .Some(BodyState { authority: "dynamic", .. })
+    if request.op == "release" { return prior.is_some() && request.vector.is_empty() && request.velocity.is_empty() }
+    if !game_position(request.vector, dimension) { return false }
+    if request.op == "correct" { return prior.is_some() && game_position(request.velocity, dimension) }
+    if !request.velocity.is_empty() { return false }
+    match request.op {
+        "kinematic" | "simulate" => !dynamic
+        "velocity" | "impulse" => dynamic
+        _ => false
+    }
+}
+
+priv fn motion_command(h: ichor.physics.Handle, request: Motion) -> ichor.physics.Command {
+    let value = motion_input(request.vector)
+    match request.op {
+        "kinematic" => .Author(h, value)
+        "simulate" => .Simulate(h, value)
+        "velocity" => .Velocity(h, value)
+        "impulse" => .Impulse(h, value)
+        // Correction sets the pre-step pose and velocity. The usual gravity,
+        // integration and contacts still run before interpolation is reset.
+        _ => .Correct(h, value, motion_input(request.velocity))
+    }
+}
+
+priv fn motion_publish(tick: u64, pose: ichor.physics.Pose) -> Result<Vec<f64>, str> {
+    let point = motion_vector(pose.position)
+    if pose.motion is .Kinematic { return .Ok([point.x, point.y, point.z]) }
+    let .Ok(exchange) = try ichor.animation.handoff(tick, .{ kinematic: false, simulated: true }) else {
+        return .Err("game.motion_invalid")
+    }
+    let .Ok(p) = try exchange.consume(pose.tick, .{ x: point.x, y: point.y, z: point.z }) else {
+        return .Err("game.motion_invalid")
+    }
+    .Ok([p.x, p.y, p.z])
+}
+
+// Solver handles are local to this tick. The reducer preserves survivor
+// order and appends new actors, so old and new pairs share one sorted index
+// even when a retired endpoint must publish its last End.
+priv fn motion_contacts(before: PlayState, next: PlayState, solids: Vec<u64>, driven: Set<str>,
+    events: Vec<ichor.physics.Event>) -> Result<Vec<Contact>, str> {
+    let names: Vec<str> = []
+    let index: Map<str, u64> = []
+    for actor in before.actors {
+        index.insert(actor.id.clone(), names.len())
+        names.push(actor.id.clone())
+    }
+    for actor in next.actors {
+        if !index.contains(actor.id) {
+            index.insert(actor.id.clone(), names.len())
+            names.push(actor.id.clone())
+        }
+    }
+    let previous: Vec<ichor.physics.Pair> = []
+    if before.dynamics is .Some(history) {
+        for c in history.contacts {
+            if c.kind == "end" { continue }
+            let a = index.get(c.a) ?? return .Err("game.motion_invalid")
+            let b = index.get(c.b) ?? return .Err("game.motion_invalid")
+            previous.push(.{ a, b, sensor: false })
+        }
+    }
+    let current: Vec<ichor.physics.Pair> = []
+    for event in events {
+        let first = next.actors[solids[event.a.serial - 1]].id
+        let second = next.actors[solids[event.b.serial - 1]].id
+        if !driven.contains(first) && !driven.contains(second) { continue }
+        let a = index.get(first) ?? return .Err("game.motion_invalid")
+        let b = index.get(second) ?? return .Err("game.motion_invalid")
+        current.push(.{ a, b, sensor: false })
+    }
+    let contacts: Vec<Contact> = []
+    for (pair, kind) in ichor.physics.contact_changes(previous, current) {
+        if contacts.len() >= 512 { return .Err("game.limit") }
+        let name = match kind { .Begin => "begin", .Stay => "stay", .End => "end" }
+        contacts.push(.{ a: names[pair.a].clone(), b: names[pair.b].clone(), kind: name })
+    }
+    .Ok(contacts)
+}
+
+/// Restore the last committed bodies in a detached solver. The reducer
+/// validates the old state before this function and commits only on success.
+priv fn simulate_motion(spec: GameSpec, before: PlayState, mut next: PlayState, commands: Vec<Motion>) -> Result<(), str> {
+    if commands.len() > 256 || next.actors.len() > 256 { return .Err("game.limit") }
+    if before.tick == std.u64.MAX || next.tick != before.tick + 1 { return .Err("game.motion_invalid") }
+    if before.dynamics.is_none() && commands.is_empty() { return .Ok(()) }
+    let prior: Map<str, BodyState> = []
+    let requests: Map<str, Motion> = []
+    let driven: Set<str> = []
+    let changed: Set<str> = []
+    let resting = false
+    if before.dynamics is .Some(history) {
+        for body in history.bodies {
+            prior.insert(body.actor.clone(), body.clone())
+            if body.quiet > 0 { resting = true }
+        }
+    }
+    for request in commands {
+        let i = game_actor_at(next.actors, request.actor) ?? return .Err("game.motion_invalid")
+        let old = prior.lookup(request.actor)
+        if requests.contains(request.actor) || !motion_args(request, old, spec.dimension) {
+            return .Err("game.motion_invalid")
+        }
+        requests.insert(request.actor.clone(), request.clone())
+        // Repeating a fixed platform target must not keep its riders awake.
+        if request.op == "kinematic" && request.vector == next.actors[i].position &&
+            old is .Some(body) && body.velocity == [0.0, 0.0, 0.0] { continue }
+        let _ = changed.insert(request.actor.clone())
+    }
+    for actor in next.actors {
+        if !prior.contains(actor.id) && !requests.contains(actor.id) { continue }
+        if !actor.solid || !actor.parent_id.is_empty() { return .Err("game.motion_invalid") }
+        if game_actor_at(before.actors, actor.id) is .Some(i) {
+            let old = before.actors[i]
+            if actor.position != old.position || actor.rotation != old.rotation || actor.scale != old.scale {
+                return .Err("game.motion_invalid")
+            }
+        }
+        if !(requests.lookup(actor.id) is .Some(Motion { op: "release", .. })) {
+            let _ = driven.insert(actor.id.clone())
+        }
+    }
+    let actors = motion_actors(next, spec.dimension, driven)?
+    let simulation = motion_world(spec, before.tick)?
+    let solids: Vec<u64> = []
+    for i in 0..actors.len() {
+        let actor = actors[i]
+        if !actor.solid { continue }
+        let body = motion_collider(actor, spec.dimension)?
+        if driven.contains(actor.id) {
+            body.motion = .Kinematic
+            if prior.lookup(actor.id) is .Some(previous) {
+                if previous.authority == "dynamic" { body.motion = .Dynamic }
+                body.velocity = motion_input(previous.velocity)
+            }
+        }
+        if (try simulation.spawn(body)).is_err() { return .Err("game.motion_invalid") }
+        solids.push(i)
+    }
+    // A changed or removed support wakes its previous contact partners.
+    // Compare resolved colliders so even authored parent edits are visible.
+    if resting && before.dynamics is .Some(history) {
+        let old = motion_actors(before, spec.dimension, [])?
+        for actor in old {
+            if !actor.solid { continue }
+            if game_actor_at(actors, actor.id) is .Some(i) && actors[i].solid &&
+                motion_collider(actor, spec.dimension)? == motion_collider(actors[i], spec.dimension)? { continue }
+            let _ = changed.insert(actor.id.clone())
+        }
+        let wake: Set<str> = []
+        for c in history.contacts {
+            if c.kind == "end" { continue }
+            if changed.contains(c.a) { let _ = wake.insert(c.b.clone()) }
+            if changed.contains(c.b) { let _ = wake.insert(c.a.clone()) }
+        }
+        let .Ok(snapshot) = try simulation.snapshot(.Pinned) else { return .Err("game.motion_invalid") }
+        for j in 0..solids.len() {
+            let id = actors[solids[j]].id
+            if !driven.contains(id) || changed.contains(id) || wake.contains(id) { continue }
+            if prior.lookup(id) is .Some(previous) {
+                snapshot.rows[j].quiet = previous.quiet
+                snapshot.rows[j].sleeping = previous.sleeping
+            }
+        }
+        if (try simulation.restore(snapshot)).is_err() { return .Err("game.motion_invalid") }
+    }
+    let batch: Vec<ichor.physics.Command> = []
+    for j in 0..solids.len() {
+        let id = actors[solids[j]].id
+        if driven.contains(id) && requests.lookup(id) is .Some(request) {
+            let .Ok(h) = try simulation.handle(j + 1) else { return .Err("game.motion_invalid") }
+            batch.push(motion_command(h, request))
+        }
+    }
+    if (try simulation.step(batch)).is_err() { return .Err("game.motion_invalid") }
+    let contacts = motion_contacts(before, next, solids, driven, simulation.events())?
+    let .Ok(saved) = try simulation.snapshot(.Pinned) else { return .Err("game.motion_invalid") }
+    let bodies: Vec<BodyState> = []
+    for j in 0..solids.len() {
+        let i = solids[j]
+        let id = actors[i].id
+        if !driven.contains(id) { continue }
+        let .Ok(h) = try simulation.handle(j + 1) else { return .Err("game.motion_invalid") }
+        let .Ok(pose) = try simulation.pose(h) else { return .Err("game.motion_invalid") }
+        let position = motion_publish(next.tick, pose)?
+        let velocity = motion_output(pose.velocity)
+        if !game_position(position, spec.dimension) || !game_position(velocity, spec.dimension) {
+            return .Err("game.motion_invalid")
+        }
+        let reset = if !prior.contains(id) { "spawn" }
+            else if saved.rows[j].reset is .Correction { "correction" } else { "continuous" }
+        let previous = if reset == "continuous" { actors[i].position.clone() } else { position.clone() }
+        bodies.push(.{ actor: id.clone(), authority: if pose.motion is .Dynamic { "dynamic" } else { "kinematic" },
+            velocity, previous, reset, sleeping: pose.sleeping, quiet: saved.rows[j].quiet })
+        next.actors[i].position = move position
+    }
+    next.dynamics = if bodies.is_empty() && contacts.is_empty() { .None } else { .Some(Dynamics { bodies, contacts }) }
+    .Ok(())
+}

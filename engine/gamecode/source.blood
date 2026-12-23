@@ -1,0 +1,138 @@
+namespace ichor.gamecode
+
+priv const MANIFEST: str = """
+Package {
+    name: "game"
+    entry: "game.main"
+    src: "src"
+    toolchain: "0.0.19"
+}
+"""
+
+@derive(std.Json, Eq)
+priv struct File {
+    name: str,
+    text: str,
+}
+
+@derive(std.Json, Eq)
+priv struct Snapshot {
+    module: str,
+    files: Vec<File>,
+    bridge: str,
+    manifest: str = MANIFEST,
+}
+
+priv fn read_text(path: str, limit: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, limit)?
+    let .Ok(text) = try data.to_str() else { fail std.sys.io(.Invalid, path) }
+    text
+}
+
+priv fn write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_durable(path, text, .Stable)?
+}
+
+priv fn directory(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.lstat(path)?.kind != .Dir { fail std.sys.io(.NotDir, path) }
+}
+
+priv fn ensure_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(path)?
+    directory(path)?
+}
+
+/// Collect only Blood sources under src/. Never let a source supply the
+/// compiler manifest, build flags, dependency paths, or the module launcher.
+priv fn collect(root: str, dir: str, mut files: Vec<File>, mut remaining: u64)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    if dir.len() > 512 { fail std.sys.io(.Invalid, dir) }
+    directory("$root/$dir")?
+    let listing = std.sys.Fs.list_lossless("$root/$dir")?
+    if !listing.invalid.is_empty() { fail std.sys.io(.Invalid, dir) }
+    for entry in listing.entries {
+        let name = "$dir/${entry.name}"
+        if entry.kind == .Dir {
+            collect(root, name, mut files, mut remaining)?
+        } else if entry.kind != .File {
+            fail std.sys.io(.Invalid, name)
+        } else if name.ends_with(".blood") && name != "src/entry.blood" {
+            if files.len() >= 256 || entry.name == "package.blood" || entry.name == "workspace.blood" {
+                fail std.sys.io(.Invalid, name)
+            }
+            let text = read_text("$root/$name", remaining)?
+            remaining -= text.len()
+            files.push(File { name, text })
+        }
+    }
+}
+
+priv fn snapshot(root: str) -> Snapshot needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files: Vec<File> = []
+    let remaining: u64 = 4_194_304
+    collect(root, "src", mut files, mut remaining)?
+    Snapshot {
+        module: read_text("$root/module.json", 65536)?, files,
+        bridge: read_text("$root/src/entry.blood", 65536)?,
+        manifest: read_text("$root/package.blood", 65536)?,
+    }
+}
+
+pub struct GameTemplate {
+    pub spec: GameSpec,
+    pub source: str,
+}
+
+priv fn scene_source(template: GameTemplate) -> Snapshot {
+    Snapshot {
+        module: std.json.encode(Descriptor.scene(template.spec)),
+        files: [File { name: "src/game.blood", text: template.source.clone() }],
+        bridge: scene_bridge(),
+    }
+}
+
+priv fn initial() -> Snapshot {
+    Snapshot {
+        module: std.json.encode(Descriptor.template()),
+        files: [File { name: "src/game.blood", text: TEMPLATE }],
+        bridge: BRIDGE,
+    }
+}
+
+/// Present the starter's wall and exit only for the exact unedited template.
+pub fn starter(build: Build) -> bool {
+    build.descriptor == Descriptor.template() && build.source_digest == hash(std.json.encode(initial()))
+}
+
+priv fn pin(root: str, source: Snapshot) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.json.encode(source)
+    let digest = hash(text)
+    write("$root/.ichor-game/$digest.json", text)?
+    digest
+}
+
+priv fn load_source(root: str, digest: str) -> Snapshot needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !digest_ok(digest) { fail std.sys.io(.Invalid, root) }
+    let text = read_text("$root/.ichor-game/$digest.json", 33554432)?
+    if hash(text) != digest { fail std.sys.io(.Invalid, root) }
+    let .Ok(source) = try std.json.decode<Snapshot>(text) else { fail std.sys.io(.Invalid, root) }
+    if !supports_revision(hash(source.bridge)) || source.manifest != MANIFEST { fail std.sys.io(.Invalid, root) }
+    source
+}
+
+priv fn materialize(dir: str, source: Snapshot) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.create_dir("$dir/src")?
+    std.sys.write_text("$dir/package.blood", MANIFEST)?
+    // Trusted older snapshots gain batch support on rebuild without changing
+    // the original launcher or authored files on disk.
+    let bridge = if source.bridge == scene_bridge() { source.bridge.clone() } else { BRIDGE }
+    std.sys.write_text("$dir/src/entry.blood", bridge)?
+    for file in source.files {
+        if file.name == "src/entry.blood" || !file.name.starts_with("src/") || !file.name.ends_with(".blood") ||
+            std.path.normalize(file.name) != file.name { fail std.sys.io(.Invalid, dir) }
+        let path = "$dir/${file.name}"
+        let .Ok(parent) = try std.path.parent(path) else { fail std.sys.io(.Invalid, path) }
+        std.sys.Fs.make_dir_all(parent)?
+        std.sys.write_text(path, file.text)?
+    }
+}

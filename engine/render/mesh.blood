@@ -1,0 +1,199 @@
+namespace ichor.render
+
+priv fn sub(a: Point, b: Point) -> Point {
+    Point { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+priv fn along(origin: Point, direction: Point, distance: f64) -> Point {
+    Point { x: origin.x + direction.x * distance, y: origin.y + direction.y * distance,
+        z: origin.z + direction.z * distance }
+}
+
+priv fn cross(a: Point, b: Point) -> Point {
+    Point { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+
+priv fn dot(a: Point, b: Point) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+// Roundoff in adjacent face intersections can straddle a shared edge. Include
+// both faces within a few ulps and let stable submission order break depth ties.
+priv const EDGE_EPSILON: f64 = 7.105427357601002e-15
+
+@derive(Copy)
+priv struct Hit {
+    depth: f64 = 0.0
+    b: f64 = 0.0
+    c: f64 = 0.0
+}
+
+/// Double-sided ray intersection. Camera rays have z=1, so t is linear view depth.
+priv fn intersect(origin: Point, direction: Point, t: Triangle) -> Hit {
+    let e1 = sub(t.b, t.a)
+    let e2 = sub(t.c, t.a)
+    let p = cross(direction, e2)
+    let determinant = dot(e1, p)
+    if determinant.abs() < 1.0e-12 { return Hit {} }
+    let s = sub(origin, t.a)
+    let u = dot(s, p) / determinant
+    if u < -EDGE_EPSILON || u > 1.0 + EDGE_EPSILON { return Hit {} }
+    let q = cross(s, e1)
+    let v = dot(direction, q) / determinant
+    if v < -EDGE_EPSILON || u + v > 1.0 + EDGE_EPSILON { return Hit {} }
+    Hit { depth: dot(e2, q) / determinant, b: u, c: v }
+}
+
+priv fn ray(raster: Raster, x: u64, y: u64) -> Point {
+    let h = raster.height.to_f64()
+    let focal = h * raster.zoom
+    Point { x: (2.0 * (x.to_f64() + 0.5 + raster.jitter.x) - raster.width.to_f64()) / focal,
+        y: (2.0 * (y.to_f64() + 0.5 + raster.jitter.y) - h) / focal, z: 1.0 }
+}
+
+priv fn project(p: Point, raster: Raster) -> Point {
+    let width = raster.width
+    let height = raster.height
+    let jitter = raster.jitter
+    let k = 0.5 * height.to_f64() * raster.zoom / p.z
+    Point { x: 0.5 * width.to_f64() + p.x * k - jitter.x,
+        y: 0.5 * height.to_f64() + p.y * k - jitter.y, z: p.z }
+}
+
+priv const NEAR: f64 = 0.01
+
+priv fn include_projection(mut lo: Point, mut hi: Point, p: Point) {
+    lo.x = lo.x.min(p.x)
+    lo.y = lo.y.min(p.y)
+    hi.x = hi.x.max(p.x)
+    hi.y = hi.y.max(p.y)
+}
+
+/// Project only the visible end and the near-plane crossing of each edge.
+/// Never divide a vertex behind the camera by zero or its negative depth.
+priv fn clip_edge(mut lo: Point, mut hi: Point, a: Point, b: Point, raster: Raster) {
+    if a.z >= NEAR { include_projection(mut lo, mut hi, project(a, raster)) }
+    if (a.z >= NEAR) == (b.z >= NEAR) { return }
+    let cut = along(a, sub(b, a), (NEAR - a.z) / (b.z - a.z))
+    cut.z = NEAR
+    include_projection(mut lo, mut hi, project(cut, raster))
+}
+
+/// Keep the sample-level intersection test for depth and UV interpolation.
+priv fn coverage(t: Triangle, eye: Point, raster: Raster) -> Bounds {
+    let w = raster.width
+    let h = raster.height
+    let a = sub(t.a, eye)
+    let b = sub(t.b, eye)
+    let c = sub(t.c, eye)
+    if a.z < NEAR && b.z < NEAR && c.z < NEAR { return Bounds { x: 0, y: 0, width: 0, height: 0 } }
+    let lo = Point { x: w.to_f64(), y: h.to_f64() }
+    let hi = Point {}
+    clip_edge(mut lo, mut hi, a, b, raster)
+    clip_edge(mut lo, mut hi, b, c, raster)
+    clip_edge(mut lo, mut hi, c, a, raster)
+    let x = lo.x.floor().max(0.0).to_u64()
+    let y = lo.y.floor().max(0.0).to_u64()
+    let right = hi.x.ceil().min(w.to_f64()).to_u64()
+    let bottom = hi.y.ceil().min(h.to_f64()).to_u64()
+    Bounds { x, y, width: right - x, height: bottom - y }
+}
+
+priv fn shade(t: Triangle, sun: Point) -> u32 {
+    if !t.lit { return t.rgba }
+    let normal = cross(sub(t.b, t.a), sub(t.c, t.a))
+    let power = (dot(normal, normal) * dot(sun, sun)).sqrt()
+    if power == 0.0 { return t.rgba }
+    let intensity = (dot(normal, sun) / power).clamp(0.0, 1.0)
+    let level = (83.0 + 172.0 * intensity).round().to_u32()
+    tint(t.rgba, level * 0x01010100 + 255)
+}
+
+/// Ray barycentric coordinates are already perspective-correct at the surface.
+priv fn sample_surface(texture: Texture, t: Triangle, hit: Hit) -> u32 {
+    let a = 1.0 - hit.b - hit.c
+    let u = t.uv_a.u * a + t.uv_b.u * hit.b + t.uv_c.u * hit.c
+    let v = t.uv_a.v * a + t.uv_b.v * hit.b + t.uv_c.v * hit.c
+    texel(texture, u, v, .None)
+}
+
+priv fn draw_mesh(mut raster: Raster, scene: Scene, mask: u64, transparent: bool) {
+    let indices: Vec<u64> = []
+    for index in 0..scene.triangles.len() {
+        let t = scene.triangles[index]
+        let alpha = t.rgba & 255
+        if t.mask & mask != 0 && alpha != 0 && ((alpha != 255) == transparent || (transparent && t.texture != 0)) { indices.push(index) }
+    }
+    if transparent {
+        indices.sort_by { (i: u64, j: u64) -> Ordering =>
+            let a = scene.triangles[i]
+            let b = scene.triangles[j]
+            let z1 = a.a.z + a.b.z + a.c.z
+            let z2 = b.a.z + b.b.z + b.c.z
+            if z1 > z2 { .Less } else if z1 < z2 { .Greater } else { i.cmp(j) }
+        }
+    }
+    for index in indices {
+        let t = scene.triangles[index]
+        let color = shade(t, scene.sun)
+        let texture = texture_index(scene, t.texture)
+        let area = coverage(t, scene.eye, raster)
+        for y in area.y..area.y + area.height {
+            for x in area.x..area.x + area.width {
+                let i = y * raster.width + x
+                let old = raster.pixels[i]
+                let hit = intersect(scene.eye, ray(raster, x, y), t)
+                let z = hit.depth
+                if z < NEAR || (old.depth != 0.0 && z >= old.depth * (1.0 - EDGE_EPSILON)) { continue }
+                let sample = if texture == scene.textures.len() { color }
+                    else { tint(color, sample_surface(scene.textures[texture], t, hit)) }
+                if sample & 255 == 0 || (sample & 255 != 255) != transparent { continue }
+                raster.pixels[i] = Pixel { rgba: over(sample, old.rgba), id: t.id, depth: z, surface: index }
+            }
+        }
+    }
+}
+
+/// Alternate shadow kernel. Intersect the caster plane and check oriented
+/// edges there, independently of the primary camera-ray intersection method.
+priv fn projects_onto(position: Point, sun: Point, t: Triangle) -> bool {
+    let normal = cross(sub(t.b, t.a), sub(t.c, t.a))
+    let denominator = dot(normal, sun)
+    if denominator.abs() < 1.0e-12 { return false }
+    let distance = dot(normal, sub(t.a, position)) / denominator
+    if distance <= 1.0e-6 { return false }
+    let q = along(position, sun, distance)
+    dot(normal, cross(sub(t.b, t.a), sub(q, t.a))) >= 0.0 &&
+        dot(normal, cross(sub(t.c, t.b), sub(q, t.b))) >= 0.0 &&
+        dot(normal, cross(sub(t.a, t.c), sub(q, t.c))) >= 0.0
+}
+
+priv fn blocked(scene: Scene, mask: u64, position: Point, index: u64, projected: bool) -> bool {
+    for i in 0..scene.triangles.len() {
+        let t = scene.triangles[i]
+        if i == index || !t.casts || t.mask & mask == 0 || t.rgba & 255 != 255 { continue }
+        if t.texture != 0 {
+            let hit = intersect(position, scene.sun, t)
+            if hit.depth > 1.0e-6 {
+                let texture = texture_index(scene, t.texture)
+                if sample_surface(scene.textures[texture], t, hit) & 255 == 255 { return true }
+            }
+        } else if projected {
+            if projects_onto(position, scene.sun, t) { return true }
+        } else if intersect(position, scene.sun, t).depth > 1.0e-6 {
+            return true
+        }
+    }
+    false
+}
+
+/// Use the full caster list, independent of screen coverage.
+priv fn shadows(mut raster: Raster, scene: Scene, mask: u64, projected: bool) {
+    if scene.triangles.is_empty() { return }
+    for i in 0..raster.pixels.len() {
+        let p = raster.pixels[i]
+        if p.depth == 0.0 || !scene.triangles[p.surface].lit { continue }
+        let position = along(scene.eye, ray(raster, i % raster.width, i / raster.width), p.depth)
+        if blocked(scene, mask, position, p.surface, projected) {
+            raster.pixels[i].rgba = tint(p.rgba, 0x666666ff)
+        }
+    }
+}

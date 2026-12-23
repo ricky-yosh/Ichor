@@ -1,0 +1,221 @@
+namespace ichorverify
+
+priv const CALL_TIMEOUT: u64 = 30_000_000_000
+
+// Only relative client labels go into a trace. Grant paths, session directories and grant
+// contents are never captured. Each CLI call uses a separate child and the public JSON mode.
+@derive(std.Json)
+priv struct Exchange {
+    priv client: str,
+    priv method: str,
+    priv params: std.json.Value,
+    priv exit: u8,
+    priv reply: std.json.Value,
+}
+
+@derive(std.Json, Eq)
+priv struct Divergence {
+    priv assertion: str,
+    priv operation: str,
+    priv action: Action,
+    priv outcome: str,
+    priv actual_code: str,
+    priv expected: Scene,
+    priv observed: Observation,
+}
+
+@derive(std.Json)
+priv struct Trial {
+    priv calls: Vec<Exchange> = [],
+    priv hits: Vec<str> = [],
+    priv failure: Option<Divergence> = .None,
+    priv incomplete: str = "",
+    priv stopped: bool = false,
+}
+
+priv struct Gap { priv reason: str }
+@derive(Copy)
+priv enum Omit { Nothing, Segment, Witness }
+
+priv struct Backend {
+    priv bin: str,
+    priv dir: str,
+}
+
+@derive(std.Json)
+priv struct Server {
+    priv path: str,
+    priv disposable: bool = false,
+}
+
+priv fn cli(h: Backend, mut t: Trial, client: str, method: str, params: str) -> std.json.Value
+    needs { std.sys.Process } fails { Gap } {
+    let program = if client == "debug" { "ichor-debug" } else { "ichor" }
+    let cmd = std.sys.command("${h.bin}/$program")
+    cmd.args = ["--endpoint", "${h.dir}/${client}.grant", "--json", method.clone(), params.clone()]
+    std.sys.timeout(mut cmd, CALL_TIMEOUT)
+    let out = std.sys.run_bytes(cmd, 1_048_576) catch {
+        std.sys.IoError { kind, .. } => fail Gap { reason: "$method child I/O $kind" }
+    }
+    let .Code { code } = out.status else { fail Gap { reason: "$method child signal" } }
+    if out.timed_out { fail Gap { reason: "$method timeout" } }
+    if out.truncated || !out.stderr.is_empty() { fail Gap { reason: "$method child output" } }
+    let doc = std.json.Value.parse_bytes(out.stdout) ?? fail Gap { reason: "$method malformed reply" }
+    let request = std.json.Value.parse(params) ?? fail Gap { reason: "$method malformed request" }
+    t.calls.push(Exchange { client: client.clone(), method: method.clone(), params: request, exit: code, reply: doc.clone() })
+    let status = text(doc, "status")
+    let exact = match code {
+        0 => status == "succeeded"
+        1 => status == "failed"
+        2 => status == "invalid"
+        3 => status == "conflict"
+        _ => false
+    }
+    if !number(doc, "cli_version", 1) || !number(doc, "id", 1) || text(doc, "jsonrpc") != "2.0"
+        || text(doc, "operation") != method || !exact
+        || doc.get_view("result").is_some() != (code == 0) || field(doc, "error").is_object() != (code != 0) {
+        fail Gap { reason: "$method CLI envelope or status $code" }
+    }
+    doc
+}
+
+priv fn read(h: Backend, mut t: Trial, client: str, method: str, params: str) -> std.json.Value
+    needs { std.sys.Process } fails { Gap } {
+    let doc = cli(h, mut t, client, method, params)?
+    let result = field(doc, "result")
+    if !result.is_object() { fail Gap { reason: "$method unavailable" } }
+    result
+}
+
+priv fn discover(h: Backend, mut t: Trial) needs { std.sys.Process } fails { Gap } {
+    let methods: Vec<str> = ["session.snapshot", "state.get", "transaction.list", "edit.apply", "author.batch.plan", "author.batch.apply"]
+    let query = "{\"ids\":${std.json.encode(methods)}}"
+    for client in ["a", "b"] {
+        let entries = field(read(h, mut t, client, "control.discover", query)?, "entries")
+        let ids: Vec<str> = []
+        for i in 0..entries.len() {
+            let entry = entries.at(i) ?? .Null
+            if !text(entry, "version").is_empty() { ids.push(text(entry, "id")) }
+        }
+        for method in methods {
+            if !ids.contains(method) { fail Gap { reason: "discovery missing $method for $client" } }
+        }
+    }
+}
+
+priv fn observe(h: Backend, mut t: Trial, after: u64) -> Observation
+    needs { std.sys.Process } fails { Gap } {
+    let snapshot = read(h, mut t, "a", "session.snapshot", "{$SCOPE}")?
+    let object = read(h, mut t, "b", "state.get", "{$SCOPE,\"object_id\":\"root\"}")?
+    let stream = read(h, mut t, "a", "transaction.list", "{$SCOPE,\"after_sequence\":$after,\"generation\":\"g1\"}")?
+    Observation { snapshot, object, stream }
+}
+
+priv fn run_actions(h: Backend, mut t: Trial, actions: Vec<Action>, omit: Omit)
+    needs { std.sys.Process } fails { Gap } {
+    discover(h, mut t)?
+    let s = Scene {}
+    let before = observe(h, mut t, 0)?
+    let initial = observed(before, s, 0)
+    if !initial.is_empty() { fail Gap { reason: "fresh fixture $initial" } }
+    let digests: Map<str, str> = Map.new()
+    let transactions: Set<str> = Set.new()
+    let armed = ""
+    for a in actions {
+        if a.kind is .Precommit {
+            if !armed.is_empty() { fail Gap { reason: "multiple one-shot faults" } }
+            armed = writer(a)
+        }
+    }
+    if !armed.is_empty() {
+        let query = "{\"phase\":\"precommit\",\"writer\":\"$armed\"}"
+        let ack = read(h, mut t, "debug", "debug.fault.arm", query)?
+        if !witnessed(ack, armed, false) { fail Gap { reason: "fault not armed" } }
+    }
+    for i in 0..actions.len() {
+        let a = actions[i]
+        let .Some(p) = predict(s, a) else { fail Gap { reason: "dangling action" } }
+        if a.kind is .Apply && writer(a) == armed && p.code.is_empty() {
+            fail Gap { reason: "fault targeted an earlier apply" }
+        }
+        if a.kind is .Rename {
+            let peer = read(h, mut t, "b", "session.snapshot", "{$SCOPE}")?
+            if peer != before.snapshot { fail Gap { reason: "clients disagree before competing writes" } }
+        }
+        let cmds = commands(s, a)
+        let params = write_params(a, p.base, cmds, digests.get(writer(a)) ?? "", i)
+        let doc = cli(h, mut t, writer(a), operation(a), params)?
+        let o = observe(h, mut t, s.revision)?
+        if omit is .Segment && p.next.revision > s.revision {
+            let watermark = field(o.stream, "cursor").encode()
+            o.stream = std.json.Value.parse("{\"cursor\":$watermark,\"events\":[]}") ?? .Null
+        }
+        if !armed.is_empty() && (a.kind is .Precommit || a.kind is .Apply) {
+            let inspect = read(h, mut t, "debug", "debug.fault.inspect", "{}")?
+            let witness = if omit is .Witness && a.kind is .Precommit { std.json.Value.Null } else { inspect }
+            if !witnessed(witness, armed, a.kind is .Precommit) { fail Gap { reason: "incomplete.fault_witness" } }
+            if a.kind is .Precommit { armed = "" }
+        }
+        let issue = observed(o, p.next, s.revision)
+        if issue.starts_with("incomplete.") { fail Gap { reason: issue } }
+        if issue.is_empty() && p.next.revision == s.revision && before.snapshot != o.snapshot { issue = "mutation.without_commit" }
+        if issue.is_empty() { issue = result_check(a, p, cmds, doc, o) }
+        let result = field(doc, "result")
+        if p.next.revision != s.revision && !transactions.insert(text(result, "transaction_id")) && issue.is_empty() {
+            issue = "duplicate.transaction"
+        }
+        if !issue.is_empty() {
+            t.failure = .Some(Divergence {
+                assertion: issue, operation: operation(a), action: a, outcome: p.code,
+                actual_code: text(field(field(doc, "error"), "data"), "code"), expected: p.next, observed: o,
+            })
+            return
+        }
+        if a.kind is .PlanPair { digests.insert(writer(a), text(result, "digest")) }
+        t.hits.push("${std.json.encode(a.kind)}.${p.code}")
+        before = o
+        s = p.next
+    }
+    if !armed.is_empty() { fail Gap { reason: "unconsumed.fault" } }
+}
+
+priv fn run_backend(mut t: Trial, bin: str, server: Server, actions: Vec<Action>, omit: Omit)
+    needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, Gap } {
+    // The project DB requires physical paths. Keep the socket below sockaddr_un's limit.
+    let base = if std.os.target() is .MacOs { "/private/tmp" } else { "/tmp" }
+    let tmp = std.r#test.TempDir.new_in(base, "ichor")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let h = Backend { bin: bin.clone(), dir: tmp.join("s")? }
+    let cmd = std.sys.command(server.path)
+    cmd.args = ["--session", h.dir.clone(), "--project", tmp.join("pilot.db")?]
+    if server.disposable { cmd.args.push("--disposable") }
+    std.sys.timeout(mut cmd, 600_000_000_000)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move child)
+    let ready = std.bytes.Bytes.new()
+    while ready.len() < 6 {
+        if child.read_stdout_within(mut ready, CALL_TIMEOUT)? == 0 {
+            if child.wait_within(CALL_TIMEOUT)? is .Some(.Code { code }) { fail Gap { reason: "server exited $code before ready" } }
+            fail Gap { reason: "server exited before ready" }
+        }
+    }
+    if (ready.to_str() ?? "") != "ready\n" { fail Gap { reason: "invalid readiness signal" } }
+    run_actions(h, mut t, actions, omit) catch {
+        Gap { reason } => { t.incomplete = reason }
+    }
+    let stop = cli(h, mut t, "owner", "server.stop", "{}")?
+    if field(stop, "result").as_bool() != .Some(true) { fail Gap { reason: "server stop refused" } }
+    if !(child.wait_within(CALL_TIMEOUT)? is .Some(.Code { code: 0 })) { fail Gap { reason: "server shutdown" } }
+    t.stopped = true
+}
+
+priv fn trial(server: Server, actions: Vec<Action>, omit: Omit) -> Trial
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let t = Trial {}
+    let bin = std.sys.Env.var("ICHOR_BIN_DIR") ?? "./build"
+    run_backend(mut t, bin, server, actions, omit) catch {
+        Gap { reason } => { t.incomplete = reason }
+        std.sys.IoError { kind, .. } => { t.incomplete = "process or fixture I/O $kind" }
+    }
+    t
+}

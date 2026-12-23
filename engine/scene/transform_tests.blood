@@ -1,0 +1,95 @@
+namespace ichor.scene;
+
+priv const TURN: str = r#"[{"op":"component.set","object":{"object_id":"root"},"type":"Transform","field":"rotation","value":[0,0,90]}]"#;
+priv const SCALE: str = r#"[{"op":"component.set","object":{"object_id":"root"},"type":"Transform","field":"scale","value":[2,3,1]}]"#;
+
+test "scene legacy transforms keep compact identity defaults and independent authored axes" {
+    let legacy = r#"{"object_id":"root","name":"Root","parent_id":"","position":[0,0,0],"reference_id":"","asset_id":"","asset_kind":"","generation":0,"revision":0,"name_revision":0,"parent_revision":0,"position_revision":0,"reference_revision":0,"asset_revision":0}"#
+    let root = std.json.decode<Object>(legacy)?
+    assert root.rotation_degrees(2) == 0.0 && root.scale_factor(2) == 1.0
+    let wire = json(root)
+    assert wire.get_view("rotation").is_none() && wire.get_view("scale").is_none()
+    assert wire.get_view("rotation_revision").is_none() && wire.get_view("scale_revision").is_none()
+    let s = State.new()
+    let a = reader_access("a")
+    let b = reader_access("b")
+    let turn = request(0, "turn", TURN, "")
+    assert handle(mut s, a, "author.component.set", turn).code == ""
+    let stale = unchanged(mut s, b, "edit.apply", request(0, "stale", SCALE, ""), "conflict.stale_revision")
+    assert stale.get("changed_paths")?.encode() == r#"["scene-main/root/Transform.rotation"]"#
+    assert handle(mut s, b, "edit.apply", request(1, "scale", SCALE, "")).code == ""
+    let snapshot = unchanged(mut s, a, "session.snapshot", std.json.Value.parse(SCOPE)?, "")
+    let object = snapshot.get("objects")?.at(0)?
+    assert object.get("rotation")?.at(2)?.as_f64() == .Some(90.0)
+    assert object.get("scale")?.at(1)?.as_f64() == .Some(3.0)
+    let restored = std.json.decode<State>(std.json.encode(s))?
+    assert handle(mut restored, a, "edit.undo", reverse_request(2, "undo", "")).code == ""
+    assert restored.scenes[0].objects[0].rotation.is_empty()
+    assert restored.scenes[0].objects[0].scale_factor(0) == 2.0
+    assert restored.scenes[0].objects[0].scale_revision == .Some(2)
+    assert handle(mut restored, a, "edit.redo", reverse_request(3, "redo", "")).code == ""
+    let query = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","objects":["root"],"paths":["Transform.position","Transform.rotation","Transform.scale"],"projection":["values","field_revisions"]}"#)?
+    let fields = unchanged(mut restored, a, "state.inspect", query, "").get("items")?.at(0)?.get("fields")?
+    assert fields.get("Transform.rotation")?.get("value")?.at(2)?.as_f64() == .Some(90.0)
+    assert fields.get("Transform.rotation")?.get("field_revision")?.as_u64() == .Some(4)
+    assert fields.get("Transform.scale")?.get("field_revision")?.as_u64() == .Some(2)
+    assert fields.get("Transform.position")?.get("field_revision")?.as_u64() == .Some(0)
+    let history_params = std.json.Value.parse(history_query(0, 10, false).encode().replace("Transform.position", "Transform.rotation"))?
+    let history = unchanged(mut restored, a, "history.inspect", history_params, "").get("items")?
+    assert history.len() == 3
+    assert history.at(0)?.get("before")?.get("value")?.at(2)?.as_f64() == .Some(0.0)
+    assert history.at(1)?.get("after")?.get("value")?.at(2)?.as_f64() == .Some(0.0)
+}
+
+test "scene rejects unsafe transform triples atomically" {
+    let s = State.new()
+    let a = editor("a")
+    let commands = r#"[{"op":"entity.rename","object":{"object_id":"root"},"name":"Door"},{"op":"component.set","object":{"object_id":"root"},"type":"Transform","field":"scale","value":[1,0,1]}]"#
+    let failure = unchanged(mut s, a, "edit.apply", request(0, "zero", commands, ""), "validation.failed")
+    let diagnostic = failure.get("diagnostics")?.at(0)?
+    assert diagnostic.get("index")?.as_u64() == .Some(1)
+    assert diagnostic.get("code")?.as_str() == .Some("type.range")
+    let _ = unchanged(mut s, a, "author.batch.plan", request(0, "", SCALE.replace("[2,3,1]", "[1,1e400,1]"), ""), "validation.failed")
+    let _ = unchanged(mut s, a, "edit.apply", request(0, "angle", TURN.replace("90]", "360001]"), ""), "validation.failed")
+    let _ = unchanged(mut s, a, "edit.apply", request(0, "pair", SCALE.replace("[2,3,1]", "[1,1]"), ""), "validation.failed")
+}
+
+test "scene full transform add duplicates spatial data and removes and restores it as one component" {
+    let s = State.new()
+    let a = reader_access("a")
+    s.products.push(Product { asset_id: "brick", kind: "material", content_generation: "cg-1" })
+    let commands = r#"[
+        {"op":"entity.create","parent":{"object_id":"root"},"temp_id":"mesh","name":"Mesh"},
+        {"op":"component.add","object":{"temp_id":"mesh"},"type":"Transform","value":{"scale":[1,2,3],"position":[4,5,6],"rotation":[-10,20,30]}},
+        {"op":"asset.reference","object":{"temp_id":"mesh"},"type":"material","asset_id":"brick"},
+        {"op":"entity.duplicate","object":{"temp_id":"mesh"},"parent":{"object_id":"root"},"temp_id":"copy","name":"Copy"}
+    ]"#
+    let plan = unchanged(mut s, a, "author.batch.plan", request(0, "", commands, ""), "")
+    let apply = request(0, "spatial", plan.get("commands")?.encode(), plan.get("digest")?.as_str() ?? "")
+    assert handle(mut s, a, "author.batch.apply", apply).code == ""
+    let copy = s.scenes[0].objects[2].clone()
+    assert copy.rotation_degrees(0) == -10.0 && copy.scale_factor(2) == 3.0
+    assert copy.position[1] == 5.0 && copy.asset_id == "brick"
+    let remove = r#"[{"op":"component.remove","object":{"name":"Copy"},"type":"Transform"}]"#
+    assert handle(mut s, a, "edit.apply", request(1, "remove", remove, "")).code == ""
+    assert s.scenes[0].objects[2].position.is_empty() && s.scenes[0].objects[2].rotation.is_empty()
+    assert s.scenes[0].objects[2].scale.is_empty() && s.scenes[0].objects[2].asset_id == "brick"
+    assert handle(mut s, a, "edit.undo", reverse_request(2, "undo", "")).code == ""
+    let restored = s.scenes[0].objects[2].clone()
+    assert restored.rotation == copy.rotation && restored.scale == copy.scale && restored.position == copy.position
+    assert restored.asset_id == "brick" && restored.scale_revision == .Some(3) && restored.rotation_revision == .Some(3)
+}
+
+test "scene undo of a legacy Transform addition respects later rotation edits" {
+    let s = State.new()
+    s.scenes[0].objects[0].position = []
+    let add = r#"[{"op":"component.add","object":{"object_id":"root"},"type":"Transform","value":{"position":[0,0,0]}}]"#
+    assert handle(mut s, editor("a"), "edit.apply", request(0, "add", add, "")).code == ""
+    s.records[0].event.changed_paths = ["scene-main/root/Transform.position"]
+    let legacy = s.clone()
+    assert handle(mut s, editor("b"), "edit.apply", request(1, "turn", TURN, "")).code == ""
+    let _ = unchanged(mut s, editor("a"), "edit.undo", reverse_request(2, "undo", ""), "conflict.undo")
+    assert handle(mut legacy, editor("a"), "edit.undo", reverse_request(1, "undo", "")).code == ""
+    assert legacy.scenes[0].objects[0].position.is_empty()
+    assert legacy.records[1].event.changed_paths.len() == 3
+}

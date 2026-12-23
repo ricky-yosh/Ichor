@@ -1,0 +1,210 @@
+namespace ichordev.source_debug
+
+@derive(std.Json)
+priv struct Launch {
+    program: str,
+    file: str,
+    line: u64,
+    frame: Option<ichor.gamecode.Frame>,
+    input_path: str = "",
+    actions: Vec<str>,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Site { file: str, line: u64, function: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Variable { name: str, value: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Stop {
+    action: str,
+    reason: str,
+    stack: Vec<Site>,
+    locals: Vec<Variable>,
+    locals_status: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Outcome {
+    status: str,
+    function: str = "",
+    stops: Vec<Stop> = [],
+}
+
+// This fixed script runs inside LLDB's bundled interpreter. No request data
+// enters the command language. Read only source locations and typed scalar
+// values. Never evaluate game expressions, summaries, pointers or scripts.
+priv const DRIVER: str = """
+import json, lldb, os, re, time
+
+def path(spec):
+    return os.path.join(spec.GetDirectory() or '', spec.GetFilename() or '')
+
+def name(text):
+    return text if re.fullmatch('[A-Za-z_][A-Za-z0-9_.]{0,95}', text or '') else ''
+
+def snapshot(action, reason, thread=None):
+    stop = dict(action=action, reason=reason, stack=[], locals=[], locals_status='unavailable')
+    if not thread:
+        return stop
+    for n in range(min(thread.GetNumFrames(), 16)):
+        frame = thread.GetFrameAtIndex(n)
+        entry = frame.GetLineEntry()
+        file = name(entry.GetFileSpec().GetFilename())
+        fn = name(frame.GetFunctionName())
+        if not fn.startswith('game.') or not file.endswith('.blood'):
+            continue
+        stop['stack'].append(dict(file=file, line=entry.GetLine(), function=fn))
+        if len(stop['stack']) == 8:
+            break
+    if not stop['stack']:
+        return stop
+    variables = thread.GetFrameAtIndex(0).GetVariables(True, True, False, True, lldb.eNoDynamicValues)
+    for i in range(min(16, variables.GetSize())):
+        item = variables.GetValueAtIndex(i).GetNonSyntheticValue()
+        key = name(item.GetName())
+        if not key or item.GetTypeName() not in ('i8','i16','i32','i64','u8','u16','u32','u64','bool'):
+            continue
+        value = item.GetValue()
+        if value is None:
+            stop['locals_status'] = 'optimized_out'
+        elif re.fullmatch('-?[0-9]{1,20}|true|false', value):
+            stop['locals'].append(dict(name=key, value=value))
+        if len(stop['locals']) == 8:
+            break
+    if stop['locals']:
+        stop['locals_status'] = 'available'
+    return stop
+
+def stop_at(process, listener, deadline, action):
+    while time.monotonic() < deadline:
+        event = lldb.SBEvent()
+        if not listener.WaitForEvent(1, event) or not lldb.SBProcess.EventIsProcessEvent(event):
+            continue
+        state = lldb.SBProcess.GetStateFromEvent(event)
+        if state == lldb.eStateExited:
+            return snapshot(action, 'exited' if process.GetExitStatus() == 0 else 'exception')
+        if state in (lldb.eStateCrashed, lldb.eStateDetached, lldb.eStateInvalid):
+            return snapshot(action, 'exception')
+        if state != lldb.eStateStopped or lldb.SBProcess.GetRestartedFromEvent(event):
+            continue
+        thread = process.GetSelectedThread()
+        cause = thread.GetStopReason()
+        reason = {lldb.eStopReasonBreakpoint:'breakpoint', lldb.eStopReasonPlanComplete:'step',
+                  lldb.eStopReasonTrace:'step'}.get(cause, 'exception')
+        return snapshot(action, reason, thread)
+    return snapshot(action, 'timeout')
+
+def run(req, out):
+    dbg = lldb.debugger
+    dbg.SetAsync(True)
+    target = dbg.CreateTarget(req['program'])
+    if not target.IsValid():
+        return 'unavailable'
+    image = target.GetModuleAtIndex(0)
+    expected = req['program']
+    if os.uname().sysname == 'Darwin':
+        expected += '.dSYM/Contents/Resources/DWARF/game'
+    if path(image.GetSymbolFileSpec()) != expected:
+        return 'symbols_stale'
+    point = target.BreakpointCreateByLocation(os.path.basename(req['file']), req['line'])
+    for i in range(point.GetNumLocations()):
+        loc = point.GetLocationAtIndex(i)
+        addr = loc.GetAddress()
+        entry = addr.GetLineEntry()
+        if (addr.GetModule() != image or entry.GetLine() != req['line']
+                or not path(entry.GetFileSpec()).endswith('/' + req['file'])):
+            loc.SetEnabled(False)
+        else:
+            out['function'] = name(addr.GetFunction().GetName())
+    if not out['function']:
+        return 'unbound'
+    if req['frame'] is None and not req['input_path']:
+        return 'bound'
+    listener = lldb.SBListener('ichor')
+    args = ['--tick'] if req['input_path'] else [json.dumps(req['frame'], separators=(',', ':'))]
+    launch = lldb.SBLaunchInfo(args)
+    launch.SetWorkingDirectory(os.path.dirname(req['program']))
+    launch.SetEnvironmentEntries(['PATH=/usr/bin:/bin'], False)
+    launch.SetListener(listener)
+    for fd in range(3):
+        stream = req['input_path'] if fd == 0 and req['input_path'] else '/dev/null'
+        if not launch.AddOpenFileAction(fd, stream, fd == 0, fd != 0):
+            return 'unavailable'
+    error = lldb.SBError()
+    process = target.Launch(launch, error)
+    try:
+        if error.Fail() or not process.IsValid():
+            why = (error.GetCString() or '').lower()
+            if any(w in why for w in ('denied', 'not permitted', 'not allowed', 'permission', 'attach')):
+                return 'launch_denied'
+            return 'launch_failed'
+        deadline = time.monotonic() + 5
+        for action in ['launch'] + req['actions']:
+            if action == 'inspect':
+                stop = snapshot(action, 'paused', process.GetSelectedThread())
+            else:
+                if action == 'step':
+                    process.GetSelectedThread().StepOver()
+                if action == 'continue' and process.Continue().Fail():
+                    return 'failed'
+                stop = stop_at(process, listener, deadline, action)
+            out['stops'].append(stop)
+            if stop['reason'] in ('timeout', 'exited', 'exception'):
+                return stop['reason']
+        return 'paused'
+    finally:
+        if process.IsValid() and process.GetState() != lldb.eStateExited:
+            process.Kill()
+
+out = dict(status='unavailable', function='', stops=[])
+try:
+    out['status'] = run(json.loads(os.environ.pop('ICHOR_DEBUG')), out)
+except Exception:
+    out['status'] = 'unavailable'
+print('ICHOR_DEBUG_RESULT ' + json.dumps(out, separators=(',', ':')))
+"""
+
+/// LLDB needs a file for the inferior's stdin. Use an exclusive 0600 staging
+/// file, never publish it, and remove it on all returns, including timeouts.
+priv fn invoke_scene(root: str, request: Launch, text: str) -> Outcome
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let input = std.sys.AtomicFile.create("$root/.ichor-game/debug-input", 384u32)?
+    defer input.abort()
+    input.write_all(text)?
+    let launch = request.clone()
+    launch.input_path = input.temp_path().to_str() ?? fail std.sys.io(.Invalid, root)
+    invoke(launch)
+}
+
+priv fn invoke(request: Launch) -> Outcome needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/lldb")
+    std.sys.in_dir(mut cmd, "/")
+    cmd.env = .Some(["PATH=/usr/bin:/bin", "PYTHONNOUSERSITE=1", "ICHOR_DEBUG=${std.json.encode(request)}"])
+    for arg in ["--no-lldbinit", "--batch", "--no-use-colors", "--source-quietly",
+        "-O", "settings set target.load-script-from-symbol-file false",
+        "-O", "settings set target.inherit-env false", "-o", "script exec(${std.json.encode(DRIVER)})"] {
+        std.sys.arg(mut cmd, arg)
+    }
+    std.sys.timeout(mut cmd, 12_000_000_000)
+    let output = std.sys.run_bytes(cmd, 65536) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => return Outcome { status: "timeout" },
+        std.sys.IoError { .. } => return Outcome { status: "unavailable" },
+    }
+    if output.timed_out { return Outcome { status: "timeout" } }
+    if output.status != .Code(0) || output.truncated { return Outcome { status: "unavailable" } }
+    let text = std.text.from_utf8(output.stdout) ?? ""
+    for line in text.lines() {
+        if !line.starts_with("ICHOR_DEBUG_RESULT ") { continue }
+        let parts = line.split("ICHOR_DEBUG_RESULT ")
+        if parts.len() == 2 {
+            return std.json.decode<Outcome>(parts[1]) ?? Outcome { status: "unavailable" }
+        }
+    }
+    Outcome { status: "unavailable" }
+}

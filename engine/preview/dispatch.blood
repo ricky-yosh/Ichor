@@ -1,0 +1,183 @@
+namespace ichor.preview;
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Lookup { priv trial_id: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Step {
+    priv trial_id: str,
+    priv input: str,
+    priv tick: Option<u64> = .None,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Accept {
+    priv trial_id: str,
+    priv digest: str,
+    priv idempotency_key: str,
+}
+
+@derive(std.Json)
+priv struct Closure { priv trial_id: str, priv outcome: str }
+
+priv fn closed(trial: Trial) -> ichor.rpc.Reply {
+    ichor.rpc.problem("preview.closed", Closure {
+        trial_id: trial.trial_id.clone(), outcome: trial.outcome.clone(),
+    })
+}
+
+priv fn discard(mut trial: Trial) -> ichor.rpc.Reply {
+    if trial.playing.is_some() { close(mut trial, "discarded") }
+    if trial.outcome != "discarded" { return closed(trial) }
+    ichor.rpc.success(Closure { trial_id: trial.trial_id.clone(), outcome: trial.outcome.clone() })
+}
+
+priv fn accept(mut trial: Trial, mut scene: ichor.scene.State, points: ichor.point.State,
+    access: ichor.rpc.Access, q: Accept, build: str, now_ns: u64) -> ichor.rpc.Reply {
+    if q.idempotency_key.trim().is_empty() { return ichor.rpc.reject("validation.failed") }
+    // Authorize access to the private receipt before considering current
+    // project freshness or an expired task. A different key never reopens it.
+    if trial.receipt is .Some(receipt) {
+        if q.idempotency_key != trial.accept_key { return closed(trial) }
+        if q.digest != trial.digest { return ichor.rpc.reject("idempotency.reused") }
+        return receipt.clone()
+    }
+    let .Some(play) = trial.playing else { return closed(trial) }
+    let code = ichor.point.authorize_at(points, access, "preview.accept", play.params, now_ns)
+    if !code.is_empty() {
+        close(mut trial, "revoked")
+        return ichor.rpc.reject(code)
+    }
+    if q.digest != trial.digest || fingerprint(play.params) != trial.binding || play.build != build {
+        return ichor.rpc.reject("conflict.plan_digest")
+    }
+    if scene.catalog != play.catalog { return ichor.rpc.reject("conflict.stale_catalog") }
+    let params = with_key(edit_params(play.params, trial.game.is_some()), q.idempotency_key)
+    let draft = ichor.scene.prepare_preview(scene, access, params, trial.trial_id)
+    if !draft.reply.code.is_empty() { return draft.reply }
+    let .Some(next) = draft.next else { return ichor.rpc.reject("idempotency.reused") }
+    let .Some(i) = scene.scene_index(play.scene_id) else { return ichor.rpc.reject("scene.missing") }
+    let .Some(j) = next.scene_index(play.scene_id) else { return ichor.rpc.reject("scene.missing") }
+    if reviewed(scene.scenes[i], next.scenes[j], scene) != .Some(play.reviewed.clone()) {
+        return ichor.rpc.reject("conflict.plan_digest")
+    }
+    // No fallible work remains. The service persists these replacements as a
+    // single snapshot under its project writer lock, before returning success.
+    scene = next
+    close(mut trial, "accepted")
+    trial.accept_key = q.idempotency_key.clone()
+    trial.receipt = .Some(draft.reply.clone())
+    draft.reply
+}
+
+priv fn lookup(state: State, access: ichor.rpc.Access, id: str) -> Option<u64> {
+    for i in 0..state.trials.len() {
+        let trial = state.trials[i]
+        if trial.trial_id == id && same_owner(trial, access) && trial.delegated == access.delegated {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+// Deferred achievement writes carry the original trial and tick. Resolving
+// the destination again prevents a late result from reaching another run.
+priv fn deliver(mut trial: Trial, id: str, tick: u64) {
+    if id != trial.trial_id { return }
+    let .Some(play) = std.mem.replace(mut trial.playing, .None) else { return }
+    complete(mut play.base, tick)
+    complete(mut play.candidate, tick)
+    trial.playing = .Some(play)
+}
+
+priv fn route_with_clock(mut state: State, mut scene: ichor.scene.State, points: ichor.point.State,
+    content: ichor.content.State, active: Option<ichor.gamecode.Build>, owner: bool, access: ichor.rpc.Access,
+    method: str, params: std.json.Value, now_ns: u64) -> ichor.rpc.Reply needs { std.sys.Clock } {
+    if !method.starts_with("preview.") { return ichor.rpc.reject("method.unknown") }
+    if access.writer.is_empty() || access.restricted || !access.edit {
+        return ichor.rpc.reject("capability.denied")
+    }
+    if method == "preview.start" || method == "preview.start_game" {
+        return start(mut state, scene, points, access, params, now_ns, method == "preview.start_game",
+            content, active, owner)
+    }
+    if lookup(state, access, field(params, "trial_id")) is .Some(index) && state.trials[index].game.is_some() {
+        if !game_access(access, owner) { return ichor.rpc.reject("capability.denied") }
+        if method != "preview.discard" && state.trials[index].playing is .Some(play) {
+            let status = game_status(state, scene, content, active, play)
+            if !status.is_empty() { return ichor.rpc.reject(status) }
+        }
+    }
+    let input = ""
+    let expected: Option<u64> = .None
+    let id = match method {
+        "preview.render" => return render_checked(state, content, access, params, owner),
+        "preview.accept" => {
+            let .Ok(q) = try std.json.decode<Accept>(params.encode()) else { return ichor.rpc.reject("validation.failed") }
+            let .Some(i) = lookup(state, access, q.trial_id) else { return ichor.rpc.reject("preview.missing") }
+            let build = state.build.clone()
+            return accept(mut state.trials[i], mut scene, points, access, q, build, now_ns)
+        },
+        "preview.get" | "preview.discard" => {
+            let .Ok(q) = try std.json.decode<Lookup>(params.encode()) else { return ichor.rpc.reject("validation.failed") }
+            q.trial_id
+        },
+        "preview.step" => {
+            let .Ok(q) = try std.json.decode<Step>(params.encode()) else { return ichor.rpc.reject("validation.failed") }
+            expected = q.tick
+            input = q.input.clone()
+            q.trial_id
+        },
+        _ => return ichor.rpc.reject("method.unknown"),
+    }
+    let .Some(i) = lookup(state, access, id) else { return ichor.rpc.reject("preview.missing") }
+    if method == "preview.discard" { return discard(mut state.trials[i]) }
+    let .Some(play) = state.trials[i].playing else { return closed(state.trials[i]) }
+    let code = ichor.point.authorize_at(points, access, "preview.start", play.params, now_ns)
+    if !code.is_empty() {
+        close(mut state.trials[i], "revoked")
+        return ichor.rpc.reject(code)
+    }
+    if method == "preview.get" { return observe(state.trials[i], play) }
+    if state.native_extensions || play.build != state.build {
+        close(mut state.trials[i], "failed")
+        return ichor.rpc.reject("preview.unsafe")
+    }
+    let tick = play.base.frame.tick
+    if expected is .Some(value) && (value != tick || value != play.candidate.frame.tick) {
+        return ichor.rpc.reject("conflict.stale_observation")
+    }
+    if play.game.is_some() {
+        if expected.is_none() { return ichor.rpc.reject("validation.failed") }
+        return step_game(mut state.trials[i], input)
+    }
+    match input {
+        "forward" | "back" | "up" | "down" | "save" | "load" | "wait" | "external" => (),
+        _ => return ichor.rpc.reject("validation.failed"),
+    }
+    deliver(mut state.trials[i], id, tick)
+    let .Some(staged) = std.mem.replace(mut state.trials[i].playing, .None) else { return closed(state.trials[i]) }
+    if !advance(mut staged.base, input) || !advance(mut staged.candidate, input) {
+        close(mut state.trials[i], "failed")
+        return ichor.rpc.reject("preview.failed")
+    }
+    let result = observe(state.trials[i], staged)
+    state.trials[i].playing = .Some(staged)
+    result
+}
+
+/// Only the host resolves the current verified build and session owner.
+/// The geometry entry points below cannot authorize a game.
+pub fn dispatch_project(mut state: State, mut scene: ichor.scene.State, points: ichor.point.State,
+    content: ichor.content.State, active: Option<ichor.gamecode.Build>, owner: bool, access: ichor.rpc.Access,
+    method: str, params: std.json.Value) -> ichor.rpc.Reply needs { std.sys.Clock } {
+    route_with_clock(mut state, mut scene, points, content, active, owner, access, method, params, std.sys.Clock.now())
+}
+
+pub fn dispatch(mut state: State, mut scene: ichor.scene.State, points: ichor.point.State,
+    access: ichor.rpc.Access, method: str, params: std.json.Value) -> ichor.rpc.Reply needs { std.sys.Clock } {
+    dispatch_project(mut state, mut scene, points, ichor.content.State.new(), .None, false, access, method, params)
+}

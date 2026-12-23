@@ -1,0 +1,94 @@
+namespace ichor.gamecode
+
+/// Host-only binding. The game can select an actor but cannot supply a graph.
+pub struct RootBinding {
+    pub actor: str
+    pub graph: ichor.animation.Graph
+}
+
+/// The caller authenticates the scene and the matching publication or release.
+/// Mirror the renderer's controller targets and reject ambiguous references.
+pub fn root_bindings(scene: ichor.scene.Scene, bundle: ichor.content.Bundle) -> Result<Vec<RootBinding>, str> {
+    let bindings: Vec<RootBinding> = []
+    let seen: Set<str> = []
+    let products: Map<str, u64> = []
+    for controller in scene.objects {
+        if controller.asset_kind != "animation" { continue }
+        if seen.is_empty() {
+            ichor.content.cold_load(bundle, ichor.content.TARGET) catch {
+                ichor.content.Error { code, .. } => return .Err(code)
+            }
+            for i in 0..bundle.products.len() { products.insert(bundle.products[i].asset_id.clone(), i) }
+        }
+        let actor = if controller.reference_id.is_empty() { controller.object_id.clone() }
+            else { controller.reference_id.clone() }
+        let at = scene.object_index(actor) ?? return .Err("game.motion_invalid")
+        if !seen.insert(actor.clone()) { return .Err("game.motion_invalid") }
+        let index = products.get(controller.asset_id) ?? return .Err("game.motion_invalid")
+        let item = bundle.products[index]
+        if item.kind != "animation" { return .Err("game.motion_invalid") }
+        // Groups without a transform never enter the game actor list.
+        if scene.objects[at].position.is_empty() { continue }
+        if bindings.len() >= 256 { return .Err("game.limit") }
+        let graph = ichor.content.read_animation(item) catch {
+            ichor.content.Error { code, .. } => return .Err(code)
+        }
+        let kind = scene.objects[at].asset_kind
+        if (kind == "mesh" && !graph.is_3d()) || ((kind == "texture" || kind == "material") && graph.is_3d()) {
+            return .Err("game.motion_invalid")
+        }
+        bindings.push(RootBinding { actor, graph })
+    }
+    .Ok(bindings)
+}
+
+priv fn root_for(roots: Vec<RootBinding>, actor: Actor) -> Result<u64, str> {
+    let id = if actor.prototype.is_empty() { actor.id.clone() } else { actor.prototype.clone() }
+    let found: Option<u64> = .None
+    for i in 0..roots.len() {
+        if roots[i].actor != id { continue }
+        if found.is_some() { return .Err("game.motion_invalid") }
+        found = .Some(i)
+    }
+    .Ok(found ?? return .Err("game.motion_invalid"))
+}
+
+/// Translate a root request into the sole pre-physics target. The caller
+/// commits the detached state only after physics and queries also succeed.
+priv fn resolve_motion(spec: GameSpec, before: PlayState, mut next: PlayState, mut commands: Vec<Motion>,
+    roots: Vec<RootBinding>) -> Result<(), str> {
+    for i in 0..commands.len() {
+        let request = commands[i]
+        if request.op != "root" { continue }
+        if !request.vector.is_empty() || !request.velocity.is_empty() { return .Err("game.motion_invalid") }
+        let at = game_actor_at(next.actors, request.actor) ?? return .Err("game.motion_invalid")
+        let actor = next.actors[at]
+        let graph = roots[root_for(roots, actor)?].graph
+        if graph.is_3d() != (spec.dimension == 3) { return .Err("game.motion_invalid") }
+        for event in next.events {
+            let addressed = if event.target.is_empty() { event.source == actor.id } else { event.target == actor.id }
+            if (addressed && (event.name == "anim.blend" || event.name.starts_with("anim.play."))) ||
+                ((event.source == actor.id || event.target == actor.id) && event.name.starts_with("anim.marker.")) {
+                return .Err("game.motion_conflict")
+            }
+        }
+        let p = if game_actor_at(before.actors, actor.id) is .Some(old) { before.actors[old].position.clone() }
+            else { actor.position.clone() }
+        if !game_position(p, spec.dimension) { return .Err("game.motion_invalid") }
+        let origin = ichor.animation.Vec3 { x: p[0], y: p[1], z: p[2] }
+        let .Ok((target, markers)) = try ichor.animation.game_root(graph, before.tick, next.tick, origin) else {
+            return .Err("game.motion_invalid")
+        }
+        let emitted: Set<str> = []
+        for marker in markers {
+            let name = "anim.marker.${marker.name}"
+            if !game_id(name) { return .Err("game.invalid_event") }
+            if !emitted.insert(name.clone()) { continue }
+            if next.events.len() >= 64 { return .Err("game.limit") }
+            next.events.push(GameEvent { name, source: actor.id.clone() })
+        }
+        commands[i].op = "kinematic"
+        commands[i].vector = [target.x, target.y, target.z]
+    }
+    .Ok(())
+}

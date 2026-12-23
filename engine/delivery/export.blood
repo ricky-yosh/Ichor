@@ -1,0 +1,253 @@
+namespace ichor.delivery
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Request {
+    pub project_id: str,
+    pub revision: u64,
+    pub content_generation: str,
+    pub project_snapshot: str,
+    pub build_digest: str,
+    pub roots: Vec<str>,
+    pub current_only: bool,
+    pub idempotency_key: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Job {
+    job_id: str,
+}
+
+@derive(std.Json)
+priv struct Pin {
+    request: Request,
+    stage_id: str,
+    stage_device: u64,
+    stage_inode: u64,
+    package_hash: str,
+    manifest: Manifest,
+}
+
+@derive(std.Json)
+pub struct Status {
+    pub job_id: str,
+    pub status: str,
+    pub code: str,
+    pub freshness: str,
+    pub package_hash: str,
+    pub manifest: Option<Manifest>,
+    pub artifact: Option<ichor.jobs.Artifact>,
+}
+
+priv fn resolve(content: ichor.content.State, request: Request) -> ichor.content.Bundle fails { Error } {
+    ichor.content.bundle(
+        content, request.content_generation, request.project_snapshot, request.roots, false,
+    ) catch {
+        ichor.content.Error { code, asset_id, detail } => fail issue(
+            code, if asset_id.is_empty() { detail } else { asset_id }, request.revision,
+        )
+    }
+}
+
+priv fn stage(
+    source: str, root: str, scene: ichor.scene.State, content: ichor.content.State, audio: ichor.audio.State, request: Request,
+) -> Pin needs { std.sys.Fs } fails { Error } {
+    let rev = scene.revision
+    if request.revision != rev || request.content_generation != scene.content_generation {
+        fail issue("stale_preview", "scene", rev)
+    }
+    let .Some(build) = ichor.gamecode.active(source) else {
+        fail issue("export.build", "Build with Blood 0.0.19 and restart the game before exporting.", rev)
+    }
+    if build.project_id != request.project_id || build.content_generation != request.content_generation ||
+        build.build_digest != request.build_digest || !ichor.gamecode.intact(source, build) {
+        fail issue("export.build", "active", rev)
+    }
+    let bundle = resolve(content, request)?
+    if request.current_only && bundle.stale { fail issue("stale_preview", "content", rev) }
+    if request.current_only && !includes_music(audio, content, bundle) { fail issue("stale_preview", "music", rev) }
+    if request.current_only && !ichor.gamecode.current(source, build) { fail issue("stale_preview", "source", rev) }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(ichor.gamecode.executable(source, build), 268435456) catch {
+        std.sys.IoError { .. } => fail issue("export.io", "game", rev)
+    }
+    let stage = fresh(root)?
+    errdefer { let _ = try std.sys.Fs.remove_tree(stage.path) }
+    let manifest = assemble(stage.path, bytes.view_of(), build, scene, bundle)?
+    let info = std.sys.Fs.stat(stage.path) catch { std.sys.IoError { .. } => fail issue("export.io", "stage", rev) }
+    if info.inode == 0 { fail issue("export.io", "stage identity", rev) }
+    Pin {
+        request: request.clone(), stage_id: stage.id, stage_device: info.dev, stage_inode: info.inode,
+        package_hash: digest(std.json.encode(manifest)), manifest,
+    }
+}
+
+priv fn pin_for(
+    jobs: ichor.jobs.State, access: ichor.rpc.Access, id: str,
+) -> Pin fails { Error } {
+    let .Some(job) = ichor.jobs.input(jobs, access, id) else { fail issue("capability.denied", "job", 0) }
+    if job.operation != "export.prepare" { fail issue("job.invalid_state", "operation", job.revision) }
+    let .Ok(pin) = try std.json.decode<Pin>(job.input.encode()) else {
+        fail issue("export.unavailable", "manifest", job.revision)
+    }
+    if !identity(pin.stage_id) || pin.manifest.entries.len() != names().len() || digest(std.json.encode(pin.manifest)) != pin.package_hash {
+        fail issue("export.hash", "manifest", job.revision)
+    }
+    pin
+}
+
+// A saved binding can change after cooking, without changing the last
+// published generation. A scene can also depend on a binding indirectly.
+priv fn includes_music(audio: ichor.audio.State, content: ichor.content.State, bundle: ichor.content.Bundle) -> bool {
+    let linked = ichor.audio.package_roots(audio, content) ?? return false
+    for id in linked {
+        let found = for item in bundle.products {
+            if item.asset_id == id && item.kind == "scene" { break true }
+        } else { false }
+        if !found { return false }
+    }
+    true
+}
+
+priv fn is_current(
+    pin: Pin, scene: ichor.scene.State, content: ichor.content.State, audio: ichor.audio.State, source: str,
+) -> bool needs { std.sys.Fs } {
+    let m = pin.manifest
+    let bundle = ichor.content.bundle(content, m.content_generation, m.project_snapshot, m.roots, true) ?? return false
+    m.revision == scene.revision && m.content_generation == scene.content_generation &&
+        includes_music(audio, content, bundle) &&
+        ichor.gamecode.current(source, m.build) &&
+        m.entries[2].hash == digest(std.json.encode(scene.scenes))
+}
+
+priv fn enqueue(
+    mut jobs: ichor.jobs.State, access: ichor.rpc.Access, request: Request, content: ichor.content.State,
+    scene: ichor.scene.State, audio: ichor.audio.State, source: str, root: str,
+) -> str needs { std.sys.Fs } fails { Error } {
+    if request.project_id != scene.project_id { fail issue("capability.denied", "project", 0) }
+    if request.idempotency_key.trim().is_empty() || request.roots.is_empty() {
+        fail issue("validation.failed", "request", scene.revision)
+    }
+    let prior = ichor.jobs.by_key(jobs, access, request.idempotency_key)
+    let pin = if prior is .Some(id) {
+        let old = pin_for(jobs, access, id)?
+        if old.request != request { fail issue("idempotency.reused", "request", scene.revision) }
+        old
+    } else {
+        stage(source, root, scene, content, audio, request)?
+    }
+    let submitted = ichor.jobs.submit(mut jobs, access, ichor.jobs.Request {
+        operation: "export.prepare", project_id: request.project_id.clone(), revision: request.revision,
+        content_generation: request.content_generation.clone(), idempotency_key: request.idempotency_key.clone(),
+        input: ichor.rpc.success(pin).data, current_only: request.current_only,
+    })
+    if !submitted.reply.code.is_empty() {
+        if prior.is_none() { discard("$root/.stage-${pin.stage_id}")? }
+        fail issue(submitted.reply.code, "job", request.revision)
+    }
+    if submitted.created {
+        let started = ichor.jobs.start(mut jobs, access, submitted.job_id)
+        if !started.code.is_empty() { fail issue(started.code, "job", request.revision) }
+    }
+    submitted.job_id
+}
+
+// The backend commits the successful job and its manifest together. The
+// immutable tree can precede this commit but is never itself a success marker.
+// A crash between rename and commit can resume with the same verified tree.
+priv fn publish(
+    mut jobs: ichor.jobs.State, access: ichor.rpc.Access, id: str, pin: Pin, current: bool,
+    content: ichor.content.State, root: str, source: str,
+) needs { std.sys.Fs } fails { Error } {
+    let request = pin.request
+    let rev = request.revision
+    if request.current_only && !current { fail issue("stale_preview", "project", rev) }
+    let bundle = resolve(content, request)?
+    bundle.stale = false
+    if digest(std.json.encode(bundle)) != pin.manifest.entries[1].hash {
+        fail issue("export.closure", "content.json", rev)
+    }
+    let stage = "$root/.stage-${pin.stage_id}"
+    let target = "$root/${pin.package_hash}"
+    // If the private directory vanished, only this very directory renamed
+    // by this attempt can establish a committed object after a crash.
+    let staged = exists(stage)?
+    let candidate = if staged { stage.clone() } else { target.clone() }
+    let info = std.sys.Fs.stat(candidate) catch { std.sys.IoError { .. } => fail issue("export.io", "stage", rev) }
+    if info.dev != pin.stage_device || info.inode != pin.stage_inode {
+        fail issue("export.unavailable", "stage", rev)
+    }
+    let manifest = verify(candidate, pin.package_hash)?
+    require_host(negotiate(manifest, false), "export.build", rev)?
+    let reuse = staged && exists(target)?
+    if reuse { let _ = verify(target, pin.package_hash)? }
+    if request.current_only && !ichor.gamecode.current(source, manifest.build) {
+        fail issue("stale_preview", "source", rev)
+    }
+    if staged {
+        if reuse {
+            discard(stage)?
+        } else {
+            std.sys.Fs.rename(stage, target) catch { std.sys.IoError { .. } => fail issue("export.io", "package", rev) }
+        }
+    }
+    let result = ichor.jobs.publish(mut jobs, access, id, "application/json", std.json.encode(manifest))
+    if !result.code.is_empty() { fail issue(result.code, "job", rev) }
+}
+
+priv fn execute(
+    mut jobs: ichor.jobs.State, content: ichor.content.State, scene: ichor.scene.State, audio: ichor.audio.State,
+    source: str, root: str, access: ichor.rpc.Access, method: str, params: std.json.Value,
+) -> Status needs { std.sys.Fs } fails { Error } {
+    if !access.build || access.restricted || access.delegated || access.writer.is_empty() { fail issue("capability.denied", "build", 0) }
+    if root.is_empty() || source.is_empty() { fail issue("export.unavailable", "workspace", 0) }
+    ichor.jobs.sync(mut jobs, scene.project_id, scene.revision, scene.content_generation)
+    let id = if method == "export.prepare" {
+        let .Ok(request) = try std.json.decode<Request>(params.encode()) else {
+            fail issue("validation.failed", "request", scene.revision)
+        }
+        enqueue(mut jobs, access, request, content, scene, audio, source, root)?
+    } else {
+        let .Ok(job) = try std.json.decode<Job>(params.encode()) else {
+            fail issue("validation.failed", "job", scene.revision)
+        }
+        job.job_id
+    }
+    let pin = pin_for(jobs, access, id)?
+    let current = is_current(pin, scene, content, audio, source)
+    let .Some(before) = ichor.jobs.inspect(jobs, access, id) else { fail issue("capability.denied", "job", 0) }
+    if method == "export.publish" && before.status != "succeeded" {
+        let stage = "$root/.stage-${pin.stage_id}"
+        if before.status != "running" {
+            discard(stage)?
+            fail issue("job.invalid_state", "job", pin.request.revision)
+        }
+        publish(mut jobs, access, id, pin, current, content, root, source) catch {
+            e => {
+                let _ = ichor.jobs.fail_job(mut jobs, access, id, e.code)
+                discard(stage)?
+                fail issue(e.code, e.input, pin.request.revision)
+            }
+        }
+    }
+    let .Some(job) = ichor.jobs.inspect(jobs, access, id) else { fail issue("capability.denied", "job", 0) }
+    let committed = job.status == "succeeded"
+    let manifest: Option<Manifest> = if committed { .Some(verify("$root/${pin.package_hash}", pin.package_hash)?) } else { .None }
+    Status {
+        job_id: id, status: job.status, code: job.code, freshness: if current { "current" } else { "stale" },
+        package_hash: if committed { pin.package_hash } else { "" }, manifest, artifact: job.artifact,
+    }
+}
+
+pub fn handle(
+    mut jobs: ichor.jobs.State, content: ichor.content.State, scene: ichor.scene.State, audio: ichor.audio.State,
+    source_root: str, export_root: str, access: ichor.rpc.Access, method: str, params: std.json.Value,
+) -> ichor.rpc.Reply needs { std.sys.Fs } {
+    if method != "export.prepare" && method != "export.publish" && method != "export.get" {
+        return ichor.rpc.reject("method.unknown")
+    }
+    let result = execute(mut jobs, content, scene, audio, source_root, export_root, access, method, params) catch {
+        e => return ichor.rpc.problem(e.code, e)
+    }
+    ichor.rpc.success(result)
+}

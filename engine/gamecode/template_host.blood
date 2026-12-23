@@ -1,0 +1,77 @@
+namespace ichor.gamecode
+
+/// Only the current comparison owns this observation. Do not expose the
+/// timing trace, the projected inputs or serialized game effects.
+@derive(std.Json, Eq)
+pub struct TemplateExecution {
+    pub plugin: str,
+    pub calls: u64,
+    pub lifecycle: Vec<ichor.schedule.Action> = [],
+}
+
+priv fn update_template(mut context: ichor.schedule.Context) {
+    let .Some(.Text(name)) = context.read("template") else { context.reject("code.protocol"); return }
+    let .Some(.Text(request)) = context.read("input") else { context.reject("code.protocol"); return }
+    let .Some((_, systems)) = trial_systems(name) else { context.reject("template.incompatible"); return }
+    let .Ok(input) = try std.json.decode<GameInput>(request) else { context.reject("code.protocol"); return }
+    let .Ok(output) = template_output(systems, input) else { context.reject("code.protocol"); return }
+    context.write("output", .Text(std.json.encode(output)))
+}
+
+priv fn register_template(mut registration: ichor.schedule.Registration) {
+    registration.bind(.{
+        system: .{ id: "template.update", group: "game", phase: .Fixed,
+            reads: ["template", "input"], writes: ["output"] },
+        run: update_template,
+    })
+}
+
+priv fn activate_template(mut scope: ichor.schedule.Scope) {
+    if hash(SDK_ENTRY) != TRIAL_SDK_SHA { scope.reject("template.incompatible") }
+}
+
+// Use the same GameInput/GameOutput wire values as a compiled scene module.
+// The module proposes changes. Only the existing reducer can publish them.
+priv fn run_side(mut host: ichor.schedule.Host, name: str, spec: GameSpec, world: PlayState, action: i64,
+    mut calls: u64) -> Result<PlayState, str> needs { std.sys.Clock } {
+    if !Descriptor.scene(spec).roots.contains(world.scene_id) { return .Err("template.incompatible") }
+    let input = prepare(spec, world, action)?
+    let values: Map<str, ichor.ecs.Value> = []
+    values.insert("template", .Text(name.clone()))
+    values.insert("input", .Text(std.json.encode(input)))
+    let .Ok(result) = try host.run(mut values, .Fixed, world.tick + 1, world.seed) else { return .Err("code.protocol") }
+    calls += result.trace.calls.len()
+    let .Some(.Text(response)) = values.lookup("output") else { return .Err("code.protocol") }
+    let output = std.json.decode<GameOutput>(response) ?? return .Err("code.protocol")
+    reduce(spec, input, output)
+}
+
+/// The preview authority supplies a verified current build. Match it to the
+/// bundled source independently of module claims before invoking either side.
+pub fn template_pair(name: str, build: Build, base: PlayState, candidate: PlayState, action: i64)
+    -> Result<(PlayState, PlayState, TemplateExecution), str> needs { std.sys.Clock } {
+    let .Some((template, _)) = trial_systems(name) else { return .Err("template.incompatible") }
+    let source = scene_source(template)
+    let manifest = ichor.schedule.Manifest {
+        id: "ichor.template.$name", version: "1", api: 1, source: hash(std.json.encode(source)),
+        trust: .Blood, capabilities: ["scene.write"], stage: .Game, lifetime: .RestartOnly,
+    }
+    let approval = ichor.schedule.Approval {
+        id: "ichor.template.$name", version: "1", source: build.source_digest.clone(),
+        trust: .Blood, grants: ["scene.write"],
+        verified: digest_ok(build.build_digest) && build.descriptor == Descriptor.scene(template.spec) &&
+            build.catalog_digest == hash(source.module),
+    }
+    let host = ichor.schedule.Host.new()
+    defer host.shutdown()
+    if (try host.install(manifest, approval, register_template, activate_template)).is_err() {
+        return .Err("template.incompatible")
+    }
+    let calls: u64 = 0
+    let left = run_side(mut host, name, template.spec, base, action, mut calls)?
+    let right = run_side(mut host, name, template.spec, candidate, action, mut calls)?
+    host.shutdown()
+    let execution = TemplateExecution { plugin: manifest.id.clone(), calls }
+    for transition in host.transitions() { execution.lifecycle.push(transition.action) }
+    .Ok((left, right, execution))
+}

@@ -1,0 +1,206 @@
+namespace ichor.preview;
+
+@derive(std.Json, Eq)
+priv struct GamePin {
+    priv build: ichor.gamecode.Build,
+    priv template: str,
+    priv player_id: str,
+}
+
+@derive(std.Json, Eq)
+priv struct GameStatus {
+    priv tick: u64,
+    priv health: i64,
+    priv value: i64,
+    priv hud: Vec<str>,
+}
+
+// The movement templates can mention an interaction target in their HUD.
+// Return the plan's symbol wherever that target has no committed identity.
+priv fn symbolic_hud(mut frame: Frame, allocated: std.json.Value) {
+    let .Some(game) = std.mem.replace(mut frame.game, .None) else { return }
+    if allocated is .Object { keys, values } {
+        for line in mut game.hud {
+            for i in 0..keys.len() {
+                let .Some(id) = values[i].as_str() else { continue }
+                if line.ends_with(id) { line = line.replace(id, keys[i]); break }
+            }
+        }
+    }
+    frame.game = .Some(game)
+}
+
+priv fn game_access(access: ichor.rpc.Access, owner: bool) -> bool {
+    owner && access.edit && access.build && !access.restricted && !access.delegated && !access.writer.is_empty()
+}
+
+/// Let the host skip source inspection for low-privilege trials, terminal
+/// receipts, and discards. It still supplies its own owner check on every call.
+pub fn needs_game(state: State, access: ichor.rpc.Access, method: str, params: std.json.Value) -> bool {
+    if !game_access(access, true) || method == "preview.discard" || method == "preview.start" { return false }
+    if method == "preview.start_game" { return true }
+    let .Some(i) = lookup(state, access, field(params, "trial_id")) else { return false }
+    state.trials[i].game.is_some() && state.trials[i].playing.is_some()
+}
+
+// Only the selection belongs to the trial. The original reviewed authoring
+// fields are the entire input to scene planning and eventual publication.
+priv fn edit_params(params: std.json.Value, game: bool) -> std.json.Value {
+    if !game { return params.clone() }
+    let out = std.json.object()
+    if params is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] != "game_build" && keys[i] != "player_id" { out.push(keys[i], values[i].clone()) }
+        }
+    }
+    out.finish()
+}
+
+priv fn select_game(active: Option<ichor.gamecode.Build>, params: std.json.Value) -> Result<GamePin, str> {
+    let digest = field(params, "game_build")
+    let player = field(params, "player_id")
+    if !ichor.gamecode.digest_ok(digest) || player.is_empty() { return .Err("validation.failed") }
+    let .Some(build) = active else { return .Err("build.stale") }
+    if build.project_id != field(params, "project_id") || build.build_digest != digest ||
+        build.content_generation != field(params, "content_generation") { return .Err("build.stale") }
+    if !build.descriptor.roots.contains(field(params, "scene_id")) { return .Err("scene.missing") }
+    let .Some(template) = ichor.gamecode.isolated_template(build) else { return .Err("preview.unsafe") }
+    .Ok(GamePin { build: build.clone(), template, player_id: player })
+}
+
+// Both source trees and their products must still be available to observe,
+// advance or publish. This check also runs on retries of an open trial.
+priv fn game_status(state: State, project: ichor.scene.State, content: ichor.content.State,
+    active: Option<ichor.gamecode.Build>, play: Playing) -> str {
+    let .Some(pin) = play.game else { return "preview.unsafe" }
+    if state.native_extensions || state.build != play.build { return "preview.unsafe" }
+    let .Some(build) = active else { return "build.stale" }
+    if build != pin.build || build.project_id != project.project_id { return "build.stale" }
+    if ichor.gamecode.isolated_template(build) != .Some(pin.template.clone()) { return "preview.unsafe" }
+    if project.catalog != play.catalog { return "conflict.stale_catalog" }
+    if project.revision != play.base_revision { return "conflict.stale_revision" }
+    if project.content_generation != play.content_generation ||
+        ichor.content.generation(content) != play.content_generation { return "conflict.stale_generation" }
+    let .Some(index) = project.scene_index(play.scene_id) else { return "scene.missing" }
+    if project.scenes[index] != play.base.source { return "conflict.plan_digest" }
+    let scoped = ichor.scene.State.new()
+    scoped.project_id = project.project_id.clone()
+    scoped.content_generation = play.content_generation.clone()
+    for source in [play.base.source.clone(), play.candidate.source.clone()] {
+        scoped.scenes = [source.clone()]
+        ichor.render.validate_authored(scoped, content, play.scene_id) catch {
+            ichor.render.Error { code, .. } => {
+                if code == "asset.rights" || code == "content.stale" || code == "content.generation" { return code }
+                return "preview.failed"
+            }
+        }
+    }
+    if reviewed(play.base.source, play.candidate.source, project) != .Some(play.reviewed.clone()) {
+        return "conflict.plan_digest"
+    }
+    ""
+}
+
+priv fn describe_game(mut frame: Frame, world: ichor.gamecode.PlayState, dimension: u64) -> bool {
+    for actor in world.actors {
+        if actor.id != world.player_id { continue }
+        let row: u64 = if dimension == 3 { 2 } else { 1 }
+        frame.player = actor.position[0].round().to_i64()
+        frame.player_y = actor.position[row].round().to_i64()
+        frame.game = .Some(GameStatus {
+            tick: world.tick, health: actor.health, value: actor.value, hud: world.hud.clone(),
+        })
+        return true
+    }
+    false
+}
+
+priv fn start_side(scene: ichor.scene.Scene, dimension: u64, game: Option<GamePin>) -> Option<Run> {
+    let .Some(pin) = game else { return start_run(scene, dimension) }
+    let .Some(spec) = pin.build.descriptor.game else { return .None }
+    let .Ok(world) = ichor.gamecode.begin(spec, scene, pin.player_id) else { return .None }
+    let run = Run { source: scene.clone(), dimension: spec.dimension }
+    if !describe_game(mut run.frame, world, spec.dimension) { return .None }
+    run.projection = .Some(world)
+    .Some(run)
+}
+
+priv fn game_action(spec: ichor.gamecode.GameSpec, input: str) -> Option<i64> {
+    let action = match input {
+        "forward" => "right", "back" => "left", "wait" => "idle",
+        "left" | "right" | "up" | "down" | "turn_left" | "turn_right" | "fire" |
+        "interact" | "dash" | "jump" | "aim" | "restart" => input.clone(),
+        _ => return .None,
+    }
+    ichor.gamecode.action_code(spec, action)
+}
+
+// The observation clock always advances. The simulation clock tracks the
+// selected save, making a saved frame and a later load distinct reads.
+priv fn advance_game(mut run: Run, pin: GamePin, input: str, move stepped: Option<ichor.gamecode.PlayState>) -> str {
+    let .Some(spec) = pin.build.descriptor.game else { return "preview.unsafe" }
+    let .Some(world) = std.mem.replace(mut run.projection, .None) else { return "preview.failed" }
+    run.frame.blocked = false
+    run.frame.pickup = false
+    run.frame.event = ""
+    match input {
+        "save" => {
+            run.game_save = .Some(world.clone())
+            run.frame.saved = true
+            run.frame.event = "saved"
+        },
+        "load" => {
+            let .Some(saved) = run.game_save else { return "validation.failed" }
+            world = saved.clone()
+            run.frame.event = "loaded"
+        },
+        "external" => {
+            external(mut run)
+            run.frame.event = "write.blocked"
+        },
+        _ => {
+            let .Some(next) = stepped else { return "validation.failed" }
+            if next.tick != world.tick + 1 || next.player_id != pin.player_id { return "preview.failed" }
+            world = next
+            for event in world.events {
+                if run.frame.event.is_empty() { run.frame.event = event.name.clone() }
+                if event.name == "blocked" { run.frame.blocked = true }
+                if event.name == "pickup" { run.frame.pickup = true }
+            }
+        },
+    }
+    if !describe_game(mut run.frame, world, spec.dimension) { return "preview.failed" }
+    run.frame.tick += 1
+    run.projection = .Some(world)
+    ""
+}
+
+priv fn step_game(mut trial: Trial, input: str) -> ichor.rpc.Reply needs { std.sys.Clock } {
+    // Retain both original timelines until both independent reductions succeed.
+    let .Some(staged) = trial.playing.clone() else { return closed(trial) }
+    let .Some(pin) = staged.game.clone() else { return ichor.rpc.reject("preview.unsafe") }
+    if staged.base.frame.tick >= 4096 { return ichor.rpc.problem("preview.capacity", "ticks") }
+    let .Some(spec) = pin.build.descriptor.game else { return ichor.rpc.reject("preview.unsafe") }
+    let base: Option<ichor.gamecode.PlayState> = .None
+    let candidate: Option<ichor.gamecode.PlayState> = .None
+    staged.execution = .None
+    if game_action(spec, input) is .Some(code) {
+        let .Some(a) = staged.base.projection else { return ichor.rpc.reject("preview.failed") }
+        let .Some(b) = staged.candidate.projection else { return ichor.rpc.reject("preview.failed") }
+        match move ichor.gamecode.template_pair(pin.template, pin.build, a, b, code) {
+            .Ok((first, second, trace)) => {
+                base = .Some(move first)
+                candidate = .Some(move second)
+                staged.execution = .Some(move trace)
+            },
+            .Err(reason) => return ichor.rpc.reject(if reason == "template.incompatible" { "preview.unsafe" } else { "preview.failed" }),
+        }
+    }
+    let left = advance_game(mut staged.base, pin, input, move base)
+    if !left.is_empty() { return ichor.rpc.reject(left) }
+    let right = advance_game(mut staged.candidate, pin, input, move candidate)
+    if !right.is_empty() { return ichor.rpc.reject(right) }
+    let result = observe(trial, staged)
+    trial.playing = .Some(staged)
+    result
+}

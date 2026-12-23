@@ -1,0 +1,144 @@
+namespace ichor.content;
+
+// The host re-executes its own trusted built-in importer. Requests cannot
+// select an executable or pass paths, environment variables or grant files.
+priv const MAX_FRAME: u64 = 33554432
+priv const WORKER_NS: u64 = 5000000000
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Task {
+    project_id: str,
+    records: Vec<Record>,
+    source_id: str = "",
+    previous: Vec<Product> = [],
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Report {
+    products: Vec<Product>,
+    reused: Vec<str>,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Envelope {
+    project_id: str,
+    implementation: str,
+    request_hash: str,
+    report: Option<Report>,
+    error: Option<Error>,
+}
+
+priv fn run_task(task: Task) -> Report fails { Error } {
+    if !task.source_id.is_empty() {
+        validate_source(task.records, task.source_id)?
+        return Report { products: [], reused: [] }
+    }
+    let reused: Vec<str> = []
+    let products = cook(task.records, task.previous, Environment {}, mut reused)?
+    Report { products: move products, reused: move reused }
+}
+
+// No filesystem, network, project authority or child-spawning capability.
+pub fn worker_main() -> u8 needs { std.sys.Stdio } {
+    let bytes = std.bytes.Bytes.new()
+    while (std.sys.Stdio.read_in(mut bytes) ?? return 2) > 0 {
+        if bytes.len() > MAX_FRAME { return 3 }
+    }
+    let text = bytes.to_str() ?? return 2
+    let task = std.json.decode<Task>(text) ?? return 2
+    let envelope = Envelope {
+        project_id: task.project_id.clone(), implementation: IMPORTER_DIGEST, request_hash: digest(text), report: .None, error: .None,
+    }
+    match (try run_task(task)) {
+        .Ok(report) => envelope.report = .Some(move report),
+        .Err(error) => envelope.error = .Some(move error),
+    }
+    let output = std.json.encode(envelope)
+    if output.len() > MAX_FRAME { return 3 }
+    std.sys.Stdio.write_out(output) ?? return 4
+    0
+}
+
+priv fn process_error(kind: std.sys.IoKind) -> Error {
+    let code = match kind {
+        .TimedOut => "worker.timeout",
+        .BrokenPipe => "worker.crashed",
+        _ => "worker.unavailable",
+    }
+    problem(code, "", "import process")
+}
+
+priv fn exchange(command: std.sys.Command, input: str) -> str needs { std.sys.Process } fails { Error } {
+    if input.len() > MAX_FRAME { fail problem("worker.limit", "", "input") }
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Null
+    let child = std.sys.spawn_io(command, options) catch {
+        std.sys.IoError { kind, .. } => fail process_error(kind)
+    }
+    let bytes = std.bytes.Bytes.new()
+    let io_error: Option<Error> = try {
+        child.write_all(input)?
+        child.close_stdin()
+        while child.read_stdout_within(mut bytes, command.timeout_ns)? > 0 {
+            if bytes.len() > MAX_FRAME { break }
+        }
+        .None
+    } catch {
+        std.sys.IoError { kind, .. } => .Some(process_error(kind))
+    }
+    if io_error is .Some(e) {
+        child.abort()
+        fail e.clone()
+    }
+    if bytes.len() > MAX_FRAME {
+        child.abort()
+        fail problem("worker.limit", "", "output")
+    }
+    let status = child.close_exit() catch {
+        std.sys.IoError { kind, .. } => fail process_error(kind)
+    }
+    match status {
+        .Code(0) => (),
+        .Code(3) => fail problem("worker.limit", "", "frame"),
+        _ => fail problem("worker.crashed", "", "child exit"),
+    }
+    bytes.to_str() catch { std.Malformed { .. } => fail problem("worker.malformed", "", "encoding") }
+}
+
+priv fn run_isolated(task: Task) -> Report needs { std.sys.Process, std.sys.Env } fails { Error } {
+    let .Some(path) = std.os.argv0_bytes() else { fail problem("worker.unavailable", "", "host") }
+    let program = path.to_str() ?? ""
+    if program.is_empty() { fail problem("worker.unavailable", "", "host") }
+    let command = std.sys.command(program)
+    command.args = ["--content-worker"]
+    command.timeout_ns = WORKER_NS
+    command.env = .Some([])
+    let input = std.json.encode(task)
+    let output = exchange(command, input)?
+    let envelope = std.json.decode<Envelope>(output) catch {
+        std.json.Bad { .. } => fail problem("worker.malformed", task.source_id, "envelope")
+    }
+    if envelope.project_id != task.project_id || envelope.implementation != IMPORTER_DIGEST || envelope.request_hash != digest(input) ||
+        std.json.encode(envelope) != output || envelope.report.is_some() == envelope.error.is_some() {
+        fail problem("worker.malformed", task.source_id, "binding")
+    }
+    if envelope.error is .Some(e) { fail e.clone() }
+    let .Some(report) = envelope.report else { fail problem("worker.malformed", task.source_id, "report") }
+    report.clone()
+}
+
+pub fn handle_isolated(mut state: State, access: ichor.rpc.Access, method: str, params: std.json.Value) -> ichor.rpc.Reply
+    needs { std.sys.Process, std.sys.Env } {
+    match begin(mut state, access, method, params) {
+        .Done(reply) => reply,
+        .Run(pending) => try {
+            let report = run_isolated(pending.task)?
+            finish(mut state, pending, report)?
+        } catch {
+            Error { code, asset_id, detail } => ichor.rpc.problem(code, problem(code, asset_id, detail))
+        },
+    }
+}

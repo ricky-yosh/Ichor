@@ -1,0 +1,75 @@
+namespace ichor.live
+
+test "saved recordings require the creating writer and profile and the original engine" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-recording")?
+        defer tmp.close_quiet()
+        let .Some(source) = ichor.gamecode.State.open(tmp.path()) else { assert false; return }
+        let project = ichor.scene.State.new()
+        let content = ichor.content.State.new()
+        let host = State.start("local", project)?
+        let author = ichor.rpc.Access { writer: "player", profile: "home", build: true }
+        let descriptor = ichor.gamecode.Descriptor.scene(ichor.gamecode.roguelike_template().spec)
+        let build = ichor.gamecode.Build {
+            project_id: "p-demo", source_digest: ichor.gamecode.hash("source"), toolchain: "0.0.19",
+            toolchain_digest: ichor.gamecode.hash("compiler"), target: "local", profile: "development",
+            build_digest: ichor.gamecode.hash("game"), content_generation: "cg-1",
+            catalog_digest: ichor.gamecode.hash(std.json.encode(descriptor)), descriptor, symbol_digest: "",
+        }
+        let start = ichor.rpc.success(Launch {
+            target: "run", session_incarnation: "local", project_id: "p-demo", scene_id: "scene-main",
+            expected_revision: 0, content_generation: "cg-1", idempotency_key: "launch",
+            object_id: "root", build_digest: build.build_digest.clone(),
+        }).data
+        let opened = launch(mut host, project, author, start, .Some(build.clone()))
+        assert opened.code == ""
+        let snapshot = std.json.decode<Snapshot>(opened.data.encode())?
+        let .Ok(record) = recording(host.runs[0].state) else { assert false; return }
+        let save = command(snapshot, "keep", ",\"name\":\"private notes\"")
+        let request = std.json.decode<Preconditions>(save.encode())?
+        let engine = ichor.gamecode.hash("engine")
+        let item = ArchivedRun {
+            writer: author.writer.clone(), profile: author.profile.clone(), engine: engine.clone(),
+            record, scene: project.scenes[0].clone(), build, name: "private notes", request: request.clone(),
+        }
+        let id = archive_id(item)
+        let archive = Archive { entries: [ArchiveEntry { id: id.clone(), item }] }
+        let lookup = std.json.Value.parse("{\"project_id\":\"p-demo\",\"recording_id\":\"$id\"}")?
+        let query = std.json.Value.parse(r#"{"project_id":"p-demo"}"#)?
+        let others: Vec<ichor.rpc.Access> = [
+            .{ writer: "player", profile: "other", build: true },
+            .{ writer: "different", profile: "home", build: true },
+        ]
+        for other in others {
+            let list = handle_archive(mut archive, mut host, content, source, engine, other, "run.recordings", query)
+            assert list.code == "" && list.data.encode() == "[]"
+            let read = handle_archive(mut archive, mut host, content, source, engine, other, "run.read_recording", lookup)
+            assert read.code == "recording.missing"
+        }
+        let stale = handle_archive(mut archive, mut host, content, source, ichor.gamecode.hash("changed"),
+            author, "run.replay_recording", lookup)
+        assert stale.code == "replay.incompatible"
+        let unavailable = handle_archive(mut archive, mut host, content, source, engine, author, "run.replay_recording", lookup)
+        assert unavailable.code == "build.stale"
+        archive.entries[0].item.scene.objects[0].name = "changed"
+        let changed = handle_archive(mut archive, mut host, content, source, engine, author, "run.read_recording", lookup)
+        assert changed.code == "recording.invalid"
+        archive.entries[0].item.scene = project.scenes[0].clone()
+
+        // Start with a spent live command key, as a successful save would.
+        let change = Change { input: ichor.rpc.success("private notes").data }
+        let .Ok(binding) = begin_attempt(host.runs[0].state, author, "run.record", request, change)
+            else { assert false; return }
+        let _ = remember(mut host.runs[0].state, author, request, move binding, ichor.rpc.success("private notes"))
+        let discard = std.json.Value.parse("{\"project_id\":\"p-demo\",\"recording_id\":\"$id\",\"idempotency_key\":\"remove\"}")?
+        let removed = handle_archive(mut archive, mut host, content, source, engine, author, "run.discard_recording", discard)
+        assert removed.code == "" && archive.entries.is_empty()
+        assert !std.json.encode(archive).contains("private notes")
+        for i in 0..DISCARD_WINDOW {
+            remember_discard(mut archive, DiscardReceipt { saved: "s$i", discarded: "d$i", id: "r$i" })
+        }
+        assert archive.discarded.len() == DISCARD_WINDOW
+        let retry = handle_archive(mut archive, mut host, content, source, engine, author, "run.record", save)
+        assert retry.code == "outcome.unknown" && archive.entries.is_empty()
+    }
+}

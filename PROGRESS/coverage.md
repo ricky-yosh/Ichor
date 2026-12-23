@@ -38,7 +38,7 @@ policy (`1777fc0`, `c2428d4`) from the optional protocol
 | Target qualification levels | 5 | [Q0–Q4](../docs/architecture/delivery/qualification-design.md#qualification-ladder) |
 | Subsystem dependency relationships | 28 | [Canonical dependency table](../docs/architecture/dependencies.md) |
 | Milestone candidates | 9 | [M0–M8](milestones.md) |
-| Engine implementation or verification claims supported | 0 | No registered manifests, implementation or run records |
+| Full acceptance claims established by this inventory | 0 | [Code and test references](implementation.md) identify partial coverage. A verified claim requires a reviewed scope, fixture manifest and [run evidence](evidence.md). |
 
 Each [candidate comparison](scope-review.md) identifies evidence beyond the
 existing boundary checks. For example, a cue can play correctly offline

@@ -1,0 +1,253 @@
+namespace ichor.render
+
+@derive(Copy, Eq)
+pub enum Lifetime { Imported, Transient, Persistent, History }
+
+@derive(Copy, Eq)
+pub enum Format { Snapshot, Rgba8Depth64Id64, Rgba16F }
+
+@derive(Copy, Eq)
+pub enum Alpha { Straight, Premultiplied }
+
+@derive(Copy, Eq)
+pub enum Depth { Forward, Reversed }
+
+@derive(Copy, Eq)
+pub enum Queue { Graphics, Compute, Host }
+
+@derive(Copy, Eq, std.Variants)
+pub enum Kernel {
+    Opaque, ShadowRays, ShadowCasters, Transparent, Resolve,
+    SpriteRows, SpriteColumns, Gain, GainTable, UI
+}
+
+@derive(Eq)
+pub struct Binding {
+    pub name: str
+    pub lifetime: Lifetime = Lifetime.Transient
+    pub format: Format = Format.Rgba8Depth64Id64
+    pub alpha: Alpha = Alpha.Straight
+    pub depth: Depth = Depth.Forward
+}
+
+@derive(Eq)
+pub struct Shader {
+    pub kernel: Kernel
+    pub entry: str
+    pub source: str
+    pub artifact: str
+    pub compiler: str = "blood-0.0.19"
+    pub target: str = "ichor-cpu-v1"
+    pub capability: str = "rgba8-f64"
+    pub layout: u64 = 1
+    pub reads: Vec<Binding>
+    pub write: Binding
+}
+
+@derive(Eq)
+pub struct Pass {
+    pub name: str
+    pub shader: Shader
+    pub reads: Vec<Binding>
+    pub write: Binding
+    pub queue: Queue
+    pub after: str = ""
+    pub load: bool = true
+    pub store: bool = true
+}
+
+pub struct Graph {
+    pub passes: Vec<Pass>
+}
+
+@derive(Eq)
+pub struct Allocation {
+    pub binding: Binding
+    pub first: u64
+    pub last: u64
+    pub owner: str
+    pub slot: u64
+}
+
+@derive(Eq)
+pub struct Barrier {
+    pub resource: str
+    pub pass_name: str
+    pub transfer: bool
+    pub resolve: bool
+}
+
+@derive(Eq)
+pub struct Plan {
+    pub passes: Vec<Pass> = []
+    pub resources: Vec<Allocation> = []
+    pub barriers: Vec<Barrier> = []
+}
+
+priv fn reflected(kernel: Kernel, temporal: bool) -> Pass {
+    let scene = Binding { name: "snapshot", lifetime: .Imported, format: .Snapshot }
+    let (name, entry, source, output, queue) = match kernel {
+        .Opaque => ("opaque", "opaque", "mesh", "geometry", Queue.Graphics),
+        .ShadowRays => ("shadow", "shadow-rays", "mesh", "lit", Queue.Compute),
+        .ShadowCasters => ("shadow", "shadow-casters", "mesh", "lit", Queue.Compute),
+        .Transparent => ("transparent", "transparent", "mesh", "blended", Queue.Graphics),
+        .Resolve => ("resolve", "resolve", "history", "resolved", Queue.Compute),
+        .SpriteRows => ("sprites", "sprite-rows", "raster", "canvas", Queue.Graphics),
+        .SpriteColumns => ("sprites", "sprite-columns", "raster", "canvas", Queue.Graphics),
+        .Gain => ("post", "gain", "shader", "graded", Queue.Compute),
+        .GainTable => ("post", "gain-table", "shader", "graded", Queue.Compute),
+        .UI => ("ui", "ui", "raster", "display", Queue.Host),
+    }
+    let reads: Vec<Binding> = match kernel {
+        .Opaque => [scene.clone()],
+        .ShadowRays | .ShadowCasters => [Binding { name: "geometry" }, scene.clone()],
+        .Transparent => [Binding { name: "lit" }, scene.clone()],
+        .Resolve => [Binding { name: "blended" }, scene.clone()],
+        .SpriteRows | .SpriteColumns => [Binding { name: "resolved" }, scene.clone()],
+        .Gain | .GainTable => [Binding { name: "canvas" }],
+        .UI => [Binding { name: "graded" }, scene.clone()],
+    }
+    if temporal && kernel is .Resolve {
+        reads.push(Binding { name: "previous", lifetime: .History })
+    }
+    let lifetime = if kernel is .UI { Lifetime.Persistent } else { Lifetime.Transient }
+    let write = Binding { name: output, lifetime }
+    let shader = Shader { kernel, artifact: "cpu/$entry/v1", source: "render/$source.blood@1",
+        entry, reads: reads.clone(), write: write.clone() }
+    Pass { name, shader, reads, write, queue, load: !(kernel is .Opaque) }
+}
+
+pub fn pipeline(temporal: bool) -> Graph {
+    let kernels: Vec<Kernel> = [.Opaque, .ShadowRays, .Transparent, .Resolve, .SpriteRows, .Gain, .UI]
+    let passes: Vec<Pass> = []
+    for kernel in kernels { passes.push(reflected(kernel, temporal)) }
+    Graph { passes }
+}
+
+/// Only the selected pass changes. Keep its external bindings and ordering edges.
+pub fn Graph.replace(mut graph: Graph, name: str, kernel: Kernel) fails { Error } {
+    for p in mut graph.passes {
+        if p.name == name {
+            let replacement = reflected(kernel, p.name == "resolve" && p.reads.len() == 3)
+            if replacement.name != name {
+                fail Error { code: "wrong-stage", pass_name: name.clone(), resource: p.write.name.clone() }
+            }
+            p.shader = replacement.shader
+            return
+        }
+    }
+    fail Error { code: "missing-pass", pass_name: name.clone() }
+}
+
+priv fn problem(p: Pass, code: str, resource: str) -> Error {
+    Error { code: code.clone(), pass_name: p.name.clone(), resource: resource.clone() }
+}
+
+priv fn check_binding(p: Pass, actual: Binding, expected: Binding) fails { Error } {
+    if actual.name != expected.name { fail problem(p, "undeclared", actual.name) }
+    if actual.format != expected.format { fail problem(p, "incompatible-format", actual.name) }
+    if actual.alpha != expected.alpha || actual.depth != expected.depth {
+        fail problem(p, "incompatible-semantics", actual.name)
+    }
+    if actual.lifetime != expected.lifetime { fail problem(p, "invalid-lifetime", actual.name) }
+}
+
+priv fn validate_pass(p: Pass, temporal: bool) fails { Error } {
+    let known = reflected(p.shader.kernel, temporal)
+    if known.name != p.name || p.shader != known.shader {
+        fail problem(p, "unqualified-shader", p.write.name)
+    }
+    if p.load != known.load || !p.store || p.queue != known.queue {
+        fail problem(p, "incompatible-access", p.write.name)
+    }
+    check_binding(p, p.write, known.write)?
+    for i in 0..p.reads.len() {
+        if i >= known.reads.len() { fail problem(p, "undeclared", p.reads[i].name) }
+        check_binding(p, p.reads[i], known.reads[i])?
+    }
+    if p.reads.len() < known.reads.len() {
+        fail problem(p, "missing-binding", known.reads[p.reads.len()].name)
+    }
+}
+
+priv fn locate(passes: [Pass], name: str, output: bool) -> Option<u64> {
+    for i in 0..passes.len() {
+        let p = passes[i]
+        if (output && p.write.name == name) || (!output && p.name == name) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn pending(p: Pass, graph: Graph, plan: Plan) -> str fails { Error } {
+    if !p.after.is_empty() {
+        let .Some(parent) = locate(graph.passes, p.after, false) else {
+            fail problem(p, "missing-order-edge", p.after)
+        }
+        if locate(plan.passes, p.after, false).is_none() {
+            return graph.passes[parent].write.name.clone()
+        }
+    }
+    for r in p.reads {
+        if r.lifetime is .Imported | .History { continue }
+        if locate(graph.passes, r.name, true).is_none() { fail problem(p, "missing-producer", r.name) }
+        if locate(plan.passes, r.name, true).is_none() { return r.name.clone() }
+    }
+    ""
+}
+
+/// Logical attachments alias the same CPU buffer when the predecessor's final
+/// reader consumes it in place. A supersample resolve allocates a second slot.
+pub fn compile(graph: Graph, aa: AA) -> Plan fails { Error } {
+    let temporal = aa is .Temporal
+    let supersample = aa is .Supersample
+    let plan = Plan {}
+    for i in 0..graph.passes.len() {
+        let p = graph.passes[i]
+        validate_pass(p, temporal)?
+        if locate(graph.passes, p.write.name, true) != .Some(i) {
+            fail problem(p, "duplicate-producer", p.write.name)
+        }
+    }
+    while plan.passes.len() < graph.passes.len() {
+        let count = plan.passes.len()
+        let cycle = Error { code: "cycle" }
+        for p in graph.passes {
+            if locate(plan.passes, p.name, false).is_some() { continue }
+            let blocked_by = pending(p, graph, plan)?
+            if !blocked_by.is_empty() {
+                cycle = problem(p, "cycle", blocked_by)
+                continue
+            }
+            plan.passes.push(p.clone())
+        }
+        if plan.passes.len() == count { fail cycle }
+    }
+    if locate(plan.passes, "display", true).is_none() {
+        fail Error { code: "missing-producer", pass_name: "present", resource: "display" }
+    }
+    let slot: u64 = 0
+    for i in 0..plan.passes.len() {
+        let p = plan.passes[i]
+        let resolve = p.shader.kernel is .Resolve && supersample
+        if resolve { slot = 1 }
+        for r in p.reads {
+            let producer = locate(plan.passes, r.name, true)
+            if producer.is_none() {
+                let previous = r.lifetime is .History
+                if previous || i == 0 {
+                    plan.resources.push(Allocation { binding: r.clone(), first: i, last: i,
+                        owner: if previous { "view" } else { "snapshot" }, slot: if previous { 2 } else { 3 } })
+                }
+            }
+            for entry in mut plan.resources {
+                if entry.binding.name == r.name { entry.last = i }
+            }
+            let transfer = if producer is .Some(j) { plan.passes[j].queue != p.queue } else { false }
+            plan.barriers.push(Barrier { resource: r.name.clone(), pass_name: p.name.clone(),
+                transfer, resolve: resolve && producer.is_some() })
+        }
+        plan.resources.push(Allocation { binding: p.write.clone(), first: i, last: i,
+            owner: if p.write.lifetime is .Persistent { "capture" } else { "renderer" }, slot })
+    }
+    plan
+}

@@ -1,0 +1,411 @@
+namespace ichor.catalog
+
+/// Budgets cover compact UTF-8 bytes of the JSON-RPC result. 1 KiB is the
+/// protocol floor. Limit errors have their own fixed-size, unpaged envelope.
+priv const FLOOR: u64 = 1024
+priv const CEILING: u64 = 1048576
+priv const PAGE: u64 = 128
+priv const DEPTH: u64 = 16
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Query {
+    catalog: str = "operations",
+    target: str = "",
+    @std.Json(rename: "namespace") area: str = "",
+    ids: Vec<str> = [],
+    projection: Vec<str> = ["summary"],
+    requested_capabilities: Vec<str> = [],
+    limit: u64 = PAGE,
+    max_bytes: u64 = 262144,
+    max_depth: u64 = 10,
+    cursor: Option<str> = .None,
+    since: Option<u64> = .None,
+    catalog_id: str = "",
+    base_digest: str = "",
+}
+
+@derive(std.Json, Eq)
+priv struct Entry {
+    id: str,
+    version: str,
+    variants: Vec<Operation>,
+    @std.Json(omit_empty: true) verification: Option<Verification> = .None,
+}
+
+priv fn selected(op: Operation, q: Query) -> bool {
+    if q.requested_capabilities.is_empty() { return true }
+    for cap in required_capabilities(op.grant) {
+        if !q.requested_capabilities.contains(cap) { return false }
+    }
+    true
+}
+
+priv fn visible(state: State, revision: Revision, access: ichor.rpc.Access, q: Query) -> Vec<Entry> {
+    let result: Vec<Entry> = []
+    let games = (q.requested_capabilities.is_empty() || q.requested_capabilities.contains("build")) &&
+        game_trials(state, revision, access)
+    for op in revision.entries {
+        if !q.target.is_empty() && q.target != op.target { continue }
+        if !allowed(state, access, op) { continue }
+        let authorized = authorized_operation(state, op, access)
+        if !selected(authorized, q) { continue }
+        let info: Option<Verification> = .None
+        if q.catalog == "verification" {
+            info = verification(state, authorized)
+            if info.is_none() { continue }
+        }
+        if op.id == "job.submit" {
+            let variants = submissions(state, revision, access, authorized)
+            if !variants.is_empty() {
+                result.push(Entry { id: op.id.clone(), version: op.version.clone(), variants, verification: info })
+            }
+            continue
+        }
+        if games && (op.id == "preview.get" || op.id == "preview.step" ||
+            op.id == "preview.accept" || op.id == "preview.render") {
+            result.push(Entry { id: op.id.clone(), version: op.version.clone(),
+                variants: trial_variants(authorized), verification: info })
+            continue
+        }
+        let last = result.len()
+        if last > 0 && result[last - 1].id == op.id {
+            result[last - 1].variants.push(authorized)
+        } else {
+            result.push(Entry {
+                id: op.id.clone(), version: op.version.clone(), variants: [authorized], verification: info,
+            })
+        }
+    }
+    result
+}
+
+priv fn digest<T: std.Json>(data: T) -> str {
+    "sha256:${std.enc.hex_32(std.crypto.sha256(std.json.encode(data)))}"
+}
+
+/// Authorization is part of the cache identity, even when two grants
+/// happen to expose identical names. Only filtered definitions are hashed.
+priv fn identity(state: State, revision: Revision, access: ichor.rpc.Access, q: Query, entries: Vec<Entry>) -> str {
+    let version = if q.catalog == "verification" { VERIFICATION_VERSION } else { "1.0" }
+    digest<Vec<str>>(["cat-1", q.catalog.clone(), version, state.session_incarnation.clone(),
+        access.writer.clone(), access.profile.clone(), "${revision.number}", digest(entries), digest(q.requested_capabilities),
+        digest<Vec<bool>>([access.edit, access.build, access.world_edit, access.reverse_others,
+            access.debug, access.restricted, access.delegated, state.trusted_source, state.export_root])])
+}
+
+priv fn references(entry: Entry, part: str) -> str {
+    "schema:${entry.id}.$part"
+}
+
+priv fn error_codes(entry: Entry) -> Vec<str> {
+    let codes: Vec<str> = []
+    for op in entry.variants {
+        for code in op.errors {
+            if !codes.contains(code) { codes.push(code.clone()) }
+        }
+    }
+    codes
+}
+
+priv fn shape_of(entry: Entry, part: str) -> Shape {
+    if part == "errors" {
+        return .Record([field("code", .Choice(error_codes(entry))), field("details", .Any)])
+    }
+    let variants: Vec<Shape> = []
+    for op in entry.variants {
+        let shape: Shape = if part == "params" { .Record(op.params.clone()) } else { op.result.clone() }
+        if !variants.contains(shape) { variants.push(shape) }
+    }
+    if variants.len() == 1 { return variants[0].clone() }
+    .Either(variants)
+}
+
+priv fn expanded(entry: Entry, part: str, depth: u64) -> std.json.Value {
+    let id = references(entry, part)
+    if depth == 0 { return reference(id) }
+    schema(shape_of(entry, part), "${id}#", depth)
+}
+
+priv fn scopes(entry: Entry) -> str {
+    let scopes: Vec<str> = []
+    for op in entry.variants {
+        if !scopes.contains(op.target) { scopes.push(op.target.clone()) }
+    }
+    std.text.join(scopes, "|")
+}
+
+priv fn grants(entry: Entry) -> Vec<str> {
+    let caps: Vec<str> = []
+    for op in entry.variants {
+        for cap in required_capabilities(op.grant) {
+            if !caps.contains(cap) { caps.push(cap.clone()) }
+        }
+    }
+    caps
+}
+
+priv fn present(entry: Entry, q: Query, part: str) -> std.json.Value {
+    let out = std.json.object()
+    out.push("version", text(entry.version))
+    if !part.is_empty() {
+        out.push("kind", text("type"))
+        out.push("id", text(references(entry, part)))
+        if q.projection.contains("schema") || q.projection.contains(part) {
+            out.push("schema", expanded(entry, part, q.max_depth))
+        }
+        return out.finish()
+    }
+    let op = entry.variants[0]
+    out.push("id", text(entry.id))
+    out.push("kind", text("operation"))
+    if entry.verification is .Some(info) {
+        let summary = q.projection.contains("summary")
+        if summary || q.projection.contains("contracts") {
+            out.push("contract_ids", json(info.contract_ids))
+            out.push("external_results", text("unsupported"))
+            out.push("replay_scope", text(info.replay_scope))
+        }
+        if summary || q.projection.contains("pins") { out.push("pins", json(info.pins)) }
+        if summary || q.projection.contains("artifacts") {
+            out.push("artifacts", artifacts(entry, if q.projection.contains("artifacts") { q.max_depth } else { 0 }))
+        }
+    }
+    if q.projection.contains("summary") {
+        out.push("summary", text(op.summary))
+        out.push("params_ref", text(references(entry, "params")))
+        out.push("result_ref", text(references(entry, "result")))
+        out.push("errors_ref", text(references(entry, "errors")))
+    }
+    if q.projection.contains("summary") || q.projection.contains("capabilities") {
+        out.push("target", text(scopes(entry)))
+        out.push("effects", text(effects(op)))
+        out.push("requires", json(grants(entry)))
+        out.push("retry", text(retry(op)))
+    }
+    for name in ["params", "result", "errors"] {
+        if q.projection.contains(name) { out.push(name, expanded(entry, name, q.max_depth)) }
+    }
+    if q.projection.contains("examples") {
+        let examples: Vec<std.json.Value> = []
+        for variant in entry.variants { examples.append_cloned(variant.examples) }
+        out.push("examples", json(examples))
+    }
+    out.finish()
+}
+
+priv struct Row {
+    id: str,
+    index: u64,
+    part: str,
+    change: str = "",
+    previous_version: str = "",
+}
+
+priv fn select(entries: Vec<Entry>, q: Query) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let parts: Vec<str> = if q.catalog == "types" { ["errors", "params", "result"] } else { [""] }
+    for i in 0..entries.len() {
+        let entry = entries[i]
+        if !q.area.is_empty() && !entry.id.starts_with("${q.area}.") { continue }
+        for part in parts {
+            let id = if part.is_empty() { entry.id.clone() } else { references(entry, part) }
+            if q.ids.is_empty() || q.ids.contains(id) {
+                rows.push(Row { id, index: i, part: part.clone() })
+            }
+        }
+    }
+    rows.sort_by { a, b => a.id.cmp(b.id) }
+    rows
+}
+
+priv fn delta(entries: Vec<Entry>, base: Vec<Entry>, q: Query) -> Vec<Row> {
+    let changes: Vec<Row> = []
+    let now = select(entries, q)
+    let then = select(base, q)
+    for row in now {
+        let change = row.clone()
+        change.change = "added"
+        for old in then {
+            if row.id != old.id { continue }
+            let current = entries[row.index]
+            let previous = base[old.index]
+            let same = if row.part.is_empty() { current == previous } else {
+                current.version == previous.version && shape_of(current, row.part) == shape_of(previous, row.part)
+            }
+            change.change = if same { "" } else { "changed" }
+            break
+        }
+        if !change.change.is_empty() { changes.push(change) }
+    }
+    for old in then {
+        let removed = for row in now {
+            if row.id == old.id { break false }
+        } else { true }
+        if removed {
+            changes.push(Row { id: old.id.clone(), index: 0, part: old.part.clone(),
+                change: "removed", previous_version: base[old.index].version.clone() })
+        }
+    }
+    changes.sort_by { a, b => a.id.cmp(b.id) }
+    changes
+}
+
+@derive(std.Json)
+priv struct Tombstone {
+    id: str,
+    version: str,
+    reason: str = "catalog.removed",
+}
+
+@derive(std.Json)
+priv struct Page {
+    catalog: str,
+    catalog_id: str = "cat-1",
+    catalog_version: str = "1.0",
+    writer: str,
+    session_incarnation: str,
+    revision: u64,
+    digest: str,
+    projection: Vec<str>,
+    entries: Vec<std.json.Value> = [],
+    next: Option<str> = .None,
+    @std.Json(omit_empty: true) base_revision: Option<u64> = .None,
+    @std.Json(omit_empty: true) added: Option<Vec<str>> = .None,
+    @std.Json(omit_empty: true) changed: Option<Vec<str>> = .None,
+    @std.Json(omit_empty: true) removed: Option<Vec<Tombstone>> = .None,
+}
+
+priv fn token(key: str, binding: str, position: u64) -> str {
+    std.enc.hex_32(std.crypto.hmac_sha256(key, "control.discover/1/$binding/$position"))
+}
+
+priv fn page_result(mut page: Page, entries: Vec<Entry>, rows: Vec<Row>, q: Query, key: str) -> ichor.rpc.Reply {
+    let query = q.clone()
+    query.cursor = .None
+    let binding = digest<Vec<str>>([page.digest.clone(), digest(query)])
+    let start: u64 = 0
+    if q.cursor is .Some(cursor) {
+        if key.is_empty() { return ichor.rpc.reject("catalog.cursor_invalid") }
+        for i in 1..rows.len() {
+            if token(key, binding, i) == cursor { start = i; break }
+        }
+        if start == 0 { return ichor.rpc.reject("catalog.cursor_invalid") }
+    }
+    // Charge each encoded member once. next replaces the four bytes of null.
+    let bytes = std.json.encode(page).len()
+    let added: Vec<str> = []
+    let changed: Vec<str> = []
+    let removed: Vec<Tombstone> = []
+    for i in start..rows.len() {
+        if i - start >= q.limit { break }
+        let row = rows[i]
+        let next: Option<str> = if i + 1 < rows.len() { .Some(token(key, binding, i + 1)) } else { .None }
+        let item: std.json.Value = if row.change == "removed" { .Null } else {
+            present(entries[row.index], q, row.part)
+        }
+        let tombstone = Tombstone { id: row.id.clone(), version: row.previous_version.clone() }
+        let cost: u64 = 0
+        if row.change == "removed" {
+            cost = std.json.encode(tombstone).len()
+            if !removed.is_empty() { cost += 1 }
+        } else {
+            cost = item.encode().len()
+            if !page.entries.is_empty() { cost += 1 }
+            if row.change == "added" || row.change == "changed" {
+                cost += std.json.encode(row.id).len()
+                if row.change == "added" && !added.is_empty() || row.change == "changed" && !changed.is_empty() {
+                    cost += 1
+                }
+            }
+        }
+        if bytes + cost + std.json.encode(next).len() - 4 > q.max_bytes {
+            if i == start {
+                let error = std.json.object()
+                error.push("entry_id", text(row.id))
+                error.push("truncated", .Bool(true))
+                return ichor.rpc.problem("catalog.entry_too_large", error.finish())
+            }
+            break
+        }
+        bytes += cost
+        page.next = next
+        if row.change == "removed" { removed.push(tombstone) }
+        else { page.entries.push(item) }
+        if row.change == "added" { added.push(row.id.clone()) }
+        if row.change == "changed" { changed.push(row.id.clone()) }
+    }
+    if q.since.is_some() {
+        page.added = .Some(added)
+        page.changed = .Some(changed)
+        page.removed = .Some(removed)
+    }
+    if std.json.encode(page).len() > q.max_bytes { return ichor.rpc.reject("catalog.limit") }
+    if page.next.is_some() && key.is_empty() { return ichor.rpc.reject("catalog.cursor_invalid") }
+    ichor.rpc.success(page)
+}
+
+priv fn unavailable(state: State) -> ichor.rpc.Reply {
+    let out = std.json.object()
+    out.push("revision", std.json.Value.from_u64(state.active.number))
+    ichor.rpc.problem("catalog.revision_unavailable", out.finish())
+}
+
+priv fn discover(state: State, access: ichor.rpc.Access, q: Query) -> ichor.rpc.Reply {
+    if q.max_bytes < FLOOR || q.max_bytes > CEILING || q.limit == 0 || q.limit > PAGE ||
+        q.max_depth > DEPTH || q.ids.len() > PAGE || q.requested_capabilities.len() > PAGE {
+        return ichor.rpc.reject("catalog.limit")
+    }
+    if q.projection.is_empty() || q.projection.len() > 10 { return ichor.rpc.reject("validation.failed") }
+    for name in q.projection {
+        if q.catalog == "verification" && (name == "artifacts" || name == "pins" || name == "contracts") { continue }
+        if name != "summary" && name != "params" && name != "result" && name != "errors" &&
+            name != "examples" && name != "capabilities" && !(q.catalog == "types" && name == "schema") {
+            return ichor.rpc.reject("validation.failed")
+        }
+    }
+    let entries = visible(state, state.active, access, q)
+    let page = Page {
+        catalog: q.catalog.clone(), writer: access.writer.clone(), session_incarnation: state.session_incarnation.clone(),
+        revision: state.active.number, digest: identity(state, state.active, access, q, entries),
+        projection: q.projection.clone(),
+    }
+    if q.catalog == "verification" {
+        page.catalog_id = "verification"
+        page.catalog_version = VERIFICATION_VERSION
+    }
+    if q.since is .Some(since) {
+        if q.catalog_id != page.catalog_id { return unavailable(state) }
+        let base: Vec<Entry> = []
+        if since == state.active.number {
+            if page.digest != q.base_digest { return unavailable(state) }
+            base = entries.clone()
+        } else {
+            let found = for rev in state.previous {
+                if rev.number != since { continue }
+                base = visible(state, rev, access, q)
+                if identity(state, rev, access, q, base) != q.base_digest { return unavailable(state) }
+                break true
+            } else { false }
+            if !found { return unavailable(state) }
+        }
+        page.base_revision = .Some(since)
+        page.added = .Some([])
+        page.changed = .Some([])
+        page.removed = .Some([])
+        return page_result(mut page, entries, delta(entries, base, q), q, access.cursor_key)
+    }
+    if !q.base_digest.is_empty() || (!q.catalog_id.is_empty() && q.catalog_id != page.catalog_id) {
+        return ichor.rpc.reject("catalog.revision_unavailable")
+    }
+    page_result(mut page, entries, select(entries, q), q, access.cursor_key)
+}
+
+pub fn handle(mut state: State, access: ichor.rpc.Access, method: str, params: std.json.Value) -> ichor.rpc.Reply {
+    if method != "control.discover" && method != "control.openrpc" { return ichor.rpc.reject("method.unknown") }
+    let error = validate(state, access, method, params)
+    if !error.is_empty() { return ichor.rpc.reject(error) }
+    if method == "control.openrpc" { return openrpc(visible(state, state.active, access, Query {})) }
+    let .Ok(q) = try std.json.decode<Query>(params.encode()) else { return ichor.rpc.reject("validation.failed") }
+    discover(state, access, q)
+}

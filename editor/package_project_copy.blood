@@ -1,0 +1,133 @@
+namespace ichoreditor
+
+// Recheck the same job and manifest before handing a digest to the
+// clipboard or asking the desktop to select an exported folder once.
+struct ReleaseHandoff {
+    window: u64, panel: u64, job: str, digest: str, scope: str, request: u64,
+    folder: Option<str>,
+}
+
+// Only the local launcher establishes this export convention. Never use
+// a path supplied by a job, a connected session or the manifest.
+priv fn Editor.export_folder(e: Editor, digest: str) -> Option<str> {
+    if e.launch.phase != .Ready || !e.launch.trusted || !e.launch.valid() ||
+        !ichor.gamecode.digest_ok(digest) { return .None }
+    .Some(std.path.join(e.launch.directory, ".ichor/exports/$digest"))
+}
+
+fn Delivery.forget_release(mut d: Delivery) {
+    d.last_hash = ""
+    d.checked_build = ""
+    d.checked_scope = ""
+    d.handoff = .None
+}
+
+priv fn Editor.release_scope(e: Editor) -> Option<str> {
+    if !e.client.allowed("export.prepare") || !e.client.allowed("export.publish") ||
+        !e.client.allowed("export.get") || e.reload { return .None }
+    let cat = e.client.catalog?
+    let p = e.client.projection?
+    let s = p.snapshot
+    let job = e.delivery.job?
+    let file = job.artifact?
+    let build = e.studio.active(s)?
+    if !p.stale.is_empty() || s.project_id != e.client.target.project || s.scene_id != e.client.target.scene ||
+        !e.delivery.current(s) || build.profile != "release" || build.build_digest != e.delivery.checked_build ||
+        job.status != "succeeded" || job.freshness != "current" || !job.code.is_empty() ||
+        file.hash != "sha256:${job.package_hash}" || file.media_type != "application/json" ||
+        !ichor.gamecode.digest_ok(job.package_hash) || job.package_hash != e.delivery.last_hash { return .None }
+    let ids: Vec<str> = [cat.writer.clone(), cat.session.clone(), cat.version.clone(), e.layout.profile.clone(),
+        s.project_id.clone(), s.scene_id.clone(), s.cursor.generation.clone(), build.build_digest.clone(),
+        job.job_id.clone(), job.package_hash.clone()]
+    .Some(ichor.gamecode.hash(std.json.encode(ids)))
+}
+
+priv fn Editor.copy_window(e: Editor, id: u64) -> Option<u64> {
+    if e.closing || e.client.review.is_some() || e.client.unresolved.is_some() || e.transient.window != 0 ||
+        e.layout.canonical("Package project") != .Some(id) || !e.showing("Package project") { return .None }
+    let pos = e.layout.locate(id)?
+    .Some(e.layout.roots[pos.root].id)
+}
+
+fn Editor.check_release(mut e: Editor) {
+    if !e.delivery.last_hash.is_empty() && e.release_scope() != .Some(e.delivery.checked_scope.clone()) {
+        e.delivery.forget_release()
+        return
+    }
+    let .Some(copy) = e.delivery.handoff else { return }
+    if copy.scope != e.delivery.checked_scope || e.copy_window(copy.panel) != .Some(copy.window) ||
+        (copy.folder.is_some() && copy.folder != e.export_folder(copy.digest)) ||
+        (copy.request != 0 && !(e.client.pending is .Some(work) && work.work.id == copy.request)) {
+        e.delivery.handoff = .None
+    }
+}
+
+fn Editor.request_release(mut e: Editor, panel: u64, job: str, digest: str, reveal: bool) {
+    e.check_release()
+    let .Some(window) = e.copy_window(panel) else { return }
+    let .Some(current) = e.delivery.job else { return }
+    if digest.is_empty() || digest != e.delivery.last_hash || job != current.job_id { return }
+    let folder: Option<str> = if reveal { e.export_folder(digest) } else { .None }
+    if reveal && folder.is_none() { return }
+    if e.client.pending.is_some() { e.client.status = "Wait for the request to finish, then try again."; return }
+    let request = e.client.next
+    e.package_action(panel, "export.get")
+    if e.client.pending is .Some(work) && work.work.id == request && work.work.method == "export.get" {
+        e.clipboard = .None
+        e.delivery.handoff = .Some(ReleaseHandoff {
+            panel, window, job: job.clone(), digest: digest.clone(), scope: e.delivery.checked_scope.clone(), request, folder,
+        })
+    }
+}
+
+fn Editor.confirm_release(mut e: Editor, item: Review) {
+    let .Some(scope) = e.release_scope() else { e.delivery.forget_release(); return }
+    if !(e.client.catalog is .Some(cat) && cat.version == item.catalog && cat.session == item.session) {
+        e.delivery.forget_release()
+        return
+    }
+    if std.mem.replace(mut e.delivery.handoff, .None) is .Some(copy) {
+        if item.method != "export.get" || item.owner != copy.panel || text_at(item.params, "job_id") != copy.job ||
+            copy.scope != scope || copy.digest != e.delivery.last_hash ||
+            !(e.client.pending is .Some(work) && work.work.id == copy.request) {
+            e.delivery.forget_release()
+            return
+        }
+        copy.request = 0
+        e.delivery.handoff = .Some(move copy)
+    }
+    e.delivery.checked_scope = scope
+}
+
+fn Editor.take_release(mut e: Editor) -> Option<ReleaseHandoff> {
+    if e.delivery.handoff.is_none() { return .None }
+    e.check_release()
+    let .Some(ready) = e.delivery.handoff else { return .None }
+    if ready.request != 0 { return .None }
+    std.mem.replace(mut e.delivery.handoff, .None)
+}
+
+fn release_details(mut v: ui.View<Action>, e: Editor, id: u64) {
+    let d = e.delivery
+    if d.last_hash.is_empty() || e.release_scope() != .Some(d.checked_scope.clone()) { return }
+    let .Some(job) = d.job else { return }
+    title(mut v, "Release SHA-256")
+    v.label(d.last_hash[0..32].clone())
+    v.label(d.last_hash[32..64].clone())
+    if d.handoff.is_some() { v.label("Checking release…") }
+    else {
+        v.button("copy-release", "Copy release SHA-256", .Release {
+            panel: id, job: job.job_id.clone(), digest: d.last_hash.clone(), reveal: false,
+        })
+        if std.os.target() is .MacOs && e.export_folder(d.last_hash).is_some() {
+            v.button("reveal-release", "Show export in Finder", .Release {
+                panel: id, job: job.job_id.clone(), digest: d.last_hash.clone(), reveal: true,
+            })
+        }
+    }
+    paragraph(mut v, "Open Ichor Player, choose Install a new game and paste the hash into Trusted SHA-256.")
+    paragraph(mut v, "In Finder, select the export and press Option-Command-C. Paste into Exported game folder.")
+    paragraph(mut v, "For a launcher project, Shift-Command-. shows hidden folders.")
+    paragraph(mut v, ".ichor/exports/${d.last_hash}")
+    paragraph(mut v, "For a custom export root, find the same hash folder there. Check that it contains manifest.json.")
+}

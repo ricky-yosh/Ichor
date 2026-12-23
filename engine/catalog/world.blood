@@ -1,0 +1,246 @@
+namespace ichor.catalog
+
+priv fn observation() -> Shape {
+    .Record([field("epoch", .Text), field("session_incarnation", .Text), field("world_incarnation", .Text),
+        field("sequence", .UInt), field("tick", .UInt), field("phase", .Text), field("safe_point_id", .Text)])
+}
+
+priv fn world_cursor(target: str) -> Shape {
+    .Record([field("target", .Choice([target.clone()])), field("world_id", .Text),
+        field("generation", .Text), field("sequence", .UInt), field("revision", .UInt)])
+}
+
+priv fn world_object() -> Shape {
+    .Record([field("source_id", .Text), field("object_id", .Text), field("position", .Position),
+        field("revision", .UInt), field("position_revision", .UInt), field("editable", .Bool),
+        field("physics", .Either([.Null, .Object]))])
+}
+
+priv fn world_snapshot(target: str) -> Shape {
+    let input: Shape = .Record([field("tick", .UInt), field("action", .Text)])
+    let object = world_object()
+    let fields: Vec<Field> = [field("target", .Choice([target.clone()])), field("world_id", .Text), field("project_id", .Text),
+        field("scene_id", .Text), field("project_revision", .UInt), field("catalog", .Text),
+        field("content_generation", .Text), field("build", .Text), field("schema", .Text),
+        field("revision", .UInt), field("observation", observation()), field("cursor", world_cursor(target)),
+        field("tick", .UInt), field("fixed_hz", .UInt), field("phase", .Text), field("paused", .Bool),
+        field("input_cursor", .UInt), field("pending", .List(input.clone())), field("deliveries", .List(input)),
+        field("action_count", .UInt), field("gameplay_ticks", .UInt), field("physics_ticks", .Either([.Null, .UInt])),
+        field("objects", .List(object.clone())), field("door", .Either([.Null, object.clone()])),
+        field("player", .Either([.Null, object])), field("transaction_id", .Text), field("trace_id", .Text),
+        field("changed", .List(.Text))]
+    if target == "run" {
+        fields.push(optional("authored", .Record([field("object_id", .Text), field("build_digest", .Text),
+            field("frame", code_frame()), optional("game", play_state())])))
+    }
+    .Record(fields)
+}
+
+priv fn world_query(extra: Vec<Field>) -> Vec<Field> {
+    let fields: Vec<Field> = [field("target", .Choice(["world"])), field("world_id", .Text)]
+    fields.append_cloned(extra)
+    fields
+}
+
+priv fn observation_preconditions(target: str) -> Vec<Field> {
+    [field("target", .Choice([target.clone()])), field("world_id", .Text), field("expected_revision", .UInt),
+        field("expected_observation", observation()), field("content_generation", .Text)]
+}
+
+priv fn write_preconditions(target: str) -> Vec<Field> {
+    let fields = observation_preconditions(target)
+    fields.push(field("idempotency_key", .Text))
+    fields
+}
+
+/// Registered development controls use precisely the same preconditions.
+pub fn world_write(method: str, summary: str, grant: Grant, extra: Vec<Field>, errors: Vec<str>) -> Operation {
+    let params = write_preconditions("world")
+    params.append_cloned(extra)
+    let op = operation(method, summary, "world", grant, .Mutate, params, world_snapshot("world"),
+        ["target.invalid", "conflict.stale_revision", "conflict.stale_observation",
+         "conflict.content_generation", "session.restarted", "idempotency.reused",
+         "outcome.unknown", "world.exhausted"])
+    op.errors.append_cloned(errors)
+    op
+}
+
+priv fn world_operations(mut entries: Vec<Operation>) {
+    let errors: Vec<str> = ["target.invalid", "session.restarted"]
+    entries.push(operation("session.snapshot", "Read a world snapshot at the current safe point",
+        "world", .Read, .Read, world_query([]), world_snapshot("world"), errors))
+    entries.push(operation("state.get", "Read an object at its live handle", "world", .Read, .Read,
+        world_query([field("object_id", .Text)]), world_object(), ["target.invalid", "identity.stale_handle"]))
+    let at: Shape = .Record([field("revision", .UInt), field("observation", observation())])
+    entries.push(operation("world.observe", "Read world observations after a safe point", "world", .Read, .Read,
+        world_query([field("after", observation())]), .Record([field("revision", .UInt),
+        field("observation", observation()), field("items", .List(at.clone()))]),
+        ["target.invalid", "session.restarted", "cursor.expired"]))
+    let cursor: Shape = .Either([.Null, .Text])
+    let projection: Shape = .List(.Choice(["values", "field_revisions"]))
+    let item: Shape = .Record([field("object_id", .Text), field("fields", .Object)])
+    entries.push(operation("state.inspect", "Read selected fields at a world observation", "world", .Read, .Read,
+        world_query([field("at", at), field("objects", .List(.Text)), field("paths", .List(.Text)),
+        optional("projection", projection), optional("limit", .UInt), optional("max_bytes", .UInt),
+        optional("cursor", cursor)]),
+        .Record([field("target", .Choice(["world"])), field("world_id", .Text), field("revision", .UInt),
+        field("observation", observation()), field("content_generation", .Text), field("catalog", .Text),
+        field("projection", projection), field("items", .List(item)), field("next", cursor)]),
+        ["target.invalid", "session.restarted", "read.snapshot_expired", "identity.stale_handle",
+        "read.limit_exceeded", "read.cursor_invalid", "field.unknown"]))
+    let event: Shape = .Record([field("operation", .Text), field("writer", .Text), field("cursor", world_cursor("world")),
+        field("observation", observation()), field("transaction_id", .Text), field("trace_id", .Text),
+        field("changed", .List(.Text)), field("input", .Any)])
+    entries.push(operation("session.subscribe", "Read retained live changes after a world cursor", "world", .Read,
+        .Read, world_query([field("generation", .Text), field("after_sequence", .UInt)]),
+        .Record([field("cursor", world_cursor("world")), field("events", .List(event))]), ["target.invalid", "cursor.expired"]))
+    entries.push(operation("world.describe", "Describe world component types and relationships", "world", .Read,
+        .Read, world_query([]), .Record([field("types", .List(world_descriptor())), field("relations", .List(.Object))]), errors))
+    let query: Shape = .Record([optional("required", .List(.Text)), optional("optional", .List(.Text)),
+        optional("excluded", .List(.Text)), optional("links", .List(.Text)), optional("resources", .List(.Text))])
+    entries.push(operation("world.query", "Select live components and resources", "world", .Read, .Read,
+        world_query([field("query", query)]), .Record([field("target", .Text), field("revision", .UInt),
+        field("observation", .Object), field("entities", .List(.Object)), field("resources", .List(.Object))]), errors))
+    let command: Shape = .Record([field("op", .Choice(["set"])), field("path", .Choice(["transform.position"])),
+        field("object_id", .Text), field("value", .Position)])
+    let edit = world_write("edit.apply", "Commit an atomic edit", .WorldEdit, [field("command", command)],
+        ["identity.stale_handle", "world.running"])
+    edit.examples.push(std.json.Value.parse(r#"{"target":"world","world_id":"w4","expected_revision":41,"expected_observation":{"epoch":"e4","session_incarnation":"sess-9","world_incarnation":"w4","sequence":990,"tick":90,"phase":"maintenance","safe_point_id":"sp-7"},"content_generation":"cg-41","idempotency_key":"door-1","command":{"op":"set","path":"transform.position","object_id":"live:w4:e17:g2","value":[2,0,0]}}"#) ?? .Null)
+    entries.push(edit)
+    entries.push(world_write("world.open", "Open a pinned project scene in the live world", .WorldEdit,
+        [field("project_id", .Text), field("scene_id", .Text), field("expected_project_revision", .UInt),
+        field("project_content_generation", .Text), optional("fixture", .Choice(["paused-door"]))],
+        ["scope.invalid", "scene.missing", "conflict.stale_project_revision", "conflict.stale_generation"]))
+    entries.push(world_write("session.checkpoint", "Save a named live checkpoint", .WorldEdit, [field("name", .Text)],
+        ["checkpoint.exists", "checkpoint.capacity", "world.running"]))
+    entries.push(world_write("session.restore", "Restore a compatible named checkpoint", .WorldEdit, [field("name", .Text)],
+        ["checkpoint.incompatible", "checkpoint.missing", "world.running"]))
+    run_operations(mut entries)
+}
+
+priv fn run_operations(mut entries: Vec<Operation>) {
+    let target = field("target", .Choice(["run"]))
+    let snapshot = world_snapshot("run")
+    let errors: Vec<str> = ["run.missing", "session.restarted", "target.invalid", "conflict.stale_revision",
+        "conflict.stale_observation", "conflict.content_generation", "idempotency.reused", "outcome.unknown",
+        "world.exhausted", "run.closed"]
+    let launch: Vec<Field> = [target.clone(), field("session_incarnation", .Text), field("project_id", .Text),
+        field("scene_id", .Text), field("expected_revision", .UInt), field("content_generation", .Text),
+        field("idempotency_key", .Text)]
+    let launch_errors: Vec<str> = ["scope.invalid", "scene.missing", "conflict.stale_revision",
+        "conflict.stale_generation", "run.capacity", "run.closed", "session.restarted", "idempotency.reused", "outcome.unknown"]
+    entries.push(operation("run.start", "Start an isolated run from a pinned project scene", "run", .Read,
+        .Execute, launch, snapshot, launch_errors))
+    launch.append_cloned([field("object_id", .Text), field("build_digest", .Text)])
+    launch_errors.append_cloned(["source.untrusted", "build.stale", "build.incompatible", "identity.unknown_object",
+        "game.invalid_spec", "game.invalid_state", "game.invalid_actor", "game.limit"])
+    entries.push(operation("run.start_authored", "Start an isolated run with the active project build", "run",
+        .TrustedSource, .Execute, launch, snapshot, launch_errors))
+    entries.push(operation("run.snapshot", "Read an isolated run", "run", .Read, .Read,
+        [target.clone(), field("world_id", .Text)], snapshot, ["run.missing", "run.closed", "target.invalid", "session.restarted"]))
+    entries.push(operation("run.close", "Close an isolated run and release its slot", "run", .Read, .Mutate,
+        write_preconditions("run"), .Record([target, field("world_id", .Text), field("revision", .UInt),
+        field("observation", observation()), field("closed", .Bool)]), errors))
+    errors.push("run.mode")
+    let checkpoint = write_preconditions("run")
+    checkpoint.push(field("name", .Text))
+    let pins = errors.clone()
+    pins.append_cloned(["source.untrusted", "build.stale", "build.incompatible"])
+    let save = pins.clone()
+    save.append_cloned(["checkpoint.exists", "checkpoint.capacity"])
+    entries.push(operation("run.checkpoint", "Save a named checkpoint of a Scene v2 run", "run",
+        .TrustedSource, .Mutate, checkpoint, snapshot, save))
+    pins.append_cloned(["checkpoint.missing", "checkpoint.incompatible"])
+    entries.push(operation("run.rewind", "Restore a Scene v2 run from its named checkpoint", "run",
+        .TrustedSource, .Mutate, checkpoint, snapshot, pins))
+    let queue = write_preconditions("run")
+    queue.append_cloned([field("tick", .UInt), field("action", .Text)])
+    let queue_errors = errors.clone()
+    queue_errors.append_cloned(["input.late", "input.capacity"])
+    entries.push(operation("run.queue", "Queue input for a fixed tick", "run", .Read, .Mutate, queue, snapshot,
+        queue_errors))
+    let step = write_preconditions("run")
+    step.push(optional("expected_actions", .List(.Text)))
+    errors.append_cloned(["run.input_mismatch", "tick.failed"])
+    entries.push(operation("run.step", "Advance one tick and check its delivered input", "run", .Read, .Mutate,
+        step, snapshot, errors))
+    let play = write_preconditions("run")
+    play.push(code_actions())
+    errors.append_cloned(["source.untrusted", "build.stale", "code.io", "code.failed", "code.timeout",
+        "code.output", "code.protocol", "code.unsupported", "game.invalid_spec", "game.invalid_state",
+        "game.unknown_action", "game.tick_limit", "game.system_order", "game.undeclared_write",
+        "game.invalid_actor", "game.invalid_event", "game.limit", "game.invalid_hud",
+        "game.invalid_input", "game.physics_unavailable", "game.query_invalid",
+        "game.motion_invalid", "game.motion_conflict"])
+    // Resolving root motion opens the pinned animation products before a tick or replay.
+    errors.append_cloned(["asset.rights", "asset.kind", "asset.limit", "content.missing", "content.generation",
+        "content.incompatible", "content.target", "content.snapshot", "content.roots", "content.duplicate",
+        "content.schema", "content.digest", "content.closure", "content.dependency", "content.data",
+        "animation.asset_limit", "animation.invalid_asset", "animation.invalid_graph", "animation.invalid_rig",
+        "animation.invalid_clip", "animation.invalid_blend", "animation.invalid_layer"])
+    entries.push(operation("run.play", "Apply actions to a Frame v1 or Scene v2 run", "run", .TrustedSource, .Mutate,
+        play, snapshot, errors))
+    recording_operations(mut entries, errors)
+}
+
+priv fn recording_operations(mut entries: Vec<Operation>, play_errors: Vec<str>) {
+    let version = field("version", .Range(1, 1))
+    let world = field("world_id", .Text)
+    let hash = field("sha256", .Text)
+    let tick: Shape = .Record([field("code", .Int), field("digest", .Text),
+        field("state_digest", .Text), field("events_digest", .Text)])
+    let recording: Shape = .Record([version.clone(), world.clone(), field("project_id", .Text),
+        field("scene_id", .Text), field("player_id", .Text), field("project_revision", .UInt),
+        field("content_generation", .Text), field("source_digest", .Text), field("build_digest", .Text),
+        field("catalog_digest", .Text), field("scene_digest", .Text), field("initial_digest", .Text),
+        hash.clone(), field("ticks", .BoundedList(tick, 0, 1024))])
+    let errors: Vec<str> = ["run.missing", "run.closed", "run.mode", "target.invalid", "session.restarted",
+        "conflict.stale_revision", "conflict.stale_observation", "conflict.content_generation", "source.untrusted",
+        "build.stale", "replay.stale", "replay.limit", "content.stale", "content.generation", "asset.rights"]
+    entries.push(operation("run.recording", "Read your private Scene v2 actions and digests in order from tick one", "run",
+        .TrustedSource, .Read, observation_preconditions("run"), recording, errors))
+    let event_tick = optional("event_tick", .Range(1, 1024))
+    let moment: Shape = .Record([field("project_id", .Text), field("scene_id", .Text),
+        field("project_revision", .UInt), field("content_generation", .Text), field("build_digest", .Text),
+        field("tick", .Range(1, 1024)), field("events", .BoundedList(game_event(), 0, 64))])
+    let params = write_preconditions("run")
+    params.push(hash.clone())
+    params.push(event_tick.clone())
+    let verified: Shape = .Record([version, world.clone(), hash.clone(), field("verified_ticks", .Range(0, 1024)),
+        field("final_digest", .Text), optional("moment", moment)])
+    let durable = errors.clone()
+    durable.append_cloned(["scope.invalid", "recording.invalid", "replay.incompatible"])
+    errors.append_cloned(play_errors)
+    errors.push("replay.diverged")
+    entries.push(operation("run.replay", "Verify your private Scene v2 recording against the same build", "run",
+        .TrustedSource, .Execute, params, verified, errors))
+
+    let name = field("name", .Text)
+    let id = field("recording_id", .Text)
+    let project = field("project_id", .Text)
+    let summary: Shape = .Record([id.clone(), name.clone(), hash, project.clone(), world,
+        field("scene_id", .Text), field("project_revision", .UInt), field("content_generation", .Text),
+        field("build_digest", .Text), field("engine_digest", .Text), field("ticks", .Range(0, 1024))])
+    let save = write_preconditions("run")
+    save.push(name)
+    let save_errors = durable.clone()
+    save_errors.append_cloned(["idempotency.reused", "outcome.unknown", "world.exhausted", "recording.limit",
+        "recording.missing", "serialization.failed"])
+    entries.push(operation("run.record", "Save a private Scene v2 recording with a name of 1 to 64 bytes and no control characters",
+        "run", .TrustedSource, .Mutate, save, summary, save_errors))
+    entries.push(operation("run.recordings", "List your saved Scene v2 recordings in save order", "project",
+        .TrustedSource, .Read, [project.clone()], .List(summary), ["scope.invalid", "source.untrusted"]))
+    let lookup: Vec<Field> = [project, id.clone()]
+    durable.push("recording.missing")
+    entries.push(operation("run.read_recording", "Read your saved Scene v2 recording", "project",
+        .TrustedSource, .Read, lookup, recording, durable))
+    durable.append_cloned(errors)
+    let replay = lookup.clone()
+    replay.push(event_tick)
+    entries.push(operation("run.replay_recording", "Verify your saved Scene v2 recording against its original build",
+        "project", .TrustedSource, .Execute, replay, verified, durable))
+    lookup.push(field("idempotency_key", .Text))
+    entries.push(operation("run.discard_recording", "Discard your saved Scene v2 recording by ID", "project",
+        .TrustedSource, .Mutate, lookup, .Record([id, field("discarded", .Bool)]),
+        ["source.untrusted", "scope.invalid", "recording.missing", "recording.invalid", "idempotency.reused"]))
+}

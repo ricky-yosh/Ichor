@@ -1,0 +1,100 @@
+namespace ichorplayer
+
+test "installed audio routes committed ticks once and rejects a late clip after mute" {
+    let spec = ichor.gamecode.GameSpec {
+        dimension: 2, state_schema: "Vault@1", systems: [.{ id: "play" }], fixed_hz: 10,
+        actions: [.{ code: 0, action: "idle" }],
+    }
+    let cues: Vec<str> = ["music", "player.step", "shot", "level.one.complete", "level.two.complete",
+        "victory", "gate.opened", "custom"]
+    let steps = ichor.audio.scene_cues(spec.state_schema, cues, [.{ name: "move" }, .{ name: "music" }])
+    let win = ichor.audio.scene_cues(spec.state_schema, cues, [.{ name: "victory" }])
+    assert steps == ["player.step"] && win == ["level.one.complete", "gate.opened"]
+    let fire: Vec<ichor.gamecode.GameEvent> = [.{ name: "fire" }, .{ name: "victory" }, .{ name: "custom" }]
+    assert ichor.audio.scene_cues("Ridge@1", cues, fire) == ["shot", "level.two.complete", "custom"]
+    assert ichor.audio.scene_cues("Other@1", cues, fire) == ["victory", "custom"]
+    let product = ichor.audio.cook(.{ id: "chime", revision: 1, takes: [], layers: [],
+        rights: .{ license: "CC0", attribution: "fixture", reviewer: "owner", modify: true, distribute: true },
+        notes: [.{ id: "tone", start: 0, length: 1, pitch: 60 }] }, 1)?
+    let mixer = ichor.audio.Mixer.null()
+    let first = ichor.audio.trigger(mut mixer, ichor.audio.bind(steps[0], product)?, product,
+        .{ id: 1, name: steps[0].clone(), tick: 1, emitter: 9, surface: "stone" })?
+    let second = ichor.audio.trigger(mut mixer, ichor.audio.bind(win[0], product)?, product,
+        .{ id: 2, name: win[0].clone(), tick: 2 })?
+    let result = ichor.delivery.Played {
+        player: .{ scene_id: "vault", player_id: "hero", frame: .{ tick: 2, x: 1, y: 0, action: 0 },
+            game: .Some(.{ schema: spec.state_schema.clone(), scene_id: "vault", player_id: "hero",
+                actors: [], seed: 1, tick: 2, events: [.{ name: "victory" }] }) },
+        game_spec: .Some(spec), position: [], save_hash: "", frames: [], goal_id: 0,
+        picture: ichor.render.capture(ichor.render.Scene {}, 8, 8)?, cues, intents: [first, second],
+        negotiation: .{ required: [] },
+    }
+    let p = Player.new(result.clone())
+    p.focused = true
+    assert !p.enabled && p.take_request().is_none()
+    p.toggle_sound()
+    let .Some(.Cue(theme)) = p.take_request() else { assert false; return }
+    assert theme == ["music"]
+    p.accept(.Wave(ichor.audio.wav([1, 2])?))
+    assert p.take_wave(0).is_some() && p.take_wave(1).is_none()
+    assert p.pacer.start() && p.take_request(0).is_none()
+    let .Some(.Move(turns)) = p.take_request(200_000_000) else { assert false; return }
+    assert turns.len() == 2
+    p.accept(.Moved(result.clone()))
+    assert p.take_request(300_000_000) is .Some(.SceneAudio)
+    assert !p.pending_scene && p.take_request(300_000_000).is_none()
+    p.toggle_sound()
+    p.toggle_sound()
+    p.accept(.Wave(ichor.audio.wav([4])?))
+    assert p.wave.is_empty() && p.pending == [["music"]]
+    let commands = ui.Cmds.new<Action>()
+    update(mut p, .Window(.{ w: 840.0, h: 710.0, focused: false }), mut commands)
+    update(mut p, .Window(.{ w: 840.0, h: 710.0, focused: true }), mut commands)
+    assert !p.enabled && p.take_request().is_none()
+    p.queued.push(1)
+    assert p.take_request() is .Some(.Move)
+    p.accept(.Moved(move result))
+    assert p.take_request().is_none() && !p.pending_scene
+    p.toggle_sound()
+    assert p.take_request() is .Some(.Cue)
+    p.accept(.Wave(ichor.audio.wav([5])?))
+    assert p.take_wave(0).is_some() && p.take_request().is_none()
+}
+
+test "installed audio retains independent files and children through overlap, overload and mute" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("ichor-overlap")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let live = Vec.new_linear<Output>()
+        defer stop(move live)
+        let p = Player { frame: .{ tick: 0, x: 0, y: 0, action: 0 }, starter: false, scene: true,
+            hud: [], width: 8, height: 8, pixels: [], cues: ["music"], enabled: true, focused: true }
+        for i in 0..OUTPUTS {
+            p.wave = ichor.audio.wav([i.to_i16(), 100])?
+            live = poll_outputs(move live, mut p, i)
+            assert live.len_linear() == i
+            let .Some(bytes) = p.take_wave(live.len_linear()) else { assert false; return }
+            let directory = temp.join("clip-$i")?
+            std.sys.Fs.make_dir_all(directory)?
+            std.sys.Fs.write("$directory/clip.wav", bytes)?
+            // Hold a real child on its open input pipe without touching a device.
+            let child = std.sys.spawn_io(std.sys.argv_command(["/bin/cat"]), std.sys.SpawnOptions.piped())?
+            live.push_linear(Output { child, directory, started: i, epoch: p.audio_epoch })
+        }
+        p.wave = ichor.audio.wav([-5])?
+        assert p.take_wave(live.len_linear()).is_none() && p.wave.is_empty()
+        for i in 0..OUTPUTS {
+            let bytes = std.sys.Fs.read(temp.join("clip-$i/clip.wav")?)?
+            assert ichor.audio.decode_wav(bytes)? == [i.to_i16(), 100]
+        }
+        live = poll_outputs(move live, mut p, TIMEOUT_NS)
+        assert live.len_linear() == OUTPUTS - 1 && !std.sys.Fs.exists(temp.join("clip-0")?)?
+        p.wave = ichor.audio.wav([6])?
+        assert p.take_wave(live.len_linear()).is_some()
+        p.toggle_sound()
+        p.toggle_sound()
+        live = poll_outputs(move live, mut p, TIMEOUT_NS)
+        assert live.is_empty_linear()
+        for i in 0..OUTPUTS { assert !std.sys.Fs.exists(temp.join("clip-$i")?)? }
+    }
+}

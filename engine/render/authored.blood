@@ -1,0 +1,323 @@
+namespace ichor.render
+
+@derive(Eq, std.Json)
+pub struct Asset {
+    pub asset_id: str
+    pub kind: str
+    pub key: str
+    pub product_hash: str
+}
+
+@derive(Eq, std.Json)
+pub struct Publication {
+    pub project_id: str
+    pub scene_id: str
+    pub content_generation: str
+    pub project_snapshot: str
+    pub assets: Vec<Asset> = []
+}
+
+priv fn scene_index(project: ichor.scene.State, scene_id: str) -> u64 fails { Error } {
+    project.scene_index(scene_id) ?? fail Error { code: "missing-scene", resource: scene_id.clone() }
+}
+
+priv fn visual(kind: str) -> bool {
+    kind == "texture" || kind == "material" || kind == "mesh" || kind == "scene" || kind == "animation"
+}
+
+priv fn published(project: ichor.scene.State, content: ichor.content.State, index: u64, latest: bool)
+    -> Option<ichor.content.Bundle> fails { Error } {
+    if project.project_id != content.project_id || (latest && project.content_generation != ichor.content.generation(content)) {
+        fail Error { code: "content.stale", resource: project.project_id.clone() }
+    }
+    // A cue can still produce a pickable handle. Authorize every referenced
+    // product before selecting either the marker or the visual drawing path.
+    let roots: Vec<str> = []
+    let has_visual = false
+    for object in project.scenes[index].objects {
+        if object.asset_id.is_empty() && object.asset_kind.is_empty() { continue }
+        if !roots.contains(object.asset_id) { roots.push(object.asset_id.clone()) }
+        if visual(object.asset_kind) { has_visual = true }
+    }
+    if roots.is_empty() {
+        if !latest && project.content_generation != "cg-1" {
+            let _ = ichor.content.published_references(content, project.content_generation) catch {
+                ichor.content.Error { code, asset_id, .. } => fail Error { code, resource: asset_id }
+            }
+        }
+        return .None
+    }
+    let bundle = ichor.content.published_bundle(content, project.content_generation, roots) catch {
+        ichor.content.Error { code, asset_id, .. } => fail Error { code, resource: asset_id }
+    }
+    if !has_visual { return .None }
+    .Some(move bundle)
+}
+
+/// Recheck the current publication and dependency rights before a deferred present.
+pub fn validate_authored(project: ichor.scene.State, content: ichor.content.State, scene_id: str) fails { Error } {
+    let _ = published(project, content, scene_index(project, scene_id)?, true)?
+}
+
+/// Revalidate a retained run without submitting geometry or advancing it.
+pub fn validate_pinned(project: ichor.scene.State, content: ichor.content.State, scene_id: str) fails { Error } {
+    let _ = published(project, content, scene_index(project, scene_id)?, false)?
+}
+
+/// Resolve the immutable published closure. Pending source edits cannot replace
+/// those products or supply caller-selected generation IDs.
+pub fn authored(project: ichor.scene.State, content: ichor.content.State, scene_id: str, tick: u64, camera: View)
+    -> Scene fails { Error } {
+    render_published(project, content, scene_id, tick, camera, true, [], [])?
+}
+
+/// The host supplies a retained world snapshot, including its own publication
+/// identity. A later import must not switch the assets of a historical frame.
+pub fn pinned(project: ichor.scene.State, content: ichor.content.State, scene_id: str, tick: u64, camera: View)
+    -> Scene fails { Error } {
+    render_published(project, content, scene_id, tick, camera, false, [], [])?
+}
+
+/// Render the retained projection with the same committed events as package playback.
+pub fn pinned_game(project: ichor.scene.State, content: ichor.content.State, game: ichor.gamecode.PlayState,
+    camera: View) -> Scene fails { Error } {
+    render_published(project, content, game.scene_id, game.tick, camera, false, game.actors, game.events)?
+}
+
+priv fn render_published(project: ichor.scene.State, content: ichor.content.State, scene_id: str, tick: u64,
+    camera: View, latest: bool, actors: [ichor.gamecode.Actor], events: [ichor.gamecode.GameEvent])
+    -> Scene fails { Error } {
+    check_camera(camera)?
+    let index = scene_index(project, scene_id)?
+    let .Some(bundle) = published(project, content, index, latest)? else {
+        return from_objects(project.scenes[index].objects, project.revision, tick, camera)
+    }
+    present_assets(project, bundle, index, tick, camera, actors, events)?
+}
+
+/// Offline entry point for an already authenticated package. The package loader
+/// owns manifest verification. Check closure integrity again before decoding.
+pub fn from_bundle(project: ichor.scene.State, bundle: ichor.content.Bundle, scene_id: str, tick: u64, camera: View)
+    -> Scene fails { Error } {
+    from_game_bundle(project, bundle, scene_id, tick, camera, .None)?
+}
+
+pub fn from_game_bundle(project: ichor.scene.State, bundle: ichor.content.Bundle, scene_id: str, tick: u64,
+    camera: View, game: Option<ichor.gamecode.PlayState>) -> Scene fails { Error } {
+    check_camera(camera)?
+    if game is .Some(state) && (state.scene_id != scene_id || state.tick != tick) {
+        fail Error { code: "game.projection" }
+    }
+    if bundle.content_generation != project.content_generation {
+        fail Error { code: "content.stale", resource: scene_id.clone() }
+    }
+    ichor.content.cold_load(bundle, ichor.content.TARGET) catch {
+        ichor.content.Error { code, asset_id, .. } => fail Error { code, resource: asset_id }
+    }
+    let index = scene_index(project, scene_id)?
+    for object in project.scenes[index].objects {
+        if !visual(object.asset_kind) { continue }
+        if game is .Some(state) {
+            return present_assets(project, bundle, index, tick, camera, state.actors, state.events)?
+        }
+        return present_assets(project, bundle, index, tick, camera, [], [])?
+    }
+    from_objects(project.scenes[index].objects, project.revision, tick, camera)
+}
+
+priv struct Assets {
+    motion: Motion = Motion {}
+    textures: Map<str, u64> = Map.new()
+    materials: Map<str, ichor.content.Material> = Map.new()
+    meshes: Map<str, ichor.content.Mesh> = Map.new()
+    scenes: Map<str, ichor.content.Document> = Map.new()
+}
+
+priv fn decode_assets(mut scene: Scene, mut publication: Publication, bundle: ichor.content.Bundle)
+    -> Assets fails { ichor.content.Error } {
+    let assets = Assets {}
+    for item in bundle.products {
+        if !visual(item.kind) { continue }
+        publication.assets.push(Asset { asset_id: item.asset_id.clone(), kind: item.kind.clone(),
+            key: item.key.clone(), product_hash: item.product_hash.clone() })
+        if item.kind == "texture" {
+            let image = ichor.content.read_texture(item)?
+            let id = scene.textures.len() + 1
+            assets.textures.insert(item.asset_id.clone(), id)
+            scene.textures.push(Texture { id, width: image.width, height: image.height,
+                generation: std.num.max(1, std.hash.xxh64(item.key, 0)), pixels: image.pixels })
+        } else if item.kind == "animation" {
+            sample_clip(mut assets.motion, item, scene.tick)?
+        } else if item.kind == "mesh" {
+            assets.meshes.insert(item.asset_id.clone(), ichor.content.read_mesh(item)?)
+        } else if item.kind == "material" {
+            assets.materials.insert(item.asset_id.clone(), ichor.content.read_material(item)?)
+        } else {
+            assets.scenes.insert(item.asset_id.clone(), ichor.content.read_document(item)?)
+        }
+    }
+    assets
+}
+
+priv struct Draw {
+    id: u64
+    world: WorldTransform
+    mesh: str = ""
+    material: str = ""
+    texture: str = ""
+    document: str = ""
+    animation: str = ""
+}
+
+priv fn missing(id: str) -> Error { Error { code: "missing-product", resource: id.clone() } }
+
+priv fn bind(mut draw: Draw, kind: str, id: str) fails { Error } {
+    if id.is_empty() { fail missing(id) }
+    match kind {
+        "mesh" if draw.mesh.is_empty() => draw.mesh = id.clone(),
+        "material" if draw.material.is_empty() => draw.material = id.clone(),
+        "texture" if draw.texture.is_empty() => draw.texture = id.clone(),
+        "scene" if draw.document.is_empty() => draw.document = id.clone(),
+        "animation" if draw.animation.is_empty() => draw.animation = id.clone(),
+        "cue" => (),
+        _ => fail Error { code: "ambiguous-binding", resource: id.clone() }
+    }
+}
+
+priv fn local_object(source: ichor.content.Object) -> Option<ichor.scene.Object> fails { Error } {
+    let local = ichor.scene.Object { object_id: source.object_id.clone(), name: "", position: [0.0, 0.0, 0.0] }
+    for field in source.fields {
+        if field.id == 3 && field.value.as_bool() == .Some(false) { return .None }
+        // Unrecognized optional fields belong to other consumers.
+        if !((field.id == 4 && field.name == "position") || (field.id == 5 && field.name == "rotation") ||
+            (field.id == 6 && field.name == "scale")) { continue }
+        let error = Error { code: "invalid-transform", resource: source.object_id.clone() }
+        let xyz = std.json.decode<Vec<f64>>(field.value.encode()) ?? fail error
+        if xyz.len() != 3 { fail error }
+        if field.id == 4 { local.position = xyz }
+        else if field.id == 5 { local.rotation = xyz }
+        else { local.scale = xyz }
+    }
+    .Some(local)
+}
+
+priv fn present_assets(project: ichor.scene.State, bundle: ichor.content.Bundle, index: u64, tick: u64, camera: View,
+    actors: [ichor.gamecode.Actor], events: [ichor.gamecode.GameEvent]) -> Scene fails { Error } {
+    let root = project.scenes[index]
+    let eye = Point { x: camera.x, y: camera.y, z: camera.z }
+    let scene = Scene { revision: project.revision, tick, eye, viewport: .Some(camera) }
+    let rotation = orientation(camera)
+    scene.sun = vector(rotation, scene.sun)
+    let publication = Publication { project_id: project.project_id.clone(), scene_id: root.scene_id.clone(),
+        content_generation: bundle.content_generation.clone(), project_snapshot: bundle.project_snapshot.clone() }
+    let assets = decode_assets(mut scene, mut publication, bundle) catch {
+        ichor.content.Error { code, asset_id, .. } => fail Error { code, resource: asset_id }
+    }
+    scene.publication = .Some(publication)
+    bind_motion(mut assets.motion, root)?
+    game_motion(mut assets.motion, tick, actors, events)?
+    let world = transforms(root.objects, assets.motion)?
+    let draws: Vec<Draw> = []
+    let linked: Set<str> = []
+    for item in root.objects {
+        if item.asset_kind == "mesh" && !item.reference_id.is_empty() { let _ = linked.insert(item.reference_id.clone()) }
+    }
+    for i in 0..root.objects.len() {
+        let item = root.objects[i]
+        scene.names.insert(i + 1, item.object_id.clone())
+        let surface = item.asset_kind == "material" || item.asset_kind == "texture"
+        if !visual(item.asset_kind) || item.asset_kind == "animation" || (surface && linked.contains(item.object_id)) { continue }
+        let draw = Draw { id: i + 1, world: world[i].clone() }
+        bind(mut draw, item.asset_kind, item.asset_id)?
+        if item.asset_kind == "mesh" && !item.reference_id.is_empty() {
+            let j = root.object_index(item.reference_id) ?? fail missing(item.reference_id)
+            let target = root.objects[j]
+            if target.asset_kind == "material" || target.asset_kind == "texture" {
+                bind(mut draw, target.asset_kind, target.asset_id)?
+            }
+        }
+        draws.push(draw)
+    }
+    let i: u64 = 0
+    while i < draws.len() {
+        let draw = draws[i].clone()
+        i += 1
+        if !draw.document.is_empty() {
+            let .Some(document) = assets.scenes.get_view(draw.document) else { fail missing(draw.document) }
+            for object in document.objects {
+                let .Some(local) = local_object(object)? else { continue }
+                if object.assets.is_empty() { continue }
+                let child = Draw { id: draw.id, world: WorldTransform {} }
+                for link in object.assets { bind(mut child, link.kind, link.asset_id)? }
+                let target = MotionTarget { animation: child.animation.clone() }
+                if !child.animation.is_empty() {
+                    let .Some(clip) = assets.motion.clips.get_view(child.animation) else { fail missing(child.animation) }
+                    let sprite = child.mesh.is_empty() && (!child.texture.is_empty() || !child.material.is_empty())
+                    check_pose_dimension(clip, !child.mesh.is_empty(), sprite, local.object_id)?
+                    target.pose = clip.pose
+                }
+                child.world = child_transform(draw.world, local, assets.motion, target)?
+                if draws.len() >= 65536 { fail Error { code: "scene-limit", resource: draw.document.clone() } }
+                draws.push(child)
+            }
+        }
+        if !draw.mesh.is_empty() || !draw.material.is_empty() || !draw.texture.is_empty() {
+            draw_asset(mut scene, assets, draw, rotation, camera)?
+        }
+    }
+    scene
+}
+
+priv fn camera_point(vertex: ichor.content.Vertex, world: Transform, rotation: Transform, eye: Point) -> Point {
+    let p = transform(world, Point { x: vertex.x, y: vertex.y, z: vertex.z })
+    along(eye, vector(rotation, sub(p, eye)), 1.0)
+}
+
+priv fn draw_asset(mut scene: Scene, assets: Assets, draw: Draw, rotation: Transform, camera: View) fails { Error } {
+    let material = if draw.material.is_empty() { ichor.content.Material {} }
+        else { assets.materials.get_cloned(draw.material) ?? fail missing(draw.material) }
+    if !material.visible { return }
+    if !material.texture.is_empty() && !draw.texture.is_empty() && material.texture != draw.texture {
+        fail Error { code: "ambiguous-binding", resource: draw.material.clone() }
+    }
+    let texture_name = if material.texture.is_empty() { draw.texture.clone() } else { material.texture.clone() }
+    let texture: u64 = if texture_name.is_empty() { 0 }
+        else { assets.textures.get(texture_name) ?? fail missing(texture_name) }
+    if draw.mesh.is_empty() {
+        let m = draw.world.flat
+        let x = camera.width.to_f64() * 0.5 + (m.origin.x - camera.x) * camera.zoom
+        let y = camera.height.to_f64() * 0.5 + (m.origin.y - camera.y) * camera.zoom
+        let quad = sprite(draw.id, x, y, camera.zoom, camera.zoom, material.rgba)
+        if texture != 0 {
+            let cell = sprite_cell(draw.world, assets.motion, scene.textures[texture - 1])?
+            quad.width *= cell.width.to_f64() / cell.height.to_f64()
+            quad.texture = texture
+            quad.source = .Some(cell)
+        }
+        quad.basis = Basis { xx: m.x.x, xy: m.x.y, yx: m.y.x, yy: m.y.y }
+        quad.anchor_x = 0.5
+        quad.anchor_y = 0.5
+        scene.sprites.push(quad)
+        return
+    }
+    let .Some(mesh) = assets.meshes.get_view(draw.mesh) else { fail missing(draw.mesh) }
+    if scene.triangles.len() + mesh.vertices.len() / 3 > 65536 {
+        fail Error { code: "scene-limit", resource: draw.mesh.clone() }
+    }
+    for i in 0..mesh.vertices.len() / 3 {
+        let a = mesh.vertices[3 * i]
+        let b = mesh.vertices[3 * i + 1]
+        let c = mesh.vertices[3 * i + 2]
+        let first = camera_point(a, draw.world.spatial, rotation, scene.eye)
+        let second = camera_point(b, draw.world.spatial, rotation, scene.eye)
+        let third = camera_point(c, draw.world.spatial, rotation, scene.eye)
+        let t = triangle(draw.id, first, second, third, material.rgba)
+        t.texture = texture
+        t.uv_a = UV { u: a.u, v: a.v }
+        t.uv_b = UV { u: b.u, v: b.v }
+        t.uv_c = UV { u: c.u, v: c.v }
+        t.lit = material.lit
+        t.casts = material.casts
+        scene.triangles.push(t)
+    }
+}

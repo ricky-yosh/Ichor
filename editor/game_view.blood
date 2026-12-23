@@ -1,0 +1,211 @@
+namespace ichoreditor
+
+// Keep the HUD, action names and current actor poses with the observed
+// private frame. No user state or spawned actor enters the project snapshot.
+struct GameView { spec: ichor.gamecode.GameSpec, hud: Vec<str> }
+
+fn game_poses(mut poses: Snapshot, spec: ichor.gamecode.GameSpec, state: ichor.gamecode.PlayState,
+    player: str, tick: u64) -> bool {
+    if state.scene_id != poses.scene_id || state.player_id != player || state.tick != tick ||
+        state.schema != spec.state_schema || state.actors.len() > 256 { return false }
+    let objects: Vec<ichor.scene.Object> = []
+    let ids = Set.new<str>()
+    for actor in state.actors {
+        if actor.position.len() != 3 || !ids.insert(actor.id.clone()) { return false }
+        let obj = if poses.index(actor.id) is .Some(i) { poses.objects[i].clone() }
+            else if actor.id.starts_with("game-") { ichor.scene.Object { object_id: actor.id.clone(), name: actor.name.clone() } }
+            else { return false }
+        obj.parent_id = actor.parent_id.clone()
+        obj.name = actor.name.clone()
+        obj.position = actor.position.clone()
+        obj.rotation = actor.rotation.clone()
+        obj.scale = actor.scale.clone()
+        objects.push(move obj)
+    }
+    if !ids.contains(player) { return false }
+    poses.objects = move objects
+    true
+}
+
+fn GameView.action(game: GameView, code: i64) -> str {
+    for row in ichor.input.game_controls(game.spec) {
+        if row.code == code { return row.label.clone() }
+    }
+    ""
+}
+
+// A key held across a rewind, rebinding or new build must not drive the new run.
+@derive(Eq)
+struct KeyOwner { panel: u64, incarnation: str, epoch: str, build: str, generation: u64 }
+enum KeyCommand { Step(i64), Sound(RunListen), Clock(bool), Close, Edit, Choose(i64), Assign { code: i64, key: str }, Reset }
+
+struct RunKeys {
+    rows: Vec<ichor.input.GameControl> = [],
+    editing: bool = false,
+    selected: Option<i64> = .None,
+    generation: u64 = 0,
+}
+
+fn ProjectRun.key_owner(run: ProjectRun, panel: u64) -> KeyOwner {
+    KeyOwner {
+        panel, incarnation: run.frame.observation.world_incarnation.clone(), epoch: run.frame.observation.epoch.clone(),
+        build: run.digest.clone(), generation: run.keys.generation,
+    }
+}
+
+fn KeyOwner.route(owner: KeyOwner, move command: KeyCommand) -> Action {
+    .Controls { owner: owner.clone(), command }
+}
+
+fn ProjectRun.controls(run: ProjectRun) -> Vec<ichor.input.GameControl> {
+    if !run.keys.rows.is_empty() { return run.keys.rows.clone() }
+    if run.game is .Some(game) { return ichor.input.game_controls(game.spec) }
+    let starter: Vec<ichor.input.GameControl> = []
+    for (key, label) in [("a", "Left"), ("d", "Right"), ("w", "Up"), ("s", "Down"), (".", "Step")] {
+        if ichor.input.game_key(key) is .Some(code) {
+            starter.push(ichor.input.GameControl { key: key.clone(), label: label.clone(), action: label.clone(), code })
+        }
+    }
+    starter
+}
+
+priv fn ProjectRun.configure(mut run: ProjectRun, command: KeyCommand) {
+    let .Some(game) = run.game else { return }
+    if !run.keys.editing && !(command is .Edit) { return }
+    match command {
+        .Edit => {
+            run.keys.editing = !run.keys.editing
+            if run.keys.rows.is_empty() { run.keys.rows = ichor.input.game_controls(game.spec) }
+        },
+        .Choose(code) => {
+            run.keys.selected = if run.keys.selected == .Some(code) { .None } else { .Some(code) }
+            run.keys.generation += 1
+            return
+        },
+        .Assign { code, key } => {
+            if run.keys.selected != .Some(code) || !ichor.input.rebind_game_key(mut run.keys.rows, code, key) { return }
+        },
+        .Reset => run.keys.rows = ichor.input.game_controls(game.spec),
+        _ => return,
+    }
+    run.keys.selected = .None
+    run.keys.generation += 1
+}
+
+fn Editor.key_command(mut e: Editor, owner: KeyOwner, command: KeyCommand) {
+    if !e.client.allowed("run.play") || !e.showing("Build and play") || e.client.review.is_some() ||
+        e.client.unresolved.is_some() || e.transient.window != 0 || e.closing ||
+        e.layout.canonical("Build and play") != .Some(owner.panel) { return }
+    let .Some(current) = e.studio.run else { return }
+    if current.key_owner(owner.panel) != owner { return }
+    match command {
+        .Step(code) => {
+            if current.keys.editing { return }
+            for row in current.controls() {
+                if row.code == code { e.drive(owner.panel, code); return }
+            }
+        },
+        .Sound(choice) => e.listen_run(owner.panel, choice),
+        .Clock(on) => {
+            if !on { e.studio.pause_clock("Manual turns remain available."); return }
+            if current.keys.editing || e.studio.pacer.running() || e.search.window != 0 ||
+                !e.clock_focused(owner.panel) || !e.studio.inputs.is_empty() { return }
+            if e.client.pending is .Some(pending) && pending.reason is .Submit(work) && work.method != "run.render" {
+                e.studio.status = "Wait for the current request to finish before starting the clock."
+                return
+            }
+            if e.studio.pacer.start() {
+                e.studio.clock_panel = owner.panel
+                e.studio.clock_status = ""
+                e.studio.rotate_controls()
+            }
+        },
+        .Close => if !current.keys.editing { e.run_action(owner.panel, "run.close") },
+        _ => {
+            let .Some(run) = std.mem.replace(mut e.studio.run, .None) else { return }
+            run.configure(command)
+            e.studio.inputs.clear()
+            e.studio.run = .Some(move run)
+        },
+    }
+}
+
+fn Editor.escape_keys(mut e: Editor, window: u64) -> bool {
+    if e.client.review.is_some() || e.closing || !e.showing("Build and play") { return false }
+    let .Some(id) = e.layout.canonical("Build and play") else { return false }
+    let .Some(pos) = e.layout.locate(id) else { return false }
+    if e.layout.roots[pos.root].id != window { return false }
+    let .Some(run) = e.studio.run else { return false }
+    if !run.keys.editing { return false }
+    let command: KeyCommand = if run.keys.selected is .Some(code) { .Choose(code) } else { .Edit }
+    let owner = run.key_owner(id)
+    e.key_command(owner, command)
+    true
+}
+
+priv fn shortcut_panel(mut v: ui.View<Action>, run: ProjectRun, owner: KeyOwner) {
+    v.button("return", "Back to game", owner.route(.Edit))
+    v.button("reset", "Restore default keys", owner.route(.Reset))
+    paragraph(mut v, "Select an action and press a letter except Q, a digit or period. Assigning a used key moves it. Arrows follow WASD and Space follows period. Changes last for this run.")
+    for row in run.keys.rows {
+        let code = row.code
+        let active = run.keys.selected == .Some(code)
+        let name = if active { "Press a key for ${row.label}…" } else { row.caption() }
+        v.button("bind-$code", name, owner.route(.Choose(code)))
+        if active {
+            for ch in ichor.input.GAME_KEYS.chars() {
+                v.on_key(.Char { ch }, ui.Mods {}, owner.route(.Assign { code, key: std.text.from_scalar(ch) }))
+            }
+            v.button("clear", "Remove shortcut", owner.route(.Assign { code, key: "" }))
+        }
+    }
+}
+
+priv fn run_shortcuts(mut v: ui.View<Action>, e: Editor, owner: KeyOwner, controls: Vec<ichor.input.GameControl>) {
+    if e.client.allowed("run.close") { v.on_key(.Char { ch: 113 }, ui.Mods {}, owner.route(.Close)) }
+    for item in controls {
+        if item.key.is_empty() { continue }
+        v.on_key(.Char { ch: item.key.byte(0).to_u32() }, ui.Mods {}, owner.route(.Step(item.code)))
+        let alias: ui.KeyIn = match item.key {
+            "a" => .Left, "d" => .Right, "w" => .Up, "s" => .Down, "." => .Space,
+            _ => continue,
+        }
+        v.on_key(alias, ui.Mods {}, owner.route(.Step(item.code)))
+    }
+}
+
+fn run_controls(mut v: ui.View<Action>, e: Editor, id: u64, run: ProjectRun) {
+    let owner = run.key_owner(id)
+    if run.keys.editing { shortcut_panel(mut v, run, owner); return }
+    let controls = run.controls()
+    let running = e.studio.pacer.running()
+    if e.studio.pacer.available() {
+        if running {
+            v.label("Target ${e.studio.pacer.fixed_hz()} Hz · ${e.studio.pacer.dropped} missed intervals")
+        } else if !e.studio.clock_status.is_empty() {
+            paragraph(mut v, "Clock paused · ${e.studio.clock_status}")
+        }
+        if !running && run.frame.tick == 1024 {
+            let hint = if e.client.allowed("run.recording") && e.client.allowed("run.record") {
+                "Inspect and save the current recording before continuing. The next turn clears the full recording."
+            } else { "The next turn clears the full recording." }
+            paragraph(mut v, hint)
+        }
+        v.button("clock", if running { "Pause clock" } else { "Run continuously" }, owner.route(.Clock(!running)))
+        panel_control(mut v, id)
+        if running { run_shortcuts(mut v, e, owner, controls) }
+    }
+    let wait = if running && run.game is .Some(game) { ichor.gamecode.action_code(game.spec, "idle") ?? 0 } else { 0 }
+    v.button("keyboard", if running { "Queue wait and focus controls" } else { "Step and focus controls" }, owner.route(.Step(wait)))
+    panel_control(mut v, id)
+    run_shortcuts(mut v, e, owner, controls)
+    for row in 0..((controls.len() + 2) / 3) {
+        v.row("move-$row", ui.Box { gap: 6.0 }) { mut v =>
+            for i in (row * 3)..std.num.min<u64>(controls.len(), row * 3 + 3) {
+                let item = controls[i]
+                v.button_box("move-${item.code}", item.caption(), .Fill, .Hug, ui.StyleId.none(), owner.route(.Step(item.code)))
+            }
+        }
+    }
+    if run.game.is_some() { v.button("change-keys", "Change keys for this run", owner.route(.Edit)) }
+}

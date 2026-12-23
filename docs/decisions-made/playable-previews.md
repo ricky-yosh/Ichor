@@ -1,7 +1,8 @@
 # Playable previews before committing
 
 **D-PLAYABLE-PREVIEW · Approved product commitment, 22 December 2026.**
-Planned. No implementation or runtime evidence.
+The [preview service](../../engine/preview/) and [Rune editor](../../editor/README.md)
+support isolated play and explicit acceptance. See [remaining creator checks](../../PROGRESS/creator-workflows.md#playable-previews).
 
 Can the creator try a change before it enters the project? Ichor will let
 them play the proposal in isolation, then explicitly accept or discard it.

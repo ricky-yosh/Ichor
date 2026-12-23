@@ -1,0 +1,267 @@
+namespace ichor.delivery
+
+priv struct Fixture {
+    source: str,
+    output: str,
+    game: ichor.gamecode.State,
+    content: ichor.content.State,
+    scene: ichor.scene.State,
+    jobs: ichor.jobs.State,
+    access: ichor.rpc.Access,
+}
+
+priv fn fixture(root: str) -> Fixture {
+    let source = "$root/project"
+    Fixture {
+        source: source.clone(), output: "$root/packages", game: ichor.gamecode.State.trusted(source),
+        content: ichor.content.State.new(), scene: ichor.scene.State.new(), jobs: ichor.jobs.State.new(),
+        access: ichor.rpc.Access { writer: "builder", build: true, edit: true },
+    }
+}
+
+priv fn asset(mut f: Fixture, id: str, kind: str, bytes: str) fails { ichor.content.Error } {
+    let rev = f.content.revision
+    let _ = ichor.content.adopt(mut f.content, rev, "builder", ichor.content.Source {
+        asset_id: id.clone(), kind: kind.clone(), bytes: std.bytes.of_str(bytes), path: "$id.source",
+        origin: ichor.content.Origin { license: "CC0", notice: "Fixture $id", distribute: true },
+    })?
+}
+
+priv fn cook(mut f: Fixture, version: u64) fails { ichor.content.Error } {
+    asset(mut f, "atlas", "texture", "P3 1 1 255 4 $version 8")?
+    for id in ["scene-main", "rare-room", "arena-fallback", "removed", "private"] {
+        if version != 1 && id != "rare-room" && id != "arena-fallback" { continue }
+        let object_id = match id {
+            "rare-room" => if version == 1 { "key" } else { "vault-key" },
+            "arena-fallback" => if version == 1 { "route" } else { "upper-route" },
+            _ => id.clone(),
+        }
+        let doc = ichor.content.Document {
+            format: "scene", version: 2,
+            objects: [ichor.content.Object {
+                object_id, assets: [ichor.content.Link { asset_id: "atlas", kind: "texture" }],
+            }],
+        }
+        asset(mut f, id, "scene", std.json.encode(doc))?
+    }
+    if version == 1 {
+        for id in ["rare-room", "arena-fallback"] {
+            f.scene.scenes[0].objects.push(ichor.scene.Object {
+                object_id: id.clone(), name: id.clone(), position: [0.0, 0.0, 0.0],
+                asset_id: id.clone(), asset_kind: "scene",
+            })
+        }
+    } else {
+        let rev = f.content.revision
+        ichor.content.remove(mut f.content, rev, "builder", "removed")?
+        f.scene.revision += 1
+        f.scene.scenes[0].objects[0].name = "Edited root"
+    }
+    let revision = f.content.revision
+    let ticket = ichor.content.prepare(mut f.content, revision, "builder", version == 1)?
+    let generation = ichor.content.publish(mut f.content, "builder", ticket.attempt, true)?
+    f.scene.content_generation = generation.clone()
+    f.game.content_generation = generation
+}
+
+priv fn code(mut f: Fixture, method: str, fields: str) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.json.Bad, Error } {
+    let params = std.json.Value.parse("{\"project_id\":\"p-demo\"$fields}")?
+    let reply = ichor.gamecode.handle(mut f.game, f.access, method, params)
+    if !reply.code.is_empty() { fail issue(reply.code, method, 0) }
+    reply.data
+}
+
+priv fn build(mut f: Fixture, version: u64, profile: str) -> ichor.gamecode.Build
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.json.Bad, Error, std.sys.IoError } {
+    let project = if version == 1 {
+        code(mut f, "project.create", ",\"idempotency_key\":\"create\"")?
+    } else {
+        let descriptor = ichor.gamecode.Descriptor.template()
+        descriptor.version = version
+        std.sys.write_text("${f.source}/module.json", std.json.encode(descriptor))?
+        std.sys.write_text("${f.source}/src/game.blood", ichor.gamecode.TEMPLATE.replace("+= frame.action", "+= 2 * frame.action"))?
+        let inspection = code(mut f, "source.inspect", "")?
+        let .Some(value) = inspection.get_view("disk_digest") else { fail issue("test.inspect", "digest", version) }
+        code(mut f, "source.reconcile", ",\"idempotency_key\":\"reconcile\",\"expected_revision\":1,\"disk_digest\":${value.encode()}")?
+    }
+    let .Some(digest) = project.get_view("source_digest") else { fail issue("test.inspect", "source", version) }
+    let fields = ",\"expected_revision\":$version,\"content_generation\":\"${f.scene.content_generation}\""
+    let result = code(mut f, "code.build", "$fields,\"source_digest\":${digest.encode()},\"profile\":\"$profile\",\"idempotency_key\":\"b$version\"")?
+    let binary = std.json.decode<ichor.gamecode.Build>(result.encode())?
+    let _ = code(mut f, "code.restart", "$fields,\"build_digest\":\"${binary.build_digest}\",\"idempotency_key\":\"r$version\"")?
+    binary
+}
+
+priv fn request(f: Fixture, binary: ichor.gamecode.Build, key: str) -> Request {
+    let roots: Vec<str> = ["scene-main", "rare-room", "arena-fallback"]
+    if binary.descriptor.version == 1 { roots.push("removed") }
+    Request {
+        project_id: f.scene.project_id.clone(), revision: f.scene.revision, current_only: true,
+        project_snapshot: ichor.content.snapshot(f.content), content_generation: f.scene.content_generation.clone(),
+        build_digest: binary.build_digest.clone(), roots, idempotency_key: key.clone(),
+    }
+}
+
+priv fn call<T: std.Json>(mut f: Fixture, method: str, input: T) -> Status
+    needs { std.sys.Fs } fails { Error } {
+    let reply = handle(mut f.jobs, f.content, f.scene, ichor.audio.State.new(), f.source, f.output, f.access, method, ichor.rpc.success(input).data)
+    if !reply.code.is_empty() {
+        let detail = std.json.decode<Error>(reply.data.encode()) ?? issue("test.decode", method, 0)
+        fail detail
+    }
+    std.json.decode<Status>(reply.data.encode()) catch { std.json.Bad { .. } => fail issue("test.decode", method, 0) }
+}
+
+priv fn begin(mut f: Fixture, request: Request) -> Job needs { std.sys.Fs } fails { Error } {
+    let reply = call(mut f, "export.prepare", request)?
+    Job { job_id: reply.job_id }
+}
+
+priv fn launch(path: str) -> ichor.gamecode.Frame needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, Error } {
+    let command = std.sys.command("$path/game")
+    std.sys.in_dir(mut command, path)
+    std.sys.timeout(mut command, 5_000_000_000)
+    let result = std.sys.Process.run(command)?
+    if result.status != .Code(0) { fail issue("test.launch", "game", 0) }
+    std.json.decode<ichor.gamecode.Frame>(result.stdout)?
+}
+
+test "EXPORT-001-006 native package pins rights exact closure failure recovery and source-free launch" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("ichor-export")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.path()
+        let f = fixture(root)
+        cook(mut f, 1)?
+        let binary = build(mut f, 1, "release")?
+        let inputs = request(f, binary, "first")
+        let job = begin(mut f, inputs)?
+        // Restart between the durable object rename and the job commit.
+        let pin = pin_for(f.jobs, f.access, job.job_id)?
+        std.sys.Fs.rename("${f.output}/.stage-${pin.stage_id}", "${f.output}/${pin.package_hash}")?
+        f.jobs = std.json.decode<ichor.jobs.State>(std.json.encode(f.jobs))?
+        let pending_receipt = call(mut f, "export.get", job)?
+        assert pending_receipt.status == "running" && pending_receipt.package_hash.is_empty()
+        let result = call(mut f, "export.publish", job)?
+        assert result.status == "succeeded" && result.freshness == "current"
+        f.jobs = std.json.decode<ichor.jobs.State>(std.json.encode(f.jobs))?
+        let hash = result.package_hash
+        let path = "${f.output}/$hash"
+        let manifest = verify(path, hash)?
+        assert manifest.products.len() == 5
+        assert manifest.build == binary
+        assert launch(path)?.x == 1
+        let again = request(f, binary, "again")
+        let repeated = begin(mut f, again)?
+        let published = call(mut f, "export.publish", repeated)?
+        assert published.package_hash == hash
+        assert published.manifest == result.manifest
+        let resumed = call(mut f, "export.prepare", inputs)?
+        assert resumed.job_id == job.job_id && resumed.status == "succeeded"
+        let recovered = call(mut f, "export.publish", job)?
+        assert recovered.package_hash == hash && recovered.artifact == result.artifact
+        let program = read(path, "game")?
+        for excluded in ["ichor.delivery", "ichor.jobs", "pkg/verify", "debug.enable", "fault.arm", "test.trace"] {
+            assert std.bytes.find(program, 0, program.len(), excluded) == program.len()
+        }
+        let invalid = std.sys.command("$path/game")
+        std.sys.arg(mut invalid, r#"{"method":"debug.enable"}"#)
+        let rejected = std.sys.run_bytes(invalid, 2048)?
+        assert rejected.status == .Code(2) && rejected.stdout.is_empty()
+        let source_pin = request(f, binary, "source-edited")
+        let source_job = begin(mut f, source_pin)?
+        std.sys.write_text("${f.source}/src/game.blood", "namespace game\n")?
+        assert (try call(mut f, "export.publish", source_job)).is_err()
+        assert call(mut f, "export.get", source_job)?.code == "stale_preview"
+        std.sys.write_text("${f.source}/src/game.blood", ichor.gamecode.TEMPLATE)?
+        for omitted in ["scene-main", "rare-room", "arena-fallback"] {
+            let missing = request(f, binary, "missing-$omitted")
+            missing.roots = []
+            for required in inputs.roots {
+                if required != omitted { missing.roots.push(required.clone()) }
+            }
+            let .Err(absent) = try begin(mut f, missing) else {
+                assert false
+                return
+            }
+            assert absent.code == "export.root" && absent.input == omitted
+        }
+        let mixed = request(f, binary, "mixed")
+        mixed.project_snapshot = digest("other source")
+        assert (try begin(mut f, mixed)).is_err()
+        let pending = request(f, binary, "cancel")
+        let canceled = begin(mut f, pending)?
+        let args = std.json.Value.parse("{\"job_id\":\"${canceled.job_id}\",\"idempotency_key\":\"cancel-now\"}")?
+        assert ichor.jobs.handle(mut f.jobs, f.access, "job.cancel", args).code.is_empty()
+        assert (try call(mut f, "export.publish", canceled)).is_err()
+        assert call(mut f, "export.get", canceled)?.status == "cancelled"
+        for leaf in ["undeclared", "NOTICE.txt", "game", "content.json", "manifest.json"] {
+            let bad = request(f, binary, "bad-$leaf")
+            let attempt = begin(mut f, bad)?
+            let pin = pin_for(f.jobs, f.access, attempt.job_id)?
+            let stage = "${f.output}/.stage-${pin.stage_id}"
+            write(stage, leaf, "altered")?
+            assert (try call(mut f, "export.publish", attempt)).is_err()
+            let failure = call(mut f, "export.get", attempt)?
+            assert failure.status == "failed" && failure.package_hash.is_empty()
+            assert call(mut f, "export.get", job)?.package_hash == hash
+        }
+        let lost = request(f, binary, "lost")
+        let lost_job = begin(mut f, lost)?
+        let lost_pin = pin_for(f.jobs, f.access, lost_job.job_id)?
+        discard("${f.output}/.stage-${lost_pin.stage_id}")?
+        assert (try call(mut f, "export.publish", lost_job)).is_err()
+        assert call(mut f, "export.get", lost_job)?.status == "failed"
+        assert call(mut f, "export.get", job)?.package_hash == hash
+        let hard = request(f, binary, "strict")
+        let strict = begin(mut f, hard)?
+        let soft = request(f, binary, "historical")
+        soft.current_only = false
+        let pinned = begin(mut f, soft)?
+        soft.idempotency_key = "revoked"
+        let revoked = begin(mut f, soft)?
+        cook(mut f, 2)?
+        assert (try call(mut f, "export.publish", strict)).is_err()
+        let failed = call(mut f, "export.get", strict)?
+        assert failed.code == "stale_preview" && failed.status == "failed"
+        let historical = call(mut f, "export.publish", pinned)?
+        assert historical.freshness == "stale" && historical.package_hash == hash
+        assert call(mut f, "export.get", job)?.freshness == "stale"
+        let old = f.content.clone()
+        let rev = f.content.revision
+        ichor.content.revoke(mut f.content, rev, "builder", "atlas")?
+        assert (try call(mut f, "export.publish", revoked)).is_err()
+        assert call(mut f, "export.get", revoked)?.code == "asset.rights"
+        f.content = old
+        assert verify(path, hash)? == manifest
+        std.sys.Fs.rename(f.source, "$root/authoring-unavailable")?
+        assert launch(path)?.x == 1
+    }
+}
+
+test "E2E-CODE-005 development package runs with separate symbols and denies untrusted workspace access" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("ichor-development")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let f = fixture(temp.path())
+        cook(mut f, 1)?
+        let binary = build(mut f, 1, "development")?
+        let inputs = request(f, binary, "development")
+        f.access.restricted = true
+        assert (try begin(mut f, inputs)).is_err()
+        f.access.restricted = false
+        f.access.delegated = true
+        assert (try begin(mut f, inputs)).is_err()
+        f.access.delegated = false
+        let job = begin(mut f, inputs)?
+        let result = call(mut f, "export.publish", job)?
+        let package = "${f.output}/${result.package_hash}"
+        let manifest = verify(package, result.package_hash)?
+        assert manifest.build.profile == "development"
+        let symbols = ichor.gamecode.symbols(ichor.gamecode.executable(f.source, binary))
+        assert ichor.gamecode.file_hash(symbols)? == manifest.build.symbol_digest
+        assert !std.sys.Fs.exists("$package/game.dSYM")?
+        assert launch(package)?.x == 1
+    }
+}

@@ -1,0 +1,69 @@
+# Start an empty 2D or 3D game
+
+[Build Ichor](../getting-started.md#build), then run these commands from
+the checkout. Choose a new or empty directory. Use `--template 3d` for a
+third-person camera. Both templates use the same editable Blood source.
+
+```sh
+game="$HOME/Ichor Games/FirstGame"
+build/ichor new "$game" --template 2d --headless
+build/ichor build "$game"
+build/ichor play "$game" --actions .dw
+```
+
+The first tick displays the player at the scene root. D moves right and
+W moves forward. Starting at the origin, expect `[0.25,-0.25,0]` in 2D or
+`[0.25,0,0.25]` in 3D. The HUD shows local coordinates even when the
+camera follows the player.
+
+Leave off `--actions` for terminal play. Each input advances one fixed tick.
+
+| Key | 2D | 3D |
+| --- | --- | --- |
+| W / S | Up / down on Y | Forward / back along the player's heading |
+| A / D | Left / right on X | Strafe left / right |
+| E | Interact | Interact |
+| . | Wait | Wait |
+| Q | Quit | Quit |
+
+## Add an object
+
+Open the editor for the running project with `build/ichor open "$game"`.
+Connect to the session, select **Root** in **Scene** and choose **New child**.
+Name it Lamp, review the edit and commit it. Set its local position to
+`[1,0,0]` if needed. Run `build/ichor play "$game" --actions e`. The HUD
+identifies the object and the game emits an `interact` event with the
+player and target IDs.
+
+E chooses the closest visible sibling or direct child within two local
+units. Children move with their parent. To walk toward a stationary
+object, create two children under Root and play one of them with
+`build/ichor play "$game" --player OBJECT_ID`. Use the object's ID from the
+inspector. Move the other child to a different position.
+
+Each object with a Transform supplies its ID, name, nearest transformed
+parent, local XYZ position, rotation in degrees and positive scale. Keep Z
+at zero in 2D. In 3D, zero yaw faces +Z. A texture, material, mesh or scene
+asset supplies the object's appearance. An object without a visual asset
+or shape uses a ball for the player and a box for other visible actors.
+
+The [actor settings](actors.md) let you set shape, color, visibility,
+solidity, layer, health and value. The example preserves those settings.
+Its movement system allows free movement through solids. Add a collision
+rule in your game if you want walls to stop the player.
+
+## Change the game
+
+Edit `src/game.blood` inside the project directory. Try changing `STEP`
+from `0.25` to `0.5` or adjust `REACH` to change the interaction radius.
+Run `build/ichor build "$game"` again, then replay the same inputs.
+
+The `game` section of `module.json` sets the dimension and fixed update
+rate. When adding systems, keep their IDs and order in sync with
+`register()` and declare each system's reads and writes. Leave the generated
+`src/entry.blood` and `package.blood` files unchanged.
+
+Close with `build/ichor close "$game"`. Keep the entire folder, including
+the hidden scene and build directories. Reopen your own trusted code with
+`build/ichor open "$game" --trust-code`. Compiled games run with your
+account's permissions.

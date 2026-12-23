@@ -1,0 +1,176 @@
+namespace ichor.live
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Pixel { x: u64, y: u64 }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RenderRequest {
+    target: str
+    world_id: str
+    expected_revision: u64
+    expected_observation: Observation
+    content_generation: str
+    view: ichor.render.View
+    pick: Option<Pixel>
+}
+
+@derive(std.Json)
+priv struct Pick {
+    source_id: str
+    object_id: str
+}
+
+@derive(std.Json)
+priv struct Picture {
+    target: str
+    world_id: str
+    revision: u64
+    observation: Observation
+    project_id: str
+    scene_id: str
+    project_revision: u64
+    content_generation: str
+    catalog: str
+    width: u64
+    height: u64
+    origin: ichor.render.Origin
+    pick: Option<Pick>
+    sha256: str
+    ppm_base64: str
+}
+
+/// The scene graph is pinned at launch. Only local positions are replaced
+/// from this instance's ECS. A raw ECS fixture has no authored asset bindings.
+priv fn projection(state: State) -> ichor.scene.Scene fails { ichor.render.Error } {
+    let t = state.current
+    let root = if state.scene is .Some(scene) { scene.clone() } else {
+        let scene = ichor.scene.Scene { scene_id: t.scope.scene_id.clone() }
+        for id in t.ids {
+            scene.objects.push(ichor.scene.Object { object_id: id.clone(), name: "", position: [0.0, 0.0, 0.0] })
+        }
+        scene
+    }
+    for object in mut root.objects {
+        if object.position.is_empty() { continue }
+        let handle = t.world.handle(object.object_id) ?? fail ichor.render.Error { code: "missing-object" }
+        object.position = t.world.position(handle) ?? fail ichor.render.Error { code: "missing-object" }
+    }
+    root
+}
+
+priv fn scoped_project(t: Timeline, move source: ichor.scene.Scene) -> ichor.scene.State {
+    let project = ichor.scene.State.new()
+    project.project_id = t.scope.project_id.clone()
+    project.revision = t.scope.project_revision
+    project.content_generation = t.scope.content_generation.clone()
+    project.scenes = [move source]
+    project
+}
+
+priv fn draw(state: State, content: ichor.content.State, view: ichor.render.View, automatic: bool)
+    -> ichor.render.Capture fails { ichor.render.Error } {
+    let t = state.current
+    if t.program is .Some(program) && program.game is .Some(game) {
+        let .Some(spec) = program.build.descriptor.game else { fail ichor.render.Error { code: "missing-game" } }
+        let .Some(root) = state.scene else { fail ichor.render.Error { code: "missing-scene" } }
+        let camera = if automatic { ichor.render.game_camera(spec, game, view.width, view.height) } else { view }
+        let source = ichor.render.game_projection(root, game)
+        let project = scoped_project(t, move source)
+        let scene = ichor.render.pinned_game(project, content, game, camera)?
+        scene.world_revision = t.world.revision()
+        ichor.render.game_draw(mut scene, spec, game, camera)?
+        return ichor.render.capture_at(scene, camera.width, camera.height, t.clock.tick)?
+    }
+    let source = projection(state)?
+    let project = scoped_project(t, move source)
+    let scene = ichor.render.pinned(project, content, t.scope.scene_id, t.clock.tick, view)?
+    scene.world_revision = t.world.revision()
+    if t.program is .Some(program) {
+        let player = t.scope.controlled
+        let actor = project.scenes[0].object_index(player) ?? fail ichor.render.Error { code: "missing-object" }
+        let item = project.scenes[0].objects[actor]
+        let origin = ichor.render.flat_origin(project.scenes[0], player)?
+        let marker = item.asset_kind.is_empty() || item.asset_kind == "cue"
+        ichor.render.player(mut scene, actor + 1, origin, view, marker)
+        if program.starter && state.scene is .Some(initial) {
+            let start = ichor.render.flat_origin(initial, player)?
+            ichor.render.starter(mut scene, initial.objects.len(), start, view)
+        }
+    }
+    ichor.render.capture_at(scene, view.width, view.height, t.clock.tick)?
+}
+
+priv fn selected(t: Timeline, frame: ichor.render.Capture, at: Option<Pixel>) -> Option<Pick> {
+    let .Some(pixel) = at else { return .None }
+    let .Some(source) = frame.pick_object(pixel.x, pixel.y) else { return .None }
+    for i in 0..t.ids.len() {
+        if t.ids[i] != source { continue }
+        let item = entity(t, i) ?? return .None
+        return .Some(Pick { source_id: source, object_id: item.object_id })
+    }
+    .None
+}
+
+priv fn capture_current(state: State, content: ichor.content.State, q: RenderRequest, automatic: bool)
+    -> ichor.render.Capture fails { Error } {
+    let t = state.current
+    if t.scope.world_id != q.world_id { fail Error { code: "target.invalid" } }
+    if q.content_generation != t.scope.content_generation { fail Error { code: "conflict.content_generation" } }
+    if q.expected_revision != t.world.revision() { fail Error { code: "conflict.stale_revision" } }
+    if q.expected_observation != t.observation() { fail Error { code: "conflict.stale_observation" } }
+    // RGB encoded as base64 occupies four bytes per pixel. Leave room for
+    // provenance and the RPC envelope within the 16 MiB IPC reply limit.
+    let view = q.view
+    if view.width == 0 || view.height == 0 || view.width > 8192 || view.height > 8192 ||
+        view.width * view.height > 2_097_152 { fail Error { code: "read.limit_exceeded" } }
+    if q.pick is .Some(p) && (p.x >= view.width || p.y >= view.height) { fail Error { code: "validation.failed" } }
+    draw(state, content, view, automatic) catch {
+        ichor.render.Error { code, .. } => {
+            if code == "invalid-view" { fail Error { code: "validation.failed" } }
+            if code == "asset.rights" || code == "content.stale" || code == "content.generation" {
+                fail Error { code }
+            }
+            fail Error { code: "render.failed" }
+        }
+    }
+}
+
+priv fn present(state: State, content: ichor.content.State, q: RenderRequest, automatic: bool) -> ichor.rpc.Reply {
+    let t = state.current
+    let frame = capture_current(state, content, q, automatic) catch {
+        Error { code } => return ichor.rpc.reject(code)
+    }
+    let pick = selected(t, frame, q.pick)
+    let ppm = frame.ppm()
+    ichor.rpc.success(Picture {
+        target: q.target.clone(), world_id: q.world_id.clone(), revision: t.world.revision(),
+        observation: t.observation(), project_id: t.scope.project_id.clone(), scene_id: t.scope.scene_id.clone(),
+        project_revision: t.scope.project_revision, content_generation: t.scope.content_generation.clone(),
+        catalog: t.scope.catalog.clone(), width: frame.width, height: frame.height, origin: frame.origin, pick,
+        sha256: std.enc.hex_32(std.crypto.sha256(ppm)), ppm_base64: std.enc.base64_str(ppm, .Standard),
+    })
+}
+
+/// Rendering is a current observation read. Re-resolve the pinned generation
+/// against today's permissions even when the same frame is requested twice.
+pub fn render(state: State, content: ichor.content.State, access: ichor.rpc.Access,
+    method: str, params: std.json.Value) -> ichor.rpc.Reply {
+    if access.writer.is_empty() || access.restricted || access.delegated {
+        return ichor.rpc.reject("capability.denied")
+    }
+    let .Ok(q) = try std.json.decode<RenderRequest>(params.encode()) else { return invalid() }
+    if q.expected_observation.session_incarnation != state.current.scope.session_incarnation {
+        return ichor.rpc.reject("session.restarted")
+    }
+    let automatic = (params.get("view") ?? .Null).len() == 2
+    if method == "world.render" && q.target == "world" { return present(state, content, q, automatic) }
+    if method != "run.render" || q.target != "run" { return ichor.rpc.reject("target.invalid") }
+    for run in state.runs {
+        if owns(run.state.current.runner, access) && run.state.current.scope.world_id == q.world_id {
+            return present(run.state, content, q, automatic)
+        }
+    }
+    retired(state, access, q.world_id, .None)
+}

@@ -1,0 +1,97 @@
+namespace ichor.support
+
+@derive(std.Json, Eq)
+priv struct Report {
+    text: str,
+    reference: str,
+}
+
+priv struct Preview {
+    report: Report,
+    created: i64,
+    until: i64,
+}
+
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+priv struct Options { @std.Json(default: true) previous: bool }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Lookup { reference: str }
+
+@derive(std.Json, Copy)
+priv struct Revoked { revoked: bool }
+
+@derive(std.Json)
+priv struct Details { operation: str, target: str = "local", next_action: str }
+
+priv fn problem(code: str, method: str, action: str) -> ichor.rpc.Reply {
+    ichor.rpc.problem(code, Details { operation: method.clone(), next_action: action.clone() })
+}
+
+priv fn render(entries: Vec<Record>, executable: str, previous: bool, partial: bool, loss: bool,
+    now: i64, reference: str) -> Preview {
+    let run = if previous { "previous run" } else { "current run" }
+    let digest = if executable.is_empty() { "unavailable" } else { executable.clone() }
+    let text = "Ichor backend SHA-256 $digest\n"
+    let until = now + 300
+    if entries.is_empty() { text.push("Ichor backend | $run | no records available\n") }
+    for entry in entries {
+        let code = if entry.code.is_empty() { "" } else { " | ${entry.code}" }
+        text.push("Ichor backend build ${version(entry.build)} | $run | operation ${entry.number}\n")
+        text.push("${entry.operation} | ${entry.phase} | ${entry.outcome}$code\n")
+        until = std.num.min(until, entry.started + WEEK)
+    }
+    if partial || (!entries.is_empty() && entries[0].number != 1) {
+        text.push("Coverage incomplete | records unavailable\n")
+    }
+    if loss { text.push("Coverage incomplete | local storage unavailable\n") }
+    Preview { report: Report { text, reference: reference.clone() }, created: now, until }
+}
+
+/// References live for at most five minutes and never outlive a record they
+/// expose. The regular CLI gets these same bytes immediately before saving.
+pub fn handle(mut state: State, access: ichor.rpc.Access, method: str, params: std.json.Value)
+    -> ichor.rpc.Reply needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if method != "diagnostics.report" && method != "diagnostics.get" && method != "diagnostics.revoke" {
+        return ichor.rpc.reject("method.unknown")
+    }
+    if !authorize(state, access) { return problem("access.denied", method, "request_access") }
+    let now = clock()
+    expire(mut state, now)
+    if method == "diagnostics.report" {
+        let .Ok(options) = try std.json.decode<Options>(params.encode()) else {
+            return problem("validation.failed", method, "correct_parameters")
+        }
+        let .Ok(nonce) = try std.sys.Random.bytes(16) else {
+            return problem("diagnostics.unavailable", method, "diagnostics.report")
+        }
+        state.serial += 1
+        let reference = std.enc.hex_32(std.hash.blake3("${std.enc.hex_str(nonce)}-${state.serial}"))
+        let preview = if options.previous {
+            let original = if state.previous.is_empty() { "" } else { state.previous[0].build.executable.clone() }
+            render(state.previous, original, true, state.damaged, state.loss, now, reference)
+        } else {
+            render(state.current, state.build.executable, false, false, state.loss, now, reference)
+        }
+        if preview.report.text.len() > 8192 {
+            return problem("diagnostics.unavailable", method, "diagnostics.report")
+        }
+        if state.previews.len() == 8 { let _ = state.previews.try_remove(0) }
+        let reply = ichor.rpc.success(preview.report)
+        state.previews.push(move preview)
+        return reply
+    }
+    let .Ok(query) = try std.json.decode<Lookup>(params.encode()) else {
+        return problem("validation.failed", method, "correct_parameters")
+    }
+    for i in 0..state.previews.len() {
+        if state.previews[i].report.reference == query.reference {
+            if method == "diagnostics.get" { return ichor.rpc.success(state.previews[i].report) }
+            let _ = state.previews.try_remove(i)
+            return ichor.rpc.success(Revoked { revoked: true })
+        }
+    }
+    problem("diagnostics.expired", method, "diagnostics.report")
+}

@@ -1,0 +1,229 @@
+namespace ichoreditor
+
+fn release(mut runner: ui.app.Runner<u64, Action>, window: u64, surface: u64, image: ui.ImageId) needs { ui.WindowHost } {
+    if !image.is_none() && runner.window_handle(window) == surface {
+        let _ = runner.with_window(window) { mut host => host.release_image(image) }
+    }
+}
+
+fn synchronize(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) needs { ui.WindowHost } {
+    synchronize_play(mut e, mut runner)
+    synchronize_trials(mut e, mut runner)
+    let wanted: Vec<Stamp> = []
+    let preview: Option<Picture> = .None
+    if e.client.phase == .Live && e.client.projection is .Some(p) {
+        for root in e.layout.roots {
+            if !runner.is_open(root.id) { continue }
+            for tabs in root.groups {
+                if !e.visible(root, tabs) { continue }
+                for panel in tabs.panels {
+                    if panel.id == tabs.active && panel.kind == "Scene" {
+                        wanted.push(e.frame(root, panel, p))
+                    } else if panel.id == tabs.active && panel.kind == "Build and play" && e.studio.run is .Some(run) {
+                        wanted.push(run.run_stamp(root, panel))
+                    } else if panel.id == tabs.active && panel.kind == "Workspace graphics" &&
+                        e.client.results.get_view(panel.id) is .Some(result) && result.get_view("active") is .Some(active) &&
+                        compatible(active, p.snapshot) {
+                        preview = .Some(Picture {
+                            window: root.id, surface: runner.window_handle(root.id), panel: panel.id,
+                            digest: text_at(active, "rgba_digest"),
+                        })
+                    }
+                }
+            }
+        }
+    }
+    synchronize_preview(mut e, mut runner, preview)
+    let previous = e.views.keys_view().to_vec()
+    for id in previous {
+        if e.views.get_view(id) is .Some(view) && wanted.contains(view.stamp) && view.quiet == e.layout.quiet &&
+            view.focus == e.focus_id(id) && !view.image.is_none() && view.surface == runner.window_handle(view.stamp.window) { continue }
+        if e.views.remove(id) is .Some(old) { release(mut runner, old.stamp.window, old.surface, old.image) }
+    }
+    for source in wanted {
+        if e.views.contains(source.panel) { continue }
+        let .Some(p) = e.client.projection else { return }
+        let view = e.extract_view(p.snapshot, source) catch {
+            ichor.render.Error { code, .. } => { e.notice = "Viewport unavailable · $code"; continue },
+        }
+        view.surface = runner.window_handle(source.window)
+        view.focus = e.focus_id(source.panel)
+        view.quiet = e.layout.quiet
+        let pixels = if e.layout.canonical("Build and play") == .Some(source.panel) &&
+            e.studio.run is .Some(active) && active.image is .Some(image) { image.pixels.clone() }
+            else { view.guides() }
+        let _ = runner.with_window(source.window) { mut host =>
+            view.image = host.upload_image(pixels, FRAME_W, FRAME_H)
+        }
+        // A failed upload stays pending until the next host tick, without
+        // forcing a busy redraw on a temporarily unavailable surface.
+        let uploaded = !view.image.is_none()
+        e.views.insert(source.panel, move view)
+        if !uploaded { continue }
+        runner.invalidate(source.window)
+        runner.wake_now()
+    }
+}
+
+priv fn run(mut e: Editor, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>,
+    requests: std.sync.Channel<Listen>, replies: std.sync.Channel<Wave>) -> u8
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc } {
+    let runner = ui.app.Runner.open<u64, Action>()
+    defer runner.close()
+    let launching: Option<Starting> = .None
+    defer end_start(move launching)
+    let sound: Option<Output> = .None
+    defer stop_sound(move sound)
+    let game_sound: Option<Output> = .None
+    defer stop_sound(move game_sound)
+    let run_sound: Option<Output> = .None
+    defer stop_sound(move run_sound)
+    let microphone: Option<Microphone> = .None
+    defer cancel_speech(move microphone)
+    while runner.next(mut e, shell, draw, update) {
+        if !runner.is_open(1) {
+            std.sys.Stdio.eprintln("editor.display_unavailable • No primary window. Saved layout retained.")
+            return 2
+        }
+        e.now = runner.now_ns() / 1000000
+        if outbox.try_recv() is .Ok(answer) {
+            let now = e.now
+            e.answer(answer, now)
+            runner.invalidate_all()
+            runner.wake_now()
+        }
+        e.check_support()
+        e.check_brief()
+        if e.launch.browse {
+            e.pick_project_folder()
+            runner.invalidate_all()
+            runner.wake_now()
+        }
+        let previous_launch = e.launch.phase
+        launching = launch_tick(move launching, mut e)
+        if previous_launch != e.launch.phase { runner.invalidate_all(); runner.wake_now() }
+        let previous_speech = e.speech.phase
+        microphone = speech_tick(move microphone, mut e)
+        if previous_speech != e.speech.phase { runner.invalidate_all(); runner.wake_now() }
+        let was_listening = e.listening
+        sound = listen_tick(move sound, mut e, requests, replies)
+        let game_listening = e.soundtrack.playing
+        game_sound = game_audio_tick(move game_sound, mut e)
+        let run_listening = e.run_sound.playing
+        run_sound = run_audio_tick(move run_sound, mut e)
+        if was_listening != e.listening || game_listening != e.soundtrack.playing ||
+            run_listening != e.run_sound.playing { runner.invalidate_all(); runner.wake_now() }
+        let ticking = e.studio.pacer.running()
+        e.drive_tick(runner.now_ns())
+        if ticking && !e.studio.pacer.running() { runner.invalidate_all(); runner.wake_now() }
+        e.preview_tick()
+        e.play_tick()
+        if std.mem.replace(mut e.client.pending, .None) is .Some(pending) {
+            if !pending.sent && inbox.try_send(pending.work.clone()).is_ok() { pending.sent = true }
+            e.client.pending = .Some(move pending)
+        }
+        if e.take_support_copy() is .Some((window, value)) {
+            let copied = false
+            let _ = runner.with_window(window) { mut host => copied = host.clipboard_write(value) }
+            e.client.status = if copied { "Support report copied" } else { "Clipboard unavailable" }
+            runner.invalidate(window)
+            runner.wake_now()
+        } else if e.take_brief() is .Some((window, value)) {
+            let copied = false
+            let _ = runner.with_window(window) { mut host => copied = host.clipboard_write(value) }
+            e.client.status = if copied { "Agent brief copied" } else { "Clipboard unavailable" }
+            runner.invalidate(window)
+            runner.wake_now()
+        } else if e.take_release() is .Some(release) {
+            if release.folder is .Some(folder) {
+                e.client.status = if (try ui.desktop.reveal_file(folder)).is_ok() { "Requested export in Finder" }
+                    else { "Couldn’t show the export. Check the folder in Finder." }
+            } else {
+                let copied = false
+                let _ = runner.with_window(release.window) { mut host => copied = host.clipboard_write(release.digest) }
+                e.client.status = if copied { "Release SHA-256 copied" } else { "Clipboard unavailable" }
+            }
+            runner.invalidate(release.window)
+            runner.wake_now()
+        } else if e.clipboard is .Some(window) {
+            let copied = false
+            let value = if e.copy_report { e.layout_report() } else { PROMPT }
+            let _ = runner.with_window(window) { mut host => copied = host.clipboard_write(value) }
+            e.client.status = if !copied { "Clipboard unavailable • Copy the displayed text manually" }
+                else if e.copy_report { "Sanitized layout report copied" } else { "Prompt copied" }
+            e.copy_report = false
+            e.clipboard = .None
+            runner.invalidate(window)
+            runner.wake_now()
+        }
+        let loading = e.reload
+        e.saves()
+        if e.music.take.browser.list || e.music.take.browser.submit {
+            e.take_files()
+            runner.invalidate_all()
+            runner.wake_now()
+        }
+        if e.assets.browser.list || e.assets.browser.submit {
+            e.local_files()
+            runner.invalidate_all()
+            runner.wake_now()
+        }
+        if loading { runner.invalidate_all(); runner.wake_now() }
+        deliver_focus(mut e, mut runner)
+        synchronize(mut e, mut runner)
+    }
+    if runner.has_open_error(1) { return 2 }
+    0
+}
+
+fn arguments(args: Vec<str>, profiles: str) -> Option<Target> {
+    let target = Target { profiles: profiles.clone() }
+    let i: u64 = 0
+    while i < args.len() {
+        if i + 1 >= args.len() || args[i + 1].is_empty() { return .None }
+        match args[i] {
+            "--endpoint" => target.endpoint = args[i + 1].clone(),
+            "--project" => target.project = args[i + 1].clone(),
+            "--scene" => { target.scene = args[i + 1].clone(); target.explicit_scene = true },
+            "--profile" => target.device = args[i + 1].clone(),
+            "--profiles-dir" => target.profiles = args[i + 1].clone(),
+            _ => return .None,
+        }
+        i += 2
+    }
+    .Some(target)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let profiles = if std.sys.Env.var("HOME") is .Some(home) { std.path.join(home, ".ichor/profiles") } else { "" }
+        let .Some(target) = arguments(args, profiles) else {
+            std.sys.Stdio.eprintln("ichor-editor [--endpoint FILE.grant] [--project ID] [--scene ID] [--profile NAME] [--profiles-dir DIR]")
+            return if args == ["--help"] { 0 } else { 2 }
+        }
+        let nonce = std.sys.Random.bytes(16) ?? return 2
+        let e = Editor.new(target, std.text.to_hex(nonce))
+        let inbox = std.sync.Channel.new<Work>(1)
+        let outbox = std.sync.Channel.new<Answer>(1)
+        let requests = std.sync.Channel.new<Listen>(2)
+        let replies = std.sync.Channel.new<Wave>(1)
+        defer std.sync.Channel.release(move requests)
+        defer std.sync.Channel.release(move replies)
+        defer std.sync.Channel.release(move inbox)
+        defer std.sync.Channel.release(move outbox)
+        let status: u8 = 2
+        scope {
+            let service = fork { worker(inbox, outbox) }
+            let audio = fork { listening(requests, replies) }
+            status = run(mut e, inbox, outbox, requests, replies)
+            requests.close()
+            replies.close()
+            std.tasks.Task.join_ok(move audio)
+            inbox.close()
+            outbox.close()
+            std.tasks.Task.join_ok(move service)
+        }
+        status
+    }
+}

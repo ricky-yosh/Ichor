@@ -1,0 +1,85 @@
+namespace ichor.schedule
+
+// Actors count (0) and produce (1) append to a shared completion log (1).
+// Actor reduce (2) may read and finalize it only after both writes. One event
+// per actor, no preemption, and both arrival orders are feasible.
+priv fn publication(prefix: Vec<u16>, publish_by_arrival: bool) -> verify.ConcRunResult {
+    let first: u16 = if prefix.get_cloned(0) == .Some(1) { 1 } else { 0 }
+    let next: u16 = 1 - first
+    let values: Vec<u64> = [2, 3]
+    let visible: Vec<u64> = [0, 0]
+    let events: Vec<verify.ConcEvent> = []
+    for actor in [first, next] {
+        let slot = if publish_by_arrival { events.len() } else { actor.to_u64() }
+        let value = values[actor.to_u64()]
+        visible[slot] = value
+        events.push(.{ actor, obj: 1, access: .Write, site: 1, value, progress: events.len() + 1 })
+    }
+    let total = visible[0] + visible[1]
+    events.push(.{ actor: 2, obj: 1, access: .Rmw, site: 2, value: total, progress: 3 })
+    verify.ConcRunResult {
+        choices: [first, next, 2], enabled_at: [[0, 1], [next], [2]], events
+        end: if visible == [2, 3] && total == 5 { .Ok } else {
+            .Failed { tag: "arrival-order", message: "visible event order changed" }
+        }
+    }
+}
+
+// Force each modeled publication order inside the real pool. These channels
+// are test instrumentation. The observable event order comes from Plan.run.
+priv struct OrderProbe {
+    first: u16
+    gate: std.sync.Channel<bool>
+    log: std.sync.Channel<u16>
+}
+
+impl Program for OrderProbe {
+    fn invoke(probe: Self, id: str, mut context: Context) -> bool {
+        let actor: u16 = if id == "count" { 0 } else if id == "produce" { 1 } else { 2 }
+        if actor < 2 && actor != probe.first {
+            assert probe.gate.recv_timeout(5_000_000_000) is .Ok(true)
+        }
+        let sim = Simulation {}
+        let found = sim.invoke(id, mut context)
+        assert probe.log.try_send(actor) is .Ok(_)
+        if actor == probe.first { assert probe.gate.try_send(true) is .Ok(_) }
+        found
+    }
+}
+
+test "EXE-CONCUR-001 exact publication schedules, negative witness and real pool replay" {
+    let bounds = verify.ConcConfig { max_actors: 3, max_steps: 4, max_preemptions: 0, max_schedules: 3 }
+    let correct = verify.explore_dfs(bounds, { prefix => publication(prefix, false) })
+    assert correct is .Proved { schedules: 2, steps: 6 }
+    let broken = verify.explore_dfs(bounds, { prefix => publication(prefix, true) })
+    let .Failed { failure } = broken else { assert false; return }
+    let reduced = verify.shrink_choices(failure, { prefix => publication(prefix, true) })
+    assert failure.tag == "arrival-order" && failure.choices == [1, 0, 2]
+    assert reduced == failure
+    let replay = publication(reduced.choices, true)
+    assert replay.events == failure.events && replay.end is .Failed { tag: "arrival-order", .. }
+    assert publication(reduced.choices, false).end is .Ok
+    dbg(correct)
+    dbg(failure)
+    dbg(reduced)
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let plan = reduction_plan()?
+        let starts: Vec<u16> = [0, 1]
+        for first in starts {
+            let model = publication([first], false)
+            assert model.events[0].conflicts(model.events[1]) && model.events[1].conflicts(model.events[2])
+            let probe = OrderProbe {
+                first, gate: std.sync.Channel.new<bool>(1), log: std.sync.Channel.new<u16>(3)
+            }
+            let values: Map<str, ichor.ecs.Value> = []
+            let run = try plan.run(probe, mut values, .Fixed, 2, 3, .Pool)
+            std.sync.Channel.release(move probe.gate)
+            let actual = std.sync.Channel.into_vec(move probe.log)
+            assert actual == model.choices
+            assert run is .Ok(output) && output.events == [ichor.ecs.Value.Integer(2), .Integer(3), .Integer(5)]
+            assert values.lookup("sum") == .Some(.Integer(5))
+            dbg(model.enabled_at)
+            dbg(actual)
+        }
+    }
+}

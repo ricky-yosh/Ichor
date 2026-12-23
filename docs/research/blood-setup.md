@@ -1,8 +1,8 @@
 # Set up Blood on Linux x86-64 or macOS arm64
 
 On 22 December 2026 we tested [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19)
-on Debian and macOS. Blood is pre-alpha. The version below reproduces
-these checks. Ichor has no compiler pin or selected shipping target.
+on Debian and macOS. Blood is pre-alpha. Ichor pins this version in
+[`workspace.blood`](../../workspace.blood). The shipping target remains open.
 
 Start in a fresh shell. Follow the section for your host, then use the
 [shared install and starter commands](#install-and-check). See
@@ -108,6 +108,14 @@ xcrun vtool -show-build hello-release
 Both builds recorded platform MACOS, minimum OS 15.0, SDK 27.3 and
 linker LD 27200.0. The minimum OS is build metadata. We ran on 27.3.1.
 
+## Ichor packages
+
+Use the compiler-matched `.Blood` packages and the workspace lock.
+The project database uses `bsqlite`. The editor and player use `ui`,
+`ui.app` and `ui.desktop`. See the [storage and UI decision](../decisions-made/native-storage-and-ui.md).
+No database credentials or separate editor toolkit checkout are needed.
+Keep `verify` in test dependencies.
+
 ## Skill and evidence
 
 Read the [Blood skill](https://github.com/anomalyco/blood/blob/v0.0.19/skills/blood/SKILL.md)
@@ -124,7 +132,7 @@ bash "$work/blood/skills/blood/check-examples"
 
 **[B-01 remains incomplete](blood-experiment-plan.md).** The starter and
 upstream examples exercise the toolchain. An Ichor application, a GUI
-and a Blood/Rune binding each need separate evidence. Ichor still needs
+and a native viewport each need separate evidence. Ichor still needs
 a two-module fixture on its chosen target, diagnostics, debugger and
 stale-symbol checks, rebuild and package comparisons, and a clean CI
 repeat with [retained evidence](../../PROGRESS/evidence.md).

@@ -1,7 +1,8 @@
 # Point & Tell
 
 **D-POINT-TELL · Approved product commitment, 22 December 2026.**
-Planned. No implementation or runtime evidence.
+The [typed scene and replay paths](../../engine/point/) are available
+through the regular CLI and Rune. Track remaining [creator checks](../../PROGRESS/creator-workflows.md#point--tell).
 
 How can a creator tell an agent which railing or which occurrence of a
 sound they mean? Ichor will let them point at a scene target or a moment

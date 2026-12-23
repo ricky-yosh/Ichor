@@ -1,0 +1,163 @@
+namespace ichor.physics;
+
+@derive(Copy, Eq, std.Json)
+pub enum Class { Portable, Pinned, Native }
+
+/// Portable scenes reset contact and sleep history. Pinned checkpoints
+/// retain committed events and solver state. The reference adapter's native
+/// format captures its exact particle layout and cache (no external state).
+@derive(Eq, std.Json)
+pub struct Snapshot {
+    pub class: Class
+    pub header: ichor.schedule.SnapshotHeader
+    pub config: Profile
+    pub world: u64
+    pub epoch: u64
+    pub tick: u64
+    pub next_serial: u64
+    pub rows: Vec<Particle>
+    pub joints: Vec<Joint>
+    pub hinges: Vec<Hinge> = []
+    pub pairs: Vec<Pair>
+    pub events: Vec<Event>
+}
+
+priv fn schema(class: Class) -> str {
+    match class {
+        .Portable => "ichor.physics.scene"
+        .Pinned => "ichor.physics.checkpoint"
+        .Native => "ichor.physics.reference.native"
+    }
+}
+
+priv fn check_class(w: World, class: Class) fails { Error } {
+    if class is .Native && w.backend != (Reference {}).descriptor() { fail issue(w, "snapshot.incompatible", "native") }
+    if !(class is .Portable) && (w.config.runtime.is_empty() || w.config.content_generation.is_empty()) {
+        fail issue(w, "snapshot.incompatible", "runtime and content")
+    }
+}
+
+pub fn World.snapshot(w: World, class: Class) -> Snapshot fails { Error } {
+    check_class(w, class)?
+    let portable = class is .Portable
+    let rows = w.rows.clone()
+    if portable {
+        for row in mut rows {
+            row.sleeping = false
+            row.quiet = 0
+            row.reset = .SceneLoad
+            row.previous = row.body.position
+            row.previous_angle = row.body.angle
+        }
+    }
+    Snapshot {
+        class
+        header: ichor.schedule.SnapshotHeader {
+            schema: schema(class)
+            version: 1
+            native: if portable { .None } else { .Some(w.backend.clone()) }
+        }
+        config: w.config.clone()
+        world: w.id
+        epoch: w.epoch
+        tick: w.clock
+        next_serial: w.next_serial
+        rows
+        joints: w.joints.clone()
+        hinges: w.hinges.clone()
+        pairs: if portable { [] } else { w.pairs.clone() }
+        events: if portable { [] } else { w.published.clone() }
+    }
+}
+
+priv fn rebound(w: World, s: Snapshot, h: Handle) -> Handle fails { Error } {
+    if h.world != s.world || h.epoch != s.epoch || h.serial == 0 || h.serial >= s.next_serial {
+        fail issue(w, "snapshot.invalid", "handle")
+    }
+    key(w, h.serial)
+}
+
+/// Restore atomically under a fresh handle epoch. Reacquire live bodies
+/// through handle(serial). A portable scene never includes an adapter pin.
+pub fn World.restore(mut w: World, s: Snapshot) fails { Error } {
+    check_class(w, s.class)?
+    if s.config != w.config { fail issue(w, "snapshot.incompatible", "profile") }
+    if (try s.header.check(schema(s.class), 1, w.backend)).is_err() {
+        fail issue(w, "snapshot.incompatible", "schema or backend")
+    }
+    let portable = s.class is .Portable
+    if portable != s.header.native.is_none() { fail issue(w, "snapshot.incompatible", "pin") }
+    if portable && (!s.events.is_empty() || !s.pairs.is_empty()) { fail issue(w, "snapshot.invalid", "portable history") }
+    let epoch = if s.world == w.id { std.num.max(w.epoch, s.epoch) } else { w.epoch }
+    if epoch == std.u64.MAX || s.next_serial == 0 { fail issue(w, "snapshot.invalid", "identity") }
+    let restored = World {
+        id: w.id, epoch: epoch + 1, next_serial: s.next_serial, clock: s.tick
+        backend: w.backend.clone(), config: w.config.clone(), fallback: w.fallback.clone()
+    }
+    let previous: u64 = 0
+    for row in s.rows {
+        if row.serial <= previous || row.serial >= s.next_serial { fail issue(w, "snapshot.invalid", "serial") }
+        previous = row.serial
+        validate_body(w, row.body)?
+        require_body(w, row.body)?
+        if portable && (!(row.reset is .SceneLoad) || row.previous != row.body.position ||
+            row.previous_angle != row.body.angle) {
+            fail issue(w, "snapshot.invalid", "portable history")
+        }
+        if row.sleeping { require_feature(w, "sleep")? }
+        if row.sleeping && (portable || !row.body.allow_sleep || !(row.body.motion is .Dynamic) || row.body.velocity != zero() || row.body.angular_velocity != 0.0) {
+            fail issue(w, "snapshot.invalid", "sleeping")
+        }
+        if row.quiet > w.config.hz || (portable && row.quiet > 0) { fail issue(w, "snapshot.invalid", "quiet") }
+        restored.rows.push(Particle {
+            serial: row.serial, body: row.body.clone(), previous: row.body.position, previous_angle: row.body.angle
+            reset: if portable { .SceneLoad } else { .Rewind }
+            quiet: row.quiet, sleeping: row.sleeping
+        })
+    }
+    for joint in s.joints {
+        let a = rebound(restored, s, joint.a)?
+        let b = rebound(restored, s, joint.b)?
+        restored.connect(Joint { a, b, ..joint })?
+    }
+    for hinge in s.hinges {
+        let a: Option<Handle> = if hinge.a is .Some(h) { .Some(rebound(restored, s, h)?) } else { .None }
+        let b = rebound(restored, s, hinge.b)?
+        restored.hinge(Hinge { a, b, ..hinge })?
+    }
+    // Connecting a new joint wakes its endpoints. Loading an existing
+    // constraint must preserve the recorded solver activation state.
+    for i in 0..s.rows.len() {
+        restored.rows[i].quiet = s.rows[i].quiet
+        restored.rows[i].sleeping = s.rows[i].sleeping
+    }
+    // The publication is the authoritative account of current pairs.
+    // Destroyed endpoints can remain visible until the next tick's End.
+    let last: Option<Pair> = .None
+    for event in s.events {
+        let a = rebound(restored, s, event.a)?
+        let b = rebound(restored, s, event.b)?
+        let pair = Pair { a: a.serial, b: b.serial, sensor: event.sensor }
+        if event.tick != s.tick || s.tick == 0 || a.serial >= b.serial {
+            fail issue(w, "snapshot.invalid", "event")
+        }
+        if last is .Some(prior) {
+            if !before(prior, pair) { fail issue(w, "snapshot.invalid", "event order") }
+        }
+        last = .Some(pair)
+        if !(event.kind is .End) {
+            if serial_at(restored.rows, a.serial) is .Some(i) && serial_at(restored.rows, b.serial) is .Some(j) {
+                let first = restored.rows[i].body
+                let second = restored.rows[j].body
+                if !interact(first, second) || (first.sensor || second.sensor) != event.sensor ||
+                    closest(first, second, w.config.dimension).distance > w.config.tolerance {
+                    fail issue(w, "snapshot.invalid", "contact")
+                }
+            }
+            restored.pairs.push(pair)
+        }
+        restored.published.push(Event { a, b, ..event })
+    }
+    if restored.pairs != s.pairs { fail issue(w, "snapshot.invalid", "pairs") }
+    w = move restored
+}

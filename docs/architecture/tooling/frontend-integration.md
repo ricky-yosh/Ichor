@@ -2,9 +2,9 @@
 
 **Status: proposed integration contract.** This document joins the existing
 typed session, rendering, UI, event-projection, and layout proposals at their
-frontend/backend boundary. It does not select a GUI toolkit, window API,
-graphics API, transport, or Blood implementation. It also does not create a
-second contract inventory: existing `SES-*`, `GUI-*`, `SVC-*`, `RENDER-*`, and
+frontend/backend boundary. The editor uses [Blood's native UI](../../decisions-made/native-storage-and-ui.md#editor).
+Window, graphics and transport qualification remain separate.
+For traceability, existing `SES-*`, `GUI-*`, `SVC-*`, `RENDER-*`, and
 `VER-*` checks remain the owners of the individual invariants.
 
 ## Decision in one paragraph

@@ -1,0 +1,256 @@
+namespace ichor.preview;
+
+@derive(std.Json, Eq)
+priv struct Playing {
+    priv params: std.json.Value,
+    priv allocated: std.json.Value,
+    priv scene_id: str,
+    priv base_revision: u64,
+    priv content_generation: str,
+    priv catalog: str,
+    priv build: str,
+    priv reviewed: str,
+    priv game: Option<GamePin> = .None,
+    @std.Json(omit_empty: true) priv execution: Option<ichor.gamecode.TemplateExecution> = .None,
+    priv base: Run,
+    priv candidate: Run,
+}
+
+@derive(std.Json, Eq)
+priv struct Trial {
+    priv trial_id: str,
+    priv writer: str,
+    priv delegated: bool,
+    @std.Json(omit_empty: true) priv game: Option<bool> = .None,
+    priv start_key: str,
+    priv binding: str,
+    priv digest: str,
+    priv playing: Option<Playing>,
+    priv opened: Option<ichor.rpc.Reply> = .None,
+    priv outcome: str = "",
+    priv accept_key: str = "",
+    priv receipt: Option<ichor.rpc.Reply> = .None,
+}
+
+/// The host reserves slots for live, staging and retiring worlds across
+/// views. Each admitted trial owns exactly two more until it closes.
+@derive(Eq)
+pub struct State {
+    pub build: str = "ichor-1",
+    pub native_extensions: bool = false,
+    pub world_slots: u64 = 10,
+    pub reserved_slots: u64 = 2,
+    priv trials: Vec<Trial> = [],
+}
+
+pub fn State.new() -> State { State {} }
+
+// Project persistence records terminal identities and receipts only. Even
+// if the process dies between requests, no world, grant or save can resume.
+impl std.Json for State {
+    fn to_json(state: Self, mut out: [u8], mut at: u64) {
+        let durable = state.clone()
+        restart(mut durable)
+        std.Json.to_json(durable.trials, mut out, mut at)
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> State fails { std.json.Bad } {
+        State.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> State fails { std.json.Bad } {
+        let trials: Vec<Trial> = std.Json.from_json_at(bytes, mut at, depth)?
+        let state = State { trials }
+        restart(mut state)
+        state
+    }
+
+    fn absent() -> State fails { std.json.Bad } { State.new() }
+}
+
+@derive(std.Json)
+priv struct Observation {
+    priv mode: str = "geometry",
+    @std.Json(omit_empty: true) priv game_build: str = "",
+    @std.Json(omit_empty: true) priv player_id: str = "",
+    @std.Json(omit_empty: true) priv template: str = "",
+    @std.Json(omit_empty: true) priv execution: Option<ichor.gamecode.TemplateExecution> = .None,
+    priv trial_id: str,
+    priv digest: str,
+    priv base_revision: u64,
+    priv content_generation: str,
+    priv catalog: str,
+    priv build: str,
+    priv base: Frame,
+    priv candidate: Frame,
+}
+
+priv fn observe(trial: Trial, play: Playing) -> ichor.rpc.Reply {
+    let result = Observation {
+        trial_id: trial.trial_id.clone(), digest: trial.digest.clone(),
+        base_revision: play.base_revision, content_generation: play.content_generation.clone(),
+        catalog: play.catalog.clone(), build: play.build.clone(),
+        base: play.base.frame.clone(), candidate: play.candidate.frame.clone(),
+    }
+    if play.game is .Some(pin) {
+        result.mode = "game"
+        result.game_build = pin.build.build_digest.clone()
+        result.player_id = pin.player_id.clone()
+        result.template = pin.template.clone()
+        result.execution = play.execution.clone()
+        symbolic_hud(mut result.candidate, play.allocated)
+    }
+    ichor.rpc.success(result)
+}
+
+priv fn close(mut trial: Trial, outcome: str) {
+    trial.playing = .None
+    trial.opened = .None
+    trial.outcome = outcome.clone()
+}
+
+pub fn restart(mut state: State) {
+    for trial in mut state.trials {
+        if trial.playing.is_some() { close(mut trial, "expired") }
+    }
+}
+
+pub fn disconnect(mut state: State, writer: str) {
+    for trial in mut state.trials {
+        if trial.writer == writer && trial.playing.is_some() { close(mut trial, "expired") }
+    }
+}
+
+pub fn revoke(mut state: State, writer: str) {
+    for trial in mut state.trials {
+        if trial.writer == writer && trial.playing.is_some() { close(mut trial, "revoked") }
+    }
+}
+
+priv fn available(state: State) -> bool {
+    let slots = state.world_slots.saturating_sub(state.reserved_slots)
+    for trial in state.trials {
+        if trial.playing.is_some() { slots = slots.saturating_sub(2) }
+    }
+    slots >= 2
+}
+
+priv fn field(value: std.json.Value, name: str) -> str {
+    let item = value.get(name) ?? .Null
+    item.as_str() ?? ""
+}
+
+priv fn with_key(params: std.json.Value, key: str) -> std.json.Value {
+    let out = std.json.object()
+    if params is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] != "idempotency_key" { out.push(keys[i], values[i].clone()) }
+        }
+    }
+    out.push("idempotency_key", .Str { value: key.clone() })
+    out.finish()
+}
+
+priv fn fingerprint(value: std.json.Value) -> str {
+    std.enc.hex_32(std.crypto.sha256(ichor.scene.canonical(value).encode()))
+}
+
+// Bind retries and later reads to the issuing profile without persisting
+// profile names or grant secrets. Older unbound trial IDs cannot match.
+priv fn trial_identity(access: ichor.rpc.Access, binding: str) -> str {
+    let identity: Vec<str> = ["trial-v2", access.writer.clone(), access.profile.clone(), binding.clone()]
+    std.enc.hex_32(std.crypto.sha256(std.json.encode(identity)))
+}
+
+priv fn same_owner(trial: Trial, access: ichor.rpc.Access) -> bool {
+    trial.writer == access.writer && trial.trial_id == trial_identity(access, trial.binding)
+}
+
+// Pin both sides of the proposed diff, including authoritative temporary ID
+// allocation and published references, without retaining a mutable project.
+priv fn reviewed(base: ichor.scene.Scene, candidate: ichor.scene.Scene, project: ichor.scene.State) -> Option<str> {
+    let pins: Vec<str> = [std.json.encode(base), std.json.encode(candidate)]
+    for scene in [base.clone(), candidate.clone()] {
+        for object in scene.objects {
+            if object.asset_id.is_empty() { continue }
+            let found = false
+            for product in project.products {
+                if product.asset_id != object.asset_id { continue }
+                if found || product.kind != object.asset_kind || product.content_generation != project.content_generation {
+                    return .None
+                }
+                pins.push(std.json.encode(product))
+                found = true
+            }
+            if !found { return .None }
+        }
+    }
+    .Some(std.enc.hex_32(std.crypto.sha256(std.json.encode(pins))))
+}
+
+priv fn start(mut state: State, scene: ichor.scene.State, points: ichor.point.State,
+    access: ichor.rpc.Access, params: std.json.Value, now_ns: u64, game: bool,
+    content: ichor.content.State, active: Option<ichor.gamecode.Build>, owner: bool) -> ichor.rpc.Reply {
+    if game && !game_access(access, owner) { return ichor.rpc.reject("capability.denied") }
+    let code = ichor.point.authorize_at(points, access, "preview.start", params, now_ns)
+    if !code.is_empty() { return ichor.rpc.reject(code) }
+    let key = field(params, "idempotency_key")
+    let digest = field(params, "digest")
+    if key.trim().is_empty() || digest.is_empty() { return ichor.rpc.reject("validation.failed") }
+    let binding = fingerprint(params)
+    for trial in state.trials {
+        if trial.start_key == key && same_owner(trial, access) {
+            if trial.game.is_some() != game || trial.delegated != access.delegated || trial.binding != binding {
+                return ichor.rpc.reject("idempotency.reused")
+            }
+            let .Some(reply) = trial.opened else { return closed(trial) }
+            if game && trial.playing is .Some(play) {
+                let status = game_status(state, scene, content, active, play)
+                if !status.is_empty() { return ichor.rpc.reject(status) }
+            }
+            return reply.clone()
+        }
+    }
+    if state.native_extensions || state.build.is_empty() { return ichor.rpc.reject("preview.unsafe") }
+    if !available(state) { return ichor.rpc.problem("preview.capacity", "world_slots") }
+    let pin: Option<GamePin> = .None
+    if game {
+        pin = match select_game(active, params) {
+            .Ok(selection) => .Some(selection),
+            .Err(error) => return ichor.rpc.reject(error),
+        }
+    }
+    let draft = ichor.scene.prepare(scene, access, "author.batch.apply", edit_params(params, game))
+    if !draft.reply.code.is_empty() { return draft.reply }
+    let .Some(next) = draft.next else { return ichor.rpc.reject("idempotency.reused") }
+    let scene_id = field(params, "scene_id")
+    let .Some(i) = scene.scene_index(scene_id) else { return ichor.rpc.reject("scene.missing") }
+    let .Some(j) = next.scene_index(scene_id) else { return ichor.rpc.reject("scene.missing") }
+    let .Some(pins) = reviewed(scene.scenes[i], next.scenes[j], scene) else {
+        return ichor.rpc.problem("validation.failed", "asset.unavailable")
+    }
+    let id = trial_identity(access, binding)
+    let dimension: u64 = if game { 0 } else { trial_dimension(scene.scenes[i], next.scenes[j]) }
+    let .Some(base) = start_side(scene.scenes[i], dimension, pin) else { return ichor.rpc.reject("validation.failed") }
+    let .Some(candidate) = start_side(next.scenes[j], dimension, pin) else { return ichor.rpc.reject("validation.failed") }
+    let play = Playing {
+        params: params.clone(), allocated: (draft.reply.data.get("allocated") ?? .Null).clone(),
+        scene_id, base_revision: scene.revision,
+        content_generation: scene.content_generation.clone(), catalog: scene.catalog.clone(),
+        build: state.build.clone(), reviewed: pins,
+        base, candidate, game: pin,
+    }
+    if game {
+        let status = game_status(state, scene, content, active, play)
+        if !status.is_empty() { return ichor.rpc.reject(status) }
+    }
+    let trial = Trial {
+        trial_id: id, writer: access.writer.clone(), delegated: access.delegated,
+        game: if game { .Some(true) } else { .None },
+        start_key: key, binding, digest, playing: .Some(play.clone()),
+    }
+    let reply = observe(trial, play)
+    trial.opened = .Some(reply.clone())
+    state.trials.push(trial)
+    reply
+}

@@ -1,0 +1,296 @@
+namespace ichor.live
+
+/// Only committed ECS observations become client preconditions.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Observation {
+    pub epoch: str
+    pub session_incarnation: str
+    pub world_incarnation: str
+    pub sequence: u64
+    pub tick: u64
+    pub phase: str
+    pub safe_point_id: str
+}
+
+@derive(std.Json, Eq)
+pub struct Input {
+    pub tick: u64
+    pub action: str
+}
+
+@derive(std.Json)
+pub struct Object {
+    pub source_id: str
+    pub object_id: str
+    pub position: Vec<f64>
+    pub revision: u64
+    pub position_revision: u64
+    pub editable: bool
+    pub physics: Option<ichor.physics.Pose> = .None
+}
+
+@derive(std.Json, Eq)
+pub struct Scope {
+    pub session_incarnation: str
+    pub world_id: str
+    pub instance: u64 = 0
+    pub project_id: str
+    pub scene_id: str
+    pub project_revision: u64
+    pub content_generation: str
+    pub catalog: str
+    pub build: str
+    pub schema: str
+    pub controlled: str
+    pub physics_id: u64 = 0
+    pub kinematic: Vec<Collider> = []
+}
+
+/// A tick and all of its effects are staged together. Neither the project nor
+/// a device is reachable from a staged world.
+pub struct Timeline {
+    priv world: ichor.ecs.World
+    priv ids: Vec<str>
+    priv versions: Vec<u64>
+    priv scope: Scope
+    priv sequence: u64 = 0
+    priv runner: Owner = Owner {}
+    priv program: Option<Program> = .None
+    priv simulation: Option<Simulation> = .None
+    pub clock: ichor.schedule.Clock
+    pub pending: Vec<Input> = []
+    pub deliveries: Vec<Input> = []
+    pub input_cursor: u64 = 0
+    pub action_count: u64 = 0
+    pub gameplay_ticks: u64 = 0
+}
+
+pub struct Error {
+    pub code: str
+}
+
+pub fn State.load(scope: Scope, entries: Vec<ichor.ecs.Entry>, tick: u64) -> State fails { Error } {
+    if scope.session_incarnation.is_empty() || scope.world_id.is_empty() ||
+        scope.project_id.is_empty() || scope.scene_id.is_empty() ||
+        scope.content_generation.is_empty() || scope.catalog.is_empty() ||
+        scope.build.is_empty() || scope.schema.is_empty() {
+        fail Error { code: "validation.failed" }
+    }
+    let id = if scope.instance == 0 { scope.world_id.clone() }
+        else { "${scope.world_id}#${scope.instance}@${scope.session_incarnation}" }
+    let world = ichor.ecs.World.new(id, 1, "maintenance")
+    let clock = ichor.schedule.Clock.new(tick)
+    clock.resume()
+    world.seed(entries, tick, "sp-$tick", clock.phase) catch {
+        ichor.ecs.Error { code, .. } => fail Error { code }
+    }
+    let ids: Vec<str> = []
+    let versions: Vec<u64> = []
+    for entry in entries {
+        ids.push(entry.id.clone())
+        versions.push(0)
+    }
+    if !scope.controlled.is_empty() && !ids.contains(scope.controlled) {
+        fail Error { code: "identity.unknown_object" }
+    }
+    let simulation = attach(scope, entries, clock)?
+    State { current: Timeline { world, ids, versions, scope: scope.clone(), simulation, clock } }
+}
+
+/// The shared demonstration session starts at a running barrier.
+pub fn State.open(session_incarnation: str) -> State {
+    let scope = Scope {
+        session_incarnation: session_incarnation.clone(), world_id: "w4",
+        project_id: "p-demo", scene_id: "scene-main", project_revision: 0,
+        content_generation: "cg-1", catalog: "cat-1", build: "ichor-1",
+        schema: "live-1", controlled: "player", physics_id: 4,
+        kinematic: [.{ source_id: "door", shape: .Box(ichor.physics.v(0.1, 1.0, 0.5)) }],
+    }
+    door_fixture(scope)
+}
+
+priv fn door_fixture(scope: Scope) -> State {
+    let entries: Vec<ichor.ecs.Entry> = [
+        .{ id: "door", position: [2.0, 0.0, 0.0] },
+        .{ id: "player", position: [0.0, 0.0, 0.0] },
+    ]
+    State.load(scope, entries, 90) catch {
+        Error { code } => State {
+            setup_error: code,
+            current: Timeline {
+                world: ichor.ecs.World.new("w4", 1, "maintenance"),
+                ids: [], versions: [], scope: scope.clone(), clock: ichor.schedule.Clock.new(0),
+            },
+        }
+    }
+}
+
+pub fn State.new() -> State { State.open("sess-1") }
+
+priv fn target_kind(t: Timeline) -> str {
+    if t.runner.writer.is_empty() { "world" } else { "run" }
+}
+
+pub fn Timeline.observation(t: Timeline) -> Observation {
+    let seen = t.world.observe()
+    Observation {
+        epoch: "e${seen.epoch}",
+        session_incarnation: t.scope.session_incarnation.clone(),
+        world_incarnation: t.world.target(),
+        sequence: t.sequence, tick: seen.tick, phase: seen.phase.clone(),
+        safe_point_id: seen.safe_point.clone(),
+    }
+}
+
+priv fn entity(t: Timeline, index: u64) -> Object fails { ichor.ecs.Error } {
+    // Membership is immutable for this target. Only transforms can be edited.
+    let id = t.ids[index]
+    let handle = t.world.handle(id)?
+    let position = t.world.position(handle)?
+    let pose: Option<ichor.physics.Pose> = .None
+    if t.simulation is .Some(sim) {
+        for body in sim.bodies {
+            if body.index == index { pose = .Some(body.pose.clone()) }
+        }
+    }
+    Object {
+        source_id: id.clone(),
+        object_id: "live:${t.world.target()}:e${handle.slot}:g${handle.generation}:${handle.epoch}:${t.scope.session_incarnation}",
+        position, physics: pose, editable: id != t.scope.controlled,
+        revision: t.versions[index], position_revision: t.versions[index],
+    }
+}
+
+pub fn Timeline.sync(mut t: Timeline) -> str {
+    t.world.advance(t.clock.tick, "sp-${t.clock.tick}", t.clock.phase) catch {
+        ichor.ecs.Error { code, .. } => return code
+    }
+    ""
+}
+
+/// This primitive resolves the current live handle before asking the ECS to
+/// validate and publish the typed field. The ordinary dispatcher only ever
+/// selects editable objects.
+pub fn Timeline.move_object(mut t: Timeline, object_id: str, value: Vec<f64>, controlled: bool) -> str {
+    if value.len() != 3 { return "validation.failed" }
+    for i in 0..t.ids.len() {
+        let object = entity(t, i) catch { ichor.ecs.Error { code, .. } => return code }
+        if object.object_id != object_id { continue }
+        if object.editable == controlled { return "capability.denied" }
+        if t.clock.phase != "maintenance" {
+            t.clock.phase = "maintenance"
+            let error = t.sync()
+            if !error.is_empty() { return error }
+        }
+        let handle = t.world.handle(object.source_id) catch {
+            ichor.ecs.Error { code, .. } => return code
+        }
+        let seen = t.world.observe()
+        let revision = t.world.revision()
+        let _ = t.world.set_position(handle, value, revision, seen) catch {
+            ichor.ecs.Error { code, .. } => return code
+        }
+        t.versions[i] = t.world.revision()
+        return ""
+    }
+    "identity.stale_handle"
+}
+
+pub fn Timeline.physics_tick(t: Timeline) -> Option<u64> {
+    if t.simulation is .Some(sim) { return .Some(sim.world.tick()) }
+    .None
+}
+
+pub fn Timeline.enqueue(mut t: Timeline, input: Input) -> str {
+    if input.action.trim().is_empty() || input.action.len() > 128 { return "validation.failed" }
+    if !t.clock.paused { return "world.running" }
+    if input.tick <= t.clock.tick { return "input.late" }
+    if t.pending.len() >= 256 { return "input.capacity" }
+    t.pending.push(input.clone())
+    t.sync()
+}
+
+/// Inputs already carry a simulation tick. Multiple actions assigned to the
+/// same tick retain their append order and consume a single frame.
+pub fn Timeline.deliver(mut t: Timeline) {
+    let later: Vec<Input> = []
+    let consumed = false
+    for input in t.pending {
+        if input.tick == t.clock.tick {
+            t.deliveries.push(input.clone())
+            t.action_count += 1
+            consumed = true
+        } else {
+            later.push(input.clone())
+        }
+    }
+    if consumed { t.input_cursor += 1 }
+    t.gameplay_ticks += 1
+    let count = t.deliveries.len()
+    if count > 256 { t.deliveries = t.deliveries.slice(count - 256, count) }
+    t.pending = later
+}
+
+/// Called only on a staged timeline, after the clock has selected one tick.
+pub fn Timeline.finish_tick(mut t: Timeline) -> str {
+    t.deliver()
+    let error = simulate(mut t)
+    if !error.is_empty() { return error }
+    t.sync()
+}
+
+/// The host supplies monotonic wall time. Publish one fixed tick at a time,
+/// carrying additional work in the clock for the next call. A paused frame
+/// only updates the wall-time anchor, so Resume cannot consume editor time.
+pub fn State.advance(mut state: State, wall_ns: u64) -> bool fails { Error } {
+    if !state.setup_error.is_empty() { fail Error { code: state.setup_error.clone() } }
+    let clock = state.current.clock.clone()
+    let .Ok(frame) = try clock.advance_frame(wall_ns, 1, .Slow) else {
+        fail Error { code: "clock.invalid" }
+    }
+    if frame.ticks == 0 {
+        state.current.clock = move clock
+        return false
+    }
+    let staged = state.current.clone()
+    staged.clock = move clock
+    let code = staged.finish_tick()
+    if !code.is_empty() { fail Error { code } }
+    if state.current.runner.writer.is_empty() {
+        archive(mut state) catch { ichor.ecs.Error { code, .. } => fail Error { code } }
+    }
+    staged.sequence += 1
+    state.current = move staged
+    true
+}
+
+/// Load one immutable project revision. Later authoring commits never update
+/// this world, and loading the project again discards all live movement.
+pub fn State.from_scene(session_incarnation: str, world_id: str, project: ichor.scene.State,
+    scene_id: str, controlled: str) -> State fails { Error } {
+    load_scene(session_incarnation, world_id, project, scene_id, controlled, 0)?
+}
+
+priv fn load_scene(session_incarnation: str, world_id: str, project: ichor.scene.State,
+    scene_id: str, controlled: str, instance: u64) -> State fails { Error } {
+    let .Some(i) = project.scene_index(scene_id) else { fail Error { code: "scene.missing" } }
+    let issue = ichor.scene.validate_components(project.scenes[i])
+    if !issue.is_empty() { fail Error { code: issue } }
+    let entries: Vec<ichor.ecs.Entry> = []
+    for object in project.scenes[i].objects {
+        if !object.position.is_empty() {
+            entries.push(.{
+                id: object.object_id.clone(), position: object.position.clone(), components: object.components.clone(),
+            })
+        }
+    }
+    let state = State.load(Scope {
+        session_incarnation: session_incarnation.clone(), world_id: world_id.clone(), instance,
+        project_id: project.project_id.clone(), scene_id: scene_id.clone(),
+        project_revision: project.revision, content_generation: project.content_generation.clone(),
+        catalog: project.catalog.clone(), build: "ichor-1", schema: "live-1", controlled: controlled.clone(),
+    }, entries, 0)?
+    state.scene = .Some(project.scenes[i].clone())
+    state
+}

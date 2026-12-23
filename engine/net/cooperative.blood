@@ -1,0 +1,99 @@
+namespace ichor.net
+
+/// Shared-avatar play uses one authenticated movement controller and a
+/// host who controls combat, interaction, braking and the simulation clock.
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Movement { x: i64, y: i64 }
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Action { attack: bool, interact: bool, brake: bool = false }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Batch<T> {
+    network_id: str
+    first_tick: u64
+    frames: Vec<T>
+}
+
+priv struct Game {
+    host: Host
+    client: Replica
+    predictions: Vec<Controls> = []
+    base: Replica
+    history: Vec<Observation> = []
+}
+
+priv fn check_batch(first: u64, count: u64, tick: u64) fails { Error } {
+    if count == 0 || count > WINDOW { fail problem("validation.failed", "frames", tick) }
+    if first != tick + 1 { fail problem("conflict.stale_tick", "first_tick", tick) }
+}
+
+priv fn predict_batch(mut g: Game, q: Batch<Movement>) fails { Error } {
+    check_batch(q.first_tick, q.frames.len(), g.client.tick())?
+    if g.client.pending.len() + q.frames.len() > WINDOW {
+        fail problem("net.window_full", "prediction", g.client.tick())
+    }
+    for frame in q.frames {
+        let cmd = g.client.predict(.{ x: frame.x, y: frame.y })?
+        let _ = g.host.submit(g.host.grant.player, cmd)?
+        g.predictions.push(cmd.controls)
+    }
+}
+
+/// Merge the two trusted control streams at the host's tick barrier.
+/// A late movement cannot rewrite a tick the host advanced without it.
+priv fn step_batch(mut g: Game, q: Batch<Action>) fails { Error } {
+    check_batch(q.first_tick, q.frames.len(), g.host.current.snapshot.tick)?
+    for frame in q.frames {
+        let tick = g.host.current.snapshot.tick + 1
+        let input = g.host.pending.lookup(tick) ?? Controls {}
+        if frame.brake {
+            input.x = 0
+            input.y = 0
+        }
+        input.attack = frame.attack
+        input.interact = frame.interact
+        g.host.pending.insert(tick, input)
+        let _ = g.host.step()?
+    }
+    let snapshot = g.host.snapshot()
+    let source = g.host.grant.host
+    let report = g.client.receive(source, snapshot)?
+    // Retain the last 32 host publications. Move the replay checkpoint
+    // past the outgoing observation before removing it from the window.
+    if g.history.len() == 32 {
+        verify_observation(mut g.base, g.history[0])?
+        g.history = g.history.slice(1, 32)
+    }
+    let predictions = std.mem.replace(mut g.predictions, [])
+    g.history.push(.{ predictions, source, snapshot, report })
+}
+
+@derive(std.Json)
+priv struct ReplayResult {
+    network_id: str
+    first_tick: u64
+    tick: u64
+    position: ichor.physics.Vector
+    checkpoint_hash: str
+    intent_count: u64
+}
+
+priv fn verify_game(g: Game, id: str) -> ReplayResult fails { Error } {
+    if g.history.is_empty() { fail problem("replay.incomplete", "observations", 0) }
+    let copy = g.base.clone()
+    let count: u64 = 0
+    for item in g.history {
+        verify_observation(mut copy, item)?
+        count += item.report.intents.len()
+    }
+    let tick = copy.confirmed.snapshot.tick
+    if copy.confirmed.hash != g.host.current.hash { fail problem("replay.diverged", "terminal", tick) }
+    ReplayResult {
+        network_id: id.clone(), first_tick: g.base.confirmed.snapshot.tick + 1, tick,
+        position: copy.confirmed.snapshot.state.player, checkpoint_hash: copy.confirmed_hash(), intent_count: count
+    }
+}

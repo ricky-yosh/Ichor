@@ -1,0 +1,72 @@
+namespace ichordev.live
+
+@derive(std.Json)
+pub struct Teleport {
+    pub object_id: str
+    pub position: Vec<f64>
+    pub reason: str
+}
+
+priv fn invalid() -> ichor.rpc.Reply { ichor.rpc.reject("validation.failed") }
+
+/// Registered solely in the development backend. Authoring grants never
+/// imply control over a live clock or a controlled object's movement.
+pub fn handle(mut state: ichor.live.State, access: ichor.rpc.Access, method: str,
+    params: std.json.Value) -> ichor.rpc.Reply {
+    match method {
+        "debug.pause" | "debug.resume" | "debug.queue" | "debug.step" | "debug.override.teleport" => {},
+        _ => return ichor.rpc.reject("method.unknown"),
+    }
+    if access.restricted || access.delegated || !access.debug || access.writer.is_empty() {
+        return ichor.rpc.reject("capability.denied")
+    }
+    let .Ok(request) = try std.json.decode<ichor.live.Preconditions>(params.encode()) else {
+        return invalid()
+    }
+    if method == "debug.override.teleport" {
+        let .Ok(command) = try std.json.decode<Teleport>(params.encode()) else { return invalid() }
+        if params.len() != 9 || command.position.len() != 3 ||
+            command.reason.trim().is_empty() || command.reason.len() > 512 { return invalid() }
+        let change = ichor.live.Change {
+            path: "${command.object_id}.transform.position", input: ichor.rpc.success(command).data,
+        }
+        return state.submit(access, method, request, change) { mut t =>
+            t.move_object(command.object_id, command.position, true)
+        }
+    }
+    if method == "debug.queue" {
+        let .Ok(input) = try std.json.decode<ichor.live.Input>(params.encode()) else { return invalid() }
+        if params.len() != 8 { return invalid() }
+        let change = ichor.live.Change { input: ichor.rpc.success(input).data }
+        return state.submit(access, method, request, change) { mut t => t.enqueue(input) }
+    }
+    // One named, request-bound failure on a disposable development target.
+    // Replaying the same key can only recover the failed result.
+    let phase = params.get("failure_phase") ?? .Null
+    let count: u64 = if phase.is_null() { 6 } else { 7 }
+    if params.len() != count { return invalid() }
+    let failure = phase.as_str() ?? ""
+    if !phase.is_null() && (method != "debug.step" ||
+        (failure != "after_input" && failure != "after_physics")) { return invalid() }
+    state.submit(access, method, request, ichor.live.Change { input: phase, attempt_phase: failure.clone() }) { mut t =>
+        if method == "debug.pause" {
+            if t.clock.paused { return "world.paused" }
+            t.clock.pause()
+        } else if method == "debug.resume" {
+            if !t.clock.paused { return "world.running" }
+            t.clock.resume()
+        } else {
+            if !t.clock.paused { return "world.running" }
+            if failure == "after_physics" && t.physics_tick().is_none() { return "capability.unsupported" }
+            if (try t.clock.step()).is_err() { return "world.exhausted" }
+            if failure == "after_input" {
+                t.deliver()
+                return "tick.failed"
+            }
+            let code = t.finish_tick()
+            if code.is_empty() && failure == "after_physics" { return "tick.failed" }
+            return code
+        }
+        t.sync()
+    }
+}

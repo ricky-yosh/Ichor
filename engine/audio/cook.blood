@@ -1,0 +1,183 @@
+namespace ichor.audio;
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Timing {
+    pub id: str
+    pub start: u64
+    pub frames: u64
+    pub gain_db: i64 = 0
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Notice {
+    pub license: str
+    pub attribution: str
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct Variant {
+    id: str
+    surface: str
+    weight: u64
+    frames: u64
+    digest: str
+    wav_base64: str
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Product {
+    pub id: str
+    pub profile: str
+    pub generation: u64
+    pub revision: u64
+    pub source_hash: str
+    pub product_hash: str
+    pub notices: Vec<Notice>
+    pub timing: Vec<Timing>
+    priv variants: Vec<Variant>
+    priv fallback: str
+}
+
+priv fn notice(rights: Rights) -> Notice {
+    Notice { license: rights.license.clone(), attribution: rights.attribution.clone() }
+}
+
+priv fn variant(id: str, surface: str, weight: u64, mix: [i32]) -> Variant fails { Error } {
+    let bytes = wav(pcm16(mix))?
+    Variant { id: id.clone(), surface: surface.clone(), weight, frames: mix.len(), digest: digest(bytes),
+        wav_base64: std.enc.base64_str(bytes, .Standard) }
+}
+
+priv fn decode_variant(v: Variant) -> Vec<i16> fails { Error } {
+    let bytes = std.enc.base64_decode_vec(v.wav_base64, .Standard) catch {
+        std.Malformed { .. } => fail Error { code: "product.encoding" }
+    }
+    if digest(bytes) != v.digest { fail Error { code: "product.digest" } }
+    let pcm = decode_wav(bytes)?
+    if pcm.len() != v.frames { fail Error { code: "product.duration" } }
+    pcm
+}
+
+priv fn reserve_id(mut ids: Vec<str>, id: str) fails { Error } {
+    if id.trim().is_empty() || id.len() > 128 || ids.contains(id) { fail Error { code: "source.id" } }
+    ids.push(id.clone())
+}
+
+priv fn find_take(source: Source, id: str) -> u64 fails { Error } {
+    for i in 0..source.takes.len() {
+        if source.takes[i].id == id { return i }
+    }
+    fail Error { code: "take.missing" }
+}
+
+/// Static layers mix together. A surface map instead cooks one choice per
+/// layer, with a named fallback and no implicit choice for unknown surfaces.
+pub fn cook(source: Source, generation: u64) -> Product fails { Error } {
+    check_rights(source.rights)?
+    if source.schema != 1 || source.revision == 0 || generation == 0
+        || source.id.trim().is_empty() || source.id.len() > 128 || source.tempo < 20 || source.tempo > 300
+        || source.takes.len() > 64 || source.layers.len() > 64 || source.notes.len() > 1024
+        || (source.layers.is_empty() && source.notes.is_empty()) {
+        fail Error { code: "source.invalid" }
+    }
+    let encoded = std.json.encode(source)
+    if encoded.len() > MAX_BYTES { fail Error { code: "source.limit" } }
+    let take_ids: Vec<str> = []
+    for take in source.takes { reserve_id(mut take_ids, take.id)? }
+    let choices = !source.fallback.is_empty()
+    if choices && !source.notes.is_empty() { fail Error { code: "surface.notes" } }
+    let ids: Vec<str> = []
+    let mix: Vec<i32> = []
+    let timing: Vec<Timing> = []
+    let variants: Vec<Variant> = []
+    let notices: Vec<Notice> = [notice(source.rights)]
+    let budget = MAX_FRAMES * 8
+    let total: u64 = 0
+    for note in source.notes {
+        reserve_id(mut ids, note.id)?
+        timing.push(add_note(mut mix, note, source.tempo, mut budget)?)
+    }
+    for layer in source.layers {
+        reserve_id(mut ids, layer.id)?
+        if choices == layer.surface.is_empty() || layer.weight == 0 || layer.weight > 1000000 {
+            fail Error { code: "surface.invalid" }
+        }
+        let index = find_take(source, layer.take)?
+        let pcm = samples(source.takes[index])?
+        let credit = notice(source.takes[index].rights)
+        if !notices.contains(credit) { notices.push(move credit) }
+        timing.push(add_layer(mut mix, layer, pcm, mut budget)?)
+        if choices {
+            total += mix.len()
+            if total > MAX_FRAMES { fail Error { code: "source.limit" } }
+            variants.push(variant(layer.id, layer.surface, layer.weight, mix)?)
+            mix.clear()
+        }
+    }
+    if choices {
+        if !ids.contains(source.fallback) { fail Error { code: "surface.fallback" } }
+    } else {
+        variants.push(variant(source.id, "", 1, mix)?)
+    }
+    let product = Product { id: source.id.clone(), profile: PROFILE, generation, revision: source.revision,
+        source_hash: digest(encoded), product_hash: "", notices, timing, variants, fallback: source.fallback.clone() }
+    product.product_hash = digest(std.json.encode(product))
+    product
+}
+
+priv fn verify_product(mut product: Product) fails { Error } {
+    let expected = std.mem.take(mut product.product_hash)
+    if digest(std.json.encode(product)) != expected { fail Error { code: "product.digest" } }
+    product.product_hash = move expected
+    if product.profile != PROFILE || product.generation == 0 || product.revision == 0
+        || product.id.is_empty() || product.notices.is_empty() || product.timing.is_empty()
+        || product.variants.is_empty() || product.variants.len() > 64 {
+        fail Error { code: "product.invalid" }
+    }
+    for credit in product.notices {
+        if credit.attribution.trim().is_empty() || credit.license.trim().is_empty() {
+            fail Error { code: "rights.unresolved" }
+        }
+    }
+    let ids: Vec<str> = []
+    let frames: u64 = 0
+    for v in product.variants {
+        reserve_id(mut ids, v.id)?
+        if v.weight == 0 || v.weight > 1000000 || v.frames > MAX_FRAMES - frames
+            || v.surface.is_empty() != product.fallback.is_empty() {
+            fail Error { code: "product.invalid" }
+        }
+        let _ = decode_variant(v)?
+        frames += v.frames
+    }
+    if product.fallback.is_empty() {
+        if ids.len() != 1 || ids[0] != product.id { fail Error { code: "product.invalid" } }
+    } else if !ids.contains(product.fallback) { fail Error { code: "surface.fallback" } }
+}
+
+pub fn load_product(json: str) -> Product fails { Error } {
+    if json.len() > MAX_BYTES { fail Error { code: "product.limit" } }
+    let product = std.json.decode<Product>(json) catch { std.json.Bad { .. } => fail Error { code: "product.json" } }
+    verify_product(mut product)?
+    product
+}
+
+/// Only cooked media, runtime choices, timing, notices and provenance hashes.
+pub fn export_product(product: Product) -> str fails { Error } {
+    let json = std.json.encode(product)
+    let _ = load_product(json)?
+    json
+}
+
+/// With no parameter mapping use the explicit fallback for surface cues.
+pub fn render_json(source: str) -> Vec<u8> fails { Error } {
+    let product = cook(parse_source(source)?, 1)?
+    for v in product.variants {
+        if product.fallback.is_empty() || v.id == product.fallback { return wav(decode_variant(v)?)? }
+    }
+    fail Error { code: "surface.fallback" }
+}

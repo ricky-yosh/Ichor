@@ -1,0 +1,421 @@
+namespace ichor.scene;
+
+priv struct Allocation {
+    priv temp_id: str,
+    priv object_id: str,
+}
+
+priv struct Draft {
+    priv scene: Scene,
+    priv revision: u64,
+    priv scene_created: bool = false,
+    priv allocations: Vec<Allocation> = [],
+    priv commands: Vec<std.json.Value> = [],
+    priv touched: Vec<str> = [],
+    priv changed_paths: Vec<str> = [],
+}
+
+priv fn Draft.changed(mut d: Draft, id: str, field: str) {
+    if !d.touched.contains(id) { d.touched.push(id.clone()) }
+    let path = "${d.scene.scene_id}/${id}/${field}"
+    if !d.changed_paths.contains(path) { d.changed_paths.push(path) }
+}
+
+priv fn allocated(d: Draft) -> std.json.Value {
+    let result = std.json.object()
+    for pair in d.allocations {
+        result.push(pair.temp_id, .Str { value: pair.object_id.clone() })
+    }
+    result.finish()
+}
+
+priv fn Draft.symbolic(d: Draft, id: str) -> Selector {
+    for pair in d.allocations {
+        if pair.object_id == id { return Selector { temp_id: .Some(pair.temp_id.clone()) } }
+    }
+    Selector { object_id: .Some(id.clone()) }
+}
+
+priv fn Scene.path(scene: Scene, i: u64) -> str {
+    let path = scene.objects[i].name.clone()
+    let parent = scene.objects[i].parent_id.clone()
+    while !parent.is_empty() {
+        let .Some(j) = scene.object_index(parent) else { return "" }
+        path = "${scene.objects[j].name}/${path}"
+        parent = scene.objects[j].parent_id.clone()
+    }
+    path
+}
+
+priv fn Draft.resolve(d: Draft, selector: Option<Selector>, index: u64, field: str) -> u64 fails { Diagnostic } {
+    let .Some(s) = selector else { fail diagnostic(index, field, "selector.required") }
+    if json(s).len() != 1 { fail diagnostic(index, field, "selector.invalid") }
+    if s.object_id is .Some(id) {
+        // Objects introduced by this batch are addressable only through their symbols.
+        if d.symbolic(id).object_id.is_some() && d.scene.object_index(id) is .Some(i) { return i }
+    } else if s.temp_id is .Some(temp) {
+        for pair in d.allocations {
+            if pair.temp_id == temp && d.scene.object_index(pair.object_id) is .Some(i) { return i }
+        }
+    } else {
+        let found: Option<u64> = .None
+        for i in 0..d.scene.objects.len() {
+            if s.name == .Some(d.scene.objects[i].name.clone()) ||
+                (s.path.is_some() && s.path == .Some(d.scene.path(i))) {
+                if found.is_some() { fail diagnostic(index, field, "selector.ambiguous") }
+                found = .Some(i)
+            }
+        }
+        if found is .Some(i) { return i }
+    }
+    fail diagnostic(index, field, "selector.missing")
+}
+
+priv fn transform_vector(value: std.json.Value, field: str, index: u64) -> Vec<f64> fails { Diagnostic } {
+    if !value.is_array() || value.len() != 3 { fail diagnostic(index, "value", "type.invalid") }
+    let result: Vec<f64> = []
+    for i in 0..3 {
+        let n = value.at(i) ?? .Null
+        let .Some(v) = n.as_f64() else { fail diagnostic(index, "value", "type.invalid") }
+        if (field == "scale" && (v < 0.0001 || v > 10000.0)) || (field == "rotation" && v.abs() > 360000.0) {
+            fail diagnostic(index, "value", "type.range")
+        }
+        result.push(v)
+    }
+    result
+}
+
+priv fn name_of(c: Command, index: u64) -> str fails { Diagnostic } {
+    let .Some(name) = c.name else { fail diagnostic(index, "name", "type.invalid") }
+    if name.trim().is_empty() || name.contains("/") { fail diagnostic(index, "name", "name.invalid") }
+    name.clone()
+}
+
+priv fn Draft.new_scene(mut d: Draft, c: Command, index: u64) fails { Diagnostic } {
+    if !d.scene.objects.is_empty() { fail diagnostic(index, "op", "scene.exists") }
+    if d.scene.scene_id.trim().is_empty() || d.scene.scene_id.contains("/") {
+        fail diagnostic(index, "op", "scene.invalid")
+    }
+    let name = if c.name.is_some() { name_of(c, index)? } else { "Root" }
+    d.scene.objects.push(Object {
+        object_id: "root", name, position: [0.0, 0.0, 0.0], generation: d.revision,
+        revision: d.revision, name_revision: d.revision, position_revision: d.revision,
+        rotation_revision: .Some(d.revision), scale_revision: .Some(d.revision),
+    })
+    d.changed("root", "object")
+    d.scene_created = true
+}
+
+priv fn Draft.create(mut d: Draft, mut c: Command, index: u64) fails { Diagnostic } {
+    let .Some(symbol) = c.temp_id else { fail diagnostic(index, "temp_id", "selector.required") }
+    if symbol.trim().is_empty() { fail diagnostic(index, "temp_id", "selector.invalid") }
+    for pair in d.allocations {
+        if pair.temp_id == symbol { fail diagnostic(index, "temp_id", "selector.duplicate") }
+    }
+    let parent = d.resolve(c.parent, index, "parent")?
+    let parent_id = d.scene.objects[parent].object_id.clone()
+    c.parent = .Some(d.symbolic(parent_id))
+    let id = "obj-${d.revision}-${d.allocations.len()}"
+    let object = Object {
+        object_id: id.clone(), parent_id, name: "", generation: d.revision,
+        revision: d.revision, name_revision: d.revision, parent_revision: d.revision,
+    }
+    if c.op == "entity.duplicate" {
+        let i = d.resolve(c.object, index, "object")?
+        let source = d.scene.objects[i].clone()
+        c.object = .Some(d.symbolic(source.object_id))
+        object.name = source.name.clone()
+        if !source.position.is_empty() {
+            object.position = source.position.clone()
+            object.rotation = source.rotation.clone()
+            object.scale = source.scale.clone()
+            object.position_revision = d.revision
+            object.rotation_revision = .Some(d.revision)
+            object.scale_revision = .Some(d.revision)
+        }
+        if source.actor.is_some() { install_actor(mut object, source.actor, d.revision) }
+        object.components = source.components.clone()
+        for item in mut object.components { stamp_component(mut item, d.revision) }
+        if !source.reference_id.is_empty() {
+            object.reference_id = source.reference_id.clone()
+            object.reference_revision = d.revision
+        }
+        if !source.asset_id.is_empty() {
+            object.asset_id = source.asset_id.clone()
+            object.asset_kind = source.asset_kind.clone()
+            object.asset_revision = d.revision
+        }
+    }
+    if c.op == "entity.create" || c.name.is_some() { object.name = name_of(c, index)? }
+    d.scene.objects.push(object)
+    d.allocations.push(Allocation { temp_id: symbol.clone(), object_id: id.clone() })
+    d.changed(id, "object")
+}
+
+priv fn Draft.reparent(mut d: Draft, i: u64, mut c: Command, index: u64) fails { Diagnostic } {
+    if d.scene.objects[i].parent_id.is_empty() { fail diagnostic(index, "object", "hierarchy.root") }
+    let parent = d.resolve(c.parent, index, "parent")?
+    let id = d.scene.objects[parent].object_id.clone()
+    let ancestor = parent
+    loop {
+        if ancestor == i { fail diagnostic(index, "parent", "hierarchy.cycle") }
+        let .Some(j) = d.scene.object_index(d.scene.objects[ancestor].parent_id) else { break }
+        ancestor = j
+    }
+    c.parent = .Some(d.symbolic(id))
+    d.scene.objects[i].parent_id = id
+    d.scene.objects[i].parent_revision = d.revision
+}
+
+priv fn Draft.transform(mut d: Draft, i: u64, mut c: Command, index: u64) fails { Diagnostic } {
+    let id = d.scene.objects[i].object_id.clone()
+    let add = c.op == "component.add"
+    let set = c.op == "component.set"
+    let value = (c.value ?? .Null).clone()
+    if add && (!value.is_object() || value.get_view("position").is_none()) {
+        fail diagnostic(index, "value", "type.invalid")
+    }
+    let body = std.json.object()
+    // Adding or removing the component changes the presence of all three fields.
+    // A single-field set must leave its siblings and their revisions alone.
+    for field in ["position", "rotation", "scale"] {
+        if set && c.field != .Some(field.clone()) { continue }
+        let v: Vec<f64> = []
+        if set {
+            v = transform_vector(value, field, index)?
+            c.value = .Some(json(v))
+        } else if add && value.get_view(field) is .Some(raw) {
+            v = transform_vector(raw, field, index)?
+            body.push(field, json(v))
+        }
+        match field {
+            "position" => {
+                d.scene.objects[i].position = v
+                d.scene.objects[i].position_revision = d.revision
+            },
+            "rotation" => {
+                if v == [0.0, 0.0, 0.0] { v = [] }
+                d.scene.objects[i].rotation = v
+                d.scene.objects[i].rotation_revision = .Some(d.revision)
+            },
+            _ => {
+                if v == [1.0, 1.0, 1.0] { v = [] }
+                d.scene.objects[i].scale = v
+                d.scene.objects[i].scale_revision = .Some(d.revision)
+            },
+        }
+        d.changed(id, "Transform.${field}")
+    }
+    if add {
+        let canonical = body.finish()
+        if canonical.len() != value.len() { fail diagnostic(index, "value", "type.invalid") }
+        c.value = .Some(canonical)
+    }
+}
+
+priv fn Draft.component(mut d: Draft, i: u64, mut c: Command, index: u64) fails { Diagnostic } {
+    let kind = (c.kind ?? "").clone()
+    if kind == "Actor" || ichor.ecs.custom_id(kind) {
+        let id = d.scene.objects[i].object_id.clone()
+        let paths = if kind == "Actor" { edit_actor(mut d.scene.objects[i], mut c, index, d.revision)? }
+            else { edit_component(mut d.scene.objects[i], mut c, kind, index, d.revision)? }
+        for path in paths { d.changed(id, path) }
+        return
+    }
+    let transform = c.kind == .Some("Transform")
+    if !transform && c.kind != .Some("Reference") { fail diagnostic(index, "type", "component.unknown") }
+    let add = c.op == "component.add"
+    let remove = c.op == "component.remove"
+    if !add && !remove {
+        let known = if transform { c.field == .Some("position") || c.field == .Some("rotation") || c.field == .Some("scale") }
+            else { c.field == .Some("target") }
+        if !known { fail diagnostic(index, "field", "field.unknown") }
+    }
+    let present = if transform { !d.scene.objects[i].position.is_empty() } else { !d.scene.objects[i].reference_id.is_empty() }
+    if add && present { fail diagnostic(index, "type", "component.exists") }
+    if !add && !present { fail diagnostic(index, "type", "component.missing") }
+    if transform { return d.transform(i, mut c, index)? }
+    let id = d.scene.objects[i].object_id.clone()
+    let value = (c.value ?? .Null).clone()
+    if add {
+        if !value.is_object() || value.len() != 1 { fail diagnostic(index, "value", "type.invalid") }
+        value = value.get("target") ?? .Null
+    }
+    let target = ""
+    if !remove {
+        let .Ok(s) = try std.json.decode<Selector>(value.encode()) else { fail diagnostic(index, "value", "type.invalid") }
+        let j = d.resolve(.Some(s), index, "value")?
+        target = d.scene.objects[j].object_id.clone()
+        value = json(d.symbolic(target))
+    }
+    d.scene.objects[i].reference_id = target
+    d.scene.objects[i].reference_revision = d.revision
+    d.changed(id, "Reference.target")
+    if add {
+        let body = std.json.object()
+        body.push("target", value)
+        c.value = .Some(body.finish())
+    } else if !remove { c.value = .Some(value) }
+}
+
+priv fn Draft.asset(mut d: Draft, i: u64, c: Command, index: u64, state: State) fails { Diagnostic } {
+    let .Some(asset_id) = c.asset_id else { fail diagnostic(index, "asset_id", "asset.missing") }
+    let .Some(kind) = c.kind else { fail diagnostic(index, "type", "asset.incompatible") }
+    if c.op == "asset.replace" && d.scene.objects[i].asset_kind != kind {
+        fail diagnostic(index, "type", "asset.incompatible")
+    }
+    if c.op == "asset.reference" && !d.scene.objects[i].asset_id.is_empty() {
+        fail diagnostic(index, "asset_id", "asset.exists")
+    }
+    for product in state.products {
+        if product.asset_id != asset_id { continue }
+        if product.content_generation != state.content_generation { fail diagnostic(index, "asset_id", "asset.stale") }
+        if product.kind != kind { fail diagnostic(index, "type", "asset.incompatible") }
+        d.scene.objects[i].asset_id = asset_id.clone()
+        d.scene.objects[i].asset_kind = kind.clone()
+        d.scene.objects[i].asset_revision = d.revision
+        let id = d.scene.objects[i].object_id.clone()
+        d.changed(id, "asset")
+        return
+    }
+    fail diagnostic(index, "asset_id", "asset.missing")
+}
+
+priv fn Draft.execute(mut d: Draft, move c: Command, index: u64, state: State) fails { Diagnostic } {
+    if c.op == "scene.create" {
+        d.new_scene(c, index)?
+    } else if c.op == "entity.create" || c.op == "entity.duplicate" {
+        d.create(mut c, index)?
+    } else {
+        let i = d.resolve(c.object, index, "object")?
+        let id = d.scene.objects[i].object_id.clone()
+        c.object = .Some(d.symbolic(id))
+        d.scene.objects[i].revision = d.revision
+        match c.op {
+            "entity.rename" => {
+                d.scene.objects[i].name = name_of(c, index)?
+                d.scene.objects[i].name_revision = d.revision
+                d.changed(id, "name")
+            },
+            "entity.move" => {
+                d.reparent(i, mut c, index)?
+                d.changed(id, "parent")
+            },
+            "entity.delete" => {
+                if d.scene.objects[i].parent_id.is_empty() { fail diagnostic(index, "object", "hierarchy.root") }
+                let _ = d.scene.objects.remove(i) catch { NotFound {} => fail diagnostic(index, "object", "selector.missing") }
+                d.changed(id, "object")
+            },
+            "component.set" | "component.add" | "component.remove" => d.component(i, mut c, index)?,
+            "asset.reference" | "asset.replace" => d.asset(i, c, index, state)?,
+            _ => fail diagnostic(index, "op", "operation.unknown"),
+        }
+    }
+    d.commands.push(json(c))
+}
+
+priv fn parse_command(raw: std.json.Value, index: u64) -> Command fails { Diagnostic } {
+    let .Ok(c) = try std.json.decode<Command>(raw.encode()) else {
+        fail diagnostic(index, "op", "command.invalid")
+    }
+    let count: u64 = match c.op {
+        "scene.create" => if c.name.is_some() { 2 } else { 1 },
+        "entity.create" => 4,
+        "entity.duplicate" => if c.name.is_some() { 5 } else { 4 },
+        "entity.delete" => 2,
+        "entity.rename" | "entity.move" | "component.remove" => 3,
+        "component.add" | "asset.reference" | "asset.replace" => 4,
+        "component.set" => 5,
+        _ => fail diagnostic(index, "op", "operation.unknown"),
+    }
+    if raw.len() != count || json(c).len() != count { fail diagnostic(index, "op", "command.invalid") }
+    c
+}
+
+priv fn prerequisite(d: Draft, all: Vec<Command>, done: Vec<bool>, i: u64) -> Option<u64> {
+    let c = all[i].clone()
+    let refs: Vec<Selector> = []
+    if c.parent is .Some(s) { refs.push(s.clone()) }
+    if c.object is .Some(s) { refs.push(s.clone()) }
+    if c.kind == .Some("Reference") && c.value is .Some(value) {
+        let ref = if c.op == "component.add" { value.get("target") ?? .Null } else { value.clone() }
+        if (try std.json.decode<Selector>(ref.encode())) is .Ok(s) { refs.push(s) }
+    }
+    for selector in refs {
+        if selector.temp_id.is_none() { continue }
+        for j in 0..all.len() {
+            if !done[j] && selector.temp_id == all[j].temp_id { return .Some(j) }
+        }
+    }
+    if c.op == "component.set" {
+        if (try d.resolve(c.object, i, "object")) is .Ok(at) {
+            let missing = if c.kind == .Some("Transform") { d.scene.objects[at].position.is_empty() }
+                else if c.kind == .Some("Actor") { d.scene.objects[at].actor.is_none() }
+                else if c.kind is .Some(kind) && ichor.ecs.custom_id(kind) {
+                    component_index(d.scene.objects[at], kind).is_none()
+                } else { d.scene.objects[at].reference_id.is_empty() }
+            if missing {
+                for j in (i + 1)..all.len() {
+                    if done[j] || c.object != all[j].object || c.kind != all[j].kind { continue }
+                    if all[j].op == "component.add" { return .Some(j) }
+                    if all[j].op == "component.remove" { break }
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn graph_issue(scene: Scene) -> str {
+    for object in scene.objects {
+        let issue = actor_issue(object)
+        if !issue.is_empty() { return issue }
+        let parent = object.parent_id.clone()
+        let depth: u64 = 0
+        while !parent.is_empty() {
+            let .Some(i) = scene.object_index(parent) else { return "reference.dangling" }
+            depth += 1
+            if depth >= scene.objects.len() { return "reference.dangling" }
+            parent = scene.objects[i].parent_id.clone()
+        }
+        if !object.reference_id.is_empty() && scene.object_index(object.reference_id).is_none() { return "reference.dangling" }
+    }
+    validate_components(scene)
+}
+
+priv fn validate(state: State, scene: Scene, commands: Vec<std.json.Value>, method: str) -> Draft fails { Diagnostic } {
+    if commands.is_empty() { fail diagnostic(0, "op", "command.required") }
+    let draft = Draft { scene: scene.clone(), revision: state.revision + 1 }
+    let parsed: Vec<Command> = []
+    let done: Vec<bool> = []
+    for i in 0..commands.len() {
+        let c = parse_command(commands[i], i)?
+        if method != "edit.apply" && method != "author.batch.plan" && method != "author.batch.apply" {
+            if commands.len() != 1 || method != "author.${c.op}" { fail diagnostic(i, "op", "command.invalid") }
+        }
+        parsed.push(c)
+        done.push(false)
+    }
+    // Pull forward only a required creator or component addition, preserving
+    // the caller's order for all remaining commands, including repeated sets.
+    for start in 0..parsed.len() {
+        while !done[start] {
+            let i = start
+            let depth: u64 = 0
+            loop {
+                let .Some(j) = prerequisite(draft, parsed, done, i) else { break }
+                depth += 1
+                if depth >= parsed.len() { fail diagnostic(start, "op", "dependency.cycle") }
+                i = j
+            }
+            draft.execute(parsed[i].clone(), i, state)?
+            done[i] = true
+        }
+    }
+    let issue = graph_issue(draft.scene)
+    if !issue.is_empty() { fail diagnostic(commands.len() - 1, "object", issue) }
+    for pair in draft.allocations {
+        if draft.scene.object_index(pair.object_id).is_none() { fail diagnostic(commands.len() - 1, "temp_id", "selector.deleted") }
+    }
+    draft
+}

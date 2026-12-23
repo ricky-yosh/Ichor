@@ -1,0 +1,168 @@
+namespace ichor.render
+
+@derive(Copy, Eq)
+pub struct Fence {
+    pub owner: u64
+    pub generation: u64
+    pub sequence: u64
+}
+
+@derive(Copy, Eq)
+pub enum Device { Ready, Lost, Closed }
+
+pub struct Loss {
+    pub diagnostic: Error
+    pub invalidated: Option<Fence>
+}
+
+priv struct Submission {
+    fence: Fence
+    snapshot: Snapshot
+    report: Report
+}
+
+/// One bounded queue and history per view. A handle is scoped by the caller's
+/// renderer identity, the current device generation and the submission sequence.
+pub struct Renderer {
+    priv owner: u64
+    priv generation: u64 = 1
+    priv sequence: u64 = 0
+    priv state: Device = Device.Ready
+    priv pending: Vec<Submission> = []
+    priv history: Vec<History> = []
+    priv reset: Reset = Reset.None
+    pub capabilities: Capabilities = Capabilities {}
+}
+
+pub fn Renderer.new(id: u64) -> Renderer { Renderer { owner: id } }
+
+pub fn Renderer.status(r: Renderer) -> Device { r.state }
+
+pub fn Renderer.in_flight(r: Renderer) -> Option<Fence> {
+    if r.pending.is_empty() { .None } else { .Some(r.pending[0].fence) }
+}
+
+priv fn check_viewport(snapshot: Snapshot, settings: Settings) fails { Error } {
+    if snapshot.origin.viewport is .Some(camera) && (camera.width != settings.width || camera.height != settings.height) {
+        fail Error { code: "invalid-view", resource: "viewport" }
+    }
+}
+
+pub fn Renderer.submit(mut r: Renderer, snapshot: Snapshot, settings: Settings, graph: Graph) -> Fence fails { Error } {
+    if !(r.state is .Ready) { fail Error { code: "device-unavailable" } }
+    if !r.pending.is_empty() { fail Error { code: "busy" } }
+    if settings.mode is .None | .Null { fail Error { code: "validation-only" } }
+    check_viewport(snapshot, settings)?
+    let report = inspect(settings, r.capabilities, graph)?
+    r.sequence += 1
+    let fence = Fence { owner: r.owner, generation: r.generation, sequence: r.sequence }
+    r.pending.push(Submission { fence, snapshot: snapshot.clone(), report })
+    fence
+}
+
+pub fn Renderer.quiesce(mut r: Renderer) -> Option<Fence> {
+    let cancelled = r.in_flight()
+    r.pending.clear()
+    cancelled
+}
+
+pub fn Renderer.shutdown(mut r: Renderer) -> Option<Fence> {
+    let cancelled = r.quiesce()
+    r.history.clear()
+    r.state = .Closed
+    cancelled
+}
+
+pub fn Renderer.lose(mut r: Renderer) -> Loss fails { Error } {
+    if !(r.state is .Ready) { fail Error { code: "device-unavailable" } }
+    let invalidated = r.quiesce()
+    r.history.clear()
+    r.state = .Lost
+    r.reset = .DeviceLoss
+    Loss { diagnostic: Error { code: "device-lost", resource: "generation-${r.generation}" }, invalidated }
+}
+
+pub fn Renderer.rebuild(mut r: Renderer) fails { Error } {
+    if !(r.state is .Lost) { fail Error { code: "not-lost" } }
+    r.generation += 1
+    r.state = .Ready
+}
+
+priv fn execute(snapshot: Snapshot, move report: Report, generation: u64, reset: Reset,
+    history: [History], mut next: Vec<History>) -> Capture {
+    let scene = snapshot.scene
+    let aa = report.active
+    let jitter = if aa is .Temporal { report.requested.jitter } else { Point {} }
+    let raster = blank(report.internal_width, report.internal_height, scene.clear)
+    raster.jitter = jitter
+    if scene.viewport is .Some(camera) { raster.zoom = camera.zoom / 16.0 }
+    let info = FrameInfo { report, generation, eye: scene.eye, jitter, reset }
+    if raster.zoom != 1.0 {
+        let degrees = (1.0 / raster.zoom).atan() * 360.0 / std.f64.PI
+        info.units = "metres, vertical FOV $degrees degrees"
+    }
+    // Validation fixes binding meanings. Each stage consumes the previous
+    // attachment in place. Retain a copy only across a temporal fence.
+    let kernels: Vec<Kernel> = []
+    for p in info.report.plan.passes { kernels.push(p.shader.kernel) }
+    let mask = info.report.requested.mask
+    for kernel in kernels {
+        match kernel {
+            .Opaque => draw_mesh(mut raster, scene, mask, false),
+            .ShadowRays | .ShadowCasters => shadows(mut raster, scene, mask, kernel is .ShadowCasters),
+            .Transparent => draw_mesh(mut raster, scene, mask, true),
+            .Resolve => {
+                if aa is .Temporal {
+                    temporal(mut raster, mut info, snapshot, history)
+                    next.push(History { raster: raster.clone(), eye: scene.eye,
+                        settings: info.report.requested.clone(), products: snapshot.origin.products.clone(),
+                        viewport: snapshot.origin.viewport, publication: snapshot.origin.publication.clone(),
+                        revision: snapshot.origin.revision, tick: snapshot.origin.tick })
+                } else if aa is .Spatial {
+                    spatial(mut raster)
+                } else if aa is .Supersample {
+                    raster = downsample(raster)
+                }
+            },
+            .SpriteRows | .SpriteColumns => composite(mut raster, scene, mask, false, kernel is .SpriteColumns),
+            .Gain | .GainTable => post(mut raster, info.report.requested.gain, kernel is .GainTable),
+            .UI => composite(mut raster, scene, mask, true, false),
+        }
+    }
+    export_frame(raster, snapshot, move info)
+}
+
+priv fn finish(mut r: Renderer, fence: Fence, mode: Mode, send: Capture -> bool) -> Capture fails { Error } {
+    if r.in_flight() != .Some(fence) { fail Error { code: "invalid-fence" } }
+    if r.pending[0].report.requested.mode != mode { fail Error { code: "wrong-surface" } }
+    let submission = r.pending.pop() ?? fail Error { code: "invalid-fence" }
+    let next: Vec<History> = []
+    let result = execute(submission.snapshot, move submission.report, r.generation, r.reset, r.history, mut next)
+    if !send(result) { fail Error { code: "surface-rejected" } }
+    r.history = next
+    r.reset = .None
+    result
+}
+
+pub fn Renderer.complete(mut r: Renderer, fence: Fence) -> Capture fails { Error } {
+    finish(mut r, fence, .Offscreen) { frame => frame.width > 0 }?
+}
+
+/// The host surface must accept the actual rendered frame before history advances.
+pub fn Renderer.present(mut r: Renderer, fence: Fence, send: Capture -> bool) -> Capture fails { Error } {
+    finish(mut r, fence, .Windowed, send)?
+}
+
+pub fn capture(scene: Scene, width: u64, height: u64) -> Capture fails { Error } {
+    capture_at(scene, width, height, 0)?
+}
+
+/// Capture a numbered offscreen frame without a temporal history.
+pub fn capture_at(scene: Scene, width: u64, height: u64, frame: u64) -> Capture fails { Error } {
+    let settings = Settings { width, height, frame }
+    let report = inspect(settings, Capabilities {}, pipeline(false))?
+    let snapshot = extract(scene)?
+    check_viewport(snapshot, settings)?
+    let next: Vec<History> = []
+    execute(snapshot, move report, 1, .None, [], mut next)
+}

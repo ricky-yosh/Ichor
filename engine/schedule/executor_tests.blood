@@ -1,0 +1,206 @@
+namespace ichor.schedule
+
+priv fn increment(mut c: Context) {
+    let prior = if c.read("n") is .Some(.Integer(n)) { n } else { 0 }
+    let next = ichor.ecs.Value.Integer(prior + c.tick.to_i64())
+    c.write("n", next.clone())
+    c.emit(next)
+}
+
+priv fn inspect(mut c: Context) {
+    let n = c.read("n") ?? ichor.ecs.Value.Integer(0)
+    c.emit(n)
+}
+
+priv fn counter() -> Binding {
+    Binding { system: System { id: "count", phase: .Fixed, group: "game", writes: ["n"] }, run: increment }
+}
+
+test "EXE-SCHED-003 fixed publishes to extraction after simulation" {
+    provide { std.sys.Clock.Fixed } {
+        let snapshot = System { id: "snapshot", phase: .Extract, group: "graphics", reads: ["n"] }
+        let bindings: Vec<Binding> = [counter(), Binding { system: snapshot, run: inspect }]
+        let scheduler = Scheduler.new(move bindings)?
+        let world: Map<str, ichor.ecs.Value> = []
+        let result = scheduler.run(mut world, .Fixed, 5, 42)?
+        assert result.events == [ichor.ecs.Value.Integer(5)]
+        let render = scheduler.run(mut world, .Extract, 5, 42)?
+        assert render.events == [ichor.ecs.Value.Integer(5)] && render.trace.calls[0].id == "snapshot"
+    }
+}
+
+priv fn reject_after_write(mut c: Context) {
+    c.write("n", .Integer(0))
+    c.emit(.Text("uncommitted"))
+    c.reject("unavailable")
+}
+
+test "EXE-SCHED-002 access checks and failed callbacks discard provisional state" {
+    provide { std.sys.Clock.Fixed } {
+        let world: Map<str, ichor.ecs.Value> = []
+        world.insert("n", .Integer(8))
+        let late = System { id: "late", group: "check", phase: .Fixed, after: ["count"] }
+        let read = Scheduler.new([counter(), Binding { system: late.clone(), run: inspect }])?
+        assert (try read.run(mut world, .Fixed, 1, 1)).err() == .Some(.Undeclared("late", "n"))
+        late.reads = ["n"]
+        let write = Scheduler.new([counter(), Binding { system: late.clone(), run: increment }])?
+        assert (try write.run(mut world, .Fixed, 1, 1)).err() == .Some(.Undeclared("late", "n"))
+        late.writes = ["n"]
+        let broken = Scheduler.new([counter(), Binding { system: late, run: reject_after_write }])?
+        assert (try broken.run(mut world, .Fixed, 1, 1)).err() == .Some(.Failed("unavailable"))
+        assert world.lookup("n") == .Some(.Integer(8))
+    }
+}
+
+test "EXE-OBS-001 pause, one live Step, then bounded isolated ticks with per-system trace" {
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.set_step(std.time.nanos(7))
+        let clock = Clock.new(90)
+        let scheduler = Scheduler.new([counter()])?
+        let world: Map<str, ichor.ecs.Value> = []
+        let paused = clock.advance_frame(100_000_000, 2, .Drop)?
+        assert paused.ticks == 0
+        clock.step()?
+        let result = scheduler.run(mut world, .Fixed, clock.tick, 17)?
+        assert result.trace.tick == 91 && result.trace.calls[0].elapsed_ns == 7
+        assert result.trace.calls[0].id == "count" && clock.paused
+        let restored: Trace = std.json.decode(std.json.encode(result.trace))?
+        assert restored == result.trace
+        clock.resume()
+        let batch = clock.advance_frame(200_000_000, 2, .Drop)?
+        assert batch.ticks == 2 && batch.dropped == 4
+        for i in 0..batch.ticks {
+            let _ = scheduler.run(mut world, .Fixed, clock.tick - batch.ticks + 1 + i, 17)?
+        }
+        assert world.lookup("n") == .Some(.Integer(276))
+    }
+}
+
+priv fn produce(mut c: Context) {
+    let n = c.seed.to_i64()
+    c.write("m", .Integer(n))
+    c.emit(.Integer(n))
+}
+
+priv fn reduce(mut c: Context) {
+    let a = if c.read("n") is .Some(.Integer(n)) { n } else { 0 }
+    let b = if c.read("m") is .Some(.Integer(m)) { m } else { 0 }
+    c.write("sum", .Integer(a + b))
+    c.emit(.Integer(a + b))
+}
+
+@derive(Copy)
+priv struct Simulation {}
+
+impl Program for Simulation {
+    fn invoke(program: Self, id: str, mut context: Context) -> bool {
+        if id == "count" { increment(mut context) }
+        else if id == "produce" { produce(mut context) }
+        else if id == "reduce" { reduce(mut context) }
+        else { return false }
+        true
+    }
+}
+
+priv fn reduction_plan() -> Plan fails { Error } {
+    let p = System { id: "produce", phase: .Fixed, group: "game", writes: ["m"] }
+    let r = System { id: "reduce", phase: .Fixed, group: "summary", after_groups: ["game"], opaque: true }
+    let count = System { id: "count", phase: .Fixed, group: "game", writes: ["n"] }
+    Plan.compile([r, p, count])?
+}
+
+// Pin the built-in integer workload and compare exact semantic state and
+// event order, never wall-time diagnostics or worker completion order.
+priv fn compare_reductions(plan: Plan, seeds: Vec<u64>, change: u64) -> Option<u64> needs { std.sys.Clock, std.tasks.Tasks } fails { Error } {
+    let serial: Map<str, ichor.ecs.Value> = []
+    let pooled: Map<str, ichor.ecs.Value> = []
+    for i in 0..seeds.len() {
+        let tick = i + 1
+        let seed = seeds[i]
+        let b_seed = if tick == change { seed + 1 } else { seed }
+        let a = plan.run(Simulation {}, mut serial, .Fixed, tick, seed, .Serial)?
+        let b = plan.run(Simulation {}, mut pooled, .Fixed, tick, b_seed, .Pool)?
+        assert b.trace.calls.len() == 3 && b.trace.calls[2].batch == 1
+        if a.events != b.events || pooled.len() != serial.len() { return .Some(tick) }
+        for key in serial.keys_view() {
+            if pooled.lookup(key) != serial.lookup(key) { return .Some(tick) }
+        }
+    }
+    assert pooled.lookup("sum") == .Some(.Integer(22))
+    .None
+}
+
+test "EXE-CONCUR-001 EXE-DET-001 exact integer reductions report first divergent tick" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let plan = reduction_plan()?
+        let seeds: Vec<u64> = [5, 1, 4, 3, 7]
+        assert compare_reductions(plan, seeds, 0)?.is_none()
+        assert compare_reductions(plan, seeds, 3)? == .Some(3)
+    }
+}
+
+priv struct Overlap {
+    caller: u64
+    left: std.sync.Channel<u64>
+    right: std.sync.Channel<u64>
+}
+
+impl Program for Overlap {
+    fn invoke(program: Self, id: str, mut context: Context) -> bool {
+        let here = std.perf.thread_id()
+        if id == "count" {
+            assert program.left.try_send(here) is .Ok(_)
+            assert program.right.recv_timeout(5_000_000_000) is .Ok(other) && here != other
+            increment(mut context)
+        } else if id == "produce" {
+            assert program.right.try_send(here) is .Ok(_)
+            assert program.left.recv_timeout(5_000_000_000) is .Ok(other) && here != other
+            produce(mut context)
+        } else {
+            assert here == program.caller
+            reduce(mut context)
+        }
+        true
+    }
+}
+
+test "EXE-CONCUR-001 EXE-SCHED-004 worker rendezvous precedes opaque caller-thread reduction" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let plan = reduction_plan()?
+        let values: Map<str, ichor.ecs.Value> = []
+        let probe = Overlap {
+            caller: std.perf.thread_id()
+            left: std.sync.Channel.new<u64>(1)
+            right: std.sync.Channel.new<u64>(1)
+        }
+        let result = try plan.run(probe, mut values, .Fixed, 2, 3, .Pool)
+        std.sync.Channel.release(move probe.left)
+        std.sync.Channel.release(move probe.right)
+        assert result is .Ok(output) && output.events == [ichor.ecs.Value.Integer(2), .Integer(3), .Integer(5)]
+    }
+}
+
+@derive(Copy)
+priv struct Rejecting {}
+
+impl Program for Rejecting {
+    fn invoke(program: Self, id: str, mut context: Context) -> bool {
+        if id == "count" { increment(mut context) }
+        else if id == "produce" {
+            produce(mut context)
+            context.reject("failed producer")
+        } else { assert false }
+        true
+    }
+}
+
+test "EXE-CONCUR-001 failed pooled batch rejects all writes before reduction" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let plan = reduction_plan()?
+        let values: Map<str, ichor.ecs.Value> = []
+        values.insert("n", .Integer(9))
+        let result = try plan.run(Rejecting {}, mut values, .Fixed, 2, 3, .Pool)
+        assert result.err() == .Some(.Failed("failed producer"))
+        assert values.len() == 1 && values.lookup("n") == .Some(.Integer(9))
+    }
+}

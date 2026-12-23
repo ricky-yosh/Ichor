@@ -1,10 +1,10 @@
 # Verify authored scene edits
 
-**M3 · Planned · Execution blocked.** Blood can run the
-[tool experiments](../../research/blood-verification.md). Ichor still
-needs a real CLI, backend, qualified harness, registered fixture and CI
-evidence for the [pilot](../../../PROGRESS/matrix.md#cap-agent-edit--agent-authoring-and-atomic-batch-workflow).
-Keep the harness in development and CI.
+**M3 · Development pilot implemented.** The [Blood harness](../../../verification/)
+exercises two real command clients and a local service. See the
+[integration results and limits](../../../PROGRESS/work.md#scene-edit-pilot)
+and [tool experiments](../../research/blood-verification.md). The pilot runs
+on demand. Hosted CI and formal fixture approval remain open.
 
 ## One model and two kinds of evidence
 

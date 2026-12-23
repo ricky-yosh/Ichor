@@ -1,0 +1,136 @@
+namespace ichoreditor
+
+@derive(Copy)
+enum SupportCommand { Current, Previous, Copy(u64), Cancel }
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct SupportReport { reference: str, text: str }
+
+struct Support {
+    request: u64 = 0,
+    preview: u64 = 0,
+    panel: u64 = 0,
+    window: u64 = 0,
+    context: str = "",
+    previous: bool = false,
+    report: Option<SupportReport> = .None,
+    verified: bool = false,
+}
+
+priv fn Editor.support_context(e: Editor, window: u64, panel: u64) -> Option<str> {
+    if e.closing || e.reload || !e.client.allowed("diagnostics.report") ||
+        !e.client.allowed("diagnostics.get") { return .None }
+    let .Some(cat) = e.client.catalog else { return .None }
+    let .Some(pos) = e.layout.locate(panel) else { return .None }
+    let root = e.layout.roots[pos.root]
+    let group = root.groups[pos.group]
+    if root.id != window || group.active != panel || !e.visible(root, group) ||
+        group.panels[pos.tab].kind != "Layout diagnostics" { return .None }
+    let t = e.client.target
+    let context: Vec<str> = [cat.session.clone(), cat.writer.clone(), cat.version.clone(),
+        t.endpoint.clone(), t.project.clone(), t.scene.clone(), e.layout.profile.clone()]
+    .Some(std.enc.hex_32(std.hash.blake3(std.json.encode(context))))
+}
+
+fn Editor.check_support(mut e: Editor) {
+    if e.support.request != 0 && !(e.client.pending is .Some(pending) && pending.work.id == e.support.request) {
+        e.support = Support {}
+    }
+    if e.support.panel != 0 && e.support_context(e.support.window, e.support.panel) != .Some(e.support.context.clone()) {
+        // Keep just the request ID so a late answer cannot enter generic results.
+        e.support = Support { request: e.support.request }
+    }
+}
+
+fn Editor.support_action(mut e: Editor, window: u64, panel: u64, command: SupportCommand) {
+    e.check_support()
+    let .Some(context) = e.support_context(window, panel) else { return }
+    if command is .Cancel {
+        e.support = Support { request: e.support.request }
+        e.client.status = "Report dismissed"
+        return
+    }
+    if e.client.pending.is_some() { e.client.status = "Request in progress. Try again when it finishes."; return }
+    let .Some(cat) = e.client.catalog else { return }
+    let body = std.json.object()
+    let method = if command is .Copy(id) {
+        let .Some(frozen) = e.support.report else { return }
+        if e.support.preview != id || e.support.context != context { return }
+        body.push("reference", string(frozen.reference))
+        "diagnostics.get"
+    } else {
+        let previous = command is .Previous
+        e.support = Support { window, panel, context, previous }
+        body.push("previous", .Bool(previous))
+        "diagnostics.report"
+    }
+    let params = body.finish()
+    let review = Review { owner: panel, catalog: cat.version.clone(), session: cat.session.clone(),
+        method: method.clone(), description: "Local support report", params: params.clone() }
+    e.client.queue(method, params, .Submit(move review))
+    if e.client.pending is .Some(pending) { e.support.request = pending.work.id }
+}
+
+// Consume these replies before Session.answer so neither the reference nor
+// the report becomes an editable RPC form, history item or general result.
+fn Editor.support_answer(mut e: Editor, answer: Answer) -> bool {
+    let .Some(req) = e.client.pending else { return false }
+    if e.support.request == 0 || e.support.request != answer.id || req.work.id != answer.id { return false }
+    e.check_support()
+    e.support.request = 0
+    let code = answer.reply.code
+    if code == "capability.denied" { return false }
+    let method = req.work.method.clone()
+    e.client.pending = .None
+    if code.starts_with("transport.") {
+        e.support = Support {}
+        e.client.lost("transport.disconnected")
+        return true
+    }
+    if e.support.panel == 0 { return true }
+    if code.is_empty() {
+        if (try std.json.decode<SupportReport>(answer.reply.data.encode())) is .Ok(report) &&
+            report.reference.len() == 64 && std.enc.is_lower_hex(report.reference) {
+            if method == "diagnostics.report" && ichor.support.valid_report(report.text, e.support.previous) {
+                e.support.report = .Some(report)
+                e.support.preview = answer.id
+                e.client.status = "Review the report before copying."
+                return true
+            }
+            if method == "diagnostics.get" && e.support.report == .Some(report) {
+                e.support.verified = true
+                return true
+            }
+        }
+    }
+    e.support = Support {}
+    e.client.status = "Report unavailable or changed. Preview a fresh report."
+    true
+}
+
+fn Editor.take_support_copy(mut e: Editor) -> Option<(u64, str)> {
+    if !e.support.verified { return .None }
+    e.check_support()
+    let ready = std.mem.replace(mut e.support, Support {})
+    let .Some(frozen) = ready.report else { return .None }
+    .Some((ready.window, frozen.text.clone()))
+}
+
+fn support_panel(mut v: ui.View<Action>, e: Editor, window: u64, panel: u64) {
+    let .Some(context) = e.support_context(window, panel) else { return }
+    title(mut v, "Support report")
+    if e.support.context == context && e.support.report is .Some(report) {
+        // The usual paragraph helper clips after 4 KiB. Show the entire report.
+        v.text_box("support-preview", report.text, .Fill, .Hug, ui.StyleId.none())
+        if e.support.request == 0 {
+            v.button("support-copy", "Copy reviewed report", .Support { window, panel, command: .Copy(e.support.preview) })
+        } else { v.label("Checking access…") }
+    } else if e.support.request == 0 {
+        v.label("Review local operation results before copying. Nothing is uploaded.")
+        v.button("support-current", "Preview current run", .Support { window, panel, command: .Current })
+        v.button("support-previous", "Preview previous run", .Support { window, panel, command: .Previous })
+        return
+    } else { v.label("Preparing report…") }
+    v.button("support-cancel", "Cancel", .Support { window, panel, command: .Cancel })
+}

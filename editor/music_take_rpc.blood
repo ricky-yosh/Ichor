@@ -1,0 +1,98 @@
+namespace ichoreditor
+
+// The server regenerates sweeps from the pinned recipe. Only imported WAVs
+// carry bytes. A prepared report must match the exact local preview.
+fn TakeClip.params(clip: TakeClip, method: str) -> Option<std.json.Value> {
+    // A reviewed retry after a lost response recovers the same receipt.
+    let key = "${clip.key}-$method"
+    if method == "audio.prepare" && clip.report.is_none() {
+        let p = ichor.audio.PrepareParams { id: clip.cue.clone(), expected_revision: clip.revision,
+            expected_generation: clip.generation, idempotency_key: key,
+            take_id: clip.take.id.clone(), rights: clip.take.rights.clone(), sweep: clip.sweep.clone() }
+        if clip.sweep.is_none() {
+            p.origin = clip.take.origin.clone()
+            p.wav_base64 = clip.take.wav_base64.clone()
+        }
+        return .Some(ichor.rpc.success(p).data)
+    }
+    let .Some(report) = clip.report else { return .None }
+    if method == "audio.cancel" {
+        return .Some(ichor.rpc.success(ichor.audio.CancelParams { id: clip.cue.clone(),
+            expected_revision: clip.revision, expected_generation: clip.generation,
+            idempotency_key: key, candidate_id: report.candidate_id.clone() }).data)
+    }
+    if method != "audio.adopt" || report.digest != clip.take.digest || report.frames != clip.frames ||
+        report.take_id != clip.take.id { return .None }
+    .Some(ichor.rpc.success(ichor.audio.AdoptParams { id: clip.cue.clone(), expected_revision: clip.revision,
+        expected_generation: clip.generation, idempotency_key: key,
+        candidate_id: report.candidate_id.clone(), digest: clip.take.digest.clone() }).data)
+}
+
+const TAKE_TOO_LARGE: str = "Request exceeds 1 MiB. Shorten the recording or credits."
+
+// Reserve the longest request ID even when the next local ID is shorter.
+fn take_fits(method: str, params: std.json.Value) -> bool {
+    let wire = Work { endpoint: "", id: std.u64.MAX, method: method.clone(), params: params.clone() }
+    wire.line().len() <= 1_048_576
+}
+
+fn Editor.review_take(mut e: Editor, panel: u64, method: str) {
+    let .Some(clip) = e.music.take.clip else { return }
+    if !e.client.allowed(method) || (method != "audio.cancel" && !clip.current(e.music)) { return }
+    if method == "audio.prepare" && (!e.client.allowed("audio.adopt") || !e.client.allowed("audio.cancel")) { return }
+    let .Some(params) = clip.params(method) else { return }
+    if !take_fits(method, params) {
+        e.music.status = TAKE_TOO_LARGE
+        return
+    }
+    let action = if method == "audio.prepare" {
+        if clip.sweep.is_some() { "Prepare this recipe privately" } else { "Send this WAV for private review" }
+    } else if method == "audio.adopt" { "Save the original without placing or publishing it" }
+    else { "Discard the prepared take and leave the cue unchanged" }
+    let r = clip.take.rights
+    e.client.prepare(panel, method, params,
+        "$action · ${clip.cue} r${clip.revision} · ${clip.take.id} · ${clip.frames} frames · ${clip.take.digest} · ${r.license} · ${r.attribution} · modification and distribution confirmed by ${r.reviewer}")
+}
+
+fn Music.take_reply(mut m: Music, item: Review, reply: ichor.rpc.Reply, writer: str) {
+    let .Some(clip) = m.take.clip else { return }
+    if clip.params(item.method) != .Some(item.params.clone()) { return }
+    if !reply.code.is_empty() {
+        if reply.code == "candidate.closed" {
+            m.take = TakeForm {}
+            m.invalidate()
+        }
+        m.status = reply.code.clone()
+        return
+    }
+    m.status = "Take response mismatch. Refresh the saved cue."
+    if item.method == "audio.prepare" {
+        let .Ok(report) = try std.json.decode<ichor.audio.CandidateReport>(reply.data.encode()) else { return }
+        if !ichor.gamecode.digest_ok(report.candidate_id) || report.take_id != clip.take.id ||
+            report.digest != clip.take.digest || report.frames != clip.frames { return }
+        let ready = clip.clone()
+        ready.report = .Some(move report)
+        m.take.clip = .Some(move ready)
+        m.status = "Prepared take matches the preview. The saved cue is unchanged."
+        return
+    }
+    let .Ok(head) = try std.json.decode<ichor.audio.Status>(reply.data.encode()) else { return }
+    if head.id != clip.cue { return }
+    if item.method == "audio.cancel" {
+        m.take = TakeForm {}
+        m.invalidate()
+        m.status = "Prepared take discarded."
+        return
+    }
+    if !clip.current(m) || head.generation != m.generation || head.published_revision != m.published ||
+        head.product_hash != m.hash { return }
+    let source = m.score.source.clone()
+    let .Ok(candidate) = try ichor.audio.Candidate.new(source, clip.take.clone()) else { return }
+    if (try candidate.adopt(mut source, clip.take.digest, writer)).is_err() ||
+        source.revision != head.revision || score_hash(source) != head.source_hash { return }
+    m.switch = .None
+    m.install(OpenCue { source, head_revision: head.revision, generation: head.generation,
+        published_revision: head.published_revision, product_hash: head.product_hash.clone() })
+    m.take = TakeForm { first: (m.score.source.takes.len() - 1) / 4 * 4 }
+    m.status = "Saved the original at r${m.head}. Add it as a layer to change the arrangement."
+}

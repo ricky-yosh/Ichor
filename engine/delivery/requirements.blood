@@ -1,0 +1,137 @@
+namespace ichor.delivery
+
+@derive(std.Json, Eq)
+pub struct Fallback {
+    pub capability: str,
+    pub fallback: str,
+}
+
+@derive(std.Json, Eq)
+pub struct Requirements {
+    pub schema: u64 = 1,
+    pub required: Vec<str>,
+    pub optional: Vec<Fallback> = [],
+}
+
+@derive(std.Json, Eq)
+pub struct Negotiation {
+    pub required: Vec<str>,
+    pub selected: Vec<str> = [],
+    pub missing: Vec<str> = [],
+    pub fallbacks: Vec<Fallback> = [],
+}
+
+priv const FRAME_WIDTH: u64 = 400
+priv const FRAME_HEIGHT: u64 = 240
+pub const AUDIO_HELPER: str = "/usr/bin/afplay"
+
+priv fn player_cues(m: Manifest, check_bindings: bool = false) -> Vec<str> {
+    let cues: Vec<str> = []
+    for item in m.products {
+        if item.kind != "scene" || !item.asset_id.starts_with("binding.") { continue }
+        let event = item.asset_id[8..item.asset_id.len()]
+        // Check every declared scene binding before resolving aliases. An
+        // invalid direct binding must never activate a fallback by omission.
+        if check_bindings && m.build.descriptor.game.is_some() { cues.push(event.clone()); continue }
+        if m.build.descriptor.game.is_none() && event != "music" && event != "move" && event != "victory" { continue }
+        for dependency in item.recipe.dependencies {
+            if dependency.kind == "cue" { cues.push(event.clone()); break }
+        }
+    }
+    cues
+}
+
+// Derive the minimum from the immutable closure, never from the machine
+// doing the export. An old package with no declaration gets the same checks.
+priv fn minimum(m: Manifest) -> Requirements {
+    let required: Vec<str> = [m.build.target.clone(), m.build.descriptor.capability.clone()]
+    if m.build.descriptor.game is .Some(game) {
+        required.push("play.scene")
+        required.push("render.offscreen")
+        required.push("physics.${game.dimension}d")
+        required.push(game.physics.clone())
+    } else if ichor.gamecode.supports_play(m.engine_revision) {
+        required.push("play.batch")
+        required.push("render.offscreen")
+    }
+    for product in m.products {
+        let decoder = "content.${product.kind}"
+        if !required.contains(decoder) { required.push(move decoder) }
+    }
+    required.sort()
+    let spec = Requirements { required }
+    if !player_cues(m).is_empty() {
+        spec.optional.push(Fallback { capability: "audio.afplay", fallback: "silent" })
+    }
+    spec
+}
+
+// A publisher can impose stricter requirements. It cannot remove a decoder
+// or select a fallback the player does not implement.
+priv fn check_declaration(m: Manifest) fails { Error } {
+    let .Some(spec) = m.requirements else {
+        if m.build.descriptor.game.is_some() { fail issue("export.closure", "requirements", m.revision) }
+        return
+    }
+    let baseline = minimum(m)
+    let invalid = issue("export.closure", "requirements", m.revision)
+    if spec.schema != 1 || spec.optional != baseline.optional || spec.required.len() > 64 { fail invalid }
+    for name in baseline.required {
+        if !spec.required.contains(name) { fail invalid }
+    }
+    let seen: Set<str> = Set.new()
+    for name in spec.required {
+        if name.is_empty() || name.len() > 64 || !seen.insert(name.clone()) { fail invalid }
+        for i in 0..name.len() {
+            let c = name.byte(i)
+            if !std.text.is_ascii_alnum(c) && c != '.' && c != '-' && c != '_' { fail invalid }
+        }
+        for choice in spec.optional { if name == choice.capability { fail invalid } }
+    }
+}
+
+// Inspect only services used by this delivery path. A usable helper is
+// evidence of a playback route, never of speaker presence or device output.
+priv fn audio_helper() -> bool needs { std.sys.Fs } {
+    let .Ok(file) = try std.sys.Fs.stat(AUDIO_HELPER) else { return false }
+    (file.kind is .File) && file.mode & 73 != 0
+}
+
+priv fn negotiate(m: Manifest, desktop: bool) -> Negotiation needs { std.sys.Fs } {
+    let spec = m.requirements ?? minimum(m)
+    let available: Vec<str> = [ichor.gamecode.Descriptor.template().capability, "play.batch",
+        "content.scene", "content.texture", "content.material", "content.mesh", "content.animation", "content.cue"]
+    if m.build.descriptor.game is .Some(game) {
+        available.push(ichor.gamecode.Descriptor.scene(game).capability.clone())
+        available.push("play.scene")
+        if ichor.gamecode.physics_ok(game) {
+            available.push("physics.${game.dimension}d")
+            available.push(game.physics.clone())
+        }
+    }
+    if ichor.content.supports_target() {
+        available.push(ichor.content.TARGET.clone())
+        let audio = !spec.optional.is_empty() || spec.required.contains("audio.afplay")
+        if (std.os.target() is .MacOs) && desktop && audio && audio_helper() { available.push("audio.afplay") }
+    }
+    if spec.required.contains("render.offscreen") {
+        let settings = ichor.render.Settings { width: FRAME_WIDTH, height: FRAME_HEIGHT }
+        if (try ichor.render.inspect(settings, ichor.render.Capabilities {}, ichor.render.pipeline(false))).is_ok() {
+            available.push("render.offscreen")
+        }
+    }
+    let report = Negotiation { required: spec.required.clone() }
+    for name in spec.required {
+        if available.contains(name) { report.selected.push(name.clone()) }
+        else { report.missing.push(name.clone()) }
+    }
+    for choice in spec.optional {
+        if available.contains(choice.capability) { report.selected.push(choice.capability.clone()) }
+        else { report.fallbacks.push(choice.clone()) }
+    }
+    report
+}
+
+priv fn require_host(report: Negotiation, code: str, revision: u64) fails { Error } {
+    if !report.missing.is_empty() { fail issue(code, std.text.join(report.missing, ", "), revision) }
+}

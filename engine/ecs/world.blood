@@ -1,0 +1,189 @@
+namespace ichor.ecs
+
+/// A source may occur at many placements. Runtime-only entities omit the
+/// source and supply an instance-local placement instead.
+@derive(Eq, Ord, Hash, std.Json)
+pub struct Key { pub instance: str = "", pub source: str, pub placement: str = "" }
+
+@derive(Eq, std.Json)
+pub struct Handle {
+    pub target: str
+    pub epoch: u64
+    pub slot: u64
+    pub generation: u64
+}
+
+@derive(Eq, std.Json)
+pub struct Observation {
+    pub epoch: u64
+    pub sequence: u64
+    pub tick: u64
+    pub safe_point: str
+    pub phase: str
+}
+
+priv struct Slot {
+    generation: u64
+    alive: bool
+    key: Key
+    name: str
+}
+
+priv struct Edge { subject: u64, kind: str, target: u64 }
+
+/// Pools are indexed by descriptor, then live slot. Removing a slot clears
+/// all its memberships and links before the slot can be reused.
+pub struct World {
+    priv target: str
+    priv barrier: str
+    priv clock: Observation
+    priv version: u64 = 0
+    priv cursor: u64 = 0
+    priv catalog: Catalog = Catalog {}
+    priv pools: Vec<Map<u64, Component>> = []
+    priv resources: Vec<Component> = []
+    priv slots: Vec<Slot> = []
+    priv index: Map<Key, u64> = Map.new()
+    priv edges: Vec<Edge> = []
+    priv initialized: bool = false
+}
+
+/// The owning session allocates a fresh (target, epoch) for each incarnation.
+pub fn World.new(target: str, epoch: u64, barrier: str) -> World {
+    World {
+        target: target.clone(), barrier: barrier.clone()
+        clock: Observation { epoch, sequence: 0, tick: 0, safe_point: barrier.clone(), phase: barrier.clone() }
+    }
+}
+
+pub fn World.target(w: World) -> str { w.target.clone() }
+pub fn World.observe(w: World) -> Observation { w.clock.clone() }
+pub fn World.revision(w: World) -> u64 { w.version }
+pub fn World.descriptors(w: World) -> Catalog { w.catalog.clone() }
+
+pub fn World.advance(mut w: World, tick: u64, safe_point: str, phase: str) fails { Error } {
+    if tick < w.clock.tick || safe_point.is_empty() || phase.is_empty() {
+        fail problem("observation.invalid", "clock")
+    }
+    if w.clock.sequence == std.u64.MAX { fail problem("world.exhausted", "sequence") }
+    w.clock.sequence += 1
+    w.clock.tick = tick
+    w.clock.safe_point = safe_point.clone()
+    w.clock.phase = phase.clone()
+}
+
+pub fn World.rebase(mut w: World, epoch: u64, revision: u64) fails { Error } {
+    if epoch <= w.clock.epoch { fail problem("conflict.stale_observation", "epoch") }
+    if revision <= w.version { fail problem("conflict.stale_revision", "revision") }
+    w.clock.epoch = epoch
+    w.clock.sequence = 0
+    w.version = revision
+    w.cursor = 0
+}
+
+pub fn World.register(mut w: World, descriptor: Descriptor) fails { Error } {
+    if w.initialized { fail problem("schema.sealed", descriptor.id) }
+    validate_schema(descriptor)?
+    for d in w.catalog.types {
+        if d.id == descriptor.id { fail problem("schema.duplicate", descriptor.id) }
+    }
+    w.catalog.types.push(descriptor.clone())
+    w.pools.push(Map.new())
+}
+
+pub fn World.register_relation(mut w: World, relation: Relation) fails { Error } {
+    if w.initialized { fail problem("schema.sealed", relation.id) }
+    if relation.id.is_empty() { fail problem("schema.invalid", "relation") }
+    for d in w.catalog.relations {
+        if d.id == relation.id { fail problem("schema.duplicate", relation.id) }
+    }
+    w.catalog.relations.push(relation.clone())
+}
+
+priv fn pool(w: World, kind: str, resource: bool) -> u64 fails { Error } {
+    for i in 0..w.catalog.types.len() {
+        if w.catalog.types[i].id == kind && w.catalog.types[i].resource == resource { return i }
+    }
+    fail problem("component.unknown_type", kind)
+}
+
+priv fn relation_for(w: World, kind: str) -> Relation fails { Error } {
+    for d in w.catalog.relations {
+        if d.id == kind { return d.clone() }
+    }
+    fail problem("relationship.unknown", kind)
+}
+
+priv fn live(w: World, slot: u64) -> Handle {
+    Handle { target: w.target.clone(), epoch: w.clock.epoch, slot, generation: w.slots[slot].generation }
+}
+
+priv fn checked(w: World, handle: Handle) -> u64 fails { Error } {
+    if handle.target != w.target { fail problem("identity.foreign_world", "target") }
+    if handle.epoch != w.clock.epoch || handle.slot >= w.slots.len()
+        || !w.slots[handle.slot].alive || w.slots[handle.slot].generation != handle.generation {
+        fail problem("identity.stale_handle", "handle")
+    }
+    handle.slot
+}
+
+pub fn World.resolve(w: World, key: Key) -> Handle fails { Error } {
+    let .Some(slot) = w.index.lookup(key) else { fail problem("identity.missing", key.source) }
+    live(w, slot)
+}
+
+pub fn World.handle(w: World, id: str) -> Handle fails { Error } {
+    w.resolve(Key { source: id.clone() })?
+}
+
+pub fn World.placements(w: World, source: str) -> Vec<Key> {
+    let keys: Vec<Key> = []
+    for key in w.index.keys_view() {
+        if key.source == source { keys.push(key.clone()) }
+    }
+    keys.sort()
+    keys
+}
+
+pub fn World.read(w: World, handle: Handle, kind: str, field: str) -> Value fails { Error } {
+    let id = checked(w, handle)?
+    let i = pool(w, kind, false)?
+    let .Some(component) = w.pools[i].get_view(id) else { fail problem("component.missing", kind) }
+    read_field(component, field)?
+}
+
+pub fn World.resource(w: World, kind: str, field: str) -> Value fails { Error } {
+    for c in w.resources {
+        if c.kind == kind { return read_field(c, field)? }
+    }
+    fail problem("resource.missing", kind)
+}
+
+priv fn add(mut w: World, slot: u64, c: Component) fails { Error } {
+    let i = pool(w, c.kind, false)?
+    validate_component(w.catalog.types[i], c)?
+    if w.pools[i].contains(slot) { fail problem("component.duplicate", c.kind) }
+    w.pools[i].insert(slot, c.clone())
+}
+
+priv fn spawn(mut w: World, key: Key, name: str, components: Vec<Component>) -> u64 fails { Error } {
+    if key.source.is_empty() && key.placement.is_empty() { fail problem("identity.invalid", "key") }
+    if w.index.contains(key) { fail problem("identity.duplicate", key.source) }
+    let slot = w.slots.len()
+    for i in 0..w.slots.len() {
+        if !w.slots[i].alive && w.slots[i].generation < std.u64.MAX {
+            slot = i
+            break
+        }
+    }
+    let entry = Slot { key: key.clone(), name: name.clone(), alive: true, generation: 1 }
+    if slot == w.slots.len() {
+        w.slots.push(move entry)
+    } else {
+        entry.generation = w.slots[slot].generation + 1
+        w.slots[slot] = move entry
+    }
+    w.index.insert(key.clone(), slot)
+    for c in components { add(mut w, slot, c)? }
+    slot
+}

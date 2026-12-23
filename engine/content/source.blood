@@ -1,0 +1,342 @@
+namespace ichor.content;
+
+// Blood folds the OS at build time. Check the CPU reported by the kernel
+// before cooking or admitting native development packages.
+pub const TARGET: str = match std.os.target() {
+    .MacOs => "macos-arm64-dev",
+    .Linux => "linux-x86_64-dev",
+    _ => "",
+}
+
+priv fn supported_host(os: std.os.Os, cpu: Option<std.os.CpuArch>) -> bool {
+    match os {
+        .MacOs => cpu is .Some(.Aarch64),
+        .Linux => cpu is .Some(.X86_64),
+        _ => false,
+    }
+}
+
+pub fn supports_target() -> bool {
+    supported_host(std.os.target(), std.os.host_arch_raw())
+}
+
+priv const MAX_INPUT: u64 = 4194304
+priv const MAX_PIXELS: u64 = 1048576
+
+@derive(std.Json, Eq)
+pub struct Error {
+    pub code: str,
+    pub asset_id: str,
+    pub detail: str,
+}
+
+priv fn problem(code: str, asset_id: str, detail: str) -> Error {
+    Error { code: code.clone(), asset_id: asset_id.clone(), detail: detail.clone() }
+}
+
+pub fn digest(data: [u8]) -> str {
+    std.enc.hex_32(std.crypto.sha256(data))
+}
+
+priv fn hash<T: std.Json>(value: T) -> str {
+    digest(std.json.encode(value))
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Origin {
+    pub license: str,
+    pub notice: str,
+    pub distribute: bool,
+    pub generator: str = "",
+    pub version: str = "",
+    pub inputs: Vec<str> = [],
+    pub settings: str = "",
+    pub seed: u64 = 0,
+    pub output_digest: str = "",
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Source {
+    pub asset_id: str,
+    pub path: str,
+    pub kind: str,
+    pub bytes: Vec<u8>,
+    pub origin: Origin,
+    pub flip_y: bool = false,
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Link {
+    pub asset_id: str,
+    pub kind: str,
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Field {
+    pub id: u64,
+    pub name: str,
+    pub value: std.json.Value,
+    pub required: bool = false,
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Object {
+    pub object_id: str,
+    pub fields: Vec<Field> = [],
+    pub objects: Vec<str> = [],
+    pub assets: Vec<Link> = [],
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Document {
+    pub format: str,
+    pub version: u64,
+    pub objects: Vec<Object>,
+}
+
+priv fn identifier(value: str) -> bool {
+    if value.is_empty() || value.len() > 128 { return false }
+    for c in value.chars() {
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.') {
+            return false
+        }
+    }
+    value != "." && value != ".." && !value.ends_with(".")
+}
+
+// Portable project paths deliberately reject names that require Unicode normalization.
+// Compare accepted names case-insensitively even on case-sensitive development mounts.
+priv fn check_path(id: str, path: str) fails { Error } {
+    if !identifier(id) { fail problem("asset.id", id, path) }
+    if path.is_empty() || path.len() > 512 { fail problem("asset.path", id, path) }
+    for part in path.split("/") {
+        if !identifier(part) { fail problem("asset.path", id, path) }
+    }
+}
+
+pub fn read_file(root: str, asset_id: str, path: str) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    check_path(asset_id, path)?
+    let parts = path.split("/")
+    let dir = root.clone()
+    for i in 0..parts.len() - 1 {
+        dir = std.path.join(dir, parts[i])
+        let stat = std.sys.Fs.lstat(dir) catch {
+            std.sys.IoError { .. } => fail problem("asset.unreadable", asset_id, path)
+        }
+        if !(stat.kind is .Dir) { fail problem("asset.path", asset_id, path) }
+    }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(root, path), MAX_INPUT) catch {
+        std.sys.IoError { .. } => fail problem("asset.unreadable", asset_id, path)
+    }
+    bytes.into_vec()
+}
+
+// Field 1 was renamed, 2 retired, 3 introduced as optional. Unknown optional
+// fields travel through the source document verbatim by stable field ID.
+pub fn migrate(source: Document) -> Document fails { Error } {
+    if source.format != "scene" && source.format != "material" {
+        fail problem("schema.owner", "", source.format)
+    }
+    if source.version > 2 { fail problem("schema.unsupported", "", "${source.version}") }
+    if source.version == 0 { fail problem("schema.edge", "", "0 -> 1") }
+    if source.objects.is_empty() || source.objects.len() > 4096 {
+        fail problem("schema.objects", "", source.format)
+    }
+    if source.format == "material" {
+        if source.objects.len() != 1 { fail problem("content.material", "", "expected one surface") }
+        let surface = source.objects[0]
+        if surface.assets.len() > 1 || (!surface.assets.is_empty() &&
+            (surface.assets[0].kind != "texture" || !identifier(surface.assets[0].asset_id))) {
+            fail problem("content.material", surface.object_id, "expected one optional texture")
+        }
+    }
+    let ids: Set<str> = Set.new()
+    for object in source.objects {
+        if !identifier(object.object_id) || !ids.insert(object.object_id.clone()) {
+            fail problem("schema.object_id", "", object.object_id)
+        }
+    }
+    let result = Document { format: source.format.clone(), version: 2, objects: [] }
+    for object in source.objects {
+        for target in object.objects {
+            if !ids.contains(target) { fail problem("schema.missing_object", object.object_id, target) }
+        }
+        let next = Object { object_id: object.object_id.clone(), objects: object.objects.clone(), assets: object.assets.clone() }
+        let seen: Set<u64> = Set.new()
+        let material = Material {}
+        for field in object.fields {
+            if !seen.insert(field.id) { fail problem("schema.duplicate_field", object.object_id, field.name) }
+            let out = field.clone()
+            if field.id == 1 {
+                let old_name = if source.version == 1 { "label" } else { "name" }
+                if field.name != old_name || !(field.value is .Str(_)) {
+                    fail problem("schema.precondition", object.object_id, field.name)
+                }
+                out.name = "name"
+            } else if field.id == 2 {
+                if source.version != 1 || field.required { fail problem("schema.retired", object.object_id, field.name) }
+                continue
+            } else if field.id == 3 {
+                if field.name != "visible" || !(field.value is .Bool(_)) {
+                    fail problem("schema.precondition", object.object_id, field.name)
+                }
+            } else if source.format == "material" && field.id >= 4 && field.id <= 6 {
+                material_field(mut material, object.object_id, field)?
+            } else if field.required {
+                fail problem("schema.required", object.object_id, field.name)
+            }
+            next.fields.push(move out)
+        }
+        if !seen.contains(3) { next.fields.push(Field { id: 3, name: "visible", value: .Bool(true) }) }
+        next.fields.sort_by { (a: Field, b: Field) -> std.Ordering => a.id.cmp(b.id) }
+        result.objects.push(move next)
+    }
+    result.objects.sort_by { (a: Object, b: Object) -> std.Ordering => a.object_id.cmp(b.object_id) }
+    result
+}
+
+priv struct Scan {
+    links: Vec<Link> = [],
+    data: Vec<u8>,
+}
+
+priv fn whitespace(b: u8) -> bool {
+    b == 32 || (b >= 9 && b <= 13)
+}
+
+priv fn skip(bytes: [u8], mut pos: u64) {
+    while pos < bytes.len {
+        if bytes[pos] == 35 {
+            while pos < bytes.len && bytes[pos] != 10 { pos += 1 }
+        } else if whitespace(bytes[pos]) { pos += 1 } else { break }
+    }
+}
+
+priv fn number(bytes: [u8], mut pos: u64, id: str) -> u64 fails { Error } {
+    skip(bytes, mut pos)
+    let start = pos
+    let n: u64 = 0
+    while pos < bytes.len && bytes[pos] >= 48 && bytes[pos] <= 57 {
+        if n > MAX_PIXELS { fail problem("texture.limit", id, "value") }
+        n = 10 * n + (bytes[pos] - 48).to_u64()
+        pos += 1
+    }
+    if start == pos || (pos < bytes.len && !whitespace(bytes[pos]) && bytes[pos] != 35) {
+        fail problem("texture.sample", id, "byte $pos")
+    }
+    n
+}
+
+// Cook P3/P6 (8-bit) into little-endian dimensions and tightly packed RGBA8.
+priv fn texture(bytes: [u8], id: str, flip_y: bool) -> Vec<u8> fails { Error } {
+    if bytes.len >= 8 && bytes[0..8].eq(b"\x89PNG\r\n\x1a\n") { return png(bytes, id, flip_y)? }
+    if bytes.len < 3 || bytes[0] != 80 || (bytes[1] != 51 && bytes[1] != 54) || !whitespace(bytes[2]) {
+        fail problem("texture.magic", id, "expected P3, P6 or PNG")
+    }
+    let pos: u64 = 2
+    let width = number(bytes, mut pos, id)?
+    let height = number(bytes, mut pos, id)?
+    let maximum = number(bytes, mut pos, id)?
+    if !valid_extent(width, height) || maximum != 255 {
+        fail problem("texture.limit", id, "${width}x${height}/$maximum")
+    }
+    let pixels = width * height
+    let rgb: Vec<u8> = Vec.with_capacity(3 * pixels)
+    if bytes[1] == 54 {
+        if pos >= bytes.len || !whitespace(bytes[pos]) || bytes.len - pos - 1 != pixels * 3 {
+            fail problem("texture.length", id, "P6 raster")
+        }
+        for i in pos + 1..bytes.len { rgb.push(bytes[i]) }
+    } else {
+        for _ in 0..pixels * 3 {
+            let sample = number(bytes, mut pos, id)?
+            if sample > 255 { fail problem("texture.sample", id, "byte $pos") }
+            rgb.push(sample.to_u8())
+        }
+        skip(bytes, mut pos)
+        if pos != bytes.len { fail problem("texture.length", id, "P3 raster") }
+    }
+    let output = std.bytes.Bytes.with_capacity(pixels * 4 + 8)
+    output.push_u32_le(width.to_u32())
+    output.push_u32_le(height.to_u32())
+    for row in 0..height {
+        let y = if flip_y { height - 1 - row } else { row }
+        for x in 0..width {
+            let start = (y * width + x) * 3
+            output.push_bytes(rgb[start..start + 3])
+            output.push_byte(255)
+        }
+    }
+    output.into_vec()
+}
+
+priv fn read_text(source: Source) -> str fails { Error } {
+    std.text.from_utf8_slice(source.bytes) catch {
+        std.Malformed { .. } => fail problem("scan.encoding", source.asset_id, source.path)
+    }
+}
+
+priv fn render_cue(source: Source) -> Vec<u8> fails { Error } {
+    let text = read_text(source)?
+    let cue = ichor.audio.parse_source(text) catch {
+        ichor.audio.Error { code } => fail problem(code, source.asset_id, source.path)
+    }
+    if cue.id != source.asset_id { fail problem("asset.id", source.asset_id, cue.id) }
+    // An audio revision remains pinned across catalog generations reusing this recipe.
+    let product = ichor.audio.cook(cue, cue.revision) catch {
+        ichor.audio.Error { code } => fail problem(code, source.asset_id, source.path)
+    }
+    let payload = ichor.audio.export_product(product) catch {
+        ichor.audio.Error { code } => fail problem(code, source.asset_id, source.path)
+    }
+    std.bytes.of_str(payload)
+}
+
+priv fn links_for(doc: Document) -> Vec<Link> {
+    let links: Vec<Link> = []
+    for object in doc.objects {
+        for link in object.assets {
+            if !links.contains(link) { links.push(link.clone()) }
+        }
+    }
+    links.sort_by { (a: Link, b: Link) -> std.Ordering => a.asset_id.cmp(b.asset_id) }
+    links
+}
+
+// Only scene and material documents reference external products. Scan these
+// links before cache lookup. Avoid decoding self-contained media on a hit.
+priv fn scan(source: Source) -> Scan fails { Error } {
+    if source.bytes.len() > MAX_INPUT { fail problem("asset.limit", source.asset_id, source.path) }
+    if source.kind == "texture" { return Scan { data: [] } }
+    if source.flip_y { fail problem("asset.settings", source.asset_id, "flip_y requires a texture") }
+    if source.kind == "cue" || source.kind == "mesh" || source.kind == "animation" {
+        return Scan { data: [] }
+    }
+    let text = read_text(source)?
+    let document = std.json.decode<Document>(text) catch {
+        std.json.Bad { .. } => fail problem("scan.malformed", source.asset_id, source.path)
+    }
+    if document.format != source.kind { fail problem("asset.kind", source.asset_id, document.format) }
+    let cooked = migrate(document) catch {
+        Error { code, detail, .. } => fail problem(code, source.asset_id, detail)
+    }
+    Scan { links: links_for(cooked), data: std.bytes.of_str(std.json.encode(cooked)) }
+}
+
+priv fn derive_data(source: Source, scanned: Scan) -> Vec<u8> fails { Error } {
+    match source.kind {
+        "texture" => texture(source.bytes, source.asset_id, source.flip_y)?,
+        "cue" => render_cue(source)?,
+        "mesh" => import_obj(source)?,
+        "animation" => ichor.animation.cook(source.asset_id, source.bytes) catch {
+            ichor.animation.Error { code } => fail problem(code, source.asset_id, source.path)
+        },
+        _ => scanned.data.clone(),
+    }
+}

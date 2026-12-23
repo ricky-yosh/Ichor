@@ -1,0 +1,216 @@
+namespace ichoreditor
+
+struct TakeForm {
+    open: bool = false,
+    local: bool = false,
+    revision: u64 = 0,
+    generation: u64 = 0,
+    browser: Browser = Browser {},
+    id: str = "",
+    rights: ichor.audio.Rights = .{ license: "", attribution: "", reviewer: "", modify: false, distribute: false },
+    wave: str = "sine",
+    start: str = "220",
+    end: str = "880",
+    duration: str = "500",
+    clip: Option<TakeClip> = .None,
+    first: u64 = 0,
+}
+
+// After inspection, keep only the canonical samples and logical provenance.
+// Never reopen the file for review, playback or adoption.
+struct TakeClip {
+    cue: str, revision: u64, generation: u64, key: str,
+    take: ichor.audio.Take, frames: u64, sweep: Option<ichor.audio.Sweep>,
+    report: Option<ichor.audio.CandidateReport> = .None,
+}
+
+enum TakeAction {
+    Open(bool), Close, Field { key: str, value: str }, Modify, Distribute, Wave(str),
+    Browse(str), File(str), Page(u64), Inspect, Listen(str), Review { method: str, digest: str },
+    Takes(u64), Place { cue: str, revision: u64, id: str, digest: str },
+}
+
+fn Music.can_import(m: Music) -> bool {
+    m.head > 0 && !m.score.dirty && m.incoming.is_none() && !m.unavailable &&
+        m.fork.id.is_empty() && m.score.source.takes.len() < 64
+}
+
+fn TakeClip.current(clip: TakeClip, m: Music) -> bool {
+    m.can_import() && clip.cue == m.score.source.id && clip.revision == m.head && clip.generation == m.generation
+}
+
+fn Music.take_current(m: Music) -> bool {
+    m.can_import() && m.take.revision == m.head && m.take.generation == m.generation
+}
+
+fn wav_path(path: str) -> bool {
+    !path.contains("\u{0}") && std.text.eq_ignore_ascii_case(std.path.extension(path) ?? "", "wav")
+}
+
+priv fn inspect_take(form: TakeForm, source: ichor.audio.Source, generation: u64, key: str)
+    -> Result<TakeClip, str> needs { std.sys.Fs } {
+    let id = form.id.trim()
+    if id.is_empty() || id.len() > 128 || id.contains("..") || id.contains("/") || id.contains("\\") ||
+        id.contains("\u{0}") { return .Err("Enter a logical take ID without a path.") }
+    for old in source.takes { if old.id == id { return .Err("This take ID is already in use.") } }
+    let rights = form.rights
+    if !rights.modify || !rights.distribute || rights.license.trim().is_empty() ||
+        rights.attribution.trim().is_empty() || rights.reviewer.trim().is_empty() {
+        return .Err("Enter the recording credits and confirm both rights.")
+    }
+    let sweep: Option<ichor.audio.Sweep> = .None
+    let frames: u64 = 0
+    let take = if form.local {
+        if !wav_path(form.browser.path) { return .Err("Select a WAV file.") }
+        // Even without JSON overhead, a larger file cannot fit as base64.
+        let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(form.browser.path, 3 * 1048576 / 4) else {
+            return .Err("Choose a readable WAV file of about eight seconds or less. Links are unsupported.")
+        }
+        let .Ok(recording) = try ichor.audio.import_take(id, "recording:$id", rights, bytes.view_of()) else {
+            return .Err("Use mono 48 kHz PCM16 WAV with a standard 44-byte header and no extra chunks.")
+        }
+        frames = (bytes.len() - 44) / 2
+        recording
+    } else {
+        let ms = std.json.decode<u64>(form.duration) ?? 0
+        if ms == 0 || ms > 60000 { return .Err("Use a duration between 1 and 60,000 ms.") }
+        frames = ms * 48
+        let recipe = ichor.audio.Sweep { wave: form.wave.clone(), frames,
+            hz_start: std.json.decode<u64>(form.start) ?? 0, hz_end: std.json.decode<u64>(form.end) ?? 0,
+            attack: std.num.min<u64>(240, frames / 4), release: std.num.min<u64>(480, frames / 4) }
+        let .Ok(sound) = try ichor.audio.synthesize(id, recipe, rights) else {
+            return .Err("Use whole frequencies between 1 and 20,000 Hz.")
+        }
+        sweep = .Some(move recipe)
+        sound
+    }
+    let clip = TakeClip { cue: source.id.clone(), revision: source.revision, generation, key: key.clone(), take, frames, sweep }
+    let .Some(params) = clip.params("audio.prepare") else { return .Err("Could not prepare this take.") }
+    if !take_fits("audio.prepare", params) { return .Err(TAKE_TOO_LARGE) }
+    .Ok(move clip)
+}
+
+fn Editor.take_files(mut e: Editor) needs { std.sys.Fs } {
+    let list = e.music.take.browser.list
+    let submit = e.music.take.browser.submit
+    e.music.take.browser.list = false
+    e.music.take.browser.submit = false
+    if !e.showing("Music") || !e.client.allowed("audio.prepare") || !e.music.take.open ||
+        e.music.take.clip.is_some() || !e.music.take_current() { return }
+    if list && e.music.take.local {
+        let .Ok(files) = try std.sys.Fs.list(e.music.take.browser.path) else {
+            e.music.status = "Enter a readable folder or paste the full path to a WAV file."
+            return
+        }
+        for item in files {
+            if item.hidden || item.name.starts_with(".") { continue }
+            if item.kind == .Dir || (item.kind == .File && wav_path(item.name)) {
+                e.music.take.browser.entries.push(item.clone())
+            }
+        }
+    } else if submit {
+        match move inspect_take(e.music.take, e.music.score.source, e.music.generation, e.client.key()) {
+            .Err(reason) => e.music.status = reason,
+            .Ok(clip) => {
+                e.music.take.browser = Browser {}
+                e.music.take.clip = .Some(move clip)
+                e.music.status = "Local preview ready. Nothing has been sent."
+            },
+        }
+    }
+}
+
+priv fn Music.place_take(mut m: Music, cue: str, revision: u64, id: str, digest: str) {
+    if m.take.open || m.unavailable || m.incoming.is_some() || !m.fork.id.is_empty() ||
+        m.head == 0 || m.head != revision || m.score.source.id != cue { return }
+    if m.score.source.layers.len() >= 64 { m.status = "This cue already has 64 layers."; return }
+    let found = for take in m.score.source.takes {
+        if take.id == id && take.digest == digest { break true }
+    } else { false }
+    if !found { return }
+    let layer = ichor.audio.Layer { id: m.score.next_id(m.base, "layer"), take: id.clone() }
+    if !m.score.source.fallback.is_empty() {
+        let .Some(i) = layer_at(m.score.source, m.score.source.fallback) else { return }
+        layer.surface = m.score.source.layers[i].surface.clone()
+    }
+    m.previous = .Some(m.score.clone())
+    m.layer_page = m.score.source.layers.len() / 4
+    m.expanded_layer = layer.id.clone()
+    m.score.source.layers.push(move layer)
+    m.score.dirty = true
+    m.invalidate()
+    m.status = "Added $id to the draft. Review the cue edit to save this layer."
+}
+
+fn Editor.take_action(mut e: Editor, panel: u64, action: TakeAction) {
+    if action is .Place { cue, revision, id, digest } {
+        if e.client.allowed("audio.edit") { e.music.place_take(cue, revision, id, digest) }
+        return
+    }
+    if action is .Takes(first) {
+        if first < e.music.score.source.takes.len() { e.music.take.first = first }
+        return
+    }
+    if action is .Close {
+        if !e.music.take.open { return }
+        if e.music.take.clip is .Some(clip) {
+            if clip.report.is_some() && e.client.allowed("audio.read") && e.client.allowed("audio.cancel") { return }
+        }
+        e.music.take = TakeForm {}
+        e.music.invalidate()
+        e.music.status = ""
+        return
+    }
+    if action is .Review { method, digest } {
+        if e.music.take.clip is .Some(clip) && digest == clip.take.digest { e.review_take(panel, method) }
+        return
+    }
+    if !e.client.allowed("audio.prepare") || !e.client.allowed("audio.adopt") || !e.client.allowed("audio.cancel") { return }
+    if action is .Open(local) {
+        if e.music.take.open || !e.music.can_import() { return }
+        let rights = e.music.score.source.rights.clone()
+        rights.modify = false
+        rights.distribute = false
+        e.music.take = TakeForm { open: true, local, rights, revision: e.music.head, generation: e.music.generation }
+        e.music.status = ""
+        e.music.invalidate()
+        return
+    }
+    if !e.music.take.open { return }
+    if e.music.take.clip is .Some(clip) {
+        if action is .Listen(digest) && digest == clip.take.digest && clip.current(e.music) &&
+            !e.listening && e.listen.is_none() {
+            let .Ok(bytes) = try std.enc.base64_decode_vec(clip.take.wav_base64, .Standard) else { return }
+            if std.enc.hex_32(std.hash.blake3(bytes)) != digest { return }
+            e.audition(.Verified { bytes, epoch: e.music.epoch, kind: .Local })
+        }
+        return
+    }
+    if !e.music.take_current() { return }
+    e.music.status = ""
+    if action is .File(_) || action is .Browse(_) || action is .Field { .. } || action is .Wave(_) {
+        e.music.take.rights.modify = false
+        e.music.take.rights.distribute = false
+    }
+    match action {
+        .Field { key, value } => match key {
+            "path" => e.music.take.browser = Browser { path: value.clone() },
+            "id" => e.music.take.id = value.clone(),
+            "license" => e.music.take.rights.license = value.clone(),
+            "attribution" => e.music.take.rights.attribution = value.clone(),
+            "reviewer" => e.music.take.rights.reviewer = value.clone(),
+            "start" => e.music.take.start = value.clone(),
+            "end" => e.music.take.end = value.clone(),
+            "duration" => e.music.take.duration = value.clone(),
+            _ => (),
+        },
+        .Modify => e.music.take.rights.modify = !e.music.take.rights.modify,
+        .Distribute => e.music.take.rights.distribute = !e.music.take.rights.distribute,
+        .Wave(shape) => e.music.take.wave = shape.clone(),
+        .Browse(path) => e.music.take.browser = Browser { path: path.clone(), list: true },
+        .File(path) => e.music.take.browser = Browser { path: path.clone() },
+        .Page(offset) => e.music.take.browser.offset = offset,
+        .Inspect => e.music.take.browser.submit = true,
+        _ => (),
+    }
+}

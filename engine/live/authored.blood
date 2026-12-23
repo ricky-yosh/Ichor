@@ -1,0 +1,168 @@
+namespace ichor.live
+
+@derive(std.Json)
+pub struct Authored {
+    pub object_id: str
+    pub build_digest: str
+    pub frame: ichor.gamecode.Frame
+    @std.Json(omit_empty: true) pub game: Option<ichor.gamecode.PlayState> = .None
+}
+
+priv struct Program {
+    build: ichor.gamecode.Build
+    live_id: str
+    starter: bool
+    origin: Vec<f64>
+    frame: ichor.gamecode.Frame
+    game: Option<ichor.gamecode.PlayState> = .None
+    initial_digest: str = ""
+    ticks: Vec<ReplayTick> = []
+    sound_history: Vec<ichor.audio.History> = []
+    sound: SoundBatch = SoundBatch {}
+}
+
+priv fn attach_program(mut t: Timeline, scene: ichor.scene.Scene,
+    build: ichor.gamecode.Build, digest: str) -> str {
+    if build.project_id != t.scope.project_id || build.build_digest != digest ||
+        build.content_generation != t.scope.content_generation { return "build.stale" }
+    if !build.descriptor.roots.contains(t.scope.scene_id) { return "build.incompatible" }
+    for i in 0..t.ids.len() {
+        if t.ids[i] != t.scope.controlled { continue }
+        let object = entity(t, i) catch { ichor.ecs.Error { code, .. } => return code }
+        let game: Option<ichor.gamecode.PlayState> = .None
+        if build.descriptor.game is .Some(spec) {
+            game = match ichor.gamecode.begin(spec, scene, t.scope.controlled) {
+                .Ok(initial) => .Some(initial),
+                .Err(code) => return code,
+            }
+            t.clock.fixed_hz = spec.fixed_hz
+        }
+        let initial_digest = if game is .Some(initial) { ichor.gamecode.hash(std.json.encode(initial)) } else { "" }
+        t.program = .Some(Program {
+            build: build.clone(), starter: ichor.gamecode.starter(build), game, initial_digest,
+            live_id: object.object_id, origin: object.position,
+            frame: ichor.gamecode.Frame { tick: 0, x: 0, y: 0, action: 0 },
+        })
+        return ""
+    }
+    "identity.unknown_object"
+}
+
+/// Leave time for the reply within the ordinary client's thirty seconds.
+/// Waiting for many slow ticks must not monopolize the project service.
+priv fn play_deadline() -> u64 { std.perf.now_ns().saturating_add(25_000_000_000) }
+
+/// Resolve animation only from the original run's scene and publication.
+/// A batch shares one set of graphs. The next request checks rights again.
+priv fn motion_roots(build: ichor.gamecode.Build, scene: ichor.scene.Scene, content: ichor.content.State)
+    -> Result<Vec<ichor.gamecode.RootBinding>, str> {
+    let .Some(spec) = build.descriptor.game else { return .Ok([]) }
+    if !ichor.gamecode.writes_motion(spec) { return .Ok([]) }
+    if build.project_id != content.project_id { return .Err("scope.invalid") }
+    let roots: Vec<str> = []
+    for controller in scene.objects {
+        if controller.asset_kind == "animation" && !roots.contains(controller.asset_id) {
+            roots.push(controller.asset_id.clone())
+        }
+    }
+    if roots.is_empty() { return .Ok([]) }
+    let bundle = ichor.content.published_bundle(content, build.content_generation, roots) catch {
+        ichor.content.Error { code, .. } => return .Err(code)
+    }
+    ichor.gamecode.root_bindings(scene, bundle)
+}
+
+/// The module advances displacement from the authored origin. Every frame
+/// runs on this staged timeline, including delivery and barrier validation.
+priv fn play_frames(mut t: Timeline, source: ichor.gamecode.State, actions: Vec<i64>, deadline: u64,
+    roots: Vec<ichor.gamecode.RootBinding>, bank: Result<ichor.audio.SceneBank, ichor.audio.Error>) -> str
+    needs { std.sys.Fs, std.sys.Process } {
+    let .Some(program) = std.mem.replace(mut t.program, .None) else { return "run.mode" }
+    if program.build.descriptor.game is .Some(spec) {
+        let code = play_game(mut t, source, spec, mut program, actions, deadline, roots, bank)
+        if code.is_empty() { t.program = .Some(move program) }
+        return code
+    }
+    let play = match ichor.gamecode.play(source, program.build, program.frame, actions) {
+        .Ok(batch) => batch,
+        .Err(code) => return code,
+    }
+    for frame in play.frames {
+        let position: Vec<f64> = [
+            program.origin[0] + frame.x.to_f64(),
+            program.origin[1] + frame.y.to_f64(),
+            program.origin[2],
+        ]
+        let moved = t.move_object(program.live_id, position, true)
+        if !moved.is_empty() { return moved }
+        if (try t.clock.step()).is_err() { return "world.exhausted" }
+        t.pending.push(Input { tick: frame.tick, action: "${frame.action}" })
+        let code = t.finish_tick()
+        if !code.is_empty() { return code }
+    }
+    program.frame = play.frame
+    t.program = .Some(move program)
+    ""
+}
+
+priv fn play_run(mut run: State, source: ichor.gamecode.State, content: ichor.content.State, access: ichor.rpc.Access,
+    request: Preconditions, actions: Vec<i64>) -> ichor.rpc.Reply
+    needs { std.sys.Fs, std.sys.Process } {
+    let .Some(program) = run.current.program else { return ichor.rpc.reject("run.mode") }
+    let path = if program.game.is_some() { "game" } else { "${program.live_id}.transform.position" }
+    let change = Change { input: ichor.rpc.success(actions).data, path }
+    if program.game.is_some() { change.attempt_phase = "fixed.update" }
+    let binding = match begin_attempt(run, access, "run.play", request, change) {
+        .Ok(value) => value,
+        .Err(reply) => return reply,
+    }
+    let staged = run.current.clone()
+    let .Some(scene) = run.scene else { return ichor.rpc.reject("run.mode") }
+    let code = match motion_roots(program.build, scene, content) {
+        .Ok(roots) => play_frames(mut staged, source, actions, play_deadline(), roots, sound_bank(program, content)),
+        .Err(error) => error,
+    }
+    finish_attempt(mut run, access, "run.play", request, change, move binding, move staged, code)
+}
+
+/// Only the host supplies the startup-pinned code root. Built-in runs never
+/// need to touch the filesystem or execute an authored module.
+pub fn handle_runtime(mut state: State, project: ichor.scene.State, content: ichor.content.State, source: ichor.gamecode.State,
+    access: ichor.rpc.Access, method: str, params: std.json.Value) -> ichor.rpc.Reply
+    needs { std.sys.Fs, std.sys.Process } {
+    let checkpoint = method == "run.checkpoint" || method == "run.rewind"
+    if method != "run.start_authored" && method != "run.play" && !checkpoint {
+        return handle_project(mut state, project, access, method, params)
+    }
+    if !access.build || access.writer.is_empty() || access.restricted || access.delegated {
+        return ichor.rpc.reject("capability.denied")
+    }
+    if source.pinned_root().is_none() { return ichor.rpc.reject("source.untrusted") }
+    if method == "run.start_authored" {
+        if params.len() != 9 { return invalid() }
+        return launch(mut state, project, access, params, ichor.gamecode.active_build(source))
+    }
+    let .Ok(request) = try std.json.decode<Preconditions>(params.encode()) else { return invalid() }
+    if params.len() != 7 || request.target != "run" { return invalid() }
+    let name = ""
+    let actions: Vec<i64> = []
+    if checkpoint {
+        name = (params.get("name") ?? .Null).as_str() ?? return invalid()
+    } else {
+        let .Ok(input) = try params.get("actions") else { return invalid() }
+        actions = std.json.decode<Vec<i64>>(input.encode()) ?? return invalid()
+        if actions.is_empty() || actions.len() > 1024 { return invalid() }
+    }
+    if request.expected_observation.session_incarnation != state.current.scope.session_incarnation {
+        return ichor.rpc.reject("session.restarted")
+    }
+    for run in mut state.runs {
+        if owns(run.state.current.runner, access) && run.state.current.scope.world_id == request.world_id {
+            if checkpoint {
+                return game_checkpoint(mut run.state, source, access, method, request, name)
+            }
+            return play_run(mut run.state, source, content, access, request, actions)
+        }
+    }
+    retired(state, access, request.world_id, .None)
+}

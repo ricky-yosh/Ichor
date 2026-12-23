@@ -1,0 +1,181 @@
+namespace ichor.gamecode
+
+@derive(std.Json)
+priv struct Report {
+    ok: bool,
+    diagnostics: Vec<str> = [],
+    error: str = "",
+}
+
+@derive(std.Json)
+priv struct Location {
+    uri: str,
+    line: u64,
+    column: u64,
+}
+
+@derive(std.Json)
+priv struct Diagnostic {
+    code: str,
+    severity: str = "error",
+    message: str,
+    location: Location,
+    related: Vec<Location>,
+    remediation: str,
+}
+
+@derive(std.Json)
+priv struct Failure {
+    source_digest: str,
+    toolchain_digest: str,
+    diagnostics: Vec<Diagnostic>,
+}
+
+priv fn clip(text: str, limit: u64) -> str {
+    if text.len() <= limit { return text.clone() }
+    text[0..text.floor_char_boundary(limit)].clone()
+}
+
+/// Blood 0.0.19's JSON diagnostics array contains strings. Read only the
+/// diagnostic header and source markers, never the compiler's stderr stream.
+priv fn diagnostic(text: str) -> Diagnostic {
+    let lines = text.lines()
+    let header = lines.get_cloned(0) ?? "Compilation failed"
+    let code = "blood.compile"
+    let parts = header.split("] rejected ")
+    if parts.len() == 2 {
+        let cause = parts[1].split(":")
+        if !cause.is_empty() { code = "blood.${clip(cause[0], 64)}" }
+    }
+    let location = Location { uri: "", line: 0, column: 0 }
+    let related: Vec<Location> = []
+    for line in lines {
+        if !line.trim().starts_with("--> ") { continue }
+        let marker = line.trim().split("--> ")
+        if marker.len() != 2 { continue }
+        let p = marker[1].split(":")
+        if p.len() != 3 || !(p[0].starts_with("src/") || p[0] == "entry.blood") { continue }
+        let span = Location {
+            uri: clip(p[0], 512), line: std.num.parse_u64(p[1]) ?? 0,
+            column: std.num.parse_u64(p[2]) ?? 0,
+        }
+        if location.uri.is_empty() { location = span } else if related.len() < 4 { related.push(span) }
+    }
+    Diagnostic {
+        code, message: clip(header, 512), location, related,
+        remediation: "Correct the indicated source and reconcile before rebuilding.",
+    }
+}
+
+priv fn failed(source_digest: str, compiler_digest: str, report: Report) -> ichor.rpc.Reply {
+    let diagnostics: Vec<Diagnostic> = []
+    for text in report.diagnostics {
+        if diagnostics.len() == 16 { break }
+        diagnostics.push(diagnostic(text))
+    }
+    if diagnostics.is_empty() { diagnostics.push(diagnostic(report.error)) }
+    ichor.rpc.problem("build.failed", Failure {
+        source_digest: source_digest.clone(), toolchain_digest: compiler_digest.clone(), diagnostics,
+    })
+}
+
+priv fn command(program: str, cwd: str, args: Vec<str>, timeout: u64) -> std.sys.BytesOutput
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    std.sys.in_dir(mut cmd, cwd)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    std.sys.timeout(mut cmd, timeout)
+    std.sys.run_bytes(cmd, 262144)?
+}
+
+priv fn tool_output(program: str, cwd: str, args: Vec<str>) -> str
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let out = command(program, cwd, args, 10_000_000_000)?
+    if out.status != .Code(0) || out.truncated || out.timed_out { return "" }
+    (std.text.from_utf8(out.stdout) ?? "").trim()
+}
+
+// Finder does not load the user's shell startup files. Check the official
+// per-user install when the launching environment has no compiler on PATH.
+priv fn compiler_path() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.which("blood", .BinaryOnly) is .Some(path) { return .Some(path) }
+    if !(std.os.target() is .MacOs) { return .None }
+    let .Some(home) = std.sys.Env.var("HOME") else { return .None }
+    if !std.path.is_abs(home) { return .None }
+    std.sys.which(std.path.join(home, ".blood/bin/blood"), .BinaryOnly)
+}
+
+priv fn compile(root: str, request: Params) -> Result<Build, ichor.rpc.Reply>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let source = load_source(root, request.source_digest)?
+    let .Ok(descriptor) = try std.json.decode<Descriptor>(source.module) else {
+        return .Err(ichor.rpc.reject("build.incompatible"))
+    }
+    // Rebuild known older projects with today's generated SDK. Only the
+    // compiler's private copy changes. A packaged executable still has to
+    // support every domain it declares with the bridge it shipped with.
+    if prior_scene(hash(source.bridge)) { source.bridge = scene_bridge() }
+    if !descriptor.compatible() || !compatible_revision(descriptor, hash(source.bridge)) {
+        if descriptor.game is .Some(spec) && (spec.dimension == 2 || spec.dimension == 3) &&
+            (try select_physics(spec)) is .Err(issue) {
+            // Unknown adapters echo the descriptor string. Only return a bounded identifier.
+            if !game_id(issue.adapter) || issue.adapter == "." || issue.adapter == ".." { issue.adapter = "<invalid>" }
+            return .Err(ichor.rpc.problem("build.incompatible", issue))
+        }
+        return .Err(ichor.rpc.reject("build.incompatible"))
+    }
+
+    let .Some(path) = compiler_path() else { return .Err(ichor.rpc.reject("build.toolchain")) }
+    let compiler = std.sys.Fs.resolve(path)?
+    let base = "$root/.ichor-game"
+    let (pid, seed) = std.sys.Fs.temp_seed("compile")
+    let dir = std.os.temp_name(base, "compile", pid, seed)
+    std.sys.Fs.create_dir(dir)?
+    defer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
+    materialize(dir, source)?
+    let version = tool_output(compiler, dir, ["--version"])?
+    if version != "blood 0.0.19" && !version.starts_with("blood 0.0.19 (") {
+        return .Err(ichor.rpc.reject("build.toolchain"))
+    }
+    let target = match tool_output("/usr/bin/uname", dir, ["-sm"])? {
+        "Darwin arm64" => "macos-arm64-dev",
+        "Linux x86_64" => "linux-x86_64-dev",
+        "Linux aarch64" => "linux-arm64-dev",
+        _ => return .Err(ichor.rpc.reject("build.toolchain")),
+    }
+    let compiler_digest = file_hash(compiler)?
+    let args: Vec<str> = ["--db", "store", "--json", "build", "game.main", "-o", "out/game"]
+    if request.profile == "development" {
+        args.push("--dev")
+        args.push("--symbols")
+    } else {
+        args.push("--release")
+    }
+    std.sys.Fs.create_dir("$dir/out")?
+    let out = command(compiler, dir, args, 120_000_000_000)?
+    let fallback = Report { ok: false, error: "Compiler did not return a complete report." }
+    let report = std.json.decode<Report>(std.text.from_utf8(out.stdout) ?? "") ?? fallback
+    if !report.ok || out.status != .Code(0) || out.timed_out || out.truncated {
+        return .Err(failed(request.source_digest, compiler_digest, report))
+    }
+    let binary = "$dir/out/game"
+    let build = Build {
+        project_id: request.project_id.clone(), source_digest: request.source_digest.clone(), toolchain: version,
+        toolchain_digest: compiler_digest, target, profile: request.profile.clone(),
+        build_digest: file_hash(binary)?, content_generation: request.content_generation.clone(),
+        catalog_digest: hash(std.json.encode(descriptor)), descriptor,
+        symbol_digest: if request.profile == "development" { file_hash(symbols(binary)) ?? "" } else { "" },
+    }
+    ensure_dir("$base/builds")?
+    let artifact = "$base/builds/${build.build_digest}"
+    if !std.sys.Fs.exists(artifact)? {
+        let fd = std.sys.Fs.open(binary, .ReadWriteNoFollow)?
+        defer { let _ = (try std.sys.Fs.close(move fd)).ok() }
+        std.sys.Fs.sync(fd, .Stable)?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("$dir/out"))?
+        std.sys.Fs.rename("$dir/out", artifact)?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("$base/builds"))?
+    }
+    if !intact(root, build) { return .Err(ichor.rpc.reject("build.stale")) }
+    .Ok(build)
+}

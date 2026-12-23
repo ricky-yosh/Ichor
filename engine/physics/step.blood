@@ -1,0 +1,182 @@
+namespace ichor.physics;
+
+priv fn target(command: Command) -> Handle {
+    match command {
+        .Author(h, _) => h
+        .Simulate(h, _) => h
+        .Velocity(h, _) => h
+        .Impulse(h, _) => h
+        .AngularImpulse(h, _) => h
+        .Teleport(h, _) => h
+        .Correct(h, _, _) => h
+        .Filter(h, _, _) => h
+    }
+}
+
+priv fn apply(w: World, mut row: Particle, command: Command) fails { Error } {
+    match command {
+        .Author(_, position) => {
+            if !(row.body.motion is .Kinematic) { fail issue(w, "authority.invalid", "kinematic") }
+            row.body.velocity = position.sub(row.body.position).scale(w.config.hz.to_f64())
+            row.body.position = position
+        }
+        .Simulate(_, velocity) => {
+            if !(row.body.motion is .Kinematic) { fail issue(w, "authority.invalid", "handoff") }
+            row.body.motion = .Dynamic
+            row.body.velocity = velocity
+        }
+        .Velocity(_, velocity) => {
+            if !(row.body.motion is .Dynamic) { fail issue(w, "authority.invalid", "dynamic") }
+            row.body.velocity = velocity
+        }
+        .Impulse(_, impulse) => {
+            if !(row.body.motion is .Dynamic) { fail issue(w, "authority.invalid", "dynamic") }
+            row.body.velocity = row.body.velocity.add(impulse.scale(1.0 / row.body.mass))
+        }
+        .AngularImpulse(_, impulse) => {
+            if !(row.body.motion is .Dynamic) || row.body.inertia <= 0.0 {
+                fail issue(w, "authority.invalid", "unlocked dynamic rotation")
+            }
+            row.body.angular_velocity += impulse / row.body.inertia
+        }
+        .Teleport(_, position) => {
+            row.body.position = position
+            row.reset = .Teleport
+        }
+        .Correct(_, position, velocity) => {
+            row.body.position = position
+            row.body.velocity = velocity
+            row.reset = .Correction
+        }
+        .Filter(_, layer, mask) => {
+            row.body.layer = layer
+            row.body.mask = mask
+        }
+    }
+    row.sleeping = false
+    row.quiet = 0
+    validate_body(w, row.body)?
+}
+
+priv fn before(a: Pair, b: Pair) -> bool {
+    a.a < b.a || (a.a == b.a && a.b < b.b)
+}
+
+/// Merge two contact sets ordered by stable endpoint serials. A detached
+/// game scene can remap its local solver handles to actor indices first.
+pub fn contact_changes(previous: Vec<Pair>, current: Vec<Pair>) -> Vec<(Pair, Kind)> {
+    let events: Vec<(Pair, Kind)> = []
+    let old: u64 = 0
+    let new: u64 = 0
+    while old < previous.len() || new < current.len() {
+        let pair: Pair = if new == current.len() || (old < previous.len() && before(previous[old], current[new])) {
+            previous[old]
+        } else { current[new] }
+        let active = new < current.len() && pair == current[new]
+        let existed = old < previous.len() && pair == previous[old]
+        let kind: Kind = if !active { .End } else if existed { .Stay } else { .Begin }
+        events.push((pair, kind))
+        if active { new += 1 }
+        if existed { old += 1 }
+    }
+    events
+}
+
+priv fn transitions(w: World, current: Vec<Pair>) -> Vec<Event> {
+    let events: Vec<Event> = []
+    for (pair, kind) in contact_changes(w.pairs, current) {
+        events.push(Event { a: key(w, pair.a), b: key(w, pair.b), kind, sensor: pair.sensor, tick: w.clock + 1 })
+    }
+    events
+}
+
+/// Check a loaded scene against its actual colliders without advancing time.
+pub fn World.touching(w: World) -> Vec<Pair> {
+    contacts(w.rows, w.config, index_rows(w.rows, w.config.dimension))
+}
+
+/// One fixed tick, committed only after the adapter and all checks succeed.
+pub fn World.step(mut w: World, commands: Vec<Command>) fails { Error } {
+    match w.backend.id {
+        "ichor.reference" => w.step_with(commands, Reference {})?
+        "ichor.xpbd" => w.step_with(commands, Xpbd {})?
+        _ => fail issue(w, "adapter.mismatch", "identity")
+    }
+}
+
+pub fn World.step_with<A: Adapter>(mut w: World, commands: Vec<Command>, adapter: A) fails { Error } {
+    if w.clock == std.u64.MAX { fail issue(w, "clock.exhausted", "tick") }
+    if adapter.descriptor() != w.backend { fail issue(w, "adapter.mismatch", "identity") }
+    let staged = w.rows.clone()
+    for row in mut staged {
+        row.previous = row.body.position
+        row.previous_angle = row.body.angle
+        row.reset = .Continuous
+        if row.body.motion is .Kinematic { row.body.velocity = zero() }
+    }
+    let authors: Set<u64> = []
+    for command in commands {
+        let h = target(command)
+        let i = locate(w, h)?
+        if !(command is .Filter(_, _, _)) && !authors.insert(h.serial) {
+            fail issue(w, "authority.duplicate", "pose")
+        }
+        apply(w, mut staged[i], command)?
+        if staged[i].body != w.rows[i].body {
+            wake_neighbors(mut staged, w.pairs, w.joints, w.hinges, h)
+        }
+    }
+    let solved = staged.clone()
+    adapter.solve(w.config, mut solved, w.joints, w.hinges)?
+    if solved.len() != staged.len() { fail issue(w, "adapter.invalid", "count") }
+    for i in 0..solved.len() {
+        let row = solved[i]
+        validate_body(w, row.body)?
+        if staged[i].body.motion is .Dynamic {
+            staged[i].body.position = row.body.position
+            staged[i].body.velocity = row.body.velocity
+            if staged[i].body.inertia > 0.0 {
+                staged[i].body.angle = row.body.angle
+                staged[i].body.angular_velocity = row.body.angular_velocity
+            }
+            staged[i].quiet = row.quiet
+            staged[i].sleeping = row.sleeping
+        }
+        if staged[i] != row { fail issue(w, "adapter.invalid", "authority") }
+    }
+    let grid = index_rows(solved, w.config.dimension)
+    let current = contacts(solved, w.config, grid)
+    w.spatial = move grid
+    w.published = transitions(w, current)
+    w.pairs = move current
+    w.rows = move solved
+    w.clock += 1
+}
+
+priv fn inverse(body: Body) -> f64 {
+    if body.motion is .Dynamic { 1.0 / body.mass } else { 0.0 }
+}
+
+priv fn adjust(mut row: Particle, position: Vector, velocity: Vector) {
+    if !(row.body.motion is .Dynamic) { return }
+    row.body.position = row.body.position.add(position)
+    row.body.velocity = row.body.velocity.add(velocity)
+    if row.sleeping && (position != zero() || velocity != zero()) {
+        row.sleeping = false
+        row.quiet = 0
+    }
+}
+
+priv fn settle(mut rows: Vec<Particle>, hz: u64) {
+    for row in mut rows {
+        if !(row.body.motion is .Dynamic) || !row.body.allow_sleep || row.sleeping { continue }
+        if row.body.velocity.length() < 0.00001 && row.body.angular_velocity.abs() < 0.00001 {
+            if row.quiet < hz { row.quiet += 1 }
+            if row.quiet >= hz {
+                row.sleeping = true
+                row.body.velocity = zero()
+                row.body.angular_velocity = 0.0
+            }
+        } else { row.quiet = 0 }
+    }
+}

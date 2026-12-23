@@ -1,0 +1,73 @@
+namespace ichor.catalog
+
+test "ECS-COMP-001 versioned component commands preserve the four ECS wire constraints" {
+    let fields: Vec<ichor.ecs.Field> = [
+        .{ id: "coins", constraint: .Integer { min: 0, max: 100 } },
+        .{ id: "label", constraint: .Text { max_bytes: 32 } },
+        .{ id: "rare", constraint: .Flag },
+        .{ id: "offset", constraint: .Vector { length: 3 } },
+    ]
+    let values = std.json.Value.parse(r#"{"coins":5,"label":"Chest","rare":true,"offset":[1,-0.5,0]}"#)?
+    let item = ichor.ecs.Authored { kind: "Loot@1", fields: fields.clone(), values: values.clone(), revisions: [2,2,2,2] }
+    let typed = ichor.ecs.authored_component(item)?
+    item.values = ichor.ecs.component_values(typed)
+    assert ichor.ecs.authored_component(item)? == typed
+    assert accepts(project_components(), json<Vec<ichor.ecs.Authored>>([item.clone()]))
+    let descriptor = ichor.ecs.Descriptor { id: item.kind.clone(), fields: fields.clone() }
+    assert accepts(world_descriptor(), json(descriptor))
+    let command = r#"{"op":"component.add","object":{"object_id":"root"},"type":"Loot@1","value":{"fields":FIELDS,"values":VALUES}}"#
+    let add = command.replace("FIELDS", std.json.encode(fields)).replace("VALUES", values.encode())
+    let shape = command_shape("component.add", false)
+    assert accepts(shape, std.json.Value.parse(add)?)
+    for bad in [add.replace("Loot@1", "Actor"), add.replace("Loot@1", "Loot@01"),
+        add.replace("Loot@1", "Loot@1000000000"), add.replace("Loot@1", "_Loot@1"),
+        add.replace(r#""fields":"#, r#""revisions":[],"fields":"#),
+        add.replace(r#""length":3"#, r#""length":65"#),
+        add.replace(r#""max_bytes":32"#, r#""max_bytes":4097"#),
+        add.replace(r#""min":0"#, r#""min":0,"extra":2"#)] {
+        assert !accepts(shape, std.json.Value.parse(bad)?)
+    }
+    let set = r#"{"op":"component.set","object":{"object_id":"root"},"type":"Loot@1","field":"coins","value":VALUE}"#
+    assert accepts(command_shape("component.set", false), std.json.Value.parse(set.replace("VALUE", "6"))?)
+    for bad in ["null", "1.5", "[]", "[true]", "{}", r#""bad\ntext""#] {
+        assert !accepts(command_shape("component.set", false), std.json.Value.parse(set.replace("VALUE", bad))?)
+    }
+    let remove = r#"{"op":"component.remove","object":{"object_id":"root"},"type":"Loot@1"}"#
+    assert accepts(command_shape("component.remove", false), std.json.Value.parse(remove)?)
+    assert !accepts(command_shape("component.remove", false), std.json.Value.parse(remove.replace("Loot@1", "Loot"))?)
+}
+
+test "AG-EDIT-005 custom component discovery filters delegated edits and restricted events" {
+    let state = State.new()
+    let editor = ichor.rpc.Access { writer: "a", edit: true }
+    let delegate = ichor.rpc.Access { writer: "agent", edit: true, delegated: true }
+    let viewer = ichor.rpc.Access { writer: "guest", restricted: true }
+    let q = r#"{"ids":["author.component.add"],"projection":["params"],"max_depth":16}"#
+    let request = inspect(mut state, editor, q).data.get("entries")?.at(0)?.get("params")?
+    let options = request.get("properties")?.get("commands")?.get("items")?.get("anyOf")?
+    let custom = options.at(3)?.get("properties")?
+    assert custom.get("type")?.get("pattern")?.as_str() == .Some(COMPONENT_ID)
+    let fields = custom.get("value")?.get("properties")?
+    assert fields.get_view("revisions").is_none()
+    let map = fields.get("values")?
+    assert map.get("propertyNames")?.get("pattern")?.as_str() == .Some(COMPONENT_FIELD)
+    let choices = map.get("additionalProperties")?.get("anyOf")?
+    assert choices.len() == 4
+    let label = choices.at(1)?
+    assert label.get("x-ichor-max-utf8-bytes")?.as_u64() == .Some(4096)
+    assert label.get_view("maxLength").is_none()
+    assert accepts(.ComponentText, .Str(std.text.repeat("é", 2048)))
+    assert !accepts(.ComponentText, .Str(std.text.repeat("é", 2049)))
+    let plan = r#"{"target":"project","project_id":"p-demo","scene_id":"main","expected_revision":3,"content_generation":"cg","commands":[{"op":"component.set","object":{"object_id":"root"},"type":"Loot@1","field":"coins","value":6}]}"#
+    assert validate(state, editor, "author.batch.plan", std.json.Value.parse(plan)?) == ""
+    let bound = plan.replace(r#""commands":"#, r#""task_id":"t","binding_version":2,"commands":"#)
+    assert authorize(state, delegate, "author.batch.plan", std.json.Value.parse(bound)?) == "capability.denied"
+    let query = r#"{"ids":["author.batch.plan","state.get","session.subscribe","transaction.list"],"projection":["params","result"]}"#
+    for denied in [delegate, viewer] {
+        let rows = inspect(mut state, denied, query).data.get("entries")?
+        assert rows.len() > 0 && !rows.encode().contains("components") && !rows.encode().contains(COMPONENT_ID)
+    }
+    let rows = inspect(mut state, editor, r#"{"ids":["state.get"],"target":"project","projection":["result"]}"#)
+    let objects = rows.data.get("entries")?.at(0)?.get("result")?.get("properties")?
+    assert objects.get("components")?.get("maxItems")?.as_u64() == .Some(16)
+}

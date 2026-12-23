@@ -1,0 +1,198 @@
+namespace ichor.net
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct Start {
+    project_id: str
+    expected_revision: u64
+    content_generation: str
+    session_incarnation: str
+    idempotency_key: str
+    player: str
+    genre: str
+    seed: u64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Join { network_id: str, manifest: Manifest }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Lookup { network_id: str }
+
+priv struct Player { writer: str, profile: str }
+
+priv struct Room {
+    id: str
+    request: Start
+    player_profile: str
+    opening: Opening
+    game: Option<Game> = .None
+}
+
+/// Session-owned only. Neither project saves nor snapshots contain an
+/// access grant, the invited writer, or the recorded input stream.
+pub struct State {
+    priv incarnation: str
+    priv owner: str
+    priv owner_profile: str
+    priv players: Vec<Player> = []
+    priv room: Option<Room> = .None
+    priv used: Set<str> = Set.new()
+}
+
+pub fn State.new(incarnation: str, owner: ichor.rpc.Access) -> State {
+    State { incarnation: incarnation.clone(), owner: owner.writer.clone(), owner_profile: owner.profile.clone() }
+}
+
+/// Called by the session host with the IPC roster before serving requests.
+/// Retain identities only. A caller cannot nominate its own profile.
+pub fn State.bind_players(mut state: State, writers: Vec<ichor.rpc.Access>) {
+    state.players.clear()
+    for grant in writers {
+        if grant.edit && !grant.restricted && !grant.delegated && grant.writer != state.owner &&
+            !grant.writer.trim().is_empty() && !grant.profile.trim().is_empty() {
+            state.players.push(.{ writer: grant.writer.clone(), profile: grant.profile.clone() })
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct View {
+    network_id: str
+    phase: str
+    project_id: str
+    revision: u64
+    content_generation: str
+    genre: str
+    manifest: Manifest
+    confirmed_tick: u64 = 0
+    predicted_tick: u64 = 0
+    confirmed_position: ichor.physics.Vector
+    predicted_position: ichor.physics.Vector
+    checkpoint_hash: str
+    last_report: Option<Report> = .None
+    replay_from: u64 = 1
+}
+
+priv fn describe(room: Room) -> ichor.rpc.Reply {
+    let initial = room.opening.start
+    let pin = initial.snapshot.manifest
+    let value = View {
+        network_id: room.id.clone(), phase: "invited", project_id: pin.project_id.clone(),
+        revision: pin.revision, content_generation: pin.content_generation.clone(), genre: pin.genre.clone(),
+        manifest: room.opening.manifest(), confirmed_position: initial.snapshot.state.player,
+        predicted_position: initial.snapshot.state.player, checkpoint_hash: initial.hash.clone()
+    }
+    if room.game is .Some(g) {
+        value.phase = "active"
+        value.confirmed_tick = g.host.current.snapshot.tick
+        value.predicted_tick = g.client.tick()
+        value.confirmed_position = g.host.current.snapshot.state.player
+        value.predicted_position = g.client.position()
+        value.checkpoint_hash = g.host.current.hash.clone()
+        value.replay_from = g.base.confirmed.snapshot.tick + 1
+        if !g.history.is_empty() { value.last_report = .Some(g.history[g.history.len() - 1].report.clone()) }
+    }
+    ichor.rpc.success(value)
+}
+
+priv fn invite(mut state: State, project: ichor.scene.State, q: Start) -> ichor.rpc.Reply fails { Error } {
+    if q.session_incarnation.is_empty() || q.session_incarnation != state.incarnation {
+        return ichor.rpc.reject("session.restarted")
+    }
+    if q.project_id != project.project_id { return ichor.rpc.reject("scope.invalid") }
+    if q.player.trim().is_empty() || q.player.trim() != q.player || q.player.len() > 128 ||
+        q.player == state.owner || q.idempotency_key.trim().is_empty() || q.idempotency_key.len() > 128 {
+        return ichor.rpc.reject("validation.failed")
+    }
+    let key = std.enc.hex_32(std.crypto.sha256(q.idempotency_key))
+    if state.used.contains(key) {
+        if state.room is .Some(current) && current.request == q { return describe(current) }
+        return ichor.rpc.reject("idempotency.reused")
+    }
+    if state.room.is_some() { return ichor.rpc.reject("net.busy") }
+    if q.expected_revision != project.revision { return ichor.rpc.reject("conflict.stale_revision") }
+    if q.content_generation != project.content_generation { return ichor.rpc.reject("conflict.stale_generation") }
+    let profile = ""
+    for player in state.players {
+        if player.writer != q.player { continue }
+        if !profile.is_empty() { return ichor.rpc.reject("net.unknown_identity") }
+        profile = player.profile.clone()
+    }
+    if profile.is_empty() { return ichor.rpc.reject("net.unknown_identity") }
+    let session = state.used.len() + 1
+    let opening = open(.{
+        target: .{ session, entity: 1, generation: 1 }, host: 1, player: 2, mode: .Rollback,
+        genre: q.genre.clone(), project_id: q.project_id.clone(), revision: q.expected_revision,
+        content_generation: q.content_generation.clone(), seed: q.seed
+    })?
+    let room = Room { id: "net-${state.incarnation}-$session", request: q.clone(), player_profile: profile, opening }
+    let result = describe(room)
+    let _ = state.used.insert(key)
+    state.room = .Some(room)
+    result
+}
+
+priv fn dispatch(mut state: State, project: ichor.scene.State, access: ichor.rpc.Access,
+    method: str, params: std.json.Value) -> ichor.rpc.Reply fails { Error, std.json.Bad } {
+    let owner = access.world_edit && access.writer == state.owner && access.profile == state.owner_profile
+    let participant = access.edit && access.writer != state.owner
+    let allowed = match method {
+        "net.open" | "net.step" | "net.close" => owner,
+        "net.join" | "net.predict" => participant,
+        "net.snapshot" | "net.replay" => owner || participant,
+        _ => return ichor.rpc.reject("method.unknown"),
+    }
+    if !allowed || access.writer.trim().is_empty() || access.delegated || access.restricted {
+        return ichor.rpc.reject("capability.denied")
+    }
+    if method == "net.open" { return invite(mut state, project, std.json.decode<Start>(params.encode())?)? }
+    let id = (params.get("network_id") ?? .Null).as_str() ?? return ichor.rpc.reject("validation.failed")
+    let missing = ichor.rpc.reject("net.missing")
+    let .Some(current) = state.room else { return missing }
+    if id != current.id || !owner && (current.request.player != access.writer ||
+        current.player_profile != access.profile) { return missing }
+    if method == "net.close" || method == "net.snapshot" || method == "net.replay" {
+        let _ = std.json.decode<Lookup>(params.encode())?
+        if method == "net.close" {
+            state.room = .None
+            return ichor.rpc.success(true)
+        }
+        if method == "net.snapshot" { return describe(current) }
+        let .Some(game) = current.game else { return ichor.rpc.reject("net.not_joined") }
+        return ichor.rpc.success(verify_game(game, id)?)
+    }
+
+    // Stage a complete batch. An invalid later input or failed reconciliation
+    // must preserve both peers, the receipt and the replay checkpoint.
+    let room = current.clone()
+    if method == "net.join" {
+        let q = std.json.decode<Join>(params.encode())?
+        let offer = room.opening.manifest()
+        let host = room.opening.host(offer.player, q.manifest)?
+        if room.game.is_some() { return describe(room) }
+        let client = room.opening.join(offer.host, offer)?
+        room.game = .Some(Game { host, base: client.clone(), client })
+    } else {
+        let .Some(game) = std.mem.replace(mut room.game, .None) else { return ichor.rpc.reject("net.not_joined") }
+        if method == "net.predict" {
+            predict_batch(mut game, std.json.decode<Batch<Movement>>(params.encode())?)?
+        } else {
+            step_batch(mut game, std.json.decode<Batch<Action>>(params.encode())?)?
+        }
+        room.game = .Some(game)
+    }
+    let result = describe(room)
+    state.room = .Some(room)
+    result
+}
+
+pub fn handle(mut state: State, project: ichor.scene.State, access: ichor.rpc.Access,
+    method: str, params: std.json.Value) -> ichor.rpc.Reply {
+    dispatch(mut state, project, access, method, params) catch {
+        std.json.Bad { .. } => ichor.rpc.reject("validation.failed"),
+        Error { code, requirement, tick } => ichor.rpc.problem(code, Error { code: code.clone(), requirement, tick }),
+    }
+}

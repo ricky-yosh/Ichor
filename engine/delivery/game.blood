@@ -1,0 +1,160 @@
+namespace ichor.delivery
+
+// The unlock mapping cannot translate an author's opaque game data or
+// reinterpret a 2D world as a 3D one. Keep the prior branch recoverable.
+priv fn compatible_settings(before: Manifest, after: Manifest) -> bool {
+    let .Some(game) = before.build.descriptor.game else { return after.build.descriptor.game.is_none() }
+    let .Some(next) = after.build.descriptor.game else { return false }
+    game.state_schema == next.state_schema && game.dimension == next.dimension &&
+        game.fixed_hz == next.fixed_hz && game.physics == next.physics
+}
+
+priv fn prototype_object(release: Release, scene_id: str, id: str) -> Option<ichor.scene.Object> {
+    for scene in release.scenes {
+        if scene.scene_id != scene_id { continue }
+        let .Some(i) = scene.object_index(id) else { return .None }
+        return .Some(scene.objects[i].clone())
+    }
+    .None
+}
+
+priv fn retained_asset(before: Release, after: Release, scene_id: str, id: str) -> str fails { Error } {
+    let .Some(prior) = prototype_object(before, scene_id, id) else {
+        fail issue("save.incompatible", id, before.manifest.revision)
+    }
+    let .Some(next) = prototype_object(after, scene_id, id) else {
+        fail missing_content(prior.asset_id, after.manifest.revision)
+    }
+    if prior.asset_id != next.asset_id || prior.asset_kind != next.asset_kind ||
+        (prior.asset_kind == "mesh" && prior.reference_id != next.reference_id) {
+        fail missing_content(prior.asset_id, after.manifest.revision)
+    }
+    if prior.asset_kind == "mesh" { prior.reference_id } else { "" }
+}
+
+// Every spawned prototype resolves to an authored actor with a self-reference.
+// Keep that actor's logical product. The cooked bytes may change in an update.
+priv fn check_prototypes(runs: Vec<Resume>, before: Release, after: Release) fails { Error } {
+    for run in runs {
+        let .Some(world) = run.game else { continue }
+        for actor in world.actors {
+            if actor.prototype != actor.id { continue }
+            let surface = retained_asset(before, after, run.scene_id, actor.id)?
+            // Meshes can use an authored surface with no Transform or actor.
+            if !surface.is_empty() { let _ = retained_asset(before, after, run.scene_id, surface)? }
+        }
+    }
+}
+
+// Frame is a compact trace for existing clients. Scene simulation always
+// resumes from the precise actor state, including last tick's query results.
+priv fn trace_frame(world: ichor.gamecode.PlayState, origin: ichor.scene.Object, dimension: u64, action: i64)
+    -> Option<ichor.gamecode.Frame> {
+    let axis: u64 = if dimension == 3 { 2 } else { 1 }
+    for actor in world.actors {
+        if actor.id != world.player_id { continue }
+        return .Some(ichor.gamecode.Frame {
+            tick: world.tick, action,
+            x: (actor.position[0] - origin.position[0]).round().to_i64(),
+            y: (actor.position[axis] - origin.position[axis]).round().to_i64(),
+        })
+    }
+    .None
+}
+
+priv fn compatible_run(run: Resume, release: Release, spec: ichor.gamecode.GameSpec) -> bool {
+    let .Some(world) = run.game else { return false }
+    if world.player_id != run.player_id || !release.manifest.build.descriptor.roots.contains(run.scene_id) { return false }
+    for scene in release.scenes {
+        if scene.scene_id != run.scene_id { continue }
+        let .Some(index) = scene.object_index(run.player_id) else { return false }
+        if !ichor.gamecode.valid_save(spec, scene, world) { return false }
+        return trace_frame(world, scene.objects[index], spec.dimension, run.frame.action) == .Some(run.frame)
+    }
+    false
+}
+
+priv fn validate_runs(runs: Vec<Resume>, release: Release) fails { Error } {
+    let seen: Set<str> = Set.new()
+    for run in runs {
+        if release.manifest.build.descriptor.game is .Some(spec) {
+            let key = "${run.scene_id.len()}-${run.scene_id}${run.player_id}"
+            if !seen.insert(key) || !compatible_run(run, release, spec) ||
+                !ichor.audio.scene_history_valid(run.history) || (run.frame.tick == 0 && !run.history.is_empty()) {
+                fail issue("save.incompatible", "Saved world does not match this scene and player.", release.manifest.revision)
+            }
+        } else if run.game.is_some() || !run.history.is_empty() {
+            fail issue("save.incompatible", "This save requires a scene game.", release.manifest.revision)
+        }
+    }
+}
+
+// Only the selected run owns the no-repeat history. Intent observations are
+// bounded per batch and never committed to the save or fed back to game code.
+priv struct SceneAudio {
+    intents: Vec<ichor.audio.Intent> = [],
+    error: str = "",
+}
+
+priv fn record_tick(mut audio: SceneAudio, bank: ichor.audio.SceneBank, spec: ichor.gamecode.GameSpec,
+    world: ichor.gamecode.PlayState, mut history: Vec<ichor.audio.History>) {
+    let tick = ichor.audio.scene_intents(bank, spec, world, mut history) catch {
+        ichor.audio.Error { code } => {
+            audio.intents.clear()
+            audio.error = code
+            return
+        }
+    }
+    // Subsequent ticks still advance history after an observation overflow.
+    if !audio.error.is_empty() { return }
+    if audio.intents.len() + tick.len() > ichor.audio.MAX_VOICES {
+        audio.intents.clear()
+        audio.error = "mixer.full"
+        return
+    }
+    for item in move tick { audio.intents.push(move item) }
+}
+
+// The trusted package and save stay selected under the install lock.
+// Only the detached candidate changes as each game system proposes effects.
+priv fn scene_batch(mut run: Resume, spec: ichor.gamecode.GameSpec, scene: ichor.scene.Scene, actor: u64,
+    binary: str, build: ichor.gamecode.Build, bundle: ichor.content.Bundle, actions: Vec<i64>,
+    cues: Vec<str>, mut audio: SceneAudio)
+    -> Result<Vec<ichor.gamecode.Frame>, str> needs { std.sys.Fs, std.sys.Process } {
+    if actions.len() > 1024 { return .Err("validation.failed") }
+    if !build.descriptor.roots.contains(scene.scene_id) { return .Err("scene.missing") }
+    let world = match run.game {
+        .Some(prior) => prior.clone(),
+        .None => ichor.gamecode.begin(spec, scene, run.player_id)?,
+    }
+    let frames: Vec<ichor.gamecode.Frame> = []
+    let roots = if !actions.is_empty() && ichor.gamecode.writes_motion(spec) {
+        ichor.gamecode.root_bindings(scene, bundle)?
+    } else { [] }
+    let bank: Option<ichor.audio.SceneBank> = if cues.is_empty() || actions.is_empty() { .None }
+        else { match move (try ichor.audio.scene_bank(bundle, cues)) {
+            .Ok(selected) => .Some(move selected),
+            .Err(e) => { audio.error = e.code; .None },
+        } }
+    // Never grant the next child a fresh five seconds midway through a batch.
+    let deadline = std.perf.now_ns().saturating_add(5_000_000_000)
+    for action in actions {
+        let input = ichor.gamecode.prepare(spec, world, action)?
+        if std.perf.now_ns() >= deadline { return .Err("code.timeout") }
+        let output = ichor.gamecode.tick_package_until(binary, build, input, deadline)?
+        world = ichor.gamecode.reduce_bound(spec, input, output, roots)?
+        if std.perf.now_ns() >= deadline { return .Err("code.timeout") }
+        let .Some(frame) = trace_frame(world, scene.objects[actor], spec.dimension, action) else {
+            return .Err("game.invalid_state")
+        }
+        run.frame = frame
+        frames.push(frame)
+        // The next reduction replaces world.events. Only a committed batch
+        // returns this transient trace, so reopening a save cannot replay it.
+        if bank is .Some(selected) { record_tick(mut audio, selected, spec, world, mut run.history) }
+    }
+    if !ichor.audio.scene_history_valid(run.history) { return .Err("save.incompatible") }
+    if !ichor.gamecode.valid_save(spec, scene, world) { return .Err("game.invalid_state") }
+    run.game = .Some(move world)
+    .Ok(frames)
+}

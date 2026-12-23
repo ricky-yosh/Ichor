@@ -1,0 +1,208 @@
+namespace ichor.jobs
+
+/// Runner-owned recording remains intact for replay. The outer bundle adds
+/// portable JSONL, component hashes, diagnostics and exact attachment handles.
+pub struct Run {
+    pub recording: std.json.Value,
+    pub summary: std.json.Value,
+    pub errors: Vec<str> = [],
+    pub capture_required: bool,
+}
+
+pub struct Revisions {
+    pub source_revision: str,
+    pub backend_revision: str,
+    pub build_revision: str,
+}
+
+@derive(std.Json)
+priv struct Manifest {
+    project_id: str,
+    revision: u64,
+    content_generation: str,
+    source_revision: str,
+    backend_revision: str,
+    build_revision: str,
+}
+
+@derive(std.Json)
+priv struct Capture { hash: str }
+
+@derive(std.Json)
+priv struct Recording {
+    manifest: Manifest,
+    inputs: Vec<std.json.Value>,
+    inputs_hash: str,
+    count: u64,
+    capture_required: bool,
+    ticks: Vec<std.json.Value>,
+    capture: Option<Capture>,
+    audio_hash: str,
+}
+
+@derive(std.Json, Eq)
+priv struct Hashes {
+    recording: str,
+    command_log: str,
+    ticks_jsonl: str,
+    summary: str,
+    errors: str,
+}
+
+@derive(std.Json)
+priv struct Bundle {
+    schema: u64 = 1,
+    manifest_hash: str,
+    recording: std.json.Value,
+    ticks_jsonl: str,
+    summary: std.json.Value,
+    errors: Vec<str>,
+    hashes: Hashes,
+    capture_status: str,
+    capture: Option<Artifact>,
+    audio: Option<Artifact>,
+}
+
+priv fn matches(request: Request, manifest: Manifest) -> bool {
+    manifest.project_id == request.project_id &&
+        manifest.revision == request.revision &&
+        manifest.content_generation == request.content_generation &&
+        !manifest.source_revision.trim().is_empty() &&
+        !manifest.backend_revision.trim().is_empty() &&
+        !manifest.build_revision.trim().is_empty()
+}
+
+priv fn tick_log(recording: Recording) -> Option<str> {
+    let lines = ""
+    for tick in recording.ticks {
+        if !tick.is_object() { return .None }
+        lines.push(tick.encode())
+        lines.push("\n")
+    }
+    .Some(move lines)
+}
+
+priv fn component_hashes(
+    value: std.json.Value, recording: Recording, lines: str, summary: std.json.Value, errors: Vec<str>,
+) -> Hashes {
+    Hashes {
+        recording: digest(value.encode()),
+        command_log: digest(std.json.encode(recording.inputs)),
+        ticks_jsonl: digest(lines),
+        summary: digest(summary.encode()),
+        errors: digest(std.json.encode(errors)),
+    }
+}
+
+pub fn publish_run(
+    mut state: State, access: ichor.rpc.Access, job_id: str, evidence: Run, ppm: [u8], wav: [u8],
+) -> ichor.rpc.Reply {
+    let .Some(i) = index(state, access, job_id) else { return ichor.rpc.reject("capability.denied") }
+    let code = permit(mut state, i, "running")
+    if !code.is_empty() { return ichor.rpc.reject(code) }
+    let .Ok(recording) = try std.json.decode<Recording>(evidence.recording.encode()) else {
+        return ichor.rpc.reject("validation.failed")
+    }
+    if !matches(state.jobs[i].request, recording.manifest) ||
+        recording.count != recording.ticks.len() || recording.capture_required != evidence.capture_required ||
+        !ichor.rpc.unique(evidence.recording) || !evidence.summary.is_object() {
+        return ichor.rpc.reject("validation.failed")
+    }
+    let .Some(lines) = tick_log(recording) else { return ichor.rpc.reject("validation.failed") }
+    let hashes = component_hashes(evidence.recording, recording, lines, evidence.summary, evidence.errors)
+    if hashes.command_log != recording.inputs_hash { return ichor.rpc.reject("input.unavailable") }
+    if ppm.len > MAX_OUTPUT || wav.len > MAX_OUTPUT - ppm.len {
+        return ichor.rpc.reject("artifact.limit")
+    }
+    let attachments: Vec<Blob> = []
+    let capture: Option<Artifact> = .None
+    let audio: Option<Artifact> = .None
+    let capture_status = "not_applicable"
+    if evidence.capture_required {
+        capture_status = "incomplete"
+        if recording.capture is .Some(reference) && ppm.len > 0 {
+            let image = blob(job_id, "capture", "image/x-portable-pixmap", ppm)
+            if reference.hash != image.artifact.hash { return ichor.rpc.reject("artifact.hash_mismatch") }
+            capture = .Some(image.artifact.clone())
+            attachments.push(move image)
+            capture_status = "succeeded"
+        }
+    } else if ppm.len > 0 || recording.capture.is_some() {
+        return ichor.rpc.reject("validation.failed")
+    }
+    if wav.len > 0 {
+        let sound = blob(job_id, "audio", "audio/wav", wav)
+        if sound.artifact.hash != recording.audio_hash { return ichor.rpc.reject("artifact.hash_mismatch") }
+        audio = .Some(sound.artifact.clone())
+        attachments.push(move sound)
+    }
+    let bundle = Bundle {
+        manifest_hash: state.jobs[i].manifest_hash.clone(),
+        recording: evidence.recording.clone(), ticks_jsonl: lines.clone(),
+        summary: evidence.summary.clone(), errors: evidence.errors.clone(),
+        hashes: move hashes,
+        capture_status: capture_status.clone(), capture: move capture, audio: move audio,
+    }
+    let primary = std.json.encode(bundle)
+    if primary.len() > MAX_OUTPUT - ppm.len - wav.len { return ichor.rpc.reject("artifact.limit") }
+    state.jobs[i].outputs.push(blob(job_id, "art", "application/json", primary))
+    for attachment in attachments { state.jobs[i].outputs.push(attachment.clone()) }
+    if capture_status == "incomplete" {
+        stop(mut state.jobs[i], "incomplete", "capture.unavailable")
+    } else if wav.len == 0 && !recording.audio_hash.is_empty() {
+        stop(mut state.jobs[i], "incomplete", "audio.unavailable")
+    } else if !evidence.errors.is_empty() {
+        stop(mut state.jobs[i], "failed", "run.failed")
+    } else {
+        state.jobs[i].status = "succeeded"
+    }
+    summary(state, state.jobs[i])
+}
+
+/// The supplied hash identifies the complete bundle. Verify the retained
+/// snapshot and every referenced artifact before handing inputs to a runner.
+pub fn verified_recording(
+    state: State, access: ichor.rpc.Access, job_id: str, expected_hash: str,
+    revisions: Revisions,
+) -> ichor.rpc.Reply {
+    let .Some(i) = index(state, access, job_id) else { return ichor.rpc.reject("capability.denied") }
+    let unavailable = ichor.rpc.reject("input.unavailable")
+    if state.jobs[i].expired { return ichor.rpc.reject("artifact.expired") }
+    let .Some(primary) = state.jobs[i].outputs.get_view(0) else { return unavailable }
+    if primary.artifact.hash != expected_hash { return ichor.rpc.reject("artifact.hash_mismatch") }
+    let .Some(bytes) = checked_bytes(primary) else { return unavailable }
+    let .Ok(bundle) = try std.json.decode_bytes<Bundle>(bytes) else { return unavailable }
+    if bundle.schema != 1 || bundle.manifest_hash != state.jobs[i].manifest_hash ||
+        digest(std.json.encode(state.jobs[i].request)) != bundle.manifest_hash { return unavailable }
+    let .Ok(recording) = try std.json.decode<Recording>(bundle.recording.encode()) else { return unavailable }
+    let .Some(lines) = tick_log(recording) else { return unavailable }
+    let hashes = component_hashes(bundle.recording, recording, lines, bundle.summary, bundle.errors)
+    if hashes != bundle.hashes || lines != bundle.ticks_jsonl ||
+        !matches(state.jobs[i].request, recording.manifest) ||
+        recording.manifest.source_revision != revisions.source_revision ||
+        recording.manifest.backend_revision != revisions.backend_revision ||
+        recording.manifest.build_revision != revisions.build_revision ||
+        recording.inputs_hash != bundle.hashes.command_log ||
+        recording.count != recording.ticks.len() ||
+        recording.capture_required != bundle.capture.is_some() ||
+        recording.capture_required != recording.capture.is_some() ||
+        recording.audio_hash.is_empty() != bundle.audio.is_none() { return unavailable }
+    if bundle.capture is .Some(image) {
+        let .Some(expected) = recording.capture else { return unavailable }
+        if image.hash != expected.hash || image.id != "capture-$job_id" ||
+            bundle.capture_status != "succeeded" { return unavailable }
+    } else if bundle.capture_status != "not_applicable" { return unavailable }
+    if bundle.audio is .Some(sound) {
+        if sound.hash != recording.audio_hash || sound.id != "audio-$job_id" { return unavailable }
+    }
+    for reference in [bundle.capture.clone(), bundle.audio.clone()] {
+        if reference is .Some(required) {
+            let found = false
+            for output in state.jobs[i].outputs {
+                if output.artifact == required && checked_bytes(output).is_some() { found = true }
+            }
+            if !found { return unavailable }
+        }
+    }
+    ichor.rpc.success(bundle.recording)
+}

@@ -1,0 +1,265 @@
+namespace ichoreditor
+
+// A step cursor, selection and undo belong to this window. The typed source
+// retains imported layers, takes, recipes and rights through note edits.
+struct Composition {
+    source: ichor.audio.Source = ichor.audio.Source {
+        id: "", revision: 1, takes: [], notes: [], layers: [],
+        rights: ichor.audio.Rights { license: "", attribution: "", reviewer: "", modify: false, distribute: false },
+    },
+    cursor: u64 = 0,
+    selected: Option<u64> = .None,
+    octave: u64 = 4,
+    length: u64 = 48,
+    velocity: u64 = 80,
+    wave: str = "sine",
+    page: u64 = 0,
+    dirty: bool = false,
+}
+
+struct Music {
+    score: Composition = Composition {},
+    previous: Option<Composition> = .None,
+    base: Option<ichor.audio.Source> = .None,
+    incoming: Option<OpenCue> = .None,
+    unavailable: bool = false,
+    confirm_saved: bool = false,
+    layer_page: u64 = 0,
+    expanded_layer: str = "",
+    take: TakeForm = TakeForm {},
+    epoch: u64 = 0,
+    fork: Fork = Fork {},
+    trial: Option<EndingTrial> = .None,
+    switch: Option<MusicSwitch> = .None,
+    lookup: str = "",
+    head: u64 = 0,
+    published: u64 = 0,
+    generation: u64 = 0,
+    hash: str = "",
+    discard: bool = false,
+    event: str = "",
+    route: Option<ichor.audio.Route> = .None,
+    job: Option<JobStatus> = .None,
+    peak: u64 = 0,
+    wav: Vec<u8> = [],
+    status: str = "",
+}
+
+enum MusicAction {
+    Field { key: str, value: str }, Key(u64), Select(u64), Page(u64),
+    Change(str), Length(u64), Wave(str), Command(str), Layers(u64),
+    Gain { cue: str, layer: str, revision: u64, db: i64 },
+    Layer(LayerAction), Take(TakeAction),
+    Ending { play: bool, event: ichor.point.Occurrence },
+}
+
+fn Music.ready(m: Music) -> bool {
+    !m.unavailable && m.incoming.is_none() && !m.score.dirty && m.head > 0 && m.head == m.published && m.generation > 0 && !m.hash.is_empty()
+}
+
+fn Music.current(m: Music, snapshot: Snapshot) -> bool {
+    let .Some(job) = m.job else { return false }
+    m.ready() && job.input_revision == snapshot.revision && job.project_id == snapshot.project_id &&
+        job.content_generation == snapshot.content_generation && job.freshness == "current"
+}
+
+fn Composition.end(c: Composition) -> u64 {
+    let last: u64 = 0
+    for note in c.source.notes { last = std.num.max(last, note.start.saturating_add(note.length)) }
+    last
+}
+
+fn Composition.next_id(c: Composition, base: Option<ichor.audio.Source>, prefix: str = "note") -> str {
+    let ids = Set.new<str>()
+    // audio.edit upserts by ID. A new note must not reuse the ID of a
+    // removed note and silently restore it at its old position.
+    if base is .Some(source) {
+        for note in source.notes { let _ = ids.insert(note.id.clone()) }
+        for layer in source.layers { let _ = ids.insert(layer.id.clone()) }
+    }
+    for note in c.source.notes { let _ = ids.insert(note.id.clone()) }
+    for layer in c.source.layers { let _ = ids.insert(layer.id.clone()) }
+    let i: u64 = 1
+    while ids.contains("$prefix-$i") { i += 1 }
+    "$prefix-$i"
+}
+
+priv fn Composition.select_note(mut c: Composition, index: u64) {
+    if index >= c.source.notes.len() { return }
+    let note = c.source.notes[index]
+    c.cursor = note.start
+    c.wave = note.wave.clone()
+    c.length = note.length
+    c.velocity = note.velocity
+    c.octave = (note.pitch / 12).saturating_sub(1)
+    c.selected = .Some(index)
+}
+
+priv fn Composition.press(mut c: Composition, key: u64, base: Option<ichor.audio.Source>) {
+    let pitch = (c.octave + 1) * 12 + key
+    if key > 11 || pitch > 127 || c.cursor > 28800 { return }
+    if c.selected is .Some(index) {
+        c.source.notes[index].pitch = pitch
+        return
+    }
+    if c.source.notes.len() >= 1024 { return }
+    let id = c.next_id(base)
+    c.source.notes.push(ichor.audio.Note {
+        id, start: c.cursor, length: c.length, pitch, velocity: c.velocity, wave: c.wave.clone(),
+    })
+    c.cursor += c.length
+    c.page = (c.source.notes.len() - 1) / 8
+}
+
+priv fn Composition.change(mut c: Composition, action: str) {
+    match action {
+        "Append" => { c.selected = .None; c.cursor = c.end() },
+        "Earlier" => c.cursor = c.cursor.saturating_sub(c.length),
+        "Later" => c.cursor = std.num.min<u64>(28800, c.cursor + c.length),
+        "Octave up" => c.octave = std.num.min<u64>(8, c.octave + 1),
+        "Octave down" => c.octave = c.octave.saturating_sub(1),
+        "Faster" => c.source.tempo = std.num.min<u64>(300, c.source.tempo + 5),
+        "Slower" => c.source.tempo = std.num.max<u64>(20, c.source.tempo.saturating_sub(5)),
+        "Louder" => c.velocity = std.num.min<u64>(127, c.velocity + 8),
+        "Softer" => c.velocity = std.num.max<u64>(1, c.velocity.saturating_sub(8)),
+        "Delete" => {
+            if c.selected is .Some(index) {
+                let _ = c.source.notes.remove(index) ?? return
+                c.selected = .None
+                c.page = std.num.min(c.page, c.source.notes.len().saturating_sub(1) / 8)
+            }
+        },
+        "Modify" => c.source.rights.modify = !c.source.rights.modify,
+        "Distribute" => c.source.rights.distribute = !c.source.rights.distribute,
+        _ => (),
+    }
+    if c.selected is .Some(i) {
+        c.source.notes[i].start = c.cursor
+        c.source.notes[i].velocity = c.velocity
+    }
+}
+
+fn Music.edit(mut m: Music, action: MusicAction) {
+    m.discard = false
+    m.confirm_saved = false
+    if m.head > 0 {
+        if action is .Field { key, .. } && (key == "license" || key == "attribution" || key == "reviewer") { return }
+        if action is .Change("Modify") || action is .Change("Distribute") { return }
+    }
+    if action is .Change("Undo") {
+        if std.mem.replace(mut m.previous, .None) is .Some(old) {
+            m.score = move old
+            m.invalidate()
+            m.fork.current = false
+        }
+        return
+    }
+    let before = m.score.clone()
+    match action {
+        .Field { key, value } => match key {
+            "id" => { m.lookup = value.clone(); if m.head == 0 { m.score.source.id = value.clone() } },
+            "license" => m.score.source.rights.license = value.clone(),
+            "attribution" => m.score.source.rights.attribution = value.clone(),
+            "reviewer" => m.score.source.rights.reviewer = value.clone(),
+            "event" => {
+                m.event = value.clone()
+                m.route = .None
+                m.switch = .None
+                m.fork = Fork {}
+                m.invalidate()
+            },
+            "fork" => { m.fork.id = value.clone(); m.fork.current = false },
+            "draft" => { m.fork.name = value.clone(); m.fork.info = .None; m.fork.current = false },
+            _ => (),
+        },
+        .Layers(page) => { if page * 4 < m.score.source.layers.len() { m.layer_page = page } },
+        .Gain { cue, layer, revision, db } => {
+            if cue != m.score.source.id || revision != m.head || m.incoming.is_some() || m.unavailable {
+                m.status = "The saved cue changed. Review the newer version before editing gain."
+                return
+            }
+            for slot in mut m.score.source.layers {
+                if slot.id == layer { slot.gain_db = std.num.clamp<i64>(db, -120, 12); break }
+            }
+        },
+        .Change(command) => m.score.change(command),
+        .Select(i) => m.score.select_note(i),
+        .Page(n) => { if n * 8 < m.score.source.notes.len() { m.score.page = n } },
+        .Key(key) => m.score.press(key, m.base),
+        .Wave(shape) => {
+            m.score.wave = shape.clone()
+            if m.score.selected is .Some(i) { m.score.source.notes[i].wave = shape.clone() }
+        },
+        .Length(length) => {
+            m.score.length = length
+            if m.score.selected is .Some(i) { m.score.source.notes[i].length = length }
+        },
+        .Command(_) | .Ending { .. } | .Layer(_) | .Take(_) => return,
+    }
+    if before.source != m.score.source {
+        if action is .Field { key, .. } { if key == "id" { return } }
+        m.previous = .Some(move before)
+        m.score.dirty = if m.base is .Some(source) { m.score.source != source } else { true }
+        m.fork.current = false
+        m.status = ""
+        m.invalidate()
+    }
+}
+
+fn Editor.music_action(mut e: Editor, panel: u64, action: MusicAction) {
+    if e.layout.canonical("Music") != .Some(panel) { return }
+    if !e.client.allowed("audio.read") && !(action is .Take(.Close)) { return }
+    if action is .Command("Stop") {
+        if e.music.trial.is_some() { e.music.invalidate() }
+        e.listen = .Some(.Stop)
+        return
+    }
+    if e.client.pending is .Some(p) {
+        if p.reason is .Submit(item) {
+            if item.owner == panel {
+                e.client.status = "Wait for the audio request to finish."
+                return
+            }
+        }
+    }
+    e.client.review = .None
+    if action is .Take(take) { e.take_action(panel, take); return }
+    if e.music.take.open && !(action is .Command("Refresh")) { return }
+    if action is .Layer(layer) { e.layer_action(panel, layer); return }
+    if action is .Ending { play, event } { e.listen_ending(panel, play, event); return }
+    if action is .Command(command) {
+        if command == "Detach" {
+            e.music.fork = Fork {}
+            e.music.status = "Local edits retained. Review the selected cue before saving."
+            return
+        }
+        if command == "Refresh" { e.watch_music(.None); return }
+        if command == "Reapply" || command == "Use saved" {
+            e.music.reconcile(command == "Reapply")
+            return
+        }
+        if command == "Clear" {
+            if e.music.score.dirty && !e.music.discard { e.music.discard = true; return }
+            e.music = Music {}
+            if e.listening { e.listen = .Some(.Stop) }
+            return
+        }
+        e.music.discard = false
+        if command == "Listen" || command == "Listen draft" {
+            if e.listening { return }
+            if command == "Listen draft" {
+                if e.music.trial.is_some() { e.music.invalidate() }
+                let copy = e.music.score.source.clone()
+                copy.revision = e.music.head.saturating_add(1)
+                e.audition(.Draft { source: move copy, epoch: e.music.epoch })
+            } else if e.client.projection is .Some(p) && e.music.current(p.snapshot) &&
+                e.client.allowed("artifact.get") && !e.music.wav.is_empty() {
+                e.watch_music(.Some(e.music.epoch))
+            }
+            return
+        }
+        e.music_request(panel, command)
+        return
+    }
+    e.music.edit(action)
+}

@@ -1,0 +1,217 @@
+namespace ichor.catalog
+
+/// The same algebra drives the wire validator, discovery and OpenRPC export.
+@derive(std.Json, Eq)
+pub enum Shape {
+    Text, UInt, Int, Byte, Number, Bool, Null, Any, Object, Position,
+    ComponentId, ComponentField, ComponentText, ComponentValues,
+    Choice(Vec<str>), List(Shape), BoundedList(Shape, u64, u64), Range(i64, i64), Record(Vec<Field>), Either(Vec<Shape>),
+}
+
+@derive(std.Json, Eq)
+pub struct Field {
+    pub name: str,
+    pub shape: Shape,
+    pub required: bool = true,
+    pub alternative: bool = false,
+    pub companion: str = "",
+    @std.Json(omit_empty: true) pub initial: Option<std.json.Value> = .None,
+}
+
+pub fn field(name: str, shape: Shape) -> Field {
+    Field { name: name.clone(), shape: shape.clone() }
+}
+
+pub fn optional(name: str, shape: Shape) -> Field {
+    Field { name: name.clone(), shape: shape.clone(), required: false }
+}
+
+/// A record with alternative fields requires exactly one of them.
+priv fn alternative(name: str, shape: Shape) -> Field {
+    Field { name: name.clone(), shape: shape.clone(), required: false, alternative: true }
+}
+
+priv fn paired(name: str, shape: Shape, companion: str) -> Field {
+    Field { name: name.clone(), shape: shape.clone(), required: false, companion: companion.clone() }
+}
+
+pub fn accepts(shape: Shape, value: std.json.Value) -> bool {
+    match shape {
+        .Text => value.is_str(),
+        .ComponentId => ichor.ecs.custom_id(value.as_str_view() ?? return false),
+        .ComponentField => ichor.ecs.field_id(value.as_str_view() ?? return false),
+        .ComponentText => ichor.ecs.component_text(value.as_str_view() ?? return false),
+        .ComponentValues => component_values(value),
+        .UInt => value.as_u64().is_some(),
+        .Range(minimum, maximum) => {
+            let .Some(n) = value.as_i64() else { return false }
+            n >= minimum && n <= maximum
+        },
+        .Int => value.as_i64().is_some(),
+        .Byte => (value.as_u64() ?? 256) <= 255,
+        .Number => value.as_f64().is_some(),
+        .Bool => value.is_bool(),
+        .Null => value.is_null(),
+        .Any => true,
+        .Object => value.is_object(),
+        .Choice(options) => {
+            let .Some(s) = value.as_str_view() else { return false }
+            options.contains(s)
+        },
+        .Position => value.len() == 3 && accepts(.List(.Number), value),
+        .BoundedList(item, minimum, maximum) =>
+            value.len() >= minimum && value.len() <= maximum && accepts(.List(item.clone()), value),
+        .List(item) => {
+            let .List { items } = value else { return false }
+            for i in 0..items.len() {
+                if !accepts(item, items[i]) { return false }
+            }
+            true
+        },
+        .Record(fields) => {
+            if !value.is_object() || value.len() > fields.len() { return false }
+            let count: u64 = 0
+            let alternatives = false
+            let selected: u64 = 0
+            for f in fields {
+                if f.alternative { alternatives = true }
+                if value.get_view(f.name) is .Some(v) {
+                    if !f.companion.is_empty() && value.get_view(f.companion).is_none() { return false }
+                    if !accepts(f.shape, v) { return false }
+                    if f.alternative { selected += 1 }
+                    count += 1
+                } else if f.required { return false }
+            }
+            count == value.len() && (!alternatives || selected == 1)
+        },
+        .Either(shapes) => {
+            for option in shapes {
+                if accepts(option, value) { return true }
+            }
+            false
+        },
+    }
+}
+
+priv fn json<T: std.Json>(data: T) -> std.json.Value {
+    std.json.Value.parse(std.json.encode(data)) ?? .Null
+}
+
+priv fn text(value: str) -> std.json.Value {
+    .Str(value.clone())
+}
+
+priv fn reference(id: str) -> std.json.Value {
+    let out = std.json.object()
+    out.push(r#"$ref"#, text(id))
+    out.finish()
+}
+
+/// Depth counts expanded schema nodes. The residual reference identifies the
+/// original schema and JSON Pointer, never a path supplied by the requester.
+pub fn schema(shape: Shape, id: str, depth: u64) -> std.json.Value {
+    field_schema(shape, id, depth, .None)
+}
+
+priv fn field_schema(shape: Shape, id: str, depth: u64, initial: Option<std.json.Value>) -> std.json.Value {
+    if depth == 0 { return reference(id) }
+    let out = std.json.object()
+    if initial is .Some(value) { out.push("default", value) }
+    let kind: str = match shape {
+        .Text => "string",
+        .ComponentId | .ComponentField => {
+            out.push("pattern", text(if shape is .ComponentId { COMPONENT_ID } else { COMPONENT_FIELD }))
+            "string"
+        },
+        .ComponentText => {
+            out.push("pattern", text(r#"^[^\u0000-\u001F\u007F-\u009F]*$"#))
+            out.push("x-ichor-max-utf8-bytes", std.json.Value.from_u64(4096))
+            out.push("description", text("Up to 4096 UTF-8 bytes without control characters."))
+            "string"
+        },
+        .ComponentValues => {
+            out.push("description", text("Supply each declared field once within 16 KiB of JSON."))
+            out.push("minProperties", std.json.Value.from_u64(1))
+            out.push("maxProperties", std.json.Value.from_u64(32))
+            out.push("propertyNames", schema(.ComponentField, "$id/propertyNames", depth - 1))
+            out.push("additionalProperties", schema(component_value(), "$id/additionalProperties", depth - 1))
+            "object"
+        },
+        .UInt | .Byte | .Int => {
+            if shape is .Int {
+                out.push("minimum", std.json.Value.from_i64(std.i64.MIN))
+                out.push("maximum", std.json.Value.from_i64(std.i64.MAX))
+            } else {
+                out.push("minimum", std.json.Value.from_u64(0))
+                out.push("maximum", std.json.Value.from_u64(if shape is .Byte { 255 } else { std.u64.MAX }))
+            }
+            "integer"
+        },
+        .Number => "number",
+        .Range(minimum, maximum) => {
+            out.push("minimum", std.json.Value.from_i64(minimum))
+            out.push("maximum", std.json.Value.from_i64(maximum))
+            "integer"
+        },
+        .Bool => "boolean",
+        .Null => "null",
+        .Any => "",
+        .Object => "object",
+        .Choice(options) => {
+            out.push("enum", json(options))
+            "string"
+        },
+        .Position => {
+            out.push("minItems", std.json.Value.from_u64(3))
+            out.push("maxItems", std.json.Value.from_u64(3))
+            out.push("items", schema(.Number, "$id/items", depth - 1))
+            "array"
+        },
+        .List(item) => {
+            out.push("items", schema(item, "$id/items", depth - 1))
+            "array"
+        },
+        .BoundedList(item, minimum, maximum) => {
+            out.push("minItems", std.json.Value.from_u64(minimum))
+            out.push("maxItems", std.json.Value.from_u64(maximum))
+            out.push("items", schema(item, "$id/items", depth - 1))
+            "array"
+        },
+        .Record(fields) => {
+            let props = std.json.object()
+            let names: Vec<str> = []
+            let alternatives: Vec<std.json.Value> = []
+            let dependencies = std.json.object()
+            for f in fields {
+                let key = f.name.replace("~", "~0").replace("/", "~1")
+                props.push(f.name, field_schema(f.shape, "$id/properties/$key", depth - 1, f.initial))
+                if f.required { names.push(f.name.clone()) }
+                if !f.companion.is_empty() && !f.required {
+                    dependencies.push(f.name, json<Vec<str>>([f.companion.clone()]))
+                }
+                if f.alternative {
+                    let branch = std.json.object()
+                    branch.push("required", json<Vec<str>>([f.name.clone()]))
+                    alternatives.push(branch.finish())
+                }
+            }
+            out.push("properties", props.finish())
+            if !names.is_empty() { out.push("required", json(names)) }
+            if !alternatives.is_empty() { out.push("oneOf", json(alternatives)) }
+            let pairs = dependencies.finish()
+            if pairs.len() > 0 { out.push("dependencies", pairs) }
+            out.push("additionalProperties", .Bool(false))
+            "object"
+        },
+        .Either(shapes) => {
+            let choices = std.buf.new<std.json.Value>()
+            for i in 0..shapes.len() {
+                choices.push(schema(shapes[i], "$id/anyOf/$i", depth - 1))
+            }
+            out.push("anyOf", .List { items: choices })
+            ""
+        },
+    }
+    if !kind.is_empty() { out.push("type", text(kind)) }
+    out.finish()
+}

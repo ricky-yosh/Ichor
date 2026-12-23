@@ -1,0 +1,94 @@
+namespace ichor.audio;
+
+priv fn author() -> ichor.rpc.Access {
+    ichor.rpc.Access { writer: "composer", edit: true, build: true }
+}
+
+priv fn request<T: std.Json>(mut state: State, mut jobs: ichor.jobs.State, access: ichor.rpc.Access,
+    method: str, params: T) -> ichor.rpc.Reply {
+    let payload = std.json.encode(params)
+    let line = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"$method\",\"params\":$payload}"
+    let .Some(call) = ichor.rpc.parse(line) else { return ichor.rpc.reject("request.invalid") }
+    handle(mut state, mut jobs, access, call.method, call.params)
+}
+
+test "RPC save and cook survive a snapshot, audition publishes exactly retrievable WAV bytes" {
+    let state = State.new()
+    let jobs = ichor.jobs.State.new()
+    let initial = SaveParams { source: score(), expected_revision: 0, expected_generation: 0, idempotency_key: "save1" }
+    let reply = request(mut state, mut jobs, author(), "audio.save", initial)
+    assert reply.code.is_empty()
+    let publish = CookParams { id: "credits", expected_revision: 1, expected_generation: 0, idempotency_key: "cook1" }
+    assert request(mut state, mut jobs, author(), "audio.cook", publish).code.is_empty()
+    let reopened = std.json.decode<State>(std.json.encode(state))?
+    assert reopened == state
+    let req = AuditionParams { id: "credits", expected_revision: 1, generation: 1, event: Event { id: 1, name: "credits" },
+        project_id: "p-demo", project_revision: 0, content_generation: "cg-1", idempotency_key: "listen1" }
+    let response = request(mut reopened, mut jobs, author(), "audio.audition", req)
+    assert response.code.is_empty()
+    let report = std.json.decode<Report>(response.data.encode())?
+    assert report.current && report.peak > 0 && report.job.status == "succeeded"
+    assert request(mut reopened, mut jobs, author(), "audio.audition", req) == response
+    let .Some(artifact) = report.job.artifact else { assert false; return }
+    let params = ichor.rpc.success(ichor.jobs.ArtifactParams { artifact_id: artifact.id.clone(),
+        expected_hash: artifact.hash.clone() }).data
+    let transfer = ichor.jobs.artifact_get(jobs, ichor.content.State.new(), reopened, author(), params)
+    let download = std.json.decode<ichor.jobs.Download>(transfer.data.encode())?
+    assert download.media_type == "audio/wav"
+    assert std.enc.base64_decode_vec(download.data_base64, .Standard)? == render_json(std.json.encode(score()))?
+    assert request(mut reopened, mut jobs, author(), "audio.save", initial) == reply
+}
+
+test "RPC stale edit and denied build leave source and playable generation intact" {
+    let state = State.new()
+    let jobs = ichor.jobs.State.new()
+    let actor = author()
+    let save1 = SaveParams { source: score(), expected_revision: 0, expected_generation: 0, idempotency_key: "save1" }
+    let publish1 = CookParams { id: "credits", expected_revision: 1, expected_generation: 0, idempotency_key: "publish1" }
+    actor.delegated = true
+    assert request(mut state, mut jobs, actor, "audio.save", save1).code == "capability.denied"
+    assert request(mut state, mut jobs, actor, "audio.cook", publish1).code == "capability.denied"
+    assert state == State.new()
+    actor.delegated = false
+    let save_ack = request(mut state, mut jobs, actor, "audio.save", save1)
+    let cook_ack = request(mut state, mut jobs, actor, "audio.cook", publish1)
+    assert save_ack.code.is_empty() && cook_ack.code.is_empty()
+    let listen = AuditionParams { id: "credits", expected_revision: 1, generation: 1,
+        event: Event { id: 1, name: "credits" }, project_id: "p-demo", project_revision: 0,
+        content_generation: "cg-1", idempotency_key: "listen" }
+    let audio = request(mut state, mut jobs, actor, "audio.audition", listen)
+    assert audio.code.is_empty()
+    let edit = save1.clone()
+    edit.source.revision += 1
+    edit.source.notes[1].pitch = 82
+    edit.expected_revision = 1
+    edit.expected_generation = 1
+    assert request(mut state, mut jobs, actor, "audio.save", edit).code == "idempotency.reused"
+    edit.idempotency_key = "save2"
+    actor.edit = false
+    assert request(mut state, mut jobs, actor, "audio.save", edit).code == "capability.denied"
+    actor.edit = true
+    assert request(mut state, mut jobs, actor, "audio.save", edit).code.is_empty()
+    let saved = state.clone()
+    let historical = request(mut state, mut jobs, actor, "audio.audition", listen)
+    assert historical.data.get("current")? == .Bool(false)
+    assert historical.data.get("job")? == audio.data.get("job")?
+    listen.idempotency_key = "new-listen"
+    assert request(mut state, mut jobs, actor, "audio.audition", listen).code == "audio.stale"
+    assert request(mut state, mut jobs, actor, "audio.save", save1) == save_ack
+    edit.idempotency_key = "stale"
+    assert request(mut state, mut jobs, actor, "audio.save", edit).code == "audio.stale"
+    let head = status(state, "credits")
+    assert head.generation == 1 && head.revision == 2 && head.published_revision == 1
+    let original = ReadParams { id: "credits", revision: 1 }
+    let read1 = request(mut state, mut jobs, actor, "audio.read", original)
+    assert read1.data.get("source")? == ichor.rpc.success(score()).data
+    let cook2 = CookParams { id: "credits", expected_revision: 2, expected_generation: 1, idempotency_key: "cook2" }
+    actor.build = false
+    assert request(mut state, mut jobs, actor, "audio.cook", cook2).code == "capability.denied"
+    actor.restricted = true
+    assert request(mut state, mut jobs, actor, "audio.read", original).code == "capability.denied"
+    assert state == saved
+    assert request(mut state, mut jobs, author(), "audio.cook", cook2).code.is_empty()
+    assert status(state, "credits").published_revision == 2
+}

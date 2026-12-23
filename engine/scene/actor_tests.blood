@@ -1,0 +1,91 @@
+namespace ichor.scene;
+
+priv const ADD_ACTOR: str = r#"[{"op":"component.add","object":{"object_id":"root"},"type":"Actor","value":{}}]"#;
+priv const SET_HEALTH: str = r#"[{"op":"component.set","object":{"object_id":"root"},"type":"Actor","field":"health","value":75}]"#;
+priv const REMOVE_ACTOR: str = r#"[{"op":"component.remove","object":{"object_id":"root"},"type":"Actor"}]"#;
+
+test "scene Actor authoring keeps defaults compact and preserves independent fields across recovered undo" {
+    let s = State.new()
+    let a = reader_access("a")
+    let b = reader_access("b")
+    let original = json(s.scenes[0].objects[0])
+    assert original.get_view("actor").is_none() && original.get_view("actor_revisions").is_none()
+    assert std.json.decode<Object>(original.encode())?.actor.is_none()
+    let plan = unchanged(mut s, a, "author.batch.plan", request(0, "", ADD_ACTOR, ""), "")
+    assert plan.get("commands")?.at(0)?.get("value")? == json(Actor {})
+    let apply = request(0, "add", plan.get("commands")?.encode(), plan.get("digest")?.as_str() ?? "")
+    let reply = handle(mut s, a, "author.batch.apply", apply)
+    assert reply.code == "" && reply.data.get("changed_paths")?.len() == 7
+    assert s.scenes[0].objects[0].actor == .Some(Actor {})
+    assert handle(mut s, a, "author.component.set", request(1, "health", SET_HEALTH, "")).code == ""
+    let hide = SET_HEALTH.replace("health", "visible").replace("75", "false")
+    let stale = unchanged(mut s, b, "edit.apply", request(1, "hide", hide, ""), "conflict.stale_revision")
+    assert stale.get("changed_paths")?.encode() == r#"["scene-main/root/Actor.health"]"#
+    assert handle(mut s, b, "edit.apply", request(2, "hide", hide, "")).code == ""
+    let saved = std.json.decode<State>(std.json.encode(s))?
+    assert unchanged(mut saved, a, "author.batch.apply", apply, "") == reply.data
+    assert handle(mut saved, a, "edit.undo", reverse_request(3, "undo", "")).code == ""
+    assert saved.scenes[0].objects[0].actor == .Some(Actor { visible: false })
+    assert handle(mut saved, a, "edit.redo", reverse_request(4, "redo", "")).code == ""
+    let inspect = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","objects":["root"],"paths":["Actor.health","Actor.visible","Actor.layer"],"projection":["values","field_revisions"]}"#)?
+    let fields = unchanged(mut saved, a, "state.inspect", inspect, "").get("items")?.at(0)?.get("fields")?
+    assert fields.get("Actor.health")?.get("value")?.as_i64() == .Some(75)
+    assert fields.get("Actor.health")?.get("field_revision")?.as_u64() == .Some(5)
+    assert fields.get("Actor.visible")?.get("field_revision")?.as_u64() == .Some(3)
+    assert fields.get("Actor.layer")?.get("field_revision")?.as_u64() == .Some(1)
+    let query = std.json.Value.parse(history_query(0, 10, false).encode().replace("Transform.position", "Actor.health"))?
+    let rows = unchanged(mut saved, a, "history.inspect", query, "").get("items")?
+    assert rows.len() == 4 && rows.at(0)?.get("before")?.get("state")?.as_str() == .Some("unavailable")
+    assert rows.at(2)?.get("after")?.get("value")?.as_i64() == .Some(0)
+}
+
+test "scene Actor cloning, component removal and placement dependencies remain atomic" {
+    let s = State.new()
+    let a = editor("a")
+    let b = editor("b")
+    let properties = r#"{"shape":"ball","solid":true,"layer":2,"health":100,"value":-3,"visible":false,"color":4294967295}"#
+    let add = ADD_ACTOR.replace("{}", properties)
+    assert handle(mut s, a, "author.component.add", request(0, "actor", add, "")).code == ""
+    let clone = r#"[{"op":"entity.duplicate","object":{"object_id":"root"},"parent":{"object_id":"root"},"temp_id":"copy","name":"Copy"}]"#
+    let delegated = ichor.rpc.Access { writer: "a", edit: true, delegated: true }
+    let prefix = r#"{"task_id":"task","binding_version":1,"target""#
+    for commands in [SET_HEALTH, clone.clone()] {
+        let restricted = std.json.Value.parse(request(1, "grant", commands, "").encode().replace(r#"{"target""#, prefix))?
+        let _ = unchanged(mut s, delegated, "edit.apply", restricted, "capability.denied")
+    }
+    for method in ["edit.undo", "edit.redo"] {
+        let _ = unchanged(mut s, delegated, method, reverse_request(1, "inverse", ""), "capability.denied")
+    }
+    assert handle(mut s, a, "edit.apply", request(1, "copy", clone, "")).code == ""
+    let copy = json(s.scenes[0].objects[1])
+    assert copy.get("actor")? == std.json.Value.parse(properties)?
+    assert copy.get("actor_revisions")?.get("health")?.as_u64() == .Some(2)
+    let remove = REMOVE_ACTOR.replace("Actor", "Transform")
+    let _ = unchanged(mut s, b, "edit.apply", request(2, "orphan", remove, ""), "validation.failed")
+    assert handle(mut s, a, "author.component.remove", request(2, "remove", REMOVE_ACTOR, "")).code == ""
+    assert s.scenes[0].objects[0].actor.is_none() && s.scenes[0].objects[0].actor_revisions.is_none()
+    assert handle(mut s, b, "edit.apply", request(3, "transform", remove, "")).code == ""
+    let _ = unchanged(mut s, a, "edit.undo", reverse_request(4, "undo", ""), "conflict.undo")
+    let _ = unchanged(mut s, a, "edit.apply", request(4, "orphan", add, ""), "validation.failed")
+    assert handle(mut s, b, "edit.undo", reverse_request(4, "restore", "")).code == ""
+    assert handle(mut s, a, "edit.undo", reverse_request(5, "restore-actor", "")).code == ""
+    assert s.scenes[0].objects[0].actor == s.scenes[0].objects[1].actor
+}
+
+test "scene Actor rejects forged or malformed edits and invalid solid layer inverses" {
+    let s = State.new()
+    let a = editor("a")
+    let b = editor("b")
+    for value in [r#"{"id":"rogue"}"#, r#"{"prototype":"mesh"}"#, r#"{"shape":"sphere"}"#,
+        r#"{"solid":true,"layer":0}"#, r#"{"color":4294967296}"#, r#"{"visible":1}"#] {
+        let _ = unchanged(mut s, a, "edit.apply", request(0, "bad", ADD_ACTOR.replace("{}", value), ""), "validation.failed")
+    }
+    let layer = SET_HEALTH.replace("health", "layer").replace("75", "3")
+    let solid = SET_HEALTH.replace("health", "solid").replace("75", "true")
+    let add = ADD_ACTOR.replace("{}", r#"{"layer":0}"#)
+    assert handle(mut s, a, "edit.apply", request(0, "zero", add, "")).code == ""
+    assert handle(mut s, a, "edit.apply", request(1, "layer", layer, "")).code == ""
+    assert handle(mut s, b, "edit.apply", request(2, "solid", solid, "")).code == ""
+    let _ = unchanged(mut s, a, "edit.undo", reverse_request(3, "undo-layer", ""), "conflict.undo")
+    assert s.scenes[0].objects[0].actor == .Some(Actor { layer: 3, solid: true })
+}

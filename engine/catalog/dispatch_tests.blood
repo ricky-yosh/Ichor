@@ -1,0 +1,517 @@
+namespace ichor.catalog
+
+test "SES-DISC-001 queue variants use the permitted direct operation schemas" {
+    let state = State.new()
+    let builder = ichor.rpc.Access { writer: "b", build: true }
+    let owner = ichor.rpc.Access { writer: "a", build: true, edit: true }
+    let query = r#"{"ids":["job.submit"],"projection":["params"],"max_depth":16}"#
+    let first = inspect(mut state, builder, query).data.get("entries")?.at(0)?.get("params")?
+    assert first.get("anyOf")?.len() == 4 && !first.encode().contains("asset.import")
+    assert !first.encode().contains("code.build")
+    let run = r#"{"operation":"game.run","project_id":"p-demo","revision":0,"content_generation":"cg-1","idempotency_key":"job","input":{"project_id":"p-demo","expected_revision":0,"content_generation":"cg-1","genre":"roguelike","seed":1,"ticks":3}}"#
+    assert validate(state, builder, "job.submit", std.json.Value.parse(run)?) == ""
+    let mismatch = std.json.Value.parse(run.replace("game.run", "game.replay"))?
+    assert validate(state, builder, "job.submit", mismatch) == "validation.failed"
+    state.trusted_source = true
+    let all = inspect(mut state, owner, query).data.get("entries")?.at(0)?.get("params")?.get("anyOf")?
+    assert all.len() == 6
+    for i in 0..all.len() {
+        let properties = all.at(i)?.get("properties")?
+        let id = properties.get("operation")?.get("enum")?.at(0)?.as_str() ?? ""
+        let source = inspect(mut state, owner, query.replace("job.submit", id)).data.get("entries")?.at(0)?
+        assert properties.get("input")? == source.get("params")?
+    }
+    assert validate(state, builder, "job.execute", std.json.Value.parse(r#"{"job_id":"j"}"#)?) == ""
+    let expire = std.json.Value.parse(r#"{"job_id":"j","kind":"artifact","idempotency_key":"k"}"#)?
+    assert validate(state, builder, "job.expire", expire) == ""
+    let edit = ichor.rpc.Access { writer: "e", edit: true }
+    assert authorize(state, edit, "job.submit", mismatch) == "capability.denied"
+    assert inspect(mut state, edit, query).data.get("entries")?.len() == 0
+}
+
+test "AG-READ-001 paired artifact ranges and delegated receipts stay closed" {
+    let state = State.new()
+    let builder = ichor.rpc.Access { writer: "b", build: true, edit: true }
+    let delegate = ichor.rpc.Access { writer: "agent", delegated: true, edit: true }
+    let artifact = r#"{"artifact_id":"a","expected_hash":"h""#
+    for suffix in ["}", r#","offset":0,"length":1048576}"#] {
+        assert validate(state, builder, "artifact.get", std.json.Value.parse("$artifact$suffix")?) == ""
+    }
+    for suffix in [r#","offset":1}"#, r#","length":2}"#, r#","offset":0,"length":0}"#,
+        r#","offset":0,"length":1048577}"#] {
+        let bad = std.json.Value.parse("$artifact$suffix")?
+        assert validate(state, builder, "artifact.get", bad) == "validation.failed"
+    }
+    let receipt = r#"{"project_id":"p-demo","scene_id":"scene-main","idempotency_key":"k"}"#
+    let plain = std.json.Value.parse(receipt)?
+    let task = std.json.Value.parse(receipt.replace("}", r#","task_id":"t","binding_version":1}"#))?
+    assert validate(state, builder, "transaction.get", plain) == ""
+    assert validate(state, builder, "transaction.get", task) == "capability.denied"
+    assert validate(state, delegate, "transaction.get", plain) == "capability.denied"
+    assert validate(state, delegate, "transaction.get", task) == ""
+    assert authorize(state, builder, "transaction.get", plain) == ""
+    assert authorize(state, builder, "transaction.get", task) == "capability.denied"
+    assert authorize(state, delegate, "transaction.get", plain) == "capability.denied"
+    assert authorize(state, delegate, "transaction.get", task) == ""
+    let query = r#"{"ids":["transaction.get"],"projection":["params"]}"#
+    assert !inspect(mut state, builder, query).data.get("entries")?.encode().contains("task_id")
+    let fields = inspect(mut state, delegate, query).data.get("entries")?.at(0)?.get("params")?.get("required")?
+    assert fields.encode().contains("task_id") && fields.encode().contains("binding_version")
+    let write = inspect(mut state, delegate, query.replace("transaction.get", "edit.apply"))
+    let commands = write.data.get("entries")?.at(0)?.get("params")?.get("properties")?.get("commands")?.encode()
+    assert commands.contains("Transform") && commands.contains("object_id")
+    assert !commands.contains("Reference") && !commands.contains("path")
+    assert !commands.contains("rotation") && !commands.contains("scale")
+    let transform = r#"{"op":"component.set","object":{"object_id":"obj"},"type":"Transform","field":"rotation","value":[0,90,0]}"#
+    assert accepts(command_shape("component.set", false), std.json.Value.parse(transform)?)
+    let add = r#"{"op":"component.add","object":{"object_id":"obj"},"type":"Transform","value":{"position":[1,0,0],"rotation":[0,90,0],"scale":[1,2,1]}}"#
+    assert accepts(command_shape("component.add", false), std.json.Value.parse(add)?)
+}
+
+test "Actor properties have typed defaults and edits stay within direct project authority" {
+    let state = State.new()
+    let editor = ichor.rpc.Access { writer: "a", edit: true }
+    let delegate = ichor.rpc.Access { writer: "agent", edit: true, delegated: true }
+    let query = r#"{"ids":["author.component.add"],"projection":["params"]}"#
+    let params = inspect(mut state, editor, query).data.get("entries")?.at(0)?.get("params")?.get("properties")?
+    let variants = params.get("commands")?.get("items")?.get("anyOf")?
+    let actor = variants.at(2)?.get("properties")?.get("value")?
+    assert actor.get_view("required").is_none()
+    let fields = actor.get("properties")?
+    assert fields.len() == 7
+    assert fields.get("shape")?.get("default")?.as_str() == .Some("")
+    assert fields.get("solid")?.get("default")?.as_bool() == .Some(false)
+    assert fields.get("visible")?.get("default")?.as_bool() == .Some(true)
+    assert fields.get("layer")?.get("default")?.as_u64() == .Some(1)
+    assert fields.get("color")?.get("maximum")?.as_u64() == .Some(4294967295)
+    let add = r#"{"op":"component.add","object":{"object_id":"p"},"type":"Actor","value":{}}"#
+    let set = r#"{"op":"component.set","object":{"object_id":"p"},"type":"Actor","field":"health","value":-4}"#
+    let remove = r#"{"op":"component.remove","object":{"object_id":"p"},"type":"Actor"}"#
+    let batch = r#"{"target":"project","project_id":"p-demo","scene_id":"main","expected_revision":5,"content_generation":"cg","commands":[ADD,SET,REMOVE]}"#
+    let raw = batch.replace("ADD", add).replace("SET", set).replace("REMOVE", remove)
+    assert validate(state, editor, "author.batch.plan", std.json.Value.parse(raw)?) == ""
+    for bad in [raw.replace("health", "solid"), raw.replace("health", "color"),
+        raw.replace("health", "id"), raw.replace("{}", r#"{"unknown":1}"#)] {
+        assert validate(state, editor, "author.batch.plan", std.json.Value.parse(bad)?) == "validation.failed"
+    }
+    let plan = r#"{"ids":["author.batch.plan"],"projection":["params","result"]}"#
+    let allowed = inspect(mut state, delegate, plan).data.get("entries")?
+    assert allowed.len() == 1 && !allowed.encode().contains("Actor")
+    let object = schema(project_object(), "", 8).get("properties")?
+    assert object.get("actor")?.get("required")?.len() == 7
+    assert object.get("actor_revisions")?.get("properties")?.get("visible")?.get("type")?.as_str() == .Some("integer")
+}
+
+test "AG-DISC-001 audio and content authoring preserve ordinary and build authority" {
+    let state = State.new()
+    let editor = ichor.rpc.Access { writer: "e", edit: true }
+    let builder = ichor.rpc.Access { writer: "b", build: true }
+    let reader = ichor.rpc.Access { writer: "r" }
+    let empty = std.json.Value.parse("{}")?
+    for id in ["audio.edit", "audio.prepare", "audio.cancel", "audio.adopt", "audio.bind", "audio.link",
+        "audio.draft.read", "audio.draft.save", "audio.draft.accept", "audio.draft.discard", "audio.undo", "audio.redo"] {
+        assert authorize(state, editor, id, empty) == ""
+        assert authorize(state, builder, id, empty) == "capability.denied"
+    }
+    for id in ["audio.activate", "audio.sequence"] {
+        assert authorize(state, editor, id, empty) == "capability.denied"
+        assert authorize(state, builder, id, empty) == ""
+    }
+    let author = ichor.rpc.Access { writer: "author", edit: true, build: true }
+    for id in ["audio.draft.audition", "audio.draft.trial"] {
+        assert authorize(state, editor, id, empty) == "capability.denied"
+        assert authorize(state, builder, id, empty) == "capability.denied"
+        assert authorize(state, author, id, empty) == ""
+    }
+    let trial = r#"{"draft_id":"d","expected_draft_revision":1,"source_hash":"h","project_id":"p-demo","project_revision":1,"content_generation":"cg-1","occurrence":{"run_id":"r1","tick":7,"phase":"tick","domain":"authored","emitter":"e","ordinal":0}}"#
+    assert validate(state, author, "audio.draft.trial", std.json.Value.parse(trial)?) == ""
+    let missing = std.json.Value.parse(trial.replace(r#","ordinal":0"#, ""))?
+    assert validate(state, author, "audio.draft.trial", missing) == "validation.failed"
+    let find = r#"{"ids":["audio.draft.trial"],"projection":["summary","result"]}"#
+    assert inspect(mut state, builder, find).data.get("entries")?.len() == 0
+    let row = inspect(mut state, author, find).data.get("entries")?.at(0)?
+    assert row.get("requires")? == std.json.Value.parse(r#"["edit","build"]"#)?
+    assert row.get("effects")?.as_str() == .Some("read")
+    assert row.get("result")?.get("required")?.encode().contains("wav_base64")
+    let draft = std.json.Value.parse(r#"{"draft_id":"d","expected_draft_revision":1,"idempotency_key":"accept"}"#)?
+    assert validate(state, editor, "audio.draft.accept", draft) == "validation.failed"
+    assert validate(state, editor, "audio.draft.discard", draft) == ""
+    let event = std.json.Value.parse(r#"{"event":"door"}"#)?
+    assert validate(state, reader, "audio.binding", event) == ""
+    let edit = std.json.Value.parse(r#"{"id":"bell","expected_revision":1,"expected_generation":1,"idempotency_key":"save","notes":[{"id":"n","pitch":60,"start":0,"length":240}]}"#)?
+    assert validate(state, editor, "audio.edit", edit) == ""
+    let prep = std.json.Value.parse(r#"{"project_id":"p-demo","expected_revision":0,"idempotency_key":"key"}"#)?
+    assert validate(state, builder, "content.prepare", prep) == ""
+    let query = std.json.Value.parse(r#"{"project_id":"p-demo","idempotency_key":"key"}"#)?
+    assert validate(state, builder, "content.receipt", query) == ""
+    let alias = r#"{"target":"project","project_id":"p-demo","scene_id":"scene-main","expected_revision":0,"content_generation":"cg-1","idempotency_key":"one","commands":[{"op":"entity.rename","object":{"object_id":"root"},"name":"Door"}]}"#
+    assert validate(state, editor, "author.entity.rename", std.json.Value.parse(alias)?) == ""
+    let extra = std.json.Value.parse(alias.replace("]}", r#",{"op":"entity.rename","object":{"object_id":"root"},"name":"Wall"}]}"#))?
+    assert validate(state, editor, "author.entity.rename", extra) == "validation.failed"
+    assert validate(state, editor, "edit.apply", extra) == ""
+}
+
+test "AG-READ-001 inspect scopes and isolated run inputs are enforced" {
+    let state = State.new()
+    let reader = ichor.rpc.Access { writer: "a", cursor_key: "test-key" }
+    let viewer = ichor.rpc.Access { writer: "viewer", restricted: true, cursor_key: "test-viewer" }
+    let owner = ichor.rpc.Access { writer: "owner", world_edit: true, cursor_key: "test-owner" }
+    let observation = r#"{"epoch":"e4","session_incarnation":"s","world_incarnation":"w4","sequence":10,"tick":2,"phase":"maintenance","safe_point_id":"sp"}"#
+    let world = r#"{"target":"world","world_id":"w4","objects":["door"],"paths":["name"],"at":{"revision":1,"observation":OBS}}"#
+    let params = std.json.Value.parse(world.replace("OBS", observation))?
+    assert validate(state, reader, "state.inspect", params) == ""
+    assert authorize(state, viewer, "state.inspect", params) == "capability.denied"
+    assert authorize(state, reader, "world.open", params) == "capability.denied"
+    let after = r#"{"target":"world","world_id":"w4","after":OBS}"#
+    assert validate(state, reader, "world.observe", std.json.Value.parse(after.replace("OBS", observation))?) == ""
+    let query = r#"{"ids":["state.inspect"],"projection":["params","result"]}"#
+    let variants = inspect(mut state, reader, query).data.get("entries")?.at(0)?
+    assert variants.get("params")?.get("anyOf")?.len() == 2
+    assert variants.get("result")?.get("anyOf")?.len() == 2
+    let filtered = inspect(mut state, viewer, query).data.get("entries")?.at(0)?
+    assert !filtered.encode().contains("world_id")
+    let open = r#"{"target":"world","world_id":"w4","expected_revision":0,"expected_observation":OBS,"content_generation":"cg-1","idempotency_key":"replace","project_id":"p-demo","scene_id":"scene-main","expected_project_revision":0,"project_content_generation":"cg-1","fixture":"paused-door"}"#
+    assert validate(state, owner, "world.open", std.json.Value.parse(open.replace("OBS", observation))?) == ""
+    let run = r#"{"target":"run","world_id":"r1","expected_revision":0,"expected_observation":OBS,"content_generation":"cg-1","idempotency_key":"step","expected_actions":["right"]}"#
+    let step = std.json.Value.parse(run.replace("OBS", observation))?
+    assert validate(state, reader, "run.step", step) == ""
+    assert authorize(state, viewer, "run.step", step) == "capability.denied"
+    let close = run.replace("OBS", observation).replace(r#","expected_actions":["right"]"#, "")
+    assert validate(state, reader, "run.close", std.json.Value.parse(close)?) == ""
+    assert validate(state, reader, "run.close", step) == "validation.failed"
+    assert authorize(state, viewer, "run.close", step) == "capability.denied"
+    let runs = inspect(mut state, reader, r#"{"ids":["run.close","run.snapshot"],"projection":["result"]}"#)
+    let entries = runs.data.get("entries")?
+    assert entries.at(0)?.get("result")?.get("properties")?.get_view("closed").is_some()
+    let target = entries.at(1)?.get("result")?.get("properties")?
+    let label = std.json.Value.parse(r#"["run"]"#)?
+    assert target.get("target")?.get("enum")? == label
+    assert target.get("cursor")?.get("properties")?.get("target")?.get("enum")? == label
+}
+
+test "SES-DISC-001 job replay requires all recorded revision identities" {
+    let state = State.new()
+    let builder = ichor.rpc.Access { writer: "owner", build: true }
+    let request = r#"{"job_id":"job-1","expected_hash":"hash","source_revision":"src","backend_revision":"backend","build_revision":"build","idempotency_key":"retry"}"#
+    let params = std.json.Value.parse(request)?
+    assert validate(state, builder, "job.replay", params) == ""
+    let query = r#"{"ids":["job.replay"],"projection":["result","errors"]}"#
+    let entry = inspect(mut state, builder, query).data.get("entries")?.at(0)?
+    let properties = entry.get("result")?.get("properties")?
+    assert properties.get("cancellable")?.get("type")?.as_str() == .Some("boolean")
+    let progress = properties.get("progress")?.get("anyOf")?
+    assert progress.at(0)?.get("type")?.as_str() == .Some("null")
+    assert progress.at(1)?.get("properties")?.get("unit")?.get("enum")?.at(0)?.as_str() == .Some("ticks")
+    assert entry.get("errors")?.encode().contains("asset.rights")
+    let missing = std.json.Value.parse(request.replace(r#""backend_revision":"backend","#, ""))?
+    assert validate(state, builder, "job.replay", missing) == "validation.failed"
+    let editor = ichor.rpc.Access { writer: "e", edit: true }
+    assert authorize(state, editor, "job.replay", params) == "capability.denied"
+}
+
+test "session.info admits only an owner and exposes the database identity without paths" {
+    let state = State.new()
+    let owner = ichor.rpc.Access { writer: "o", reverse_others: true }
+    let editor = ichor.rpc.Access { writer: "e", edit: true, build: true }
+    let query = r#"{"ids":["session.info"],"projection":["summary","result"]}"#
+    let empty = std.json.Value.parse("{}")?
+    assert authorize(state, editor, "session.info", empty) == "capability.denied"
+    assert inspect(mut state, editor, query).data.get("entries")?.len() == 0
+    assert validate(state, owner, "session.info", empty) == ""
+    assert validate(state, owner, "session.info", std.json.Value.parse(r#"{"path":"other"}"#)?) == "validation.failed"
+    let row = inspect(mut state, owner, query).data.get("entries")?.at(0)?
+    let result = row.get("result")?
+    assert result.get("required")?.len() == 7
+    assert result.get("properties")?.get("database_identity")?.get("type")?.as_str() == .Some("string")
+    assert result.get("properties")?.get("trusted_source")?.get("type")?.as_str() == .Some("boolean")
+    assert !result.encode().contains("path")
+}
+
+test "SES-DISC-001 fixture commands require build access and a typed impulse" {
+    let state = State.new()
+    let builder = ichor.rpc.Access { writer: "build", build: true }
+    let reader = ichor.rpc.Access { writer: "reader" }
+    let query = r#"{"namespace":"physics"}"#
+    assert inspect(mut state, reader, query).data.get("entries")?.len() == 0
+    assert inspect(mut state, builder, query).data.get("entries")?.len() == 4
+    let raw = r#"{"project_id":"p-demo","expected_revision":0,"content_generation":"cg-1","fixture_id":"2d-joints-v1","expected_observation":0,"idempotency_key":"run","impulse":{"tick":60,"serial":100,"vector":[3,2,0]}}"#
+    assert validate(state, builder, "physics.benchmark", std.json.Value.parse(raw)?) == ""
+    let catalog = inspect(mut state, builder, r#"{"ids":["physics.inspect"],"projection":["params"]}"#)
+    let fields = catalog.data.get("entries")?.at(0)?.get("params")?.get("properties")?
+    assert fields.get("fixture_id")?.get("enum")?.len() == 6
+    let select = r#"{"project_id":"p-demo","expected_revision":0,"content_generation":"cg-1","fixture_id":"2d-joints-v1","backend":"ichor.xpbd","required":[],"optional":["custom"],"allow_fallback":["custom"]}"#
+    let inspect_request = std.json.Value.parse(select)?
+    assert validate(state, builder, "physics.inspect", inspect_request) == ""
+    let benchmark = select.replace("}", r#","expected_observation":0,"idempotency_key":"run"}"#)
+    assert validate(state, builder, "physics.benchmark", std.json.Value.parse(benchmark)?) == ""
+    let invalid = std.json.Value.parse(select.replace(r#"["custom"]"#, "true"))?
+    assert validate(state, builder, "physics.inspect", invalid) == "validation.failed"
+    let delegate = ichor.rpc.Access { writer: "agent", edit: true, delegated: true, build: true }
+    assert authorize(state, delegate, "physics.inspect", inspect_request) == "capability.denied"
+    let short = std.json.Value.parse(raw.replace("[3,2,0]", "[1,0]"))?
+    assert validate(state, builder, "physics.benchmark", short) == "validation.failed"
+}
+
+test "Scene listing needs project scope without a known scene or delegated context" {
+    let state = State.new()
+    let reader = ichor.rpc.Access { writer: "a" }
+    let request = std.json.Value.parse(r#"{"project_id":"p-demo"}"#)?
+    assert validate(state, reader, "scene.list", request) == ""
+    let invalid = std.json.Value.parse(r#"{"target":"world","project_id":"p-demo"}"#)?
+    assert validate(state, reader, "scene.list", invalid) == "validation.failed"
+    let query = r#"{"ids":["scene.list"],"projection":["result"]}"#
+    let row = inspect(mut state, reader, query).data.get("entries")?.at(0)?
+    let result = row.get("result")?.get("properties")?
+    let scene = result.get("scenes")?.get("items")?.get("properties")?
+    assert scene.get("object_count")?.get("type")?.as_str() == .Some("integer")
+    assert result.get("cursor")?.get("properties")?.get_view("generation").is_some()
+    for denied in [ichor.rpc.Access { writer: "viewer", restricted: true },
+        ichor.rpc.Access { writer: "agent", delegated: true, edit: true }] {
+        assert authorize(state, denied, "scene.list", request) == "capability.denied"
+        assert inspect(mut state, denied, query).data.get("entries")?.len() == 0
+    }
+}
+
+test "Trial images require a direct editor and an exact side" {
+    let state = State.new()
+    let editor = ichor.rpc.Access { writer: "a", edit: true }
+    let delegate = ichor.rpc.Access { writer: "agent", edit: true, delegated: true }
+    let raw = r#"{"trial_id":"t","digest":"d","tick":7,"side":"candidate","view":{"width":320,"height":180,"pitch":0.5},"pick":{"x":12,"y":9}}"#
+    let params = std.json.Value.parse(raw)?
+    assert validate(state, editor, "preview.render", params) == ""
+    let invalid = std.json.Value.parse(raw.replace("candidate", "combined"))?
+    assert validate(state, editor, "preview.render", invalid) == "validation.failed"
+    let query = r#"{"ids":["preview.render"],"projection":["result","errors"]}"#
+    let row = inspect(mut state, editor, query).data.get("entries")?.at(0)?
+    let pick = row.get("result")?.get("properties")?.get("pick")?.get("anyOf")?
+    assert pick.at(0)?.get("type")?.as_str() == .Some("null")
+    assert pick.at(1)?.get("properties")?.get_view("temp_id").is_some()
+    assert row.get("errors")?.encode().contains("asset.rights")
+    let step = std.json.Value.parse(r#"{"trial_id":"t","input":"up"}"#)?
+    assert validate(state, delegate, "preview.step", step) == ""
+    let trial = inspect(mut state, delegate, query.replace("preview.render", "preview.step")).data.get("entries")?.at(0)?
+    let base = trial.get("result")?.get("properties")?.get("base")?.get("properties")?
+    assert base.get("player_y")?.get("type")?.as_str() == .Some("integer")
+    for denied in [delegate, ichor.rpc.Access { writer: "viewer", restricted: true, edit: true },
+        ichor.rpc.Access { writer: "reader" }] {
+        assert authorize(state, denied, "preview.render", params) == "capability.denied"
+        assert inspect(mut state, denied, query).data.get("entries")?.len() == 0
+    }
+}
+
+test "SES-DISC-001 game trials require trusted owner access and preserve ordinary geometry trials" {
+    let state = State.new()
+    state.owner_writer = "owner"
+    state.owner_profile = "private"
+    let owner = ichor.rpc.Access { writer: "owner", profile: "private", edit: true, build: true }
+    let game = "preview.start_game"
+    let raw = r#"{"target":"project","project_id":"p-demo","scene_id":"main","expected_revision":3,"content_generation":"cg","commands":[{"op":"entity.rename","object":{"object_id":"root"},"name":"Hero"}],"digest":"d","idempotency_key":"k"GAME}"#
+    let pins = r#","game_build":"123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0","player_id":"root""#
+    let start = std.json.Value.parse(raw.replace("GAME", pins))?
+    let geometry = std.json.Value.parse(raw.replace("GAME", ""))?
+    let query = r#"{"ids":["preview.start_game","preview.step"],"projection":["summary","params","result","errors"]}"#
+    let fire = std.json.Value.parse(r#"{"trial_id":"t","input":"fire","tick":0}"#)?
+    assert authorize(state, owner, game, start) == "capability.denied"
+    assert inspect(mut state, owner, query).data.get("entries")?.len() == 1
+    state.trusted_source = true
+    for denied in [ichor.rpc.Access { writer: "owner", profile: "private", edit: true },
+        ichor.rpc.Access { writer: "other", profile: "private", edit: true, build: true },
+        ichor.rpc.Access { writer: "owner", profile: "other", edit: true, build: true },
+        ichor.rpc.Access { writer: "owner", profile: "private", edit: true, build: true, delegated: true }] {
+        assert authorize(state, denied, game, start) == "capability.denied"
+        assert authorize(state, denied, "preview.step", fire) == "capability.denied"
+        let rows = inspect(mut state, denied, query).data.get("entries")?
+        assert rows.len() == 1 && !rows.encode().contains("fire") && !rows.encode().contains("game_build")
+        if !denied.delegated { assert validate(state, denied, "preview.start", geometry) == "" }
+    }
+    assert validate(state, owner, game, start) == ""
+    assert validate(state, owner, game, geometry) == "validation.failed"
+    assert validate(state, owner, "preview.start", start) == "validation.failed"
+    let no_key = std.json.Value.parse(start.encode().replace(r#","idempotency_key":"k""#, ""))?
+    assert validate(state, owner, game, no_key) == "validation.failed"
+    assert validate(state, owner, "preview.step", fire) == ""
+    let blind = std.json.Value.parse(r#"{"trial_id":"t","input":"fire"}"#)?
+    assert validate(state, owner, "preview.step", blind) == "validation.failed"
+    let rows = inspect(mut state, owner, query).data.get("entries")?
+    let opened = rows.at(0)?
+    assert opened.get("id")?.as_str() == .Some(game)
+    assert opened.get("requires")? == std.json.Value.parse(r#"["edit","build"]"#)?
+    assert opened.get("effects")?.as_str() == .Some("execute")
+    assert opened.get("retry")?.as_str() == .Some("idempotency_key_required")
+    assert opened.get("errors")?.encode().contains("build.stale")
+    let step = rows.at(1)?
+    assert step.get("retry")?.as_str() == .Some("no_automatic_retry")
+    assert step.get("errors")?.encode().contains("conflict.stale_observation")
+    let shapes = step.get("params")?.get("anyOf")?
+    assert !shapes.at(0)?.get("required")?.encode().contains("tick")
+    assert shapes.at(1)?.get("required")?.encode().contains("tick")
+    assert step.get("result")?.get("anyOf")?.at(1)? == opened.get("result")?
+    assert opened.get("result")?.get("properties")?.get("execution")?.encode().contains("Quiesce")
+    let limited = r#"{"namespace":"preview","requested_capabilities":["edit"],"projection":["params","result"]}"#
+    let ordinary = inspect(mut state, owner, limited).data.get("entries")?.encode()
+    assert ordinary.contains("geometry") && !ordinary.contains("game_build") && !ordinary.contains("fire")
+    assert !ordinary.contains("lifecycle")
+}
+
+test "SVC-NET-001 shared play separates host actions from invited player movement" {
+    let state = State.new()
+    state.owner_writer = "host"
+    state.owner_profile = "desktop"
+    let host = ichor.rpc.Access { writer: "host", profile: "desktop", edit: true, world_edit: true }
+    let player = ichor.rpc.Access { writer: "player", edit: true }
+    let query = r#"{"namespace":"net"}"#
+    let owner_rows = inspect(mut state, host, query).data.get("entries")?
+    let player_rows = inspect(mut state, player, query).data.get("entries")?
+    assert owner_rows.len() == 5 && !owner_rows.encode().contains("net.predict")
+    assert player_rows.len() == 4 && !player_rows.encode().contains("net.open")
+    assert !player_rows.encode().contains("world_edit")
+    let movement = r#"{"network_id":"n","first_tick":1,"frames":[{"x":-1,"y":1}]}"#
+    let actions = std.json.Value.parse(r#"{"network_id":"n","first_tick":1,"frames":[{"attack":true,"interact":false,"brake":true}]}"#)?
+    assert validate(state, host, "net.step", actions) == ""
+    assert authorize(state, player, "net.step", actions) == "capability.denied"
+    assert validate(state, player, "net.predict", std.json.Value.parse(movement)?) == ""
+    assert validate(state, player, "net.predict", std.json.Value.parse(movement.replace("-1", "2"))?) == "validation.failed"
+    assert validate(state, player, "net.predict", actions) == "validation.failed"
+    for denied in [ichor.rpc.Access { writer: "host", profile: "other", edit: true, world_edit: true },
+        ichor.rpc.Access { writer: "reader" }, ichor.rpc.Access { writer: "agent", edit: true, delegated: true }] {
+        assert inspect(mut state, denied, query).data.get("entries")?.len() == 0
+    }
+}
+
+test "Job changes require a keyed build grant and return typed progress or terminal events" {
+    let state = State.new()
+    let builder = ichor.rpc.Access { writer: "owner", build: true, cursor_key: "private" }
+    let empty = std.json.Value.parse("{}")?
+    let query = r#"{"ids":["job.changes"],"projection":["result","errors"]}"#
+    assert validate(state, builder, "job.changes", empty) == ""
+    assert validate(state, builder, "job.changes", std.json.Value.parse(r#"{"cursor":"c"}"#)?) == ""
+    assert validate(state, builder, "job.changes", std.json.Value.parse(r#"{"writer":"other"}"#)?) == "validation.failed"
+    let row = inspect(mut state, builder, query).data.get("entries")?.at(0)?
+    let event = row.get("result")?.get("properties")?.get("entries")?.get("items")?.get("properties")?
+    assert event.get("kind")?.get("enum")? == std.json.Value.parse(r#"["job.progress","job.terminal"]"#)?
+    assert event.get("job")?.get("properties")?.get_view("progress").is_some()
+    assert row.get("errors")?.encode().contains("cursor.expired")
+    for denied in [ichor.rpc.Access { writer: "owner", build: true },
+        ichor.rpc.Access { writer: "e", edit: true, cursor_key: "private" }] {
+        assert authorize(state, denied, "job.changes", empty) == "capability.denied"
+        assert inspect(mut state, denied, query).data.get("entries")?.len() == 0
+    }
+}
+
+test "Source debugging requires development registration plus debug and trusted source access" {
+    let state = State.new()
+    let debug = ichor.rpc.Access { writer: "dev", debug: true }
+    let empty = std.json.Value.parse("{}")?
+    let query = r#"{"namespace":"debug","requested_capabilities":["debug"]}"#
+    state.trusted_source = true
+    assert inspect(mut state, debug, query).data.get("entries")?.len() == 0
+    let published = handle(mut state, debug, "control.openrpc", empty)
+    assert published.code == "" && !published.data.encode().contains("debug.source.")
+    assert authorize(state, debug, "debug.source.status", empty) == "method.unknown"
+    let entries = operations()
+    entries.push(operation("debug.source.status", "Inspect source", "project", .DebugSource, .Read, [], .Object, []))
+    entries.push(operation("debug.pause", "Pause", "world", .Debug, .Mutate, [], .Object, []))
+    let development = State.from_operations(entries)
+    assert authorize(development, debug, "debug.pause", empty) == ""
+    assert authorize(development, debug, "debug.source.status", empty) == "capability.denied"
+    assert inspect(mut development, debug, query).data.get("entries")?.len() == 1
+    development.trusted_source = true
+    let builder = ichor.rpc.Access { writer: "owner", build: true }
+    assert authorize(development, builder, "debug.source.status", empty) == "capability.denied"
+    assert authorize(development, debug, "debug.source.status", empty) == ""
+    assert inspect(mut development, debug, query).data.get("entries")?.len() == 2
+}
+
+test "Player sessions require the caller's profile and typed events" {
+    let state = State.new()
+    let caller = ichor.rpc.Access { writer: "a", profile: "desk" }
+    let query = r#"{"namespace":"player","projection":["result","capabilities"]}"#
+    let rows = inspect(mut state, caller, query).data.get("entries")?
+    assert rows.len() == 4 && rows.at(0)?.get("requires")?.encode().contains("profile")
+    let props = rows.at(0)?.get("result")?.get("properties")?
+    assert props.get_view("controls").is_some() && props.get_view("held").is_some()
+    assert props.get_view("writer").is_none() && props.get_view("profile").is_none()
+    let start = std.json.Value.parse(r#"{"project_id":"p","expected_revision":1,"content_generation":"cg","locale":"ja"}"#)?
+    assert validate(state, caller, "player.start", start) == ""
+    let event = r#"{"project_id":"p","run_id":"r","expected_tick":0,"event":{"kind":"activate","route":"assistive","control":"use","instance":1}}"#
+    assert validate(state, caller, "player.step", std.json.Value.parse(event)?) == ""
+    let invalid = std.json.Value.parse(event.replace("assistive", "editor"))?
+    assert validate(state, caller, "player.step", invalid) == "validation.failed"
+    let partial = std.json.Value.parse(event.replace(r#""instance":1"#, r#""instance":1,"x":4"#))?
+    assert validate(state, caller, "player.step", partial) == "validation.failed"
+    let reader = ichor.rpc.Access { writer: "reader" }
+    assert inspect(mut state, reader, query).data.get("entries")?.len() == 0
+    assert authorize(state, reader, "player.start", start) == "capability.denied"
+}
+
+test "Published animation sampling uses pinned inputs and typed poses" {
+    let state = State.new()
+    let caller = ichor.rpc.Access { writer: "reader" }
+    let raw = r#"{"project_id":"p","expected_revision":1,"content_generation":"cg","asset_id":"walk","tick":2,"alpha":0.5}"#
+    let params = std.json.Value.parse(raw)?
+    assert validate(state, caller, "animation.sample", params) == ""
+    let restricted = ichor.rpc.Access { writer: "viewer", restricted: true }
+    assert authorize(state, restricted, "animation.sample", params) == "capability.denied"
+    let query = r#"{"ids":["animation.sample"],"projection":["result","errors"]}"#
+    let row = inspect(mut state, caller, query).data.get("entries")?.at(0)?
+    assert row.get("errors")?.encode().contains("asset.rights")
+    let props = row.get("result")?.get("properties")?
+    let pose = props.get("pose")?.get("properties")?
+    assert pose.get_view("world").is_some() && pose.get_view("local").is_some()
+    assert props.get_view("atlas").is_some() && props.get_view("root_motion").is_some()
+    let author = ichor.rpc.Access { writer: "owner", edit: true, build: true }
+    let build = r#"{"ids":["asset.import","content.prepare"],"projection":["errors"]}"#
+    let methods = inspect(mut state, author, build).data.get("entries")?
+    assert methods.at(0)?.get("errors")?.encode().contains("animation.invalid_asset")
+    assert methods.at(1)?.get("errors")?.encode().contains("animation.invalid_graph")
+}
+
+test "Asset rescans require the configured workspace owner and never take a path" {
+    let state = State.new()
+    state.owner_writer = "owner"
+    state.owner_profile = "desk"
+    let owner = ichor.rpc.Access { writer: "owner", profile: "desk", edit: true, build: true, reverse_others: true }
+    let query = r#"{"ids":["asset.rescan"],"projection":["summary","params","result","errors"]}"#
+    let params = std.json.Value.parse(r#"{"project_id":"p","expected_revision":4}"#)?
+    let disabled = inspect(mut state, owner, query).data
+    assert disabled.get("entries")?.len() == 0
+    assert authorize(state, owner, "asset.rescan", params) == "capability.denied"
+    state.asset_workspace = true
+    let enabled = inspect(mut state, owner, query).data
+    assert enabled.get("digest")? != disabled.get("digest")?
+    let row = enabled.get("entries")?.at(0)?
+    assert row.get("requires")? == std.json.Value.parse(r#"["edit","build","reverse_others"]"#)?
+    assert row.get("params")?.get("properties")?.len() == 3
+    assert row.get("result")?.get("properties")?.get_view("products").is_some()
+    assert row.get("errors")?.encode().contains("asset.reapprove")
+    assert validate(state, owner, "asset.rescan", params) == ""
+    let path = std.json.Value.parse(r#"{"project_id":"p","expected_revision":4,"path":"other"}"#)?
+    assert validate(state, owner, "asset.rescan", path) == "validation.failed"
+    let limited = r#"{"ids":["asset.rescan"],"requested_capabilities":["edit","build"]}"#
+    assert inspect(mut state, owner, limited).data.get("entries")?.len() == 0
+    for denied in [ichor.rpc.Access { writer: "owner", profile: "other", edit: true, build: true, reverse_others: true },
+        ichor.rpc.Access { writer: "other", profile: "desk", edit: true, build: true, reverse_others: true },
+        ichor.rpc.Access { writer: "owner", profile: "desk", edit: true, reverse_others: true }] {
+        assert authorize(state, denied, "asset.rescan", params) == "capability.denied"
+        assert inspect(mut state, denied, query).data.get("entries")?.len() == 0
+    }
+}
+
+test "Project creation accepts a template and optional game descriptors preserve starter builds" {
+    let state = State.new()
+    state.trusted_source = true
+    let owner = ichor.rpc.Access { writer: "owner", build: true }
+    let starter = std.json.Value.parse(r#"{"project_id":"p","idempotency_key":"k"}"#)?
+    assert validate(state, owner, "project.create", starter) == ""
+    let request = r#"{"project_id":"p","idempotency_key":"k","template":"shooter"}"#
+    assert validate(state, owner, "project.create", std.json.Value.parse(request)?) == ""
+    assert validate(state, owner, "project.create", std.json.Value.parse(request.replace("shooter", "bad"))?) == "validation.failed"
+    let query = r#"{"ids":["code.build","project.create"],"projection":["params","result"]}"#
+    let rows = inspect(mut state, owner, query).data.get("entries")?
+    let descriptor = rows.at(0)?.get("result")?.get("properties")?.get("descriptor")?
+    assert !descriptor.get("required")?.encode().contains("game")
+    let game = descriptor.get("properties")?.get("game")?.get("properties")?
+    assert game.get_view("systems").is_some() && game.get_view("actions").is_some()
+    let create = rows.at(1)?.get("params")?.get("properties")?
+    assert create.get("template")?.get("enum")? == std.json.Value.parse(r#"["starter","roguelike","shooter","2d","3d"]"#)?
+}

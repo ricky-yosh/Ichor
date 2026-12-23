@@ -1,0 +1,131 @@
+namespace ichor.jobs
+
+priv const PPM: str = "P6\n1 1\n255\nabc"
+
+priv fn evidence(required: bool, capture: bool, audio: [u8]) -> Run fails { std.json.Bad } {
+    let image = if capture { "{\"hash\":\"${digest(PPM)}\"}" } else { "null" }
+    let sound = if audio.len > 0 { digest(audio) } else { "" }
+    let line = r#"{"manifest":{"project_id":"p-demo","revision":0,"content_generation":"cg-1","source_revision":"src-1","backend_revision":"backend-2","build_revision":"build-3","seed":19},"inputs":[{"tick":1,"key":"left"}],"ticks":[{"tick":1,"stage":"fixed"}],"capture":"#
+    let commands = digest(r#"[{"tick":1,"key":"left"}]"#)
+    let record = "${line}${image},\"capture_required\":${required},\"inputs_hash\":\"${commands}\",\"count\":1,\"audio_hash\":\"${sound}\"}"
+    Run {
+        recording: std.json.Value.parse(record)?,
+        summary: std.json.Value.parse(r#"{"score":10}"#)?,
+        capture_required: required,
+    }
+}
+
+priv fn running() -> State {
+    let state = State.new()
+    let request = sample()
+    request.operation = "game.run"
+    let id = submit(mut state, owner(), request).job_id
+    let _ = start(mut state, owner(), id)
+    state
+}
+
+priv fn replay(state: State, hash: str) -> ichor.rpc.Reply {
+    verified_recording(state, owner(), "job-1", hash, Revisions {
+        source_revision: "src-1", backend_revision: "backend-2", build_revision: "build-3",
+    })
+}
+
+test "run bundle pins log, ticks and external bytes across reload without replacement" {
+    let state = running()
+    let wav = std.enc.hex_decode_vec("524946462600000057415645666d74201000000001000100401f0000401f00000100080064617461020000008080")?
+    let run = evidence(true, true, wav)?
+    assert publish_run(mut state, owner(), "job-1", run, "wrong", wav).code == "artifact.hash_mismatch"
+    assert publish_run(mut state, owner(), "job-1", run, PPM, "wrong").code == "artifact.hash_mismatch"
+    assert state.jobs[0].outputs.is_empty()
+    let result = publish_run(mut state, owner(), "job-1", run, PPM, wav)
+    assert result.data.get("status")? == .Str("succeeded")
+    assert by_key(state, owner(), "first") == .Some("job-1")
+    let receipt = inspect(state, owner(), "job-1")
+    assert receipt is .Some(summary) && summary.status == "succeeded"
+    let hash = field(result.data.get("artifact")?, "hash")
+    let saved = std.json.decode<State>(std.json.encode(state))?
+    sync(mut saved, "p-demo", 21, "cg-7")
+    let exported = retrieve(mut saved, owner(), "art-job-1", hash)
+    let bytes = std.enc.base64_decode_vec(field(exported.data, "data_base64"), .Standard)?
+    let bundle = std.json.decode_bytes<Bundle>(bytes)?
+    assert digest(bytes) == hash
+    assert bundle.recording == run.recording
+    assert bundle.summary == run.summary && bundle.errors.is_empty()
+    assert bundle.ticks_jsonl == "{\"tick\":1,\"stage\":\"fixed\"}\n"
+    assert bundle.hashes.command_log == digest(run.recording.get("inputs")?.encode())
+    assert bundle.hashes.ticks_jsonl == digest(bundle.ticks_jsonl)
+    assert bundle.capture_status == "succeeded"
+    let capture = retrieve(mut saved, owner(), "capture-job-1", digest(PPM))
+    let audio = retrieve(mut saved, owner(), "audio-job-1", digest(wav))
+    assert field(capture.data, "data_base64") == std.enc.base64_str(PPM, .Standard)
+    assert field(audio.data, "data_base64") == std.enc.base64_str(wav, .Standard)
+    assert replay(saved, hash).data == run.recording
+    assert replay(saved, "wrong").code == "artifact.hash_mismatch"
+    for bad in [["X", "backend-2", "build-3"], ["src-1", "X", "build-3"], ["src-1", "backend-2", "X"]] {
+        let wrong = verified_recording(saved, owner(), "job-1", hash, Revisions {
+            source_revision: bad[0].clone(), backend_revision: bad[1].clone(), build_revision: bad[2].clone(),
+        })
+        assert wrong.code == "input.unavailable"
+    }
+    for cut in 0..3 {
+        let missing = saved.clone()
+        missing.jobs[0].outputs[cut].data_base64 = .None
+        assert replay(missing, hash).code == "input.unavailable"
+    }
+    saved.jobs[0].request.input = .Null
+    assert replay(saved, hash).code == "input.unavailable"
+    assert replay(state, hash).data == run.recording
+}
+
+test "missing required capture, explicit exclusion and run errors remain distinct" {
+    for required in [true, false] {
+        let state = running()
+        let run = evidence(required, false, "")?
+        let result = publish_run(mut state, owner(), "job-1", run, "", "")
+        let hash = field(result.data.get("artifact")?, "hash")
+        let response = retrieve(mut state, owner(), "art-job-1", hash)
+        let bytes = std.enc.base64_decode_vec(field(response.data, "data_base64"), .Standard)?
+        let bundle = std.json.decode_bytes<Bundle>(bytes)?
+        if required {
+            assert result.data.get("status")? == .Str("incomplete")
+            assert bundle.capture_status == "incomplete"
+            assert replay(state, hash).code == "input.unavailable"
+        } else {
+            assert result.data.get("status")? == .Str("succeeded")
+            assert bundle.capture_status == "not_applicable"
+            assert replay(state, hash).data == run.recording
+        }
+    }
+    let state = running()
+    let run = evidence(false, false, "")?
+    run.errors.push("divergence at tick 1")
+    let failed = publish_run(mut state, owner(), "job-1", run, "", "")
+    assert failed.data.get("status")? == .Str("failed")
+    assert !failed.data.get("artifact")?.is_null()
+}
+
+test "verify component digests and attachment roles even with a new outer hash" {
+    let state = running()
+    let run = evidence(true, true, "audio")?
+    assert publish_run(mut state, owner(), "job-1", run, PPM, "audio").code.is_empty()
+    let bytes = checked_bytes(state.jobs[0].outputs[0]) ?? Vec.new<u8>()
+    let bundle = std.json.decode_bytes<Bundle>(bytes)?
+    for change in 0..5 {
+        let bad = bundle.clone()
+        match change {
+            0 => bad.hashes.errors = "wrong",
+            1 => bad.summary = .Null,
+            2 => bad.hashes.ticks_jsonl = "wrong",
+            3 => {
+                bad.ticks_jsonl = "{}\n"
+                bad.hashes.ticks_jsonl = digest(bad.ticks_jsonl)
+            },
+            _ => bad.capture = bad.audio.clone(),
+        }
+        let altered = state.clone()
+        let output = blob("job-1", "art", "application/json", std.json.encode(bad))
+        let hash = output.artifact.hash.clone()
+        altered.jobs[0].outputs[0] = move output
+        assert replay(altered, hash).code == "input.unavailable"
+    }
+}

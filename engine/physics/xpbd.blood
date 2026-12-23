@@ -1,0 +1,144 @@
+namespace ichor.physics;
+
+/// Translational extended position-based dynamics. Constraint multipliers
+/// live for one fixed step. No warm-start state crosses a checkpoint.
+@derive(Copy)
+priv struct Xpbd {}
+
+@derive(Copy)
+priv struct Link {
+    pub a: u64
+    pub b: u64
+    pub multiplier: f64 = 0.0
+}
+
+impl Adapter for Xpbd {
+    fn descriptor(adapter: Self) -> ichor.schedule.Backend {
+        ichor.schedule.Backend {
+            id: "ichor.xpbd", version: "1", build: "blood-0.0.19", dimensions: [2, 3]
+            features: ["body", "ball", "box", "compound", "contacts", "sensor", "ray", "overlap", "cast", "distance", "sleep"]
+        }
+    }
+
+    fn solve(adapter: Self, config: Profile, mut rows: Vec<Particle>, joints: Vec<Joint>, hinges: Vec<Hinge>) fails { Error } {
+        if !hinges.is_empty() { fail problem(config, adapter.descriptor(), "capability.unsupported", "hinge-z") }
+        let links: Vec<Link> = []
+        for joint in joints {
+            let .Some(a) = serial_at(rows, joint.a.serial) else { fail problem(config, adapter.descriptor(), "handle.stale", "a") }
+            let .Some(b) = serial_at(rows, joint.b.serial) else { fail problem(config, adapter.descriptor(), "handle.stale", "b") }
+            links.push(Link { a, b })
+        }
+
+        let dt = 1.0 / config.hz.to_f64()
+        let origins: Vec<Vector> = []
+        let incoming: Vec<Vector> = []
+        for row in mut rows {
+            origins.push(row.body.position)
+            if row.body.motion is .Dynamic && !row.sleeping {
+                row.body.velocity = row.body.velocity.add(config.gravity.scale(dt))
+                row.body.position = row.body.position.add(row.body.velocity.scale(dt))
+            }
+            incoming.push(row.body.velocity)
+        }
+
+        let grid = index_rows(rows, config.dimension)
+        let active = candidates(rows, grid, 0.05 + config.tolerance, true)
+        for _ in 0..8 {
+            for i in 0..links.len() { project_distance(mut rows, mut links[i], joints[i], dt) }
+            if escaped(rows, grid, 0.025) {
+                grid = index_rows(rows, config.dimension)
+                active = candidates(rows, grid, 0.05 + config.tolerance, true)
+            }
+            for pair in active {
+                let a = pair.0
+                let b = pair.1
+                let gap = closest(rows[a].body, rows[b].body, config.dimension)
+                if gap.distance >= 0.0 { continue }
+                let mass = inverse(rows[a].body) + inverse(rows[b].body)
+                project_pair(mut rows, a, b, gap.normal.scale(-gap.distance / mass))
+            }
+        }
+
+        // Reconstruct from the staged pre-integration point, including a
+        // correction or teleport. Rendering history is not a velocity input.
+        for i in 0..rows.len() {
+            if rows[i].body.motion is .Dynamic && !rows[i].sleeping {
+                let velocity = rows[i].body.position.sub(origins[i]).scale(1.0 / dt)
+                rows[i].body.velocity = velocity
+            }
+        }
+        for i in 0..links.len() { drive_distance(mut rows, links[i], joints[i], dt) }
+        for pair in active {
+            let a = pair.0
+            let b = pair.1
+            let gap = closest(rows[a].body, rows[b].body, config.dimension)
+            if gap.distance <= config.tolerance {
+                impact(mut rows, a, b, gap.normal, incoming[a].sub(incoming[b]))
+            }
+        }
+        settle(mut rows, config.hz)
+    }
+}
+
+priv fn project_pair(mut rows: Vec<Particle>, a: u64, b: u64, delta: Vector) {
+    let first = delta.scale(inverse(rows[a].body))
+    let second = delta.scale(-inverse(rows[b].body))
+    adjust(mut rows[a], first, zero())
+    adjust(mut rows[b], second, zero())
+}
+
+priv fn project_distance(mut rows: Vec<Particle>, mut link: Link, joint: Joint, dt: f64) {
+    if joint.stiffness == 0.0 { return }
+    let delta = rows[link.a].body.position.sub(rows[link.b].body.position)
+    let length = delta.length()
+    let normal = if length == 0.0 { v(1.0, 0.0, 0.0) } else { delta.scale(1.0 / length) }
+    let mass = inverse(rows[link.a].body) + inverse(rows[link.b].body)
+    // Map unitless stiffness to compliance at the 60 Hz reference step.
+    // Multiplying through by k(dt*60)^2 also covers a perfectly rigid link.
+    let scale = joint.stiffness * (dt * 60.0) * (dt * 60.0)
+    let compliance = (1.0 - joint.stiffness) * mass
+    let change = ((joint.length - length) * scale - compliance * link.multiplier) / (mass * scale + compliance)
+    link.multiplier += change
+    project_pair(mut rows, link.a, link.b, normal.scale(change))
+}
+
+priv fn velocity_pair(mut rows: Vec<Particle>, a: u64, b: u64, impulse: Vector) {
+    let first = impulse.scale(inverse(rows[a].body))
+    let second = impulse.scale(-inverse(rows[b].body))
+    adjust(mut rows[a], zero(), first)
+    adjust(mut rows[b], zero(), second)
+}
+
+priv fn drive_distance(mut rows: Vec<Particle>, link: Link, joint: Joint, dt: f64) {
+    let a = rows[link.a].body
+    let b = rows[link.b].body
+    let delta = a.position.sub(b.position)
+    let length = delta.length()
+    if length == 0.0 { return }
+    let axis = delta.scale(1.0 / length)
+    let speed = a.velocity.sub(b.velocity).dot(axis)
+    let mass = inverse(a) + inverse(b)
+    let drag = -joint.damping * speed / mass
+    let limit = joint.motor_force * dt
+    let motor = ((joint.motor_speed - speed) / mass - drag).max(-limit).min(limit)
+    velocity_pair(mut rows, link.a, link.b, axis.scale(drag + motor))
+}
+
+priv fn impact(mut rows: Vec<Particle>, a: u64, b: u64, normal: Vector, incoming: Vector) {
+    let first = rows[a].body
+    let second = rows[b].body
+    let relative = first.velocity.sub(second.velocity)
+    let speed = relative.dot(normal)
+    let approach = incoming.dot(normal)
+    let restitution = first.restitution.max(second.restitution)
+    // Positional depenetration must not launch a previously stationary pair.
+    let goal = if approach < 0.0 { -approach * restitution } else { speed.max(0.0).min(approach) }
+    let correction = normal.scale(goal - speed)
+    let slip = relative.sub(normal.scale(speed))
+    let length = slip.length()
+    if length > 0.0 && approach < 0.0 {
+        let drag = (goal - approach) * (first.friction * second.friction).sqrt()
+        correction = correction.sub(slip.scale((drag / length).min(1.0)))
+    }
+    velocity_pair(mut rows, a, b, correction.scale(1.0 / (inverse(first) + inverse(second))))
+}

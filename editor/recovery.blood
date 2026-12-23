@@ -1,0 +1,142 @@
+namespace ichoreditor
+
+// Keep the disconnected view frozen until every watched stream has caught
+// up. If transport breaks again, discard the incomplete replacement.
+struct Recovery {
+    project: Projection,
+    world: WorldWatch,
+    job: JobWatch,
+    replaced: bool = false,
+}
+
+fn Session.barrier(mut c: Session, snapshot: bool) {
+    let .Some(prior) = c.projection else { return }
+    if c.recovery.is_none() {
+        c.preview_epoch += 1
+        let project = prior.clone()
+        project.cue = .None
+        project.stale = ""
+        let world = c.world.clone()
+        let job = c.job.clone()
+        world.issue = ""
+        job.issue = ""
+        c.recovery = .Some(Recovery { project, world, job })
+    }
+    c.phase = .Lost
+    c.review = .None
+    if snapshot {
+        if c.recovery is .Some(r) {
+            if r.replaced { c.lost("event.gap"); return }
+        }
+        c.status = "Reloading the project snapshot…"
+        c.read_snapshot()
+    } else {
+        c.status = "Restoring project changes…"
+        c.queue("session.subscribe", subscription(prior.snapshot), .Poll)
+    }
+}
+
+fn Session.read_snapshot(mut c: Session) {
+    let params = scope_params(c.target.project, c.target.scene).finish()
+    c.queue("session.snapshot", params, .Snapshot)
+}
+
+fn Session.install(mut c: Session, move p: Projection) {
+    if c.projection is .Some(prior) {
+        if prior.snapshot.project_id != p.snapshot.project_id || prior.snapshot.scene_id != p.snapshot.scene_id ||
+            prior.snapshot.cursor.generation != p.snapshot.cursor.generation ||
+            prior.snapshot.content_generation != p.snapshot.content_generation {
+            c.review = .None
+            c.results = Map.new()
+            c.bindings = Map.new()
+            c.tape = .None
+            c.game = .None
+            c.drafts = Map.new()
+        }
+    }
+    c.projection = .Some(move p)
+    c.phase = .Live
+    c.status = if c.unresolved.is_some() { "outcome.unknown • Check outcome" } else { "Connected" }
+}
+
+fn Session.snapshot_received(mut c: Session, move snapshot: Snapshot) {
+    if !snapshot.valid(c.target.project, c.target.scene) { c.lost("snapshot.identity"); return }
+    let p = Projection { snapshot }
+    if c.projection is .Some(prior) {
+        let old = prior.snapshot
+        if old.cursor.generation == p.snapshot.cursor.generation && (p.snapshot.revision < old.revision ||
+            p.snapshot.cursor.sequence < old.cursor.sequence) { c.lost("snapshot.stale"); return }
+        if old == p.snapshot {
+            p.history = prior.history.clone()
+            p.evicted = prior.evicted
+        } else { p.evicted = true }
+    }
+    if std.mem.replace(mut c.recovery, .None) is .Some(r) {
+        let params = subscription(p.snapshot)
+        r.project = move p
+        r.replaced = true
+        c.recovery = .Some(move r)
+        c.queue("session.subscribe", params, .Poll)
+    } else { c.install(move p) }
+}
+
+// A retained transaction never grants permission to skip a covered range.
+priv fn exact_transactions(data: std.json.Value) -> bool {
+    let .Some(events) = data.get_view("events") else { return false }
+    if events.len() > 256 || data.get_view("delivery").is_some() { return false }
+    for i in 0..events.len() {
+        let item = events.at(i) ?? return false
+        if item.get_view("delivery").is_some() || item.get_view("covered_range").is_some() { return false }
+    }
+    true
+}
+
+fn Session.transactions(mut c: Session, data: std.json.Value, now: u64, follow: bool) {
+    let .Some(cat) = c.catalog else { return }
+    if !exact_transactions(data) { c.barrier(true); return }
+    let .Ok(batch) = try std.json.decode<Transactions>(data.encode()) else { c.barrier(true); return }
+    if std.mem.replace(mut c.recovery, .None) is .Some(r) {
+        // Replayed commits rebuild activity, never a delayed focus cue.
+        let ok = r.project.receive(batch, now, cat.writer, false)
+        let issue = r.project.stale.clone()
+        c.recovery = .Some(move r)
+        if !ok { c.gap(issue); return }
+        c.resume_world()
+        return
+    }
+    let .Some(p) = std.mem.replace(mut c.projection, .None) else { return }
+    let ok = p.receive(batch, now, cat.writer, follow)
+    let issue = p.stale.clone()
+    c.projection = .Some(move p)
+    if !ok { c.gap(issue) }
+}
+
+priv fn Session.gap(mut c: Session, issue: str) {
+    if issue == "capability.denied" { c.revoke() }
+    else { c.barrier(true) }
+}
+
+priv fn Session.resume_world(mut c: Session) {
+    let .Some(r) = c.recovery else { return }
+    let .Some(cat) = c.catalog else { return }
+    if !r.world.id.is_empty() && cat.lookup("world.query").is_some() {
+        c.status = "Restoring world activity…"
+        c.request_watch(r.world.next())
+    } else { c.resume_jobs() }
+}
+
+fn Session.resume_jobs(mut c: Session) {
+    let .Some(r) = c.recovery else { return }
+    let .Some(cat) = c.catalog else { return }
+    if !r.job.id.is_empty() && cat.lookup("job.get").is_some() {
+        c.status = "Restoring job activity…"
+        c.request_watch(if cat.lookup("job.changes").is_some() { .Jobs } else { .Job })
+    } else { c.finish_recovery() }
+}
+
+fn Session.finish_recovery(mut c: Session) {
+    let .Some(r) = std.mem.replace(mut c.recovery, .None) else { return }
+    c.world = move r.world
+    c.job = move r.job
+    c.install(move r.project)
+}

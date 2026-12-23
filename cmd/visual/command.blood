@@ -1,0 +1,98 @@
+namespace ichorcmd.visual
+
+priv const MIB: u64 = 1048576
+priv const MAX_OUTPUT: u64 = 64 * MIB
+
+priv struct Problem { message: str }
+
+priv struct Summary {
+    status: u8 = 0
+    text: str
+}
+
+priv fn valid(args: Vec<str>) -> bool {
+    if args.len() < 4 || args[0] != "visual" { return false }
+    for i in 2..args.len() {
+        if args[i].trim().is_empty() { return false }
+        if args[i].starts_with("-") &&
+            !(args[1] == "baseline" && i == 4 || args[1] == "replace" && (i == 5 || i == 6)) {
+            return false
+        }
+    }
+    match args[1] {
+        "baseline" => args.len() == 4 || args.len() == 6 && args[4] == "--policy",
+        "compare" => args.len() == 5,
+        "replace" => args.len() == 7 && args[5] == "--reason" && args[6].len() <= 4096,
+        _ => false,
+    }
+}
+
+priv fn read<T: std.Json>(path: str, limit: u64, kind: str) -> T needs { std.sys.Fs } fails { Problem } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, limit) ?? fail Problem { message: "Could not read $kind. Use a regular file of at most $limit bytes." }
+    std.json.decode_bytes<T>(bytes.view_of()) ?? fail Problem { message: "Invalid $kind JSON." }
+}
+
+priv fn bounds(frames: [ichor.render.Evidence], policy: ichor.render.Policy) fails { Problem } {
+    if frames.is_empty() || frames.len() > 128 {
+        fail Problem { message: "A sequence requires 1 to 128 frames." }
+    }
+    for item in frames {
+        let s = item.pin.settings
+        if s.width == 0 || s.height == 0 || s.width > 2048 || s.height > 2048 ||
+            s.width * s.height > 400000 || item.ids.len() > s.width * s.height ||
+            item.state_hash.len() > 128 || item.recording_hash.len() > 128 {
+            fail Problem { message: "Invalid capture size or metadata." }
+        }
+    }
+    if policy.regions.len() > 16 { fail Problem { message: "Use at most 16 regions." } }
+    let work: u64 = 0
+    for probe in policy.regions {
+        let b = probe.bounds
+        if b.width > 2048 || b.height > 2048 || probe.label.len() > 128 {
+            fail Problem { message: "Invalid region size or label." }
+        }
+        work += b.width * b.height * frames.len()
+    }
+    if work > 64000000 { fail Problem { message: "Regions exceed 64 million pixels across all frames." } }
+}
+
+priv fn save(path: str, baseline: ichor.render.Baseline) -> Summary needs { std.sys.Fs } fails { Problem } {
+    let _ = create(path, std.json.encode(baseline))?
+    Summary { text: "Baseline revision ${baseline.revision}, ${baseline.frames.len()} frames, ${baseline.hash}\n" }
+}
+
+priv fn execute(args: Vec<str>) -> Summary needs { std.sys.Fs } fails { Problem, ichor.render.Error } {
+    if !valid(args) {
+        return Summary { status: 2, text: "Usage\n  ichor visual baseline FRAMES.json BASELINE.json [--policy FILE]\n  ichor visual compare BASELINE.json FRAMES.json REPORT_DIR\n  ichor visual replace BASELINE.json FRAMES.json UPDATED.json --reason TEXT" }
+    }
+    if args[1] == "baseline" {
+        let policy = if args.len() == 6 { read<ichor.render.Policy>(args[5], 65536, "policy")? }
+            else { ichor.render.Policy {} }
+        let frames = read<Vec<ichor.render.Evidence>>(args[2], 32 * MIB, "frames")?
+        bounds(frames, policy)?
+        return save(args[3], ichor.render.baseline(frames, policy)?)?
+    }
+    let reference = read<ichor.render.Baseline>(args[2], MAX_OUTPUT, "baseline")?
+    if reference.revision == 0 { fail Problem { message: "Invalid baseline revision." } }
+    bounds(reference.frames, reference.policy)?
+    let actual = read<Vec<ichor.render.Evidence>>(args[3], 32 * MIB, "frames")?
+    bounds(actual, reference.policy)?
+    if args[1] == "compare" {
+        return publish(args[4], ichor.render.verify_frames(reference, actual)?)?
+    }
+    if reference.revision == std.u64.MAX { fail Problem { message: "Baseline revision exhausted." } }
+    save(args[4], ichor.render.replace_baseline(reference, actual, reference.revision + 1, args[6])?)?
+}
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let result = execute(args) catch {
+        Problem { message } => Summary { status: 5, text: message },
+        ichor.render.Error { code, .. } => Summary { status: 5, text: "Visual evidence rejected ($code)." },
+    }
+    if result.status >= 2 {
+        std.sys.Stdio.eprintln(result.text)
+    } else {
+        std.sys.Stdio.write_out(result.text) ?? return 5
+    }
+    result.status
+}

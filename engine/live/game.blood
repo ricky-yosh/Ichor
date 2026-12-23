@@ -1,0 +1,125 @@
+namespace ichor.live
+
+/// Apply one validated game's structural and position changes at a single
+/// barrier. Retained actors keep their handles. Returning IDs must be spawned
+/// again so the ECS bumps their generations.
+priv fn sync_actors(mut t: Timeline, world: ichor.gamecode.PlayState) fails { ichor.ecs.Error } {
+    let prior: Map<str, u64> = Map.new()
+    for i in 0..t.ids.len() { prior.insert(t.ids[i].clone(), i) }
+    let present: Set<str> = []
+    for actor in world.actors { let _ = present.insert(actor.id.clone()) }
+    let commands: Vec<ichor.ecs.Command> = []
+    for id in t.ids {
+        if !present.contains(id) { commands.push(.Despawn(t.world.handle(id)?)) }
+    }
+    let revision = t.world.revision()
+    if revision == std.u64.MAX { fail ichor.ecs.Error { code: "world.exhausted", path: "revision" } }
+    let ids: Vec<str> = []
+    let versions: Vec<u64> = []
+    for actor in world.actors {
+        ids.push(actor.id.clone())
+        if prior.lookup(actor.id) is .Some(i) {
+            let handle = t.world.handle(actor.id)?
+            if t.world.position(handle)? == actor.position {
+                versions.push(t.versions[i])
+                continue
+            }
+            commands.push(.Set {
+                handle, kind: "Transform", field: "position", value: .Vector(actor.position.clone()),
+            })
+        } else {
+            let transform = ichor.ecs.Component { kind: "Transform", fields: [
+                ichor.ecs.Property { id: "position", value: .Vector(actor.position.clone()) },
+            ] }
+            commands.push(.Spawn {
+                key: ichor.ecs.Key { source: actor.id.clone() }, name: actor.name.clone(), components: [move transform],
+            })
+        }
+        versions.push(revision + 1)
+    }
+    if !commands.is_empty() {
+        t.world.advance(t.clock.tick, "sp-${t.clock.tick}", "maintenance")?
+        let edit = ichor.ecs.Edit {
+            target: t.world.target(), revision, observation: t.world.observe(), commands: move commands,
+        }
+        let _ = t.world.apply("maintenance", edit)?
+    }
+    t.ids = move ids
+    t.versions = move versions
+}
+
+/// Frame remains a compact, rounded map displacement for older displays.
+/// Simulation, rendering and rewind always use the full PlayState.
+priv fn player_frame(world: ichor.gamecode.PlayState, dimension: u64, origin: Vec<f64>,
+    code: i64) -> Option<ichor.gamecode.Frame> {
+    for actor in world.actors {
+        if actor.id != world.player_id { continue }
+        let row: u64 = if dimension == 3 { 2 } else { 1 }
+        return .Some(ichor.gamecode.Frame {
+            tick: world.tick, action: code,
+            x: (actor.position[0] - origin[0]).round().to_i64(),
+            y: (actor.position[row] - origin[row]).round().to_i64(),
+        })
+    }
+    .None
+}
+
+priv fn play_game(mut t: Timeline, source: ichor.gamecode.State, spec: ichor.gamecode.GameSpec,
+    mut program: Program, actions: Vec<i64>, deadline: u64, roots: Vec<ichor.gamecode.RootBinding>,
+    bank: Result<ichor.audio.SceneBank, ichor.audio.Error>) -> str needs { std.sys.Fs, std.sys.Process } {
+    let .Some(world) = std.mem.replace(mut program.game, .None) else { return "game.invalid_state" }
+    program.sound = SoundBatch {}
+    if bank is .Err(error) { program.sound.error = error.code.clone() }
+    for code in actions {
+        if std.perf.now_ns() >= deadline { return "code.timeout" }
+        if (try t.clock.step()).is_err() { return "world.exhausted" }
+        let input = match ichor.gamecode.prepare(spec, world, code) {
+            .Ok(value) => value,
+            .Err(error) => return error,
+        }
+        let output = match ichor.gamecode.tick_until(source, program.build, input, deadline) {
+            .Ok(value) => value,
+            .Err(error) => return error,
+        }
+        world = match ichor.gamecode.reduce_bound(spec, input, output, roots) {
+            .Ok(value) => value,
+            .Err(error) => return error,
+        }
+        sync_actors(mut t, world) catch { ichor.ecs.Error { code: error, .. } => return error }
+        if t.clock.tick != world.tick { return "game.invalid_state" }
+        t.pending.push(Input { tick: world.tick, action: input.action })
+        let error = t.finish_tick()
+        if !error.is_empty() { return error }
+        program.frame = player_frame(world, spec.dimension, program.origin, code) ?? return "game.invalid_state"
+        if bank is .Ok(cues) { sound_tick(mut program, cues, spec, world) }
+        if world.tick <= MAX_REPLAY { program.ticks.push(replay_tick(mut world, code)) }
+        else if !program.ticks.is_empty() { program.ticks.clear() }
+        if std.perf.now_ns() >= deadline { return "code.timeout" }
+    }
+    program.game = .Some(move world)
+    ""
+}
+
+/// Store checkpoints only inside their owning run. A retried rewind returns
+/// the original result before consulting the active build or rotating handles.
+priv fn game_checkpoint(mut run: State, source: ichor.gamecode.State, access: ichor.rpc.Access,
+    method: str, request: Preconditions, name: str) -> ichor.rpc.Reply needs { std.sys.Fs } {
+    if name.trim().is_empty() || name.len() > 128 { return invalid() }
+    let .Some(program) = run.current.program else { return ichor.rpc.reject("run.mode") }
+    if program.game.is_none() { return ichor.rpc.reject("run.mode") }
+    let change = Change { input: ichor.rpc.success(name).data }
+    if method == "run.checkpoint" { change.save = name.clone() }
+    else {
+        change.restore = name.clone()
+        change.path = "game"
+    }
+    let binding = match begin_attempt(run, access, method, request, change) {
+        .Ok(value) => value,
+        .Err(reply) => return reply,
+    }
+    let staged = run.current.clone()
+    let code = if ichor.gamecode.active_build(source) != .Some(program.build.clone()) { "build.stale" }
+        else if method == "run.rewind" { restore_checkpoint(run, name, mut staged) }
+        else { "" }
+    finish_attempt(mut run, access, method, request, change, move binding, move staged, code)
+}

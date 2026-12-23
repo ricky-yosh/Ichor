@@ -1,0 +1,239 @@
+namespace ichor.ipc
+
+// Socket path lengths are smaller than some hosts' TMPDIRs.
+priv fn fresh() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    "/tmp/ichor-${std.text.to_hex(std.sys.Random.bytes(12)?)}"
+}
+
+priv fn round_trip(server: Server, expected: ichor.rpc.Access, line: str)
+    -> bool needs { std.os.Libc, std.tasks.Tasks } {
+    let endpoint = "${server.dir}/${expected.writer}.grant"
+    scope {
+        let client = fork { call(endpoint, line)? }
+        let result = try {
+            let fd = accept(server)?
+            defer close(move fd)
+            let incoming = read(server, fd)?
+            send(fd, incoming.line)?
+            incoming.access == expected && incoming.line == line
+        }
+        let response = client.join()
+        result is .Ok(true) && response is .Ok(reply) && reply == line
+    }
+}
+
+@timeout(ms: 15000)
+test "protected grants resume their own writer across local connections" {
+    provide { std.os.Libc, std.sys.Random.Live, SocketMode, std.tasks.PoolTasks } {
+        let dir = fresh()?
+        let a = ichor.rpc.Access { writer: "a", edit: true }
+        let debug = ichor.rpc.Access { writer: "debug", debug: true, reverse_others: true }
+        let viewer = ichor.rpc.Access { writer: "viewer", restricted: true }
+        {
+            let server = listen(dir, [a.clone(), debug.clone(), viewer.clone()])?
+            defer stop(move server)
+            assert server.pid == std.os.current_pid()
+            assert server.session.len() == 32
+            assert std.sys.stat_mode(std.os.lstat(dir)?) == 0o40700
+            assert std.sys.stat_mode(std.os.lstat("$dir/rpc.sock")?) == 0o140600
+            assert std.sys.stat_mode(std.os.lstat("$dir/a.grant")?) == 0o100600
+            let spoof = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"state.get\",\"params\":{\"writer\":\"debug\",\"debug\":true}}"
+            assert round_trip(server, a, spoof)
+            assert round_trip(server, viewer, spoof)
+            assert round_trip(server, debug, spoof)
+            assert round_trip(server, a, std.text.repeat("é", REQUEST_LIMIT / 2))
+        }
+        assert !std.os.exists(dir)?
+        assert (try call("$dir/a.grant", "{}")).is_err()
+    }
+}
+
+priv fn refused_start(dir: str, writers: Vec<ichor.rpc.Access>) -> bool
+    needs { std.os.Libc, std.sys.Random, SocketMode } {
+    try {
+        let server = listen(dir, writers)?
+        stop(move server)
+        false
+    } catch { std.sys.IoError { .. } => true }
+}
+
+test "exclusive startup rolls back invalid or duplicate grants and keeps existing paths" {
+    provide { std.os.Libc, std.sys.Random.Live, SocketMode } {
+        let dir = fresh()?
+        let a = ichor.rpc.Access { writer: "a" }
+        assert refused_start(dir, [a.clone(), ichor.rpc.Access { writer: "../other" }])
+        assert !std.os.exists(dir)?
+        assert refused_start(dir, [a.clone(), a.clone()])
+        assert !std.os.exists(dir)?
+        let server = listen(dir, [a.clone()])?
+        defer stop(move server)
+        assert refused_start(dir, [a.clone()])
+        assert std.os.exists("$dir/a.grant")?
+        let alias = "$dir.alias"
+        std.os.symlink(dir, alias)?
+        defer std.os.unlink_quiet(alias)
+        assert refused_start(alias, [a])
+        assert (try call("$alias/a.grant", "{}")).is_err()
+        assert std.os.exists("$dir/rpc.sock")?
+    }
+}
+
+// Send exact wire bytes independent of the shipped client encoder.
+priv fn denied(server: Server, grant: [u8], frame: [u8]) -> bool needs { std.os.Libc } fails { std.os.Errno, std.sys.IoError } {
+    let client = std.os.unix_connect("${server.dir}/rpc.sock")?
+    errdefer close(move client)
+    let fd = accept(server)?
+    defer close(move fd)
+    std.os.send_all(client, grant)?
+    std.os.send_all(client, frame)?
+    close(move client)
+    (try read(server, fd)).is_err()
+}
+
+test "reject forged, stale and revoked capabilities even with matching peer UID" {
+    provide { std.os.Libc, std.sys.Random.Live, SocketMode } {
+        let dir = fresh()?
+        let a = ichor.rpc.Access { writer: "a", edit: true }
+        let (original, stale) = {
+            let first = listen(dir, [a.clone()])?
+            defer stop(move first)
+            (first.session.clone(), read_grant(first.root, "a.grant")?)
+        }
+        defer stale.zeroize()
+        let next = listen(dir, [a])?
+        defer stop(move next)
+        assert original != next.session
+        let frame = b"\x00\x00\x00\x02{}"
+        assert denied(next, stale, frame)?
+        let grant = read_grant(next.root, "a.grant")?
+        defer grant.zeroize()
+        let forged = grant.clone()
+        defer forged.zeroize()
+        let suffix = forged.slice_mut(GRANT_SIZE - 1, GRANT_SIZE)
+        suffix[0] ^= 1
+        assert denied(next, forged, frame)?
+        assert !denied(next, grant, frame)?
+        std.os.unlink("$dir/a.grant")?
+        assert denied(next, grant, frame)?
+    }
+}
+
+test "private file and directory modes, symlink rejection and selective cleanup" {
+    provide { std.os.Libc, std.sys.Random.Live, SocketMode } {
+        let dir = fresh()?
+        let path = "$dir/a.grant"
+        {
+            let server = listen(dir, [ichor.rpc.Access { writer: "a" }])?
+            defer stop(move server)
+            let original = std.os.open(path, std.os.O_RDONLY, 0)?
+            defer close(move original)
+            std.os.fchmod(original.borrow().raw_fd(), 0o644)?
+            assert (try call(path, "{}")).is_err()
+            std.os.fchmod(original.borrow().raw_fd(), 0o600)?
+            std.os.fchmod(server.root.raw_fd(), 0o755)?
+            assert (try call(path, "{}")).is_err()
+            std.os.fchmod(server.root.raw_fd(), 0o700)?
+            std.os.symlink(path, "$dir/alias.grant")?
+            assert (try call("$dir/alias.grant", "{}")).is_err()
+            std.os.unlink("$dir/alias.grant")?
+            std.os.link(path, "$dir/more.grant")?
+            assert (try call(path, "{}")).is_err()
+            std.os.unlink("$dir/more.grant")?
+            std.os.unlink(path)?
+            let replacement = std.os.open(path, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL, 0o600)?
+            close(move replacement)
+        }
+        assert std.os.exists(path)?
+        assert !std.os.exists("$dir/rpc.sock")?
+        std.os.unlink(path)?
+        std.os.rmdir(dir)?
+    }
+}
+
+test "framing rejects zero, oversize, interrupted and invalid UTF-8 requests" {
+    provide { std.os.Libc, std.sys.Random.Live, SocketMode } {
+        let server = listen(fresh()?, [ichor.rpc.Access { writer: "a" }])?
+        defer stop(move server)
+        let grant = read_grant(server.root, "a.grant")?
+        defer grant.zeroize()
+        assert denied(server, grant, b"\x00\x00\x00\x00")?
+        assert denied(server, grant, b"\x00\x10\x00\x01")?
+        assert denied(server, grant, b"\x00\x00\x00")?
+        assert denied(server, grant, b"\x00\x00\x00\x02{")?
+        assert denied(server, grant, b"\x00\x00\x00\x01\xff")?
+        assert !denied(server, grant, b"\x00\x00\x00\x02{}")?
+    }
+}
+
+@timeout(ms: 3000)
+test "stalled readers and writers hit monotonic deadlines and closed peers fail safely" {
+    provide { std.os.Libc } {
+        let (a, b) = std.os.unix_pair_nonblocking()?
+        defer close(move a)
+        errdefer close(move b)
+        std.os.send_all(b, b"\x00")?
+        let stalled = try read_frame(a, REQUEST_LIMIT, std.perf.now_ns() + 20_000_000)
+        assert stalled is .Err(e) && e.code == std.os.ETIMEDOUT
+        let large = std.bytes.Bytes.zeroed(REPLY_LIMIT)
+        let blocked = try transmit(a, large, std.perf.now_ns() + 20_000_000)
+        assert blocked is .Err(e) && e.code == std.os.ETIMEDOUT
+        close(move b)
+        assert (try send(a, "peer gone")).is_err()
+    }
+}
+
+@timeout(ms: 5000)
+test "reject absent or wrong server PID before transmitting a grant" {
+    provide { std.os.Libc, std.sys.Random.Live, SocketMode } {
+        let dir = fresh()?
+        let server = listen(dir, [ichor.rpc.Access { writer: "a" }])?
+        defer stop(move server)
+        assert (try check_server(server.listener, server.pid)).is_err()
+        let path = "$dir/a.grant"
+        let file = std.os.open(path, std.os.O_WRONLY, 0)?
+        defer close(move file)
+        std.os.write_all(file, b"ICH1\x00\x00\x00\x00")?
+        assert (try call(path, "{}")) is .Err(e) && e.kind == .Denied
+        // Darwin drops the aborted connection at accept. Linux can deliver
+        // it with EOF. No grant byte may precede the next client's marker.
+        let next = std.os.unix_connect("$dir/rpc.sock")?
+        defer close(move next)
+        std.os.send_all(next, b"x")?
+        let peer = accept(server)?
+        defer close(move peer)
+        let byte: [u8; 1] = [0]
+        if std.os.recv(peer, mut byte)? == 0 {
+            let second = accept(server)?
+            defer close(move second)
+            assert std.os.recv(second, mut byte)? == 1
+        }
+        assert byte[0] == 'x'
+    }
+}
+
+test "a replacement socket at the same path cannot receive a grant" {
+    provide { std.os.Libc, std.sys.Random.Live, SocketMode } {
+        let dir = fresh()?
+        let server = listen(dir, [ichor.rpc.Access { writer: "a" }])?
+        defer stop(move server)
+        let path = "$dir/rpc.sock"
+        let original = "$dir/original"
+        std.os.rename(path, original)?
+        defer { std.os.rename(original, path) ?? () }
+        let replacement = std.os.unix_listen(path, 1)?
+        defer std.os.unlink_quiet(path)
+        defer close(move replacement)
+        provide { std.mem.Arena } {
+            let _ = SocketMode.chmod(std.ffi.CStr.from_str(path)?, 0o600)?
+        }
+        assert std.sys.stat_ino(socket_stat(server.root)?) != server.socket
+        assert (try call("$dir/a.grant", "{}")) is .Err(e) && e.kind == .Denied
+        std.os.set_nonblocking(replacement)?
+        let connected = try {
+            let fd = std.os.unix_accept(replacement)?
+            close(move fd)
+            true
+        } catch { std.os.Errno { code } => code != std.os.EAGAIN }
+        assert !connected
+    }
+}

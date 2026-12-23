@@ -1,0 +1,152 @@
+namespace ichor.audio;
+
+/// The host resolves bindings once per authorized batch. Keep this transient
+/// bank out of saves, RPC results and gameplay checkpoints.
+pub struct SceneBank {
+    priv names: Vec<str>
+    priv products: Vec<Product>
+}
+
+pub fn SceneBank.empty() -> SceneBank { SceneBank { names: [], products: [] } }
+
+/// A package supplies bare event names from its verified release. The
+/// player's explicit music command has its own lifetime outside scene ticks.
+pub fn scene_bank(bundle: ichor.content.Bundle, names: Vec<str>) -> SceneBank fails { Error } {
+    let bank = SceneBank.empty()
+    for name in names {
+        if name == "music" { continue }
+        if bank.names.contains(name) { fail Error { code: "binding.invalid" } }
+        let (binding, product) = load_binding(bundle, name)?
+        bank.names.push(binding.event)
+        bank.products.push(move product)
+    }
+    bank
+}
+
+/// Resolve only linked scene cues in the pinned publication. Reopening a bank
+/// rechecks the selected closure against current rights, even for older pins.
+pub fn published_bank(content: ichor.content.State, project: str, generation: str) -> SceneBank fails { Error } {
+    if project != content.project_id { fail Error { code: "scope.invalid" } }
+    if generation == "cg-1" { return SceneBank.empty() }
+    let references = ichor.content.published_references(content, generation) catch {
+        ichor.content.Error { code, .. } => fail Error { code }
+    }
+    let roots: Vec<str> = []
+    let names: Vec<str> = []
+    for item in references {
+        if item.kind != "scene" || !item.asset_id.starts_with("binding.") || item.asset_id == "binding.music" {
+            continue
+        }
+        roots.push(item.asset_id.clone())
+        names.push(item.asset_id[8..item.asset_id.len()].clone())
+    }
+    if roots.is_empty() { return SceneBank.empty() }
+    let bundle = ichor.content.published_bundle(content, generation, roots) catch {
+        ichor.content.Error { code, .. } => fail Error { code }
+    }
+    scene_bank(bundle, names)?
+}
+
+priv fn scene_surface(value: str) -> bool {
+    if value.len() > 128 { return false }
+    for c in value.chars() {
+        if c < 32 || (c >= 127 && c <= 159) { return false }
+    }
+    true
+}
+
+pub fn scene_history_valid(history: Vec<History>) -> bool {
+    if history.len() > HISTORY { return false }
+    let seen: Set<(str, u64, str)> = []
+    for item in history {
+        if item.product.len() != 64 || !std.enc.is_lower_hex(item.product) ||
+            !scene_surface(item.surface) || item.selected.len() > 128 || item.selected.trim().is_empty() ||
+            item.count == 0 || item.count > std.u64.MAX - MAX_VOICES ||
+            !seen.insert((item.product.clone(), item.emitter, item.surface.clone())) { return false }
+    }
+    true
+}
+
+priv fn scene_product(bank: SceneBank, name: str) -> view Product fails { Error } {
+    for i in 0..bank.names.len() {
+        if bank.names[i] == name { return bank.products[i] }
+    }
+    fail Error { code: "binding.stale" }
+}
+
+priv fn scene_mixer(bank: SceneBank, history: Vec<History>) -> Mixer fails { Error } {
+    if !scene_history_valid(history) { fail Error { code: "checkpoint.history" } }
+    let mixer = Mixer.null()
+    for item in history {
+        for product in bank.products {
+            if item.product != product.product_hash { continue }
+            if product.fallback.is_empty() || (try pinned_variant(product, item.surface, item.selected)).is_err() {
+                fail Error { code: "checkpoint.history" }
+            }
+            mixer.history.push(item.clone())
+            break
+        }
+    }
+    mixer
+}
+
+/// One authoritative completed tick. No decoding or device submission in this
+/// path. Only publish the new variation history after every cue succeeds.
+pub fn scene_intents(bank: SceneBank, spec: ichor.gamecode.GameSpec, world: ichor.gamecode.PlayState,
+    mut history: Vec<History>) -> Vec<Intent> fails { Error } {
+    if world.tick == 0 || world.tick > std.u64.MAX / MAX_VOICES || world.schema != spec.state_schema {
+        fail Error { code: "event.invalid" }
+    }
+    let (start, _) = std.u64.div_rem_wide(std.u64.mul_wide(world.tick, RATE), spec.fixed_hz)
+        ?? fail Error { code: "event.invalid" }
+    if start > std.u64.MAX - MAX_FRAMES { fail Error { code: "render.range" } }
+    let mixer = scene_mixer(bank, history)?
+    let intents: Vec<Intent> = []
+    for item in world.events {
+        let cues = scene_cues(world.schema, bank.names, [item.clone()])
+        if cues.len() > MAX_VOICES - intents.len() { fail Error { code: "mixer.full" } }
+        if !scene_surface(item.surface) { fail Error { code: "event.invalid" } }
+        let emitter: u64 = if item.source.is_empty() { 0 } else { std.num.max(1, std.hash.xxh64(item.source, 0)) }
+        for cue in cues {
+            let event = Event {
+                id: (world.tick - 1) * MAX_VOICES + intents.len() + 1, tick: world.tick,
+                name: cue.clone(), emitter, surface: item.surface.clone(), seed: world.seed,
+            }
+            intents.push(enqueue_at(mut mixer, scene_product(bank, cue)?, event, start)?)
+        }
+    }
+    if !scene_history_valid(mixer.history) { fail Error { code: "checkpoint.history" } }
+    history = move mixer.history
+    intents
+}
+
+/// Explicit offline audition. Retain each selected variant and absolute tick
+/// offset, cropping only silence before the batch's first scheduled voice.
+pub fn scene_wav(bank: SceneBank, intents: Vec<Intent>) -> Vec<u8> fails { Error } {
+    if intents.is_empty() { return [] }
+    if intents.len() > MAX_VOICES { fail Error { code: "mixer.full" } }
+    let mixer = Mixer.new()
+    mixer.cursor = intents[0].start
+    let end = mixer.cursor
+    let last = mixer.cursor
+    let previous: u64 = 0
+    for intent in intents {
+        let event = intent.event
+        if event.id <= previous || event.tick == 0 || (event.id - 1) / MAX_VOICES != event.tick - 1 ||
+            !scene_surface(event.surface) { fail Error { code: "event.invalid" } }
+        let product = scene_product(bank, event.name)?
+        let (index, fallback) = pinned_variant(product, event.surface, intent.selected)?
+        let variant = product.variants[index]
+        if product.product_hash != intent.product_hash || product.id != intent.cue ||
+            product.generation != intent.generation || product.revision != intent.revision ||
+            intent.frames != variant.frames || fallback != intent.fallback { fail Error { code: "binding.stale" } }
+        if intent.start < last || intent.start > std.u64.MAX - intent.frames { fail Error { code: "render.range" } }
+        end = std.num.max(end, intent.start + intent.frames)
+        if end - mixer.cursor > MAX_FRAMES { fail Error { code: "render.range" } }
+        mixer.voices.push(Voice { intent: intent.clone(), pcm: decode_variant(variant)? })
+        previous = event.id
+        last = intent.start
+    }
+    let frames = end - mixer.cursor
+    wav(render(mut mixer, frames)?)?
+}

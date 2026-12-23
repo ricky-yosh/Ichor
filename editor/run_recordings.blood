@@ -1,0 +1,396 @@
+namespace ichoreditor
+
+@derive(std.Json)
+priv struct Verification {
+    version: u64, world_id: str, sha256: str, verified_ticks: u64, final_digest: str,
+    moment: Option<ReplayEvents> = .None,
+}
+
+@derive(std.Json)
+priv struct ReplayEvents {
+    project_id: str, scene_id: str, project_revision: u64, content_generation: str,
+    build_digest: str, tick: u64, events: Vec<ichor.gamecode.GameEvent>,
+}
+
+// Only open events from the exact tick whose ordered event digest was verified.
+priv fn ReplayEvents.tape(m: ReplayEvents, tick: u64, record: ichor.live.Recording) -> Option<Tape> {
+    if m.tick != tick || tick == 0 || tick > record.ticks.len() || m.project_id != record.project_id ||
+        m.scene_id != record.scene_id || m.project_revision != record.project_revision ||
+        m.content_generation != record.content_generation || m.build_digest != record.build_digest ||
+        std.enc.hex_32(std.crypto.sha256(std.json.encode(m.events))) != record.ticks[tick - 1].events_digest { return .None }
+    let tape = Tape {
+        run_id: "authored-v2:${record.sha256}", project: m.project_id.clone(), revision: m.project_revision,
+        generation: m.content_generation.clone(), domain: "authored", scene: m.scene_id.clone(),
+    }
+    for event in m.events {
+        if event.name.is_empty() { return .None }
+        let emitter = if event.source.is_empty() { "@world" } else { event.source.clone() }
+        tape.events.push(Moment { name: event.name.clone(), emitter, phase: "tick", tick, sequence: tape.events.len() + 1 })
+    }
+    .Some(move tape)
+}
+
+@derive(std.Json)
+priv struct Divergence { tick: u64, expected_digest: str, actual_digest: str, changed: Vec<str> }
+
+struct RunTrace {
+    record: ichor.live.Recording,
+    id: str = "",
+    observed: Option<SafePoint> = .None,
+    first: u64 = 0,
+    verdict: str = "",
+    events: Option<Tape> = .None,
+}
+
+struct RunHistory {
+    context: str = "",
+    items: Vec<ichor.live.RecordingSummary> = [],
+    listed: bool = false,
+    unavailable: str = "",
+    page: u64 = 0,
+    trace: Option<RunTrace> = .None,
+    name: str = "",
+    message: str = "",
+}
+
+enum HistoryAction { Inspect, List, Load(str), Verify, VerifyTick(u64), Events, Name(str), Save, Discard(str), Ticks(u64), Page(u64), Dismiss }
+
+fn RunHistory.find(h: RunHistory, id: str) -> Option<ichor.live.RecordingSummary> {
+    for item in h.items { if item.recording_id == id { return .Some(item.clone()) } }
+    .None
+}
+
+priv fn summary_matches(item: ichor.live.RecordingSummary, r: ichor.live.Recording) -> bool {
+    !item.recording_id.is_empty() && item.sha256 == r.sha256 && item.project_id == r.project_id &&
+        item.world_id == r.world_id && item.scene_id == r.scene_id && item.project_revision == r.project_revision &&
+        item.content_generation == r.content_generation && item.build_digest == r.build_digest && item.ticks == r.ticks.len()
+}
+
+priv fn ProjectRun.matches_recording(run: ProjectRun, r: ichor.live.Recording) -> bool {
+    let f = run.frame
+    run.game.is_some() && r.world_id == f.world_id && r.project_id == f.project_id && r.scene_id == f.scene_id &&
+        r.project_revision == f.project_revision && r.player_id == run.controlled &&
+        r.content_generation == f.content_generation && r.build_digest == run.digest && r.ticks.len() == f.tick
+}
+
+priv fn Editor.history_context(e: Editor) -> Option<str> {
+    if !e.client.allowed("code.status") || e.layout.canonical("Build and play").is_none() { return .None }
+    let cat = e.client.catalog?
+    let p = e.client.projection?
+    let ids: Vec<str> = [cat.writer.clone(), cat.session.clone(), cat.version.clone(), e.layout.profile.clone(),
+        p.snapshot.project_id.clone(), p.snapshot.scene_id.clone(), p.snapshot.content_generation.clone()]
+    .Some(std.enc.hex_32(std.crypto.sha256(std.json.encode(ids))))
+}
+
+fn Editor.clear_moment(mut e: Editor) {
+    if e.client.review is .Some(item) && e.layout.canonical("Recorded events") == .Some(item.owner) {
+        e.client.review = .None
+    }
+    e.client.tape = .None
+}
+
+fn Editor.check_history(mut e: Editor) {
+    if e.client.tape is .Some(tape) && tape.domain == "authored" {
+        let current = e.client.allowed("point.resolve") && e.client.projection is .Some(p) && tape.current(p.snapshot)
+        let active = e.client.allowed("run.replay") && e.studio.run is .Some(run) &&
+            tape.observed == .Some(run.frame.observation.clone())
+        let saved = !tape.recording_id.is_empty() && e.client.allowed("run.replay_recording")
+        if !current || !(active || saved) { e.clear_moment() }
+    }
+    if e.studio.history.context.is_empty() { return }
+    if e.history_context() != .Some(e.studio.history.context.clone()) ||
+        (e.studio.history.listed && !e.client.allowed("run.recordings")) {
+        e.cancel_history_review()
+        e.studio.history = RunHistory {}
+        return
+    }
+    if !e.studio.history.unavailable.is_empty() && !e.client.allowed("run.read_recording") {
+        e.cancel_history_review()
+        e.studio.history.unavailable = ""
+    }
+    let .Some(trace) = e.studio.history.trace else { return }
+    if !trace.id.is_empty() {
+        if e.client.allowed("run.read_recording") && e.studio.history.find(trace.id) is .Some(row) &&
+            summary_matches(row, trace.record) { return }
+        e.cancel_history_review()
+        e.studio.history.trace = .None
+        return
+    }
+    if e.studio.run is .Some(run) && trace.observed == .Some(run.frame.observation.clone()) &&
+        run.matches_recording(trace.record) && e.client.allowed("run.recording") &&
+        e.studio.builds is .Some(builds) && builds.active is .Some(active) && active.build_digest == run.digest { return }
+    e.cancel_history_review()
+    e.studio.history.trace = .None
+    e.studio.history.message = "The run changed. Inspect the current recording to verify it."
+}
+
+priv fn Editor.cancel_history_review(mut e: Editor) {
+    if e.client.review is .Some(item) && e.layout.canonical("Build and play") == .Some(item.owner) &&
+        history_method(item.method) { e.client.review = .None }
+}
+
+priv fn recording_name(name: str) -> bool {
+    if name.trim().is_empty() || name.len() > 64 { return false }
+    for c in name.chars() {
+        if c < 32 || (c >= 127 && c <= 159) { return false }
+    }
+    true
+}
+
+fn run_params(run: ProjectRun) -> std.json.ObjectBuilder {
+    let body = std.json.object()
+    body.push("target", string("run"))
+    body.push("world_id", string(run.frame.world_id))
+    body.push("expected_revision", std.json.Value.from_u64(run.frame.revision))
+    body.push("expected_observation", ichor.rpc.success(run.frame.observation).data)
+    body.push("content_generation", string(run.frame.content_generation))
+    body
+}
+
+fn Editor.history_action(mut e: Editor, panel: u64, action: HistoryAction) {
+    e.check_history()
+    if e.layout.canonical("Build and play") != .Some(panel) || !e.showing("Build and play") { return }
+    let .Some(context) = e.history_context() else { return }
+    match action {
+        .Dismiss | .Name(_) => e.cancel_history_review(),
+        .Page(_) | .Ticks(_) => (),
+        _ => {
+            if e.client.pending.is_some() || e.client.review.is_some() || e.client.unresolved.is_some() {
+                e.client.status = "Finish the current request or review before choosing a recording action."
+                return
+            }
+        },
+    }
+    e.studio.history.context = context
+    let h = e.studio.history
+    let project = e.client.target.project
+    let body = std.json.object()
+    body.push("project_id", string(project))
+    match action {
+        .Name(value) => e.studio.history.name = value.clone(),
+        .Dismiss => e.studio.history = RunHistory {},
+        .Page(page) => if page < h.items.len() { e.studio.history.page = page },
+        .Ticks(first) => {
+            if std.mem.replace(mut e.studio.history.trace, .None) is .Some(trace) {
+                if first < trace.record.ticks.len() { trace.first = first }
+                e.studio.history.trace = .Some(move trace)
+            }
+        },
+        .Inspect => {
+            let .Some(run) = e.studio.run else { return }
+            if run.game.is_none() { return }
+            e.client.read(panel, "run.recording", run_params(run).finish())
+        },
+        .List => e.client.read(panel, "run.recordings", body.finish()),
+        .Load(id) => {
+            if h.find(id).is_none() { return }
+            body.push("recording_id", string(id))
+            e.client.read(panel, "run.read_recording", body.finish())
+        },
+        .Discard(id) => {
+            let opened = h.trace is .Some(trace) && trace.id == id
+            let unavailable = h.listed && h.unavailable == id
+            if id.is_empty() || !(opened || unavailable) { return }
+            let .Some(row) = h.find(id) else { return }
+            body.push("recording_id", string(id))
+            body.push("idempotency_key", string(e.client.key()))
+            e.client.prepare(panel, "run.discard_recording", body.finish(),
+                "Permanently discard ${row.name} · ${row.ticks} ticks · ID $id. This cannot be undone.")
+        },
+        .Events => {
+            if !e.client.allowed("point.resolve") { return }
+            let .Some(projection) = e.client.projection else { return }
+            let .Some(trace) = h.trace else { return }
+            let .Some(events) = trace.events.clone() else { return }
+            if !events.current(projection.snapshot) || events.events.is_empty() { return }
+            events.observed = trace.observed.clone()
+            events.recording_id = trace.id.clone()
+            let .Some(pos) = e.layout.locate(panel) else { return }
+            e.change(.Open { window: e.layout.roots[pos.root].id, kind: "Recorded events" })
+            if e.layout.canonical("Recorded events").is_some() {
+                e.client.tape = .Some(move events)
+            }
+        },
+        .Save | .Verify | .VerifyTick(_) => {
+            let .Some(trace) = h.trace else { return }
+            let r = trace.record
+            let .Some(projection) = e.client.projection else { return }
+            let .Some(active) = e.studio.active(projection.snapshot) else { return }
+            if active.build_digest != r.build_digest || active.source_digest != r.source_digest || !r.valid_digest() { return }
+            if action is .Save {
+                let .Some(run) = e.studio.run else { return }
+                if !trace.id.is_empty() || !run.matches_recording(r) { return }
+                if !recording_name(h.name) {
+                    e.studio.history.message = "Enter a name of 1–64 bytes without control characters."
+                    return
+                }
+                let params = run_params(run)
+                params.push("name", string(h.name))
+                params.push("idempotency_key", string(e.client.key()))
+                e.client.prepare(panel, "run.record", params.finish(),
+                    "Save ${h.name} with ${r.ticks.len()} inputs and state hashes. It remains available after this private run closes.")
+                return
+            }
+            let event_tick = if action is .VerifyTick(tick) { tick } else { 0 }
+            if event_tick > r.ticks.len() || (action is .VerifyTick(_) && event_tick == 0) { return }
+            let inspect = if event_tick > 0 { " Show events at tick $event_tick." } else { "" }
+            let message = "Execute the trusted build to compare ${r.ticks.len()} recorded ticks.$inspect Current progress stays unchanged."
+            if trace.id.is_empty() {
+                let .Some(run) = e.studio.run else { return }
+                let params = run_params(run)
+                if event_tick > 0 { params.push("event_tick", std.json.Value.from_u64(event_tick)) }
+                params.push("sha256", string(r.sha256))
+                params.push("idempotency_key", string(e.client.key()))
+                e.client.prepare(panel, "run.replay", params.finish(), message)
+            } else {
+                if event_tick > 0 { body.push("event_tick", std.json.Value.from_u64(event_tick)) }
+                body.push("recording_id", string(trace.id))
+                e.client.prepare(panel, "run.replay_recording", body.finish(), message)
+            }
+        },
+    }
+}
+
+fn history_method(method: str) -> bool {
+    match method {
+        "run.recording" | "run.replay" | "run.record" | "run.recordings" | "run.read_recording" | "run.replay_recording" |
+            "run.discard_recording" => true,
+        _ => false,
+    }
+}
+
+priv fn trace_request(trace: RunTrace, item: Review) -> bool {
+    if !trace.id.is_empty() {
+        return item.method == "run.replay_recording" && text_at(item.params, "recording_id") == trace.id
+    }
+    item.method == "run.replay" && text_at(item.params, "sha256") == trace.record.sha256 &&
+        text_at(item.params, "world_id") == trace.record.world_id
+}
+
+priv fn failure_message(result: ichor.rpc.Reply) -> str {
+    if result.code == "replay.diverged" &&
+        (try std.json.decode<Divergence>(result.data.encode())) is .Ok(err) {
+        let labels: Vec<str> = []
+        for part in err.changed {
+            if part == "state" || part == "events" || part == "initial" || part == "input" || part == "digest" { labels.push(part.clone()) }
+        }
+        return "First difference at tick ${err.tick} · ${std.text.join(labels, ", ")}. Compare source and game inputs."
+    }
+    if result.code == "recording.limit" { return "Recording storage is full. Review and discard a saved recording to make room." }
+    if result.code == "recording.missing" { return "Recording no longer available. Refresh saved recordings." }
+    if result.code == "replay.incompatible" { return "Use the engine version that made this recording." }
+    if result.code == "replay.limit" { return "Recording limit reached. Start a run of 1,024 ticks or fewer." }
+    if result.code == "build.stale" { return "Activate the matching build before replay." }
+    "${result.code} · Refresh the run or saved recordings."
+}
+
+fn discarded_id(item: Review, result: ichor.rpc.Reply) -> Option<str> {
+    if item.method != "run.discard_recording" || !result.code.is_empty() { return .None }
+    let id = text_at(item.params, "recording_id")
+    if id.is_empty() || text_at(result.data, "recording_id") != id ||
+        (result.data.get("discarded") ?? .Null).as_bool() != .Some(true) { return .None }
+    .Some(move id)
+}
+
+fn RunHistory.receive(mut h: RunHistory, item: Review, result: ichor.rpc.Reply, run: Option<ProjectRun>, project: str) -> bool {
+    let data = result.data
+    h.unavailable = ""
+    if !result.code.is_empty() {
+        h.message = failure_message(result)
+        if item.method == "run.read_recording" || item.method == "run.replay_recording" {
+            let id = text_at(item.params, "recording_id")
+            if result.code == "recording.missing" && h.trace is .Some(trace) && trace.id == id { h.trace = .None }
+            // Reading an obsolete publication can fail while its owner still
+            // has permission to remove the saved copy by exact metadata ID.
+            let expired = match result.code {
+                "asset.rights" | "asset.missing" | "content.generation" | "content.missing" |
+                    "content.incompatible" | "content.stale" | "replay.stale" => true,
+                _ => false,
+            }
+            if expired && h.listed && text_at(item.params, "project_id") == project &&
+                h.find(id) is .Some(row) && row.project_id == project {
+                h.trace = .None
+                h.unavailable = id.clone()
+                h.message = "Recording contents unavailable · ${result.code}. Only saved details are shown."
+            }
+        }
+        if std.mem.replace(mut h.trace, .None) is .Some(trace) {
+            if trace_request(trace, item) { trace.verdict = ""; trace.events = .None }
+            h.trace = .Some(move trace)
+        }
+        return true
+    }
+    h.message = ""
+    match item.method {
+        "run.recordings" => {
+            let .Ok(rows) = try std.json.decode<Vec<ichor.live.RecordingSummary>>(data.encode()) else { return false }
+            let seen = Set.new<str>()
+            for row in rows {
+                if row.project_id != project || row.recording_id.is_empty() || !recording_name(row.name) ||
+                    !seen.insert(row.recording_id.clone()) { return false }
+            }
+            h.items = move rows
+            h.listed = true
+            h.page = 0
+        },
+        "run.recording" | "run.read_recording" => {
+            let .Ok(record) = try std.json.decode<ichor.live.Recording>(data.encode()) else { return false }
+            if record.project_id != project || !record.valid_digest() { return false }
+            let id = text_at(item.params, "recording_id")
+            let observed: Option<SafePoint> = .None
+            if item.method == "run.recording" {
+                let .Some(current) = run else { return false }
+                if !current.matches_recording(record) || item.params != run_params(current).finish() { return false }
+                observed = .Some(current.frame.observation.clone())
+            } else {
+                let .Some(row) = h.find(id) else { return false }
+                if !summary_matches(row, record) { return false }
+            }
+            let first = (record.ticks.len().saturating_sub(1) / 8) * 8
+            h.trace = .Some(RunTrace { record, id, observed, first })
+        },
+        "run.discard_recording" => {
+            let .Some(id) = discarded_id(item, result) else { return false }
+            for i in 0..h.items.len() {
+                if h.items[i].recording_id != id { continue }
+                let _ = h.items.remove(i) ?? return false
+                if h.trace is .Some(trace) && trace.id == id { h.trace = .None }
+                if h.page >= h.items.len() { h.page = h.page.saturating_sub(5) }
+                h.message = "Saved recording discarded."
+                return true
+            }
+            return false
+        },
+        "run.record" => {
+            let .Some(trace) = h.trace else { return false }
+            let .Ok(row) = try std.json.decode<ichor.live.RecordingSummary>(data.encode()) else { return false }
+            if !trace.id.is_empty() || !summary_matches(row, trace.record) ||
+                row.name != text_at(item.params, "name") { return false }
+            h.message = "Saved ${row.name} · ${row.ticks} ticks"
+            if h.find(row.recording_id).is_none() { h.items.push(row) }
+            h.name = ""
+        },
+        "run.replay" | "run.replay_recording" => {
+            let .Some(trace) = std.mem.replace(mut h.trace, .None) else { return false }
+            let .Ok(proof) = try std.json.decode<Verification>(data.encode()) else { return false }
+            let record = trace.record
+            let expected = if record.ticks.is_empty() { record.initial_digest.clone() }
+                else { record.ticks[record.ticks.len() - 1].digest.clone() }
+            if !trace_request(trace, item) || proof.version != record.version ||
+                proof.world_id != record.world_id || proof.sha256 != record.sha256 ||
+                proof.verified_ticks != record.ticks.len() || proof.final_digest != expected { return false }
+            trace.events = .None
+            let ticks = if proof.verified_ticks == 1 { "1 tick" } else { "${proof.verified_ticks} ticks" }
+            trace.verdict = "Verified $ticks with the matching build."
+            if (item.params.get("event_tick") ?? .Null).as_u64() is .Some(tick) {
+                let .Some(moment) = proof.moment else { return false }
+                let .Some(tape) = moment.tape(tick, record) else { return false }
+                trace.verdict = "${trace.verdict} Tick $tick · ${tape.events.len()} events."
+                trace.events = .Some(move tape)
+            } else if proof.moment.is_some() { return false }
+            h.trace = .Some(move trace)
+        },
+        _ => return false,
+    }
+    true
+}

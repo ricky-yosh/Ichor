@@ -1,0 +1,337 @@
+# Ichor editor
+
+The desktop adapter uses Rune, Blood’s native UI. Blood 0.0.19 exposes
+the toolkit as `ui` and `ui.app` in `pkg/ui`. It connects to an existing
+local Ichor service over the same protected JSON-RPC transport as the CLI.
+The editor never reads a project database directly.
+
+## Run
+
+Build from the workspace root with the pinned toolchain.
+
+```sh
+blood build --release ichoreditor.main -o build/ichor-editor
+build/ichor-editor --endpoint "$session/a.grant" --project p-demo --scene scene-main
+```
+
+Start the editor without arguments to choose **Create from template** or
+**Open project**. For a new project, use **Choose parent folder…** and edit
+the suggested `My Project` folder name. To open an existing project, use
+**Choose project folder…**. You can also type the full path. Review the path
+before starting. Choose **Starter** for basic movement, **Empty 2D** or **Empty
+3D** for a player in a new scene, **2D dungeon** for a roguelike or
+**3D arena** for a shooter. The editor invokes its sibling `ichor` launcher with the same
+`new` or `open` operation as the CLI. A new starter allows builds. Opening
+an existing project requests code access only after **Trust this project’s
+code**. Changing the folder clears that choice. A running session with
+code access requires explicit trust or closing it first. Confirm the writer
+and code access before opening the scene.
+
+The flags above prefill a session. Use **Check this session** or choose
+**Connect to a session** to edit the grant file, project and scene.
+Confirm the writer and session. Closing the editor leaves the service
+running. The welcome prompt copies text only.
+
+- Click search or use Command-K or Control-K. Search **Split Lens** for a
+  scene and inspector, **Agent Activity** to inspect transactions, or a
+  method name to open its discovered schema and JSON parameter form.
+- Choose **Quiet mode** to hide the grid, live movement cues and agent
+  introduction and use instant transitions. Selection outlines, keyboard
+  focus, progress, errors and review buttons stay available. Choose it
+  again to restore your settings. **Quiet Canvas** is a separate layout.
+- **Agent brief** previews plain text for an external agent. Choose
+  connection instructions or a first-scene plan. Project, scene and revision
+  start excluded. The session ID has its own opt-in. Review the exact text,
+  then choose **Copy this text**. A changed target invalidates the preview.
+  Copying never connects an agent or grants it access.
+- In **Scene**, each grid cell spans one world unit. Select or drag a
+  handle to propose a new position. The inspector also supports **New
+  child**, which creates an entity and transform in a single transaction.
+  Edit the local XYZ position, rotation in degrees or positive scale using
+  individual fields or step buttons. **Copy object**, **Change parent**
+  and **Delete** each open a draft. Root objects cannot be reparented or deleted.
+  **Preview scene and materials** opens the camera in Workspace graphics.
+  Pan, zoom and rotate it without writing to the scene.
+- In **Inspector**, use **Add custom component** on an object with a
+  Transform. Give the type a versioned name such as `Loot@1`. Add
+  integer, text, flag or vector fields and enter their constraints and
+  initial values. Review the edit before submitting. Use the individual
+  field controls to change one value later. [Try the Treasure game](../docs/examples/components.md)
+  to read these fields from a Blood system.
+- Select an object in the inspector, edit its name or position and review
+  the request. A position uses three numbers such as `[8,0,0]`. Submit the
+  reviewed change or choose a private trial. **Review doorway trial**
+  tests movement through scene geometry. **Check game build** reads the
+  active build for a trusted project owner with edit and build access.
+  Activate an unmodified Empty 2D, Empty 3D, 2D dungeon or 3D arena template
+  in **Build and play** first. Enter the player object ID (usually `root`).
+  That player needs a Transform in both scenes. Review the named game
+  trial, then submit `preview.start_game`. Unsupported builds or edits
+  stop here. The trial uses built-in game systems and runs no project code.
+- Compare **Current** and **Proposed** in the Inspector. **Step and focus
+  both games** starts keyboard input with one wait step. Use WASD, arrows
+  or the named action buttons. Each input drives both games together.
+  **Save** and **Load** affect this pair only. Loading restores the game
+  clocks and HUD while the comparison step keeps increasing. Use
+  **Refresh both** after a stale step. **Discard trial** returns to the
+  draft even if a tools refresh hid the trial view. If discard permission
+  is gone, **Leave locally** restores the draft and leaves the server trial
+  open. **Review acceptance** prepares a separate request. Submitting it
+  applies only the edit and leaves game progress private. Use **Next** and
+  **Previous** to inspect long requests before submitting.
+- Open **Assets**, read the content revision and browse a local folder or
+  enter a source file path. Choose a PNG or PPM texture, an OBJ mesh,
+  or a scene, material, cue or animation JSON source. A `.animation` file
+  selects **animation**. Check that the asset ID matches `graph.id` in the
+  `ichor.animation/1` file. Use the tick controls in **Workspace graphics**
+  to inspect the result. Enter a logical project path, license and attribution, then
+  confirm distribution rights. Generated sources also need provenance.
+  The review sends only the logical path, bytes and source metadata. The
+  encoded request must fit the 1 MiB transport limit. Review the import,
+  build and publication separately. Select an object in **Inspector**
+  and choose a published asset to draft its reference.
+- **Music** opens or creates a cue by ID. Enter license, attribution and
+  reviewer details and confirm both rights. Choose a length and waveform,
+  then click notes to append them. **Earlier** and **Later** move the
+  cursor by one chosen length. Select a note to change it, **Append** to
+  resume at the end, or **Undo** to reverse the last draft change. Reopening
+  preserves imported takes and layers.
+- Under **Original takes**, a saved cue can accept a local WAV or a
+  generated sweep. Use a standard 44-byte WAV header with mono PCM16
+  at 48 kHz. Short clips of up to seven seconds leave room in the
+  1 MiB request for metadata. **Prepare local preview** keeps the file
+  path and audio on your computer. **Review private preparation** sends
+  the reviewed bytes or recipe. Choose **Review adoption** to keep the
+  take or **Review cancellation** to remove the candidate.
+- Add a saved take as a layer. **Edit layer** sets the offset, trim and
+  fades in sample frames, with 48 frames per millisecond. **Solo draft**
+  isolates one layer. **Loop 4×** repeats a layer of up to 15 seconds.
+  For different effects on stone and wood, follow the
+  [footstep example](../docs/examples/footsteps.md). Review the draft
+  to save the arrangement. If someone else changed the cue, **Reapply**
+  gives your edits priority in the fields you changed.
+- **Listen to private draft** mixes the editable score locally. Saving the
+  source, publishing it, rendering a service audition, saving an event
+  binding and activating that binding are separate steps. Verify the WAV
+  before listening to the published product. When offered, link the
+  binding to project content and build that revision in **Assets**.
+  Listening uses the macOS `afplay` utility only on request. It reads a
+  temporary private WAV and leaves system volume untouched.
+- **Play** starts a private roguelike or shooter using a seed. Each input
+  advances the current checkpoint by six ticks. Focus **Keyboard controls**
+  to use the arrows, A for attack and E for interaction. **Run clock**
+  advances between inputs. The service returns and verifies each frame
+  against the project revision. On macOS, turn on **Capture game sound**
+  before starting to keep up to 30 seconds of generated audio in memory.
+  **Listen to game sound** pauses the clock and plays only verified audio.
+  No microphone is used. **Stop** clears the audio and leaves the project
+  untouched.
+- **Build and play** uses a source directory trusted by the local service.
+  Use `ichor open DIRECTORY --trust-code` only for code you trust. Read
+  source status, compare changes on disk, review adoption if needed,
+  build a candidate and review restarting with it. Choose a scene object
+  and review a private run. **Step and focus controls** advances one tick.
+  Use arrows or WASD to move, period to wait and Q to review closing.
+  The dungeon and arena use the game's HUD and camera. Turn with Z/C,
+  fire with F, interact with E, dash with X, restart with R, jump with J
+  and aim with T. Named action buttons reflect project binding overrides.
+  **Change keys for this run** lets you select an action, then press a
+  letter other than Q, a digit or period. Assigning a used key moves it.
+  Arrow keys follow WASD and Space follows period. Rewind keeps the
+  shortcuts. Closing the run discards them.
+
+  Scene games start in manual mode. If the game has an idle action,
+  **Run continuously** targets its fixed tick rate. Each tick uses the
+  next queued press or the game's idle action. The editor waits for the
+  current frame between batches of up to four ticks. Missed intervals
+  report time the editor could not keep up.
+
+  **Pause clock** stops automatic turns and clears unsent timed presses.
+  The run stays open and a submitted batch can finish. Leaving the panel,
+  losing focus, changing keys, reviewing a request, opening recording
+  controls or a long interruption also pauses the clock. Resume explicitly
+  with **Run continuously**. At tick 1,024 the clock pauses so you can
+  inspect and save the recording. Continuing manually or automatically
+  past that tick clears the full recording for this run. Saved copies stay
+  available.
+
+  On macOS, sound starts off. Focus **Build and play**. With the clock
+  paused and automatic sound off, **Listen to latest turn** checks and
+  plays the last confirmed batch once. **Enable sound for new turns**
+  follows future manual turns and continuous play. The service resolves
+  published event bindings and rechecks rights for each batch. A new
+  audible batch replaces the previous one. A late, stale or damaged
+  response stops listening. Stop run sound before auditioning in
+  **Music** or listening in **Play**.
+  **Stop run sound**, losing focus, reviewing another operation or
+  changing the run turns sound off. Rewinding and replaying recordings
+  never start playback. Listening uses the local macOS player and a
+  temporary WAV. It does not record your microphone or change system
+  volume.
+
+  When available, save and rewind a named checkpoint in this private run.
+  A labelled transform grid is the fallback when no compatible rendered
+  image is available. **Refresh run** rereads the owner's snapshot. Close
+  the run to release its progress and capacity.
+  **Inspect current recording** shows the ordered inputs for a full run
+  through 1,024 ticks. **Save recording** keeps a named copy for this
+  owner and profile before you close. Open **Saved recordings** to inspect
+  it later. Review replay verification to compare every tick against the
+  matching trusted build and engine. The report shows the first difference
+  in state or events. Request events for a specific tick, then use
+  **Point at verified events** to choose one occurrence for a task or
+  correction. **Discard saved recording** permanently removes the
+  selected ID after review. Identical names can refer to different IDs.
+  If access to the original content has expired, inspect the recording
+  to review its saved details and ID. Only the owner can request removal.
+  The saved copy is removed from the project. Backups stay unchanged.
+- **Package project** requires a trusted project and an export grant.
+  Read content, supply the scene license and attribution, then review
+  staging, building and publishing content. Compare the code on disk,
+  adopt any intended changes, build a release and activate it. Review
+  package inputs and publish to the service's configured export directory.
+  **Refresh export** checks the release status. **Copy release SHA-256**
+  rechecks the published manifest and copies its 64-character hash once.
+  A stale or changed release needs a fresh review.
+- To install your local release, open **Ichor Player**, choose **Install a
+  new game** and paste the hash into **Trusted SHA-256**. In **Ichor**,
+  choose **Show export in Finder**. This rechecks the release and selects
+  the folder for a project opened through the editor launcher. If you
+  connected directly to a service, open the project in Finder and press
+  Shift-Command-. to show hidden folders. The usual export location is
+  `.ichor/exports/<release SHA-256>` under the project. If you configured
+  a custom export root, look for the same hash folder there. Select the
+  folder containing `manifest.json`, press Option-Command-C and paste
+  into **Exported game folder**. Use a separate, unused **New installation
+  folder** outside the export. Choose **Review installation**, then
+  **Verify and install**. Starting a game requires a separate review.
+  See the [Player guide](../player/README.md) for details.
+- Closing the editor leaves the project service running. For unfinished
+  work, review what the editor would discard and what stays on the
+  service. **Keep editing** returns to your work.
+- The service owner can choose **End session**. Finish any review,
+  wait for pending submissions and resolve unknown outcomes first. Check
+  the summary of locally visible drafts, trials, runs and jobs. Other
+  clients may have additional work. **End session for everyone** stops
+  the service and disconnects them. It never commits a draft. A change
+  to the session or reviewed work requires a fresh confirmation.
+- Select a visible scene object for **Point & Tell**. Confirm the instance
+  and recipient. Reselect after a revision, camera or surface change.
+  For a recorded moment open a successful `game.run` result. Use **Review
+  replay** to verify the ticks through the service, then **Inspect recorded
+  events**. Select an emitter and sequence, enter an instruction and
+  recipient, and review the task. Select a different event and choose
+  **Correct target** to keep the instruction and replace only the binding.
+  Typing needs no microphone access. **Dictate on this Mac** starts an
+  optional on-device take. Stop, review and choose whether to add the
+  transcript to the instruction. Escape discards it. See the
+  [dictation setup and manual checks](../tools/speech/README.md).
+- Choose **Resume following** for temporary edit cues. **Pause following**
+  suppresses automatic cues while the project and Activity keep updating.
+- Search for **Agent Activity** and type to filter by writer. If that panel
+  is in another window, switch to the indicated window. Rune can direct
+  keyboard focus within it but cannot bring a desktop window to the front.
+  Select a transaction for a temporary detail strip. Review Undo or Redo
+  against the original writer, transaction and changed paths. The service
+  checks permissions and later edits before applying a reversal.
+  Escape, focus moving outside the strip, disconnect, closing the view or
+  expiry after two minutes closes it. **Pin as panel** creates a separate
+  panel. Only the new dock position and panel type survive the session.
+- **Layout diagnostics** shows a report of validation, window and panel IDs,
+  the focused panel, access, recent repair and subscription health. The
+  report uses a hashed profile identifier. **Copy sanitized report** copies
+  that report without project data, credentials, queries or panel payloads.
+- Pin views to restore them. **Zoom Panel** or Command-Shift-Option-Z
+  expands the focused panel in its window. **Restore Layout** returns to
+  the same arrangement without saving zoom.
+- **Live world** watches the entered world ID, initially `play`. World ticks, safe points,
+  and retained events use a separate cursor. The panel marks a world
+  pinned to older project inputs and waits for a compatible snapshot.
+- **Job monitor** watches a job ID available to your writer. It displays
+  pinned inputs, current status and freshness. A retrieved artifact must
+  match its ID, byte count, type and digest. Neither monitor polls while
+  its panel is hidden. Switching panel layouts keeps the selected job.
+  Reopen **Job monitor** to catch up before using its actions. Closing
+  that panel explicitly stops watching the job.
+- **Workspace graphics** reads the workspace preference. Preview requests
+  an offscreen frame. Saving a preset requires a separate review.
+
+The personal layout directory defaults to `~/.ichor/profiles`.
+`--profiles-dir DIR` changes it and `--profile NAME` selects a device
+profile. Layout keys include writer, profile and project. Layouts exclude
+grants, drafts, command results, selection, history and comparison frames.
+A failed read tries the previous saved layout. A failed write leaves a
+visible warning. A lost edit reply offers a receipt check without an
+automatic resubmission. Inspect an unresolved operation before dismissing it.
+
+## Verification
+
+```sh
+blood check editor
+blood lint editor
+BLOOD_NO_VERDICT_CACHE=1 blood test editor --engine native
+python3 editor/smoke.py build/ichord build/ichor --screenshot build/editor.png
+python3 editor/smoke.py build/ichord build/ichor --creator --screenshot build/trial.png
+python3 editor/smoke.py build/ichord-dev build/ichor --monitor --screenshot build/monitor.png
+python3 editor/smoke.py build/ichord build/ichor --capture --screenshot build/capture.png
+python3 editor/smoke.py build/ichord build/ichor --music --screenshot build/music.png
+python3 editor/smoke.py build/ichord build/ichor --project --template roguelike --screenshot build/project.png
+```
+
+The native tests use the memory frontend for input dispatch. The zoom
+model starts with two unzoomed windows, offers toggle and restore in
+either window at every step and compares both windows, layout and pending
+requests. It checks one root, four states and sixteen edges with deadlock
+checking. No fairness assumption or illegal action applies. A test-only
+mutation that writes the layout on the first toggle must fail with the
+one-step edge `First`. Reproduce both verdicts with
+`BLOOD_NO_VERDICT_CACHE=1 blood test editor/zoom_tests.blood --engine native`.
+
+The separate smoke driver requires a macOS Metal device. It starts a fresh
+temporary server, runs a CLI edit from writer b to X = 2, connects the
+native editor as writer a, presents two offscreen windows, verifies image
+recovery and stale camera rejection, then submits X = 8. The CLI checks
+the final revision and value. Only the requested screenshot survives the
+fixture. This check does not exercise a physical display, monitor changes,
+VoiceOver or remote connections.
+
+The `--creator` case uses a separate empty project. It runs and replays a
+60-tick recording, binds a task to the player’s footstep, then corrects it
+to the door event at the same tick. The delegated agent independently reads
+both bindings. A second writer fills all four private trial slots, releases
+them after the refusal and verifies that the editor leaves the project at
+revision zero through a trial and discard. Accepting the next trial must
+produce exactly one project transaction and move the crate to `[0,2,0]`.
+The test also checks that a one-run Final preview renders without changing
+the preference. Saving Fast Preview then updates the matching CLI profile
+while leaving the other profile, project revision and panel layout intact.
+
+The separate `--monitor` check uses the development service to step a
+real world before and during a disconnect. The CLI creates a short WAV
+artifact. The GUI verifies its bytes and watches it become stale after
+another writer edits the project. After reconnecting it checks independent
+world, job and project cursors. It compares `job.get` with the watched
+state across all three layouts, then closes the monitor.
+
+The `--capture` check queues two isolated gameplay captures through the CLI
+and reviews their cancellation and execution in the editor. The CLI checks
+both terminal outcomes and compares the editor’s verified digest with the
+published artifact. The project stays at revision zero.
+
+The `--music` case imports a test texture into a named project, assigns it
+in the inspector, saves a three-note cue and activates its event binding.
+It compares the private render with the verified service WAV byte for byte.
+The test never starts device playback. Check audible output, Stop and device
+changes manually.
+
+With `--project`, choose one template. The default is `starter`.
+`--template 2d`, `3d`, `roguelike` and `shooter` also check the in-game HUD,
+a named checkpoint, a new tick and a rewind with a fresh observation.
+The editor saves the rewind, closes the run and verifies its first tick.
+After the editor ends the service, the CLI reopens the trusted project
+and checks the same recording, state and event digests.
+
+The `--project` case creates a temporary trusted starter directory. It
+builds and activates a release, publishes a package, checks the manifest
+on disk, then moves a player in an isolated run, displays the verified
+image, closes the run and confirms the saved scene stayed unchanged.

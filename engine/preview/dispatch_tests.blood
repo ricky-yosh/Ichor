@@ -1,0 +1,202 @@
+namespace ichor.preview;
+
+priv const MOVE: str = r#"[{"op":"component.set","object":{"object_id":"root"},"type":"Transform","field":"position","value":[0,2,0]}]"#;
+priv const PROJECT: str = r#""target":"project","project_id":"p-demo","scene_id":"scene-main","expected_revision":0,"content_generation":"cg-1""#;
+
+@derive(std.Json, Eq)
+priv struct Fixture {
+    priv state: State = State.new(),
+    priv scene: ichor.scene.State = ichor.scene.State.new(),
+}
+
+priv fn owner() -> ichor.rpc.Access { ichor.rpc.Access { writer: "artist", edit: true } }
+
+priv fn body(value: str) -> std.json.Value {
+    std.json.Value.parse("{${value}}") ?? .Null
+}
+
+priv fn proposal(scene: ichor.scene.State, writer: ichor.rpc.Access, key: str, commands: str,
+    delegation: str) -> std.json.Value {
+    let project = PROJECT.replace("cg-1", scene.content_generation)
+    let raw = "${project},\"commands\":${commands},\"idempotency_key\":${std.json.encode(key)}${delegation}"
+    let plan = ichor.scene.prepare(scene, writer, "author.batch.plan", body(raw))
+    let digest = field(plan.reply.data, "digest")
+    body("${raw},\"digest\":${std.json.encode(digest)}")
+}
+
+priv fn route(mut state: State, mut scene: ichor.scene.State, points: ichor.point.State,
+    content: ichor.content.State, active: Option<ichor.gamecode.Build>, owner: bool, access: ichor.rpc.Access,
+    method: str, params: std.json.Value, now_ns: u64) -> ichor.rpc.Reply {
+    provide { std.sys.Clock.Fixed } {
+        route_with_clock(mut state, mut scene, points, content, active, owner, access, method, params, now_ns)
+    }
+}
+
+priv fn dispatch_at(mut state: State, mut scene: ichor.scene.State, points: ichor.point.State,
+    access: ichor.rpc.Access, method: str, params: std.json.Value, now_ns: u64) -> ichor.rpc.Reply {
+    route(mut state, mut scene, points, ichor.content.State.new(), .None, false, access, method, params, now_ns)
+}
+
+priv fn call(mut f: Fixture, method: str, params: std.json.Value) -> ichor.rpc.Reply {
+    dispatch_at(mut f.state, mut f.scene, ichor.point.State.new(), owner(), method, params, 0)
+}
+
+priv fn open_trial(mut f: Fixture, key: str) -> ichor.rpc.Reply {
+    let params = proposal(f.scene, owner(), key, MOVE, "")
+    call(mut f, "preview.start", params)
+}
+
+priv fn by_id(id: str) -> std.json.Value { body("\"trial_id\":\"${id}\"") }
+
+priv fn step_params(id: str, input: str) -> std.json.Value {
+    body("\"trial_id\":\"${id}\",\"input\":\"${input}\"")
+}
+
+priv fn acceptance(reply: ichor.rpc.Reply, key: str) -> std.json.Value {
+    let id = field(reply.data, "trial_id")
+    let digest = field(reply.data, "digest")
+    body("\"trial_id\":\"${id}\",\"digest\":\"${digest}\",\"idempotency_key\":\"${key}\"")
+}
+
+test "VER-RUN-004 admits only isolated private worlds and preserves live reservations" {
+    let f = Fixture {}
+    let points = ichor.point.State.new()
+    let params = proposal(f.scene, owner(), "first", MOVE, "")
+    let denied = ichor.rpc.Access { writer: "artist" }
+    assert dispatch_at(mut f.state, mut f.scene, points, denied, "preview.start", params, 0).code == "capability.denied"
+    f.state.native_extensions = true
+    assert call(mut f, "preview.start", params).code == "preview.unsafe"
+    assert f.state.trials.is_empty()
+    f.state.native_extensions = false
+    f.state.world_slots = 6
+    let first = call(mut f, "preview.start", params)
+    assert first.code == ""
+    assert call(mut f, "preview.start", ichor.scene.canonical(params)) == first
+    let second = open_trial(mut f, "second")
+    let id = field(first.data, "trial_id")
+    assert !id.is_empty() && second.code == "" && id != field(second.data, "trial_id")
+    let refusal = open_trial(mut f, "third")
+    assert refusal.code == "preview.capacity" && refusal.data.as_str() == .Some("world_slots")
+    let other = ichor.rpc.Access { writer: "other", edit: true }
+    let before = f.clone()
+    for method in ["preview.get", "preview.discard"] {
+        let reply = dispatch_at(mut f.state, mut f.scene, points, other, method, by_id(id), 0)
+        assert reply == ichor.rpc.reject("preview.missing")
+    }
+    let accept = acceptance(first, "x")
+    assert dispatch_at(mut f.state, mut f.scene, points, other, "preview.accept", accept, 0).code == "preview.missing"
+    assert dispatch_at(mut f.state, mut f.scene, points, denied, "preview.accept", accept, 0).code == "capability.denied"
+    assert f == before
+    assert call(mut f, "preview.discard", by_id(id)).code == ""
+    assert open_trial(mut f, "third").code == ""
+    assert f.scene == ichor.scene.State.new()
+}
+
+test "VER-RUN-004 matched inputs reach pickup only in candidate and leave project untouched" {
+    let f = Fixture {}
+    let opened = open_trial(mut f, "play")
+    let id = field(opened.data, "trial_id")
+    let live = ichor.live.State.new()
+    let control = ichor.live.State.new()
+    let wall: u64 = 0
+    let reply = opened.clone()
+    for input in ["forward", "forward", "forward", "forward", "save", "back", "external", "load"] {
+        reply = call(mut f, "preview.step", step_params(id, input))
+        assert reply.code == ""
+        wall += 16_666_667
+        assert live.advance(wall)? && control.advance(wall)?
+        assert std.json.encode(live.snapshot()?) == std.json.encode(control.snapshot()?)
+        assert f.scene == ichor.scene.State.new()
+    }
+    let base = reply.data.get("base")?
+    let candidate = reply.data.get("candidate")?
+    assert base.get("tick")? == candidate.get("tick")?
+    assert base.get("pickup")?.as_bool() == .Some(false)
+    assert base.get("player")?.as_i64() == .Some(-1)
+    assert candidate.get("player")?.as_i64() == .Some(2)
+    assert candidate.get("pickup")?.as_bool() == .Some(true)
+    assert candidate.get("saved")?.as_bool() == .Some(true)
+    assert candidate.get("blocked_writes")?.as_u64() == .Some(3)
+    for outcome in ["discard", "restart", "failure"] {
+        let copy = f.clone()
+        if outcome == "discard" {
+            assert call(mut copy, "preview.discard", by_id(id)).code == ""
+        } else if outcome == "restart" {
+            restart(mut copy.state)
+        } else {
+            copy.state.native_extensions = true
+            assert call(mut copy, "preview.step", step_params(id, "save")).code == "preview.unsafe"
+        }
+        let terminal = copy.clone()
+        assert call(mut copy, "preview.step", step_params(id, "external")).code == "preview.closed"
+        assert call(mut copy, "preview.accept", acceptance(opened, "accept")).code == "preview.closed"
+        assert copy == terminal && copy.scene == ichor.scene.State.new()
+        assert copy.state.trials[0].playing.is_none()
+        wall += 16_666_667
+        assert live.advance(wall)? && control.advance(wall)?
+        assert std.json.encode(live.snapshot()?) == std.json.encode(control.snapshot()?)
+    }
+}
+
+test "SES-PREVIEW-024 accept commits reviewed edit once and recovers only its receipt" {
+    let f = Fixture {}
+    let opened = open_trial(mut f, "play")
+    let id = field(opened.data, "trial_id")
+    let key = acceptance(opened, "keep")
+    assert call(mut f, "preview.step", step_params(id, "save")).code == ""
+    let disk = std.json.encode(f)
+    assert !disk.contains("blocked_writes") && !disk.contains("commands") && !disk.contains("saved")
+    let precommit = std.json.decode<Fixture>(disk)?
+    assert precommit.state.trials[0].playing.is_none()
+    let reply = call(mut f, "preview.accept", key)
+    assert reply.code == "" && reply.data.get("revision")?.as_u64() == .Some(1)
+    assert f.scene.revision == 1 && f.scene.sequence == 1
+    assert f.scene.scenes[0].objects[0].position[1] == 2.0
+    assert f.state.trials[0].playing.is_none()
+    assert !std.json.encode(f).contains("blocked_writes")
+    let after = std.json.decode<Fixture>(std.json.encode(f))?
+    restart(mut precommit.state)
+    restart(mut after.state)
+    assert call(mut precommit, "preview.accept", key).code == "preview.closed"
+    assert precommit.scene == ichor.scene.State.new()
+    assert call(mut after, "preview.accept", key) == reply
+    assert call(mut after, "preview.accept", acceptance(opened, "second")).code == "preview.closed"
+    assert call(mut after, "preview.discard", by_id(id)).code == "preview.closed"
+    assert after == f
+    let read = body(r#""project_id":"p-demo","scene_id":"scene-main","after_sequence":0"#)
+    let events = ichor.scene.handle(mut after.scene, owner(), "transaction.list", read).data.get("events")?
+    assert events.len() == 1
+    assert field(events.at(0)?, "writer") == "artist" && field(events.at(0)?, "operation") == "preview.accept"
+}
+
+test "VER-RUN-004 deferred achievement cannot cross trial identity or survive closure" {
+    let f = Fixture {}
+    let opened = open_trial(mut f, "one")
+    let other = open_trial(mut f, "two")
+    let id = field(opened.data, "trial_id")
+    let second = field(other.data, "trial_id")
+    for _ in 0..4 {
+        assert call(mut f, "preview.step", step_params(id, "forward")).code == ""
+        assert call(mut f, "preview.step", step_params(second, "forward")).code == ""
+    }
+    let before = f.clone()
+    assert open_trial(mut f, "one") == opened
+    assert f == before
+    let .Some(play) = f.state.trials[0].playing else { assert false; return }
+    assert play.candidate.pending == .Some(4)
+    deliver(mut f.state.trials[1], id, 4)
+    assert f == before
+    assert call(mut f, "preview.discard", by_id(id)).code == ""
+    let after = f.clone()
+    deliver(mut f.state.trials[0], id, 4)
+    assert f == after
+    let restored = std.json.decode<Fixture>(std.json.encode(before))?
+    let durable = restored.clone()
+    deliver(mut restored.state.trials[0], id, 4)
+    assert restored == durable
+    deliver(mut f.state.trials[1], second, 4)
+    let delivered = f.clone()
+    assert delivered != after
+    deliver(mut f.state.trials[1], second, 4)
+    assert f == delivered && f.scene == ichor.scene.State.new()
+}

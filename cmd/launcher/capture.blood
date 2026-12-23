@@ -1,0 +1,117 @@
+namespace ichorcmd.launcher
+
+@derive(std.Json)
+priv struct CaptureQuery {
+    catalog: str = "verification"
+    ids: Vec<str> = ["run.visual"]
+    projection: Vec<str> = ["pins"]
+}
+
+@derive(std.Json)
+priv struct CaptureEntry {
+    id: str
+    pins: ichor.catalog.VerificationPins
+}
+
+@derive(std.Json)
+priv struct CaptureCatalog {
+    catalog: str
+    session_incarnation: str
+    entries: Vec<CaptureEntry>
+}
+
+// Bind the whole sequence to the authenticated catalog before running the first action.
+priv fn capture_context(catalog: CaptureCatalog, current: ichor.rpc.SessionInfo,
+    build: ichor.gamecode.Build, scene: str) -> Option<ichor.render.Context> {
+    if catalog.catalog != "verification" || catalog.session_incarnation != current.session_incarnation ||
+        catalog.entries.len() != 1 || catalog.entries[0].id != "run.visual" { return .None }
+    let pins = catalog.entries[0].pins
+    if pins.project_id != current.project_id || pins.project_revision != current.revision ||
+        pins.content_generation != current.content_generation || pins.build_revision != build.build_digest ||
+        build.project_id != current.project_id || build.content_generation != current.content_generation ||
+        !ichor.gamecode.digest_ok(build.source_digest) || !ichor.gamecode.digest_ok(build.build_digest) { return .None }
+    let context = ichor.live.visual_context(build, scene, pins.engine_revision) ?? return .None
+    if context.backend_revision != pins.backend_revision { return .None }
+    .Some(move context)
+}
+
+@derive(Copy, std.Json)
+priv struct CaptureSize {
+    width: u64 = 192
+    height: u64 = 120
+}
+
+@derive(std.Json)
+priv struct CaptureRequest {
+    target: str = "run"
+    world_id: str
+    expected_revision: u64
+    expected_observation: ichor.live.Observation
+    content_generation: str
+    view: CaptureSize = CaptureSize {}
+}
+
+priv struct VisualSequence {
+    frames: Vec<ichor.render.Evidence> = []
+    bytes: u64 = 2 // JSON array brackets
+}
+
+priv fn confirms_capture(reply: ichor.live.RunVisual, request: CaptureRequest, project_revision: u64,
+    context: ichor.render.Context) -> bool {
+    let pin = reply.evidence.pin
+    let .Some(view) = pin.origin.viewport else { return false }
+    let size = request.view
+    reply.target == request.target && reply.world_id == request.world_id &&
+        reply.revision == request.expected_revision && reply.observation == request.expected_observation &&
+        reply.tick == request.expected_observation.tick && reply.project_id == context.project_id &&
+        reply.scene_id == context.target && reply.project_revision == project_revision &&
+        reply.content_generation == request.content_generation && reply.content_generation == context.content_generation &&
+        reply.build_digest == context.build_revision &&
+        pin.context == context && pin.origin.revision == project_revision && pin.origin.world_revision == reply.revision &&
+        pin.settings.frame == reply.tick && pin.origin.tick == reply.tick &&
+        view.width == size.width && view.height == size.height && pin.settings.width == size.width &&
+        pin.settings.height == size.height && pin.internal_width == size.width && pin.internal_height == size.height &&
+        pin.settings.aa is .Native && pin.active is .Native && pin.format == "RGBA8" &&
+        reply.evidence.ids.len() == size.width * size.height
+}
+
+priv fn capture_frame(mut images: VisualSequence, endpoint: str, current: ichor.rpc.SessionInfo,
+    context: ichor.render.Context, frame: Frame) needs { std.os.Libc } fails { Problem } {
+    let invalid = Problem { message: "The capture does not match the current project, build, view or run tick." }
+    if frame.observation.session_incarnation != current.session_incarnation || frame.observation.tick != frame.tick {
+        fail invalid
+    }
+    let request = CaptureRequest {
+        world_id: frame.world_id.clone(), expected_revision: frame.revision,
+        expected_observation: frame.observation.clone(), content_generation: frame.content_generation.clone(),
+    }
+    let reply = invoke<CaptureRequest, ichor.live.RunVisual>(endpoint, "run.visual", request)?
+    if !confirms_capture(reply, request, current.revision, context) { fail invalid }
+    images.bytes += std.json.encode(reply.evidence).len()
+    if !images.frames.is_empty() { images.bytes += 1 }
+    if images.bytes > 33_554_432 {
+        fail Problem { message: "The capture exceeds 32 MiB. Use fewer actions." }
+    }
+    images.frames.push(move reply.evidence)
+}
+
+// Check the renderer's pixel hashes, dimensions and sequence rules once, before saving a recording.
+priv fn validate_capture(images: VisualSequence) fails { Problem } {
+    let _ = ichor.render.baseline(images.frames, ichor.render.Policy {}) catch {
+        ichor.render.Error { .. } => fail Problem { message: "The renderer could not verify the captured pixels or frame sequence." }
+    }
+}
+
+// Only a complete, verified sequence is published. Linking cannot replace an existing file or symlink.
+priv fn save_capture(images: VisualSequence, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let stage = std.sys.AtomicFile.create(path, 0o600)?
+    let (temporary, fd) = stage.into_parts()
+    defer { let _ = try std.sys.Fs.remove_os(temporary) }
+    {
+        errdefer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.json.encode(images.frames))?
+        std.sys.Fs.sync(fd, .Stable)?
+    }
+    std.sys.Fs.close(move fd)?
+    std.sys.Fs.link_os(temporary, std.path.OsPath.from_str(path))?
+}

@@ -1,0 +1,91 @@
+namespace ichor.content;
+
+test "CONTENT-001 E2E-ASSET-001 render assets load PNG, OBJ and a material from a published scene" {
+    let state = State.new()
+    let paint = fixture("paint", "texture", "")
+    paint.bytes = image.png_encode(image.Image { w: 1, h: 2, pixels: [1, 2, 3, 255, 4, 5, 6, 128] })?
+    paint.flip_y = true
+    let _ = adopt(mut state, 0, "artist", paint)?
+    let quad = "mtllib remote.mtl\r\n# quad\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nvn 0 0 1\nf -4/1/1 -3/2/1 -2/3/1 -1/4/1"
+    let _ = adopt(mut state, 1, "artist", fixture("sign", "mesh", quad))?
+    let material = Document { format: "material", version: 2, objects: [
+        Object { object_id: "surface", assets: [Link { asset_id: "paint", kind: "texture" }], fields: [
+            Field { id: 4, name: "rgba", value: std.json.Value.from_u64(0xffaa11ff), required: true },
+            Field { id: 5, name: "lit", value: .Bool(false) },
+        ] },
+    ] }
+    let _ = adopt(mut state, 2, "artist", fixture("ink", "material", std.json.encode(material)))?
+    let scene = document_source("stage", "scene", [
+        Link { asset_id: "ink", kind: "material" }, Link { asset_id: "sign", kind: "mesh" },
+    ])
+    let _ = adopt(mut state, 3, "artist", scene)?
+    let pin = commit_generation(mut state)?
+    remove(mut state, 4, "artist", "paint")?
+    assert references(state).is_empty() && published_references(state, pin)?.len() == 4
+    let package = published_bundle(state, pin, ["stage"])?
+    assert package.stale && package.products.len() == 4
+    let surface = read_material(product(package.products, "ink")?)?
+    assert surface.texture == "paint" && surface.rgba == 0xffaa11ff && !surface.lit && surface.casts && surface.visible
+    let tex = read_texture(product(package.products, surface.texture)?)?
+    assert tex.width == 1 && tex.height == 2 && tex.pixels == [0x04050680, 0x010203ff]
+    let mesh = read_mesh(product(package.products, "sign")?)?
+    assert mesh.vertices.len() == 6 && mesh.vertices[0] == mesh.vertices[3]
+    assert mesh.vertices[2] == (Vertex { x: 1.0, y: 1.0, z: 0.0, u: 1.0, v: 0.0 })
+    let damaged = resolve(state, pin, "sign", "mesh")?
+    damaged.data.put_u64_le(4, 0x7ff0000000000000)
+    damaged.product_hash = digest(damaged.data)
+    assert (try validate_data(damaged)).is_err()
+}
+
+test "CONTENT-016 render assets reject invalid geometry and image bounds before adoption" {
+    let state = State.new()
+    let _ = adopt(mut state, 0, "artist", fixture("mesh", "mesh", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3"))?
+    let pin = commit_generation(mut state)?
+    for face in ["1 2 0", "1 2 -4", "1 2 -9223372036854775808", "1 2 2", "1 2 3//1", "1 2 3/1", "1 3 2 4"] {
+        let source = fixture("mesh", "mesh", "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf $face")
+        assert (try adopt(mut state, 1, "artist", source)).is_err()
+    }
+    let pixels = fixture("image", "texture", "")
+    pixels.bytes = image.png_encode(image.Image { w: 1, h: 1, pixels: [4, 5, 6, 128] })?
+    pixels.bytes.put_u32_be(16, 8193)
+    assert (try adopt(mut state, 1, "artist", pixels)).is_err()
+    pixels.bytes.put_u32_be(16, 1)
+    let _ = pixels.bytes.pop()?
+    assert (try adopt(mut state, 1, "artist", pixels)).is_err()
+    assert generation(state) == pin && state.revision == 1
+}
+
+test "CONTENT-016 render assets enforce material shape before publication and at cold load" {
+    let state = setup()?
+    let pin = commit_generation(mut state)?
+    let item = resolve(state, pin, "stone", "material")?
+    let texture = Link { asset_id: "dye", kind: "texture" }
+    let cases: Vec<Vec<Object>> = [
+        [Object { object_id: "a" }, Object { object_id: "b" }],
+        [Object { object_id: "surface", assets: [texture.clone(), texture.clone()] }],
+        [Object { object_id: "surface", assets: [Link { asset_id: "scene-main", kind: "scene" }] }],
+        [Object { object_id: "surface", fields: [Field { id: 4, name: "rgba", value: .Bool(true) }] }],
+    ]
+    for objects in cases {
+        let doc = Document { format: "material", version: 2, objects: objects.clone() }
+        let invalid = fixture("stone", "material", std.json.encode(doc))
+        assert (try adopt(mut state, 4, "artist", invalid)).is_err()
+        item.data = invalid.bytes.clone()
+        item.product_hash = digest(item.data)
+        let .Err(e) = try validate_data(item) else { assert false; return }
+        assert e.code == "content.material" || e.code == "material.field"
+    }
+    assert generation(state) == pin && state.revision == 4
+}
+
+test "CONTENT-016 render assets bound document decoding independently of the package digest" {
+    let state = setup()?
+    let pin = commit_generation(mut state)?
+    let package = published_bundle(state, pin, ["stone"])?
+    assert package.products[1].kind == "material"
+    // JSON whitespace leaves an otherwise valid surface and recipe intact.
+    package.products[1].data.resize_u8(MAX_DOCUMENT + 1, 32)
+    package.products[1].product_hash = digest(package.products[1].data)
+    let .Err(e) = try cold_load(package, TARGET) else { assert false; return }
+    assert e.code == "asset.limit" && e.asset_id == "stone"
+}

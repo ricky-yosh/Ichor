@@ -1,0 +1,215 @@
+namespace ichor.live
+
+@derive(std.Json, Eq)
+pub struct ReplayMoment {
+    pub project_id: str
+    pub scene_id: str
+    pub project_revision: u64
+    pub content_generation: str
+    pub build_digest: str
+    pub tick: u64
+    pub events: Vec<ichor.gamecode.GameEvent>
+}
+
+@derive(std.Json, Eq)
+pub struct VerifiedReplay {
+    pub version: u64 = 1
+    pub world_id: str
+    pub sha256: str
+    pub verified_ticks: u64
+    pub final_digest: str
+    @std.Json(omit_empty: true) pub moment: Option<ReplayMoment> = .None
+}
+
+@derive(std.Json)
+priv struct Divergence {
+    tick: u64
+    expected_digest: str
+    actual_digest: str
+    changed: Vec<str>
+}
+
+@derive(Copy, std.Json)
+priv struct ReplayFailure { tick: u64 }
+
+priv fn difference(tick: u64, expected: ReplayTick, actual: ReplayTick) -> Option<Divergence> {
+    if expected == actual { return .None }
+    let changed: Vec<str> = []
+    if expected.code != actual.code { changed.push("input") }
+    if expected.state_digest != actual.state_digest { changed.push("state") }
+    if expected.events_digest != actual.events_digest { changed.push("events") }
+    if changed.is_empty() { changed.push("digest") }
+    .Some(Divergence {
+        tick, expected_digest: expected.digest.clone(), actual_digest: actual.digest.clone(), changed,
+    })
+}
+
+priv fn replay_access(record: Recording, scene: ichor.scene.Scene, build: ichor.gamecode.Build,
+    content: ichor.content.State, source: ichor.gamecode.State) -> str needs { std.sys.Fs } {
+    if source.pinned_root().is_none() { return "source.untrusted" }
+    if ichor.gamecode.active_build(source) != .Some(build.clone()) { return "build.stale" }
+    recording_available(record, scene, build, content)
+}
+
+/// Only the host supplies a recording, scene and build. Replay uses the
+/// ordinary authored path with a fresh clock, actor registry and ECS.
+priv fn verify_recording_at(record: Recording, scene: ichor.scene.Scene, build: ichor.gamecode.Build,
+    content: ichor.content.State, source: ichor.gamecode.State, event_tick: u64) -> ichor.rpc.Reply
+    needs { std.sys.Fs, std.sys.Process } {
+    let denied = replay_access(record, scene, build, content, source)
+    if !denied.is_empty() { return ichor.rpc.reject(denied) }
+    if event_tick > record.ticks.len() { return invalid() }
+    let project = recording_project(record, scene)
+    let fresh = State.from_scene("verification", "private", project, record.scene_id, record.player_id) catch {
+        Error { code } => return ichor.rpc.reject(code)
+    }
+    let error = attach_program(mut fresh.current, scene, build, record.build_digest)
+    if !error.is_empty() { return ichor.rpc.reject(error) }
+    fresh.current.clock.pause()
+    let status = fresh.current.sync()
+    if !status.is_empty() { return ichor.rpc.reject(status) }
+    let .Some(start) = fresh.current.program else { return ichor.rpc.reject("run.mode") }
+    let final_digest = start.initial_digest.clone()
+    if final_digest != record.initial_digest {
+        return ichor.rpc.problem("replay.diverged", Divergence {
+            tick: 0, expected_digest: record.initial_digest.clone(), actual_digest: final_digest, changed: ["initial"],
+        })
+    }
+    let moment: Option<ReplayMoment> = .None
+    let roots = match motion_roots(build, scene, content) {
+        .Ok(value) => value,
+        .Err(code) => return ichor.rpc.reject(code),
+    }
+    let silent: Result<ichor.audio.SceneBank, ichor.audio.Error> = .Ok(ichor.audio.SceneBank.empty())
+    let deadline = play_deadline()
+    for i in 0..record.ticks.len() {
+        let expected = record.ticks[i]
+        let code = play_frames(mut fresh.current, source, [expected.code], deadline, roots, silent)
+        if !code.is_empty() { return ichor.rpc.problem(code, ReplayFailure { tick: i + 1 }) }
+        let .Some(program) = fresh.current.program else { return ichor.rpc.reject("run.mode") }
+        let actual = program.ticks[i]
+        if difference(i + 1, expected, actual) is .Some(diff) {
+            return ichor.rpc.problem("replay.diverged", diff)
+        }
+        // Keep only the selected tick. Release it only if all later ticks agree.
+        if event_tick == i + 1 {
+            let .Some(game) = program.game else { return ichor.rpc.reject("run.mode") }
+            moment = .Some(ReplayMoment {
+                project_id: record.project_id.clone(), scene_id: record.scene_id.clone(),
+                project_revision: record.project_revision, content_generation: record.content_generation.clone(),
+                build_digest: record.build_digest.clone(), tick: event_tick, events: game.events.clone(),
+            })
+        }
+        final_digest = actual.digest.clone()
+    }
+    ichor.rpc.success(VerifiedReplay {
+        world_id: record.world_id.clone(), sha256: record.sha256.clone(),
+        verified_ticks: record.ticks.len(), final_digest, moment,
+    })
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ReplayRequest {
+    target: str
+    world_id: str
+    expected_revision: u64
+    expected_observation: Observation
+    content_generation: str
+    idempotency_key: str = ""
+    sha256: str = ""
+    event_tick: u64 = 0
+}
+
+priv fn replay_run(mut run: State, content: ichor.content.State, source: ichor.gamecode.State,
+    access: ichor.rpc.Access, q: ReplayRequest) -> ichor.rpc.Reply needs { std.sys.Fs, std.sys.Process } {
+    let .Some(scene) = run.scene else { return ichor.rpc.reject("run.mode") }
+    let .Some(program) = run.current.program else { return ichor.rpc.reject("run.mode") }
+    if program.game.is_none() { return ichor.rpc.reject("run.mode") }
+    if q.sha256.is_empty() {
+        if q.content_generation != run.current.scope.content_generation { return ichor.rpc.reject("conflict.content_generation") }
+        if q.expected_revision != run.current.world.revision() { return ichor.rpc.reject("conflict.stale_revision") }
+        if q.expected_observation != run.current.observation() { return ichor.rpc.reject("conflict.stale_observation") }
+        let record = match recording(run) {
+            .Ok(value) => value,
+            .Err(code) => return ichor.rpc.reject(code),
+        }
+        let denied = replay_access(record, scene, program.build, content, source)
+        if !denied.is_empty() { return ichor.rpc.reject(denied) }
+        return ichor.rpc.success(record)
+    }
+    let request = Preconditions {
+        target: "run", world_id: q.world_id.clone(), content_generation: q.content_generation.clone(),
+        expected_revision: q.expected_revision, expected_observation: q.expected_observation.clone(),
+        idempotency_key: q.idempotency_key.clone(),
+    }
+    let change = Change { input: ichor.rpc.success("${q.sha256}:${q.event_tick}").data }
+    let binding = match begin_attempt(run, access, "run.replay", request, change) {
+        .Ok(value) => value,
+        .Err(reply) => {
+            // Receipts survive an advance or rewind. Authority does not.
+            if ichor.gamecode.active_build(source) != .Some(program.build.clone()) { return ichor.rpc.reject("build.stale") }
+            let project = scoped_project(run.current, scene.clone())
+            ichor.render.validate_pinned(project, content, scene.scene_id) catch {
+                ichor.render.Error { code, .. } => return ichor.rpc.reject(code)
+            }
+            return reply
+        },
+    }
+    let record = match recording(run) {
+        .Ok(value) => value,
+        .Err(code) => return ichor.rpc.reject(code),
+    }
+    if record.sha256 != q.sha256 { return ichor.rpc.reject("replay.stale") }
+    let result = verify_recording_at(record, scene, program.build, content, source, q.event_tick)
+    // Record the result, without committing a gameplay event or advancing a cursor.
+    remember(mut run, access, request, move binding, move result)
+}
+
+pub fn replay(mut state: State, content: ichor.content.State, source: ichor.gamecode.State,
+    access: ichor.rpc.Access, method: str, params: std.json.Value) -> ichor.rpc.Reply
+    needs { std.sys.Fs, std.sys.Process } {
+    if !access.build || access.writer.is_empty() || access.restricted || access.delegated {
+        return ichor.rpc.reject("capability.denied")
+    }
+    if source.pinned_root().is_none() { return ichor.rpc.reject("source.untrusted") }
+    let q = std.json.decode<ReplayRequest>(params.encode()) ?? return invalid()
+    if q.target != "run" { return invalid() }
+    if method == "run.recording" {
+        if params.len() != 5 { return invalid() }
+    } else {
+        let count: u64 = if q.event_tick == 0 { 7 } else { 8 }
+        if method != "run.replay" || params.len() != count || !ichor.gamecode.digest_ok(q.sha256) {
+            return invalid()
+        }
+    }
+    if q.expected_observation.session_incarnation != state.current.scope.session_incarnation {
+        return ichor.rpc.reject("session.restarted")
+    }
+    for run in mut state.runs {
+        if owns(run.state.current.runner, access) && run.state.current.scope.world_id == q.world_id {
+            return replay_run(mut run.state, content, source, access, q)
+        }
+    }
+    retired(state, access, q.world_id, .None)
+}
+
+/// Point stores the trusted replay receipt that proves the selected event.
+/// This check only revalidates current branch, owner, build and asset access.
+/// A matching recording alone cannot establish that verification succeeded.
+pub fn recording_build(state: State, content: ichor.content.State, source: ichor.gamecode.State,
+    access: ichor.rpc.Access, world_id: str, sha256: str) -> Option<ichor.gamecode.Build> needs { std.sys.Fs } {
+    if !access.build || access.writer.is_empty() || access.restricted || access.delegated { return .None }
+    for run in state.runs {
+        let t = run.state.current
+        if t.scope.world_id != world_id || !owns(t.runner, access) { continue }
+        let .Some(program) = t.program else { return .None }
+        let .Some(scene) = run.state.scene else { return .None }
+        let .Ok(record) = recording(run.state) else { return .None }
+        if record.sha256 != sha256 || !replay_access(record, scene, program.build, content, source).is_empty() {
+            return .None
+        }
+        return .Some(program.build.clone())
+    }
+    .None
+}

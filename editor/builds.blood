@@ -1,0 +1,249 @@
+namespace ichoreditor
+
+// Trusted source roots belong to the server. No local path or source text
+// crosses this panel. Build revisions are independent of scene revisions.
+@derive(std.Json, Eq)
+struct ModuleRoots {
+    roots: Vec<str>,
+    game: Option<ichor.gamecode.GameSpec> = .None,
+}
+
+@derive(std.Json, Eq)
+struct ModuleBuild {
+    project_id: str, source_digest: str, build_digest: str,
+    content_generation: str, profile: str, descriptor: ModuleRoots,
+}
+
+@derive(std.Json)
+struct BuildState {
+    project_id: str, project_revision: u64, source_digest: str,
+    candidate: Option<ModuleBuild>, active: Option<ModuleBuild>,
+}
+
+struct Studio {
+    missing: bool = false,
+    builds: Option<BuildState> = .None,
+    disk: str = "",
+    status: str = "",
+    run: Option<ProjectRun> = .None,
+    history: RunHistory = RunHistory {},
+    inputs: Vec<i64> = [],
+    pacer: ichor.input.Pacer = ichor.input.Pacer.disabled(),
+    clock_panel: u64 = 0,
+    clock_status: str = "",
+}
+
+fn Studio.active(s: Studio, scene: Snapshot) -> Option<ModuleBuild> {
+    let .Some(state) = s.builds else { return .None }
+    let .Some(build) = state.active else { return .None }
+    if build.project_id != scene.project_id || build.source_digest != state.source_digest ||
+        build.content_generation != scene.content_generation || !build.descriptor.roots.contains(scene.scene_id) {
+        return .None
+    }
+    .Some(build.clone())
+}
+
+fn Editor.build_project(mut e: Editor, panel: u64, method: str, profile: str) {
+    if !e.client.allowed(method) || (e.layout.canonical("Build and play") != .Some(panel) &&
+        e.layout.canonical("Package project") != .Some(panel)) { return }
+    let .Some(p) = e.client.projection else { return }
+    let body = std.json.object()
+    body.push("project_id", string(p.snapshot.project_id))
+    if method == "code.status" || method == "source.inspect" {
+        e.client.read(panel, method, body.finish())
+        return
+    }
+    body.push("idempotency_key", string(e.client.key()))
+    if method == "project.create" {
+        if e.studio.missing {
+            e.client.prepare(panel, method, body.finish(), "Create starter files in the trusted project directory.")
+        }
+        return
+    }
+    let .Some(builds) = e.studio.builds else { return }
+    body.push("expected_revision", std.json.Value.from_u64(builds.project_revision))
+    let message = match method {
+        "source.reconcile" => {
+            if e.studio.disk.is_empty() || e.studio.disk == builds.source_digest { return }
+            body.push("disk_digest", string(e.studio.disk))
+            "Adopt the observed source files in place of source r${builds.project_revision}. The active build stays unchanged."
+        },
+        "code.build" => {
+            body.push("content_generation", string(p.snapshot.content_generation))
+            body.push("source_digest", string(builds.source_digest))
+            body.push("profile", string(profile))
+            "Compile trusted project code · $profile · source r${builds.project_revision}"
+        },
+        "code.restart" => {
+            let .Some(candidate) = builds.candidate else { return }
+            if candidate.content_generation != p.snapshot.content_generation || candidate.source_digest != builds.source_digest {
+                e.studio.status = "Build inputs changed. Rebuild before restarting."
+                return
+            }
+            body.push("content_generation", string(candidate.content_generation))
+            body.push("build_digest", string(candidate.build_digest))
+            "Execute a startup probe and activate the trusted ${candidate.profile} build."
+        },
+        _ => return,
+    }
+    e.client.prepare(panel, method, body.finish(), message)
+}
+
+fn Studio.built(mut s: Studio, item: Review, data: std.json.Value, scene: Snapshot) -> bool {
+    if text_at(data, "project_id") != scene.project_id { return false }
+    match item.method {
+        "project.create" | "code.status" | "source.reconcile" => {
+            let .Ok(state) = try std.json.decode<BuildState>(data.encode()) else { return false }
+            if state.source_digest.is_empty() || (item.method == "source.reconcile" &&
+                text_at(item.params, "disk_digest") != state.source_digest) { return false }
+            s.missing = false
+            s.disk = ""
+            s.builds = .Some(move state)
+        },
+        "source.inspect" => {
+            let .Some(state) = s.builds else { return false }
+            if text_at(data, "source_digest") != state.source_digest ||
+                (data.get("project_revision") ?? .Null).as_u64() != .Some(state.project_revision) { return false }
+            s.disk = text_at(data, "disk_digest")
+            if s.disk.is_empty() { return false }
+        },
+        "code.build" | "code.restart" => {
+            let .Some(state) = s.builds.clone() else { return false }
+            let .Ok(build) = try std.json.decode<ModuleBuild>(data.encode()) else { return false }
+            if build.build_digest.is_empty() || build.source_digest != state.source_digest ||
+                build.content_generation != scene.content_generation { return false }
+            if item.method == "code.build" {
+                if text_at(item.params, "profile") != build.profile { return false }
+                state.candidate = .Some(move build)
+            } else {
+                if state.candidate != .Some(build.clone()) || text_at(item.params, "build_digest") != build.build_digest { return false }
+                state.active = .Some(move build)
+                state.candidate = .None
+            }
+            s.builds = .Some(move state)
+        },
+        _ => return false,
+    }
+    true
+}
+
+fn Editor.studio_reply(mut e: Editor, item: Review, result: ichor.rpc.Reply) {
+    if history_method(item.method) {
+        e.check_history()
+        // Hiding recordings during a request must not leave its deleted event selected.
+        if discarded_id(item, result) is .Some(id) && e.client.tape is .Some(tape) && tape.recording_id == id {
+            e.clear_moment()
+        }
+        if e.studio.history.context.is_empty() || !e.client.allowed(item.method) { return }
+        if !e.studio.history.receive(item, result, e.studio.run, e.client.target.project) {
+            e.studio.history = RunHistory {}
+            e.studio.status = "Recording mismatch · Read the recording again."
+        } else {
+            e.studio.status = ""
+            if e.client.tape is .Some(tape) && !tape.recording_id.is_empty() {
+                let missing = result.code.is_empty() && item.method == "run.recordings" &&
+                    e.studio.history.find(tape.recording_id).is_none()
+                let denied = e.studio.history.unavailable == tape.recording_id ||
+                    (result.code == "recording.missing" && text_at(item.params, "recording_id") == tape.recording_id)
+                if missing || denied { e.clear_moment() }
+            }
+        }
+        return
+    }
+    if !result.code.is_empty() {
+        if e.run_sound.active() { e.run_sound.stop("Run sound stopped. Check the latest request.") }
+        e.studio.pause_clock("Request failed.")
+        e.studio.inputs.clear()
+        if result.code == "run.closed" { e.studio.run = .None }
+        if item.method == "run.render" && std.mem.replace(mut e.studio.run, .None) is .Some(run) {
+            run.image = .None
+            e.studio.run = .Some(move run)
+        }
+        e.studio.status = result.code.clone()
+        if item.method == "code.status" && result.code == "project.missing" {
+            e.studio.missing = true
+            e.studio.builds = .None
+        }
+        return
+    }
+    let .Some(p) = e.client.projection else { return }
+    let .Some(cat) = e.client.catalog else { return }
+    let ok = if item.method.starts_with("run.") {
+        e.studio.played(item, result.data, p.snapshot, cat.session)
+    } else { e.studio.built(item, result.data, p.snapshot) }
+    if !ok {
+        if e.run_sound.active() { e.run_sound.stop("Run sound stopped. The reply did not match this run.") }
+        e.studio.pause_clock("The reply did not match this run.")
+    } else { e.hear_turn(item) }
+    e.studio.status = if ok { "${item.method} complete" } else { "Result mismatch · Refresh the project." }
+}
+
+fn build_panel(mut v: ui.View<Action>, e: Editor, panel: Panel, scene: Snapshot) {
+    let id = panel.id
+    if !e.client.allowed("code.status") { v.label("Trusted project source unavailable."); return }
+    let studio = e.studio
+    if !studio.status.is_empty() { paragraph(mut v, studio.status) }
+    if studio.run is .Some(run) {
+        play_project(mut v, e, panel, scene, run)
+        history_panel(mut v, e, id)
+        return
+    }
+    history_panel(mut v, e, id)
+    build_controls(mut v, e, id, scene, false)
+    if e.client.allowed("export.prepare") && e.layout.locate(id) is .Some(pos) {
+        v.button("package", "Package project", .Change(.Open { window: e.layout.roots[pos.root].id, kind: "Package project" }))
+    }
+    if studio.active(scene) is .Some(build) && e.client.allowed("run.start_authored") {
+        if build.descriptor.game is .Some(spec) {
+            title(mut v, "Choose the player · ${spec.dimension}D")
+            v.label("${spec.systems.len()} systems · ${spec.fixed_hz} Hz")
+        } else { title(mut v, "Drive a scene object") }
+        if e.selection(id, scene) is .Some(selected) && selected.position.len() == 3 {
+            v.button("play", "Review playing ${selected.name}", .Run { panel: id, method: "run.start_authored" })
+        }
+        for item in scene.objects {
+            if item.position.len() != 3 { continue }
+            v.button("choose-${item.object_id}", "${item.name} · ${item.object_id}",
+                .Select { panel: id, id: item.object_id.clone(), generation: item.generation })
+        }
+    }
+}
+
+fn build_controls(mut v: ui.View<Action>, e: Editor, id: u64, scene: Snapshot, release_only: bool) {
+    let studio = e.studio
+    title(mut v, "Trusted project code")
+    v.button("status", "Read source and build status", .Build { panel: id, method: "code.status", profile: "" })
+    if studio.missing && e.client.allowed("project.create") {
+        v.button("create", "Review starter project", .Build { panel: id, method: "project.create", profile: "" })
+    }
+    let .Some(state) = studio.builds else { return }
+    v.label("Source r${state.project_revision} · Scene r${scene.revision}")
+    paragraph(mut v, state.source_digest)
+    if e.client.allowed("source.inspect") {
+        v.button("inspect", "Compare project files on disk", .Build { panel: id, method: "source.inspect", profile: "" })
+        if !studio.disk.is_empty() && studio.disk != state.source_digest {
+            paragraph(mut v, "Changed on disk · ${studio.disk}")
+            if e.client.allowed("source.reconcile") {
+                v.button("reconcile", "Review source update", .Build { panel: id, method: "source.reconcile", profile: "" })
+            }
+        } else if !studio.disk.is_empty() { v.label("Files match the adopted source.") }
+    }
+    if e.client.allowed("code.build") {
+        v.row("build", ui.Box { gap: 6.0 }) { mut v =>
+            for profile in ["development", "release"] {
+                if release_only && profile != "release" { continue }
+                v.button(profile, "Build $profile…", .Build { panel: id, method: "code.build", profile: profile.clone() })
+            }
+        }
+    }
+    if state.candidate is .Some(next) {
+        paragraph(mut v, "Candidate · ${next.profile} · ${next.build_digest}")
+        if e.client.allowed("code.restart") && (!release_only || next.profile == "release") {
+            v.button("restart", "Review restart with candidate", .Build { panel: id, method: "code.restart", profile: "" })
+        }
+    }
+    if state.active is .Some(active) {
+        paragraph(mut v, "Active · ${active.profile} · ${active.build_digest}")
+        if studio.active(scene).is_none() { v.label("Rebuild for this scene, source and content.") }
+    }
+}

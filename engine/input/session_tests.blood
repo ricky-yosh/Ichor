@@ -1,0 +1,124 @@
+namespace ichor.input
+
+priv fn player_rpc(mut players: Players, project: ichor.scene.State, access: ichor.rpc.Access,
+    method: str, raw: str) -> ichor.rpc.Reply {
+    handle(mut players, project, access, method, std.json.Value.parse(raw) ?? .Null)
+}
+
+test "player session scopes by grant writer and profile and rejects authority or device injection" {
+    let project = ichor.scene.State.new()
+    let registry = Players.new()
+    let a = ichor.rpc.Access { writer: "secret-client", profile: "secret-profile", cursor_key: "secret-grant" }
+    let open = r#"{"project_id":"p-demo","content_generation":"cg-1","expected_revision":0}"#
+    let result = player_rpc(mut registry, project, a, "player.start", open)
+    assert result.code == ""
+    assert !result.data.encode().contains("secret-") && !result.data.encode().contains("device")
+    let id = result.data.get("run_id")?.as_str() ?? ""
+    let query = "{\"project_id\":\"p-demo\",\"run_id\":\"$id\"}"
+    let inspect = "player.inspect"
+    for other in [
+        ichor.rpc.Access { writer: "secret-client", profile: "other" },
+        ichor.rpc.Access { writer: "other", profile: "secret-profile" },
+    ] {
+        assert player_rpc(mut registry, project, other, inspect, query).code == "player.missing"
+        assert player_rpc(mut registry, project, other, "player.start", open).code == ""
+        assert player_rpc(mut registry, project, other, "player.replay", query).code == "player.missing"
+    }
+    let delegated = a.clone()
+    delegated.delegated = true
+    let restricted = a.clone()
+    restricted.restricted = true
+    assert player_rpc(mut registry, project, restricted, inspect, query).code == "capability.denied"
+    assert player_rpc(mut registry, project, delegated, "player.start", open).code == "capability.denied"
+    let forged = r#"{"project_id":"p-demo","profile":"secret-profile"}"#
+    assert player_rpc(mut registry, project, a, inspect, forged).code == "validation.failed"
+    let attack = "{\"project_id\":\"p-demo\",\"run_id\":\"$id\",\"expected_tick\":0,\"event\":{\"kind\":\"press\",\"route\":\"keyboard\",\"device\":\"private\",\"control\":\"enter\"}}"
+    assert player_rpc(mut registry, project, a, "player.step", attack).code == "validation.failed"
+    assert player_rpc(mut registry, project, a, inspect, query) == result
+    project.revision = 1
+    assert player_rpc(mut registry, project, a, inspect, query).code == "conflict.stale_revision"
+}
+
+test "player replay checks assigned frames and actions and cannot repeat a consumed tick" {
+    let p = ichor.scene.State.new()
+    let r = Players.new()
+    let a = ichor.rpc.Access { writer: "one", profile: "shared", cursor_key: "test" }
+    let open = r#"{"project_id":"p-demo","content_generation":"cg-1","expected_revision":0,"locale":"ja"}"#
+    let start = player_rpc(mut r, p, a, "player.start", open)
+    assert start.code == "" && start.data.get("focus")?.as_str() == .Some("stack")
+    let id = start.data.get("run_id")?.as_str() ?? ""
+    let scope = "\"project_id\":\"p-demo\",\"run_id\":\"$id\""
+    let activate = "{$scope,\"expected_tick\":0,\"event\":{\"kind\":\"activate\",\"route\":\"assistive\",\"instance\":1,\"control\":\"use\"}}"
+    let used = player_rpc(mut r, p, a, "player.step", activate)
+    assert used.code == "" && used.data.get("health")?.as_u64() == .Some(75)
+    assert player_rpc(mut r, p, a, "player.step", activate) == used
+    assert used.data.get("potions")?.as_u64() == .Some(1)
+    let replay = player_rpc(mut r, p, a, "player.replay", "{$scope}")
+    assert replay.code == "" && replay.data.get("replayed")?.as_bool() == .Some(true)
+    assert player_rpc(mut r, p, a, "player.inspect", "{$scope}") == used
+    r.runs[0].history[0].assigned.actions[0].target = "diverged"
+    assert player_rpc(mut r, p, a, "player.replay", "{$scope}").code == "replay.diverged"
+    assert starter_action("up") == .Some(-3) && starter_action("right") == .Some(1)
+    assert starter_action("s") == .Some(3) && starter_action("a") == .Some(-1)
+    assert starter_action("idle") == .Some(0) && starter_action("unknown").is_none()
+}
+
+test "E2E-RUN-004 potion focus and private offline intent share one occurrence across retry, redraw and replay" {
+    let content = ichor.audio.scene_test_binding("item.used")?
+    let initial = content.revision
+    ichor.content.revoke(mut content, initial, "composer", "binding.walk.step")?
+    let project = ichor.scene.State.new()
+    project.content_generation = ichor.content.generation(content)
+    let players = Players.new()
+    let access = ichor.rpc.Access { writer: "one", profile: "local", cursor_key: "test" }
+    let open = ichor.rpc.success(StartPlayer { project_id: "p-demo", expected_revision: 0,
+        content_generation: project.content_generation.clone() }).data
+    let start = handle_content(mut players, project, content, access, "player.start", open)
+    let id = start.data.get("run_id")?.as_str() ?? ""
+    let query = ichor.rpc.success(InspectPlayer { project_id: "p-demo", run_id: id.clone() }).data
+    let use = StepPlayer { project_id: "p-demo", run_id: id.clone(), expected_tick: 0,
+        event: .{ kind: "activate", route: "semantic", instance: 1, control: "use" } }
+    let first = handle_content(mut players, project, content, access, "player.step", ichor.rpc.success(use).data)
+    assert first.data.get("focus")?.as_str() == .Some("use")
+    use.expected_tick = 1
+    let request = ichor.rpc.success(use).data
+    let used = handle_content(mut players, project, content, access, "player.step", request)
+    let view = std.json.decode<PlayerView>(used.data.encode())?
+    assert view.health == 100 && view.potions == 0 && view.tick == 2 && view.focus == "close"
+    assert view.events == [Occurrence { name: "item.used", id: 2, tick: 2, previous_focus: "use", focus: "close" }]
+    assert view.audio.status == "offline" && view.audio.intents.len() == 1 && view.audio.error.is_empty()
+    let intent = view.audio.intents[0]
+    assert intent.tick == view.tick && intent.event_id == view.events[0].id && intent.start == 1600 && intent.frames == 1924
+    assert !used.data.encode().contains("door.open") && !used.data.encode().contains("product_hash")
+    assert players.runs[0].mixer.pinned() == 0
+    assert handle_content(mut players, project, content, access, "player.step", request) == used
+    assert handle_content(mut players, project, content, access, "player.inspect", query) == used
+    let other = ichor.rpc.Access { writer: "one", profile: "guest" }
+    assert handle_content(mut players, project, content, other, "player.inspect", query) == ichor.rpc.reject("player.missing")
+    let replay = handle_content(mut players, project, content, access, "player.replay", query)
+    view.replayed = true
+    assert replay == ichor.rpc.success(view)
+
+    let revision = content.revision
+    ichor.content.revoke(mut content, revision, "composer", "door.open")?
+    view.audio = .{ status: "unavailable", error: "asset.rights" }
+    assert handle_content(mut players, project, content, access, "player.replay", query) == ichor.rpc.success(view)
+    view.replayed = false
+    assert handle_content(mut players, project, content, access, "player.inspect", query) == ichor.rpc.success(view)
+    assert handle_content(mut players, project, content, access, "player.step", request) == ichor.rpc.success(view)
+    let next = handle_content(mut players, project, content, access, "player.start", open)
+    use.run_id = next.data.get("run_id")?.as_str() ?? ""
+    use.expected_tick = 0
+    let muted = handle_content(mut players, project, content, access, "player.step", ichor.rpc.success(use).data)
+    let after = std.json.decode<PlayerView>(muted.data.encode())?
+    assert after.potions == 1 && after.events.len() == 1 && after.audio.error == "asset.rights" && after.audio.intents.is_empty()
+    use.expected_tick = 1
+    use.event.control = "close"
+    let close = handle_content(mut players, project, content, access, "player.step", ichor.rpc.success(use).data)
+    assert close.data.get("surface")?.as_str() == .Some("game")
+    use.expected_tick = 2
+    use.event = .{ kind: "press", route: "controller", control: "a" }
+    let wave = handle_content(mut players, project, content, access, "player.step", ichor.rpc.success(use).data)
+    let unbound = std.json.decode<PlayerView>(wave.data.encode())?
+    assert unbound.events[0].name == "player.wave" && unbound.audio.status == "unbound" && unbound.audio.intents.is_empty()
+}

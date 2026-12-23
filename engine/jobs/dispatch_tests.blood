@@ -1,0 +1,131 @@
+namespace ichor.jobs
+
+priv fn local(
+    mut state: State, access: ichor.rpc.Access, method: str, body: str,
+) -> ichor.rpc.Reply needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let source = ichor.gamecode.State.new()
+    let content = ichor.content.State.new()
+    let .Ok(params) = try std.json.Value.parse(body) else { return ichor.rpc.reject("request.invalid") }
+    dispatch(mut state, mut content, ichor.audio.State.new(), mut source, false, access, method, params)
+}
+
+priv const PREPARE: str = r#"{"operation":"content.prepare","project_id":"p-demo","revision":0,"content_generation":"cg-1","idempotency_key":"key","input":{"project_id":"p-demo","expected_revision":0}}"#
+priv const EXECUTE: str = r#"{"job_id":"job-1"}"#
+
+test "queue binds typed input, current project and effective authority" {
+    provide { std.sys.Host } {
+        let state = State.new()
+        let revoked = owner()
+        revoked.delegated = true
+        for body in [
+            PREPARE.replace("content.prepare", "process.exec"),
+            PREPARE.replace("expected_revision", "path"),
+            PREPARE.replace("expected_revision", "flags\":[],\"expected_revision"),
+            PREPARE.replace("expected_revision", "idempotency_key\":\"other\",\"expected_revision"),
+            PREPARE.replace("expected_revision", "writer\":\"writer-A\",\"expected_revision"),
+            PREPARE.replace("operation", "trusted\":true,\"operation"),
+        ] {
+            assert local(mut state, owner(), "job.submit", body).code == "validation.failed"
+        }
+        assert local(mut state, owner(), "job.submit", PREPARE.replace("content.prepare", "code.build")).code == "source.untrusted"
+        assert local(mut state, owner(), "job.submit", PREPARE.replace("content.prepare", "asset.import")).code == "capability.denied"
+        assert local(mut state, revoked, "job.submit", PREPARE).code == "capability.denied"
+        assert local(mut state, owner(), "job.submit", PREPARE.replace("cg-1", "cg-2")).code == "stale_preview"
+        assert state == State.new()
+        let accepted = local(mut state, owner(), "job.submit", PREPARE)
+        assert field(accepted.data, "status") == "queued"
+        let before = state.clone()
+        assert local(mut state, revoked, "job.execute", EXECUTE).code == "capability.denied"
+        assert local(mut state, owner(), "job.execute", CANCEL).code == "validation.failed"
+        assert local(mut state, owner(), "job.submit", PREPARE.replace("cg-1", "cg-2")).code == "idempotency.reused"
+        assert state == before
+        sync(mut state, "p-demo", 1, "cg-2")
+        let failed = local(mut state, owner(), "job.execute", EXECUTE)
+        assert field(failed.data, "status") == "failed"
+        assert field(failed.data, "code") == "stale_preview"
+        assert local(mut state, owner(), "job.submit", PREPARE) == failed
+        assert local(mut state, owner(), "job.execute", EXECUTE) == failed
+    }
+}
+
+test "explicit expiry has an independent receipt and cannot alias a submit or cancel key" {
+    let state = State.new()
+    let id = submit(mut state, owner(), sample()).job_id
+    let legacy = std.json.encode(state).replace(",\"expirations\":[]", "")
+    assert !legacy.contains("expirations")
+    assert std.json.decode<State>(legacy)? == state
+    let body = r#"{"job_id":"job-1","kind":"artifact","idempotency_key":"evict"}"#
+    assert call(mut state, owner(), "job.expire", body).code == "job.invalid_state"
+    assert start(mut state, owner(), id).code.is_empty()
+    assert publish(mut state, owner(), id, "text/plain", "abc").code.is_empty()
+    let done = get(mut state)
+    assert call(mut state, owner(), "job.cancel", CANCEL).data == done
+    let before = state.clone()
+    let revoked = owner()
+    revoked.restricted = true
+    assert call(mut state, revoked, "job.expire", body).code == "capability.denied"
+    for key in ["cancel", "first"] {
+        assert call(mut state, owner(), "job.expire", body.replace("evict", key)).code == "idempotency.reused"
+    }
+    assert state == before
+    let expired = call(mut state, owner(), "job.expire", body)
+    assert expired.code.is_empty()
+    let reloaded = std.json.decode<State>(std.json.encode(state))?
+    assert call(mut reloaded, owner(), "job.expire", body) == expired
+    assert call(mut reloaded, owner(), "job.expire", body.replace("artifact", "receipt")).code == "idempotency.reused"
+    assert call(mut reloaded, owner(), "job.cancel", CANCEL.replace("cancel", "evict")).code == "idempotency.reused"
+    let req = sample()
+    req.idempotency_key = "evict"
+    assert submit(mut reloaded, owner(), req).reply.code == "idempotency.reused"
+    assert retrieve(mut reloaded, owner(), "art-job-1", ABC).code == "artifact.expired"
+    assert get(mut reloaded) == done
+    assert reloaded == state
+}
+
+test "oversized job artifact fails without retaining partial data" {
+    let state = State.new()
+    let id = submit(mut state, owner(), sample()).job_id
+    assert start(mut state, owner(), id).code.is_empty()
+    let bytes = std.bytes.Bytes.zeroed(MAX_OUTPUT + 1)
+    assert publish(mut state, owner(), id, "application/octet-stream", bytes).code == "artifact.limit"
+    assert get(mut state).get("status")? == .Str("failed")
+    assert state.jobs[0].outputs.is_empty()
+}
+
+test "a rehashed recording cannot invent an undeclared capture" {
+    let state = running()
+    let valid = evidence(false, false, "")?
+    assert publish_run(mut state, owner(), "job-1", valid, "", "").code.is_empty()
+    let .Some(bytes) = checked_bytes(state.jobs[0].outputs[0]) else { assert false; return }
+    let bundle = std.json.decode_bytes<Bundle>(bytes)?
+    bundle.recording = evidence(false, true, "")?.recording
+    bundle.hashes.recording = digest(bundle.recording.encode())
+    let changed = blob("job-1", "art", "application/json", std.json.encode(bundle))
+    state.jobs[0].outputs[0] = changed.clone()
+    assert replay(state, changed.artifact.hash).code == "input.unavailable"
+}
+
+test "retained replay verifies attachments again at execution after recovery" {
+    provide { std.sys.Host } {
+        let state = running()
+        let valid = evidence(true, true, "")?
+        let done = publish_run(mut state, owner(), "job-1", valid, PPM, "")
+        let p = ReplayParams {
+            job_id: "job-1", expected_hash: field(done.data.get("artifact")?, "hash"),
+            source_revision: "src-1", backend_revision: "backend-2", build_revision: "build-3",
+            idempotency_key: "rerun",
+        }
+        let body = std.json.encode(p)
+        assert local(mut state, owner(), "job.replay", body.replace("build-3", "wrong")).code == "input.unavailable"
+        assert state.jobs.len() == 1
+        let accepted = local(mut state, owner(), "job.replay", body)
+        assert field(accepted.data, "status") == "queued"
+        let recovered = std.json.decode<State>(std.json.encode(state))?
+        recovered.jobs[0].outputs[1].data_base64 = .None
+        let failed = local(mut recovered, owner(), "job.execute", EXECUTE.replace("job-1", "job-2"))
+        assert field(failed.data, "status") == "incomplete"
+        assert field(failed.data, "code") == "input.unavailable"
+        assert local(mut recovered, owner(), "job.replay", body) == failed
+        assert recovered.jobs[1].outputs.is_empty()
+    }
+}

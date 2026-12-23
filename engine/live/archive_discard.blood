@@ -1,0 +1,67 @@
+namespace ichor.live
+
+/// Keep only digests after discard. A retried save cannot recreate a deleted
+/// recording, and a lost discard response can be recovered across restarts.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct DiscardReceipt {
+    saved: str
+    discarded: str
+    id: str
+}
+
+@derive(std.Json)
+priv struct Discarded {
+    recording_id: str
+    discarded: bool = true
+}
+
+priv fn save_key(access: ichor.rpc.Access, project: str, request: Preconditions) -> str {
+    let keys: Vec<str> = [project.clone(), access.writer.clone(), access.profile.clone(),
+        request.expected_observation.world_incarnation.clone(), request.idempotency_key.clone()]
+    ichor.gamecode.hash(std.json.encode(keys))
+}
+
+// A separate, bounded window lets every retained recording be discarded.
+// Once a receipt ages out, the live run still rejects the spent command
+// key. A closed or restarted run cannot accept the old observation either.
+priv const DISCARD_WINDOW: u64 = 256
+
+priv fn remember_discard(mut archive: Archive, move receipt: DiscardReceipt) {
+    if archive.discarded.len() == DISCARD_WINDOW { let _ = archive.discarded.remove(0) ?? return }
+    archive.discarded.push(move receipt)
+}
+
+priv fn discard_recording(mut archive: Archive, mut host: State, access: ichor.rpc.Access,
+    project: str, params: std.json.Value) -> ichor.rpc.Reply {
+    let id = (params.get("recording_id") ?? .Null).as_str() ?? return invalid()
+    let key = (params.get("idempotency_key") ?? .Null).as_str() ?? return invalid()
+    if params.len() != 3 || !ichor.gamecode.digest_ok(id) || key.is_empty() || key.len() > 128 { return invalid() }
+    let keys: Vec<str> = [project.clone(), access.writer.clone(), access.profile.clone(), key]
+    let discarded = ichor.gamecode.hash(std.json.encode(keys))
+    for prior in archive.discarded {
+        if prior.discarded != discarded { continue }
+        if prior.id != id { return ichor.rpc.reject("idempotency.reused") }
+        return ichor.rpc.success(Discarded { recording_id: id })
+    }
+    let i = match archive_position(archive, access, project, id) {
+        .Ok(index) => index,
+        .Err(code) => return ichor.rpc.reject(code),
+    }
+    let entry = archive.entries.remove(i) ?? return ichor.rpc.reject("recording.missing")
+    let request = entry.item.request
+    let saved = save_key(access, project, request)
+    // Forget the live receipt's label without reopening its command key.
+    for run in mut host.runs {
+        if !owns(run.state.current.runner, access) || run.state.current.scope.world_id != request.world_id { continue }
+        for receipt in mut run.state.receipts {
+            if receipt.key == request.idempotency_key &&
+                receipt.instance == request.expected_observation.world_incarnation {
+                receipt.binding = ""
+                receipt.result = ichor.rpc.reject("outcome.unknown")
+            }
+        }
+    }
+    remember_discard(mut archive, DiscardReceipt { saved, discarded, id: id.clone() })
+    ichor.rpc.success(Discarded { recording_id: id })
+}

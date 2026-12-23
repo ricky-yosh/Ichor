@@ -6,6 +6,8 @@
 
 **Engine control** — [Headless tools first, one JSON-RPC authority and user control in the live editor](engine-control.md)
 
+**Local storage and editor** — [Blood bsqlite and native UI (Rune)](native-storage-and-ui.md)
+
 **Physics portability** — [Game code targets Ichor’s physics API](physics-backends.md)
 
 **Graphics preview policy** — [Saved workspace presets and gameplay invariance](../architecture/presentation/presets/README.md)

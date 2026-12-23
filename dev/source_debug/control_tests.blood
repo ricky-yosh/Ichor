@@ -1,0 +1,163 @@
+namespace ichordev.source_debug
+
+priv fn activate(mut source: ichor.gamecode.State, template: str) -> Option<ichor.gamecode.Build>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let owner = ichor.rpc.Access { writer: "owner", build: true }
+    let create = std.json.Value.parse("""
+    {"project_id":"p-demo","idempotency_key":"create","template":"$template"}
+    """) ?? return .None
+    let created = ichor.gamecode.handle(mut source, owner, "project.create", create)
+    let .Some(sd) = (created.data.get("source_digest") ?? .Null).as_str() else { return .None }
+    let request = std.json.Value.parse("""
+    {"project_id":"p-demo","expected_revision":1,"profile":"development","content_generation":"cg-1",
+     "source_digest":"$sd","idempotency_key":"build"}
+    """) ?? return .None
+    let compiled = ichor.gamecode.handle(mut source, owner, "code.build", request)
+    let build = std.json.decode<ichor.gamecode.Build>(compiled.data.encode()) ?? return .None
+    let start = std.json.Value.parse("""
+    {"project_id":"p-demo","expected_revision":1,"content_generation":"cg-1",
+     "build_digest":"${build.build_digest}","idempotency_key":"restart"}
+    """) ?? return .None
+    if ichor.gamecode.handle(mut source, owner, "code.restart", start).code != "" { return .None }
+    .Some(build)
+}
+
+test "E2E-CODE-004 exact local symbols bind and debug a protected frame without path disclosure" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-source-debug")?
+        defer tmp.close_quiet()
+        let .Some(source) = ichor.gamecode.State.open(tmp.path()) else { assert false; return }
+        let .Some(root) = source.pinned_root() else { assert false; return }
+        let owner = ichor.rpc.Access { writer: "owner", build: true }
+        let debug = ichor.rpc.Access { writer: "debug", debug: true, cursor_key: "hidden-test-material" }
+        let state = State.new()
+        let project = std.json.Value.parse(r#"{"project_id":"p-demo"}"#)?
+        let status = "debug.source.status"
+        assert handle(mut state, source, owner, status, project, 1).code == "capability.denied"
+        assert handle(mut state, ichor.gamecode.State.trusted(root), debug, status, project, 1).code == "source.untrusted"
+        assert state.trace.is_empty()
+        let .Some(build) = activate(mut source, "starter") else { assert false; return }
+        let sd = build.source_digest
+        let bd = build.build_digest
+        let ready = handle(mut state, source, debug, status, project, 2)
+        assert ready.code == ""
+        let report = std.json.decode<Report>(ready.data.encode())?
+        assert report.debug_status == "ready" && report.sources[0].file == "src/game.blood"
+        let point = std.json.Value.parse("""
+        {"project_id":"p-demo","source_digest":"$sd","build_digest":"$bd","source_id":1,"line":4}
+        """)?
+        let bind = "debug.source.breakpoint"
+        let run = "debug.source.run"
+        let launch = std.json.Value.parse("""
+        {"project_id":"p-demo","source_digest":"$sd","build_digest":"$bd",
+         "frame":{"tick":0,"x":0,"y":0,"action":1},"actions":["inspect","step","continue"]}
+        """)?
+        assert handle(mut state, source, debug, run, launch, 3).code == "debug.breakpoint_missing"
+        let unsafe = std.json.Value.parse(launch.encode().replace("inspect", "unrecognized"))?
+        assert handle(mut state, source, debug, run, unsafe, 4).code == "validation.failed"
+        let bound = handle(mut state, source, debug, bind, point, 5)
+        if !std.sys.Fs.exists("/usr/bin/lldb")? {
+            assert bound.code == "debug.unavailable"
+            return
+        }
+        assert bound.code == ""
+        let .Some(p) = state.breakpoint else { assert false; return }
+        assert p.function == "game.advance" && p.line == 4
+        let trace = handle(mut state, source, debug, run, launch, 6)
+        assert !trace.data.encode().contains(root) && !trace.data.encode().contains("hidden-test-material")
+        let result = std.json.decode<Report>(trace.data.encode())?
+        std.sys.Stdio.eprintln("source debug ${result.debug_status}: ${std.json.encode(result.stops)}")
+        if trace.code.is_empty() {
+            assert result.debug_status == "exited" && result.stops.len() == 4
+            assert result.stops[0].reason == "breakpoint" && result.stops[0].stack[0].line == 4
+            assert result.stops[1].action == "inspect" && result.stops[1].stack[0].function == "game.advance"
+            assert result.stops[2].reason == "step" && result.stops[2].stack[0].line > 4
+            assert result.stops[3].reason == "exited" && result.trace[result.trace.len() - 1].action == "continue"
+        } else {
+            assert trace.code == "debug.launch_denied" || trace.code == "debug.launch_failed"
+        }
+        let different = ichor.rpc.Access { writer: "debug", profile: "other", debug: true }
+        let events = state.trace.len()
+        assert handle(mut state, source, different, status, project, 7) == ichor.rpc.reject("capability.denied")
+        assert handle(mut state, source, different, run, launch, 7) == ichor.rpc.reject("capability.denied")
+        assert state.trace.len() == events && state.breakpoint.is_some()
+        let changed = build.clone()
+        changed.profile = "release"
+        assert verify(root, changed) == "debug.optimized"
+        if std.os.target() is .MacOs {
+            let symbols = ichor.gamecode.symbols(ichor.gamecode.executable(root, build))
+            std.sys.Fs.rename(symbols, "$symbols.original")?
+            assert handle(mut state, source, debug, run, launch, 7).code == "debug.symbols_missing"
+            std.sys.write_text(symbols, "changed debug information")?
+            assert handle(mut state, source, debug, run, launch, 7).code == "debug.symbols_stale"
+            std.sys.Fs.rename("$symbols.original", symbols)?
+        }
+        let other = ichor.rpc.Access { writer: "another", debug: true }
+        assert handle(mut state, source, other, status, project, 7).code == "capability.denied"
+        std.sys.write_text("$root/src/game.blood", "// source changed after activation")?
+        assert handle(mut state, source, debug, run, launch, 8).code == "source.stale"
+        assert handle(mut state, source, debug, "debug.source.clear", project, 9).code == ""
+        assert state.breakpoint.is_none()
+    }
+}
+
+test "E2E-CODE-004 scene debugger consumes a private isolated snapshot and stops in a registered system" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-scene-debug")?
+        defer tmp.close_quiet()
+        let .Some(source) = ichor.gamecode.State.open(tmp.path()) else { assert false; return }
+        let .Some(root) = source.pinned_root() else { assert false; return }
+        let .Some(build) = activate(mut source, "roguelike") else { assert false; return }
+        let .Some(spec) = build.descriptor.game else { assert false; return }
+        let .Ok(game) = ichor.gamecode.begin(spec, ichor.scene.State.new().scenes[0], "root") else { assert false; return }
+        game.hud = ["private-scene-input"]
+        let state = State.new()
+        let debug = ichor.rpc.Access { writer: "debug", debug: true }
+        let lines = ichor.gamecode.roguelike_template().source.lines()
+        let line: u64 = 0
+        for i in 0..lines.len() {
+            if lines[i].contains("let fresh = input.world.data.is_empty()") { line = i + 1; break }
+        }
+        assert line > 0
+        let sd = build.source_digest
+        let bd = build.build_digest
+        let point = std.json.Value.parse("""
+        {"project_id":"p-demo","source_digest":"$sd","build_digest":"$bd","source_id":1,"line":$line}
+        """)?
+        let bind = handle(mut state, source, debug, "debug.source.breakpoint", point, 1)
+        if !std.sys.Fs.exists("/usr/bin/lldb")? { assert bind.code == "debug.unavailable"; return }
+        assert bind.code == ""
+        let method = "debug.source.run"
+        let frame = std.json.Value.parse("""
+        {"project_id":"p-demo","source_digest":"$sd","build_digest":"$bd",
+         "frame":{"tick":0,"x":0,"y":0,"action":1},"actions":[]}
+        """)?
+        assert handle(mut state, source, debug, method, frame, 2).code == "debug.input_version"
+        let request = std.json.Value.parse("""
+        {"project_id":"p-demo","source_digest":"$sd","build_digest":"$bd","code":1,
+         "game":${std.json.encode(game)},"actions":["inspect","step","continue"]}
+        """)?
+        let entries: Vec<ichor.catalog.Operation> = []
+        register(mut entries)
+        let catalog = ichor.catalog.State.from_operations(entries)
+        catalog.trusted_source = true
+        assert ichor.catalog.validate(catalog, debug, method, request) == ""
+        assert ichor.catalog.validate(catalog, debug, method, frame) == ""
+        let wrong = std.json.Value.parse(request.encode().replace("scene-main", "unlisted"))?
+        assert handle(mut state, source, debug, method, wrong, 3).code == "validation.failed"
+        let before = std.sys.Fs.list("$root/.ichor-game")?
+        let reply = handle(mut state, source, debug, method, request, 4)
+        assert std.sys.Fs.list("$root/.ichor-game")? == before
+        assert !reply.data.encode().contains("private-scene-input") && !reply.data.encode().contains(root)
+        let report = std.json.decode<Report>(reply.data.encode())?
+        std.sys.Stdio.eprintln("scene debug ${report.debug_status}: ${std.json.encode(report.stops)}")
+        if reply.code.is_empty() {
+            assert report.debug_status == "exited" && report.stops.len() == 4
+            assert report.stops[0].reason == "breakpoint" && report.stops[0].stack[0].line == line
+            assert report.stops[1].stack[0].function == "game.room"
+            assert report.stops[2].reason == "step" && report.stops[3].reason == "exited"
+        } else {
+            assert reply.code == "debug.launch_denied" || reply.code == "debug.launch_failed"
+        }
+    }
+}

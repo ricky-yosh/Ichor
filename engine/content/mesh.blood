@@ -1,0 +1,172 @@
+namespace ichor.content;
+
+/// Triangle list in source coordinates, with top-left texture coordinates.
+/// A corner is independent so that OBJ seams preserve both UV assignments.
+@derive(Copy, Eq)
+pub struct Vertex {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub u: f64 = 0.0,
+    pub v: f64 = 0.0,
+}
+
+pub struct Mesh {
+    pub vertices: Vec<Vertex>,
+}
+
+priv const MAX_TRIANGLES: u64 = 16384
+priv const MAX_ATTRIBUTES: u64 = 65536
+
+priv fn normal(a: Vertex, b: Vertex, c: Vertex) -> Vertex {
+    let x = b.x - a.x
+    let y = b.y - a.y
+    let z = b.z - a.z
+    Vertex {
+        x: y * (c.z - a.z) - z * (c.y - a.y),
+        y: z * (c.x - a.x) - x * (c.z - a.z),
+        z: x * (c.y - a.y) - y * (c.x - a.x),
+    }
+}
+
+priv fn dot(a: Vertex, b: Vertex) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+priv fn number_at(text: str, id: str, line: u64) -> f64 fails { Error } {
+    if text.len() > 64 { fail problem("mesh.limit", id, "line $line") }
+    let value = std.num.parse_f64(text) ?? fail problem("mesh.syntax", id, "line $line")
+    if !(value.abs() <= 1.0e6) { fail problem("mesh.geometry", id, "line $line") }
+    value
+}
+
+// Positive indices are one-based. Negative indices count backwards from
+// the attributes present at this face, independently for v, vt and vn.
+priv fn obj_index(text: str, count: u64, id: str, line: u64) -> u64 fails { Error } {
+    let value = std.num.parse_i64(text) ?? fail problem("mesh.index", id, "line $line")
+    if value == 0 || value < -count.to_i64() || value > count.to_i64() {
+        fail problem("mesh.index", id, "line $line")
+    }
+    if value < 0 { (count.to_i64() + value).to_u64() } else { value.to_u64() - 1 }
+}
+
+priv struct Attributes {
+    positions: Vec<Vertex> = [],
+    uv: Vec<(f64, f64)> = [],
+    normals: u64 = 0,
+}
+
+priv fn corner(attrs: Attributes, text: str, id: str, line: u64) -> Vertex fails { Error } {
+    let parts = text.split("/")
+    if parts.len() > 3 || parts[parts.len() - 1].is_empty() {
+        fail problem("mesh.syntax", id, "line $line")
+    }
+    let vertex = attrs.positions[obj_index(parts[0], attrs.positions.len(), id, line)?]
+    if parts.len() >= 2 && !parts[1].is_empty() {
+        let (u, v) = attrs.uv[obj_index(parts[1], attrs.uv.len(), id, line)?]
+        vertex.u = u
+        vertex.v = 1.0 - v
+    }
+    if parts.len() == 3 { let _ = obj_index(parts[2], attrs.normals, id, line)? }
+    vertex
+}
+
+priv fn append_face(mut data: Vec<u8>, face: Vec<Vertex>, id: str, line: u64) fails { Error } {
+    let n = normal(face[0], face[1], face[2])
+    if dot(n, n) <= 1.0e-24 { fail problem("mesh.geometry", id, "degenerate face on line $line") }
+    if face.len() == 4 {
+        // Require a consistent turn at each corner before splitting along 0–2.
+        for i in 1..4 {
+            let other = normal(face[i], face[(i + 1) % 4], face[(i + 2) % 4])
+            if dot(other, other) <= 1.0e-24 || dot(n, other) <= 0.0 {
+                fail problem("mesh.geometry", id, "non-convex quad on line $line")
+            }
+        }
+    }
+    for i in 1..face.len() - 1 {
+        for vertex in [face[0], face[i], face[i + 1]] {
+            data.push_u64_le(vertex.x.to_bits())
+            data.push_u64_le(vertex.y.to_bits())
+            data.push_u64_le(vertex.z.to_bits())
+            data.push_u64_le(vertex.u.to_bits())
+            data.push_u64_le(vertex.v.to_bits())
+        }
+    }
+}
+
+priv fn import_obj(source: Source) -> Vec<u8> fails { Error } {
+    let text = read_text(source)?
+    let id = source.asset_id
+    let attrs = Attributes {}
+    let data = std.bytes.of_str("OBJ1")
+    let at: u64 = 0
+    let line: u64 = 0
+    while at <= text.len() {
+        line += 1
+        let raw = std.text.next_field(text, "\n", mut at) ?? break
+        if raw.len() > 4096 || line > 262144 { fail problem("mesh.limit", id, "line $line") }
+        let end = raw.find("#") ?? raw.len()
+        let fields = std.text.split_whitespace(raw[0..end])
+        if fields.is_empty() { continue }
+        match fields[0] {
+            "v" | "vn" if fields.len() == 4 => {
+                let v = Vertex {
+                    x: number_at(fields[1], id, line)?, y: number_at(fields[2], id, line)?,
+                    z: number_at(fields[3], id, line)?,
+                }
+                if fields[0] == "v" { attrs.positions.push(v) }
+                else {
+                    if dot(v, v) == 0.0 { fail problem("mesh.geometry", id, "normal on line $line") }
+                    attrs.normals += 1
+                }
+            },
+            "vt" if fields.len() == 3 => {
+                attrs.uv.push((number_at(fields[1], id, line)?, number_at(fields[2], id, line)?))
+            },
+            "f" if fields.len() == 4 || fields.len() == 5 => {
+                let face: Vec<Vertex> = []
+                for k in 1..fields.len() { face.push(corner(attrs, fields[k], id, line)?) }
+                append_face(mut data, face, id, line)?
+            },
+            // This importer produces geometry only. Materials are explicit
+            // project assets. An OBJ can never trigger an external file read.
+            "o" | "g" | "s" | "mtllib" | "usemtl" => (),
+            _ => fail problem("mesh.syntax", id, "line $line"),
+        }
+        if attrs.positions.len() > MAX_ATTRIBUTES || attrs.uv.len() > MAX_ATTRIBUTES ||
+            attrs.normals > MAX_ATTRIBUTES || data.len() > 4 + MAX_TRIANGLES * 120 {
+            fail problem("mesh.limit", id, "line $line")
+        }
+    }
+    if data.len() == 4 { fail problem("mesh.geometry", id, "no faces") }
+    data
+}
+
+pub fn read_mesh(item: Product) -> Mesh fails { Error } {
+    let data = item.data
+    if item.kind != "mesh" || item.recipe.flip_y || !item.recipe.dependencies.is_empty() ||
+        data.len() <= 4 || data.len() > 4 + MAX_TRIANGLES * 120 || (data.len() - 4) % 120 != 0 ||
+        !data[0..4].eq(b"OBJ1") { fail problem("content.mesh", item.asset_id, "header") }
+    let count = (data.len() - 4) / 40
+    let vertices: Vec<Vertex> = Vec.with_capacity(count)
+    for i in 0..count {
+        let at = 4 + i * 40
+        let p = Vertex {
+            x: std.f64.from_bits(std.bytes.load_u64_le(data, at)),
+            y: std.f64.from_bits(std.bytes.load_u64_le(data, at + 8)),
+            z: std.f64.from_bits(std.bytes.load_u64_le(data, at + 16)),
+            u: std.f64.from_bits(std.bytes.load_u64_le(data, at + 24)),
+            v: std.f64.from_bits(std.bytes.load_u64_le(data, at + 32)),
+        }
+        if !(p.x.abs() <= 1.0e6 && p.y.abs() <= 1.0e6 && p.z.abs() <= 1.0e6 &&
+            p.u.abs() <= 1.0e6 && p.v.abs() <= 1000001.0) {
+            fail problem("content.mesh", item.asset_id, "coordinate")
+        }
+        if i % 3 == 2 {
+            let n = normal(vertices[i - 2], vertices[i - 1], p)
+            if dot(n, n) <= 1.0e-24 { fail problem("content.mesh", item.asset_id, "degenerate triangle") }
+        }
+        vertices.push(p)
+    }
+    Mesh { vertices: move vertices }
+}

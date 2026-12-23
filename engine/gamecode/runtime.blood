@@ -1,0 +1,410 @@
+namespace ichor.gamecode
+
+priv fn game_token(id: str, schema: bool) -> bool {
+    if id.is_empty() || id.len() > 96 { return false }
+    for c in id.chars() {
+        if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { continue }
+        if c != '.' && c != '-' && c != '_' && c != ':' && !(schema && c == '@') { return false }
+    }
+    true
+}
+
+priv fn game_id(id: str) -> bool { game_token(id, false) }
+
+priv fn game_line(text: str) -> bool {
+    if text.len() > 256 { return false }
+    for c in text.chars() {
+        if c < 32 || (c >= 127 && c <= 159) { return false }
+    }
+    true
+}
+
+priv fn game_position(v: Vec<f64>, dimension: u64) -> bool {
+    if v.len() != 3 || (dimension == 2 && v[2] != 0.0) { return false }
+    for n in v {
+        if !n.is_finite() || n.abs() > 1.0e9 { return false }
+    }
+    true
+}
+
+priv fn game_actor(actor: Actor, dimension: u64) -> bool {
+    if !game_id(actor.id) || actor.id == "game-" || !game_line(actor.name) ||
+        !game_position(actor.position, dimension) ||
+        (actor.solid && actor.layer == 0) ||
+        !(actor.shape.is_empty() || actor.shape == "box" || actor.shape == "ball") ||
+        !(actor.rotation.is_empty() || actor.rotation.len() == 3) ||
+        !(actor.scale.is_empty() || actor.scale.len() == 3) { return false }
+    for n in actor.rotation {
+        if !n.is_finite() || n.abs() > 360000.0 { return false }
+    }
+    for n in actor.scale {
+        if !n.is_finite() || n < 0.0001 || n > 10000.0 { return false }
+    }
+    true
+}
+
+priv fn domains_ok(names: Vec<str>, reading: bool) -> bool {
+    if names.len() > 7 { return false }
+    let seen: Vec<str> = []
+    for name in names {
+        if seen.contains(name) { return false }
+        if name != "actors" && name != "state" && name != "events" &&
+            name != "queries" && name != "hud" && name != "motion" && !(reading && name == "components") { return false }
+        seen.push(name.clone())
+    }
+    true
+}
+
+pub fn spec_ok(spec: GameSpec) -> bool {
+    if (spec.dimension != 2 && spec.dimension != 3) || spec.fixed_hz == 0 ||
+        !game_token(spec.state_schema, true) || spec.systems.is_empty() ||
+        spec.systems.len() > 32 || spec.actions.len() > 64 || !physics_ok(spec) { return false }
+    let systems: Vec<str> = []
+    for system in spec.systems {
+        if !game_id(system.id) || systems.contains(system.id) ||
+            !domains_ok(system.reads, true) || !domains_ok(system.writes, false) { return false }
+        systems.push(system.id.clone())
+    }
+    let codes: Vec<i64> = []
+    for binding in spec.actions {
+        if !game_id(binding.action) || codes.contains(binding.code) { return false }
+        codes.push(binding.code)
+    }
+    true
+}
+
+priv fn action_name(spec: GameSpec, code: i64) -> Option<str> {
+    for binding in spec.actions {
+        if binding.code == code { return .Some(binding.action.clone()) }
+    }
+    match code {
+        -3 => .Some("up")
+        -2 => .Some("turn_left")
+        -1 => .Some("left")
+        0 => .Some("idle")
+        1 => .Some("right")
+        2 => .Some("turn_right")
+        3 => .Some("down")
+        4 => .Some("fire")
+        5 => .Some("interact")
+        6 => .Some("dash")
+        7 => .Some("restart")
+        8 => .Some("jump")
+        9 => .Some("aim")
+        _ => .None
+    }
+}
+
+/// Explicit bindings take precedence over defaults in both directions.
+pub fn action_code(spec: GameSpec, action: str) -> Option<i64> {
+    for binding in spec.actions {
+        if binding.action == action { return .Some(binding.code) }
+    }
+    for i in 0..13 {
+        let code = i.to_i64() - 3
+        if action_name(spec, code) is .Some(name) && name == action { return .Some(code) }
+    }
+    .None
+}
+
+priv fn game_hud(lines: Vec<str>) -> bool {
+    if lines.len() > 16 { return false }
+    for line in lines {
+        if !game_line(line) { return false }
+    }
+    true
+}
+
+priv fn game_actor_at(actors: Vec<Actor>, id: str) -> Option<u64> {
+    for i in 0..actors.len() {
+        if actors[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn game_prototype(actors: Vec<Actor>, id: str) -> bool {
+    if id.is_empty() { return true }
+    if id.starts_with("game-") { return false }
+    let .Some(i) = game_actor_at(actors, id) else { return false }
+    actors[i].prototype == id
+}
+
+priv fn game_event_id(actors: Vec<Actor>, id: str) -> bool {
+    // A one-tick event may name a game-created actor consumed in that tick.
+    id.is_empty() || (id.starts_with("game-") && id.len() > 5 && game_id(id)) || game_actor_at(actors, id).is_some()
+}
+
+// A valid local transform can still overflow its parent's world transform.
+// Resolve hierarchies with the same rules used by rendering and queries.
+priv fn game_layout(world: PlayState, dimension: u64) -> bool {
+    for actor in world.actors {
+        if !actor.parent_id.is_empty() {
+            return (try ichor.render.game_world_actors(world, dimension)).is_ok()
+        }
+    }
+    true
+}
+
+/// Resolve host animation bindings only for games that can drive actors.
+pub fn writes_motion(spec: GameSpec) -> bool {
+    for system in spec.systems {
+        if system.writes.contains("motion") { return true }
+    }
+    false
+}
+
+priv fn reads_components(spec: GameSpec) -> bool {
+    for system in spec.systems {
+        if system.reads.contains("components") { return true }
+    }
+    false
+}
+
+priv fn game_state(spec: GameSpec, world: PlayState) -> bool {
+    if world.schema != spec.state_schema || world.scene_id.is_empty() || world.scene_id.len() > 128 ||
+        world.actors.len() > 256 || world.data.len() > 16384 || world.events.len() > 64 ||
+        world.hits.len() > 32 || !game_hud(world.hud) || world.player_id.starts_with("game-") { return false }
+    let solids: Map<str, bool> = []
+    for actor in world.actors {
+        if !game_actor(actor, spec.dimension) || solids.contains(actor.id) || actor.parent_id.starts_with("game-") {
+            return false
+        }
+        solids.insert(actor.id.clone(), actor.solid)
+        if actor.id.starts_with("game-") {
+            if !actor.parent_id.is_empty() || !game_prototype(world.actors, actor.prototype) { return false }
+        } else if !actor.prototype.is_empty() && actor.prototype != actor.id { return false }
+    }
+    if !solids.contains(world.player_id) || !game_layout(world, spec.dimension) { return false }
+    if !world.components.is_empty() && !reads_components(spec) { return false }
+    if world.dynamics.is_some() && (!writes_motion(spec) || !valid_dynamics(spec, world)) { return false }
+    for event in world.events {
+        if !event_valid(event) || !game_event_id(world.actors, event.source) || !game_event_id(world.actors, event.target) {
+            return false
+        }
+    }
+    let hits: Set<str> = []
+    // Each active axis of a probe's displacement is bounded by game_position.
+    let max_distance = (spec.dimension.to_f64() * 1.0e18).sqrt()
+    for hit in world.hits {
+        if !game_id(hit.id) || !hits.insert(hit.id.clone()) || !hit.distance.is_finite() || hit.distance < 0.0 ||
+            hit.distance > max_distance || (hit.actor.is_empty() && hit.distance != 0.0) ||
+            (!hit.actor.is_empty() && solids.lookup(hit.actor) != .Some(true)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn event_valid(event: GameEvent) -> bool {
+    game_id(event.name) && event.surface.len() <= 128 && game_line(event.surface)
+}
+
+pub fn prepare(spec: GameSpec, world: PlayState, code: i64) -> Result<GameInput, str> {
+    if !spec_ok(spec) { return .Err("game.invalid_spec") }
+    if !game_state(spec, world) { return .Err("game.invalid_state") }
+    if world.tick == std.u64.MAX { return .Err("game.tick_limit") }
+    let .Some(action) = action_name(spec, code) else { return .Err("game.unknown_action") }
+    .Ok(GameInput { world: world.clone(), action, code, fixed_hz: spec.fixed_hz, dimension: spec.dimension })
+}
+
+priv fn game_visual(object: ichor.scene.Object) -> bool {
+    !object.asset_id.is_empty() && (object.asset_kind == "texture" || object.asset_kind == "material" ||
+        object.asset_kind == "mesh" || object.asset_kind == "scene")
+}
+
+/// Only transform-bearing objects enter game code. A group without a
+/// transform contributes identity, so skip it when resolving the parent.
+pub fn begin(spec: GameSpec, scene: ichor.scene.Scene, player: str) -> Result<PlayState, str> {
+    if !spec_ok(spec) { return .Err("game.invalid_spec") }
+    // Match the source scene import limit, including transform-less groups.
+    if scene.objects.len() > 4096 { return .Err("game.limit") }
+    if !ichor.scene.validate_components(scene).is_empty() { return .Err("game.invalid_actor") }
+    let include_components = reads_components(spec)
+    let components: Vec<SourceComponent> = []
+    let index: Map<str, u64> = []
+    for i in 0..scene.objects.len() {
+        let id = scene.objects[i].object_id
+        if !game_id(id) || id.starts_with("game-") || index.contains(id) { return .Err("game.invalid_actor") }
+        index.insert(id.clone(), i)
+    }
+    let actors: Vec<Actor> = []
+    for object in scene.objects {
+        if object.position.is_empty() {
+            if object.actor.is_some() { return .Err("game.invalid_actor") }
+            continue
+        }
+        if actors.len() >= 256 { return .Err("game.limit") }
+        let parent = object.parent_id.clone()
+        let depth: u64 = 0
+        while !parent.is_empty() {
+            if depth >= scene.objects.len() { return .Err("game.invalid_actor") }
+            let .Some(i) = index.lookup(parent) else { return .Err("game.invalid_actor") }
+            if !scene.objects[i].position.is_empty() { break }
+            parent = scene.objects[i].parent_id.clone()
+            depth += 1
+        }
+        let actor = Actor {
+            id: object.object_id.clone(), name: object.name.clone(), parent_id: parent,
+            position: object.position.clone(), rotation: object.rotation.clone(), scale: object.scale.clone(),
+            prototype: if game_visual(object) { object.object_id.clone() } else { "" },
+        }
+        if object.actor is .Some(settings) {
+            actor.shape = settings.shape.clone()
+            actor.color = settings.color
+            actor.solid = settings.solid
+            actor.layer = settings.layer
+            actor.health = settings.health
+            actor.value = settings.value
+            actor.visible = settings.visible
+        }
+        if include_components {
+            for item in object.components {
+                components.push(.{
+                    object_id: object.object_id.clone(), kind: item.kind.clone(), values: item.values.clone(),
+                })
+            }
+        }
+        actors.push(move actor)
+    }
+    let world = PlayState {
+        schema: spec.state_schema.clone(), scene_id: scene.scene_id.clone(), player_id: player.clone(),
+        seed: spec.seed, actors, components,
+    }
+    if !game_state(spec, world) { return .Err("game.invalid_state") }
+    .Ok(world)
+}
+
+/// Initial actors remain the ordered prefix. Only their simulation fields
+/// can change. New actors cannot introduce external assets or hierarchy.
+/// The save owner checks the expected player and build pins first. Any
+/// authored actor with a transform can be selected when starting a run.
+pub fn valid_save(spec: GameSpec, scene: ichor.scene.Scene, state: PlayState) -> bool {
+    if state.scene_id != scene.scene_id || !game_state(spec, state) { return false }
+    let .Ok(initial) = begin(spec, scene, state.player_id) else { return false }
+    if state.tick == 0 { return state == initial }
+    if state.actors.len() < initial.actors.len() || state.components != initial.components { return false }
+    for i in 0..state.actors.len() {
+        let actor = state.actors[i]
+        if i < initial.actors.len() {
+            let source = initial.actors[i]
+            if actor.id != source.id || actor.parent_id != source.parent_id || actor.prototype != source.prototype { return false }
+        } else if !actor.id.starts_with("game-") { return false }
+    }
+    true
+}
+
+priv fn writes_allowed(system: GameSystem, changes: Changes) -> bool {
+    if (!changes.put.is_empty() || !changes.remove.is_empty()) && !system.writes.contains("actors") { return false }
+    if (changes.data.is_some() || changes.seed.is_some()) && !system.writes.contains("state") { return false }
+    if !changes.events.is_empty() && !system.writes.contains("events") { return false }
+    if !changes.queries.is_empty() && !system.writes.contains("queries") { return false }
+    if changes.hud.is_some() && !system.writes.contains("hud") { return false }
+    if !changes.motion.is_empty() && !system.writes.contains("motion") { return false }
+    true
+}
+
+priv fn apply_actors(mut actors: Vec<Actor>, dimension: u64, changes: Changes, mut removed: Set<str>,
+    driven: Set<str>) -> Result<(), str> {
+    if changes.remove.len() > 256 || changes.put.len() > 256 { return .Err("game.limit") }
+    for id in changes.remove {
+        if !id.starts_with("game-") || game_actor_at(actors, id).is_none() || !removed.insert(id.clone()) {
+            return .Err("game.invalid_actor")
+        }
+    }
+    if !changes.remove.is_empty() { actors.retain { actor => !removed.contains(actor.id) } }
+    let written: Set<str> = []
+    for actor in changes.put {
+        if !game_actor(actor, dimension) || removed.contains(actor.id) || !written.insert(actor.id.clone()) {
+            return .Err("game.invalid_actor")
+        }
+        let spawned = actor.id.starts_with("game-")
+        if spawned && (!actor.parent_id.is_empty() || !game_prototype(actors, actor.prototype)) {
+            return .Err("game.invalid_actor")
+        }
+        if game_actor_at(actors, actor.id) is .Some(i) {
+            if !spawned && (actor.prototype != actors[i].prototype || actor.parent_id != actors[i].parent_id) {
+                return .Err("game.invalid_actor")
+            }
+            if !driven.is_empty() && driven.contains(actor.id) && (actor.position != actors[i].position ||
+                actor.rotation != actors[i].rotation || actor.scale != actors[i].scale) {
+                return .Err("game.motion_invalid")
+            }
+            actors[i] = actor.clone()
+        } else {
+            if !spawned { return .Err("game.invalid_actor") }
+            if actors.len() >= 256 { return .Err("game.limit") }
+            actors.push(actor.clone())
+        }
+    }
+    .Ok(())
+}
+
+/// Reduce an entire tick in a detached state. System writes are ordered by
+/// registration, while queries observe one final layout and feed the next tick.
+pub fn reduce(spec: GameSpec, input: GameInput, output: GameOutput) -> Result<PlayState, str> {
+    reduce_bound(spec, input, output, [])
+}
+
+pub fn reduce_bound(spec: GameSpec, input: GameInput, output: GameOutput, roots: Vec<RootBinding>)
+    -> Result<PlayState, str> {
+    let expected = prepare(spec, input.world, input.code)?
+    if input != expected { return .Err("game.invalid_input") }
+    if output.changes.len() != spec.systems.len() { return .Err("game.system_order") }
+    // Collect writers first. An earlier direct edit followed by a restore must
+    // not hide a second pose writer from a command in a later system.
+    let commands: Vec<Motion> = []
+    let driven: Set<str> = []
+    for i in 0..spec.systems.len() {
+        let system = spec.systems[i]
+        let changes = output.changes[i]
+        if changes.system != system.id { return .Err("game.system_order") }
+        if !writes_allowed(system, changes) { return .Err("game.undeclared_write") }
+        if changes.motion.len() > 256 - commands.len() { return .Err("game.limit") }
+        for command in changes.motion {
+            if !game_id(command.actor) || !driven.insert(command.actor.clone()) { return .Err("game.motion_invalid") }
+            commands.push(command.clone())
+        }
+    }
+    if input.world.dynamics is .Some(dynamics) {
+        for body in dynamics.bodies { let _ = driven.insert(body.actor.clone()) }
+    }
+    let next = expected.world
+    next.tick += 1
+    next.events.clear()
+    next.hits.clear()
+    let probes: Vec<Probe> = []
+    let removed: Set<str> = []
+    for changes in output.changes {
+        if changes.events.len() > 64 - next.events.len() || changes.queries.len() > 32 - probes.len() {
+            return .Err("game.limit")
+        }
+        apply_actors(mut next.actors, spec.dimension, changes, mut removed, driven)?
+        for event in changes.events {
+            if !event_valid(event) { return .Err("game.invalid_event") }
+            for id in [event.source.clone(), event.target.clone()] {
+                if !id.is_empty() && !removed.contains(id) && game_actor_at(next.actors, id).is_none() {
+                    return .Err("game.invalid_event")
+                }
+            }
+            next.events.push(event.clone())
+        }
+        for probe in changes.queries { probes.push(probe.clone()) }
+        if changes.data is .Some(data) {
+            if data.len() > 16384 { return .Err("game.limit") }
+            next.data = data.clone()
+        }
+        if changes.seed is .Some(seed) { next.seed = seed }
+        if changes.hud is .Some(lines) {
+            if !game_hud(lines) { return .Err("game.invalid_hud") }
+            next.hud = lines.clone()
+        }
+    }
+    let simulate = !commands.is_empty() || input.world.dynamics.is_some()
+    if simulate {
+        resolve_motion(spec, input.world, mut next, mut commands, roots)?
+        simulate_motion(spec, input.world, mut next, commands)?
+    } else if probes.is_empty() && !game_layout(next, spec.dimension) { return .Err("game.invalid_actor") }
+    next.hits = query(spec, next, probes)?
+    if simulate && !game_state(spec, next) { return .Err("game.invalid_state") }
+    .Ok(next)
+}

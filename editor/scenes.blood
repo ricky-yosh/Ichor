@@ -1,0 +1,340 @@
+namespace ichoreditor
+
+@derive(std.Json)
+struct SceneRow { scene_id: str, name: str, object_count: u64 }
+
+@derive(std.Json)
+struct SceneDirectory {
+    target: str,
+    project_id: str,
+    revision: u64,
+    content_generation: str,
+    catalog: str,
+    cursor: ichor.scene.Cursor,
+    scenes: Vec<SceneRow>,
+}
+
+struct SceneBrowser {
+    panel: u64 = 0,
+    offset: u64 = 0,
+    directory: Option<SceneDirectory> = .None,
+    candidate: Option<Snapshot> = .None,
+    id: str = "",
+    name: str = "",
+    missing: bool = false,
+    pin_checked: bool = false,
+    pin: str = "",
+    save: bool = false,
+}
+
+enum SceneRead { List, Restore, Created(str), Open(str) }
+enum SceneAction {
+    Open(u64), Refresh, Hide, Id(str), Name(str), Create,
+    Choose(str), Activate(str), Cancel, Pin, Page(u64),
+}
+
+fn Review.receipt_scene(item: Review, current: str) -> str {
+    if item.method == "author.scene.create" { text_at(item.params, "scene_id") } else { current.clone() }
+}
+
+fn Session.forget_scenes(mut c: Session) {
+    if !c.target.explicit_scene { c.target.scene = "scene-main" }
+    c.scenes = SceneBrowser {}
+}
+
+priv fn SceneDirectory.contains(d: SceneDirectory, id: str) -> bool {
+    for row in d.scenes {
+        if row.scene_id == id { return true }
+    }
+    false
+}
+
+priv fn Session.list_scenes(mut c: Session, move reason: SceneRead) {
+    c.scenes.candidate = .None
+    let body = std.json.object()
+    body.push("project_id", string(c.target.project))
+    c.queue("scene.list", body.finish(), .Scenes(move reason))
+}
+
+fn Session.scene_missing(mut c: Session) {
+    c.recovery = .None
+    c.review = .None
+    c.phase = .Confirm
+    c.preview_epoch += 1
+    c.scenes.missing = true
+    c.scenes.directory = .None
+    c.status = "Scene unavailable • Choose another scene from this project."
+    c.list_scenes(.List)
+}
+
+fn Session.scene_created(mut c: Session, item: Review) {
+    let id = text_at(item.params, "scene_id")
+    let command = (item.params.get("commands") ?? .Null).at(0) ?? .Null
+    if id == c.scenes.id && c.scenes.name == text_at(command, "name") {
+        c.scenes.id = ""
+        c.scenes.name = ""
+    }
+    c.status = "Created $id • Select it to open."
+    c.list_scenes(.Created(id))
+}
+
+priv fn Session.create_scene(mut c: Session) {
+    let .Some(d) = c.scenes.directory else { return }
+    if c.projection is .Some(p) && (p.snapshot.revision > d.revision || p.snapshot.content_generation != d.content_generation ||
+        p.snapshot.cursor.generation != d.cursor.generation) {
+        c.status = "Project changed • Refresh the scene list."
+        return
+    }
+    let id = c.scenes.id
+    let name = c.scenes.name
+    if id.trim().is_empty() || name.trim().is_empty() || id.contains("/") || name.contains("/") {
+        c.status = "Enter a scene ID and name without slashes."
+        return
+    }
+    if d.contains(id) { c.status = "That scene ID is already in use."; return }
+    let command = std.json.object()
+    command.push("op", string("scene.create"))
+    command.push("name", string(name))
+    let commands: Vec<std.json.Value> = [command.finish()]
+    let body = scope_params(d.project_id, id)
+    body.push("target", string("project"))
+    body.push("expected_revision", std.json.Value.from_u64(d.revision))
+    body.push("content_generation", string(d.content_generation))
+    body.push("idempotency_key", string(c.key()))
+    body.push("commands", ichor.rpc.success(commands).data)
+    c.prepare(c.scenes.panel, "author.scene.create", body.finish(), "Create $name ($id) in ${d.project_id} at revision ${d.revision}.")
+}
+
+priv fn Session.compatible_scene(c: Session, s: Snapshot, id: str) -> bool {
+    let .Some(d) = c.scenes.directory else { return false }
+    if !s.valid(c.target.project, id) || !d.contains(id) || s.catalog != d.catalog ||
+        s.content_generation != d.content_generation || s.cursor.generation != d.cursor.generation ||
+        s.revision < d.revision || s.cursor.sequence < d.cursor.sequence { return false }
+    if c.projection is .Some(p) {
+        if !c.scenes.missing && (p.snapshot.cursor.generation != s.cursor.generation ||
+            p.snapshot.content_generation != s.content_generation || p.snapshot.catalog != s.catalog) { return false }
+        if p.snapshot.cursor.generation == s.cursor.generation &&
+            (p.snapshot.revision > s.revision || p.snapshot.cursor.sequence > s.cursor.sequence) { return false }
+    }
+    true
+}
+
+fn Session.scene_reply(mut c: Session, read: SceneRead, data: std.json.Value) {
+    if read is .Open(id) {
+        if (try std.json.decode<Snapshot>(data.encode())) is .Ok(s) && c.compatible_scene(s, id) {
+            c.scenes.candidate = .Some(move s)
+            c.status = "Review the switch to $id."
+        } else { c.status = "Scene changed • Refresh the list and choose again." }
+        return
+    }
+    let .Ok(d) = try std.json.decode<SceneDirectory>(data.encode()) else { c.status = "scene.list.invalid"; return }
+    if d.target != "project" || d.project_id != c.target.project || d.cursor.generation.is_empty() ||
+        d.content_generation.is_empty() || d.catalog.is_empty() { c.status = "scene.list.invalid"; return }
+    let ids = Set.new<str>()
+    let offset: u64 = 0
+    for i in 0..d.scenes.len() {
+        let row = d.scenes[i]
+        if row.scene_id.is_empty() || !ids.insert(row.scene_id.clone()) { c.status = "scene.list.invalid"; return }
+        if read is .Created(id) && id == row.scene_id { offset = i / 5 * 5 }
+    }
+    if read is .Restore && c.phase == .Confirm && !c.target.explicit_scene && c.projection.is_none() {
+        if d.contains(c.scenes.pin) {
+            c.target.scene = c.scenes.pin.clone()
+            c.status = "Saved scene • Confirm to open."
+        } else {
+            c.scenes.missing = true
+            c.status = "Saved scene unavailable • Choose a scene to open."
+        }
+    }
+    c.scenes.offset = offset
+    let behind = c.projection is .Some(p) && p.snapshot.revision < d.revision
+    c.scenes.directory = .Some(move d)
+    if behind { c.poll() }
+}
+
+// Keep the old scene intact until a checked snapshot and explicit discard
+// consent agree. The request counter stays monotonic within the session.
+priv fn Editor.activate_scene(mut e: Editor, id: str) {
+    if e.music.take.open {
+        e.client.status = "Finish or cancel the take in Music before switching scenes."
+        return
+    }
+    let .Some(snapshot) = std.mem.replace(mut e.client.scenes.candidate, .None) else { return }
+    if !e.client.compatible_scene(snapshot, id) {
+        e.client.status = "Scene changed • Choose it again."
+        return
+    }
+    let target = e.client.target.clone()
+    target.scene = id.clone()
+    target.explicit_scene = false
+    let scenes = SceneBrowser { pin_checked: true, pin: e.client.scenes.pin.clone() }
+    e.client = Session {
+        target, scenes, phase: .Live, catalog: e.client.catalog.clone(), nonce: e.client.nonce.clone(),
+        next: e.client.next, preview_epoch: e.client.preview_epoch + 1, game_generation: e.client.game_generation + 1,
+        projection: .Some(Projection { snapshot }), status: "Opened $id",
+    }
+    e.dismiss()
+    e.grab = .None
+    e.selected = Map.new()
+    e.history = Map.new()
+    e.replay = Map.new()
+    e.recipients = Map.new()
+    e.speech = Speech {}
+    e.music = Music {}
+    e.listen = if e.listening { .Some(.Stop) } else { .None }
+    e.delivery = Delivery {}
+    e.studio = Studio {}
+    e.camera = Camera {}
+    e.assets = AssetForm {}
+    e.running = false
+    e.inputs.clear()
+    e.next_step = 0
+    e.clipboard = .None
+    e.copy_report = false
+    e.last_error = ""
+    e.notice = ""
+}
+
+fn Editor.scene_action(mut e: Editor, action: SceneAction) {
+    let .Some(cat) = e.client.catalog else { return }
+    if cat.lookup("scene.list").is_none() || cat.lookup("session.snapshot").is_none() ||
+        (e.client.phase != .Live && !(e.client.phase == .Confirm && e.client.scenes.missing)) { return }
+    if action is .Choose(_) || action is .Activate(_) || action is .Create {
+        if e.client.pending.is_some() || e.client.review.is_some() || e.client.unresolved.is_some() || e.closing {
+            e.client.status = "Finish the current request or review first."
+            return
+        }
+    }
+    if (action is .Id(_) || action is .Name(_)) && e.client.review is .Some(review) &&
+        review.method == "author.scene.create" && review.owner == e.client.scenes.panel { e.client.review = .None }
+    match action {
+        .Open(window) => {
+            e.change(.Open { window, kind: "Scene" })
+            let .Some(id) = e.layout.canonical("Scene") else { return }
+            e.client.scenes.panel = id
+            e.client.list_scenes(.List)
+        },
+        .Hide => { e.client.scenes.panel = 0; e.client.scenes.candidate = .None },
+        .Refresh => e.client.list_scenes(.List),
+        .Page(offset) => e.client.scenes.offset = offset,
+        .Id(value) => e.client.scenes.id = value.clone(),
+        .Name(value) => e.client.scenes.name = value.clone(),
+        .Create => e.client.create_scene(),
+        .Choose(id) => {
+            let .Some(d) = e.client.scenes.directory else { return }
+            if !d.contains(id) || (id == e.client.target.scene && !e.client.scenes.missing) { return }
+            if e.client.projection.is_none() {
+                e.client.target.scene = id.clone()
+                e.client.target.explicit_scene = true
+                e.client.scenes.missing = false
+                e.client.status = "Confirm to open $id."
+                return
+            }
+            e.client.scenes.candidate = .None
+            e.client.queue("session.snapshot", scope_params(d.project_id, id).finish(), .Scenes(.Open(id.clone())))
+        },
+        .Activate(id) => e.activate_scene(id),
+        .Cancel => { e.client.scenes.candidate = .None; e.client.status = "Scene switch cancelled." },
+        .Pin => if e.client.phase == .Live { e.client.scenes.save = true },
+    }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ScenePin { profile: str, scene_id: str }
+
+priv fn private_scene_dir(dir: str) -> bool needs { std.sys.Fs } {
+    let stat = std.sys.Fs.stat(dir) ?? return false
+    stat.kind is .Dir && (stat.mode & 0o077) == 0
+}
+
+priv fn save_scene_pin(dir: str, path: str, pin: ScenePin) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(std.path.parent(dir) ?? return false) ?? return false
+    std.sys.Fs.create_dir_mode(dir, 0o700) catch {
+        std.sys.IoError { kind, .. } => if !(kind is .Exists) { return false },
+    }
+    if !private_scene_dir(dir) { return false }
+    let data = std.json.encode(pin)
+    data.len() <= 4096 && (try std.sys.write_text(path, data)).is_ok()
+}
+
+fn Editor.scene_pins(mut e: Editor) needs { std.sys.Fs } {
+    if !e.client.scenes.save && (e.client.phase != .Confirm || e.client.scenes.pin_checked ||
+        e.client.pending.is_some() || e.client.projection.is_some() || e.client.scenes.missing) { return }
+    let .Some(cat) = e.client.catalog else { return }
+    let t = e.client.target
+    if t.profiles.is_empty() || cat.lookup("scene.list").is_none() || cat.lookup("session.snapshot").is_none() { return }
+    let profile = profile_key(cat.writer, t.device, t.project)
+    let dir = std.path.join(t.profiles, "scenes")
+    let path = std.path.join(dir, "$profile.json")
+    if e.client.scenes.save {
+        e.client.scenes.save = false
+        if e.client.phase != .Live { return }
+        let scene_id = if e.client.scenes.pin == t.scene { "" } else { t.scene.clone() }
+        if save_scene_pin(dir, path, ScenePin { profile, scene_id: scene_id.clone() }) {
+            e.client.status = if scene_id.is_empty() { "Scene pin removed." } else { "Saved $scene_id for this device." }
+            e.client.scenes.pin = move scene_id
+        } else { e.client.status = "Scene pin not saved • Check your profile directory." }
+        return
+    }
+    e.client.scenes.pin_checked = true
+    if !private_scene_dir(dir) { return }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 4096) ?? return
+    let pin = std.json.decode_bytes<ScenePin>(bytes) ?? return
+    if pin.profile != profile || pin.scene_id.is_empty() { return }
+    e.client.scenes.pin = pin.scene_id.clone()
+    if !t.explicit_scene && t.scene == "scene-main" { e.client.list_scenes(.Restore) }
+}
+
+priv fn scene_rows(mut v: ui.View<Action>, c: Session) {
+    if c.scenes.candidate is .Some(s) {
+        title(mut v, "Open ${s.scene_id}?")
+        paragraph(mut v, "This discards unsaved local edits, clears private previews and stops listening. Server jobs continue.")
+        v.button("stay", "Keep local work", .Scenes(.Cancel))
+        v.button("switch", "Discard local work and open ${s.scene_id}", .Scenes(.Activate(s.scene_id.clone())))
+        return
+    }
+    v.button("refresh-scenes", "Refresh scene list", .Scenes(.Refresh))
+    let .Some(d) = c.scenes.directory else { return }
+    let start = std.num.min<u64>(c.scenes.offset, d.scenes.len().saturating_sub(1))
+    let end = std.num.min<u64>(start + 5, d.scenes.len())
+    for i in start..end {
+        let row = d.scenes[i]
+        let label = "${row.name} · ${row.scene_id} · ${row.object_count} objects"
+        if !c.scenes.missing && row.scene_id == c.target.scene { v.label("Current · $label") }
+        else { v.button("scene-$i", label, .Scenes(.Choose(row.scene_id.clone()))) }
+    }
+    if start > 0 { v.button("prev-scenes", "Previous scenes", .Scenes(.Page(start.saturating_sub(5)))) }
+    if end < d.scenes.len() { v.button("next-scenes", "More scenes", .Scenes(.Page(end))) }
+}
+
+fn missing_scene(mut v: ui.View<Action>, e: Editor) {
+    title(mut v, "Choose another scene")
+    if e.client.unresolved is .Some(item) {
+        v.label("Unconfirmed · ${item.method}")
+        v.button("dismiss-unknown", "Dismiss unknown outcome", .DismissUnknown)
+    }
+    scene_rows(mut v, e.client)
+    v.button("cancel", "Cancel", .Cancel)
+}
+
+fn scene_menu(mut v: ui.View<Action>, e: Editor, window: u64, id: u64) {
+    let c = e.client
+    if c.scenes.panel != id {
+        v.button("scene-list", "Browse project scenes", .Scenes(.Open(window)))
+        return
+    }
+    v.button("hide-scenes", "Back to viewport", .Scenes(.Hide))
+    scene_rows(mut v, c)
+    if c.scenes.candidate.is_some() { return }
+    if !c.target.profiles.is_empty() {
+        let label = if c.scenes.pin == c.target.scene { "Remove scene pin" } else { "Reopen this scene on this device" }
+        v.button("pin-scene", label, .Scenes(.Pin))
+    }
+    if c.allowed("author.scene.create") && c.scenes.directory.is_some() {
+        v.label("New scene")
+        v.field("scene-id", "Unique scene ID", c.scenes.id, ui.FieldSpec {}) { move value => .Scenes(.Id(move value)) }
+        v.field("scene-name", "Scene name", c.scenes.name, ui.FieldSpec {}) { move value => .Scenes(.Name(move value)) }
+        v.button("create-scene", "Review new scene", .Scenes(.Create))
+    }
+}

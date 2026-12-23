@@ -1,0 +1,232 @@
+namespace ichor.scene;
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct HistoryQuery {
+    priv target: str = "project",
+    priv project_id: str,
+    priv scene_id: str,
+    priv object_id: str,
+    priv fields: Vec<str> = [],
+    priv after_revision: Option<u64>,
+    priv after_cursor: Option<str>,
+    priv expand: bool = false,
+    priv limit: u64 = 64,
+    priv max_bytes: u64 = 65536,
+    priv cursor: Option<str>,
+}
+
+/// A trusted host can grant a subset of a committed event. No request
+/// parameter may supply these permissions or the authenticated label.
+pub struct HistoryAccess {
+    pub transaction_id: str,
+    pub path: str,
+    pub label: str = "unknown",
+    pub before: bool = false,
+    pub after: bool = false,
+}
+
+/// The host supplies a private grant epoch and rotates it on revocation.
+/// Rows from new commits may be appended under the same grant.
+pub struct HistoryGrant {
+    pub writer: str,
+    pub project_id: str,
+    pub scene_id: str,
+    pub epoch: str,
+    // Explicitly authorized floor, e.g. a fresh baseline after expiry.
+    pub baseline_revision: u64 = 0,
+    pub rows: Vec<HistoryAccess>,
+}
+
+@derive(std.Json)
+priv struct HistoryRow {
+    priv transaction_id: str,
+    priv object_id: str,
+    priv field: str,
+    priv actor: str,
+    priv operation: str,
+    priv original: str,
+    priv before: Endpoint,
+    priv after: Endpoint,
+    @std.Json(omit_empty: true) priv revision: Option<u64>,
+}
+
+priv fn permits(state: State, access: ichor.rpc.Access, grant: HistoryGrant) -> bool {
+    if access.delegated || access.restricted {
+        for row in grant.rows {
+            let parts = row.path.split("/")
+            if parts.len() == 3 && parts[2].contains("@") { return false }
+        }
+    }
+    !access.cursor_key.is_empty() && !grant.epoch.is_empty() && grant.baseline_revision <= state.revision &&
+        !access.writer.is_empty() && grant.writer == access.writer &&
+        grant.project_id == state.project_id && !grant.scene_id.is_empty()
+}
+
+priv fn visible_record(record: Record, grant: HistoryGrant) -> bool {
+    if record.event.scene_id != grant.scene_id { return false }
+    for row in grant.rows {
+        if row.transaction_id == record.event.transaction_id &&
+            record.event.changed_paths.contains(row.path) { return true }
+    }
+    false
+}
+
+priv fn visible_revision(state: State, grant: HistoryGrant, revision: u64) -> bool {
+    if revision == grant.baseline_revision { return true }
+    if revision < grant.baseline_revision { return false }
+    for record in state.records {
+        if record.event.revision == revision { return visible_record(record, grant) }
+    }
+    false
+}
+
+priv fn visible_end(state: State, grant: HistoryGrant) -> u64 {
+    let i = state.records.len()
+    while i > 0 {
+        i -= 1
+        if state.records[i].event.revision <= grant.baseline_revision { break }
+        if visible_record(state.records[i], grant) { return state.records[i].event.revision }
+    }
+    grant.baseline_revision
+}
+
+// An authorized project watermark can start another filter in the same
+// projection. A page continuation additionally binds the entire query.
+priv fn poll_cursor(scope: str, generation: str, upper: u64) -> str {
+    seal(tag(scope, "history.poll"), generation, upper, 0)
+}
+
+/// Supply an authorized starting point when global revisions are private.
+pub fn history_baseline(state: State, access: ichor.rpc.Access, grant: HistoryGrant) -> ichor.rpc.Reply {
+    if !permits(state, access, grant) { return ichor.rpc.reject("capability.denied") }
+    let scope = pin_scope(state, access, grant.scene_id, grant.epoch)
+    let end = visible_end(state, grant)
+    if !retained(state, end) { return ichor.rpc.reject("history.incomplete") }
+    let cursor = poll_cursor(scope, state.generation, end)
+    ichor.rpc.success(Page { cursor: .Some(cursor) })
+}
+
+priv fn history_value(objects: Vec<Object>, id: str, field: str, allowed: bool) -> Endpoint {
+    if allowed && find_object(objects, id) is .Some(object) {
+        let item = endpoint(object, field, true, false)
+        if item.state == "value" { return item }
+    }
+    Endpoint { state: "unavailable" }
+}
+
+priv fn project_row(record: Record, path: str, scope: str, access: ichor.rpc.Access,
+    grant: Option<HistoryGrant>) -> Option<HistoryRow> {
+    let parts = path.split("/")
+    if parts.len() != 3 { return .None }
+    let transaction = record.event.transaction_id.clone()
+    let original = record.event.original.clone()
+    let actor = if record.event.writer == access.writer { "self" } else { "unknown" }
+    let operation = record.event.operation.clone()
+    let revision: Option<u64> = .Some(record.event.revision)
+    let before = true
+    let after = true
+    if grant is .Some(g) {
+        let visible = false
+        let original_visible = false
+        for row in g.rows {
+            if row.transaction_id == original { original_visible = true }
+            if row.transaction_id != transaction || row.path != path { continue }
+            visible = true
+            actor = row.label.clone()
+            // A structural object snapshot could disclose concealed siblings.
+            before = row.before && parts[2] != "object"
+            after = row.after && parts[2] != "object"
+        }
+        if !visible { return .None }
+        revision = .None
+        operation = "state.changed"
+        transaction = tag(scope, "transaction-${transaction}")
+        original = if original_visible { tag(scope, "transaction-${original}") } else { "" }
+    }
+    .Some(HistoryRow {
+        transaction_id: transaction, object_id: parts[1].clone(), field: parts[2].clone(),
+        actor, operation, original, revision,
+        before: history_value(record.before, parts[1], parts[2], before),
+        after: history_value(record.event.objects, parts[1], parts[2], after),
+    })
+}
+
+priv fn history_rows(state: State, access: ichor.rpc.Access, q: HistoryQuery, scope: str,
+    grant: Option<HistoryGrant>, start: u64, upper: u64) -> Vec<std.json.Value> {
+    let items: Vec<std.json.Value> = []
+    for record in state.records {
+        if record.event.revision <= start || record.event.revision > upper || record.event.scene_id != q.scene_id {
+            continue
+        }
+        let rows: Vec<std.json.Value> = []
+        let matched = false
+        for path in record.event.changed_paths {
+            let .Some(row) = project_row(record, path, scope, access, grant) else { continue }
+            let hit = row.object_id == q.object_id && (q.fields.is_empty() || q.fields.contains(row.field))
+            if hit { matched = true }
+            if hit || q.expand { rows.push(json(row)) }
+        }
+        if matched {
+            for row in rows { items.push(row.clone()) }
+        }
+    }
+    items
+}
+
+/// Inspect committed changes only. A scoped history grant can authorize
+/// specific rows for a reader denied ordinary project-wide history.
+pub fn history(state: State, access: ichor.rpc.Access, params: std.json.Value,
+    grant: Option<HistoryGrant>) -> ichor.rpc.Reply {
+    if access.writer.is_empty() || access.cursor_key.is_empty() || ((access.restricted || access.delegated) && grant.is_none()) {
+        return ichor.rpc.reject("capability.denied")
+    }
+    if grant is .Some(g) && !permits(state, access, g) { return ichor.rpc.reject("capability.denied") }
+    let .Ok(q) = try std.json.decode<HistoryQuery>(params.encode()) else { return ichor.rpc.reject("validation.failed") }
+    if q.target != "project" || q.project_id != state.project_id { return ichor.rpc.reject("scope.invalid") }
+    if !valid_limits(q.limit, q.max_bytes) { return ichor.rpc.reject("read.limit_exceeded") }
+    if q.object_id.is_empty() || q.after_revision.is_some() == q.after_cursor.is_some() {
+        return ichor.rpc.reject("validation.failed")
+    }
+    let epoch = ""
+    let end = state.revision
+    if grant is .Some(g) {
+        if q.scene_id != g.scene_id || q.after_revision.is_some() { return ichor.rpc.reject("history.cursor_invalid") }
+        epoch = g.epoch.clone()
+        end = visible_end(state, g)
+    }
+    let cursor = q.cursor.clone()
+    q.cursor = .None
+    let scope = pin_scope(state, access, q.scene_id, epoch)
+    let key = tag(scope, "history.inspect-${std.json.encode(q)}")
+    let window = Window { upper: end }
+    if cursor is .Some(token) {
+        window = match resume(state, key, token) {
+            .Invalid => return ichor.rpc.reject("history.cursor_invalid"),
+            .Expired => return ichor.rpc.reject("history.incomplete"),
+            .Pinned { window: saved } => saved,
+        }
+        if window.offset == 0 { return ichor.rpc.reject("history.cursor_invalid") }
+    }
+    let start = q.after_revision ?? 0
+    if q.after_cursor is .Some(token) {
+        start = match resume(state, tag(scope, "history.poll"), token) {
+            .Invalid => return ichor.rpc.reject("history.cursor_invalid"),
+            .Expired => return ichor.rpc.reject("history.incomplete"),
+            .Pinned { window: first } => {
+                if first.offset != 0 { return ichor.rpc.reject("history.cursor_invalid") }
+                first.upper
+            },
+        }
+    }
+    if start > window.upper || window.upper > end { return ichor.rpc.reject("history.cursor_invalid") }
+    if grant is .Some(g) {
+        if !visible_revision(state, g, start) || !visible_revision(state, g, window.upper) {
+            return ichor.rpc.reject("history.cursor_invalid")
+        }
+    }
+    if !retained(state, start) { return ichor.rpc.reject("history.incomplete") }
+    let items = history_rows(state, access, q, scope, grant, start, window.upper)
+    let page = Page { cursor: .Some(poll_cursor(scope, state.generation, window.upper)) }
+    paginate(page, items, window, key, state.generation, q.limit, q.max_bytes)
+}

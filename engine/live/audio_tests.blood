@@ -1,0 +1,68 @@
+namespace ichor.live
+
+priv fn listen_request(s: Snapshot) -> std.json.Value {
+    ichor.rpc.success(AudioRequest {
+        target: "run", world_id: s.world_id.clone(), expected_revision: s.revision,
+        expected_observation: s.observation.clone(), content_generation: s.content_generation.clone(),
+    }).data
+}
+
+test "SOUND-006 private scene audition restores variation history without replaying old voices" {
+    let content = ichor.audio.scene_test_content()?
+    let project = ichor.scene.State.new()
+    project.content_generation = ichor.content.generation(content)
+    let build = ichor.gamecode.preview_test_build("2d")
+    build.content_generation = project.content_generation.clone()
+    let access = ichor.rpc.Access { writer: "composer", profile: "studio", build: true }
+    let host = State.start("local", project)?
+    let start = ichor.rpc.success(Launch {
+        target: "run", session_incarnation: "local", project_id: project.project_id.clone(),
+        scene_id: "scene-main", object_id: "root", expected_revision: project.revision,
+        build_digest: build.build_digest.clone(), content_generation: project.content_generation.clone(),
+        idempotency_key: "start",
+    }).data
+    assert launch(mut host, project, access, start, .Some(build)).code.is_empty()
+    let staged = host.runs[0].state.current.clone()
+    let .Some(program) = std.mem.replace(mut staged.program, .None) else { assert false; return }
+    let .Some(spec) = program.build.descriptor.game.clone() else { assert false; return }
+    let .Some(game) = std.mem.replace(mut program.game, .None) else { assert false; return }
+    let bank = ichor.audio.published_bank(content, project.project_id, project.content_generation)?
+    staged.clock.step()?
+    game.tick = staged.clock.tick
+    game.events = [.{ name: "walk.step", source: "root", surface: "stone" }]
+    sound_tick(mut program, bank, spec, game)
+    program.frame.tick = game.tick
+    program.game = .Some(game.clone())
+    staged.program = .Some(move program)
+    assert staged.sync().is_empty()
+    host.runs[0].state.current = move staged
+    let snapshot = host.runs[0].state.snapshot()?
+    let q = listen_request(snapshot)
+    let other = ichor.rpc.Access { writer: "composer", profile: "guest", build: true }
+    assert listen(host, content, other, q).code == "run.missing"
+    let first = listen(host, content, access, q)
+    let clip = std.json.decode<RunAudio>(first.data.encode())?
+    let bytes = std.enc.base64_decode_vec(clip.wav_base64, .Standard)?
+    assert !bytes.is_empty() && clip.sha256 == ichor.gamecode.hash(bytes)
+    assert clip.intents.len() == 1 && clip.intents[0].event.surface == "stone"
+    let save = std.json.decode<Preconditions>(command(snapshot, "save", "").encode())?
+    let result = host.runs[0].state.submit(access, "run.checkpoint", save, Change { save: "step" }) { mut _t => "" }
+    assert result.code.is_empty() && listen(host, content, access, q) == first
+    let rewind = std.json.decode<Preconditions>(command(snapshot, "back", "").encode())?
+    let back = host.runs[0].state.submit(access, "run.rewind", rewind, Change { restore: "step" }) { mut _t => "" }
+    assert back.code.is_empty() && listen(host, content, access, q).code == "conflict.stale_revision"
+    let after = listen_request(host.runs[0].state.snapshot()?)
+    let empty = std.json.decode<RunAudio>(listen(host, content, access, after).data.encode())?
+    assert empty.intents.is_empty() && empty.wav_base64.is_empty() && empty.sha256.is_empty()
+    let .Some(restored) = host.runs[0].state.current.program else { assert false; return }
+    let next = restored.clone()
+    game.tick += 1
+    sound_tick(mut next, bank, spec, game)
+    assert next.sound.intents[0].selected != clip.intents[0].selected
+    for _ in 0..ichor.audio.MAX_VOICES { game.tick += 1; sound_tick(mut next, bank, spec, game) }
+    assert next.sound.error == "mixer.full" && next.sound.intents.is_empty()
+    assert next.sound_history[0].count == ichor.audio.MAX_VOICES + 2
+    let revision = content.revision
+    ichor.content.revoke(mut content, revision, "composer", "binding.walk.step")?
+    assert listen(host, content, access, after).code == "asset.rights"
+}

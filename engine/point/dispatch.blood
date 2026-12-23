@@ -1,0 +1,166 @@
+namespace ichor.point
+
+priv fn inspect(state: State, scene: ichor.scene.State, access: ichor.rpc.Access,
+    request: Inspect, now: u64, verified: Option<VerifiedTick>) -> ichor.rpc.Reply {
+    let .Some(receipt) = latest(state, request.task_id) else { return ichor.rpc.reject("capability.denied") }
+    if !can_read(state, access, receipt) { return ichor.rpc.reject("capability.denied") }
+    let task = receipt.task
+    let reader = Reader { owner: receipt.owner.clone(), verified: verified.clone() }
+    let status = status_of(task, now)
+    if !status.is_empty() { return ichor.rpc.reject(status) }
+    let code = resolve(state, scene, reader, selection_of(task))
+    if !code.is_empty() { return ichor.rpc.reject(code) }
+    ichor.rpc.success(task)
+}
+
+/// Serialize this call and project publication at the same service boundary.
+pub fn dispatch(mut state: State, scene: ichor.scene.State, access: ichor.rpc.Access,
+    method: str, params: std.json.Value) -> ichor.rpc.Reply needs { std.sys.Clock, std.sys.Random } {
+    dispatch_scoped(mut state, scene, access, method, params, .None)
+}
+
+priv fn can_read(state: State, access: ichor.rpc.Access, receipt: Receipt) -> bool {
+    if access.delegated { return permitted_agent(state, access) && receipt.task.writer == access.writer }
+    receipt.owner == principal(access)
+}
+
+priv fn dispatch_scoped(mut state: State, scene: ichor.scene.State, access: ichor.rpc.Access,
+    method: str, params: std.json.Value, verified: Option<VerifiedTick>) -> ichor.rpc.Reply needs { std.sys.Clock, std.sys.Random } {
+    if !method.starts_with("point.") { return ichor.rpc.reject("method.unknown") }
+    if access.restricted || access.writer.is_empty() ||
+        (access.delegated && method != "point.inspect") || (!access.edit && method != "point.resolve") {
+        return ichor.rpc.reject("capability.denied")
+    }
+    let reader = Reader { owner: principal(access), verified: verified.clone() }
+    let now = std.sys.Clock.now()
+    let value = params.encode()
+    match method {
+        "point.resolve" => {
+            let .Ok(q) = try std.json.decode<Selection>(value) else { return ichor.rpc.reject("validation.failed") }
+            let code = resolve(state, scene, reader, q)
+            if !code.is_empty() { return ichor.rpc.reject(code) }
+            ichor.rpc.success(q)
+        },
+        "point.inspect" => {
+            let .Ok(q) = try std.json.decode<Inspect>(value) else { return ichor.rpc.reject("validation.failed") }
+            inspect(state, scene, access, q, now, verified)
+        },
+        "point.grant" => {
+            let .Ok(q) = try std.json.decode<Grant>(value) else { return ichor.rpc.reject("validation.failed") }
+            grant(mut state, scene, reader, q, now)
+        },
+        "point.correct" => {
+            let .Ok(q) = try std.json.decode<Correction>(value) else { return ichor.rpc.reject("validation.failed") }
+            let version = Revoke {
+                task_id: q.task_id.clone(), binding_version: q.binding_version,
+                idempotency_key: q.idempotency_key.clone(),
+            }
+            let binding = signature(method, q)
+            change(mut state, scene, reader, version, .Some(q), binding, now)
+        },
+        "point.revoke" => {
+            let .Ok(q) = try std.json.decode<Revoke>(value) else { return ichor.rpc.reject("validation.failed") }
+            change(mut state, scene, reader, q, .None, signature(method, q), now)
+        },
+        _ => ichor.rpc.reject("method.unknown"),
+    }
+}
+
+priv fn field(value: std.json.Value, key: str) -> str {
+    let item = value.get(key) ?? .Null
+    item.as_str() ?? ""
+}
+
+priv fn number(value: std.json.Value, key: str) -> Option<u64> {
+    let item = value.get(key) ?? .Null
+    item.as_u64()
+}
+
+// Scene validates the command schema. Require explicit IDs even on the direct
+// path, so neither display names nor temporary symbols can widen the grant.
+priv fn permits(task: Task, command: std.json.Value) -> bool {
+    let op = field(command, "op")
+    if !task.operations.contains(op) { return false }
+    // Reference.target would resolve and return a second object's identity.
+    if op == "component.set" && (field(command, "type") != "Transform" ||
+        field(command, "field") != "position") { return false }
+    let key = if op == "entity.create" { "parent" } else { "object" }
+    let selector = command.get(key) ?? .Null
+    selector.len() == 1 && field(selector, "object_id") == task.reference.object_id
+}
+
+/// Check each new request immediately before effect. The service must
+/// recover identical, authorized committed retries from scene receipts first.
+pub fn authorize(state: State, access: ichor.rpc.Access, method: str, params: std.json.Value) -> str needs { std.sys.Clock } {
+    authorize_at(state, access, method, params, std.sys.Clock.now())
+}
+
+pub fn authorize_at(state: State, access: ichor.rpc.Access, method: str, params: std.json.Value, now: u64) -> str {
+    if access.restricted || !access.edit || access.writer.is_empty() { return "capability.denied" }
+    if !access.delegated {
+        if params.get_view("task_id").is_some() || params.get_view("binding_version").is_some() {
+            return "capability.denied"
+        }
+        return ""
+    }
+    if !permitted_agent(state, access) { return "capability.denied" }
+    let .Some(receipt) = latest(state, field(params, "task_id")) else { return "capability.denied" }
+    let task = receipt.task
+    if task.writer != access.writer { return "capability.denied" }
+    let status = status_of(task, now)
+    if !status.is_empty() { return status }
+    if number(params, "binding_version") != .Some(task.binding_version) { return "conflict.stale_binding" }
+    if task.reference.occurrence.is_some() || field(params, "target") != "project" ||
+        field(params, "project_id") != task.project_id || field(params, "scene_id") != task.scene_id ||
+        field(params, "content_generation") != task.content_generation ||
+        number(params, "expected_revision") != .Some(task.expected_revision) {
+        return "capability.denied"
+    }
+    let allowed = match method {
+        "author.batch.plan" => true,
+        "preview.start" => task.trial,
+        "preview.accept" => task.trial && task.commit,
+        "edit.apply" | "author.batch.apply" => task.commit,
+        _ => false,
+    }
+    if !allowed { return "capability.denied" }
+    let commands = params.get("commands") ?? .Null
+    if !commands.is_array() || commands.len() == 0 { return "capability.denied" }
+    for i in 0..commands.len() {
+        let command = commands.at(i) ?? .Null
+        if !permits(task, command) { return "capability.denied" }
+    }
+    ""
+}
+
+/// Route all project calls through the same gate. Scene preparation has no
+/// effects. Its only successful apply without a candidate is an authenticated
+/// match for an already committed writer/key/payload, including the binding.
+pub fn prepare(state: State, scene: ichor.scene.State, access: ichor.rpc.Access,
+    method: str, params: std.json.Value) -> ichor.scene.Prepared needs { std.sys.Clock } {
+    if !access.delegated {
+        if params.get_view("task_id").is_some() || params.get_view("binding_version").is_some() {
+            return ichor.scene.Prepared { reply: ichor.rpc.reject("capability.denied") }
+        }
+        return ichor.scene.prepare(scene, access, method, params)
+    }
+    let applying = method == "author.batch.apply" || method == "edit.apply"
+    let receipt = method == "transaction.get"
+    if !permitted_agent(state, access) ||
+        (!applying && !receipt && method != "author.batch.plan") || field(params, "task_id").is_empty() ||
+        number(params, "binding_version").is_none() {
+        return ichor.scene.Prepared { reply: ichor.rpc.reject("capability.denied") }
+    }
+    let result = ichor.scene.prepare(scene, access, method, params)
+    // Scene checks the original writer, scope, key, task and version on
+    // the durable receipt. A later correction cannot change that binding.
+    if receipt { return result }
+    if applying && result.next.is_none() && result.reply.code.is_empty() { return result }
+    let code = authorize(state, access, method, params)
+    if !code.is_empty() { return ichor.scene.Prepared { reply: ichor.rpc.reject(code) } }
+    // The delegate may see this target, never unrelated changed paths.
+    if !result.reply.code.is_empty() {
+        return ichor.scene.Prepared { reply: ichor.rpc.reject(result.reply.code) }
+    }
+    result
+}

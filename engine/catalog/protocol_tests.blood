@@ -1,0 +1,207 @@
+namespace ichor.catalog
+
+test "AG-DISC-004 JSON-RPC round trip preserves results, cursors and typed errors" {
+    let state = State.new()
+    let caller = ichor.rpc.Access { writer: "a", edit: true, cursor_key: "key" }
+    for raw in [r#"{"limit":2}"#, r#"{"projection":["params","errors"],"ids":["state.get"]}"#,
+        r#"{"limit":0}"#, r#"{"cursor":"other"}"#] {
+        let line = "{\"jsonrpc\":\"2.0\",\"id\":\"inspect\",\"method\":\"control.discover\",\"params\":$raw}"
+        let .Some(request) = ichor.rpc.parse(line) else { assert false; return }
+        let reply = handle(mut state, caller, request.method, request.params)
+        let result = std.json.Value.parse(ichor.rpc.respond(request.id, reply))?
+        assert result.get("id")? == request.id
+        if reply.code.is_empty() {
+            assert result.get("result")? == inspect(mut state, caller, raw).data
+        } else {
+            assert result.get("error")?.get("code")?.as_i64() == .Some(-32000)
+            assert result.get("error")?.get("data")?.get("code")?.as_str() == .Some(reply.code.clone())
+        }
+    }
+}
+
+test "AG-DISC-002 byte-limited continuation covers each authorized ID once" {
+    let state = State.new()
+    let caller = ichor.rpc.Access { writer: "名前", edit: true, build: true, world_edit: true, cursor_key: "key" }
+    let full = inspect(mut state, caller, "{}").data.get("entries")?
+    let cursor: Option<str> = .None
+    let index: u64 = 0
+    let pages: u64 = 0
+    loop {
+        let query = "{\"max_bytes\":2048,\"cursor\":${std.json.encode(cursor)}}"
+        let result = inspect(mut state, caller, query)
+        assert result.code == "" && result.data.encode().len() <= 2048
+        let entries = result.data.get("entries")?
+        assert entries.len() > 0
+        for i in 0..entries.len() {
+            assert full.at(index)? == entries.at(i)?
+            index += 1
+        }
+        pages += 1
+        cursor = result.data.get("next")?.as_str()
+        if cursor.is_none() { break }
+        assert index < full.len()
+    }
+    assert pages > 1 && index == full.len()
+}
+
+test "SES-DISC-001 source gating and delegated task binding constrain raw access and discovery" {
+    let state = State.new()
+    let builder = ichor.rpc.Access { writer: "a", build: true }
+    let project = std.json.Value.parse(r#"{"project_id":"p-demo"}"#)?
+    assert validate(state, builder, "code.status", project) == "capability.denied"
+    assert !inspect(mut state, builder, "{}").data.encode().contains("code.status")
+    state.trusted_source = true
+    assert validate(state, builder, "code.status", project) == ""
+    let delegated = ichor.rpc.Access { writer: "d", edit: true, delegated: true, build: true, world_edit: true }
+    let entries = inspect(mut state, delegated, "{}").data.get("entries")?.encode()
+    assert entries.contains("point.inspect") && entries.contains("author.batch.plan")
+    assert !entries.contains("point.grant") && !entries.contains("code.status") && !entries.contains("world.query")
+    let direct = ichor.rpc.Access { writer: "d", edit: true }
+    let query = r#"{"ids":["edit.apply"],"projection":["examples"]}"#
+    let example = inspect(mut state, direct, query).data.get("entries")?.at(0)?.get("examples")?.at(0)?
+    assert validate(state, delegated, "edit.apply", example) == "capability.denied"
+    let bound = std.json.Value.parse(example.encode().replace("\"target\"", "\"task_id\":\"t\",\"binding_version\":1,\"target\""))?
+    assert validate(state, delegated, "edit.apply", bound) == ""
+    assert validate(state, direct, "edit.apply", bound) == "capability.denied"
+    let revoked = ichor.rpc.Access { writer: "d", edit: true, delegated: true, restricted: true }
+    assert validate(state, revoked, "edit.apply", bound) == "capability.denied"
+}
+
+test "SES-CATALOG-013 every definition has a unique target, valid examples and a closed schema" {
+    let state = State.new()
+    let ops = operations()
+    assert publish(mut state, ops) == ""
+    for op in ops {
+        let params: Shape = .Record(op.params.clone())
+        let definition = schema(params, "schema:params#", DEPTH)
+        assert definition.get("additionalProperties")?.as_bool() == .Some(false)
+        assert !definition.encode().contains(r#"$ref"#)
+        assert !op.summary.is_empty() && !op.errors.is_empty()
+        for example in op.examples {
+            assert accepts(params, example)
+        }
+    }
+    assert std.json.decode<State>(std.json.encode(state))? == state
+}
+
+test "AG-DISC-001 presentation methods are private to an unrestricted profile" {
+    let state = State.new()
+    let owner = ichor.rpc.Access { writer: "a", profile: "personal", cursor_key: "key" }
+    let query = r#"{"namespace":"presentation"}"#
+    let entries = inspect(mut state, owner, query).data.get("entries")?
+    assert entries.len() == 5
+    for i in 0..entries.len() {
+        assert entries.at(i)?.get("requires")? == std.json.Value.parse(r#"["profile"]"#)?
+    }
+    let profiles = r#"{"namespace":"presentation","requested_capabilities":["profile"],"projection":["capabilities"]}"#
+    let permitted = inspect(mut state, owner, profiles).data.get("entries")?
+    assert permitted.len() == 5
+    assert permitted.at(0)?.get("requires")? == std.json.Value.parse(r#"["profile"]"#)?
+    let unrelated = r#"{"namespace":"presentation","requested_capabilities":["edit"]}"#
+    assert inspect(mut state, owner, unrelated).data.get("entries")?.len() == 0
+    let preview = std.json.Value.parse(r#"{"workspace_id":"main","session_aa":"spatial","include_pixels":true,"camera":{"x":4.5,"yaw":0.5,"pitch":-0.2,"zoom":1}}"#)?
+    assert validate(state, owner, "presentation.preview", preview) == ""
+    let save = std.json.Value.parse(r#"{"workspace_id":"main","preset":"balanced","expected_revision":0,"idempotency_key":"s1"}"#)?
+    assert validate(state, owner, "presentation.workspace.set", save) == ""
+    for other in [ichor.rpc.Access { writer: "a" },
+        ichor.rpc.Access { writer: "a", profile: " personal" },
+        ichor.rpc.Access { writer: "a", profile: "personal", restricted: true },
+        ichor.rpc.Access { writer: "a", profile: "personal", edit: true, delegated: true }] {
+        let hidden = inspect(mut state, other, query)
+        assert hidden.code == "" && hidden.data.get("entries")?.len() == 0
+        assert inspect(mut state, other, profiles).data.get("entries")?.len() == 0
+        assert validate(state, other, "presentation.preview", preview) == "capability.denied"
+        assert validate(state, other, "presentation.workspace.set", save) == "capability.denied"
+    }
+    let first = inspect(mut state, owner, r#"{"namespace":"presentation","limit":1}"#)
+    let token = first.data.get("next")?.encode()
+    let page = "{\"namespace\":\"presentation\",\"limit\":1,\"cursor\":$token}"
+    let changed = ichor.rpc.Access { writer: "a", profile: "personal-b", cursor_key: "key" }
+    assert inspect(mut state, changed, page).code == "catalog.cursor_invalid"
+}
+
+test "SES-CATALOG-013 a presented frame requires the nullable recipe revision" {
+    let catalog = State.new()
+    let owner = ichor.rpc.Access { writer: "a", profile: "personal" }
+    let query = r#"{"ids":["presentation.preview"],"projection":["result"]}"#
+    let result = inspect(mut catalog, owner, query).data.get("entries")?.at(0)?.get("result")?
+    let frame = result.get("properties")?.get("active")?.get("anyOf")?.at(1)?
+    let required = std.json.decode<Vec<str>>(frame.get("required")?.encode())?
+    assert required.contains("recipe_revision")
+    let choices = frame.get("properties")?.get("recipe_revision")?.get("anyOf")?
+    assert choices.len() == 2
+    assert choices.at(0)?.get("type")?.as_str() == .Some("null")
+    assert choices.at(1)?.get("type")?.as_str() == .Some("integer")
+    assert choices.at(1)?.get("minimum")?.as_u64() == .Some(0)
+}
+
+test "SES-DISC-001 route authority preserves domain diagnostics and enforces host context" {
+    let state = State.new()
+    let owner = ichor.rpc.Access { writer: "owner", profile: "desk", edit: true, build: true }
+    let empty = std.json.Value.parse("{}")?
+    assert authorize(state, owner, "author.entity.rename", empty) == ""
+    assert validate(state, owner, "author.entity.rename", empty) == "validation.failed"
+    assert authorize(state, owner, "author.missing", empty) == "method.unknown"
+    let world = std.json.Value.parse(r#"{"target":"world"}"#)?
+    assert authorize(state, owner, "edit.apply", world) == "capability.denied"
+    assert authorize(state, owner, "edit.apply", empty) == ""
+    let live = ichor.rpc.Access { writer: "b", world_edit: true }
+    assert authorize(state, live, "edit.apply", world) == ""
+    assert authorize(state, live, "edit.apply", empty) == "capability.denied"
+    let diagnostics = r#"{"namespace":"diagnostics"}"#
+    assert inspect(mut state, owner, diagnostics).data.get("entries")?.len() == 0
+    state.owner_writer = "owner"
+    state.owner_profile = "desk"
+    assert inspect(mut state, owner, diagnostics).data.get("entries")?.len() == 3
+    assert authorize(state, owner, "diagnostics.report", empty) == ""
+    for other in [ichor.rpc.Access { writer: "a", profile: "desk" },
+        ichor.rpc.Access { writer: "owner", profile: "other" },
+        ichor.rpc.Access { writer: "owner", profile: "desk", restricted: true },
+        ichor.rpc.Access { writer: "owner", profile: "desk", delegated: true, edit: true }] {
+        assert inspect(mut state, other, diagnostics).data.get("entries")?.len() == 0
+        assert authorize(state, other, "diagnostics.report", empty) == "capability.denied"
+    }
+    let exports = r#"{"namespace":"export"}"#
+    assert inspect(mut state, owner, exports).data.get("entries")?.len() == 0
+    state.trusted_source = true
+    assert authorize(state, owner, "export.get", empty) == "capability.denied"
+    let stage = std.json.Value.parse(r#"{"project_id":"p-demo","expected_revision":1,"expected_content_revision":2,"license":"CC0","notice":"mine","idempotency_key":"stage"}"#)?
+    assert authorize(state, owner, "project.stage", stage) == "capability.denied"
+    state.export_root = true
+    assert validate(state, owner, "project.stage", stage) == ""
+    assert inspect(mut state, owner, exports).data.get("entries")?.len() == 3
+    assert authorize(state, owner, "export.get", empty) == ""
+    assert authorize(state, live, "export.get", empty) == "capability.denied"
+}
+
+test "AG-READ project inspection discloses redacted state and requires a single history baseline" {
+    let state = State.new()
+    let caller = ichor.rpc.Access { writer: "reader", cursor_key: "first" }
+    let viewer = ichor.rpc.Access { writer: "viewer", restricted: true, cursor_key: "second" }
+    let delegated = ichor.rpc.Access { writer: "agent", delegated: true, edit: true, cursor_key: "third" }
+    let query = r#"{"ids":["state.inspect","history.inspect"],"projection":["params","result"]}"#
+    let entries = inspect(mut state, viewer, query).data.get("entries")?
+    assert entries.len() == 1 && entries.at(0)?.get("id")?.as_str() == .Some("state.inspect")
+    let required = entries.at(0)?.get("result")?.get("required")?.encode()
+    assert required.contains("cursor") && required.contains("projection")
+    let request = r#"{"project_id":"p-demo","scene_id":"scene-main","objects":["root"],"paths":["name"],"projection":["values","field_revisions"]}"#
+    assert validate(state, viewer, "state.inspect", std.json.Value.parse(request)?) == ""
+    let invalid = std.json.Value.parse(request.replace("values", "identity"))?
+    assert validate(state, viewer, "state.inspect", invalid) == "validation.failed"
+    for denied in [delegated, ichor.rpc.Access { writer: "a" }] {
+        assert inspect(mut state, denied, query).data.get("entries")?.len() == 0
+        assert authorize(state, denied, "state.inspect", invalid) == "capability.denied"
+    }
+    let history = inspect(mut state, caller, query).data.get("entries")?.at(0)?
+    assert history.get("params")?.get("oneOf")?.len() == 2
+    let scope = r#"{"project_id":"p-demo","scene_id":"scene-main","object_id":"root""#
+    for suffix in [r#","after_revision":0}"#, r#","after_cursor":"cursor"}"#] {
+        let params = std.json.Value.parse("$scope$suffix")?
+        assert validate(state, caller, "history.inspect", params) == ""
+        assert authorize(state, viewer, "history.inspect", params) == "capability.denied"
+    }
+    for suffix in ["}", r#","after_revision":1,"after_cursor":"cursor"}"#] {
+        let params = std.json.Value.parse("$scope$suffix")?
+        assert validate(state, caller, "history.inspect", params) == "validation.failed"
+    }
+}

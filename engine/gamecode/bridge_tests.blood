@@ -1,0 +1,88 @@
+namespace ichor.gamecode
+
+test "Frame 1 pins survive API 2 and never select the scene bridge" {
+    let frame = Descriptor.template()
+    let original = "d728dae3a3d4a85ce3bfddc0e688ca34ea9b0b71305666346976d8669ec01697"
+    assert bridge_digest(frame) == original && supports_play(original)
+    assert hash(std.json.encode(initial())) == "e4fe3f78f40fe811ceef1f2c83172a7224af95e6625ccf983ca8c9d1a8693a84"
+    assert compatible_revision(frame, SINGLE_FRAME) && !supports_play(SINGLE_FRAME)
+    let spec = roguelike_template().spec
+    let scene = Descriptor.scene(spec)
+    let revision = bridge_digest(scene)
+    assert scene.compatible() && supports_revision(revision) && !supports_play(revision)
+    assert revision != FIRST_SCENE && supports_revision(FIRST_SCENE)
+    assert compatible_revision(scene, FIRST_SCENE)
+    let moving = spec.clone()
+    moving.systems[0].writes.push("motion")
+    assert !compatible_revision(Descriptor.scene(moving), FIRST_SCENE)
+    assert compatible_revision(Descriptor.scene(moving), MOTION_SCENE)
+    let tuned = spec.clone()
+    tuned.systems[0].reads.push("components")
+    assert spec_ok(tuned)
+    assert !compatible_revision(Descriptor.scene(tuned), FIRST_SCENE)
+    assert !compatible_revision(Descriptor.scene(tuned), MOTION_SCENE)
+    assert compatible_revision(Descriptor.scene(tuned), COMPONENT_SCENE)
+    tuned.systems[0].writes.push("components")
+    assert !spec_ok(tuned)
+    assert !std.json.encode(Changes { system: "test" }).contains("motion")
+    let .Ok(world) = begin(spec, ichor.scene.State.new().scenes[0], "root") else { assert false; return }
+    assert !std.json.encode(world).contains("dynamics")
+    assert !std.json.encode(world).contains("components")
+    assert compatible_revision(scene, revision) && !compatible_revision(frame, revision)
+    assert !compatible_revision(scene, original) && !compatible_revision(scene, SINGLE_FRAME)
+    frame.game = .Some(spec)
+    scene.game = .None
+    assert !frame.compatible() && !scene.compatible()
+}
+
+test "Scene 2 activates ordered systems and runs the exact authored child in project and package" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-scene-bridge")?
+        defer tmp.close_quiet()
+        let .Some(source) = State.open(tmp.path()) else { assert false; return }
+        let .Some(root) = source.pinned_root() else { assert false; return }
+        let request = r#"{"project_id":"p-demo","idempotency_key":"game","template":"roguelike"}"#
+        assert invoke(mut source, "project.create", request.replace("roguelike", "../path")).code == "validation.failed"
+        let result = invoke(mut source, "project.create", request)
+        assert result.code == ""
+        assert invoke(mut source, "project.create", request) == result
+        assert invoke(mut source, "project.create", request.replace("roguelike", "shooter")).code == "idempotency.conflict"
+        let project = std.json.decode<Project>(result.data.encode())?
+        let source_files = snapshot(root)?
+        assert source_files.bridge == scene_bridge() && hash(std.json.encode(source_files)) == project.source_digest
+        let built = invoke(mut source, "code.build", build_request(project, "development", "compile"))
+        assert built.code == ""
+        let build = std.json.decode<Build>(built.data.encode())?
+        let .Some(spec) = build.descriptor.game else { assert false; return }
+        assert build.descriptor.api == 2 && spec.dimension == 2
+        let .Ok(world) = begin(spec, ichor.scene.State.new().scenes[0], "root") else { assert false; return }
+        let .Ok(input) = prepare(spec, world, 1) else { assert false; return }
+        assert tick(source, build, input).err() == .Some("build.stale")
+        let wrong = spec.clone()
+        wrong.systems[0].id = "different"
+        assert !registered(root, build, wrong)
+        assert invoke(mut source, "code.restart", restart_request(project, build, "activate")) == built
+        assert tick_until(source, build, input, std.perf.now_ns()).err() == .Some("code.timeout")
+        let .Ok(output) = tick(source, build, input) else { assert false; return }
+        assert output.changes.len() == spec.systems.len()
+        for i in 0..spec.systems.len() { assert output.changes[i].system == spec.systems[i].id }
+        assert tick_package(executable(root, build), build, input).ok() == .Some(output)
+        let forged = input.clone()
+        forged.action = "different"
+        assert tick(source, build, forged).err() == .Some("validation.failed")
+        assert tick(State.trusted(root), build, input).err() == .Some("source.untrusted")
+        assert play(source, build, Frame { tick: 0, x: 0, y: 0, action: 0 }, [1]).err() == .Some("code.unsupported")
+        // An effectful registration must be rejected by the generated type
+        // check without executing it or replacing the active game.
+        let effectful = source_files.files[0].text.replace("pub fn register() -> Vec<System> {",
+            "pub fn register() -> Vec<System> needs { std.sys.Fs } {\n    let _ = std.sys.Fs.exists(\".\") ?? false")
+        std.sys.write_text("$root/src/game.blood", effectful)?
+        let disk = std.json.decode<Inspection>(invoke(mut source, "source.inspect", STATUS).data.encode())?
+        let adopted = invoke(mut source, "source.reconcile", reconcile_request(disk, "adopt"))
+        let invalid = std.json.decode<Project>(adopted.data.encode())?
+        let rejected = invoke(mut source, "code.build", build_request(invalid, "development", "bad-register"))
+        assert rejected.code == "build.failed" && active_build(source) == .Some(build.clone())
+        std.sys.write_text(executable(root, build), "changed")?
+        assert tick(source, build, input).err() == .Some("build.stale")
+    }
+}

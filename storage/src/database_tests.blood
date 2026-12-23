@@ -1,0 +1,144 @@
+namespace ichorstore
+
+test "bsqlite commits a single typed snapshot and rejects stale changes" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-storage")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = std.path.join(tmp.path(), "state.db")
+        let before = "a'); DROP TABLE ichor_session_v1; --\0日本語"
+        assert read(path)? is .None
+        publish(path, .None, before)?
+        assert read(path)? == .Some(before.clone())
+        let saved = std.sys.Fs.read(path)?
+        assert (try publish(path, .None, "third")) is .Err(.Stale)
+        assert (try publish(path, .Some("another"), "third")) is .Err(.Stale)
+        assert std.sys.Fs.read(path)? == saved
+        publish(path, .Some(before.clone()), "next")?
+        assert read(path)? == .Some("next")
+        assert (try publish(path, .Some(before), "next")) is .Err(.Stale)
+        assert read(path)? == .Some("next")
+    }
+}
+
+priv fn private_file(path: str, content: str) needs { std.os.Libc } fails { std.os.Errno } {
+    let fd = std.os.open(path, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL, 384)?
+    defer std.os.close_quiet(move fd)
+    std.os.write_all(fd, content)?
+}
+
+priv fn unchanged(path: str, expected: Error) needs { std.sys.Fs, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    assert (try read(path)) is .Err(e) && e == expected
+    assert (try publish(path, .None, "replacement")) is .Err(e) && e == expected
+    assert std.sys.Fs.read(path)? == bytes
+}
+
+test "refuses unrelated, empty and corrupted files without rewriting them" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-unrelated")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        private_file("$root/notes", "personal notes")?
+        unchanged("$root/notes", .Invalid)?
+        private_file("$root/empty", "")?
+        unchanged("$root/empty", .Invalid)?
+        private_file("$root/other.db", "")?
+        {
+            let db = bsqlite.Database.open_rw("$root/other.db")?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec("CREATE TABLE notes(body TEXT); INSERT INTO notes VALUES('keep')")?
+        }
+        unchanged("$root/other.db", .Invalid)?
+        publish("$root/bad.db", .None, "snapshot")?
+        {
+            let db = bsqlite.Database.open_rw("$root/bad.db")?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec("UPDATE ichor_session_v1 SET snapshot='broken'")?
+        }
+        unchanged("$root/bad.db", .Invalid)?
+        publish("$root/extra.db", .None, "snapshot")?
+        {
+            let db = bsqlite.Database.open_rw("$root/extra.db")?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec("CREATE TABLE extra(body TEXT)")?
+        }
+        unchanged("$root/extra.db", .Invalid)?
+        assert std.sys.Fs.list(root)?.len() == 5
+    }
+}
+
+test "rejects unsafe modes, link aliases, sidecars, nonfiles and malformed paths" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-private")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let path = "$root/session"
+        assert (try publish(path, .Some("old"), "new")) is .Err(.Stale)
+        assert read(path)? is .None
+        publish(path, .None, "old")?
+        let st = std.os.lstat(path)?
+        assert std.sys.stat_mode(st) == 0x8180
+        assert std.sys.stat_nlink(st) == 1
+        assert std.os.current_euid() == .Some(std.sys.stat_uid(st))
+        for suffix in ["-journal", "-wal", "-shm"] {
+            private_file("$path$suffix", "other")?
+            unchanged(path, .Unsafe)?
+            assert std.sys.Fs.read_text("$path$suffix")? == "other"
+            std.sys.Fs.remove("$path$suffix")?
+        }
+        std.os.symlink(path, "$root/sym")?
+        unchanged("$root/sym", .Unsafe)?
+        std.os.symlink(root, "$root/alias")?
+        unchanged("$root/alias/session", .Unsafe)?
+        std.os.symlink("$root/absent", "$root/dangling")?
+        assert (try publish("$root/dangling", .None, "new")) is .Err(.Unsafe)
+        assert !std.sys.Fs.exists("$root/absent")?
+        assert (try read("$path/")) is .Err(.Unsafe)
+        assert (try publish("$path\0", .None, "new")) is .Err(.Unsafe)
+        assert (try publish(root, .None, "new")) is .Err(.Unsafe)
+        let dir = std.os.DirFd.open_dir_nofollow(root)?
+        defer std.os.DirFd.close_quiet(move dir)
+        dir.link_at_bytes("session", dir, "hard", 0)?
+        unchanged(path, .Unsafe)?
+        dir.unlink_at("hard", 0)?
+        let fd = dir.open_file_at("session")?
+        defer std.os.close_quiet(move fd)
+        std.os.fchmod(fd.borrow().raw_fd(), 420)?
+        unchanged(path, .Unsafe)?
+        std.os.fchmod(fd.borrow().raw_fd(), 384)?
+        assert read(path)? == .Some("old")
+        // A private database in a group- or other-writable parent can be swapped.
+        for mode in [464u32, 450] {
+            std.os.fchmod(dir.raw_fd(), mode)?
+            unchanged(path, .Unsafe)?
+        }
+        std.os.fchmod(dir.raw_fd(), 448)?
+        assert read(path)? == .Some("old")
+    }
+}
+
+priv layer NoEntropy: std.sys.Random {
+    fn bytes(_n: u64) -> Vec<u8> fails { std.os.Errno } {
+        fail std.os.Errno { code: std.os.EIO }
+    }
+}
+
+test "missing entropy fails closed and empty text is an initialized session" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-entropy")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = std.path.join(tmp.path(), "state.db")
+        provide { NoEntropy } {
+            assert (try publish(path, .None, "new")) is .Err(.Io)
+        }
+        assert std.sys.Fs.list(tmp.path())?.is_empty()
+        publish(path, .None, "")?
+        assert read(path)? == .Some("")
+        provide { NoEntropy } {
+            unchanged(path, .Io)?
+        }
+        assert (try publish(path, .None, "new")) is .Err(.Stale)
+        publish(path, .Some(""), "new")?
+        assert read(path)? == .Some("new")
+    }
+}

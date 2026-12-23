@@ -1,0 +1,156 @@
+namespace ichorverify
+
+priv const SCOPE: str = r#""target":"project","project_id":"p-demo","scene_id":"scene-main""#
+priv const NAME_PATH: str = "scene-main/root/name"
+priv const POSITION_PATH: str = "scene-main/root/Transform.position"
+
+priv fn field(v: std.json.Value, key: str) -> std.json.Value { v.get(key) ?? .Null }
+
+priv fn text(v: std.json.Value, key: str) -> str { field(v, key).as_str() ?? "" }
+
+priv fn number(v: std.json.Value, key: str, expected: u64) -> bool {
+    field(v, key).as_u64() == .Some(expected)
+}
+
+priv fn scope(v: std.json.Value, revision: u64) -> bool {
+    text(v, "target") == "project" && text(v, "project_id") == "p-demo"
+        && text(v, "scene_id") == "scene-main" && text(v, "content_generation") == "cg-1"
+        && number(v, "revision", revision)
+}
+
+priv fn cursor(v: std.json.Value, revision: u64) -> bool {
+    text(v, "generation") == "g1" && number(v, "sequence", revision)
+}
+
+priv fn position(value: u64) -> Vec<f64> {
+    if value == 0 { return [0.0, 0.0, 0.0] }
+    let x = value.to_f64()
+    [x, x + 1.0, x + 2.0]
+}
+
+priv fn commands(s: Scene, a: Action) -> str {
+    let name = a.name
+    let pos = a.position
+    if a.kind is .Apply || a.kind is .Precommit {
+        let .Some(plan) = held_plan(s, a.b) else { return "" }
+        name = plan.name
+        pos = plan.position
+    }
+    let rename = "{\"op\":\"entity.rename\",\"object\":{\"object_id\":\"root\"},\"name\":\"Gate-$name\"}"
+    let path = if a.kind is .UnknownField { "missing" } else { "position" }
+    let value = if a.kind is .WrongType || a.kind is .InvalidPair { "\"bad\"" } else { std.json.encode(position(pos)) }
+    let set = "{\"op\":\"component.set\",\"object\":{\"object_id\":\"root\"},\"type\":\"Transform\",\"field\":\"$path\",\"value\":$value}"
+    match a.kind {
+        .Rename | .Contend => "[$rename]"
+        .Position | .WrongType | .UnknownField => "[$set]"
+        _ => "[$rename,$set]"
+    }
+}
+
+priv fn write_params(a: Action, base: u64, cmds: str, digest: str, step: u64) -> str {
+    let token = if a.kind is .Apply || a.kind is .Precommit { ",\"digest\":${std.json.encode(digest)}" } else { "" }
+    "{$SCOPE,\"expected_revision\":$base,\"content_generation\":\"cg-1\",\"idempotency_key\":\"pilot-$step\",\"commands\":$cmds$token}"
+}
+
+priv fn paths(raw: std.json.Value, s: Scene, since: u64) -> bool {
+    let got = std.json.decode<Vec<str>>(field(raw, "changed_paths").encode()) ?? return false
+    let expected: Vec<str> = []
+    if s.name_revision > since { expected.push(NAME_PATH.clone()) }
+    if s.position_revision > since { expected.push(POSITION_PATH.clone()) }
+    got.sort()
+    expected.sort()
+    got == expected
+}
+
+priv fn valid_root(root: std.json.Value, s: Scene) -> bool {
+    let want = if s.name == 0 { "Root" } else { "Gate-${s.name}" }
+    let pos = std.json.decode<Vec<f64>>(field(root, "position").encode()) ?? return false
+    if text(root, "object_id") != "root" || text(root, "name") != want || pos != position(s.position)
+        || !number(root, "revision", s.revision) || !number(root, "name_revision", s.name_revision)
+        || !number(root, "position_revision", s.position_revision) { return false }
+    for key in ["parent_id", "reference_id", "asset_id", "asset_kind"] {
+        if field(root, key).as_str() != .Some("") { return false }
+    }
+    for key in ["generation", "parent_revision", "reference_revision", "asset_revision"] {
+        if !number(root, key, 0) { return false }
+    }
+    true
+}
+
+@derive(std.Json, Eq)
+priv struct Observation {
+    priv snapshot: std.json.Value,
+    priv object: std.json.Value,
+    priv stream: std.json.Value,
+}
+
+priv fn observed(o: Observation, s: Scene, since: u64) -> str {
+    let objects = field(o.snapshot, "objects")
+    if !scope(o.snapshot, s.revision) || text(o.snapshot, "catalog") != "cat-1"
+        || text(o.snapshot, "projection") != "full" || !cursor(field(o.snapshot, "cursor"), s.revision) {
+        return "snapshot.scope_or_cursor"
+    }
+    if !objects.is_array() || objects.len() != 1 || (objects.at(0) ?? .Null) != o.object {
+        return "snapshot.state_get_disagree"
+    }
+    if !valid_root(o.object, s) { return "root.values_or_versions" }
+    let events = field(o.stream, "events")
+    if !cursor(field(o.stream, "cursor"), s.revision) || !events.is_array() || events.len() < s.revision - since {
+        return "incomplete.stream"
+    }
+    if events.len() != s.revision - since { return "unexpected.event" }
+    ""
+}
+
+priv fn rejection(a: Action, p: Prediction, error: std.json.Value) -> str {
+    let details = field(field(error, "data"), "details")
+    if p.code == "conflict.stale_revision" {
+        if !number(details, "current", p.next.revision) || !number(details, "expected", p.base)
+            || !paths(details, p.next, p.base) { return "conflict.details" }
+    } else if p.code == "validation.failed" {
+        let index: u64 = if a.kind is .InvalidPair { 1 } else { 0 }
+        let suffix = if a.kind is .UnknownField { "field" } else { "value" }
+        let code = if a.kind is .UnknownField { "field.unknown" } else { "type.invalid" }
+        let diagnostic = field(details, "diagnostics").at(0) ?? .Null
+        if !number(diagnostic, "index", index) || text(diagnostic, "path") != "commands[$index].$suffix"
+            || text(diagnostic, "code") != code { return "validation.diagnostic" }
+    }
+    ""
+}
+
+priv fn result_check(a: Action, p: Prediction, cmds: str, doc: std.json.Value, o: Observation) -> str {
+    let error = field(doc, "error")
+    if text(field(error, "data"), "code") != p.code { return "reply.code" }
+    let status = match p.code {
+        "" => "succeeded"
+        "conflict.stale_revision" => "conflict"
+        "validation.failed" => "invalid"
+        _ => "failed"
+    }
+    if text(doc, "status") != status { return "reply.status" }
+    if !p.code.is_empty() { return rejection(a, p, error) }
+    let result = field(doc, "result")
+    if !scope(result, p.next.revision) { return "reply.scope" }
+    if a.kind is .PlanPair {
+        if text(result, "digest").is_empty() || text(result, "catalog") != "cat-1"
+            || field(result, "commands").encode() != cmds { return "plan.canonical" }
+        return ""
+    }
+    let tx = text(result, "transaction_id")
+    if tx.is_empty() || !paths(result, p.next, p.base) || !cursor(field(result, "cursor"), p.next.revision)
+        || field(result, "allocated").encode() != "{}" { return "commit.receipt" }
+    let event = field(o.stream, "events").at(0) ?? .Null
+    if text(event, "transaction_id") != tx || text(event, "operation") != operation(a)
+        || text(event, "writer") != writer(a) || !scope(event, p.next.revision)
+        || !cursor(event, p.next.revision) || !paths(event, p.next, p.base)
+        || field(event, "objects") != field(o.snapshot, "objects") || field(event, "removed").encode() != "[]" {
+        return "commit.event"
+    }
+    ""
+}
+
+priv fn witnessed(record: std.json.Value, client: str, consumed: bool) -> bool {
+    text(record, "phase") == "precommit" && text(record, "writer") == client
+        && field(record, "armed").as_bool() == .Some(!consumed)
+        && field(record, "consumed").as_bool() == .Some(consumed)
+}

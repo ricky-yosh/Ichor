@@ -1,0 +1,126 @@
+namespace ichor.scene;
+
+// Transaction delivery is bounded independently of durable retry receipts.
+priv const RETAINED_EVENTS: u64 = 256;
+
+priv fn list_scenes(state: State, access: ichor.rpc.Access, params: std.json.Value) -> ichor.rpc.Reply {
+    if access.writer.trim().is_empty() || access.restricted || access.delegated {
+        return ichor.rpc.reject("capability.denied")
+    }
+    let .Ok(q) = try std.json.decode<ProjectQuery>(params.encode()) else { return ichor.rpc.reject("validation.failed") }
+    if q.target != "project" || q.project_id != state.project_id { return ichor.rpc.reject("scope.invalid") }
+    let scenes: Vec<SceneSummary> = []
+    for scene in state.scenes {
+        let name = scene.scene_id.clone()
+        for object in scene.objects {
+            if object.parent_id.is_empty() && !object.name.trim().is_empty() {
+                name = object.name.clone()
+                break
+            }
+        }
+        scenes.push(SceneSummary { scene_id: scene.scene_id.clone(), name, object_count: scene.objects.len() })
+    }
+    ichor.rpc.success(SceneList {
+        project_id: state.project_id.clone(), revision: state.revision, content_generation: state.content_generation.clone(),
+        catalog: state.catalog.clone(), cursor: state.cursor(), scenes,
+    })
+}
+
+// Project revisions and stream sequences are shared by all scenes. Consumers
+// advance through every event and apply objects only to its named scene.
+priv fn State.events(state: State, access: ichor.rpc.Access, after: u64) -> ichor.rpc.Reply {
+    if after > state.sequence || state.sequence - after > RETAINED_EVENTS {
+        return ichor.rpc.reject("cursor.expired")
+    }
+    let events: Vec<Event> = []
+    for record in state.records {
+        if record.event.sequence <= after { continue }
+        let event = record.event.clone()
+        if access.restricted {
+            // This scope may observe occurrences but no values or attribution.
+            event.projection = "occurrence"
+            event.redacted = true
+            event.writer = ""
+            event.operation = "state.changed"
+            event.scene_id = ""
+            event.original = ""
+            event.changed_paths.clear()
+            event.objects.clear()
+            event.removed.clear()
+        }
+        events.push(event)
+    }
+    ichor.rpc.success(Events { cursor: state.cursor(), events })
+}
+
+priv fn read_request(state: State, access: ichor.rpc.Access, method: str, params: std.json.Value) -> ichor.rpc.Reply {
+    if access.delegated && method != "transaction.get" { return ichor.rpc.reject("capability.denied") }
+    let .Ok(q) = try std.json.decode<Read>(params.encode()) else { return ichor.rpc.reject("validation.failed") }
+    if q.target != "project" || q.project_id != state.project_id { return ichor.rpc.reject("scope.invalid") }
+    let base: u64 = if params.get_view("target").is_some() { 3 } else { 2 }
+    if method == "transaction.list" || method == "session.subscribe" {
+        let .Some(after) = q.after_sequence else { return ichor.rpc.reject("validation.failed") }
+        if q.generation is .Some(generation) {
+            if generation != state.generation { return ichor.rpc.reject("cursor.expired") }
+            if params.len() != base + 2 { return ichor.rpc.reject("validation.failed") }
+        } else if method == "session.subscribe" || params.len() != base + 1 {
+            return ichor.rpc.reject("validation.failed")
+        }
+        // Occurrence-only subscriptions cannot reveal which scene IDs exist.
+        if !access.restricted && state.scene_index(q.scene_id).is_none() { return ichor.rpc.reject("scene.missing") }
+        return state.events(access, after)
+    }
+    if access.restricted { return ichor.rpc.reject("capability.denied") }
+    if method == "transaction.get" {
+        let .Some(key) = q.idempotency_key else { return ichor.rpc.reject("validation.failed") }
+        let scoped = q.task_id.is_some() && q.binding_version.is_some()
+        if !access.edit || (access.delegated && !scoped) { return ichor.rpc.reject("capability.denied") }
+        let extra: u64 = if scoped { 3 } else { 1 }
+        if params.len() != base + extra { return ichor.rpc.reject("validation.failed") }
+        for receipt in state.receipts {
+            if receipt.key == key && receipt.writer == access.writer {
+                if scoped {
+                    let task = receipt.result.get("task_id") ?? .Null
+                    let version = receipt.result.get("binding_version") ?? .Null
+                    if task.as_str() != q.task_id || version.as_u64() != q.binding_version {
+                        return ichor.rpc.reject("outcome.unknown")
+                    }
+                }
+                let scene = receipt.result.get("scene_id") ?? .Null
+                if scene.as_str() != .Some(q.scene_id.clone()) { return ichor.rpc.reject("outcome.unknown") }
+                if receipt.requires_reverse && !access.reverse_others { return ichor.rpc.reject("capability.denied") }
+                return ichor.rpc.success(receipt.result)
+            }
+        }
+        return ichor.rpc.reject("outcome.unknown")
+    }
+    let .Some(i) = state.scene_index(q.scene_id) else { return ichor.rpc.reject("scene.missing") }
+    if method == "state.get" {
+        let .Some(id) = q.object_id else { return ichor.rpc.reject("validation.failed") }
+        if params.len() != base + 1 { return ichor.rpc.reject("validation.failed") }
+        let .Some(j) = state.scenes[i].object_index(id) else { return ichor.rpc.reject("object.missing") }
+        return ichor.rpc.success(state.scenes[i].objects[j])
+    }
+    if params.len() != base { return ichor.rpc.reject("validation.failed") }
+    ichor.rpc.success(Snapshot {
+        project_id: state.project_id.clone(), scene_id: q.scene_id.clone(),
+        revision: state.revision, content_generation: state.content_generation.clone(),
+        catalog: state.catalog.clone(), cursor: state.cursor(), projection: "full",
+        objects: state.scenes[i].objects.clone(),
+    })
+}
+
+priv fn stale_revision(state: State, access: ichor.rpc.Access, expected: u64) -> ichor.rpc.Reply {
+    let paths: Vec<str> = []
+    if !access.restricted && !access.delegated {
+        for record in state.records {
+            if record.event.revision <= expected { continue }
+            for path in record.event.changed_paths {
+                if !paths.contains(path) { paths.push(path.clone()) }
+            }
+        }
+    }
+    ichor.rpc.problem("conflict.stale_revision", Conflict {
+        expected, current: state.revision, changed_paths: paths,
+    })
+}

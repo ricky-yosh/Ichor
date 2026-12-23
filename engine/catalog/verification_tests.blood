@@ -1,0 +1,354 @@
+namespace ichor.catalog
+
+priv fn verification_fixture() -> State {
+    let state = State.new()
+    state.session_incarnation = "test-session"
+    state.verification_project = .Some(VerificationPins {
+        project_id: "p-demo", project_revision: 8, content_generation: "cg-current",
+        engine_revision: "engine-1", build_revision: "game-A", backend_revision: "backend-2",
+    })
+    state.verification_world = .Some(VerificationPins {
+        project_id: "p-demo", project_revision: 3, content_generation: "cg-original",
+        engine_revision: "engine-1", build_revision: "game-B", world_id: "w4", world_revision: 15,
+    })
+    state
+}
+
+test "SES-VERIFY-016 headless verification contracts resolve to the granted operation schemas" {
+    let state = verification_fixture()
+    let caller = ichor.rpc.Access { writer: "reader", cursor_key: "k1" }
+    let query = r#"{"catalog":"verification","ids":["game.run"]}"#
+    let response = inspect(mut state, caller, query)
+    assert response.code == ""
+    let page = response.data
+    assert page.get("catalog_id")?.as_str() == .Some("verification")
+    assert page.get("catalog_version")?.as_str() == .Some(VERIFICATION_VERSION)
+    let row = page.get("entries")?.at(0)?
+    assert row.get("id")?.as_str() == .Some("game.run")
+    let pins = row.get("pins")?
+    assert pins.get("project_revision")?.as_u64() == .Some(8)
+    assert pins.get("content_generation")?.as_str() == .Some("cg-current")
+    assert pins.get("engine_revision")?.as_str() == .Some("engine-1")
+    assert pins.get("build_revision")?.as_str() == .Some("game-A")
+    assert row.get("contract_ids")?.encode().contains("VER-RUN-001")
+    assert row.get("replay_scope")?.as_str() == .Some("pinned_build")
+    assert row.get("external_results")?.as_str() == .Some("unsupported")
+    let reference = row.get("artifacts")?.at(1)?.get("schema")?.get(r#"$ref"#)?
+    assert reference.as_str() == .Some("schema:game.run.result#/properties/recording")
+    let request = r#"{"catalog":"verification","ids":["game.run"],"projection":["params","result","artifacts"]}"#
+    let inline = inspect(mut state, caller, request).data.get("entries")?.at(0)?
+    assert inline.get_view("pins").is_none()
+    assert inline.get("artifacts")?.at(0)?.get("schema")? == inline.get("result")?
+    assert inline.get("artifacts")?.at(1)?.get("schema")? == inline.get("result")?.get("properties")?.get("recording")?
+    let wav = inline.get("artifacts")?.at(4)?
+    assert wav.get("media_type")?.as_str() == .Some("audio/wav")
+    assert wav.get("encoding")?.as_str() == .Some("base64")
+    assert wav.get("schema")? == inline.get("result")?.get("properties")?.get("wav_base64")?
+    assert inline.get("params")?.get("properties")?.get("audio")?.get("type")?.as_str() == .Some("boolean")
+    let payload = inline.get("artifacts")?.at(1)?.get("schema")?.get("properties")?
+    let manifest = payload.get("manifest")?.get("required")?.encode()
+    assert manifest.contains("backend_revision") && manifest.contains("build_revision") && manifest.contains("source_revision")
+    let audio = payload.get("manifest")?.get("properties")?
+    assert audio.get_view("bindings").is_some() && audio.get_view("notices").is_some()
+    assert !manifest.contains("bindings") && !manifest.contains("notices")
+    let checkpoint = inline.get("result")?.get("properties")?.get("checkpoint")?.get("properties")?
+    assert checkpoint.get("snapshot")?.get("properties")?.get_view("mixer").is_some()
+    assert payload.get("capture")?.encode().contains("comparison")
+    let ordinary = inspect(mut state, caller, r#"{"ids":["game.run"],"projection":["params","result"]}"#)
+    let direct = ordinary.data.get("entries")?.at(0)?
+    assert inline.get("params")? == direct.get("params")?
+    assert inline.get("result")? == direct.get("result")?
+    assert inspect(mut state, caller, r#"{"projection":["artifacts"]}"#).code == "validation.failed"
+}
+
+test "SES-VERIFY-016 inactive targets and absent grants never contribute verification pins" {
+    let state = verification_fixture()
+    let owner = ichor.rpc.Access { writer: "owner", world_edit: true, build: true }
+    let query = r#"{"catalog":"verification","target":"world","ids":["session.restore"]}"#
+    let world = inspect(mut state, owner, query).data.get("entries")?.at(0)?
+    assert world.get("requires")?.encode().contains("world_edit")
+    let pins = world.get("pins")?
+    assert pins.get("content_generation")?.as_str() == .Some("cg-original")
+    assert pins.get("world_revision")?.as_u64() == .Some(15)
+    assert pins.get("world_id")?.as_str() == .Some("w4")
+    assert pins.get("build_revision")?.as_str() == .Some("game-B")
+    let caller = ichor.rpc.Access { writer: "reader" }
+    assert inspect(mut state, caller, query).data.get("entries")?.len() == 0
+    let full = r#"{"catalog":"verification"}"#
+    let jobs = r#"{"catalog":"verification","target":"job","ids":["job.replay"]}"#
+    assert inspect(mut state, owner, jobs).data.get("entries")?.len() == 1
+    assert inspect(mut state, caller, jobs).data.get("entries")?.len() == 0
+    for forbidden in [ichor.rpc.Access { writer: "r", restricted: true, build: true },
+        ichor.rpc.Access { writer: "agent", edit: true, delegated: true }] {
+        let empty = inspect(mut state, forbidden, full).data
+        assert empty.get("entries")?.len() == 0 && !empty.encode().contains("engine-1")
+    }
+    state.verification_world = .None
+    assert inspect(mut state, owner, query).data.get("entries")?.len() == 0
+    state.verification_project = .None
+    assert inspect(mut state, owner, full).data.get("entries")?.len() == 0
+}
+
+test "SES-VERIFY-016 query, permission and revision changes invalidate verification continuations" {
+    let state = verification_fixture()
+    let reader = ichor.rpc.Access { writer: "reader", cursor_key: "k1" }
+    let q = r#"{"catalog":"verification","namespace":"game","limit":1}"#
+    let page = inspect(mut state, reader, q).data
+    let cursor = page.get("next")?.encode()
+    let more = "{\"catalog\":\"verification\",\"namespace\":\"game\",\"limit\":1,\"cursor\":$cursor}"
+    let next = inspect(mut state, reader, more)
+    assert next.code == "" && next.data.get("entries")? != page.get("entries")?
+    let digest = page.get("digest")?.encode()
+    let delta = "{\"catalog\":\"verification\",\"since\":1,\"catalog_id\":\"verification\",\"base_digest\":$digest}"
+    assert inspect(mut state, reader, delta).code == ""
+    let other = ichor.rpc.Access { writer: "reader", cursor_key: "k1", build: true }
+    assert inspect(mut state, other, more).code == "catalog.cursor_invalid"
+    assert inspect(mut state, reader, more.replace("verification", "operations")).code == "catalog.cursor_invalid"
+    let .Some(original) = state.verification_project else { assert false; return }
+    for index in 0..4 {
+        let pins = original.clone()
+        match index {
+            0 => pins.project_revision += 1,
+            1 => pins.content_generation = "cg-changed",
+            2 => pins.engine_revision = "other-engine",
+            _ => pins.build_revision = "other-game",
+        }
+        state.verification_project = .Some(pins)
+        assert inspect(mut state, reader, more).code == "catalog.cursor_invalid"
+        assert inspect(mut state, reader, delta).code == "catalog.revision_unavailable"
+    }
+}
+
+test "SES-VERIFY-016 authored play requires trusted build access and keeps its own build pins" {
+    let state = verification_fixture()
+    let owner = ichor.rpc.Access { writer: "o", build: true }
+    let query = r#"{"ids":["code.play","run.start_authored","run.play"],"projection":["params","result"]}"#
+    let verify = r#"{"catalog":"verification","ids":["code.play","run.start_authored","run.play","run.checkpoint","run.rewind","run.audio","run.visual"]}"#
+    let raw = r#"{"project_id":"p-demo","build_digest":"active-code","frame":{"tick":0,"x":-2,"y":0,"action":1},"actions":[-1,0,2]}"#
+    let params = std.json.Value.parse(raw)?
+    assert authorize(state, owner, "code.play", params) == "capability.denied"
+    assert inspect(mut state, owner, query).data.get("entries")?.len() == 0
+    state.trusted_source = true
+    assert validate(state, owner, "code.play", params) == ""
+    let empty = std.json.Value.parse(raw.replace("[-1,0,2]", "[]"))?
+    assert validate(state, owner, "code.play", empty) == "validation.failed"
+    let launch = r#"{"target":"run","session_incarnation":"s","project_id":"p-demo","scene_id":"scene-main","expected_revision":8,"content_generation":"cg-current","idempotency_key":"k","object_id":"player","build_digest":"active-code"}"#
+    assert validate(state, owner, "run.start_authored", std.json.Value.parse(launch)?) == ""
+    let play = r#"{"target":"run","world_id":"r1","expected_revision":0,"expected_observation":{"epoch":"e","session_incarnation":"s","world_incarnation":"r1","sequence":1,"tick":0,"phase":"maintenance","safe_point_id":"sp"},"content_generation":"cg-current","idempotency_key":"k","actions":[-1,1]}"#
+    assert validate(state, owner, "run.play", std.json.Value.parse(play)?) == ""
+    let listen = std.json.Value.parse(play.replace(r#","idempotency_key":"k","actions":[-1,1]"#, ""))?
+    assert validate(state, owner, "run.audio", listen) == ""
+    assert validate(state, owner, "run.audio", std.json.Value.parse(play)?) == "validation.failed"
+    let picture = play.replace(r#""idempotency_key":"k","actions":[-1,1]"#, r#""view":{"width":192,"height":120}"#)
+    let visual = std.json.Value.parse(picture)?
+    assert validate(state, owner, "run.visual", visual) == ""
+    assert validate(state, owner, "run.visual", std.json.Value.parse(picture.replace("192", "2049"))?) == "validation.failed"
+    assert validate(state, owner, "run.visual", listen) == "validation.failed"
+    let checkpoint = std.json.Value.parse(play.replace(r#""actions":[-1,1]"#, r#""name":"first""#))?
+    assert validate(state, owner, "run.checkpoint", checkpoint) == ""
+    assert validate(state, owner, "run.rewind", checkpoint) == ""
+    assert validate(state, owner, "run.rewind", std.json.Value.parse(play)?) == "validation.failed"
+    let rows = inspect(mut state, owner, query).data.get("entries")?
+    assert rows.len() == 3
+    let actions = rows.at(0)?.get("params")?.get("properties")?.get("actions")?
+    assert actions.get("minItems")?.as_u64() == .Some(1) && actions.get("maxItems")?.as_u64() == .Some(1024)
+    let authored = rows.at(1)?.get("result")?.get("properties")?.get("authored")?
+    assert authored.get("required")?.encode().contains("build_digest")
+    assert !authored.get("required")?.encode().contains("game")
+    let current = authored.get("properties")?.get("game")?.get("properties")?
+    assert current.get_view("actors").is_some() && current.get_view("hud").is_some()
+    let actors = current.get("actors")?.get("items")?.get("properties")?
+    assert actors.get_view("parent_id").is_some() && actors.get_view("prototype").is_some()
+    let live = inspect(mut state, owner, r#"{"ids":["session.snapshot"],"target":"world","projection":["result"]}"#)
+    assert !live.data.get("entries")?.at(0)?.get("result")?.encode().contains("authored")
+    assert inspect(mut state, owner, verify).data.get("entries")?.len() == 0
+    state.verification_code = .Some(VerificationPins {
+        project_id: "p-demo", project_revision: 8, content_generation: "cg-current",
+        engine_revision: "engine-1", build_revision: "active-code", backend_revision: "code-backend",
+    })
+    let entries = inspect(mut state, owner, verify).data.get("entries")?
+    assert entries.len() == 7
+    let capture = inspect(mut state, owner, r#"{"catalog":"verification","ids":["run.visual"],"projection":["artifacts"]}"#)
+    let evidence = capture.data.get("entries")?.at(0)?.get("artifacts")?.at(1)?
+    assert evidence.get("name")?.as_str() == .Some("evidence")
+    assert evidence.get("media_type")?.as_str() == .Some("application/json")
+    for i in 0..entries.len() {
+        let pins = entries.at(i)?.get("pins")?
+        assert pins.get("build_revision")?.as_str() == .Some("active-code")
+        assert pins.get("backend_revision")?.as_str() == .Some("code-backend")
+    }
+    let game = inspect(mut state, owner, r#"{"catalog":"verification","namespace":"game"}"#).data.get("entries")?
+    assert game.len() == 3 && game.encode().contains("game-A") && !game.encode().contains("active-code")
+    for denied in [ichor.rpc.Access { writer: "editor", edit: true },
+        ichor.rpc.Access { writer: "viewer", restricted: true, build: true },
+        ichor.rpc.Access { writer: "agent", delegated: true, edit: true, build: true }] {
+        assert inspect(mut state, denied, verify).data.get("entries")?.len() == 0
+        assert authorize(state, denied, "run.play", params) == "capability.denied"
+        assert authorize(state, denied, "run.rewind", checkpoint) == "capability.denied"
+        assert authorize(state, denied, "run.visual", visual) == "capability.denied"
+    }
+}
+
+test "Scene motion discovery exposes solver state and propagates play and replay failures" {
+    let state = verification_fixture()
+    state.trusted_source = true
+    let builder = ichor.rpc.Access { writer: "owner", build: true }
+    let query = r#"{"ids":["run.play","run.replay","run.replay_recording"],"projection":["params","errors"]}"#
+    let rows = inspect(mut state, builder, query).data.get("entries")?
+    assert rows.len() == 3
+    for i in 0..rows.len() {
+        let row = rows.at(i)?
+        assert row.get("params")?.get("properties")?.get_view("motion").is_none()
+        let codes = row.get("errors")?.get("properties")?.get("code")?.get("enum")?.encode()
+        for code in ["game.motion_invalid", "game.motion_conflict", "game.physics_unavailable", "code.timeout",
+            "asset.rights", "content.generation", "animation.invalid_graph"] {
+            assert codes.contains(code)
+        }
+    }
+    let frames = inspect(mut state, builder, r#"{"ids":["code.play"],"projection":["errors"]}"#).data.get("entries")?
+    assert frames.encode().contains("code.timeout") && !frames.encode().contains("game.motion_invalid")
+    let spec = schema(game_spec(), "", 8).get("properties")?.get("systems")?.get("items")?.get("properties")?
+    for name in ["reads", "writes"] {
+        let domains = spec.get(name)?
+        assert domains.get("maxItems")?.as_u64() == .Some(if name == "reads" { 7 } else { 6 })
+        assert domains.get("items")?.get("enum")?.encode().contains("motion")
+        assert domains.get("items")?.get("enum")?.encode().contains("components") == (name == "reads")
+    }
+    let page = inspect(mut state, builder, r#"{"ids":["run.snapshot"],"projection":["result"]}"#)
+    let snapshot = page.data.get("entries")?.at(0)?.get("result")?.get("properties")?
+    let game = snapshot.get("authored")?.get("properties")?.get("game")?
+    assert !game.get("required")?.encode().contains("dynamics")
+    assert !game.get("required")?.encode().contains("components")
+    let component = game.get("properties")?.get("components")?.get("items")?
+    assert component.get("required")? == std.json.Value.parse(r#"["object_id","kind","values"]"#)?
+    assert component.get("properties")?.len() == 3
+    let dynamics = game.get("properties")?.get("dynamics")?.get("properties")?
+    assert dynamics.get("bodies")?.get("maxItems")?.as_u64() == .Some(256)
+    assert dynamics.get("contacts")?.get("maxItems")?.as_u64() == .Some(512)
+    let raw = r#"{"bodies":[{"actor":"box","authority":"dynamic","velocity":[0,1,0],"previous":[3,4,0],"reset":"spawn","sleeping":false,"quiet":0}],"contacts":[{"a":"box","b":"floor","kind":"begin"}]}"#
+    assert accepts(game_dynamics(), std.json.Value.parse(raw)?)
+    assert !accepts(game_dynamics(), std.json.Value.parse(raw.replace("dynamic", "static"))?)
+    assert !accepts(game_dynamics(), std.json.Value.parse(raw.replace("[0,1,0]", "[0,1]"))?)
+    assert !accepts(game_dynamics(), std.json.Value.parse(raw.replace("begin", "collision"))?)
+}
+
+test "VER-REPLAY-001 private Scene recordings require source trust, a replay digest and active code pins" {
+    let state = verification_fixture()
+    let builder = ichor.rpc.Access { writer: "a", profile: "desk", build: true }
+    let query = r#"{"catalog":"verification","ids":["run.recording","run.replay","run.replay_recording"],"projection":["summary","result","errors"]}"#
+    let raw = r#"{"target":"run","world_id":"r1","expected_revision":2,"expected_observation":{"epoch":"e","session_incarnation":"s","world_incarnation":"r1","sequence":3,"tick":2,"phase":"maintenance","safe_point_id":"sp"},"content_generation":"cg-current"EXTRA}"#
+    let read = std.json.Value.parse(raw.replace("EXTRA", ""))?
+    let key = r#","idempotency_key":"k""#
+    let extra = r#","idempotency_key":"k","sha256":"123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0""#
+    let replay = std.json.Value.parse(raw.replace("EXTRA", extra))?
+    let forged = std.json.Value.parse(raw.replace("EXTRA", extra.replace(r#""k""#, r#""k","recording":{}"#)))?
+    assert authorize(state, builder, "run.recording", read) == "capability.denied"
+    assert authorize(state, builder, "run.replay", replay) == "capability.denied"
+    state.trusted_source = true
+    assert validate(state, builder, "run.recording", read) == ""
+    assert validate(state, builder, "run.recording", replay) == "validation.failed"
+    assert validate(state, builder, "run.replay", std.json.Value.parse(raw.replace("EXTRA", key))?) == "validation.failed"
+    assert validate(state, builder, "run.replay", forged) == "validation.failed"
+    assert validate(state, builder, "run.replay", replay) == ""
+    let chosen = replay.encode().replace(r#""k""#, r#""k","event_tick":2"#)
+    assert validate(state, builder, "run.replay", std.json.Value.parse(chosen)?) == ""
+    let zero = chosen.replace(r#""event_tick":2"#, r#""event_tick":0"#)
+    assert validate(state, builder, "run.replay", std.json.Value.parse(zero)?) == "validation.failed"
+    assert inspect(mut state, builder, query).data.get("entries")?.len() == 0
+    state.verification_code = .Some(VerificationPins {
+        project_id: "p-demo", project_revision: 8, content_generation: "cg-current",
+        engine_revision: "engine-1", build_revision: "active-code", backend_revision: "code-backend",
+    })
+    for denied in [ichor.rpc.Access { writer: "reader" }, ichor.rpc.Access { writer: "guest", build: true, restricted: true },
+        ichor.rpc.Access { writer: "agent", build: true, edit: true, delegated: true }] {
+        assert inspect(mut state, denied, query).data.get("entries")?.len() == 0
+        assert authorize(state, denied, "run.recording", read) == "capability.denied"
+        assert authorize(state, denied, "run.replay", replay) == "capability.denied"
+    }
+    let rows = inspect(mut state, builder, query).data.get("entries")?
+    assert rows.len() == 3
+    for i in 0..rows.len() {
+        let row = rows.at(i)?
+        assert row.get("pins")?.get("build_revision")?.as_str() == .Some("active-code")
+        assert row.get("pins")?.get("backend_revision")?.as_str() == .Some("code-backend")
+        assert row.get("replay_scope")?.as_str() == .Some("pinned_build")
+        assert row.get("errors")?.encode().contains("replay.limit")
+        if i > 0 {
+            let result = row.get("result")?
+            assert !result.get("required")?.encode().contains("moment")
+            let moment = result.get("properties")?.get("moment")?.get("properties")?
+            let events = moment.get("events")?
+            assert events.get("maxItems")?.as_u64() == .Some(64)
+            assert events.get("items")?.get("required")?.encode().contains("source")
+        }
+    }
+    let ticks = rows.at(0)?.get("result")?.get("properties")?.get("ticks")?
+    assert ticks.get("maxItems")?.as_u64() == .Some(1024)
+    let fields = ticks.get("items")?.get("required")?.encode()
+    assert fields.contains("state_digest") && fields.contains("events_digest")
+    assert rows.at(0)?.get("retry")?.as_str() == .Some("read")
+    assert rows.at(1)?.get("retry")?.as_str() == .Some("idempotency_key_required")
+    assert rows.at(1)?.get("errors")?.encode().contains("replay.diverged")
+    assert rows.at(2)?.get("retry")?.as_str() == .Some("no_automatic_retry")
+    assert rows.at(2)?.get("errors")?.encode().contains("replay.incompatible")
+}
+
+test "Private recording metadata remains discoverable with trusted source before build activation" {
+    let state = verification_fixture()
+    let caller = ichor.rpc.Access { writer: "builder", build: true }
+    let query = r#"{"ids":["run.record","run.recordings","run.read_recording","run.replay_recording"],"projection":["summary","result"]}"#
+    let project = std.json.Value.parse(r#"{"project_id":"p-demo"}"#)?
+    let id = "123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0"
+    let saved = std.json.Value.parse(r#"{"project_id":"p-demo","recording_id":"ID"}"#.replace("ID", id))?
+    assert inspect(mut state, caller, query).data.get("entries")?.len() == 0
+    state.trusted_source = true
+    let denied = ichor.rpc.Access { writer: "builder", build: true, delegated: true }
+    assert inspect(mut state, denied, query).data.get("entries")?.len() == 0
+    assert validate(state, caller, "run.recordings", project) == ""
+    assert validate(state, caller, "run.recordings", saved) == "validation.failed"
+    assert validate(state, caller, "run.read_recording", saved) == ""
+    assert validate(state, caller, "run.replay_recording", project) == "validation.failed"
+    assert validate(state, caller, "run.replay_recording", saved) == ""
+    let chosen = r#"{"project_id":"p-demo","recording_id":"ID","event_tick":1024}"#.replace("ID", id)
+    assert validate(state, caller, "run.replay_recording", std.json.Value.parse(chosen)?) == ""
+    assert validate(state, caller, "run.read_recording", std.json.Value.parse(chosen)?) == "validation.failed"
+    let excessive = std.json.Value.parse(chosen.replace("1024", "1025"))?
+    assert validate(state, caller, "run.replay_recording", excessive) == "validation.failed"
+    let discard = std.json.Value.parse(r#"{"project_id":"p-demo","recording_id":"ID","idempotency_key":"k"}"#.replace("ID", id))?
+    assert validate(state, caller, "run.discard_recording", saved) == "validation.failed"
+    assert validate(state, caller, "run.discard_recording", discard) == ""
+    assert authorize(state, denied, "run.discard_recording", discard) == "capability.denied"
+    let rows = inspect(mut state, caller, query).data.get("entries")?
+    assert rows.len() == 4
+    let summary = rows.at(1)?.get("result")?
+    assert rows.at(1)?.get("id")?.as_str() == .Some("run.record")
+    assert rows.at(1)?.get("retry")?.as_str() == .Some("idempotency_key_required")
+    assert rows.at(2)?.get("result")?.get("items")? == summary
+    assert summary.get("required")?.encode().contains("engine_digest")
+    assert !summary.encode().contains("player_id") && !summary.encode().contains("state_digest")
+}
+
+test "Pinned rendering uses matching targets, camera dimensions and world provenance" {
+    let state = verification_fixture()
+    let caller = ichor.rpc.Access { writer: "a" }
+    let raw = r#"{"target":"world","world_id":"w4","expected_revision":15,"expected_observation":{"epoch":"e","session_incarnation":"s","world_incarnation":"w4","sequence":1,"tick":0,"phase":"maintenance","safe_point_id":"sp"},"content_generation":"cg-original","view":{"width":640,"height":360,"yaw":0.3},"pick":{"x":3,"y":1}}"#
+    let params = std.json.Value.parse(raw)?
+    assert validate(state, caller, "world.render", params) == ""
+    assert validate(state, caller, "run.render", params) == "validation.failed"
+    assert validate(state, caller, "run.render", std.json.Value.parse(raw.replace(r#""world""#, r#""run""#))?) == ""
+    assert validate(state, caller, "world.render", std.json.Value.parse(raw.replace("640", "9000"))?) == "validation.failed"
+    let viewer = ichor.rpc.Access { writer: "v", restricted: true }
+    assert authorize(state, viewer, "world.render", params) == "capability.denied"
+    let origin = ichor.render.Origin {
+        revision: 3, world_revision: 15, tick: 0, interval: .{ start: 0, end: 0, factor: 0.0 },
+        held: true, reset: .First, products: [], viewport: .Some(.{ width: 640, height: 360 }),
+        publication: .Some(.{ project_id: "p-demo", scene_id: "main", content_generation: "cg-original",
+            project_snapshot: "hash" }),
+    }
+    assert accepts(render_origin(), std.json.Value.parse(std.json.encode(origin))?)
+    let query = r#"{"catalog":"verification","ids":["world.render","run.render"]}"#
+    let rows = inspect(mut state, caller, query).data.get("entries")?
+    assert rows.len() == 1 && rows.at(0)?.get("id")?.as_str() == .Some("world.render")
+    assert rows.at(0)?.get("pins")?.get("world_id")?.as_str() == .Some("w4")
+    assert rows.at(0)?.get("artifacts")?.at(1)?.get("media_type")?.as_str() == .Some("image/x-portable-pixmap")
+}

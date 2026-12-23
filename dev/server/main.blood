@@ -1,0 +1,78 @@
+namespace ichordev.server
+
+@derive(std.Json)
+priv struct Fault {
+    armed: bool = false,
+    consumed: bool = false,
+    writer: str = "",
+    phase: str = "",
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Arm {
+    writer: str,
+    phase: str,
+}
+
+priv struct Host {
+    fault: Fault,
+    diagnostics: ichordev.diagnostics.State,
+}
+
+impl ichorbackend.Extension for Host {
+    fn request(mut host: Host, mut world: ichor.live.State, access: ichor.rpc.Access, call: ichor.rpc.Request, audit_ns: i64) -> ichor.rpc.Reply {
+        if !call.method.starts_with("debug.") { return ichor.rpc.reject("method.unknown") }
+        if !access.debug { return ichor.rpc.reject("capability.denied") }
+        if call.method == "debug.fault.inspect" && call.params.len() == 0 { return ichor.rpc.success(host.fault) }
+        if call.method != "debug.fault.arm" {
+            return ichordev.diagnostics.handle(mut host.diagnostics, mut world, access, call.method, call.params, audit_ns)
+        }
+        let .Ok(arm) = try std.json.decode<Arm>(call.params.encode()) else { return ichor.rpc.reject("validation.failed") }
+        if arm.phase != "precommit" || !(arm.writer == "a" || arm.writer == "b") {
+            return ichor.rpc.reject("validation.failed")
+        }
+        if host.fault.armed { return ichor.rpc.reject("fault.already_armed") }
+        host.fault = Fault { armed: true, writer: arm.writer, phase: arm.phase }
+        ichor.rpc.success(host.fault)
+    }
+
+    fn before_commit(mut host: Host, access: ichor.rpc.Access, call: ichor.rpc.Request) -> str {
+        if host.fault.armed && access.writer == host.fault.writer && call.method == "author.batch.apply" {
+            host.fault.armed = false
+            host.fault.consumed = true
+            return "fault.precommit"
+        }
+        ""
+    }
+}
+
+priv layer SourceTools: ichorbackend.SourceTools needs { std.sys.Fs, std.sys.Process } {
+    let state: std.sync.Mutex<ichordev.source_debug.State> = std.sync.Mutex.new<ichordev.source_debug.State>(ichordev.source_debug.State.new())
+
+    fn request(source: ichor.gamecode.State, project: str, access: ichor.rpc.Access,
+        call: ichor.rpc.Request, audit_ns: i64) -> ichor.rpc.Reply {
+        if !call.method.starts_with("debug.source.") { return ichor.rpc.reject("method.unknown") }
+        if !access.debug { return ichor.rpc.reject("capability.denied") }
+        if (call.params.get("project_id") ?? .Null).as_str() != .Some(project.clone()) {
+            return ichor.rpc.reject("scope.invalid")
+        }
+        state.with(|mut debug: ichordev.source_debug.State| -> ichor.rpc.Reply {
+            ichordev.source_debug.handle(mut debug, source, access, call.method, call.params, audit_ns)
+        })
+    }
+}
+
+priv fn run() -> u8 needs { ichorbackend.SourceTools, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.os.Libc, std.sys.Random, ichor.ipc.SocketMode } {
+    if std.os.args() == ["--content-worker"] { return ichor.content.worker_main() }
+    let .Some(config) = ichorbackend.config(std.os.args(), true) else { return 2 }
+    let writers = ichorbackend.grants()
+    writers.push(ichor.rpc.Access { writer: "debug", debug: true, reverse_others: true })
+    let fault = Host { fault: Fault {}, diagnostics: ichordev.diagnostics.State.new() }
+    let catalog = ichordev.catalog.new()
+    ichorbackend.serve(mut fault, config, writers, mut catalog)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, SourceTools, std.os.Libc, ichor.ipc.SocketMode } { run() }
+}

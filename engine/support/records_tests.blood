@@ -1,0 +1,208 @@
+namespace ichor.support
+
+test "SUPPORT-001 clean restart, interrupted operation, torn tail and private files" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("private-path-marker")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let state = State.open(dir.path(), caller())
+        assert !state.loss
+        let _ = preview(mut state, true)?
+        assert std.sys.Fs.list(dir.path())?.is_empty()
+        let first = begin(mut state, caller(), "edit.apply")
+        finish(mut state, caller(), first, "conflict.stale_revision")
+        let second = begin(mut state, caller(), "asset.import")
+        finish(mut state, caller(), second, "scan.cycle")
+        assert begin(mut state, caller(), "asset.source/private-marker") == 0
+        let third = begin(mut state, caller(), "asset.import")
+        finish(mut state, caller(), third, "scan.missing \"private-error-marker\"")
+        let _ = begin(mut state, caller(), "edit.undo")
+        assert !state.loss
+        let files = std.sys.Fs.list(dir.path())?
+        assert files.len() == 1
+        assert !files[0].name.contains("private")
+        let bytes = std.sys.Fs.read_text(state.path)?
+        assert !bytes.contains("private")
+        assert !std.json.encode(state.current).contains("private")
+        assert (std.sys.Fs.stat(state.path)?.mode & 63) == 0
+        let clean = State.open(dir.path(), caller())
+        let report = preview(mut clean, true)?
+        assert report.text.contains("edit.apply | dispatch | failed | conflict.stale_revision\n")
+        assert report.text.contains("asset.import | dependency_scan | failed | scan.cycle\n")
+        assert report.text.contains("asset.import | dispatch | failed | unknown\n")
+        assert report.text.contains("edit.undo | dispatch | unknown\n")
+        assert !report.text.contains("Coverage incomplete")
+        assert !report.text.contains("private")
+        assert !report.text.contains("started")
+        let other = ichor.rpc.Access { writer: "different", profile: "local" }
+        let isolated = State.open(dir.path(), other)
+        assert isolated.previous.is_empty()
+        assert handle(mut isolated, caller(), "diagnostics.get", lookup(report)?).code == "access.denied"
+        let fd = std.sys.Fs.open(state.path, .Append)?
+        {
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, "{\"schema\":1,\"unknown\":\"private-tail-marker")?
+        }
+        let damaged = State.open(dir.path(), caller())
+        let partial = preview(mut damaged, true)?
+        assert partial.text.contains("Coverage incomplete")
+        assert partial.text.contains("conflict.stale_revision")
+        assert partial.text.contains("edit.undo | dispatch | unknown")
+        assert !partial.text.contains("private")
+        assert !std.json.encode(damaged.previous).contains("private")
+    }
+}
+
+test "SUPPORT-001 expire on read, on restart and before exposing a frozen preview" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live } {
+        std.sys.Fs.create_dir_mode("/local", 448)?
+        let state = State.open("/local", caller())
+        let n = begin(mut state, caller(), "edit.apply")
+        finish(mut state, caller(), n, "conflict.stale_revision")
+        std.sys.Clock.Test.advance(std.time.seconds(604799))
+        let _ = begin(mut state, caller(), "asset.import")
+        let snapshot = preview(mut state, false)?
+        assert snapshot.text.contains("stale_revision")
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        assert handle(mut state, caller(), "diagnostics.get", lookup(snapshot)?).code == "diagnostics.expired"
+        assert !preview(mut state, false)?.text.contains("stale_revision")
+        assert !std.sys.Fs.read_text(state.path)?.contains("stale_revision")
+        let reader = State.open("/local", caller())
+        assert preview(mut reader, true)?.text.contains("asset.import")
+        std.sys.Clock.Test.advance(std.time.seconds(604800))
+        let expired = State.open("/local", caller())
+        assert expired.previous.is_empty()
+        assert std.sys.Fs.read_text(expired.path)?.is_empty()
+        assert !expired.loss
+    }
+}
+
+test "SUPPORT-001 bounded rotation and lost storage preserve the original reply" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live } {
+        std.sys.Fs.create_dir_mode("/local", 448)?
+        let digest = ichor.gamecode.hash("first server executable")
+        let state = State.open_build("/local", caller(), Build { executable: digest.clone() })
+        for _ in 0..64 {
+            let n = begin(mut state, caller(), "edit.apply")
+            finish(mut state, caller(), n, "conflict.stale_revision")
+            assert std.sys.Fs.list("/local")?.len() == 1
+            assert std.sys.Fs.stat(state.path)?.len <= MAX_BYTES
+            assert state.current.len() <= LIMIT
+        }
+        let next = ichor.gamecode.hash("same version, rebuilt server")
+        let reader = State.open_build("/local", caller(), Build { executable: next.clone() })
+        let original = preview(mut reader, true)?.text
+        assert original.starts_with("Ichor backend SHA-256 $digest\n")
+        assert !original.contains(next) && valid_report(original, true)
+        assert !valid_report(original.replace(digest, "private/server"), true)
+        assert !valid_report(original.replace(digest, "${digest}0"), true)
+        let current = preview(mut reader, false)?.text
+        assert current.starts_with("Ichor backend SHA-256 $next\n") && valid_report(current, false)
+        assert reader.previous.len() == LIMIT
+        assert reader.previous[0].number == 17
+        assert reader.previous[LIMIT - 1].number == 64
+        let code = ichor.rpc.reject("validation.failed")
+        let n = begin(mut state, caller(), "edit.apply")
+        std.sys.Fs.rename("/local", "/moved")?
+        finish(mut state, caller(), n, code.code)
+        assert code == ichor.rpc.reject("validation.failed")
+        let report = preview(mut state, false)?
+        assert report.text.contains("validation.failed")
+        assert report.text.contains("Coverage incomplete | local storage unavailable")
+        let interrupted = State.open("/moved", caller())
+        let last = preview(mut interrupted, true)?
+        assert last.text.contains("operation 65\nedit.apply | dispatch | unknown")
+        assert last.text.contains("conflict.stale_revision")
+    }
+}
+
+test "SUPPORT-001 strict revalidation rejects unknown builds, schemas and private values" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live } {
+        std.sys.Fs.create_dir_mode("/local", 448)?
+        let state = State.open("/local", caller())
+        let n = begin(mut state, caller(), "edit.apply")
+        finish(mut state, caller(), n, "conflict.stale_revision")
+        let valid = std.sys.Fs.read_text(state.path)?
+        for bad in [
+            valid.replace("\"schema\":1", "\"schema\":2"),
+            valid.replace("\"development\":true", "\"development\":true,\"executable\":\"private/server\""),
+            valid.replace("\"major\":0", "\"major\":\"private-build-marker\""),
+            valid.replace("edit.apply", "private-method-marker"),
+            valid.replace("dispatch", "private-phase-marker"),
+            valid.replace("failed", "private-outcome-marker"),
+            valid.replace("conflict.stale_revision", "private-error-marker"),
+            valid.replace("backend", "private-component-marker"),
+            valid.replace("{", "{\"asset\":\"private-asset-marker\","),
+        ] {
+            std.sys.write_text(state.path, bad)?
+            let reader = State.open("/local", caller())
+            assert reader.previous.is_empty()
+            let text = preview(mut reader, true)?.text
+            assert text.contains("Coverage incomplete")
+            assert !text.contains("private")
+            assert !text.contains("0.1.0-dev")
+        }
+    }
+}
+
+test "SUPPORT-001 a newer reader preserves the original build and bounds storage across writers" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        std.sys.Fs.create_dir_mode("/local", 448)?
+        let older = State.open("/local", caller())
+        let stranger = ichor.rpc.Access { writer: "another", profile: "local" }
+        let competing = State.open("/local", stranger)
+        let n = begin(mut older, caller(), "asset.import")
+        finish(mut older, caller(), n, "scan.missing")
+        let _ = begin(mut competing, stranger, "edit.apply")
+        assert competing.loss
+        let fresh = State.open("/local", stranger)
+        assert fresh.previous.is_empty()
+        assert fresh.loss
+        assert std.sys.Fs.list("/local")?.len() == 1
+        let newer = State.open_build("/local", caller(), Build { minor: 2, executable: ichor.gamecode.hash("new server") })
+        let _ = begin(mut newer, caller(), "edit.apply")
+        let original = preview(mut newer, true)?
+        let latest = preview(mut newer, false)?
+        assert original.text.starts_with("Ichor backend SHA-256 unavailable\n")
+        assert original.text.contains("build 0.1.0-dev")
+        assert original.text.contains("scan.missing")
+        assert !original.text.contains("0.2.0-dev")
+        assert latest.text.contains("build 0.2.0-dev")
+        assert !latest.text.contains("0.1.0-dev")
+        assert original.reference != latest.reference
+        assert std.sys.Fs.list("/local")?.len() == 1
+    }
+}
+
+test "SUPPORT-001 only the original profile can discard a pending first write" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live } {
+        std.sys.Fs.create_dir_mode("/local", 448)?
+        let state = State.open("/local", caller())
+        let pending = "${state.path}.pending"
+        std.sys.write_text(pending, "partial")?
+        let profile = caller()
+        profile.profile = "another"
+        let writer = caller()
+        writer.writer = "another"
+        for other in [profile, writer] {
+            let denied = State.open("/local", other)
+            assert denied.loss
+            let _ = begin(mut denied, other, "edit.apply")
+            assert std.sys.Fs.list("/local")?.len() == 1
+            assert std.sys.Fs.read_text(pending)? == "partial"
+        }
+        let recovered = State.open("/local", caller())
+        assert !recovered.loss && recovered.damaged
+        assert !std.sys.Fs.exists(pending)?
+        let _ = begin(mut recovered, caller(), "edit.apply")
+        std.sys.write_text(pending, "partial")?
+        let reopened = State.open("/local", caller())
+        assert !std.sys.Fs.exists(pending)?
+        let previous = preview(mut reopened, true)?
+        assert previous.text.contains("edit.apply | dispatch | unknown")
+        assert previous.text.contains("Coverage incomplete")
+        std.sys.write_text("/local/.support.pending", "unscoped")?
+        let unscoped = State.open("/local", caller())
+        assert unscoped.loss && unscoped.previous.is_empty()
+        assert std.sys.Fs.read_text("/local/.support.pending")? == "unscoped"
+    }
+}

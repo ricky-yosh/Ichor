@@ -1,0 +1,78 @@
+namespace ichor.net
+
+priv fn transfer(sender: Loopback, receiver: Loopback, packet: Packet) -> Packet
+    needs { std.sys.Net } fails { Error, std.sys.IoError } {
+    sender.send(receiver.port(), packet)?
+    incoming(receiver, sender.port())?
+}
+
+priv fn incoming(receiver: Loopback, port: u16) -> Packet
+    needs { std.sys.Net } fails { Error, std.sys.IoError } {
+    for _ in 0..10000 {
+        if receiver.poll(port)? is .Some(arrived) { return arrived }
+    }
+    fail problem("net.incomplete", "loopback", 0)
+}
+
+test "SVC-NET-001 SVC-NET-002 native UDP exchanges handshake, input and authoritative pose" {
+    provide { std.sys.Net.Live } {
+        let a = Loopback.bind()?
+        defer a.close()
+        let b = Loopback.bind()?
+        defer b.close()
+        assert a.port() != b.port() && a.poll(b.port())?.is_none()
+        let server = open(fixture())?
+        let player = open(fixture())?
+        let .Hello(request) = transfer(b, a, .Hello(player.manifest()))? else { assert false; return }
+        let host = server.host(53, request)?
+        let .Hello(reply) = transfer(a, b, .Hello(server.manifest()))? else { assert false; return }
+        let client = player.join(41, reply)?
+        let command = client.predict(.{ x: 1, attack: true })?
+        for attempt in 0..2 {
+            let .Input(input) = transfer(b, a, .Input(command))? else { assert false; return }
+            let outcome = host.submit(53, input)?
+            assert outcome == (if attempt == 0 { Admission.Queued } else { Admission.Duplicate })
+        }
+        let snapshot = host.step()?
+        let .State(received) = transfer(a, b, .State(snapshot.clone()))? else { assert false; return }
+        let report = client.receive(41, received)?
+        assert report.intents.len() == 1 && report.intents[0].audio.event.name == "shot"
+        assert received == snapshot && client.confirmed_hash() == snapshot.checkpoint_hash
+        assert client.position().x > 0.0 && client.position() == snapshot.position
+        let .State(repeated) = transfer(a, b, .State(snapshot.clone()))? else { assert false; return }
+        assert client.receive(41, repeated)?.intents.is_empty()
+    }
+}
+
+test "UDP rejects another sender, malformed wire data and oversized packets" {
+    provide { std.sys.Net.Live } {
+        let a = Loopback.bind()?
+        defer a.close()
+        let b = Loopback.bind()?
+        defer b.close()
+        let outsider = Loopback.bind()?
+        defer outsider.close()
+        let offer = open(fixture())?.manifest()
+        outsider.send(a.port(), .Hello(offer.clone()))?
+        let spoofed = try { let _ = incoming(a, b.port())?; false } catch {
+            Error { code, .. } => code == "net.unauthorized",
+            _ => ?,
+        }
+        assert spoofed
+        let _ = std.sys.Net.send_to(b.fd, std.sys.SocketAddr.localhost(a.port()), b"{}")?
+        let malformed = try { let _ = incoming(a, b.port())?; false } catch {
+            Error { code, requirement, .. } => code == "net.invalid" && requirement == "packet",
+            _ => ?,
+        }
+        assert malformed
+        let bad = offer.clone()
+        while bad.build.len() <= 1200 { bad.build.push(offer.build) }
+        let oversized = try { b.send(a.port(), .Hello(bad))?; false } catch {
+            Error { code, requirement, .. } => code == "net.invalid" && requirement == "datagram",
+            _ => ?,
+        }
+        assert oversized
+        assert a.poll(b.port())?.is_none()
+        assert transfer(b, a, .Hello(offer.clone()))? == .Hello(offer.clone())
+    }
+}

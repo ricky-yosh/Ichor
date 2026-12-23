@@ -1,0 +1,193 @@
+namespace ichor.render
+
+/// Fit a 2D room in the viewport, or follow the player's forward axis in 3D.
+/// The actor update and explicit view both use +X right, +Y down and +Z forward.
+pub fn game_camera(spec: ichor.gamecode.GameSpec, state: ichor.gamecode.PlayState, width: u64, height: u64) -> View {
+    let view = View { width, height }
+    let world = actor_transforms(state, spec.dimension) ?? return view
+    if spec.dimension == 3 {
+        for i in 0..state.actors.len() {
+            if state.actors[i].id != state.player_id { continue }
+            let m = world[i].spatial
+            view.yaw = std.f64.atan2(m.z.x, m.z.z)
+            let s = view.yaw.sin()
+            let c = view.yaw.cos()
+            view.x = m.origin.x - 3.25 * s + 0.85 * c
+            view.z = m.origin.z - 3.25 * c - 0.85 * s
+            view.y = m.origin.y - 1.4
+            view.pitch = 0.16
+            view.zoom = 25.0
+            break
+        }
+        return view
+    }
+    let min_x: f64 = 1.0e9
+    let min_y: f64 = 1.0e9
+    let max_x: f64 = -1.0e9
+    let max_y: f64 = -1.0e9
+    for i in 0..state.actors.len() {
+        if !state.actors[i].visible { continue }
+        let m = world[i].flat
+        let dx = (m.x.x.abs() + m.y.x.abs()) * 0.5
+        let dy = (m.x.y.abs() + m.y.y.abs()) * 0.5
+        min_x = min_x.min(m.origin.x - dx)
+        max_x = max_x.max(m.origin.x + dx)
+        min_y = min_y.min(m.origin.y - dy)
+        max_y = max_y.max(m.origin.y + dy)
+    }
+    if max_x < min_x { return view }
+    view.x = (min_x + max_x) * 0.5
+    view.y = (min_y + max_y) * 0.5
+    view.zoom = (width.to_f64() / (max_x - min_x + 1.0).max(8.0))
+        .min(height.to_f64() / (max_y - min_y + 1.0).max(6.0))
+    view
+}
+
+priv fn actor_color(actor: ichor.gamecode.Actor, player: bool) -> u32 {
+    if actor.color != 0 { actor.color }
+    else if player { 0x42e1d3ff } else { 0x7790afff }
+}
+
+priv fn event_for(state: ichor.gamecode.PlayState, id: str, name: str) -> bool {
+    for event in state.events {
+        if event.name == name && (event.source == id || event.target == id) { return true }
+    }
+    false
+}
+
+/// Transparent UI and floor accents should never replace the object underneath.
+priv fn overlay(mut scene: Scene, id: u64, x: f64, y: f64, w: f64, h: f64, color: u32) {
+    let mark = sprite(id, x, y, w, h, color)
+    mark.pickable = false
+    mark.ui = true
+    scene.sprites.push(mark)
+}
+
+/// Draw a host-validated state over its pinned projection. Retain real asset
+/// geometry, suppress invisible actors and remove editor-only transform handles.
+pub fn game_draw(mut scene: Scene, spec: ichor.gamecode.GameSpec, state: ichor.gamecode.PlayState, view: View)
+    fails { Error } {
+    check_camera(view)?
+    if scene.viewport != .Some(view) || scene.tick != state.tick ||
+        (spec.dimension != 2 && spec.dimension != 3) || spec.state_schema != state.schema {
+        fail Error { code: "game.projection" }
+    }
+    if scene.publication is .Some(pin) && pin.scene_id != state.scene_id { fail Error { code: "game.scene" } }
+    let world = actor_transforms(state, spec.dimension)?
+    let ids: Map<str, u64> = []
+    for id in scene.names.keys_view() {
+        if scene.names.get_view(id) is .Some(name) { ids.insert(name.to_owned(), id) }
+    }
+    let hidden: Set<u64> = []
+    let actors: Map<u64, u64> = []
+    for i in 0..state.actors.len() {
+        let actor = state.actors[i]
+        let id = ids.get(actor.id) ?? fail Error { code: "missing-object", resource: actor.id.clone() }
+        actors.insert(id, i)
+        if !actor.visible { let _ = hidden.insert(id) }
+    }
+    if scene.publication.is_none() { scene.sprites.clear() }
+    if !hidden.is_empty() {
+        let sprites: Vec<Sprite> = []
+        let triangles: Vec<Triangle> = []
+        for s in scene.sprites { if !hidden.contains(s.id) { sprites.push(s.clone()) } }
+        for t in scene.triangles { if !hidden.contains(t.id) { triangles.push(t.clone()) } }
+        scene.sprites = move sprites
+        scene.triangles = move triangles
+    }
+    let eye = Point { x: view.x, y: view.y, z: view.z }
+    let rotation = orientation(view)
+    if scene.publication.is_none() { scene.sun = vector(rotation, scene.sun) }
+    scene.eye = eye
+    if spec.dimension == 3 && !scene.sprites.is_empty() {
+        let sprites = std.mem.replace(mut scene.sprites, [])
+        for s in sprites {
+            if actors.lookup(s.id) is .Some(index) { billboard(mut scene, s, world[index], rotation, view)? }
+            else { scene.sprites.push(s.clone()) }
+        }
+    }
+    scene.clear = if spec.dimension == 2 { 0x0a1121ff } else { 0x375879ff }
+    if spec.dimension == 2 && state.schema == "Vault@1" {
+        for i in 0..state.actors.len() {
+            if state.actors[i].id == state.player_id { vault_floor(mut scene, view, state.seed, world[i].flat.origin) }
+        }
+    }
+    if spec.dimension == 3 && state.schema == "Ridge@1" { ridge_sky(mut scene, view) }
+    for i in 0..state.actors.len() {
+        let actor = state.actors[i]
+        if !actor.visible { continue }
+        let id = ids.get(actor.id) ?? fail Error { code: "missing-object", resource: actor.id.clone() }
+        let player = actor.id == state.player_id
+        if actor.prototype.is_empty() && (player || actor.solid || !actor.shape.is_empty()) {
+            if spec.dimension == 2 {
+                game_sprite(mut scene, state, i, id, world[i].flat, view)
+            } else {
+                game_mesh(mut scene, state, i, id, world[i].spatial, rotation)
+            }
+        }
+        if player && spec.dimension == 3 { sight(mut scene, state, id, world[i].spatial, view, rotation) }
+    }
+    game_history(mut scene, state, ids, actors, rotation)?
+}
+
+/// The committed pose is already in the projected scene. Use the prior pose
+/// only for temporal reprojection. Origin has one interval for the whole
+/// frame, so a discontinuity on any controlled actor invalidates it.
+priv fn game_history(mut scene: Scene, state: ichor.gamecode.PlayState, ids: Map<str, u64>,
+    actors: Map<u64, u64>, rotation: Transform) fails { Error } {
+    let .Some(dynamics) = state.dynamics else { return }
+    if dynamics.bodies.is_empty() { return }
+    let offsets: Map<u64, Point> = []
+    let reset: Reset = .None
+    for body in dynamics.bodies {
+        let id = ids.get(body.actor) ?? fail Error { code: "game.projection" }
+        let i = actors.get(id) ?? fail Error { code: "game.projection" }
+        if body.authority != "kinematic" && body.authority != "dynamic" { fail Error { code: "game.projection" } }
+        match body.reset {
+            "correction" => { reset = .Correction }
+            "spawn" => { if !(reset is .Correction) { reset = .Spawn } }
+            "continuous" => {
+                if !(reset is .None) { continue }
+                if state.tick == 0 || body.previous.len() != 3 {
+                    reset = .MissingEndpoint
+                    continue
+                }
+                let p = body.previous
+                let q = state.actors[i].position
+                let previous = Point { x: p[0], y: p[1], z: p[2] }
+                let current = Point { x: q[0], y: q[1], z: q[2] }
+                let offset = vector(rotation, sub(previous, current))
+                if !finite(previous) || !finite(offset) { reset = .MissingEndpoint }
+                else { offsets.insert(id, offset) }
+            }
+            _ => fail Error { code: "game.projection" }
+        }
+    }
+    if scene.reset is .None { scene.reset = reset }
+    if !(scene.reset is .None) {
+        scene.interval = .None
+        for t in mut scene.triangles { t.previous_offset = Point {} }
+        return
+    }
+    scene.interval = .Some(Interval { start: state.tick - 1, end: state.tick, factor: 1.0 })
+    if scene.triangles.is_empty() { return }
+
+    // Actor transforms already validated the hierarchy. A visual attachment
+    // inherits its unparented body's translation, even when listed first.
+    for actor in state.actors {
+        let parent = actor.parent_id.clone()
+        while !parent.is_empty() {
+            let ancestor = ids.get(parent) ?? fail Error { code: "game.projection" }
+            if offsets.lookup(ancestor) is .Some(delta) {
+                let id = ids.get(actor.id) ?? fail Error { code: "game.projection" }
+                offsets.insert(id, delta)
+                break
+            }
+            let i = actors.get(ancestor) ?? fail Error { code: "game.projection" }
+            parent = state.actors[i].parent_id.clone()
+        }
+    }
+    for t in mut scene.triangles {
+        if offsets.lookup(t.id) is .Some(delta) { t.previous_offset = delta }
+    }
+}

@@ -1,0 +1,365 @@
+namespace ichoreditor
+
+struct ProjectRun {
+    frame: LiveFrame,
+    scene: Snapshot,
+    controlled: str,
+    digest: str,
+    catalog: str = "",
+    image: Option<RunImage> = .None,
+    center_x: f64 = 3.0,
+    center_y: f64 = -1.0,
+    requested: bool = false,
+    game: Option<GameView> = .None,
+    keys: RunKeys = RunKeys {},
+}
+
+fn ProjectRun.run_stamp(run: ProjectRun, root: Root, panel: Panel) -> Stamp {
+    let current = stamp(root, panel, run.scene, .None, false)
+    current.revision = run.frame.revision
+    current.generation = run.frame.cursor.generation.clone()
+    if run.image is .Some(image) { current.generation.push(image.hash) }
+    current
+}
+
+fn Studio.played(mut s: Studio, item: Review, data: std.json.Value, scene: Snapshot, session: str) -> bool {
+    if item.method == "run.render" {
+        let .Some(run) = std.mem.replace(mut s.run, .None) else { return false }
+        run.image = run.rendered(data)
+        let ok = run.image.is_some()
+        s.run = .Some(move run)
+        return ok
+    }
+    if item.method == "run.close" {
+        let .Some(old) = s.run else { return false }
+        if text_at(data, "target") != "run" || text_at(data, "world_id") != old.frame.world_id ||
+            (data.get("closed") ?? .Null).as_bool() != .Some(true) { return false }
+        s.pause_clock("")
+        s.run = .None
+        s.inputs.clear()
+        return true
+    }
+    let .Ok(frame) = try std.json.decode<LiveFrame>(data.encode()) else { return false }
+    let .Some(program) = data.get_view("authored") else { return false }
+    let controlled = text_at(program, "object_id")
+    let digest = text_at(program, "build_digest")
+    if frame.target != "run" || frame.world_id.is_empty() || frame.project_id != scene.project_id ||
+        frame.scene_id != scene.scene_id || !frame.observation.valid(session, frame.observation.world_incarnation) ||
+        frame.tick != frame.observation.tick || frame.cursor.target != "run" || frame.cursor.world_id != frame.world_id ||
+        frame.revision != frame.cursor.revision || frame.cursor.generation.is_empty() ||
+        ((program.get("frame") ?? .Null).get("tick") ?? .Null).as_u64() != .Some(frame.tick) { return false }
+    let spec: Option<ichor.gamecode.GameSpec> = .None
+    let poses = if item.method == "run.start_authored" {
+        let .Some(active) = s.active(scene) else { return false }
+        if active.build_digest != digest { return false }
+        spec = active.descriptor.game.clone()
+        if frame.project_revision != scene.revision || frame.content_generation != scene.content_generation ||
+            controlled != text_at(item.params, "object_id") || digest != text_at(item.params, "build_digest") ||
+            frame.tick != 0 { return false }
+        scene.clone()
+    } else {
+        let .Some(prior) = s.run else { return false }
+        if frame.world_id != prior.frame.world_id || prior.digest != digest || prior.controlled != controlled ||
+            frame.observation.world_incarnation != prior.frame.observation.world_incarnation ||
+            frame.project_revision != prior.frame.project_revision || frame.content_generation != prior.frame.content_generation ||
+            frame.cursor.generation != prior.frame.cursor.generation || frame.revision < prior.frame.revision ||
+            (frame.tick < prior.frame.tick && frame.observation.epoch == prior.frame.observation.epoch) { return false }
+        if item.method == "run.play" {
+            let .Some(actions) = item.params.get_view("actions") else { return false }
+            if frame.tick < prior.frame.tick || frame.tick - prior.frame.tick != actions.len() { return false }
+        }
+        if item.method == "run.rewind" && frame.observation.epoch == prior.frame.observation.epoch { return false }
+        if frame.observation.epoch != prior.frame.observation.epoch &&
+            item.method != "run.rewind" && item.method != "run.snapshot" { return false }
+        if prior.game is .Some(game) { spec = .Some(game.spec.clone()) }
+        prior.scene.clone()
+    }
+    let game: Option<GameView> = .None
+    let snapshot = program.get("game") ?? .Null
+    if spec is .Some(rules) {
+        let .Ok(state) = try std.json.decode<ichor.gamecode.PlayState>(snapshot.encode()) else { return false }
+        if !game_poses(mut poses, rules, state, controlled, frame.tick) { return false }
+        game = .Some(GameView { spec: rules.clone(), hud: state.hud.clone() })
+    } else if !snapshot.is_null() { return false }
+    let resolved = Set.new<str>()
+    for object in frame.objects {
+        if object.position.len() != 3 || !resolved.insert(object.source_id.clone()) { return false }
+        let .Some(index) = poses.index(object.source_id) else { return false }
+        if game.is_some() && poses.objects[index].position != object.position { return false }
+        poses.objects[index].position = object.position.clone()
+    }
+    if !resolved.contains(controlled) { return false }
+    let x = 3.0
+    let y = -1.0
+    if s.run is .Some(old) {
+        x = old.center_x
+        y = old.center_y
+    } else if scene.index(controlled) is .Some(index) && scene.objects[index].position.len() == 3 {
+        x += scene.objects[index].position[0]
+        y += scene.objects[index].position[1]
+    }
+    if item.method == "run.start_authored" {
+        s.pacer = if game is .Some(active) { ichor.input.Pacer.new(active.spec) } else { ichor.input.Pacer.disabled() }
+        s.clock_panel = 0
+        s.clock_status = ""
+        s.inputs.clear()
+    } else if item.method != "run.play" {
+        s.pause_clock("Run controls changed.")
+    } else if frame.tick == 1024 {
+        s.pause_clock("Recording limit reached.")
+    }
+    let keys = if item.method != "run.start_authored" && s.run is .Some(previous) {
+        if previous.frame.observation.epoch != frame.observation.epoch { s.inputs.clear() }
+        previous.keys.clone()
+    } else { RunKeys {} }
+    s.run = .Some(ProjectRun {
+        frame, scene: move poses, controlled, digest, game, keys, catalog: text_at(data, "catalog"), center_x: x, center_y: y,
+    })
+    true
+}
+
+fn Editor.run_action(mut e: Editor, panel: u64, method: str, timed: Vec<i64> = []) {
+    if !e.client.allowed(method) || e.layout.canonical("Build and play") != .Some(panel) { return }
+    let .Some(p) = e.client.projection else { return }
+    let .Some(cat) = e.client.catalog else { return }
+    let body = std.json.object()
+    body.push("target", string("run"))
+    if method == "run.start_authored" {
+        let .Some(build) = e.studio.active(p.snapshot) else { return }
+        let .Some(object) = e.selection(panel, p.snapshot) else { return }
+        if object.position.len() != 3 || e.studio.run.is_some() { return }
+        body.push("session_incarnation", string(cat.session))
+        body.push("project_id", string(p.snapshot.project_id))
+        body.push("scene_id", string(p.snapshot.scene_id))
+        body.push("expected_revision", std.json.Value.from_u64(p.snapshot.revision))
+        body.push("content_generation", string(p.snapshot.content_generation))
+        body.push("object_id", string(object.object_id))
+        body.push("build_digest", string(build.build_digest))
+        body.push("idempotency_key", string(e.client.key()))
+        e.client.prepare(panel, method, body.finish(),
+            "Run trusted project code on ${object.name}. Each input advances an isolated copy of scene r${p.snapshot.revision}.")
+        return
+    }
+    if method != "run.play" && method != "run.render" {
+        if e.run_sound.active() { e.run_sound.stop("Run sound off.") }
+        e.studio.pause_clock("Review the private run.")
+        if e.client.pending is .Some(work) && work.work.method == "run.play" {
+            e.studio.status = "Wait for the current turn to finish and try again."
+            return
+        }
+    }
+    let .Some(run) = e.studio.run else { return }
+    body.push("world_id", string(run.frame.world_id))
+    if method == "run.snapshot" {
+        e.client.read(panel, method, body.finish())
+        return
+    }
+    body.push("expected_revision", std.json.Value.from_u64(run.frame.revision))
+    body.push("expected_observation", ichor.rpc.success(run.frame.observation).data)
+    body.push("content_generation", string(run.frame.content_generation))
+    if method == "run.render" {
+        let view = std.json.object()
+        view.push("width", std.json.Value.from_u64(FRAME_W))
+        view.push("height", std.json.Value.from_u64(FRAME_H))
+        if run.game.is_none() {
+            view.push("x", ichor.rpc.success(run.center_x).data)
+            view.push("y", ichor.rpc.success(run.center_y).data)
+            view.push("zoom", std.json.Value.from_u64(28))
+        }
+        body.push("view", view.finish())
+        e.client.read(panel, method, body.finish())
+        if e.client.pending is .Some(submitted) && submitted.work.method == method {
+            if std.mem.replace(mut e.studio.run, .None) is .Some(current) {
+                current.requested = true
+                e.studio.run = .Some(move current)
+            }
+        }
+        return
+    }
+    body.push("idempotency_key", string(e.client.key()))
+    if method == "run.checkpoint" || method == "run.rewind" {
+        if run.game.is_none() { return }
+        let name = e.client.forms.lookup(panel) ?? "quick"
+        if name.trim().is_empty() || name.len() > 128 {
+            e.studio.status = "Enter a checkpoint name within 128 bytes."
+            return
+        }
+        body.push("name", string(name))
+        e.studio.inputs.clear()
+        let description = if method == "run.checkpoint" { "Save tick ${run.frame.tick} as $name in this run." }
+            else { "Rewind to $name. This replaces current private progress without editing the project." }
+        e.client.prepare(panel, method, body.finish(), description)
+    } else if method == "run.close" {
+        e.studio.inputs.clear()
+        e.client.prepare(panel, method, body.finish(), "Release this private run and its unsaved progress.")
+    } else if method == "run.play" && e.client.unresolved.is_none() && e.client.pending.is_none() && e.client.review.is_none() {
+        if e.studio.pacer.running() {
+            if timed.is_empty() { return }
+            body.push("actions", ichor.rpc.success(timed).data)
+        } else {
+            if e.studio.inputs.is_empty() { return }
+            body.push("actions", ichor.rpc.success(e.studio.inputs).data)
+            e.studio.inputs.clear()
+        }
+        let params = body.finish()
+        let item = Review {
+            owner: panel, method: method.clone(), params: params.clone(), catalog: cat.version.clone(),
+            session: cat.session.clone(), description: "Advance the running project",
+        }
+        e.client.queue(method, params, .Submit(item))
+    }
+}
+
+fn Editor.drive(mut e: Editor, panel: u64, action: i64) {
+    if !e.client.allowed("run.play") || e.layout.canonical("Build and play") != .Some(panel) ||
+        e.studio.run.is_none() || e.studio.inputs.len() >= 16 || !e.showing("Build and play") ||
+        (e.studio.run is .Some(run) && run.keys.editing) ||
+        e.client.review.is_some() || e.search.window != 0 || e.closing { return }
+    e.studio.inputs.push(action)
+    if !e.studio.pacer.running() { e.run_action(panel, "run.play") }
+}
+
+fn Studio.rotate_controls(mut s: Studio) {
+    if std.mem.replace(mut s.run, .None) is .Some(run) {
+        run.keys.generation += 1
+        s.run = .Some(move run)
+    }
+}
+
+fn Studio.pause_clock(mut s: Studio, reason: str) {
+    if s.clock_panel == 0 { return }
+    s.pacer.cancel(mut s.inputs)
+    s.clock_panel = 0
+    s.clock_status = reason.clone()
+    s.rotate_controls()
+}
+
+fn Editor.clock_focused(e: Editor, panel: u64) -> bool {
+    let .Some(pos) = e.layout.locate(panel) else { return false }
+    let root = e.layout.roots[pos.root]
+    root.id == e.focused_window && root.focus == panel && e.layout.canonical("Build and play") == .Some(panel) &&
+        e.showing("Build and play")
+}
+
+fn Editor.guard_clock(mut e: Editor) {
+    if !e.studio.pacer.running() { return }
+    if !e.clock_focused(e.studio.clock_panel) { e.studio.pause_clock("Build and play lost focus.") }
+    else if !e.client.allowed("run.play") || e.studio.run.is_none() || e.client.unresolved.is_some() {
+        e.studio.pause_clock("Check the connection and run access.")
+    } else if e.closing || e.search.window != 0 || e.transient.window != 0 || e.client.review.is_some() ||
+        (e.studio.run is .Some(active) && active.keys.editing) {
+        e.studio.pause_clock("Another control opened.")
+    }
+}
+
+// Do not replace a pending render with more simulation. Once the verified
+// image reaches the window, the next host turn can issue a bounded batch.
+priv fn Editor.presented(e: Editor, panel: u64, run: ProjectRun) -> bool {
+    let .Some(pos) = e.layout.locate(panel) else { return false }
+    let root = e.layout.roots[pos.root]
+    let tab = root.groups[pos.group].panels[pos.tab]
+    e.views.get_view(panel) is .Some(view) && !view.image.is_none() && view.stamp == run.run_stamp(root, tab)
+}
+
+fn Editor.drive_tick(mut e: Editor, now_ns: u64 = 0) {
+    e.guard_clock()
+    let .Some(current) = e.studio.run else { return }
+    if current.keys.editing || !e.showing("Build and play") || e.client.phase != .Live || e.closing || e.search.window != 0 ||
+        e.client.review.is_some() || e.client.unresolved.is_some() {
+        e.studio.inputs.clear()
+        return
+    }
+    let .Some(panel) = e.layout.canonical("Build and play") else { return }
+    if e.studio.pacer.running() {
+        let render = e.client.allowed("run.render") && current.image.is_none()
+        let ready = e.client.pending.is_none() && !render && e.presented(panel, current)
+        let batch = e.studio.pacer.advance(now_ns, ready, mut e.studio.inputs)
+        if !e.studio.pacer.running() { e.studio.pause_clock("The clock was interrupted."); return }
+        if e.client.pending.is_some() { return }
+        if render { e.run_action(panel, "run.render"); return }
+        if batch.is_empty() { return }
+        // One more tick would discard the full recording. Pause on the
+        // acknowledged boundary, leaving manual play and explicit resume.
+        if current.frame.tick < 1024 && batch.len() > 1024 - current.frame.tick {
+            batch.truncate(1024 - current.frame.tick)
+        }
+        e.run_action(panel, "run.play", batch)
+        return
+    }
+    if e.client.pending.is_some() { return }
+    if !e.studio.inputs.is_empty() { e.run_action(panel, "run.play") }
+    else if e.client.allowed("run.render") && !current.requested { e.run_action(panel, "run.render") }
+}
+
+fn play_project(mut v: ui.View<Action>, e: Editor, panel: Panel, scene: Snapshot, run: ProjectRun) {
+    let id = panel.id
+    let .Some(place) = e.layout.locate(id) else { return }
+    let root = e.layout.roots[place.root]
+    let frame = run.frame
+    title(mut v, "Private project run · tick ${frame.tick}")
+    if frame.project_revision != scene.revision || frame.content_generation != scene.content_generation {
+        v.label("The project changed · This run uses scene r${frame.project_revision}.")
+    }
+    if e.views.get_view(id) is .Some(view) && !view.image.is_none() && view.stamp == run.run_stamp(root, panel) {
+        v.image("positions", ui.Size { w: FRAME_W.to_f32(), h: FRAME_H.to_f32() }, view.image)
+        v.describe(0, "Project game at tick ${frame.tick}")
+        if run.image.is_none() { v.label("Transform grid · Rendered game frame unavailable") }
+    } else { v.label("Preparing the run frame…") }
+    if run.game is .Some(game) {
+        if game.hud.is_empty() && frame.tick == 0 { v.label("Advance a tick to begin.") }
+        for line in game.hud { paragraph(mut v, line) }
+    } else if run.scene.index(run.controlled) is .Some(index) {
+        let object = run.scene.objects[index]
+        v.label("${object.name} · ${std.json.encode(object.position)}")
+    }
+    if e.client.allowed("run.play") {
+        run_controls(mut v, e, id, run)
+        if run.keys.editing { return }
+        run_sound_controls(mut v, e, id, run)
+    }
+    if run.game.is_some() && (e.client.allowed("run.checkpoint") || e.client.allowed("run.rewind")) {
+        v.label("Named checkpoint · private to this run")
+        v.field("checkpoint", "Checkpoint name", e.client.forms.lookup(id) ?? "quick", ui.FieldSpec {}) { move value =>
+            .Fill { panel: id, value: move value }
+        }
+        v.row("history", ui.Box { gap: 6.0 }) { mut v =>
+            if e.client.allowed("run.checkpoint") { v.button("save", "Save checkpoint…", .Run { panel: id, method: "run.checkpoint" }) }
+            if e.client.allowed("run.rewind") { v.button("load", "Rewind…", .Run { panel: id, method: "run.rewind" }) }
+        }
+    }
+    if e.client.allowed("run.render") {
+        v.button("render", "Refresh game image", .Run { panel: id, method: "run.render" })
+    }
+    if e.client.allowed("run.snapshot") { v.button("query", "Refresh run", .Run { panel: id, method: "run.snapshot" }) }
+    if e.client.allowed("run.close") { v.button("stop", "Review closing this run", .Run { panel: id, method: "run.close" }) }
+    paragraph(mut v, frame.world_id)
+}
+
+fn Editor.extract_view(e: Editor, scene: Snapshot, source: Stamp) -> Viewport fails { ichor.render.Error } {
+    if e.layout.canonical("Build and play") == .Some(source.panel) && e.studio.run is .Some(run) {
+        return extract(run.scene, source)?
+    }
+    extract(scene, source)?
+}
+
+struct RunImage { hash: str, pixels: Vec<u8> }
+
+fn ProjectRun.rendered(run: ProjectRun, data: std.json.Value) -> Option<RunImage> {
+    let frame = run.frame
+    let observation = std.json.decode<SafePoint>(data.get_view("observation")?.encode()) ?? return .None
+    let origin = data.get_view("origin")?
+    if text_at(data, "target") != "run" || text_at(data, "world_id") != frame.world_id ||
+        text_at(data, "project_id") != frame.project_id || text_at(data, "scene_id") != frame.scene_id ||
+        text_at(data, "content_generation") != frame.content_generation || text_at(data, "catalog") != run.catalog ||
+        (data.get("project_revision") ?? .Null).as_u64() != .Some(frame.project_revision) ||
+        (data.get("revision") ?? .Null).as_u64() != .Some(frame.revision) || observation != frame.observation ||
+        (origin.get("tick") ?? .Null).as_u64() != .Some(frame.tick) ||
+        (origin.get("world_revision") ?? .Null).as_u64() != .Some(frame.revision) ||
+        (origin.get("revision") ?? .Null).as_u64() != .Some(frame.project_revision) ||
+        (data.get("width") ?? .Null).as_u64() != .Some(FRAME_W) ||
+        (data.get("height") ?? .Null).as_u64() != .Some(FRAME_H) { return .None }
+    let bytes = std.enc.base64_decode_vec(text_at(data, "ppm_base64"), .Standard) ?? return .None
+    let hash = text_at(data, "sha256")
+    if hash != std.enc.hex_32(std.crypto.sha256(bytes)) { return .None }
+    .Some(RunImage { hash, pixels: ppm_pixels(bytes, FRAME_W, FRAME_H)? })
+}
