@@ -1,0 +1,71 @@
+namespace ichor.jobs
+
+/// Bind a replay to the exact run, including retained attachments. Only
+/// the small reference crosses the wire, irrespective of recording size.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ReplayParams {
+    pub job_id: str,
+    pub expected_hash: str,
+    pub source_revision: str,
+    pub backend_revision: str,
+    pub build_revision: str,
+    pub idempotency_key: str,
+}
+
+priv fn retained(state: State, access: ichor.rpc.Access, p: ReplayParams) -> ichor.rpc.Reply {
+    verified_recording(state, access, p.job_id, p.expected_hash, Revisions {
+        source_revision: p.source_revision.clone(), backend_revision: p.backend_revision.clone(),
+        build_revision: p.build_revision.clone(),
+    })
+}
+
+priv fn enqueue_replay(mut state: State, access: ichor.rpc.Access, params: std.json.Value) -> ichor.rpc.Reply {
+    let .Ok(p) = try std.json.decode<ReplayParams>(params.encode()) else {
+        return ichor.rpc.reject("validation.failed")
+    }
+    if p.idempotency_key.len() > 128 || p.job_id.is_empty() || p.expected_hash.is_empty() ||
+        p.source_revision.trim().is_empty() || p.backend_revision.trim().is_empty() ||
+        p.build_revision.trim().is_empty() { return ichor.rpc.reject("validation.failed") }
+    let .Some(i) = index(state, access, p.job_id) else { return ichor.rpc.reject("capability.denied") }
+    let old = state.jobs[i].request
+    let request = Request {
+        operation: "job.replay", project_id: old.project_id.clone(), revision: old.revision,
+        content_generation: old.content_generation.clone(), idempotency_key: p.idempotency_key.clone(),
+        input: params.clone(),
+    }
+    // Resolve prior acknowledgements before checking today's retention.
+    let count = state.jobs.len()
+    let accepted = submit(mut state, access, request)
+    if !accepted.created { return accepted.reply }
+    let checked = retained(state, access, p)
+    if !checked.code.is_empty() {
+        state.jobs.truncate(count)
+        return checked
+    }
+    accepted.reply
+}
+
+priv fn run_retained(mut state: State, access: ichor.rpc.Access, i: u64, request: Request) -> ichor.rpc.Reply {
+    // The source may have expired after admission. Never silently rerun
+    // the original game when the exact evidence has disappeared.
+    let .Ok(p) = try std.json.decode<ReplayParams>(request.input.encode()) else {
+        return failed(mut state, i, ichor.rpc.reject("input.unavailable"))
+    }
+    let checked = retained(state, access, p)
+    if !checked.code.is_empty() {
+        stop(mut state.jobs[i], "incomplete", checked.code)
+        return summary(state, state.jobs[i])
+    }
+    let .Ok(recording) = try std.json.decode<ichor.playback.Recording>(checked.data.encode()) else {
+        return failed(mut state, i, ichor.rpc.reject("input.unavailable"))
+    }
+    let replay = ichor.playback.Replay {
+        project_id: request.project_id.clone(), expected_revision: request.revision,
+        content_generation: request.content_generation.clone(), recording,
+    }
+    let outcome = ichor.playback.replay(replay) catch {
+        e => return failed(mut state, i, ichor.rpc.problem(e.code, e)),
+    }
+    record_outcome(mut state, access, i, outcome)
+}
