@@ -150,6 +150,19 @@ def smoke(server, cli, screenshot, scenario, template):
                 digest = hashlib.sha256(manifests[0].read_bytes()).hexdigest()
                 if digest != manifests[0].parent.name or digest not in result.stdout:
                     raise RuntimeError("Package manifest does not match the editor receipt")
+                if template != "starter":
+                    def project_command(verb, *args):
+                        return json.loads(subprocess.check_output([cli, verb, directory, *args, "--json"],
+                                                                  timeout=45, env=isolated))
+
+                    recording, = project_command("recordings")
+                    rid = recording["recording_id"]
+                    replay = project_command("replay", "--id", rid, "--tick", "1")
+                    events = replay["moment"]["events"]
+                    event_hash = hashlib.sha256(json.dumps(events, separators=(",", ":")).encode()).hexdigest()
+                    proof = f'Ichor replay {rid} {replay["sha256"]} {replay["final_digest"]} {event_hash}'
+                    if replay["verified_ticks"] != 1 or proof not in result.stdout:
+                        raise RuntimeError("The CLI and editor disagree on the saved run or its events")
             if screenshot:
                 shutil.copyfile(root / "editor.png", screenshot)
             if process is not None:
