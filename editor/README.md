@@ -68,6 +68,13 @@ the editor leaves the service running. The welcome prompt copies text only.
   and review a private run. Use the arrows to advance project code and
   view its positions on the scene grid. **Refresh run** rereads the
   owner's snapshot. Close the run to release its progress and capacity.
+- **Package project** requires a trusted project and an export grant.
+  Read content, supply the scene license and attribution, then review
+  staging, building and publishing content. Compare the code on disk,
+  adopt any intended changes, build a release and activate it. Review
+  package inputs and publish to the service's configured export directory.
+  The displayed package hash identifies the manifest. **Refresh export**
+  checks its current status. Packaging never starts an installed game.
 - **End session** appears only with the service owner’s grant and requires
   confirmation. Ordinary window closing leaves the service running.
 - Select a visible scene object for **Point & Tell**. Confirm the instance
@@ -77,7 +84,10 @@ the editor leaves the service running. The welcome prompt copies text only.
   events**. Select an emitter and sequence, enter an instruction and
   recipient, and review the task. Select a different event and choose
   **Correct target** to keep the instruction and replace only the binding.
-  The typed path uses native text fields and requests no microphone access.
+  Typing needs no microphone access. **Dictate on this Mac** starts an
+  optional on-device take. Stop, review and choose whether to add the
+  transcript to the instruction. Escape discards it. See the
+  [dictation setup and manual checks](../tools/speech/README.md).
 - Choose **Resume following** for temporary edit cues. **Pause following**
   suppresses automatic cues while the project and Activity keep updating.
 - Pin views to restore them. **Zoom Panel** or Command-Shift-Option-Z

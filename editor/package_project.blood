@@ -1,0 +1,238 @@
+namespace ichoreditor
+
+@derive(std.Json)
+struct StagedScenes { project_id: str, revision: u64, content_revision: u64, roots: Vec<str> }
+
+@derive(std.Json)
+struct ContentPin { revision: u64, project_snapshot: str, content_generation: str }
+
+@derive(std.Json)
+struct ExportStatus {
+    job_id: str, status: str, code: str, freshness: str, package_hash: str, artifact: Option<JobArtifact>,
+}
+
+struct Delivery {
+    license: str = "",
+    notice: str = "",
+    revision: Option<u64> = .None,
+    staged: Option<StagedScenes> = .None,
+    attempt: Option<u64> = .None,
+    prepared: str = "",
+    published: Option<ContentPin> = .None,
+    job: Option<ExportStatus> = .None,
+    last_hash: str = "",
+    status: str = "",
+}
+
+priv fn Delivery.staged_for(d: Delivery, scene: Snapshot) -> bool {
+    let .Some(staged) = d.staged else { return false }
+    staged.project_id == scene.project_id && staged.revision == scene.revision &&
+        !staged.roots.is_empty() && d.revision == .Some(staged.content_revision)
+}
+
+priv fn Delivery.current(d: Delivery, scene: Snapshot) -> bool {
+    let .Some(pin) = d.published else { return false }
+    d.staged_for(scene) && d.revision == .Some(pin.revision) && pin.project_snapshot == d.prepared &&
+        pin.content_generation == scene.content_generation
+}
+
+fn Delivery.export_params(d: Delivery, scene: Snapshot, build: ModuleBuild, key: str) -> Option<std.json.Value> {
+    if !d.current(scene) || build.project_id != scene.project_id || build.profile != "release" ||
+        build.content_generation != scene.content_generation || build.build_digest.is_empty() { return .None }
+    let .Some(staged) = d.staged else { return .None }
+    let roots = staged.roots.clone()
+    for root in build.descriptor.roots {
+        if !roots.contains(root) { roots.push(root.clone()) }
+    }
+    let body = std.json.object()
+    body.push("project_id", string(scene.project_id))
+    body.push("revision", std.json.Value.from_u64(scene.revision))
+    body.push("content_generation", string(scene.content_generation))
+    body.push("project_snapshot", string(d.prepared))
+    body.push("build_digest", string(build.build_digest))
+    body.push("roots", ichor.rpc.success(roots).data)
+    body.push("current_only", .Bool(true))
+    body.push("idempotency_key", string(key))
+    .Some(body.finish())
+}
+
+fn Editor.package_action(mut e: Editor, id: u64, method: str) {
+    if e.layout.canonical("Package project") != .Some(id) || !e.client.allowed(method) { return }
+    let .Some(p) = e.client.projection else { return }
+    let d = e.delivery
+    let scene = p.snapshot
+    let body = std.json.object()
+    if method == "export.get" || method == "export.publish" {
+        let .Some(job) = d.job else { return }
+        body.push("job_id", string(job.job_id))
+        if method == "export.get" { e.client.read(id, method, body.finish()); return }
+        if job.status != "running" || !d.current(scene) {
+            e.delivery.status = "Restage the current project before publishing."
+            return
+        }
+        e.client.prepare(id, method, body.finish(), "Validate and publish this package in the service export directory.")
+        return
+    }
+    if method == "export.prepare" {
+        let .Some(active) = e.studio.active(scene) else { return }
+        let .Some(params) = d.export_params(scene, active, e.client.key()) else { return }
+        e.client.prepare(id, method, params, "Package scene r${scene.revision} with the active release build.")
+        return
+    }
+    body.push("project_id", string(scene.project_id))
+    if method == "content.pin" {
+        e.client.read(id, method, body.finish())
+        return
+    }
+    let .Some(revision) = d.revision else { return }
+    body.push("idempotency_key", string(e.client.key()))
+    let description = match method {
+        "project.stage" => {
+            if !e.client.drafts.is_empty() || e.music.score.dirty {
+                e.delivery.status = "Finish open scene and music drafts before staging."
+                return
+            }
+            if d.license.trim().is_empty() || d.notice.trim().is_empty() {
+                e.delivery.status = "Enter a license and attribution for these scenes."
+                return
+            }
+            body.push("expected_revision", std.json.Value.from_u64(scene.revision))
+            body.push("expected_content_revision", std.json.Value.from_u64(revision))
+            body.push("license", string(d.license))
+            body.push("notice", string(d.notice))
+            "Authorize distribution and stage the authored scenes and dependencies at r${scene.revision}."
+        },
+        "content.prepare" => {
+            if !d.staged_for(scene) { return }
+            body.push("expected_revision", std.json.Value.from_u64(revision))
+            "Build staged content r$revision for this release."
+        },
+        "content.publish" => {
+            let .Some(attempt) = d.attempt else { return }
+            if !d.staged_for(scene) { return }
+            body.push("attempt", std.json.Value.from_u64(attempt))
+            "Publish prepared content attempt $attempt. Existing runs retain their pins."
+        },
+        _ => return,
+    }
+    e.client.prepare(id, method, body.finish(), description)
+}
+
+fn Delivery.received(mut d: Delivery, method: str, data: std.json.Value, scene: Snapshot) -> bool {
+    match method {
+        "content.pin" => {
+            let .Ok(pin) = try std.json.decode<ContentPin>(data.encode()) else { return false }
+            d.revision = .Some(pin.revision)
+        },
+        "project.stage" => {
+            let .Ok(stage) = try std.json.decode<StagedScenes>(data.encode()) else { return false }
+            if stage.project_id != scene.project_id || stage.revision != scene.revision || stage.roots.is_empty() { return false }
+            d.revision = .Some(stage.content_revision)
+            d.staged = .Some(move stage)
+            d.attempt = .None
+            d.prepared = ""
+            d.published = .None
+            d.job = .None
+        },
+        "content.prepare" => {
+            if !d.staged_for(scene) { return false }
+            d.prepared = text_at(data, "project_snapshot")
+            d.attempt = (data.get("attempt") ?? .Null).as_u64()
+            if d.prepared.is_empty() || d.attempt.is_none() { return false }
+        },
+        "content.publish" => {
+            let .Ok(pin) = try std.json.decode<ContentPin>(data.encode()) else { return false }
+            if !d.staged_for(scene) || d.attempt.is_none() || pin.project_snapshot != d.prepared ||
+                d.revision != .Some(pin.revision) || pin.content_generation.is_empty() { return false }
+            d.published = .Some(move pin)
+            d.attempt = .None
+        },
+        "export.prepare" | "export.publish" | "export.get" => {
+            let .Ok(result) = try std.json.decode<ExportStatus>(data.encode()) else { return false }
+            if result.job_id.is_empty() { return false }
+            if method != "export.prepare" {
+                let .Some(prior) = d.job else { return false }
+                if prior.job_id != result.job_id { return false }
+            }
+            if result.status == "succeeded" {
+                let .Some(file) = result.artifact else { return false }
+                let .Some(manifest) = data.get_view("manifest") else { return false }
+                let bytes = manifest.encode()
+                if !manifest.is_object() || file.id.is_empty() || file.media_type != "application/json" ||
+                    file.hash != "sha256:${result.package_hash}" || file.bytes != bytes.len() ||
+                    std.enc.hex_32(std.crypto.sha256(bytes)) != result.package_hash { return false }
+                if result.freshness == "current" { d.last_hash = result.package_hash.clone() }
+            }
+            d.job = .Some(move result)
+        },
+        _ => return false,
+    }
+    true
+}
+
+fn Editor.package_reply(mut e: Editor, item: Review, result: ichor.rpc.Reply) {
+    let .Some(p) = e.client.projection else { return }
+    if item.method.starts_with("code.") || item.method.starts_with("source.") || item.method == "project.create" {
+        e.studio_reply(item, result)
+        e.delivery.status = e.studio.status.clone()
+        return
+    }
+    if !result.code.is_empty() {
+        e.delivery.status = "${item.method} · ${result.code}"
+        return
+    }
+    if !e.delivery.received(item.method, result.data, p.snapshot) {
+        e.delivery.status = "Package result mismatch · Read current content and stage again."
+        return
+    }
+    if item.method == "content.publish" || item.method == "content.pin" {
+        e.assets.observed(item.method, result.data)
+    }
+    e.delivery.status = "${item.method} complete"
+}
+
+fn package_panel(mut v: ui.View<Action>, e: Editor, panel: Panel, scene: Snapshot) {
+    let id = panel.id
+    let d = e.delivery
+    if !e.client.allowed("export.prepare") { v.label("Export unavailable in this session."); return }
+    if !d.status.is_empty() { paragraph(mut v, d.status) }
+    if !d.last_hash.is_empty() {
+        title(mut v, "Last successful package")
+        paragraph(mut v, d.last_hash)
+    }
+    if d.job is .Some(job) {
+        paragraph(mut v, "Export ${job.job_id} · ${job.status} · ${job.freshness} · ${job.code}")
+        v.button("lookup", "Refresh export", .Package { panel: id, method: "export.get" })
+        if job.status == "running" && d.current(scene) && e.client.allowed("export.publish") {
+            v.button("publish", "Review publishing package", .Package { panel: id, method: "export.publish" })
+        }
+    }
+    title(mut v, "1 · Stage scenes")
+    v.button("read", "Read project content", .Package { panel: id, method: "content.pin" })
+    let .Some(revision) = d.revision else { return }
+    v.label("Scene r${scene.revision} · content r$revision")
+    v.label("Scene license")
+    v.field("license", "Scene license", d.license, ui.FieldSpec {}) { move value => .SceneLicense(move value) }
+    v.label("Attribution notice")
+    v.field("notice", "Attribution notice", d.notice, ui.FieldSpec {}) { move value => .SceneNotice(move value) }
+    v.button("stage", "Review distribution and staging", .Package { panel: id, method: "project.stage" })
+    if !d.staged_for(scene) { return }
+    if d.staged is .Some(stage) { paragraph(mut v, "Scene roots · ${std.text.join(stage.roots, ", ")}") }
+    title(mut v, "2 · Publish content")
+    if !d.current(scene) {
+        if d.attempt is .Some(attempt) {
+            v.button("content", "Review publishing attempt $attempt", .Package { panel: id, method: "content.publish" })
+        } else {
+            v.button("prepare", "Review building content", .Package { panel: id, method: "content.prepare" })
+        }
+        return
+    }
+    paragraph(mut v, scene.content_generation)
+    title(mut v, "3 · Activate release build")
+    build_controls(mut v, e, id, scene, true)
+    let .Some(active) = e.studio.active(scene) else { return }
+    if active.profile != "release" { return }
+    title(mut v, "4 · Package")
+    if d.job is .Some(job) { if job.status == "running" { return } }
+    v.button("export", "Review package inputs", .Package { panel: id, method: "export.prepare" })
+}
