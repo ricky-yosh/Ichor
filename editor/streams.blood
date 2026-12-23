@@ -1,0 +1,216 @@
+namespace ichoreditor
+
+// World safe points and job statuses never advance the project cursor. A
+// retained world event may refer to a newer snapshot, so hide its details
+// until the corresponding safe point or a later one has been loaded.
+@derive(Copy, Eq)
+enum Watch { Snapshot, Changes, Job }
+
+@derive(std.Json, Eq)
+struct WorldCursor {
+    target: str,
+    world_id: str,
+    generation: str,
+    sequence: u64,
+    revision: u64,
+}
+
+@derive(std.Json, Eq)
+struct SafePoint {
+    epoch: str,
+    session_incarnation: str,
+    world_incarnation: str,
+    sequence: u64,
+    tick: u64,
+    phase: str,
+    safe_point_id: str,
+}
+
+@derive(std.Json, Eq)
+struct LiveObject { source_id: str, object_id: str, position: Vec<f64> }
+
+@derive(std.Json, Eq)
+struct LiveFrame {
+    world_id: str,
+    target: str,
+    project_id: str,
+    scene_id: str,
+    project_revision: u64,
+    content_generation: str,
+    revision: u64,
+    observation: SafePoint,
+    cursor: WorldCursor,
+    tick: u64,
+    phase: str,
+    paused: bool,
+    objects: Vec<LiveObject>,
+}
+
+@derive(std.Json, Eq)
+struct LiveEvent {
+    operation: str,
+    writer: str,
+    cursor: WorldCursor,
+    observation: SafePoint,
+    transaction_id: str,
+    trace_id: str,
+    changed: Vec<str>,
+    input: std.json.Value,
+}
+
+@derive(std.Json)
+struct LiveBatch {
+    cursor: WorldCursor,
+    events: Vec<LiveEvent>,
+}
+
+struct WorldWatch {
+    id: str = "",
+    cursor: Option<WorldCursor> = .None,
+    current: Option<LiveFrame> = .None,
+    events: Vec<LiveEvent> = [],
+    issue: str = "",
+    evicted: bool = false,
+}
+
+fn WorldCursor.follows(next: WorldCursor, prior: WorldCursor) -> bool {
+    next.target == "world" && next.world_id == prior.world_id && next.generation == prior.generation &&
+        next.sequence >= prior.sequence && next.revision >= prior.revision &&
+        (next.sequence != prior.sequence || next.revision == prior.revision)
+}
+
+fn SafePoint.valid(s: SafePoint, session: str, world: str) -> bool {
+    s.session_incarnation == session && !world.is_empty() && s.world_incarnation == world && !s.epoch.is_empty() &&
+        !s.phase.is_empty() && !s.safe_point_id.is_empty()
+}
+
+fn WorldWatch.snapshot(mut w: WorldWatch, move frame: LiveFrame, p: Snapshot, session: str) -> bool {
+    if frame.target != "world" || frame.world_id != w.id || frame.project_id != p.project_id ||
+        frame.scene_id != p.scene_id || frame.content_generation.is_empty() ||
+        frame.cursor.target != "world" || frame.cursor.world_id != w.id || frame.cursor.generation.is_empty() ||
+        frame.cursor.revision != frame.revision || !frame.observation.valid(session, frame.observation.world_incarnation) ||
+        frame.tick != frame.observation.tick || frame.phase != frame.observation.phase { return false }
+    if w.cursor is .Some(prior) {
+        if !frame.cursor.follows(prior) { return false }
+    } else { w.cursor = .Some(frame.cursor.clone()) }
+    if w.current is .Some(old) {
+        if frame.observation.world_incarnation != old.observation.world_incarnation ||
+            !frame.cursor.follows(old.cursor) || (old.cursor == frame.cursor && old != frame) { return false }
+    }
+    w.current = .Some(move frame)
+    true
+}
+
+fn WorldWatch.receive(mut w: WorldWatch, batch: LiveBatch, session: str) -> bool {
+    let .Some(cursor) = w.cursor.clone() else { return false }
+    if !batch.cursor.follows(cursor) { return false }
+    if batch.events.is_empty() { return cursor == batch.cursor }
+    let .Some(previous) = w.current else { return false }
+    let history = w.events.clone()
+    for event in batch.events {
+        if !event.observation.valid(session, previous.observation.world_incarnation) || event.writer.is_empty() || event.operation.is_empty() { return false }
+        if event.cursor.sequence <= cursor.sequence {
+            if !history.contains(event) { return false }
+            continue
+        }
+        if !event.cursor.follows(cursor) || event.cursor.sequence - cursor.sequence != 1 { return false }
+        cursor = event.cursor.clone()
+        history.push(event.clone())
+    }
+    if cursor != batch.cursor { return false }
+    w.cursor = .Some(cursor)
+    if history.len() > 256 {
+        w.events = history.slice(history.len() - 256, history.len())
+        w.evicted = true
+    } else { w.events = move history }
+    true
+}
+
+fn WorldWatch.ready(w: WorldWatch) -> bool {
+    let .Some(current) = w.current else { return false }
+    let .Some(required) = w.cursor else { return false }
+    w.issue.is_empty() && current.cursor.follows(required)
+}
+
+@derive(std.Json)
+struct JobArtifact { id: str, hash: str, bytes: u64, media_type: str }
+
+@derive(std.Json)
+struct JobStatus {
+    job_id: str,
+    project_id: str,
+    operation: str,
+    status: str,
+    code: str,
+    input_revision: u64,
+    content_generation: str,
+    current_revision: u64,
+    current_content_generation: str,
+    freshness: str,
+    artifact: Option<JobArtifact>,
+}
+
+struct JobWatch {
+    id: str = "",
+    current: Option<JobStatus> = .None,
+    verified: str = "",
+    issue: str = "",
+}
+
+fn JobArtifact.verified(a: JobArtifact, response: std.json.Value) -> Option<Vec<u8>> {
+    if text_at(response, "artifact_id") != a.id || text_at(response, "media_type") != a.media_type ||
+        text_at(response, "hash") != a.hash || (response.get("offset") ?? .Null).as_u64() != .Some(0) ||
+        (response.get("bytes") ?? .Null).as_u64() != .Some(a.bytes) { return .None }
+    let data = std.enc.base64_decode_vec(text_at(response, "data_base64"), .Standard) ?? return .None
+    if data.len() != a.bytes || "sha256:${std.enc.hex_32(std.crypto.sha256(data))}" != a.hash { return .None }
+    .Some(move data)
+}
+
+fn Session.watch_world(mut c: Session) {
+    if c.phase != .Live || c.pending.is_some() || c.world.id.is_empty() || !c.world.issue.is_empty() { return }
+    let query = std.json.object()
+    query.push("target", string("world"))
+    query.push("world_id", string(c.world.id))
+    if c.world.ready() && c.world.cursor is .Some(cursor) {
+        query.push("generation", string(cursor.generation))
+        query.push("after_sequence", std.json.Value.from_u64(cursor.sequence))
+        c.queue("session.subscribe", query.finish(), .Watch(.Changes))
+    } else { c.queue("session.snapshot", query.finish(), .Watch(.Snapshot)) }
+}
+
+fn Session.watch_job(mut c: Session) {
+    if c.phase != .Live || c.pending.is_some() || c.job.id.is_empty() || !c.job.issue.is_empty() { return }
+    let body = std.json.object()
+    body.push("job_id", string(c.job.id))
+    c.queue("job.get", body.finish(), .Watch(.Job))
+}
+
+fn Session.watched(mut c: Session, topic: Watch, code: str, data: std.json.Value) {
+    let .Some(p) = c.projection else { return }
+    let .Some(cat) = c.catalog else { return }
+    if topic == .Job && c.job.id.is_empty() { return }
+    if topic != .Job && c.world.id.is_empty() { return }
+    if topic == .Job {
+        if !code.is_empty() { c.job.issue = code.clone(); c.job.current = .None; return }
+        if (try std.json.decode<JobStatus>(data.encode())) is .Ok(value) &&
+            value.job_id == c.job.id && value.project_id == p.snapshot.project_id && !value.status.is_empty() {
+            c.job.current = .Some(value)
+        } else { c.job.issue = "job.invalid"; c.job.current = .None }
+        return
+    }
+    if code == "cursor.expired" && topic == .Changes {
+        c.world = WorldWatch { id: c.world.id.clone(), evicted: true }
+        c.watch_world()
+        return
+    }
+    if !code.is_empty() { c.world.issue = code.clone(); return }
+    if topic == .Snapshot {
+        if (try std.json.decode<LiveFrame>(data.encode())) is .Ok(frame) &&
+            c.world.snapshot(move frame, p.snapshot, cat.session) { return }
+        c.world.issue = "world.identity"
+    } else {
+        if (try std.json.decode<LiveBatch>(data.encode())) is .Ok(batch) && c.world.receive(batch, cat.session) {
+            if !c.world.ready() { c.watch_world() }
+        } else { c.world.issue = "world.gap" }
+    }
+}

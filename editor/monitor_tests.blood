@@ -1,0 +1,157 @@
+namespace ichoreditor
+
+priv fn example_world() -> LiveFrame {
+    LiveFrame {
+        world_id: "play", target: "world", project_id: "p-demo", scene_id: "scene-main",
+        project_revision: 0, content_generation: "cg-1", revision: 0,
+        observation: SafePoint {
+            epoch: "e1", session_incarnation: "session", world_incarnation: "take-3", sequence: 0,
+            tick: 90, phase: "maintenance", safe_point_id: "sp-90",
+        },
+        cursor: WorldCursor { target: "world", world_id: "play", generation: "world-stream-3", sequence: 0, revision: 0 },
+        tick: 90, phase: "maintenance", paused: true, objects: [],
+    }
+}
+
+test "World events have independent barriers, exact duplicates and atomic gap rejection" {
+    let scene = ichor.scene.State.new()
+    let p = initial(mut scene)?
+    let world = WorldWatch { id: "play" }
+    let frame = example_world()
+    assert world.snapshot(frame.clone(), p.snapshot, "session")
+    let events: Vec<LiveEvent> = []
+    for i in 1..3 {
+        frame.cursor.sequence = i
+        frame.observation.sequence = i
+        frame.tick = 90 + i
+        frame.observation.tick = frame.tick
+        frame.observation.safe_point_id = "sp-${frame.tick}"
+        events.push(LiveEvent {
+            operation: "debug.step", writer: "operator", cursor: frame.cursor.clone(), observation: frame.observation.clone(),
+            trace_id: "run-$i", transaction_id: "", changed: [], input: .Null,
+        })
+    }
+    let gap = LiveBatch { cursor: frame.cursor.clone(), events: [events[1].clone()] }
+    assert !world.receive(gap, "session") && world.events.is_empty()
+    let valid = LiveBatch { cursor: frame.cursor.clone(), events }
+    let wrong = valid.clone()
+    wrong.events[1].observation.world_incarnation = "other"
+    assert !world.receive(wrong, "session") && world.events.is_empty()
+    assert world.receive(valid, "session") && !world.ready()
+    assert world.receive(valid, "session") && world.events.len() == 2
+    let altered = valid.clone()
+    altered.events[0].writer = "different"
+    assert !world.receive(altered, "session") && world.events == valid.events
+    assert !world.snapshot(example_world(), p.snapshot, "session")
+    assert world.snapshot(frame, p.snapshot, "session") && world.ready()
+    assert p.snapshot.cursor.sequence == 0 && p.snapshot.revision == 0
+}
+
+test "A job artifact needs the requested identity, size and digest" {
+    let a = JobArtifact { id: "wav", hash: "sha256:${std.enc.hex_32(std.crypto.sha256("verified"))}", bytes: 8, media_type: "audio/wav" }
+    for text in ["verified", "tampered", "short"] {
+        let values = std.json.object()
+        values.push("artifact_id", string(a.id))
+        values.push("hash", string(a.hash))
+        values.push("media_type", string(a.media_type))
+        values.push("offset", std.json.Value.from_u64(0))
+        values.push("bytes", std.json.Value.from_u64(a.bytes))
+        values.push("data_base64", string(std.enc.base64_str(text, .Standard)))
+        assert a.verified(values.finish()).is_some() == (text == "verified")
+    }
+}
+
+priv fn step_world(dir: str, world: WorldWatch, command: str) -> str needs { std.os.Libc } {
+    let .Some(frame) = world.current else { return "world.unavailable" }
+    let request = std.json.object()
+    request.push("target", string("world"))
+    request.push("world_id", string(world.id))
+    request.push("expected_revision", std.json.Value.from_u64(frame.revision))
+    request.push("expected_observation", ichor.rpc.success(frame.observation).data)
+    request.push("content_generation", string(frame.content_generation))
+    request.push("idempotency_key", string("worker-$command"))
+    peer(dir, "debug", command, request.finish()).code
+}
+
+fn monitor(mut e: Editor, dir: str, job: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { ui.WindowHost, std.os.Libc, std.test.Asserts } {
+    let runner = ui.app.Runner.open_headless<u64, Action>(.Scale1x)
+    defer runner.close()
+    assert runner.next(mut e, shell, draw, update)
+    send(mut runner, mut e, .Change(.Open { window: 1, kind: "Live world" }))
+    send(mut runner, mut e, .Change(.Open { window: 1, kind: "Job monitor" }))
+    let layout = e.layout.clone()
+    // A pre-world.open development server hosts only the paused-door fixture.
+    if !e.client.allowed("world.observe") {
+        send(mut runner, mut e, .Fill { panel: 2, value: "w4" })
+    }
+    send(mut runner, mut e, .Watch { panel: 2, topic: .Snapshot })
+    assert drain(mut e, inbox, outbox)
+    if !e.client.world.ready() { std.test.fail_msg(e.client.world.issue); return }
+    let .Some(start) = e.client.world.current.clone() else { assert false; return }
+    send(mut runner, mut e, .Fill { panel: 3, value: job.clone() })
+    send(mut runner, mut e, .Watch { panel: 3, topic: .Job })
+    assert drain(mut e, inbox, outbox)
+    let .Some(first) = e.client.job.current.clone() else { std.test.fail_msg(e.client.job.issue); return }
+    assert first.status == "succeeded" && first.freshness == "current" && first.job_id == job
+    send(mut runner, mut e, .Job { panel: 3, id: job.clone(), command: .Fetch })
+    send(mut runner, mut e, .Submit)
+    assert drain(mut e, inbox, outbox)
+    assert first.artifact is .Some(a) && a.hash == e.client.job.verified
+    for command in ["debug.pause", "debug.step"] {
+        if start.paused && command == "debug.pause" { continue }
+        let status = step_world(dir, e.client.world, command)
+        if !status.is_empty() { std.test.fail_msg(status); return }
+        e.client.watch_world()
+        assert drain(mut e, inbox, outbox)
+        assert e.client.world.ready()
+    }
+    assert e.client.world.current is .Some(next) && next.tick == start.tick + 1 && next.paused
+    assert e.client.projection is .Some(before) && before.history.is_empty() && before.snapshot.revision == 0
+    let request = r#"{"project_id":"p-demo","scene_id":"scene-main","target":"project","content_generation":"cg-1","expected_revision":0,"idempotency_key":"monitor-b","commands":[{"op":"component.set","object":{"object_id":"root"},"type":"Transform","field":"position","value":[3,0,0]}]}"#
+    assert peer(dir, "b", "edit.apply", std.json.Value.parse(request) ?? .Null).code.is_empty()
+    for _ in 0..4 {
+        e.poll()
+        assert drain(mut e, inbox, outbox)
+    }
+    assert e.client.projection is .Some(p) && p.history.len() == 1 && p.snapshot.revision == 1
+    assert e.client.job.current is .Some(after) && after.freshness == "stale" && after.current_revision == 1
+    assert e.client.world.current is .Some(same) && same.tick == start.tick + 1 && same.project_revision == start.project_revision
+    assert e.layout == layout && e.client.forms.lookup(3) == .Some(job.clone())
+    assert draw_host(mut e, mut runner)
+    let captured = false
+    let _ = runner.with_window(1) { mut host => captured = host.screenshot("$dir/editor.png") }
+    assert captured
+}
+
+fn capture_job(mut e: Editor, dir: str, job: str, cancel: str,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { ui.WindowHost, std.test.Asserts } {
+    let runner = ui.app.Runner.open_headless<u64, Action>(.Scale1x)
+    defer runner.close()
+    assert runner.next(mut e, shell, draw, update)
+    send(mut runner, mut e, .Change(.Open { window: 1, kind: "Job monitor" }))
+    let layout = e.layout.clone()
+    for id in [cancel.clone(), job.clone()] {
+        send(mut runner, mut e, .Fill { panel: 2, value: id.clone() })
+        send(mut runner, mut e, .Watch { panel: 2, topic: .Job })
+        assert drain(mut e, inbox, outbox)
+        assert e.client.job.current is .Some(queued) && queued.job_id == id && queued.status == "queued"
+        let command: JobCommand = if id == cancel { .Cancel } else { .Execute }
+        send(mut runner, mut e, .Job { panel: 2, id: id.clone(), command })
+        assert e.client.review.is_some() && e.client.pending.is_none()
+        send(mut runner, mut e, .Submit)
+        assert drain(mut e, inbox, outbox)
+        let .Some(terminal) = e.client.job.current else { std.test.fail_msg(e.client.job.issue); return }
+        if id == cancel { assert terminal.status == "cancelled" && terminal.artifact.is_none() }
+        else { assert terminal.status == "succeeded" && terminal.artifact.is_some() }
+    }
+    send(mut runner, mut e, .Job { panel: 2, id: job.clone(), command: .Fetch })
+    send(mut runner, mut e, .Submit)
+    assert drain(mut e, inbox, outbox)
+    assert !e.client.job.verified.is_empty() && e.layout == layout
+    assert draw_host(mut e, mut runner)
+    let captured = false
+    let _ = runner.with_window(1) { mut host => captured = host.screenshot("$dir/editor.png") }
+    assert captured
+}

@@ -40,6 +40,13 @@ the editor leaves the service running. The welcome prompt copies text only.
 - Pin views to restore them. **Zoom Panel** or Command-Shift-Option-Z
   expands the focused panel in its window. **Restore Layout** returns to
   the same arrangement without saving zoom.
+- **Live world** watches the entered world ID, initially `play`. World ticks, safe points,
+  and retained events use a separate cursor. The panel marks a world
+  pinned to older project inputs and waits for a compatible snapshot.
+- **Job monitor** watches a job ID available to your writer. It displays
+  pinned inputs, current status and freshness. A retrieved artifact must
+  match its ID, byte count, type and digest. Neither monitor polls while
+  its panel is hidden.
 - **Workspace graphics** reads the workspace preference. Preview requests
   an offscreen frame. Saving a preset requires a separate review.
 
@@ -59,6 +66,8 @@ blood lint editor
 BLOOD_NO_VERDICT_CACHE=1 blood test editor --engine native
 python3 editor/smoke.py build/ichord build/ichor --screenshot build/editor.png
 python3 editor/smoke.py build/ichord build/ichor --creator --screenshot build/trial.png
+python3 editor/smoke.py build/ichord-dev build/ichor --monitor --screenshot build/monitor.png
+python3 editor/smoke.py build/ichord build/ichor --capture --screenshot build/capture.png
 ```
 
 The native tests use the memory frontend for input dispatch. The zoom
@@ -76,7 +85,7 @@ native editor as writer a, presents two offscreen windows, verifies image
 recovery and stale camera rejection, then submits X = 8. The CLI checks
 the final revision and value. Only the requested screenshot survives the
 fixture. This check does not exercise a physical display, monitor changes,
-VoiceOver, remote connections or independent simulation and job streams.
+VoiceOver or remote connections.
 
 The `--creator` case uses a separate empty project. It runs and replays a
 60-tick recording, binds a task to the player’s footstep, then corrects it
@@ -88,3 +97,14 @@ produce exactly one project transaction and move the crate to `[0,2,0]`.
 The test also checks that a one-run Final preview renders without changing
 the preference. Saving Fast Preview then updates the matching CLI profile
 while leaving the other profile, project revision and panel layout intact.
+
+The separate `--monitor` check uses the development service to advance
+a real world by one tick. The CLI creates a short WAV artifact. The GUI
+verifies its bytes and watches it become stale after another writer edits
+the project. This test checks independent world and project cursors and
+polls `job.get`. It cannot establish push delivery for job events.
+
+The `--capture` check queues two isolated gameplay captures through the CLI
+and reviews their cancellation and execution in the editor. The CLI checks
+both terminal outcomes and compares the editor’s verified digest with the
+published artifact. The project stays at revision zero.
