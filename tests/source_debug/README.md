@@ -1,4 +1,4 @@
-# Debug one authored frame
+# Debug one authored frame or scene tick
 
 Use a disposable development server with an explicitly trusted source directory.
 The project owner must build and activate a development profile first.
@@ -18,7 +18,15 @@ The debug grant works only on this local development server.
    ordinary replay untouched. A paused result is a snapshot. Each run closes
    its child before returning, including when the plan ends at a pause.
 4. Call `debug.source.clear` with the project ID. Status retains the last 64
-   debug events for the same writer without retaining locals or frame inputs.
+   debug events for the same writer and profile without retaining locals or frame inputs.
+
+For a Scene@2 project, bind a line inside a registered system. Pass the
+`authored.game` object from your authorized run snapshot as `game` and a
+numeric input such as `"code":1`. Omit `frame`. The debugger checks the scene,
+state schema, and input against the selected descriptor. Each debug child
+receives a private copy on standard input. Its proposed effects are discarded.
+A mismatched API returns `debug.input_version`. Never give the debugger
+another player's private state.
 
 The local host needs `/usr/bin/lldb` with its Python API and permission to launch
 its own child. A sandboxed macOS probe on this host returned `debug.launch_failed`.
