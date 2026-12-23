@@ -1,0 +1,223 @@
+namespace ichorchecks
+
+priv const PRIVATE: str = "private-marker"
+priv const FAILURE: str = "edit.apply | dispatch | failed | conflict.stale_revision"
+
+priv fn rename_at(revision: u64, key: str) -> std.json.Value needs { std.test.Asserts } {
+    let body = json(r#"{"op":"entity.rename","object":{"object_id":"root"}}"#)
+    let commands: Vec<std.json.Value> = [put(body, "name", str_value("$PRIVATE-door-$key"))]
+    merge(scope_params(), obj([
+        ("target", str_value("project")), ("content_generation", str_value("cg-1")),
+        ("expected_revision", std.json.Value.from_u64(revision)),
+        ("commands", value(commands)), ("idempotency_key", str_value("$PRIVATE-$key")),
+    ]))
+}
+
+priv fn reports(mut h: App, session: str, record: bool = true, locale: str = "C") -> std.sys.IoChild
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno } {
+    let logs = "${h.root}/$PRIVATE"
+    if !std.sys.Fs.exists(logs)? { std.sys.Fs.create_dir_mode(logs, 0o700)? }
+    let extra: Vec<str> = []
+    if record { extra.push("--diagnostics"); extra.push(logs.clone()) }
+    h.timeout = 15
+    h.env = .Some(env_with(["LC_ALL=$locale"]))
+    h.private_marker = PRIVATE
+    h.start(session, extra, false, 15)?
+}
+
+priv fn retained(h: App) -> str needs { std.sys.Fs, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno } {
+    let logs = "${h.root}/$PRIVATE"
+    let files = std.sys.Fs.list(logs)?
+    assert files.len() == 1
+    let path = "$logs/${files[0].name}"
+    assert std.sys.stat_mode(std.os.lstat_bytes(path)?) == 0o100600
+    let bytes = std.sys.Fs.read(path)?
+    assert bytes.len() <= 16384 && !has_bytes(bytes, PRIVATE)
+    let raw = bytes.to_str() ?? fail std.sys.io(.Invalid, "log encoding")
+    let lines = raw.lines()
+    assert lines.len() <= 48
+    for line in lines {
+        assert exact_keys(json(line), ["schema", "component", "build", "number", "operation",
+            "phase", "outcome", "code", "started"])
+    }
+    path
+}
+
+priv fn export_report(h: App, key: std.json.Value, path: str, error: str = "", writer: str = "owner")
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let cmd = h.request(writer, "diagnostics.get", key, false, 15)
+    cmd.args.push("--out")
+    cmd.args.push(path.clone())
+    let doc = h.document(checked_bytes(cmd)?, "diagnostics.get", 0, error)
+    if error.is_empty() { assert doc.get_view("result").is_some() }
+}
+
+test "support test_unwritable_reports_leave_project_results_intact" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let child = reports(mut h, "unwritable")?
+        defer std.sys.IoChild.abort(move child)
+        let _ = h.call("edit.apply", rename_at(0, "first"))?
+        let path = retained(h)?
+        let before = std.sys.Fs.read(path)?
+        std.sys.Fs.create_dir_mode("$path.pending", 0o700)?
+        let next = h.call("edit.apply", rename_at(1, "second"))?
+        let _ = h.call("edit.apply", rename_at(1, "conflict"), "owner", "conflict.stale_revision")?
+        let report = text(h.call("diagnostics.report", json("{}"))?, "text")
+        assert report.contains("Coverage incomplete | local storage unavailable") && report.contains(FAILURE)
+        assert !report.contains(PRIVATE) && std.sys.Fs.read(path)? == before
+        h.stop(mut child)?
+        let reopened = reports(mut h, "reopened", false)?
+        defer std.sys.IoChild.abort(move reopened)
+        assert h.call("edit.apply", rename_at(1, "second"))? == next
+        assert number(h.call("session.snapshot", scope_params())?, "revision") == 2
+        h.stop(mut reopened)?
+    }
+}
+
+test "support test_non_owner_cannot_claim_or_export_reports" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        for (session, record) in [("memory", false), ("disk", true)] {
+            let child = reports(mut h, session, record)?
+            defer std.sys.IoChild.abort(move child)
+            for writer in ["agent", "viewer", "a", "b"] {
+                let _ = h.call("diagnostics.report", json("{}"), writer, "capability.denied")?
+            }
+            let _ = h.call("edit.apply", rename_at(99, session), "a", "conflict.stale_revision")?
+            assert std.sys.Fs.list(dir.join(PRIVATE)?)?.is_empty()
+            let _ = h.call("edit.apply", rename_at(99, session), "owner", "conflict.stale_revision")?
+            let report = h.call("diagnostics.report", json("{}"))?
+            assert text(report, "text").contains("operation 1\n$FAILURE")
+            let key = pick(report, ["reference"])
+            let path = dir.join("denied.txt")?
+            for writer in ["agent", "viewer", "a", "b"] {
+                export_report(h, key, path, "capability.denied", writer)?
+                let _ = h.call("diagnostics.revoke", key, writer, "capability.denied")?
+            }
+            assert !std.sys.Fs.exists(path)? && h.call("diagnostics.get", key)? == report
+            h.stop(mut child)?
+            assert !std.sys.Fs.list(dir.join(PRIVATE)?)?.is_empty() == record
+        }
+    }
+}
+
+test "support test_review_save_restart_and_revocation" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let child = reports(mut h, "initial")?
+        defer std.sys.IoChild.abort(move child)
+        let _ = h.call("edit.apply", rename_at(0, "ok"))?
+        let _ = h.call("edit.apply", rename_at(0, "stale"), "owner", "conflict.stale_revision")?
+        let log = retained(h)?
+        let before = std.sys.Fs.read(log)?
+        let project = std.sys.Fs.read(h.project)?
+        let report = h.call("diagnostics.report", json("{}"))?
+        let frozen = text(report, "text")
+        let digest = sha(std.sys.Fs.read(tool("ichord"))?)
+        assert frozen.split("\n")[0] == "Ichor backend SHA-256 $digest"
+        let key = pick(report, ["reference"])
+        assert frozen.contains("$FAILURE\n") && !frozen.contains(text(report, "reference")) && !frozen.contains(PRIVATE)
+        assert before == std.sys.Fs.read(log)? && project == std.sys.Fs.read(h.project)?
+
+        // Fail real dependency discovery after the first report has been frozen.
+        let document = r#"{"format":"material","version":1,"objects":[{"object_id":"private-marker-source","assets":[]}]}"#
+        let origin = json(r#"{"asset_id":"private-marker-material","path":"art/private-marker.raw","kind":"material","origin":{"license":"CC0","notice":"private-marker-author","distribute":true}}"#)
+        let initial = put(origin, "bytes", value(bytes_of(document)))
+        let _ = h.call("asset.import", put(json(r#"{"project_id":"p-demo","expected_revision":0}"#), "source", initial))?
+        let params = json(r#"{"project_id":"p-demo","expected_revision":1}"#)
+        let ticket = h.call("content.prepare", params)?
+        let published = h.call("content.publish", put(project_params(), "attempt", field(ticket, "attempt")))?
+        let product = merge(merge(project_params(), pick(origin, ["asset_id", "kind"])), pick(published, ["content_generation"]))
+        let original = h.call("content.resolve", product)?
+        let broken = document.replace("[]", r#"[{"asset_id":"private-marker-missing","kind":"texture"}]"#)
+        let _ = h.call("asset.import", put(params, "source", put(origin, "bytes", value(bytes_of(broken)))))?
+        let _ = h.call("content.prepare", put(params, "expected_revision", json("2")), "owner", "scan.missing")?
+        let pin = h.call("content.pin", project_params())?
+        assert field(pin, "content_generation") == field(published, "content_generation")
+        assert h.call("content.resolve", product)? == original
+        let latest = h.call("diagnostics.report", json("{}"))?
+        let current = text(latest, "text")
+        assert current.contains("content.prepare | dependency_scan | failed | scan.missing") && !current.contains(PRIVATE)
+        let _ = retained(h)?
+        assert h.call("diagnostics.get", key)? == report
+        let cmd = command("ichor", ["--endpoint", h.grant("owner"), "--text", "diagnostics.get", key.encode()], 15)
+        h.configure(mut cmd)
+        assert std.bytes.eq(execute(cmd)?.stdout, frozen)
+        let dest = dir.join("reviewed.txt")?
+        export_report(h, key, dest)?
+        assert std.sys.stat_mode(std.os.lstat_bytes(dest)?) == 0o100600
+        assert std.bytes.eq(std.sys.Fs.read(dest)?, frozen)
+        export_report(h, key, dest, "cli.output_unavailable")?
+        assert std.bytes.eq(std.sys.Fs.read(dest)?, frozen)
+        assert flag(h.call("diagnostics.revoke", key)?, "revoked")
+        let refused = dir.join("revoked.txt")?
+        export_report(h, key, refused, "diagnostics.expired")?
+        assert !std.sys.Fs.exists(refused)?
+        h.stop(mut child)?
+
+        let restarted = reports(mut h, "restarted", true, "ja_JP.UTF-8")?
+        defer std.sys.IoChild.abort(move restarted)
+        let _ = h.call("diagnostics.get", pick(latest, ["reference"]), "owner", "diagnostics.expired")?
+        let old = text(h.call("diagnostics.report", json(r#"{"previous":true}"#))?, "text")
+        assert old == current.replace("current run", "previous run")
+        assert old.contains("build 0.1.0 |") && !old.contains(PRIVATE)
+        h.stop(mut restarted)?
+    }
+}
+
+test "support test_kill_during_terminal_write" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let first = reports(mut h, "before")?
+        defer std.sys.IoChild.abort(move first)
+        let _ = h.call("edit.apply", rename_at(99, "failure"), "owner", "conflict.stale_revision")?
+        let log = retained(h)?
+        let pending = "$log.pending"
+        let killed = false
+        for attempt in 0..10 {
+            let cmd = h.request("owner", "edit.apply", rename_at(99, "$attempt"), false, 15)
+            let opts = std.sys.SpawnOptions.piped()
+            opts.own_group = false
+            opts.stdin = .Null
+            let writer = std.sys.spawn_io(cmd, opts)?
+            defer std.sys.IoChild.abort(move writer)
+            let deadline = std.perf.now_ns() + 10 * SECOND
+            while writer.try_wait()?.is_none() && std.perf.now_ns() < deadline {
+                if std.sys.Fs.exists(pending)? && has_bytes(std.sys.Fs.read(log)?, r#""outcome":"unknown""#) && std.sys.Fs.exists(pending)? {
+                    h.kill(mut first)?
+                    killed = true
+                    break
+                }
+            }
+            let exit = writer.wait_within(10 * SECOND)?
+            assert exit.is_some()
+            let raw = std.bytes.Bytes.new()
+            while writer.read_stdout_within(mut raw, SECOND)? > 0 { assert raw.len() < 1_048_576 }
+            while writer.read_stderr_within(mut raw, SECOND)? > 0 { assert raw.len() < 1_048_576 }
+            assert !has_bytes(raw, PRIVATE)
+            if killed { break }
+            assert exit is .Some(.Code { code: 3 })
+        }
+        assert killed && std.sys.Fs.stat(pending)?.kind is .File
+        assert has_bytes(std.sys.Fs.read(log)?, r#""outcome":"unknown""#)
+        let next = reports(mut h, "after")?
+        defer std.sys.IoChild.abort(move next)
+        let previous = text(h.call("diagnostics.report", json(r#"{"previous":true}"#))?, "text")
+        assert previous.contains("operation 1\n$FAILURE")
+        assert previous.contains("edit.apply | dispatch | unknown\n") && previous.contains("Coverage incomplete")
+        assert !std.sys.Fs.exists(pending)?
+        let _ = retained(h)?
+        h.stop(mut next)?
+    }
+}
