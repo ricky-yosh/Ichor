@@ -41,6 +41,40 @@ class Workflow(unittest.TestCase):
         self.project = self.root / name
         self.addCleanup(subprocess.run, [BIN / "ichor", "close", self.project], capture_output=True, timeout=15)
 
+    def release(self):
+        receipt = self.command("package", "--license", "CC0", "--notice", "Test fixture")
+        digest = re.search(r"^Package ([0-9a-f]{64})$", receipt, re.MULTILINE)[1]
+        return self.project / ".ichor/exports" / digest, digest
+
+    def installed(self, verb, *args):
+        return json.loads(subprocess.check_output(
+            [BIN / "ichor-install", verb, self.root / "Installed", *args], timeout=30))
+
+    def test_release_after_undo_preserves_saved_actors(self):
+        self.select("Siblings")
+        self.command("new", "--template", "2d", "--headless")
+        scope = dict(scene_id="scene-main", content_generation="cg-1")
+        copies = [dict(op="entity.duplicate", object={"object_id": "root"}, parent={"object_id": "root"},
+                       temp_id=name, name=name) for name in ("A", "B")]
+        first = self.rpc("edit.apply", **scope, expected_revision=0, idempotency_key="add", commands=copies)
+        package, digest = self.release()
+        self.installed("install", package, digest)
+        saved = self.installed("play", digest, "--actions", "[1]")["game"]
+        self.assertEqual([actor["name"] for actor in saved["actors"]], ["Root", "A", "B"])
+        scope["content_generation"] = self.rpc("session.snapshot", scene_id="scene-main")["content_generation"]
+        delete = dict(op="entity.delete", object={"object_id": first["allocated"]["A"]})
+        self.rpc("edit.apply", **scope, expected_revision=1, idempotency_key="delete", commands=[delete])
+        self.command("close")
+        self.command("open", "--headless", "--trust-code")
+        for revision, method in enumerate(("edit.undo", "edit.redo", "edit.undo"), start=2):
+            self.rpc(method, **scope, expected_revision=revision, idempotency_key=f"reverse-{revision}")
+        update, new_digest = self.release()
+        self.assertNotEqual(digest, new_digest)
+        self.installed("install", update, new_digest)
+        resumed = self.installed("play", new_digest, "--actions", "[1]")["game"]
+        self.assertEqual(resumed["tick"], saved["tick"] + 1)
+        self.assertEqual([a["id"] for a in resumed["actors"]], [a["id"] for a in saved["actors"]])
+
     def test_typed_scene_components(self):
         self.select("Treasure")
         self.command("new", "--template", "2d", "--headless")
