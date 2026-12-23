@@ -195,6 +195,43 @@ class Workflow(unittest.TestCase):
         self.assertEqual(replacement["reason"], "Use the upper route")
         visual("compare", updated, next_run, self.root / "matches")
 
+    def test_swept_motion_replay_and_installed_contacts(self):
+        fixture = Path(__file__).resolve().parents[1] / "physics" / "fast_body.blood"
+        for template in ("2d", "3d"):
+            with self.subTest(template=template):
+                self.select("Fast-" + template)
+                self.command("new", "--template", template, "--headless")
+                (self.project / "src/game.blood").write_bytes(fixture.read_bytes())
+                path = self.project / "module.json"
+                module = json.loads(path.read_text())
+                module["game"]["systems"] = [
+                    dict(id="fast", reads=["actors", "motion"], writes=["actors", "motion"])
+                ]
+                path.write_text(json.dumps(module))
+                package, digest = self.release()
+                run = self.command("play", "--actions", "..", "--record", "Impact")
+                recording = run.rsplit("Recording ", 1)[1].splitlines()[0]
+                replay = json.loads(self.command("replay", "--id", recording, "--json"))
+                self.assertEqual(replay["verified_ticks"], 2)
+
+                installed = self.root / ("Installed-" + template)
+                subprocess.run([BIN / "ichor-install", "install", installed, package, digest],
+                               capture_output=True, check=True, timeout=30)
+                for tick, kind in enumerate(("begin", "stay"), 1):
+                    saved = json.loads(subprocess.check_output(
+                        [BIN / "ichor-install", "play", installed, digest, "--actions", "[0]"], timeout=30))["game"]
+                    self.assertEqual(saved["tick"], tick)
+                    self.assertAlmostEqual(saved["actors"][0]["position"][0], 0.45, places=6)
+                    self.assertEqual(saved["dynamics"]["bodies"][0]["sweep"], "static")
+                    self.assertEqual(saved["dynamics"]["contacts"], [dict(a="root", b="game-wall", kind=kind)])
+
+                module["game"]["physics"] = "ichor.xpbd"
+                path.write_text(json.dumps(module))
+                self.command("build")
+                failure = self.command("play", "--actions", ".", status=1)
+                self.assertIn("game.sweep_unsupported", failure)
+                self.command("close")
+
     def test_motion_replay_and_installed_contacts(self):
         self.select("Puck")
         self.command("new", "--template", "2d", "--headless")
