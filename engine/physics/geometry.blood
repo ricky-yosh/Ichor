@@ -1,15 +1,18 @@
 namespace ichor.physics;
 
 priv fn part(body: Body, index: u64) -> Part {
-    if index == 0 { Part { offset: zero(), shape: body.shape } } else { body.parts[index - 1] }
+    if index == 0 { Part { offset: zero(), shape: body.shape } } else {
+        let p = body.parts[index - 1]
+        Part { offset: rotate(p.offset, body.angle), shape: p.shape }
+    }
 }
 
 priv fn half(shape: Shape) -> Vector {
-    match shape { .Ball(_) => zero(), .Box(h) => h }
+    match shape { .Box(h) => h, _ => zero() }
 }
 
 priv fn radius(shape: Shape) -> f64 {
-    match shape { .Ball(r) => r, .Box(_) => 0.0 }
+    match shape { .Ball(r) => r, _ => 0.0 }
 }
 
 priv fn sign(x: f64) -> f64 { if x < 0.0 { -1.0 } else { 1.0 } }
@@ -42,7 +45,7 @@ priv fn closest(a: Body, b: Body, d: Dimension) -> Gap {
         let first = part(a, i)
         for j in 0..=b.parts.len() {
             let second = part(b, j)
-            let g = gap(first.shape, second.shape, delta.add(first.offset).sub(second.offset), d)
+            let g = oriented_gap(first.shape, second.shape, delta.add(first.offset).sub(second.offset), a.angle, b.angle, d)
             if g.distance < best.distance { best = g }
         }
     }
@@ -53,17 +56,124 @@ priv fn interact(a: Body, b: Body) -> bool {
     (a.layer & b.mask) != 0 && (b.layer & a.mask) != 0
 }
 
-priv fn contacts(rows: Vec<Particle>, config: Profile) -> Vec<Pair> {
+priv fn contacts(rows: Vec<Particle>, config: Profile, grid: Grid) -> Vec<Pair> {
     let pairs: Vec<Pair> = []
-    for i in 0..rows.len() {
-        let a = rows[i]
-        for j in (i + 1)..rows.len() {
-            let b = rows[j]
-            if !interact(a.body, b.body) { continue }
-            if closest(a.body, b.body, config.dimension).distance <= config.tolerance {
-                pairs.push(Pair { a: a.serial, b: b.serial, sensor: a.body.sensor || b.body.sensor })
-            }
+    for pair in candidates(rows, grid, config.tolerance, false) {
+        let a = rows[pair.0]
+        let b = rows[pair.1]
+        if closest(a.body, b.body, config.dimension).distance <= config.tolerance {
+            pairs.push(Pair { a: a.serial, b: b.serial, sensor: a.body.sensor || b.body.sensor })
         }
     }
     pairs
+}
+
+priv fn positive(x: Vector) -> Vector { v(x.x.abs(), x.y.abs(), x.z.abs()) }
+
+priv fn box_axes(h: Vector, angle: f64) -> Vector {
+    positive(rotate(v(h.x, 0.0, 0.0), angle)).add(positive(rotate(v(0.0, h.y, h.z), angle)))
+}
+
+priv fn oriented_extent(shape: Shape, angle: f64, d: Dimension) -> Vector {
+    match shape {
+        .Box(h) => if angle == 0.0 { h } else { box_axes(h, angle) }
+        .Ball(r) => v(r, r, if d is .D2 { 0.0 } else { r })
+        .Capsule(h, r) => positive(rotate(v(0.0, h, 0.0), angle)).add(v(r, r, if d is .D2 { 0.0 } else { r }))
+    }
+}
+
+priv fn reversed(g: Gap) -> Gap { Gap { distance: g.distance, normal: g.normal.scale(-1.0) } }
+
+priv fn boxes(a: Vector, b: Vector, delta: Vector, angle_a: f64, angle_b: f64, d: Dimension) -> Gap {
+    let ha = box_axes(b, angle_b - angle_a).add(a)
+    let hb = box_axes(a, angle_a - angle_b).add(b)
+    let first = rotate(delta, -angle_a)
+    let second = rotate(delta, -angle_b)
+    let x = first.x.abs() - ha.x
+    let y = first.y.abs() - ha.y
+    let g = if x >= y { Gap { distance: x, normal: rotate(v(sign(first.x), 0.0, 0.0), angle_a) } }
+        else { Gap { distance: y, normal: rotate(v(0.0, sign(first.y), 0.0), angle_a) } }
+    if second.x.abs() - hb.x > g.distance {
+        g = Gap { distance: second.x.abs() - hb.x, normal: rotate(v(sign(second.x), 0.0, 0.0), angle_b) }
+    }
+    if second.y.abs() - hb.y > g.distance {
+        g = Gap { distance: second.y.abs() - hb.y, normal: rotate(v(0.0, sign(second.y), 0.0), angle_b) }
+    }
+    if d is .D3 && delta.z.abs() - ha.z > g.distance {
+        g = Gap { distance: delta.z.abs() - ha.z, normal: v(0.0, 0.0, sign(delta.z)) }
+    }
+    g
+}
+
+priv fn ball_segment(start: Vector, arm: Vector) -> Vector {
+    start.add(arm.scale((-start.dot(arm) / arm.dot(arm)).max(-1.0).min(1.0)))
+}
+
+priv fn capsule_gap(h: f64, r: f64, b: Shape, delta: Vector, angle_a: f64, angle_b: f64, d: Dimension) -> Gap {
+    let axis = rotate(v(0.0, h, 0.0), angle_a)
+    if b is .Ball(br) { return gap(.Ball(r), .Ball(br), ball_segment(delta, axis), d) }
+    if b is .Capsule(bh, br) {
+        let other = rotate(v(0.0, bh, 0.0), angle_b)
+        let aa = axis.dot(axis)
+        let ab = axis.dot(other)
+        let bb = other.dot(other)
+        let da = delta.dot(axis)
+        let db = delta.dot(other)
+        let det = aa * bb - ab * ab
+        let s = if det > 0.0 { ((ab * db - da * bb) / det).max(-1.0).min(1.0) } else { 0.0 }
+        let t = ((db + ab * s) / bb).max(-1.0).min(1.0)
+        s = ((ab * t - da) / aa).max(-1.0).min(1.0)
+        return gap(.Ball(r), .Ball(br), delta.add(axis.scale(s)).sub(other.scale(t)), d)
+    }
+    // Minimize signed distance along the centre line in box space. This
+    // convex one-dimensional search also covers edges and rounded corners.
+    let centre = rotate(delta, -angle_b)
+    let arm = rotate(axis, -angle_b)
+    let lo = -1.0
+    let hi = 1.0
+    for _ in 0..64 {
+        let left = lo + (hi - lo) / 3.0
+        let right = hi - (hi - lo) / 3.0
+        let p = gap(.Ball(r), b, centre.add(arm.scale(left)), d)
+        let q = gap(.Ball(r), b, centre.add(arm.scale(right)), d)
+        if p.distance <= q.distance { hi = right } else { lo = left }
+    }
+    let g = gap(.Ball(r), b, centre.add(arm.scale((lo + hi) * 0.5)), d)
+    Gap { distance: g.distance, normal: rotate(g.normal, angle_b) }
+}
+
+priv fn oriented_gap(a: Shape, b: Shape, delta: Vector, angle_a: f64, angle_b: f64, d: Dimension) -> Gap {
+    if a is .Capsule(h, r) { return capsule_gap(h, r, b, delta, angle_a, angle_b, d) }
+    if b is .Capsule(h, r) { return reversed(capsule_gap(h, r, a, delta.scale(-1.0), angle_b, angle_a, d)) }
+    if angle_a == 0.0 && angle_b == 0.0 { return gap(a, b, delta, d) }
+    if a is .Box(first) && b is .Box(second) { return boxes(first, second, delta, angle_a, angle_b, d) }
+    let angle = if a is .Box(_) { angle_a } else { angle_b }
+    let result = gap(a, b, rotate(delta, -angle), d)
+    Gap { distance: result.distance, normal: rotate(result.normal, angle) }
+}
+
+priv fn extremum(direction: f64, half: f64) -> f64 {
+    if direction.abs() < 0.0000000001 { 0.0 } else { sign(direction) * half }
+}
+
+/// Support point relative to the body's origin for angular contact impulses.
+/// Use the centre of an aligned face to avoid an arbitrary corner torque.
+priv fn support(body: Body, direction: Vector) -> Vector {
+    let local = rotate(direction, -body.angle)
+    let best = zero()
+    let distance = std.f64.NEG_INFINITY
+    for i in 0..=body.parts.len() {
+        let p = part(body, i)
+        let point = match p.shape {
+            .Ball(r) => local.scale(r)
+            .Box(h) => v(extremum(local.x, h.x), extremum(local.y, h.y), extremum(local.z, h.z))
+            .Capsule(h, r) => local.scale(r).add(v(0.0, extremum(local.y, h), 0.0))
+        }
+        let arm = rotate(point, body.angle).add(p.offset)
+        if arm.dot(direction) > distance {
+            best = arm
+            distance = arm.dot(direction)
+        }
+    }
+    best
 }

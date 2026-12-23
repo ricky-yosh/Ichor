@@ -1,0 +1,108 @@
+namespace ichor.physics;
+
+/// A revolute constraint about the Z axis. A missing parent pins anchor_a
+/// to a world point. Otherwise both anchors are expressed in body space.
+@derive(Eq, std.Json)
+pub struct Hinge {
+    pub a: Option<Handle>
+    pub b: Handle
+    pub anchor_a: Vector
+    pub anchor_b: Vector
+    pub lower: f64
+    pub upper: f64
+}
+
+pub fn World.hinge(mut w: World, hinge: Hinge) fails { Error } {
+    let b = locate(w, hinge.b)?
+    if hinge.a is .Some(parent) {
+        let _ = locate(w, parent)?
+        if parent == hinge.b { fail issue(w, "joint.invalid", "endpoints") }
+    }
+    if !valid(hinge.anchor_a, w.config.dimension) || !valid(hinge.anchor_b, w.config.dimension) ||
+        !hinge.lower.is_finite() || !hinge.upper.is_finite() || hinge.lower > hinge.upper ||
+        !(w.rows[b].body.motion is .Dynamic) || w.rows[b].body.inertia <= 0.0 {
+        fail issue(w, "joint.invalid", "hinge-z")
+    }
+    w.hinges.push(hinge.clone())
+    wake(mut w.rows, hinge.b.serial)
+    if hinge.a is .Some(a) { wake(mut w.rows, a.serial) }
+}
+
+pub fn World.spawn_sleeping(mut w: World, body: Body) -> Handle fails { Error } {
+    if !(body.motion is .Dynamic) || !body.allow_sleep || body.velocity != zero() || body.angular_velocity != 0.0 {
+        fail issue(w, "body.invalid", "sleeping")
+    }
+    let h = w.spawn(body)?
+    let i = w.rows.len() - 1
+    w.rows[i].sleeping = true
+    w.rows[i].quiet = w.config.hz
+    h
+}
+
+priv fn rotate(p: Vector, angle: f64) -> Vector {
+    if angle == 0.0 { return p }
+    let sc = angle.sin_cos()
+    v(sc.1 * p.x - sc.0 * p.y, sc.0 * p.x + sc.1 * p.y, p.z)
+}
+
+priv fn tangent(p: Vector) -> Vector { v(-p.y, p.x, 0.0) }
+
+priv fn inverse_inertia(body: Body) -> f64 {
+    if body.motion is .Dynamic && body.inertia > 0.0 { 1.0 / body.inertia } else { 0.0 }
+}
+
+/// Solve the effective-mass matrix of the two anchor points. Translation
+/// along Z is constrained while arms and torques remain in the XY plane.
+priv fn anchor_impulse(error: Vector, mass: f64, a: Vector, b: Vector, ia: f64, ib: f64) -> Vector {
+    let xx = mass + ia * a.x * a.x + ib * b.x * b.x
+    let yy = mass + ia * a.y * a.y + ib * b.y * b.y
+    let xy = ia * a.x * a.y + ib * b.x * b.y
+    let det = xx * yy - xy * xy
+    v((error.x * yy - error.y * xy) / det, (error.y * xx - error.x * xy) / det, error.z / mass)
+}
+
+priv fn solve_hinge(mut rows: Vec<Particle>, h: Hinge) {
+    let .Some(child) = serial_at(rows, h.b.serial) else { return }
+    let parent: Option<u64> = if h.a is .Some(a) { serial_at(rows, a.serial) } else { .None }
+    let point = h.anchor_a
+    let velocity = zero()
+    let arm = zero()
+    let ma = 0.0
+    let ia = 0.0
+    let angle = 0.0
+    let omega = 0.0
+    if parent is .Some(i) {
+        let a = rows[i].body
+        angle = a.angle
+        omega = a.angular_velocity
+        let offset = rotate(h.anchor_a, angle)
+        point = a.position.add(offset)
+        arm = tangent(offset)
+        velocity = a.velocity.add(arm.scale(omega))
+        ma = inverse(a)
+        ia = inverse_inertia(a)
+    }
+    let b = rows[child].body
+    let mb = inverse(b)
+    let ib = inverse_inertia(b)
+    let offset = rotate(h.anchor_b, b.angle)
+    let axis = tangent(offset)
+    let error = point.sub(b.position.add(offset))
+    let relative = velocity.sub(b.velocity.add(axis.scale(b.angular_velocity)))
+    let correction = anchor_impulse(error, ma + mb, arm, axis, ia, ib)
+    let impulse = anchor_impulse(relative, ma + mb, arm, axis, ia, ib)
+    let turn = b.angle - angle
+    let limit = (turn.max(h.lower).min(h.upper) - turn) / (ia + ib)
+    let speed = b.angular_velocity - omega
+    let brake = if (turn <= h.lower && speed < 0.0) || (turn >= h.upper && speed > 0.0) {
+        -speed / (ia + ib)
+    } else { 0.0 }
+    if parent is .Some(i) {
+        adjust(mut rows[i], correction.scale(-ma), impulse.scale(-ma))
+        rows[i].body.angle -= ia * (arm.dot(correction) + limit)
+        rows[i].body.angular_velocity -= ia * (arm.dot(impulse) + brake)
+    }
+    adjust(mut rows[child], correction.scale(mb), impulse.scale(mb))
+    rows[child].body.angle += ib * (axis.dot(correction) + limit)
+    rows[child].body.angular_velocity += ib * (axis.dot(impulse) + brake)
+}
