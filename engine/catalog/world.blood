@@ -5,8 +5,8 @@ priv fn observation() -> Shape {
         field("sequence", .UInt), field("tick", .UInt), field("phase", .Text), field("safe_point_id", .Text)])
 }
 
-priv fn world_cursor() -> Shape {
-    .Record([field("target", .Choice(["world"])), field("world_id", .Text),
+priv fn world_cursor(target: str) -> Shape {
+    .Record([field("target", .Choice([target.clone()])), field("world_id", .Text),
         field("generation", .Text), field("sequence", .UInt), field("revision", .UInt)])
 }
 
@@ -16,13 +16,13 @@ priv fn world_object() -> Shape {
         field("physics", .Either([.Null, .Object]))])
 }
 
-priv fn world_snapshot() -> Shape {
+priv fn world_snapshot(target: str) -> Shape {
     let input: Shape = .Record([field("tick", .UInt), field("action", .Text)])
     let object = world_object()
-    .Record([field("target", .Choice(["world"])), field("world_id", .Text), field("project_id", .Text),
+    .Record([field("target", .Choice([target.clone()])), field("world_id", .Text), field("project_id", .Text),
         field("scene_id", .Text), field("project_revision", .UInt), field("catalog", .Text),
         field("content_generation", .Text), field("build", .Text), field("schema", .Text),
-        field("revision", .UInt), field("observation", observation()), field("cursor", world_cursor()),
+        field("revision", .UInt), field("observation", observation()), field("cursor", world_cursor(target)),
         field("tick", .UInt), field("fixed_hz", .UInt), field("phase", .Text), field("paused", .Bool),
         field("input_cursor", .UInt), field("pending", .List(input.clone())), field("deliveries", .List(input)),
         field("action_count", .UInt), field("gameplay_ticks", .UInt), field("physics_ticks", .Either([.Null, .UInt])),
@@ -37,12 +37,16 @@ priv fn world_query(extra: Vec<Field>) -> Vec<Field> {
     fields
 }
 
+priv fn write_preconditions(target: str) -> Vec<Field> {
+    [field("target", .Choice([target.clone()])), field("world_id", .Text), field("expected_revision", .UInt),
+        field("expected_observation", observation()), field("content_generation", .Text), field("idempotency_key", .Text)]
+}
+
 /// Registered development controls use precisely the same preconditions.
 pub fn world_write(method: str, summary: str, grant: Grant, extra: Vec<Field>, errors: Vec<str>) -> Operation {
-    let params = world_query([field("expected_revision", .UInt), field("expected_observation", observation()),
-        field("content_generation", .Text), field("idempotency_key", .Text)])
+    let params = write_preconditions("world")
     params.append_cloned(extra)
-    let op = operation(method, summary, "world", grant, .Mutate, params, world_snapshot(),
+    let op = operation(method, summary, "world", grant, .Mutate, params, world_snapshot("world"),
         ["target.invalid", "conflict.stale_revision", "conflict.stale_observation",
          "conflict.content_generation", "session.restarted", "idempotency.reused",
          "outcome.unknown", "world.exhausted"])
@@ -53,15 +57,32 @@ pub fn world_write(method: str, summary: str, grant: Grant, extra: Vec<Field>, e
 priv fn world_operations(mut entries: Vec<Operation>) {
     let errors: Vec<str> = ["target.invalid", "session.restarted"]
     entries.push(operation("session.snapshot", "Read a world snapshot at the current safe point",
-        "world", .Read, .Read, world_query([]), world_snapshot(), errors))
+        "world", .Read, .Read, world_query([]), world_snapshot("world"), errors))
     entries.push(operation("state.get", "Read an object at its live handle", "world", .Read, .Read,
         world_query([field("object_id", .Text)]), world_object(), ["target.invalid", "identity.stale_handle"]))
-    let event: Shape = .Record([field("operation", .Text), field("writer", .Text), field("cursor", world_cursor()),
+    let at: Shape = .Record([field("revision", .UInt), field("observation", observation())])
+    entries.push(operation("world.observe", "Read world observations after a safe point", "world", .Read, .Read,
+        world_query([field("after", observation())]), .Record([field("revision", .UInt),
+        field("observation", observation()), field("items", .List(at.clone()))]),
+        ["target.invalid", "session.restarted", "cursor.expired"]))
+    let cursor: Shape = .Either([.Null, .Text])
+    let projection: Shape = .List(.Choice(["values", "field_revisions"]))
+    let item: Shape = .Record([field("object_id", .Text), field("fields", .Object)])
+    entries.push(operation("state.inspect", "Read selected fields at a world observation", "world", .Read, .Read,
+        world_query([field("at", at), field("objects", .List(.Text)), field("paths", .List(.Text)),
+        optional("projection", projection), optional("limit", .UInt), optional("max_bytes", .UInt),
+        optional("cursor", cursor)]),
+        .Record([field("target", .Choice(["world"])), field("world_id", .Text), field("revision", .UInt),
+        field("observation", observation()), field("content_generation", .Text), field("catalog", .Text),
+        field("projection", projection), field("items", .List(item)), field("next", cursor)]),
+        ["target.invalid", "session.restarted", "read.snapshot_expired", "identity.stale_handle",
+        "read.limit_exceeded", "read.cursor_invalid", "field.unknown"]))
+    let event: Shape = .Record([field("operation", .Text), field("writer", .Text), field("cursor", world_cursor("world")),
         field("observation", observation()), field("transaction_id", .Text), field("trace_id", .Text),
         field("changed", .List(.Text)), field("input", .Any)])
     entries.push(operation("session.subscribe", "Read retained live changes after a world cursor", "world", .Read,
         .Read, world_query([field("generation", .Text), field("after_sequence", .UInt)]),
-        .Record([field("cursor", world_cursor()), field("events", .List(event))]), ["target.invalid", "cursor.expired"]))
+        .Record([field("cursor", world_cursor("world")), field("events", .List(event))]), ["target.invalid", "cursor.expired"]))
     entries.push(operation("world.describe", "Describe world component types and relationships", "world", .Read,
         .Read, world_query([]), .Record([field("types", .List(.Object)), field("relations", .List(.Object))]), errors))
     let query: Shape = .Record([optional("required", .List(.Text)), optional("optional", .List(.Text)),
@@ -75,8 +96,39 @@ priv fn world_operations(mut entries: Vec<Operation>) {
         ["identity.stale_handle", "world.running"])
     edit.examples.push(std.json.Value.parse(r#"{"target":"world","world_id":"w4","expected_revision":41,"expected_observation":{"epoch":"e4","session_incarnation":"sess-9","world_incarnation":"w4","sequence":990,"tick":90,"phase":"maintenance","safe_point_id":"sp-7"},"content_generation":"cg-41","idempotency_key":"door-1","command":{"op":"set","path":"transform.position","object_id":"live:w4:e17:g2","value":[2,0,0]}}"#) ?? .Null)
     entries.push(edit)
+    entries.push(world_write("world.open", "Open a pinned project scene in the live world", .WorldEdit,
+        [field("project_id", .Text), field("scene_id", .Text), field("expected_project_revision", .UInt),
+        field("project_content_generation", .Text), optional("fixture", .Choice(["paused-door"]))],
+        ["scope.invalid", "scene.missing", "conflict.stale_project_revision", "conflict.stale_generation"]))
     entries.push(world_write("session.checkpoint", "Save a named live checkpoint", .WorldEdit, [field("name", .Text)],
         ["checkpoint.exists", "checkpoint.capacity", "world.running"]))
     entries.push(world_write("session.restore", "Restore a compatible named checkpoint", .WorldEdit, [field("name", .Text)],
         ["checkpoint.incompatible", "checkpoint.missing", "world.running"]))
+    run_operations(mut entries)
+}
+
+priv fn run_operations(mut entries: Vec<Operation>) {
+    let target = field("target", .Choice(["run"]))
+    let snapshot = world_snapshot("run")
+    let errors: Vec<str> = ["run.missing", "session.restarted", "target.invalid", "conflict.stale_revision",
+        "conflict.stale_observation", "conflict.content_generation", "idempotency.reused", "outcome.unknown",
+        "world.exhausted"]
+    entries.push(operation("run.start", "Start an isolated run from a pinned project scene", "run", .Read,
+        .Execute, [target.clone(), field("session_incarnation", .Text), field("project_id", .Text),
+        field("scene_id", .Text), field("expected_revision", .UInt), field("content_generation", .Text),
+        field("idempotency_key", .Text)], snapshot, ["scope.invalid", "scene.missing", "conflict.stale_revision",
+        "conflict.stale_generation", "run.capacity", "session.restarted", "idempotency.reused", "outcome.unknown"]))
+    entries.push(operation("run.snapshot", "Read an isolated run", "run", .Read, .Read,
+        [target, field("world_id", .Text)], snapshot, ["run.missing", "target.invalid", "session.restarted"]))
+    let queue = write_preconditions("run")
+    queue.append_cloned([field("tick", .UInt), field("action", .Text)])
+    let queue_errors = errors.clone()
+    queue_errors.append_cloned(["input.late", "input.capacity"])
+    entries.push(operation("run.queue", "Queue input for a fixed tick", "run", .Read, .Mutate, queue, snapshot,
+        queue_errors))
+    let step = write_preconditions("run")
+    step.push(optional("expected_actions", .List(.Text)))
+    errors.append_cloned(["run.input_mismatch", "tick.failed"])
+    entries.push(operation("run.step", "Advance one tick and check its delivered input", "run", .Read, .Mutate,
+        step, snapshot, errors))
 }
