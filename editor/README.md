@@ -66,7 +66,7 @@ the editor leaves the service running. The welcome prompt copies text only.
   source status, compare changes on disk, review adoption if needed,
   build a candidate and review restarting with it. Choose a scene object
   and review a private run. Use the arrows to advance project code and
-  view its positions on the scene grid. **Refresh run** rereads the
+  see the rendered frame. A labelled transform grid is the fallback. **Refresh run** rereads the
   owner's snapshot. Close the run to release its progress and capacity.
 - **Package project** requires a trusted project and an export grant.
   Read content, supply the scene license and attribution, then review
@@ -122,6 +122,7 @@ python3 editor/smoke.py build/ichord build/ichor --creator --screenshot build/tr
 python3 editor/smoke.py build/ichord-dev build/ichor --monitor --screenshot build/monitor.png
 python3 editor/smoke.py build/ichord build/ichor --capture --screenshot build/capture.png
 python3 editor/smoke.py build/ichord build/ichor --music --screenshot build/music.png
+python3 editor/smoke.py build/ichord build/ichor --project --screenshot build/project.png
 ```
 
 The native tests use the memory frontend for input dispatch. The zoom
@@ -168,3 +169,8 @@ in the inspector, saves a three-note cue and activates its event binding.
 It compares the private render with the verified service WAV byte for byte.
 The test never starts device playback. Check audible output, Stop and device
 changes manually.
+
+The `--project` case creates a temporary trusted starter directory. It
+builds and activates a release, publishes a package, checks the manifest
+on disk, then moves a player in an isolated run, displays the verified
+image, closes the run and confirms the saved scene stayed unchanged.

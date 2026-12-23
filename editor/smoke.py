@@ -1,6 +1,7 @@
 """Exercise a disposable service, two real clients and the native offscreen host."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -55,6 +56,10 @@ def smoke(server, cli, screenshot, scenario):
         isolated = dict(os.environ, HOME=str(profile), XDG_CONFIG_HOME=str(profile / "config"))
         launch = [server, "--session", session, "--project", root / "test.project"]
         project_id = "Music Test" if scenario == "music" else "p-demo"
+        if scenario == "project":
+            project_id = "Starter Board"
+            launch += ["--project-id", project_id, "--trusted-source", root / "starter",
+                       "--export-root", root / "packages"]
         if scenario == "music":
             launch += ["--project-id", project_id]
             (root / "private.ppm").write_bytes(b"P6 1 1 255 rgb")
@@ -105,9 +110,9 @@ def smoke(server, cli, screenshot, scenario):
             marker = "editor native" if scenario == "editor" else scenario
             if f"Ichor {marker} offscreen and IPC passed" not in result.stdout:
                 raise RuntimeError("Missing native-host evidence")
-            scene = call("owner" if scenario == "music" else "b", "session.snapshot", scope)
+            scene = call("owner" if scenario in {"music", "project"} else "b", "session.snapshot", scope)
             revision, position = {
-                "music": (1, [0, 0, 0]), "capture": (0, [0, 0, 0]), "editor": (2, [8, 0, 0]), "creator": (1, [0, 2, 0]), "monitor": (1, [3, 0, 0]),
+                "project": (0, [0, 0, 0]), "music": (1, [0, 0, 0]), "capture": (0, [0, 0, 0]), "editor": (2, [8, 0, 0]), "creator": (1, [0, 2, 0]), "monitor": (1, [3, 0, 0]),
             }[scenario]
             if scene["revision"] != revision or scene["objects"][0]["position"] != position:
                 raise RuntimeError("CLI and editor snapshots disagree")
@@ -128,6 +133,13 @@ def smoke(server, cli, screenshot, scenario):
                 route = call("owner", "audio.binding", {"event": "victory"})
                 if scene["objects"][0]["asset_id"] != "sky" or route["active"]["product_hash"] != cue["product_hash"]:
                     raise RuntimeError("CLI and editor content observations disagree")
+            if scenario == "project":
+                manifests = list((root / "packages").glob("*/manifest.json"))
+                if len(manifests) != 1:
+                    raise RuntimeError("Expected exactly one package")
+                digest = hashlib.sha256(manifests[0].read_bytes()).hexdigest()
+                if digest != manifests[0].parent.name or digest not in result.stdout:
+                    raise RuntimeError("Package manifest does not match the editor receipt")
             if screenshot:
                 shutil.copyfile(root / "editor.png", screenshot)
             call("owner", "server.stop", {})
@@ -153,5 +165,7 @@ if __name__ == "__main__":
                        help="Compare CLI and editor capture jobs on a release server")
     cases.add_argument("--music", dest="scenario", action="store_const", const="music",
                        help="Import and assign a texture, publish a cue and compare the verified mix")
+    cases.add_argument("--project", dest="scenario", action="store_const", const="project",
+                       help="Build the generated starter, package it and drive an isolated scene")
     options = parser.parse_args()
     smoke(options.server.resolve(), options.cli.resolve(), options.screenshot, options.scenario or "editor")
