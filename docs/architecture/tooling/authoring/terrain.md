@@ -9,8 +9,10 @@ procedural generation, scenery and the exact panel remain outside this decision.
 
 ## Keep the ground editable
 
-Bind a stable terrain asset ID and exact source revision to a persistent
-scene object. Advance only the reviewed bindings when saving a new revision.
+Bind a persistent scene object to a stable terrain asset ID. Pin its
+source revision for editing. All uses of that ID in one generation
+resolve the same cooked surface. Review the shared effect or fork and
+rebind the selected placement before changing just one use.
 Start with a finite, axis-aligned XZ grid, a translated origin, positive
 sample spacing and one signed 32-bit Y height per vertex, all in millimetres.
 One height per position keeps edits local and excludes overhangs. Compared
@@ -89,7 +91,8 @@ predeclared profile budgets. Missing limits leave the claim incomplete.
 Prepare disposable copies at project P10 and generation G4. Bind a flat
 17 × 17 grid from −8 to +8 m on both axes, 1 m spacing, four tiles of
 8 × 8 quads meeting at (0, 0). Use XZ metres and Y millimetres below.
-Leave a second scene bound to the flat source and an unrelated object intact.
+Use two terrain IDs for the same initial heights. Leave the second scene
+bound to the untouched ID and an unrelated object intact.
 
 ### Author and recover at M4
 
@@ -114,15 +117,31 @@ Leave a second scene bound to the flat source and an unrelated object intact.
    heights and reject the late P11 result. Separately, a conflicting edit
    must block reversal. Cook P13 afresh and publish G5. Preserve both controls.
 
+On another P10 copy click (8, 8) with a 1 m radius, zero falloff and
+0.1% strength. Require one +1 mm sample owned by tile (0, 0). Repeat
+at (−8, −8) for tile (−1, −1). Check that neither stroke wraps or creates
+a tile. At (0, 0) try 0.05% and 0.15% on fresh copies. Expect 0 and
+2 mm after rounding. Reject a 1 mm raise of the maximum signed height.
+
 ### Cross the seam at M5
 
-Keep G4 flat until adoption. At G5 cast down from Y = 2000 at
-(0, 0) and (2.5, 0.5). Expect 350 and 329 within 1 mm. The opposite diagonal
+Keep G4 flat until adoption. In G5 require the control terrain's original
+hash and zero centre height through restart. On the edited terrain cast
+down from Y = 2000 at (0, 0) and (2.5, 0.5). Expect 350 and 329 within
+1 mm. The opposite diagonal
 would give 350 at the second point. Walk (−2, −2) to (2, 2) and back.
 Require continuous support without duplicate seam contacts. Repeat after
 eviction and across an origin shift at an X offset of 2²⁰ m + 10 mm.
 Withhold one collider and refuse entry. Reject an unsupported required
 shape before tick zero.
+
+Repeat on a 256 × 256 tile grid with 64 × 64 quads per tile. Stream a
+bounded working set across the central seam and back. Edit with one of
+the four source blocks cold. Fetch it and its required neighbours or
+refuse the whole edit. Check local heights against the small fixture.
+Trace loaded, dirty, pinned and evicted blocks. A local stroke must not
+page in the whole grid. Delay one old-generation reader through eviction
+and verify its blocks stay available only through the lease.
 
 ### Use the brush in Rune at M6
 
@@ -130,15 +149,16 @@ Compare [running-app screenshots](../../../../PROGRESS/evidence.md#ui-acceptance
 beside design 11 with pinned camera, scale, viewport and build. Match the
 footprint on a slope, surrounding controls and Raise preview (about 0–4 s),
 strength adjustment from 35% to 63% (4–6 s) and second pass (6–8 s).
-Record scenery and layout differences. From P10 repeat the same path twice
+Record scenery and layout differences. On a separate P10 copy repeat the path twice
 at those strengths. Expect 350 then 980 at the centre. Verify 1.2 m and 3 m
 rings, keyboard adjustment, saved and active revisions and CLI parity.
 
 Test each brush through hover, drag, review, apply, Undo and Redo. Escape
 or lost capture cancels a drag. Reject a miss or stale frame. Let the CLI
 commit first. Keep the conflicting draft for review, refresh and explicitly
-replan. Preserve camera, focus and selection. At G5 compare the rendered
-surface and picks with M5 across presets. Retain failure captures too.
+replan. Preserve camera, focus and selection. Reopen the single-pass G5
+fixture. Compare the rendered surface and picks with M5 across presets.
+Retain failure captures too.
 
 ### Cold package at M7
 

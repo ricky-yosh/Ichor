@@ -32,8 +32,9 @@ channel selection and pinned view. The service computes coverage and returns
 the proposed binding changes, mask digest, changed texel counts and preview.
 Recheck grants, delegated scope, uses, revisions and coverage on apply.
 Reject raw patches and stale plans without disclosing hidden uses.
-Commit the stroke across all maps, new assets and binding changes in one
-transaction. [Undo and Redo](../session-design.md#concurrent-edits-undo-and-redo)
+Commit the stroke, new assets and [source bindings](../agent-authoring.md#source-choices-and-product-references)
+in one project transaction. Resolve product references only after publication.
+[Undo and Redo](../session-design.md#concurrent-edits-undo-and-redo)
 cover the whole change, including identities and references.
 
 ## What the brush touches

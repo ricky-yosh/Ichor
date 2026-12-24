@@ -135,6 +135,20 @@ All layers are visible and unlocked. Use hex RGBA in the following steps.
    Require identical decoded pixels, a new ID and one flat layer. Edit
    the original Shell again and verify the imported asset stays unchanged.
 
+### Layer and frame structure
+
+On a copy after step 3, add a clear top layer, name it Glint and put one
+opaque white pixel at (3,4) in frame 2. Move it below Body. Check white
+then `007F80FF` with the same layer and cel IDs. Move it back on top.
+Remove Glint, confirm all four frames match step 3, then Undo and reopen.
+Require white only in frame 2 and three empty Glint cels.
+
+Insert a one-tick blank frame before frame 2. The old second frame starts
+at tick 3. Remove that three-tick frame and require a six-tick loop with
+the Glint pixel gone. Undo and reopen. Check the nine ticks, restored IDs
+and white pixel. Repeat with Redo. Reject removal of the last frame or
+layer on a one-frame, one-layer copy.
+
 ### Mask and palette checks
 
 On a copy after step 1, select Body pixels (1,4)…(3,4) and subtract (2,4).
@@ -186,7 +200,9 @@ Keep ghosts and checkerboard out of picked values, exports and game captures.
 Use [UI acceptance](../../../../PROGRESS/evidence.md#ui-acceptance) on frame 3 with Shell selected before erase, in preview
 and after reopen. Compare the window with 19 for pixel alignment, transparency,
 cursor, palette, active layer and frame. Expect simpler fixture artwork.
-Test pointer and keyboard targeting after pan and integer zoom. Escape and
+Test pointer and keyboard targeting after pan and integer zoom. Repeat
+the [structural edits](#layer-and-frame-structure) and verify focus follows
+the selected ID through reordering. Escape and
 lost capture cancel the stroke. Race a CLI edit while drawing. Preserve
 focus and the authorized draft, show the conflict and require fresh review.
 

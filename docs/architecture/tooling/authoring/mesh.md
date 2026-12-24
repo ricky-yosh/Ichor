@@ -11,8 +11,9 @@ See the [shared edit and publication rules](README.md).
 
 **Target.** One asset can serve many objects, as in [Unreal](https://dev.epicgames.com/documentation/en-us/unreal-engine/working-with-meshes-in-unreal-engine).
 Show authorized uses and the shared effect before Apply.
-Source edits preserve placement and surface bindings. For an isolated
-change, duplicate the asset and explicitly rebind one object. Check grants
+Shared edits preserve placement and surface bindings. For an isolated
+change, fork the source under a fresh asset ID, map its elements and
+rebind only the selected object in the same project edit. Check grants
 and delegated scope on each read, write and reversal. Permission to move
 an object grants no right to edit its mesh.
 
@@ -43,7 +44,7 @@ with an explicit result selection. Check the entire affected neighborhood.
 
 - Split an edge between triangles at an interior fraction. Join the new
   vertex to both opposite corners and select it. Interpolate UVs per side.
-- [Weld](https://help.autodesk.com/view/MAYAUL/2026/ENU/?guid=GUID-FD1D82F9-7F99-4375-98DB-98D71758CCBD)
+- [Weld](https://help.autodesk.com/cloudhelp/2026/ENU/Maya-Modeling/files/GUID-FD1D82F9-7F99-4375-98DB-98D71758CCBD.htm)
   an endpoint to its neighbor. Select the target. Keep its ID, position
   and UVs per island. Remove collapsed incident triangles. Refuse ambiguous
   seam merges and loss of additional faces.
@@ -53,7 +54,7 @@ with an explicit result selection. Check the entire affected neighborhood.
   Fill a triangular or convex quad hole. Select the consistently wound
   new face and preview its projected UVs.
 
-**Extrude.** Follow [Maya’s joined extrusion](https://help.autodesk.com/view/MAYAUL/2026/ENU/?guid=GUID-2D20D2B8-4B0D-465C-A244-67A9BC608663).
+**Extrude.** Follow [Maya’s joined extrusion](https://help.autodesk.com/cloudhelp/2026/ENU/Maya-Modeling/files/GUID-2D20D2B8-4B0D-465C-A244-67A9BC608663.htm).
 Move one face or connected coplanar patch along its unit normal. Replace
 it with selected caps preserving winding, internal edges and UVs. Bridge
 each boundary edge once. Mark walls sharp. Unroll them by cumulative
@@ -64,12 +65,14 @@ Use triangles and planar convex quads. Require one fan per vertex and
 one or two faces per edge with opposite winding on shared edges. Reject
 missing or repeated elements, extrusion without a boundary or displacement,
 nonfinite values, degeneracy and self-intersections. Reject warped or
-concave quads by ID. Offer a diagonal split before deformation. Pin
-tolerances and limits.
+concave quads by ID. Offer a diagonal split before deformation. Check
+changed triangles against each other and the rest of the source, including
+disconnected parts. Use bounds to exclude distant pairs. Allow contact
+only on their shared elements. Pin tolerances and limits.
 
 ## UVs and normals
 
-Address a UV by face and corner. [Cut or stitch](https://help.autodesk.com/view/MAYAUL/2026/ENU/?guid=GUID-578193DB-7EE7-4C60-A26F-9187DF8614A3)
+Address a UV by face and corner. [Cut or stitch](https://help.autodesk.com/cloudhelp/2026/ENU/Maya-Modeling/files/GUID-578193DB-7EE7-4C60-A26F-9187DF8614A3.htm)
 seams explicitly. Move a corner or transform an island with numeric or
 drag input. Preview [packing with gutters](https://help.autodesk.com/cloudhelp/2022/ENU/Maya-Modeling/files/GUID-21CFF911-9C21-4019-B676-766ACA3BC889.htm)
 at target resolution. Before painting reject missing, out-of-range,
@@ -95,14 +98,18 @@ Keep both contexts private to the person, project and workspace.
    layout, focus, tool and unfinished inspector text. Read the source via
    the service. A missing or denied source leaves Scene intact.
 2. **Mesh → Scene.** Suspend camera, mode, active and selected IDs, tool,
-   pivot, focus, field text, preview and base revisions. Restore Scene with
-   its draft. Show committed geometry, publication status and pending work.
+   pivot, focus, field text, preview and base revisions. Freeze an active
+   drag at its last sample as an editable preview. If suspension fails,
+   stay in Mesh with the draft intact. Restore Scene with its draft.
+   Show committed geometry, publication status and pending work.
    Switching never applies or discards drafts.
 3. **Resume.** Verify identities, bindings, grants and revisions. Restore
    the suspended selection, context and unfinished edit exactly on a match.
    Disable Apply offline or without write access. On reconnect require a fresh
-   snapshot before redisplay. Drop late replies. Compare stale drafts and
-   replan explicitly. Never select a replacement object automatically.
+   snapshot before redisplay. Ignore obsolete preview replies. Preserve
+   pending Apply identities and [reconcile outcomes](README.md#one-edit-through-two-clients)
+   before another submission. Compare stale drafts and replan explicitly.
+   Never select a replacement object automatically.
    [Purge protected state](../canvas-layout.md) on read loss or user change.
 
 ## Acceptance
@@ -111,16 +118,19 @@ Keep both contexts private to the person, project and workspace.
   [mesh-rowboat-v1](#mesh-rowboat-v1) through typed JSON-RPC and a real CLI.
   Inspect bounded selections by ID. Plan transforms, extrusion, topology
   repairs, UV and normal edits. Validate source and binding revisions.
-  Apply once. Compare IDs, attributes, bindings and history after restart,
+  Check both [shared and forked rails](#one-boat-or-both).
+  Compare IDs, attributes, bindings and history after restart,
   Undo and Redo. On denial, error, cancellation or conflict require no write.
 - `MESH-002` — M5 backend, after MESH-001 and AUTHOR-002. Load the published
   fixture headlessly. Check CPU ray hits, triangle counts, bounds, normals,
-  tangents and UVs on both instances. Check old pins, failed publication
+  tangents and UVs on both instances in both ownership cases.
+  Check old pins, failed publication
   and explicit adoption. Repeat the cold package check at M7.
 - `MESH-WORKSPACE-001` — M6 GUI, after GUI-FOUND-001 and MESH-001.
   Exercise [S05](#scene-to-mesh-and-back) through Scene → Mesh → Scene →
   resume. Compare both selections, working contexts and unfinished edits.
-  Repeat after reconnect, conflicting edits, replacement and revocation.
+  Repeat mid-drag, with a lost reply and after reconnect, conflicting edits,
+  replacement and revocation.
   Require zero writes from the switch and no silent draft loss or retargeting.
 - `MESH-003` — M6 GUI, after MESH-WORKSPACE-001 and MESH-002.
   Exercise [18 in Rune](#running-editor) with pointer and keyboard. Compare
@@ -160,7 +170,10 @@ Compare positions, UVs and unit normals within `1e-6`.
   Reject reversal after conflicting topology changes. Lose an Apply reply
   and reconcile its key after restart. Require one extrusion.
 - Reject a collapsed edge, third incident face, reversed cap, zero distance,
-  unknown ID and nonplanar or concave quad. Race a second writer and revoke
+  unknown ID and nonplanar or concave quad. Add a disconnected closed box
+  within X,Z = ±0.2 m and Y = 1.04…1.12 m. The +0.08 m cap crosses its
+  sides. Reject the extrusion even with valid local connectivity.
+  Race a second writer and revoke
   write access separately. On refusal or cancellation compare unchanged
   source, revision, history, events and catalog.
 - Fail a cook and reject current export. Retry and publish. Both rails
@@ -168,6 +181,17 @@ Compare positions, UVs and unit normals within `1e-6`.
   without project or cache. Match bounds, CPU hits and UVs. Repeat rendered
   checks on presentation targets. Exclude editable sources, drafts, test
   tools and traces.
+
+### One boat or both
+
+On fresh copies apply the joined edit once. Editing the shared source
+keeps its ID and takes both rails from 12 to 20 triangles after adoption.
+Forking gives the first placement a new source and element identities.
+After reopening and adoption expect 20 and 12 triangles, with top hits
+at 1.08 and 1 m respectively. Preserve the second placement's material
+and source hash. Undo the fork and rebind together. Redo and verify the
+recorded mapping. Deny copy, source write and rebind separately. Require
+no new asset, geometry or binding on each applicable refusal.
 
 ### Topology and paint checks
 
@@ -208,7 +232,10 @@ Edge and Face states around 0–2, 3–5 and 5–8 s. Assert IDs independently.
 Follow [S05](../../../../PROGRESS/matrix.md#design-s05) from the selected boat
 at 1–2 s through Mesh at 2–6 s and back at 6–8 s. Leave a partial name
 and 0.08 m unapplied. Check the name on return, resume Mesh and complete
-the edit. Repeat after a CLI edit and reconnect. [Record](../../../../PROGRESS/evidence.md#ui-acceptance)
+the edit. Switch during a 0.04 m drag and double it on resume. Force a
+suspension failure with no workspace change. Switch again with Apply
+pending, drop its reply, reconnect and require one receipt and one edit.
+Repeat after a CLI edit and reconnect. [Record](../../../../PROGRESS/evidence.md#ui-acceptance)
 screenshots, differences and separate interaction results including
 resume, cancellation, conflict and recovery beyond the clips.
 

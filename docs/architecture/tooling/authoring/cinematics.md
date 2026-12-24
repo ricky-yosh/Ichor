@@ -40,6 +40,13 @@ both start and sourceIn by `d`. Trimming the tail changes only end.
 Split preserves the left ID and assigns a fresh right ID at the matching
 source offset. Reject empty, overflowing or out-of-source intervals.
 
+Key a shot camera's local position, orientation and vertical field of
+view in degrees. Insert, retime, replace or remove keys by track and ID.
+Hold endpoint values inside the shot. Between keys use a hold or a linear
+segment with [shortest-arc rotation](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#interpolation-slerp).
+Reject duplicate times, invalid orientations and angles outside (0°, 180°).
+Keep the editor's free view independent of the bound camera.
+
 Follow the [shared edit and publication rules](README.md). The regular CLI
 and Rune discover, inspect, plan and apply the same typed
 [JSON-RPC](../../../decisions-made/engine-control.md) operations.
@@ -92,7 +99,8 @@ For tick `t` from zero, schedule audio in `[s(t), s(t+1))` with
 `s(t) = floor(t × mixRate / tickRate)` using checked arithmetic.
 Use exact offsets inside buffers as in [Quartz](https://dev.epicgames.com/documentation/unreal-engine/overview-of-quartz-in-unreal-engine?lang=en-US).
 Order tied starts by track order then clip ID. Deduplicate starts by
-instance, clip and start sample on retry. Fresh offline replay regenerates
+instance, pass, clip and start sample. Keep the pass on retry or resume.
+Use a new pass for each loop or fresh audition. Offline replay regenerates
 the trace without sending audio to a device. Use a bounded audio queue.
 Report overruns and keep the callback free of service calls. Hold
 leases through the final render fence and [voice release](../../simulation/audio.md#trace-a-missing-sound).
@@ -105,7 +113,7 @@ Cancel prior preview audio. Drop late results by request and revision.
 Explicit Play starts active cues at their current source offsets and
 schedules future cues once. Loop only in private audition. At the exclusive
 end, stop the previous voices, seek to the start and assign a fresh pass
-ID for deduplication. Stop cancels queued audio. Keep the live world and
+ID. Stop cancels queued audio. Keep the live world and
 project history unchanged.
 
 ## Dawn arrival
@@ -124,15 +132,20 @@ views of a lighthouse, rowboat and lantern. Pin the following inputs.
 ### Direct the boat shot
 
 In a copy after the reviewed edit, [frame the rowboat through B](https://dev.epicgames.com/documentation/unreal-engine/how-to-animate-cinematic-cameras-in-unreal-engine?lang=en-US)
-and key B’s local x at 0 on tick 192 and 4 on 288. Interpolate linearly
-and hold to the cut. Require x = 2 at 240 with the free camera unchanged.
+and key B’s local x at 0 on tick 192 and 4 on 288. Over the same interval
+turn from 0° to 30° about local Y and narrow the view from 60° to 40°.
+Interpolate linearly and hold to the cut. At 240 require x = 2, turn 15°
+and view 50° with the free camera unchanged. Retime the last keys to 240,
+check the endpoint there, then Undo. Reject a second x key at 192.
 
 [Trim and fade](https://dev.epicgames.com/documentation/unreal-engine/audio-track?application_version=4.27)
 Music at B by advancing its start and sourceIn to sample 153,600.
-Apply −6 dB to this placement with a linear 2,400-sample fade from zero.
-Round to nearest PCM16. Expect 0 at 153,600, 96 at 154,800 and 4,232
-with Foley at 192,137. Audition `[239,242)` twice. Require two identical
-2,400-sample passes with Foley starts at output offsets 937 and 3,337.
+Apply −6 dB with a linear fade. At offset `i ≥ 0` multiply Music by
+`10^(−6/20) × min(i/2400, 1)`. Mix, then round to nearest PCM16.
+Expect 0 at 153,600, 96 at 154,800, −184 at 155,999, −192 at 156,000
+and 4,232 with Foley at 192,137. Audition `[239,242)` twice. Redeliver
+each start intent. Require two identical 2,400-sample passes with Foley
+starts only at output offsets 937 and 3,337.
 
 Ripple A six ticks longer with B’s keys, Music and Foley linked. Require
 606 ticks, x = 2 at 246 and Foley at 196,937. The unlinked oar stays put.
@@ -191,5 +204,8 @@ Test actual output and loss separately under SVC-AUDIO-001.
 
 Follow [UI acceptance](../../../../PROGRESS/evidence.md#ui-acceptance).
 Keep backend, CLI, screenshots, transitions and device evidence separate.
-Record seek latency, peak index memory, queue depth and missed deadlines
-against a declared workload and budget. Device timing remains unqualified.
+For a longer cut concatenate 120 copies with fresh IDs and shifted ranges.
+Alternate 100 seeks between tick 191 and the final copy’s tick 240.
+Compare each destination with linear playback. Record p95 seek latency,
+peak index memory, queue depth and missed deadlines against preregistered
+budgets. Device timing remains unqualified.
