@@ -99,7 +99,7 @@ a running world only on explicit adoption.
   CLI on fresh copies. Compare both color modes, masked edits, reopened
   cels, PNG round trips and cooked outputs. Check rejection, interruption,
   Undo, Redo and failed publication independently.
-- `SPRITE-002` — M5 backend. Use SPRITE-001, SVC-ANIM-001 and CONTENT-009.
+- `SPRITE-002` — M5 backend. Use SPRITE-001, SVC-ANIM-001, CONTENT-009 and E2E-RUN-005.
   Verify [frame selection](#play-and-package) and decoded atlas data in two
   independent instances across loops, replacement and revocation. Keep
   state and the old pin through publication. Repeat cold at M7.
@@ -180,7 +180,8 @@ Keep the saved erase and G1, refuse current export, then recook and publish G2.
 At M5 sample G1 without rendering. At 60 Hz and full tick weight require
 frames `1 1 2 2 2 3 4 4 1` for ticks 0…8. Hold a second instance at tick 2.
 Compare decoded cells with source composites. At tick 5 require `007F80FF`
-at (3,4) on G1 even after G2 publishes, then green on adopting G2.
+at (3,4) on G1 even after G2 publishes, then green on adopting G2 and
+reacquiring both products at the same animation time.
 Reject mixed pairs and deny revoked reads even on a retained generation.
 Check identical gameplay positions, events and ticks against a static control.
 

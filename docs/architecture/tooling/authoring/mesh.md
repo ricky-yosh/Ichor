@@ -114,7 +114,7 @@ Keep both contexts private to the person, project and workspace.
 
 ## Acceptance
 
-- `MESH-001` — M4 backend and regular CLI, after AUTHOR-001. Run
+- `MESH-001` — M4 backend and regular CLI, after AUTHOR-001 and AUTHOR-002. Run
   [mesh-rowboat-v1](#mesh-rowboat-v1) through typed JSON-RPC and a real CLI.
   Inspect bounded selections by ID. Plan transforms, extrusion, topology
   repairs, UV and normal edits. Validate source and binding revisions.

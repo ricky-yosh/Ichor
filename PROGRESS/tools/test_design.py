@@ -51,6 +51,8 @@ class DesignTests(unittest.TestCase):
         groups = {g["id"]: g["surfaces"] for g in self.data["groups"]}
         rows = {k: r for r in self.data["capabilities"] for k in r["contract_ids"]}
         consumes = {r["consumer"]: r["consumes"] for r in self.gates["integration_relations"]}
+        queue = (ROOT / "PROGRESS/queue.md").read_text(encoding="utf-8")
+        routes = queue.split("## Cross-stage journeys")[1].split("## Contracted work")[0]
         for design, family in families.items():
             source, runtime, editor = [f"{family}-00{i}" for i in range(1, 4)]
             with self.subTest(design=design):
@@ -59,9 +61,11 @@ class DesignTests(unittest.TestCase):
                     self.assertIn(key, approved[design])
                     self.assertEqual(rows[key]["primary_milestone"], stage)
                     self.assertEqual(rows[key].get("surfaces", groups[rows[key]["group"]]), surfaces)
-                self.assertIn("AUTHOR-001", consumes[source])
-                self.assertIn(source, consumes[runtime])
+                self.assertTrue({"AUTHOR-001", "AUTHOR-002"}.issubset(consumes[source]))
+                self.assertTrue({source, "E2E-RUN-005"}.issubset(consumes[runtime]))
                 self.assertIn(runtime, consumes[editor])
+                self.assertRegex(routes, f"{source}.*{runtime}.*{editor}")
+        self.assertRegex(routes, r"MESH-002.*MESH-WORKSPACE-001 \(S05\).*MESH-003")
         switch = "MESH-WORKSPACE-001"
         self.assertIn(switch, approved["18"])
         self.assertIn(switch, approved["S05"])

@@ -130,7 +130,7 @@ roughness. Use red and byte 224 below, blue and byte 64 above with a 0.5 upper m
 | Hide the upper layer or move it below the opaque red layer | Red and 224. Hiding the lower layer alone gives RGB (0, 0, 188) and 48. |
 | Cook both visible in original order | Extend edges by two texels. In mip 1 from a linear 2 × 2 box filter, gutter samples (3, 1) and (4, 1) both give RGB (137, 0, 137) and packed (17, 88, 96, 211). |
 
-- `TEXTURE-001` — M4 backend and regular CLI after AUTHOR-001 and CONTENT-001.
+- `TEXTURE-001` — M4 backend and regular CLI after AUTHOR-001, AUTHOR-002 and CONTENT-001.
   Compare real CLI and direct JSON-RPC plans and commits for hull-paint-v1
   and [hull-coat-v1](#a-second-boat-and-a-layered-finish).
   The white stroke changes exactly row 3, columns 3, 4, 5, 10 and 12 to

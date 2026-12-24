@@ -61,6 +61,11 @@ The following choices affect what can be recovered or played.
   process loss but retains sensitive source outside the project. Recommend
   suspension plus the existing close warning until retention, purge and
   reauthorization rules are approved. Committed edits must always recover.
+- **P0.5 · Large source storage.** A self-contained snapshot simplifies
+  backup but must fit the current 128 MiB limit. Recommend [immutable
+  blocks rooted in bsqlite](tooling/authoring/README.md#large-inputs-and-recovery)
+  for large assets. Before adoption verify interruption, complete backup,
+  restore and reclamation with old readers. Keep the same project authority.
 - **P0.5 · Terrain that folds over itself.** Recommend a tiled height
   field plus independent meshes for caves and bridges. Volumetric sculpting
   needs a different seam, storage and collision contract. Review it only

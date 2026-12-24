@@ -48,6 +48,15 @@ inspectable results. Never stream per-frame commands or rely on Debug.
    protected drafts, caches and queued results.
    A played proposal still needs [explicit acceptance](../playable-previews.md#finish-the-trial).
 
+Use [one typed batch](../agent-authoring.md#cli-and-json-rpc-examples)
+per project gesture. Discover each command variant, required fields,
+units and limits with `control.discover`. In the CLI and RPC fixtures,
+compare the normalized command list, digest, temporary IDs, impact and
+diagnostics on the same starting snapshot. Change just a unit, schema
+version or selected element after planning. The old digest must fail.
+Check JSON stdout, failure status and error data independently of Rune.
+With restricted reads, [withhold hidden counts and cursor gaps](../client-authority.md#when-the-occurrence-itself-is-private).
+
 [Godot distinguishes scene history from external resource edits](https://docs.godotengine.org/en/stable/classes/class_editorundoredomanager.html).
 In a shared project, name the target and transaction explicitly. Undo and
 Redo are [authorized compensating edits](../session-design.md#concurrent-edits-undo-and-redo)
@@ -76,9 +85,10 @@ and recovery work but avoids copying a world or painting into every request.
   before further mutation. Never infer success from staged bytes.
 - Verify referenced blocks on recovery. Missing or corrupt data must stop
   affected edits and current export with a repair diagnostic. Restore a
-  verified matching backup, never a cached render. Back up the closed
-  snapshot with its reachable blocks. Reclaim orphans only after checking
-  active staging, snapshots, retained inverses, jobs and reader leases.
+  verified matching block from backup without reverting newer transactions.
+  Back up the closed snapshot with its reachable blocks. Reclaim orphans
+  only after checking active staging, snapshots, retained inverses, jobs
+  and reader leases.
 
 ## From save to play
 
@@ -125,11 +135,14 @@ untouched by that request.
   under [client authority](../client-authority.md).
 - `AUTHOR-002` — M4. In `source-recovery-v1` save two 640 KiB blocks
   filled with bytes 0 and 1 respectively. Replace only the latter with 2s.
-  Reject a truncated upload and wrong digest. Interrupt after block
+  Reject an oversized single request, a truncated upload, another writer's
+  staging token and a wrong digest. Interrupt after block
   installation and after root publication. Require complete old or new
   bytes after reopen, including Undo and Redo with caches empty.
-  Lose a referenced block and recover the matching backup. Race a recook
-  with a newer edit, fail one dependency and revoke rights.
+  Lose a referenced block and recover the matching backup. Migrate a
+  copy with an unknown optional field and require its identity and value
+  to survive. An unknown required field must block migration unchanged.
+  Race a recook with a newer edit, fail one dependency and revoke rights.
   Win a cancel race before publication, then lose it after commit.
   Require cancellation only for the first.
   Verify [publication and export](../../delivery/asset-workflow.md#added-end-to-end-assertions)
