@@ -1,9 +1,9 @@
 # Cinematic sequencing
 
-[Dawn arrival fixture](#dawn-arrival) · [Acceptance checks](#acceptance-checks)
+[Film time](#film-time-and-game-ticks) · [Dawn arrival](#dawn-arrival) · [Direct the boat shot](#direct-the-boat-shot) · [Checks](#acceptance-checks)
 
 **Approved direction** — Support production cinematic sequencing for games.
-The model, editing rules and checks below are proposals. [Design 29](../../../design/ui-images/04-animation/29-cinematic-sequencer.png)
+The model, editing rules and checks below are proposals. [Design 29](../../../../PROGRESS/matrix.md#design-29)
 shows a selected shot, camera view and two audio tracks. It has no dedicated
 interaction clip. Its toolbar and artwork impose no further requirements.
 The sequencer, fixture and running-app evidence are pending.
@@ -27,8 +27,11 @@ own their source material. A sequence owns placement and bindings.
 defaults to adjacent camera cuts and also supports blends. Start with one
 camera per shot to make every boundary unambiguous. Use [Premiere’s rolling edit](https://helpx.adobe.com/premiere/desktop/edit-projects/trim-clips/perform-rolling-edits.html)
 to keep the combined duration fixed. [Unity Timeline](https://docs.unity3d.com/Packages/com.unity.timeline@1.6/manual/clp_position.html)
-offers mix, ripple and replace modes. Requiring explicit edits to neighbors
-costs an extra selection but protects synchronized cues.
+offers mix, ripple and replace modes. Default to no ripple. An explicit
+ripple extends or shortens one shot, shifts later shots and changes the
+sequence duration. Preview all linked clips and keys at the same time
+delta. Preserve unlinked placements. Reject the entire edit on collision,
+missing permission or a link that cannot move exactly.
 
 Follow [OpenTimelineIO’s distinction between placement and source range](https://opentimelineio.readthedocs.io/en/v0.18.1/tutorials/time-ranges.html).
 At unit speed a clip covering `[start, end)` samples `sourceIn + t - start`.
@@ -44,20 +47,36 @@ The service checks access and scope on every call, including reads and
 preview. Plans return ordered changes with affected IDs, old and new ranges,
 bindings, revision and content generation. Validate the whole proposed
 timeline against those pins before committing a gesture or CLI batch.
-Save the editable timeline and scene binding together. Keep a failed cook
-visible beside the saved revision, last publication and active generation.
+Save the timeline source and scene binding together only within one
+[project target](../agent-authoring.md#source-choices-and-product-references).
+Across targets, save and publish the sequence first, then replan and review
+the binding. Runtime resolves only the separately published product.
+Show failed cooks beside the saved revision and active generation.
 Keep the local drag, playhead, zoom and free camera private. Escape drops
 a draft. Reconcile an uncertain submission by its original key.
 
+## Film time and game ticks
+
+Separate [display rate from tick resolution](https://dev.epicgames.com/documentation/unreal-engine/sequencer-time-refactor-technical-notes?application_version=4.27).
+At `p/q` frames per second, frame `f` starts at [rational time](https://developer.apple.com/documentation/professional-video-applications/timing-attributes)
+`f × q / p` seconds. On a game clock of `H` ticks per second, explicitly
+placing a cut selects `ceil(f × q × H / p)`, the first tick at or after
+that boundary. Show rounding before applying. Display tick `t` as frame
+`floor(t × p / (H × q))`. Use checked integer arithmetic. Changing the
+ruler never rewrites saved ticks or sample positions.
+
+For this fixture’s [non-drop-frame ruler](https://helpx.adobe.com/premiere/desktop/organize-media/apply-labeling/enter-timecode.html)
+count 24 labels per nominal second from zero. At 60 Hz, enter `00:00:04:00`
+(frame 96). At 24 fps require tick 240. At 24000/1001 fps require 241.
+For the latter require frames 95 and 96 at ticks 240 and 241. At 48 kHz
+the film boundary is sample 192,192. A cue aligned to the rounded cut
+starts at 192,800. Drop-frame labels and mixed source rates stay open.
+
 ## Play and scrub
 
-Use [integer timing](https://dev.epicgames.com/documentation/unreal-engine/sequencer-time-refactor-technical-notes?application_version=4.27)
-with a pinned fixed rate for shots and poses and a pinned mix rate for
-audio. For the first profile require shot and animation clocks to match
-the fixed tick rate and audio sources to match the mix rate. At cook,
-build sorted interval indexes and verify the scene bindings, products
-and rights together for one generation. Indexing costs cook time and
-memory but lets a seek find each active clip without replaying the scene.
+Match animation to the fixed clock and audio to the mix rate. At cook,
+verify bindings, products and rights in one generation. Sorted interval
+indexes cost memory but let a seek find clips without replaying the scene.
 
 At a committed gameplay trigger, acquire a playback instance and its
 leases. Check every binding before taking the view. Refuse competing
@@ -84,8 +103,10 @@ Scrub a private preview against a pinned scene snapshot. Use a silent
 destination sample like [Godot’s update-only seek](https://docs.godotengine.org/en/stable/classes/class_animationplayer.html).
 Cancel prior preview audio. Drop late results by request and revision.
 Explicit Play starts active cues at their current source offsets and
-schedules future cues once. Stop cancels queued preview audio. Keep the
-live world and project history unchanged.
+schedules future cues once. Loop only in private audition. At the exclusive
+end, stop the previous voices, seek to the start and assign a fresh pass
+ID for deduplication. Stop cancels queued audio. Keep the live world and
+project history unchanged.
 
 ## Dawn arrival
 
@@ -99,6 +120,24 @@ views of a lighthouse, rowboat and lantern. Pin the following inputs.
 | Oar | Ticks `[180,300)` starting at source tick 12. Local x at source tick k is k/8 | Trim six ticks from the head |
 | Music | From zero, 480,000 samples of a test tone `M[i] = 16 × (24 − abs(i mod 96 − 48))` | Leave unchanged |
 | Foley | Place a 320-sample cue at sample 192,000. Only its first sample is nonzero at +4,096 | Move it 137 samples later |
+
+### Direct the boat shot
+
+In a copy after the reviewed edit, [frame the rowboat through B](https://dev.epicgames.com/documentation/unreal-engine/how-to-animate-cinematic-cameras-in-unreal-engine?lang=en-US)
+and key B’s local x at 0 on tick 192 and 4 on 288. Interpolate linearly
+and hold to the cut. Require x = 2 at 240 with the free camera unchanged.
+
+[Trim and fade](https://dev.epicgames.com/documentation/unreal-engine/audio-track?application_version=4.27)
+Music at B by advancing its start and sourceIn to sample 153,600.
+Apply −6 dB to this placement with a linear 2,400-sample fade from zero.
+Round to nearest PCM16. Expect 0 at 153,600, 96 at 154,800 and 4,232
+with Foley at 192,137. Audition `[239,242)` twice. Require two identical
+2,400-sample passes with Foley starts at output offsets 937 and 3,337.
+
+Ripple A six ticks longer with B’s keys, Music and Foley linked. Require
+606 ticks, x = 2 at 246 and Foley at 196,937. The unlinked oar stays put.
+Deny the Foley move first and check that nothing shifts. Retry with scope,
+undo once and compare both audition passes again.
 
 ## Acceptance checks
 
@@ -114,7 +153,8 @@ views of a lighthouse, rowboat and lantern. Pin the following inputs.
   Try a valid edit with a revoked grant. Require each refusal to name
   its cause and leave state, event cursor and history unchanged.
   Under AUTHOR-002 interrupt the cook, verify the prior publication
-  survives, then recook and publish the reopened sequence.
+  survives, then recook and publish the reopened sequence. Check the
+  film-time conversions and linked edits on disposable copies.
 - `CINEMA-002` — M5 backend. Trigger the CINEMA-001 product once. Under
   EXE-TIME-001/002 and SVC-ANIM-001/002 require A through 191, B at
   192–437, C at 438–599 and gameplay at 600. At 240 require oar source
@@ -129,6 +169,7 @@ views of a lighthouse, rowboat and lantern. Pin the following inputs.
   mid-shot in separate runs. Check ownership and lease release. Under
   E2E-RUN-005 adopt a new publication at 240. Require the B/C cut at
   438 in flight and at its revised tick 450 on the next trigger.
+  Compare the boat shot’s keyed pose, fade and two audition traces.
 - `CINEMA-003` — M6 Rune. Use GUI-FOUND-001 to repeat the CINEMA-001
   edits by pointer and keyboard. Compare a running-app screenshot to
   design 29 at tick 240 with B selected, the framed view above the
@@ -140,7 +181,7 @@ views of a lighthouse, rowboat and lantern. Pin the following inputs.
   reopen. Deliver the tick 191 preview after 240. Keep B visible and silent.
   During a drag commit a competing CLI roll. Keep the draft and focus,
   reject the stale release, refresh and retry explicitly. Verify the final
-  ranges through the CLI.
+  ranges through the CLI. Key B and audition the linked edit in Rune.
 
 At M7 cold-launch the installed game without source, editor or service.
 Replay arrival and compare the CINEMA-002 camera, pose and dry mix. Under
