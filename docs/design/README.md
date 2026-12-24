@@ -1,16 +1,21 @@
 # Editor design references
 
-For a UI task, open the matching **PNG** for layout and the **MP4** for what changes during an interaction.
-A dash means there is no dedicated clip. Check [shared interactions](#shared-interactions) for common behaviors.
-Times are approximate places to look in a clip.
+Start with the [design references in the matrix](../../PROGRESS/matrix.md#design-references)
+to look up a screen or interaction by ID. Follow any linked contracts to their
+owners and check [approved scope](../decisions-made/README.md) and the
+[current editor](../../editor/README.md). Exploratory concepts add no product
+commitments, permissions or platform support. Preserve the
+[Rune editor and service boundary](../decisions-made/native-storage-and-ui.md#editor).
 
-These are design references. Check the [current editor](../../editor/README.md) and
-[approved decisions](../decisions-made/README.md) before inferring feature support, permissions or platform targets.
-Keep the [Rune editor and service boundary](../decisions-made/native-storage-and-ui.md#editor).
-Compare the running UI against the relevant states and transitions. Keep the mockups out of the shipped app.
+Open the **PNG** for layout and the **MP4** for transitions. Times are
+approximate. A dash means there is no dedicated clip. Check
+[shared interactions](#shared-interactions) as well. For example, compare
+the library, translucent preview and selection after drop in **16** with
+cancellation and invalid targets in **S06**.
 
-For example, when implementing asset placement, use **16** for the library, translucent preview and
-selection after drop. Pair it with **S06** for cancellation and invalid targets. Check both paths in the editor.
+For [UI acceptance](../../PROGRESS/evidence.md#ui-acceptance), compare
+screenshots of the running app with the referenced states and test the
+interactions separately. Keep mockups and clips out of the shipped app.
 
 [Selection](#selection-and-inspector) · [Shared interactions](#shared-interactions) · [Workspace](#workspace) · [Scenes](#scenes) · [Assets](#assets) · [Animation](#animation) · [Audio](#audio-and-music) · [Game development](#game-development) · [Agents](#agent-collaboration) · [Testing](#testing-and-debugging) · [Build](#build-and-release)
 
