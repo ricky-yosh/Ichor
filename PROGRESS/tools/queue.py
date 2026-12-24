@@ -54,6 +54,7 @@ def journeys(owners, stages):
         ("Jobs and diagnostics", controls, "M3 AG-JOB-001/002 and SUPPORT-001/002 → M4 import and build → M6 capture and clipboard → M7 repeat AG-DEBUG-001, SES-DEBUG-011 and SUPPORT-001/002 on the packaged app and backend"),
         ("Paused door and failed Step", controls, "M3 SES-DEBUG-015 → M5 VER-RUN-002 and native recovery → M6 SES-CONVERGE-012, RENDER-SNAP-002 and E2E-RUN-006 → M7 adapter cost"),
         ("History and live edits", "../docs/architecture/tooling/canvas-contract-map.md", "M3 SES-UNDO-009 and SES-REDO-010 → M6 GUI-UX-002, GUI-EVENT-010, E2E-UI-003 and GUI-LAYOUT-014"),
+        ("Native storage and editor", "../docs/decisions-made/native-storage-and-ui.md", "M3 SES-ATOMIC-019 and SES-RETRY-006 → M6 E2E-UI-001 typed paths, GUI-UX-005/007, GUI-LAYOUT-008 and SUPPORT-002 on device → M7 QUAL-09 package boundaries"),
         ("Pose and event handoffs", "../docs/architecture/simulation/integration-workflow.md", "M5 E2E-RUN-002/004 with offline intent → M6 RENDER-SNAP-002 and separate device evidence where applicable"),
         ("Point & Tell", "creator-workflows.md#point--tell", "M3 AG-EDIT-006 → M5 VER-REPLAY-001/005 → M6 GUI-UX-009"),
         ("Playable previews", "creator-workflows.md#playable-previews", "M3–M4 pin plans → M5 VER-RUN-004 and SES-PREVIEW-024 → M6 GUI-UX-010"),

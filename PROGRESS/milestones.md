@@ -63,6 +63,11 @@ Dependency edges are specified in gates.json (probe and approval gates are exter
   two headless clients (`SES-CURSOR-021`, `SES-UNDO-009`, `SES-REDO-010`). M6 adds
   [live editor recovery](../docs/architecture/tooling/canvas-contract-map.md#character-comparison-fixture)
   without disturbing layout, drafts, focus, selection or camera.
+- **Local storage and editor.** Follow the [native decision](../docs/decisions-made/native-storage-and-ui.md)
+  through M3 [service recovery](../docs/architecture/tooling/session-design.md#project-storage),
+  M6 [typed paths and native checks](../docs/architecture/tooling/frontend-integration.md#contract-routing-and-end-to-end-ui-checks)
+  and M7 [package inspection](../docs/architecture/delivery/distribution.md#release-closure).
+  Check editor behavior and [visual evidence](evidence.md) separately.
 - **Live control.** Run [pause, queue and Step](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile)
   at M3, [failed ticks](../docs/architecture/runtime/step-recovery.md) with
   native simulation at M5 and the visible paused door at M6. Include
