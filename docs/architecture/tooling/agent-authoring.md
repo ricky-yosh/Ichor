@@ -100,6 +100,10 @@ Product references (`AG-EDIT-004`) consume already published products in
 the observed `ContentGeneration`. Refuse unavailable or stale inputs under
 the declared freshness policy. Never import or publish implicitly.
 
+For [editable assets](authoring/README.md), bind the operation to the
+source and dependency revisions as well as the project. Include the full
+write set in planning, including any fork and placement changes.
+
 **Proposed source edit.** [E2E-ASSET-003](../delivery/asset-workflow.md#editable-game-music)
 owns the M4 check. For [a new ending](song-and-level.md), validate
 the immutable source, revision, dependencies, rights and typed event map

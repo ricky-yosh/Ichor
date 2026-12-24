@@ -4,6 +4,10 @@ This page turns the asset and serialization research into a delivery contract. I
 
 ## Lifecycle and boundaries
 
+[Source editing](../tooling/authoring/README.md) uses the project service
+and [bsqlite](../../decisions-made/native-storage-and-ui.md#project-persistence).
+A saved source can still need a cook, publication and explicit world adoption.
+
 The content graph has four distinct products:
 
 ```text
