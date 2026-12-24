@@ -3,7 +3,7 @@
 [Progress](README.md) → [Sound workspace](../docs/architecture/tooling/sound-design/README.md) → [Proposed checks](../docs/architecture/tooling/sound-design/checks.md)
 
 The [integration log](work.md#integration-and-verification) records a local
-stems and package check. At `d70a7b8` the [victory checks](work.md#current-integration)
+stems and package check. At `d70a7b8` the [victory checks](work.md#private-trials-and-victory-events)
 compared live and saved scene events, rejected damage on the same tick
 and exercised a reversible private ending. Those checks covered event
 selection and rendered sound data. Device listening and release approval
@@ -12,7 +12,7 @@ remain open.
 ## Beta workflows
 
 The [implementation ledger](implementation.md#cap-sound) links each SOUND
-ID to code and a test declaration. The [work log](work.md#current-integration)
+ID to code and a test declaration. The [work log](work.md#music-and-offscreen-editor-checks)
 records which checks ran.
 
 - **Edit a cue.** [CLI cases](../integration/audio_package_tests.blood) cover WAV stems,

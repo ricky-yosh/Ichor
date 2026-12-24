@@ -1,11 +1,8 @@
 # Architecture alignment · 22 December 2026
 
-Start with the [accepted directions](decisions.md#approved-decisions).
-Follow the [module map](../docs/architecture/dependencies.md) to a
-contract owner. Use the [matrix](matrix.md) for its primary milestone
-and the [cross-stage checks](milestones.md#cross-stage-checks) for repeats.
-This review covered proposed checks. The [implementation references](implementation.md)
-show current source paths. The [work log](work.md) records subsequent local runs.
+**Historical review of proposed checks.** For current coverage, follow
+[accepted directions](decisions.md#approved-decisions) to the [matrix](matrix.md),
+[implementation references](implementation.md) and [local runs](work.md).
 
 ## Where the prior plan left gaps
 
@@ -37,4 +34,6 @@ followed in `5b79644`. The linked owners now cover these cases.
   manifest. No compiler run is needed for that review. [Blood](decisions.md#blood-qualification-gates),
   live editor, listening and hardware results need separate evidence.
 
-[Next · Review the first scene](../docs/open-questions/scope/first-game.md)
+The [first qualification scene](../docs/open-questions/scope/first-game.md)
+remains a review question. Both [editable games](../docs/examples/editable-games.md)
+are available for development.

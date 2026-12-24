@@ -1,9 +1,11 @@
 # Copy Diagnostics
 
-**Proposed for the Ichor app and backend · Unverified.** Start with the
-[normal CLI](agent-interface.md#contract-conventions). The editor can add
-Copy Diagnostics later. No Debug capability, open project or network is
-needed. Shipped games have a separate [release policy question](../game-development-workflows.md#product-capabilities-surfaced-by-the-traces).
+**Proposed app and backend checks.** The beta has [regular CLI cases](../../../integration/support_tests.blood)
+and a Rune [Support report](../../../editor/support.blood) with **Copy reviewed report**.
+See [SUPPORT-002](../../../PROGRESS/matrix.md#support-002) for the separate
+surfaces and remaining clipboard checks. The full requirement includes
+local export without Debug, an open project or network. The beta cases
+use an authorized service. Shipped games have a separate [release policy question](../game-development-workflows.md#product-capabilities-surfaced-by-the-traces).
 
 ## Recording policy
 
@@ -44,7 +46,8 @@ A start without an outcome means **unknown**, even if it was the last entry.
 ## What the user shares
 
 The backend returns a bounded text snapshot for manual pasting into a GitHub
-issue. For example, `ichor agent diagnostics report --previous` previews it.
+issue. In the [regular CLI](agent-interface.md#contract-conventions) request
+`diagnostics.report` with `{"previous":true}` for the previous run.
 Machine mode wraps the text in JSON. Bind an opaque local reference to
 these exact bytes and the caller's scope. Keep the reference out of the
 report. Save locally on explicit request.

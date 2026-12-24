@@ -3,13 +3,14 @@
 **Agreed direction.** The Blood backend owns session state. Use the
 [regular CLI](agent-interface.md) for headless development and the separate
 development-only [Debug CLI](agent-debug.md) for privileged controls.
-The editor joins the same session later. Performance-critical calls stay
-inside the runtime. [Engine control decision](../../decisions-made/engine-control.md)
+Establish the headless path first. The [Rune editor](../../../editor/README.md)
+joins the same session. Performance-critical calls stay inside the runtime.
+[Engine control decision](../../decisions-made/engine-control.md)
 
 | Workflow | Proposed observable result |
 | --- | --- |
 | Create | Create a project, register a game system, import a scene, and place an object. Return IDs, build diagnostics, and changed files. |
-| Inspect and edit | Query selected fields, commit, inspect, undo and redo through the backend. Check [live feedback](canvas-events.md#showing-an-accepted-edit) in the editor later. |
+| Inspect and edit | Query selected fields, commit, inspect, undo and redo through the backend. Check [live feedback](canvas-events.md#showing-an-accepted-edit) in the editor at M6. |
 | [Point & Tell](point-and-tell.md) | Review and correct a scene or replay reference attached to speech or text. |
 | [Play before committing](playable-previews.md) | Try the edit privately and explicitly accept or discard it. |
 | [Compose music](music-authoring.md) | Revise an editable piece and hear the chosen version in play. |
@@ -28,7 +29,7 @@ The [reactive canvas](reactive-canvas.md) adds a client at
 
 **Build boundary.** See [disposable Debug setup](agent-debug.md#disposable-test-setup)
 and [release rejection](session-design.md#release-rejection). The ordinary
-CLI can offer [Copy Diagnostics](copy-diagnostics.md) without Debug.
+CLI and Rune use [support reports](copy-diagnostics.md) without Debug.
 [Compare the options and evidence](../../research/debug-and-diagnostics.md).
 Keep render buffers and audio streams local and expose captures and summaries on demand.
 

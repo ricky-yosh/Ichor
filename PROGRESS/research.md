@@ -1,10 +1,10 @@
 # Progress research: engine milestones and qualification
 
-**Status: proposal and evidence notes only (9 December 2026).** This page does
-not claim that Ichor, Blood, or any candidate backend is implemented. The
-upstream references below were fetched through the GitHub connector. The SHA
-shown for each file is the Git *blob* SHA returned by the connector; it is not a
-commit SHA and must not be used as a revision of the whole repository.
+**Historical comparison · 9 December 2026.** These alternatives informed
+the tracking design. Follow the [progress guide](README.md) to update the
+generated views and the [evidence workflow](evidence.md) to record results.
+The GitHub connector returned a Git *blob* SHA for each upstream file.
+It identifies that file only.
 
 ## What mature projects make observable
 
@@ -61,15 +61,12 @@ Three ways to track Ichor progress were compared:
    meaning merely “ticket closed” and makes unsupported versus incomplete
    visible.
 
-**Recommendation: option 3, with options 1–2 as human-facing views.** The
-minimal progress design is a versioned manifest plus a deterministic report
-generator. Start with one headless-capable fixture: project manifest → fixed
-clock world → one typed entity edit via JSON-RPC → deterministic snapshot →
-offscreen frame/checksum → save/reload. Keep each row linked to its owning
-contract, prerequisite IDs, exact command, environment fingerprint and retained
-artifacts. This recommendation concerns progress tracking only; it does not
-select an engine, physics/renderer/audio dependency, ABI, or plugin policy.
+**Original recommendation.** The study favored option 3 with options 1–2
+as views. It proposed a versioned manifest and a deterministic report
+generator. The first example followed a fixed-clock world from its project
+manifest through one typed JSON-RPC edit, a deterministic snapshot, an
+offscreen frame checksum and a save/reload cycle.
 
-The actual proposed sequence is in [milestones](milestones.md). The [capability registry](capabilities.json) is the narrow machine-readable traceability matrix; [evidence](evidence.md) defines the derived profile/readiness view. Neither is a second roadmap or an executable engine.
-
-Milestones are evidence gates, not feature promises. A source link, CI badge, or generated screenshot alone cannot establish a passing cell; the runner must retain exact inputs, environment fingerprint, logs and output digests.
+The [milestones](milestones.md) now sequence evidence. The [registry](capabilities.json)
+maps capabilities to owners. A result still needs its own [run record](evidence.md#evidence-record)
+with prerequisites, inputs, command, environment and retrievable artifacts.

@@ -1,6 +1,9 @@
 # Can Blood shrink a failure in another process?
 
-**Disposable tool experiment for [Blood v0.0.19](blood-verification.md#crossing-a-process-boundary).**
+**Historical tool experiment for [Blood v0.0.19](blood-verification.md#crossing-a-process-boundary).**
+For Ichor regressions use the [two-client harness](../../verification/README.md)
+and [replay instructions](../../verification/README.md#replay).
+
 This small check uses a native test with an explicit tape. A fresh
 `/bin/sh` child processes each valid sequence. The parent predicts the
 revision independently. In the faulty child, applying a stale plan advances

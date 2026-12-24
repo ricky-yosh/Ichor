@@ -1,72 +1,67 @@
 # Ichor progress
 
-Start with the [decision-to-check guide](decisions.md#approved-decisions),
-[generated matrix](matrix.md) and [implementation ledger](implementation.md). The milestones
-sequence evidence for the full code-first 2D and 3D engine. They set no
-deadline or feature cut.
+Use the [live queue](queue.md#cross-stage-journeys) to pick one workflow
+or [stage](queue.md#contracted-work). Its **Coverage** link opens the
+exact row in the [matrix](matrix.md), the coverage index for the full
+2D and 3D engine. Milestones sequence evidence. They set no feature cut.
 
-## Where to look
+## Follow one feature
 
-| Need | Canonical location |
-| --- | --- |
-| What is agreed, what still needs a decision and what changed since earlier audits | [Decisions](decisions.md) · [Alignment findings](alignment.md) · [Coverage](coverage.md) |
-| Which capabilities are planned and which checks cover them | [Capability registry](capabilities.json) · [generated matrix](matrix.md) |
-| Where each check has code, a test or a remaining gap | [Implementation references](implementation.md) · [Integration work](work.md) |
-| How to choose tests and replay failures | [Verification strategy](../docs/architecture/tooling/verification-design.md#choosing-a-test) · [Regression evidence](evidence.md#reproduce-a-failure) |
-| How to run process checks and which host pairs remain | [Native drivers](../integration/README.md) · [Migration evidence](native-parity.md) |
-| What to measure before promoting an uncontracted candidate | [Scope and profile review](scope-review.md) |
-| What implementation work depends on what | [Implementation queue](queue.md) · [Milestone dependency map](milestones.md) · [gate registry](gates.json) |
-| How the headless backend and CLIs lead to the editor | [Module map](../docs/architecture/dependencies.md) · [Control fixtures](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile) · [Live editing](../docs/architecture/tooling/canvas-contract-map.md#character-comparison-fixture) |
-| How to check Point & Tell, playable previews before committing and music composition | [Approved creator workflows and acceptance checklist](creator-workflows.md) |
-| Which traffic warrants a codec trial | [JSON-RPC boundary](../docs/architecture/tooling/session-design.md#control-and-preview-data) · [Dense preview candidate](../docs/research/engine-protocol/transforms/README.md) |
-| How to seed disposable tests and preview a local report | [Debug CLI and Copy Diagnostics](../docs/research/debug-and-diagnostics.md) |
-| How the first audition differs from full sound authoring | [Sound plan and Blood gates](sound-design.md) |
-| How to test a break, support failure and persistent rubble | [Destruction sequence and evidence gaps](destruction.md) |
-| Which characters need learned gait, corrections or conventional movement | [Four-way Character Control trial](../docs/research/physics/locomotion/README.md) |
-| How to qualify 3D hair motion from one lock to a crowd | [Hair motion sequence and evidence gaps](hair-motion.md) |
-| What a portrait and a crowd must demonstrate | [Character shading checklist](character-shading.md) |
-| How weather, gameplay visibility and lighting stay consistent | [Atmosphere checklist](atmosphere.md) |
-| How to detect missing objects, detail changes and geometry stalls | [Visibility and geometry checklist](geometry.md) |
-| When a chunk can be drawn, played and safely unloaded | [World streaming checklist](streaming.md) |
-| How swimming, paint and critical cues survive visual changes | [Water and decals checklist](surfaces.md) |
-| How to compare particle execution and overdraw | [Emitter and collision checks](../docs/research/rendering-simulation/particles.md#proposed-checks) |
-| What every graphics preset must preserve | [Workloads, warnings, lighting and rubble](surfaces.md#checks-before-presets) |
-| How saved previews survive restart and preserve gameplay | [Workspace and one-off Final](../docs/architecture/presentation/presets/inspection.md#workspace-restart-and-one-off-final) · [Preset checklist](presets.md) |
-| Which architecture choices are approved; what Blood must establish | [Decision and probe index](decisions.md) |
-| How to report implemented/verified/blocked work and qualify a release | [Evidence and maintenance workflow](evidence.md) |
-| What was independently audited and what remains | [Coverage audit](coverage.md) |
-| Why this tracking model instead of a manual feature checklist | [Research and alternatives](research.md) |
+1. Find the [decision](decisions.md#approved-decisions) and follow the
+   matrix owner link. Search that file for the exact ID to read its assertion.
+   [Proposals](../docs/architecture/decision-queue.md) and
+   [scope candidates](scope-review.md) still need review.
+2. For editor work, open the row's design IDs and any
+   [missing states](matrix.md#design-gaps). Starting with an image or clip?
+   Use [Design references](matrix.md#design-references) to go back to the checks.
+3. Use **code**, **test** and the [ledger](implementation.md#reading-the-references)
+   for the named declaration, other cases and remaining work. Check
+   [runs](work.md) by ID and scope. Apply the [evidence rules](evidence.md),
+   including [UI acceptance](evidence.md#ui-acceptance), before claiming a result.
+
+For example, take **Point & Tell** from the [M6 queue](queue.md#m6).
+[GUI-UX-009](matrix.md#gui-ux-009) links [41](matrix.md#design-41) and
+[54](matrix.md#design-54) to the [editor assertion](../docs/architecture/tooling/canvas-experience.md#measurement-plan-and-proposed-contract-checks).
+The [speech test](../editor/speech_tests.blood) covers denied input.
+Check the [scene and replay cases](creator-workflows.md#point--tell) too.
+A comparison of corrected targets on both clients, real microphone refusal
+and matching running-app screenshots still need evidence.
+
+For a narrow terminal lookup, replace the ID and owner path as needed.
+
+```sh
+rg -F GUI-UX-009 PROGRESS/{queue,matrix,implementation,work}.md docs/architecture/tooling/canvas-experience.md
+```
 
 ## One source of truth per concern
 
-- Product scope and actual contract text stay in [architecture and decisions](../docs/README.md). A `CAP-*` requirement identifies a capability and its primary contract-owner document and exact ID; it does not copy the assertions.
-- The [registry](capabilities.json) routes each contracted leaf to one explicit ID in its owner file. Additional scope and profile-evidence candidates own no contract IDs and require review before promotion. Map new or moved IDs exactly once. Cross-domain fixtures can reuse an ID without counting it again.
-- Milestones refer to capabilities and progressively scoped fixture gates, not independently maintained feature percentages or dates.
-- Decisions remain in [accepted decisions](../docs/decisions-made/README.md) and [decision queue](../docs/architecture/decision-queue.md); Blood probes remain in [research](../docs/research/blood.md).
-- The [implementation ledger](implementation.md) records links to code and test declarations. Keep integration observations in the [work log](work.md). Derive verified results from the approved scope and immutable run records for the exact profile and build.
+- [Architecture](../docs/architecture/README.md) owns each assertion.
+  The [registry](capabilities.json) maps it once. Schema v3 adds ordered
+  `surfaces` by group with optional leaf overrides. Use `backend`, `CLI`,
+  `GUI` or an empty list for independent infrastructure. A multi-surface
+  recorded row names only the surfaces its primary test exercises. To
+  route a supplemental test file from the last ledger cell, start its
+  link label with `CLI · ` or `backend, CLI · `, for example. The matrix
+  labels these files **related** and reserves **ref** for the named test.
+- The [catalog](../docs/design/README.md) owns IDs, titles and paths.
+  Update `design_references` in the registry once per ID, including studies
+  without a contract. Link to the relevant IDs and describe the limit.
+  Only cite accepted decisions for the part they establish. Use
+  `unillustrated` for missing states. Regenerate both directions together.
+- [Milestones](milestones.md) and [gates](gates.json) route checks,
+  [Blood prerequisites](decisions.md#blood-qualification-gates) and
+  [profile approval](decisions.md#pending-decisions). Reuse IDs across
+  fixtures. Candidates have indicative stages and own no acceptance IDs.
+- [Implementation](implementation.md) records pointers. [Work](work.md)
+  records scoped observations. Keep [local probes](blood-runs.md),
+  [outstanding host pairs](native-parity.md#pairs-still-required) and
+  [formal verification](evidence.md#what-a-status-means) distinct.
 
-### Baseline status
+[Cross-stage comparisons](queue.md#cross-stage-comparisons) ·
+[Control fixtures](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile) ·
+[Design and review history](../docs/history.md)
 
-Development is underway. The [matrix](matrix.md) shows which owner checks have
-a direct implementation and test reference (`recorded`) and which still have
-only related examples (`pending`). Even a direct reference can cover a small
-part of a contract. Neither label qualifies a target or closes a milestone.
-See [local Blood observations](blood-runs.md) for probe scope and limitations.
-Use the [gate registry](gates.json) for profile prerequisites.
-
-## Traceability and future automation
-
-Schema v2 separates non-counting groups, exact contractual leaves, and uncontracted design scope candidates. The architecture remains the authoritative assertion text. A scope candidate records a documented design/research area with no dedicated acceptance contract, not an approved feature or a completed implementation. Its milestone is indicative, not an approved dependency.
-
-The renderer validates unique IDs, owner paths, scope sources, milestone references, and the full canonical inventory. It emits a definition digest and matrix, which are reproducible at the checkout containing this registry and renderer. The baseline commit identifies the architecture corpus, not the revision introducing the tracking tools.
-
-For future evidence, join the exact contract ID to registered fixture/profile and immutable result; derive status, freshness and blockers from the exact tuple. Never infer a pass from a source commit or research document.
-
-## Working with this directory
-
-Humans and agents update the relevant canonical owner document, decision or fixture, then the registry only when its routing/count changes. Use the evidence workflow for actual runs and keep historical results retrievable. Review the changed scope, prerequisite and oracle before accepting a promotion. Never use PROGRESS as a duplicate backlog, a replacement for an ADR, or a place to invent passing evidence.
-
-### Reproduce the inventory and matrix
+## Reproduce the inventory and matrix
 
 Update [implementation.md](implementation.md) when a check gains a direct
 test, a test moves or its remaining work changes. List each contracted ID

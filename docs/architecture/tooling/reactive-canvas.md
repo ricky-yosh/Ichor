@@ -84,7 +84,7 @@ the new revision or conflict. Layout reset never calls engine Undo.
 | Research and tradeoffs | [Reactive canvas research](../../research/reactive-canvas.md) |
 | Search, reuse and personal layout alternatives | [Panel research and prototype questions](../../research/editor-panels.md) |
 | Fixture and contract coverage | [Canvas acceptance map](canvas-contract-map.md) |
-| Visual sketches | [Mockup gallery](mockups/README.md) |
+| Editor states and transitions | [Design catalog](../../design/README.md) |
 
 ## Integrated review traces
 
@@ -102,4 +102,9 @@ the new revision or conflict. Layout reset never calls engine Undo.
 | GUI-CMD-002 | Search/keyboard selection alone cannot trigger an engine mutation. Submit a typed action, inject stale project revision or world observation, and verify the same canonical SES conflict/no-change oracle as CLI; after authorized refresh and explicit resubmit both views converge. |
 | GUI-CMD-003 | A plugin catalog change updates discoverable entries without silently closing a user-pinned panel or invoking a removed tool; unavailable stale panel reports reason and offers manual recovery. Reuse SES-CATALOG-013 and AG-DISC-003. |
 
-No dependency, rendering toolkit, docking library, platform, windowing API or Blood-specific UI implementation is selected. Player-facing UI remains a distinct engine subsystem; share foundations where reasonable, not editor panel semantics. Performance and accessibility claims require preregistered fixtures, device profiles, usability tests and actual Blood/toolchain evidence.
+The [Rune editor](../../decisions-made/native-storage-and-ui.md#editor)
+uses Blood's native UI. The [current controls](../../../editor/README.md)
+show the beta path. Docking policy, visual targets and target qualification
+remain open. Check performance and accessibility with registered fixtures
+on the claimed devices. [Player UI](../presentation/ui.md) has its own
+controls and acceptance checks.

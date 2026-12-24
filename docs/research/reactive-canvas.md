@@ -1,9 +1,11 @@
 # Reactive canvas and adaptive interface research
 
-**Status: research input, not an implementation decision.** This note separates
-observed behavior in primary sources from proposals for Ichor. It focuses on an
-editor/debug canvas that can also be inspected and operated by the shared
-session service; it does not select a widget, window, or collaboration library.
+**Early canvas research.** These alternatives predate the [native editor
+decision](../decisions-made/native-storage-and-ui.md#editor). The [Rune
+editor](../../editor/README.md) is a client of the project service.
+The service owns authorized edits. Selection, camera, focus, drafts
+and layout stay local. See [design references](../design/README.md)
+for current interaction examples.
 
 ## Evidence from primary sources
 
@@ -138,11 +140,11 @@ claims about any cited project.
 
 * Which targets may be edited concurrently (project, session, world, or only
   annotations), and which fields can be merged independently?
-* Is the first editor in-process, external, or both? This determines whether
-  native docking and window APIs are core platform services or client concerns.
+* How should the editor recover local docking and window state when a
+  monitor disappears or a session reconnects?
 * What semantic tree is required for a game-facing canvas versus a developer
   scene editor, and which platform bridges are in the supported target matrix?
 * Which independent presentation clock and transition durations should be used for panel motion, camera motion and replay feedback? Simulation time remains separate.
-* Define tests for reduced motion, high contrast, keyboard/controller-only use,
-  DPI/monitor changes, event-cursor recovery, and visually identical edits from
-  multiple clients before selecting a UI or collaboration library.
+* Check reduced motion, high contrast, keyboard/controller-only use,
+  DPI/monitor changes, event-cursor recovery and visually identical edits
+  from multiple clients. See the [canvas checks](../architecture/tooling/canvas-contract-map.md).

@@ -106,7 +106,8 @@ unobserved. The runner checks the executable, symbols and source digests
 before debugger launch and rejects mismatched binaries or edited source.
 That guard belongs to this harness.
 
-Separate CI execution, durable artifact retrieval, other devices and any
-shipping target remain open. No window, display, GPU, audio device or
+For subsequent automation see [continuous builds](work.md#continuous-builds).
+This local run leaves durable artifact retrieval, other devices and any
+shipping target open. No window, display, GPU, audio device or
 network was used. The ordinary headless process check does not prove
 physical device absence or the engine's CLI and backend behavior.

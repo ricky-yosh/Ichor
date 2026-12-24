@@ -1,9 +1,10 @@
 # Reactive canvas acceptance and review plan
 
-**Proposed and unrun.** The initial canvas review added 38 checks to the
-167-ID baseline at `42560b6`. See the [current matrix](../../../PROGRESS/matrix.md)
-for later additions including [GUI-LAYOUT-014](#zoom-round-trip). Reuse the domain and wire invariants from the
-[engine audit](../contract-audit.md) and [agent map](agent-contract-map.md).
+**Proposed checks.** Find the [design references and scope](../../../PROGRESS/matrix.md#design-references)
+for the task. Follow [UI acceptance](../../../PROGRESS/evidence.md#ui-acceptance)
+for captures and [editor tests](../../../editor/README.md#verification). See the
+[character comparison](#character-comparison-fixture) and
+[zoom round trip](#zoom-round-trip) for worked examples.
 
 | Proposed checks | Canonical source | Shared oracle and new GUI observable |
 | --- | --- | --- |
@@ -135,8 +136,17 @@ Proposed M6 fixture for [GUI-LAYOUT-014](canvas-layout.md#zoom-panel--restore-la
 
 ## Review record
 
-Parallel Luna research covered concepts/onboarding, layout/windows, typed events, primary sources and static mockups. Independent reviews challenged layout/authority, event ordering and authorization, focus/undo semantics, source-link provenance, and the mockup interaction language. Confirmed gaps were revised: copy-only onboarding (no external launch or implicit GUI approval), local layout ownership and monitor recovery, event stream separation/revocation and bounded Follow mode, caller-scoped undo, command bar action review, and original static visuals showing separate windows. Source claims remain bounded to retrieved documentation; no toolkit or Blood binding is selected. A fresh final Luna review found two remaining wording/measurement ambiguities (default preset and first-launch action count); these were clarified in the experience proposal. It found no other material consistency issue.
+**Historical review.** The canvas review added 38 checks to the 167-ID
+baseline at `42560b6`, reusing the [engine](../contract-audit.md) and
+[agent](agent-contract-map.md) fixtures. The [integration audit](../end-to-end-audit.md)
+then examined those 205 checks together. See the [matrix](../../../PROGRESS/matrix.md)
+for subsequent additions including GUI-LAYOUT-014.
 
-The [end-to-end audit](../end-to-end-audit.md) routes the 205 baseline contracts through representative product workflows and adds integration checks only for residual gaps. The historical baseline count here is unchanged.
-
-These checks define design readiness for review, not implementation readiness; all remain unrun.
+Parallel Luna research covered onboarding, layout, windows, events, sources
+and [early sketches](mockups/README.md). Independent reviews led to copy-only
+onboarding, local layout ownership, monitor recovery, separate event streams,
+revocation, bounded Follow, caller-scoped undo, command review and clearer
+window sketches. A final Luna review clarified the default preset and how
+to count first-launch actions. The reviews examined designs and sources.
+The [native Blood UI decision](../../decisions-made/native-storage-and-ui.md#editor)
+and [integration runs](../../../PROGRESS/work.md) came later.

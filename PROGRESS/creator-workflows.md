@@ -8,7 +8,7 @@ An open acceptance item can cover a feature already available in the beta.
 
 ## Point & Tell
 
-[D-POINT-TELL](../docs/decisions-made/point-and-tell.md) · [Reference and scope](../docs/architecture/tooling/point-and-tell.md)
+[D-POINT-TELL](../docs/decisions-made/point-and-tell.md) · [Reference and scope](../docs/architecture/tooling/point-and-tell.md) · [Editor coverage](matrix.md#gui-ux-009)
 
 ### Implemented path
 
@@ -63,7 +63,7 @@ Existing backups stay unchanged.
 
 ## Playable previews
 
-[D-PLAYABLE-PREVIEW](../docs/decisions-made/playable-previews.md) · [Trial lifecycle](../docs/architecture/tooling/playable-previews.md)
+[D-PLAYABLE-PREVIEW](../docs/decisions-made/playable-previews.md) · [Trial lifecycle](../docs/architecture/tooling/playable-previews.md) · [Editor coverage](matrix.md#gui-ux-010)
 
 ### Implemented path
 
@@ -125,7 +125,7 @@ authored change enters history. Authorized CLI writes can proceed directly.
 
 ## Music authoring
 
-[D-MUSIC-AUTHORING](../docs/decisions-made/music-authoring.md) · [Composition and handoff](../docs/architecture/tooling/music-authoring.md)
+[D-MUSIC-AUTHORING](../docs/decisions-made/music-authoring.md) · [Composition and handoff](../docs/architecture/tooling/music-authoring.md) · [Editor coverage](matrix.md#gui-ux-011)
 
 ### Implemented path
 

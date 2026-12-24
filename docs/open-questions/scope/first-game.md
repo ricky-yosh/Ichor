@@ -1,9 +1,12 @@
-# Which scene should we prototype first?
+# Which scene should we use for the first qualification fixture?
 
-Sketch one room for each of [the two reference games](../../decisions-made/game-targets.md). Start with movement. Choose the first evidence fixture for [M0](../../../PROGRESS/milestones.md#dependency-dag). Both dimensions and other genres remain in scope.
+The [reference genres](../../decisions-made/game-targets.md) are a 3D
+third-person shooter and a 2D roguelike. Both have editable examples.
+The [M0 review](../../../PROGRESS/milestones.md#dependency-dag) still
+needs a scene, target and expected observations.
 
-- **3D third-person shooter.** Imagine moving around a pillar while keeping a target in view. What controls the character's direction? What happens to the camera as the pillar passes between it and the character?
-- **2D roguelike.** Imagine entering a room with one enemy. If the player stops giving input, does the enemy keep moving? The answer helps define how game time advances.
+- **3D shooter.** In [Signal Ridge](../../examples/editable-games.md#signal-ridge), a pillar blocks the first shot. Trace how movement and aim change the next shot. What should the camera show when the pillar hides the target?
+- **2D roguelike.** In [Lantern Vault](../../examples/editable-games.md#lantern-vault), compare collecting the key and opening the gate with waiting a tick. Which actors should move when the player waits?
 
 **Proposed first game fixture.** After the [two-client edit](../../architecture/tooling/agent-contract-map.md#first-headless-edit)
 and first build, try the [2D room](../../architecture/game-development-workflows.md#representative-profile-fixtures-proposed-registrations).
@@ -11,4 +14,5 @@ Use one door, a pickup and a saved return to test movement and persistence
 headlessly. Add the 3D arena for camera, contact and pose authority.
 Reverse the game order if those risks matter more.
 
-**Pick a first prototype** once you can describe one action and its visible result for both games. Prefer the scene that answers your most important open question with the least work. Then choose the [first target device](target-device.md).
+Record one action and its visible result for both games. Choose the
+scene that best isolates the risk and name the [target device](target-device.md).

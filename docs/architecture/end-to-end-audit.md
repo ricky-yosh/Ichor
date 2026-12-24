@@ -1,8 +1,10 @@
 # End-to-end architecture readiness audit
 
-[Current alignment findings](../../PROGRESS/alignment.md) · [Current inventory](../../PROGRESS/coverage.md)
-
-**Proposal / review report, not approval.** Baseline `1733597` contains 205 unique planned contracts: 144 engine and subsystem, 23 agent-interface, and 38 reactive-canvas. These are not implemented or measured. The approved [decisions](../decisions-made/README.md) and full 2D/3D general-purpose Blood engine vision remain unchanged.
+**Historical review of `1733597`.** At that baseline, 205 proposed contracts
+covered the engine and subsystems (144), agent interface (23) and reactive
+canvas (38). This audit looked for gaps between them. For current scope,
+follow [game workflows](game-development-workflows.md) to the [matrix](../../PROGRESS/matrix.md)
+and [implementation references](../../PROGRESS/implementation.md).
 
 ## Review the integration, not another engine
 
@@ -43,7 +45,7 @@ Before adding any new test, compare its oracle to the existing owner. A combined
 This review added 18 cross-layer assertions to 205 baseline IDs, bringing
 the inventory at `1d82dd3` to 223. Existing exact-event and last-window GUI
 checks kept their owners. See the [current matrix](../../PROGRESS/matrix.md)
-for later additions. All of these checks still need executable fixtures.
+for later additions. This review did not run the proposed fixtures.
 
 | New IDs | Gap and scope | Owner and proof |
 | --- | --- | --- |
@@ -71,4 +73,8 @@ for entry requirements. The following evidence supports each stage's exit.
 | Engine integration | Representative scenario and same-domain contracts | Headless CLI edits, [restart and load](runtime/code-workflow.md#development-reload-and-debugging), import/cook/load and fixed ticks. Qualify state-preserving reload separately. Add offscreen or native views for presentation profiles. Use [Q1–Q3](delivery/qualification-design.md#qualification-ladder) for target claims. |
 | Product qualification | Release/update policy, budgets and fixture criteria | Reproducibility, save migration, install/update/uninstall, measured performance/device/driver, legal SDK/distribution/signing readiness, Q4 evidence |
 
-**Readiness verdict:** sufficiently researched for staged conceptual design review, not for selecting dependencies, guaranteeing native graphics/OS features or starting implementation against an unverified language. No platform is currently qualified, and no contract has been executed. The [prioritized decision queue](decision-queue.md) is the next approval agenda.
+**Verdict at review.** The authors recommended staged design reviews and
+deferred dependency selection and implementation pending Blood evidence.
+Since then, [development probes](../../PROGRESS/blood-runs.md) and
+[integration runs](../../PROGRESS/work.md) have exercised working builds.
+[Target qualification](delivery/qualification-design.md) remains separate.

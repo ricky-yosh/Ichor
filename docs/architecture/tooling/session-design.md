@@ -4,9 +4,9 @@
 direction in [engine control](../../decisions-made/engine-control.md) and the
 research recommendation for typed, discoverable operations
 ([control research](../../research/subsystems/tools/control.md)). It is a
-design contract, not an implementation decision. Names and examples below are
-illustrative until Blood reflection, serialization, and local-process support
-are measured.
+design contract. Examples illustrate the proposals. Check the beta's
+[dispatch](../../../backend/session.blood), [catalog](../../../engine/catalog/)
+and [process tests](../../../integration/README.md) for available operations.
 
 ## Decision in one paragraph
 
@@ -27,6 +27,15 @@ Use [Blood bsqlite](../../decisions-made/native-storage-and-ui.md#project-persis
 behind the project authority. The durable transaction includes the event
 and the idempotency receipt. Keep live ticks, client grants and private
 trial execution outside the saved scene.
+
+For the local profile, inspect the [snapshot adapter](../../../storage/README.md)
+against that decision. Check bound values, fresh keyed connections and
+private staging. Interrupt either side of publication under the project
+lock. Reopen with the service and compare the authorized state, revision,
+event and receipt through normal clients. Require one consistent outcome
+and no second database access path, including reads. Retry a lost reply
+under `SES-RETRY-006`. A staged database or journal must never become
+the published project on its own.
 
 ## Control and preview data
 
@@ -410,7 +419,7 @@ exclusion evidence and cannot stand in for this RPC fixture.
 | JSON-RPC 2.0 specification ([link](https://www.jsonrpc.org/specification)) | Standard request, response and error messages and transport independence | It does not specify discovery, streams, revisioning, authorization, or idempotency; Ichor must define those. |
 | OpenRPC specification ([link](https://spec.open-rpc.org/)) | A machine-readable method catalog suitable for docs and generated clients | Schema does not capture all stateful effects or compatibility policy; add Ichor metadata and contract tests. |
 | Bevy Remote documentation ([link](https://docs.rs/bevy_remote/latest/bevy_remote/)) | Prior art for `rpc.discover`, reflected typed world queries/mutation, custom methods, and transport separation | ECS reflection is not a project/session transaction or concurrency design; do not expose arbitrary component mutation as the authoring API. |
-| Ichor control research and shared-session question | Establishes backend authority, stable IDs, stale-write conflict, reconnect/resnapshot, headless workflow, and dev-only gating | These are project design notes, not implementation evidence; Blood integration and performance remain untested. |
+| Ichor control research and shared-session question | Establishes backend authority, stable IDs, stale-write conflict, reconnect/resnapshot, headless workflow, and dev-only gating | See [integration runs](../../../PROGRESS/work.md) for the local subset. Transport, device and performance claims need profile evidence. |
 
 Tradeoff summary: generated typed definitions reduce GUI/CLI drift but add a
 codegen/build step; runtime discovery enables plugins but makes offline
@@ -458,7 +467,7 @@ the authoritative service even if a legal serial ordering exists.
 | `SES-CHECKPOINT-014` | An observation snapshot cannot be mistaken for a restore checkpoint; restoring a compatible checkpoint emits a new event/revision and rejects mismatched content/build/schema references. |
 | `SES-DEBUG-015` | With development authority run the [paused door check](agent-debug.md#paused-door-check). At a barrier pause, queue and retry. Require one pending input, unchanged clock, tick and consumption cursor through inspection and the world edit. A successful Step consumes the due input once, advances exactly one fixed tick, reports the reached phase and leaves the world paused even on retry. On [failure](../runtime/step-recovery.md) verify the committed state and input cursor, retry and recovery status. Repeat each privileged live control with ordinary authority and valid preconditions on an idle target. Require `capability.denied` with unchanged pause state, clock, tick, input queue, cursor and revision. Keep isolated runner steps available without Debug. |
 | `SES-VERIFY-016` | Discovery exposes a versioned verification catalog with contract IDs, artifact schemas, capabilities, and the pinned engine/content revisions. |
-| `SES-ATOMIC-019` | Inject validation, derived-product preparation, and precommit event-publication failures in one target; no state, revision, published products or event changes are observable. For persisted targets inject process loss at each persistence boundary; recover either entirely old state/outcome or entirely committed state, revision, event and durable outcome; retry of the latter cannot duplicate. |
+| `SES-ATOMIC-019` | Inject validation, derived-product preparation, and precommit event-publication failures in one target; no state, revision, published products or event changes are observable. For persisted targets inject process loss at each persistence boundary; recover either entirely old state/outcome or entirely committed state, revision, event and durable outcome; retry of the latter cannot duplicate. Include the [local bsqlite checks](#project-storage). |
 | `SES-PREVIEW-020` | Change the project revision or content generation after preview and before export; a historical pinned export may proceed only with stale provenance labels, while a current-input export rejects with `stale_preview` and never silently refreshes or emits a mixed-generation artifact. |
 | `SES-CURSOR-021` | A mutation result contains stream generation and sequence. Stall one preview subscriber while a fast peer receives edit, undo and redo. Require identical ordered transaction IDs and audit results even across [summarized previews](../../research/engine-protocol/delivery.md). Resume from the retained cursor, inject duplicate deliveries and verify each subsequent transaction affects the projection once. Cursor expiry follows SES-RESUME-007. Restoring a checkpoint requires a new observation epoch and cursor. |
 | `SES-REDACT-022` | For a visible transaction with hidden fields, check projection-tagged redaction, invalidation and authorized resnapshot without false convergence. For [hidden occurrences](client-authority.md#when-the-occurrence-itself-is-private), compare all available channels with and without the hidden change, including after revocation. |

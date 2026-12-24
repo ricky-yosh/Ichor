@@ -3,18 +3,18 @@
 **Proposed workflow.** These cases extend the
 [historical baseline](../end-to-end-audit.md) by checking handoffs between
 services. The [matrix](../../../PROGRESS/matrix.md) assigns simulation cases
-to M5 and the GUI observer case to M6. No runner or result exists.
+to M5 and the GUI observer case to M6. See [implementation and gaps](../../../PROGRESS/implementation.md#cap-run-flow)
+and [actual runs](../../../PROGRESS/work.md) for the current subset.
 
 ## What the existing checks do not prove
 
-`SVC-*` checks prove a service's boundary in isolation. `PHYS-TRANSFORM-001`
-proves the physics handoff metadata, for example, but does not prove that the
-same transform is consumed by animation, rendering, audio and replication in
-the declared phase. `VER-*` proves a replay artifact and `GUI-*` proves a
-presentation observable; neither proves the complete causal chain. The
-following are the actual cross-domain gaps:
+Individual service checks cover narrower boundaries. For example,
+`PHYS-TRANSFORM-001` checks physics handoff metadata. To establish the
+cross-service result, also check that animation, rendering, audio and
+replication consume that same transform in the declared phase. Test
+replay and presentation separately.
 
-| Gap | Existing owner checks to reuse | Integration oracle that is missing |
+| Boundary | Existing owner checks to reuse | Additional integration check |
 | --- | --- | --- |
 | Input assignment through gameplay and simulation | Input contract, `SVC-INPUT-001`, `VER-REPLAY-*`, `EXE-TIME-*` | One frame-stamped action is assigned once, consumed by gameplay/physics, and appears with the same tick/phase provenance in observations, replication and presentation. Pause, focus loss, late input and explicit step must not create a second edge. |
 | Physics/animation/render authority | `PHYS-TRANSFORM-001`, `SVC-ANIM-002`, render snapshot contracts | A kinematic animation-to-physics handoff and a simulated pose-to-render handoff have exactly one transform writer per phase; interpolation metadata, correction reset and root-motion events agree across all consumers. |

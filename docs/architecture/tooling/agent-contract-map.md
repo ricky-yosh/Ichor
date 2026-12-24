@@ -1,22 +1,9 @@
 # Agent interface contract coverage
 
-**Proposed routing, not a second implementation test suite.** The completed audit at `c1db781` has 144 distinct contract IDs (106 at its own `f60c518` baseline plus 38 additions). The [existing contract audit](../contract-audit.md) maps every one to a fixture and owner. This table audits all families and assigns an interface exposure, reuse or intentionally internal boundary; it does not require arbitrary ECS access or RPC per frame.
-
-| Baseline family (count) | Agent-facing exposure / underlying owner | Reuse / gap |
-| --- | --- | --- |
-| ECS (18) | Project objects and scene placements, scoped live entity references, semantic component type/query results, approved typed edits | Reuse identity, query, barrier, reference and invalid-handle fixtures. New selective-read paging/projection and authoring UX tests address interface-specific gaps only. |
-| EXE (18) | Schedule/capability graph summaries, fixed clock controls, lifecycle diagnostics | Reuse barrier, access, plugin, deterministic execution and service adapter checks. No job queue or per-system arbitrary scheduler mutation via RPC. |
-| SES (22) | Catalog, target and observation tokens, transaction validation/commit, retries, events, undo/redo, snapshot and debug gates | Reuse all 22 canonical protocol tests. Extend command projection/CLI envelope, batch authoring usability and compact diagnostics without redefining mutation semantics. |
-| CONTENT (23) | Inspect asset identity/dependencies/status, import job, adopt generation, persistent references | Reuse dependency/cache/migration/generation and last-good fixtures. No direct GPU handle or cache writes. |
-| RENDER (12) | Presentation mode/capability, captured artifact, validation summaries and selected graph/variant diagnostics | Reuse capture, lease, shader, history and offscreen tests. Render passes and resources remain internal; no generic draw RPC. |
-| VER (15) | Isolated test runner, input frames, checkpoints, replay, screenshot comparison, structured trace and artifact retrieval | Reuse the precise state/event and visual oracles. Extend bounded job/report inspection and explicit mode label. |
-| PHYS (6) | Normal gameplay/fixture results, selected queries/contacts and development diagnostics via typed service | Reuse capability, units/profile, handles, observation and transform tests. No solver-specific backend API unless declared extension. |
-| EXPORT (6) | Validate and start a pinned build, inspect progress/results/freshness | Reuse published closure, stale/failed/cancelled and reproducibility cases. |
-| QUAL (9) | Query target/profile eligibility, missing capability and diagnostic reasons | Reuse qualification matrix; unsupported required feature cannot appear as a successful job. No SDK provisioning by the interface contract. |
-| PERF (6) | Structured report/trace references, metric availability, profile and baseline | Reuse preregistered performance reports and compatibility rules; UI/agent see same data. |
-| SVC (9) | Input action, animation pose/events, audio summaries, replicated semantic state, UI tree/action and game extension metadata | Reuse dedicated service fixtures; expose approved operations and bounded summaries, not raw platform callbacks. |
-
-**144 total.** Core domain checks live with their semantic owners; interface tests exercise the same fixture/oracle from an Agent CLI, GUI or Debug CLI, according to permission and build. One failure can be attributed to both transport/presentation and domain layers but is not counted twice as independent evidence.
+For a proposed check, start with the [first headless edit](#first-headless-edit)
+or [fixtures by profile](#control-fixtures-by-profile). See the [matrix](../../../PROGRESS/matrix.md#ag-disc-001)
+for scoped references and the [ledger](../../../PROGRESS/implementation.md#cap-agent-disc)
+for named tests and remaining work.
 
 ## Interface-only additions
 
@@ -34,10 +21,6 @@ runs. Preserve baseline IDs and report unsupported and incomplete separately.
 | SUPPORT-001–002 | [Copy Diagnostics](copy-diagnostics.md#acceptance) | Ordinary app failures, bounded recovery and user-reviewed local export. Independent of Debug. |
 | AG-JOB-001–002 | [Job lifecycle](agent-interface.md#interface-only-job-contract) | SES-RETRY, EXPORT-002, VER-ART; job identity across retries/cancellation and separate transaction/job/artifact outcomes |
 | AG-UX-001–005 | [UX benchmark](agent-ux.md#new-contract-gaps-only-this-page) | The registered owner manifests; tokens, round trips, diagnosis, provenance and comparable correctness |
-
-
-At `42560b6` the 23 interface additions brought the baseline to 167
-planned IDs. See the [matrix](../../../PROGRESS/matrix.md) for current owners.
 
 ## First headless edit
 
@@ -59,9 +42,9 @@ project. Start without a GUI, Debug capability or cached schemas.
    Require `conflict.stale_revision`, the other writer's value and no
    extra commit (`AG-EDIT-005`). Inspect [retained history](agent-discovery.md#committed-edit-lookup).
 
-This walkthrough checks first use only. Once the harness is qualified,
-also run the [model and integration regressions](../../../AGENTS.md#model-based-testing)
-for covered workflows.
+This walkthrough checks first use only. Also run the [model and integration
+regressions](../../../AGENTS.md#model-based-testing) for covered workflows.
+The [Blood pilot](../../../verification/README.md) drives two real CLI clients.
 [Creating and compiling a project](../runtime/code-workflow.md#residual-end-to-end-contracts)
 follows at M4. Measure [agent efficiency](agent-ux.md) separately at M7.
 
@@ -81,7 +64,8 @@ artifact identity or explicit absence. Real capture outcomes require M6.
 
 For [Debug](../../../PROGRESS/matrix.md#cap-debug--development-debug-cli-and-diagnostics)
 and [local diagnostics](../../../PROGRESS/matrix.md#cap-support--local-app-diagnostics-and-support-reports),
-stage these proposed fixtures separately. All are unverified.
+stage these proposed fixtures separately. Check the [implementation ledger](../../../PROGRESS/implementation.md#cap-debug)
+for coverage limits.
 
 - M3 runs the [paused door check](agent-debug.md#paused-door-check)
   headlessly under `SES-DEBUG-015`. Compare ordinary and privileged controls.
@@ -128,6 +112,32 @@ Register separate fixtures per claim under the [evidence rules](../../../PROGRES
 The primary milestone identifies the first assessment. It cannot qualify
 later fixtures or turn a missing implementation into a pass.
 
-The subsequent [reactive canvas acceptance map](canvas-contract-map.md) routes GUI-specific checks to these owner fixtures; the agent-interface baseline count remains unchanged.
+The [reactive canvas map](canvas-contract-map.md) routes GUI checks to the
+same fixtures. See [pilot results and limits](../../../PROGRESS/work.md#scene-edit-pilot)
+for the development runs. A partial run cannot qualify a profile.
 
-Until Blood/toolchain and a runner exist, every ID here is **specified / unimplemented**. No benchmark or conformance pass is claimed.
+## Historical baseline
+
+The [contract audit](../contract-audit.md) mapped
+144 IDs at `c1db781` to fixtures and owners. The table identifies which
+operations to expose and which to keep internal. It requires neither
+arbitrary ECS access nor RPC per frame.
+
+| Baseline family (count) | Agent-facing exposure / underlying owner | Reuse / gap |
+| --- | --- | --- |
+| ECS (18) | Project objects and scene placements, scoped live entity references, semantic component type/query results, approved typed edits | Reuse identity, query, barrier, reference and invalid-handle fixtures. New selective-read paging/projection and authoring UX tests address interface-specific gaps only. |
+| EXE (18) | Schedule/capability graph summaries, fixed clock controls, lifecycle diagnostics | Reuse barrier, access, plugin, deterministic execution and service adapter checks. No job queue or per-system arbitrary scheduler mutation via RPC. |
+| SES (22) | Catalog, target and observation tokens, transaction validation/commit, retries, events, undo/redo, snapshot and debug gates | Reuse all 22 canonical protocol tests. Extend command projection/CLI envelope, batch authoring usability and compact diagnostics without redefining mutation semantics. |
+| CONTENT (23) | Inspect asset identity/dependencies/status, import job, adopt generation, persistent references | Reuse dependency/cache/migration/generation and last-good fixtures. No direct GPU handle or cache writes. |
+| RENDER (12) | Presentation mode/capability, captured artifact, validation summaries and selected graph/variant diagnostics | Reuse capture, lease, shader, history and offscreen tests. Render passes and resources remain internal; no generic draw RPC. |
+| VER (15) | Isolated test runner, input frames, checkpoints, replay, screenshot comparison, structured trace and artifact retrieval | Reuse the precise state/event and visual oracles. Extend bounded job/report inspection and explicit mode label. |
+| PHYS (6) | Normal gameplay/fixture results, selected queries/contacts and development diagnostics via typed service | Reuse capability, units/profile, handles, observation and transform tests. No solver-specific backend API unless declared extension. |
+| EXPORT (6) | Validate and start a pinned build, inspect progress/results/freshness | Reuse published closure, stale/failed/cancelled and reproducibility cases. |
+| QUAL (9) | Query target/profile eligibility, missing capability and diagnostic reasons | Reuse qualification matrix; unsupported required feature cannot appear as a successful job. No SDK provisioning by the interface contract. |
+| PERF (6) | Structured report/trace references, metric availability, profile and baseline | Reuse preregistered performance reports and compatibility rules; UI/agent see same data. |
+| SVC (9) | Input action, animation pose/events, audio summaries, replicated semantic state, UI tree/action and game extension metadata | Reuse dedicated service fixtures; expose approved operations and bounded summaries, not raw platform callbacks. |
+
+**144 total.** Core domain checks live with their semantic owners; interface tests exercise the same fixture/oracle from an Agent CLI, GUI or Debug CLI, according to permission and build. One failure can be attributed to both transport/presentation and domain layers but is not counted twice as independent evidence.
+
+At `42560b6` the 23 interface additions brought the baseline to 167
+planned IDs. See the [matrix](../../../PROGRESS/matrix.md) for current owners.

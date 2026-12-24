@@ -209,7 +209,7 @@ it never decrements an authoring revision or rewrites the original batch.
 
 ## Authoring-specific contracts
 
-The planned [scene-edit pilot](scene-edit-verification.md) checks plan purity, stale writes and batch failure through the normal CLI.
+The [scene-edit pilot](scene-edit-verification.md) checks plan purity, stale writes and batch failure through the normal CLI.
 
 These are the only new contract IDs on this page. Existing SES/ECS/CONTENT/
 EXPORT IDs remain the canonical owners of shared behavior.
@@ -227,12 +227,12 @@ EXPORT IDs remain the canonical owners of shared behavior.
 
 This is a protocol proposal derived from the repository's agreed engine-control
 decision, session design, ECS identity model, content lifecycle, and export
-boundaries. It is not an implemented CLI, JSON-RPC server, serializer, or
-Blood reflection binding. The examples are illustrative schema shapes, not
-wire compatibility promises. Exact ID allocation, canonical serialization,
-unknown-field retention, migration ownership, multi-target transactions,
-authorization policy, and durable storage remain open until Blood reflection,
-serialization, concurrency, and local-process capabilities are measured.
+boundaries. Compare illustrative schemas with the [local catalog](../../../engine/catalog/)
+and [scene operations](../../../engine/scene/). The backend uses
+[bsqlite](../../decisions-made/native-storage-and-ui.md#project-persistence).
+Exact ID allocation, canonical serialization, unknown-field retention,
+migration ownership, multi-target transactions and authorization policy
+still need profile review.
 
 The contract inventory is a plan, not executed conformance evidence. A future
 implementation review must register fixtures with the shared audit manifest,

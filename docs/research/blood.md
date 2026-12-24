@@ -15,7 +15,10 @@ evidence.
 | Tasks, threads, and synchronization primitives | Which scheduler and audio callback designs are viable |
 | Type metadata, code generation, and module support | How components and plugins publish schemas and register operations |
 
-When evidence arrives, add its source, version or date, and what it establishes. [First platform experiment](../open-questions/tooling/platform-access.md)
+Compare [local B-01–B-08 observations](../../PROGRESS/blood-runs.md#local-observations)
+and [CI history](../../PROGRESS/work.md#continuous-builds) with the target
+under review. Record the source, version and limits of new observations.
+See the [platform question](../open-questions/tooling/platform-access.md).
 
 [Testing and verification in Blood 0.0.19](blood-verification.md) records
 the released runner, model checks, replay and native process experiments.

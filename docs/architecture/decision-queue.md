@@ -1,13 +1,17 @@
 # Prioritized architecture decision queue
 
-**Review agenda, not approvals.** The [accepted decisions](../decisions-made/README.md) remain authoritative. See the [end-to-end readiness audit](end-to-end-audit.md), [audit verdict](audit-verdict.md) and [contract audit](contract-audit.md) for open tradeoffs and fixture prerequisites. Review recommendations individually and record the chosen alternative and rationale there; don't select libraries, storage formats, transport, or ABI by implication.
+**Proposals for review.** Start with [accepted decisions](../decisions-made/README.md)
+and the [current implementation queue](../../PROGRESS/queue.md). Review the
+remaining choices individually. Record each approval and its rationale in
+the decision index. Neither a beta implementation nor a design reference
+approves a proposed workflow, library, protocol detail or target.
 
 | Priority | Decision and proposed starting point | Evidence/exit condition |
 | --- | --- | --- |
 | P0.1 | [Identity and ECS](runtime/ecs-design.md): distinguish authored, asset, instance and live identity; specify storage-independent lifetimes | [`ECS-*`](runtime/ecs-design.md#testable-contracts): rename, duplicate, nested instantiation, delete/recreate and restart traces; approve [identity question](../open-questions/scope/object-identity.md) |
 | P0.2 | [Execution and composition](runtime/execution-design.md): establish owners, tick phases, barriers, plugin dependency and adapter contracts | [`EXE-*`](runtime/execution-design.md#contract-index): trace conflicting jobs, pause/step, initialization failure and teardown against both reference genres |
 | P0.3 | [Shared authoring](tooling/session-design.md) and [Agent/Debug CLI](tooling/agent-interface.md): define revision, transactions, discovery, subscriptions, retry and undo semantics | [`SES-DISC-001`, `SES-CONFLICT-005`, `SES-RETRY-006`, `SES-RESUME-007`, `SES-UNDO-009`, `SES-REDO-010`, `SES-CURSOR-021`](tooling/session-design.md#testable-contract-ids) cover two clients, concurrent edits, a lost reply, reconnect, permission to reverse another writer's work and history under load. Use the [M3 pilot](tooling/scene-edit-verification.md) for the edit subset. GUI convergence (`SES-CONVERGE-012`) follows at M6. |
-| P0.4 | [Code-first source/build lifecycle](runtime/code-workflow.md): define project snapshot/candidate/active catalog, restart and optional reload/debug tiers | E2E-CODE-001–005 conceptual traces; [Blood experiments](../research/blood-experiment-plan.md) B-01/B-05/B-06 gate implementation. |
+| P0.4 | [Code-first source/build lifecycle](runtime/code-workflow.md) with distinct project snapshot, candidate, active catalog, restart and optional reload/debug tiers | Trace E2E-CODE-001–005. [Blood experiments](../research/blood-experiment-plan.md) B-01/B-05/B-06 gate qualification for the declared mechanisms. |
 | P0.5 | [Content](delivery/content-design.md): schema ownership, persisted identity, import/cook, migration and reload boundaries | [`CONTENT-*`](delivery/content-design.md#agent-test-ids): trace rename/reimport, unknown component, old scene, failed reload and [pinned/stale export](delivery/distribution.md) |
 | P1.1 | [Thin frontend](tooling/frontend-integration.md) and [reactive canvas](tooling/reactive-canvas.md): semantic descriptors, local layout, backend-native viewport authority | E2E-UI-001–004; qualify native surface/remote profiles separately; GUI event and layout fixtures remain owners. |
 | P1.2a | [Headless verification](tooling/verification-design.md): choose replay scope, checkpoints and debug provenance | [`VER-REPLAY-001/002`, `VER-ART-001`](tooling/verification-design.md#testable-contract-ids): replay headlessly and report first divergent tick and retained artifacts; no renderer or capture prerequisite (M5). |
@@ -24,7 +28,11 @@ Review the [local diagnostics policy](tooling/copy-diagnostics.md#recording-poli
 for the app and backend alongside shared authoring. Shipped-game crash
 reporting remains a separate product question.
 
-**Parallel evidence lane:** [Blood probes](../research/blood.md) B-01 through B-08. Approving conceptual semantics doesn't prove Blood implementation feasibility. Once a compiler exists, gather evidence for ownership, concurrency, ABI, schema registration, modules and devices before committing implementation architecture. Platform/device and workload selection can proceed alongside P0 reviews; it gates actual performance claims.
+**Parallel evidence.** Review the [local Blood probes](../../PROGRESS/blood-runs.md)
+against [B-01 through B-08](../research/blood.md). Scope gaps in ownership,
+concurrency, ABI, schemas, modules and devices to each target. Platform,
+device and workload selection can proceed alongside P0 reviews and must
+precede performance claims.
 
 For P1.1, review [panel discovery and restore options](../research/editor-panels.md)
 and the [proposed zoom case](tooling/canvas-contract-map.md#zoom-round-trip).

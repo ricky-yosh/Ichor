@@ -26,7 +26,8 @@ Other links in the deep dives are inherited research or unverified evaluation le
 The [December 2026 comparison](blood-verification.md) separates local
 Blood 0.0.19 test runs and a subprocess experiment from source review
 of Tear 0.4.0. It informs the [test strategy](../architecture/tooling/verification-design.md#choosing-a-test).
-The Ichor control path remains unverified.
+For subsequent runs on the Ichor control path, see the [two-client
+pilot](../../PROGRESS/work.md#scene-edit-pilot) and [CI replay](../../PROGRESS/work.md#continuous-builds).
 
 ## Agent-oriented transaction precedent: Sculta
 

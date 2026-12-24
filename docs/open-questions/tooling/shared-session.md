@@ -1,7 +1,9 @@
 # Which shared-session policies still need review?
 
 [One backend and JSON-RPC control](../../decisions-made/engine-control.md)
-are agreed. Review the [proposed session protocol](../../architecture/tooling/session-design.md)
+are agreed. Try [two local writers](../../getting-started.md#work-with-separate-writers)
+or inspect the [edit pilot](../../../verification/README.md#scope).
+Review the [proposed session protocol](../../architecture/tooling/session-design.md)
 at [P0.3](../../architecture/decision-queue.md). Use two CLI clients at M3
 before repeating with the editor at M6.
 

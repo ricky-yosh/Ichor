@@ -1,9 +1,10 @@
 # Post-merge audit of b1139c0
 
-The [implementation ledger](implementation.md) links each check to its
-contract. These local observations leave device and release gates open.
-Read the [first-open warning](../docs/getting-started.md#reopen-a-project)
-before trying a legacy project.
+**Regression history.** These local results and replay witnesses apply
+to the revisions below. For current checks use the [implementation ledger](implementation.md)
+and [replay instructions](../verification/README.md#replay). Read the
+[first-open warning](../docs/getting-started.md#reopen-a-project) before
+trying a legacy project.
 
 ## What changed
 
@@ -61,4 +62,5 @@ replays reproduced the same failure on the modified server.
 Use the generated `original.sh` and `minimized.sh` with witness
 `3cc6cd130a24637d391e5d1865cfbc5fc598d7881b34acab6419f2a3a11bab1c`.
 
-Next, repeat these checks on the intended hosts and retain the [evidence](evidence.md).
+For subsequent runs, see [continuous builds](work.md#continuous-builds).
+Device and release claims still need [evidence](evidence.md) on the intended hosts.

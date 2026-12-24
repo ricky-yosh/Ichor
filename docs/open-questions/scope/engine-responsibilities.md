@@ -1,6 +1,8 @@
 # What should developers be able to rely on Ichor to do?
 
-Use the [full architecture map](../../architecture/README.md) for subsystem research and integration paths. Each row is an open design question.
+Compare the [beta workflows](../../../PROGRESS/implementation.md#beta-workflows)
+with the [architecture proposals](../../architecture/README.md). Which
+parts of each boundary should games be able to rely on across profiles?
 
 | Area | Question to settle |
 | --- | --- |

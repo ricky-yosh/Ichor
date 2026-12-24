@@ -307,6 +307,7 @@ Primary references checked or proposed for recheck:
 Open gates are the native window/event and DPI behavior on intended Blood
 targets, renderer surface ownership, accessibility/focus APIs, persistence
 atomicity, panel plugin unload semantics, and whether native windows can be
-recreated without invalidating GPU/input resources. Measure these before
-committing to a toolkit; the tree, ownership boundaries, and recovery
-contracts remain valid across toolkit choices.
+recreated without invalidating GPU/input resources. Measure these on each
+claimed host using the [selected Rune toolkit](../../decisions-made/native-storage-and-ui.md#editor).
+The [editor's memory tests](../../../editor/README.md#verification)
+cover a narrower scope.

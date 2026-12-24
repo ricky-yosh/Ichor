@@ -1,13 +1,11 @@
 # Documentation and implementation readiness
 
-**Historical review · 13 December 2026.** Counts and branch comparisons
-below describe that review. For current scope start with the
-[decision-to-check guide](decisions.md#approved-decisions),
-[matrix](matrix.md) and [milestones](milestones.md).
-The [test policy](../AGENTS.md) governs covered workflows. The
-[December 22 reassessment](../docs/research/blood-verification.md)
-supersedes the earlier Tear plan. The historical entries below describe
-the former proposal.
+**Historical review · 13 December 2026.** The branch names, counts and
+open findings below describe that review. Follow the [decision guide](decisions.md)
+and [implementation ledger](implementation.md) for current scope.
+The [Blood comparison](../docs/research/blood-verification.md) superseded
+the Tear plan. Use the [current test policy](../AGENTS.md#model-based-testing)
+and [two-client harness](../verification/README.md) for development.
 
 ## Source comparison
 
@@ -48,7 +46,7 @@ written proposal. Neither request approved an implementation.
 | Missing acceptance coverage | The [gate registry](gates.json) named P1.4a/b without listing both approval artifacts. Recorded the [#2 review resolution](https://github.com/ricky-yosh/Ichor/pull/2#discussion_r4868135996) at M7 and M8. M1 now calls out the [Q1 package manifest](../docs/architecture/delivery/qualification-design.md#qualification-ladder) in the B-01 evidence. |
 | Missing acceptance coverage | [The renderer](tools/render.py) hashes contract text but cannot detect changes to linked fixture steps alone. [Evidence registration](evidence.md#evidence-record) now calls out those inputs explicitly. No manifests are registered. |
 | Contradictory or stale | [Game workflows](../docs/architecture/game-development-workflows.md) still described historical totals and required every probe for any claim. Linked current owners and scoped prerequisites. [Performance](../docs/architecture/performance-design.md#reference-budget-worksheet) no longer requires a display goal for simulation-only profiles. |
-| Missing acceptance coverage | The review identified 39 areas without dedicated checks. See the [current inventory](coverage.md) and [proposed comparisons](scope-review.md#scope-review). A passing boundary check would still leave the wider behavior open. |
+| Missing acceptance coverage | The review identified 39 areas without dedicated checks. See the [later inventory](coverage.md) and [proposed comparisons](scope-review.md#scope-review). A passing boundary check would still leave the wider behavior open. |
 | Still open | Five target families and the performance budget lack [profile evidence](scope-review.md#missing-profile-evidence). An approved workload, thresholds, target access and measured results are still needed for the selected claim. |
 
 ### Shared control and editor

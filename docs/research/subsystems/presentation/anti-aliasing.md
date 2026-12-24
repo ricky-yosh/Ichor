@@ -44,7 +44,11 @@ These sources establish techniques and their data/quality tradeoffs. They do not
 
 Depends on the render graph, per-camera render settings, motion-vector/depth conventions, material transparency model, color management, frame timing, asset shaders, and capture tooling. Temporal techniques additionally depend on persistent GPU history resources, accurate transforms/deformation velocities, history invalidation, and stable GPU resource lifetimes.
 
-Before choosing a concrete library or implementing a GPU path, determine whether Blood can build/link the selected native or shader toolchain, call its ABI safely, and ship required platform binaries. Required platforms and minimum GPU/API feature levels also determine which methods are contractual versus optional. Those facts are unavailable while Blood is unreleased; the capability contract and test cases can be established now.
+The [local Blood probes](../../../../PROGRESS/blood-runs.md#local-observations)
+leave this GPU path unqualified. Check native and shader toolchain linking,
+ABI safety and packaging on each proposed platform. Pin minimum GPU and API
+features before making a method required. The capability contract and test
+cases can be reviewed independently.
 
 ## Open questions
 

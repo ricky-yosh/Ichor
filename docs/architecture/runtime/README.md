@@ -19,4 +19,6 @@ view of the named target.
 
 [Pause and Step](../tooling/session-design.md#pause-and-step) · [Recover a failed tick](step-recovery.md)
 
-**Design first.** Trace a component from registration through inspection, editing, save, and reload. This tests the proposed runtime boundary before we choose an ECS implementation. [Object identity and ownership](../identity-and-ownership.md)
+Trace a [component](../../examples/components.md) from registration through
+inspection, editing, save and reload. Compare the [current ECS](../../../engine/ecs/)
+with the [identity and ownership contract](../identity-and-ownership.md).

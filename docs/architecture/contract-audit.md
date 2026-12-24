@@ -1,9 +1,10 @@
 # Contract inventory and audit
 
 **Historical inventory.** The audit expanded the 106 IDs at `f60c518`
-to 144 with 38 additional checks. See the [current matrix](../../PROGRESS/matrix.md)
-for later owners. The repository runs [documentation checks](../../PROGRESS/README.md#reproduce-the-inventory-and-matrix).
-No engine conformance run or Blood probe result is registered.
+to 144 with 38 additional checks. The tables preserve the original fixture
+rationale. Use the [matrix](../../PROGRESS/matrix.md) for current owners,
+the [implementation ledger](../../PROGRESS/implementation.md) for test
+references and [local runs](../../PROGRESS/work.md) for results.
 
 ## How to qualify a test
 
@@ -61,6 +62,6 @@ All ranges are inclusive and refer to IDs in the linked definition. “Keep” m
 | [SVC-INPUT-001, SVC-ANIM-001–002, SVC-AUDIO-001–002, SVC-NET-001–002, SVC-UI-001, SVC-SCRIPT-001](service-contracts.md) | Input, animation, audio, networking, UI, script owners; bounded headless/offscreen/device-specific tests and typed observations. |
 | [Blood B-01–08](../research/blood.md#proposed-qualification-probes) | Integration lane; actual toolchain experiments and evidence artifact, not synthetic simulation of an unknown language. |
 
-The subsequent [agent interface contract map](tooling/agent-contract-map.md) routes these 144 audited IDs and adds interface-specific checks; the historical baseline count here is unchanged.
+The subsequent [agent interface contract map](tooling/agent-contract-map.md#historical-baseline) routes these 144 audited IDs and adds interface-specific checks; the historical baseline count here is unchanged.
 
 For added IDs inside existing families, use their linked source-table definition and the same owner/runner and fixture protocol. The [decision queue](decision-queue.md) is the approval order, not a CI schedule. The source tables remain the canonical ID inventory and avoid a second independently maintained exhaustive list.

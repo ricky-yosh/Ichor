@@ -9,4 +9,5 @@ Saving a new source, cooking a playable product and switching a running
 game to it are separate. [Trace a new song ending](../architecture/tooling/song-and-level.md)
 to see why the game can still play the old version after a save.
 
-[Next · Trace a rename and reimport](../open-questions/tooling/assets.md)
+Try [importing a texture and material](../examples/import.md#try-a-texture-and-a-material)
+or explore [rename and reimport questions](../open-questions/tooling/assets.md).

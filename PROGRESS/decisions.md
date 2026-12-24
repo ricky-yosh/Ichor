@@ -11,16 +11,16 @@ actual local runs. Formal release and target approvals remain open.
 | Accepted direction | Architecture and module | Where to check it |
 | --- | --- | --- |
 | [D-BLOOD](../README.md) | [Code-first projects](../docs/architecture/runtime/code-workflow.md#residual-end-to-end-contracts) and [execution](../docs/architecture/runtime/execution-design.md) | M1 B-01 boot, M3 [headless schemas and transport](../docs/research/blood-experiment-plan.md#sequencing-and-stopping-rules), M4 [source, compile and package](matrix.md#cap-code-flow--code-first-projectbuildreloaddebug-lifecycle) including `E2E-CODE-005`, M5 `SVC-SCRIPT-001`, M6 editor parity and [M7 packaged candidate](../docs/architecture/delivery/distribution.md#release-closure) |
-| [Native storage and UI](../docs/decisions-made/native-storage-and-ui.md) | Blood bsqlite behind the project authority, native ui and ui.app in the editor | M3 SES-RETRY-006 and SES-ATOMIC-019, M6 SES-CONVERGE-012 and E2E-UI-001–004, M7 package exclusions |
+| [D-NATIVE-STORAGE-UI](../docs/decisions-made/native-storage-and-ui.md) | [Private bsqlite snapshots](../docs/architecture/tooling/session-design.md#project-storage) and [native Rune client](../docs/architecture/tooling/frontend-integration.md#contract-routing-and-end-to-end-ui-checks) | M3 [SES-RETRY-006](matrix.md#ses-retry-006) and [SES-ATOMIC-019](matrix.md#ses-atomic-019). M6 SES-CONVERGE-012, [E2E-UI-001–004](matrix.md#e2e-ui-001), [GUI-UX-005/007](matrix.md#gui-ux-005), GUI-LAYOUT-008 and SUPPORT-002. M7 [QUAL-09](matrix.md#qual-09) package exclusions. |
 | [D-2D-3D](../docs/decisions-made/game-targets.md) | [Both reference fixtures](../docs/architecture/game-development-workflows.md#representative-profile-fixtures-proposed-registrations), [modular rendering](../docs/architecture/presentation/rendering-design.md#testable-contracts) and [simulation](../docs/architecture/simulation/README.md) | M4 [shared build and asset checks](../docs/architecture/delivery/release-trace.md), M5 `E2E-RUN-001`, M6 [snapshot and graph](matrix.md#cap-render--render-boundary-shader-temporal-and-capture-contracts), M8 `E2E-PROD-001` |
-| [D-JSON-RPC](../docs/decisions-made/engine-control.md) | [Regular and Debug CLI](../docs/architecture/tooling/agent-interface.md), [shared backend](../docs/architecture/tooling/session-design.md#control-and-preview-data) | M3 [first headless edit](../docs/architecture/tooling/agent-contract-map.md#first-headless-edit), [SES-DEBUG-015](matrix.md#cap-session--typed-authority-transactions-permissions-undo-and-observation) and [Debug CLI](matrix.md#cap-debug--development-debug-cli-and-diagnostics), M5 `VER-RUN-002`, M7 [packaged rejection](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile) |
+| [D-JSON-RPC](../docs/decisions-made/engine-control.md) | [Regular and Debug CLI](../docs/architecture/tooling/agent-interface.md), [shared backend](../docs/architecture/tooling/session-design.md#control-and-preview-data) | M3 [first headless edit](../docs/architecture/tooling/agent-contract-map.md#first-headless-edit), [SES-DEBUG-015](matrix.md#ses-debug-015) and [Debug CLI](matrix.md#cap-debug--development-debug-cli-and-diagnostics), M5 `VER-RUN-002`, M7 [packaged rejection](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile) |
 | Same decision, human control | [History](../docs/architecture/tooling/agent-discovery.md#scoped-history-fixture) and [live editor](../docs/architecture/tooling/canvas-contract-map.md#character-comparison-fixture) | M3 `AG-READ-002/003`, `SES-UNDO-009`, `SES-REDO-010`. M6 `SES-CONVERGE-012`, `GUI-UX-002`, [layout](matrix.md#cap-gui-layout--independent-layout-and-windows) and [events](matrix.md#cap-gui-event--typed-event-projection-recovery-and-motion-budgets) |
 | [Live pause and Step](../docs/decisions-made/engine-control.md#pausing-a-live-world) | [World editing](../docs/architecture/tooling/session-design.md#moving-a-paused-door) and [queued input](../docs/architecture/simulation/input.md#paused-input) | [Paused door check](../docs/architecture/tooling/agent-debug.md#paused-door-check) at M3 under `SES-DEBUG-015`, M5 isolated `VER-RUN-002` with [recovery](../docs/architecture/runtime/step-recovery.md) and M6 visible `SES-CONVERGE-012` |
 | [D-PHYS-API](../docs/decisions-made/physics-backends.md) | [Physics adapters](../docs/architecture/simulation/physics.md#fixture-profile-contracts) | M2 `EXE-BACKEND-001`, M5 [physics checks](matrix.md#cap-phys--physics-adapter-boundary-invariants) and `SVC-ANIM-002`, M6 diagnostic parity, M7 [QUAL-03](../docs/architecture/delivery/qualification-design.md#future-contract-tests) for portability claims |
-| [D-PREVIEW](../docs/architecture/presentation/presets/README.md) | [Saved choice](../docs/architecture/presentation/presets/inspection.md#workspace-selection) and [resolver proposal](../docs/architecture/presentation/presets/resolution.md) | M3 [SES-PREVIEW-023](matrix.md#cap-session--typed-authority-transactions-permissions-undo-and-observation), repeated with the editor at M6. [Gameplay parity, Final and recovery](presets.md) span M5–M8. [GAP-RENDER-PRESETS](matrix.md#cap-render--render-boundary-shader-temporal-and-capture-contracts) keeps implementation choices open. |
-| [D-POINT-TELL](../docs/decisions-made/point-and-tell.md) | [Scene and replay targets](../docs/architecture/tooling/point-and-tell.md) | [M3 AG-EDIT-006 and M6 GUI-UX-009](matrix.md#cap-point-tell--point--tell) · [Checklist](creator-workflows.md#point--tell) |
-| [D-PLAYABLE-PREVIEW](../docs/decisions-made/playable-previews.md) | [Private play and explicit acceptance](../docs/architecture/tooling/playable-previews.md) | [M5 VER-RUN-004 and SES-PREVIEW-024, M6 GUI-UX-010](matrix.md#cap-playable-preview--playable-previews-before-committing) · [Checklist](creator-workflows.md#playable-previews) |
-| [D-MUSIC-AUTHORING](../docs/decisions-made/music-authoring.md) | [Editable music and game binding](../docs/architecture/tooling/music-authoring.md) | [M4 E2E-ASSET-003, M5 E2E-RUN-007 and M6 GUI-UX-011](matrix.md#cap-music--music-composition-and-authoring) · [Checklist through M7](creator-workflows.md#music-authoring) |
+| [D-PREVIEW](../docs/architecture/presentation/presets/README.md) | [Saved choice](../docs/architecture/presentation/presets/inspection.md#workspace-selection) and [resolver proposal](../docs/architecture/presentation/presets/resolution.md) | M3 [SES-PREVIEW-023](matrix.md#ses-preview-023), repeated with the editor at M6. [Gameplay parity, Final and recovery](presets.md) span M5–M8. [GAP-RENDER-PRESETS](matrix.md#gap-render-presets) keeps implementation choices open. |
+| [D-POINT-TELL](../docs/decisions-made/point-and-tell.md) | [Scene and replay targets](../docs/architecture/tooling/point-and-tell.md) | M3 [AG-EDIT-006](matrix.md#ag-edit-006) and M6 [GUI-UX-009](matrix.md#gui-ux-009) · [Checklist](creator-workflows.md#point--tell) |
+| [D-PLAYABLE-PREVIEW](../docs/decisions-made/playable-previews.md) | [Private play and explicit acceptance](../docs/architecture/tooling/playable-previews.md) | M5 [VER-RUN-004](matrix.md#ver-run-004) and [SES-PREVIEW-024](matrix.md#ses-preview-024), M6 [GUI-UX-010](matrix.md#gui-ux-010) · [Checklist](creator-workflows.md#playable-previews) |
+| [D-MUSIC-AUTHORING](../docs/decisions-made/music-authoring.md) | [Editable music and game binding](../docs/architecture/tooling/music-authoring.md) | M4 [E2E-ASSET-003](matrix.md#e2e-asset-003), M5 [E2E-RUN-007](matrix.md#e2e-run-007) and M6 [GUI-UX-011](matrix.md#gui-ux-011) · [Checklist through M7](creator-workflows.md#music-authoring) |
 
 The [development and CI policy](../AGENTS.md#model-based-testing) uses
 Blood and ordinary integration tests. The [runner comparison](../docs/research/blood-verification.md)
@@ -55,19 +55,17 @@ Neither study selects a dependency or shipping default.
 
 ## Blood qualification gates
 
-All eight gates remain **incomplete**. See the [probe definitions and result
-schema](../docs/research/blood.md) and [fixtures and fallbacks](../docs/research/blood-experiment-plan.md).
+All eight gates remain **incomplete for target qualification**. Local
+[development fixtures](blood-runs.md#local-observations) exercised all eight,
+including ownership, linkage, scheduling, migration and restart. Read the
+[limitations](blood-runs.md#gaps) and [later CI results](work.md#continuous-builds)
+before reusing any observation. A process probe cannot cover a physical
+device, and a sample timing cannot set a budget.
 
-| Gate | Qualification area | Current status | Unblocks |
-| --- | --- | --- | --- |
-| B-01 | Toolchain/project | Incomplete — [Linux and macOS setup checks](../docs/research/blood-setup.md) passed. First-target project and CI evidence pending. | Target Q1 and build metadata |
-| B-02 | Layout/ownership | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | ECS storage and resource ownership |
-| B-03 | FFI/linking | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | Native backend adapter evaluation |
-| B-04 | Concurrency | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | Scheduler and audio/device policies |
-| B-05 | Schemas/persistence | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | Asset/scene schema and typed discovery |
-| B-06 | Module lifecycle | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | Plugin model and reload strategy |
-| B-07 | Host services and devices | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | [M3 local command path](../docs/research/blood-experiment-plan.md#sequencing-and-stopping-rules) and profile-specific Q2 services |
-| B-08 | Profiling/numeric behavior | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | Performance, determinism, and replay tiers |
+Use the [gate list](queue.md#blood-and-target-qualification) for current
+prerequisites and status, the [probe definitions](../docs/research/blood.md#proposed-qualification-probes)
+for the decisions each informs and the [experiment plan](../docs/research/blood-experiment-plan.md)
+for fixtures and fallbacks.
 
 ### Evidence gate
 

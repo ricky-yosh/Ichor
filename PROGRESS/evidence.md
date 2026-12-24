@@ -3,7 +3,7 @@
 This page defines how to report progress. The [implementation ledger](implementation.md)
 traces code and tests to the [matrix](matrix.md). The [work log](work.md)
 and [Blood probes](blood-runs.md) describe local observations within
-their stated scope.
+their stated scope. For editor work, follow [UI acceptance](#ui-acceptance).
 
 A `recorded` mapping points to a test of part or all of an assertion.
 A `pending` mapping gives the closest related example and identifies the
@@ -110,6 +110,50 @@ required coverage, all-rejected inputs, a refused test or missing evidence
 leave the required claim incomplete. Record skips as skipped. A successful
 command with missing cases cannot pass the gate. Check actual execution,
 including cache use, and force fresh runs for qualification and replay.
+
+### UI acceptance
+
+Before claiming an editor change is complete, check appearance and behavior
+separately. Report the backend, CLI and GUI independently. A successful
+headless edit cannot establish what a person saw or could do in Rune.
+
+1. **Define the comparison.** Find the exact contract ID in the
+   [matrix](matrix.md) and read the owner's assertion and
+   [approved scope](../docs/decisions-made/README.md). Follow its
+   [design references](matrix.md#design-references) to the relevant
+   [PNG states and MP4 interactions](../docs/design/README.md), including
+   shared clips. Record the IDs, reference revision and relevant time ranges.
+   Specify what to compare and any allowed differences before the run.
+   Flag missing references and exploratory details. A mockup adds no feature
+   commitment, acceptance threshold or runtime evidence.
+2. **Reproduce each state.** Record the build and launch command, host and
+   renderer, fixture and data revision, permissions, window and viewport
+   dimensions, display scale, layout, camera, selection, settings and input
+   steps. Use disposable data. Capture comparable screenshots of the running
+   app at the referenced states, including the surrounding controls. Identify
+   offscreen captures and any [device checks](../tools/platform/README.md#manual-beta-checks)
+   still needed.
+3. **Compare and exercise.** Review each expected state beside its actual
+   screenshot. Describe differences in layout, content, focus and feedback.
+   Explain intentional deviations, link any decisions and keep unresolved
+   gaps visible. Run [state and interaction tests](../editor/README.md#verification)
+   through the transitions. Check the resulting UI and underlying state
+   after success, cancellation, invalid input and failure or recovery as
+   applicable. Assert what must stay unchanged on rejection.
+4. **Record the result.** In [work.md](work.md), link the contract and design
+   IDs to the run, screenshot comparisons and test results. Include expected
+   and observed behavior, deviations, test names and outstanding checks.
+   Retain captures, comparisons and test outputs with hashes in authorized
+   storage outside Git. Share only redacted references. Exclude grants,
+   endpoints, local paths, private project or player data and raw speech
+   from shared evidence.
+
+For [GUI-UX-009](matrix.md#gui-ux-009), compare the visible target
+and scope with [41](../docs/design/README.md#agent-collaboration). Then
+[correct the target](creator-workflows.md#point--tell), check the recipient's
+view and confirm the instruction survives without a project edit. Deny
+microphone access and complete the typed path. The screenshot alone cannot
+show those transitions.
 
 ### Reproduce a failure
 
@@ -230,9 +274,11 @@ The intended automation is:
    report; never rewrite or mutate history. A summary may report “last
    verified” while clearly showing that no current run exists.
 
-This workflow is proposed; there is currently no implication that a CI runner,
-report store, or executable contract suite exists. Until one does, entries
-remain `planned` or `implemented` according to the definitions above.
+This qualification workflow is proposed. [Blood CI](../tools/ci/README.md#when-checks-run)
+already runs executable checks. Its [build observations](work.md#continuous-builds)
+do not supply an approved gate manifest or a complete record for every
+contract, fixture and profile. Apply the [status rules](#what-a-status-means)
+only to the scope with retrievable evidence.
 
 ## Human and agent maintenance
 

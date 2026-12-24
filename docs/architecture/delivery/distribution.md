@@ -77,6 +77,11 @@ transitive dependencies and linked code as well as loose files. Reject
 bundled fault controls, test traces, seeds and replay tokens from test runs.
 Keep authorized gameplay replay data subject to its own runtime policy.
 
+Check the [native UI boundary](../../decisions-made/native-storage-and-ui.md#editor)
+in the packaged dependency graph. Only desktop apps may pull in
+`ui.desktop`. Exercise the headless tools without a window toolkit.
+Keep editor design media out of the shipped app.
+
 For a release backend, also run [AG-DEBUG-001](../tooling/agent-debug.md#contract-ids-and-reuse)
 and [SES-DEBUG-011](../tooling/session-design.md#release-rejection).
 A missing CLI command alone cannot establish rejection. The app's

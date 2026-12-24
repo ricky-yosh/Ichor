@@ -1,5 +1,9 @@
 # How can Blood reach the first target device?
 
+The [development probes](../../../PROGRESS/blood-runs.md#local-observations)
+record what ran locally. See [platform observations](../../../tools/platform/README.md)
+for host checks and physical device gaps.
+
 After naming a [target](../scope/target-device.md), establish
 [Q0 access and Q1 boot](../../architecture/delivery/qualification-design.md#qualification-ladder).
 Use the [headless B-07 case](../../research/blood-experiment-plan.md#sequencing-and-stopping-rules)

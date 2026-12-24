@@ -1,9 +1,10 @@
 # Adversarial architecture audit
 
-This historical verdict predates the [current decision guide](../../PROGRESS/decisions.md)
-and [alignment review](../../PROGRESS/alignment.md).
-
-**Verdict: ready for staged design reviews, not ready to lock all architecture decisions, choose libraries, or implement against Blood.** The design direction remains a full, general-purpose code-first 2D/3D Blood engine, with humans and agents as equal development clients. No approved decision is modified by this audit; all new contracts are proposals. The baseline is `f60c518` on the completed design-plan branch.
+**Historical review of `f60c518`.** The reviewers recommended staged
+design reviews. At that point Blood feasibility, dependency selection and
+implementation were still open. The counterexamples below explain why
+the proposed checks changed. Consult the [decision guide](../../PROGRESS/decisions.md)
+and [implementation ledger](../../PROGRESS/implementation.md) for current status.
 
 ## Confirmed findings and resolution
 
@@ -12,7 +13,7 @@ Severity measures the consequence if the original proposal were treated as a fin
 | Severity / finding | Concrete counterexample at baseline | Resolution and remaining choice |
 | --- | --- | --- |
 | P1 A01 — observation vs edit revision | Simulation moves an object between a read and write; edit revision is unchanged. Tick/phase can also repeat while paused. | [Session](tooling/session-design.md) and [ECS](runtime/ecs-design.md) require safe-point observation for state-dependent live edits in addition to target revision; stale rejection. Decide whether finer-grained preconditions are worthwhile. |
-| P1 A02 — atomicity and retry | Crash between increment and outcome recording; retry after reconnect could duplicate the mutation. A batch might expose half an edit. | [Session](tooling/session-design.md) distinguishes validation/preparation, publication, durable project outcomes, volatile session incarnation, reconciliation and no automatic retry after expiry. Durability/storage mechanism remains open. |
+| P1 A02 — atomicity and retry | Crash between increment and outcome recording; retry after reconnect could duplicate the mutation. A batch might expose half an edit. | [Session](tooling/session-design.md) distinguishes validation/preparation, publication, durable project outcomes, volatile session incarnation, reconciliation and no automatic retry after expiry. The [local storage decision](../decisions-made/native-storage-and-ui.md#project-persistence) followed this review. |
 | P1 A03 — stale handles and placements | World slot/generation reused after restart; nested scene creates ambiguous copies of the same authored object. | [Identity](identity-and-ownership.md) and [ECS](runtime/ecs-design.md) add world incarnation and placement/relationship semantics; representation/encoding still open. |
 | P1 A04 — scheduler/opaque access | A native system declares reads but writes state; independent workers race. A manifest self-asserts trust. | [Execution](runtime/execution-design.md) requires enforced access or exclusive lane/rejection, host trust policy, quiescence, explicit semantic ordering. Trusted native code is not a sandbox. |
 | P1 A05 — mixed artifact and failed publication | Import/build chooses project rev N but packages content from N+1; failed export leaves previous file beside new ones. | [Distribution](delivery/distribution.md), [Content](delivery/content-design.md) and [Session](tooling/session-design.md) pin input tuple and distinguish stale/current/historical results; publish verified manifest closure atomically, preserve previous valid artifact on failure. |
@@ -24,13 +25,13 @@ Severity measures the consequence if the original proposal were treated as a fin
 | P2 A11 — undo/redo and authorized projections | Undo of delete can overwrite recreated identity or leave references dangling; redacted event cannot reconstruct private values. | [Session](tooling/session-design.md) defines dependent reference preconditions and convergence only over authorized projection. |
 | P2 A12 — unfalsifiable test overlap | Pause/capability/restore assertions occur in multiple interfaces and may pick different expected states; missing tolerance lets shader mismatch count as pass. | [Contract audit](contract-audit.md) assigns canonical semantics, shared fixtures, preregistered profiles and explicit incomplete outcomes; renderer, replay and performance tighten comparators. |
 | P2 A13 — subsystem scope gap | A generic backend contract omits audio callback lifetime, input focus/unplug, network correction, animation authority or semantic UI action. | [Service contracts](service-contracts.md) adds representative integration tests without imposing a uniform backend or dropping scope. |
-| P2 A14 — unsupported source inference | Vendor throughput/quality, target lists or prior-art tool claims could be mistaken for verified Ichor compatibility. | [Evidence register](../research/architecture-evidence.md) adds retrieved Sculta/SDL/Godot excerpts and limitations; all Blood/engine measurements remain unrun. |
+| P2 A14 — unsupported source inference | Vendor throughput/quality, target lists or prior-art tool claims could be mistaken for verified Ichor compatibility. | The [evidence register](../research/architecture-evidence.md) added retrieved Sculta/SDL/Godot excerpts and limitations. This review ran no Blood or engine measurements. |
 
 ## Questions requiring Ricky's review
 
 - **Identity and collaboration:** target-level optimistic concurrency plus observation preconditions is simpler and safer initially, but more conflict-prone than field-level merge or CRDTs. Decide how project/session/world identity is mapped and which edits are explicitly promotable.
 - **Execution:** serial reference runner before parallelism, enforced access for parallel work and exclusive/rejected opaque modules. Phase topology, transform ownership, event domains, overload and replay guarantees are still design choices. Native hot unload and sandboxing are independent product features.
-- **Publication and recovery:** immutable generation pinning, transactional metadata publication and durable project outcome policy trade memory/storage and cleanup complexity for reliable tools; do not require a particular database or write-ahead log before Blood can run.
+- **Publication and recovery.** Immutable generation pinning, transactional metadata publication and durable project outcomes trade memory, storage and cleanup complexity for reliable tools. The review deferred the database choice.
 - **Rendering and backend modularity:** capability negotiation is shared, hot interfaces are service-specific. Start with an inspectable explicit graph rather than mandating resource aliasing, neural hardware or one shader language. Keep 2D and 3D support first-class; optional richer adapters remain available.
 - **Verification and targets:** pick repeatability scope, first target/device and exact fixture profiles; avoid cross-platform bitwise promises. The physics benchmark should not rank a candidate as a general winner on missing required cells; approve required coverage/quality/weights before comparing candidates.
 

@@ -12,4 +12,8 @@
 
 **Prior art.** Bevy scopes live entity identifiers to a world and cautions against relying on their bit representation. Godot resource UIDs preserve asset references across file moves. These illustrate different lifetime requirements. [Bevy Entity](https://docs.rs/bevy/latest/bevy/ecs/entity/struct.Entity.html) · [Godot ResourceUID](https://docs.godotengine.org/en/stable/classes/class_resourceuid.html)
 
-**Can decide now:** lifetime and lookup semantics. Blood’s representation, ID encoding, ECS storage, and scene file format remain open. [Worked example](../../architecture/identity-and-ownership.md)
+The [current ECS](../../../engine/ecs/world.blood) distinguishes a placement
+key from a live handle with a target, epoch, slot and generation. Compare
+the [identity tests and gaps](../../../PROGRESS/implementation.md#cap-ecs)
+with the [door example](../../architecture/identity-and-ownership.md).
+Which lifetime and lookup rules should the public contract guarantee?
