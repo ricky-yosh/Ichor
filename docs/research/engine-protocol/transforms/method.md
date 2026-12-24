@@ -2,8 +2,9 @@
 
 [Results](results.md) · [Layout](layout.md) · [Reproduce](proxy/README.md)
 
-**Linux proxy only.** No Blood compiler, Ichor backend, editor or qualified
-bindings were available. The [first test](../method.md) used two threads,
+**Linux proxy only.** This study used a [C++ proxy](proxy/README.md).
+The [Blood retest](retest.md) would exercise the actual backend and editor.
+The [first test](../method.md) used two threads,
 prepared messages and a synchronous drain. This one forks a service and
 an editor, uses a Unix stream socket and includes change extraction.
 Do not subtract timings across the two studies.

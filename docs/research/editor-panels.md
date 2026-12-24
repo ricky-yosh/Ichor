@@ -1,8 +1,10 @@
 # Editor panels and command search
 
-**Research for P1.1, 13 December 2026.** These are the Ichor comparisons
-from the panel brief. Defaults and toolkit choices remain open. Start with
-the [canvas proposal](../architecture/tooling/reactive-canvas.md) and
+**Panel research · 13 December 2026.** These P1.1 comparisons predate
+the [native Blood UI decision](../decisions-made/native-storage-and-ui.md#editor).
+Use the [current editor](../../editor/README.md) and [design references](../design/README.md)
+for UI work. Compare the remaining interaction choices against the
+[canvas proposal](../architecture/tooling/reactive-canvas.md) and
 [accepted-edit feedback](../architecture/tooling/canvas-events.md#showing-an-accepted-edit).
 
 ## Discover a tool and keep a useful view
@@ -63,7 +65,7 @@ are alternatives to test, independent of the initial Follow preference.
 
 ## What still needs a prototype
 
-The separate Rust project used as design precedent exposes a [split tree](https://github.com/anomalyco/rune/blob/b443c77ec957f0b401152e629067f7f82e307930/crates/rune-headless/src/dock.rs#L1-L11)
+The separate Rust project named Rune is a design reference only. It exposes a [split tree](https://github.com/anomalyco/rune/blob/b443c77ec957f0b401152e629067f7f82e307930/crates/rune-headless/src/dock.rs#L1-L11)
 and an [application-owned dock](https://github.com/anomalyco/rune/blob/b443c77ec957f0b401152e629067f7f82e307930/crates/rune-kit-core/src/shell/dock.rs#L66-L93). The application
 supplies tab grouping and persistence policy. Verify keyboard docking,
 focus and input composition, screen readers, mixed DPI, viewport detachment

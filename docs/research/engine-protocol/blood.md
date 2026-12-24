@@ -2,8 +2,9 @@
 
 [Recommendation and switch criteria](README.md) · [Proxy controls](method.md) · [Evidence rules](../../../PROGRESS/evidence.md)
 
-**Proposed, unregistered.** No Blood compiler, Ichor executable, editor
-or qualified codec binding was available here. Follow the [probe plan](../blood-experiment-plan.md)
+**Proposed, unregistered.** The [original proxy](method.md) ran outside
+Blood and Ichor. The [local development probes](../../../PROGRESS/blood-runs.md)
+do not qualify a codec. Follow the [probe plan](../blood-experiment-plan.md)
 for B-01 build, B-02 ownership, B-04 scheduling, B-05 schemas, B-07 local
 IPC and surfaces, B-08 profiling and numeric fidelity. Add B-03 for a
 native adapter and B-06 for reloadable code. Verify the actual transport

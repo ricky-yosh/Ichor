@@ -1,6 +1,9 @@
 # UI
 
-**Recommendation for review.** Compare retained, immediate and data-driven game controls on the [same inventory and world terminal](player-ui.md).
+**Game UI research.** Compare retained, immediate and data-driven game controls
+on the [same inventory and world terminal](player-ui.md). Ichor uses
+[native Blood UI for the editor](../../../decisions-made/native-storage-and-ui.md#editor).
+That choice leaves in-game controls open.
 
 ## Two UI products, one engine state
 
@@ -48,11 +51,15 @@ Renderer text/vector/image support; input routing and focus; localization/font a
 - How does Blood represent declarative layouts, typed bindings, and user-defined widgets?
 - Which features need visual authoring versus source-first composition?
 - How do simultaneous GUI and agent changes resolve conflicts and undo/redo?
-- Should tool UI run in-process with the runtime or as an external client? Consider crash isolation, platform deployment, and shared-session latency.
+- How should the [editor client](../../../../editor/README.md) handle a service restart, a lost connection and delayed updates?
 - Which text shaping, font fallback, localization and IME library stack is portable to target devices?
 - Which layout semantics are part of the stable authoring contract (Flexbox/Grid/CSS-like styling, anchors/constraints, or a deliberate combination), and what does the headless layout snapshot expose?
 - How are semantic UI actions represented so automated agents can test a flow without relying on pixel coordinates, while still allowing pixel-level visual regression checks?
 
 ## Blood gates
 
-Blood's UI library choice depends on its host/runtime model, native binding support, reflection/metadata facilities, async/event model, and target APIs for accessibility and text input. Decide now that agents can fully operate engine sessions without GUI use, and that GUI edits are just another client of shared authoritative state. Defer concrete widget library and binding syntax until Blood's release evidence exists. A reusable native layout/accessibility library must be validated for ABI, allocation ownership, supported targets, and licensing before selection.
+The editor uses Blood's `ui` and `ui.app` packages. Check accessibility,
+text input and event handling on each claimed device under the [frontend
+contract](../../../architecture/tooling/frontend-integration.md). For any
+additional layout or accessibility library, check metadata, callbacks,
+ABI, allocation ownership, supported targets and licensing before selection.

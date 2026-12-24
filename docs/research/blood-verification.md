@@ -1,10 +1,11 @@
 # What Blood can verify
 
-**22 December 2026 · Tool experiments on macOS arm64.** Use Blood for
-generation, checking and reduction. Keep ordinary integration tests for
-effects that must happen in a real process. No present Ichor check needs
-a Tear runner. See the [evidence rules](../architecture/tooling/verification-design.md#choosing-a-test)
-and [M3 pilot](../architecture/tooling/scene-edit-verification.md).
+**Runner comparison · 22 December 2026.** The macOS arm64 experiments
+below led to [Blood for model testing](../../AGENTS.md#model-based-testing)
+and retirement of the [Tear proposal](#does-tear-add-a-required-observation).
+Use the [two-client harness](../../verification/README.md) for Ichor scene
+edits and [process checks](../../integration/README.md) for integration.
+The examples below reproduce the original tool experiments.
 
 ## What the release actually does
 
@@ -99,9 +100,11 @@ and [bounded child output](https://github.com/anomalyco/blood/blob/v0.0.19/std/s
 The [reproducer](blood-process-probe.md) launched a fresh shell for each
 valid candidate. It reduced six actions to plan, write, apply and replayed the
 planted stale acceptance from `bt1_7_process_0_3_1_2_3`. The control passed.
-The test decoded the token itself. This establishes a way to drive and
-reduce real child calls. It leaves Ichor reset, two-client observation,
-fault isolation, transport and CI replay unverified.
+The test decoded the token itself. It demonstrated reduction across a
+process boundary. Later [Ichor runs](../../PROGRESS/work.md#scene-edit-pilot)
+exercised reset, two-client observation and fault isolation on the local
+transport. See [continuous builds](../../PROGRESS/work.md#continuous-builds)
+for the subsequent CI replay.
 
 ## Does Tear add a required observation?
 
@@ -118,15 +121,17 @@ backend per trial nor control of arbitrary Blood processes follows from
 starting the runner. We found no released Blood host in that tree and
 did not run Tear against Ichor.
 
-The planned scene trial orders visible CLI calls. It needs independent
-reads, stream checks and a witnessed backend fault. The ordinary harness
+The [scene trial](../architecture/tooling/scene-edit-verification.md)
+orders visible CLI calls. It needs independent reads, stream checks
+and a witnessed backend fault. The ordinary harness
 must supply these even with Tear. Restart, duplicate delivery, disconnect
 and recovery can likewise be exercised at real boundaries with controlled
 peers and barriers. No current fixture requires joint control of hidden
 schedulers. The [original guidance](https://github.com/ricky-yosh/Ichor/pull/3)
 and [pilot](https://github.com/ricky-yosh/Ichor/pull/4) proposed Tear.
-The audited tree had no implemented Tear tests to migrate. Retire the
-adapter plan and CI command while preserving their required observations.
+The audited tree had no implemented Tear tests to migrate. The Blood
+pilot retained the required observations and retired the adapter plan
+and CI command.
 
 Reconsider only for a named failure that depends, for example, on varying
 a real peer's internal task order together with link delivery and timers.
