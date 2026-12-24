@@ -3,11 +3,33 @@ from collections import Counter
 import json
 from pathlib import Path
 import re
+from typing import NamedTuple
 
 
 ROOT = Path(__file__).resolve().parents[2]
 HEADER = "| Contract IDs | Mapping | Code | Test declaration | Remaining work |"
 SURFACES = ("backend", "CLI", "GUI")
+
+
+class Mapping(NamedTuple):
+    state: str
+    code: str
+    name: str
+    test: str
+    primary: tuple
+    related: dict
+
+
+def supplemental(gap):
+    """Only explicitly labelled test links in the final cell route another surface."""
+    paths = {}
+    for labels, path in re.findall(r"\[([^\[\]]+?) · [^\]]+\]\(\.\./([^)]+)\)", gap):
+        lanes = labels.split(", ")
+        if (lanes != [s for s in SURFACES if s in lanes] or paths.keys() & set(lanes)
+                or not re.fullmatch(r"[a-z0-9_/-]+_tests\.blood", path) or Path(path).is_absolute()):
+            raise ValueError(f"invalid supplemental test: {labels} {path}")
+        paths.update(dict.fromkeys(lanes, path))
+    return paths
 
 
 def reference(cell):
@@ -38,6 +60,7 @@ def mappings(document, capabilities):
             raise ValueError(f"invalid mapping or missing gap for {ids}")
         state = mapping.split()[0]
         subset = tuple(match[1].split(", ")) if match[1] else ()
+        related = supplemental(gap)
         label, path = reference(code)
         name, case = reference(test)
         dev_tool = group == "CAP-AGENT-UX" and path.startswith("tools/agent-bench/") and path.endswith(".py")
@@ -48,7 +71,7 @@ def mappings(document, capabilities):
         for key in ids.split(", "):
             if key in entries or key not in groups or groups[key] != group:
                 raise ValueError(f"duplicate or misrouted contract {key} in {group}")
-            entries[key] = (state, path, name, case, subset)
+            entries[key] = Mapping(state, path, name, case, subset, related)
     missing = groups.keys() - entries.keys()
     if missing:
         raise ValueError(f"missing implementation entries {sorted(missing)}")
@@ -71,19 +94,23 @@ def surface_routes(data, entries):
             continue
         key, = row["contract_ids"]
         scope = validated(key, row.get("surfaces", groups[row["group"]]))
-        state, _, _, _, subset = entries[key]
+        entry = entries[key]
+        subset = entry.primary
         if subset != tuple(s for s in scope if s in subset):
             raise ValueError(f"invalid test surfaces for {key}")
-        if state == "recorded" and len(scope) > 1 and not subset:
+        if entry.state == "recorded" and len(scope) > 1 and not subset:
             raise ValueError(f"name the tested surfaces for {key}")
-        covered = subset or (scope if state == "recorded" else ())
+        covered = subset or (scope if entry.state == "recorded" else ())
+        if entry.related.keys() - set(scope) or entry.related.keys() & set(covered):
+            raise ValueError(f"invalid supplemental surfaces for {key}")
         routes[key] = {s: s in covered for s in scope}
     return routes
 
 
 def check_files(root, entries):
-    for key, (_, path, name, case, *_) in entries.items():
-        for relative in (path, case):
+    for key, (_, path, name, case, *routing) in entries.items():
+        related = routing[1] if routing else {}
+        for relative in (path, case, *related.values()):
             file = root / relative
             if not file.is_file() or not file.resolve().is_relative_to(root.resolve()):
                 raise ValueError(f"{key} missing local file {relative}")

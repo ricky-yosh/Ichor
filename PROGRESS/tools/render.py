@@ -57,9 +57,9 @@ lines = ["# Capability and readiness matrix", "",
          "gate approval. Groups and candidates add no acceptance IDs.", "",
          "**Read one row.** Backend includes engine and runtime checks. CLI includes separately authorized "
          "Debug cases. GUI means the editor, distinct from [in-game UI](../docs/architecture/presentation/ui.md). "
-         "**ref** = the named test covers at least part of that surface, **gap** = no direct mapping for it "
-         "in that test, **—** = no separate assignment here. Infrastructure checks can sit outside all three. "
-         "Other tests may be linked in the ledger. See [actual runs](work.md) and [open qualification](work.md#open-qualification).", ""]
+         "**ref** = the named test covers at least part of that surface, **related** = a supplemental test file, "
+         "**gap** = no test mapped for that surface, **—** = no separate assignment here. Infrastructure checks "
+         "can sit outside all three. See [actual runs](work.md) and [open qualification](work.md#open-qualification).", ""]
 for group in groups.values():
     lines.extend([f"## {group['id']} — {group['name']}", ""])
     if pilot := group.get("pilot"):
@@ -76,8 +76,9 @@ for group in groups.values():
             key = row["contract_ids"][0]
             source = row["contract_source"]
             label = key
-            state = f"[{entries[key][0]}](implementation.md#{group['id'].lower()})"
-            links = f"[code](../{entries[key][1]}) · [test](../{entries[key][3]})"
+            entry = entries[key]
+            state = f"[{entry.state}](implementation.md#{group['id'].lower()})"
+            links = f"[code](../{entry.code}) · [test](../{entry.test})"
         else:
             key = row["id"]
             source = row["scope_source"]
@@ -85,10 +86,14 @@ for group in groups.values():
             state = "profile evidence missing" if row["gap_type"] == "profile-evidence" else "scope review / missing contract"
             links = "[scope](scope-review.md)"
         scope = routes.get(key, {})
-        cells = " | ".join("—" if s not in scope else "ref" if scope[s] else "gap" for s in SURFACES)
+        cells = {s: "ref" if covered else "gap" for s, covered in scope.items()}
+        if key in entries:
+            for surface, path in entries[key].related.items():
+                cells[surface] = f"[related](../{path})"
+        surfaces = " | ".join(cells.get(s, "—") for s in SURFACES)
         refs = " ".join(designs[key]) or ("none" if "GUI" in scope else "—")
         lines.append(f"| {row['id']} | [{label}](../{source}) | {row['primary_milestone']} | {state} | "
-                     f'{cells} | <a name="{key.lower()}"></a>{links} | {refs} |')
+                     f'{surfaces} | <a name="{key.lower()}"></a>{links} | {refs} |')
     lines.append("")
 out = "\n".join(lines + design_lines)
 target = root / "PROGRESS/matrix.md"

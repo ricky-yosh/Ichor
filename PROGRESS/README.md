@@ -39,7 +39,10 @@ rg -F GUI-UX-009 PROGRESS/{queue,matrix,implementation,work}.md docs/architectur
   The [registry](capabilities.json) maps it once. Schema v3 adds ordered
   `surfaces` by group with optional leaf overrides. Use `backend`, `CLI`,
   `GUI` or an empty list for independent infrastructure. A multi-surface
-  recorded row names only the surfaces its primary test exercises.
+  recorded row names only the surfaces its primary test exercises. To
+  route a supplemental test file from the last ledger cell, start its
+  link label with `CLI · ` or `backend, CLI · `, for example. The matrix
+  labels these files **related** and reserves **ref** for the named test.
 - The [catalog](../docs/design/README.md) owns IDs, titles and paths.
   Update `design_references` in the registry once per ID, including studies
   without a contract. Link to the relevant IDs and describe the limit.
