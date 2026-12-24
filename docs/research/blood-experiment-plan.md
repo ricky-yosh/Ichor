@@ -1,8 +1,9 @@
 # Blood evidence experiments and implementation gates
 
 The [setup checks](blood-setup.md) demonstrate a working compiler
-on Linux x86-64 and macOS arm64. ABI, ownership, module and platform
-support still need the [B-01–B-08 probes](blood.md). Register the compiler/runtime
+on Linux x86-64 and macOS arm64. [Development runs](../../PROGRESS/blood-runs.md)
+exercise subsets of [B-01–B-08](blood.md). Qualify ABI, ownership, module and
+platform support separately for the claimed target. Register the compiler/runtime
 version, source and build artifact, target/device,
 flags, prerequisites, expected outcomes and reproducible commands before
 running a probe. Retain raw diagnostics, logs and artifacts. A result

@@ -53,9 +53,8 @@ for group in groups.values():
     lines.extend([f"## {group['id']} — {group['name']}", ""])
     if pilot := group.get("pilot"):
         assert (root / pilot["source"]).is_file()
-        assert pilot["status"] == "planned"
         lines.extend([f"[{pilot['name']}](../{pilot['source']}) · "
-                      f"Prerequisites in the registry include {pilot['blocked_by']}.", ""])
+                      f"[Development runs](work.md#scene-edit-pilot). Formal prerequisites include {pilot['qualification']}.", ""])
     lines.extend([
                   "| Leaf | Owner / design source | Milestone | Mapping or gap |",
                   "| --- | --- | --- | --- |"])

@@ -31,7 +31,12 @@ Illustrative CLI form for a scope permitted to see revision 41 is
 | Debug CLI (illustrative `ichor debug`) | [Disposable test setup](agent-debug.md#disposable-test-setup), live-session controls, scoped diagnostics, named overrides, pause/step | The development backend checks capabilities. No generic memory editor or production control channel. |
 | Engine backend | Identity, revisions, content generation, validation, job and simulation state, operation catalog, permissions, event streams | Hot simulation/render/audio loops stay local; no per-frame tool RPC |
 
-All operations permitted to a given client are discoverable through the shared catalog; no GUI click is necessary for normal authoring or test workflows. The executable layout, command names, transports, exact schemas and Blood bindings remain open. The two CLI surfaces can be separate binaries or distinct command entry points with release packaging independently excluding debug handlers and tooling.
+All operations permitted to a given client are discoverable through the shared catalog.
+For commands to run now see [Getting started](../../getting-started.md) and
+[the beta's dispatch](../../../backend/session.blood). The regular `ichor`
+and development-only `ichor-debug` use distinct binaries. Examples using
+`ichor agent` or `ichor debug` illustrate proposals. Release packages must
+exclude Debug handlers and tools. Remote transport remains open.
 
 ## Contract conventions
 

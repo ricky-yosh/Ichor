@@ -27,6 +27,9 @@ Plugin APIs depend on stable subsystem interfaces, versioning, event/lifecycle r
 
 ## Blood-dependent
 
-Wait for the Blood specification and working toolchain before deciding ABI, dynamic linking, reflection/codegen, hot reload, or supported plugin targets. Blood’s status and missing evidence are recorded in [language research](../../research/blood.md).
+The [local probes](../../../PROGRESS/blood-runs.md#local-observations)
+exercise module startup, restart and failure. Qualify ABI, dynamic linking,
+reflection, code generation, hot reload and plugin targets separately under
+the [Blood gates](../../research/blood.md).
 
 [Read the comparative subsystem research](../../research/subsystems/core/extensions.md)

@@ -307,7 +307,7 @@ The [ledger](implementation.md#reading-the-references) links 237 IDs to tests th
 
 ## CAP-AGENT-EDIT — Agent authoring and atomic batch workflow
 
-[Blood model and real CLI scene-edit pilot](../docs/architecture/tooling/scene-edit-verification.md) · Prerequisites in the registry include B-01, M2 core, B-05 discovery, B-07 local transport and real CLI/backend harness qualification.
+[Blood model and real CLI scene-edit pilot](../docs/architecture/tooling/scene-edit-verification.md) · [Development runs](work.md#scene-edit-pilot). Formal prerequisites include B-01, M2 core, B-05 discovery, B-07 local transport and real CLI/backend harness qualification.
 
 | Leaf | Owner / design source | Milestone | Mapping or gap |
 | --- | --- | --- | --- |

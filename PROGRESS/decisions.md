@@ -55,19 +55,17 @@ Neither study selects a dependency or shipping default.
 
 ## Blood qualification gates
 
-All eight gates remain **incomplete**. See the [probe definitions and result
-schema](../docs/research/blood.md) and [fixtures and fallbacks](../docs/research/blood-experiment-plan.md).
+All eight gates remain **incomplete for target qualification**. Local
+[development fixtures](blood-runs.md#local-observations) exercised all eight,
+including ownership, linkage, scheduling, migration and restart. Read the
+[limitations](blood-runs.md#gaps) and [later CI results](work.md#continuous-builds)
+before reusing any observation. A process probe cannot cover a physical
+device, and a sample timing cannot set a budget.
 
-| Gate | Qualification area | Current status | Unblocks |
-| --- | --- | --- | --- |
-| B-01 | Toolchain/project | Incomplete — [Linux and macOS setup checks](../docs/research/blood-setup.md) passed. First-target project and CI evidence pending. | Target Q1 and build metadata |
-| B-02 | Layout/ownership | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | ECS storage and resource ownership |
-| B-03 | FFI/linking | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | Native backend adapter evaluation |
-| B-04 | Concurrency | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | Scheduler and audio/device policies |
-| B-05 | Schemas/persistence | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | Asset/scene schema and typed discovery |
-| B-06 | Module lifecycle | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | Plugin model and reload strategy |
-| B-07 | Host services and devices | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | [M3 local command path](../docs/research/blood-experiment-plan.md#sequencing-and-stopping-rules) and profile-specific Q2 services |
-| B-08 | Profiling/numeric behavior | Deferred/incomplete — prepare now; real probe requires B-01/toolchain | Performance, determinism, and replay tiers |
+Use the [gate list](queue.md#blood-and-target-qualification) for current
+prerequisites and status, the [probe definitions](../docs/research/blood.md#proposed-qualification-probes)
+for the decisions each informs and the [experiment plan](../docs/research/blood-experiment-plan.md)
+for fixtures and fallbacks.
 
 ### Evidence gate
 
