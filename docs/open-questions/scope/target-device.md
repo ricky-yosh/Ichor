@@ -1,8 +1,10 @@
 # Where should the first scene run?
 
-For the [first prototype scene](first-game.md), name an intended device,
+For the [first qualification scene](first-game.md), name an intended device,
 its input method and how another person would launch it. The
 [preset trial machines](../../research/surfaces/devices.md) are candidates.
+The [beta build hosts](../../../PROGRESS/implementation.md#remaining-product-work)
+establish where to try the examples. Shipping targets still need review.
 
 **Proposed first target.** Try the 8 GB M1 MacBook Air, native arm64,
 with keyboard input and a local CLI launch. Check the headless path
