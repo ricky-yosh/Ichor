@@ -1,5 +1,16 @@
 # Integration ledger
 
+Record meaningful runs here by contract ID, surface, revision and fixture.
+Link the [required evidence](evidence.md#evidence-record) and state what
+was exercised, what failed and what remains. For editor work include the
+[UI comparison](evidence.md#ui-acceptance). Use [implementation.md](implementation.md)
+for code and test declarations even when no run is recorded.
+
+[Continuous builds](#continuous-builds) · [Beta handoff](#coverage-at-the-beta-handoff) ·
+[Scene edit pilot](#scene-edit-pilot) · [Open qualification](#open-qualification)
+
+## Beta scope
+
 The original `dev` work started from `14c5001` and merged into main as
 [`b1139c0` in #17](https://github.com/ricky-yosh/Ichor/pull/17).
 The [merge run](https://github.com/ricky-yosh/Ichor/actions/runs/51255809750)
@@ -11,13 +22,6 @@ See the [post-merge audit](audit-fixes.md) for the upgrade rules, regression
 coverage and limits of the local Linux checks. The Python commands in the
 historical entries refer to those revisions. Use the [native test map](native-parity.md)
 to find the current selectors and outstanding host checks.
-
-The [queue](queue.md) joins the registry to the gate graph and journey
-handoffs. The [matrix](matrix.md) links all 241 acceptance IDs to their
-[implementation references](implementation.md). Keep the 62 scope and six
-profile candidates separate. A partial test below does not close an ID.
-
-## Beta scope
 
 Start with [a local project](../docs/getting-started.md) and the
 [Rune editor](../editor/README.md). Develop against the full feature set.
@@ -63,6 +67,9 @@ automated suite on `main`, version tags and manual full runs.
   corresponding discovery contracts. `413107b` adds isolated authored
   runs and the CLI workflow code. These are integration points. Backend
   routes and tests for the combined paths are tracked separately.
+
+### Desktop packaging and launcher
+
 - `0fdba30` connects the ordinary service and the development extension.
   It adds scene staging, linked music checks and destination identity to
   publication. `b859950` builds the editor, on-device dictation helper and
@@ -102,12 +109,11 @@ automated suite on `main`, version tags and manual full runs.
   an artifact and a cancelled job over the integrated development service
   after a disconnect (GUI-EVENT-003/007/014).
 
-## Current integration
+<a name="current-integration"></a>
+## Pre-merge development runs
 
-The registered work queue remains [the 241 checks](matrix.md). The
-[implementation index](implementation.md) links the source
-and test declarations. An entry can have feature code
-and still need hands-on QA or release evidence.
+These entries describe the integration cycle above. For the current
+scope and remaining checks follow the [matrix](matrix.md).
 
 - `6f0f791` and `447af36` provide scoped scene browsing and recovery.
   `0753348` adds selectable 2D and 3D XPBD alongside the reference
@@ -187,6 +193,9 @@ and still need hands-on QA or release evidence.
   checks for raw Debug access and delegated project access. A 2D project
   from before the motion extension played on its old build and after
   recompilation with identical movement and unchanged game source.
+
+### Private trials and victory events
+
 - At `0bfe8f3`, `python3 tests/preview/game.py -v` exercised an edited
   scene through an unmodified 2D template. The authorized owner compared
   the same action, picked the proposed object and observed the other
@@ -241,6 +250,9 @@ and still need hands-on QA or release evidence.
   resumed the same selections after moving the source aside. Status
   withheld private history. Component editing and release rollback passed
   on the same build.
+
+### Music and offscreen editor checks
+
 - `25b255e` integrates `55b5281`, `a3f7974` and `14533fc`. Eight native
   tests passed using `blood test --engine native editor/music_take_tests.blood editor/music_layers_tests.blood editor/run_sound_tests.blood editor/game_audio_tests.blood editor/music_tests.blood editor/music_trial_tests.blood --timeout 180`.
   The local checks cover the verified WAV handoff, file replacement,
@@ -312,6 +324,9 @@ and still need hands-on QA or release evidence.
   launches (E2E-RUN-005). The run lease uses the owning writer and profile,
   session incarnation, world ID and content generation. It expires on
   close or service exit. Rights can expire sooner.
+
+### Reopened recording and personal workspace
+
 - `a6a9259` extends
   `python3 editor/smoke.py build/ichord build/ichor --project --template shooter`.
   This passed with Rune offscreen. After a checkpoint, another step

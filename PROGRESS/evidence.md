@@ -274,9 +274,11 @@ The intended automation is:
    report; never rewrite or mutate history. A summary may report “last
    verified” while clearly showing that no current run exists.
 
-This workflow is proposed; there is currently no implication that a CI runner,
-report store, or executable contract suite exists. Until one does, entries
-remain `planned` or `implemented` according to the definitions above.
+This qualification workflow is proposed. [Blood CI](../tools/ci/README.md#when-checks-run)
+already runs executable checks. Its [build observations](work.md#continuous-builds)
+do not supply an approved gate manifest or a complete record for every
+contract, fixture and profile. Apply the [status rules](#what-a-status-means)
+only to the scope with retrievable evidence.
 
 ## Human and agent maintenance
 

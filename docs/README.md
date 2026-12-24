@@ -18,12 +18,13 @@ for what you can do in this checkout.
 
 ## Work on Ichor
 
-- **Find a task.** Start with the [implementation queue](../PROGRESS/queue.md).
-  Follow its ID to [code, tests and gaps](../PROGRESS/implementation.md).
+- **Find a task.** Choose a [workflow](../PROGRESS/queue.md#cross-stage-journeys).
+  Open its [matrix row](../PROGRESS/matrix.md) for the owner, scoped test
+  references and gaps. See [one example](../PROGRESS/README.md#follow-one-feature).
 - **Trace a design.** Check the [approved decisions](decisions-made/README.md),
   then open the relevant [architecture area](architecture/README.md).
-  For editor work, use the [UI mockup and interaction clip](design/README.md) for the task.
-- **Check the result.** Follow the [contributor guide](../AGENTS.md#everyday-checks)
-  and [progress workflow](../PROGRESS/README.md) to run checks and record evidence.
+  For editor work, check the [screen and interaction IDs](../PROGRESS/matrix.md#design-references).
+- **Check the result.** Use the [development checks](development.md#test-the-change)
+  and [evidence guide](../PROGRESS/evidence.md) to record scoped results.
 
 [Design and review history](history.md)

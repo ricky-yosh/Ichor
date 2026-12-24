@@ -7,7 +7,7 @@ packaged game with its own saves.
 
 These pages include proposals for the [full 2D and 3D engine](../decisions-made/game-targets.md).
 Check [approved decisions](../decisions-made/README.md) for commitments and
-[implementation references](../../PROGRESS/implementation.md) for current coverage.
+[the matrix](../../PROGRESS/matrix.md) for current coverage and test pointers.
 
 ## Find the owner
 

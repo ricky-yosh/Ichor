@@ -1,6 +1,9 @@
 # Reproduce the migration comparison
 
-[Results and host limits](../PROGRESS/native-parity.md) · [Case map](python-coverage.tsv)
+Historical procedure for `fea80a5`. Only the archived tree below contains
+both suites and the retired viewer. Use [current native selectors](README.md#selection)
+and [remaining host checks](../PROGRESS/native-parity.md#pairs-still-required)
+for development. [Comparison results](../PROGRESS/native-parity.md) · [Case map](python-coverage.tsv)
 
 Use a private Linux x86-64 checkout, [Blood 0.0.19](../docs/research/blood-setup.md)
 and the offline viewer prerequisites in `PROGRESS/projections-native-checks.md` at `fea80a5`.

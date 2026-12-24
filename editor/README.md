@@ -5,8 +5,9 @@ the toolkit as `ui` and `ui.app` in `pkg/ui`. It connects to an existing
 local Ichor service over the same protected JSON-RPC transport as the CLI.
 The editor never reads a project database directly.
 
-For UI work, use the [editor design references](../docs/design/README.md)
-to compare screen layouts, transitions and shared controls.
+For UI work, look up the [design IDs and related checks](../PROGRESS/matrix.md#design-references)
+and follow [UI acceptance](../PROGRESS/evidence.md#ui-acceptance) for
+comparable captures, state changes and failure tests.
 
 ## Run
 

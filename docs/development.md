@@ -64,9 +64,12 @@ Automate regressions for core behavior, data integrity, permissions and player p
   Use one independent model per workflow. Explore schedules deterministically and test real contention separately.
   Follow [model-based testing](../AGENTS.md#model-based-testing). Run longer searches and
   [`sh verification/qualify.sh`](../verification/README.md) on demand.
-- Exercise [real CLI and JSON-RPC processes](../integration/README.md) and affected external systems.
-  Run [editor and player smoke tests](../editor/README.md#verification) periodically and for affected journeys.
-  Check [pixels and masks](examples/visual.md) for rendering changes.
+- Exercise [real CLI and JSON-RPC processes](../integration/README.md#selection) and affected external systems.
+  With a dev build and local sockets run `blood test integration/ipc_tests.blood --engine native --timeout 600`.
+- Run [smoke tests](../editor/README.md#verification) periodically and for affected journeys.
+  With a desktop build and Metal on macOS run `python3 editor/smoke.py build/ichord build/ichor --project`
+  and `python3 tests/player/smoke.py`. Check [pixels and masks](examples/visual.md) for rendering
+  and [running-app comparisons](../PROGRESS/evidence.md#ui-acceptance) for editor changes.
 - Follow [CI and release rules](../tools/ci/README.md#when-checks-run). Use verified artifacts for development.
   Keep `evidence.tar` for diagnosis. Report missing display, Metal and [manual checks](../tools/platform/README.md#manual-beta-checks).
   Only matching release tags can publish.
