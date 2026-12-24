@@ -9,6 +9,8 @@ The callback path must stay real-time safe, and long assets must support streami
 Both feed versioned products into the audio service. Check
 [music in play](integration-workflow.md#missing-end-to-end-checks)
 separately from streaming and device recovery.
+For [cinematic cues](../tooling/authoring/cinematics.md#direct-the-boat-shot),
+compare sample offsets across camera cuts and repeated auditions.
 
 ## Trace a missing sound
 

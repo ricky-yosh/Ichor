@@ -27,6 +27,11 @@ Check the [scene and replay cases](creator-workflows.md#point--tell) too.
 A comparison of corrected targets on both clients, real microphone refusal
 and matching running-app screenshots still need evidence.
 
+For the [new authoring journeys](../docs/architecture/game-development-workflows.md#authoring-journeys),
+start from [18](matrix.md#design-18). [MESH-003](matrix.md#mesh-003)
+requires [S05](matrix.md#mesh-workspace-001), including resuming an
+unfinished edit beyond the end of the clip.
+
 For a narrow terminal lookup, replace the ID and owner path as needed.
 
 ```sh

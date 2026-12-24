@@ -8,6 +8,11 @@ records design intent. Exploratory concepts add no product
 commitments, permissions or platform support. Preserve the
 [Rune editor and service boundary](../decisions-made/native-storage-and-ui.md#editor).
 
+[11, 18 with S05, 19, 20 and 29](../decisions-made/asset-authoring.md)
+now have approved workflows. Use the [source-to-play checks](../architecture/tooling/authoring/README.md)
+for behavior beyond the frames. [Related controls still under review](../architecture/decision-queue.md#authoring-review)
+include gizmos, snapping and graph editors.
+
 Open the **PNG** for layout and the **MP4** for transitions. Times are
 approximate. A dash means there is no dedicated clip. Check
 [shared interactions](#shared-interactions) as well. For example, compare
@@ -40,7 +45,7 @@ Use S01 for the transition and S02 for placement near the viewport edge.
 | [S02 Panel positioning](ux-videos/shared/s02-reposition-inspector-near-edges.mp4) | Follow the buoy as it moves near the top and right edges. Watch which side the card uses. |
 | [S03 Contextual toolbar](ux-videos/shared/s03-switch-contextual-toolbar.mp4) | Switch from Move to Rotate. Compare the gizmo, coordinate space and snap units. |
 | [S04 Numeric editing and undo](ux-videos/shared/s04-adjust-reset-and-undo-number.mp4) | Drag the light intensity, reset it, then undo the reset. |
-| [S05 Workspace switching](ux-videos/shared/s05-switch-between-scene-and-mesh.mp4) | Enter mesh editing from the scene and return to the selected rowboat. |
+| [S05 Workspace switching](ux-videos/shared/s05-switch-between-scene-and-mesh.mp4) | Enter Mesh from the selected rowboat (1–2 s) and return to Scene (6–8 s). Test resuming unfinished work separately for 18. |
 | [S06 Drop targets and cancellation](ux-videos/shared/s06-cancel-or-retry-asset-drop.mp4) | Compare Escape, an invalid land target and a successful drop on water. |
 | [S07 Read-only agent updates](ux-videos/shared/s07-display-read-only-agent-updates.mp4) | Watch changed fields highlight in an agent inspector while the scene stays visible. |
 | [S08 Reduced motion](ux-videos/shared/s08-inspect-with-reduced-motion.mp4) | Compare selection, expansion and dismissal with S01. |
@@ -64,7 +69,7 @@ Use S01 for the transition and S02 for placement near the viewport edge.
 | [08 2D sprite inspector](ui-images/02-scenes/08-2d-scene-sprite-inspector.png) | [Snap to the grid and change layers](ux-videos/02-scenes/08-snap-2d-sprite-and-change-layer.mp4) |
 | [09 Add object menu and shape submenu](ui-images/02-scenes/09-add-object-menu.png) | — |
 | [10 Transform gizmos and snapping](ui-images/02-scenes/10-transform-gizmos.png) | [Drag on an axis, then cancel a numeric edit](ux-videos/02-scenes/10-snap-transform-and-cancel-edit.mp4) |
-| [11 Terrain brush controls](ui-images/02-scenes/11-terrain-sculpting.png) | [Sculpt terrain and adjust brush strength](ux-videos/02-scenes/11-sculpt-terrain-and-adjust-brush.mp4) |
+| [11 Terrain brush controls](ui-images/02-scenes/11-terrain-sculpting.png) | [Raise the slope, adjust strength (4–6 s) and repeat](ux-videos/02-scenes/11-sculpt-terrain-and-adjust-brush.mp4) |
 | [12 Sunlight and shadows](ui-images/02-scenes/12-sunlight-and-shadows.png) | — |
 | [13 Camera framing and guides](ui-images/02-scenes/13-camera-framing.png) | [Adjust field of view, hide guides and preview](ux-videos/02-scenes/13-adjust-camera-and-preview.mp4) |
 | [14 Physics body and collider overlay](ui-images/02-scenes/14-physics-and-colliders.png) | — |
@@ -76,9 +81,9 @@ Use S01 for the transition and S02 for placement near the viewport edge.
 | --- | --- |
 | [16 Asset library and placement preview](ui-images/03-assets/16-asset-library.png) | [Drag a model into the scene and drop it](ux-videos/03-assets/16-drag-asset-into-scene.mp4) |
 | [17 Model import and collision settings](ui-images/03-assets/17-model-import.png) | — |
-| [18 3D mesh editing and face extrusion](ui-images/03-assets/18-3d-mesh-face-extrusion.png) | [Switch vertex, edge and face selection](ux-videos/03-assets/18-select-mesh-vertices-edges-and-faces.mp4) |
+| [18 3D mesh editing and face extrusion](ui-images/03-assets/18-3d-mesh-face-extrusion.png) | [Select a vertex, edge and face in turn. See S05 for the round trip](ux-videos/03-assets/18-select-mesh-vertices-edges-and-faces.mp4) |
 | [19 Sprite editor, palette and layers](ui-images/03-assets/19-sprite-editor.png) | — |
-| [20 Texture painting](ui-images/03-assets/20-texture-painting.png) | [Choose a color, resize the brush and paint](ux-videos/03-assets/20-paint-model-texture.mp4) |
+| [20 Texture painting](ui-images/03-assets/20-texture-painting.png) | [Change color and size (0–3 s), then paint out and back](ux-videos/03-assets/20-paint-model-texture.mp4) |
 | [21 Material shader graph](ui-images/03-assets/21-material-shader-graph.png) | [Connect nodes and watch the material preview](ux-videos/03-assets/21-connect-shader-nodes-and-preview.mp4) |
 | [22 Particle emitter](ui-images/03-assets/22-particle-emitter.png) | [Adjust rate and spread in the scene](ux-videos/03-assets/22-tune-particle-emitter.mp4) |
 | [23 Tilemap palette and brush](ui-images/03-assets/23-tilemap-editor.png) | [Paint a pier and auto-tile a corner](ux-videos/03-assets/23-paint-tiles-and-auto-tile-corners.mp4) |

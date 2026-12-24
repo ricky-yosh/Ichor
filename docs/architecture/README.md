@@ -18,7 +18,7 @@ Check [approved decisions](../decisions-made/README.md) for commitments and
 | Input, physics, audio and networking | [Simulation](simulation/README.md) |
 | Drawing, animation and in-game controls | [Presentation](presentation/README.md) |
 | Import, publishing, packaging and target support | [Delivery](delivery/README.md) |
-| Editing, inspecting, debugging and testing | [Tooling and shared sessions](tooling/README.md) · [Editor design references](../design/README.md) |
+| Editing, inspecting, debugging and testing | [Tooling and shared sessions](tooling/README.md) · [Source authoring](tooling/authoring/README.md) · [Editor design references](../design/README.md) |
 
 Use the [module map](dependencies.md) and [service checks](service-contracts.md)
 when a change crosses boundaries. For headless examples, try the

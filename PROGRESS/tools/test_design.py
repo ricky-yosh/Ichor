@@ -43,6 +43,36 @@ class DesignTests(unittest.TestCase):
                 self.assertIn(f"(#{owner.lower()})", state)
                 self.assertIn(f"[{key}](#design-{key.lower()})", links[owner])
 
+    def test_approved_authoring_routes_from_source_to_editor(self):
+        families = {"11": "TERRAIN", "18": "MESH", "19": "SPRITE", "20": "TEXTURE", "29": "CINEMA"}
+        approved = {r["id"]: r["related"] for r in self.data["design_references"]
+                    if r["basis"] == "D-ASSET-AUTHORING"}
+        self.assertEqual(set(approved), set(families) | {"S05"})
+        groups = {g["id"]: g["surfaces"] for g in self.data["groups"]}
+        rows = {k: r for r in self.data["capabilities"] for k in r["contract_ids"]}
+        consumes = {r["consumer"]: r["consumes"] for r in self.gates["integration_relations"]}
+        queue = (ROOT / "PROGRESS/queue.md").read_text(encoding="utf-8")
+        routes = queue.split("## Cross-stage journeys")[1].split("## Contracted work")[0]
+        for design, family in families.items():
+            source, runtime, editor = [f"{family}-00{i}" for i in range(1, 4)]
+            with self.subTest(design=design):
+                for key, stage, surfaces in ((source, "M4", ["backend", "CLI"]),
+                                             (runtime, "M5", ["backend"]), (editor, "M6", ["GUI"])):
+                    self.assertIn(key, approved[design])
+                    self.assertEqual(rows[key]["primary_milestone"], stage)
+                    self.assertEqual(rows[key].get("surfaces", groups[rows[key]["group"]]), surfaces)
+                self.assertTrue({"AUTHOR-001", "AUTHOR-002"}.issubset(consumes[source]))
+                self.assertTrue({source, "E2E-RUN-005"}.issubset(consumes[runtime]))
+                self.assertIn(runtime, consumes[editor])
+                self.assertRegex(routes, f"{source}.*{runtime}.*{editor}")
+        self.assertRegex(routes, r"MESH-002.*MESH-WORKSPACE-001 \(S05\).*MESH-003")
+        switch = "MESH-WORKSPACE-001"
+        self.assertIn(switch, approved["18"])
+        self.assertIn(switch, approved["S05"])
+        self.assertIn("MESH-003", approved["S05"])
+        self.assertIn(switch, consumes["MESH-003"])
+        self.assertIn("GUI-FOUND-001", consumes[switch])
+
     def test_no_unrouted_screens_implicit_approval_or_unknown_targets(self):
         records = self.data["design_references"]
         first = records.pop(0)

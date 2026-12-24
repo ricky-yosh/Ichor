@@ -3,7 +3,8 @@
 **Status: review input, not an implementation plan.** This document audits the
 asset path against the [205-check historical baseline](../end-to-end-audit.md).
 The [current inventory](../../../PROGRESS/matrix.md) includes the two
-general asset checks and [editable game music](#editable-game-music).
+general asset checks, [editable game music](#editable-game-music) and
+the [source-to-play journeys](../game-development-workflows.md#authoring-journeys).
 It preserves the semantic owners in
 [`content-design.md`](content-design.md), [`distribution.md`](distribution.md),
 or the contract-audit fixture rules.

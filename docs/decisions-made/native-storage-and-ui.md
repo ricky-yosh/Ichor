@@ -45,6 +45,10 @@ for native file and folder selection. Keep typed paths available on
 hosts without a native dialog. The editor needs no separate Rune checkout
 or Rust bridge.
 
+**24 December 2026.** The future [editor UI foundation](../architecture/tooling/frontend-integration.md#editor-ui-foundation)
+requires semantic tokens and customizable reusable primitives across
+workspaces. The separate UI run will define the controls and appearance.
+
 Keep focus, drafts, camera and layout in the editor. Submit operations
 through the same authorized JSON-RPC interface as the CLI. This lets
 headless builds omit the window toolkit. Test command parity and recovery

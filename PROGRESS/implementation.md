@@ -58,6 +58,10 @@ and [handoff](work.md#coverage-at-the-beta-handoff) apply to earlier revisions.
   run built-in systems for the four unmodified scene templates. Use
   **Build and play** for custom code. [Private scene ending trials](../engine/audio/README.md#try-a-victory-from-build-and-play)
   require a verified victory at 60 Hz and the original published binding.
+- **[Asset authoring](../docs/decisions-made/asset-authoring.md).** Terrain,
+  mesh editing with S05, sprites, painting and sequencing are planned.
+  The [shared checks](#cap-authoring) and five workflow groups below
+  point to related code only.
 - **Host support.** [Local packages](../engine/delivery/README.md) target
   the build host. macOS arm64 and Linux x86-64 have separate package
   formats. Linux targets headless and terminal use. Its runtime still
@@ -446,6 +450,7 @@ A declaration alone cannot qualify a target.
 
 | Contract IDs | Mapping | Code | Test declaration | Remaining work |
 | --- | --- | --- | --- | --- |
+| GUI-FOUND-001 | pending | [editor/canvas.blood](../editor/canvas.blood) | [GUI-UX-006 quiet mode keeps focus, identity, error, pending operation and confirmation accessible](../editor/main_tests.blood) | Quiet mode covers one presentation. The UI run must exercise semantic tokens, reusable primitives and theme and accessibility changes in two workspaces. |
 | E2E-UI-001 | recorded (GUI) | [editor/launcher.blood](../editor/launcher.blood) | [Launcher output is restricted to local owner grants and requires session confirmation](../editor/launcher_tests.blood) | Compare [backend, CLI · reopen](../integration/launcher_tests.blood) and [editor session](../editor/host_tests.blood) identity, catalog and authorized viewport. Memory picker and typed paths need a real host repeat. [Private frame and game camera](../editor/authored_tests.blood) and [separate install and launch review](../player/setup_tests.blood) cover different journeys. [Launcher and typed fallback runs](work.md#coverage-at-the-beta-handoff). |
 | E2E-UI-002 | pending | [engine/ipc/grants.blood](../engine/ipc/grants.blood) | [reject forged, stale and revoked capabilities even with matching peer UID](../engine/ipc/transport_tests.blood) | **Conditional.** The local protected transport covers local grants only. Remote profiles require authentication, revocation and recovery from lost replies. |
 | E2E-UI-003 | recorded (GUI) | [editor/monitor.blood](../editor/monitor.blood) | [Editor service worker and optional native offscreen exercise](../editor/host_tests.blood) | The optional capture scenario compares editor and CLI artifact digests. The monitor scenario checks stale output. Keep the original camera and revision visible during a concurrent edit. |
@@ -490,3 +495,51 @@ A declaration alone cannot qualify a target.
 | E2E-ASSET-003 | recorded (backend, CLI) | [engine/audio/transactions.blood](../engine/audio/transactions.blood) | [audio test_private_draft_forks_one_level_with_reversible_selection](../integration/audio_draft_tests.blood) | Acceptance creates the new source and selects it for one event. [Profile guards](../engine/audio/trial_tests.blood) cover the private source, audio and decision receipts. Compare saved and active selections after a failed cook. |
 | E2E-RUN-007 | recorded (backend, CLI) | [engine/audio/trial.blood](../engine/audio/trial.blood) | [audio test_authored_victory_trial](../integration/audio_draft_tests.blood) | A [60 Hz scene victory](../engine/audio/README.md#try-a-victory-from-build-and-play) can trigger the private ending before acceptance. Verification distinguishes other events at the same tick. Compare [published gameplay](../integration/audio_music_tests.blood) and leased voices across activation. [Victory data comparison](work.md#private-trials-and-victory-events). |
 | GUI-UX-011 | recorded (GUI) | [editor/music_trial.blood](../editor/music_trial.blood) | [Music resolves only the selected authored victory while its recording remains accessible](../editor/music_trial_tests.blood) | **Listen at scene victory** uses an exact event from a live or saved recording. The [Music panel](../editor/music_tests.blood) rejects stale results after a selection or profile change. **Manual QA** covers listening to the draft and release. [Offscreen checks](work.md#music-and-offscreen-editor-checks) and [remaining listening checks](creator-workflows.md#music-authoring). [backend, CLI · victory trial](../integration/audio_draft_tests.blood). |
+
+## CAP-AUTHORING
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| AUTHOR-001 | pending | [engine/scene/transaction.blood](../engine/scene/transaction.blood) | [ipc test_lost_reply_crash_and_writer_resume](../integration/ipc_tests.blood) | Extend receipt recovery to concurrent source edits, scoped plans, history and revocation through both headless clients. |
+| AUTHOR-002 | pending | [engine/content/operations.blood](../engine/content/operations.blood) | [content test_recover_after_import_prepare_and_publication](../integration/content_tests.blood) | Exercise a multi-block source, retention through reversal, interrupted publication and repair from backup. |
+
+## CAP-TERRAIN
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| TERRAIN-001 | pending | [engine/scene/transaction.blood](../engine/scene/transaction.blood) | [scene pilot prepared batch is discardable and recovered exactly once](../engine/scene/transaction_tests.blood) | The scene batch lacks a terrain source. Test CLI brush samples, tile ownership, denied neighbors and interrupted saves. |
+| TERRAIN-002 | pending | [engine/physics/query.blood](../engine/physics/query.blood) | [PHYS-OBS-001 nearest filtered segment, shape and overlap](../engine/physics/query_tests.blood) | Check the cooked height field, seam contacts, admission, rebase and generation changes in play and after installation. |
+| TERRAIN-003 | pending | [editor/viewport.blood](../editor/viewport.blood) | [Dragging a nested handle converts screen motion to a reviewed local draft and rejects stale frames](../editor/viewport_tests.blood) | Compare the 11 brush footprint and slope before and after a stroke. Exercise cancel, conflicting edits and rendered seam checks. |
+
+## CAP-MESH
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| MESH-001 | pending | [engine/content/mesh.blood](../engine/content/mesh.blood) | [CONTENT-016 render assets reject invalid geometry and image bounds before adoption](../engine/content/visual_tests.blood) | Import validation lacks authoring topology. Test element IDs, transforms, extrusion, normals, UVs, shared use and forks via CLI and RPC. |
+| MESH-002 | pending | [engine/render/authored.blood](../engine/render/authored.blood) | [published OBJ samples UVs in perspective and packaged playback preserves colors and picks](../engine/render/authored_tests.blood) | Check cooked edits and old pins for two instances. Repeat after an interrupted cook and cold launch. |
+| MESH-WORKSPACE-001 | pending | [editor/scenes.blood](../editor/scenes.blood) | [Switch scenes with consent, isolate local state and reopen a saved scene through discovery](../editor/scenes_tests.blood) | Changing scenes is a different action. Exercise S05 with two drafts, preserved selections, focus, views, reconnect and revoked access. |
+| MESH-003 | pending | [editor/viewport.blood](../editor/viewport.blood) | [Dragging a nested handle converts screen motion to a reviewed local draft and rejects stale frames](../editor/viewport_tests.blood) | Require S05, then compare 18 element picks, topology preview, rejection, Apply and recovered results in Rune. |
+
+## CAP-SPRITE
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| SPRITE-001 | pending | [engine/content/visual.blood](../engine/content/visual.blood) | [CONTENT-001 E2E-ASSET-001 render assets load PNG, OBJ and a material from a published scene](../engine/content/visual_tests.blood) | [CLI · import](../integration/import_assets_tests.blood) handles flat assets. Exercise cel, palette, mask and timing edits, save recovery and sheet exchange. |
+| SPRITE-002 | pending | [engine/render/authored.blood](../engine/render/authored.blood) | [published animated atlas keeps actor identity, tick and product across capture and playback](../engine/render/authored_tests.blood) | Check exact frame selection, transparent pixels and adoption of the edited atlas and clip together in play and package. |
+| SPRITE-003 | pending | [editor/assets.blood](../editor/assets.blood) | [Animation imports retain graph bytes and scoped rights without texture options](../editor/assets_tests.blood) | Compare 19 at pixel zoom. Exercise selection, layer and frame edits, loop preview, cancellation and conflict recovery. |
+
+## CAP-TEXTURE
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| TEXTURE-001 | pending | [cmd/launcher/import.blood](../cmd/launcher/import.blood) | [import_assets test_import_and_publish](../integration/import_assets_tests.blood) | Test service-computed brush coverage, UV validity, channel and material scope and reversible source changes through both headless clients. |
+| TEXTURE-002 | pending | [engine/render/authored.blood](../engine/render/authored.blood) | [published OBJ samples UVs in perspective and packaged playback preserves colors and picks](../engine/render/authored_tests.blood) | Check painted material samples, padding, packed channels and old versus adopted products in a cold package. |
+| TEXTURE-003 | pending | [editor/viewport.blood](../editor/viewport.blood) | [Dragging a nested handle converts screen motion to a reviewed local draft and rejects stale frames](../editor/viewport_tests.blood) | Compare 20 across size and color changes, hull and UV views. Check cancel, failed publication and recovery after UV changes. |
+
+## CAP-CINEMA
+
+| Contract IDs | Mapping | Code | Test declaration | Remaining work |
+| --- | --- | --- | --- | --- |
+| CINEMA-001 | pending | [engine/animation/publication.blood](../engine/animation/publication.blood) | [animation test_beacon](../integration/animation_tests.blood) | Clip publication lacks a sequence. Exercise typed shot and track edits, dependency pins, rights, reversal and reopen. |
+| CINEMA-002 | pending | [engine/render/history.blood](../engine/render/history.blood) | [RENDER-AA-001 camera and surface reprojection, explicit invalidations and history isolation](../engine/render/history_tests.blood) | Test camera authority, pose and sample timing, seeks, replay, interruption and handoff in the published sequence and installed game. |
+| CINEMA-003 | pending | [editor/viewport.blood](../editor/viewport.blood) | [Viewport frame binds revision, view and camera. Feedback never changes hit testing or capture.](../editor/viewport_tests.blood) | Compare 29 on both sides of cuts and during scrub. Verify track edits and recovery, late previews and separate audio evidence. |

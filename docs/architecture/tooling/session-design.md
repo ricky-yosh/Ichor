@@ -96,7 +96,11 @@ and publish them together at the commit point. A failed validation, preparation,
 or publication leaves the target state, revision, visible products, and event
 stream unchanged. This is an in-process state guarantee; persistence and
 recovery of an accepted edit are specified separately below and do not require
-a write-ahead log for a volatile session. For persisted project targets, recovery must present one logical commit: state, revision, event record and durable result binding all before or all after the commit. A crash before commit recovers the previous state with a non-committed outcome; after commit recovers the accepted outcome and event even if the response was lost. Do not expose partial persistence; the storage/transaction mechanism remains open.
+a write-ahead log for a volatile session. For persisted targets the
+[project store](#project-storage) recovers state, revision, event and
+durable outcome together. A crash before commit restores the previous
+state with no commit. A crash after commit preserves the accepted outcome
+and event even if the writer lost the reply.
 
 Every session pins a ContentGeneration (catalog publication revision plus immutable product manifest identity; not an individual asset content_revision):
 derived-product hashes, importer/schema versions, and migration set. A session

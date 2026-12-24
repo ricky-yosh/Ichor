@@ -33,6 +33,12 @@ startup order or a list of required packages. Scope the device paths using the
 | Point & Tell | Authorized scene identities, replay observations and creator instruction | Inspectable, correctable target and edit scope across authorized clients |
 | Playable previews | Validated proposal, pinned products and isolated simulation | Private play, explicit discard or acceptance through the shared backend |
 | Music authoring | Editable source, asset custody, authoring tools and audio service | Revisable composition, audition and versioned source choice for a game event |
+| Editable sources | Typed shared backend, project storage, asset identity, dependency graph and rights | Scoped plans, reversible source revisions, recovery and explicit publication |
+| Terrain sculpting | Editable sources, world streaming, collision requirements and rendering | Shared height boundaries, compatible ground and visual products |
+| Interactive mesh editing | Editable sources, source topology and placement bindings. Rune requires the S05 scene–mesh round trip | Validated geometry, UV and normal data, explicit shared or forked use |
+| Sprite editing | Editable sources, pixel and palette data, animation sampling | Layered frames, exchange images and paired atlas and clip products |
+| Texture painting | Editable sources, pinned mesh surfaces, UVs, material channels and visible hits | Revisable strokes, masks and channel-correct material products |
+| Cinematic sequencing | Editable sources, scene bindings, fixed clock, camera, animation and audio services | Timed cuts, sampled poses and synchronized cue intents for a view |
 | Debug CLI | Development build, backend capabilities and scoped targets | Named setup, faults and live controls excluded from release |
 | Editor | Same backend, authorized live changes, personal layout | Synchronized inspectors, Activity and user-controlled views |
 | Verification | Versioned fixtures, inputs, profiles and runtime observations | Headless replay, separate visual checks and retained evidence |
@@ -51,6 +57,11 @@ startup order or a list of required packages. Scope the device paths using the
   [Playable previews](tooling/playable-previews.md) exercise proposals.
   [Music authoring](tooling/music-authoring.md) supplies game content.
   These responsibilities can share modules.
+- [Source editing](tooling/authoring/README.md) starts headlessly. Rune
+  consumes the [UI foundation](tooling/frontend-integration.md#editor-ui-foundation).
+  [S05](tooling/authoring/mesh.md#scene-to-mesh-and-back) gates interactive
+  mesh editing. Painting can use an imported mesh with valid UVs.
+  Sequencing can use published clips without graph or rig editors.
 - [Character Control](simulation/physics.md#character-control) has two optional
   learned candidates for [per-character qualification](../research/physics/locomotion/checks.md).
   Maintain one [transform owner](service-contracts.md)

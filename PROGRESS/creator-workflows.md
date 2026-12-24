@@ -1,10 +1,10 @@
 # Creator workflows and acceptance
 
-All three [product decisions](decisions.md#approved-decisions) are approved.
-The sections below describe source paths in the [implementation ledger](implementation.md)
-and list the hands-on checks still to perform. Links to tests identify
-what they exercise. The [work log](work.md) records actual runs and limits.
-An open acceptance item can cover a feature already available in the beta.
+For terrain, mesh and workspace switching, sprites, texture painting
+and cinematics, see the [approved source workflows](../docs/decisions-made/asset-authoring.md).
+For the three earlier workflows, follow the [implementation ledger](implementation.md)
+for code, named tests and gaps. The [work log](work.md) records actual
+runs. An open acceptance item can cover a feature available in the beta.
 
 ## Point & Tell
 

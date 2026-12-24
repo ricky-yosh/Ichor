@@ -83,6 +83,25 @@ as a side effect of repaint. This is the concrete integration point for
 `ECS-COMP-*`, `SES-DISC-001`, `SES-OBS-017`, `GUI-EVENT-001–014`, and
 `GUI-LAYOUT-009–012`.
 
+## Editor UI foundation
+
+The [native editor](../../decisions-made/native-storage-and-ui.md#editor)
+will use semantic design tokens and customizable, reusable Rune primitives.
+Keep their design, values, APIs and implementation for the separate UI run.
+The editor owns them locally. A theme cannot change an authored color,
+viewport picking, permissions or game output.
+
+- `GUI-FOUND-001` — At M6 exercise the same primitives in two authoring
+  workspaces. Customize them through tokens for color, typography, spacing,
+  radii, motion and interaction states. Change theme and interface scale
+  with a draft focused. Compare [running-app captures](../../../PROGRESS/evidence.md#ui-acceptance)
+  and accessible names, roles, values and focus order in both views.
+  Keep hover, focus, pressed, selected, disabled, pending and error states
+  distinguishable without color alone. Repeat by keyboard, at high contrast,
+  with enlarged text and with reduced motion. Require legible actions,
+  preserved input and the same typed intents under GUI-UX-005/006.
+  Switching appearance issues no project edits.
+
 ## Local and remote frontend transports
 
 Transport is an adapter behind the same [JSON-RPC service](session-design.md#control-and-preview-data). The
