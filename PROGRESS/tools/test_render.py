@@ -5,9 +5,36 @@ import tempfile
 import unittest
 
 from contract_definitions import inventory
+from implementation import mappings, surface_routes
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+class SurfaceTests(unittest.TestCase):
+    def routes(self, mapping, surfaces=None):
+        row = {"group": "CAP-A", "kind": "contracted", "contract_ids": ["A-001"]}
+        if surfaces is not None:
+            row["surfaces"] = surfaces
+        data = {"groups": [{"id": "CAP-A", "surfaces": ["backend", "CLI", "GUI"]}],
+                "capabilities": [row]}
+        ledger = (f"## CAP-A\n| A-001 | {mapping} | [engine/a.blood](../engine/a.blood) | "
+                  "[some test](../engine/a_tests.blood) | Needs host check. |")
+        return surface_routes(data, mappings(ledger, [row]))["A-001"]
+
+    def test_named_test_does_not_cover_other_surfaces_implicitly(self):
+        self.assertEqual(self.routes("recorded (backend, CLI)"),
+                         {"backend": True, "CLI": True, "GUI": False})
+        self.assertEqual(self.routes("pending"), {"backend": False, "CLI": False, "GUI": False})
+        self.assertEqual(self.routes("recorded", ["GUI"]), {"GUI": True})
+        self.assertEqual(self.routes("recorded", []), {})
+
+    def test_rejects_ambiguous_scope_and_untested_promotions(self):
+        for state, scope in [("recorded", None), ("pending (GUI)", None), ("verified", None),
+                             ("recorded (GUI)", ["backend"]), ("recorded (CLI, CLI)", None),
+                             ("recorded", ["editor"])]:
+            with self.subTest(state=state, scope=scope), self.assertRaises(ValueError):
+                self.routes(state, scope)
 
 
 class DefinitionTests(unittest.TestCase):
