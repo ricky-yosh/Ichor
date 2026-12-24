@@ -24,8 +24,9 @@ start with [approved decisions](decisions-made/README.md), the
   [task-specific mockups and clips](design/README.md) for current work.
   [Earlier sketches](architecture/tooling/mockups/README.md) explain the
   changes to search placement and automatic panel opening.
-- **Testing.** The [runner comparison](research/blood-verification.md)
-  found no required observation unique to Tear. The [shell experiment](research/blood-process-probe.md)
+- **Testing.** The [Tear plan and its replacement](research/blood-verification.md#does-tear-add-a-required-observation)
+  explain the move to Blood after a source review. Tear was never run
+  against Ichor. The [shell experiment](research/blood-process-probe.md)
   tested reduction. The [Blood harness](../verification/README.md) now
   exercises the real service and CLI clients.
 - **Process checks and reports.** The [migration comparison](../PROGRESS/native-parity.md)

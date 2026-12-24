@@ -1,11 +1,11 @@
 # Agent debugging and diagnostics
 
-**Status: proposed development tooling.** This page fills the agent-facing
-debugging gaps in the shared control design. It does not introduce a second
-state protocol or redefine test/replay semantics. The normal agent CLI remains
-the safe, reproducible interface for creating, building, running, testing,
-inspecting, capturing, and replaying a project. A separate development-only
-debug CLI adds explicitly authorized intervention and bounded diagnostics.
+The [separate development-only Debug CLI](../../decisions-made/engine-control.md)
+is agreed. This page proposes detailed operations and checks. Run the
+[disposable beta example](../../getting-started.md#inspect-development-behavior)
+with `ichor-debug` and inspect [current coverage](../../../PROGRESS/matrix.md#ag-debug-001).
+The `ichor agent` and `ichor debug` forms below are [illustrative aliases](agent-interface.md#contract-conventions).
+The regular `ichor` binary has no Debug mode.
 
 The backend remains authoritative. Both CLIs use the typed, discoverable
 JSON-RPC service, session revisions, observation cursors, idempotency, and
@@ -287,8 +287,9 @@ routes the agent CLI and debug/diagnostic surface to them.
   preconditions, pause/step, retries, capability denial and trace semantics.
 - [Verification and replay](verification-design.md) — fixed clock, replay,
   visual capture, artifacts and perturbation policy.
-- [Contract audit](../contract-audit.md) and [audit verdict](../audit-verdict.md)
-  — canonical fixture ownership, existing IDs and incomplete evidence rules.
+- [Contract owners](../../../PROGRESS/matrix.md) and [evidence rules](../../../PROGRESS/evidence.md)
+  for current checks. [Earlier reviews](../../history.md#earlier-reviews)
+  explain why these boundaries matter.
 - [Architecture evidence register](../../research/architecture-evidence.md) —
   primary-source notes for JSON-RPC/remote control, headless CLI and profiling
   precedent.

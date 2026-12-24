@@ -129,9 +129,10 @@ and recovery can likewise be exercised at real boundaries with controlled
 peers and barriers. No current fixture requires joint control of hidden
 schedulers. The [original guidance](https://github.com/ricky-yosh/Ichor/pull/3)
 and [pilot](https://github.com/ricky-yosh/Ichor/pull/4) proposed Tear.
-The audited tree had no implemented Tear tests to migrate. The Blood
-pilot retained the required observations and retired the adapter plan
-and CI command.
+The audited tree had no implemented Tear tests to migrate.
+[PR #16](https://github.com/ricky-yosh/Ichor/pull/16) (`14c5001`)
+adopted Blood for model testing. The Blood pilot retained the required
+observations and retired the adapter plan and CI command.
 
 Reconsider only for a named failure that depends, for example, on varying
 a real peer's internal task order together with link delivery and timers.

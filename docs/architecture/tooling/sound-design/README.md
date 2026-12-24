@@ -1,9 +1,14 @@
 # Sound design
 
-**Proposal · execution blocked on Blood.** Open a project directly in a sound
-workspace, listen to an edit, then bind the same cue to a game event. An agent
-can operate the workspace with the normal CLI while the designer keeps the
-panel open. Neither audition nor editing needs a running game.
+**Proposed workspace.** The [beta paths](../../../../PROGRESS/sound-design.md#beta-workflows)
+already include CLI edits, private audition and layer changes in Music.
+See [SOUND-001–006](../../../../PROGRESS/implementation.md#cap-sound)
+for individual limits. A standalone workspace, broader provider support,
+device listening and release qualification remain open.
+
+The proposal lets a designer open a project directly in a sound workspace,
+listen to an edit without running a game and bind the same cue to a game
+event. An agent uses the normal CLI while the designer keeps the panel open.
 
 1. [Choose the boundary](research.md) from authoring and generation precedents.
 2. [Save a cue](assets.md) with its sources, rights and rebuild inputs.

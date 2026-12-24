@@ -29,7 +29,7 @@ All throughput claims should be re-run against identical scenes, accuracy/stabil
 - Warp supports CPU execution across supported platforms; its own current compatibility FAQ says macOS uses CPU and offers no Metal acceleration. Newton's install guide likewise labels macOS CPU-only. Thus Newton/Warp is not a cross-vendor GPU backend for an Apple-Silicon-first engine.
 - MJX-JAX is the broadest accelerator route in this set (including Apple Silicon and AMD GPUs), but its batch specialization, JAX/XLA runtime, and single-scene tradeoff make it a poor assumption for the default real-time loop without profiling.
 - Newton is Apache-2.0; MuJoCo Warp is Apache-2.0. Warp's repository uses Apache-2.0. Licensing appears permissive, but transitive runtime/CUDA redistribution and any chosen backend's dependencies still need a separate audit.
-- These projects expose Python-first interfaces and GPU-resident data flows. Blood's FFI, ABI, runtime, memory ownership, and host-call overhead are unknown until its release. Do not promise a direct in-process integration; benchmark a thin native boundary and process-isolated option when feasible.
+- These projects expose Python-first interfaces and GPU-resident data flows. The [local Blood probes](../../../../PROGRESS/blood-runs.md#local-observations) leave each solver ABI, device memory ownership and host-call cost unqualified. Compare a thin native boundary with a separate process before promising in-process integration.
 
 ## Provisional architecture implication
 
