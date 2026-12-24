@@ -26,7 +26,7 @@ and code to playing, packaging, installing and resuming a save. Check shared des
 | [storage/](storage/README.md) | Private Blood bsqlite snapshots, transactions and recovery. |
 | `cmd/` | Regular CLI, launcher, server and installer entry points. |
 | `dev/` | Separate Debug CLI, development service, diagnostics and faults. |
-| [editor/](editor/README.md) | Rune authoring client and personal workspace. |
+| [editor/](editor/README.md) | Rune authoring client and personal workspace. For UI work, open the relevant [mockup and interaction clip](docs/design/README.md). |
 | [player/](player/README.md) | Installed games and separate saves without the project service. |
 | [verification/](verification/README.md) | Two-client scene model, process adapter and replay. |
 | [integration/](integration/README.md) · `tests/` · `tools/` | Native process checks and host smoke drivers · builds, CI, packaging and qualification. |
