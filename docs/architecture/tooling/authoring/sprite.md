@@ -132,8 +132,8 @@ All layers are visible and unlocked. Use hex RGBA in the following steps.
    Reopen and compare all 12 cels, palette, IDs, order and timings.
    Cook and publish G2 with the same product IDs. Export a 32 × 8 sheet.
    Only (19,4) changes. It becomes green. Reimport with the same timings.
-   Require identical decoded pixels, a new ID and one flat layer. Edit
-   the original Shell again and verify the imported asset stays unchanged.
+   Require identical decoded pixels, a new ID and one flat layer. In a
+   disposable copy edit the original Shell again. The import stays unchanged.
 
 ### Layer and frame structure
 

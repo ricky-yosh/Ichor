@@ -523,6 +523,15 @@ the temporary worker checkouts. The table records their dependencies.
 | Game execution | input, animation, audio, render, playback, net | Fixed ticks, scene and versioned content |
 | Creator workflows | point, preview, ui, presets | Authoritative edits, isolated playback, authorized views |
 
+## Authoring plan review
+
+At `7a3ed12` the [progress checks](README.md#reproduce-the-inventory-and-matrix)
+passed on macOS arm64 with Python 3.14.4 and Blood 0.0.19 (`54f5e63e`).
+Matrix and queue regeneration was byte-identical. All 12 Python tests
+and 24 native progress cases passed with no skips or refusals. The
+inventory preserved the 241 prior assertions and added 19 pending checks.
+This run covers documentation and routing only.
+
 ## Open qualification
 
 The [approved authoring workflows](../docs/decisions-made/asset-authoring.md)

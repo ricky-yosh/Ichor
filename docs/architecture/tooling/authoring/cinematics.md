@@ -77,7 +77,9 @@ count 24 labels per nominal second from zero. At 60 Hz, enter `00:00:04:00`
 (frame 96). At 24 fps require tick 240. At 24000/1001 fps require 241.
 For the latter require frames 95 and 96 at ticks 240 and 241. At 48 kHz
 the film boundary is sample 192,192. A cue aligned to the rounded cut
-starts at 192,800. Drop-frame labels and mixed source rates stay open.
+starts at 192,800. Keep the original source rate and time mapping in the
+cook recipe. Prepare audio at the declared mix rate before sequencing.
+Reject an unsupported rate or drop-frame label explicitly.
 
 ## Play and scrub
 

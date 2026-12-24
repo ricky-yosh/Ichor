@@ -76,8 +76,10 @@ The following choices affect what can be recovered or played.
   Keep those writes with gameplay pending that review.
 
 **Unapproved controls and tools.** Review [gizmo and snap semantics](../../PROGRESS/matrix.md#design-s03)
-(08, 10 and S03), terrain material painting, [shader graphs](../../PROGRESS/matrix.md#design-21),
+(08, 10 and S03), [camera guides](../../PROGRESS/matrix.md#design-13),
+terrain material painting, [shader graphs](../../PROGRESS/matrix.md#design-21),
 [tile painting and auto-tiling](../../PROGRESS/matrix.md#design-23),
+[standalone animation curves](../../PROGRESS/matrix.md#design-26),
 [rigging](../../PROGRESS/matrix.md#design-27) and [animation graph editing](../../PROGRESS/matrix.md#design-28)
 separately. Existing animation, material and tile behavior keeps its own
 scope. The references select no toolbar, shortcut, layout or decoration.
