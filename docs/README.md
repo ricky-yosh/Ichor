@@ -16,6 +16,7 @@ Follow [game code](architecture/runtime/code-workflow.md) through the
 
 | If you want to… | Open |
 | --- | --- |
+| Design or implement an editor interaction | [UI mockups and UX clips by task](design/README.md) · [Shared interactions](design/README.md#shared-interactions) |
 | Find proposed checks and their prerequisites | [Progress index](../PROGRESS/README.md) · [Generated matrix](../PROGRESS/matrix.md) |
 | Check current coverage against earlier decisions | [Alignment findings](../PROGRESS/alignment.md) · [Coverage](../PROGRESS/coverage.md) |
 | Compare implementations and inspect the evidence | [Subsystem research guide](research/subsystems/README.md) · [Primary-source evidence register](research/architecture-evidence.md) |
