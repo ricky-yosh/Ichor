@@ -525,6 +525,13 @@ the temporary worker checkouts. The table records their dependencies.
 
 ## Open qualification
 
+The [approved authoring workflows](../docs/decisions-made/asset-authoring.md)
+have no run evidence yet. Track [AUTHOR-001](matrix.md#author-001),
+[AUTHOR-002](matrix.md#author-002) and each tool through the
+[queue](queue.md#cross-stage-journeys). [GUI-FOUND-001](matrix.md#gui-found-001)
+and the [S05 round trip](matrix.md#mesh-workspace-001) still need
+running-app evidence. Related beta tests do not cover those checks.
+
 macOS arm64 is a development host. No shipping profile, performance
 budget or release approval has been granted. LLDB launch and stepping
 are distinct from process attachment, which macOS denied.

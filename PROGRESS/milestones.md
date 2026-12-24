@@ -49,6 +49,12 @@ Dependency edges are specified in gates.json (probe and approval gates are exter
   from M4 source edits to M5 playback, M6 listening and M7 package closure.
   [M7 authoring targets](creator-workflows.md#evidence-gates) need their own
   interruption and recovery checks. Keep exclusions visible at M8.
+- **Editable sources.** Follow the [room and landing journeys](../docs/architecture/game-development-workflows.md#authoring-journeys).
+  Test M3 concurrent edits and M4 recovery under [AUTHOR-001 and AUTHOR-002](../docs/architecture/tooling/authoring/README.md#two-writers-and-a-restart).
+  For each approved tool check M4 CLI and service edits, M5 play and M6
+  [editor interaction](evidence.md#ui-acceptance). Require the [UI foundation](matrix.md#gui-found-001)
+  and [S05 suspension and resume](matrix.md#mesh-workspace-001) before
+  [MESH-003](matrix.md#mesh-003). Repeat gameplay in a cold M7 installation.
 - **Source and simulation.** [E2E-CODE-001/002](../docs/architecture/runtime/code-workflow.md#residual-end-to-end-contracts)
   start headlessly at M4. Check the [code and content pair](../docs/architecture/delivery/release-trace.md#m4--build-together).
   Check game code invocation at M5 and repeat

@@ -42,6 +42,41 @@ required checks in its profile.
    retain last-good content (`CONTENT-009–011`, `CONTENT-015–018`,
    `SES-CONFLICT-005`, `SES-OBS-017`, `SES-RETRY-006`).
 
+## Authoring journeys
+
+Run these variants on disposable copies of the [reference projects](#representative-profile-fixtures-proposed-registrations).
+Start with [two writers and a restart](tooling/authoring/README.md#two-writers-and-a-restart).
+Pin the original project, build, inputs, product hashes and gameplay
+observations as controls. Preserve the original fixtures for comparison.
+
+- **Room encounter.** Bind the [shore crab](tooling/authoring/sprite.md#sprite-shore-crab-v1)
+  to two actors. Edit frame 3, close the project and recover the layered
+  source. Publish the clip and atlas together. At tick 5 compare the old
+  and adopted pixels while the second actor stays paused. Collect the key
+  and exit the room. Require the same pickup, exit tick and progression
+  as the control. Replay the original run with its original hashes.
+- **Landing at dawn.** [Sculpt the landing](tooling/authoring/terrain.md#test-terrain-seam-v1)
+  across four tiles. Give one boat a [unique rail](tooling/authoring/mesh.md#topology-and-paint-checks).
+  At M6 leave an extrusion unfinished, return to Scene, then resume and
+  commit it under [S05](tooling/authoring/mesh.md#scene-to-mesh-and-back).
+  Pack the new UVs and [paint](tooling/authoring/texture.md#what-the-brush-touches)
+  wall AB. Require white on AB, black on BC and no change to the other boat.
+  Frame the rail in [shot B](tooling/authoring/cinematics.md#dawn-arrival).
+  Walk the seam and trigger arrival once. Check support, the rail hit at
+  local Y = 1.08 m, the selected camera at tick 240, the painted material,
+  the Foley offset and return of control at 600. The terrain edit changes
+  support. The later visual edits must preserve that traversal.
+
+At M4 exercise each save through the regular CLI and typed RPC. Race a
+published mesh change against a pending paint plan. Reject the stale
+stroke, remap on a copy and review again. Fail a dependency cook and
+refuse current export. After repair compare the clean and incremental
+products. At M5 check the old world and explicit adoption separately.
+Repeat in Rune at M6, comparing [running screenshots and actions](../../PROGRESS/evidence.md#ui-acceptance)
+with the same observations. At M7 install the repaired package on a clean
+target without the project or editor. Repeat the applicable game checks
+and verify notices. Carry unsupported cases and missing evidence to M8.
+
 ## 2D room-based roguelike
 
 ### Authoring and runtime slice

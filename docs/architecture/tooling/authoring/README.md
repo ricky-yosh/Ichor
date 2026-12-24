@@ -6,7 +6,7 @@
 A creator must be able to inspect the change, cancel or commit it, reopen
 and revise its source, then identify exactly which version a game uses.
 
-[Terrain](terrain.md) · [3D mesh](mesh.md) and [S05](mesh.md#scene-to-mesh-and-back) · [Sprites](sprite.md) · [Texture paint](texture.md) · [Cinematics](cinematics.md)
+[Terrain](terrain.md) · [3D mesh](mesh.md) and [S05](mesh.md#scene-to-mesh-and-back) · [Sprites](sprite.md) · [Texture paint](texture.md) · [Cinematics](cinematics.md) · [Play both projects](../../game-development-workflows.md#authoring-journeys)
 
 ## One edit through two clients
 
@@ -135,3 +135,24 @@ untouched by that request.
   Verify [publication and export](../../delivery/asset-workflow.md#added-end-to-end-assertions)
   against the exact source, catalog and notices. Require no mixed set,
   silent fallback or replacement of the prior package.
+
+## How to check a workflow
+
+Keep [scene edit atomicity](../scene-edit-verification.md) as the pilot.
+For each workflow run one model with `blood test` and version-matched,
+test-only `pkg/verify`. Generate inspect, draft, plan, cancel, commit,
+retry, reverse, publish and adopt actions. Interleave a second writer,
+revocation and restart. After each step compare source, revisions, rights,
+published products and world pins to independent expected values. Keep
+the real CLI, typed RPC, disk, renderer and package checks at their
+boundaries. Exclude verification code, faults and traces from release.
+
+Register inputs, limits, tolerances and budgets [before measurement](../../performance-design.md).
+Run a small exact case, the declared load and one over-limit refusal.
+Check bounded memory, cancellation during heavy work and responsiveness
+to an unrelated read. Measure the service, CLI and Rune separately.
+Retain [failure evidence](../../../../PROGRESS/evidence.md#reproduce-a-failure)
+including original and minimized actions, command, pinned versions and
+replay token or witness. Report drift, missing coverage and skipped cases.
+Physical displays, device audio, power loss and extensive benchmarks
+remain [manual QA](../../../../tools/platform/README.md#manual-beta-checks).

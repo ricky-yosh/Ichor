@@ -63,6 +63,12 @@ Keep headless, editor, offline and device evidence separate. At M7 distinguish a
 | [Point & Tell](creator-workflows.md#point--tell) | M3 AG-EDIT-006 → M5 VER-REPLAY-001/005 → M6 GUI-UX-009 |
 | [Playable previews](creator-workflows.md#playable-previews) | M3–M4 pin plans → M5 VER-RUN-004 and SES-PREVIEW-024 → M6 GUI-UX-010 |
 | [Music authoring](creator-workflows.md#music-authoring) | M4 E2E-ASSET-003 → M5 E2E-RUN-007 → M6 GUI-UX-011 and SOUND-005 → M7 EXPORT-001–005 for cold package and notices |
+| [Editable sources](../docs/architecture/game-development-workflows.md#authoring-journeys) | M3 AUTHOR-001 concurrent edits → M4 AUTHOR-002 save and publish → M5 E2E-RUN-005 explicit adoption → M6 GUI-FOUND-001 across workspaces → M7 EXPORT-001–005 and QUAL-09 cold launch |
+| [Terrain sculpting · 11](../docs/architecture/tooling/authoring/terrain.md#test-terrain-seam-v1) | M4 TERRAIN-001 stroke across four tiles → M5 TERRAIN-002 traversal → M6 TERRAIN-003 brush and surface comparison → M7 packaged collision |
+| [Interactive mesh editing · 18](../docs/architecture/tooling/authoring/mesh.md#mesh-rowboat-v1) | M4 MESH-001 edit the rail → M5 MESH-002 inspect both boats → M6 MESH-WORKSPACE-001 (S05) suspend and resume before MESH-003 → M7 packaged geometry |
+| [Sprite editing · 19](../docs/architecture/tooling/authoring/sprite.md#sprite-shore-crab-v1) | M4 SPRITE-001 cel and sheet round trip → M5 SPRITE-002 timed frames → M6 SPRITE-003 pixel comparison → M7 packaged playback |
+| [Texture painting · 20](../docs/architecture/tooling/authoring/texture.md#acceptance-checks) | M4 TEXTURE-001 paint and reopen across a seam → M5 TEXTURE-002 material sampling → M6 TEXTURE-003 model and UV views → M7 packed channels |
+| [Cinematic sequencing · 29](../docs/architecture/tooling/authoring/cinematics.md#dawn-arrival) | M4 CINEMA-001 roll a cut → M5 CINEMA-002 replay poses and audio → M6 CINEMA-003 scrub and compare cuts → M7 installed sequence |
 | [Authoring devices](creator-workflows.md#evidence-gates) | M0 name fixtures → M4–M5 interrupted cook and matched control → M7 QUAL-05–07 for each claimed authoring target → M8 record exclusions |
 | [Sound design](sound-design.md) | M4 SOUND-001 → M5 SOUND-003/004 → M6 SOUND-002/005 → M7 SOUND-006 where included |
 | [Player inventory](../docs/architecture/presentation/ui.md) | M5 SVC-INPUT-001 and SVC-UI-001 → M6 rendered controls → M7 device checks |
