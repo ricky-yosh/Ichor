@@ -1,6 +1,13 @@
 # Agent interface contract coverage
 
-**Proposed routing, not a second implementation test suite.** The completed audit at `c1db781` has 144 distinct contract IDs (106 at its own `f60c518` baseline plus 38 additions). The [existing contract audit](../contract-audit.md) maps every one to a fixture and owner. This table audits all families and assigns an interface exposure, reuse or intentionally internal boundary; it does not require arbitrary ECS access or RPC per frame.
+For a proposed check, start with the [first headless edit](#first-headless-edit)
+or [fixtures by profile](#control-fixtures-by-profile). For current code,
+tests and gaps, use the [implementation ledger](../../../PROGRESS/implementation.md#cap-agent-disc).
+
+**Historical baseline.** The [contract audit](../contract-audit.md) mapped
+144 IDs at `c1db781` to fixtures and owners. The table identifies which
+operations to expose and which to keep internal. It requires neither
+arbitrary ECS access nor RPC per frame.
 
 | Baseline family (count) | Agent-facing exposure / underlying owner | Reuse / gap |
 | --- | --- | --- |
@@ -59,9 +66,9 @@ project. Start without a GUI, Debug capability or cached schemas.
    Require `conflict.stale_revision`, the other writer's value and no
    extra commit (`AG-EDIT-005`). Inspect [retained history](agent-discovery.md#committed-edit-lookup).
 
-This walkthrough checks first use only. Once the harness is qualified,
-also run the [model and integration regressions](../../../AGENTS.md#model-based-testing)
-for covered workflows.
+This walkthrough checks first use only. Also run the [model and integration
+regressions](../../../AGENTS.md#model-based-testing) for covered workflows.
+The [Blood pilot](../../../verification/README.md) drives two real CLI clients.
 [Creating and compiling a project](../runtime/code-workflow.md#residual-end-to-end-contracts)
 follows at M4. Measure [agent efficiency](agent-ux.md) separately at M7.
 
@@ -81,7 +88,8 @@ artifact identity or explicit absence. Real capture outcomes require M6.
 
 For [Debug](../../../PROGRESS/matrix.md#cap-debug--development-debug-cli-and-diagnostics)
 and [local diagnostics](../../../PROGRESS/matrix.md#cap-support--local-app-diagnostics-and-support-reports),
-stage these proposed fixtures separately. All are unverified.
+stage these proposed fixtures separately. Check the [implementation ledger](../../../PROGRESS/implementation.md#cap-debug)
+for coverage limits.
 
 - M3 runs the [paused door check](agent-debug.md#paused-door-check)
   headlessly under `SES-DEBUG-015`. Compare ordinary and privileged controls.
@@ -128,6 +136,6 @@ Register separate fixtures per claim under the [evidence rules](../../../PROGRES
 The primary milestone identifies the first assessment. It cannot qualify
 later fixtures or turn a missing implementation into a pass.
 
-The subsequent [reactive canvas acceptance map](canvas-contract-map.md) routes GUI-specific checks to these owner fixtures; the agent-interface baseline count remains unchanged.
-
-Until Blood/toolchain and a runner exist, every ID here is **specified / unimplemented**. No benchmark or conformance pass is claimed.
+The [reactive canvas map](canvas-contract-map.md) routes GUI checks to the
+same fixtures. See [pilot results and limits](../../../PROGRESS/work.md#scene-edit-pilot)
+for the development runs. A partial run cannot qualify a profile.

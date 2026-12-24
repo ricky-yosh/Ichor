@@ -1,9 +1,10 @@
 # Contract inventory and audit
 
 **Historical inventory.** The audit expanded the 106 IDs at `f60c518`
-to 144 with 38 additional checks. See the [current matrix](../../PROGRESS/matrix.md)
-for later owners. The repository runs [documentation checks](../../PROGRESS/README.md#reproduce-the-inventory-and-matrix).
-No engine conformance run or Blood probe result is registered.
+to 144 with 38 additional checks. The tables preserve the original fixture
+rationale. Use the [matrix](../../PROGRESS/matrix.md) for current owners,
+the [implementation ledger](../../PROGRESS/implementation.md) for test
+references and [local runs](../../PROGRESS/work.md) for results.
 
 ## How to qualify a test
 

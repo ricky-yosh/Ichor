@@ -1,6 +1,10 @@
 # Reactive canvas GUI mockups
 
-Static, accessible SVG concepts for the proposed GUI. These are original visual wireframes, not implementation specifications. They contain native text and shapes, no scripts or external assets. The text, timing and geometry are illustrative.
+**Early SVG wireframes.** For current UI tasks use the [PNG and interaction
+clip for the task](../../../design/README.md) and compare the [running editor](../../../../editor/README.md).
+These sketches preserve earlier layout ideas and accessibility notes.
+They use native text and shapes without scripts or external assets.
+Their timing and geometry are illustrative.
 
 Follow the [Agent Activity walkthrough](../canvas-experience.md#agent-activity)
 for interaction details. The top search stays visible. A floating Activity
