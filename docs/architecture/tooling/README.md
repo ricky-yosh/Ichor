@@ -13,6 +13,7 @@ joins the same session. Performance-critical calls stay inside the runtime.
 | Inspect and edit | Query selected fields, commit, inspect, undo and redo through the backend. Check [live feedback](canvas-events.md#showing-an-accepted-edit) in the editor at M6. |
 | [Point & Tell](point-and-tell.md) | Review and correct a scene or replay reference attached to speech or text. |
 | [Play before committing](playable-previews.md) | Try the edit privately and explicitly accept or discard it. |
+| [Author game assets](authoring/README.md) | Sculpt ground, edit meshes and sprites, paint surfaces or sequence shots. Resume unfinished work and compare the publication with play. |
 | [Compose music](music-authoring.md) | Revise an editable piece and hear the chosen version in play. |
 | Test | Start an isolated session, supply input, advance controlled time, and assert on state or captured output. Return failures as data. |
 | Debug CLI | Pause at a tick, inspect authorized state, apply a named override, step, and compare observations. Include the override in the session trace. |

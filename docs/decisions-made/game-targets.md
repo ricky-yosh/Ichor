@@ -11,4 +11,7 @@ Ichor's declared capabilities and data contracts. A replaceable pass or
 The [module map](../architecture/dependencies.md) proposes the boundaries.
 This direction selects no particular solver, GPU backend or learning library.
 
+[Asset authoring](asset-authoring.md) extends both games from editing
+sources to observing the published result in play.
+
 Use reference scenes to validate proposed designs. Product scope comes from the [full engine capability map](../architecture/README.md).

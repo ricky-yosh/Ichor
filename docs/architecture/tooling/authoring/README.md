@@ -1,10 +1,12 @@
 # Edit a source and use it in play
 
-[Headless authoring](../agent-authoring.md) · [Storage](../../../decisions-made/native-storage-and-ui.md#project-persistence) · [Acceptance](#two-writers-and-a-restart)
+[Approved scope](../../../decisions-made/asset-authoring.md) · [Headless authoring](../agent-authoring.md) · [Storage](../../../decisions-made/native-storage-and-ui.md#project-persistence) · [Acceptance](#two-writers-and-a-restart)
 
 **Proposed contracts.** Keep an edit usable after the viewport closes.
 A creator must be able to inspect the change, cancel or commit it, reopen
 and revise its source, then identify exactly which version a game uses.
+
+[Terrain](terrain.md) · [3D mesh](mesh.md) and [S05](mesh.md#scene-to-mesh-and-back) · [Sprites](sprite.md) · [Texture paint](texture.md) · [Cinematics](cinematics.md)
 
 ## One edit through two clients
 

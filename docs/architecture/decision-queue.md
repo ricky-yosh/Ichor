@@ -51,6 +51,32 @@ at P1.1 or [optional locomotion](simulation/physics.md#character-control)
 at P1.5, keep the comparison separate from the required baseline.
 P1.4a must pin applicable variants and budgets before device runs.
 
+## Authoring review
+
+Keep the [five approved capabilities and S05](../decisions-made/asset-authoring.md).
+The following choices affect what can be recovered or played.
+
+- **P0.3 · Unsubmitted drafts after exit.** In-memory suspension protects
+  the round trip. A private crash journal could also restore work after
+  process loss but retains sensitive source outside the project. Recommend
+  suspension plus the existing close warning until retention, purge and
+  reauthorization rules are approved. Committed edits must always recover.
+- **P0.5 · Terrain that folds over itself.** Recommend a tiled height
+  field plus independent meshes for caves and bridges. Volumetric sculpting
+  needs a different seam, storage and collision contract. Review it only
+  if creators must carve undercuts in one continuous source.
+- **P1.5 · Cinematics and gameplay.** Recommend view and visual pose
+  ownership with explicit game triggers. Letting a sequence also drive
+  bodies or game events would need authority, skip and rollback rules.
+  Keep those writes with gameplay pending that review.
+
+**Unapproved controls and tools.** Review [gizmo and snap semantics](../../PROGRESS/matrix.md#design-s03)
+(08, 10 and S03), terrain material painting, [shader graphs](../../PROGRESS/matrix.md#design-21),
+[tile painting and auto-tiling](../../PROGRESS/matrix.md#design-23),
+[rigging](../../PROGRESS/matrix.md#design-27) and [animation graph editing](../../PROGRESS/matrix.md#design-28)
+separately. Existing animation, material and tile behavior keeps its own
+scope. The references select no toolbar, shortcut, layout or decoration.
+
 ## End-to-end acceptance fixtures
 
 These are proposed design traces, not implementation work or a change to the approved game scope.

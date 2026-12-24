@@ -14,6 +14,8 @@
 
 **Creator workflows** — [Point & Tell](point-and-tell.md) · [Playable previews before committing](playable-previews.md) · [Music composition and authoring](music-authoring.md)
 
+**Asset authoring** — [Terrain, mesh and workspace switching, sprites, texture painting and cinematic sequencing](asset-authoring.md)
+
 [Trace these directions to milestones and proposed checks](../../PROGRESS/decisions.md#approved-decisions).
 Research candidates and unresolved mechanisms remain outside this list.
 
