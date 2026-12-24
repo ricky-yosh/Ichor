@@ -1,23 +1,24 @@
 # Coverage audit
 
-**Architecture baseline: 1d82dd3. Tracking revision: this checkout.**
-The earlier audit's 205 owner checks plus 18 end-to-end additions gave the
-original 223. The [matrix](matrix.md) includes subsequent changes, including
+**Historical inventory through `14c5001` · 22 December 2026.** Use the
+[matrix](matrix.md) for today's owners and counts, the [implementation
+ledger](implementation.md) for tests and gaps, and [run records](work.md)
+for results. Links below open the corresponding files in this checkout.
+
+The [integration review](../docs/architecture/end-to-end-audit.md) added
+18 checks to 205, giving 223 at `1d82dd3`. The next 18 comprised
 six [sound design checks](sound-design.md), the
 [editor zoom case](../docs/architecture/tooling/canvas-contract-map.md#zoom-round-trip),
 two [local diagnostics checks](../docs/architecture/tooling/copy-diagnostics.md#acceptance),
 the [workspace preference check](../docs/architecture/presentation/presets/inspection.md#workspace-selection)
 and eight [creator workflow checks](creator-workflows.md).
-Historical snapshots do not add extra owners.
 
-The [Blood testing review](../docs/research/blood-verification.md)
-replaces the planned Tear runner. The [M3 fixture](../docs/architecture/tooling/scene-edit-verification.md)
-still samples `SES-TYPE-002`, `SES-CONFLICT-005`, `SES-ATOMIC-019`,
-`AG-EDIT-001` and the revision case of `AG-EDIT-005`. The review compared all 241 owner definitions and milestone assignments
-with `2d46f84`. They are unchanged. The pilot retains the original action
-table, rejection observations, rollback witness and control. Register the
-revised procedure before use. The real fixture, harness and CI evidence
-remain outstanding.
+The [runner review](../docs/research/blood-verification.md) retired the Tear
+proposal. All 241 definitions and milestone assignments matched `2d46f84`.
+The [scene edit pilot](../docs/architecture/tooling/scene-edit-verification.md)
+kept its action table, rejection observations, rollback witness and control.
+The [Blood harness](../verification/README.md) and [CI replays](work.md#continuous-builds)
+followed this review.
 
 See [alignment findings](alignment.md) for changes since the earlier
 [readiness review](readiness-audit.md).
@@ -26,7 +27,7 @@ accepted directions to owners and milestones. It separates the preview
 policy (`1777fc0`, `c2428d4`) from the optional protocol
 (`4aee134`, `5310292`) and locomotion (`f445596`, `67bf655`) studies.
 
-| Inventory | Count | Evidence |
+| Inventory at review | Count | Reference |
 | --- | ---: | --- |
 | Canonical acceptance IDs | 241 | Exact owner leaves and definition digest in the [matrix](matrix.md) |
 | Non-counting capability groupings | 35 | [Registry](capabilities.json) |
@@ -46,27 +47,11 @@ while streaming still loses samples on a device. Inclusion grants no approval.
 Cross-owner relations in the gate registry are examples. The end-to-end
 owner tables give the exact source references.
 
-The [accepted directions](../docs/decisions-made/README.md) include the two
-reference genres. The queue and gate manifests remain unapproved. First select
-the [prototype scene](../docs/open-questions/scope/first-game.md) and target/device,
-then review identity and execution, authoring authority, source/build and
-content policies. Resolve transport, schema,
-compatibility, physics units/tolerance, replay, optional service profiles,
-render history/quality, asset provenance, save/update policy and measurable
-workload budgets. No library or adapter is selected.
-
-The [Linux and macOS setup checks](../docs/research/blood-setup.md) leave B-01 open.
-That gate requires a repeatable build on the first target.
-B-02 ownership, B-03 native ABI, B-04
-concurrency, B-05 schemas, B-06 modules, B-07 host services and B-08
-numeric/timing/profiling remain incomplete. Use claim-scoped prerequisites;
-do not infer support from candidate research. No Q-level or milestone is
-qualified. The next defensible evidence is a pinned B-01 run and reviewed
-profile/fixture manifest, not a subjective progress percentage.
-
-Reproduce the audit inventory using `python3 PROGRESS/tools/render.py --check`.
-The [progress checks](README.md#reproduce-the-inventory-and-matrix) validate
-documentation routing and consistency. Engine behavior needs separate tests.
+This inventory predates [bsqlite and native Blood UI](../docs/decisions-made/native-storage-and-ui.md)
+and the [local development probes](blood-runs.md#local-observations).
+See [pending decisions](decisions.md#pending-decisions) for the remaining
+profile choices. The [progress checks](README.md#reproduce-the-inventory-and-matrix)
+validate routing in the checkout where they run.
 
 ## Historical reporting scope
 

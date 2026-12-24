@@ -1,6 +1,9 @@
 # Python to Blood parity
 
-[Drivers and selectors](../integration/README.md) · [CI](../tools/ci/README.md) · [Evidence rules](evidence.md)
+For current testing, start with the [host pairs still required](#pairs-still-required)
+and [Blood selectors](../integration/README.md#selection). The migration
+counts below include the retired Projections cases. See [continuous builds](work.md#continuous-builds)
+for later runs and [CI](../tools/ci/README.md) for today's selection.
 
 ## Local comparison
 
@@ -23,8 +26,8 @@ the paired run and ten fresh repetitions at `c223e7c` passed. The cause
 remains unknown. Since `35565cd`, failures identify the launcher operation
 without printing its arguments or grant.
 
-The cutover removed 39 redundant Python files. Five host scripts remain,
-with the windowless editor case moved to Blood. The [tool adapters](../integration/README.md#selection)
+The cutover removed 39 redundant Python files. Five host scripts remained
+and the windowless editor case moved to Blood. The [tool adapters](../integration/README.md#selection)
 still need Python for the software they exercise. No engine target depends
 on the test package.
 
@@ -33,7 +36,7 @@ on the test package.
 On Debian 13 x86-64, **170 of 196** distinct native driver cases passed
 across the runs below. Matching by name removes overlap between runs.
 That covers 163 mapped cases plus seven native controls. The remaining
-26 need the host pairs below. These local results leave release gates open.
+26 lacked matching host evidence at that revision. These local results leave release gates open.
 
 | Revision | Fresh observations |
 | --- | --- |
@@ -56,6 +59,7 @@ strict debugging returned `debug.unavailable`, and the bundle and report
 checks lacked their macOS inputs. No substitute data was supplied.
 
 Keep these Python controls until both versions pass on matching inputs.
+Retain the [evidence](evidence.md) from each pair.
 Use `export ICHOR_BIN_DIR="$PWD/build"` and `export BLOOD_NO_VERDICT_CACHE=1`.
 Run each group separately with
 `blood test integration/ --tag GROUP --engine native --timeout 2100 --show-output`.
