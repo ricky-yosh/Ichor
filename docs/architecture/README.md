@@ -1,6 +1,7 @@
 # Full engine architecture
 
-Games define behavior in Blood. The [project service](../decisions-made/engine-control.md)
+Developers compose engine capabilities and define game behavior in Blood.
+The [project service](../decisions-made/engine-control.md)
 owns edits, revisions and permissions. The CLI and Rune editor use the same
 JSON-RPC interface. The [installed player](../../player/README.md) runs a
 packaged game with its own saves.

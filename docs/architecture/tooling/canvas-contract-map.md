@@ -1,8 +1,8 @@
 # Reactive canvas acceptance and review plan
 
-**Proposed checks.** Compare the [design references](../../design/README.md)
-with the [editor tests](../../../editor/README.md#verification) and
-[coverage gaps](../../../PROGRESS/implementation.md#cap-gui-cmd). See the
+**Proposed checks.** Find the [design references and scope](../../../PROGRESS/matrix.md#design-references)
+for the task. Follow [UI acceptance](../../../PROGRESS/evidence.md#ui-acceptance)
+for captures and [editor tests](../../../editor/README.md#verification). See the
 [character comparison](#character-comparison-fixture) and
 [zoom round trip](#zoom-round-trip) for worked examples.
 

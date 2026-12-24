@@ -71,6 +71,12 @@ def design_index(root, data, gates):
         raise ValueError(f"duplicate or mismatched design IDs: {sorted(records.keys() ^ items.keys())}")
     media = {p for _, paths in items.values() for p in paths}
     counts = f"{len(items)} IDs, {sum(p.endswith('.png') for p in media)} PNGs and {sum(p.endswith('.mp4') for p in media)} MP4s"
+
+    def shortcuts(selected):
+        return " ".join(f"[{key}](#design-{key.lower()})" for key in selected) or "none"
+
+    review = shortcuts(k for k, r in records.items() if r["basis"] == "Review")
+    unmatched = shortcuts(k for k, r in records.items() if not r["related"])
     lines = ["## Design references", "",
              f"[Catalog](../docs/design/README.md) · {counts}. Each clip is counted once, including shared transitions. "
              "Use the catalog for timings. In Design IDs, **none** calls out an editor check without a reference. "
@@ -81,6 +87,8 @@ def design_index(root, data, gates):
              "**GAP-…** remains an uncontracted candidate. "
              "[Final appearance is open](../docs/decisions-made/native-storage-and-ui.md). "
              "No image or clip grants approval or [proves behavior](evidence.md#ui-acceptance).", "",
+             f"- **Scope questions** · {review}",
+             f"- **No related contract or candidate** · {unmatched}", "",
              "| State or interaction | Media | Basis | Related IDs | Scope and limits |",
              "| --- | --- | --- | --- | --- |"]
     for key, (title, paths) in items.items():

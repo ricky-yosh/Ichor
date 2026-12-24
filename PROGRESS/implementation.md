@@ -66,7 +66,7 @@ and [handoff](work.md#coverage-at-the-beta-handoff) apply to earlier revisions.
   state during hot reload and editing over a remote transport depend on
   separate profiles. Local grants apply to the local service.
 - **Decisions and verification.** [Target selection and release approvals](decisions.md#pending-decisions)
-  remain open. The [68 scope candidates](scope-review.md) are separate
+  remain open. The [scope and profile candidates](scope-review.md) are separate
   from the contract IDs. [Agent workflow comparisons](#cap-agent-ux) need
   agreed baselines. Physical displays, microphones, device audio, power loss
   and extended benchmarks remain [manual QA](../tools/platform/README.md#manual-beta-checks).

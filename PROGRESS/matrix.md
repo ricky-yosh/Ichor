@@ -502,6 +502,9 @@ The [ledger](implementation.md#reading-the-references) links 237 IDs to tests th
 
 **D-…** links the approved behavior only. **Proposed** points to a planned check. **Explore** has no approved requirement for the depicted tool or interaction. **Review** flags a scope or authority question. Related IDs can cover just the underlying operation. **GAP-…** remains an uncontracted candidate. [Final appearance is open](../docs/decisions-made/native-storage-and-ui.md). No image or clip grants approval or [proves behavior](evidence.md#ui-acceptance).
 
+- **Scope questions** · [03](#design-03) [15](#design-15) [48](#design-48) [57](#design-57) [59](#design-59)
+- **No related contract or candidate** · [S05](#design-s05) [11](#design-11) [18](#design-18) [19](#design-19) [20](#design-20) [29](#design-29)
+
 | State or interaction | Media | Basis | Related IDs | Scope and limits |
 | --- | --- | --- | --- | --- |
 | <a name="design-r01"></a>**R01** Scene with no selection | [PNG](../docs/design/ui-images/00-selection/r01-no-selection.png) · [MP4](../docs/design/ux-videos/00-selection/r01-r02-select-and-deselect-rowboat-v1.mp4) | Proposed | [GUI-LAYOUT-006](#gui-layout-006) · [GUI-UX-006](#gui-ux-006) | Clear selection and dismiss the inspector. The blank canvas is one shell study. |

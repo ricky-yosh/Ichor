@@ -3,7 +3,7 @@
 Ichor is a 2D and 3D game engine in development. People and agents build
 games in **Blood** using a local project service, a command line client
 and a native Rune editor. The service owns edits, history and permissions.
-It stores projects locally with Blood's bsqlite.
+It stores projects locally with [Blood's bsqlite](docs/decisions-made/native-storage-and-ui.md).
 
 ## Try the beta on Apple silicon
 

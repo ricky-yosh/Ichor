@@ -1,6 +1,7 @@
 """Checks for the matrix's editor references. No editor, permissions or runtime implied."""
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
@@ -14,6 +15,15 @@ class DesignTests(unittest.TestCase):
     def setUp(self):
         self.data = json.loads((ROOT / "PROGRESS/capabilities.json").read_text(encoding="utf-8"))
         self.gates = json.loads((ROOT / "PROGRESS/gates.json").read_text(encoding="utf-8"))
+
+    def test_every_queue_item_links_its_own_matrix_row_once(self):
+        matrix = (ROOT / "PROGRESS/matrix.md").read_text(encoding="utf-8")
+        queue = (ROOT / "PROGRESS/queue.md").read_text(encoding="utf-8")
+        anchors = re.findall(r'^\| ((?:CAP|GAP)-[^ ]+) \| .*?name="([^"]+)"', matrix, re.M)
+        links = re.findall(r'^\| (?:CAP-[^ ]+ \| )?((?:CAP|GAP)-[^ ]+) \| .*?\[matrix\]\(matrix.md#([^)]+)\)', queue, re.M)
+        expected = [(r["id"], (r["contract_ids"] or [r["id"]])[0].lower()) for r in self.data["capabilities"]]
+        self.assertCountEqual(anchors, expected)
+        self.assertCountEqual(links, expected)
 
     def test_stable_ids_and_shared_clips(self):
         items = catalog(ROOT / "docs/design")

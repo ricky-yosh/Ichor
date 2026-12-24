@@ -3,7 +3,8 @@
 Start with the [design references in the matrix](../../PROGRESS/matrix.md#design-references)
 to look up a screen or interaction by ID. Follow any linked contracts to their
 owners and check [approved scope](../decisions-made/README.md) and the
-[current editor](../../editor/README.md). Exploratory concepts add no product
+[current editor](../../editor/README.md). The [catalog change](https://github.com/ricky-yosh/Ichor/pull/21)
+records design intent. Exploratory concepts add no product
 commitments, permissions or platform support. Preserve the
 [Rune editor and service boundary](../decisions-made/native-storage-and-ui.md#editor).
 
