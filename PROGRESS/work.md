@@ -439,6 +439,21 @@ output or assistive technology.
   trusted partial-history grants, duplicate application in a GUI and
   a simultaneous world, jobs and project reconnect. Those still need
   separate qualification.
+- **MESH-WORKSPACE-001, AUTHOR-001**. Snapshot `14c9f12a` with
+  `f7e9e122` tools, 3/3 native process cases including
+  [two interruptions](../integration/mesh_reopen_tests.blood) and
+  [shared and forked editing](../integration/mesh_editor_tests.blood).
+  Run both files with `blood test` and `--engine native --timeout 4200`.
+  The first child checkpointed both local drafts and terminated itself.
+  Required exactly one signal 9 crash. After owner restart a fresh
+  editor offered recovery without applying anything. Resume Mesh,
+  inspect the authorized rail, keep Inspector pending. Snapshot, source
+  and event tail were unchanged. Separately, writer B forked the root
+  to Bow rail during a Redo review. No stale Redo, extra event or lost
+  Inspector draft. Independent review checked the two process boundaries.
+  The [private record](../editor/mesh_reopen_tests.blood) crossed the
+  restart as synthetic bytes in a disposable fixture. Repeat with native
+  protected storage, interrupted saves and grant changes on macOS.
 
 ## Merged-main debugging and catalog checks
 
