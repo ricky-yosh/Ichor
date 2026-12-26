@@ -27,7 +27,19 @@ priv fn patch_start(g: Grid, mm: f64, side: i64) -> i64 {
 /// Expand only the relevant sparse blocks. Positive outer rows and
 /// columns are present exactly once, even when the patch spans four tiles.
 pub fn Grid.patch(g: Grid, x_mm: f64, z_mm: f64) -> Patch fails { Error } {
-    if !x_mm.is_finite() || !z_mm.is_finite() || !g.valid_layout() { fail issue("terrain.grid") }
+    validate_index(g)?
+    let pages = empty_pages(g)
+    patch_pages(mut pages, g, x_mm, z_mm, std.u64.MAX)?
+}
+
+pub fn Residency.patch(mut r: Residency, g: Grid, x_mm: f64, z_mm: f64,
+    fetches: u64 = std.u64.MAX) -> Patch fails { Error } {
+    check_source(r, g)?
+    patch_pages(mut r.pages, g, x_mm, z_mm, fetches)?
+}
+
+priv fn patch_pages(mut pages: Pages, g: Grid, x_mm: f64, z_mm: f64, fetches: u64) -> Patch fails { Error } {
+    if !x_mm.is_finite() || !z_mm.is_finite() { fail issue("terrain.grid") }
     let h = g.extent()
     let side = std.num.min(PATCH_SIDE, 2 * h)
     let x = patch_start(g, x_mm, side)
@@ -40,28 +52,57 @@ pub fn Grid.patch(g: Grid, x_mm: f64, z_mm: f64) -> Patch fails { Error } {
     let last = g.owner(x1, z1)
     let width = x1 - x0 + 1
     let depth = z1 - z0 + 1
+    let tiles = tile_range(first, last)
+    load_pages(mut pages, g, tiles, fetches)?
     let samples = Vec.filled((width * depth).to_u64(), g.base_mm)
-    for row in 0..=(last.z - first.z).to_u64() {
-        let tz = first.z + row.to_i64()
-        let at = g.find(Tile { x: first.x, z: tz })
-        while at < g.blocks.len() {
-            let block = g.blocks[at]
-            if block.tile.z != tz || block.tile.x > last.x { break }
-            for s in block.samples {
-                let i = block.tile.x * g.span + s.index % (g.span + 1)
-                let j = block.tile.z * g.span + s.index / (g.span + 1)
-                if i < x0 || i > x1 || j < z0 || j > z1 { continue }
-                samples[((j - z0) * width + i - x0).to_u64()] = s.y_mm
-            }
-            at += 1
+    for tile in tiles {
+        let block = pages.blocks.get_view(tile_id(g, tile)) ?? fail issue("terrain.block")
+        for s in block.view_of() {
+            let i = tile.x * g.span + s.index % (g.span + 1)
+            let j = tile.z * g.span + s.index / (g.span + 1)
+            if i < x0 || i > x1 || j < z0 || j > z1 { continue }
+            samples[((j - z0) * width + i - x0).to_u64()] = s.y_mm
         }
     }
     Patch { x, z, side, spacing_mm: g.spacing_mm, first, last, x0, z0, width, depth, samples }
 }
 
+priv fn tile_range(first: Tile, last: Tile) -> Vec<Tile> {
+    let tiles: Vec<Tile> = []
+    for row in 0..=(last.z - first.z).to_u64() {
+        for col in 0..=(last.x - first.x).to_u64() {
+            tiles.push(Tile { x: first.x + col.to_i64(), z: first.z + row.to_i64() })
+        }
+    }
+    tiles
+}
+
+/// Owners of samples held by this lease, including its normal halo.
+pub fn Patch.pinned(p: Patch) -> Vec<Tile> {
+    if p.samples.is_empty() { return [] }
+    tile_range(p.first, p.last)
+}
+
+/// Return the old window's storage without rebinding this lease.
+pub fn Patch.release(mut p: Patch) { p.samples = [] }
+
 pub fn Patch.height(p: Patch, x: i64, z: i64) -> Option<i64> {
-    if x < p.x0 || x >= p.x0 + p.width || z < p.z0 || z >= p.z0 + p.depth { return .None }
+    if p.samples.is_empty() || x < p.x0 || x >= p.x0 + p.width || z < p.z0 || z >= p.z0 + p.depth { return .None }
     .Some(p.samples[((z - p.z0) * p.width + x - p.x0).to_u64()])
+}
+
+/// Probe the leased quads using the collision diagonal. The normal halo
+/// is available to vertex(), but does not extend playable coverage.
+pub fn Patch.surface(p: Patch, x_mm: f64, z_mm: f64) -> Option<f64> {
+    let x = x_mm / p.spacing_mm.to_f64()
+    let z = z_mm / p.spacing_mm.to_f64()
+    if !(x >= p.x.to_f64() && x <= (p.x + p.side).to_f64() &&
+        z >= p.z.to_f64() && z <= (p.z + p.side).to_f64()) { return .None }
+    let i = std.num.min(x.floor().to_i64(), p.x + p.side - 1)
+    let j = std.num.min(z.floor().to_i64(), p.z + p.side - 1)
+    let cell = Cell { a: p.height(i, j)?, b: p.height(i + 1, j)?,
+        c: p.height(i, j + 1)?, d: p.height(i + 1, j + 1)? }
+    .Some(cell.surface(x - i.to_f64(), z - j.to_f64()))
 }
 
 /// Central differences use adjacent tiles, with a one-sided derivative

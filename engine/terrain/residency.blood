@@ -1,0 +1,120 @@
+namespace ichor.terrain
+
+priv struct BlockPin { tile: Tile, digest: str, count: u64 }
+
+priv struct Pages {
+    layout: Grid,
+    blocks: Map<i64, Vec<Sample>> = [],
+}
+
+// A synchronous read borrows its source throughout. Only a reusable
+// working set needs to retain the source index between requests.
+priv fn empty_pages(g: Grid) -> Pages {
+    Pages { layout: Grid { tiles: g.tiles, span: g.span, spacing_mm: g.spacing_mm, base_mm: g.base_mm } }
+}
+
+/// One immutable source index and a replaceable set of sparse owner
+/// blocks. An absent index entry means flat. An absent page means cold.
+/// Reopen on adoption. Existing patches retain their own leased samples.
+pub struct Residency {
+    priv pages: Pages,
+    priv index: Vec<BlockPin> = [],
+}
+
+pub fn Grid.residency(g: Grid) -> Residency fails { Error } {
+    g.validate()?
+    let r = Residency { pages: empty_pages(g) }
+    for b in g.blocks { r.index.push(BlockPin { tile: b.tile, digest: b.digest.clone(), count: b.samples.len() }) }
+    r
+}
+
+priv fn tile_id(g: Grid, t: Tile) -> i64 {
+    g.key(t) + (g.tiles + 1) * (g.tiles / 2)
+}
+
+/// Only the blocks actually held in the current working set, in Z/X order.
+pub fn Residency.resident(r: Residency) -> Vec<Tile> {
+    let keys: Set<i64> = []
+    for k in r.pages.blocks.keys_view() { let _ = keys.insert(k) }
+    r.pages.layout.ordered(keys)
+}
+
+pub fn Residency.height(r: Residency, x: i64, z: i64) -> Option<i64> {
+    page_height(r.pages, x, z)
+}
+
+priv fn page_height(r: Pages, x: i64, z: i64) -> Option<i64> {
+    if !r.layout.contains(x, z) { return .None }
+    let t = r.layout.owner(x, z)
+    let samples = r.blocks.get_view(tile_id(r.layout, t))?
+    .Some(sample_height(samples.view_of(), r.layout.index(t, x, z), r.layout.base_mm))
+}
+
+// A sparse source must still match its pin. In particular, a missing
+// non-flat block cannot be filled from the base height on a cold read.
+priv fn check_source(r: Residency, g: Grid) fails { Error } {
+    let layout = r.pages.layout
+    if g.version != layout.version || g.tiles != layout.tiles || g.span != layout.span ||
+        g.spacing_mm != layout.spacing_mm || g.base_mm != layout.base_mm || g.blocks.len() != r.index.len() {
+        fail issue("terrain.block")
+    }
+    for i in 0..r.index.len() {
+        let b = g.blocks[i]
+        let pin = r.index[i]
+        if b.tile != pin.tile || b.digest != pin.digest || b.samples.len() != pin.count { fail issue("terrain.block") }
+    }
+}
+
+// Keep uniform pages empty. Only a patch expands the selected samples
+// into a dense array, once, for the lifetime of that reader.
+priv fn fetch_page(g: Grid, t: Tile) -> Vec<Sample> fails { Error } {
+    let i = g.find(t)
+    if i == g.blocks.len() || g.blocks[i].tile != t { return [] }
+    let block = g.blocks[i]
+    validate_block(g, block)?
+    block.samples.clone()
+}
+
+/// Reserve the complete read set before changing it. A zero fetch budget
+/// requires a warm hit. Stage cold pages first so a failed fetch leaves
+/// every previous page available to the current reader.
+pub fn Residency.load(mut r: Residency, g: Grid, tiles: Vec<Tile>, fetches: u64) fails { Error } {
+    check_source(r, g)?
+    load_pages(mut r.pages, g, tiles, fetches)?
+}
+
+priv fn load_pages(mut pages: Pages, g: Grid, tiles: Vec<Tile>, fetches: u64) fails { Error } {
+    // A brush can pin 64 blocks. A patch can intersect at most this many
+    // rows and columns, including the normal halo and an unaligned start.
+    let across = 1 + (PATCH_SIDE + 2 + g.span - 1) / g.span
+    if tiles.len() > std.num.max(64, (across * across).to_u64()) { fail issue("asset.limit") }
+    let wanted: Set<i64> = []
+    let cold: Vec<Tile> = []
+    let n = g.tiles / 2
+    for t in tiles {
+        if t.x < -n || t.x >= n || t.z < -n || t.z >= n { fail issue("terrain.block") }
+        let id = tile_id(g, t)
+        if !wanted.insert(id) { fail issue("terrain.block") }
+        if pages.blocks.get_view(id) is .Some(held) {
+            // A caller can present a changed payload under the old digest.
+            // Compare just the requested warm samples with the verified
+            // copy before returning a hit or changing any leases.
+            let i = g.find(t)
+            if i < g.blocks.len() && g.blocks[i].tile == t {
+                let samples = held.view_of()
+                if samples.len() != g.blocks[i].samples.len() { fail issue("terrain.block") }
+                for j in 0..samples.len() {
+                    if samples[j] != g.blocks[i].samples[j] { fail issue("terrain.block") }
+                }
+            }
+        } else { cold.push(t) }
+    }
+    if cold.len() > fetches { fail issue("asset.limit") }
+    if cold.is_empty() && wanted.len() == pages.blocks.len() { return }
+    let next: Map<i64, Vec<Sample>> = []
+    for t in cold { next.insert(tile_id(g, t), fetch_page(g, t)?) }
+    for k in wanted.items_view() {
+        if pages.blocks.remove(k) is .Some(page) { next.insert(k, move page) }
+    }
+    pages.blocks = move next
+}

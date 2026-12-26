@@ -267,6 +267,25 @@ output or assistive technology.
   blood test engine/live/ engine/cinema/ engine/audio/ engine/catalog/ engine/delivery/ engine/gamecode/ player/ --engine native --timeout 900
   blood test integration/cinema*_tests.blood integration/texture*_tests.blood integration/terrain_tests.blood integration/sprite*_tests.blood --engine native --timeout 600
   ```
+- **TERRAIN-001/002, CONTENT-019**. On `94ebd77c`, 66/66 native
+  cases passed for the terrain and content directories and adjacent
+  consumers (`pin-native1`). The [read set](../engine/terrain/residency_tests.blood)
+  on a 256 × 256 tile grid held 9 → 16 → 9 pages across a seam.
+  A distant request with only eight fetches kept the previous pages.
+  Nine admitted the change. The old reader retained its heights until
+  release. [An earlier product](../engine/content/terrain_tests.blood)
+  under `6c0d606d` loaded but could not become a new publication.
+  `CONTENT-019` binds the current 30 implementation files and image
+  package pin. Review exposed a false warm hit on corrupted bytes
+  retaining the original digest. At `9192b68c`, both warm load and
+  patch refused those bytes without changing ownership or samples
+  (`domain-U2`, 38/38 above). These bounds concern decoded pages over
+  a sparse source. Full game, installed-player and render residency,
+  I/O stalls and device cost require separate observations.
+
+  ```sh
+  blood test engine/terrain/ engine/content/ engine/render/terrain_surface_tests.blood engine/physics/terrain_query_tests.blood engine/live/terrain_tests.blood engine/gamecode/terrain*_tests.blood engine/delivery/terrain_tests.blood engine/author/texture_terrain_tests.blood --engine native --timeout 600
+  ```
 
 ## Merged-main debugging and catalog checks
 

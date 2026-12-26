@@ -94,7 +94,7 @@ priv fn Stroke.bounds(s: Stroke, g: Grid) -> (Point, Point) fails { Error } {
     (lo, hi)
 }
 
-priv fn Stroke.height(s: Stroke, g: Grid, x: i64, z: i64, d: i64, target: i64, y: i64) -> i64 fails { Error } {
+priv fn Stroke.height(s: Stroke, r: Pages, x: i64, z: i64, d: i64, target: i64, y: i64) -> i64 fails { Error } {
     let delta: i64 = 1000
     let scale: i64 = 1
     if s.brush == "lower" { delta = -1000 }
@@ -104,10 +104,12 @@ priv fn Stroke.height(s: Stroke, g: Grid, x: i64, z: i64, d: i64, target: i64, y
         scale = 0
         for j in 0..3 {
             for i in 0..3 {
-                if g.height(x + i.to_i64() - 1, z + j.to_i64() - 1) is .Some(h) {
-                    delta += h - y
-                    scale += 1
-                }
+                let u = x + i.to_i64() - 1
+                let v = z + j.to_i64() - 1
+                if !r.layout.contains(u, v) { continue }
+                let h = page_height(r, u, v) ?? fail issue("terrain.block")
+                delta += h - y
+                scale += 1
             }
         }
     }
@@ -169,36 +171,48 @@ pub fn sculpt(g: Grid, s: Stroke) -> Edit fails { Error } {
     sculpt_verified(g, s)?
 }
 
-// Use exact integer remainders for the first hit. In particular a tie at
-// a non-binary fraction of a cell must still round to the even millimetre.
-priv fn flatten_target(g: Grid, point: Point) -> i64 fails { Error } {
+priv fn first_cell(g: Grid, point: Point) -> (i64, i64) {
     let step = g.spacing_mm
     let i = std.num.min((point.x_mm + g.radius_mm()) / step - g.extent(), g.extent() - 1)
     let j = std.num.min((point.z_mm + g.radius_mm()) / step - g.extent(), g.extent() - 1)
+    (i, j)
+}
+
+// Use exact integer remainders for the first hit. In particular a tie at
+// a non-binary fraction of a cell must still round to the even millimetre.
+priv fn flatten_target(r: Pages, point: Point) -> i64 fails { Error } {
+    let (i, j) = first_cell(r.layout, point)
+    let step = r.layout.spacing_mm
     let u = point.x_mm - i * step
     let v = point.z_mm - j * step
-    let cell = g.cell(i, j) ?? fail issue("terrain.hit")
+    let cell = Cell {
+        a: page_height(r, i, j) ?? fail issue("terrain.block"),
+        b: page_height(r, i + 1, j) ?? fail issue("terrain.block"),
+        c: page_height(r, i, j + 1) ?? fail issue("terrain.block"),
+        d: page_height(r, i + 1, j + 1) ?? fail issue("terrain.block"),
+    }
     let numerator = if u >= v { (cell.b - cell.a) * u + (cell.d - cell.b) * v }
         else { (cell.d - cell.c) * u + (cell.c - cell.a) * v }
     rounded(cell.a, numerator, step)
 }
 
-fn sculpt_verified(g: Grid, s: Stroke) -> Edit fails { Error } {
+@derive(Copy)
+priv struct Hit { x: i64, z: i64, distance: i64 }
+
+// Keep the original block/sample order for the sparse merge, but fetch
+// only vertices strictly inside the sweep and actual brush dependencies.
+priv fn footprint(g: Grid, s: Stroke) -> (Vec<Hit>, Vec<Tile>) fails { Error } {
     let (lo, hi) = s.bounds(g)?
-    let result = Edit { grid: g.clone() }
-    if lo.x_mm > hi.x_mm || lo.z_mm > hi.z_mm { return result }
-    let margin: i64 = if s.brush == "smooth" || s.brush == "flatten" { 1 } else { 0 }
+    let hits: Vec<Hit> = []
+    let reads: Set<i64> = []
+    if lo.x_mm > hi.x_mm || lo.z_mm > hi.z_mm { return ([], []) }
     let h = g.extent()
-    let start = g.owner(std.num.max(-h, lo.x_mm - margin), std.num.max(-h, lo.z_mm - margin))
-    let end = g.owner(std.num.min(h, hi.x_mm + margin), std.num.min(h, hi.z_mm + margin))
+    let start = g.owner(lo.x_mm, lo.z_mm)
+    let end = g.owner(hi.x_mm, hi.z_mm)
     if (end.x - start.x + 1) * (end.z - start.z + 1) > 64 { fail issue("asset.limit") }
-    let target: i64 = if s.brush == "flatten" { flatten_target(g, s.path[0])? } else { 0 }
-    let rebuild: Set<i64> = []
     for row in 0..=(end.z - start.z).to_u64() {
         for column in 0..=(end.x - start.x).to_u64() {
             let t = Tile { x: start.x + column.to_i64(), z: start.z + row.to_i64() }
-            result.impact.read.push(t)
-            let changes: Vec<Sample> = []
             let x0 = t.x * g.span
             let z0 = t.z * g.span
             let x1 = if x0 + g.span == h { h } else { x0 + g.span - 1 }
@@ -210,20 +224,68 @@ fn sculpt_verified(g: Grid, s: Stroke) -> Edit fails { Error } {
                     let p = Point { x_mm: x * g.spacing_mm, z_mm: z * g.spacing_mm }
                     let d = s.distance(p)
                     if d < s.radius_mm {
-                        let old = g.height(x, z) ?? fail issue("terrain.block")
-                        let y = s.height(g, x, z, d, target, old)?
-                        if y != old {
-                            changes.push(Sample { index: g.index(t, x, z), y_mm: y })
-                            result.impact.mark(p, t, y - old)
-                            g.dependants(x, z, mut rebuild)
+                        hits.push(Hit { x, z, distance: d })
+                        let _ = reads.insert(tile_id(g, t))
+                        if s.brush == "smooth" {
+                            for v in [z - 1, z, z + 1] {
+                                for u in [x - 1, x, x + 1] {
+                                    if g.contains(u, v) { let _ = reads.insert(tile_id(g, g.owner(u, v))) }
+                                }
+                            }
                         }
                     }
                     x += 1
                 }
                 z += 1
             }
-            if !changes.is_empty() { result.grid.merge(t, changes)? }
         }
+    }
+    if s.brush == "flatten" && !hits.is_empty() {
+        let (x, z) = first_cell(g, s.path[0])
+        for v in [z, z + 1] {
+            for u in [x, x + 1] { let _ = reads.insert(tile_id(g, g.owner(u, v))) }
+        }
+    }
+    if reads.len() > 64 { fail issue("asset.limit") }
+    (hits, g.ordered(reads))
+}
+
+fn sculpt_verified(g: Grid, s: Stroke) -> Edit fails { Error } {
+    let pages = empty_pages(g)
+    sculpt_pages(mut pages, g, s, 64)?
+}
+
+pub fn Residency.sculpt(mut r: Residency, g: Grid, s: Stroke, fetches: u64 = 64) -> Edit fails { Error } {
+    g.validate()?
+    check_source(r, g)?
+    sculpt_pages(mut r.pages, g, s, fetches)?
+}
+
+priv fn sculpt_pages(mut r: Pages, g: Grid, s: Stroke, fetches: u64) -> Edit fails { Error } {
+    let (hits, reads) = footprint(g, s)?
+    load_pages(mut r, g, reads, fetches)?
+    let result = Edit { grid: g.clone(), impact: Impact { read: move reads } }
+    if hits.is_empty() { return result }
+    let target: i64 = if s.brush == "flatten" { flatten_target(r, s.path[0])? } else { 0 }
+    let rebuild: Set<i64> = []
+    let at: u64 = 0
+    while at < hits.len() {
+        let t = g.owner(hits[at].x, hits[at].z)
+        let changes: Vec<Sample> = []
+        while at < hits.len() {
+            let hit = hits[at]
+            if g.owner(hit.x, hit.z) != t { break }
+            let old = page_height(r, hit.x, hit.z) ?? fail issue("terrain.block")
+            let y = s.height(r, hit.x, hit.z, hit.distance, target, old)?
+            if y != old {
+                let p = Point { x_mm: hit.x * g.spacing_mm, z_mm: hit.z * g.spacing_mm }
+                changes.push(Sample { index: g.index(t, hit.x, hit.z), y_mm: y })
+                result.impact.mark(p, t, y - old)
+                g.dependants(hit.x, hit.z, mut rebuild)
+            }
+            at += 1
+        }
+        if !changes.is_empty() { result.grid.merge(t, changes)? }
     }
     result.grid.validate()?
     result.impact.rebuild = g.ordered(rebuild)
