@@ -156,6 +156,20 @@ output or assistive technology.
   `blood test dev/source_debug/control_tests.blood engine/gamecode/project_tests.blood integration/source_debug_tests.blood --engine native --timeout 600`.
   The development server used this change. The other four tools were
   from `6f03759d`. Host CI, LLDB 18 fallback and Mac parity remain open.
+- **PERF-04, QUAL-07**. The [Linux headless regression](../tools/platform/README.md#linux-headless-regression)
+  on `mkksxlpv` over `1096a9d2` passed all four native bench tests, the
+  release collector and six Python checks. The [plan](../tools/platform/steady.json)
+  was fixed before measurement (SHA-256 prefix `91104fa431a6`).
+  Two warmups and 16 measured load/loss/rebuild/unload cycles per
+  game yielded 180 OS-confirmed stop/continue pairs. Live RSS after
+  the second warmup and maximum measured unload were 2,801,664 and
+  2,801,664 bytes in the room, 2,666,496 and 2,707,456 in the arena.
+  Every unload returned bodies, pinned voices and fences to zero.
+  The [negative checks](../tests/platform/test_steady.py) also passed on
+  two earlier runs of the same release binary (`dfdd3bde3647`). They
+  perturb each measured cycle and both games. Registration, hashes,
+  traces and summaries retained privately. The 2 MiB allowance is a
+  local regression limit. No device or platform qualification changed.
 
 ## Merged-main debugging and catalog checks
 

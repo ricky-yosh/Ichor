@@ -1,0 +1,159 @@
+namespace ichorbench
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct SteadyPlan {
+    request: ichor.playback.Run
+    split_tick: u64
+    cycles: u64
+}
+
+@derive(Copy, Eq, std.Json)
+priv struct Counts {
+    bodies: u64
+    fences: u64
+    voices: u64
+}
+
+priv fn counts(world: ichor.physics.World, renderer: ichor.render.Renderer, mixer: ichor.audio.Mixer)
+    -> Counts fails { ichor.physics.Error } {
+    Counts {
+        bodies: world.snapshot(.Portable)?.rows.len(),
+        fences: if renderer.in_flight().is_some() { 1 } else { 0 },
+        voices: mixer.pinned(),
+    }
+}
+
+@derive(std.Json)
+priv struct Cycle {
+    index: u64
+    baseline: Counts
+    loaded: Counts
+    unloaded: Counts
+    manifest: ichor.playback.Manifest
+    checkpoint: str
+    frame: str
+    audio: str
+}
+
+priv fn witness(ok: bool, step: str) fails { ichor.playback.Error } {
+    if !ok { fail ichor.playback.Error { code: "steady.failed", requirement: step.clone() } }
+}
+
+// The driver owns OS signals and observations. Keep resources in this state
+// until it has observed both stop and continuation and written one byte.
+priv fn barrier(stage: str) needs { std.sys.Stdio } fails { std.sys.IoError, ichor.playback.Error } {
+    std.sys.Stdio.write_out("$stage\n")?
+    let ack = std.bytes.Bytes.new()
+    witness(std.sys.Stdio.read_in_max(mut ack, 1)? == 1 && ack.view_of()[0] == 43, "driver acknowledgement")?
+}
+
+priv fn impulse() -> ichor.audio.Product fails { ichor.audio.Error } {
+    let rights = ichor.audio.Rights {
+        license: "Apache-2.0", attribution: "Ichor test impulse", reviewer: "builtin", modify: true, distribute: true,
+    }
+    let pcm: Vec<i16> = [12345, 0, -100, 0]
+    let take = ichor.audio.import_take("click", "click.wav", rights, ichor.audio.wav(pcm)?)?
+    ichor.audio.cook(.{
+        id: "cue", revision: 1, rights, notes: [], takes: [take], layers: [.{ id: "hit", take: "click" }],
+    }, 1)?
+}
+
+priv fn cycle(plan: SteadyPlan, index: u64) -> Cycle needs { std.sys.Stdio } fails {
+    std.sys.IoError, ichor.playback.Error, ichor.physics.Error, ichor.render.Error, ichor.audio.Error
+} {
+    let request = plan.request
+    let control = ichor.playback.run(request)?
+    let prefix = request.clone()
+    prefix.ticks = plan.split_tick
+    prefix.inputs.retain { event => event.tick <= plan.split_tick }
+    let saved = ichor.playback.run(prefix)?.checkpoint
+    let world = ichor.physics.World.new(index, saved.snapshot.physics.config)?
+    let renderer = ichor.render.Renderer.new(index)
+    let mixer = ichor.audio.Mixer.new()
+    let output = ichor.audio.Output.new()
+    let baseline = counts(world, renderer, mixer)?
+    world.restore(saved.snapshot.physics)?
+    let hero = world.handle(1)?
+    let _ = ichor.audio.play(mut mixer, impulse()?, .{ id: 1, name: "cue" })?
+    barrier("loaded")?
+
+    let scene = ichor.render.Scene {
+        tick: world.tick(), sprites: [ichor.render.sprite(hero.serial, 0.0, 0.0, 2.0, 2.0, 0xff7700ff)],
+    }
+    let shot = ichor.render.extract(scene)?
+    let settings = ichor.render.Settings { width: 4, height: 4 }
+    let graph = ichor.render.pipeline(false)
+    let first = renderer.submit(shot, settings, graph)?
+    witness(output.pump(mut mixer, 2)?, "queue impulse")?
+    let loaded = counts(world, renderer, mixer)?
+    barrier("pending")?
+
+    let loss = renderer.lose()?
+    output.disconnect()
+    barrier("lost")?
+    let pcm: Vec<i16> = [1, 1]
+    witness(loss.diagnostic.code == "device-lost" && loss.invalidated == .Some(first) &&
+        renderer.in_flight().is_none() && (try renderer.submit(shot, settings, graph)).is_err() &&
+        output.pull(mut pcm) == 0 && pcm == [0, 0] && !output.pump(mut mixer, 2)? && mixer.frame() == 2,
+        "loss and frozen audio")?
+    renderer.rebuild()?
+    output.reconnect()
+    let next = renderer.submit(shot, settings, graph)?
+    barrier("rebuilt")?
+    witness(first.generation != next.generation && (try renderer.complete(first)).is_err() &&
+        renderer.in_flight() == .Some(next), "stale fence")?
+    let frame = renderer.complete(next)?
+    witness(frame.info.reset is .DeviceLoss && frame.pick(0, 0) == .Some(hero.serial) &&
+        output.pull(mut pcm) == 2 && pcm == [12345, 0] && output.pump(mut mixer, 2)? &&
+        output.pull(mut pcm) == 2 && pcm == [-100, 0] && mixer.frame() == 4, "recovery")?
+
+    let after = request.inputs.clone()
+    after.retain { event => event.tick > plan.split_tick }
+    let resumed = ichor.playback.resume(.{
+        project_id: request.project_id.clone(), expected_revision: request.expected_revision,
+        content_generation: request.content_generation.clone(), checkpoint: saved,
+        ticks: request.ticks - plan.split_tick, inputs: after, capture: true,
+    })?
+    let recording = resumed.recording
+    let full = ichor.audio.decode_wav(control.wav)?
+    let tail = ichor.audio.decode_wav(resumed.wav)?
+    witness(recording.ticks == control.recording.ticks.slice(plan.split_tick, request.ticks) &&
+        resumed.ppm == control.ppm && !resumed.ppm.is_empty() && tail.len() == recording.count * 800 &&
+        tail == full.slice((plan.split_tick + 1) * 800, full.len()), "uninterrupted tick, pixel and audio parity")?
+
+    let restored = resumed.checkpoint.snapshot
+    world.restore(restored.physics)?
+    witness((try world.pose(hero)).is_err() && world.pose(world.handle(1)?)?.position == restored.state.player,
+        "stale body after restore")?
+    for row in restored.physics.rows {
+        let body = world.handle(row.serial)?
+        world.destroy(body)?
+        witness((try world.pose(body)).is_err(), "destroyed body")?
+    }
+    output.close()
+    witness(output.quiescent() && !output.pump(mut mixer, 2)? && output.pull(mut pcm) == 0 && pcm == [0, 0] &&
+        renderer.shutdown().is_none() && renderer.status() is .Closed && (try renderer.complete(next)).is_err() &&
+        (try renderer.submit(shot, settings, graph)).is_err(), "closed output and renderer")?
+    Cycle {
+        index, baseline, loaded, unloaded: counts(world, renderer, mixer)?, manifest: recording.manifest.clone(),
+        checkpoint: resumed.checkpoint.hash.clone(), frame: digest(resumed.ppm), audio: digest(resumed.wav),
+    }
+}
+
+priv fn steady(input: str) -> str needs { std.sys.Stdio } fails {
+    std.sys.IoError, std.json.Bad, ichor.playback.Error, ichor.physics.Error, ichor.render.Error, ichor.audio.Error
+} {
+    let plan = std.json.decode<SteadyPlan>(input)?
+    if plan.cycles == 0 || plan.cycles > 18 || plan.split_tick == 0 || plan.split_tick >= plan.request.ticks ||
+        plan.request.ticks > 64 || plan.request.inputs.len() > 16 || !plan.request.capture {
+        fail ichor.playback.Error { code: "validation.failed", requirement: "bounded steady sample" }
+    }
+    for index in 1..=plan.cycles {
+        // No growing result vector in the measured process. The world,
+        // captures, recordings and adapters have all left scope here.
+        let row = cycle(plan, index)?
+        barrier(std.json.encode(row))?
+    }
+    "complete"
+}
