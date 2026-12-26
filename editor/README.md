@@ -374,6 +374,9 @@ viewport zoom, authored swatches and game output alone.
 Blood 0.0.23 accepts Light or Dark on the window. Ichor starts with
 Light and resolves semantic roles into Rune's per-frame style palette.
 Edit [local tokens](palette.blood) once for the shared controls.
+The [sprite overlay and cinematic timeline](authoring_colors_tests.blood)
+also use these roles. Selection edges, clip height and the playhead keyline
+distinguish state without changing swatches, sprite pixels or timing.
 The toolbar uses a compact spacing and radius override. A field
 keeps a light fill and a dark caret. Rune draws keyboard focus. A thicker
 outline marks hover. Pressing a button reverses its text and background.

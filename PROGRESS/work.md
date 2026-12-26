@@ -858,6 +858,20 @@ output or assistive technology.
   blood test integration/mesh_tests.blood --engine native --timeout 2100 --json
   ```
 
+- **GUI-FOUND-001, SPRITE-003, CINEMA-003**. Reviewed [19 and 29](../docs/design/README.md)
+  against the [in-memory submissions](../editor/authoring_colors_tests.blood).
+  Dense lanes now reach the 100th clip and cut. Check 239/240/241, narrow
+  cues, zoom, the playhead keyline, clipped sprite edges, refused moves,
+  high contrast, selection and palette limits without recoloring source
+  pixels. Two theme cases at `227f1092` still used a removed mesh field.
+  With accessor calls at `a7e8a146`, 25/25, check and lint passed.
+  Inspect timing bars versus thumbnails, track waveforms, focus and
+  legibility on the actual native surfaces before crediting visual parity.
+
+  ```sh
+  blood test editor/authoring_colors_tests.blood editor/theme_tests.blood editor/sprite_tests.blood editor/cinema_input_tests.blood --engine native --timeout 600 --json
+  ```
+
 ## Merged-main debugging and catalog checks
 
 26 December 2026 · Local Mac arm64, macOS 27.3.1, Blood 0.0.23
