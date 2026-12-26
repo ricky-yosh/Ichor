@@ -373,6 +373,38 @@ output or assistive technology.
   cap admits 4 MiB and rejects the next encodable size. Installed
   process runs have a separate gate. Measure stalls, peak memory and
   visual continuity against 11 on target hardware.
+- **GUI-UX-001/004–007, GUI-FOUND-001, TEXTURE-003**. On
+  `977f7636`, `headerIntegrated` passed 47/47 native-engine tests.
+  After removing a test-loop clone, `headFixSuite` repeated 47/47
+  on `bd88984c`.
+  [Welcome and header](../editor/welcome_tests.blood) exercised a
+  three-activation connection, busy launch rejection, a single Copy
+  delivery, refusal after context changed, and disjoint project, workspace
+  and command controls at widths 448, 640, 960 and 1440. The paint
+  surface lost pointer capture at `62640dda`. The [paint
+  test](../editor/texture_tests.blood) now follows the same stroke through
+  redraws, including a cancelled stroke. Stills 01–03 and 20 inform
+  hierarchy only. Compare real pointer and keyboard use, text entry,
+  clipboard, legibility, task timing and assistive technology on device.
+- **GUI-UX-008, Linux graphics probe**. At `7055f8c4`,
+  `python3 editor/smoke.py <ichord> <ichor> --screenshot <out>` with
+  the `94ebd77c` tools reached writer b's initial edit. The nested
+  editor test was refused before execution. Locked Rune's
+  `linux/shell_linux.c` uses `UI_LINUX_DEP_LIB` from `ui_linux.h` for
+  ELF link records. Blood disables that assembly for external packages.
+  Stock upstream C and Blood smokes rendered with the pinned wgpu-native
+  and isolated software Vulkan. Neither exercised Ichor. Retain external
+  package protections and rerun on a compatible approved pin. No editor
+  image or final revision comparison. Private logs in `linux-rune`.
+- **TERRAIN-001/002, TEXTURE-001**. Clean `sh tools/build.sh dev`
+  at `f7e9e122` produced all five tools. `release_files` accepted
+  the three production binaries and both positive Debug controls.
+  `terrainRelease` ran [terrain](../integration/terrain_tests.blood)
+  and [occlusion](../integration/texture_terrain_tests.blood) with
+  those tools, 5/5 native. The installed 256 × 256 fixture crossed
+  both sides after cold continuation. The smaller fixture exercised
+  reversal, interruptions and replay. The server recomputed visibility
+  after a hill changed and after reopen. No target frame budget credit.
 
 ## Merged-main debugging and catalog checks
 
