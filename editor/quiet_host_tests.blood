@@ -1,0 +1,178 @@
+namespace ichoreditor
+
+// Use the same keymap editor as a person. These commands are initially
+// unbound. Keep the draft focused when invoking them later.
+priv fn quiet_bind(mut scene: ui.Scene<Action>, mut e: Editor, command: str, ch: u32)
+    needs { std.test.Asserts } {
+    let .Some(menu) = e.keys.effective("Keyboard shortcuts") else { assert false; return }
+    navigation_input(mut scene, mut e, .Key { key: menu.input(), mods: menu.mods() })
+    assert keyboard_at(scene, "Find a command or shortcut", .TextField)
+    navigation_input(mut scene, mut e, .Commit { text: command.clone() })
+    keyboard_press(mut scene, mut e, "$command · Unbound · Default")
+    keyboard_press(mut scene, mut e, "Record shortcut")
+    let key = ShortcutKey { ch, shift: true }
+    navigation_input(mut scene, mut e, .Key { key: key.input(), mods: key.mods() })
+    assert e.keys.candidate == .Some(key) && !e.keys.capture && e.keys.effective(command).is_none()
+    keyboard_press(mut scene, mut e, "Save shortcut")
+    assert e.keys.effective(command) == .Some(key)
+    navigation_input(mut scene, mut e, .Key { key: .Escape })
+    assert e.keys.window == 0 && e.client.pending.is_none()
+}
+
+// Observe the actual shell request. FakeShell counts fullscreen deliveries,
+// but cannot report an operating system window's fullscreen state.
+priv fn quiet_key(mut scene: ui.Scene<Action>, mut e: Editor, command: str, header: bool = false)
+    needs { std.test.Asserts } {
+    let input = if header { ui.Input.Key { key: .Enter } } else {
+        let .Some(key) = e.keys.effective(command) else { assert false; return }
+        ui.Input.Key { key: key.input(), mods: key.mods() }
+    }
+    let focus = scene.focused()
+    let quiet = e.layout.quiet
+    let reduced = e.layout.reduced
+    let zoom = e.zoom.contains(1)
+    let look = e.appearance
+    let sequence = e.client.next
+    scene.input_with(mut e, input, draw_main, route)
+    let windows = ui.app.Shell.new<u64, Action>()
+    shell(e, mut windows)
+    assert windows.len() == 1
+    let motion = windows.items[0].spec.motion
+    assert motion == (if e.layout.quiet || e.layout.reduced { .Instant } else { .Reduced })
+    scene.prefer(motion)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(e, mut sh, ui.OutlineText {}, draw_main)
+    assert sh.fullscreens == (if command == "Fullscreen" { 1 } else { 0 })
+    navigation_frame(mut scene, mut e)
+    assert scene.focused() == focus && scene.focus_visible()
+    assert e.layout.quiet == (quiet != (command == "Quiet mode"))
+    assert e.layout.reduced == (reduced != (command == "Reduce motion"))
+    let maximized = zoom != (command == "Zoom Panel")
+    assert e.zoom.lookup(1) == (if maximized { .Some(e.layout.roots[0].active_pane()) } else { .None })
+    assert e.layout.roots[0].focus == 3 && !e.layout.follow && e.appearance == look
+    assert e.client.next == sequence && e.client.unresolved.is_none()
+}
+
+priv fn quiet_signals(scene: ui.Scene<Action>, e: Editor, draft: Draft, saved: DraftLocation)
+    -> KeyboardTree needs { std.test.Asserts } fails { NotFound } {
+    let tree = keyboard_tree(scene)
+    assert tree.focus == .Some(scene.focused()) && scene.focus_visible()
+    let state = ui.key("canvas").child("signals").child("state")
+    assert tree.has("scene-main · r0")
+    assert !tree.text.contains("Pending · author.batch.apply")
+    assert tree.has("Jobs · active", .Button, .Some(state.child("jobs")), "Queued · 0 / 16 ticks")
+    let .Some(cat) = e.client.catalog else { assert false; return tree }
+    assert tree.has("owner · ${cat.session}", .Label, .Some(state.child("session")))
+    assert tree.has("Search commands  ${e.binding("Search commands")}", .TextField, .Some(command_input()))
+    assert e.client.projection is .Some(p) && p.snapshot.revision == 0 && p.history.is_empty()
+    assert e.selected.get_view(3) is .Some(item) && item.object_id == "root" && item.generation == 0
+    assert e.client.drafts.get(3)? == draft
+    let field = e.drafts_private.fields.get(3)?
+    assert field.matches(draft) && field.location() == saved
+    tree
+}
+
+priv fn quiet_pending(mut scene: ui.Scene<Action>, mut e: Editor, draft: Draft, saved: DraftLocation,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) needs { std.test.Asserts } fails { NotFound } {
+    // The real worker gets the request now. Hold delivery of its reply
+    // until all snapshots are checked, regardless of backend latency.
+    let .Some(plan) = std.mem.replace(mut e.client.pending, .None) else { assert false; return }
+    assert plan.work.method == "author.batch.plan" && plan.reason is .Plan { owner: 3, draft: proposed } && proposed == draft
+    let id = plan.work.id
+    assert !plan.sent && inbox.try_send(plan.work.clone()).is_ok()
+    plan.sent = true
+    e.client.pending = .Some(move plan)
+    assert !e.layout.quiet && !e.layout.reduced && e.zoom.is_empty()
+    // Walk a four-bit Gray cycle. For Fullscreen count host request
+    // parity only. The physical OS transition is a separate witness.
+    let fullscreen = false
+    let seen: Vec<u64> = []
+    for last in ["Zoom Panel", "Fullscreen", "Zoom Panel", "Fullscreen"] {
+        for command in ["Quiet mode", "Reduce motion", "Quiet mode", last.clone()] {
+            quiet_key(mut scene, mut e, command)
+            if command == "Fullscreen" { fullscreen = !fullscreen }
+            let mask: u64 = if e.layout.quiet { 1 } else { 0 }
+            if e.layout.reduced { mask += 2 }
+            if e.zoom.contains(1) { mask += 4 }
+            if fullscreen { mask += 8 }
+            assert !seen.contains(mask)
+            seen.push(mask)
+            let tree = quiet_signals(scene, e, draft, saved)?
+            assert tree.has("Pending · author.batch.plan")
+            assert tree.has("validation.failed • Refresh and review again")
+            assert tree.has("Draft Name", .TextField, tree.focus, draft.value) && keyboard_selection(scene, saved)
+            assert scene.slab.shown.find(toolbar_id().child("more")).is_none() == e.layout.quiet
+            assert e.client.pending is .Some(req) && req.sent && req.work.id == id && e.client.review.is_none()
+        }
+    }
+    assert !e.layout.quiet && !e.layout.reduced && e.zoom.is_empty()
+    assert seen.len() == 16 && !fullscreen
+    let .Ok(answer) = try outbox.recv() else { assert false; return }
+    assert answer.id == id && answer.reply.code.is_empty()
+    e.answer(answer, 0)
+    assert e.client.pending.is_none()
+}
+
+priv fn quiet_confirmation(mut scene: ui.Scene<Action>, mut e: Editor, draft: Draft, saved: DraftLocation)
+    needs { std.test.Asserts } fails { NotFound } {
+    let sequence = e.client.next
+    // Shortcuts defer to a live review. Use the reachable header control
+    // and return to Cancel by Tab without duplicating the request.
+    for label in ["Focus", "Exit Focus"] {
+        keyboard_tab(mut scene, mut e, label)
+        quiet_key(mut scene, mut e, "Quiet mode", true)
+        let tree = quiet_signals(scene, e, draft, saved)?
+        assert e.layout.quiet == (label == "Focus") && !tree.has("Pending · author.batch.plan")
+        assert tree.has(if e.layout.quiet { "Exit Focus" } else { "Focus" }, .Button, tree.focus)
+        assert tree.has("Review author.batch.apply", .Heading)
+        assert tree.has("root · Name · revision 0 · Root → ${draft.value}")
+        assert tree.has("Cancel", .Button) && tree.has("Apply edit now", .Button)
+        assert e.client.next == sequence && e.client.pending.is_none() && e.client.review.is_some()
+    }
+    keyboard_tab(mut scene, mut e, "Cancel")
+}
+
+fn quiet_journey(target: Target, large: bool, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.test.Asserts } fails { NotFound } {
+    let e = Editor.new(target, "quiet-$large")
+    let scene = ui.Scene.open<Action>(4096, 960.0, 560.0)
+    scene.prefer(.Instant)
+    let info = ui.WindowInfo { w: 960.0, h: 560.0, focused: true }
+    ui.dispatch_with(mut scene, mut e, .Window { id: 1, info }, draw_main, route)
+    navigation_frame(mut scene, mut e)
+    keyboard_open(mut scene, mut e, inbox, outbox, "owner")
+    e.client.watch_job()
+    keyboard_reply(mut scene, mut e, "job.changes", inbox, outbox)
+    assert e.client.job.history.len() == 1 && !e.client.job.syncing
+    let event = e.client.job.history[0]
+    assert event.kind == "job.progress" && event.job.operation == "game.run" && event.job.status == "queued"
+    assert event.job.progress == .Some(JobProgress { unit: "ticks", completed: 0, total: 16 })
+    quiet_bind(mut scene, mut e, "Quiet mode", 117)
+    quiet_bind(mut scene, mut e, "Reduce motion", 114)
+    quiet_bind(mut scene, mut e, "Fullscreen", 105)
+    if large {
+        let .Some(key) = e.keys.effective("Larger text") else { assert false; return }
+        navigation_input(mut scene, mut e, .Key { key: key.input(), mods: key.mods() })
+        assert e.appearance.enlarged
+    }
+    keyboard_draft(mut scene, mut e, false, "Boat/1")?
+    let invalid = e.client.drafts.get(3)?
+    let saved = e.drafts_private.fields.get(3)?.location()
+    keyboard_press(mut scene, mut e, "Review change")
+    keyboard_reply(mut scene, mut e, "author.batch.plan", inbox, outbox)
+    assert e.last_error == "validation.failed" && e.client.review.is_none()
+    for _ in 0..2 {
+        quiet_key(mut scene, mut e, "Quiet mode")
+        let tree = quiet_signals(scene, e, invalid, saved)?
+        assert tree.has("validation.failed • Refresh and review again")
+        assert tree.has("Review change", .Button, tree.focus)
+    }
+    navigation_input(mut scene, mut e, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+    assert keyboard_at(scene, "Draft Name", .TextField, invalid.value) && keyboard_selection(scene, saved)
+    let corrected = "船 1"
+    navigation_input(mut scene, mut e, .Key { key: .Home })
+    navigation_input(mut scene, mut e, .Key { key: .End, mods: ui.Mods { shift: true } })
+    navigation_input(mut scene, mut e, .Commit { text: corrected.clone() })
+    navigation_input(mut scene, mut e, .Key { key: .Left, mods: ui.Mods { shift: true } })
+    keyboard_cancel(mut scene, mut e, large, "Draft Name", corrected, inbox, outbox, true)?
+}

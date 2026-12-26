@@ -8,6 +8,10 @@ struct Stamp {
     window: u64,
     panel: u64,
     scale: u64,
+    extent: WindowExtent,
+    session: str = "",
+    epoch: u64 = 0,
+    lease: u64 = 0,
     camera_x: i64,
     camera_y: i64,
     magnification: u64,
@@ -20,14 +24,64 @@ struct Stamp {
     historical: bool,
 }
 
+// A live host can be smaller than the minimum for its saved tree. Keep
+// its observed bounds and fractional scale out of the personal profile.
+@derive(Copy, Eq)
+struct WindowExtent { width: u64, height: u64, scale_milli: u64 }
+
+fn Root.window_extent(root: Root) -> WindowExtent {
+    WindowExtent { width: root.width, height: root.height,
+        scale_milli: if root.placement is .Some(p) { p.scale_milli } else { root.scale * 1000 } }
+}
+
+fn measured_extent(info: ui.WindowInfo) -> Option<WindowExtent> {
+    if !(info.w >= 1.0 && info.w <= 65536.0 && info.h >= 1.0 && info.h <= 65536.0 &&
+        info.scale >= 0.25 && info.scale <= 8.0) { return .None }
+    .Some(WindowExtent { width: info.w.to_u64(), height: info.h.to_u64(), scale_milli: (info.scale * 1000.0).to_u64() })
+}
+
+fn Editor.presented_extent(e: Editor, root: Root) -> WindowExtent {
+    e.measured.lookup(root.id) ?? root.window_extent()
+}
+
+fn Editor.observe_extent(mut e: Editor, id: u64, move info: Option<ui.WindowInfo>) {
+    let _ = e.measured.remove(id)
+    let .Some(i) = e.layout.window(id) else { return }
+    let .Some(value) = info else { return }
+    if measured_extent(value) is .Some(size) && e.layout.roots[i].window_extent() != size {
+        e.measured.insert(id, size)
+    }
+}
+
 fn stamp(root: Root, panel: Panel, s: Snapshot, emphasis: Option<Comparison>, historical: bool) -> Stamp {
     Stamp {
-        window: root.id, panel: panel.id, scale: root.scale,
+        window: root.id, panel: panel.id, scale: root.scale, extent: root.window_extent(),
         camera_x: panel.x, camera_y: panel.y, magnification: panel.magnification,
         project: s.project_id.clone(), scene: s.scene_id.clone(),
         generation: s.cursor.generation.clone(), content: s.content_generation.clone(), revision: s.revision,
         emphasis: emphasis.clone(), historical,
     }
+}
+
+// A comparison marker changes only the upload copy, never the pick buffer.
+fn Stamp.same_pick(a: Stamp, b: Stamp) -> bool {
+    if a.emphasis == b.emphasis { return a == b }
+    let other = b.clone()
+    other.emphasis = a.emphasis.clone()
+    a == other
+}
+
+// Preserve a valid drag through cosmetic updates on a live surface. A
+// remount, a missing upload or a changed binding starts a fresh lease,
+// even if the host recycles its image ID or the camera returns exactly.
+fn Editor.scene_upload(e: Editor, root: Root, panel: Panel, p: Projection, surface: u64, mut serial: u64) -> Stamp {
+    let source = e.frame(root, panel, p)
+    if e.views.get_view(panel.id) is .Some(old) {
+        if old.surface == surface && !old.image.is_none() && source.same_pick(old.stamp) { return source }
+    }
+    serial += 1
+    source.lease = serial
+    source
 }
 
 struct Viewport {
@@ -180,11 +234,17 @@ fn Editor.position(mut e: Editor, panel: u64, dx: f64, dy: f64) {
 }
 
 fn Editor.drop(mut e: Editor, source: Stamp, x: u64, y: u64) {
+    if e.grab is .Some(active) && active.source != source { return }
     let .Some(initial) = std.mem.replace(mut e.grab, .None) else { return }
-    if initial.source != source || x >= FRAME_W || y >= FRAME_H { return }
+    if x >= FRAME_W || y >= FRAME_H { return }
     let dx = x.to_f64() - initial.x.to_f64()
     let dy = y.to_f64() - initial.y.to_f64()
     if dx * dx + dy * dy >= 16.0 {
+        let .Some(view) = e.views.get_view(source.panel) else { return }
+        if view.stamp != source || view.frame.pick_object(initial.x, initial.y) != .Some(e.focus_id(source.panel)) {
+            e.client.status = "frame.stale • Select the object again"
+            return
+        }
         let zoom = source.camera().zoom
         e.position(source.panel, dx / zoom, dy / zoom)
     }

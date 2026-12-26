@@ -727,6 +727,25 @@ output or assistive technology.
   blood test integration/game_trial_editor_tests.blood integration/recording_editor_tests.blood integration/trial_editor_tests.blood --engine native --timeout 2100 --json
   blood test integration/replay_reconnect_tests.blood --engine native --timeout 2100 --json
   ```
+- **GUI-UX-005/006, GUI-LAYOUT-013/014, E2E-UI-004**.
+  Review found that completing a newer job hid another job's progress
+  in Focus. [The failing case](../editor/activity_tests.blood) on
+  `b728770f` now checks each job's latest status before and after that
+  older job finishes. On `899dccae` against `de886b5a`, 91/91 passed.
+  [Thirty keyboard runs](../integration/navigation_editor_tests.blood)
+  alternated position and name drafts, reviewed and cancelled. The
+  project and queued job stayed unchanged. [Sixteen combinations](../editor/quiet_host_tests.blood)
+  retained pending, error, progress and focus semantics before the editor
+  received a queued reply. In [two memory windows](../integration/surface_editor_tests.blood)
+  a peer moved Mira from X 50 to 54. The draft selection, both pane
+  geometries and saved profile bytes survived. Obsolete pointer events
+  could not consume another pane's drag.
+  Repeat on native screens for Close, monitor loss, IME, VoiceOver,
+  fullscreen and presentation.
+
+  ```sh
+  blood test editor/activity_tests.blood editor/graphics_command_tests.blood editor/trial_tests.blood editor/build_issue_tests.blood editor/run_recordings_tests.blood editor/surface_tests.blood editor/viewport_tests.blood editor/point_tests.blood editor/zoom_tests.blood editor/layout_display_tests.blood editor/layout_tree_tests.blood editor/workspace_view_tests.blood editor/inspector_tests.blood editor/shortcuts_tests.blood editor/main_tests.blood editor/navigation_tests.blood editor/workspace_toolbar_tests.blood editor/welcome_tests.blood integration/navigation_editor_tests.blood integration/surface_editor_tests.blood --engine native --timeout 2100 --json
+  ```
 
 ## Merged-main debugging and catalog checks
 

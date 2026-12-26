@@ -1,0 +1,388 @@
+namespace ichoreditor
+
+test "E2E-UI-004 a late pick cannot move focus or consume another pane's active drag" {
+    let state = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut state)
+    e.change(.Open { window: 1, kind: "Scene" })
+    e.change(.Duplicate(2))
+    point_frame(mut e, 2)?
+    point_frame(mut e, 3)?
+    let stale = e.views.get(2)?.stamp
+    e.change(.Pan { id: 2, dx: 1, dy: 0 })
+    point_frame(mut e, 2)?
+    let active = e.views.get(3)?.stamp
+    let cmds = ui.Cmds.new<Action>()
+    update(mut e, .Pick { source: active.clone(), x: 192, y: 120 }, mut cmds)
+    assert e.grab is .Some(g) && g.source == active
+    let layout = e.layout.clone()
+    update(mut e, .Pick { source: stale.clone(), x: 192, y: 120 }, mut cmds)
+    assert e.client.status.starts_with("frame.stale") && e.layout == layout
+    update(mut e, .CancelDrag(stale.clone()), mut cmds)
+    assert e.grab is .Some(g) && g.source == active
+    update(mut e, .Drop { source: stale, x: 208, y: 120 }, mut cmds)
+    assert e.grab is .Some(g) && g.source == active
+    assert !e.selected.contains(2) && e.selected.get(3)?.object_id == "root"
+    update(mut e, .CancelDrag(active.clone()), mut cmds)
+    assert e.grab.is_none() && e.client.drafts.is_empty()
+    update(mut e, .Pick { source: active.clone(), x: 192, y: 120 }, mut cmds)
+    update(mut e, .Drop { source: active, x: 208, y: 120 }, mut cmds)
+    assert e.grab.is_none() && e.client.drafts.len() == 1
+    let proposal = e.client.drafts.get(4)?
+    assert proposal.object_id == "root" && std.json.decode<Vec<f64>>(proposal.value)?[0] == 1.0
+    assert e.client.pending.is_none() && state.revision == 0
+}
+
+test "E2E-UI-004 resize and same-revision reconnection reject old frame input before and after reupload" {
+    let state = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut state)
+    e.change(.Preset("Split Lens"))
+    let cmds = ui.Cmds.new<Action>()
+    for transition in ["resize", "fractional scale", "reconnect", "new session"] {
+        point_frame(mut e, 2)?
+        let stale = e.views.get(2)?.stamp
+        e.select(2, "root", 0)
+        assert e.point_reference(2).is_some()
+        if transition == "resize" {
+            update(mut e, .Window { id: 1, info: .{ w: 1280.0, h: 720.0, scale: 1.0, focused: true } }, mut cmds)
+            assert e.layout.roots[0].width == 1280 && e.layout.roots[0].height == 720
+        } else if transition == "fractional scale" {
+            // Position changes on the same display do not renew the image.
+            let position = WindowPlacement {
+                display: "A", role: "", x: 70, y: 32, global_x: 70, global_y: 32, scale_milli: 1000,
+            }
+            e.change(.Position { window: 1, placement: position.clone() })
+            assert e.point_reference(2).is_some()
+            e.change(.Position { window: 1, placement: .{ scale_milli: 1500, ..position } })
+            assert e.layout.roots[0].scale == 1 && e.layout.roots[0].width == stale.extent.width
+        } else {
+            if transition == "new session" {
+                catalog.session_incarnation = "session-b"
+                e.client.discover()
+                while e.client.pending.is_some() { assert serve(mut e, mut catalog, mut state, 1) }
+                assert e.client.phase == .Lost && e.client.catalog.is_none() && e.selected.is_empty()
+            } else { e.client.lost("transport.disconnected") }
+            e.client.discover()
+            while e.client.pending.is_some() { assert serve(mut e, mut catalog, mut state, 2) }
+            assert e.client.phase == .Confirm
+            e.client.refresh()
+            while e.client.pending.is_some() { assert serve(mut e, mut catalog, mut state, 3) }
+            assert e.client.phase == .Live
+            if transition == "new session" { e.change(.Preset("Split Lens")) }
+        }
+        assert e.point_reference(2).is_none()
+        for ready in [false, true] {
+            if ready { point_frame(mut e, 2)? }
+            let layout = e.layout.clone()
+            update(mut e, .Pick { source: stale.clone(), x: 0, y: 0 }, mut cmds)
+            assert e.client.status.starts_with("frame.stale") && e.layout == layout
+            if transition != "new session" { assert e.selected.get(2)?.object_id == "root" }
+            assert e.point_reference(2).is_none() && e.grab.is_none()
+        }
+        let current = e.views.get(2)?.stamp
+        assert current.revision == stale.revision && current != stale
+        update(mut e, .Pick { source: current.clone(), x: 192, y: 120 }, mut cmds)
+        assert e.point_reference(2).is_some()
+        update(mut e, .Drop { source: current, x: 192, y: 120 }, mut cmds)
+        assert e.client.pending.is_none() && e.client.drafts.is_empty() && state.revision == 0
+    }
+}
+
+// Use actual software captures and the production lease allocator. The
+// memory host supplies only an external slot in place of a GPU texture.
+fn memory_upload(mut e: Editor, panel: u64, surface: u64)
+    needs { std.test.Asserts } fails { ichor.render.Error } {
+    let .Some(pos) = e.layout.locate(panel) else { assert false; return }
+    let root = e.layout.roots[pos.root]
+    let tabs = root.groups[pos.group]
+    let .Some(p) = e.client.projection else { assert false; return }
+    assert tabs.active == panel && e.visible(root, tabs) && tabs.panels[pos.tab].kind == "Scene"
+    let serial = e.frame_serial
+    let stamp = e.scene_upload(root, tabs.panels[pos.tab], p, surface, mut serial)
+    let view = e.extract_view(p.snapshot, stamp)?
+    let .Some(slot) = ui.ExternalSlot.new(panel.to_u32()) else { assert false; return }
+    view.image = ui.ImageId.external(slot)
+    view.surface = surface
+    view.focus = e.focus_id(panel)
+    view.quiet = e.layout.quiet
+    e.frame_serial = serial
+    e.views.insert(panel, move view)
+}
+
+test "RENDER-LIFETIME-001 E2E-UI-004 a missing image and a replacement surface retire only their own input" {
+    let state = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut state)
+    e.change(.Open { window: 1, kind: "Scene" })
+    e.change(.Duplicate(2))
+    e.change(.Detach(3))
+    let cmds = ui.Cmds.new<Action>()
+    memory_upload(mut e, 2, 41)?
+    memory_upload(mut e, 3, 42)?
+    e.select(2, "root", 0)
+    let first = e.views.get(2)?.stamp
+    for surface in [42u64, 43] {
+        let old = e.views.get(3)?.stamp
+        update(mut e, .Pick { source: old.clone(), x: 192, y: 120 }, mut cmds)
+        let selected = e.selected.get(3)?
+        memory_upload(mut e, 3, 42)?
+        assert selected.on_frame(e.views.get(3)?) && e.point_reference(3).is_some()
+        if surface == 42 {
+            let .Some(failed) = e.views.remove(3) else { assert false; return }
+            failed.image = ui.ImageId.none()
+            e.views.insert(3, move failed)
+            assert e.point_reference(3).is_none()
+        }
+        memory_upload(mut e, 3, surface)?
+        let current = e.views.get(3)?.stamp
+        assert current.lease != old.lease && !selected.on_frame(e.views.get(3)?)
+        assert e.point_reference(3).is_none() && e.focus_id(3) == "root"
+        update(mut e, .Pick { source: old.clone(), x: 0, y: 0 }, mut cmds)
+        assert e.client.status.starts_with("frame.stale") && e.focus_id(3) == "root"
+        update(mut e, .Drop { source: old, x: 208, y: 120 }, mut cmds)
+        assert e.client.drafts.is_empty()
+        update(mut e, .Pick { source: current.clone(), x: 192, y: 120 }, mut cmds)
+        update(mut e, .Drop { source: current, x: 192, y: 120 }, mut cmds)
+        assert e.point_reference(3).is_some()
+        assert e.point_reference(2).is_some() && e.views.get(2)?.stamp == first
+    }
+    assert e.client.pending.is_none() && state.revision == 0
+}
+
+test "E2E-UI-004 RENDER-LIFETIME-001 two Scene cameras survive a simulated display loss with software submissions pending" {
+    let state = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut state)
+    let .Some(projection) = e.client.projection.clone() else { assert false; return }
+    let s = projection.snapshot
+    e.change(.Open { window: 1, kind: "Scene" })
+    e.change(.Duplicate(2))
+    e.change(.Pan { id: 3, dx: 3, dy: 1 })
+    e.change(.Detach(3))
+    e.change(.Position { window: 4, placement: .{
+        display: "B", role: "", global_x: 1500, global_y: 80, x: 60, y: 80, scale_milli: 2000,
+    } })
+    e.change(.Resize { window: 4, width: 1280, height: 820, scale: 2 })
+    memory_upload(mut e, 2, 41)?
+    memory_upload(mut e, 3, 42)?
+    let .Some(camera) = e.views.get(2)?.frame.origin.viewport else { assert false; return }
+    let .Some(detached) = e.views.get(3)?.frame.origin.viewport else { assert false; return }
+    assert camera.x == 0.0 && detached.x == 3.0 && detached.y == 1.0
+    let one = ichor.render.extract(ichor.render.from_objects(s.objects, s.revision, 0, camera)?)?
+    let two = ichor.render.extract(ichor.render.from_objects(s.objects, s.revision, 0, detached)?)?
+    let main = ichor.render.Renderer.new(2)
+    let other = ichor.render.Renderer.new(3)
+    let config = ichor.render.Settings { width: FRAME_W, height: FRAME_H, view_id: 2 }
+    let remote = ichor.render.Settings { view_id: 3, aa: .Temporal, ..config.clone() }
+    let graph = ichor.render.pipeline(true)
+    let initial = other.submit(two, remote, graph)?
+    let before = other.complete(initial)?
+    let a = main.submit(one, config, ichor.render.pipeline(false))?
+    let b = other.submit(two, remote, graph)?
+    assert a.owner != b.owner && (try other.complete(a)).is_err()
+    let old = e.layout.roots[1].clone()
+    assert old.fit_display([]).is_none() && other.in_flight() == .Some(b)
+    let loss = other.lose()?
+    assert loss.diagnostic.code == "device-lost" && loss.invalidated == .Some(b)
+    assert other.in_flight().is_none() && main.in_flight() == .Some(a)
+    let current = main.complete(a)?
+    assert current.rgba == e.views.get(2)?.frame.rgba && current.pick_object(192, 120) == .Some("root")
+    let primary = WorkArea { id: "A", primary: true, x: 0, y: 0, width: 1000, height: 640, scale_milli: 1000 }
+    let .Some(fit) = old.fit_display([primary]) else { assert false; return }
+    assert fit.placement.display == "A" && fit.width == 1000 && fit.height == 640
+    e.change(.Position { window: old.id, placement: fit.placement.clone() })
+    e.change(.Resize { window: old.id, width: fit.width, height: fit.height, scale: 1 })
+    other.rebuild()?
+    let c = other.submit(two, remote, graph)?
+    assert c.generation != b.generation && (try other.complete(b)).is_err()
+    let restored = other.complete(c)?
+    assert restored.info.reset == .DeviceLoss && restored.rgba == before.rgba
+    memory_upload(mut e, 3, 43)?
+    assert e.views.get(3)?.frame.origin.viewport == .Some(detached) && e.layout.roots[1].groups == old.groups
+    let last = other.submit(two, remote, graph)?
+    assert other.shutdown() == .Some(last) && (try other.complete(last)).is_err()
+    assert main.status() == .Ready && main.shutdown().is_none()
+    assert e.client.projection is .Some(p) && p.snapshot == s && e.client.pending.is_none()
+}
+
+test "GUI-LAYOUT-013 Close on a legacy detached Inspector with no origin requires an explicit destination" {
+    let data = r#"{
+      "schema":1,"profile":"local","revision":17,"next":9,"follow":false,"quiet":false,"reduced":true,
+      "roots":[
+        {"id":1,"width":1120,"height":780,"scale":1,"focus":2,
+         "groups":[{"active":2,"panels":[{"id":2,"kind":"Scene","pinned":true,"x":0,"y":0,"filter":"","payload":""}]}]},
+        {"id":7,"width":960,"height":650,"scale":1,"focus":8,
+         "groups":[{"active":8,"panels":[{"id":8,"kind":"Inspector","pinned":true,"x":0,"y":0,"filter":"","payload":""}]}]}
+      ]}"#
+    let .Some(layout) = decode_layout(data, "local") else { assert false; return }
+    let state = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut state)
+    e.layout = move layout
+    e.select(8, "root", 0)
+    e.edit(8, "Position")
+    e.component(8, 0, "14.")
+    let draft = e.client.drafts.get(8)?
+    let tab = e.layout.roots[1].groups[0].panels[0].tab
+    let held = e.layout.clone()
+    let cmds = ui.Cmds.new<Action>()
+    update(mut e, .Close(7), mut cmds)
+    assert e.layout == held && e.client.status.contains("Window retained")
+    update(mut e, .Escape(7), mut cmds)
+    assert e.layout == held && e.client.drafts.get(8)? == draft
+    update(mut e, .Change(.ReturnTo { window: 7, pane: held.roots[0].active_pane() }), mut cmds)
+    assert e.layout.roots.len() == 1 && e.layout.roots[0].focus == 8
+    assert e.layout.roots[0].groups[0].panels[1].tab == tab && e.client.drafts.get(8)? == draft
+    assert state.revision == 0 && e.client.pending.is_none() && e.client.review.is_none()
+}
+
+test "E2E-UI-004 GUI-LAYOUT-014 the compact host accepts input and keyboard landing only for its presented pane" {
+    let state = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut state)
+    e.change(.Open { window: 1, kind: "Scene" })
+    e.change(.DuplicateSplit { id: 2, vertical: true, before: false })
+    e.change(.DuplicateSplit { id: 3, vertical: true, before: false })
+    let cmds = ui.Cmds.new<Action>()
+    update(mut e, .Window { id: 1, info: .{ w: 1120.0, h: 560.0, scale: 1.0, focused: true } }, mut cmds)
+    let layout = e.layout.clone()
+    let root = layout.roots[0]
+    let area = workspace_area(e, 1, root.width, root.height)
+    assert root.geometry(root.width, root.height).is_some() && root.geometry(area.width, area.height).is_none()
+    // A frame may already be queued at this size when the pane loses focus.
+    point_frame(mut e, 2)?
+    let hidden = e.views.get(2)?.stamp
+    e.select(2, "root", 0)
+    memory_upload(mut e, 4, 41)?
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 560.0)
+    scene.prefer(.Instant)
+    paint_window(mut scene, 1, e)
+    assert scene.rect_of(pane_header(2)).is_some() && scene.rect_of(pane_header(0)).is_none()
+    update(mut e, .Pick { source: hidden.clone(), x: 0, y: 0 }, mut cmds)
+    assert e.layout == layout && e.client.status.starts_with("frame.stale")
+    assert e.focus_id(2) == "root" && e.point_reference(2).is_none()
+    let landing = Landing { window: 1, panel: 2 }
+    assert landing.control(e).is_none()
+    let tab = pane_header(2).child("tab-4")
+    window_input(mut scene, 1, mut e, .Focus { id: tab })
+    window_input(mut scene, 1, mut e, .Key { key: .Down })
+    assert scene.focused() == toolbar_id().child("more") && e.layout == layout
+    e.zoom_panel(1, true)
+    update(mut e, .Pick { source: hidden.clone(), x: 0, y: 0 }, mut cmds)
+    assert e.layout == layout && e.zoom.lookup(1) == .Some(root.active_pane())
+    update(mut e, .Change(.Show(2)), mut cmds)
+    assert e.zoom.is_empty() && e.layout.roots[0].focus == 2 && landing.control(e).is_some()
+    memory_upload(mut e, 2, 41)?
+    paint_window(mut scene, 1, e)
+    assert scene.rect_of(pane_header(0)).is_some() && scene.rect_of(pane_header(2)).is_none()
+    surface_pick(mut scene, 1, mut e, 2)?
+    assert e.client.pending.is_none() && e.client.drafts.is_empty() && state.revision == 0
+}
+
+test "E2E-UI-004 a new selection on the same upload cannot redirect an older drag" {
+    let state = ichor.scene.State.new()
+    state.scenes[0].objects.push(.{ object_id: "pier", name: "Pier", parent_id: "root", position: [4.0, 0.0, 0.0] })
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut state)
+    e.change(.Open { window: 1, kind: "Scene" })
+    memory_upload(mut e, 2, 41)?
+    let source = e.views.get(2)?.stamp
+    let cmds = ui.Cmds.new<Action>()
+    update(mut e, .Pick { source: source.clone(), x: 192, y: 120 }, mut cmds)
+    assert e.grab.is_some() && e.focus_id(2) == "root"
+    update(mut e, .Select { panel: 2, id: "pier", generation: 0 }, mut cmds)
+    update(mut e, .Drop { source, x: 208, y: 120 }, mut cmds)
+    assert e.grab.is_none() && e.client.status.starts_with("frame.stale")
+    assert e.point_reference(2) is .Some(ref) && ref.object_id == "pier"
+    assert e.client.pending.is_none() && e.client.drafts.is_empty() && state.revision == 0
+}
+
+test "GUI-LAYOUT-014 Zoom and Restore via search return to the active tab or partial Inspector field" {
+    let state = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut state)
+    e.change(.Preset("Split Lens"))
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 780.0)
+    scene.prefer(.Instant)
+    memory_upload(mut e, 2, 41)?
+    paint_window(mut scene, 1, e)
+    surface_pick(mut scene, 1, mut e, 2)?
+    for draft in [false, true] {
+        let target = pane_header(0).child("tab-2")
+        if draft {
+            partial_draft(mut scene, mut e)?
+            let .Some(field) = e.inspector_focus(3) else { assert false; return }
+            target = field
+        } else { window_input(mut scene, 1, mut e, .Focus { id: target }) }
+        let before = e.layout.clone()
+        for query in ["zoom", "restore layout"] {
+            assert scene.focused() == target
+            assert click(mut scene, mut e, command_input())
+            window_input(mut scene, 1, mut e, .Commit { text: query.clone() })
+            window_input(mut scene, 1, mut e, .Key { key: .Enter })
+            assert e.search.window == 0 && e.zoom.contains(1) == (query == "zoom")
+            assert scene.focused() == target && e.layout == before
+            if draft {
+                assert e.client.drafts.get(3)?.fields()[0] == "14."
+                assert e.drafts_private.fields.get(3)?.location() == DraftLocation { field: 0, anchor: 3, caret: 2 }
+            }
+        }
+    }
+    assert state.revision == 0 && e.client.pending.is_none() && e.client.review.is_none()
+}
+
+test "E2E-UI-004 an undersized host keeps its saved tree but retires hidden input until a compatible upload" {
+    let state = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut state)
+    e.change(.Resize { window: 1, width: 1440, height: 1200, scale: 1 })
+    e.change(.Open { window: 1, kind: "Scene" })
+    for id in [2u64, 3, 4] { e.change(.DuplicateSplit { id, vertical: true, before: false }) }
+    let layout = e.layout.clone()
+    let root = layout.roots[0]
+    assert root.focus == 5 && root.geometry(1120, 560).is_none()
+    let invalid = layout.clone()
+    assert !invalid.commit(.Resize { window: 1, width: 1120, height: 560, scale: 1 }) && invalid == layout
+    memory_upload(mut e, 2, 41)?
+    memory_upload(mut e, 5, 41)?
+    e.select(2, "root", 0)
+    e.select(5, "root", 0)
+    let old = e.views.get(5)?.stamp
+    let hidden = e.views.get(2)?.stamp
+    let cmds = ui.Cmds.new<Action>()
+    for scale in [1.0f32, 1.5, 1.75] {
+        let previous = e.views.get(5)?.stamp
+        update(mut e, .Window { id: 1, info: .{ w: 1120.0, h: 560.0, scale, focused: true } }, mut cmds)
+        assert e.layout == layout && !e.visible(root, root.groups[0]) && e.visible(root, root.groups[3])
+        assert e.point_reference(2).is_none() && e.point_reference(5).is_none()
+        update(mut e, .Pick { source: hidden.clone(), x: 0, y: 0 }, mut cmds)
+        assert e.layout == layout && e.focus_id(2) == "root" && e.grab.is_none()
+        memory_upload(mut e, 5, 41)?
+        let current = e.views.get(5)?.stamp
+        assert current.lease != previous.lease && current != old
+        assert current.extent == WindowExtent { width: 1120, height: 560, scale_milli: (scale * 1000.0).to_u64() }
+        update(mut e, .Pick { source: previous, x: 0, y: 0 }, mut cmds)
+        assert e.client.status.starts_with("frame.stale") && e.focus_id(5) == "root"
+        let scene = ui.Scene.open<Action>(4096, 1120.0, 560.0)
+        scene.prefer(.Instant)
+        paint_window(mut scene, 1, e)
+        assert scene.rect_of(pane_header(0)).is_none() && scene.rect_of(pane_header(3)).is_some()
+        surface_pick(mut scene, 1, mut e, 5)?
+    }
+    // Retire a missing host. A new handle must supply its own size.
+    e.observe_extent(1, .None)
+    assert e.measured.is_empty()
+    e.observe_extent(1, .Some(.{ w: 1040.0, h: 600.0, scale: 2.0 }))
+    assert e.presented_extent(root).width == 1040 && !e.visible(root, root.groups[0])
+    update(mut e, .Window { id: 1, info: .{ w: 1440.0, h: 1200.0, scale: 1.0, focused: true } }, mut cmds)
+    assert e.measured.is_empty() && e.layout == layout && e.visible(root, root.groups[0]) && e.point_reference(5).is_none()
+    memory_upload(mut e, 5, 43)?
+    update(mut e, .Pick { source: old, x: 0, y: 0 }, mut cmds)
+    assert e.client.status.starts_with("frame.stale") && e.focus_id(5) == "root"
+    let restored = e.views.get(5)?.stamp
+    update(mut e, .Pick { source: restored.clone(), x: 192, y: 120 }, mut cmds)
+    update(mut e, .Drop { source: restored, x: 192, y: 120 }, mut cmds)
+    assert e.point_reference(5).is_some() && e.layout == layout && e.client.drafts.is_empty()
+    assert state.revision == 0 && e.client.pending.is_none()
+}
