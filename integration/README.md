@@ -21,6 +21,13 @@ identity, private SQL state and two real kills. Keep [model exploration and
 replay](../verification/README.md) separate. Test helpers and adapters stay
 outside shipped binaries.
 
+Give the integration run its own writable `BLOOD_PKG_CACHE` populated
+from the lock. The storage fixture creates a disposable workspace and
+runs `blood pkg lock --offline`. Check temporary space on the actual
+fixture mount. [Documentation checks](docs_driver_tests.blood) copy
+the reference library for each concurrent checkout. Record the failing
+operation and errno separately from a test assertion.
+
 ## Selection
 
 The [migration inventory](python-coverage.tsv) maps 38 Python sources

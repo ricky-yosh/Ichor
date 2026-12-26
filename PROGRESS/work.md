@@ -298,6 +298,27 @@ output or assistive technology.
   These use local test dispatch and memory Rune. Direct drag actions
   cannot establish pointer capture over a repaint. Native comparisons
   against 11, 18/S05, 19, 20 and 29 remain open.
+- **SES-RETRY-006, AG-EDIT-006**. The timed fixture on `d27f1a01`
+  passed 1/1 with the Linux dev tools (server built from `44e5a5ed`).
+  Waiting on the live owner for a full hour now catches early exit.
+  [Expiry and restart](../integration/README.md#grant-expiry-across-restart)
+  still produced one edit and returned the original receipt.
+- **SUPPORT-001, SES-ATOMIC-019**. Five tools built from `94ebd77c`
+  passed the release boundary scan. The uncached process group in
+  `tools/ci/check.py` passed **127/129**. The [store](../integration/storage_tests.blood)
+  probe could not lock offline in a read-only package cache. The same
+  probe passed with a private writable copy. In [terminal write interruption](../integration/support_tests.blood)
+  a separate trace showed the final rename racing the kill after the
+  second file check. On `24cae614` the test confirms a stopped child
+  before inspecting staging. Twelve consecutive real kills passed, then
+  the store and support files passed 5/5 on the same tools (native,
+  600 s). A full replacement run remains separate.
+- **Tooling reproduction**. At `6f03759d`, Linux syscall traces showed
+  ENOSPC on the marker write with a 4 KiB scratch mount and during the
+  [queue fixture's tree copy](../integration/docs_driver_tests.blood)
+  with 64 MiB. With a 1 GiB mount and one job the same native tooling
+  group passed 37/37. This demonstrates a resource failure signature.
+  The prior macOS I/O errors lack matching syscall evidence.
 
 ## Merged-main debugging and catalog checks
 

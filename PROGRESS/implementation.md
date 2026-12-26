@@ -348,7 +348,7 @@ A declaration alone cannot qualify a target.
 
 | Contract IDs | Mapping | Code | Test declaration | Remaining work |
 | --- | --- | --- | --- | --- |
-| SUPPORT-001 | recorded (backend, CLI) | [engine/support/records.blood](../engine/support/records.blood) | [support test_unwritable_reports_leave_project_results_intact](../integration/support_tests.blood) | Report storage failure preserves the project receipt and discloses missing data. The same suite checks interruption during a write. **Manual QA** covers disk exhaustion and physical power loss. |
+| SUPPORT-001 | recorded (backend, CLI) | [engine/support/records.blood](../engine/support/records.blood) | [support test_unwritable_reports_leave_project_results_intact](../integration/support_tests.blood) | Report storage failure preserves the project receipt and discloses missing data. [Interruption](work.md#linux-dev-continuation) requires the same stopped owner, a staged file, a retained unknown outcome and coverage loss on restart. **Manual QA** covers disk exhaustion and physical power loss. |
 | SUPPORT-002 | recorded (GUI) | [editor/support.blood](../editor/support.blood) | [SUPPORT-002 Rune copies only an explicitly confirmed, still accessible frozen report](../editor/support_tests.blood) | A [local report](../engine/support/report.blood) identifies the emitting backend by SHA-256 when available. The editor rechecks access before copying the frozen report. [backend, CLI · report checks](../integration/support_tests.blood) cover restart and revocation. **Manual QA** covers the system clipboard. |
 
 ## CAP-JOBS
