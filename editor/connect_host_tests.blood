@@ -1,0 +1,372 @@
+namespace ichoreditor
+
+test "GUI-UX-001 confirming a first session opens Scene without replacing a saved or damaged workspace" {
+    provide { std.sys.MemFs } {
+        let target = Target { endpoint: "test/artist.grant", profiles: "/profiles" }
+        let catalog = ichor.catalog.State.new()
+        catalog.project_lineage = "first-project"
+        catalog.session_incarnation = "first-session"
+        let state = ichor.scene.State.new()
+        let card = ui.key("canvas").child("welcome")
+        for step in 0..4 {
+            let e = Editor.new(target, "profile-$step")
+            let scene = ui.Scene.open<Action>(4096, 1120.0, 780.0)
+            scene.prefer(.Instant)
+            render_memory(mut scene, e)
+            assert click(mut scene, mut e, card.child("prefilled"))
+            while e.client.pending.is_some() { assert serve(mut e, mut catalog, mut state, 0) }
+            e.saves()
+            assert e.client.phase == .Confirm && e.client.projection.is_none() && e.layout.roots[0].groups.is_empty()
+            scene.invalidate()
+            render_memory(mut scene, e)
+            assert click(mut scene, mut e, card.child("confirm"))
+            assert serve(mut e, mut catalog, mut state, 0)
+            assert e.client.phase == .Live && e.reload && !e.profile_path.is_empty()
+            e.saves()
+            assert !e.reload && e.layout.valid() && state.revision == 0 && !e.layout.follow
+            if step == 0 {
+                assert e.layout.canonical("Scene") == .Some(2) && e.layout.roots[0].focus == 2
+                assert e.layout.revision == 0 && !std.sys.Fs.exists(e.profile_path)?
+                e.change(.Close(2))
+                e.saves()
+                assert e.layout.roots[0].groups.is_empty() && e.saved_revision == 1
+            } else if step == 1 {
+                assert e.layout.roots[0].groups.is_empty() && e.saved_revision == 1 && e.notice.is_empty()
+                std.sys.write_text(e.profile_path, "damaged")?
+            } else if step == 2 {
+                assert e.layout.roots[0].groups.is_empty() && e.notice.starts_with("layout.invalid")
+                assert std.sys.Fs.read_text(e.profile_path)? == "damaged"
+                assert persist("${e.profile_path}.previous", Layout { profile: e.layout.profile.clone(), revision: 1 })
+            } else {
+                assert e.layout.roots[0].groups.is_empty() && e.saved_revision == 1 && e.notice.starts_with("layout.recovered")
+                assert std.sys.Fs.read_text(e.profile_path)? == "damaged"
+            }
+        }
+    }
+}
+
+priv fn select_named(mut scene: ui.Scene<Action>, mut e: Editor, target: Target) needs { std.test.Asserts } {
+    let card = ui.key("canvas").child("welcome")
+    let choice = memory_labels(mut scene, e)
+    let select = card.child("supplied")
+    assert e.client.phase == .Choose && e.client.next == 1 && e.client.pending.is_none() && e.client.catalog.is_none()
+    assert e.client.target.endpoint.is_empty() && e.client.target.project.is_empty() && e.client.target.scene.is_empty()
+    assert choice.contains("Choose an existing session") && choice.contains("Or enter the session details")
+    assert !choice.contains(".grant") && scene.slab.shown.find(card.child("discover")).is_some()
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let gone: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = scene.a11y.pack_full(mut nodes, mut gone, mut bytes)
+    let found = false
+    for node in nodes {
+        if node.id != select.bits { continue }
+        let start = node.label_at.to_u64()
+        let label = std.text.from_utf8_slice(bytes.view_of()[start..start + node.label_len.to_u64()]) ?? ""
+        assert !found && node.role == ui.engine.Role.Button.raw() && (node.flags & (ui.SELECTED | ui.DISABLED)) == 0
+        assert label == "Select ${target.project} / ${target.scene}" && node.w > 0.0 && node.h > 0.0
+        found = true
+    }
+    assert found && click(mut scene, mut e, select)
+    assert e.client.pending is .Some(read) && read.reason is .Discover && read.work.endpoint == target.endpoint
+    assert e.client.target.endpoint == target.endpoint && e.client.target.project == target.project
+    assert e.client.target.scene == target.scene && e.client.target.explicit_scene && e.client.projection.is_none()
+    let waiting = memory_labels(mut scene, e)
+    assert waiting.contains("Checking session") && !waiting.contains(".grant") && !waiting.contains("Open this scene")
+}
+
+// Discovery and the snapshot cross the worker's authenticated local socket.
+// Run the same device-profile and scene-pin checks as the desktop loop.
+priv fn check_named_session(mut scene: ui.Scene<Action>, mut e: Editor, expected: Catalog,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) needs { std.test.Asserts, std.sys.Fs } {
+    assert e.client.pending.is_some() && memory_labels(mut scene, e).contains("Pending · control.discover")
+    while e.client.pending is .Some(req) {
+        assert req.work.method == "control.discover" && req.reason is .Discover
+        assert req.work.endpoint == e.client.target.endpoint && e.client.projection.is_none()
+        assert exchange(mut e, inbox, outbox)
+        e.saves()
+    }
+    assert e.client.phase == .Confirm && e.client.loading.is_none() && e.client.projection.is_none()
+    assert e.layout.roots[0].groups.is_empty() && e.views.is_empty() && e.client.scenes.pin_checked
+    let .Some(cat) = e.client.catalog else { assert false; return }
+    assert cat.writer == "a" && cat.session == expected.session && cat.version == expected.version
+    assert cat.revision == expected.revision && cat.workspace_scope == expected.workspace_scope && cat.scene_access()
+    for tool in expected.tools { assert cat.lookup(tool.name) == .Some(tool.clone()) }
+    assert cat.lookup("server.stop").is_none() && cat.lookup("code.status").is_none()
+    let labels = memory_labels(mut scene, e)
+    assert labels.contains("Confirm session") && labels.contains("Harbor Lab / ${e.client.target.scene}")
+    assert labels.contains("a · ${expected.session}") && labels.contains("Open this scene")
+    assert labels.contains("${cat.tools.len()} operations · Catalog revision ${expected.revision}")
+    assert !labels.contains(".grant") && !labels.contains("Boardwalk") && !labels.contains("Connect with code access")
+}
+
+// Check the identity on the visible controls, independently of copies in
+// the scene body or in the command list.
+priv fn check_connected_controls(scene: ui.Scene<Action>, tab: ui.Id, session: str) needs { std.test.Asserts } {
+    let canvas = ui.key("canvas")
+    let project = canvas.child("identity").child("project")
+    let writer = canvas.child("signals").child("state").child("session")
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let gone: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = scene.a11y.pack_full(mut nodes, mut gone, mut bytes)
+    let seen = Set.new<u64>()
+    for node in nodes {
+        if node.id != project.bits && node.id != writer.bits && node.id != tab.bits { continue }
+        assert seen.insert(node.id) && node.w > 0.0 && node.h > 0.0
+        let start = node.label_at.to_u64()
+        let text = std.text.from_utf8_slice(bytes.view_of()[start..start + node.label_len.to_u64()]) ?? ""
+        if node.id == tab.bits {
+            assert text == "✓ Scene · Pinned" && node.role == ui.engine.Role.Button.raw() && (node.flags & ui.SELECTED) != 0
+        } else {
+            assert node.role == ui.engine.Role.Label.raw()
+            if node.id == project.bits { assert text == "Harbor Lab" }
+            else { assert text == "a · $session" }
+        }
+    }
+    assert seen.len() == 3
+}
+
+// A memory surface has no native uploader. Bind a slot only after checking
+// the software capture and the actual pick buffer for the mounted Scene.
+priv fn inspect_quay(mut scene: ui.Scene<Action>, mut e: Editor, saved: Snapshot, session: str)
+    needs { std.test.Asserts } fails { NotFound } {
+    let .Some(p) = e.client.projection else { assert false; return }
+    assert p.snapshot == saved && p.stale.is_empty() && p.history.is_empty()
+    assert e.layout.valid() && e.layout.roots.len() == 1 && e.layout.roots[0].groups.len() == 1
+    let root = e.layout.roots[0]
+    let tabs = root.groups[0]
+    let panel = tabs.panels[0]
+    let id = panel.id
+    assert tabs.panels.len() == 1 && panel.kind == "Scene" && tabs.active == id && root.focus == id
+    assert e.visible(root, tabs) && e.selected.is_empty() && e.views.is_empty() && !e.layout.follow
+    let stamp = e.frame(root, panel, p)
+    assert stamp.project == "Harbor Lab" && stamp.scene == "quay" && stamp.revision == 1 && !stamp.historical
+    assert stamp.content == saved.content_generation && stamp.generation == saved.cursor.generation
+    let view = e.extract_view(p.snapshot, stamp) ?? { std.test.fail_msg("Missing authorized viewport"); return }
+    assert view.frame.origin.revision == 1 && view.guides().len() == FRAME_W * FRAME_H * 4
+    assert view.frame.pick_object(FRAME_W / 2, FRAME_H / 2) == .Some("root")
+    view.image = ui.ImageId.external(ui.ExternalSlot.new(1) ?? fail NotFound {})
+    view.surface = 1
+    e.views.insert(id, move view)
+    let labels = memory_labels(mut scene, e)
+    assert labels.contains("Harbor Lab") && labels.contains("quay · r1") && labels.contains("a · $session")
+    assert labels.contains("Connected") && labels.contains("Boardwalk · root")
+    assert !labels.contains(".grant") && !labels.contains("Nothing selected") && !labels.contains("scene-main")
+    let group = ui.key("canvas").child("groups").child("group-0")
+    let frame = group.child("frame")
+    let area = presented(scene, frame)?
+    assert area.w > 0.0 && area.h > 0.0 && area.x >= 0.0 && area.y >= 0.0
+    assert area.x + area.w <= root.width.to_f32() && area.y + area.h <= root.height.to_f32()
+    let tab = group.child("tabs").child("tab-$id")
+    assert scene.slab.shown.find(tab).is_some()
+    check_connected_controls(scene, tab, session)
+
+    // The three-activation measurement ends above. Prove the displayed
+    // handle can really be inspected, without sending another RPC.
+    let next = e.client.next
+    assert click(mut scene, mut e, frame)
+    assert e.focus_id(id) == "root" && e.grab.is_none()
+    assert e.selected.get_view(id) is .Some(selection) && selection.generation == 1 &&
+        e.views.get_view(id) is .Some(current) && selection.on_frame(current)
+    let inspect = group.child("view-$id").child("inspect")
+    assert memory_labels(mut scene, e).contains("Inspect selection")
+    point_key(mut scene, mut e, inspect)
+    let .Some(inspector) = e.layout.canonical("Inspector") else { assert false; return }
+    assert inspector != id && e.focus_id(inspector) == "root" && e.focus_id(id) == "root"
+    let detail = memory_labels(mut scene, e)
+    assert detail.contains("Editing root · generation 1") && detail.contains("Project · r1 · ${std.json.encode(saved.objects[0].position)}")
+    assert e.client.next == next && e.client.drafts.is_empty() && e.client.pending.is_none() && e.client.review.is_none()
+}
+
+// Typing, cancellation and unavailable targets are measured separately.
+priv fn connect_exceptions(dir: str, expected: Catalog, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Fs, std.test.Asserts } {
+    let card = ui.key("canvas").child("welcome")
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 780.0)
+    scene.prefer(.Instant)
+    let e = Editor.new(Target { profiles: "$dir/home/optional" }, "typed")
+    render_memory(mut scene, e)
+    assert click(mut scene, mut e, card.child("connect"))
+    assert click(mut scene, mut e, card.child("discover"))
+    assert memory_labels(mut scene, e).contains("Choose an existing grant, project and scene")
+    assert e.client.pending.is_none() && e.client.phase == .Choose
+    point_type(mut scene, mut e, card.child("project"), "Harbor Lab")
+    point_type(mut scene, mut e, card.child("scene"), "absent")
+    point_type(mut scene, mut e, card.child("endpoint"), "$dir/run/a.grant")
+    assert e.client.target.explicit_scene && e.client.target.scene == "absent" && e.client.target.project == "Harbor Lab"
+    assert scene.slab.shown.find(card.child("supplied")).is_none() && click(mut scene, mut e, card.child("discover"))
+    check_named_session(mut scene, mut e, expected, inbox, outbox)
+    assert click(mut scene, mut e, card.child("cancel"))
+    assert e.client.phase == .Welcome && e.client.pending.is_none() && e.client.catalog.is_none() && e.client.projection.is_none()
+    assert click(mut scene, mut e, card.child("connect"))
+    assert scene.slab.shown.find(card.child("supplied")).is_none() && click(mut scene, mut e, card.child("discover"))
+    check_named_session(mut scene, mut e, expected, inbox, outbox)
+    assert click(mut scene, mut e, card.child("confirm"))
+    assert e.client.pending is .Some(request) && request.work.method == "session.snapshot" &&
+        text_at(request.work.params, "scene_id") == "absent"
+    assert exchange(mut e, inbox, outbox)
+    assert e.client.pending is .Some(list) && list.work.method == "scene.list"
+    assert exchange(mut e, inbox, outbox)
+    let missing = memory_labels(mut scene, e)
+    assert missing.contains("Scene unavailable") && missing.contains("Choose another scene") && missing.contains("Boardwalk · quay")
+    assert e.client.phase == .Confirm && e.client.scenes.missing && e.client.projection.is_none()
+    assert e.client.target.scene == "absent" && e.client.pending.is_none() && e.layout.roots[0].groups.is_empty()
+    assert scene.slab.shown.find(card.child("confirm")).is_none()
+    assert click(mut scene, mut e, card.child("scene-1"))
+    assert e.client.target.scene == "quay" && e.client.phase == .Confirm && !e.client.scenes.missing
+    assert memory_labels(mut scene, e).contains("Harbor Lab / quay") && e.client.pending.is_none() && e.client.projection.is_none()
+    assert click(mut scene, mut e, card.child("cancel"))
+    assert e.client.phase == .Welcome && !e.launch.busy() && e.client.pending.is_none() && e.profile_path.is_empty()
+
+    // A missing service and a missing grant on a live service are different
+    // failures. Neither can silently choose an authorized local neighbor.
+    for (file, code) in [("offline/a", "transport.disconnected"), ("run/absent", "capability.denied")] {
+        let .Some(target) = arguments(["--endpoint", "$dir/$file.grant", "--project", "Harbor Lab", "--scene", "quay"],
+            "$dir/home/optional") else { assert false; return }
+        let lost = Editor.new(target, "lost")
+        let _ = memory_labels(mut scene, lost)
+        assert click(mut scene, mut lost, card.child("connect"))
+        select_named(mut scene, mut lost, target)
+        assert exchange(mut lost, inbox, outbox)
+        let labels = memory_labels(mut scene, lost)
+        assert labels.contains(code) && labels.contains("Choose another session") && !labels.contains(".grant")
+        assert !labels.contains("Boardwalk") && lost.client.phase == .Lost && lost.client.pending.is_none()
+        assert lost.client.projection.is_none() && lost.client.catalog.is_none() && lost.views.is_empty()
+        assert lost.client.target.endpoint == target.endpoint && lost.client.target.scene == "quay" && !lost.launch.busy()
+        assert click(mut scene, mut lost, card.child("choose"))
+        assert lost.client.phase == .Choose && lost.client.pending.is_none()
+    }
+}
+
+fn connect_host(dir: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.test.Asserts, std.sys.Process, std.sys.Env, std.sys.Fs, std.os.Libc }
+    fails { std.sys.IoError, std.json.Bad, NotFound } {
+    let identity = editor_cli(dir, "session.info", std.json.object().finish(), true)?
+    let query = std.json.Value.parse(r#"{"ids":["session.snapshot","session.subscribe","edit.apply","server.stop","code.status"],
+        "projection":["summary","params"]}"#)?
+    let reply = peer(dir, "a", "control.discover", query)
+    let .Some((expected, next)) = decode_catalog(reply.data) else { assert false; return }
+    assert reply.code.is_empty() && next.is_none() && expected.tools.len() == 3 && !expected.workspace_scope.is_empty()
+    assert expected.session == text_at(identity, "session_incarnation") && text_at(identity, "project_id") == "Harbor Lab"
+    let card = ui.key("canvas").child("welcome")
+    let profiles = "$dir/home/fresh"
+    let seen = Set.new<str>()
+    for i in 0..30u64 {
+        let device = "device-$i"
+        let .Some(target) = arguments(["--endpoint", "$dir/run/a.grant", "--project", "Harbor Lab",
+            "--scene", "quay", "--profile", device.clone()], profiles) else { assert false; return }
+        let key = profile_key("a", device, expected.workspace_scope)
+        assert seen.insert(key.clone()) && !std.sys.Fs.exists("$profiles/$key.json")?
+        let e = Editor.new(target, "connect-$i")
+        let scene = ui.Scene.open<Action>(4096, 1120.0, 780.0)
+        scene.prefer(.Instant)
+        let home = memory_labels(mut scene, e)
+        assert home.contains("Start creating") && home.contains("Connect to a session") && home.contains("Harbor Lab · quay")
+        assert !home.contains(".grant") && e.client.phase == .Welcome && e.client.pending.is_none() && e.client.catalog.is_none()
+        assert click(mut scene, mut e, card.child("connect"))
+        assert e.client.phase == .Choose && e.client.pending.is_none() && e.client.projection.is_none()
+        select_named(mut scene, mut e, target)
+        check_named_session(mut scene, mut e, expected, inbox, outbox)
+        assert click(mut scene, mut e, card.child("confirm"))
+        let scope = scope_params("Harbor Lab", "quay").finish()
+        assert e.client.pending is .Some(read) && read.work.method == "session.snapshot" &&
+            read.work.endpoint == target.endpoint && read.work.params == scope
+        assert exchange(mut e, inbox, outbox)
+        e.saves()
+        assert e.client.phase == .Live && e.client.pending.is_none() && e.client.review.is_none()
+        assert e.launch.phase == .Welcome && !e.launch.busy() && !e.launch.browse && !e.launch.trusted
+        assert e.layout.profile == key && e.profile_path == "$profiles/$key.json" && e.notice.is_empty()
+        let saved = std.json.decode<Snapshot>(editor_cli(dir, "session.snapshot", scope)?.encode())?
+        assert saved.valid("Harbor Lab", "quay") && saved.revision == 1 && saved.cursor.sequence == 1
+        assert saved.objects.len() == 1 && saved.objects[0].name == "Boardwalk" && saved.objects[0].generation == 1
+        inspect_quay(mut scene, mut e, saved, expected.session)?
+    }
+    assert seen.len() == 30 && !std.sys.Fs.exists(profiles)?
+    connect_exceptions(dir, expected, inbox, outbox)
+}
+
+// A cancelled or unavailable folder dialog cannot carry trust to a
+// different typed path. Keep the launcher at review on both branches.
+test "E2E-UI-001 Rune reviews typed folders after picker cancellation and failure without starting a project" {
+    provide { ui.desktop.Host.Memory } {
+        let e = Editor.new(Target {}, "typed-folders")
+        let scene = ui.Scene.open<Action>(4096, 1120.0, 780.0)
+        scene.prefer(.Instant)
+        let card = ui.key("canvas").child("welcome")
+        let browse = card.child("location").child("browse")
+        for branch in ["open", "create"] {
+            let create = branch == "create"
+            let _ = memory_labels(mut scene, e)
+            assert click(mut scene, mut e, card.child("projects").child(branch))
+            assert e.launch.phase == .Choose && e.launch.create == create
+            if create {
+                assert click(mut scene, mut e, card.child("templates").child("shooter"))
+                assert e.launch.template == "shooter" && memory_labels(mut scene, e).contains("Template · 3D arena")
+            } else {
+                point_type(mut scene, mut e, card.child("folder"), "/Studio/Original")
+                assert click(mut scene, mut e, card.child("trust"))
+                assert e.launch.trusted
+            }
+            let prior = e.launch.directory.clone()
+            assert click(mut scene, mut e, browse) && e.launch.browse
+            e.pick_project_folder()
+            assert !e.launch.browse && e.launch.trusted == !create && e.launch.directory == prior && e.launch.message.is_empty()
+            assert click(mut scene, mut e, browse)
+            ui.desktop.MemoryDesktopCtrl.set_next_error(.Some(.Failed { message: "private picker detail" }))
+            e.pick_project_folder()
+            let problem = memory_labels(mut scene, e)
+            assert problem.contains("Enter the full folder path") && !problem.contains("private picker detail")
+            assert !e.launch.browse && e.launch.directory == prior && e.launch.phase == .Choose && !e.launch.busy()
+            point_type(mut scene, mut e, card.child("folder"), "/Studio/Harbor Lab")
+            assert !e.launch.trusted && e.launch.directory == "/Studio/Harbor Lab" && e.launch.message.is_empty()
+            assert click(mut scene, mut e, card.child("review"))
+            let review = memory_labels(mut scene, e)
+            assert e.launch.phase == .Review && review.contains("/Studio/Harbor Lab")
+            if create { assert review.contains("Create 3D arena") && review.contains("allows builds and execution") }
+            else { assert review.contains("Open without code access") }
+            assert e.launch.command("/tools/ichor").is_none() && e.client.pending.is_none()
+            assert click(mut scene, mut e, card.child("back")) && e.launch.phase == .Choose
+            assert click(mut scene, mut e, card.child("back")) && e.launch.phase == .Welcome
+            assert e.client.phase == .Welcome && e.client.catalog.is_none() && e.client.pending.is_none() && !e.launch.trusted
+        }
+    }
+}
+
+test "GUI-UX-001 only an explicit startup target is offered and a stale choice cannot redirect manual discovery" {
+    let cmds = ui.Cmds.new<Action>()
+    let partial: Vec<Vec<str>> = [
+        ["--endpoint", "/local/a.grant", "--project", "Harbor Lab"],
+        ["--endpoint", "/local/a.grant", "--scene", "quay"],
+        ["--project", "Harbor Lab", "--scene", "quay"],
+        ["--endpoint", "/local/a.grant", "--project", "Harbor\u{200B}Lab", "--scene", "quay"],
+    ]
+    for args in partial {
+        let .Some(target) = arguments(args, "/profiles") else { assert false; return }
+        let e = Editor.new(target, "incomplete")
+        update(mut e, .Connect, mut cmds)
+        update(mut e, .SelectSession, mut cmds)
+        assert e.session_choice().is_none() && e.client.phase == .Choose && e.client.next == 1
+        assert e.client.pending.is_none() && e.client.catalog.is_none() && e.client.projection.is_none()
+    }
+    let .Some(target) = arguments(["--endpoint", "/local/a.grant", "--project", "Harbor Lab", "--scene", "quay"],
+        "/profiles") else { assert false; return }
+    let e = Editor.new(target, "manual")
+    let card = ui.key("canvas").child("welcome")
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 780.0)
+    scene.prefer(.Instant)
+    update(mut e, .SelectSession, mut cmds)
+    assert e.client.phase == .Welcome && e.client.pending.is_none()
+    render_memory(mut scene, e)
+    assert click(mut scene, mut e, card.child("connect"))
+    assert click(mut scene, mut e, card.child("discover"))
+    assert e.client.next == 1 && e.client.pending.is_none() && e.client.target.endpoint.is_empty()
+    point_type(mut scene, mut e, card.child("project"), "Other")
+    point_type(mut scene, mut e, card.child("scene"), "pier")
+    point_type(mut scene, mut e, card.child("endpoint"), "/local/b.grant")
+    assert memory_labels(mut scene, e).contains("Select Harbor Lab / quay")
+    assert click(mut scene, mut e, card.child("discover"))
+    update(mut e, .SelectSession, mut cmds)
+    assert e.client.pending is .Some(req) && req.reason is .Discover && req.work.endpoint == "/local/b.grant"
+    assert e.client.next == 2 && e.client.target.project == "Other" && e.client.target.scene == "pier"
+    assert e.session_choice().is_none() && e.client.projection.is_none() && e.client.catalog.is_none()
+}

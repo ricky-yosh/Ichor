@@ -747,6 +747,31 @@ output or assistive technology.
   blood test editor/activity_tests.blood editor/graphics_command_tests.blood editor/trial_tests.blood editor/build_issue_tests.blood editor/run_recordings_tests.blood editor/surface_tests.blood editor/viewport_tests.blood editor/point_tests.blood editor/zoom_tests.blood editor/layout_display_tests.blood editor/layout_tree_tests.blood editor/workspace_view_tests.blood editor/inspector_tests.blood editor/shortcuts_tests.blood editor/main_tests.blood editor/navigation_tests.blood editor/workspace_toolbar_tests.blood editor/welcome_tests.blood integration/navigation_editor_tests.blood integration/surface_editor_tests.blood --engine native --timeout 2100 --json
   ```
 
+- **GUI-UX-001/003/004/007, E2E-UI-001, SES-DISC-001**. On `6119dc2d`,
+  identical editor, service and integration sources to `16af2574`,
+  the following passed 36/36, 2/2 and 2/2 with the `de886b5a` dev pair.
+  [Welcome](../editor/connect_host_tests.blood) reached Harbor Lab / quay
+  in three activations for 30/30 fresh Rune profiles with one live owner.
+  [Status trials](../editor/status_witness_tests.blood) showed a legal
+  next action in 30/30 runs each for stale draft, lost receipt reply,
+  denied capture read and expired history. Those injections use memory
+  state. The separate [service check](../integration/capture_editor_tests.blood)
+  retained the original stale recording after a real CLI edit.
+  [Search](../editor/discovery_host_tests.blood) selected the right tool
+  and exposed effect and access before invocation. All six groups
+  (`get`, `edit`, `send` × 1440×900 pointer or 960×560 enlarged keyboard,
+  30 runs each) met p95 ≤2s for three or four scripted characters after
+  focus. This excludes platform IME, human typing and native presentation.
+  [Brief delivery](../editor/brief_host_tests.blood) consumed the reviewed
+  payload once. A peer change prevented copying the obsolete selection
+  and reset opt-ins. Native picker, clipboard and accessibility remain open.
+
+  ```sh
+  blood test editor/activity_tests.blood editor/brief_tests.blood editor/welcome_tests.blood editor/job_capture_tests.blood editor/status_witness_tests.blood editor/main_tests.blood editor/navigation_tests.blood editor/client_tests.blood --engine native --timeout 600 --json
+  blood test integration/brief_editor_tests.blood integration/discovery_editor_tests.blood --engine native --timeout 2100 --json
+  blood test integration/capture_editor_tests.blood integration/connect_editor_tests.blood --engine native --timeout 2100 --json
+  ```
+
 ## Merged-main debugging and catalog checks
 
 26 December 2026 · Local Mac arm64, macOS 27.3.1, Blood 0.0.23

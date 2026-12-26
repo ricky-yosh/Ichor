@@ -18,7 +18,7 @@ priv fn discover_profile(mut e: Editor, inbox: std.sync.Channel<Work>, outbox: s
 }
 
 fn discovery_host(mut writer: Editor, dir: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
-    needs { std.sys.Process, std.sys.Env, std.os.Libc, std.test.Asserts }
+    needs { std.sys.Process, std.sys.Env, std.os.Libc, std.sys.Fs, std.sys.Clock, std.test.Asserts }
     fails { std.sys.IoError, std.os.Errno, std.json.Bad } {
     let card = ui.key("canvas").child("welcome")
     let view = ui.Scene.open<Action>(4096, 1280.0, 960.0)
@@ -53,6 +53,9 @@ fn discovery_host(mut writer: Editor, dir: str, inbox: std.sync.Channel<Work>, o
     assert details.contains("world_edit") && details.contains("schema:edit.apply.errors") && details.contains("Retry")
     let .Some(world) = all.lookup("edit.apply") else { assert false; return }
     assert world.schema.len() > 4096 && world.schema.contains("expected_observation")
+    assert world.disclosure.contains("may require ") && world.disclosure.contains("by target")
+    assert world.disclosure.contains("world_edit") && (world.disclosure.contains("require edit") || world.disclosure.contains(", edit"))
+    assert details.contains(world.disclosure)
     let scroll = card.child("schema-edit.apply")
     let .Some(bounds) = scene.rect_of(scroll) else { assert false; return }
     scene.input_with(mut owner, .Wheel { x: bounds.x + 8.0, y: bounds.y + 8.0, dy: 65536.0 }, draw_main, route)
@@ -64,10 +67,12 @@ fn discovery_host(mut writer: Editor, dir: str, inbox: std.sync.Channel<Work>, o
     assert drain(mut owner, inbox, outbox)
     let .Some(prior) = owner.client.projection.clone() else { assert false; return }
     assert prior.snapshot.revision == 1 && prior.snapshot.objects[0].name == "Child-0"
+    command_latency(owner, dir)?
     let .Some(active) = writer.client.catalog.clone() else { assert false; return }
     assert active.writer == "a" && active.version != all.version && active.lookup("server.stop").is_none()
     let .Some(edit) = active.lookup("edit.apply") else { assert false; return }
     assert edit.target == "project" && !edit.schema.contains("world_id")
+    assert edit.disclosure.contains("may require edit") && !edit.disclosure.contains("world_edit")
     writer.change(.Preset("Split Lens"))
     writer.select(3, "root", 0)
     let .Some(draft) = draft_for(prior.snapshot, "root", "Name") else { assert false; return }
@@ -130,4 +135,76 @@ fn discovery_host(mut writer: Editor, dir: str, inbox: std.sync.Channel<Work>, o
     assert object == snapshot.objects[0] && object.position_revision == 2 && object.name_revision == 1
     let visible = memory_labels(mut desk, writer)
     assert visible.contains("Child-0") && visible.contains("position_revision") && !visible.contains("Private draft")
+}
+
+// Preregistered GUI-UX-004 memory fixture, 30 fresh views per alias
+// and input profile. The clock runs from the first character after
+// focus through presentation of the last character's result. No
+// think time, catalog fetch, command invocation or native IME latency.
+priv fn alias_sample(source: Editor, alias: str, method: str, effect: str, grant: str, compact: bool) -> u64
+    needs { std.sys.Clock, std.test.Asserts } {
+    let e = source.clone()
+    let width: u64 = if compact { 960 } else { 1440 }
+    let height: u64 = if compact { 560 } else { 900 }
+    e.change(.Resize { window: 1, width, height, scale: 1 })
+    e.appearance.enlarged = compact
+    e.focused_window = 1
+    let scene = ui.Scene.open<Action>(4096, width.to_f32(), height.to_f32())
+    scene.prefer(.Instant)
+    render_memory(mut scene, e)
+    if compact {
+        let mods = ui.Mods { cmd: std.os.macos(), ctrl: !std.os.macos() }
+        scene.input_with(mut e, .Key { key: .Char { ch: 107 }, mods }, draw_main, route)
+        render_memory(mut scene, e)
+    } else { assert click(mut scene, mut e, command_input()) }
+    assert scene.focused() == command_input() && e.search.text.is_empty()
+    let layout = e.layout.clone()
+    assert alias.len() <= 4 && !alias.is_empty()
+    let start = std.sys.Clock.now()
+    for offset in 0..alias.len() {
+        scene.input_with(mut e, .Commit { text: alias[offset..offset + 1].clone() }, draw_main, route)
+        render_memory(mut scene, e)
+    }
+    let elapsed = std.sys.Clock.now() - start
+    assert scene.focused() == command_input() && e.search.window == 1 && e.search.text == alias
+    assert e.search.offset == 0 && e.client.pending.is_none() && e.client.review.is_none() && e.layout == layout
+    let first = ui.key("canvas").child("results").child("result-0")
+    let .Some(rect) = scene.rect_of(first) else { assert false; return 0 }
+    assert rect.x > 0.0 && rect.y > 0.0 && rect.x + rect.w <= width.to_f32() && rect.y + rect.h <= height.to_f32()
+    assert rect.h >= e.appearance.target()
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let gone: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = scene.a11y.pack_full(mut nodes, mut gone, mut bytes)
+    for node in nodes {
+        if node.id != first.bits { continue }
+        let index = node.label_at.to_u64()
+        let label = std.text.from_utf8_slice(bytes.view_of()[index..index + node.label_len.to_u64()]) ?? ""
+        assert node.flags & ui.SELECTED != 0 && label.contains(method) && label.contains(effect) && label.contains(grant)
+        let found = matches(e.client, alias)
+        assert found.len() > 0 && found[0].name == method && !found[0].local && found[0].alias == alias
+        return elapsed
+    }
+    assert false
+    0
+}
+
+priv fn command_latency(owner: Editor, dir: str)
+    needs { std.sys.Fs, std.sys.Clock, std.test.Asserts } fails { std.sys.IoError } {
+    let report = ""
+    for compact in [false, true] {
+        let profile = if compact { "960x560-enlarged-keyboard" } else { "1440x900-pointer" }
+        for (alias, method, effect, grant) in [
+            ("get", "state.get", "read ·", "session access"),
+            ("edit", "author.batch.apply", "mutate · project", "may require edit"),
+            ("send", "job.submit", "mutate · job", "may require build"),
+        ] {
+            let samples: Vec<u64> = []
+            for _ in 0..30 { samples.push(alias_sample(owner, alias, method, effect, grant, compact)) }
+            samples.sort()
+            report.push("$profile $alias n=30 keys=${alias.len()} p95_ns=${samples[28]} max_ns=${samples[29]}\n")
+            assert samples[28] <= 2_000_000_000
+        }
+    }
+    std.sys.write_text("$dir/alias-times.txt", report)?
 }
