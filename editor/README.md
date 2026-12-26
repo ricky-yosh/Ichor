@@ -254,9 +254,10 @@ running. The welcome prompt copies text only.
   the focused panel, access, recent repair and subscription health. The
   report uses a hashed profile identifier. **Copy sanitized report** copies
   that report without project data, credentials, queries or panel payloads.
-- Pin views to restore them. **Zoom Panel** or Command-Shift-Option-Z
-  expands the focused panel in its window. **Restore Layout** returns to
-  the same arrangement without saving zoom.
+- Search **Maximize** to expand the focused pane. The default
+  [shortcut](shortcuts.blood) is Command-Shift-Option-Z on macOS
+  and Control-Shift-Enter elsewhere. Use it again or choose
+  **Restore Layout**. See [workspace layouts](#workspace-layouts).
 - **Live world** watches the entered world ID, initially `play`. World ticks, safe points,
   and retained events use a separate cursor. The panel marks a world
   pinned to older project inputs and waits for a compatible snapshot.
@@ -270,15 +271,42 @@ running. The welcome prompt copies text only.
   and camera moves render with the current saved choice. A named preview
   applies to one frame. Saving a preset requires a separate review.
 
-## Current layout limits
+## Workspace layouts
 
-The [schema 1 reducer](layout.blood) supports at most two equal tab groups
-per window. A preset replaces the arrangement. It cannot retain independent
-workspaces. Pin saves panel placement, without binding an Inspector to an
-object. Detach creates a secondary root. Its Close places tabs in the main
-window's first group. Zoom filters visible groups. There is no nested tree,
-stationary overlay or return-to-origin record. See the [migration risks](../docs/design/audit/workspace.md)
-and the [accepted target](../docs/decisions-made/editor-workspaces.md) before extending this shell.
+The [schema 2 model](layout.blood) keeps local workspaces, recursive
+[splits and divider ratios](layout_geometry.blood) and pane-local tabs.
+The current limits are 16 workspaces, 32 roots, 32 panes per root and
+32 tabs per pane. The workspace header is the default. Use the
+[workspace menu](workspace_menu.blood) to change placement, show or
+retract navigation and move a workspace to its own window.
+[Switching](layout_workspace.blood) suspends the outgoing tree. A detached
+pane remains in its own host. Its editor keeps its identity and local
+draft while the project stays with the service.
+
+**Maximize** (also **Zoom Panel** in search) uses the pane’s window area
+without changing the stored split tree. **Restore Layout** reveals the
+underlying bounds. Focus mode and native fullscreen are separate.
+[The single toolbar](workspace_view.blood) follows the active editor.
+[Close](actions.blood) on a detached host tries its saved return slots
+as one operation. A missing or replaced origin keeps the host open.
+Use **Dock all in workspace** to select a new destination. Closing a
+separate workspace host suspends the workspace.
+
+[Migration](layout_migration.blood) reads a valid same-profile schema 1
+layout with up to two equal groups, preserves editor IDs and assigns
+new pane, divider and tab IDs. Legacy secondary hosts have no return
+anchors. Choose a destination for those explicitly. [Session restore](profile.blood),
+[named layouts](profile_named.blood), [reviewed template exchange](profile_template.blood)
+and [protected drafts](draft_checkpoint.blood) have separate lifetimes.
+Pinning a view controls session restore. An Inspector object pin binds
+its inspection target. Neither makes a tab follow workspace changes.
+
+The [tree](layout_tree_tests.blood), [migration](layout_migration_tests.blood),
+[display](layout_display_tests.blood) and [Rune geometry](workspace_view_tests.blood)
+tests exercise the model or a memory frontend. Run the
+[window witnesses](../docs/architecture/tooling/workspace-witnesses.md)
+on the [native host](canvas.blood) with physical input and displays
+before crediting the desktop behavior.
 
 The personal layout directory defaults to `~/.ichor/profiles`.
 `--profiles-dir DIR` changes it and `--profile NAME` selects a device

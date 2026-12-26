@@ -1,6 +1,12 @@
-# Workspaces and native windows in the current editor
+# Workspaces and native windows at the design audit
 
 [Source audit](README.md) · [Layout owner](../../architecture/tooling/canvas-layout.md) · [Panes](../catalog-panes.md) · [Workspaces](../catalog-workspaces.md) · [Navigation](../catalog-navigation.md)
+
+**Historical schema 1 observations.** The dev implementation now uses
+[schema 2 and return anchors](../../../editor/README.md#workspace-layouts).
+Follow the [current witnesses](../../architecture/tooling/workspace-witnesses.md)
+and [run ledger](../../../PROGRESS/work.md#linux-dev-continuation) for
+evidence. Preserve these earlier limits for migration and regression tests.
 
 ## Existing reducer and its ceiling
 

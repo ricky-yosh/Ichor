@@ -75,6 +75,17 @@ output or assistive technology.
   over all [CI scopes](../tools/ci/check.py) passed with zero findings.
   This clears the 22 checkpoint lint findings on this tree. Run the
   complete wrapper again after merging authoring changes.
+- **GUI-LAYOUT-001–009, GUI-LAYOUT-013/014, GUI-CMD-001–003**.
+  Repeating the layout, profile, workspace view, shortcut, draft and Zoom
+  test files on `33df62b9` passed 61/61 with the same native flags as above.
+  These cases include [four-pane restore and input](../editor/workspace_view_tests.blood),
+  [two-group migration](../editor/layout_migration_tests.blood),
+  [session and named layouts](../editor/profile_tests.blood),
+  [private checkpoint guards](../editor/draft_tests.blood) and
+  [shortcut editing](../editor/shortcuts_tests.blood). Follow the
+  [schema 2 guide](../editor/README.md#workspace-layouts) instead of
+  assuming the old two-group limit. Physical monitor changes,
+  platform delivery and crash recovery remain open.
 
 ## Merged-main debugging and catalog checks
 
