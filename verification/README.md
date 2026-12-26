@@ -43,8 +43,11 @@ Ordinary histories and the mutation run against the production server.
 The adapter calls the normal CLI in order and checks both state reads and
 the transaction stream after each operation. The fault case and its
 unarmed control use the disposable development server. The test checks
-that B can commit while A's failure remains armed,
-then verifies consumption at precommit, unchanged state, a successful retry
+that B can commit while A's failure remains armed. Bind the [one-shot
+intervention](../docs/getting-started.md#bind-a-precommit-fault) to the
+fresh run, project, writer and the exact batch key `pilot-<action index>`.
+Require the same private reference on arm and inspection. Verify
+consumption at precommit, unchanged state, a successful retry
 with a fresh key and a separate unarmed control. Two negative controls
 discard an observed event segment or the fault witness before checking.
 

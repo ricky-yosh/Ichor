@@ -71,7 +71,10 @@ expiry, restart or teardown.
 Require one witnessed hit, an unaffected sibling target and a successful
 unarmed control. Missing proof of the hit leaves the case incomplete.
 
-See the [scene-edit rollback case](scene-edit-verification.md#one-trial),
+For the two prepared authoring operations see the
+[development fault contract](../../getting-started.md#bind-a-precommit-fault).
+The separate bulk recipe and dependency-scan intervention above remain
+proposed. See the [scene-edit rollback case](scene-edit-verification.md#one-trial),
 [large-scene import](copy-diagnostics.md#failed-import) and
 [fixture comparisons](../../research/debug-and-diagnostics.md).
 

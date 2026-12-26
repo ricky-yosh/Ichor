@@ -388,6 +388,34 @@ can launch a frame of an explicitly trusted development build under LLDB.
 Its stack, breakpoint and step reports distinguish unavailable locals.
 Use `debug.step` to advance the simulation clock independently.
 
+### Bind a precommit fault
+
+Use only a fresh disposable server. Under its Debug grant, read
+`debug.fault.inspect {}` for the server's `run_id` and `project_id`.
+Plan one valid ordinary authoring request. For example, to interrupt
+writer A's next reviewed batch with idempotency key `trial-3`, substitute
+the returned identities in this `debug.fault.arm` payload.
+
+```json
+{"run_id":"<current run>","project_id":"<scratch project>","operation":"author.batch.apply","writer":"a","attempt":"trial-3","phase":"precommit"}
+```
+
+Use that exact key with the **ordinary** CLI. Only a successful prepare
+can hit the intervention. The other eligible operation is
+`author.source.apply`. Keep the returned reference in the private
+test trace. Pass `{"reference":"<reference>"}` to `debug.fault.inspect`
+or `debug.fault.cancel`. Check the outcome, both monotonic timestamps,
+supplied operation and writer. Require unchanged project state on refusal
+and a successful unarmed control.
+
+The development owner allows one outstanding intervention, valid for
+60 seconds. Repeating the setup returns its current outcome, including
+after cancellation, expiry or consumption. The owner retains at most
+64 records and refuses more before evicting a retry guard. Stop the
+server and discard the scratch target at teardown. Restart changes
+the run identity. [Release rejection](architecture/tooling/session-design.md#release-rejection)
+also requires testing the distributed backend on each applicable target.
+
 ## Check changes
 
 Run the [process tests](../integration/README.md) after a development

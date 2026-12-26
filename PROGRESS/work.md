@@ -469,6 +469,21 @@ output or assistive technology.
   786,432 decoded cel bytes and 28,581,888 B peak editor host RSS. One
   busy Linux host, no device budget verdict. Native 19, dictation, consent,
   accessible input and device playback remain open.
+- **AG-DEBUG-001, AG-DIAG-002, SES-OBS-017, SES-DEBUG-011/015,
+  SES-ATOMIC-019**. Reproduced accidental rearming at `36480d13`.
+  At `fd9c059d`, 35/35 passed in dev server/catalog plus native
+  `integration/{authority,live,ipc,diagnostics,agent_edits,author,terrain,texture,sprite}_tests.blood`.
+  The development server came from `7e0e3df9` (identical dev code), the
+  other four tools from `f7e9e122`. [The process fixture](../integration/authority_tests.blood)
+  checks consumption, retry, cancellation, target replacement, same-revision
+  stale versus current writes and direct production refusals with controls.
+  Expiry and the record limit used [controlled clocks](../dev/server/faults_tests.blood).
+  On those binaries `blood test verification/ --engine native --timeout 600
+  --show-output` passed 7/7, including both deliberate evidence omissions,
+  fixed and four generated CLI histories, paired [bound fault](../docs/getting-started.md#bind-a-precommit-fault)
+  and unarmed trials. Finite model 1,781 states, 23,148 edges to depth 6.
+  Separately sampled seed 41, 256 accepted histories up to 64 steps.
+  This run excludes the planted server and installed-release qualification.
 
 ## Merged-main debugging and catalog checks
 
