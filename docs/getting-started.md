@@ -351,6 +351,18 @@ copy. The current adapter limits the complete image to 128 MiB. If a reply
 is lost, query the receipt or retry the identical command with the same
 writer and key. After an abrupt stop use a new session directory.
 
+When recovering a direct scene edit, include the optional `request_digest`
+in `transaction.get`. Compute it with `ichor.scene.request_digest` from the
+original method and submitted parameters before sending the edit. For
+`preview.accept`, the service binds the reviewed edit and trial ID. The
+acceptance message alone cannot reproduce that digest. A
+different request under the same key returns `outcome.unknown`. Keep the
+local draft until you can confirm which version committed. A receipt
+lookup never submits an edit. A task correction or expiry stops new work
+under the old binding. The same authorized writer can still recover an
+exact committed result. Revocation withdraws that access, including
+after a service restart.
+
 ## Inspect development behavior
 
 Build the development tools explicitly. Use a separate disposable project.

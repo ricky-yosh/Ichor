@@ -46,6 +46,36 @@ request deliberately used the wrong generation.
 - **CLI and GUI**. No new ordinary CLI or native window credit from those
   backend and binding checks.
 
+## 26 December local checkpoint
+
+Starting at PR #25 merge `f02bddec`, local development only. Blood 0.0.23,
+macOS arm64, uncached verification. No hosted workflow or Linux rerun.
+The Mac baseline passed 628 native cases. Two of 37 tooling tests reported
+I/O errors. Both passed in isolation and the reused suite passed 37/37.
+The failures have no established cause. At `50de360c` the eight Mac Blood
+probes passed with `python3 -B tools/qualification/run.py` and the matched
+official source. This does not cover device or release acceptance.
+
+**SES-RETRY-006, SES-CATALOG-013, SES-PREVIEW-024, AG-EDIT-006.**
+The private project fixture binds transaction recovery to the submitted
+digest. A corrected or expired task can still recover its exact committed
+result. Explicit revocation withdraws access, including after restart.
+Independent code review found no remaining issue in this path. Focused
+native checks passed 94/94, and six pure scene VM cases passed. Other VM
+runs refused native effects or exceeded the memory limit. No credit for
+those refusals. After `sh tools/build.sh dev`, the following process run
+passed 11/12 including the new digest and revoke/restart cases.
+
+```sh
+BLOOD_NO_VERDICT_CACHE=1 blood test integration/point_tests.blood integration/ipc_tests.blood --engine native --timeout 600
+```
+
+`point test_two_clients_race_at_the_same_revision` returned an I/O error.
+An earlier run with incomplete development binaries also had a correction
+case I/O error. Reproduce with both development binaries and isolate process
+startup, the race and shutdown. Process-level expiry followed by restart
+and protected draft recovery remain open.
+
 ## Sea Glass reconciliation
 
 26 December 2026 · Audit baseline `8416809`. The [supplied ledger](../docs/design/sea-glass-v3.md)
