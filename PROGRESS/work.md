@@ -516,6 +516,41 @@ output or assistive technology.
   blood test integration/mesh_editor_tests.blood integration/mesh_reopen_tests.blood integration/sprite_editor_tests.blood integration/cinema_editor_tests.blood integration/point_input_tests.blood --engine native --timeout 2100
   ```
 
+### Clean Linux build and fault checks
+
+- **SES-CATALOG-013, E2E-CODE-004, SUPPORT-001, SES-ATOMIC-019**.
+  A clean `python3 -B tools/ci/check.py --full` on `cadd7814` with a
+  private writable package cache passed 668/668 native and 37/37
+  tooling cases. The process group stopped at **138/139** on
+  [terminal interruption](../integration/support_tests.blood). With
+  one CPU (`taskset -c 1`) on tmpfs the observer missed every staged
+  write. This recurred with 1,024 unrelated files. At 4,096 entries
+  the backend's existing second profile scan kept staging observable.
+  At `7f30a60a` the same test passed 36 times on one CPU
+  and 24 across the pool. The 10-attempt bound, timeouts, stopped
+  child, unknown record, SIGKILL, restart and cleanup checks stand.
+  This still depends on scheduling. On `1f00bd2f` the integrated
+  rerun passed 5/5 against the tools built at `0997e822`.
+
+  ```sh
+  blood test integration/storage_tests.blood integration/support_tests.blood --engine native --timeout 600
+  ```
+- **E2E-CODE-004, SES-CONFLICT-005, ECS-MUT-002**. Ran the remaining
+  [full lane](../tools/ci/check.py) steps separately on the same clean
+  `cadd7814` build. Strict source debug control, LLDB case and agent
+  smoke each passed 1/1. The production-manifest pilot passed 7/7
+  (1,781 states, 23,148 edges, depth 6) and replayed the original
+  and minimized failure. The release scan and lock still matched.
+  This does not turn the earlier process failure into a full pass.
+- **E2E-PROD-001, EXPORT-002, E2E-CODE-005**. Clean `--package` on `0997e822`
+  and [distribution build and verify](../tools/ci/README.md#reproduce-locally)
+  passed for the unsigned local Linux CLI. Archive SHA-256
+  `bebe6c040114af6d78b8852de2321e4c5d049deb44ea737af4a8cedd5baa6566`.
+  Service new/reopen, roguelike, shooter and starter tick 8, package,
+  verify, install, play and resume passed outside the checkout.
+  The native advisory scan refused Debian. Repeat in Ubuntu 24.04
+  x86-64. No hosted, desktop, signing or release credit.
+
 ## Merged-main debugging and catalog checks
 
 26 December 2026 · Local Mac arm64, macOS 27.3.1, Blood 0.0.23
