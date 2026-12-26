@@ -1,0 +1,441 @@
+namespace ichoreditor
+
+priv fn activity_access() -> ichor.rpc.Access {
+    ichor.rpc.Access { writer: "human", edit: true, build: true, profile: "personal", cursor_key: "test-only" }
+}
+
+priv fn activity_editor(mut catalog: ichor.catalog.State, mut scene: ichor.scene.State) -> Editor {
+    let e = Editor.new(Target { endpoint: "test/artist.grant" }, "activity")
+    catalog.session_incarnation = "session-a"
+    e.client.discover()
+    while e.client.pending.clone() is .Some(req) {
+        let reply = ichor.catalog.handle(mut catalog, activity_access(), req.work.method, req.work.params)
+        e.answer(Answer { id: req.work.id, reply }, 0)
+    }
+    e.client.refresh()
+    let _ = serve(mut e, mut catalog, mut scene, 0)
+    e
+}
+
+priv fn read_jobs(mut e: Editor, mut jobs: ichor.jobs.State, monitor: ichor.jobs.Monitor) needs { std.test.Asserts } {
+    let before = std.json.encode(jobs)
+    let count: u64 = 0
+    while e.client.pending.clone() is .Some(req) {
+        count += 1
+        if count > 4 { std.test.fail_msg("Repeated watch"); return }
+        let w = req.work
+        let response = if w.method == "job.changes" {
+            ichor.jobs.changes(monitor, jobs, activity_access(), w.params)
+        } else {
+            assert w.method == "job.get" || w.method == "artifact.get"
+            if w.method == "artifact.get" { assert (w.params.get("length") ?? .Null).as_u64() == .Some(1) }
+            ichor.jobs.handle(mut jobs, activity_access(), w.method, w.params)
+        }
+        e.answer(Answer { id: w.id, reply: response }, e.now)
+    }
+    assert before == std.json.encode(jobs)
+}
+
+priv fn outcome(mut jobs: ichor.jobs.State, mut monitor: ichor.jobs.Monitor, i: u64) needs { std.test.Asserts } {
+    let access = activity_access()
+    let operations = ["preview.capture", "code.build", "preview.capture", "asset.import", "preview.capture"]
+    let q = ichor.jobs.Request {
+        operation: operations[i].clone(), project_id: "p-demo", revision: 0,
+        content_generation: "cg-1", idempotency_key: "fixture-$i", input: .Str("frame"),
+        transaction_id: if i == 2 { "tx-1" } else { "" },
+    }
+    let start = ichor.jobs.submit(mut jobs, access, q)
+    assert start.created
+    let id = start.job_id
+    if i != 3 { assert ichor.jobs.start(mut jobs, access, id).code.is_empty() }
+    if i == 0 || i == 4 {
+        assert ichor.jobs.publish(mut jobs, access, id, "text/plain", "capture $i").code.is_empty()
+    } else if i == 1 || i == 2 {
+        assert ichor.jobs.fail_job(mut jobs, access, id, if i == 1 { "build.failed" } else { "preview.failed" }).code.is_empty()
+    }
+    if i == 3 || i == 4 {
+        let cancel = ichor.jobs.CancelParams { job_id: id.clone(), idempotency_key: "cancel-$i" }
+        assert ichor.jobs.handle(mut jobs, access, "job.cancel", ichor.rpc.success(cancel).data).code.is_empty()
+    }
+    ichor.jobs.observe(mut monitor, jobs)
+}
+
+test "GUI-EVENT-010 Follow is session-only, writer and view scoped, and never replays a delayed poll" {
+    let state = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    state.scenes[0].objects.push(ichor.scene.Object {
+        object_id: "another", name: "Neighbor", parent_id: "root", position: [1.0, 1.0, 0.0],
+    })
+    let e = connected(mut catalog, mut state)
+    e.layout.follow = true
+    e.change(.Open { window: 1, kind: "Scene" })
+    e.change(.Open { window: 1, kind: "Agent Activity" })
+    e.change(.Filter { id: 3, value: "Sol" })
+    e.select(2, "another", 0)
+    e.change(.Pin(3))
+    let layout = e.layout.clone()
+    assert !e.follow()
+    assert move_x(mut state, "Sol", 2)?.code.is_empty()
+    e.client.poll()
+    assert serve(mut e, mut catalog, mut state, 0)
+    assert e.client.projection is .Some(p) && p.history.len() == 1 && p.cue.is_none()
+    e.activity_command(3, .Enable)
+    e.activity_command(3, .Writer("Sol"))
+    e.activity_command(3, .View(2))
+    assert e.follow()
+    let moves: Vec<(str, u64)> = [("Sol", 4), ("Sam", 6), ("Sol", 8)]
+    for (writer, x) in moves {
+        assert move_x(mut state, writer, x)?.code.is_empty()
+        e.client.poll()
+        assert serve(mut e, mut catalog, mut state, x * 50)
+        let .Some(p) = e.client.projection else { assert false; return }
+        assert e.feedback(2, p).is_some() == (writer == "Sol")
+        assert e.feedback(3, p).is_none()
+        assert e.selection(2, p.snapshot) is .Some(selection) && selection.object_id == "another"
+        if x == 8 { assert e.feedback(2, p) is .Some(delta) && delta.before.position[0] == 6.0 }
+    }
+    e.activity_command(3, .Pause)
+    assert !e.follow() && e.client.projection is .Some(p) && p.cue.is_none()
+    assert move_x(mut state, "Sol", 10)?.code.is_empty()
+    e.client.poll()
+    e.activity_command(3, .Enable)
+    assert serve(mut e, mut catalog, mut state, 500)
+    assert e.client.projection is .Some(p) && p.cue.is_none() && p.history.len() == 5
+    assert e.follow() && e.layout == layout
+    e.client.poll()
+    let .Some(work) = e.client.pending.clone() else { assert false; return }
+    e.answer(Answer { id: work.work.id, reply: ichor.rpc.reject("transport.disconnected") }, 600)
+    assert !e.follow() && e.following.paused
+    assert move_x(mut state, "Sol", 12)?.code.is_empty()
+    e.client.discover()
+    while e.client.pending.is_some() { assert serve(mut e, mut catalog, mut state, 700) }
+    e.client.refresh()
+    assert serve(mut e, mut catalog, mut state, 710)
+    assert e.client.phase == .Live && !e.follow()
+    assert e.client.projection is .Some(p) && p.history.len() == 6 && p.cue.is_none()
+    e.activity_command(3, .Enable)
+    assert e.follow() && e.following.writer == "Sol" && e.following.view == 2
+    e.change(.Close(2))
+    assert !e.follow() && e.following.writer.is_empty()
+}
+
+test "GUI-EVENT-010 GUI-EVENT-011 SES-CONVERGE-012 100 edits, 1000 previews and five outcomes keep the active draft" {
+    for mode in ["off", "on", "paused", "resumed", "quiet", "reduced"] {
+        let state = ichor.scene.State.new()
+        let catalog = ichor.catalog.State.new()
+        let e = activity_editor(mut catalog, mut state)
+        let jobs = ichor.jobs.State.new()
+        let monitor = ichor.jobs.Monitor.new(activity_access())
+        ichor.jobs.observe(mut monitor, jobs)
+        assert e.client.allowed("job.changes")
+        e.change(.Open { window: 1, kind: "Inspector" })
+        e.select(2, "root", 0)
+        let .Some(base) = e.client.projection.clone() else { assert false; return }
+        let .Some(original) = draft_for(base.snapshot, "root", "Position") else { assert false; return }
+        e.client.drafts.insert(2, move original)
+        e.component(2, 0, "14.")
+        let .Some(draft) = e.client.drafts.lookup(2) else { assert false; return }
+        assert draft.value.starts_with("[14.,")
+        e.zoom_panel(1, false)
+        e.landing = .None
+        if mode != "off" { e.set_follow(true) }
+        if mode == "paused" || mode == "resumed" { e.set_follow(false) }
+        if mode == "resumed" { e.set_follow(true) }
+        if mode == "quiet" { e.change(.Quiet) }
+        if mode == "reduced" { e.change(.Reduced) }
+        let cues = mode == "on" || mode == "resumed" || mode == "reduced"
+        let layout = e.layout.clone()
+        e.rotation = 3
+        e.poll()
+        read_jobs(mut e, mut jobs, monitor)
+        assert !e.client.job.cursor.is_empty() && e.follow() == cues
+        for i in 0..100 {
+            e.now = i * 100
+            let .Some(scope) = e.preview_scope(2) else { assert false; return }
+            for j in 0..10 { e.camera.offer(scope, Lens { x: j.to_f64() }, j) }
+            assert e.camera.queued is .Some(span) && span.count == 10
+            assert e.publish_preview(2)
+            assert move_x(mut state, "Sol", i + 1)?.code.is_empty()
+            let .Some(current) = e.client.projection else { assert false; return }
+            e.client.queue("session.subscribe", subscription(current.snapshot), .Poll)
+            assert serve(mut e, mut catalog, mut state, e.now)
+            if i % 20 == 19 {
+                outcome(mut jobs, mut monitor, i / 20)
+                e.client.watch_job()
+                read_jobs(mut e, mut jobs, monitor)
+            }
+            assert e.client.projection is .Some(p) && p.history.len() == i + 1 && p.cue.is_some() == cues
+            assert e.layout == layout && e.client.drafts.lookup(2) == .Some(draft.clone()) && e.zoom.lookup(1) == .Some(2)
+            assert e.landing.is_none() && e.client.review.is_none() && e.client.job.reviews.is_empty()
+        }
+        assert e.client.projection is .Some(p) && p.snapshot == initial(mut state)?.snapshot
+        assert e.client.job.history.len() == 5 && e.client.job.summary() == "Jobs · 5 results"
+        assert e.client.job.history[2].job.transaction_id == "tx-1"
+        let expected = ["succeeded", "failed", "failed", "cancelled", "succeeded"]
+        e.zoom_panel(1, true)
+        e.change(.Open { window: 1, kind: "Agent Activity" })
+        e.activity_command(3, .Results)
+        let reviewing = e.layout.clone()
+        for i in 0..5 {
+            let fact = e.client.job.history[i].clone()
+            assert fact.job.status == expected[i]
+            let .Some(direct) = ichor.jobs.inspect(jobs, activity_access(), fact.job.job_id) else { assert false; return }
+            assert fact.job == std.json.decode<JobStatus>(std.json.encode(direct))?
+            for _ in 0..2 {
+                e.activity_command(3, .Review { sequence: fact.sequence, id: fact.job.job_id.clone() })
+                assert e.client.pending is .Some(req) && req.work.method == "job.get"
+                read_jobs(mut e, mut jobs, monitor)
+                let .Some(result) = e.client.job.reviews.lookup(3) else { assert false; return }
+                assert result.sequence == fact.sequence && e.client.job.reviews.len() == 1
+                if i == 0 || i == 4 { assert result.state is .Available }
+                else { assert result.state is .NoArtifact }
+            }
+            assert e.layout == reviewing && e.client.review.is_none() && e.client.drafts.lookup(2) == .Some(draft.clone())
+            e.activity_command(3, .Dismiss)
+            assert e.client.job.reviews.is_empty()
+        }
+    }
+}
+
+test "GUI-EVENT-001 GUI-EVENT-002 GUI-EVENT-004 job stream rejects gaps, altered duplicates and a corrupt tail atomically" {
+    let jobs = ichor.jobs.State.new()
+    let monitor = ichor.jobs.Monitor.new(activity_access())
+    ichor.jobs.observe(mut monitor, jobs)
+    let initial = ichor.jobs.changes(monitor, jobs, activity_access(), std.json.object().finish())
+    let w = JobWatch {}
+    assert w.receive(std.json.decode<JobBatch>(initial.data.encode())?, "p-demo")
+    let query = ichor.rpc.success(ichor.jobs.ChangesParams { cursor: w.cursor.clone() }).data
+    for i in 0..3 { outcome(mut jobs, mut monitor, i) }
+    let batch = std.json.decode<JobBatch>(ichor.jobs.changes(monitor, jobs, activity_access(), query).data.encode())?
+    for i in 0..5 {
+        let altered = batch.clone()
+        if i == 0 { altered.entries[2].job.project_id = "other" }
+        if i == 1 { altered.entries[2].sequence = 4 }
+        if i == 2 { altered.entries[2].kind = "job.progress" }
+        if i == 3 { altered.entries[2].job = altered.entries[0].job.clone() }
+        if i == 4 { altered.entries.swap(0, 1) }
+        assert !w.receive(altered, "p-demo") && w.history.is_empty() && w.sequence == 0
+    }
+    assert w.receive(batch, "p-demo") && w.receive(batch, "p-demo")
+    let duplicate = batch.clone()
+    duplicate.entries[1].job.code = "different"
+    assert !w.receive(duplicate, "p-demo") && w.history == batch.entries
+    let changed = batch.clone()
+    changed.cursor = "unrelated"
+    assert !w.receive(changed, "p-demo") && w.cursor == batch.cursor
+    let wire = std.json.encode(batch).replace(r#""kind":"job.terminal""#, r#""kind":"job.terminal","delivery":"latest""#)
+    assert (try std.json.decode<JobBatch>(wire)).is_err()
+}
+
+test "GUI-EVENT-008 GUI-EVENT-011 explicit review cannot substitute an artifact, retarget a monitor or survive revocation" {
+    let state = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = activity_editor(mut catalog, mut state)
+    let jobs = ichor.jobs.State.new()
+    let monitor = ichor.jobs.Monitor.new(activity_access())
+    outcome(mut jobs, mut monitor, 0)
+    outcome(mut jobs, mut monitor, 1)
+    e.change(.Open { window: 1, kind: "Agent Activity" })
+    e.change(.Open { window: 1, kind: "Job monitor" })
+    e.client.forms.insert(3, "job-2")
+    e.watch(3, .Job)
+    read_jobs(mut e, mut jobs, monitor)
+    e.activity_command(2, .Results)
+    e.activity_command(2, .Review { sequence: 1, id: "job-1" })
+    read_jobs(mut e, mut jobs, monitor)
+    assert e.client.job.reviews.lookup(2) is .Some(r) && r.state is .Available
+    assert e.client.job.current is .Some(selected) && selected.job_id == "job-2"
+    ichor.jobs.sync(mut jobs, "p-demo", 1, "cg-1")
+    e.activity_command(2, .Review { sequence: 1, id: "job-1" })
+    read_jobs(mut e, mut jobs, monitor)
+    assert e.client.job.reviews.lookup(2) is .Some(stale) && !stale.fresh
+    outcome(mut jobs, mut monitor, 4)
+    e.client.watch_job()
+    read_jobs(mut e, mut jobs, monitor)
+    assert e.client.job.history.len() == 3 && e.client.job.reviews.lookup(2) is .Some(r) && r.sequence == 1
+    e.activity_command(2, .Review { sequence: 1, id: "job-1" })
+    let .Some(req) = e.client.pending.clone() else { assert false; return }
+    let .Some(other) = ichor.jobs.inspect(jobs, activity_access(), "job-3") else { assert false; return }
+    e.answer(Answer { id: req.work.id, reply: ichor.rpc.success(other) }, 10)
+    assert e.client.job.reviews.lookup(2) is .Some(r) && r.state is .Unavailable && e.client.pending.is_none()
+    let expiry = ichor.jobs.ExpireParams { job_id: "job-1", kind: "artifact", idempotency_key: "retire" }
+    assert ichor.jobs.handle(mut jobs, activity_access(), "job.expire", ichor.rpc.success(expiry).data).code.is_empty()
+    e.activity_command(2, .Review { sequence: 1, id: "job-1" })
+    read_jobs(mut e, mut jobs, monitor)
+    assert e.client.job.reviews.lookup(2) is .Some(r) && r.state is .Expired
+    e.change(.Close(3))
+    assert e.client.job.id.is_empty() && e.client.job.history.len() == 3
+    e.activity_command(2, .Enable)
+    e.activity_command(2, .Review { sequence: 3, id: "job-3" })
+    let .Some(pending) = e.client.pending.clone() else { assert false; return }
+    e.answer(Answer { id: pending.work.id, reply: ichor.rpc.reject("capability.denied") }, 20)
+    e.answer(Answer { id: pending.work.id, reply: ichor.rpc.success(other) }, 21)
+    assert e.client.catalog.is_none() && e.client.job.reviews.is_empty() && e.client.job.history.is_empty()
+    assert !e.following.enabled && e.client.projection.is_none() && e.client.pending.is_none()
+}
+
+test "GUI-EVENT-003 GUI-EVENT-007 a disconnected result read resumes unselected jobs behind the project barrier" {
+    let state = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = activity_editor(mut catalog, mut state)
+    let jobs = ichor.jobs.State.new()
+    let monitor = ichor.jobs.Monitor.new(activity_access())
+    outcome(mut jobs, mut monitor, 0)
+    e.client.watch_job()
+    read_jobs(mut e, mut jobs, monitor)
+    e.change(.Open { window: 1, kind: "Agent Activity" })
+    e.activity_command(2, .Results)
+    e.activity_command(2, .Enable)
+    e.activity_command(2, .Review { sequence: 1, id: "job-1" })
+    let .Some(req) = e.client.pending.clone() else { assert false; return }
+    e.answer(Answer { id: req.work.id, reply: ichor.rpc.reject("transport.disconnected") }, 10)
+    assert !e.follow() && e.client.job.reviews.is_empty()
+    outcome(mut jobs, mut monitor, 1)
+    assert move_x(mut state, "Sol", 5)?.code.is_empty()
+    e.client.discover()
+    while e.client.pending.clone() is .Some(work) {
+        let reply = ichor.catalog.handle(mut catalog, activity_access(), work.work.method, work.work.params)
+        e.answer(Answer { id: work.work.id, reply }, 15)
+    }
+    e.client.refresh()
+    assert serve(mut e, mut catalog, mut state, 20)
+    assert e.client.phase == .Lost && e.client.projection is .Some(p) && p.snapshot.revision == 0
+    assert e.client.job.history.len() == 1 && e.client.pending is .Some(next) && next.work.method == "job.changes"
+    read_jobs(mut e, mut jobs, monitor)
+    assert e.client.phase == .Live && e.client.job.history.len() == 2 && e.client.job.id.is_empty()
+    assert e.client.projection is .Some(p) && p.snapshot.revision == 1 && p.cue.is_none()
+    assert !e.follow() && e.client.job.reviews.is_empty()
+    let old = ichor.jobs.handle(mut jobs, activity_access(), "job.get", req.work.params)
+    e.answer(Answer { id: req.work.id, reply: old }, 25)
+    assert e.client.job.reviews.is_empty() && e.client.pending.is_none()
+}
+
+test "GUI-EVENT-011 all-terminal retention bounds and gaps leave an explicit cursor barrier" {
+    let jobs = ichor.jobs.State.new()
+    let monitor = ichor.jobs.Monitor.new(activity_access())
+    outcome(mut jobs, mut monitor, 1)
+    let baseline = ichor.jobs.changes(monitor, jobs, activity_access(), std.json.object().finish())
+    let w = JobWatch {}
+    assert w.receive(std.json.decode<JobBatch>(baseline.data.encode())?, "p-demo")
+    let original = w.history[0].clone()
+    for i in 0..4 {
+        let entries: Vec<JobFact> = []
+        for j in 0..64 {
+            let sequence = 2 + i * 64 + j
+            let terminal = original.clone()
+            terminal.sequence = sequence
+            terminal.job.job_id = "job-$sequence"
+            terminal.job.manifest_ref = "manifest:job-$sequence"
+            entries.push(move terminal)
+        }
+        let batch = JobBatch { snapshot: false, cursor: "cursor-$i", sequence: 65 + 64 * i, entries }
+        assert w.receive(batch, "p-demo")
+    }
+    assert w.history.len() == 256 && w.evicted && w.evicted_through == 1 && w.history[0].sequence == 2
+    assert w.history[255].sequence == 257 && w.summary() == "Jobs · 256 results"
+    let old = JobWatch { evicted: true, evicted_through: 257 }
+    assert !old.receive(std.json.decode<JobBatch>(baseline.data.encode())?, "p-demo")
+    assert old.history.is_empty() && old.sequence == 0
+    let scene = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = activity_editor(mut catalog, mut scene)
+    e.client.job = move w
+    e.client.watch_job()
+    let .Some(expired) = e.client.pending.clone() else { assert false; return }
+    e.answer(Answer { id: expired.work.id, reply: ichor.rpc.reject("cursor.expired") }, 1)
+    for _ in 0..2 {
+        e.client.watch_job()
+        let .Some(retry) = e.client.pending.clone() else { assert false; return }
+        e.answer(Answer { id: retry.work.id, reply: baseline.clone() }, 2)
+        assert e.client.job.issue == "job.invalid" && e.client.job.evicted_through == 257
+        assert e.client.job.history.is_empty() && e.client.job.cursor.is_empty()
+    }
+}
+
+priv fn draw_activity(e: Editor, mut v: ui.View<Action>) {
+    let .Some(p) = e.client.projection else { return }
+    let panel = e.layout.roots[0].groups[0].panels[0]
+    v.col("activity", ui.Box { gap: 4.0, w: .Fill, h: .Fill }) { mut v =>
+        activity_controls(mut v, e, panel, p)
+    }
+}
+
+priv fn present_activity(mut scene: ui.Scene<Action>, e: Editor) {
+    let sh = ui.FakeShell {}
+    scene.invalidate()
+    let _ = scene.step_with(e, mut sh, ui.OutlineText {}, draw_activity)
+}
+
+test "GUI-UX-008 Rune pointer and keyboard review keep focus on the same result control" {
+    let state = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = activity_editor(mut catalog, mut state)
+    let jobs = ichor.jobs.State.new()
+    let monitor = ichor.jobs.Monitor.new(activity_access())
+    outcome(mut jobs, mut monitor, 0)
+    e.client.watch_job()
+    read_jobs(mut e, mut jobs, monitor)
+    e.change(.Open { window: 1, kind: "Agent Activity" })
+    e.landing = .None
+    let scene = ui.Scene.open<Action>(1024, 1120.0, 780.0)
+    scene.prefer(.Instant)
+    present_activity(mut scene, e)
+    let root = ui.key("activity")
+    let result = root.child("result-1")
+    for key in [root.child("results"), result] {
+        let .Some(row) = scene.slab.shown.find(key) else { assert false; return }
+        let box = scene.slab.shown.presented[row]
+        let x = box.x + box.w * 0.5
+        let y = box.y + box.h * 0.5
+        scene.input_with(mut e, ui.Input.Down { x, y }, draw_activity, route)
+        scene.input_with(mut e, ui.Input.Up { x, y }, draw_activity, route)
+        present_activity(mut scene, e)
+    }
+    read_jobs(mut e, mut jobs, monitor)
+    present_activity(mut scene, e)
+    assert e.client.job.reviews.lookup(2) is .Some(r) && r.state is .Available
+    assert scene.focused() == result
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let removed: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    assert scene.a11y.pack_full(mut nodes, mut removed, mut bytes) == .Some(result)
+    let labels = std.text.from_utf8(bytes)?
+    for text in ["Attempt job-1", "input r0", "art-job-1", "sha256:", "Published"] { assert labels.contains(text) }
+    outcome(mut jobs, mut monitor, 1)
+    e.client.watch_job()
+    read_jobs(mut e, mut jobs, monitor)
+    present_activity(mut scene, e)
+    assert scene.focused() == result && e.client.job.reviews.lookup(2) is .Some(r) && r.sequence == 1
+    scene.input_with(mut e, ui.Input.Key { key: .Enter }, draw_activity, route)
+    present_activity(mut scene, e)
+    assert e.client.job.reviews.is_empty() && scene.focused() == result
+    scene.input_with(mut e, ui.Input.Key { key: .Enter }, draw_activity, route)
+    read_jobs(mut e, mut jobs, monitor)
+    present_activity(mut scene, e)
+    assert scene.focused() == result && e.client.job.reviews.lookup(2) is .Some(r) && r.state is .Available
+}
+
+test "GUI-EVENT-011 session notices are bounded, sanitized, independent of commits and purged with access" {
+    let state = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut state)
+    for i in 0..33 {
+        e.client.queue("state.get", std.json.object().finish(), .Poll)
+        let .Some(req) = e.client.pending.clone() else { assert false; return }
+        let rejected = Answer { id: req.work.id, reply: ichor.rpc.reject("conflict.private-detail-$i") }
+        e.activity_reply(rejected)
+        e.client.pending = .None
+        e.activity_reply(rejected)
+    }
+    let .Some(p) = e.client.projection.clone() else { assert false; return }
+    assert p.notices.len() == 32 && p.notices_lost == 1 && p.history.is_empty()
+    for notice in p.notices {
+        assert notice.contains("Conflict") && !notice.contains("private-detail")
+    }
+    e.client.snapshot_received(p.snapshot.clone())
+    assert e.client.projection is .Some(same) && same.notices == p.notices
+    e.client.poll()
+    let .Some(current) = e.client.pending.clone() else { assert false; return }
+    e.answer(Answer { id: current.work.id, reply: ichor.rpc.reject("capability.denied") }, 10)
+    assert e.client.projection.is_none() && e.client.catalog.is_none()
+}

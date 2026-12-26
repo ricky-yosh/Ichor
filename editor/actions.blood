@@ -3,6 +3,10 @@ namespace ichoreditor
 enum GraphicsRequest { Inspect, Workspace, Trial(str), Save(str) }
 
 enum Action {
+    Contrast, Enlarge, Workspace(WorkspaceInput), Layouts(LayoutAction),
+    Shortcut { window: u64, command: ShortcutAction },
+    Activity { panel: u64, command: ActivityCommand },
+    Inspector { panel: u64, command: InspectorCommand }, Private(PrivateAction),
     Brief { window: u64, panel: u64, action: BriefAction },
     Support { window: u64, panel: u64, command: SupportCommand },
     CopyReport(u64), Window { id: u64, info: ui.WindowInfo }, Escape(u64), Promote(u64),
@@ -18,6 +22,8 @@ enum Action {
     Run { panel: u64, method: str }, Controls { owner: KeyOwner, command: KeyCommand },
     Music { panel: u64, action: MusicAction },
     Asset { panel: u64, action: AssetAction },
+    Source { panel: u64, action: SourceAction },
+    Mesh { panel: u64, action: MeshAction },
     Play { panel: u64, command: str },
     Scenes(SceneAction),
     Watch { panel: u64, topic: Watch }, Job { panel: u64, id: str, command: JobCommand },
@@ -26,7 +32,7 @@ enum Action {
     Endpoint(str), Project(str), Scene(str), Refresh,
     Select { panel: u64, id: str, generation: u64 }, Pick { source: Stamp, x: u64, y: u64 },
     Edit { panel: u64, axis: str }, Type { panel: u64, value: str },
-    Rebase(u64), Discard(u64), Plan(u64),
+    Discard(u64), Plan(u64),
     Inspect { panel: u64, transaction: str }, Reverse { panel: u64, method: str, transaction: str },
     Replay { window: u64, transaction: str }, EndReplay(u64),
     Fill { panel: u64, value: str }, Prepare { panel: u64, method: str },
@@ -43,7 +49,7 @@ enum Action {
     Point { panel: u64, method: str }, Writer { panel: u64, writer: str },
 }
 
-priv fn Editor.edit(mut e: Editor, panel: u64, axis: str) {
+fn Editor.edit(mut e: Editor, panel: u64, axis: str) {
     if e.client.drafts.contains(panel) || !e.client.allowed("author.batch.apply") { return }
     if axis.starts_with("Actor ") && !e.client.actor_allowed(axis) { return }
     if axis.starts_with("Data ") && !e.client.data_ready(axis) { return }
@@ -51,19 +57,6 @@ priv fn Editor.edit(mut e: Editor, panel: u64, axis: str) {
     let .Some(item) = e.selection(panel, p.snapshot) else { return }
     let .Some(draft) = draft_for(p.snapshot, item.object_id, axis) else { return }
     e.client.drafts.insert(panel, draft)
-}
-
-priv fn Editor.rebase(mut e: Editor, panel: u64) {
-    let .Some(old) = e.client.drafts.lookup(panel) else { return }
-    let .Some(p) = e.client.projection else { return }
-    let .Some(item) = e.selection(panel, p.snapshot) else { e.client.status = "identity.stale_handle • Reselect the object"; return }
-    let .Some(next) = draft_for(p.snapshot, item.object_id, old.axis) else { return }
-    if old.generation != next.generation || old.object_id != next.object_id || old.content != next.content { return }
-    next.value = old.value.clone()
-    next.asset_kind = old.asset_kind.clone()
-    e.client.drafts.insert(panel, move next)
-    e.client.review = .None
-    e.client.status = "Draft now uses revision ${p.snapshot.revision} • Review again"
 }
 
 priv fn Editor.reverse(mut e: Editor, panel: u64, method: str, tx: str) {
@@ -246,7 +239,7 @@ fn update(mut e: Editor, move event: Action, mut cmds: ui.Cmds<Action>) {
     defer e.route_focus(reviewing, mut cmds)
     defer e.guard_clock()
     defer e.guard_run_sound()
-    if e.closing && !(event is .Window { .. } || event is .Quit(_)) {
+    if e.closing && !(event is .Window { .. } || event is .Quit(_) || event is .Private(_)) {
         if event is .Cancel || event is .Escape(_) { e.closing = false }
         return
     }
@@ -255,14 +248,27 @@ fn update(mut e: Editor, move event: Action, mut cmds: ui.Cmds<Action>) {
         return
     }
     match event {
-        .PanelFocus(id) => e.panel_focus(id),
+        .Contrast => e.appearance.contrast = !e.appearance.contrast,
+        .Enlarge => e.appearance.enlarged = !e.appearance.enlarged,
+        .Workspace(input) => e.workspace_input(input, mut cmds),
+        .Layouts(action) => e.layout_action(action),
+        .Shortcut { window, command } => e.shortcut(window, command, mut cmds),
+        .Inspector { panel, command } => e.inspector_action(panel, command),
+        .Activity { panel, command } => e.activity_command(panel, command),
+        .Private(action) => e.private_action(action, mut cmds),
+        .PanelFocus(id) => { e.panel_focus(id); e.scene_selected(id) },
         .Land(target) => if target.control(e) is .Some(id) { cmds.focus(id) },
         .AfterDraw(target) => cmds.after(std.time.millis(0), .Land(target.clone())),
         .Window { id, info } => {
+            if e.layout.window(id).is_none() { return }
+            e.keys.window_focus(id, info.focused)
+            e.release_chrome(id)
             if info.focused { e.focused_window = id }
             else if e.focused_window == id { e.focused_window = 0 }
             if e.transient.window != 0 && info.focused != (e.transient.window == id) { e.dismiss() }
             if !info.focused {
+                let _ = e.mesh_switch()
+                let _ = e.cancel_inspector_move(id)
                 if e.grab is .Some(grab) && grab.source.window == id { e.grab = .None }
                 if e.layout.locate(e.speech.panel) is .Some(pos) && e.layout.roots[pos.root].id == id { e.speech = Speech {} }
             }
@@ -272,6 +278,10 @@ fn update(mut e: Editor, move event: Action, mut cmds: ui.Cmds<Action>) {
             })
         },
         .Escape(window) => {
+            if e.keys.window == window { e.shortcut(window, .Cancel, mut cmds); return }
+            if e.layouts.window == window { e.layout_action(.Close); return }
+            if e.cancel_chrome(window, mut cmds) || e.cancel_inspector_move(window) { return }
+            if e.mesh_escape(window) { return }
             if e.transient.window == window {
                 cmds.focus(e.transient.anchor)
                 e.dismiss()
@@ -316,11 +326,15 @@ fn update(mut e: Editor, move event: Action, mut cmds: ui.Cmds<Action>) {
         .Controls { owner, command } => e.key_command(owner, command),
         .Music { panel, action } => e.music_action(panel, action),
         .Asset { panel, action } => e.asset_action(panel, action.clone()),
+        .Source { panel, action } => e.source_action(panel, action),
+        .Mesh { panel, action } => e.mesh_action(panel, action),
         .Play { panel, command } => e.play(panel, command),
         .Scenes(action) => e.scene_action(action),
         .Watch { panel, topic } => e.watch(panel, topic),
         .Job { panel, id, command } => e.job_action(panel, id, command),
         .Close(window) => {
+            if e.layout.window(window).is_none() { return }
+            e.release_chrome(window)
             if window == 1 {
                 e.request_exit(false)
                 if e.closing && e.exit.rows.is_empty() { cmds.quit() }
@@ -347,7 +361,7 @@ fn update(mut e: Editor, move event: Action, mut cmds: ui.Cmds<Action>) {
             let count = matches(e.client, e.search.text).len()
             if count > 0 { e.search.offset = (e.search.offset + (if down { 1 } else { count - 1 })) % count }
         },
-        .Choose { window, tool } => e.choose(window, tool),
+        .Choose { window, tool } => e.choose_command(window, tool, mut cmds),
         .Cancel => {
             if e.transient.window != 0 { e.dismiss() }
             else if e.client.phase == .Welcome && e.launch.phase != .Welcome { e.project_action(.Back) }
@@ -387,7 +401,7 @@ fn update(mut e: Editor, move event: Action, mut cmds: ui.Cmds<Action>) {
         .Confirm | .Refresh => e.client.refresh(),
         .Check => e.client.recover(),
         .DismissUnknown => {
-            if e.client.pending.is_none() {
+            if e.client.pending.is_none() && !e.private_unknown() {
                 e.client.unresolved = .None
                 e.client.status = "Outcome unresolved • Nothing was retried"
             }
@@ -431,14 +445,13 @@ fn update(mut e: Editor, move event: Action, mut cmds: ui.Cmds<Action>) {
             }
             e.panel_focus(panel)
             if e.client.drafts.lookup(panel) is .Some(d) {
-                if d.value != value { d.end_trial() }
+                if d.value != value { d.end_trial(); d.input_version = d.input_version.saturating_add(1) }
                 d.value = value.clone()
                 e.client.drafts.insert(panel, move d)
                 e.client.review = .None
             }
         },
-        .Rebase(panel) => e.rebase(panel),
-        .Discard(panel) => { let _ = e.client.drafts.remove(panel); e.client.review = .None },
+        .Discard(panel) => { e.discard_draft(panel); e.sync_inspectors() },
         .Plan(panel) => e.client.plan(panel),
         .Inspect { panel, transaction } => {
             e.inspect(panel, transaction)

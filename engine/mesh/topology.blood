@@ -1,0 +1,157 @@
+namespace ichor.mesh
+
+fn Mesh.ensure_edge(mut m: Mesh, a: u64, b: u64, sharp: bool, seam: bool) {
+    if m.between(a, b) is .Some(index) {
+        m.edges[index].sharp = sharp
+        m.edges[index].seam = seam
+        return
+    }
+    m.edges.push(Edge { id: m.next_edge, a: std.num.min(a, b), b: std.num.max(a, b), sharp, seam })
+    m.next_edge += 1
+}
+
+fn root(mut parents: Vec<u64>, index: u64) -> u64 {
+    let i = index
+    while parents[i] != i {
+        parents[i] = parents[parents[i]]
+        i = parents[i]
+    }
+    i
+}
+
+fn join(mut parents: Vec<u64>, a: u64, b: u64) {
+    let i = root(mut parents, a)
+    let j = root(mut parents, b)
+    parents[i] = j
+}
+
+fn matching(a: Corner, b: Corner) -> bool {
+    (a.u - b.u).abs() <= EPS && (a.v - b.v).abs() <= EPS
+}
+
+// Rebuild edge incidence from ordered loops. A corner belongs to one
+// topological fan and to one smooth fan, independently of UV seams.
+fn Mesh.rebuild(mut m: Mesh, editing: bool) fails { Error } {
+    if m.version != 1 || m.faces.is_empty() || m.triangles() > LIMIT ||
+        m.vertices.len() > LIMIT * 3 || m.edges.len() > LIMIT * 3 ||
+        m.next_vertex > 4294967295 || m.next_edge > 4294967295 || m.next_face > 4294967295 {
+        fail error("mesh.limit", 0)
+    }
+    let points = m.positions()
+    if points.len() != m.vertices.len() { fail error("mesh.duplicate", 0) }
+    for v in m.vertices {
+        let p = v.position
+        if v.id == 0 || v.id >= m.next_vertex ||
+            !(p.x.abs() <= 1.0e6 && p.y.abs() <= 1.0e6 && p.z.abs() <= 1.0e6) {
+            fail error("mesh.vertex", v.id)
+        }
+    }
+    let existing: Map<u64, Edge> = Map.new()
+    let edge_ids: Set<u64> = Set.new()
+    for e in m.edges {
+        if e.id == 0 || e.id >= m.next_edge || e.a >= e.b || e.b >= m.next_vertex ||
+            !edge_ids.insert(e.id) || existing.contains(pair(e.a, e.b)) { fail error("mesh.edge", e.id) }
+        existing.insert(pair(e.a, e.b), e)
+    }
+    let parents: Vec<u64> = []
+    for i in 0..m.faces.len() * 4 { parents.push(i) }
+    let smoothing = parents.clone()
+    let ids: Set<u64> = Set.new()
+    let sides: Map<u64, u64> = Map.new()
+    let edges: Vec<Edge> = []
+    let triangles: Vec<Triangle> = []
+    let areas: Vec<Point> = []
+    for i in 0..m.faces.len() {
+        let f = m.faces[i]
+        let n = f.corners.len()
+        if f.id == 0 || f.id >= m.next_face || !ids.insert(f.id) || (n != 3 && n != 4) {
+            fail error("mesh.face", f.id)
+        }
+        areas.push(geometry(f, points, mut triangles)?)
+        for j in 0..n {
+            let a = f.corners[j]
+            let b = f.corners[(j + 1) % n]
+            if f.index(a.vertex) != .Some(j) { fail error("mesh.duplicate", f.id) }
+            let key = pair(a.vertex, b.vertex)
+            if sides.lookup(key) is .Some(first) {
+                if first == std.u64.MAX { fail error("mesh.nonmanifold", f.id) }
+                let old = m.faces[first / 4]
+                let end = (first % 4 + 1) % old.corners.len()
+                let start = old.corners[first % 4]
+                if start.vertex != b.vertex { fail error("mesh.winding", f.id) }
+                let next = i * 4 + (j + 1) % n
+                let prev = first / 4 * 4 + end
+                join(mut parents, first, next)
+                join(mut parents, prev, i * 4 + j)
+                let index = existing.lookup(key) ?? fail error("mesh.edge", f.id)
+                if !index.sharp {
+                    join(mut smoothing, first, next)
+                    join(mut smoothing, prev, i * 4 + j)
+                }
+                if !matching(start, b) || !matching(old.corners[end], a) {
+                    let edge = index
+                    edge.seam = true
+                    existing.insert(key, edge)
+                }
+                sides.insert(key, std.u64.MAX)
+            } else {
+                if !existing.contains(key) {
+                    if !editing { fail error("mesh.edge", f.id) }
+                    if m.next_edge >= 4294967295 { fail error("mesh.limit", f.id) }
+                    existing.insert(key, Edge { id: m.next_edge, a: std.num.min(a.vertex, b.vertex),
+                        b: std.num.max(a.vertex, b.vertex) })
+                    m.next_edge += 1
+                }
+                sides.insert(key, i * 4 + j)
+            }
+        }
+    }
+    for key in sides.keys_view() { edges.push(existing.lookup(key) ?? fail error("mesh.edge", key)) }
+    for e in m.edges {
+        if !sides.contains(pair(e.a, e.b)) { m.change.retired_edges.push(e.id) }
+    }
+    if !editing && edges != m.edges { fail error("mesh.edge", 0) }
+    m.edges = move edges
+    let fans: Map<u64, u64> = Map.new()
+    let normals = Vec.filled<Point>(parents.len(), xyz(0.0, 0.0, 0.0))
+    for i in 0..m.faces.len() {
+        for j in 0..m.faces[i].corners.len() {
+            let v = m.faces[i].corners[j].vertex
+            let fan = root(mut parents, i * 4 + j)
+            if fans.lookup(v) is .Some(other) && fan != other { fail error("mesh.fan", v) }
+            fans.insert(v, fan)
+            let group = root(mut smoothing, i * 4 + j)
+            normals[group] = normals[group].add(areas[i])
+        }
+    }
+    if fans.len() != m.vertices.len() {
+        if !editing { fail error("mesh.orphan", 0) }
+        let keep: Vec<Vertex> = []
+        for v in m.vertices {
+            if fans.contains(v.id) { keep.push(v) } else { m.change.retired_vertices.push(v.id) }
+        }
+        m.vertices = move keep
+    }
+    for i in 0..m.faces.len() {
+        for j in 0..m.faces[i].corners.len() {
+            let c = m.faces[i].corners[j]
+            if c.locked { continue }
+            let group = root(mut smoothing, i * 4 + j)
+            let normal = normals[group].unit()?
+            if !editing && c.normal.sub(normal).length() > EPS { fail error("mesh.normal", c.vertex) }
+            m.faces[i].corners[j].normal = normal
+        }
+    }
+    check_intersections(mut triangles)?
+}
+
+pub fn read(source: std.json.Value) -> Mesh fails { Error } {
+    let mesh = std.json.decode<Mesh>(source.encode()) ?? fail error("mesh.source", 0)
+    mesh.rebuild(false)?
+    let selection = mesh.change.selected
+    if selection.kind != "face" && selection.kind != "vertex" && selection.kind != "edge" {
+        fail error("mesh.selection", 0)
+    }
+    if !selection.ids.is_empty() { let _ = expand(mesh, selection.kind, selection.ids)? }
+    mesh
+}

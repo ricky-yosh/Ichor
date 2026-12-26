@@ -1,0 +1,164 @@
+namespace ichoreditor
+
+// Explicit allowlist. Never encode Draft, Review, panels, text undo stacks,
+// composition, trial inputs, asset paths, open-ended component data or forms.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct DraftLocation {
+    field: u64 = 3,
+    anchor: u64 = 0,
+    caret: u64 = 0,
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct Checkpoint {
+    id: str,
+    version: u64,
+    panel: u64,
+    editor: str,
+    project: str,
+    scene: str,
+    object_id: str,
+    generation: u64,
+    axis: str,
+    old: str,
+    value: str,
+    revision: u64,
+    content: str,
+    catalog: str,
+    input_version: u64,
+    location: DraftLocation,
+    @std.Json(omit_empty: true) source: Option<SourceDraft> = .None,
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct Outcome {
+    @std.Json(omit_empty: true) original: str = "",
+    @std.Json(omit_empty: true) binding: str = "",
+    id: str,
+    version: u64,
+    method: str,
+    key: str,
+    digest: str,
+    writer: str,
+    project: str,
+    scene: str,
+    object_id: str,
+    generation: u64,
+    revision: u64,
+    content: str,
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct DraftSet {
+    schema: u64 = 1,
+    scope: str = "",
+    epoch: str = "",
+    records: Vec<Checkpoint> = [],
+    outcome: Option<Outcome> = .None,
+}
+
+fn private_hash(parts: Vec<str>) -> str { std.enc.hex_32(std.crypto.sha256(std.json.encode(parts))) }
+
+fn Session.private_scope(c: Session) -> Option<str> {
+    let .Some(cat) = c.catalog else { return .None }
+    let .Some(p) = c.projection else { return .None }
+    if c.phase != .Live || !p.stale.is_empty() || cat.workspace_scope.is_empty() || cat.writer.is_empty() ||
+        cat.session.is_empty() || !c.allowed("session.snapshot") || !c.allowed("session.subscribe") ||
+        p.snapshot.projection != "full" || p.snapshot.target != "project" ||
+        p.snapshot.project_id != c.target.project || p.snapshot.scene_id != c.target.scene { return .None }
+    // Discovery issues workspace_scope only for an unrestricted, nondelegated
+    // profile, bound to service-owned project lineage and principal.
+    .Some(private_hash(["ichor.inspector.v1", cat.workspace_scope.clone(), cat.writer.clone(), c.target.device.clone()]))
+}
+
+fn Draft.recoverable_field(d: Draft) -> bool {
+    match d.axis {
+        "Name" | "Position" | "Rotation" | "Scale" | "New child" | "Duplicate" | "Parent" | "Delete" |
+        "Actor add" | "Actor remove" | "Actor shape" | "Actor solid" | "Actor collision layer" |
+        "Actor health" | "Actor value" | "Actor visible" | "Actor color" => true,
+        _ => false,
+    }
+}
+
+fn Draft.field_text(d: Draft, field: u64) -> Option<str> {
+    if !d.vector() { return if field == 3 { .Some(d.value.clone()) } else { .None } }
+    if field >= 3 || !d.value.starts_with("[") || !d.value.ends_with("]") { return .None }
+    let parts = d.value[1..d.value.len() - 1].clone().split(",")
+    if parts.len() != 3 { return .None }
+    .Some(parts[field].trim())
+}
+
+fn Checkpoint.draft(r: Checkpoint) -> Draft {
+    Draft { project: r.project.clone(), scene: r.scene.clone(), object_id: r.object_id.clone(), axis: r.axis.clone(),
+        generation: r.generation, old: r.old.clone(), value: r.value.clone(), revision: r.revision,
+        content: r.content.clone(), catalog: r.catalog.clone(), input_version: r.input_version }
+}
+
+fn Checkpoint.valid(r: Checkpoint) -> bool {
+    if r.id.len() != 64 || r.version == 0 || r.version == std.u64.MAX || r.panel == 0 ||
+        r.project.is_empty() || r.scene.is_empty() || std.json.encode(r).len() > 4096 { return false }
+    if r.tool() { return r.tool_valid() }
+    if r.source.is_some() || (r.editor != "Scene" && r.editor != "Inspector") ||
+        r.object_id.is_empty() || r.catalog.is_empty() || r.content.is_empty() { return false }
+    let d = r.draft()
+    let .Some(value) = d.field_text(r.location.field) else { return false }
+    let field = ui.TextField {}
+    field.set(value)
+    field.select(r.location.anchor, r.location.caret)
+    d.recoverable_field() && field.value == value && field.selection.anchor == r.location.anchor &&
+        field.selection.caret == r.location.caret
+}
+
+fn DraftSet.index(s: DraftSet, id: str) -> Option<u64> {
+    for i in 0..s.records.len() { if s.records[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn DraftSet.valid(s: DraftSet, scope: str) -> bool {
+    if s.schema != 1 || scope.len() != 64 || s.scope != scope || s.epoch.len() != 64 || s.records.len() > 16 { return false }
+    let ids = Set.new<str>()
+    for r in s.records { if !r.valid() || !ids.insert(r.id.clone()) { return false } }
+    if s.outcome is .Some(m) {
+        if m.version == 0 || m.id.len() != 64 || m.writer.is_empty() || m.project.is_empty() ||
+            m.object_id.is_empty() || m.scene.is_empty() || m.content.is_empty() || m.revision == std.u64.MAX ||
+            !m.key.starts_with("gui-") || m.key.len() > 128 { return false }
+        if m.method == "audio.edit" {
+            if m.binding.len() != 64 || m.digest.len() != 64 || (try std.enc.hex_decode_vec(m.binding)).is_err() ||
+                (try std.enc.hex_decode_vec(m.digest)).is_err() { return false }
+        } else if source_mutation(m.method) {
+            if !m.binding.starts_with("sha256:") || m.binding.len() != 71 ||
+                (m.method == "author.source.apply" && m.digest.is_empty()) ||
+                (m.method != "author.source.apply" && m.original.is_empty()) { return false }
+        } else if (m.method != "author.batch.apply" && m.method != "preview.accept") ||
+            !m.digest.starts_with("sha256:") || m.digest.len() != 71 { return false }
+        if s.index(m.id) is .Some(i) {
+            let r = s.records[i]
+            if r.version < m.version || r.scene != m.scene || r.project != m.project ||
+                r.asset_tool() != source_mutation(m.method) || (r.editor == "Music") != (m.method == "audio.edit") ||
+                (!r.asset_tool() && (r.object_id != m.object_id ||
+                    r.generation != m.generation)) { return false }
+        }
+    }
+    true
+}
+
+fn decode_private(scope: str, data: str) -> Option<DraftSet> {
+    if data.is_empty() { return .Some(DraftSet { scope: scope.clone() }) }
+    if data.len() > PRIVATE_BYTES { return .None }
+    let stored = std.json.decode<DraftSet>(data) ?? return .None
+    if !stored.valid(scope) || std.json.encode(stored) != data { return .None }
+    .Some(stored)
+}
+
+// The tombstone is intentionally retained even after the final discard.
+// SecItemUpdate uses the old epoch as a predicate, including across processes.
+fn DraftSet.publish(mut s: DraftSet, nonce: str) -> bool needs { DraftStore } {
+    let prior = s.epoch.clone()
+    s.epoch = private_hash(["checkpoint", nonce.clone(), s.scope.clone(), prior.clone()])
+    let data = std.json.encode(s)
+    data.len() <= PRIVATE_BYTES && s.valid(s.scope) && DraftStore.replace(s.scope, prior, s.epoch, data, false)
+}

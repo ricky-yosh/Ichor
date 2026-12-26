@@ -1,0 +1,128 @@
+namespace ichor.texture
+
+@derive(std.Json, Copy, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Base {
+    pub color: u32 = 0x000000ff,
+    pub packed: u32 = 0xff8000ff,
+    pub tint: u32 = 0xffffffff,
+    pub lit: bool = false,
+}
+
+// The version-one recipe is RGB in sRGB, ORM in RGB of a linear map,
+// and XYZ in a tangent-space normal map. No operation can select alpha.
+@derive(std.Json, Copy, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Ink {
+    pub rgb: Option<u32> = .None,
+    pub occlusion: Option<u8> = .None,
+    pub roughness: Option<u8> = .None,
+    pub metallic: Option<u8> = .None,
+    pub normal: Option<ichor.mesh.Point> = .None,
+    pub mask: Option<f64> = .None,
+}
+
+fn Ink.valid(v: Ink, erase: bool) -> bool {
+    let any = v.rgb.is_some() || v.occlusion.is_some() || v.roughness.is_some() || v.metallic.is_some() || v.normal.is_some()
+    if v.mask is .Some(weight) { return !erase && !any && fraction(weight) }
+    if v.rgb is .Some(rgb) && rgb > 0xffffff { return false }
+    if v.normal is .Some(n) && !(n.length() > EPS && n.length().is_finite()) { return false }
+    any
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Stroke {
+    pub id: u64, pub ink: Ink, pub brush: Brush, pub camera: Camera, pub path: Vec<Sample>,
+    pub coverage: Mask, pub erase: bool = false, pub visible: bool = true,
+    pub basis: Basis,
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Layer {
+    pub id: u64, pub name: str, pub visible: bool = true, pub opacity: f64 = 1.0,
+    pub mask: f64 = 1.0, pub strokes: Vec<Stroke> = [],
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Painting {
+    pub version: u64 = 1,
+    pub model: Model, pub width: u64, pub height: u64,
+    pub gutter: u64, pub mip: bool,
+    pub base: Base, pub layers: Vec<Layer>,
+    pub next_id: u64 = 2,
+}
+
+pub fn create(model: Model, w: u64, h: u64, gutter: u64, mip: bool, base: Base) -> Painting fails { Error } {
+    if mip && (gutter < 2 || w % 2 != 0 || h % 2 != 0) { fail problem("texture.mip") }
+    let _ = atlas(model, w, h, gutter)?
+    Painting { model: model.clone(), width: w, height: h, gutter, mip, base, layers: [Layer { id: 1, name: "Paint" }] }
+}
+
+fn Painting.layout(p: Painting) -> Atlas fails { Error } {
+    atlas(p.model, p.width, p.height, p.gutter)?
+}
+
+fn Painting.layer(p: Painting, id: u64) -> u64 fails { Error } {
+    for i in 0..p.layers.len() { if p.layers[i].id == id { return i } }
+    fail problem("texture.layer")
+}
+
+fn Layer.stroke(l: Layer, id: u64) -> u64 fails { Error } {
+    for i in 0..l.strokes.len() { if l.strokes[i].id == id { return i } }
+    fail problem("texture.stroke")
+}
+
+pub fn Painting.paint(mut p: Painting, layer: u64, view: Camera, brush: Brush, path: Vec<Sample>, ink: Ink,
+    erase: bool) fails { Error } {
+    if !ink.valid(erase) { fail problem("texture.channel") }
+    let i = p.layer(layer)?
+    if !p.layers[i].visible { fail problem("texture.layer") }
+    if p.layers[i].strokes.len() >= 1024 || p.next_id >= std.u64.MAX { fail problem("texture.limit") }
+    let a = p.layout()?
+    let selected = coverage(a, p.model, view, brush, path)?
+    let hit = projection(a, p.model, view).nearest(path[0]) ?? fail problem("texture.miss")
+    let basis = a.patches[hit.index].basis()?
+    p.layers[i].strokes.push(Stroke { id: p.next_id, ink, brush, camera: view, path: path.clone(),
+        coverage: move selected, erase, basis })
+    p.next_id += 1
+}
+
+pub fn read(source: std.json.Value) -> Painting fails { Error } {
+    let p = std.json.decode<Painting>(source.encode()) ?? fail problem("texture.source")
+    if p.version != 1 || p.layers.is_empty() || p.layers.len() > 64 || p.next_id < 2 ||
+        p.width == 0 || p.height == 0 || p.width > 2048 || p.height > 2048 || p.gutter > 16 ||
+        (p.mip && (p.gutter < 2 || p.width % 2 != 0 || p.height % 2 != 0)) { fail problem("texture.source") }
+    let _ = ichor.mesh.read(ichor.rpc.success(p.model.mesh).data) ?? fail problem("texture.surface")
+    let ids: Set<u64> = Set.new()
+    for l in p.layers {
+        if l.id == 0 || l.id >= p.next_id || !ids.insert(l.id) || !fraction(l.opacity) || !fraction(l.mask) ||
+            l.name.trim().is_empty() || l.name.len() > 128 || l.strokes.len() > 1024 { fail problem("texture.layer") }
+        for s in l.strokes {
+            if s.id == 0 || s.id >= p.next_id || !ids.insert(s.id) || !s.ink.valid(s.erase) ||
+                !s.basis.valid() || s.coverage.spans.len() > 65536 { fail problem("texture.stroke") }
+            let _ = sweep(s.brush, s.path, s.camera)?
+            let end: u64 = 0
+            let count: u64 = 0
+            for span in s.coverage.spans {
+                if span.start < end || span.start >= p.width * p.height || span.count == 0 ||
+                    span.count > p.width * p.height - span.start || !(span.weight > 0.0 && span.weight <= 1.0) {
+                    fail problem("texture.mask")
+                }
+                end = span.start + span.count
+                count += span.count
+            }
+            if count != s.coverage.texels { fail problem("texture.mask") }
+        }
+    }
+    p
+}
+
+pub fn reserve(prior: std.json.Value, current: std.json.Value) -> std.json.Value {
+    let p = read(prior) ?? return .Null
+    let live = read(current) ?? return .Null
+    p.next_id = std.num.max(p.next_id, live.next_id)
+    ichor.rpc.success(p).data
+}

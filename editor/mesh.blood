@@ -1,0 +1,324 @@
+namespace ichoreditor
+
+enum MeshAction {
+    Open, Scene, Create, Review, Discard, Resume, Replan,
+    Mode(str), Tool(str), Axis(str), Combination(str), Input(str), Corner(str),
+    Next, Clear, All, Grow, Loop, Cancel, OrbitMode, FrameAll,
+    Hover { serial: u64, x: f64, y: f64 },
+    Orbit(f64, f64), Zoom(f64), Drag { serial: u64, event: ui.DragEvent },
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct MeshTarget {
+    project: str,
+    scene: str,
+    object_id: str,
+    generation: u64,
+    asset: str,
+}
+
+fn MeshTarget.valid(t: MeshTarget, s: Snapshot) -> bool {
+    if t.project != s.project_id || t.scene != s.scene_id { return false }
+    if t.object_id.is_empty() { return true }
+    let .Some(index) = s.index(t.object_id) else { return false }
+    let obj = s.objects[index]
+    obj.generation == t.generation && obj.asset_id == t.asset && obj.asset_kind == "mesh"
+}
+
+struct MeshOpening {
+    from: u64,
+    scene_workspace: u64,
+    target: MeshTarget,
+    recover: Option<Checkpoint> = .None,
+    resume: u64 = 0,
+}
+
+struct MeshDrag {
+    box: bool = false,
+    orbit: bool = false,
+    serial: u64,
+    before: MeshInput,
+}
+
+struct MeshDocument {
+    target: MeshTarget,
+    scene_workspace: u64,
+    revision: u64,
+    generation: str,
+    catalog: str,
+    source_revision: u64,
+    created_revision: u64,
+    digest: str,
+    source: ichor.mesh.Mesh,
+    preview: Option<ichor.mesh.Mesh> = .None,
+    input: MeshInput = MeshInput {},
+    serial: u64 = 1,
+    version: u64 = 1,
+    drag: Option<MeshDrag> = .None,
+    hover: Option<u64> = .None,
+    orbit: bool = false,
+    issue: str = "",
+    stale: bool = false,
+    offline: bool = false,
+    staged: bool = false,
+    needs_repack: bool = false,
+}
+
+struct MeshImage {
+    window: u64,
+    surface: u64,
+    serial: u64,
+    image: ui.ImageId,
+    frame: ichor.mesh.Frame,
+}
+
+struct MeshWorkspace {
+    opening: Option<MeshOpening> = .None,
+    views: Map<u64, MeshDocument> = Map.new(),
+    images: Map<u64, MeshImage> = Map.new(),
+}
+
+fn Editor.can_open_mesh(e: Editor, panel: u64) -> bool {
+    if e.client.phase != .Live || !e.client.allowed("author.source.inspect") || !e.client.allowed("author.source.read") { return false }
+    let .Some(pos) = e.layout.locate(panel) else { return false }
+    if e.layout.roots[pos.root].suspended { return false }
+    let .Some(p) = e.client.projection else { return false }
+    let .Some(item) = e.selection(panel, p.snapshot) else { return false }
+    p.stale.is_empty() && !item.asset_id.is_empty() && item.asset_kind == "mesh"
+}
+
+fn Editor.open_mesh(mut e: Editor, panel: u64) {
+    if !e.can_open_mesh(panel) || e.client.pending.is_some() || e.mesh.opening.is_some() { return }
+    let .Some(p) = e.client.projection else { return }
+    let .Some(item) = e.selection(panel, p.snapshot) else { return }
+    let target = MeshTarget { project: p.snapshot.project_id.clone(), scene: p.snapshot.scene_id.clone(),
+        object_id: item.object_id.clone(), generation: item.generation, asset: item.asset_id.clone() }
+    let workspace = e.layout.roots[0].workspace
+    e.client.sources.insert(panel, SourcePanel { kind: "mesh" })
+    e.client.source_inspect(panel, target.asset)
+    if e.client.pending.is_some() {
+        e.mesh.opening = .Some(MeshOpening { from: panel, scene_workspace: workspace, target })
+    } else { let _ = e.client.sources.remove(panel) }
+}
+
+// Validate the entire destination on a copy. A refused read, unavailable
+// workspace or conflicting suspended editor leaves the Scene tree untouched.
+fn mesh_destination(mut layout: Layout) -> Option<u64> {
+    if layout.any_editor("Mesh") is .Some(existing) {
+        let at = layout.locate(existing)?
+        let root = layout.roots[at.root]
+        if root.suspended && !layout.commit(.SwitchWorkspace(root.workspace)) { return .None }
+        if !layout.commit(.Show(existing)) { return .None }
+        return .Some(existing)
+    }
+    let workspace: u64 = 0
+    for w in layout.workspaces { if w.name == "Modeling" { workspace = w.id; break } }
+    if workspace == 0 {
+        if !layout.commit(.CreateWorkspace("Modeling")) { return .None }
+        workspace = layout.workspaces[layout.workspaces.len() - 1].id
+    }
+    if !layout.commit(.SwitchWorkspace(workspace)) || !layout.commit(.Open { window: 1, kind: "Mesh" }) { return .None }
+    layout.editor_in(workspace, "Mesh")
+}
+
+fn mesh_document(target: MeshTarget, workspace: u64, state: SourcePanel, s: Snapshot) -> Option<MeshDocument> {
+    let .Some(info) = state.source else { return .None }
+    if info.asset_id != target.asset || info.kind != "mesh" || !target.valid(s) || info.project_id != target.project ||
+        info.revision != s.revision || info.content_generation != s.content_generation || info.catalog != s.catalog {
+        return .None
+    }
+    if !target.object_id.is_empty() {
+        let found = false
+        for p in info.placements {
+            if p.object_id == target.object_id && p.scene_id == target.scene && p.generation == target.generation { found = true }
+        }
+        if !found { return .None }
+    }
+    let .Some(data) = info.data else { return .None }
+    let source = (try ichor.mesh.read(data)).ok()?
+    let input = MeshInput { ids: source.change.selected.ids.clone(), mode: source.change.selected.kind.clone() }
+    if input.mode != "face" { input.set_tool("Move") }
+    .Some(MeshDocument { target: target.clone(), scene_workspace: workspace, revision: s.revision,
+        generation: s.content_generation.clone(), catalog: s.catalog.clone(), source_revision: info.source_revision,
+        created_revision: info.created_revision, digest: info.source_digest.clone(), source, input })
+}
+
+fn Editor.finish_mesh_open(mut e: Editor, opening: MeshOpening, s: Snapshot) {
+    let .Some(state) = e.client.sources.remove(opening.from) else { return }
+    let .Some(fresh) = mesh_document(opening.target, opening.scene_workspace, state, s) else {
+        e.client.status = "Cannot open this mesh • Inspect the source and its placement again."
+        return
+    }
+    if opening.recover.is_none() && opening.resume == 0 {
+        let .Some(selected) = e.selection(opening.from, s) else { return }
+        if selected.object_id != opening.target.object_id || selected.generation != opening.target.generation ||
+            e.layout.roots[0].workspace != opening.scene_workspace { return }
+    }
+    let layout = e.layout.clone()
+    let destination: Option<u64> = if opening.resume == 0 { mesh_destination(mut layout) } else { .Some(opening.resume) }
+    let .Some(panel) = destination else {
+        e.client.status = "Mesh workspace unavailable • Scene stayed open."
+        return
+    }
+    if opening.resume != 0 && (!layout.locate(panel).is_some() ||
+        !(e.mesh.views.get_view(panel) is .Some(view) && view.target == opening.target)) { return }
+    state.placement = opening.target.object_id.clone()
+    if opening.recover is .Some(record) && (!fresh.restore_input(record) || !restore_mesh_form(mut state, record, s)) {
+        e.client.status = "The saved mesh changed • Recovery needs its original source."
+        return
+    }
+    let pending = e.client.sources.get_view(panel) is .Some(form) && form.dirty()
+    if pending && !(e.mesh.views.get_view(panel) is .Some(prior) && prior.target == opening.target &&
+        opening.recover.is_none()) {
+        e.client.status = "Finish the current source draft before opening another mesh."
+        return
+    }
+    if e.mesh.views.get_view(panel) is .Some(current) && (current.input.dirty || current.staged) &&
+        (current.target != opening.target || opening.recover.is_some()) {
+        e.client.status = "Finish the suspended mesh edit before opening another object."
+        return
+    }
+    if !e.inspector_allows_layout(layout) || !e.mesh_switch() { return }
+    if e.mesh.views.remove(panel) is .Some(old) {
+        fresh.serial = old.serial + 1
+        if opening.recover.is_none() && old.target == opening.target {
+            old.offline = false
+            old.serial = fresh.serial
+            old.stale = old.revision != s.revision || old.digest != fresh.digest || old.generation != s.content_generation ||
+                old.created_revision != fresh.created_revision || old.catalog != s.catalog
+            if old.input.dirty || old.staged || !old.stale { fresh = move old }
+        }
+    }
+    if pending || fresh.staged {
+        if fresh.stale && e.client.sources.remove(panel) is .Some(prior) {
+            prior.bump()
+            prior.incoming = move state.source
+            e.client.sources.insert(panel, move prior)
+        }
+    } else {
+        if e.client.sources.get_view(panel) is .Some(prior) && prior.asset == state.asset {
+            state.history = prior.history.clone()
+        }
+        e.client.sources.insert(panel, move state)
+    }
+    e.mesh.views.insert(panel, move fresh)
+    e.layout = move layout
+    e.check_activity()
+    e.sync_inspectors()
+    e.check_scope()
+    if e.layout.locate(panel) is .Some(pos) { e.land_window(e.layout.roots[pos.root].id) }
+    if opening.recover is .Some(saved) { e.recovered_tool(saved.id, panel) }
+}
+
+fn Editor.guard_mesh(mut e: Editor) {
+    if e.client.catalog.is_none() || (e.client.phase == .Live &&
+        (!e.client.allowed("author.source.inspect") || !e.client.allowed("author.source.read"))) {
+        e.mesh.opening = .None
+        e.mesh.views = Map.new()
+        for panel in e.client.sources.keys_view().to_vec() {
+            if e.client.sources.get_view(panel) is .Some(state) && state.kind == "mesh" {
+                let _ = e.client.sources.remove(panel)
+            }
+        }
+        return
+    }
+    if e.client.phase != .Live || e.client.projection.is_none() {
+        if std.mem.replace(mut e.mesh.opening, .None) is .Some(opening) {
+            let _ = e.client.sources.remove(opening.from)
+        }
+        for id in e.mesh.views.keys_view().to_vec() {
+            if e.mesh.views.get_view(id) is .Some(existing) && existing.offline { continue }
+            if e.mesh.views.remove(id) is .Some(doc) {
+                doc.offline = true
+                doc.drag = .None
+                e.mesh.views.insert(id, move doc)
+            }
+        }
+        return
+    }
+    if e.mesh.opening.is_some() && e.client.pending.is_none() {
+        let .Some(opening) = std.mem.replace(mut e.mesh.opening, .None) else { return }
+        let .Some(p) = e.client.projection.clone() else { return }
+        if p.stale.is_empty() { e.finish_mesh_open(opening, p.snapshot) }
+        else { let _ = e.client.sources.remove(opening.from) }
+    }
+    let .Some(p) = e.client.projection else { return }
+    for panel in e.client.sources.keys_view() {
+        let .Some(pos) = e.layout.locate(panel) else { continue }
+        if e.layout.roots[pos.root].groups[pos.group].panels[pos.tab].kind != "Mesh" { continue }
+        let .Some(state) = e.client.sources.get_view(panel) else { continue }
+        let .Some(info) = state.source else {
+            if !state.reload && !state.dirty() && !e.unstaged_mesh(panel) { let _ = e.mesh.views.remove(panel) }
+            continue
+        }
+        if info.kind != "mesh" || info.data.is_none() { continue }
+        if e.mesh.views.get_view(panel) is .Some(current) {
+            if current.offline || current.drag.is_some() { continue }
+            if current.target.asset == info.asset_id && current.created_revision == info.created_revision &&
+                current.digest == info.source_digest && current.revision == info.revision &&
+                current.catalog == info.catalog && current.generation == info.content_generation { continue }
+            if current.input.dirty && (!current.staged || !state.commands.is_empty() ||
+                !(state.history is .Some(h) && h.asset == info.asset_id && h.revision <= info.revision)) { continue }
+        }
+        let target = MeshTarget { project: p.snapshot.project_id.clone(), scene: p.snapshot.scene_id.clone(),
+            object_id: "", generation: 0, asset: info.asset_id.clone() }
+        let workspace: u64 = 1
+        let serial: u64 = 1
+        if e.mesh.views.get_view(panel) is .Some(old) {
+            workspace = old.scene_workspace
+            serial = old.serial + 1
+            if old.target.asset == info.asset_id || old.staged {
+                target = old.target.clone()
+                target.asset = info.asset_id.clone()
+            }
+        }
+        if mesh_document(target, workspace, state, p.snapshot) is .Some(next) {
+            if e.mesh.views.get_view(panel) is .Some(prior) && (prior.target == target || prior.staged) {
+                next.input.yaw = prior.input.yaw
+                next.input.pitch = prior.input.pitch
+                next.input.zoom = prior.input.zoom
+            }
+            next.serial = serial
+            e.mesh.views.insert(panel, move next)
+        }
+    }
+    for id in e.mesh.views.keys_view().to_vec() {
+        let .Some(doc) = e.mesh.views.get_view(id) else { continue }
+        if e.layout.locate(id).is_none() || !e.client.sources.contains(id) {
+            let _ = e.mesh.views.remove(id)
+            continue
+        }
+        if !doc.stale && (!doc.target.valid(p.snapshot) || p.snapshot.revision != doc.revision ||
+            doc.generation != p.snapshot.content_generation || doc.catalog != p.snapshot.catalog || !p.stale.is_empty()) {
+            if e.mesh.views.remove(id) is .Some(stale) {
+                stale.stale = true
+                stale.drag = .None
+                stale.serial += 1
+                e.mesh.views.insert(id, move stale)
+            }
+        }
+    }
+}
+
+fn Editor.mesh_switch(mut e: Editor) -> bool {
+    // A captured drag freezes at the last accepted value. Never apply it on
+    // loss of capture, and never let a late pointer-up change this draft.
+    for id in e.mesh.views.keys_view() {
+        if e.mesh.views.get_view(id) is .Some(doc) && doc.drag.is_some() &&
+            (doc.input.value.len() > 256 || doc.input.corner.len() > 32) {
+            e.client.status = "Cannot suspend this mesh input • Shorten it or cancel the drag."
+            return false
+        }
+    }
+    for id in e.mesh.views.keys_view().to_vec() {
+        if e.mesh.views.get_view(id) is .Some(doc) && doc.drag.is_some() {
+            if e.mesh.views.remove(id) is .Some(next) {
+                next.drag = .None
+                next.serial += 1
+                e.mesh.views.insert(id, move next)
+            }
+        }
+    }
+    true
+}

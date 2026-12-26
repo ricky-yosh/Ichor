@@ -9,6 +9,14 @@ pub struct Vertex {
     pub z: f64,
     pub u: f64 = 0.0,
     pub v: f64 = 0.0,
+    pub face: u64 = 0,
+    pub nx: f64 = 0.0,
+    pub ny: f64 = 0.0,
+    pub nz: f64 = 0.0,
+    pub tx: f64 = 0.0,
+    pub ty: f64 = 0.0,
+    pub tz: f64 = 0.0,
+    pub handedness: f64 = 0.0,
 }
 
 pub struct Mesh {
@@ -95,6 +103,10 @@ priv fn append_face(mut data: Vec<u8>, face: Vec<Vertex>, id: str, line: u64) fa
 }
 
 priv fn import_obj(source: Source) -> Vec<u8> fails { Error } {
+    if source.bytes.len() >= 4 && source.bytes[0..4].eq(b"MSH2") {
+        let _ = decode_triangles(source.asset_id, source.bytes, true)?
+        return source.bytes.clone()
+    }
     let text = read_text(source)?
     let id = source.asset_id
     let attrs = Attributes {}
@@ -142,15 +154,63 @@ priv fn import_obj(source: Source) -> Vec<u8> fails { Error } {
     data
 }
 
-pub fn read_mesh(item: Product) -> Mesh fails { Error } {
-    let data = item.data
-    if item.kind != "mesh" || item.recipe.flip_y || !item.recipe.dependencies.is_empty() ||
-        data.len() <= 4 || data.len() > 4 + MAX_TRIANGLES * 120 || (data.len() - 4) % 120 != 0 ||
-        !data[0..4].eq(b"OBJ1") { fail problem("content.mesh", item.asset_id, "header") }
-    let count = (data.len() - 4) / 40
+// The authored stream retains face IDs and corner normals. Reconstruct the
+// tangent frame from each UV assignment, including opposite mirror signs.
+priv fn tangent(mut p: Vertex, tangent_u: Vertex, tangent_v: Vertex, id: str) fails { Error } {
+    let n = Vertex { x: p.nx, y: p.ny, z: p.nz }
+    let along = dot(n, tangent_u)
+    let t = Vertex { x: tangent_u.x - along * n.x, y: tangent_u.y - along * n.y, z: tangent_u.z - along * n.z }
+    let length = dot(t, t).sqrt()
+    let orientation = dot(normal(Vertex { x: 0.0, y: 0.0, z: 0.0 }, n, t), tangent_v)
+    if !(length > 1.0e-12 && orientation.abs() > 1.0e-12) { fail problem("mesh.tangent", id, "undefined frame") }
+    p.tx = t.x / length
+    p.ty = t.y / length
+    p.tz = t.z / length
+    p.handedness = if orientation < 0.0 { -1.0 } else { 1.0 }
+}
+
+priv fn basis(mut vertices: Vec<Vertex>, id: str) fails { Error } {
+    let index = vertices.len() - 3
+    let a = vertices[index]
+    let b = vertices[index + 1]
+    let c = vertices[index + 2]
+    let determinant = (b.u - a.u) * (c.v - a.v) - (b.v - a.v) * (c.u - a.u)
+    if a.face != b.face || a.face != c.face || determinant.abs() <= 1.0e-12 {
+        fail problem("mesh.uv", id, "face or UV assignment")
+    }
+    let du = Vertex {
+        x: ((b.x - a.x) * (c.v - a.v) - (c.x - a.x) * (b.v - a.v)) / determinant,
+        y: ((b.y - a.y) * (c.v - a.v) - (c.y - a.y) * (b.v - a.v)) / determinant,
+        z: ((b.z - a.z) * (c.v - a.v) - (c.z - a.z) * (b.v - a.v)) / determinant,
+    }
+    let dv = Vertex {
+        x: ((c.x - a.x) * (b.u - a.u) - (b.x - a.x) * (c.u - a.u)) / determinant,
+        y: ((c.y - a.y) * (b.u - a.u) - (b.y - a.y) * (c.u - a.u)) / determinant,
+        z: ((c.z - a.z) * (b.u - a.u) - (b.z - a.z) * (c.u - a.u)) / determinant,
+    }
+    for i in index..index + 3 { tangent(mut vertices[i], du, dv, id)? }
+}
+
+pub fn authored_mesh(vertices: Vec<Vertex>) -> Vec<u8> fails { Error } {
+    if vertices.len() > MAX_TRIANGLES * 3 { fail problem("mesh.limit", "", "triangle count") }
+    let data = std.bytes.of_str("MSH2")
+    for p in vertices {
+        for n in [p.x, p.y, p.z, p.u, p.v, p.nx, p.ny, p.nz] { data.push_u64_le(n.to_bits()) }
+        data.push_u64_le(p.face)
+    }
+    let _ = decode_triangles("", data, true)?
+    data
+}
+
+priv fn decode_triangles(id: str, data: Vec<u8>, authored: bool) -> Mesh fails { Error } {
+    let stride: u64 = if authored { 72 } else { 40 }
+    if data.len() <= 4 || data.len() > 4 + MAX_TRIANGLES * 3 * stride || (data.len() - 4) % (stride * 3) != 0 {
+        fail problem("content.mesh", id, "length")
+    }
+    let count = (data.len() - 4) / stride
     let vertices: Vec<Vertex> = Vec.with_capacity(count)
     for i in 0..count {
-        let at = 4 + i * 40
+        let at = 4 + i * stride
         let p = Vertex {
             x: std.f64.from_bits(std.bytes.load_u64_le(data, at)),
             y: std.f64.from_bits(std.bytes.load_u64_le(data, at + 8)),
@@ -160,13 +220,35 @@ pub fn read_mesh(item: Product) -> Mesh fails { Error } {
         }
         if !(p.x.abs() <= 1.0e6 && p.y.abs() <= 1.0e6 && p.z.abs() <= 1.0e6 &&
             p.u.abs() <= 1.0e6 && p.v.abs() <= 1000001.0) {
-            fail problem("content.mesh", item.asset_id, "coordinate")
+            fail problem("content.mesh", id, "coordinate")
         }
-        if i % 3 == 2 {
-            let n = normal(vertices[i - 2], vertices[i - 1], p)
-            if dot(n, n) <= 1.0e-24 { fail problem("content.mesh", item.asset_id, "degenerate triangle") }
+        if authored {
+            p.nx = std.f64.from_bits(std.bytes.load_u64_le(data, at + 40))
+            p.ny = std.f64.from_bits(std.bytes.load_u64_le(data, at + 48))
+            p.nz = std.f64.from_bits(std.bytes.load_u64_le(data, at + 56))
+            p.face = std.bytes.load_u64_le(data, at + 64)
+            if p.face == 0 || !((p.nx * p.nx + p.ny * p.ny + p.nz * p.nz - 1.0).abs() <= 1.0e-8) {
+                fail problem("content.mesh", id, "normal or face")
+            }
         }
         vertices.push(p)
+        if i % 3 == 2 {
+            let n = normal(vertices[i - 2], vertices[i - 1], p)
+            if dot(n, n) <= 1.0e-24 { fail problem("content.mesh", id, "degenerate triangle") }
+            if authored { basis(mut vertices, id)? }
+        }
     }
     Mesh { vertices: move vertices }
+}
+
+pub fn read_mesh(item: Product) -> Mesh fails { Error } {
+    let data = item.data
+    if item.kind != "mesh" || item.recipe.flip_y || !item.recipe.dependencies.is_empty() || data.len() <= 4 {
+        fail problem("content.mesh", item.asset_id, "header")
+    }
+    let authored = data[0..4].eq(b"MSH2")
+    if (!authored && !data[0..4].eq(b"OBJ1")) || (authored && item.recipe.environment != (Environment {})) {
+        fail problem("content.mesh", item.asset_id, "header")
+    }
+    decode_triangles(item.asset_id, data, authored)?
 }

@@ -1,0 +1,244 @@
+namespace ichorchecks
+
+priv fn mesh_scope(rev: u64, source: u64, asset: str, fork: bool) -> std.json.Value needs { std.test.Asserts } {
+    let args = merge(scene_target(), json(r#"{"catalog":"cat-1","schema":1}"#))
+    merge(args, obj([("asset_id", str_value(asset)), ("scope", str_value(if fork { "fork" } else { "shared" })),
+        ("expected_revision", value(rev)), ("source_revision", value(source))]))
+}
+
+priv fn mesh_read(h: App, asset: str) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    let query = put(project_params(), "asset_id", str_value(asset))
+    let left = h.by_socket("author.source.inspect", query, "b")?
+    assert equivalent(left, h.checked("author.source.inspect", query, "a")?)
+    left
+}
+
+priv fn mesh_create(h: App) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    let scene = merge(scene_target(), json(r#"{"expected_revision":0,"idempotency_key":"boat","commands":[
+        {"op":"entity.create","parent":{"object_id":"root"},"name":"Boat","temp_id":"boat"},
+        {"op":"component.add","object":{"temp_id":"boat"},"type":"Transform","value":{"position":[4,0,0]}}]}"#))
+    let boat = h.checked("edit.apply", scene)?
+    let create = json(r#"{"op":"source.create","kind":"mesh","name":"Rail","license":"CC0","notice":"Ichor rail"}"#)
+    let bindings: Vec<str> = ["root", text(boat, "allocated.boat")]
+    let box = json(r#"{"op":"mesh.box","min":[-1,0,-0.5],"max":[1,1,0.5]}"#)
+    let commands = array([put(create, "placements", value(bindings)), box])
+    let args = put(mesh_scope(1, 0, "rail", false), "commands", commands)
+    let plan = h.checked("author.source.plan", args, "a")?
+    assert equivalent(plan, h.by_socket("author.source.plan", args, "a")?)
+    let receipt = h.checked("author.source.apply", keyed(put(args, "digest", field(plan, "digest")), "box"), "a")?
+    assert number(receipt, "revision") == 2
+    let original = mesh_read(h, "rail")?
+    assert field(original, "placements").len() == 2 && field(original, "data.faces").len() == 7
+    original
+}
+
+priv fn mesh_counts(info: std.json.Value, vertices: u64, edges: u64, faces: u64) needs { std.test.Asserts } {
+    assert field(info, "data.vertices").len() == vertices
+    assert field(info, "data.edges").len() == edges
+    assert field(info, "data.faces").len() == faces
+}
+
+test "MESH-001 mesh-rowboat-v1 CLI and socket plans, shared and forked lifts, restart and reversal" {
+    provide { std.sys.Host, std.os.Libc } {
+        for fork in [false, true] {
+            let dir = temporary()?
+            defer Workspace.close(move dir)
+            let h = App.new(dir.path())
+            let server = h.start("mesh-rowboat")?
+            defer std.sys.IoChild.abort(move server)
+            let original = mesh_create(h)?
+            let schema = h.checked("control.discover",
+                json(r#"{"ids":["author.source.plan"],"projection":["params"],"max_depth":16}"#), "a")?
+            assert schema.encode().contains("mesh.extrude") && schema.encode().contains("distance_m")
+            let top = json(r#"{"op":"mesh.extrude","faces":[6,7],"distance_m":0.08}"#)
+            let commands: Vec<std.json.Value> = []
+            if fork { commands.push(json(r#"{"op":"source.fork","asset_id":"port","object_id":"root"}"#)) }
+            commands.push(top)
+            let edit = put(mesh_scope(2, 2, "rail", fork), "commands", array(commands))
+            let plan = h.by_socket("author.source.plan", edit, "a")?
+            assert equivalent(plan, h.checked("author.source.plan", edit, "a")?)
+            assert equivalent(original, mesh_read(h, "rail")?)
+            let save = keyed(put(edit, "digest", field(plan, "digest")), "lift")
+            let _ = h.checked("author.source.apply", save, "agent", "capability.denied")?
+            assert equivalent(original, mesh_read(h, "rail")?)
+            let _ = h.by_socket("author.source.apply", save, "a", true)?
+            let lookup = keyed(scope_params(), "lift")
+            let receipt = h.checked("transaction.get", lookup, "a")?
+            assert number(receipt, "revision") == 3
+            let _ = h.checked("author.source.apply", keyed(edit, "race"), "b", "conflict.stale_revision")?
+            let id = if fork { "port" } else { "rail" }
+            let raised = mesh_read(h, id)?
+            mesh_counts(raised, 12, 21, 11)
+            assert equivalent(field(raised, "data.change.selected.ids"), json("[8,9]"))
+            assert field(raised, "placements").len() == (if fork { 1 } else { 2 })
+            if fork { assert equivalent(field(mesh_read(h, "rail")?, "data"), field(original, "data")) }
+            h.kill(mut server)?
+            let reopened = h.start("mesh-reopen")?
+            defer std.sys.IoChild.abort(move reopened)
+            assert equivalent(raised, mesh_read(h, id)?)
+            assert equivalent(receipt, h.by_socket("transaction.get", lookup, "a")?)
+            assert equivalent(receipt, h.checked("author.source.apply", save, "a")?)
+            let tx = field(receipt, "transaction_id")
+            let undo = keyed(put(mesh_scope(3, 3, id, fork), "transaction_id", tx), "undo-lift")
+            assert number(h.checked("author.source.undo", undo, "a")?, "revision") == 4
+            let restored = mesh_read(h, "rail")?
+            for slot in ["vertices", "edges", "faces"] {
+                assert equivalent(field(restored, "data.$slot"), field(original, "data.$slot"))
+            }
+            assert field(restored, "placements").len() == 2
+            let redo = keyed(put(mesh_scope(4, if fork { 0 } else { 4 }, id, fork), "transaction_id", tx), "redo-lift")
+            assert number(h.by_socket("author.source.redo", redo, "a")?, "revision") == 5
+            assert equivalent(field(mesh_read(h, id)?, "data"), field(raised, "data"))
+            h.stop(mut reopened)?
+        }
+    }
+}
+
+test "MESH-001 CLI rejects malformed topology without changing the source or transaction stream" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = h.start("mesh-invalid")?
+        defer std.sys.IoChild.abort(move server)
+        let before = mesh_create(h)?
+        let events = put(scope_params(), "after_sequence", value<u64>(2))
+        for gesture in [
+            r#"[{"op":"mesh.move","kind":"vertex","ids":[1],"delta_m":[0,0.1,0]}]"#,
+            r#"[{"op":"mesh.rotate","kind":"vertex","ids":[1,2,3,4,5,6,7,8],"axis":[0,1,0],"degrees":90}]"#,
+            r#"[{"op":"mesh.scale","kind":"face","ids":[6,7],"factors":[0.5,1,1]}]"#,
+            r#"[{"op":"mesh.normal","face":6,"vertex":1,"normal":[0,0.8,0.6]},
+                {"op":"mesh.uv","face":7,"vertex":1,"uv":[0.875,1]}]"#,
+            r#"[{"op":"mesh.uv_face","face":7,"uvs":[[0,0],[1,1],[1,0]]},
+                {"op":"mesh.seam","edge":1,"enabled":false},{"op":"mesh.split","edge":1,"fraction":0.5}]"#,
+            r#"[{"op":"mesh.extrude","faces":[6,7],"distance_m":0.08},
+                {"op":"mesh.pack","resolution":256,"gutter":4,"texels_per_m":25}]"#,
+        ] {
+            let command = put(mesh_scope(2, 2, "rail", false), "commands", json(gesture))
+            let review = h.checked("author.source.plan", command, "a")?
+            assert equivalent(review, h.by_socket("author.source.plan", command, "a")?)
+        }
+        assert equivalent(before, mesh_read(h, "rail")?)
+        let expected = ["mesh.distance", "mesh.seam", "mesh.nonplanar", "mesh.normal"]
+        let i: u64 = 0
+        for invalid in [
+            r#"{"op":"mesh.extrude","faces":[6,7],"distance_m":0}"#,
+            r#"{"op":"mesh.dissolve","edge":1}"#,
+            r#"{"op":"mesh.move","kind":"vertex","ids":[1],"delta_m":[0.1,0,0]}"#,
+            r#"{"op":"mesh.normal","face":6,"vertex":1,"normal":[0,0,0]}"#,
+        ] {
+            let change = put(mesh_scope(2, 2, "rail", false), "commands", array([json(invalid)]))
+            let _ = h.checked("author.source.apply", keyed(change, "refused"), "a", expected[i])?
+            i += 1
+            assert equivalent(before, mesh_read(h, "rail")?)
+        }
+        assert field(h.by_socket("transaction.list", events, "b")?, "events").len() == 0
+        h.stop(mut server)?
+    }
+}
+
+priv fn mesh_stage(h: App, revision: u64, content: u64, key: str) -> u64
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let stage = merge(project_params(), json(r#"{"license":"CC0","notice":"Ichor rail fixture"}"#))
+    let args = merge(stage, obj([("expected_revision", value(revision)), ("expected_content_revision", value(content))]))
+    let staged = h.checked("project.stage", keyed(args, key))?
+    assert items(field(staged, "roots")).contains(str_value("rail"))
+    number(staged, "content_revision")
+}
+
+priv fn mesh_product(h: App, pin: std.json.Value, id: str, triangles: u64) -> str
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let args = merge(project_params(), obj([("asset_id", str_value(id)), ("kind", str_value("mesh")),
+        ("content_generation", field(pin, "content_generation"))]))
+    let product = h.checked("content.resolve", args)?
+    let bytes = raw_array(product, "data")
+    assert bytes.len() == 4 + triangles * 216 && std.bytes.eq(bytes[0..4], b"MSH2")
+    text(product, "product_hash")
+}
+
+test "MESH-002 real stage and publish preserve old mesh products through cancellation and explicit adoption" {
+    provide { std.sys.Host, std.os.Libc } {
+        for fork in [false, true] {
+            let dir = temporary()?
+            defer Workspace.close(move dir)
+            let h = App.new(dir.path())
+            let server = h.media("mesh-publish")?
+            defer std.sys.IoChild.abort(move server)
+            let _ = mesh_create(h)?
+            let initial = mesh_stage(h, 2, 0, "stage-rail")?
+            let before = publish_content(h, initial)?
+            let original = mesh_product(h, before, "rail", 12)?
+            let commands: Vec<std.json.Value> = []
+            if fork { commands.push(json(r#"{"op":"source.fork","asset_id":"port","object_id":"root"}"#)) }
+            commands.push(json(r#"{"op":"mesh.extrude","faces":[6,7],"distance_m":0.08}"#))
+            let args = put(mesh_scope(2, 2, "rail", fork), "content_generation", field(before, "content_generation"))
+            let _ = h.checked("author.source.apply", keyed(put(args, "commands", array(commands)), "lift"), "a")?
+            let next = mesh_stage(h, 3, initial, "restage")?
+            let candidate = h.checked("content.prepare", revision(project_params(), next))?
+            let _ = h.by_socket("content.cancel", publish_params(candidate))?
+            let _ = h.call("content.publish", publish_params(candidate), "owner", "content.attempt")?
+            assert mesh_product(h, before, "rail", 12)? == original
+            let after = publish_content(h, next, true)?
+            let raised = mesh_product(h, after, if fork { "port" } else { "rail" }, 20)?
+            assert raised != original && mesh_product(h, before, "rail", 12)? == original
+            if fork { assert mesh_product(h, after, "rail", 12)? == original }
+            assert text(h.checked("session.snapshot", play_world())?, "content_generation") == "cg-1"
+            h.stop(mut server)?
+        }
+    }
+}
+
+priv fn mesh_repair(h: App, rev: u64, commands: std.json.Value) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    let args = put(mesh_scope(rev, rev, "rail", false), "commands", commands)
+    let review = h.checked("author.source.plan", args, "a")?
+    assert equivalent(review, h.by_socket("author.source.plan", args, "a")?)
+    let save = keyed(put(args, "digest", field(review, "digest")), "repair-$rev")
+    assert number(h.checked("author.source.apply", save, "a")?, "revision") == rev + 1
+    mesh_read(h, "rail")?
+}
+
+test "MESH-001 split weld dissolve connect delete and fill preserve topology and bindings through a real restart" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = h.start("mesh-repair")?
+        defer std.sys.IoChild.abort(move server)
+        let original = mesh_create(h)?
+        let split = mesh_repair(h, 2, json(r#"[{"op":"mesh.uv_face","face":7,"uvs":[[0,0],[1,1],[1,0]]},
+            {"op":"mesh.seam","edge":1,"enabled":false},{"op":"mesh.split","edge":1,"fraction":0.5}]"#))?
+        mesh_counts(split, 9, 16, 9)
+        assert number(split, "data.change.selected.ids.0") == 9
+        let weld = mesh_repair(h, 3, json(r#"[{"op":"mesh.weld","vertex":9,"target":1}]"#))?
+        mesh_counts(weld, 8, 13, 7)
+        assert number(weld, "data.change.selected.ids.0") == 1
+        let diagonal: u64 = 0
+        for edge in items(field(weld, "data.edges")) {
+            if number(edge, "a") == 1 && number(edge, "b") == 3 { diagonal = number(edge, "id") }
+        }
+        assert diagonal > 1
+        let dissolve = put(json(r#"{"op":"mesh.dissolve"}"#), "edge", value(diagonal))
+        let quad = mesh_repair(h, 4, array([dissolve]))?
+        mesh_counts(quad, 8, 12, 6)
+        let connect = put(json(r#"{"op":"mesh.connect","a":1,"b":3}"#), "face", field(quad, "data.change.selected.ids.0"))
+        let joined = mesh_repair(h, 5, array([connect]))?
+        mesh_counts(joined, 8, 13, 7)
+        assert number(joined, "data.change.selected.ids.0") > diagonal
+        let abc = field(joined, "data.change.replacements.0.faces.0")
+        let hole = mesh_repair(h, 6, array([put(json(r#"{"op":"mesh.delete"}"#), "faces", array([abc]))]))?
+        mesh_counts(hole, 8, 13, 6)
+        assert field(hole, "data.change.selected.ids").len() == 0
+        let filled = mesh_repair(h, 7, json(r#"[{"op":"mesh.fill","loop_ids":[1,3,2]}]"#))?
+        mesh_counts(filled, 8, 13, 7)
+        assert equivalent(field(filled, "placements"), field(original, "placements"))
+        assert number(filled, "data.change.selected.ids.0") > number(joined, "data.change.replacements.0.faces.0")
+        h.kill(mut server)?
+        let next = h.start("mesh-repaired")?
+        defer std.sys.IoChild.abort(move next)
+        assert equivalent(filled, mesh_read(h, "rail")?)
+        h.stop(mut next)?
+    }
+}

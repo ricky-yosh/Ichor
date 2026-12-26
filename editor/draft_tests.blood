@@ -1,0 +1,573 @@
+namespace ichoreditor
+
+// All fixtures use process-local MemFs. No valid Keychain calls or profile
+// files. A second Editor observes only a prior successful atomic replace.
+layer DraftStore.Fixture: DraftStore needs { std.sys.Fs } {
+    fn read(scope: str) -> PrivateRead {
+        if std.sys.Fs.exists("unsupported") ?? false { return .Unsupported }
+        if std.sys.Fs.exists("locked") ?? false { return .Denied }
+        .Read(std.sys.Fs.read_text(scope) ?? "")
+    }
+
+    fn replace(scope: str, prior: str, epoch: str, data: str, retiring: bool) -> bool {
+        if std.sys.Fs.exists("deny") ?? false { return false }
+        if retiring { return (try std.sys.write_text(scope, data)).is_ok() }
+        let current = std.sys.Fs.read_text(scope) ?? ""
+        let .Some(old) = decode_private(scope, current) else { return false }
+        old.epoch == prior && prior != epoch && (try std.sys.write_text(scope, data)).is_ok()
+    }
+}
+
+priv fn private_editor(mut cat: ichor.catalog.State, mut scene: ichor.scene.State, name: str) -> Editor {
+    cat.project_lineage = "fixture-lineage"
+    let editor = connected(mut cat, mut scene)
+    editor.client.nonce = name.clone()
+    editor.change(.Preset("Split Lens"))
+    editor
+}
+
+priv fn private_edit(mut e: Editor, value: str) {
+    let cmds = ui.Cmds.new<Action>()
+    e.select(3, "root", 0)
+    update(mut e, .Edit { panel: 3, axis: "Name" }, mut cmds)
+    update(mut e, .Type { panel: 3, value: value.clone() }, mut cmds)
+}
+
+priv fn start_protected(mut e: Editor, mut cat: ichor.catalog.State, mut scene: ichor.scene.State) -> bool needs { DraftStore } {
+    private_edit(mut e, "submitted")
+    let _ = e.private_tick()
+    e.client.plan(3)
+    if !serve(mut e, mut cat, mut scene, 1) || e.client.review.is_none() { return false }
+    e.client.submit()
+    let _ = e.private_tick()
+    e.client.pending.is_some() && e.private_unknown()
+}
+
+test "GUI-LAYOUT-013 checkpoint keeps accepted Inspector text and selection without preedit, trial, request or automatic resume" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let e = private_editor(mut cat, mut scene, "one")
+        private_edit(mut e, "14.")
+        let .Some(d) = e.client.drafts.lookup(3) else { assert false; return }
+        d.trial_id = "EXCLUDED trial"
+        d.trial_digest = "EXCLUDED digest"
+        e.client.drafts.insert(3, d.clone())
+        let f = d.start_field(3, d.value)
+        f.state.select(3, 1)
+        f.state.preedit("EXCLUDED composing", 0, 0)
+        e.drafts_private.fields.insert(3, move f)
+        e.client.forms.insert(4, "EXCLUDED form")
+        assert e.private_tick()
+        let .Some(scope) = e.client.private_scope() else { assert false; return }
+        let bytes = std.sys.Fs.read_text(scope)?
+        assert !bytes.contains("EXCLUDED") && !bytes.contains("artist.grant") && !bytes.contains("commands")
+        let resumed = private_editor(mut cat, mut scene, "two")
+        let _ = resumed.private_tick()
+        let .Some(r) = resumed.private_offer() else { assert false; return }
+        assert r.value == "14." && r.location.anchor == 3 && r.location.caret == 1
+        assert resumed.client.drafts.is_empty() && resumed.client.pending.is_none() && resumed.selected.is_empty()
+        let cmds = ui.Cmds.new<Action>()
+        update(mut resumed, .Private(.Later), mut cmds)
+        assert resumed.drafts_private.later && resumed.client.drafts.is_empty()
+        let epoch = resumed.drafts_private.saved.epoch.clone()
+        update(mut resumed, .Private(.Resume { epoch: epoch.clone(), id: r.id.clone(), panel: 3 }), mut cmds)
+        assert resumed.client.drafts.is_empty()
+        update(mut resumed, .Private(.Show), mut cmds)
+        update(mut resumed, .Private(.Resume { epoch, id: r.id.clone(), panel: 3 }), mut cmds)
+        let _ = resumed.private_tick()
+        assert resumed.client.drafts.get_view(3) is .Some(draft) && draft.value == "14." && draft.trial_id.is_empty()
+        assert resumed.drafts_private.fields.get_view(3) is .Some(field) && field.location() == r.location
+        assert resumed.client.pending.is_none() && resumed.client.review.is_none() && scene.revision == 0
+    }
+}
+
+test "GUI-LAYOUT-012 sealed scopes, lost read access and delayed publishers cannot resurrect discarded work" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let owner = private_editor(mut cat, mut scene, "one")
+        private_edit(mut owner, "private text")
+        let _ = owner.private_tick()
+        let stale = owner.clone()
+        let other = private_editor(mut cat, mut scene, "two")
+        other.client.target.device = "other"
+        let _ = other.private_tick()
+        assert other.private_offer().is_none() && !other.has_private_banner()
+        let lost = private_editor(mut cat, mut scene, "offline")
+        let _ = lost.private_tick()
+        lost.client.lost("transport.disconnected")
+        assert lost.private_offer().is_none() && !lost.has_private_banner()
+        owner.client.revoke()
+        let _ = owner.private_tick()
+        assert owner.client.drafts.is_empty() && owner.drafts_private.saved.records.is_empty()
+        private_edit(mut stale, "wrong epoch")
+        let _ = stale.private_tick()
+        assert !stale.drafts_private.issue.is_empty()
+        let fresh = private_editor(mut cat, mut scene, "three")
+        let _ = fresh.private_tick()
+        assert fresh.private_offer().is_none() && fresh.client.pending.is_none()
+    }
+}
+
+test "GUI-LAYOUT-013 failed publication blocks Apply, Keep and discard without overwriting saved text" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let e = private_editor(mut cat, mut scene, "one")
+        private_edit(mut e, "durable")
+        let _ = e.private_tick()
+        let scope = e.drafts_private.saved.scope.clone()
+        let saved = std.sys.Fs.read_text(scope)?
+        std.sys.write_text("deny", "1")?
+        private_edit(mut e, "newer")
+        let _ = e.private_tick()
+        assert !e.drafts_private.issue.is_empty()
+        e.client.plan(3)
+        assert serve(mut e, mut cat, mut scene, 1)
+        e.client.submit()
+        let _ = e.private_tick()
+        assert e.client.pending.is_none() && e.client.review.is_some() && scene.revision == 0
+        e.request_exit(false)
+        let token = e.exit.token
+        e.keep_private(token)
+        let _ = e.private_tick()
+        assert !e.drafts_private.quit && !e.closing
+        e.discard_draft(3)
+        let _ = e.private_tick()
+        assert e.client.drafts.get_view(3) is .Some(d) && d.value == "newer"
+        assert std.sys.Fs.read_text(scope)? == saved
+    }
+}
+
+test "GUI-EVENT-006 protected Apply retains a separate digest-bound marker and later typing on restart" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let e = private_editor(mut cat, mut scene, "one")
+        assert start_protected(mut e, mut cat, mut scene)
+        let .Some(p) = e.client.pending.clone() else { assert false; return }
+        let access = ichor.rpc.Access { writer: "human", edit: true }
+        p.sent = true
+        e.client.pending = .Some(p.clone())
+        let committed = ichor.scene.handle(mut scene, access, p.work.method, p.work.params)
+        assert committed.code.is_empty() && scene.revision == 1
+        private_edit(mut e, "changed after send")
+        let _ = e.private_tick()
+        let reboot = private_editor(mut cat, mut scene, "two")
+        let _ = reboot.private_tick()
+        let .Some(marker) = reboot.drafts_private.saved.outcome.clone() else { assert false; return }
+        let .Some(newer) = reboot.private_offer() else { assert false; return }
+        assert marker.version < newer.version && marker.id == newer.id && newer.value == "changed after send"
+        assert reboot.client.pending.is_none() && reboot.client.unresolved.is_some()
+        reboot.client.recover()
+        let _ = reboot.private_tick()
+        let .Some(recovery) = reboot.client.pending.clone() else { assert false; return }
+        assert recovery.work.method == "transaction.get" && text_at(recovery.work.params, "request_digest") == marker.digest
+        assert serve(mut reboot, mut cat, mut scene, 2)
+        let _ = reboot.private_tick()
+        assert !reboot.private_unknown() && reboot.client.unresolved.is_none()
+        assert reboot.private_offer() == .Some(newer) && scene.revision == 1
+    }
+}
+
+test "GUI-LAYOUT-013 explicit Keep protects the latest version and confirmed discard survives two restarts" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let e = private_editor(mut cat, mut scene, "one")
+        private_edit(mut e, "first")
+        let _ = e.private_tick()
+        private_edit(mut e, "latest")
+        let cmds = ui.Cmds.new<Action>()
+        e.request_exit(false)
+        let token = e.exit.token
+        update(mut e, .Private(.Keep(token)), mut cmds)
+        assert !e.drafts_private.quit
+        let _ = e.private_tick()
+        assert e.drafts_private.quit && scene.revision == 0
+        let next = private_editor(mut cat, mut scene, "two")
+        let _ = next.private_tick()
+        let .Some(record) = next.private_offer() else { assert false; return }
+        assert record.value == "latest" && record.version == 2
+        let epoch = next.drafts_private.saved.epoch.clone()
+        update(mut next, .Private(.Discard { epoch, id: record.id.clone() }), mut cmds)
+        let _ = next.private_tick()
+        for nonce in ["three", "four"] {
+            let after = private_editor(mut cat, mut scene, nonce)
+            let _ = after.private_tick()
+            assert after.private_offer().is_none() && !after.has_private_banner() && after.client.drafts.is_empty()
+        }
+    }
+}
+
+test "GUI-EVENT-006 crash before dispatch stays unknown, explicit discard preserves the marker and no request is replayed" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let before = private_editor(mut cat, mut scene, "one")
+        assert start_protected(mut before, mut cat, mut scene)
+        let e = private_editor(mut cat, mut scene, "two")
+        let _ = e.private_tick()
+        assert e.client.unresolved.is_some() && e.client.pending.is_none()
+        let .Some(record) = e.private_offer() else { assert false; return }
+        let cmds = ui.Cmds.new<Action>()
+        let epoch = e.drafts_private.saved.epoch.clone()
+        update(mut e, .Private(.Discard { epoch, id: record.id.clone() }), mut cmds)
+        let _ = e.private_tick()
+        assert e.private_offer().is_none() && e.private_unknown()
+        update(mut e, .Check, mut cmds)
+        let _ = e.private_tick()
+        assert serve(mut e, mut cat, mut scene, 2)
+        assert e.client.unresolved.is_some() && e.private_unknown() && scene.revision == 0
+        update(mut e, .DismissUnknown, mut cmds)
+        assert e.client.unresolved.is_some()
+        e.request_exit(true)
+        assert !e.closing && e.client.pending.is_none()
+        e.request_exit(false)
+        let token = e.exit.token
+        update(mut e, .Private(.Keep(token)), mut cmds)
+        let _ = e.private_tick()
+        assert e.drafts_private.quit
+        let fresh = private_editor(mut cat, mut scene, "three")
+        let _ = fresh.private_tick()
+        assert fresh.private_offer().is_none() && fresh.client.unresolved.is_some() && fresh.client.pending.is_none()
+    }
+}
+
+test "GUI-LAYOUT-012 unsupported projection, denied protection and newer checkpoint fail closed" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let e = private_editor(mut cat, mut scene, "one")
+        let .Some(scope) = e.client.private_scope() else { assert false; return }
+        let original = r#"{"schema":999,"records":[]}"#
+        std.sys.write_text(scope, original)?
+        private_edit(mut e, "cannot overwrite")
+        let _ = e.private_tick()
+        assert !e.drafts_private.loaded && !e.drafts_private.issue.is_empty()
+        assert e.client.drafts.contains(3) && std.sys.Fs.read_text(scope)? == original
+        let other = private_editor(mut cat, mut scene, "two")
+        std.sys.write_text("locked", "1")?
+        let _ = other.private_tick()
+        assert !other.drafts_private.loaded && !other.drafts_private.unsupported && other.private_offer().is_none()
+        let .Some(p) = other.client.projection.clone() else { assert false; return }
+        p.snapshot.projection = "occurrence"
+        other.client.projection = .Some(p)
+        assert other.client.private_scope().is_none()
+    }
+}
+
+test "GUI-LAYOUT-013 receipt mismatch cannot retire a protected version" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let before = private_editor(mut cat, mut scene, "one")
+        assert start_protected(mut before, mut cat, mut scene)
+        let e = private_editor(mut cat, mut scene, "two")
+        let _ = e.private_tick()
+        e.client.recover()
+        let _ = e.private_tick()
+        let .Some(pending) = e.client.pending.clone() else { assert false; return }
+        let data = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","target":"project","content_generation":"cg-1","revision":2,"transaction_id":"tx-2"}"#)?
+        e.answer(Answer { id: pending.work.id, reply: ichor.rpc.success(data) }, 1)
+        let _ = e.private_tick()
+        assert e.private_unknown() && e.client.unresolved.is_some() && e.private_offer().is_some()
+        assert e.client.pending.is_none() && scene.revision == 0
+    }
+}
+
+test "GUI-LAYOUT-013 live host rejects invalid partitions before any Keychain call" {
+    provide { DraftKeychain, DraftStore.Live } {
+        if std.os.target() is .MacOs { assert DraftStore.read("") is .Denied }
+        else { assert DraftStore.read("") is .Unsupported }
+        assert !DraftStore.replace("invalid", "", "invalid", "fixture", false)
+    }
+}
+
+priv fn draw_private(e: Editor, mut v: ui.View<Action>) {
+    v.col("restore", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+        private_banner(mut v, e)
+        if e.client.drafts.get_view(3) is .Some(d) {
+            draft_field(mut v, e, 3, d, "field", "Object name", d.value, 3)
+        }
+    }
+}
+
+test "GUI-LAYOUT-013 Rune field checkpoints accepted IME text and directional selection but no focus transfer" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let e = private_editor(mut cat, mut scene, "live")
+        private_edit(mut e, "14.")
+        let _ = e.private_tick()
+        let v = ui.Scene.open<Action>(256, 960.0, 560.0)
+        v.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = v.step_with(e, mut sh, ui.OutlineText {}, draw_private)
+        let id = ui.key("restore").child("field")
+        v.input_with(mut e, .Focus(id), draw_private, route)
+        let edit = ui.FieldChange { operation: .Commit, selection: ui.FieldSelection { anchor: 3, caret: 3 }, text: "雪" }
+        assert v.edit_field_with(mut e, id, edit, draw_private, route)
+        v.invalidate()
+        let _ = v.step_with(e, mut sh, ui.OutlineText {}, draw_private)
+        let select = ui.FieldChange { operation: .Select, selection: ui.FieldSelection { anchor: 6, caret: 1 } }
+        assert v.edit_field_with(mut e, id, select, draw_private, route)
+        let _ = e.private_tick()
+        let fresh = private_editor(mut cat, mut scene, "fresh")
+        let _ = fresh.private_tick()
+        let .Some(r) = fresh.private_offer() else { assert false; return }
+        assert r.value == "14.雪" && r.location.anchor == 6 && r.location.caret == 1
+        let second = ui.Scene.open<Action>(256, 960.0, 560.0)
+        second.prefer(.Instant)
+        let _ = second.step_with(fresh, mut sh, ui.OutlineText {}, draw_private)
+        assert second.slab.shown.find(ui.key("restore").child("private").child("resume")).is_some()
+        assert second.focused().is_none() && fresh.client.drafts.is_empty() && scene.revision == 0
+    }
+}
+
+test "GUI-EVENT-008 failed purge denies reads until retry and invalidates a delayed Resume" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let e = private_editor(mut cat, mut scene, "one")
+        private_edit(mut e, "private")
+        let _ = e.private_tick()
+        let stale = private_editor(mut cat, mut scene, "two")
+        let _ = stale.private_tick()
+        let .Some(r) = stale.private_offer() else { assert false; return }
+        let cmds = ui.Cmds.new<Action>()
+        let epoch = stale.drafts_private.saved.epoch.clone()
+        update(mut stale, .Private(.Resume { epoch, id: r.id.clone(), panel: 3 }), mut cmds)
+        std.sys.write_text("deny", "1")?
+        e.client.revoke()
+        let _ = e.private_tick()
+        assert e.drafts_private.purge && !e.has_private_banner() && e.drafts_private.saved.records.is_empty()
+        std.sys.Fs.remove("deny")?
+        e.now = 1001
+        let _ = e.private_tick()
+        assert !e.drafts_private.purge && e.client.drafts.is_empty()
+        let _ = stale.private_tick()
+        assert stale.client.drafts.is_empty() && !stale.drafts_private.issue.is_empty()
+    }
+}
+
+test "GUI-LAYOUT-012 a readable private comparison cannot overwrite an edit or resume after write loss or recreation" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let first = private_editor(mut cat, mut scene, "first")
+        private_edit(mut first, "saved privately")
+        let _ = first.private_tick()
+        let fresh = private_editor(mut cat, mut scene, "second")
+        let _ = fresh.private_tick()
+        let .Some(r) = fresh.private_offer() else { assert false; return }
+        let epoch = fresh.drafts_private.saved.epoch.clone()
+        let resume = PrivateAction.Resume { epoch, id: r.id.clone(), panel: 3 }
+        let cmds = ui.Cmds.new<Action>()
+        let restricted = fresh.clone()
+        let .Some(permissions) = restricted.client.catalog.clone() else { assert false; return }
+        permissions.tools.retain { op => op.name != "author.batch.apply" }
+        restricted.client.catalog = .Some(permissions)
+        update(mut restricted, .Private(resume.clone()), mut cmds)
+        let _ = restricted.private_tick()
+        assert restricted.private_offer() == .Some(r.clone()) && restricted.client.drafts.is_empty()
+        let replaced = fresh.clone()
+        let .Some(p) = replaced.client.projection.clone() else { assert false; return }
+        let .Some(index) = p.snapshot.index(r.object_id) else { assert false; return }
+        p.snapshot.objects[index].generation += 1
+        replaced.client.projection = .Some(p)
+        update(mut replaced, .Private(resume.clone()), mut cmds)
+        let _ = replaced.private_tick()
+        assert replaced.private_offer() == .Some(r.clone()) && replaced.client.drafts.is_empty()
+        private_edit(mut fresh, "keep this edit")
+        update(mut fresh, .Private(resume), mut cmds)
+        let _ = fresh.private_tick()
+        assert fresh.client.drafts.get_view(3) is .Some(d) && d.value == "keep this edit"
+        assert fresh.private_offer() == .Some(r) && fresh.client.pending.is_none() && scene.revision == 0
+    }
+}
+
+test "GUI-EVENT-006 a changed outgoing body stops before recording or dispatching a reviewed Apply" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let e = private_editor(mut cat, mut scene, "live")
+        private_edit(mut e, "reviewed")
+        let _ = e.private_tick()
+        e.client.plan(3)
+        assert serve(mut e, mut cat, mut scene, 1)
+        e.client.submit()
+        let .Some(p) = e.client.pending.clone() else { assert false; return }
+        p.work.params = .Null
+        e.client.pending = .Some(p)
+        let _ = e.private_tick()
+        assert e.client.pending.is_none() && e.client.review.is_some() && !e.private_unknown()
+        assert !e.drafts_private.issue.is_empty() && scene.revision == 0
+    }
+}
+
+test "GUI-LAYOUT-013 typing shares a fixed deadline while Keep and Apply flush immediately" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let e = private_editor(mut cat, mut scene, "live")
+        private_edit(mut e, "A")
+        let _ = e.private_tick()
+        let v = ui.Scene.open<Action>(256, 960.0, 560.0)
+        v.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = v.step_with(e, mut sh, ui.OutlineText {}, draw_private)
+        let id = ui.key("restore").child("field")
+        v.input_with(mut e, .Focus(id), draw_private, route)
+        for i in 1u64..3u64 {
+            e.now = i * 300
+            let key = ui.FieldChange { operation: .Type, selection: ui.FieldSelection { anchor: i, caret: i }, text: "b" }
+            assert v.edit_field_with(mut e, id, key, draw_private, route)
+            let _ = e.private_tick()
+            assert e.drafts_private.saved.records[0].value == "A" && e.drafts_private.typing == .Some((3, 650))
+            v.invalidate()
+            let _ = v.step_with(e, mut sh, ui.OutlineText {}, draw_private)
+        }
+        e.now = 650
+        let _ = e.private_tick()
+        assert e.drafts_private.saved.records[0].value == "Abb" && e.drafts_private.saved.records[0].version == 2
+        let key = ui.FieldChange { operation: .Type, selection: ui.FieldSelection { anchor: 3, caret: 3 }, text: "c" }
+        assert v.edit_field_with(mut e, id, key, draw_private, route)
+        let _ = e.private_tick()
+        assert e.drafts_private.typing.is_some()
+        let closing = e.clone()
+        e.client.plan(3)
+        assert serve(mut e, mut cat, mut scene, 1)
+        e.client.submit()
+        let _ = e.private_tick()
+        assert e.drafts_private.saved.records[0].value == "Abbc" && e.drafts_private.saved.records[0].version == 3
+        assert e.drafts_private.saved.outcome is .Some(m) && m.version == 3
+        // A stale competing Keep cannot overwrite the newer marker.
+        closing.request_exit(false)
+        let token = closing.exit.token
+        closing.keep_private(token)
+        let _ = closing.private_tick()
+        assert !closing.drafts_private.quit && !closing.drafts_private.issue.is_empty()
+    }
+}
+
+test "GUI-EVENT-008 loss of source read erases protected source details and preserves other edits through cleanup retry" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let first = private_editor(mut cat, mut scene, "first")
+        private_edit(mut first, "keep inspector")
+        let _ = first.private_tick()
+        let saved = first.drafts_private.saved.clone()
+        let e = private_editor(mut cat, mut scene, "next")
+        let .Some(permissions) = e.client.catalog.clone() else { assert false; return }
+        let .Some(p) = e.client.projection else { assert false; return }
+        let method = "author.source.apply"
+        saved.outcome = .Some(Outcome {
+            id: private_hash(["asset"]), version: 1, key: "gui-source-1", method: method.clone(),
+            binding: ichor.scene.request_digest(method, .Null), digest: "fixture", writer: permissions.writer.clone(),
+            project: p.snapshot.project_id.clone(), scene: p.snapshot.scene_id.clone(), content: p.snapshot.content_generation.clone(),
+            object_id: "remove-source", generation: 0, revision: 0,
+        })
+        assert saved.publish("source")
+        permissions.tools.retain { op => op.name != "author.source.inspect" && op.name != "author.source.read" }
+        e.client.catalog = .Some(permissions)
+        std.sys.write_text("deny", "1")?
+        let _ = e.private_tick()
+        assert e.drafts_private.redacting && !e.private_unknown() && e.client.unresolved.is_none()
+        assert e.private_offer().is_none()
+        e.request_exit(false)
+        assert !e.closing
+        std.sys.Fs.remove("deny")?
+        e.now = 1001
+        let _ = e.private_tick()
+        assert !e.drafts_private.redacting && e.private_offer() is .Some(r) && r.value == "keep inspector"
+        let data = std.sys.Fs.read_text(saved.scope)?
+        assert !data.contains("remove-source") && !data.contains("gui-source")
+    }
+}
+
+test "GUI-EVENT-006 a confirmed older Apply cannot erase working input above checkpoint quota" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let e = private_editor(mut cat, mut scene, "first")
+        assert start_protected(mut e, mut cat, mut scene)
+        let .Some(p) = e.client.pending.clone() else { assert false; return }
+        p.sent = true
+        e.client.pending = .Some(p.clone())
+        let access = ichor.rpc.Access { writer: "human", edit: true }
+        let reply = ichor.scene.handle(mut scene, access, p.work.method, p.work.params)
+        assert reply.code.is_empty()
+        let large = "retained".repeat(1024)
+        private_edit(mut e, large)
+        e.answer(Answer { id: p.work.id, reply }, 1)
+        let _ = e.private_tick()
+        assert !e.private_unknown() && e.drafts_private.saved.records.is_empty() && scene.revision == 1
+        assert e.client.drafts.get_view(3) is .Some(d) && d.value == large && d.value.len() > 4096
+        assert !e.drafts_private.issue.is_empty()
+    }
+}
+
+test "GUI-LAYOUT-013 scene switch waits for durable discard and rejects a delayed confirmation" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let e = private_editor(mut cat, mut scene, "first")
+        e.scene_action(.Open(1))
+        assert serve(mut e, mut cat, mut scene, 1)
+        e.scene_action(.Id("lobby"))
+        e.scene_action(.Name("Lobby"))
+        e.scene_action(.Create)
+        e.client.submit()
+        while e.client.pending.is_some() { assert serve(mut e, mut cat, mut scene, 2) }
+        private_edit(mut e, "retain until discarded")
+        let _ = e.private_tick()
+        assert e.drafts_private.active.contains(3)
+        e.scene_action(.Choose("lobby"))
+        assert serve(mut e, mut cat, mut scene, 3)
+        e.scene_action(.Activate("lobby"))
+        assert e.drafts_private.switching.is_some() && e.client.target.scene == "scene-main"
+        std.sys.write_text("deny", "1")?
+        let _ = e.private_tick()
+        assert e.client.drafts.contains(3) && e.client.target.scene == "scene-main" && !e.drafts_private.issue.is_empty()
+        std.sys.Fs.remove("deny")?
+        e.scene_action(.Activate("lobby"))
+        private_edit(mut e, "changed after confirmation")
+        let _ = e.private_tick()
+        assert e.client.drafts.contains(3) && e.client.target.scene == "scene-main"
+        let _ = e.private_tick()
+        e.scene_action(.Activate("lobby"))
+        let _ = e.private_tick()
+        assert e.client.target.scene == "lobby" && e.client.drafts.is_empty()
+        let fresh = private_editor(mut cat, mut scene, "second")
+        let _ = fresh.private_tick()
+        assert fresh.private_offer().is_none() && scene.revision == 1
+    }
+}
+
+test "GUI-LAYOUT-013 offline Keep advances the guarded version without reading or displaying sealed work" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let e = private_editor(mut cat, mut scene, "first")
+        assert start_protected(mut e, mut cat, mut scene)
+        let .Some(p) = e.client.pending.clone() else { assert false; return }
+        e.answer(Answer { id: p.work.id, reply: ichor.rpc.reject("transport.disconnected") }, 2)
+        assert e.client.phase == .Lost && e.client.unresolved.is_some() && !e.has_private_banner()
+        e.request_exit(false)
+        let token = e.exit.token
+        let prior = e.drafts_private.saved.epoch.clone()
+        assert e.exit.keep && !std.text.join(e.exit.rows, " ").contains("submitted")
+        std.sys.write_text("locked", "1")?
+        e.keep_private(token)
+        let _ = e.private_tick()
+        assert e.drafts_private.quit && e.drafts_private.saved.epoch != prior
+        std.sys.Fs.remove("locked")?
+        let fresh = private_editor(mut cat, mut scene, "second")
+        let _ = fresh.private_tick()
+        assert fresh.private_unknown() && fresh.client.pending.is_none() && fresh.private_offer().is_some()
+        assert scene.revision == 0
+    }
+}

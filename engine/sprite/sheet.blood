@@ -1,0 +1,141 @@
+namespace ichor.sprite
+
+priv fn chunk(mut out: std.bytes.Bytes, tag: [u8], data: [u8]) {
+    out.push_u32_be(data.len.to_u32())
+    out.push_bytes(tag)
+    out.push_bytes(data)
+    out.push_u32_be(std.hash.crc32_from(std.hash.crc32(tag), data))
+}
+
+priv fn indexed_sheet(s: Sprite, width: u64) -> Vec<u8> fails { Error } {
+    if s.mode != "indexed" { fail error("sprite.mode") }
+    let layer: Option<u64> = .None
+    for j in 0..s.layers.len() {
+        if !s.layers[j].visible { continue }
+        if layer.is_some() || s.layers[j].opacity != 255 { fail error("sprite.flatten") }
+        layer = .Some(j)
+    }
+    let selected = layer ?? fail error("sprite.flatten")
+    let raster: Vec<u8> = Vec.filled((width + 1) * s.height, 0)
+    for i in 0..s.frames.len() {
+        let pixels = s.cel(i, selected)?
+        for p in 0..pixels.len() {
+            raster[(p / s.width) * (width + 1) + 1 + i * s.width + p % s.width] = pixels[p].to_u8()
+        }
+    }
+    let header = std.bytes.Bytes.new()
+    header.push_u32_be(width.to_u32())
+    header.push_u32_be(s.height.to_u32())
+    header.push_bytes(b"\x08\x03\x00\x00\x00")
+    let palette = std.bytes.Bytes.new()
+    for color in s.palette { palette.push_u24_be(color >> 8) }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"\x89PNG\r\n\x1a\n")
+    chunk(mut out, b"IHDR", header.view_of())
+    chunk(mut out, b"PLTE", palette.view_of())
+    chunk(mut out, b"tRNS", b"\x00")
+    chunk(mut out, b"IDAT", std.compress.deflate.deflate_zlib(raster))
+    chunk(mut out, b"IEND", b"")
+    out.into_vec()
+}
+
+pub fn Sprite.sheet(s: Sprite, mode: str) -> Vec<u8> fails { Error } {
+    let width = s.width * s.frames.len()
+    if mode == "indexed" { return indexed_sheet(s, width)? }
+    if mode != "rgba" { fail error("sprite.mode") }
+    let pixels: Vec<u8> = Vec.filled(4 * width * s.height, 0)
+    for i in 0..s.frames.len() {
+        let cel = s.composite(i)?
+        for p in 0..cel.len() {
+            let at = (p / s.width) * width + i * s.width + p % s.width
+            std.bytes.store_u32_be(mut pixels.items, at * 4, cel[p])
+        }
+    }
+    image.png_encode(image.Image { w: width.to_u32(), h: s.height.to_u32(), pixels }) ?? fail error("texture.png")
+}
+
+// Recover original indices through the existing PNG decoder, including
+// packed and interlaced images. Assign each slot a unique temporary color.
+// A nonzero green channel distinguishes real entries from invalid indices
+// the decoder otherwise maps to black. Never match by the original RGB.
+priv fn index_image(data: [u8], mut palette: Vec<u32>) -> Vec<u8> fails { Error } {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(data[0..8])
+    let pos: u64 = 8
+    let alpha = false
+    let end = false
+    while pos + 12 <= data.len {
+        let count = std.bytes.load_u32_be(data, pos).to_u64()
+        let next = pos + count + 12
+        if next > data.len || std.hash.crc32(data[pos + 4..next - 4]) != std.bytes.load_u32_be(data, next - 4) {
+            fail error("texture.png")
+        }
+        let tag = data[pos + 4..pos + 8]
+        if tag.eq(b"PLTE") {
+            if !palette.is_empty() || count == 0 || count > 768 || count % 3 != 0 { fail error("sprite.palette") }
+            let colors = std.bytes.Bytes.new()
+            for i in 0..count / 3 {
+                let color = std.bytes.load_u32_be(data, pos + 8 + i * 3) & 0xffffff00
+                palette.push(color | 255)
+                colors.push_byte(i.to_u8())
+                colors.push_bytes(b"\xff\x00")
+            }
+            chunk(mut out, tag, colors.view_of())
+        } else if tag.eq(b"tRNS") {
+            if alpha || count > palette.len() || count == 0 { fail error("sprite.palette") }
+            for i in 0..count { palette[i] = (palette[i] & 0xffffff00) | data[pos + 8 + i].to_u32() }
+            alpha = true
+        } else {
+            out.push_bytes(data[pos..next])
+            if tag.eq(b"IEND") { end = true; pos = next; break }
+        }
+        pos = next
+    }
+    if !end || pos != data.len { fail error("texture.png") }
+    check_palette("indexed", palette)?
+    out.into_vec()
+}
+
+pub fn import_sheet(bytes: Vec<u8>, width: u64, height: u64, ticks: Vec<u64>) -> Sprite fails { Error } {
+    extent(width, height, ticks.len(), 1)?
+    if bytes.len() < 33 || bytes.len() > 4_194_304 || !bytes[0..8].eq(b"\x89PNG\r\n\x1a\n") ||
+        !bytes[bytes.len() - 12..bytes.len()].eq(b"\x00\x00\x00\x00IEND\xae\x42\x60\x82") {
+        fail error("texture.png")
+    }
+    let sheet_width = width * ticks.len()
+    if std.bytes.load_u32_be(bytes, 16).to_u64() != sheet_width ||
+        std.bytes.load_u32_be(bytes, 20).to_u64() != height { fail error("sprite.grid") }
+    let total: u64 = 0
+    for duration in ticks {
+        if duration == 0 || duration > 1_000_000_000 - total { fail error("sprite.duration") }
+        total += duration
+    }
+    let indexed = bytes[25] == 3
+    let palette: Vec<u32> = []
+    let caps = image.Caps { max_pixels: sheet_width * height }
+    let decoded = if indexed {
+        let ids = index_image(bytes, mut palette)?
+        image.png_decode(ids, caps, .Libpng) ?? fail error("texture.png")
+    } else {
+        palette.push(0)
+        image.png_decode(bytes, caps, .Libpng) ?? fail error("texture.png")
+    }
+    if decoded.w.to_u64() != sheet_width || decoded.h.to_u64() != height ||
+        decoded.pixels.len() != sheet_width * height * 4 { fail error("texture.png") }
+    let frames: Vec<Frame> = []
+    for i in 0..ticks.len() {
+        let pixels: Vec<u32> = Vec.with_capacity(width * height)
+        for p in 0..width * height {
+            let at = 4 * (p / width * sheet_width + i * width + p % width)
+            if indexed {
+                if decoded.pixels[at + 1] != 255 { fail error("sprite.palette") }
+                pixels.push(decoded.pixels[at].to_u32())
+            } else { pixels.push(std.bytes.load_u32_be(decoded.pixels, at)) }
+        }
+        frames.push(Frame { id: i + 1, ticks: ticks[i], cels: [pack(pixels, indexed)] })
+    }
+    let s = Sprite { width, height, mode: if indexed { "indexed" } else { "rgba" }, palette,
+        layers: [Layer { id: 1, name: "Sheet" }], frames, next_layer: 2, next_frame: ticks.len() + 1 }
+    validate(s)?
+    s
+}

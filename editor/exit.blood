@@ -4,13 +4,17 @@ namespace ichoreditor
 // confirmation to the local work and session without putting either in a label.
 @derive(Eq)
 struct ExitPrompt {
+    appearance: Appearance = Appearance {},
     token: u64 = 0,
     ending: bool = false,
+    review: u64 = 0,
+    keep: bool = false,
+    dirty: bool = false,
     rows: Vec<str> = [],
     fingerprint: str = "",
 }
 
-priv fn Editor.exit_prompt(e: Editor, ending: bool, token: u64) -> ExitPrompt {
+fn Editor.exit_prompt(e: Editor, ending: bool, token: u64) -> ExitPrompt {
     let c = e.client
     let rows: Vec<str> = []
     let pins: Vec<str> = [c.target.endpoint.clone(), c.target.project.clone(), c.target.scene.clone(),
@@ -21,31 +25,50 @@ priv fn Editor.exit_prompt(e: Editor, ending: bool, token: u64) -> ExitPrompt {
         pins.push("${p.snapshot.revision}")
         pins.push(p.snapshot.content_generation.clone())
     }
+    if c.phase != .Live && c.catalog.is_some() {
+        // Do not enumerate sealed work while disconnected. Keep remains
+        // available to finish protecting an interrupted submission.
+        rows.push("Session offline • Reconnect to review scene edits or an unknown outcome.")
+        pins.push(e.drafts_private.saved.epoch.clone())
+        return ExitPrompt { appearance: e.appearance, token, ending,
+            keep: !ending && e.drafts_private.loaded && !e.music.take_pending(),
+            rows: move rows, fingerprint: private_hash(pins) }
+    }
     if c.unresolved is .Some(unknown) {
-        rows.push("One submission has an unknown outcome. Closing loses the local recovery details. Reconnect and check the result before retrying.")
+        rows.push("One submission has an unknown outcome. Check the result or keep a protected marker before closing.")
         pins.push(unknown.params.encode())
+    }
+    if c.unresolved.is_none() && e.private_unknown() {
+        rows.push("The private submission still needs a receipt check or cleanup.")
     }
     if c.review is .Some(item) {
         rows.push("One request is still under review. Closing drops it without submitting.")
         pins.push(item.params.encode())
     }
-    if !c.drafts.is_empty() { rows.push("Unsaved scene edits to discard · ${c.drafts.len()}") }
+    if !c.drafts.is_empty() { rows.push("Unsaved scene edits · ${c.drafts.len()}") }
+    let tools = e.client.source_dirty() + e.dirty_mesh()
+    if tools != 0 {
+        rows.push("Unsaved asset edits · $tools")
+        pins.push(e.tool_fingerprint())
+    }
     let trials = Set.new<str>()
     for panel in c.drafts.keys_view().to_vec() {
         let .Some(d) = c.drafts.get_view(panel) else { continue }
-        pins.push("$panel/${d.generation}/${d.revision}")
+        pins.push("$panel/${d.generation}/${d.revision}/${d.input_version}")
         pins.push(d.object_id.clone())
         pins.push(d.axis.clone())
         pins.push(d.value.clone())
         if !d.trial_id.is_empty() && trials.insert(d.trial_id.clone()) { pins.push(d.trial_id.clone()) }
     }
-    if e.music.score.dirty {
-        rows.push("Unsaved music edits will be lost.")
+    let score_gap = e.music.unsaved_score() && !(c.projection is .Some(p) && e.score_record(p).is_some())
+    if e.music.unsaved_score() {
+        rows.push(if score_gap || !e.drafts_private.loaded { "This score cannot be kept privately. Save it in Music or explicitly discard it." }
+            else { "Unsaved score edits • Keep privately or discard." })
         pins.push(score_hash(e.music.score.source))
     }
     if e.music.take.clip is .Some(clip) && clip.report.is_some() {
-        rows.push("An audio take awaits review on the service. This loses the local review without adopting or discarding the take.")
-    } else if e.music.take.open { rows.push("The current audio import form will be lost. Source files stay on disk.") }
+        rows.push("Finish the take review in Music before Keep. Closing discards the local review and leaves the take on the service.")
+    } else if e.music.take.open { rows.push("Finish or cancel the audio import before Keep. Closing clears the form. Source files stay on disk.") }
     if c.game.is_some() { rows.push("The private Play checkpoint and local playback will be lost.") }
     if !c.forms.is_empty() || !c.scenes.id.is_empty() || !c.scenes.name.is_empty() ||
         !e.assets.id.is_empty() || !e.assets.path.is_empty() || !e.assets.license.is_empty() || !e.assets.notice.is_empty() ||
@@ -100,10 +123,21 @@ priv fn Editor.exit_prompt(e: Editor, ending: bool, token: u64) -> ExitPrompt {
         rows.push("A candidate build awaits activation on the service. This action does not activate it.")
     }
     if e.music.fork.info.is_some() { rows.push("A private music draft was saved. This action does not apply it.") }
-    ExitPrompt { token, ending, rows: move rows, fingerprint: std.enc.hex_32(std.crypto.sha256(std.json.encode(pins))) }
+    let dirty = !c.drafts.is_empty() || tools != 0 || e.music.unsaved_score() || e.music.take_pending()
+    let keep = !ending && !score_gap && !e.music.take_pending() && e.drafts_private.loaded &&
+        (c.unresolved.is_none() || e.private_unknown()) && (dirty || e.private_unknown())
+    let review = if !ending && c.phase == .Live && c.unresolved.is_none() && c.drafts.len() == 1 {
+        c.drafts.keys_view()[0]
+    } else { 0u64 }
+    pins.push(e.drafts_private.saved.epoch.clone())
+    ExitPrompt { appearance: e.appearance, token, ending, review, keep, dirty,
+        rows: move rows, fingerprint: std.enc.hex_32(std.crypto.sha256(std.json.encode(pins))) }
 }
 
 priv fn Editor.exit_blocker(e: Editor, ending: bool) -> str {
+    if e.drafts_private.purge || e.drafts_private.redacting {
+        return "Private cleanup pending • Unlock this device and try again."
+    }
     if e.launch.busy() { return "Wait for project startup to finish." }
     if e.assets.browser.submit || e.music.take.browser.submit { return "Wait for the file review to finish." }
     if e.speech.panel != 0 && e.speech.phase != .Denied && e.speech.phase != .Unavailable {
@@ -116,7 +150,7 @@ priv fn Editor.exit_blocker(e: Editor, ending: bool) -> str {
         }
     }
     if ending {
-        if e.client.unresolved.is_some() { return "Check the unknown outcome before ending the session." }
+        if e.client.unresolved.is_some() || e.private_unknown() { return "Check the unknown outcome before ending the session." }
         if e.client.review.is_some() { return "Submit or cancel the open review before ending the session." }
         if !e.client.allowed("server.stop") { return "End session is unavailable. Check your connection and permissions." }
     }
@@ -142,7 +176,41 @@ fn Editor.confirm_exit(mut e: Editor, token: u64, mut cmds: ui.Cmds<Action>) {
         e.client.status = "Work or session changed • Review again before closing."
         return
     }
+    if e.client.unresolved.is_some() || e.private_unknown() {
+        e.client.status = "Check the outcome or keep it privately before closing."
+        return
+    }
+    if e.client.phase != .Live && (!e.client.drafts.is_empty() || e.tool_count() != 0 || e.music.take_pending()) {
+        e.client.status = "Reconnect to review the edits or keep them privately before closing."
+        return
+    }
+    if ending && e.client.pending.is_some() { e.client.status = "Wait for the current read, then review End session again."; return }
+    if !e.drafts_private.active.is_empty() {
+        e.closing = true
+        e.drafts_private.closing = .Some(false)
+        return
+    }
     if !ending { cmds.quit(); return }
+    e.end_after_discard()
+}
+
+fn Editor.keep_private(mut e: Editor, token: u64) {
+    if !e.closing || token != e.exit.token || !e.exit.keep || e.exit.ending { return }
+    if e.exit != e.exit_prompt(false, token) || !e.exit_blocker(false).is_empty() ||
+        (e.client.unresolved.is_some() && !e.private_unknown()) {
+        e.closing = false
+        e.client.status = "Work or session changed • Review again before closing."
+        return
+    }
+    e.drafts_private.closing = .Some(true)
+}
+
+fn Editor.exit_current(e: Editor) -> bool {
+    e.closing && e.exit == e.exit_prompt(e.exit.ending, e.exit.token) && e.exit_blocker(e.exit.ending).is_empty()
+}
+
+fn Editor.end_after_discard(mut e: Editor) {
+    e.closing = false
     if e.client.pending.is_some() { e.client.status = "Wait for the current read, then review End session again."; return }
     let .Some(cat) = e.client.catalog else { return }
     let item = Review { owner: 0, method: "server.stop", params: std.json.object().finish(),
@@ -152,8 +220,9 @@ fn Editor.confirm_exit(mut e: Editor, token: u64, mut cmds: ui.Cmds<Action>) {
 }
 
 fn exit_dialog(mut v: ui.View<Action>, prompt: ExitPrompt) {
+    let a = prompt.appearance
     v.key(.Escape, ui.Mods {}, .Cancel)
-    title(mut v, if prompt.ending { "End the session for everyone?" } else { "Close all editor windows?" })
+    a.heading(mut v, if prompt.ending { "End the session for everyone?" } else { "Close all editor windows?" })
     paragraph(mut v, if prompt.ending {
         "This stops the shared service and disconnects all clients. Local drafts are discarded."
     } else { "Closing the editor sends no stop request to the service. Reopen the project to reconnect." })
@@ -162,6 +231,11 @@ fn exit_dialog(mut v: ui.View<Action>, prompt: ExitPrompt) {
         if prompt.rows.is_empty() { paragraph(mut v, "No unfinished work found in this editor.") }
         for row in prompt.rows { paragraph(mut v, row) }
     }
-    v.button("stay", "Keep editing", .Cancel)
-    v.button("quit", if prompt.ending { "End session for everyone" } else { "Close editor" }, .Quit(prompt.token))
+    a.button(mut v, "stay", "Keep editing", .Primary, .Cancel)
+    if prompt.review != 0 {
+        a.button(mut v, "review", "Review Apply", .Normal, .Private(.Review { token: prompt.token, panel: prompt.review }))
+    }
+    if prompt.keep { a.button(mut v, "keep", "Keep drafts privately and close", .Normal, .Private(.Keep(prompt.token))) }
+    a.button(mut v, "quit", if prompt.ending { "End session for everyone" }
+        else if prompt.dirty { "Discard edits and close" } else { "Close editor" }, .Normal, .Quit(prompt.token))
 }

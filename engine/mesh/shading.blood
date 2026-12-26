@@ -1,0 +1,185 @@
+namespace ichor.mesh
+
+fn edit_corner(mut m: Mesh, face: u64, vertex: u64, op: str, value: Point) fails { Error } {
+    let index = m.face(face)?
+    let i = m.faces[index].index(vertex) ?? fail error("mesh.vertex", vertex)
+    let c = m.faces[index].corners[i]
+    if op == "mesh.uv" {
+        c.u = value.x
+        c.v = value.y
+    } else if op == "mesh.unlock" {
+        c.locked = false
+    } else {
+        if c.locked { fail error("mesh.locked", vertex) }
+        if !((value.length() - 1.0).abs() <= EPS) { fail error("mesh.normal", vertex) }
+        c.normal = value
+        c.locked = true
+    }
+    m.faces[index].corners[i] = c
+    m.select("face", [face])
+}
+
+fn mark(mut m: Mesh, edge: u64, op: str, enabled: bool) fails { Error } {
+    let index = m.edge(edge)?
+    if op == "mesh.sharp" { m.edges[index].sharp = enabled }
+    else {
+        if !enabled {
+            let e = m.edges[index]
+            let ids = m.incident(e)
+            if ids.len() != 2 { fail error("mesh.boundary", edge) }
+            let a = m.faces[ids[0]]
+            let b = m.faces[ids[1]]
+            for vertex in [e.a, e.b] {
+                let i = a.index(vertex) ?? fail error("mesh.vertex", vertex)
+                let j = b.index(vertex) ?? fail error("mesh.vertex", vertex)
+                if !matching(a.corners[i], b.corners[j]) { fail error("mesh.seam", edge) }
+            }
+        }
+        m.edges[index].seam = enabled
+    }
+    m.select("edge", [edge])
+}
+
+fn components(m: Mesh, uv: bool) -> Vec<u64> {
+    let blocked: Set<u64> = Set.new()
+    for e in m.edges {
+        if if uv { e.seam } else { e.sharp } { let _ = blocked.insert(pair(e.a, e.b)) }
+    }
+    let parents: Vec<u64> = []
+    let owner: Map<u64, u64> = Map.new()
+    for i in 0..m.faces.len() {
+        parents.push(i)
+        let loop_refs = m.faces[i].corners
+        for j in 0..loop_refs.len() {
+            let key = pair(loop_refs[j].vertex, loop_refs[(j + 1) % loop_refs.len()].vertex)
+            if blocked.contains(key) { continue }
+            if owner.lookup(key) is .Some(previous) { join(mut parents, previous, i) }
+            else { owner.insert(key, i) }
+        }
+    }
+    for i in 0..parents.len() { let group = root(mut parents, i); parents[i] = group }
+    parents
+}
+
+pub fn smooth_region(m: Mesh, face: u64) -> Vec<u64> fails { Error } {
+    let groups = components(m, false)
+    let target = groups[m.face(face)?]
+    let ids: Vec<u64> = []
+    for i in 0..m.faces.len() { if groups[i] == target { ids.push(m.faces[i].id) } }
+    ids
+}
+
+fn uv_transform(mut m: Mesh, face: u64, translate: Vec<f64>, scale: Vec<f64>, degrees: f64) fails { Error } {
+    if !(degrees.abs() <= 360000.0) { fail error("mesh.angle", face) }
+    let groups = components(m, true)
+    let target = groups[m.face(face)?]
+    let angle = degrees * 0.017453292519943295
+    let ids: Vec<u64> = []
+    for i in 0..m.faces.len() {
+        if groups[i] != target { continue }
+        ids.push(m.faces[i].id)
+        for c in mut m.faces[i].corners {
+            let u = (c.u - 0.5) * scale[0]
+            let v = (c.v - 0.5) * scale[1]
+            c.u = 0.5 + translate[0] + u * angle.cos() - v * angle.sin()
+            c.v = 0.5 + translate[1] + u * angle.sin() + v * angle.cos()
+        }
+    }
+    m.select("face", move ids)
+}
+
+fn project_uv(mut face: Face, points: Map<u64, Point>, x: f64, y: f64, scale: f64) fails { Error } {
+    let n = face_direction(face, points)?
+    let lo = xyz(1.0e6, 1.0e6, 0.0)
+    let hi = xyz(-1.0e6, -1.0e6, 0.0)
+    for c in mut face.corners {
+        let p = points.lookup(c.vertex) ?? fail error("mesh.vertex", c.vertex)
+        if n.x.abs() >= n.y.abs() && n.x.abs() >= n.z.abs() { c.u = p.z; c.v = -p.y }
+        else if n.y.abs() >= n.z.abs() { c.u = p.x; c.v = p.z }
+        else { c.u = p.x; c.v = -p.y }
+        lo = low(lo, xyz(c.u, c.v, 0.0))
+        hi = high(hi, xyz(c.u, c.v, 0.0))
+    }
+    for c in mut face.corners {
+        c.u = x + (c.u - (lo.x + hi.x) * 0.5) * scale
+        c.v = y + (c.v - (lo.y + hi.y) * 0.5) * scale
+    }
+}
+
+fn uv_point(c: Corner) -> Point { xyz(c.u, c.v, 0.0) }
+
+fn separated_uv(a: Triangle, b: Triangle, margin: f64) -> bool {
+    for edge in [a.b.sub(a.a), a.c.sub(a.b), a.a.sub(a.c)] {
+        let n = xyz(-edge.y, edge.x, 0.0)
+        let x = a.a.dot(n)
+        let y = a.b.dot(n)
+        let z = a.c.dot(n)
+        let u = b.a.dot(n)
+        let v = b.b.dot(n)
+        let w = b.c.dot(n)
+        let distance = (margin - 1.0e-12) * n.length()
+        if x.max(y).max(z) + distance <= u.min(v).min(w) || u.max(v).max(w) + distance <= x.min(y).min(z) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn validate_paint(m: Mesh, resolution: u64, gutter: u64) fails { Error } {
+    if resolution < 1 || resolution > 16384 || gutter > resolution / 2 { fail error("mesh.atlas", 0) }
+    let inset = gutter.to_f64() / resolution.to_f64()
+    let groups = components(m, true)
+    let tris: Vec<Triangle> = []
+    for i in 0..m.faces.len() {
+        let f = m.faces[i]
+        for c in f.corners {
+            if c.u < inset || c.u > 1.0 - inset || c.v < inset || c.v > 1.0 - inset {
+                fail error("mesh.gutter", f.id)
+            }
+        }
+        for j in 1..f.corners.len() - 1 {
+            let a = uv_point(f.corners[0])
+            let b = uv_point(f.corners[j])
+            let c = uv_point(f.corners[j + 1])
+            if b.sub(a).cross(c.sub(a)).length() <= 1.0e-12 { fail error("mesh.uv", f.id) }
+            tris.push(triangle(i, 0, 0, 0, a, b, c))
+        }
+    }
+    tris.sort_by { (a: Triangle, b: Triangle) -> std.Ordering =>
+        if a.lo.x < b.lo.x { .Less } else if a.lo.x > b.lo.x { .Greater } else { .Equal }
+    }
+    for i in 0..tris.len() {
+        let a = tris[i]
+        for j in i + 1..tris.len() {
+            let b = tris[j]
+            if b.lo.x > a.hi.x + 2.0 * inset { break }
+            let margin = if groups[a.face] == groups[b.face] { 0.0 } else { 2.0 * inset }
+            if !separated_uv(a, b, margin) && !separated_uv(b, a, margin) {
+                fail error("mesh.overlap", m.faces[b.face].id)
+            }
+        }
+    }
+}
+
+fn pack(mut m: Mesh, resolution: u64, gutter: u64, density: f64) fails { Error } {
+    if !(density > 0.0 && density <= 1.0e6) || resolution == 0 || resolution > 16384 || gutter > resolution / 2 {
+        fail error("mesh.atlas", 0)
+    }
+    let size = resolution.to_f64()
+    let columns = m.faces.len().to_f64().sqrt().ceil().to_u64()
+    let cell = 1.0 / columns.to_f64()
+    let inset = gutter.to_f64() / size
+    let points = m.positions()
+    for i in 0..m.faces.len() {
+        let x = ((i % columns).to_f64() + 0.5) * cell
+        let y = ((i / columns).to_f64() + 0.5) * cell
+        project_uv(mut m.faces[i], points, x, y, density / size)?
+        for c in m.faces[i].corners {
+            if (c.u - x).abs() + inset > cell * 0.5 || (c.v - y).abs() + inset > cell * 0.5 {
+                fail error("mesh.gutter", m.faces[i].id)
+            }
+        }
+    }
+    for edge in mut m.edges { edge.seam = true }
+    validate_paint(m, resolution, gutter)?
+}

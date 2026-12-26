@@ -1,0 +1,260 @@
+namespace ichoreditor
+
+fn Root.replace_node(mut root: Root, old: u64, replacement: u64) fails { std.NotFound } {
+    if root.tree == old { root.tree = replacement; return }
+    let .Some(i) = root.parent(old) else { fail std.NotFound {} }
+    if root.splits[i].first == old { root.splits[i].first = replacement }
+    else { root.splits[i].second = replacement }
+}
+
+fn Root.take(mut root: Root, pos: Location) -> Panel fails { std.NotFound } {
+    let item = root.groups[pos.group].panels.remove(pos.tab)?
+    let group = root.groups[pos.group]
+    if group.panels.is_empty() {
+        let pane = group.id
+        let _ = root.groups.remove(pos.group)?
+        if root.tree == pane { root.tree = 0 } else {
+            let .Some(index) = root.parent(pane) else { fail std.NotFound {} }
+            let split = root.splits.remove(index)?
+            root.replace_node(split.id, if split.first == pane { split.second } else { split.first })?
+        }
+    } else if item.id == group.active {
+        let fallback = std.num.min(pos.tab, group.panels.len() - 1)
+        root.groups[pos.group].active = group.panels[fallback].id
+    }
+    if root.focus == item.id {
+        root.focus = if root.groups.is_empty() { 0 } else { root.groups[std.num.min(pos.group, root.groups.len() - 1)].active }
+    }
+    item
+}
+
+fn Root.put(mut root: Root, move panel: Panel, g: u64, index: u64) fails { std.NotFound } {
+    let id = panel.id
+    root.groups[g].panels.insert(index, move panel)?
+    root.groups[g].active = id
+    root.focus = id
+}
+
+priv fn Layout.add_pane(mut layout: Layout, r: u64, move panel: Panel, pane: u64, target: u64,
+                   vertical: bool, before: bool) fails { std.NotFound } {
+    let fresh = if pane == 0 { layout.structure()? } else { pane }
+    if layout.roots[r].tree == 0 {
+        if target != 0 { fail std.NotFound {} }
+        layout.roots[r].tree = fresh
+    } else {
+        if layout.roots[r].pane(target).is_none() { fail std.NotFound {} }
+        let split = PaneSplit {
+            id: layout.structure()?, divider: layout.structure()?, vertical,
+            first: if before { fresh } else { target }, second: if before { target } else { fresh },
+        }
+        layout.roots[r].replace_node(target, split.id)?
+        layout.roots[r].splits.push(split)
+    }
+    let id = panel.id
+    layout.roots[r].groups.push(Tabs { id: fresh, active: id, panels: [move panel] })
+    layout.roots[r].focus = id
+}
+
+// Keep the established two-column starting arrangement. Subsequent opens
+// append to the focused group. Explicit splits can nest anywhere.
+priv fn Layout.place(mut layout: Layout, r: u64, move panel: Panel, first: bool) fails { std.NotFound } {
+    let count = layout.roots[r].groups.len()
+    let target = layout.roots[r].active_pane()
+    if count == 0 || (count == 1 && !first) {
+        layout.add_pane(r, move panel, 0, target, false, false)?
+        return
+    }
+    let g = if first { 0 } else { layout.roots[r].pane(target) ?? 0 }
+    let index = layout.roots[r].groups[g].panels.len()
+    layout.roots[r].put(move panel, g, index)?
+}
+
+priv fn durable_editor(kind: str) -> bool {
+    match kind {
+        "Scene" | "Inspector" | "Mesh" | "Assets" | "Music" | "Workspace graphics" |
+        "Terrain" | "Sprite" | "Texture" | "Cinematics" => true,
+        _ => false,
+    }
+}
+
+priv fn Layout.open_panel(mut layout: Layout, r: u64, kind: str, pinned: bool) fails { std.NotFound } {
+    let panel = Panel { id: layout.allocate()?, tab: layout.structure()?, kind: kind.clone(), pinned }
+    layout.place(r, move panel, false)?
+}
+
+priv fn Layout.target_pane(layout: Layout, id: u64) -> Option<u64> {
+    for i in 0..layout.roots.len() {
+        if layout.roots[i].pane(id).is_some() { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Layout.relocate(mut layout: Layout, pos: Location, change: Change) fails { std.NotFound } {
+    let r = pos.root
+    let g = pos.group
+    let source = layout.roots[r].groups[g].id
+    let workspace = layout.roots[r].workspace
+    let sole = layout.roots[r].groups[g].panels.len() == 1
+    if change is .Detach(_) { layout.detach(pos)?; return }
+    if change is .Tab { pane, index, .. } && pane == source {
+        let count = layout.roots[r].groups[g].panels.len()
+        if index > count { fail std.NotFound {} }
+        let item = layout.roots[r].groups[g].panels.remove(pos.tab)?
+        layout.roots[r].put(move item, g, std.num.min(index, count - 1))?
+        return
+    }
+    if change is .Dock(_) && !layout.roots[r].detached && g == 0 && sole { return }
+    let item = layout.roots[r].take(pos)?
+    item.origin = .None
+    match change {
+        .Close(_) => (),
+        .Split(_) => layout.add_pane(r, move item, 0, source, false, false)?,
+        .Divide { pane, vertical, before, .. } => {
+            let .Some(dest) = layout.target_pane(pane) else { fail std.NotFound {} }
+            if layout.roots[dest].workspace != workspace || layout.roots[dest].suspended { fail std.NotFound {} }
+            layout.add_pane(dest, move item, if sole { source } else { 0 }, pane, vertical, before)?
+        },
+        .Park { pane, .. } => {
+            let .Some(to) = layout.roots[r].pane(pane) else { fail std.NotFound {} }
+            layout.roots[r].groups[to].panels.push(move item)
+            layout.roots[r].focus = layout.roots[r].groups[to].active
+        },
+        .Tab { pane, index, .. } => {
+            let .Some(dest) = layout.target_pane(pane) else { fail std.NotFound {} }
+            if layout.roots[dest].workspace != workspace || layout.roots[dest].suspended { fail std.NotFound {} }
+            let .Some(to) = layout.roots[dest].pane(pane) else { fail std.NotFound {} }
+            layout.roots[dest].put(move item, to, index)?
+        },
+        .Dock(_) => {
+            let .Some(dest) = layout.workspace_root(workspace) else { fail std.NotFound {} }
+            layout.place(dest, move item, true)?
+        },
+        .MoveEditor { workspace: owner, .. } => {
+            if owner == workspace { fail std.NotFound {} }
+            let .Some(dest) = layout.workspace_root(owner) else { fail std.NotFound {} }
+            let target = layout.roots[dest].active_pane()
+            if target == 0 {
+                layout.add_pane(dest, move item, if sole { source } else { 0 }, 0, false, false)?
+            } else {
+                let .Some(to) = layout.roots[dest].pane(target) else { fail std.NotFound {} }
+                let index = layout.roots[dest].groups[to].panels.len()
+                layout.roots[dest].put(move item, to, index)?
+            }
+        },
+        _ => fail std.NotFound {},
+    }
+    if layout.roots[r].detached && layout.roots[r].groups.is_empty() { let _ = layout.roots.remove(r)? }
+}
+
+fn Layout.build(mut layout: Layout, change: Change) fails { std.NotFound } {
+    let id = match change {
+        .Promote(window) => {
+            let .Some(r) = layout.window(window) else { fail std.NotFound {} }
+            layout.open_panel(r, "Transaction", true)?
+            return
+        },
+        .Open { window, kind } => {
+            let .Some(r) = layout.window(window) else { fail std.NotFound {} }
+            if layout.editor_in(layout.roots[r].workspace, kind) is .Some(existing) { existing } else {
+                layout.open_panel(r, kind, durable_editor(kind))?
+                return
+            }
+        },
+        .Position { window, placement } => {
+            let .Some(r) = layout.window(window) else { fail std.NotFound {} }
+            layout.roots[r].placement = .Some(placement.clone())
+            return
+        },
+        .Resize { window, width, height, scale } => {
+            let .Some(r) = layout.window(window) else { fail std.NotFound {} }
+            layout.roots[r].width = width
+            layout.roots[r].height = height
+            layout.roots[r].scale = scale
+            return
+        },
+        .CloseWindow(w) => { layout.return_window(w)?; return },
+        .ReturnTo { window, pane } => { layout.return_to(window, pane)?; return },
+        .NewWindow => {
+            let new_id = layout.allocate()?
+            let workspace = layout.roots[0].workspace
+            layout.roots.push(Root { id: new_id, workspace, detached: true })
+            return
+        },
+        .CreateWorkspace(name) => { layout.create_workspace(name)?; return },
+        .SwitchWorkspace(workspace) => { layout.switch_workspace(workspace)?; return },
+        .MoveWorkspace(workspace) => { layout.move_workspace(workspace)?; return },
+        .Adjust { divider, ratio } => {
+            if ratio == 0 || ratio >= 10000 { fail std.NotFound {} }
+            for root in mut layout.roots {
+                if root.suspended { continue }
+                for split in mut root.splits {
+                    if split.divider == divider { split.ratio = ratio; return }
+                }
+            }
+            fail std.NotFound {}
+        },
+        .Rail(value) => { layout.rail = value.clone(); return },
+        .Navigation(value) => { layout.navigation = value.clone(); return },
+        .Follow(on) => { layout.follow = on; return },
+        .Quiet => { layout.quiet = !layout.quiet; return },
+        .Reduced => { layout.reduced = !layout.reduced; return },
+        .Preset(name) => {
+            let kinds: Vec<str> = match name {
+                "Quiet Canvas" => [],
+                "Split Lens" => ["Scene", "Inspector"],
+                "Orbit / Timeline" => ["Scene", "Agent Activity"],
+                _ => fail std.NotFound {},
+            }
+            layout.roots[0].tree = 0
+            layout.roots[0].splits.clear()
+            layout.roots[0].groups.clear()
+            layout.roots[0].focus = 0
+            for kind in kinds { layout.open_panel(0, kind, true)? }
+            return
+        },
+        .Show(id) | .Pin(id) | .Duplicate(id) | .Reorder(id) | .Split(id) | .Dock(id) | .Detach(id) | .Close(id) |
+        .DuplicateSplit { id, .. } | .Park { id, .. } | .MoveEditor { id, .. } | .Divide { id, .. } | .Tab { id, .. } | .Magnify { id, .. } | .Scroll { id, .. } |
+        .Pan { id, .. } | .Filter { id, .. } => id,
+    }
+    let .Some(pos) = layout.locate(id) else { fail std.NotFound {} }
+    let r = pos.root
+    if layout.roots[r].suspended { fail std.NotFound {} }
+    let g = pos.group
+    let t = pos.tab
+    match change {
+        .Open { .. } | .Show(_) => {
+            layout.roots[r].groups[g].active = id
+            layout.roots[r].focus = id
+        },
+        .Pin(_) => {
+            let pinned = layout.roots[r].groups[g].panels[t].pinned
+            layout.roots[r].groups[g].panels[t].pinned = !pinned
+        },
+        .Pan { dx, dy, .. } => {
+            if dx < -1000000 || dx > 1000000 || dy < -1000000 || dy > 1000000 { fail std.NotFound {} }
+            layout.roots[r].groups[g].panels[t].x += dx
+            layout.roots[r].groups[g].panels[t].y += dy
+        },
+        .Magnify { value, .. } => layout.roots[r].groups[g].panels[t].magnification = value,
+        .Scroll { value, .. } => layout.roots[r].groups[g].panels[t].scroll = value,
+        .Filter { value, .. } => layout.roots[r].groups[g].panels[t].filter = value.clone(),
+        .Duplicate(_) | .DuplicateSplit { .. } => {
+            let panel = layout.roots[r].groups[g].panels[t].clone()
+            if panel.kind != "Scene" && panel.kind != "Inspector" && panel.kind != "Mesh" { fail std.NotFound {} }
+            let copy = Panel { id: layout.allocate()?, tab: layout.structure()?, pinned: true, origin: .None, payload: "", ..panel }
+            if change is .DuplicateSplit { vertical, before, .. } {
+                let source = layout.roots[r].groups[g].id
+                layout.add_pane(r, move copy, 0, source, vertical, before)?
+            } else if layout.roots[r].groups.len() == 1 { layout.place(r, move copy, false)? } else {
+                let to: u64 = if g == 0 { 1 } else { 0 }
+                let index = layout.roots[r].groups[to].panels.len()
+                layout.roots[r].put(move copy, to, index)?
+            }
+        },
+        .Reorder(_) => {
+            let count = layout.roots[r].groups[g].panels.len()
+            layout.roots[r].groups[g].panels.swap(t, (t + 1) % count)
+        },
+        _ => layout.relocate(pos, change)?,
+    }
+}

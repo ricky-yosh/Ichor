@@ -29,6 +29,15 @@ struct Editor {
     support: Support = Support {},
     brief: Brief = Brief {},
     layout: Layout = Layout { profile: "disconnected" },
+    appearance: Appearance = Appearance {},
+    chrome: Chrome = Chrome {},
+    pane_controls: Map<u64, PaneControls> = Map.new(),
+    layouts: LayoutLibrary = LayoutLibrary {},
+    keys: Shortcuts = Shortcuts {},
+    following: Following = Following {},
+    inspectors: Map<u64, Inspector> = Map.new(),
+    mesh: MeshWorkspace = MeshWorkspace {},
+    drafts_private: PrivateDrafts = PrivateDrafts {},
     zoom: Map<u64, u64> = Map.new(),
     search: Search = Search {},
     transient: Transient = Transient {},
@@ -76,20 +85,84 @@ fn Editor.new(target: Target, nonce: str) -> Editor {
     Editor { client: Session { target: target.clone(), nonce: nonce.clone() } }
 }
 
-fn Editor.follow(e: Editor) -> bool { e.layout.follow && !e.layout.quiet }
-
 fn Editor.visible(e: Editor, root: Root, group: Tabs) -> bool {
-    !e.zoom.contains(root.id) || e.zoom.lookup(root.id) == .Some(group.active)
+    !root.suspended && (!e.zoom.contains(root.id) || e.zoom.lookup(root.id) == .Some(group.id))
 }
 
 fn Editor.zoom_panel(mut e: Editor, window: u64, toggle: bool) {
     if e.zoom.remove(window).is_some() && toggle { return }
     let .Some(r) = e.layout.window(window) else { return }
-    let focus = e.layout.roots[r].focus
+    let focus = e.layout.roots[r].active_pane()
     if focus != 0 { e.zoom.insert(window, focus) }
 }
 
+fn Editor.retire_panel(mut e: Editor, id: u64) {
+    let _ = e.selected.remove(id)
+    let _ = e.inspectors.remove(id)
+    let _ = e.pane_controls.remove(id)
+    let _ = e.replay.remove(id)
+    let _ = e.recipients.remove(id)
+    let _ = e.history.remove(id)
+    let _ = e.client.sources.remove(id)
+    let _ = e.mesh.views.remove(id)
+    let _ = e.client.forms.remove(id)
+    let _ = e.client.results.remove(id)
+    let _ = e.client.bindings.remove(id)
+    if e.client.review is .Some(review) && review.owner == id { e.client.review = .None }
+}
+
+// A recalled layout owns one workspace. Other windows and suspended
+// workspaces keep their live selections, scroll positions and input.
+fn Editor.retire_replaced(mut e: Editor, previous: Root) {
+    for group in previous.groups {
+        for panel in group.panels {
+            if e.layout.locate(panel.id).is_none() { e.retire_panel(panel.id) }
+        }
+    }
+    let _ = e.zoom.remove(previous.id)
+    e.release_chrome(previous.id)
+}
+
+fn Editor.install_layout(mut e: Editor, move proposed: Layout) -> bool needs { std.sys.Fs } {
+    let .Some(i) = e.layout.window(e.layouts.window) else { return false }
+    if proposed.profile != e.layout.profile || proposed.revision <= e.layout.revision ||
+        !proposed.valid() || e.profile_path.is_empty() || e.running || e.studio.pacer.running() ||
+        e.assets.browser.submit || e.assets.attempt.is_some() { return false }
+    for group in e.layout.roots[i].groups {
+        for panel in group.panels {
+            if e.unfinished_source(panel.id) { return false }
+        }
+    }
+    let .Some(next) = proposed.window(e.layouts.window) else { return false }
+    let root = proposed.roots[next]
+    let area = workspace_area(e, root.id, root.width, root.height)
+    if root.geometry(area.width, area.height).is_none() || !e.inspector_allows_layout(proposed) ||
+        !e.mesh_switch() { return false }
+    if !persist(e.profile_path, proposed.saved(), .Some(e.saved_revision)) { return false }
+    let previous = e.layout.roots[i].clone()
+    e.layout = move proposed
+    e.saved_revision = e.layout.revision
+    e.retire_replaced(previous)
+    e.check_activity()
+    e.sync_inspectors()
+    e.check_scope()
+    true
+}
+
+priv fn Editor.unfinished_source(e: Editor, id: u64) -> bool {
+    (e.client.sources.get_view(id) is .Some(source) && source.dirty()) ||
+        (e.mesh.views.get_view(id) is .Some(mesh) && mesh.input.dirty)
+}
+
+// Leave each uploaded image with its surface until synchronize_mesh can release it.
+priv fn Editor.clear_mesh_views(mut e: Editor) {
+    e.mesh.opening = .None
+    e.mesh.views = Map.new()
+}
+
 fn Editor.change(mut e: Editor, change: Change) {
+    if change is .Follow(on) { e.set_follow(on); return }
+    defer e.check_activity()
     defer e.guard_run_sound()
     defer e.check_support()
     defer e.check_release()
@@ -101,65 +174,53 @@ fn Editor.change(mut e: Editor, change: Change) {
             return
         }
     }
-    if change is .Close(id) && (e.client.drafts.contains(id) ||
+    if change is .Close(id) && (e.client.drafts.contains(id) || e.unfinished_source(id) ||
         ((e.music.score.dirty || e.music.take.open) && e.layout.canonical("Music") == .Some(id))) {
         e.client.status = "Unfinished draft • Submit or discard it before closing"
         return
     }
-    if change is .Preset(_) && (!e.client.drafts.is_empty() || e.music.score.dirty || e.music.take.open || e.client.review.is_some()) {
+    if change is .Preset(_) && (e.tool_count() > 0 || !e.client.drafts.is_empty() || e.music.score.dirty || e.music.take.open || e.client.review.is_some()) {
         e.client.status = "Finish the current edit before switching workspaces."
         return
     }
-    let was_graphics = e.layout.canonical("Workspace graphics")
-    let was_music = e.layout.canonical("Music")
-    let was_assets = e.layout.canonical("Assets")
-    let was_play = e.layout.canonical("Play")
-    let was_world = e.layout.canonical("Live world")
-    let was_job = e.layout.canonical("Job monitor")
+    let was_graphics = e.layout.any_editor("Workspace graphics")
+    let was_music = e.layout.any_editor("Music")
+    let was_assets = e.layout.any_editor("Assets")
+    let was_play = e.layout.any_editor("Play")
+    let was_world = e.layout.any_editor("Live world")
+    let was_job = e.layout.any_editor("Job monitor")
+    let replaced: Option<Root> = if change is .Preset(_) { .Some(e.layout.roots[0].clone()) } else { .None }
     let owner = if change is .Close(id) && e.layout.locate(id) is .Some(pos) { e.layout.roots[pos.root].id } else { 1 }
+    if !e.inspector_allows_change(change) { return }
+    if (change is .SwitchWorkspace(_) || change is .MoveWorkspace(_) || change is .MoveEditor { .. } ||
+        change is .CloseWindow(_) || change is .ReturnTo { .. }) && !e.mesh_switch() { return }
+    let returning = e.returning_draft(change)
     if !e.layout.commit(change) {
         e.last_error = "layout.rejected"
-        e.client.status = "layout.rejected • The workspace was left unchanged"
+        e.client.status = if change is .CloseWindow(_) {
+            "Choose a destination pane or dock each tab before closing. Window retained."
+        } else { "layout.rejected • The workspace was left unchanged" }
         return
     }
     e.land_change(change, owner)
     e.check_scope()
-    if change is .Preset(_) {
-        // A layout replaces all panel IDs. Keep the live session and its
-        // job cursor, but drop data owned by the now-absent panels.
-        e.history = Map.new()
-        e.selected = Map.new()
-        e.replay = Map.new()
-        e.recipients = Map.new()
-        e.client.forms = Map.new()
-        e.client.results = Map.new()
-        e.client.bindings = Map.new()
-    }
-    if was_graphics != e.layout.canonical("Workspace graphics") { e.camera = Camera {} }
-    if was_music != e.layout.canonical("Music") {
+    if replaced is .Some(previous) { e.retire_replaced(previous) }
+    if was_graphics != e.layout.any_editor("Workspace graphics") { e.camera = Camera {} }
+    if was_music != e.layout.any_editor("Music") {
         e.music = Music {}
         e.listen = if e.listening { .Some(.Stop) } else { .None }
     }
-    if was_assets != e.layout.canonical("Assets") { e.assets = AssetForm {} }
-    if was_play != e.layout.canonical("Play") { e.soundtrack = GameAudio {}; e.client.game_generation += 1; e.client.game = .None; e.inputs.clear(); e.running = false }
-    if was_world != e.layout.canonical("Live world") { e.client.world = WorldWatch {} }
-    if change is .Close(id) && was_job == .Some(id) { e.client.job = JobWatch {} }
-    if was_job.is_none() && e.layout.canonical("Job monitor") is .Some(panel) &&
+    if was_assets != e.layout.any_editor("Assets") { e.assets = AssetForm {} }
+    if was_play != e.layout.any_editor("Play") { e.soundtrack = GameAudio {}; e.client.game_generation += 1; e.client.game = .None; e.inputs.clear(); e.running = false }
+    if was_world != e.layout.any_editor("Live world") { e.client.world = WorldWatch {} }
+    if change is .Close(id) && was_job == .Some(id) { e.client.job.unwatch() }
+    if was_job.is_none() && e.layout.any_editor("Job monitor") is .Some(panel) &&
         e.client.allowed("job.get") && !e.client.job.id.is_empty() {
         e.client.forms.insert(panel, e.client.job.id.clone())
         // Withhold actions and freshness until we catch up after a layout switch.
         e.client.job.syncing = true
     }
-    if change is .Close(id) {
-        let _ = e.selected.remove(id)
-        let _ = e.replay.remove(id)
-        let _ = e.recipients.remove(id)
-        let _ = e.history.remove(id)
-        let _ = e.client.forms.remove(id)
-        let _ = e.client.results.remove(id)
-        let _ = e.client.bindings.remove(id)
-        if e.client.review is .Some(review) && review.owner == id { e.client.review = .None }
-    }
+    if change is .Close(id) { e.retire_panel(id) }
     if !e.follow() {
         if std.mem.replace(mut e.client.projection, .None) is .Some(p) {
             p.cue = .None
@@ -169,12 +230,14 @@ fn Editor.change(mut e: Editor, change: Change) {
     let windows = e.zoom.keys_view().to_vec()
     for window in windows {
         let .Some(id) = e.zoom.lookup(window) else { continue }
-        let .Some(pos) = e.layout.locate(id) else { let _ = e.zoom.remove(window); continue }
-        let root = e.layout.roots[pos.root]
-        if root.id != window || root.groups[pos.group].active != id || root.focus != id {
+        let .Some(index) = e.layout.window(window) else { let _ = e.zoom.remove(window); continue }
+        if e.layout.roots[index].active_pane() != id {
             let _ = e.zoom.remove(window)
         }
     }
+    e.sync_inspectors()
+    e.land_returned_draft(returning)
+    if change is .Show(id) { e.scene_selected(id) }
 }
 
 fn Editor.choose(mut e: Editor, window: u64, tool: Tool) {
@@ -184,7 +247,13 @@ fn Editor.choose(mut e: Editor, window: u64, tool: Tool) {
         e.change(.Open { window, kind: "rpc/${tool.name}" })
         return
     }
+    if e.inspector_tool(window, tool.name) { return }
     match tool.name {
+        "Mesh" => {
+            if panel_capability(e.client, tool.name) == "available" {
+                e.change(.Open { window, kind: tool.name.clone() })
+            }
+        },
         "Agent Activity" | "Package project" | "Build and play" | "Music" | "Assets" | "Play" | "Live world" | "Job monitor" | "Recorded events" | "Inspector" | "Scene" | "Layout diagnostics" | "Workspace graphics" => e.change(.Open { window, kind: tool.name.clone() }),
         "End session" => e.request_exit(true),
         "Copy agent onboarding" | "Agent brief" => {
@@ -194,8 +263,11 @@ fn Editor.choose(mut e: Editor, window: u64, tool: Tool) {
         "Pause following" => e.change(.Follow(false)),
         "Resume following" => e.change(.Follow(true)),
         "Reduce motion" => e.change(.Reduced),
-        "Quiet mode" => e.change(.Quiet),
-        "Zoom Panel" => e.zoom_panel(window, false),
+        "Quiet mode" | "Focus mode" => e.change(.Quiet),
+        "Zoom Panel" => e.zoom_panel(window, true),
+        "Named layouts" => e.layout_action(.Open(window)),
+        "High contrast" => e.appearance.contrast = !e.appearance.contrast,
+        "Larger text" => e.appearance.enlarged = !e.appearance.enlarged,
         "Restore Layout" => { let _ = e.zoom.remove(window) },
         "New panel window" => e.change(.NewWindow),
         "Quiet Canvas" | "Split Lens" | "Orbit / Timeline" => e.change(.Preset(tool.name.clone())),
@@ -212,6 +284,9 @@ fn Editor.choose(mut e: Editor, window: u64, tool: Tool) {
 }
 
 fn Editor.answer(mut e: Editor, answer: Answer, now: u64) {
+    defer e.check_activity()
+    defer e.sync_inspectors()
+    defer e.guard_mesh()
     defer e.guard_run_sound()
     defer e.check_support()
     defer e.check_release()
@@ -270,6 +345,8 @@ fn Editor.answer(mut e: Editor, answer: Answer, now: u64) {
             e.assets.observed(item.method, answer.reply.data.get("result") ?? .Null)
         }
     }
+    if !e.private_reply(answer) { return }
+    e.activity_reply(answer)
     if !e.trial_reply(answer) { e.client.answer(answer, now, follow) }
     if !reviewing && e.client.review.clone() is .Some(item) { e.land_review(item, true) }
     if was_live && e.client.phase != .Live { e.land_window(1) }
@@ -293,7 +370,7 @@ fn Editor.answer(mut e: Editor, answer: Answer, now: u64) {
             e.soundtrack.append(game.source.tick, game.samples)
         }
     }
-    if e.layout.canonical("Play").is_none() { e.client.game = .None }
+    if e.layout.any_editor("Play").is_none() { e.client.game = .None }
     if scope is .Some((generation, content)) && e.client.projection is .Some(current) &&
         (generation != current.snapshot.cursor.generation || content != current.snapshot.content_generation) {
         e.selected = Map.new()
@@ -302,6 +379,12 @@ fn Editor.answer(mut e: Editor, answer: Answer, now: u64) {
         e.recipients = Map.new()
     }
     if e.client.catalog.is_none() && e.client.phase == .Lost {
+        e.clear_keys()
+        e.layouts = LayoutLibrary {}
+        e.chrome = Chrome {}
+        e.pane_controls = Map.new()
+        e.inspectors = Map.new()
+        e.clear_mesh_views()
         e.camera = Camera {}
         e.layout = Layout { profile: "disconnected" }
         e.saved_revision = 0
@@ -320,7 +403,16 @@ fn Editor.answer(mut e: Editor, answer: Answer, now: u64) {
     if !was_live && e.client.phase == .Live && e.client.catalog is .Some(cat) {
         let key = profile_key(cat.writer, e.client.target.device, cat.workspace_scope)
         if key != e.layout.profile {
-            e.layout.profile = key.clone()
+            e.clear_keys()
+            e.layouts = LayoutLibrary {}
+            e.chrome = Chrome {}
+            e.pane_controls = Map.new()
+            e.inspectors = Map.new()
+            e.clear_mesh_views()
+            e.client.sources = Map.new()
+            e.layout = Layout { profile: key.clone() }
+            e.saved_revision = 0
+            e.zoom = Map.new()
             e.selected = Map.new()
             e.history = Map.new()
             e.replay = Map.new()
@@ -345,6 +437,11 @@ fn Editor.saves(mut e: Editor) needs { std.sys.Fs } {
         let result = restore(e.profile_path, e.layout.profile)
         e.dismiss()
         e.layout = result.layout
+        e.inspectors = Map.new()
+        e.pane_controls = Map.new()
+        e.layouts = LayoutLibrary {}
+        e.chrome = Chrome {}
+        e.check_activity()
         e.check_support()
         e.saved_revision = e.layout.revision
         e.notice = result.status
@@ -356,7 +453,8 @@ fn Editor.saves(mut e: Editor) needs { std.sys.Fs } {
         e.recipients = Map.new()
     }
     if e.layout.revision == e.saved_revision { return }
-    if (try std.sys.Fs.make_dir_all(e.client.target.profiles)).is_ok() && persist(e.profile_path, e.layout.saved()) {
+    if (try std.sys.Fs.make_dir_all(e.client.target.profiles)).is_ok() &&
+        persist(e.profile_path, e.layout.saved(), .Some(e.saved_revision)) {
         e.saved_revision = e.layout.revision
     } else { e.last_error = "layout.unsaved"; e.notice = "layout.unsaved • Check the profile directory" }
 }
@@ -385,12 +483,14 @@ fn Editor.frame(e: Editor, window: Root, panel: Panel, p: Projection) -> Stamp {
 }
 
 fn Editor.select(mut e: Editor, panel: u64, object_id: str, generation: u64) {
+    if e.object_pinned(panel) { return }
     let item = Selection { object_id: object_id.clone(), generation }
     if e.views.get_view(panel) is .Some(view) && !view.image.is_none() {
         item.frame = .Some(view.stamp.clone())
         item.surface = view.surface
     }
     e.selected.insert(panel, move item)
+    e.scene_selected(panel)
     if e.client.review is .Some(review) && review.owner == panel { e.client.review = .None }
 }
 
@@ -410,5 +510,5 @@ fn Editor.pick(mut e: Editor, source: Stamp, x: u64, y: u64) {
         let generation = p.snapshot.objects[i].generation
         e.select(source.panel, id, generation)
         e.grab = .Some(Grab { source: source.clone(), x, y })
-    } else { let _ = e.selected.remove(source.panel) }
+    } else { let _ = e.selected.remove(source.panel); e.scene_selected(source.panel) }
 }

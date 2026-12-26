@@ -1,0 +1,153 @@
+namespace ichor.terrain
+
+@derive(std.Json, Eq)
+pub struct Error { pub code: str }
+
+fn issue(code: str) -> Error { Error { code: code.clone() } }
+
+priv const LOW: i64 = -2147483648
+priv const HIGH: i64 = 2147483647
+
+@derive(std.Json, Copy, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Point { pub x_mm: i64, pub z_mm: i64 }
+
+@derive(std.Json, Copy, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Tile { pub x: i64, pub z: i64 }
+
+@derive(std.Json, Copy, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Sample { pub index: i64, pub y_mm: i64 }
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Block {
+    pub tile: Tile,
+    pub samples: Vec<Sample>,
+    pub digest: str,
+}
+
+/// An omitted block is uniformly flat. Only the last row and column of
+/// tiles own their positive outer edge. The stride is always span + 1.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Grid {
+    pub version: i64 = 1,
+    pub tiles: i64 = 2,
+    pub span: i64 = 8,
+    pub spacing_mm: i64 = 1000,
+    pub base_mm: i64 = 0,
+    pub blocks: Vec<Block> = [],
+}
+
+pub fn Grid.extent(g: Grid) -> i64 { g.span * (g.tiles / 2) }
+pub fn Grid.radius_mm(g: Grid) -> i64 { g.extent() * g.spacing_mm }
+
+pub fn Grid.contains(g: Grid, x: i64, z: i64) -> bool {
+    let h = g.extent()
+    x >= -h && x <= h && z >= -h && z <= h
+}
+
+pub fn Grid.owner(g: Grid, x: i64, z: i64) -> Tile {
+    let n = g.tiles / 2
+    let h = g.extent()
+    Tile {
+        x: std.num.min((x + h) / g.span, g.tiles - 1) - n,
+        z: std.num.min((z + h) / g.span, g.tiles - 1) - n,
+    }
+}
+
+fn Grid.index(g: Grid, tile: Tile, x: i64, z: i64) -> i64 {
+    (z - tile.z * g.span) * (g.span + 1) + x - tile.x * g.span
+}
+
+fn Grid.key(g: Grid, t: Tile) -> i64 { t.z * g.tiles + t.x }
+
+fn Grid.find(g: Grid, tile: Tile) -> u64 {
+    let lo: u64 = 0
+    let hi = g.blocks.len()
+    while lo < hi {
+        let m = (lo + hi) / 2
+        if g.key(g.blocks[m].tile) < g.key(tile) { lo = m + 1 } else { hi = m }
+    }
+    lo
+}
+
+pub fn Grid.height(g: Grid, x: i64, z: i64) -> Option<i64> {
+    if !g.contains(x, z) { return .None }
+    let tile = g.owner(x, z)
+    let i = g.find(tile)
+    if i == g.blocks.len() || g.blocks[i].tile != tile { return .Some(g.base_mm) }
+    let index = g.index(tile, x, z)
+    let lo: u64 = 0
+    let hi = g.blocks[i].samples.len()
+    while lo < hi {
+        let m = (lo + hi) / 2
+        let s = g.blocks[i].samples[m]
+        if s.index == index { return .Some(s.y_mm) }
+        if s.index < index { lo = m + 1 } else { hi = m }
+    }
+    .Some(g.base_mm)
+}
+
+fn checksum(tile: Tile, samples: Vec<Sample>) -> str {
+    ichor.content.digest("${tile.x}:${tile.z}:${std.json.encode(samples)}")
+}
+
+fn Grid.validate(g: Grid) fails { Error } {
+    if g.version != 1 || g.tiles < 2 || g.tiles > 256 || g.tiles % 2 != 0 ||
+        g.span < 1 || g.span > 64 || g.spacing_mm < 1 || g.spacing_mm > 8192 ||
+        g.base_mm < LOW || g.base_mm > HIGH { fail issue("terrain.grid") }
+    if g.blocks.len() > 4096 { fail issue("asset.limit") }
+    let n = g.tiles / 2
+    let prior: i64 = -65536
+    let total: u64 = 0
+    for block in g.blocks {
+        let t = block.tile
+        if t.x < -n || t.x >= n || t.z < -n || t.z >= n || g.key(t) <= prior || block.samples.is_empty() {
+            fail issue("terrain.block")
+        }
+        prior = g.key(t)
+        total += block.samples.len()
+        if total > 65536 { fail issue("asset.limit") }
+        let last: i64 = -1
+        for s in block.samples {
+            if s.index <= last || s.index >= (g.span + 1) * (g.span + 1) ||
+                s.y_mm == g.base_mm || s.y_mm < LOW || s.y_mm > HIGH { fail issue("terrain.block") }
+            let x = t.x * g.span + s.index % (g.span + 1)
+            let z = t.z * g.span + s.index / (g.span + 1)
+            if g.owner(x, z) != t { fail issue("terrain.block") }
+            last = s.index
+        }
+        if block.digest != checksum(t, block.samples) { fail issue("terrain.block") }
+    }
+}
+
+pub fn read(source: std.json.Value) -> Grid fails { Error } {
+    if !ichor.rpc.unique(source) { fail issue("terrain.grid") }
+    let g = std.json.decode<Grid>(source.encode()) ?? fail issue("terrain.grid")
+    g.validate()?
+    g
+}
+
+/// Millimetres in the asset's local XZ frame. The lower diagonal endpoint
+/// and the upper endpoint belong to both triangles and interpolate equally.
+pub fn Grid.surface(g: Grid, x_mm: f64, z_mm: f64) -> Option<f64> {
+    let r = g.radius_mm().to_f64()
+    if !(x_mm.abs() <= r && z_mm.abs() <= r) { return .None }
+    let x = x_mm / g.spacing_mm.to_f64()
+    let z = z_mm / g.spacing_mm.to_f64()
+    let i = std.num.min(x.floor().to_i64(), g.extent() - 1)
+    let j = std.num.min(z.floor().to_i64(), g.extent() - 1)
+    let u = x - i.to_f64()
+    let v = z - j.to_f64()
+    let a = g.height(i, j)?.to_f64()
+    let d = g.height(i + 1, j + 1)?.to_f64()
+    if u >= v {
+        let b = g.height(i + 1, j)?.to_f64()
+        return .Some((1.0 - u) * a + (u - v) * b + v * d)
+    }
+    let c = g.height(i, j + 1)?.to_f64()
+    .Some((1.0 - v) * a + (v - u) * c + u * d)
+}

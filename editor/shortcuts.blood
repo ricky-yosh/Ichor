@@ -1,0 +1,231 @@
+namespace ichoreditor
+
+// The host supplies a layout-resolved base character under Command/Control.
+// Neither an OS key code nor a global hotkey belongs in a personal keymap.
+@derive(Eq, Copy, std.Json)
+@std.Json(deny_unknown_fields)
+struct ShortcutKey {
+    ch: u32,
+    shift: bool = false,
+    option: bool = false,
+}
+
+fn ShortcutKey.mods(k: ShortcutKey) -> ui.Mods {
+    ui.Mods { cmd: std.os.macos(), ctrl: !std.os.macos(), shift: k.shift, opt: k.option }
+}
+
+fn ShortcutKey.input(k: ShortcutKey) -> ui.KeyIn {
+    if k.ch == 13 { .Enter } else { .Char { ch: k.ch } }
+}
+
+fn ShortcutKey.label(k: ShortcutKey) -> str {
+    let primary = if std.os.macos() { "Command" } else { "Ctrl" }
+    let option = if !k.option { "" } else if std.os.macos() { "Option+" } else { "Alt+" }
+    let shift = if k.shift { "Shift+" } else { "" }
+    let base = if k.ch == 13 { "Enter" } else { std.text.upper(std.text.from_scalar(k.ch)) }
+    "$primary+$shift$option$base"
+}
+
+fn ShortcutKey.valid(k: ShortcutKey) -> bool {
+    if k.ch == 13 { return !std.os.macos() && k.shift && !k.option }
+    if k.ch >= 48 && k.ch <= 57 { return !k.shift && !k.option }
+    if k.ch < 97 || k.ch > 122 { return false }
+    let key = std.text.from_scalar(k.ch)
+    if k.option && !std.os.macos() { return false }
+    if k.shift && k.option && key == "z" { return true }
+    // Keep Rune 0.0.23 window and editing keys, plus the usual document
+    // commands for New, Open, Save, Find, Print and New Tab.
+    !"qwhmacvxyzonsfpt".contains(key)
+}
+
+fn shortcut_key(key: ui.KeyIn, mods: ui.Mods) -> Option<ShortcutKey> {
+    let ch = match key {
+        .Char { ch } => ch,
+        .Enter => 13,
+        _ => return .None,
+    }
+    let candidate = ShortcutKey { ch, shift: mods.shift, option: mods.opt }
+    if candidate.mods() != mods || !candidate.valid() { return .None }
+    .Some(candidate)
+}
+
+const DEFAULT_COMMANDS: Vec<str> = [
+    "Search commands", "Zoom Panel", "Keyboard shortcuts", "High contrast", "Larger text",
+    "Workspaces", "Next workspace", "Previous workspace", "Next pane", "Previous pane",
+]
+
+fn default_shortcut(command: str) -> Option<ShortcutKey> {
+    .Some(match command {
+        "Search commands" => ShortcutKey { ch: 107 },
+        "Zoom Panel" => if std.os.macos() { ShortcutKey { ch: 122, shift: true, option: true } }
+            else { ShortcutKey { ch: 13, shift: true } },
+        "Keyboard shortcuts" => ShortcutKey { ch: 107, shift: true },
+        "High contrast" => ShortcutKey { ch: 106, shift: true },
+        "Larger text" => ShortcutKey { ch: 108, shift: true },
+        "Workspaces" => ShortcutKey { ch: 98, shift: true },
+        "Next workspace" => ShortcutKey { ch: 50 },
+        "Previous workspace" => ShortcutKey { ch: 49 },
+        "Next pane" => ShortcutKey { ch: 52 },
+        "Previous pane" => ShortcutKey { ch: 51 },
+        _ => return .None,
+    })
+}
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields)
+struct ShortcutBinding {
+    command: str,
+    key: Option<ShortcutKey>,
+}
+
+struct Shortcuts {
+    profile: str = "",
+    overrides: Vec<ShortcutBinding> = [],
+    dirty: bool = false,
+    window: u64 = 0,
+    filter: str = "",
+    offset: u64 = 0,
+    editing: str = "",
+    capture: bool = false,
+    candidate: Option<ShortcutKey> = .None,
+    changed: bool = false,
+    reset_all: bool = false,
+    notice: str = "",
+    serial: u64 = 0,
+    observed_focus: bool = false,
+    composing: u64 = 0,
+    control: ui.Id = ui.Id.none(),
+}
+
+fn Shortcuts.overridden(keys: Shortcuts, command: str) -> bool {
+    for binding in keys.overrides { if binding.command == command { return true } }
+    false
+}
+
+fn Shortcuts.effective(keys: Shortcuts, command: str) -> Option<ShortcutKey> {
+    for binding in keys.overrides { if binding.command == command { return binding.key } }
+    default_shortcut(command)
+}
+
+fn Editor.binding(e: Editor, name: str) -> str {
+    if e.keys.effective(name) is .Some(key) { key.label() } else { "" }
+}
+
+fn Shortcuts.owner(keys: Shortcuts, key: ShortcutKey) -> str {
+    for binding in keys.overrides {
+        if binding.key == .Some(key) { return binding.command.clone() }
+    }
+    for name in DEFAULT_COMMANDS {
+        if default_shortcut(name) == .Some(key) && !keys.overridden(name) { return name.clone() }
+    }
+    ""
+}
+
+fn Shortcuts.conflict(keys: Shortcuts) -> str {
+    let .Some(key) = keys.candidate else { return "" }
+    let owner = keys.owner(key)
+    if owner == keys.editing { "" } else { owner }
+}
+
+priv fn Shortcuts.replace_key(mut keys: Shortcuts, command: str, key: Option<ShortcutKey>) {
+    for i in 0..keys.overrides.len() {
+        if keys.overrides[i].command == command {
+            let _ = keys.overrides.remove(i) ?? return
+            break
+        }
+    }
+    if key != default_shortcut(command) {
+        keys.overrides.push(ShortcutBinding { command: command.clone(), key })
+    }
+}
+
+// A removed tool keeps its reservation. No name or metadata from these
+// private overrides is shown until the current catalog permits the command.
+fn Shortcuts.valid(keys: Shortcuts) -> bool {
+    if keys.overrides.len() > 256 { return false }
+    let seen = Set.new<str>()
+    for binding in keys.overrides {
+        if binding.command.is_empty() || binding.command.len() > 256 ||
+            !seen.insert(binding.command.clone()) { return false }
+        if binding.key is .Some(key) && (!key.valid() || keys.owner(key) != binding.command) { return false }
+    }
+    for name in DEFAULT_COMMANDS {
+        if keys.effective(name) is .Some(key) && keys.owner(key) != name { return false }
+    }
+    true
+}
+
+fn Shortcuts.accept(mut keys: Shortcuts, reassign: bool) -> bool {
+    if keys.editing.is_empty() || !keys.changed { return false }
+    let conflict = keys.conflict()
+    if reassign != !conflict.is_empty() { return false }
+    let draft = Shortcuts { overrides: keys.overrides.clone() }
+    if reassign { draft.replace_key(conflict, .None) }
+    draft.replace_key(keys.editing, keys.candidate)
+    if !draft.valid() { return false }
+    keys.overrides = move draft.overrides
+    keys.dirty = true
+    true
+}
+
+fn Shortcuts.cancel_edit(mut keys: Shortcuts) {
+    keys.editing = ""
+    keys.capture = false
+    keys.changed = false
+    keys.candidate = .None
+    keys.reset_all = false
+    keys.notice = ""
+    keys.serial += 1
+}
+
+fn Shortcuts.window_focus(mut keys: Shortcuts, id: u64, focused: bool) {
+    keys.observed_focus = true
+    if !focused && keys.window == id && keys.capture {
+        keys.capture = false
+        keys.notice = "Recording stopped when the window lost focus."
+    }
+}
+
+fn Editor.clear_keys(mut e: Editor) {
+    e.keys = Shortcuts { serial: e.keys.serial + 1, observed_focus: e.keys.observed_focus }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct SavedShortcuts {
+    profile: str,
+    overrides: Vec<ShortcutBinding>,
+}
+
+fn Editor.key_files(mut e: Editor) -> bool needs { std.sys.Fs } {
+    let .Some(cat) = e.client.catalog else {
+        if e.keys.profile.is_empty() { return false }
+        e.clear_keys()
+        return true
+    }
+    if e.client.phase != .Live { return false }
+    let temporary = e.client.target.profiles.is_empty()
+    let platform = if std.os.macos() { "mac" } else { "linux" }
+    let profile = profile_key(cat.writer, e.client.target.device, "shortcuts-v1-$platform")
+    let path = std.path.join(e.client.target.profiles, "$profile.keys")
+    if e.keys.profile != profile {
+        e.clear_keys()
+        e.keys.profile = profile.clone()
+        if temporary || !(std.sys.Fs.exists(path) ?? true) { return true }
+        let data = private_text(path, 262144) ?? ""
+        if (try std.json.decode<SavedShortcuts>(data)) is .Ok(saved) && saved.profile == profile {
+            e.keys.overrides = move saved.overrides
+            if e.keys.valid() { return true }
+            e.keys.overrides = []
+        }
+        e.client.status = "Couldn’t read keyboard shortcuts. Using defaults."
+        return true
+    }
+    if !e.keys.dirty { return false }
+    e.keys.dirty = false
+    let data = std.json.encode(SavedShortcuts { profile, overrides: e.keys.overrides.clone() })
+    if temporary || (try std.sys.Fs.make_dir_all(e.client.target.profiles)).is_err() || !private_replace(path, data) {
+        e.client.status = "Keyboard shortcuts changed for this session only. Check the profile folder."
+    }
+    true
+}

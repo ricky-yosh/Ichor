@@ -1,0 +1,356 @@
+namespace ichoreditor
+
+priv fn source_fixture() -> Editor {
+    let cat = ichor.catalog.State.new()
+    let scene = ichor.scene.State.new()
+    let e = connected(mut cat, mut scene)
+    let .Some(tools) = std.mem.replace(mut e.client.catalog, .None) else { return e }
+    for method in ["author.source.inspect", "author.source.read", "author.source.plan", "author.source.list",
+        "author.source.apply", "author.source.undo", "author.source.redo", "project.stage", "content.pin",
+        "content.prepare", "content.publish", "content.cancel", "content.receipt"] {
+        if tools.lookup(method).is_none() {
+            let read = method.ends_with(".read") || method.ends_with(".list") || method.ends_with(".inspect") ||
+                method.ends_with(".plan") || method.ends_with(".pin") || method.ends_with(".receipt")
+            tools.tools.push(Tool { name: method.clone(), effect: "project", read })
+        }
+    }
+    e.client.catalog = .Some(move tools)
+    if std.mem.replace(mut e.client.projection, .None) is .Some(p) {
+        p.snapshot.revision = 7
+        p.snapshot.objects[0].asset_id = "rail"
+        e.client.projection = .Some(move p)
+    }
+    e.client.sources.insert(5, SourcePanel { kind: "mesh" })
+    e
+}
+
+priv fn source_info(e: Editor) -> SourceInfo {
+    let s = e.client.projection ?? return SourceInfo {
+        project_id: "", revision: 0, content_generation: "", catalog: "", asset_id: "", source_revision: 0,
+        created_revision: 0, source_digest: "", kind: "", schema: 0, name: "", license: "", notice: "", issue: "",
+        bytes: 0, placements: [], blocks: [], dependencies: [],
+    }
+    let scene = s.snapshot
+    SourceInfo {
+        project_id: scene.project_id.clone(), revision: scene.revision, content_generation: scene.content_generation.clone(),
+        catalog: scene.catalog.clone(), asset_id: "rail", created_revision: 1, source_revision: 4, source_digest: "prior",
+        kind: "mesh", schema: 1, name: "Rail", license: "CC0", notice: "Example", issue: "",
+        bytes: 2, placements: [SourcePlacement { scene_id: scene.scene_id.clone(), object_id: "root", generation: scene.objects[0].generation }],
+        blocks: [], dependencies: [], data: .Some(std.json.object().finish()),
+    }
+}
+
+priv fn source_answer(mut e: Editor, reply: ichor.rpc.Reply) needs { std.test.Asserts } {
+    let .Some(work) = e.client.pending else { std.test.fail_msg("Expected a service request."); return }
+    let id = work.work.id
+    e.client.answer(Answer { id, reply: reply.clone() }, 1, false)
+}
+
+test "AUTHOR-001 Rune isolates inspected source, draft and stale plan by panel" {
+    let e = source_fixture()
+    e.client.source_inspect(5, "rail")
+    let info = source_info(e)
+    source_answer(mut e, ichor.rpc.success(info))
+    assert e.client.sources.get_view(5) is .Some(s) && s.source is .Some(loaded) && loaded.asset_id == "rail"
+    let first = std.json.Value.parse(r#"{"op":"mesh.extrude","distance":1}"#) ?? .Null
+    let next = std.json.Value.parse(r#"{"op":"mesh.extrude","distance":2}"#) ?? .Null
+    e.client.source_stage(5, [first], "Extrude")
+    e.client.source_plan(5)
+    assert e.client.pending is .Some(req) && req.work.method == "author.source.plan"
+    e.client.source_stage(5, [next.clone()], "Continue")
+    source_answer(mut e, ichor.rpc.reject("conflict.stale_revision"))
+    assert e.client.sources.get_view(5) is .Some(state) && state.commands == [next] && state.plan.is_none() && state.issue.is_empty()
+    assert e.client.review.is_none()
+}
+
+priv fn source_snapshot(e: Editor) -> Option<Snapshot> { .Some(e.client.projection?.snapshot.clone()) }
+
+priv fn source_reviewed(mut e: Editor, forked: bool) -> bool needs { std.test.Asserts } {
+    e.client.source_inspect(5, "rail")
+    let info = source_info(e)
+    source_answer(mut e, ichor.rpc.success(info))
+    let .Some(state) = e.client.sources.remove(5) else { return false }
+    let .Some(s) = source_snapshot(e) else { return false }
+    state.name = "Port"
+    state.base = .Some(source_base(s, state.source))
+    if forked { state.fork = true; state.placement = "root"; state.fork_id = "private-rail" }
+    let output = state.output()
+    let scope = state.scope()
+    e.client.sources.insert(5, move state)
+    e.client.source_plan(5)
+    let .Some(pending) = e.client.pending else { return false }
+    let body = pending.work.params
+    if pending.work.method != "author.source.plan" || text_at(body, "asset_id") != "rail" ||
+        body.get_view("idempotency_key").is_some() || body.get_view("digest").is_some() { return false }
+    let commands = std.json.decode<Vec<std.json.Value>>((body.get("commands") ?? .Null).encode()) ?? return false
+    if commands.len() != (if forked { 2 } else { 1 }) { return false }
+    let plan = SourcePlan {
+        project_id: s.project_id.clone(), scene_id: s.scene_id.clone(), revision: s.revision,
+        content_generation: s.content_generation.clone(), catalog: s.catalog.clone(), asset_id: output.clone(),
+        source_revision: 4, source_digest: "expected", scope, schema: 1, commands,
+        placements: info.placements.clone(), bytes: 52, changed_paths: ["source/$output"], diagnostics: [], digest: "plan",
+    }
+    source_answer(mut e, ichor.rpc.success(plan))
+    e.client.source_apply(5)
+    e.client.review is .Some(item) && text_at(item.params, "digest") == "plan" &&
+        !text_at(item.params, "idempotency_key").is_empty() && item.method == "author.source.apply"
+}
+
+priv fn source_commit(scene: Snapshot, asset: str, digest: str, original: str) -> SourceReceipt {
+    let revision = scene.revision + 1
+    SourceReceipt {
+        project_id: scene.project_id.clone(), scene_id: scene.scene_id.clone(), target: "project",
+        content_generation: scene.content_generation.clone(), revision, transaction_id: "tx-$revision", original: original.clone(),
+        cursor: ichor.scene.Cursor { generation: scene.cursor.generation.clone(), sequence: scene.cursor.sequence + 1 },
+        allocated: SourceAllocation { asset_id: asset.clone(), source_revision: if digest.is_empty() { 0 } else { revision },
+            source_digest: digest.clone() }, changed_paths: ["source/$asset"],
+    }
+}
+
+test "AUTHOR-001 Rune shared Apply checks the exact preview and rejects a foreign receipt" {
+    let e = source_fixture()
+    assert source_reviewed(mut e, false)
+    let .Some(s) = source_snapshot(e) else { assert false; return }
+    let .Some(review) = e.client.review.clone() else { assert false; return }
+    let .Some(marker) = e.client.source_marker(review) else { assert false; return }
+    marker.binding = "binding"
+    assert text_at(marker.source_lookup(), "request_digest") == "binding"
+    let forged = source_commit(s, "rail", "different", "")
+    assert !marker.source_matches(ichor.rpc.success(forged).data)
+    e.client.submit()
+    assert e.client.pending is .Some(req) && req.work.method == "author.source.apply"
+    source_answer(mut e, ichor.rpc.success(forged))
+    assert e.client.unresolved.is_some() && e.client.phase == .Lost
+    assert e.client.sources.get_view(5) is .Some(state) && state.name == "Port" && state.history.is_none()
+    e.client.phase = .Live
+    e.client.recover()
+    assert e.client.pending is .Some(req) && req.work.method == "transaction.get" &&
+        text_at(req.work.params, "idempotency_key") == marker.key
+    let saved = source_commit(s, "rail", "expected", "")
+    assert marker.source_matches(ichor.rpc.success(saved).data)
+    source_answer(mut e, ichor.rpc.success(saved))
+    assert e.client.unresolved.is_none()
+    assert e.client.sources.get_view(5) is .Some(state) && !state.dirty() && state.history is .Some(h) &&
+        h.transaction == "tx-8" && h.revision == 8 && !h.redo
+}
+
+test "AUTHOR-001 Rune refuses stale review and preserves input on lost write access" {
+    let e = source_fixture()
+    assert source_reviewed(mut e, false)
+    let .Some(p) = std.mem.replace(mut e.client.projection, .None) else { assert false; return }
+    p.snapshot.revision += 1
+    e.client.projection = .Some(move p)
+    e.client.submit()
+    assert e.client.pending.is_none() && e.client.review.is_none()
+    let .Some(cat) = e.client.catalog.clone() else { assert false; return }
+    cat.tools.retain { t => t.name != "author.source.apply" }
+    e.client.source_permissions(cat)
+    assert e.client.sources.get_view(5) is .Some(state) && state.name == "Port" && state.plan.is_none()
+    cat.tools.retain { t => t.name != "author.source.inspect" }
+    e.client.source_permissions(cat)
+    assert e.client.sources.is_empty()
+}
+
+test "AUTHOR-001 Rune forks one placement, then targets the saved allocation and original transaction on reversal" {
+    let e = source_fixture()
+    assert source_reviewed(mut e, true)
+    let .Some(s) = source_snapshot(e) else { assert false; return }
+    e.client.submit()
+    source_answer(mut e, ichor.rpc.success(source_commit(s, "private-rail", "expected", "")))
+    assert e.client.sources.get_view(5) is .Some(state) && state.asset == "private-rail" &&
+        state.history is .Some(h) && h.transaction == "tx-8" && h.scope == "fork"
+    e.client.pending = .None
+    let .Some(p) = std.mem.replace(mut e.client.projection, .None) else { assert false; return }
+    p.snapshot.revision = 8
+    e.client.projection = .Some(move p)
+    e.client.source_reverse(5, false)
+    assert e.client.review is .Some(r) && r.method == "author.source.undo" &&
+        text_at(r.params, "asset_id") == "private-rail" && text_at(r.params, "transaction_id") == "tx-8"
+    e.client.submit()
+    let .Some(next) = source_snapshot(e) else { assert false; return }
+    source_answer(mut e, ichor.rpc.success(source_commit(next, "private-rail", "", "tx-8")))
+    assert e.client.sources.get_view(5) is .Some(state) && state.history is .Some(h) && h.redo && h.revision == 0
+    e.client.pending = .None
+    let .Some(current) = std.mem.replace(mut e.client.projection, .None) else { assert false; return }
+    current.snapshot.revision = 9
+    e.client.projection = .Some(move current)
+    e.client.source_reverse(5, true)
+    assert e.client.review is .Some(r) && r.method == "author.source.redo" && text_at(r.params, "transaction_id") == "tx-8" &&
+        (r.params.get("source_revision") ?? .Null).as_u64() == .Some(0)
+}
+
+
+@derive(std.Json)
+priv struct TestSourcePage { bytes: u64, offset: u64, hex: str }
+
+test "AUTHOR-002 Rune assembles UTF-8 across bounded pages and drops a wrong offset" {
+    let e = source_fixture()
+    let text = "q"
+    for i in 0..17 { let copy = text.clone(); text.push(copy) }
+    let doc = std.json.object()
+    doc.push("x", string("${text[0..131065]}ø"))
+    let raw = doc.finish().encode()
+    let bytes = std.bytes.of_str(raw)
+    assert bytes.len() > SOURCE_PAGE && !raw.is_char_boundary(SOURCE_PAGE)
+    let info = source_info(e)
+    info.bytes = bytes.len()
+    info.data = .None
+    e.client.source_inspect(5, "rail")
+    source_answer(mut e, ichor.rpc.success(info))
+    assert e.client.pending is .Some(p) && p.work.method == "author.source.read" &&
+        (p.work.params.get("source_revision") ?? .Null).as_u64() == .Some(4)
+    let first = TestSourcePage { bytes: bytes.len(), offset: 0, hex: std.enc.hex_str(bytes[0..SOURCE_PAGE]) }
+    let wrong = e.clone()
+    let misplaced = first.clone()
+    misplaced.offset = 1
+    source_answer(mut wrong, ichor.rpc.success(misplaced))
+    assert wrong.client.pending.is_none() && wrong.client.sources.get_view(5) is .Some(state) &&
+        state.source.is_none() && state.bytes.is_empty() && !state.issue.is_empty()
+    source_answer(mut e, ichor.rpc.success(first))
+    assert e.client.pending is .Some(p) && p.work.method == "author.source.read" &&
+        (p.work.params.get("offset") ?? .Null).as_u64() == .Some(SOURCE_PAGE)
+    let last = TestSourcePage { bytes: bytes.len(), offset: SOURCE_PAGE, hex: std.enc.hex_str(bytes[SOURCE_PAGE..bytes.len()]) }
+    source_answer(mut e, ichor.rpc.success(last))
+    assert e.client.pending.is_none() && e.client.sources.get_view(5) is .Some(s) &&
+        s.bytes.is_empty() && s.source is .Some(saved) && saved.data is .Some(data) && data.encode() == raw
+}
+
+test "Rune source recovery keeps bounded private form input and no inspected documents or tokens" {
+    let e = source_fixture()
+    let .Some(s) = source_snapshot(e) else { assert false; return }
+    for kind in ["Mesh", "Terrain", "Sprite", "Texture", "Cinematics"] {
+        e.layout = Layout { profile: "author", next: 5 }
+        assert e.layout.commit(.Open { window: 1, kind: kind.clone() })
+        let state = SourcePanel {
+            kind: source_kind(kind), asset: "new", name: "Port", license: "CC0", notice: "Author",
+            version: 3, base: .Some(source_base(s, .None)),
+        }
+        e.client.sources.insert(5, move state)
+        let drafts = e.client.source_drafts()
+        assert drafts.len() == 1 && drafts[0].kind == source_kind(kind)
+        let d = drafts[0]
+        assert d.valid() && e.can_resume_source(d).is_none()
+        let _ = e.client.sources.remove(5)
+        assert e.can_resume_source(d) == .Some(5) && e.resume_source(d, 5)
+        assert e.client.source_drafts() == drafts && e.client.review.is_none() && e.client.pending.is_none()
+        let rejected = d.clone()
+        rejected.gesture = r#"[{"op":"source.block","token":"forbidden","index":0}]"#
+        assert !rejected.valid()
+        rejected.gesture = "[]"
+        for path in ["file:///private/local", "/tmp/input", "/etc/hidden", "file:/data", "x.grant"] {
+            rejected.name = path.clone()
+            assert !rejected.valid()
+        }
+    }
+}
+
+priv fn source_view(e: Editor, mut v: ui.View<Action>) {
+    let panel = e.layout.roots[0].groups[0].panels[0]
+    v.col("test-source", ui.Box { gap: 4.0 }) { mut v =>
+        source_controls(mut v, e, panel)
+    }
+}
+
+priv fn source_labels(e: Editor) -> str {
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.open<Action>(1024, 800.0, 1200.0)
+    scene.prefer(.Instant)
+    let _ = scene.step_with(e, mut sh, ui.OutlineText {}, source_view)
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let removed: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = scene.a11y.pack_full(mut nodes, mut removed, mut bytes)
+    std.text.from_utf8(bytes) ?? ""
+}
+
+test "Rune source controls expose typed rights, placement, scope and preview for all five workspaces" {
+    let e = source_fixture()
+    for kind in ["Mesh", "Terrain", "Sprite", "Texture", "Cinematics"] {
+        e.layout = Layout { profile: "author", next: 5 }
+        assert e.layout.commit(.Open { window: 1, kind: kind.clone() })
+        let _ = e.client.sources.remove(5)
+        let labels = source_labels(e)
+        assert labels.contains("Source ID") && labels.contains("Source license") && labels.contains("Attribution notice")
+        e.source_action(5, .Field { key: "asset", value: "rail" })
+        e.source_action(5, .Inspect("rail"))
+        let info = source_info(e)
+        info.kind = source_kind(kind)
+        source_answer(mut e, ichor.rpc.success(info))
+        let inspected = source_labels(e)
+        assert inspected.contains("Shared") && inspected.contains("Fork one") && inspected.contains("saved r4")
+        e.source_action(5, .Fork)
+        e.source_action(5, .Field { key: "fork", value: "new-rail" })
+        e.source_action(5, .Placement("root"))
+        let forked = source_labels(e)
+        assert forked.contains("Preview changes") && forked.contains("Discard draft")
+        assert e.client.pending.is_none() && e.client.review.is_none()
+        e.source_action(5, .Preview)
+        assert e.client.pending is .Some(req) && req.work.method == "author.source.plan" &&
+            text_at(req.work.params, "scope") == "fork"
+        source_answer(mut e, ichor.rpc.reject("asset.binding"))
+        assert source_labels(e).contains("asset.binding")
+    }
+}
+
+
+test "Rune recovery offers a fresh source panel without replacing an occupied tab" {
+    let e = source_fixture()
+    let .Some(s) = source_snapshot(e) else { assert false; return }
+    let d = SourceDraft {
+        panel: 55, project: s.project_id.clone(), scene: s.scene_id.clone(), kind: "sprite", version: 2,
+        base: source_base(s, .None), asset: "crab", name: "Crab", license: "CC0", notice: "Artist",
+        placement: "", fork: false, fork_id: "", gesture: "[]",
+    }
+    let .Some(panel) = e.can_resume_source(d) else { assert false; return }
+    assert panel != d.panel && e.layout.locate(panel).is_none()
+    assert e.resume_source(d, panel)
+    assert e.layout.locate(panel).is_some() && e.client.sources.get_view(panel) is .Some(state) && state.name == "Crab"
+    assert e.can_resume_source(d).is_none()
+    assert e.client.pending.is_none() && e.client.review.is_none()
+}
+
+test "Rune requires explicit shared scope and refuses an unexpected placement set without losing the draft" {
+    let e = source_fixture()
+    e.layout = Layout { profile: "author", next: 5 }
+    assert e.layout.commit(.Open { window: 1, kind: "Mesh" })
+    e.client.source_inspect(5, "rail")
+    let info = source_info(e)
+    info.placements.push(SourcePlacement { scene_id: "port", object_id: "boat", generation: 1 })
+    source_answer(mut e, ichor.rpc.success(info))
+    e.source_action(5, .Field { key: "name", value: "Port" })
+    e.source_action(5, .Preview)
+    assert e.client.pending.is_none() && e.client.review.is_none()
+    e.source_action(5, .Shared)
+    e.source_action(5, .Preview)
+    let .Some(q) = e.client.pending else { assert false; return }
+    assert q.work.method == "author.source.plan" && text_at(q.work.params, "scope") == "shared"
+    let .Some(scene) = source_snapshot(e) else { assert false; return }
+    let commands = std.json.decode<Vec<std.json.Value>>((q.work.params.get("commands") ?? .Null).encode())?
+    let wrong = SourcePlan {
+        project_id: scene.project_id.clone(), scene_id: scene.scene_id.clone(), revision: scene.revision,
+        content_generation: scene.content_generation.clone(), catalog: scene.catalog.clone(), asset_id: "rail",
+        source_revision: 4, source_digest: "expected", scope: "shared", schema: 1, commands,
+        placements: [], bytes: 100, changed_paths: ["source/rail"], diagnostics: [], digest: "plan",
+    }
+    source_answer(mut e, ichor.rpc.success(wrong))
+    assert e.client.sources.get_view(5) is .Some(state) && state.plan.is_none() && state.name == "Port" &&
+        state.dirty() && !state.issue.is_empty()
+}
+
+test "Rune keeps authorized input for comparison after an asset ID is reused" {
+    let e = source_fixture()
+    e.layout = Layout { profile: "author", next: 5 }
+    assert e.layout.commit(.Open { window: 1, kind: "Mesh" })
+    e.client.source_inspect(5, "rail")
+    let info = source_info(e)
+    source_answer(mut e, ichor.rpc.success(info))
+    e.source_action(5, .Field { key: "name", value: "Port" })
+    e.client.source_inspect(5, "rail")
+    info.created_revision = 4
+    source_answer(mut e, ichor.rpc.success(info))
+    e.source_action(5, .Rebase)
+    e.source_action(5, .Preview)
+    assert e.client.pending.is_none() && e.client.review.is_none()
+    assert e.client.sources.get_view(5) is .Some(state) && state.name == "Port" && state.source is .Some(old) &&
+        old.created_revision == 1 && state.incoming is .Some(next) && next.created_revision == 4
+}

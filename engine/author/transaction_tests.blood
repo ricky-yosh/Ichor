@@ -1,0 +1,149 @@
+namespace ichor.author
+
+priv struct Fixture {
+    scene: ichor.scene.State,
+    state: State = State {},
+    content: ichor.content.State = ichor.content.State.new(),
+    blocks: Blocks,
+    a: ichor.rpc.Access = ichor.rpc.Access { writer: "a", edit: true },
+    b: ichor.rpc.Access = ichor.rpc.Access { writer: "b", edit: true },
+    owner: ichor.rpc.Access = ichor.rpc.Access { writer: "owner", edit: true, build: true, reverse_others: true },
+}
+
+priv fn fixture(path: str) -> Option<Fixture> needs { std.os.Libc } {
+    let scene = ichor.scene.State.new()
+    scene.scenes[0].objects.push(ichor.scene.Object { object_id: "boat", name: "Boat", parent_id: "root", generation: 1 })
+    let .Some(blocks) = Blocks.open(std.path.join(path, "source.db"), scene.project_id) else { return .None }
+    .Some(Fixture { scene, blocks })
+}
+
+priv const CREATE: str = r#"[{"op":"source.create","kind":"material","name":"Rail","license":"CC0","notice":"Test author","placements":["root","boat"]}]"#
+priv const PORT: str = r#"[{"op":"source.rename","name":"Port"}]"#
+priv const STARBOARD: str = r#"[{"op":"source.rename","name":"Starboard"}]"#
+
+priv fn request(revision: u64, commands: str, key: str = "") -> Write {
+    Write {
+        project_id: "p-demo", scene_id: "scene-main", expected_revision: revision,
+        content_generation: "cg-1", catalog: "cat-1", asset_id: "rail", source_revision: revision,
+        scope: "shared", schema: 1,
+        commands: if commands.is_empty() { .None } else { .Some(std.json.decode<Vec<std.json.Value>>(commands) ?? []) },
+        idempotency_key: if key.is_empty() { .None } else { .Some(key.clone()) },
+    }
+}
+
+priv fn call(mut f: Fixture, writer: str, method: str, q: Write) -> ichor.rpc.Reply
+    needs { std.sys.Clock, std.os.Libc } {
+    let access = if writer == "a" { f.a.clone() } else if writer == "b" { f.b.clone() } else { f.owner.clone() }
+    let prepared = prepare(f.state, f.scene, f.content, f.blocks, access, "author.source.$method", ichor.rpc.success(q).data)
+    if prepared.next is .Some(next) && prepared.scene is .Some(scene) {
+        f.state = move next
+        f.scene = move scene
+    }
+    prepared.reply
+}
+
+test "AUTHOR-001 source-edit-v1 competing plans, durable replay, masked events and compensating edits" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("source-edit")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let .Some(f) = fixture(dir.path()) else { assert false; return }
+        let created = call(mut f, "a", "apply", request(0, CREATE, "initial"))
+        assert created.code.is_empty() && f.scene.revision == 1 && f.state.sources.len() == 1
+        let before = f.scene.clone()
+        let saved = f.state.clone()
+        let p = call(mut f, "a", "plan", request(1, PORT))
+        let s = call(mut f, "b", "plan", request(1, STARBOARD))
+        assert p.code == "" && s.code == "" && p.data.get("placements")?.len() == 2
+        assert f.scene == before && f.state == saved
+        let edit = request(1, PORT, "port")
+        edit.digest = p.data.get("digest")?.as_str()
+        assert call(mut f, "b", "apply", edit).code == "conflict.plan_digest"
+        let changed = request(1, STARBOARD, "port")
+        changed.digest = edit.digest.clone()
+        assert call(mut f, "a", "apply", changed).code == "conflict.plan_digest"
+        let committed = call(mut f, "a", "apply", edit)
+        assert committed.code == "" && f.scene.revision == 2 && f.state.sources[0].name == "Port"
+        let other = request(1, STARBOARD, "starboard")
+        other.digest = s.data.get("digest")?.as_str()
+        assert call(mut f, "b", "apply", other).code == "conflict.stale_revision"
+        f.scene = std.json.decode<ichor.scene.State>(std.json.encode(f.scene))?
+        f.state = std.json.decode<State>(std.json.encode(f.state))?
+        assert call(mut f, "a", "apply", edit) == committed
+        assert call(mut f, "a", "apply", changed).code == "idempotency.reused"
+        for item in f.scene.scenes[0].objects { assert item.asset_id == "rail" }
+        let revoked = ichor.rpc.Access { writer: "a", restricted: true, edit: true }
+        let events = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","after_sequence":1}"#)?
+        let masked = ichor.scene.prepare(f.scene, revoked, "transaction.list", events).reply
+        assert masked.code == "" && !masked.data.encode().contains("rail") && !masked.data.encode().contains("Port")
+        f.a = revoked
+        assert call(mut f, "a", "apply", edit).code == "capability.denied"
+        f.a.restricted = false
+        let undo = request(2, "", "undo")
+        undo.transaction_id = .Some("tx-2")
+        assert call(mut f, "b", "undo", undo).code == "capability.denied"
+        assert call(mut f, "a", "undo", undo).code == ""
+        assert f.state.sources[0].name == "Rail" && f.scene.revision == 3 && f.state.sources[0].revision == 3
+        let redo = request(3, "", "redo")
+        redo.transaction_id = .Some("tx-2")
+        assert call(mut f, "a", "redo", redo).code == ""
+        assert f.state.sources[0].name == "Port" && f.scene.revision == 4
+        let sibling = ichor.scene.Scene { scene_id: "second", objects: [
+            ichor.scene.Object { object_id: "root", name: "Other", asset_id: "rail", asset_kind: "material" },
+        ] }
+        f.scene.scenes.push(sibling)
+        let other_scene = request(4, STARBOARD, "later")
+        other_scene.scene_id = "second"
+        assert call(mut f, "b", "apply", other_scene).code == ""
+        // Restore the original set of uses. Even without a binding change,
+        // B's edit conflicts with reversing A's transaction in scene-main.
+        let _ = f.scene.scenes.pop()?
+        let conflict = request(5, "", "conflict")
+        conflict.transaction_id = .Some("tx-2")
+        assert call(mut f, "a", "undo", conflict).code == "conflict.undo"
+        assert f.state.sources[0].name == "Starboard" && f.scene.revision == 5 && f.scene.sequence == 5
+    }
+}
+
+test "AUTHOR-001 source and placement fork reverse together, stale and partial grants cannot mutate" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("source-fork")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let .Some(f) = fixture(dir.path()) else { assert false; return }
+        assert call(mut f, "a", "apply", request(0, CREATE, "create")).code == ""
+        let forked = request(1, r#"[{"op":"source.fork","asset_id":"copy","object_id":"boat"},{"op":"source.rename","name":"Starboard"}]"#, "fork")
+        forked.scope = "fork"
+        let saved = f.state.clone()
+        f.a.delegated = true
+        assert call(mut f, "a", "apply", forked).code == "capability.denied"
+        f.a.delegated = false
+        forked.source_revision = 0
+        assert call(mut f, "a", "apply", forked).code == "conflict.stale_source"
+        assert f.state == saved && f.scene.revision == 1
+        forked.source_revision = 1
+        assert call(mut f, "a", "apply", forked).code == ""
+        assert f.state.sources.len() == 2 && f.state.sources[0].name == "Rail"
+        let page = std.json.Value.parse(r#"{"project_id":"p-demo","expected_revision":2,"limit":1}"#)?
+        let first = read(f.state, f.scene, f.content, f.blocks, f.a, "author.source.list", page)
+        assert first.data.get("next")?.as_u64() == .Some(1) && first.data.get("items")?.len() == 1
+        let tail = std.json.Value.parse(r#"{"project_id":"p-demo","expected_revision":2,"offset":1}"#)?
+        let last = read(f.state, f.scene, f.content, f.blocks, f.a, "author.source.list", tail)
+        assert last.data.get("next")?.is_null() && last.data.get("items")?.at(0)?.get("asset_id")?.as_str() == .Some("copy")
+        let restricted = ichor.rpc.Access { writer: "a", restricted: true }
+        assert read(f.state, f.scene, f.content, f.blocks, restricted, "author.source.list", tail).code == "capability.denied"
+        assert f.scene.scenes[0].objects[0].asset_id == "rail" && f.scene.scenes[0].objects[1].asset_id == "copy"
+        let ordinary = std.json.Value.parse(r#"{"target":"project","project_id":"p-demo","scene_id":"scene-main","content_generation":"cg-1","expected_revision":2,"transaction_id":"tx-2","idempotency_key":"ordinary"}"#)?
+        assert ichor.scene.prepare(f.scene, f.a, "edit.undo", ordinary).reply.code == "conflict.undo"
+        let undo = request(2, "", "undo")
+        undo.scope = "fork"
+        undo.asset_id = "copy"
+        undo.transaction_id = .Some("tx-2")
+        assert call(mut f, "a", "undo", undo).code == ""
+        assert f.state.sources.len() == 1 && f.scene.scenes[0].objects[1].asset_id == "rail"
+        assert read(f.state, f.scene, f.content, f.blocks, f.a, "author.source.list", tail).code == "conflict.stale_revision"
+        undo.idempotency_key = .Some("redo")
+        undo.expected_revision = 3
+        undo.source_revision = 0
+        assert call(mut f, "a", "redo", undo).code == ""
+        assert f.state.sources.len() == 2 && f.scene.scenes[0].objects[1].asset_id == "copy"
+    }
+}

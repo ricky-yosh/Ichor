@@ -1,0 +1,172 @@
+namespace ichoreditor
+
+// Numeric fields keep the spelling being edited. A partial decimal can be
+// suspended, recovered and finished without replacing the last saved source.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct MeshInput {
+    mode: str = "face",
+    ids: Vec<u64> = [],
+    combination: str = "Replace",
+    tool: str = "Extrude",
+    axis: str = "Y",
+    value: str = "0.08",
+    corner: str = "",
+    focus: str = "",
+    yaw: f64 = -0.66,
+    pitch: f64 = 0.39,
+    zoom: f64 = 1.0,
+    dirty: bool = false,
+}
+
+fn MeshInput.choose(mut input: MeshInput, selected: Vec<u64>) {
+    if input.combination == "Replace" { input.ids.clear() }
+    for id in selected {
+        let index: Option<u64> = .None
+        for i in 0..input.ids.len() { if input.ids[i] == id { index = .Some(i); break } }
+        if index is .Some(i) {
+            if input.combination == "Subtract" || input.combination == "Toggle" {
+                let _ = input.ids.remove(i) ?? return
+            }
+        } else if input.combination != "Subtract" { input.ids.push(id) }
+    }
+}
+
+fn MeshInput.mode_change(mut input: MeshInput, name: str) {
+    if input.mode == name { return }
+    input.mode = name.clone()
+    input.ids.clear()
+    input.corner = ""
+    input.set_tool(if name == "face" { "Extrude" } else { "Move" })
+}
+
+fn MeshInput.set_tool(mut input: MeshInput, tool: str) {
+    input.tool = tool.clone()
+    input.value = match tool {
+        "Move" => "0.1",
+        "Rotate" => "90",
+        "Split" | "Scale" => "0.5",
+        "Extrude" => "0.08",
+        "UV" => "[0,0]",
+        "UV island" => "[0,0,1,1,0]",
+        "Normal" => "[0,1,0]",
+        "Pack" => "25",
+        "Connect" => "",
+        _ => "",
+    }
+}
+
+fn MeshInput.command(input: MeshInput) -> Option<std.json.Value> {
+    let ids = input.ids
+    let first = if ids.is_empty() { 0 } else { ids[0] }
+    if ids.is_empty() && input.tool != "Pack" { return .None }
+    let values = ichor.rpc.success(ids).data
+    let record = std.json.object()
+    let op = match input.tool {
+        "Extrude" | "Delete" if input.mode == "face" => {
+            record.push("faces", values.clone())
+            if input.tool == "Delete" { "delete" }
+            else {
+                record.push("distance_m", ichor.rpc.success((try std.num.parse_f64(input.value)).ok()?).data)
+                "extrude"
+            }
+        },
+        "Move" | "Scale" | "Rotate" => {
+            let value = (try std.num.parse_f64(input.value)).ok()?
+            let unit = if input.tool == "Scale" { 1.0 } else { 0.0 }
+            let axis: u64 = if input.axis == "X" { 0 } else if input.axis == "Z" { 2 } else { 1 }
+            let vector: Vec<f64> = [unit, unit, unit]
+            vector[axis] = if input.tool == "Rotate" { 1.0 } else { value }
+            let name = if input.tool == "Move" { "delta_m" } else if input.tool == "Scale" { "factors" } else { "axis" }
+            record.push(name, ichor.rpc.success(vector).data)
+            record.push("kind", string(input.mode))
+            record.push("ids", values.clone())
+            if input.tool == "Rotate" { record.push("degrees", ichor.rpc.success(value).data) }
+            if input.tool == "Move" { "move" } else if input.tool == "Rotate" { "rotate" } else { "scale" }
+        },
+        "Split" | "Dissolve" | "Cut" | "Stitch" | "Sharp" | "Smooth" if input.mode == "edge" && ids.len() == 1 => {
+            record.push("edge", std.json.Value.from_u64(first))
+            match input.tool {
+                "Split" => {
+                    record.push("fraction", ichor.rpc.success((try std.num.parse_f64(input.value)).ok()?).data)
+                    "split"
+                },
+                "Dissolve" => "dissolve",
+                _ => {
+                    record.push("enabled", .Bool(input.tool == "Cut" || input.tool == "Sharp"))
+                    if input.tool == "Cut" || input.tool == "Stitch" { "seam" } else { "sharp" }
+                },
+            }
+        },
+        "Fill" if input.mode == "vertex" => { record.push("loop_ids", values.clone()); "fill" },
+        "Weld" if input.mode == "vertex" && ids.len() == 2 => {
+            record.push("vertex", std.json.Value.from_u64(first))
+            record.push("target", std.json.Value.from_u64(ids[1]))
+            "weld"
+        },
+        "Connect" if input.mode == "vertex" && ids.len() == 2 => {
+            record.push("a", std.json.Value.from_u64(first))
+            record.push("b", std.json.Value.from_u64(ids[1]))
+            record.push("face", std.json.Value.from_u64((try std.num.parse_u64(input.value)).ok()?))
+            "connect"
+        },
+        "UV" | "Unlock" | "Normal" if input.mode == "face" && ids.len() == 1 => {
+            record.push("face", std.json.Value.from_u64(first))
+            record.push("vertex", std.json.Value.from_u64((try std.num.parse_u64(input.corner)).ok()?))
+            if input.tool == "Unlock" { "unlock" }
+            else {
+                let name = if input.tool == "UV" { "uv" } else { "normal" }
+                record.push(name, (try std.json.Value.parse(input.value)).ok()?)
+                name
+            }
+        },
+        "Face UVs" if input.mode == "face" && ids.len() == 1 => {
+            record.push("face", std.json.Value.from_u64(first))
+            record.push("uvs", (try std.json.Value.parse(input.value)).ok()?)
+            "uv_face"
+        },
+        "UV island" | "Mirror U" if input.mode == "face" && ids.len() == 1 => {
+            let edit: Vec<f64> = if input.tool == "Mirror U" { [0.0, 0.0, -1.0, 1.0, 0.0] }
+                else { std.json.decode<Vec<f64>>(input.value) ?? return .None }
+            if edit.len() != 5 { return .None }
+            let scale: Vec<f64> = [edit[2], edit[3]]
+            let offset: Vec<f64> = [edit[0], edit[1]]
+            record.push("face", std.json.Value.from_u64(first))
+            record.push("scale", ichor.rpc.success(scale).data)
+            record.push("translate", ichor.rpc.success(offset).data)
+            record.push("degrees", ichor.rpc.success(edit[4]).data)
+            "uv_transform"
+        },
+        "Pack" => {
+            record.push("resolution", std.json.Value.from_u64(256))
+            record.push("gutter", std.json.Value.from_u64(4))
+            record.push("texels_per_m", ichor.rpc.success((try std.num.parse_f64(input.value)).ok()?).data)
+            "pack"
+        },
+        _ => return .None,
+    }
+    record.push("op", string("mesh.$op"))
+    .Some(record.finish())
+}
+
+fn MeshInput.remaps_uv(input: MeshInput) -> bool {
+    input.tool == "UV island" || input.tool == "Face UVs" || input.tool == "UV" ||
+        input.tool == "Mirror U" || input.tool == "Pack"
+}
+
+fn MeshInput.field_label(input: MeshInput) -> str {
+    match input.tool {
+        "Extrude" => "Distance (m)",
+        "Move" => "Offset (m)",
+        "Rotate" => "Angle (°)",
+        "Scale" => "Factor",
+        "Split" => "Fraction",
+        "Connect" => "Quad ID",
+        "UV" => "UV [u,v]",
+        "Face UVs" => "Ordered UV pairs",
+        "UV island" => "[ΔU, ΔV, scale U, scale V, degrees]",
+        "Normal" => "Unit normal [x,y,z]",
+        "Pack" => "Texels/m · 256 px, 4 px inset",
+        _ => "",
+    }
+}

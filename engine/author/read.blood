@@ -1,0 +1,146 @@
+namespace ichor.author
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ListQuery {
+    project_id: str,
+    expected_revision: u64,
+    offset: u64 = 0,
+    limit: u64 = 64,
+}
+
+@derive(std.Json)
+priv struct Summary {
+    asset_id: str,
+    kind: str,
+    name: str,
+    source_revision: u64,
+}
+
+@derive(std.Json)
+priv struct Listing {
+    revision: u64,
+    items: Vec<Summary> = [],
+    next: Option<u64> = .None,
+}
+
+priv fn list_sources(state: State, scene: ichor.scene.State, params: std.json.Value) -> ichor.rpc.Reply {
+    let q = std.json.decode<ListQuery>(params.encode()) ?? return ichor.rpc.reject("validation.failed")
+    if q.project_id != scene.project_id { return ichor.rpc.reject("scope.invalid") }
+    if q.expected_revision != scene.revision { return ichor.rpc.reject("conflict.stale_revision") }
+    if q.limit == 0 || q.limit > 128 || q.offset > state.sources.len() { return ichor.rpc.reject("read.limit_exceeded") }
+    let page = Listing { revision: scene.revision }
+    for i in q.offset..state.sources.len() {
+        if page.items.len() == q.limit { page.next = .Some(i); break }
+        let source = state.sources[i]
+        page.items.push(Summary { asset_id: source.asset_id.clone(), kind: source.kind.clone(),
+            name: source.name.clone(), source_revision: source.revision })
+    }
+    ichor.rpc.success(page)
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Read {
+    project_id: str,
+    asset_id: str,
+    source_revision: Option<u64>,
+    index: Option<u64>,
+    offset: Option<u64>,
+    length: Option<u64>,
+}
+
+@derive(std.Json)
+priv struct Inspection {
+    project_id: str,
+    revision: u64,
+    content_generation: str,
+    catalog: str,
+    asset_id: str,
+    created_revision: u64,
+    source_revision: u64,
+    source_digest: str,
+    name: str,
+    kind: str,
+    schema: u64,
+    license: str,
+    notice: str,
+    placements: Vec<Placement>,
+    blocks: Vec<Block>,
+    dependencies: Vec<Dependency>,
+    issue: str,
+    bytes: u64,
+    @std.Json(omit_empty: true) data: Option<std.json.Value>,
+}
+
+@derive(std.Json)
+priv struct Page {
+    bytes: u64,
+    offset: u64,
+    hex: str,
+}
+
+priv fn page(bytes: [u8], start: u64, count: u64) -> ichor.rpc.Reply {
+    if count == 0 || count > 131072 || start >= bytes.len { return ichor.rpc.reject("read.limit_exceeded") }
+    let end = start + std.num.min(count, bytes.len - start)
+    ichor.rpc.success(Page { bytes: bytes.len, offset: start, hex: std.enc.hex_str(bytes[start..end]) })
+}
+
+priv fn repair(state: State, scene: ichor.scene.State, blocks: Blocks, q: Read) -> ichor.rpc.Reply needs { std.os.Libc } {
+    let .Some(index) = q.index else { return ichor.rpc.reject("validation.failed") }
+    let .Some(revision) = q.source_revision else { return ichor.rpc.reject("validation.failed") }
+    let selected: Option<Block> = .None
+    if source_index(state, q.asset_id) is .Some(i) && state.sources[i].revision == revision {
+        selected = state.sources[i].blocks.get_cloned(index)
+    } else {
+        for change in state.history {
+            if change.asset_id != q.asset_id || scene.revision - change.last_action >= 256 { continue }
+            if change.inverse is .Some(prior) && prior.revision == revision { selected = prior.blocks.get_cloned(index) }
+        }
+    }
+    let .Some(block) = selected else { return ichor.rpc.reject("conflict.stale_source") }
+    if !blocks.repair(block) { return ichor.rpc.reject("block.repair") }
+    ichor.rpc.success(true)
+}
+
+pub fn read(state: State, scene: ichor.scene.State, content: ichor.content.State, blocks: Blocks,
+    access: ichor.rpc.Access, method: str, params: std.json.Value) -> ichor.rpc.Reply needs { std.os.Libc } {
+    if access.writer.trim().is_empty() || access.restricted || access.delegated ||
+        (method == "author.source.repair" && !(access.edit && access.build)) {
+        return ichor.rpc.reject("capability.denied")
+    }
+    if method == "author.source.sheet" { return sprite_sheet(state, scene, content, blocks, params) }
+    if method == "author.source.list" { return list_sources(state, scene, params) }
+    let q = std.json.decode<Read>(params.encode()) ?? return ichor.rpc.reject("validation.failed")
+    if q.project_id != scene.project_id { return ichor.rpc.reject("scope.invalid") }
+    if method == "author.source.repair" {
+        if params.len() != 4 { return ichor.rpc.reject("validation.failed") }
+        return repair(state, scene, blocks, q)
+    }
+    let .Some(i) = source_index(state, q.asset_id) else { return ichor.rpc.reject("asset.missing") }
+    let source = state.sources[i]
+    if method == "author.source.inspect" {
+        if params.len() != 2 { return ichor.rpc.reject("validation.failed") }
+        let bytes = source.data.encode().len()
+        return ichor.rpc.success(Inspection {
+            project_id: scene.project_id.clone(), revision: scene.revision, content_generation: scene.content_generation.clone(),
+            catalog: scene.catalog.clone(), asset_id: source.asset_id.clone(), source_revision: source.revision,
+            created_revision: source.created_revision, source_digest: source.digest(),
+            name: source.name.clone(), kind: source.kind.clone(), schema: source.schema,
+            license: source.origin.license.clone(), notice: source.origin.notice.clone(),
+            placements: placements(scene, q.asset_id), blocks: source.blocks.clone(), dependencies: source.dependencies.clone(),
+            issue: issue(state, source, blocks, content), bytes,
+            data: if bytes <= 131072 { .Some(source.data.clone()) } else { .None },
+        })
+    }
+    if q.source_revision != .Some(source.revision) { return ichor.rpc.reject("conflict.stale_source") }
+    if method != "author.source.read" { return ichor.rpc.reject("method.unknown") }
+    let .Some(offset) = q.offset else { return ichor.rpc.reject("validation.failed") }
+    let .Some(length) = q.length else { return ichor.rpc.reject("validation.failed") }
+    if q.index is .Some(index) {
+        if index >= source.blocks.len() { return ichor.rpc.reject("validation.failed") }
+        let .Some(bytes) = blocks.read(source.blocks[index]) else { return ichor.rpc.reject("block.repair") }
+        return page(bytes, offset, length)
+    }
+    page(source.data.encode(), offset, length)
+}

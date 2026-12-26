@@ -1,0 +1,180 @@
+namespace ichoreditor
+
+const SOURCE_PAGE: u64 = 131072
+const SOURCE_LIMIT: u64 = 4194304
+
+@derive(std.Json)
+priv struct SourcePage { bytes: u64, offset: u64, hex: str }
+
+priv fn Session.source_read(mut c: Session, panel: u64, asset: str, move read: SourceRead) {
+    if c.pending.is_some() || !c.allowed("author.source.inspect") { return }
+    let .Some(p) = c.projection else { return }
+    let .Some(state) = c.sources.get_view(panel) else { return }
+    if !p.stale.is_empty() { return }
+    let request = SourceRequest {
+        panel, version: state.version, asset: asset.clone(), base: source_base(p.snapshot, .None), read: move read,
+    }
+    let body = std.json.object()
+    body.push("project_id", string(c.target.project))
+    let method = match request.read {
+        .List(offset) => {
+            body.push("expected_revision", std.json.Value.from_u64(p.snapshot.revision))
+            body.push("offset", std.json.Value.from_u64(offset))
+            body.push("limit", std.json.Value.from_u64(12))
+            "author.source.list"
+        },
+        .Inspect => {
+            if asset.trim().is_empty() || (state.dirty() && state.asset != asset) {
+                c.status = "Finish this draft before opening a different source."
+                return
+            }
+            body.push("asset_id", string(asset))
+            "author.source.inspect"
+        },
+        .Pin => "content.pin",
+        _ => return,
+    }
+    if c.allowed(method) { c.queue(method, body.finish(), .Source(move request)) }
+}
+
+fn Session.source_inspect(mut c: Session, panel: u64, asset: str) {
+    c.source_read(panel, asset, .Inspect)
+}
+
+fn Session.source_list(mut c: Session, panel: u64, offset: u64) {
+    c.source_read(panel, "", .List(offset))
+}
+
+fn Session.source_pin(mut c: Session, panel: u64) {
+    c.source_read(panel, "", .Pin)
+}
+
+priv fn Session.source_page(mut c: Session, request: SourceRequest, mut state: SourcePanel) {
+    let .Some(info) = state.loading else { return }
+    if !c.allowed("author.source.read") {
+        state.loading = .None
+        state.bytes = []
+        state.issue = "Source pages unavailable. Refresh access."
+        return
+    }
+    let offset = state.bytes.len()
+    let body = std.json.object()
+    body.push("project_id", string(info.project_id))
+    body.push("asset_id", string(info.asset_id))
+    body.push("source_revision", std.json.Value.from_u64(info.source_revision))
+    body.push("offset", std.json.Value.from_u64(offset))
+    body.push("length", std.json.Value.from_u64(std.num.min(SOURCE_PAGE, info.bytes - offset)))
+    let next = request.clone()
+    next.read = .Page(offset)
+    c.queue("author.source.read", body.finish(), .Source(move next))
+}
+
+priv fn SourcePanel.page(mut state: SourcePanel, offset: u64, data: std.json.Value) -> bool {
+    let .Some(info) = state.loading else { return false }
+    let page = std.json.decode<SourcePage>(data.encode()) ?? return false
+    if offset != state.bytes.len() || page.offset != offset || page.bytes != info.bytes || offset >= info.bytes ||
+        page.hex.len() != 2 * std.num.min(SOURCE_PAGE, info.bytes - offset) { return false }
+    let bytes = std.enc.hex_decode_vec(page.hex) ?? return false
+    for byte in bytes { state.bytes.push(byte) }
+    true
+}
+
+priv fn SourcePanel.loaded(mut state: SourcePanel, move info: SourceInfo) -> bool {
+    let .Some(doc) = info.data else { return false }
+    if !doc.is_object() || !ichor.rpc.unique(doc) || doc.encode().len() != info.bytes { return false }
+    state.bump()
+    if state.dirty() {
+        state.incoming = .Some(move info)
+        state.issue = "Compare the saved source with your draft."
+        return true
+    }
+    if state.history is .Some(h) && h.asset != info.asset_id { state.history = .None }
+    state.name = info.name.clone()
+    state.asset = info.asset_id.clone()
+    state.issue = info.issue.clone()
+    state.base = .None
+    state.source = .Some(move info)
+    state.incoming = .None
+    state.placement = ""
+    state.scope_chosen = false
+    state.directory = .None
+    true
+}
+
+priv fn Session.receive_source(mut c: Session, request: SourceRequest, mut state: SourcePanel,
+    data: std.json.Value, scene: Snapshot) -> bool {
+    match request.read {
+        .List(offset) => {
+            let page = std.json.decode<SourceList>(data.encode()) ?? return false
+            if page.revision != scene.revision || page.items.len() > 12 ||
+                (page.next is .Some(next) && (page.items.len() != 12 || next <= offset || next - offset != 12)) {
+                return false
+            }
+            state.directory = .Some(move page)
+            true
+        },
+        .Inspect => {
+            let info = std.json.decode<SourceInfo>(data.encode()) ?? return false
+            if info.project_id != scene.project_id || info.revision != scene.revision ||
+                info.content_generation != scene.content_generation || info.catalog != scene.catalog ||
+                info.asset_id != request.asset || info.kind != state.kind || info.schema != 1 ||
+                info.created_revision == 0 || info.created_revision > info.source_revision ||
+                info.source_revision > info.revision || info.source_digest.is_empty() ||
+                info.bytes == 0 || info.bytes > SOURCE_LIMIT { return false }
+            if info.data.is_some() { return info.bytes <= SOURCE_PAGE && state.loaded(move info) }
+            state.loading = .Some(move info)
+            state.bytes = []
+            c.source_page(request, mut state)
+            true
+        },
+        .Page(offset) => {
+            if !state.page(offset, data) { return false }
+            let .Some(info) = std.mem.replace(mut state.loading, .None) else { return false }
+            if state.bytes.len() < info.bytes {
+                state.loading = .Some(move info)
+                c.source_page(request, mut state)
+                return true
+            }
+            let raw = std.text.from_utf8(state.bytes) ?? return false
+            info.data = .Some(std.json.Value.parse(raw) ?? return false)
+            state.loaded(move info)
+        },
+        .Plan => state.preview(data, scene),
+        .Pin => state.delivery.received("content.pin", data, scene),
+    }
+}
+
+fn Session.source_reply(mut c: Session, request: SourceRequest, data: std.json.Value) {
+    let .Some(p) = c.projection else { return }
+    let .Some(state) = c.sources.remove(request.panel) else { return }
+    if request.version == state.version {
+        let valid = request.base.current(p.snapshot) && p.stale.is_empty() && c.allowed("author.source.inspect") &&
+            c.receive_source(request, mut state, data, p.snapshot)
+        if !valid {
+            state.plan = .None
+            state.loading = .None
+            state.bytes = []
+            state.issue = "Source response changed or incomplete. Refresh the project and inspect again."
+        }
+    }
+    c.sources.insert(request.panel, move state)
+}
+
+fn Session.source_error(mut c: Session, pending: Pending, code: str) {
+    let panel = match pending.reason {
+        .Source(request) => {
+            if !(c.sources.get_view(request.panel) is .Some(s) && s.version == request.version) { return }
+            request.panel
+        },
+        .Submit(item) | .Recover(item) if item.source.is_some() => item.owner,
+        _ => return,
+    }
+    let .Some(state) = c.sources.remove(panel) else { return }
+    state.plan = .None
+    state.loading = .None
+    state.bytes = []
+    state.issue = if code.starts_with("conflict.") { "$code · Inspect the current source. Your draft is unchanged." }
+        else if code == "block.repair" { "A source block needs repair. Restore a verified backup." }
+        else { "$code · Check the source before continuing." }
+    c.sources.insert(panel, move state)
+}

@@ -1,0 +1,93 @@
+namespace ichorchecks
+
+fn block_command(index: u64, token: str) -> std.json.Value needs { std.test.Asserts } {
+    obj([("op", str_value("source.block")), ("index", value(index)), ("token", str_value(token))])
+}
+
+priv fn verify_bytes(h: App, revision: u64, index: u64, bytes: Vec<u8>)
+    needs { std.os.Libc, std.test.Asserts } fails { std.os.Errno } {
+    let found: Vec<u8> = []
+    let count: u64 = 131072
+    while found.len() < bytes.len() {
+        let params = merge(source_id(), obj([("source_revision", value(revision)), ("index", value(index)),
+            ("offset", value(found.len())), ("length", value(count))]))
+        let page = h.by_socket("author.source.read", params)?
+        assert number(page, "offset") == found.len() && number(page, "bytes") == bytes.len()
+        let chunk = std.enc.hex_decode_vec(text(page, "hex")) ?? []
+        assert chunk.len() == count
+        found.append_cloned(chunk)
+    }
+    assert found == bytes
+}
+
+test "AUTHOR-002 source-recovery-v1 replace one block, lose reply, reopen, reverse and repair" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let first = h.start("blocks")?
+        defer std.sys.IoChild.abort(move first)
+        let zero = Vec.filled<u8>(655360, 0)
+        let one = Vec.filled<u8>(655360, 1)
+        let two = Vec.filled<u8>(655360, 2)
+        let left = stage_block(h, zero)?
+        let right = stage_block(h, one)?
+        let swatch = json(r#"{"op":"material.sample","index":1,"offset":655356}"#)
+        let commands = array([create_source(["root"]), block_command(0, left), block_command(1, right), swatch.clone()])
+        let initial = keyed(put(source_args(0, 0), "commands", commands), "both")
+        let _ = h.checked(SOURCE_APPLY, initial, "a", "block.token")?
+        let saved = h.checked(SOURCE_APPLY, initial)?
+        assert number(saved, "revision") == 1
+        let installed = stage_block(h, two)?
+        h.kill(mut first)?
+        let writing = h.start("installed")?
+        defer std.sys.IoChild.abort(move writing)
+        verify_bytes(h, 1, 0, zero)?
+        verify_bytes(h, 1, 1, one)?
+        let stale = put(source_args(1, 1), "commands", array([block_command(1, installed)]))
+        let _ = h.checked(SOURCE_PLAN, stale, "owner", "block.token")?
+        let replace = stage_block(h, two)?
+        let edit = put(source_args(1, 1), "commands", array([block_command(1, replace), swatch]))
+        let plan = h.checked(SOURCE_PLAN, edit)?
+        assert !plan.encode().contains(replace) && text(plan, "commands.0.block.digest") == sha(two)
+        let apply = keyed(put(edit, "digest", field(plan, "digest")), "replace")
+        let _ = h.by_socket(SOURCE_APPLY, apply, "owner", true)?
+        let current = h.by_socket(SOURCE_INSPECT, source_id())?
+        assert number(current, "revision") == 2 && number(current, "data.objects.0.fields.0.value") == 0x02020202
+        h.kill(mut writing)?
+        let stored = std.sys.Fs.read(h.project)?
+        for token in [left, right, installed, replace] { assert !has_bytes(stored, token) }
+        let second = h.start("restore")?
+        defer std.sys.IoChild.abort(move second)
+        let outcome = h.by_socket("transaction.get", keyed(scope_params(), "replace"))?
+        assert number(outcome, "revision") == 2
+        assert equivalent(h.checked(SOURCE_APPLY, apply)?, outcome)
+        verify_bytes(h, 2, 0, zero)?
+        verify_bytes(h, 2, 1, two)?
+        let undo = keyed(put(source_args(2, 2), "transaction_id", str_value("tx-2")), "undo")
+        let redo = keyed(put(source_args(3, 3), "transaction_id", str_value("tx-2")), "redo")
+        std.sys.Fs.remove("${h.project}.blocks/${sha(one)}")?
+        let _ = h.checked("author.source.undo", undo, "owner", "block.repair")?
+        let repair = merge(source_id(), json(r#"{"source_revision":1,"index":1}"#))
+        assert h.by_socket("author.source.repair", repair)? == .Bool(true)
+        assert number(h.checked("author.source.undo", undo)?, "revision") == 3
+        verify_bytes(h, 3, 1, one)?
+        assert number(h.checked(SOURCE_INSPECT, source_id())?, "data.objects.0.fields.0.value") == 0x01010101
+        assert number(h.checked("author.source.redo", redo)?, "revision") == 4
+        h.kill(mut second)?
+        std.sys.Fs.remove("${h.project}.blocks/${sha(two)}")?
+        let third = h.start("repair")?
+        defer std.sys.IoChild.abort(move third)
+        let incomplete = h.checked(SOURCE_INSPECT, source_id())?
+        assert text(incomplete, "issue") == "block.repair" && number(incomplete, "source_revision") == 4
+        let refresh = put(repair, "source_revision", value<u64>(4))
+        let _ = h.checked("author.source.repair", refresh, "a", "capability.denied")?
+        let _ = h.checked("content.prepare", json(r#"{"project_id":"p-demo","expected_revision":0}"#), "owner", "block.repair")?
+        assert h.checked("author.source.repair", refresh)? == .Bool(true)
+        verify_bytes(h, 4, 0, zero)?
+        verify_bytes(h, 4, 1, two)?
+        assert number(h.checked(SOURCE_INSPECT, source_id())?, "data.objects.0.fields.0.value") == 0x02020202
+        assert number(h.checked(SOURCE_INSPECT, source_id())?, "revision") == 4
+        h.stop(mut third)?
+    }
+}

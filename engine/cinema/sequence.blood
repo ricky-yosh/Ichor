@@ -1,0 +1,172 @@
+namespace ichor.cinema
+
+/// Sequence time uses one fixed game clock. Audio placements count PCM frames,
+/// never display frames. A 1-hour extent bounds every time conversion below.
+pub const HZ: u64 = 60
+pub const STRIDE: u64 = ichor.audio.RATE / HZ
+pub const LIMIT: u64 = 3600 * HZ
+priv const MAX_TIME: u64 = LIMIT * STRIDE
+
+@derive(std.Json, Eq)
+pub struct Error { pub code: str, pub id: str = "", pub tick: u64 = 0 }
+
+fn error(code: str, id: str) -> Error { Error { code: code.clone(), id: id.clone() } }
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Key {
+    pub id: str, pub tick: u64, pub channel: str, pub value: Vec<f64>, pub interpolation: str,
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Shot {
+    pub id: str, pub camera: str, pub start: u64, pub end: u64, pub keys: Vec<Key> = [],
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Clip {
+    pub id: str, pub asset_id: str, pub start: u64, pub end: u64,
+    pub source_in: u64, pub length: u64,
+    pub gain_db: i64 = 0, pub fade_in: u64 = 0, pub fade_out: u64 = 0,
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Track {
+    pub id: str, pub kind: str, pub actor: str = "", pub joint: str = "",
+    pub channel: str = "", pub clips: Vec<Clip> = [],
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Sequence {
+    pub version: u64 = 1, pub tick_rate: u64 = HZ, pub mix_rate: u64 = ichor.audio.RATE,
+    pub trigger: str, pub duration: u64, pub shots: Vec<Shot>, pub tracks: Vec<Track> = [],
+    @std.Json(omit_empty: true) pub retired: Vec<str> = [],
+}
+
+pub fn Track.ticks(track: Track) -> bool { track.kind == "animation" }
+
+pub fn Track.units(track: Track) -> u64 { if track.ticks() { 1 } else { STRIDE } }
+
+pub fn Sequence.shot_at(s: Sequence, tick: u64) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = s.shots.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if s.shots[mid].end <= tick { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < s.shots.len() && s.shots[lo].start <= tick { .Some(lo) } else { .None }
+}
+
+pub fn Track.first(track: Track, time: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = track.clips.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if track.clips[mid].end <= time { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+fn valid_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 128 || id.trim() != id { return false }
+    for c in id.chars() { if c < 32 || c == 127 { return false } }
+    true
+}
+
+priv fn reserve_id(mut ids: Set<str>, id: str) fails { Error } {
+    if ids.len() >= 8192 { fail error("cinema.limit", id) }
+    if !valid_id(id) || !ids.insert(id.clone()) { fail error("cinema.id", id) }
+}
+
+priv fn key_valid(key: Key) -> bool {
+    if key.interpolation != "linear" && key.interpolation != "hold" { return false }
+    let v = key.value
+    for n in v { if !n.is_finite() { return false } }
+    match key.channel {
+        "position" => v.len() == 3 && v[0].abs() <= 1.0e6 && v[1].abs() <= 1.0e6 && v[2].abs() <= 1.0e6,
+        "orientation" => v.len() == 4 && (v[0]*v[0] + v[1]*v[1] + v[2]*v[2] + v[3]*v[3] - 1.0).abs() < 1.0e-6,
+        "fov" => v.len() == 1 && v[0] > 0.0 && v[0] < 180.0,
+        _ => false,
+    }
+}
+
+priv fn writers(s: Sequence, i: u64, track: Track) fails { Error } {
+    for j in 0..i {
+        let other = s.tracks[j]
+        if track.actor != other.actor || track.channel != other.channel { continue }
+        let k: u64 = 0
+        for clip in track.clips {
+            while k < other.clips.len() && other.clips[k].end <= clip.start { k += 1 }
+            if k < other.clips.len() && other.clips[k].start < clip.end { fail error("cinema.writer", clip.id) }
+        }
+    }
+    for shot in s.shots {
+        if shot.camera != track.actor { continue }
+        let k = track.first(shot.start)
+        if k == track.clips.len() || track.clips[k].start >= shot.end { continue }
+        for key in shot.keys {
+            if key.channel == track.channel { fail error("cinema.writer", key.id) }
+        }
+    }
+}
+
+pub fn Sequence.validate(s: Sequence) fails { Error } {
+    if s.version != 1 || s.tick_rate != HZ || s.mix_rate != ichor.audio.RATE { fail error("cinema.rate", "") }
+    if s.duration == 0 || s.duration > LIMIT || s.shots.is_empty() || s.shots.len() > 1024 ||
+        s.tracks.len() > 32 { fail error("cinema.limit", "") }
+    if !valid_id(s.trigger) { fail error("cinema.trigger", s.trigger) }
+    let ids: Set<str> = ["shots"]
+    for id in s.retired { reserve_id(mut ids, id)? }
+    let edge: u64 = 0
+    for shot in s.shots {
+        reserve_id(mut ids, shot.id)?
+        if shot.start != edge || shot.end <= edge || shot.end > s.duration { fail error("cinema.gap", shot.id) }
+        if !valid_id(shot.camera) { fail error("cinema.camera", shot.id) }
+        edge = shot.end
+        let times: Set<str> = []
+        let prior = shot.start
+        for key in shot.keys {
+            reserve_id(mut ids, key.id)?
+            if key.tick < prior || key.tick >= edge || !key_valid(key) { fail error("cinema.key", key.id) }
+            if !times.insert("${key.channel}/${key.tick}") { fail error("cinema.duplicate_key", key.id) }
+            prior = key.tick
+        }
+    }
+    if edge != s.duration { fail error("cinema.gap", "") }
+    for i in 0..s.tracks.len() {
+        let track = s.tracks[i]
+        reserve_id(mut ids, track.id)?
+        if track.ticks() {
+            if !valid_id(track.actor) || !valid_id(track.joint) ||
+                (track.channel != "position" && track.channel != "orientation" && track.channel != "scale") {
+                fail error("cinema.binding", track.id)
+            }
+        } else if (track.kind != "music" && track.kind != "foley") || !track.actor.is_empty() ||
+            !track.joint.is_empty() || !track.channel.is_empty() { fail error("cinema.binding", track.id) }
+        let end: u64 = 0
+        for clip in track.clips {
+            reserve_id(mut ids, clip.id)?
+            if clip.start < end { fail error(if track.ticks() { "cinema.writer" } else { "cinema.overlap" }, clip.id) }
+            if !valid_id(clip.asset_id) || clip.end > s.duration * track.units() || clip.end <= clip.start ||
+                clip.length > 1_000_000_001 || clip.source_in > clip.length ||
+                clip.end - clip.start > clip.length - clip.source_in { fail error("cinema.range", clip.id) }
+            if clip.gain_db < -96 || clip.gain_db > 24 || clip.fade_in > clip.end - clip.start ||
+                clip.fade_out > clip.end - clip.start ||
+                (track.ticks() && (clip.gain_db != 0 || clip.fade_in > 0 || clip.fade_out > 0)) {
+                fail error("cinema.mix", clip.id)
+            }
+            end = clip.end
+        }
+        if track.ticks() { writers(s, i, track)? }
+    }
+}
+
+pub fn read(source: std.json.Value) -> Sequence fails { Error } {
+    let s = std.json.decode<Sequence>(source.encode()) ?? fail error("cinema.source", "")
+    s.validate()?
+    s
+}

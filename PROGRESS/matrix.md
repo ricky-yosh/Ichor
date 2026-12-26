@@ -6,7 +6,7 @@ Contract definition digest: `sha256:b7b955f4cc14e6c5718c9df2f33f7fd87ea614278ecb
 
 **260 proposed checks and 68 uncontracted candidates.**
 
-The [ledger](implementation.md#reading-the-references) links 237 IDs to tests that exercise at least part of the assertion (recorded). For 23 IDs it points to related work (pending). Neither label establishes a [verified result](evidence.md#what-a-status-means) or gate approval. Groups and candidates add no acceptance IDs.
+The [ledger](implementation.md#reading-the-references) links 247 IDs to tests that exercise at least part of the assertion (recorded). For 13 IDs it points to related work (pending). Neither label establishes a [verified result](evidence.md#what-a-status-means) or gate approval. Groups and candidates add no acceptance IDs.
 
 **Read one row.** Backend includes engine and runtime checks. CLI includes separately authorized Debug cases. GUI means the editor, distinct from [in-game UI](../docs/architecture/presentation/ui.md). **ref** = the named test covers at least part of that surface, **related** = a supplemental test file, **gap** = no test mapped for that surface, **—** = no separate assignment here. Infrastructure checks can sit outside all three. See [actual runs](work.md) and [open qualification](work.md#open-qualification).
 
@@ -447,7 +447,7 @@ The [ledger](implementation.md#reading-the-references) links 237 IDs to tests th
 
 | Leaf | Owner / design source | Stage | Ledger or gap | Backend | CLI | GUI | Pointers | Design IDs |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| CAP-GUI-FOUND-001 | [GUI-FOUND-001](../docs/architecture/tooling/frontend-integration.md) | M6 | [pending](implementation.md#cap-frontend) | — | — | gap | <a name="gui-found-001"></a>[code](../editor/canvas.blood) · [test](../editor/main_tests.blood) | [R02](#design-r02) [S08](#design-s08) [07](#design-07) [UI-105](#design-ui-105) [UI-108](#design-ui-108) [UX-061](#design-ux-061) [UI-102](#design-ui-102) [UI-103](#design-ui-103) [UX-063](#design-ux-063) [UX-079](#design-ux-079) [missing states](#design-gaps) |
+| CAP-GUI-FOUND-001 | [GUI-FOUND-001](../docs/architecture/tooling/frontend-integration.md) | M6 | [recorded](implementation.md#cap-frontend) | — | — | ref | <a name="gui-found-001"></a>[code](../editor/theme.blood) · [test](../editor/theme_tests.blood) | [R02](#design-r02) [S08](#design-s08) [07](#design-07) [UI-105](#design-ui-105) [UI-108](#design-ui-108) [UX-061](#design-ux-061) [UI-102](#design-ui-102) [UI-103](#design-ui-103) [UX-063](#design-ux-063) [UX-079](#design-ux-079) [missing states](#design-gaps) |
 | CAP-E2E-UI-001 | [E2E-UI-001](../docs/architecture/tooling/frontend-integration.md) | M6 | [recorded](implementation.md#cap-frontend) | [related](../integration/launcher_tests.blood) | [related](../integration/launcher_tests.blood) | ref | <a name="e2e-ui-001"></a>[code](../editor/launcher.blood) · [test](../editor/launcher_tests.blood) | [01](#design-01) [03](#design-03) [UX-054](#design-ux-054) [missing states](#design-gaps) |
 | CAP-E2E-UI-002 | [E2E-UI-002](../docs/architecture/tooling/frontend-integration.md) | M6 | [pending](implementation.md#cap-frontend) | gap | — | gap | <a name="e2e-ui-002"></a>[code](../engine/ipc/grants.blood) · [test](../engine/ipc/transport_tests.blood) | [03](#design-03) |
 | CAP-E2E-UI-003 | [E2E-UI-003](../docs/architecture/tooling/frontend-integration.md) | M6 | [recorded](implementation.md#cap-frontend) | gap | — | ref | <a name="e2e-ui-003"></a>[code](../editor/monitor.blood) · [test](../editor/host_tests.blood) | none |
@@ -501,31 +501,31 @@ The [ledger](implementation.md#reading-the-references) links 237 IDs to tests th
 
 | Leaf | Owner / design source | Stage | Ledger or gap | Backend | CLI | GUI | Pointers | Design IDs |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| CAP-AUTHOR-001 | [AUTHOR-001](../docs/architecture/tooling/authoring/README.md) | M3 | [pending](implementation.md#cap-authoring) | gap | gap | — | <a name="author-001"></a>[code](../engine/scene/transaction.blood) · [test](../integration/ipc_tests.blood) | — |
-| CAP-AUTHOR-002 | [AUTHOR-002](../docs/architecture/tooling/authoring/README.md) | M4 | [pending](implementation.md#cap-authoring) | gap | gap | — | <a name="author-002"></a>[code](../engine/content/operations.blood) · [test](../integration/content_tests.blood) | — |
+| CAP-AUTHOR-001 | [AUTHOR-001](../docs/architecture/tooling/authoring/README.md) | M3 | [recorded](implementation.md#cap-authoring) | ref | ref | — | <a name="author-001"></a>[code](../engine/author/transaction.blood) · [test](../integration/author_tests.blood) | — |
+| CAP-AUTHOR-002 | [AUTHOR-002](../docs/architecture/tooling/authoring/README.md) | M4 | [recorded](implementation.md#cap-authoring) | ref | ref | — | <a name="author-002"></a>[code](../engine/author/blocks.blood) · [test](../integration/author_blocks_tests.blood) | — |
 
 ## CAP-TERRAIN — Terrain sculpting
 
 | Leaf | Owner / design source | Stage | Ledger or gap | Backend | CLI | GUI | Pointers | Design IDs |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| CAP-TERRAIN-001 | [TERRAIN-001](../docs/architecture/tooling/authoring/terrain.md) | M4 | [pending](implementation.md#cap-terrain) | gap | gap | — | <a name="terrain-001"></a>[code](../engine/scene/transaction.blood) · [test](../engine/scene/transaction_tests.blood) | [11](#design-11) [missing states](#design-gaps) |
-| CAP-TERRAIN-002 | [TERRAIN-002](../docs/architecture/tooling/authoring/terrain.md) | M5 | [pending](implementation.md#cap-terrain) | gap | — | — | <a name="terrain-002"></a>[code](../engine/physics/query.blood) · [test](../engine/physics/query_tests.blood) | [11](#design-11) [missing states](#design-gaps) |
+| CAP-TERRAIN-001 | [TERRAIN-001](../docs/architecture/tooling/authoring/terrain.md) | M4 | [recorded](implementation.md#cap-terrain) | ref | gap | — | <a name="terrain-001"></a>[code](../engine/terrain/stroke.blood) · [test](../engine/terrain/stroke_tests.blood) | [11](#design-11) [missing states](#design-gaps) |
+| CAP-TERRAIN-002 | [TERRAIN-002](../docs/architecture/tooling/authoring/terrain.md) | M5 | [recorded](implementation.md#cap-terrain) | ref | — | — | <a name="terrain-002"></a>[code](../engine/terrain/grid.blood) · [test](../engine/terrain/stroke_tests.blood) | [11](#design-11) [missing states](#design-gaps) |
 | CAP-TERRAIN-003 | [TERRAIN-003](../docs/architecture/tooling/authoring/terrain.md) | M6 | [pending](implementation.md#cap-terrain) | — | — | gap | <a name="terrain-003"></a>[code](../editor/viewport.blood) · [test](../editor/viewport_tests.blood) | [11](#design-11) [missing states](#design-gaps) |
 
 ## CAP-MESH — Interactive 3D mesh editing
 
 | Leaf | Owner / design source | Stage | Ledger or gap | Backend | CLI | GUI | Pointers | Design IDs |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| CAP-MESH-001 | [MESH-001](../docs/architecture/tooling/authoring/mesh.md) | M4 | [pending](implementation.md#cap-mesh) | gap | gap | — | <a name="mesh-001"></a>[code](../engine/content/mesh.blood) · [test](../engine/content/visual_tests.blood) | [18](#design-18) [missing states](#design-gaps) |
-| CAP-MESH-002 | [MESH-002](../docs/architecture/tooling/authoring/mesh.md) | M5 | [pending](implementation.md#cap-mesh) | gap | — | — | <a name="mesh-002"></a>[code](../engine/render/authored.blood) · [test](../engine/render/authored_tests.blood) | [18](#design-18) [missing states](#design-gaps) |
-| CAP-MESH-WORKSPACE-001 | [MESH-WORKSPACE-001](../docs/architecture/tooling/authoring/mesh.md) | M6 | [pending](implementation.md#cap-mesh) | — | — | gap | <a name="mesh-workspace-001"></a>[code](../editor/scenes.blood) · [test](../editor/scenes_tests.blood) | [S05](#design-s05) [18](#design-18) [missing states](#design-gaps) |
-| CAP-MESH-003 | [MESH-003](../docs/architecture/tooling/authoring/mesh.md) | M6 | [pending](implementation.md#cap-mesh) | — | — | gap | <a name="mesh-003"></a>[code](../editor/viewport.blood) · [test](../editor/viewport_tests.blood) | [S05](#design-s05) [18](#design-18) [missing states](#design-gaps) |
+| CAP-MESH-001 | [MESH-001](../docs/architecture/tooling/authoring/mesh.md) | M4 | [recorded](implementation.md#cap-mesh) | ref | gap | — | <a name="mesh-001"></a>[code](../engine/mesh/topology.blood) · [test](../engine/mesh/topology_tests.blood) | [18](#design-18) [missing states](#design-gaps) |
+| CAP-MESH-002 | [MESH-002](../docs/architecture/tooling/authoring/mesh.md) | M5 | [recorded](implementation.md#cap-mesh) | ref | — | — | <a name="mesh-002"></a>[code](../engine/mesh/publication.blood) · [test](../engine/mesh/publication_tests.blood) | [18](#design-18) [missing states](#design-gaps) |
+| CAP-MESH-WORKSPACE-001 | [MESH-WORKSPACE-001](../docs/architecture/tooling/authoring/mesh.md) | M6 | [recorded](implementation.md#cap-mesh) | — | — | ref | <a name="mesh-workspace-001"></a>[code](../editor/mesh.blood) · [test](../editor/authoring_tests.blood) | [S05](#design-s05) [18](#design-18) [missing states](#design-gaps) |
+| CAP-MESH-003 | [MESH-003](../docs/architecture/tooling/authoring/mesh.md) | M6 | [recorded](implementation.md#cap-mesh) | — | — | ref | <a name="mesh-003"></a>[code](../editor/mesh_gesture.blood) · [test](../editor/mesh_tests.blood) | [S05](#design-s05) [18](#design-18) [missing states](#design-gaps) |
 
 ## CAP-SPRITE — Sprite editing
 
 | Leaf | Owner / design source | Stage | Ledger or gap | Backend | CLI | GUI | Pointers | Design IDs |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| CAP-SPRITE-001 | [SPRITE-001](../docs/architecture/tooling/authoring/sprite.md) | M4 | [pending](implementation.md#cap-sprite) | gap | [related](../integration/import_assets_tests.blood) | — | <a name="sprite-001"></a>[code](../engine/content/visual.blood) · [test](../engine/content/visual_tests.blood) | [19](#design-19) [missing states](#design-gaps) |
+| CAP-SPRITE-001 | [SPRITE-001](../docs/architecture/tooling/authoring/sprite.md) | M4 | [recorded](implementation.md#cap-sprite) | ref | gap | — | <a name="sprite-001"></a>[code](../engine/sprite/source.blood) · [test](../engine/sprite/source_tests.blood) | [19](#design-19) [missing states](#design-gaps) |
 | CAP-SPRITE-002 | [SPRITE-002](../docs/architecture/tooling/authoring/sprite.md) | M5 | [pending](implementation.md#cap-sprite) | gap | — | — | <a name="sprite-002"></a>[code](../engine/render/authored.blood) · [test](../engine/render/authored_tests.blood) | [19](#design-19) [missing states](#design-gaps) |
 | CAP-SPRITE-003 | [SPRITE-003](../docs/architecture/tooling/authoring/sprite.md) | M6 | [pending](implementation.md#cap-sprite) | — | — | gap | <a name="sprite-003"></a>[code](../editor/assets.blood) · [test](../editor/assets_tests.blood) | [19](#design-19) [missing states](#design-gaps) |
 
@@ -533,7 +533,7 @@ The [ledger](implementation.md#reading-the-references) links 237 IDs to tests th
 
 | Leaf | Owner / design source | Stage | Ledger or gap | Backend | CLI | GUI | Pointers | Design IDs |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| CAP-TEXTURE-001 | [TEXTURE-001](../docs/architecture/tooling/authoring/texture.md) | M4 | [pending](implementation.md#cap-texture) | gap | gap | — | <a name="texture-001"></a>[code](../cmd/launcher/import.blood) · [test](../integration/import_assets_tests.blood) | [20](#design-20) [UI-089](#design-ui-089) [UX-070](#design-ux-070) [missing states](#design-gaps) |
+| CAP-TEXTURE-001 | [TEXTURE-001](../docs/architecture/tooling/authoring/texture.md) | M4 | [pending](implementation.md#cap-texture) | gap | gap | — | <a name="texture-001"></a>[code](../engine/texture/brush.blood) · [test](../engine/texture/brush_tests.blood) | [20](#design-20) [UI-089](#design-ui-089) [UX-070](#design-ux-070) [missing states](#design-gaps) |
 | CAP-TEXTURE-002 | [TEXTURE-002](../docs/architecture/tooling/authoring/texture.md) | M5 | [pending](implementation.md#cap-texture) | gap | — | — | <a name="texture-002"></a>[code](../engine/render/authored.blood) · [test](../engine/render/authored_tests.blood) | [20](#design-20) [missing states](#design-gaps) |
 | CAP-TEXTURE-003 | [TEXTURE-003](../docs/architecture/tooling/authoring/texture.md) | M6 | [pending](implementation.md#cap-texture) | — | — | gap | <a name="texture-003"></a>[code](../editor/viewport.blood) · [test](../editor/viewport_tests.blood) | [20](#design-20) [UI-089](#design-ui-089) [UX-070](#design-ux-070) [missing states](#design-gaps) |
 

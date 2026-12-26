@@ -2,7 +2,10 @@
 
 Interactive 3D mesh editing and returning to an unfinished edit from
 Scene are approved. The operations, limits and checks below are proposed.
-See the [shared edit and publication rules](README.md).
+See the [shared edit and publication rules](README.md). The
+[mesh guide](../../../../engine/mesh/README.md) describes the implemented
+command shapes, element identity and publication path. The acceptance
+checks below still require evidence on each target.
 
 [Tools](#source-and-tools) · [UVs and normals](#uvs-and-normals) · [Workspace](#scene-to-mesh-and-back) ·
 [Checks](#acceptance) · [Fixture](#mesh-rowboat-v1) · [UI evidence](#running-editor)

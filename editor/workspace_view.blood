@@ -1,0 +1,174 @@
+namespace ichoreditor
+
+// Rune stacks anchor children at their upper left. Outer insets locate each
+// allocation without making the gutter or its neighbors take part in sizing.
+fn place(rect: PaneRect) -> ui.Box {
+    ui.Box {
+        w: .Fixed((rect.x + rect.width).to_f32()), h: .Fixed((rect.y + rect.height).to_f32()),
+        pad: ui.Insets { left: rect.x.to_f32(), top: rect.y.to_f32() },
+    }
+}
+
+fn workspace_row(a: Appearance) -> u64 { a.target().to_u64() + 8 }
+
+fn workspace_area(e: Editor, window: u64, width: u64, height: u64) -> PaneRect {
+    let row = workspace_row(e.appearance)
+    let edge = if e.layout.quiet || window != 1 { "header" } else { e.layout.navigation.clone() }
+    let rail = match e.layout.rail {
+        "reserved" => (190.0 * e.appearance.scale()).to_u64(),
+        "hidden" => 32,
+        _ => row + 8,
+    }
+    let top = row * 2
+    if edge == "strip" || edge == "top" { top += row }
+    if window == 1 && e.has_private_banner() { top += row }
+    if e.client.unresolved.is_some() { top += row }
+    let bottom = if e.layout.quiet { 0 } else { row + 16 }
+    if edge == "bottom" { bottom += row }
+    let side = if edge == "left" || edge == "right" { rail } else { 0 }
+    PaneRect { id: window, x: if edge == "left" { side } else { 0 }, y: top,
+        width: width.saturating_sub(side), height: height.saturating_sub(top + bottom) }
+}
+
+priv fn dragging(mut v: ui.View<Action>, origin: WorkspaceOrigin, panel: u64, divider: u64, area: PaneRect) {
+    if origin.zoom == 0 {
+        v.on_drag { event => .Some(.Workspace(.Drag { origin, panel, divider, area, event })) }
+    }
+}
+
+fn open_menu(mut v: ui.View<Action>, e: Editor, root: Root, panel: u64, menu: WorkspaceMenu, key: str, label: str) {
+    let anchor = v.scope_id().child(key)
+    e.appearance.button(mut v, key, label, .Normal, .Workspace(.Menu { origin: e.origin(root), panel, menu, anchor }))
+}
+
+fn tab_label(e: Editor, panel: Panel) -> str {
+    let placement = if panel.kind == "Inspector" {
+        if e.object_pinned(panel.id) { " · Pinned to object" } else { "" }
+    } else if panel.pinned { " · Pinned" } else { "" }
+    let draft = if e.client.drafts.contains(panel.id) { " · Draft" } else { "" }
+    "${panel.kind}$placement$draft"
+}
+
+fn pane_tabs(mut v: ui.View<Action>, e: Editor, root: Root, tabs: Tabs, area: PaneRect, width: u64, style: ui.StyleId) {
+    let a = e.appearance
+    let origin = e.origin(root)
+    let max_width = width.to_f32() - 82.0 * a.scale()
+    let font = ui.Font.sized(14.0 * a.scale(), ui.FACE_SEMIBOLD)
+    let total: f32 = 0.0
+    for panel in tabs.panels {
+        total += v.measure_text(tab_label(e, panel), font) + a.pad() * 2.0 + a.gap() + (if panel.id == tabs.active { 26.0 } else { 0.0 })
+    }
+    let compact = total > max_width
+    v.row("tabs", ui.Box { style, h: .Fixed(workspace_row(a).to_f32()), gap: a.gap(), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+        for panel in tabs.panels {
+            let selected = panel.id == tabs.active
+            if compact && !selected { continue }
+            let state = if selected && root.focus == panel.id { Control.Selected } else if selected { Control.Primary } else { Control.Normal }
+            let key = "tab-${panel.id}"
+            let label = tab_label(e, panel)
+            a.button_box(mut v, key, label, state, if compact { .Fill } else { .Hug }, .Change(.Show(panel.id)))
+            dragging(mut v, origin, panel.id, 0, area)
+        }
+        if !compact { v.space() }
+        open_menu(mut v, e, root, tabs.active, .Pane, "manage", if compact && tabs.panels.len() > 1 { "Tabs" } else { "Pane" })
+    }
+}
+
+priv fn separator(mut v: ui.View<Action>, e: Editor, root: Root, area: PaneRect, rect: PaneRect) {
+    let a = e.appearance
+    let divider = rect.id
+    let positioned = PaneRect { x: area.x + rect.x, y: area.y + rect.y, ..rect }
+    v.col("rule-$divider", place(positioned)) { mut v =>
+        let style = a.style(mut v, .Divider)
+        v.rect("handle", ui.Box { style, h: .Fill })
+        dragging(mut v, e.origin(root), 0, divider, area)
+    }
+}
+
+fn workspace_panes(mut v: ui.View<Action>, e: Editor, root: Root, area: PaneRect) {
+    let a = e.appearance
+    let maximized = e.zoom.lookup(root.id) ?? 0
+    v.stack("groups", ui.Box.fill()) { mut v =>
+        if root.geometry(area.width, area.height) is .Some(boxes) {
+            // Keep measured pane surfaces and dividers in their original slots.
+            // The opaque cover has no stale controls behind it.
+            let surface = a.style(mut v, .Surface)
+            for rect in boxes.panes {
+                let pane = PaneRect { x: area.x + rect.x, y: area.y + rect.y, ..rect }
+                v.col("surface-${rect.id}", place(pane)) { mut v =>
+                    v.rect("bounds", ui.Box { h: .Fill, style: surface })
+                }
+            }
+            for rect in boxes.dividers { separator(mut v, e, root, area, rect) }
+            if maximized != 0 {
+                v.col("cover", place(area)) { mut v =>
+                    v.rect("bounds", ui.Box { h: .Fill, style: surface })
+                }
+            }
+            for i in 0..root.groups.len() {
+                let tabs = root.groups[i]
+                if boxes.visible_rect(tabs.id, maximized) is .Some(rect) {
+                    group(mut v, e, root, i, area, rect)
+                }
+            }
+        } else {
+            // A host shrink cannot silently change the saved ratios. Make the
+            // focused pane reachable until all pane minima fit again.
+            if root.pane(root.active_pane()) is .Some(i) {
+                let row = workspace_row(a)
+                v.col("compact", place(area)) { mut v =>
+                    a.label(mut v, "Showing the focused pane only. Choose Pane to switch, or enlarge this window.")
+                }
+                let rect = PaneRect { id: root.groups[i].id, y: row, width: area.width, height: area.height.saturating_sub(row) }
+                group(mut v, e, root, i, area, rect)
+            }
+        }
+        if e.chrome.window == root.id && e.chrome.destination is .Some(drop) {
+            let preview = PaneRect { x: area.x + drop.x, y: area.y + drop.y, ..drop }
+            v.col("preview", place(preview)) { mut v =>
+                let base = a.style(mut v, .Drop)
+                let style = v.style(ui.Style { opacity: 0.5, ..v.lookup_style(base) })
+                v.rect("target", ui.Box { h: .Fill, style })
+            }
+        }
+    }
+}
+
+fn contextual_toolbar(mut v: ui.View<Action>, e: Editor, root: Root, area: PaneRect) {
+    let .Some(pos) = e.layout.locate(root.focus) else { return }
+    let panel = root.groups[pos.group].panels[pos.tab]
+    let id = panel.id
+    let a = e.appearance
+    let origin = e.origin(root)
+    let style = a.style(mut v, .Toolbar)
+    let top = (area.y + area.height + 4).to_f32()
+    v.col("tools", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { top } }) { mut v =>
+        v.row("toolbar", ui.Box { style, w: .Fixed(720.0 * a.scale()), h: .Fixed(a.target() + 12.0),
+            align: .Center, pad: ui.Insets.xy(a.pad(), 4.0), gap: a.gap() }) { mut v =>
+            let heading = a.style(mut v, .Heading)
+            v.text_box("editor", panel.kind, .Fixed(158.0 * a.scale()), .Fixed(a.target()), heading)
+            if panel_capability(e.client, panel.kind) == "unavailable" { a.label(mut v, "Unavailable") }
+            else if panel.kind == "Scene" {
+                if e.client.projection is .Some(p) && e.selection(id, p.snapshot).is_some() {
+                    a.button(mut v, "inspect", "Inspect", .Normal, .Workspace(.Invoke { origin, panel: id, command: .Inspect }))
+                }
+                if e.client.allowed("scene.list") { a.button(mut v, "scenes", "Scenes", .Normal, .Scenes(.Open(root.id))) }
+                a.button(mut v, "left", "Left", .Normal, .Workspace(.Invoke { origin, panel: id, command: .Layout(.Pan { id, dx: -2, dy: 0 }) }))
+                a.button(mut v, "right", "Right", .Normal, .Workspace(.Invoke { origin, panel: id, command: .Layout(.Pan { id, dx: 2, dy: 0 }) }))
+            } else if panel.kind == "Inspector" {
+                a.button(mut v, "pin-target", if e.object_pinned(id) { "Unpin object" } else { "Pin object" }, .Normal,
+                    .Workspace(.Invoke { origin, panel: id, command: .PinObject }))
+                a.button(mut v, "float", "Float", .Normal, .Workspace(.Invoke { origin, panel: id, command: .Float }))
+                a.button(mut v, "hide", "Hide", .Normal, .Workspace(.Invoke { origin, panel: id, command: .Hide }))
+            } else if panel.kind == "Mesh" { mesh_tools(mut v, e, panel) }
+            else {
+                a.button(mut v, "pin", if panel.pinned { "Unpin pane" } else { "Pin pane" }, .Normal,
+                    .Workspace(.Invoke { origin, panel: id, command: .Layout(.Pin(id)) }))
+            }
+            v.space()
+            a.button(mut v, "zoom", if origin.zoom != 0 { "Restore" } else { "Maximize" }, .Normal,
+                .Workspace(.Invoke { origin, panel: id, command: .Zoom }))
+            open_menu(mut v, e, root, id, .Pane, "more", "More")
+        }
+    }
+}

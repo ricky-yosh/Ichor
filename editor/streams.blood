@@ -4,9 +4,10 @@ namespace ichoreditor
 // retained world event may refer to a newer snapshot, so hide its details
 // until the corresponding safe point or a later one has been loaded.
 @derive(Copy, Eq)
-enum Watch { Snapshot, Changes, Job, Jobs }
+enum Watch { Snapshot, Changes, Job, Jobs, Result(u64), Artifact(u64) }
 
 @derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
 struct WorldCursor {
     target: str,
     world_id: str,
@@ -16,6 +17,7 @@ struct WorldCursor {
 }
 
 @derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
 struct SafePoint {
     epoch: str,
     session_incarnation: str,
@@ -73,6 +75,8 @@ struct WorldWatch {
     events: Vec<LiveEvent> = [],
     issue: str = "",
     evicted: bool = false,
+    evicted_through: u64 = 0,
+    floor: Option<WorldCursor> = .None,
     syncing: bool = false,
 }
 
@@ -93,9 +97,13 @@ fn WorldWatch.snapshot(mut w: WorldWatch, move frame: LiveFrame, p: Snapshot, se
         frame.cursor.target != "world" || frame.cursor.world_id != w.id || frame.cursor.generation.is_empty() ||
         frame.cursor.revision != frame.revision || !frame.observation.valid(session, frame.observation.world_incarnation) ||
         frame.tick != frame.observation.tick || frame.phase != frame.observation.phase { return false }
-    if w.cursor is .Some(prior) {
-        if !frame.cursor.follows(prior) { return false }
-    } else { w.cursor = .Some(frame.cursor.clone()) }
+    if w.floor is .Some(floor) && floor.generation == frame.cursor.generation && !frame.cursor.follows(floor) { return false }
+    if w.cursor is .Some(prior) && !frame.cursor.follows(prior) { return false }
+    let ids = Set.new<str>()
+    for obj in frame.objects {
+        if obj.source_id.is_empty() || obj.object_id.is_empty() || obj.position.len() != 3 ||
+            !ids.insert(obj.object_id.clone()) { return false }
+    }
     if w.current is .Some(old) {
         if frame.observation.world_incarnation != old.observation.world_incarnation ||
             !frame.cursor.follows(old.cursor) || (old.cursor == frame.cursor && old != frame) { return false }
@@ -104,6 +112,11 @@ fn WorldWatch.snapshot(mut w: WorldWatch, move frame: LiveFrame, p: Snapshot, se
         let event = w.events[w.events.len() - 1]
         if event.cursor == frame.cursor && event.observation != frame.observation { return false }
     }
+    if w.cursor.is_none() {
+        w.cursor = .Some(frame.cursor.clone())
+        if w.evicted { w.evicted_through = frame.cursor.sequence }
+    }
+    w.floor = .None
     w.current = .Some(move frame)
     true
 }
@@ -115,19 +128,26 @@ fn WorldWatch.receive(mut w: WorldWatch, batch: LiveBatch, session: str) -> bool
     let .Some(previous) = w.current else { return false }
     let history = w.events.clone()
     for event in batch.events {
-        if !event.observation.valid(session, previous.observation.world_incarnation) || event.writer.is_empty() || event.operation.is_empty() { return false }
+        if !event.observation.valid(session, previous.observation.world_incarnation) ||
+            event.writer.is_empty() || event.operation.is_empty() || event.trace_id.is_empty() { return false }
         if event.cursor.sequence <= cursor.sequence {
             if !history.contains(event) { return false }
             continue
         }
         if !event.cursor.follows(cursor) || event.cursor.sequence - cursor.sequence != 1 { return false }
+        if (event.cursor.revision == cursor.revision) != event.transaction_id.is_empty() { return false }
         if event.cursor == previous.cursor && event.observation != previous.observation { return false }
+        for prior in history {
+            if prior.trace_id == event.trace_id ||
+                (!event.transaction_id.is_empty() && prior.transaction_id == event.transaction_id) { return false }
+        }
         cursor = event.cursor.clone()
         history.push(event.clone())
     }
     if cursor != batch.cursor { return false }
     w.cursor = .Some(cursor)
     if history.len() > 256 {
+        w.evicted_through = history[history.len() - 257].cursor.sequence
         w.events = history.slice(history.len() - 256, history.len())
         w.evicted = true
     } else { w.events = move history }
@@ -186,6 +206,9 @@ struct JobWatch {
     sequence: u64 = 0,
     history: Vec<JobFact> = [],
     evicted: bool = false,
+    evicted_through: u64 = 0,
+    results: Set<u64> = Set.new(),
+    reviews: Map<u64, JobReview> = Map.new(),
     syncing: bool = false,
     verified: str = "",
     issue: str = "",
@@ -202,9 +225,14 @@ fn JobArtifact.verified(a: JobArtifact, response: std.json.Value) -> Option<Vec<
 
 fn JobStatus.active(job: JobStatus) -> bool { job.status == "queued" || job.status == "running" }
 
-priv fn JobStatus.valid(job: JobStatus, project: str) -> bool {
+fn JobStatus.valid(job: JobStatus, project: str) -> bool {
     if job.project_id != project || job.job_id.is_empty() || job.status.is_empty() || job.operation.is_empty() ||
         job.content_generation.is_empty() || job.current_content_generation.is_empty() { return false }
+    let current = job.input_revision == job.current_revision && job.content_generation == job.current_content_generation
+    if job.input_revision > job.current_revision || job.freshness != (if current { "current" } else { "stale" }) ||
+        job.manifest_ref != "manifest:${job.job_id}" || job.manifest_hash.is_empty() { return false }
+    if job.artifact is .Some(a) && (a.id.is_empty() || a.hash.is_empty() || a.media_type.is_empty() ||
+        a.manifest_ref != job.manifest_ref || job.active() || job.status == "cancelled") { return false }
     if job.progress is .Some(step) && (step.unit != "ticks" || step.completed > step.total) { return false }
     match job.status {
         "queued" | "running" => true,
@@ -213,8 +241,29 @@ priv fn JobStatus.valid(job: JobStatus, project: str) -> bool {
     }
 }
 
+fn JobStatus.same_attempt(job: JobStatus, prior: JobStatus) -> bool {
+    job.job_id == prior.job_id && job.project_id == prior.project_id && job.operation == prior.operation &&
+        job.input_revision == prior.input_revision && job.content_generation == prior.content_generation &&
+        job.transaction_id == prior.transaction_id && job.manifest_ref == prior.manifest_ref && job.manifest_hash == prior.manifest_hash
+}
+
+// A fresh read may update the head and freshness. It cannot substitute
+// another attempt or rewrite a terminal disposition.
+fn JobStatus.matches(job: JobStatus, prior: JobStatus) -> bool {
+    job.same_attempt(prior) && (if prior.active() { job.status != "queued" || prior.status == "queued" }
+        else { job.status == prior.status && job.code == prior.code && job.artifact == prior.artifact })
+}
+
+fn JobWatch.unwatch(mut w: JobWatch) {
+    w.id = ""
+    w.current = .None
+    w.issue = ""
+    w.verified = ""
+}
+
 priv fn JobWatch.update(mut w: JobWatch, job: JobStatus) {
     if w.current is .Some(previous) && previous.artifact != job.artifact { w.verified = "" }
+    w.issue = ""
     w.current = .Some(job.clone())
 }
 
@@ -222,7 +271,8 @@ priv fn JobWatch.update(mut w: JobWatch, job: JobStatus) {
 // sequences. All subsequent deliveries must be contiguous across job IDs.
 fn JobWatch.receive(mut w: JobWatch, batch: JobBatch, project: str) -> bool {
     if batch.cursor.is_empty() || batch.snapshot != w.cursor.is_empty() ||
-        batch.entries.len() > 64 { return false }
+        batch.entries.len() > 64 || (batch.snapshot && batch.sequence < w.evicted_through) { return false }
+    if !batch.snapshot && batch.entries.is_empty() { return batch.sequence == w.sequence && batch.cursor == w.cursor }
     let sequence = w.sequence
     let seen = Set.new<str>()
     let history = w.history.clone()
@@ -237,17 +287,29 @@ fn JobWatch.receive(mut w: JobWatch, batch: JobBatch, project: str) -> bool {
             if !history.contains(entry) { return false }
             continue
         } else if entry.sequence - sequence != 1 { return false }
+        for prior in history {
+            if prior.job.job_id == job.job_id && (!prior.job.active() || !job.same_attempt(prior.job) ||
+                (prior.job.status == "running" && job.status == "queued")) { return false }
+        }
         sequence = entry.sequence
         history.push(entry.clone())
         if job.job_id == w.id { selected = .Some(job.clone()) }
     }
-    if sequence != batch.sequence || (sequence == w.sequence && !batch.snapshot && batch.cursor != w.cursor) {
+    if sequence != batch.sequence || (!batch.snapshot && (sequence == w.sequence) != (batch.cursor == w.cursor)) {
         return false
     }
-    if selected is .Some(job) { w.update(job) }
+    if selected is .Some(job) {
+        if w.current is .Some(old) && !job.matches(old) { return false }
+        w.update(job)
+    }
+    if batch.snapshot && (w.evicted || sequence > history.len()) {
+        w.evicted = true
+        w.evicted_through = sequence
+    }
     w.sequence = sequence
     w.cursor = batch.cursor.clone()
     if history.len() > 256 {
+        w.evicted_through = std.num.max(w.evicted_through, history[history.len() - 257].sequence)
         w.history = history.slice(history.len() - 256, history.len())
         w.evicted = true
     } else { w.history = move history }
@@ -260,8 +322,9 @@ fn Session.watch_world(mut c: Session) {
 }
 
 fn Session.watch_job(mut c: Session) {
-    if c.phase != .Live || c.pending.is_some() || c.job.id.is_empty() || !c.job.issue.is_empty() { return }
-    c.request_watch(if c.allowed("job.changes") { .Jobs } else { .Job })
+    if c.pending.is_some() || !c.allowed("job.get") { return }
+    if c.allowed("job.changes") { c.request_watch(.Jobs) }
+    else if !c.job.id.is_empty() && c.job.issue.is_empty() { c.request_watch(.Job) }
 }
 
 fn WorldWatch.next(w: WorldWatch) -> Watch {
@@ -309,7 +372,7 @@ priv fn WorldWatch.read(mut w: WorldWatch, topic: Watch, code: str, data: std.js
             }
         }
         if w.evicted && w.syncing { w.issue = "world.gap"; return .None }
-        w = WorldWatch { id: w.id.clone(), evicted: true }
+        w = WorldWatch { id: w.id.clone(), evicted: true, floor: w.cursor.clone() }
         return .Some(.Snapshot)
     }
     if !code.is_empty() { w.issue = code.clone(); return .None }
@@ -323,36 +386,44 @@ priv fn WorldWatch.read(mut w: WorldWatch, topic: Watch, code: str, data: std.js
 
 priv fn JobWatch.read(mut w: JobWatch, topic: Watch, code: str, data: std.json.Value,
     project: Snapshot) -> Option<Watch> {
-    if w.id.is_empty() { return .None }
-    if topic == .Jobs && (expired(code) || code.is_empty()) {
+    if topic == .Jobs {
         let baseline = w.cursor.is_empty()
         if code.is_empty() && (try std.json.decode<JobBatch>(data.encode())) is .Ok(batch) {
             if w.receive(batch, project.project_id) {
+                if w.issue == "job.invalid" { w.issue = "" }
                 w.syncing = baseline
                 if baseline { return .Some(.Jobs) }
+                if w.id.is_empty() || !w.issue.is_empty() { return .None }
                 if w.current is .Some(job) && job.current_revision == project.revision &&
                     job.current_content_generation == project.content_generation { return .None }
                 return .Some(.Job)
             }
         }
         let blocked = w.evicted && w.syncing
-        w = JobWatch { id: w.id.clone(), evicted: true }
-        if !baseline && !blocked { return .Some(.Jobs) }
+        let floor = std.num.max(w.sequence, w.evicted_through)
+        w = JobWatch { id: w.id.clone(), evicted: true, evicted_through: floor, results: std.mem.take(mut w.results) }
+        if !baseline && !blocked && (expired(code) || code.is_empty()) { return .Some(.Jobs) }
         w.issue = "job.invalid"
         return .None
     }
+    if w.id.is_empty() { return .None }
     if topic == .Job && code.is_empty() && (try std.json.decode<JobStatus>(data.encode())) is .Ok(job) &&
-        job.job_id == w.id && job.valid(project.project_id) {
+        job.job_id == w.id && job.valid(project.project_id) && !(w.current is .Some(prior) && !job.matches(prior)) {
         w.update(job)
         w.syncing = false
     } else {
-        w = JobWatch { id: w.id.clone(), issue: if code.is_empty() { "job.invalid" } else { code.clone() } }
+        w.current = .None
+        w.verified = ""
+        w.syncing = false
+        w.issue = if code.is_empty() { "job.invalid" } else { code.clone() }
     }
     .None
 }
 
 fn Session.watched(mut c: Session, topic: Watch, code: str, data: std.json.Value) {
     let .Some(cat) = c.catalog else { return }
+    if topic is .Result(panel) { c.result_reply(panel, code, data); return }
+    if topic is .Artifact(panel) { c.artifact_reply(panel, code, data); return }
     let jobs = topic == .Job || topic == .Jobs
     let next = if std.mem.replace(mut c.recovery, .None) is .Some(r) {
         let request = if jobs { r.job.read(topic, code, data, r.project.snapshot) }

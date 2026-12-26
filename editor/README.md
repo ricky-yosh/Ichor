@@ -295,6 +295,30 @@ A failed read tries the previous saved layout. A failed write leaves a
 visible warning. A lost edit reply offers a receipt check without an
 automatic resubmission. Inspect an unresolved operation before dismissing it.
 
+## UI foundation
+
+Use **High contrast** and **Larger text** to change the shared controls
+while editing. Larger text scales type, spacing and control height to
+125%. The settings belong to the editor. They leave display scale,
+viewport zoom, authored swatches and game output alone.
+
+[Sea Glass controls](theme.blood) use stable Rune keys for identity.
+Blood 0.0.23 accepts Light or Dark on the window. Ichor starts with
+Light and resolves semantic roles into Rune's per-frame style palette.
+The Inspector and Assets forms share these fields and actions. A field
+keeps a light fill and a dark caret. Rune draws keyboard focus. A thicker
+outline marks hover. Pressing a button reverses its text and background.
+A checkmark identifies the selection. Text identifies unavailable or
+pending actions.
+
+Reproduce the [focused checks](theme_tests.blood) with
+`BLOOD_NO_VERDICT_CACHE=1 blood test editor/theme_tests.blood --engine native`.
+They exercise the in-memory controls with synthetic input and measure
+the submitted colors and logical bounds. For [GUI-FOUND-001](../PROGRESS/matrix.md#gui-found-001),
+also check the [running editor](../PROGRESS/evidence.md#ui-acceptance)
+with the platform reader, live composition, compact overflow and motion
+settings on the target display. Record desktop results separately.
+
 ## Verification
 
 Run from the repository root with a matching `sh tools/build.sh dev` build.

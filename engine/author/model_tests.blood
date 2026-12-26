@@ -1,0 +1,209 @@
+namespace ichor.author
+
+// One review by A and a competing direct edit by B. The original writer
+// can be revoked at any point. Publication and world adoption are separate.
+@derive(Eq, Hash, Copy)
+priv struct Expected {
+    revision: u64 = 1,
+    planned: bool = false,
+    other: bool = false,
+    revoked: bool = false,
+    published: u64 = 0,
+    adopted: bool = false,
+}
+
+@derive(std.Json, Eq, Copy)
+priv enum Action { Inspect, Plan, Cancel, Commit, Compete, Retry, Undo, Redo, Revoke, Restart, CancelCook, Publish, Adopt }
+
+@derive(Copy)
+priv struct Editing {}
+
+impl verify.Named<Action> for Editing {
+    fn action_name(_m: Self, action: Action) -> str { std.json.encode(action) }
+}
+
+impl verify.Model<Expected, Action> for Editing {
+    fn init(_m: Self, mut roots: Vec<Expected>) { roots.push(Expected {}) }
+
+    fn actions(_m: Self, s: Expected, mut out: Vec<Action>) {
+        out.push(.Inspect)
+        if s.revision == 1 {
+            out.push(.Compete)
+            if !s.planned { out.push(.Plan) }
+        }
+        if s.planned {
+            out.push(.Commit)
+            out.push(.Cancel)
+        }
+        if s.revision >= 2 && !s.other {
+            out.push(.Retry)
+            if s.revision == 2 { out.push(.Undo) }
+            if s.revision == 3 { out.push(.Redo) }
+        }
+        if !s.revoked { out.push(.Revoke) }
+        out.push(.Restart)
+        if s.revision >= 2 && s.published == 0 { out.push(.CancelCook); out.push(.Publish) }
+        if s.published != 0 && !s.adopted { out.push(.Adopt) }
+    }
+
+    fn step(_m: Self, s: Expected, action: Action) -> Option<Expected> {
+        let next = s
+        match action {
+            .Plan => next.planned = !s.revoked,
+            .Cancel => next.planned = false,
+            .Commit if !s.revoked && s.revision == 1 => { next.revision += 1; next.planned = false },
+            .Compete => { next.revision += 1; next.other = true },
+            .Undo | .Redo if !s.revoked => next.revision += 1,
+            .Revoke => next.revoked = true,
+            .Publish => next.published = s.revision,
+            .Restart | .Adopt => next.adopted = s.published != 0,
+            _ => (),
+        }
+        .Some(next)
+    }
+
+    fn check(_m: Self, s: Expected, mut broken: Vec<verify.FailureId>) {
+        if s.revision > 4 || s.published > s.revision || s.adopted && s.published == 0 || s.other && s.revision != 2 {
+            broken.push(verify.FailureId.invariant("source", .Custom("inconsistent source version")))
+        }
+    }
+}
+
+priv fn outcome(s: Expected, a: Action) -> str {
+    match a {
+        .Plan | .Commit | .Undo | .Redo | .Retry if s.revoked => "capability.denied",
+        .Commit if s.revision != 1 => "conflict.stale_revision",
+        _ => "",
+    }
+}
+
+priv fn model_source(mut f: Fixture) -> Write needs { std.sys.Clock, std.sys.Random, std.os.Libc, std.test.Asserts } {
+    f.owner.cursor_key = "synthetic-key"
+    let bytes: Vec<u8> = [10, 11, 12, 13, 14, 15, 16, 17]
+    let start = BeginBlock { project_id: "p-demo", size: bytes.len(), digest: ichor.content.digest(bytes) }
+    let begun = f.blocks.handle(f.state, f.owner, "author.block.begin", ichor.rpc.success(start).data)
+    let token = (begun.data.get("token") ?? .Null).as_str() ?? ""
+    let append = AppendBlock { project_id: "p-demo", token: token.clone(), offset: 0, hex: std.enc.hex_str(bytes) }
+    assert f.blocks.handle(f.state, f.owner, "author.block.append", ichor.rpc.success(append).data).code == ""
+    let end = BlockToken { project_id: "p-demo", token: token.clone() }
+    assert f.blocks.handle(f.state, f.owner, "author.block.finish", ichor.rpc.success(end).data).code == ""
+    let block = r#"{"op":"source.block","index":0,"token":"TOKEN"}"#.replace("TOKEN", token)
+    let sample = r#"{"op":"material.sample","index":0,"offset":0}"#
+    request(0, CREATE.replace("}]", "},$block,$sample]"), "create")
+}
+
+test "AUTHOR-001 AUTHOR-002 every bounded edit and publication edge matches service state" {
+    provide { std.sys.Host, std.os.Libc } {
+        let model = Editing {}
+        let graph = verify.spec<Editing, Expected, Action>(model).try_explore(.{ name: "author.source", deadlock: true })
+        graph.verdict.assert_proved()
+        assert graph.space.is_exhausted()
+        let dir = std.r#test.TempDir.with_prefix("source-model")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let .Some(initial) = fixture(dir.path()) else { assert false; return }
+        let create = model_source(mut initial)
+        assert call(mut initial, "owner", "apply", create).code == ""
+        let port = r#"[{"op":"source.rename","name":"Port"},{"op":"material.sample","index":0,"offset":4}]"#
+        let edges: u64 = 0
+        for i in 0..graph.space.states_len() {
+            let .Some(s) = graph.space.get_cloned(i) else { assert false; return }
+            let actions: Vec<Action> = []
+            verify.Model.actions(model, s, mut actions)
+            for last in actions {
+                let steps = graph.space.trace(std.arena.Ordinal.of(i))
+                steps.push(last)
+                let f = initial.clone()
+                let expected = Expected {}
+                let pending = request(1, port, "port")
+                let receipt: Option<ichor.rpc.Reply> = .None
+                let world = ichor.live.State.start("model", f.scene)?
+                let pin = "cg-1"
+                for action in steps {
+                    let .Some(next) = verify.Model.step(model, expected, action) else { assert false; return }
+                    let code = ""
+                    match action {
+                        .Inspect => {
+                            let q = std.json.Value.parse(r#"{"project_id":"p-demo","asset_id":"rail"}"#)?
+                            code = read(f.state, f.scene, f.content, f.blocks, f.a, "author.source.inspect", q).code
+                        },
+                        .Plan => {
+                            let reply = call(mut f, "a", "plan", request(1, port))
+                            code = reply.code.clone()
+                            if code.is_empty() { pending.digest = reply.data.get("digest")?.as_str() }
+                        },
+                        .Cancel => pending.digest = .None,
+                        .Commit | .Retry => {
+                            let reply = call(mut f, "a", "apply", pending)
+                            code = reply.code.clone()
+                            if action == .Commit && code.is_empty() { receipt = .Some(reply.clone()) }
+                            if action == .Retry && !expected.revoked { assert receipt == .Some(reply) }
+                        },
+                        .Compete => code = call(mut f, "b", "apply", request(1, STARBOARD, "other")).code,
+                        .Undo | .Redo => {
+                            let op = if action == .Undo { "undo" } else { "redo" }
+                            let q = request(expected.revision, "", op)
+                            q.content_generation = f.scene.content_generation.clone()
+                            q.transaction_id = .Some("tx-2")
+                            code = call(mut f, "a", op, q).code
+                        },
+                        .Revoke => f.a.edit = false,
+                        .CancelCook | .Publish => {
+                            let stamps: Vec<ichor.content.SceneStamp> = []
+                            assert stage(mut f, mut stamps, "stage").code == ""
+                            let revision = f.content.revision
+                            let ticket = ichor.content.prepare(mut f.content, revision, "owner", true)?
+                            if action == .CancelCook {
+                                ichor.content.cancel(mut f.content, "owner", ticket.attempt)?
+                                assert (try ichor.content.publish(mut f.content, "owner", ticket.attempt, true)).is_err()
+                            } else {
+                                pin = ichor.content.publish(mut f.content, "owner", ticket.attempt, true)?
+                                f.scene.content_generation = pin.clone()
+                                let product = ichor.content.resolve(f.content, pin, "rail", "material")?
+                                let color: u32 = if expected.other || expected.revision == 3 { 0x0a0b0c0d } else { 0x0e0f1011 }
+                                assert ichor.content.read_material(product)?.rgba == color
+                            }
+                            let record = ichor.content.inspect(f.content, "rail")?
+                            assert record.source.origin.settings == "revision=${expected.revision}"
+                        },
+                        .Restart | .Adopt => {
+                            if action == .Restart {
+                                f.scene = std.json.decode<ichor.scene.State>(std.json.encode(f.scene))?
+                                f.state = std.json.decode<State>(std.json.encode(f.state))?
+                                f.content = std.json.decode<ichor.content.State>(std.json.encode(f.content))?
+                                let .Some(reopened) = Blocks.open(std.path.join(dir.path(), "source.db"), "p-demo") else {
+                                    assert false
+                                    return
+                                }
+                                f.blocks = move reopened
+                            }
+                            world = ichor.live.State.start("new", f.scene)?
+                        },
+                    }
+                    assert code == outcome(expected, action)
+                    let name = if next.other { "Starboard" } else if next.revision == 1 || next.revision == 3 { "Rail" } else { "Port" }
+                    assert f.state.sources[0].name == name && f.a.edit != next.revoked
+                    assert f.scene.revision == next.revision && f.scene.sequence == next.revision
+                    assert f.state.sources[0].revision == next.revision && placements(f.scene, "rail").len() == 2
+                    let block = f.state.sources[0].blocks[0]
+                    assert f.blocks.read(block) == .Some([10u8, 11, 12, 13, 14, 15, 16, 17])
+                    let rgba: u64 = if name == "Port" { 0x0e0f1011 } else { 0x0a0b0c0d }
+                    let doc = std.json.decode<ichor.content.Document>(f.state.sources[0].data.encode())?
+                    assert doc.objects[0].fields[0].value.as_u64() == .Some(rgba)
+                    if receipt is .Some(saved) {
+                        let get = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","idempotency_key":"port"}"#)?
+                        let recovered = ichor.scene.prepare(f.scene, f.a, "transaction.get", get).reply
+                        if next.revoked { assert recovered.code == "capability.denied" }
+                        else { assert recovered == saved }
+                    }
+                    assert ichor.content.generation(f.content) == pin && (pin == "cg-1") == (next.published == 0)
+                    let active = world.snapshot()?
+                    assert active.content_generation == (if next.adopted { pin.clone() } else { "cg-1" })
+                    expected = next
+                }
+                edges += 1
+            }
+        }
+        assert edges == graph.space.generated_edges()
+        std.sys.Stdio.eprintln("author.source states=${graph.space.states_len()} native edges=$edges")
+    }
+}

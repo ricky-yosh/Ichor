@@ -1,0 +1,128 @@
+namespace ichorchecks
+
+priv const SOURCE_APPLY: str = "author.source.apply"
+priv const SOURCE_PLAN: str = "author.source.plan"
+priv const SOURCE_INSPECT: str = "author.source.inspect"
+
+priv fn source_id() -> std.json.Value needs { std.test.Asserts } {
+    put(project_params(), "asset_id", str_value("rail"))
+}
+
+priv fn source_args(rev: u64, source: u64) -> std.json.Value needs { std.test.Asserts } {
+    let base = merge(scene_target(), json(r#"{"catalog":"cat-1","asset_id":"rail","schema":1,"scope":"shared"}"#))
+    merge(base, obj([("expected_revision", value(rev)), ("source_revision", value(source))]))
+}
+
+priv fn create_source(placements: Vec<str>) -> std.json.Value needs { std.test.Asserts } {
+    let command = json(r#"{"op":"source.create","kind":"material","name":"Rail","license":"CC0","notice":"Source fixture"}"#)
+    put(command, "placements", value(placements))
+}
+
+priv fn rename_source(name: str) -> std.json.Value needs { std.test.Asserts } {
+    let command = obj([("op", str_value("source.rename")), ("name", str_value(name))])
+    put(source_args(2, 2), "commands", array([command]))
+}
+
+priv fn source_winner(h: App) -> Request
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    let ids: Vec<str> = [SOURCE_APPLY, SOURCE_PLAN, SOURCE_INSPECT, "author.source.undo", "author.source.redo"]
+    h.catalog(ids, "a")?
+    let discover = json(r#"{"ids":["author.source.plan"],"projection":["params"],"max_depth":16}"#)
+    let variants = h.checked("control.discover", discover, "a")?
+    assert equivalent(h.by_socket("control.discover", discover, "a")?, variants)
+    assert variants.encode().contains("source.rename")
+    let add = merge(scene_target(), json(r#"{"expected_revision":0,"idempotency_key":"boat","commands":[{"op":"entity.create","parent":{"object_id":"root"},"name":"Boat","temp_id":"boat"}]}"#))
+    let boat = h.checked("edit.apply", add)?
+    let command = create_source(["root", text(boat, "allocated.boat")])
+    let initial = keyed(put(source_args(1, 0), "commands", array([command])), "rail")
+    assert number(h.checked(SOURCE_APPLY, initial, "a")?, "revision") == 2
+    let before = h.checked(SOURCE_INSPECT, source_id(), "a")?
+    assert equivalent(before, h.by_socket(SOURCE_INSPECT, source_id(), "b")?)
+    assert field(before, "placements").len() == 2
+    let port = rename_source("Port")
+    let starboard = rename_source("Starboard")
+    let cancelled = h.checked(SOURCE_PLAN, port, "a")?
+    assert equivalent(before, h.by_socket(SOURCE_INSPECT, source_id(), "b")?)
+    let left = h.by_socket(SOURCE_PLAN, port, "a")?
+    let right = h.checked(SOURCE_PLAN, starboard, "b")?
+    assert equivalent(cancelled, left) && equivalent(right, h.by_socket(SOURCE_PLAN, starboard, "b")?)
+    let a = request(SOURCE_APPLY, keyed(put(port, "digest", field(left, "digest")), "port"), "a")
+    let b = request(SOURCE_APPLY, keyed(put(starboard, "digest", field(right, "digest")), "starboard"), "b")
+    let (x, y) = h.compete(a, b)?
+    assert x.error.is_empty() != y.error.is_empty()
+    let (winner, saved, loser) = if x.error.is_empty() { (a, x, y) } else { (b, y, x) }
+    assert loser.error == "conflict.stale_revision"
+    assert number(saved.data, "revision") == 3 && text(saved.data, "transaction_id") == "tx-3"
+    let after = h.checked(SOURCE_INSPECT, source_id(), "b")?
+    assert text(after, "name") == text(winner.params, "commands.0.name")
+    assert equivalent(field(before, "placements"), field(after, "placements"))
+    let snapshot = h.checked("session.snapshot", scope_params(), "a")?
+    for object in items(field(snapshot, "objects")) { assert text(object, "asset_id") == "rail" }
+    let events = put(scope_params(), "after_sequence", value<u64>(2))
+    let redacted = h.checked("transaction.list", events, "viewer")?
+    assert !redacted.encode().contains("rail") && text(redacted, "events.0.operation") == "state.changed"
+    assert field(h.by_socket("transaction.list", events, "b")?, "events").len() == 1
+    for denied in ["viewer", "agent"] {
+        let _ = h.checked(SOURCE_INSPECT, source_id(), denied, "capability.denied")?
+        assert text(h.wire(denied, SOURCE_APPLY, winner.params)?, "error.data.code") == "capability.denied"
+    }
+    winner
+}
+
+test "AUTHOR-001 source-edit-v1 CLI writers race and resume their RPC receipt after restart" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let first = h.start("source-edit")?
+        defer std.sys.IoChild.abort(move first)
+        let winner = source_winner(h)?
+        let lookup = merge(scope_params(), pick(winner.params, ["idempotency_key"]))
+        let receipt = h.checked("transaction.get", lookup, winner.writer)?
+        h.kill(mut first)?
+        let second = h.start("reopened")?
+        defer std.sys.IoChild.abort(move second)
+        assert equivalent(receipt, h.by_socket(SOURCE_APPLY, winner.params, winner.writer)?)
+        assert equivalent(receipt, h.checked("transaction.get", lookup, winner.writer)?)
+        let _ = h.checked(SOURCE_APPLY, put(winner.params, "digest", str_value("changed")), winner.writer, "idempotency.reused")?
+        let undo = keyed(put(source_args(3, 3), "transaction_id", str_value("tx-3")), "undo")
+        let redo = keyed(put(source_args(4, 4), "transaction_id", str_value("tx-3")), "redo")
+        assert number(h.checked("author.source.undo", undo, winner.writer)?, "revision") == 4
+        assert text(h.by_socket(SOURCE_INSPECT, source_id())?, "name") == "Rail"
+        assert number(h.by_socket("author.source.redo", redo, winner.writer)?, "revision") == 5
+        assert text(h.checked(SOURCE_INSPECT, source_id())?, "name") == text(winner.params, "commands.0.name")
+        let packet = h.packet(winner.writer)?
+        defer packet.zeroize()
+        std.sys.Fs.remove(h.grant(winner.writer))?
+        reject_frame(h, mut second, packet, frame("transaction.get", lookup))?
+        h.stop(mut second)?
+    }
+}
+
+test "AUTHOR-001 source-edit-v1 interruption before publication and a lost reply" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let first = h.start("precommit", [], true)?
+        defer std.sys.IoChild.abort(move first)
+        let initial = keyed(put(source_args(0, 0), "commands", array([create_source(["root"])])), "rail")
+        let _ = h.call("debug.fault.arm", fault(), "debug", "", 0, true)?
+        let _ = h.call(SOURCE_APPLY, initial, "a", "fault.precommit", 1)?
+        assert flag(h.call("debug.fault.inspect", json("{}"), "debug", "", 0, true)?, "consumed")
+        h.kill(mut first)?
+        let second = h.start("retry", [], true)?
+        defer std.sys.IoChild.abort(move second)
+        let _ = h.checked(SOURCE_INSPECT, source_id(), "a", "asset.missing")?
+        let lookup = keyed(scope_params(), "rail")
+        let _ = h.checked("transaction.get", lookup, "a", "outcome.unknown")?
+        let _ = h.by_socket(SOURCE_APPLY, initial, "a", true)?
+        let receipt = h.by_socket("transaction.get", lookup, "a")?
+        h.kill(mut second)?
+        let third = h.start("lost", [], true)?
+        defer std.sys.IoChild.abort(move third)
+        assert equivalent(h.checked(SOURCE_APPLY, initial, "a")?, receipt)
+        assert number(h.checked("session.snapshot", scope_params())?, "revision") == 1
+        h.stop(mut third)?
+    }
+}

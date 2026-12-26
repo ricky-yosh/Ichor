@@ -1,0 +1,149 @@
+namespace ichor.mesh
+
+priv fn publish(mut content: ichor.content.State) -> str fails { ichor.content.Error } {
+    let revision = content.revision
+    let ticket = ichor.content.prepare(mut content, revision, "artist", false)?
+    ichor.content.publish(mut content, "artist", ticket.attempt, true)?
+}
+
+priv fn save_mesh(mut content: ichor.content.State, id: str, m: Mesh) fails { ichor.content.Error } {
+    let origin = ichor.content.Origin { license: "CC0", notice: "Ichor test rail", distribute: true }
+    let sources = products(id, ichor.rpc.success(m).data, origin)
+    assert sources.len() == 1
+    let revision = content.revision
+    let _ = ichor.content.adopt(mut content, revision, "artist", sources[0])?
+}
+
+priv fn verify_rail(mesh: ichor.content.Mesh, changed: bool) {
+    let height = if changed { 1.08 } else { 1.0 }
+    let count: u64 = if changed { 20 } else { 12 }
+    let face: u64 = if changed { 8 } else { 6 }
+    assert mesh.vertices.len() == count * 3
+    let lo = xyz(1.0e6, 1.0e6, 1.0e6)
+    let hi = xyz(-1.0e6, -1.0e6, -1.0e6)
+    for v in mesh.vertices {
+        lo = low(lo, position(v))
+        hi = high(hi, position(v))
+        let normal = xyz(v.nx, v.ny, v.nz)
+        let tangent = xyz(v.tx, v.ty, v.tz)
+        assert (normal.length() - 1.0).abs() < 1.0e-6 && (tangent.length() - 1.0).abs() < 1.0e-6
+        assert normal.dot(tangent).abs() < 1.0e-6 && v.handedness.abs() == 1.0
+    }
+    assert lo == xyz(-1.0, 0.0, -0.5) && hi == xyz(1.0, height, 0.5)
+    let down = xyz(0.0, -1.0, 0.0)
+    let .Some(a) = raycast(mesh, xyz(-0.5, 2.0, 0.25), down) else { assert false; return }
+    let .Some(b) = raycast(mesh, xyz(0.5, 2.0, 0.125), down) else { assert false; return }
+    assert a.face == face && b.face == face + 1
+    assert a.normal == xyz(0.0, 1.0, 0.0) && b.normal == a.normal
+    assert (a.position.y - height).abs() < 1.0e-6 && (b.position.y - height).abs() < 1.0e-6
+    assert (a.u - 0.25).abs() < 1.0e-6 && (a.v - 0.75).abs() < 1.0e-6
+    assert (b.u - 0.25).abs() < 1.0e-6 && (b.v - 0.375).abs() < 1.0e-6
+}
+
+test "MESH-002 cook both ownership cases, reject failed publication, retain pins and verify cold bundle rays" {
+    for forked in [false, true] {
+        let content = ichor.content.State.new()
+        let m = rail()?
+        save_mesh(mut content, "rail", m)?
+        let old = publish(mut content)?
+        let before = ichor.content.resolve(content, old, "rail", "mesh")?
+        verify_rail(ichor.content.read_mesh(before)?, false)
+        let project = ichor.scene.State.new()
+        project.content_generation = old.clone()
+        project.scenes[0].objects[0].asset_id = "rail"
+        project.scenes[0].objects[0].asset_kind = "mesh"
+        project.scenes[0].objects.push(ichor.scene.Object { object_id: "second", name: "Cutter",
+            position: [4.0, 0.0, 0.0], asset_kind: "mesh", asset_id: "rail" })
+        let camera = ichor.render.View { width: 96, height: 64 }
+        assert ichor.render.authored(project, content, "scene-main", 0, camera)?.triangles.len() == 24
+        let changed = preview(ichor.rpc.success(m).data, operation(LIFT))?
+        let id = if forked { "port" } else { "rail" }
+        save_mesh(mut content, id, changed)?
+        let revision = content.revision
+        let ticket = ichor.content.prepare(mut content, revision, "artist", false)?
+        assert (try ichor.content.publish(mut content, "artist", ticket.attempt, false)).is_err()
+        assert ichor.content.generation(content) == old
+        let current = publish(mut content)?
+        assert current != old
+        assert ichor.render.pinned(project, content, "scene-main", 1, camera)?.triangles.len() == 24
+        assert ichor.content.resolve(content, old, "rail", "mesh")? == before
+        project.content_generation = current.clone()
+        project.scenes[0].objects[0].asset_id = id.clone()
+        let scene = ichor.render.authored(project, content, "scene-main", 2, camera)?
+        let expected: u64 = if forked { 32 } else { 40 }
+        assert scene.triangles.len() == expected
+        for t in scene.triangles { assert t.normals.is_some() }
+        let roots: Vec<str> = if forked { ["port", "rail"] } else { ["rail"] }
+        let package = ichor.content.published_bundle(content, current, roots)?
+        let cold = std.json.decode<ichor.content.Bundle>(std.json.encode(package))?
+        let playback = ichor.render.from_bundle(project, cold, "scene-main", 2, camera)?
+        assert playback.triangles == scene.triangles
+        for item in cold.products {
+            let edited = item.asset_id == id
+            if !edited { assert item.product_hash == before.product_hash }
+            verify_rail(ichor.content.read_mesh(item)?, edited)
+        }
+    }
+}
+
+test "MESH-001 MESH-002 normal locks survive UV edits and mirrored tangent sign changes" {
+    let m = rail()?
+    let locked = preview(ichor.rpc.success(m).data, operation(r#"{"op":"mesh.normal","face":6,"vertex":1,"normal":[0,0.8,0.6]}"#))?
+    let source = ichor.rpc.success(locked).data
+    assert edit(source, operation(r#"{"op":"mesh.normal","face":6,"vertex":1,"normal":[0,1,0]}"#)).code == "mesh.locked"
+    let moved = preview(source, operation(r#"{"op":"mesh.uv","face":7,"vertex":1,"uv":[0.875,1]}"#))?
+    assert moved.faces[5] == locked.faces[5]
+    let content = ichor.content.State.new()
+    save_mesh(mut content, "rail", moved)?
+    let old = publish(mut content)?
+    let before = ichor.content.read_mesh(ichor.content.resolve(content, old, "rail", "mesh")?)?
+    let mirrored = preview(ichor.rpc.success(moved).data,
+        operation(r#"{"op":"mesh.uv_transform","face":7,"translate":[0,0],"scale":[-1,1],"degrees":0}"#))?
+    save_mesh(mut content, "rail", mirrored)?
+    let pin = publish(mut content)?
+    let after = ichor.content.read_mesh(ichor.content.resolve(content, pin, "rail", "mesh")?)?
+    assert after.vertices[30].ny == 0.8 && after.vertices[30].nz == 0.6 && after.vertices[30] == before.vertices[30]
+    assert after.vertices[33].handedness == -before.vertices[33].handedness
+    assert edit(source, operation(r#"{"op":"mesh.uv","face":7,"vertex":1,"uv":[0,0]}"#)).code == "mesh.uv"
+}
+
+test "MESH-002 MESH-003 published caps sample the blue and red texels in a head-on view with the same cold playback" {
+    let content = ichor.content.State.new()
+    let m = rail()?
+    extrude(mut m, [6, 7], 0.08)?
+    m.rebuild(true)?
+    save_mesh(mut content, "rail", m)?
+    let origin = ichor.content.Origin { license: "CC0", notice: "Ichor color check", distribute: true }
+    let pixels = "P3 2 2 255 255 0 0 0 255 0 0 0 255 255 255 255"
+    let _ = ichor.content.adopt(mut content, 1, "artist", ichor.content.Source {
+        asset_id: "swatch", path: "art/swatch.ppm", kind: "texture", bytes: std.bytes.of_str(pixels), origin: origin.clone(),
+    })?
+    let surface = ichor.content.Object { object_id: "surface",
+        assets: [ichor.content.Link { asset_id: "swatch", kind: "texture" }],
+        fields: [ichor.content.Field { id: 5, name: "lit", value: .Bool(false) }] }
+    let material = ichor.content.Document { format: "material", version: 2, objects: [surface] }
+    let _ = ichor.content.adopt(mut content, 2, "artist", ichor.content.Source {
+        asset_id: "paint", path: "art/paint.json", kind: "material",
+        bytes: std.bytes.of_str(std.json.encode(material)), origin,
+    })?
+    let project = ichor.scene.State.new()
+    project.content_generation = publish(mut content)?
+    project.scenes[0].objects[0].asset_id = "rail"
+    project.scenes[0].objects[0].asset_kind = "mesh"
+    project.scenes[0].objects[0].reference_id = "coat"
+    project.scenes[0].objects.push(ichor.scene.Object { object_id: "coat", name: "Paint",
+        asset_kind: "material", asset_id: "paint" })
+    let package = ichor.content.published_bundle(content, project.content_generation, ["rail", "paint"])?
+    for abc in [true, false] {
+        let view = ichor.render.View { width: 65, height: 65, pitch: -std.f64.PI * 0.5,
+            x: if abc { -0.5 } else { 0.5 }, y: 2.0, z: if abc { 0.25 } else { 0.125 } }
+        let scene = ichor.render.authored(project, content, "scene-main", 0, view)?
+        let frame = ichor.render.capture(scene, 65, 65)?
+        let index = (32 * 65 + 32) * 4
+        assert frame.pick_object(32, 32) == .Some("root")
+        assert frame.rgba[index] == (if abc { 0 } else { 255 })
+        assert frame.rgba[index + 1] == 0 && frame.rgba[index + 2] == (if abc { 255 } else { 0 })
+        let cold = ichor.render.from_bundle(project, package, "scene-main", 0, view)?
+        assert ichor.render.capture(cold, 65, 65)?.rgba == frame.rgba
+    }
+}

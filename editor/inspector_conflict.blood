@@ -1,0 +1,148 @@
+namespace ichoreditor
+
+// Compare the field the author actually edited. A project-wide revision
+// invalidates every plan, but only conflicting values need a choice.
+struct FieldChange {
+    saved: Draft,
+    proposed: str,
+    conflict: str = "",
+    writer: str = "",
+}
+
+priv fn Draft.field_path(d: Draft) -> str {
+    match d.axis {
+        "Position" | "Rotation" | "Scale" => "Transform.${std.text.lower(d.axis)}",
+        "Name" | "Parent" | "Asset" => std.text.lower(d.axis),
+        "Actor collision layer" => "Actor.layer",
+        _ if d.axis.starts_with("Actor ") => "Actor.${d.axis[6..]}",
+        _ if d.axis.starts_with("Data ") => d.axis[5..].clone(),
+        _ => "object",
+    }
+}
+
+fn Draft.current(d: Draft, s: Snapshot) -> Option<Draft> {
+    if d.project != s.project_id || d.scene != s.scene_id || d.content != s.content_generation ||
+        d.catalog != s.catalog || d.revision > s.revision || s.projection != "full" || s.target != "project" { return .None }
+    let saved = draft_for(s, d.object_id, d.axis)?
+    if d.generation != saved.generation { return .None }
+    .Some(saved)
+}
+
+fn Projection.field_change(p: Projection, d: Draft) -> Option<FieldChange> {
+    if !p.stale.is_empty() { return .None }
+    let saved = d.current(p.snapshot)?
+    let result = FieldChange { saved: saved.clone(), proposed: d.value.clone() }
+    for entry in p.history {
+        let event = entry.event
+        if event.revision > d.revision && event.scene_id == d.scene && event.removed.contains(d.object_id) { return .None }
+    }
+    if saved.old == d.old { return .Some(result) }
+    let contested: Vec<u64> = []
+    let base: Vec<f64> = []
+    if d.vector() {
+        base = std.json.decode<Vec<f64>>(d.old) ?? return .None
+        let values = std.json.decode<Vec<f64>>(saved.old) ?? return .None
+        let parts = d.fields()
+        if base.len() != 3 || values.len() != 3 || parts.len() != 3 { return .None }
+        let axes = ["X", "Y", "Z"]
+        let conflicts: Vec<str> = []
+        for i in 0..3 {
+            if base[i] == values[i] { continue }
+            let local = try std.json.decode<f64>(parts[i])
+            if local is .Ok(value) && value == base[i] {
+                parts[i] = std.json.encode(values[i])
+            } else if !(local is .Ok(value) && value == values[i]) {
+                conflicts.push(axes[i].clone())
+                contested.push(i)
+            }
+        }
+        result.proposed = "[${std.text.join(parts, ",")}]"
+        if !conflicts.is_empty() { result.conflict = "${d.axis} ${std.text.join(conflicts, ", ")}" }
+    } else { result.conflict = d.axis.clone() }
+    // Never infer attribution from an unrelated event or a shared label.
+    let path = "${p.snapshot.scene_id}/${d.object_id}/${d.field_path()}"
+    if p.history.is_empty() || p.history[0].event.revision > d.revision.saturating_add(1) { return .Some(result) }
+    for entry in p.history {
+        let event = entry.event
+        if event.revision <= d.revision || event.scene_id != p.snapshot.scene_id || event.redacted ||
+            event.projection != "full" || !event.changed_paths.contains(path) { continue }
+        if !d.vector() { result.writer = event.writer.clone(); continue }
+        // Transform updates carry all three components. A later Y-only
+        // save must not take credit for the competing X value.
+        for item in event.objects {
+            if item.object_id != d.object_id || item.generation != d.generation || item.position.len() != 3 { continue }
+            for i in contested {
+                let value = match d.axis {
+                    "Rotation" => item.rotation_degrees(i),
+                    "Scale" => item.scale_factor(i),
+                    _ => item.position[i],
+                }
+                if value != base[i] { base[i] = value; result.writer = event.writer.clone() }
+            }
+        }
+    }
+    .Some(result)
+}
+
+priv fn Draft.displaces(d: Draft, other: Draft) -> bool {
+    if d.project != other.project || d.scene != other.scene { return false }
+    if d.axis == "Delete" && other.axis == "Parent" && other.value == d.object_id { return true }
+    if d.object_id != other.object_id || d.generation != other.generation { return false }
+    if d.axis == "Delete" { return true }
+    if d.axis == "Actor remove" { return other.axis.starts_with("Actor ") }
+    if d.axis.starts_with("Data remove ") { return other.axis.starts_with("Data ${d.axis[12..]}.") }
+    d.axis == "Asset" && other.axis == "Asset"
+}
+
+// Check on Plan, on receipt of the plan and again on Submit. A sibling
+// Inspector might have begun editing after the delete was reviewed.
+fn Session.inspector_issue(c: Session, owner: u64, d: Draft) -> str {
+    if !c.allowed("session.snapshot") || !c.allowed("author.batch.apply") || !c.allowed("author.batch.plan") ||
+        (d.axis.starts_with("Actor ") && !c.actor_allowed(d.axis)) ||
+        (d.axis.starts_with("Data ") && !c.data_allowed(d.axis)) ||
+        c.unresolved.is_some() ||
+        !(c.drafts.get_view(owner) is .Some(active) && active == d) ||
+        !(c.projection is .Some(p) && p.stale.is_empty() && p.snapshot.revision == d.revision &&
+            d.current(p.snapshot) is .Some(saved) && saved.old == d.old) {
+        return "Draft or saved values changed • Check the Inspector before reviewing again."
+    }
+    for panel in c.drafts.keys_view() {
+        if panel != owner && c.drafts.get_view(panel) is .Some(other) && d.displaces(other) {
+            return "Resolve ${other.axis} in Inspector $panel before changing ${d.object_id}."
+        }
+    }
+    ""
+}
+
+fn Editor.resolve_field(mut e: Editor, id: u64, shown: Draft, revision: u64, use_saved: bool) {
+    let c = e.client
+    if !c.allowed("session.snapshot") || c.unresolved.is_some() || c.review.is_some() ||
+        c.pending.is_some() || c.open_trial(id).is_some() ||
+        !(c.drafts.get_view(id) is .Some(active) && active == shown) ||
+        !(c.projection is .Some(p) && p.snapshot.revision == revision) {
+        e.client.status = "Comparison changed or a request is pending • Check both values again."
+        return
+    }
+    let .Some(current) = c.projection else { return }
+    let .Some(change) = current.field_change(shown) else { return }
+    if use_saved {
+        e.discard_draft(id)
+        e.sync_inspectors()
+        return
+    }
+    if !c.allowed("author.batch.plan") || !c.allowed("author.batch.apply") ||
+        (shown.axis.starts_with("Actor ") && !c.actor_allowed(shown.axis)) ||
+        (shown.axis.starts_with("Data ") && !c.data_allowed(shown.axis)) { return }
+    let next = shown.clone()
+    next.old = change.saved.old.clone()
+    next.revision = revision
+    next.value = change.proposed.clone()
+    next.input_version = next.input_version.saturating_add(1)
+    next.end_trial()
+    if next.params(current.snapshot, "", "").is_none() {
+        e.client.status = next.data_error(current.snapshot) ?? "Complete the draft before reviewing it."
+        return
+    }
+    e.client.drafts.insert(id, move next)
+    e.client.plan(id)
+}

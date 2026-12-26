@@ -1,0 +1,220 @@
+namespace ichoreditor
+
+// Follow belongs to one authorized editor session. A restored Layout.follow
+// flag, opening Activity and choosing a filter have no authority to start it.
+struct Following {
+    enabled: bool = false,
+    paused: bool = false,
+    writer: str = "",
+    view: u64 = 0,
+    session: str = "",
+    catalog: str = "",
+    principal: str = "",
+    project: str = "",
+    generation: str = "",
+    first_request: u64 = 0,
+}
+
+enum ActivityCommand {
+    Enable, Pause, Off, Writer(str), View(u64),
+    Results, Review { sequence: u64, id: str }, Dismiss,
+}
+
+fn Editor.follow(e: Editor) -> bool {
+    let f = e.following
+    if !f.enabled || f.paused || e.layout.quiet || !e.client.allowed("session.subscribe") { return false }
+    if e.client.pending is .Some(req) && req.reason is .Poll && req.work.id < f.first_request { return false }
+    let .Some(cat) = e.client.catalog else { return false }
+    let .Some(p) = e.client.projection else { return false }
+    f.session == cat.session && f.catalog == cat.version && f.principal == cat.writer &&
+        f.project == p.snapshot.project_id && f.generation == p.snapshot.cursor.generation && p.stale.is_empty()
+}
+
+priv fn Editor.reset_cue(mut e: Editor) {
+    if std.mem.replace(mut e.client.projection, .None) is .Some(p) {
+        p.cue = .None
+        e.client.projection = .Some(move p)
+    }
+    e.following.first_request = e.client.next
+}
+
+fn Editor.set_follow(mut e: Editor, on: bool) {
+    if !on {
+        e.following.paused = e.following.enabled
+        e.reset_cue()
+        return
+    }
+    if !e.client.allowed("session.subscribe") { return }
+    let .Some(cat) = e.client.catalog else { return }
+    let .Some(p) = e.client.projection else { return }
+    if !p.stale.is_empty() { return }
+    e.following.enabled = true
+    e.following.paused = false
+    e.following.session = cat.session.clone()
+    e.following.catalog = cat.version.clone()
+    e.following.principal = cat.writer.clone()
+    e.following.project = p.snapshot.project_id.clone()
+    e.following.generation = p.snapshot.cursor.generation.clone()
+    e.reset_cue()
+}
+
+priv fn Editor.activity_panel(e: Editor, id: u64) -> Option<Panel> {
+    let pos = e.layout.locate(id)?
+    let root = e.layout.roots[pos.root]
+    let group = root.groups[pos.group]
+    if group.active != id || !e.visible(root, group) || group.panels[pos.tab].kind != "Agent Activity" { return .None }
+    .Some(group.panels[pos.tab].clone())
+}
+
+priv fn Editor.follow_view(e: Editor, id: u64) -> bool {
+    let .Some(pos) = e.layout.locate(id) else { return false }
+    let panel = e.layout.roots[pos.root].groups[pos.group].panels[pos.tab]
+    panel.kind == "Scene" || panel.kind == "Inspector"
+}
+
+// Only one command bar owns a hidden change. A scope never moves to a
+// replacement view when a tab disappears.
+fn Editor.activity_window(e: Editor, window: u64) -> bool {
+    if e.following.view != 0 && e.layout.locate(e.following.view) is .Some(pos) {
+        let root = e.layout.roots[pos.root]
+        if e.visible(root, root.groups[pos.group]) { return window == root.id }
+    }
+    window == 1
+}
+
+fn Editor.check_activity(mut e: Editor) {
+    if e.following.enabled {
+        let f = e.following
+        if e.client.catalog.is_none() || e.client.projection.is_none() ||
+            (e.client.catalog is .Some(cat) && (cat.session != f.session || cat.version != f.catalog ||
+                cat.writer != f.principal || cat.lookup("session.subscribe").is_none())) ||
+            (e.client.projection is .Some(p) && (p.snapshot.project_id != f.project ||
+                p.snapshot.cursor.generation != f.generation)) ||
+            (f.view != 0 && !e.follow_view(f.view)) {
+            e.following = Following {}
+            e.reset_cue()
+        } else if e.client.phase != .Live && !f.paused { e.set_follow(false) }
+    }
+    // No interrupted lookup can keep an old artifact marked available.
+    // The recovered stream remains inspectable via an explicit fresh read.
+    if e.client.phase != .Live { e.client.job.reviews = Map.new() }
+    let panels = e.client.job.results.items_view().to_vec()
+    for panel in panels {
+        if e.layout.locate(panel).is_none() {
+            let _ = e.client.job.results.remove(panel)
+            let _ = e.client.job.reviews.remove(panel)
+        }
+    }
+}
+
+fn Editor.activity_command(mut e: Editor, panel: u64, command: ActivityCommand) {
+    if !e.client.allowed("session.subscribe") { return }
+    let .Some(owner) = e.activity_panel(panel) else { return }
+    let .Some(p) = e.client.projection else { return }
+    if !p.stale.is_empty() { return }
+    match command {
+        .Enable => e.set_follow(true),
+        .Pause => e.set_follow(false),
+        .Off => { e.following = Following {}; e.reset_cue() },
+        .Writer(writer) => {
+            if !e.following.enabled || (!writer.is_empty() && writer != owner.filter.trim()) { return }
+            e.following.writer = writer.clone()
+            e.reset_cue()
+        },
+        .View(id) => {
+            if !e.following.enabled || (id != 0 && !e.follow_view(id)) { return }
+            e.following.view = id
+            e.reset_cue()
+        },
+        .Results => {
+            if !e.client.allowed("job.get") || !e.client.allowed("job.changes") { return }
+            if e.client.job.results.remove(panel) { let _ = e.client.job.reviews.remove(panel) }
+            else { let _ = e.client.job.results.insert(panel) }
+        },
+        .Review { sequence, id } => e.client.review_result(panel, sequence, id),
+        .Dismiss => { let _ = e.client.job.reviews.remove(panel) },
+    }
+}
+
+fn activity_controls(mut v: ui.View<Action>, e: Editor, panel: Panel, p: Projection) {
+    let id = panel.id
+    let f = e.following
+    let label = if !f.enabled { "Enable Follow" } else if f.paused { "Resume Follow" } else { "Pause Follow" }
+    v.row("following", ui.Box { gap: 6.0 }) { mut v =>
+        v.button("toggle", label, .Activity { panel: id, command: if !f.enabled || f.paused { .Enable } else { .Pause } })
+        panel_control(mut v, id)
+        if f.enabled {
+            v.button("stop", "Turn off", .Activity { panel: id, command: .Off })
+            panel_control(mut v, id)
+        }
+    }
+    if f.enabled {
+        let writer = if f.writer.is_empty() { "All writers" } else { f.writer.clone() }
+        let view = if f.view == 0 { "All views" } else { "View ${f.view}" }
+        v.label("$writer · $view")
+        if e.layout.quiet { v.label("Quiet mode hides Follow feedback.") }
+        let filter = panel.filter.trim()
+        if !filter.is_empty() && filter != f.writer {
+            v.button("writer", "Follow only $filter", .Activity { panel: id, command: .Writer(filter.clone()) })
+            panel_control(mut v, id)
+        } else if f.writer.is_empty() { v.label("Enter an exact writer ID in the filter to narrow Follow.") }
+        if !f.writer.is_empty() {
+            v.button("any-writer", "Follow all writers", .Activity { panel: id, command: .Writer("") })
+            panel_control(mut v, id)
+        }
+        if f.view != 0 {
+            v.button("any-view", "Use all views", .Activity { panel: id, command: .View(0) })
+            panel_control(mut v, id)
+        }
+        for root in e.layout.roots {
+            for group in root.groups {
+                if !e.visible(root, group) { continue }
+                for target in group.panels {
+                    if target.id == f.view || (target.kind != "Scene" && target.kind != "Inspector") { continue }
+                    v.button("view-${target.id}", "Only ${target.kind} · View ${target.id}",
+                        .Activity { panel: id, command: .View(target.id) })
+                    panel_control(mut v, id)
+                }
+            }
+        }
+    }
+    if e.client.allowed("job.get") {
+        if e.client.allowed("job.changes") { job_results(mut v, e.client.job, id, p.snapshot) }
+        else { v.label("No job stream. Open Job monitor to look up an ID.") }
+    }
+    if p.evicted { v.label("Transaction history through #${p.evicted_through} is unavailable.") }
+}
+
+// Keep local diagnostics separate from accepted transactions. Only fixed
+// summaries and the project watermark belong in this bounded history.
+fn Projection.notice(mut p: Projection, summary: str) {
+    if p.notices.len() == 32 {
+        let _ = p.notices.remove(0) ?? return
+        p.notices_lost = p.notices_lost.saturating_add(1)
+    }
+    p.notices.push("Project #${p.snapshot.cursor.sequence} · $summary")
+}
+
+fn Editor.activity_reply(mut e: Editor, answer: Answer) {
+    if e.client.phase != .Live || answer.reply.code.is_empty() { return }
+    let .Some(req) = e.client.pending else { return }
+    if req.work.id != answer.id { return }
+    let code = answer.reply.code
+    let summary = if code.starts_with("conflict.") { "Conflict · Review the current values" }
+        else if code.starts_with("transport.") { "Connection interrupted" }
+        else if code == "cursor.expired" || code == "cursor.invalid" { "History gap detected" }
+        else if code == "outcome.unknown" { "Outcome unknown · Check before retrying" }
+        else if code == "artifact.expired" { "Artifact expired" }
+        else { return }
+    if std.mem.replace(mut e.client.projection, .None) is .Some(p) {
+        p.notice(summary)
+        e.client.projection = .Some(move p)
+    }
+}
+
+fn activity_notices(mut v: ui.View<Action>, p: Projection) {
+    if p.notices.is_empty() { return }
+    title(mut v, "Session events")
+    if p.notices_lost > 0 { v.label("Earlier notices through #${p.notices_lost} are unavailable.") }
+    for summary in p.notices { v.label(summary) }
+}

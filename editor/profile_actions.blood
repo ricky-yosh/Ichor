@@ -1,0 +1,285 @@
+namespace ichoreditor
+
+@derive(Copy, Eq)
+enum LayoutPage { List, Save, Selected, Update, Rename, Remove, Share, Import, Deliver, Accept, Repair }
+
+enum LayoutAction {
+    Open(u64), Close, Back, Go(LayoutPage), Select { id: u64, revision: u64 },
+    Name(str), Author(str), Label(str), Path(str), PreviewPage(u64), Confirm(u64),
+}
+
+struct LayoutLibrary {
+    window: u64 = 0, workspace: u64 = 0, revision: u64 = 0, token: u64 = 0,
+    scope: str = "", session: str = "", catalog: str = "",
+    book: NamedLayouts = NamedLayouts { profile: "" },
+    page: LayoutPage = .List, pending: bool = false,
+    selected: u64 = 0, version: u64 = 0,
+    name: str = "", author: str = "", label: str = "", path: str = "",
+    preview: Option<LayoutTemplate> = .None, offset: u64 = 0,
+    status: str = "",
+}
+
+fn LayoutLibrary.item(d: LayoutLibrary) -> Option<NamedLayout> {
+    let i = d.book.index(d.selected, d.version)?
+    .Some(d.book.entries[i].clone())
+}
+
+priv fn Editor.layout_page(mut e: Editor, page: LayoutPage) {
+    e.last_invocation += 1
+    e.layouts.token = e.last_invocation
+    e.layouts.page = page
+    e.layouts.status = ""
+    e.layouts.offset = 0
+    if page == .List {
+        e.layouts.selected = 0
+        e.layouts.version = 0
+        e.layouts.name = ""
+        e.layouts.author = ""
+        e.layouts.label = ""
+        e.layouts.path = ""
+        e.layouts.preview = .None
+    }
+}
+
+// Rune actions enqueue only a local file operation. No layout interaction
+// constructs a service command, submits a form or acquires a grant.
+fn Editor.layout_action(mut e: Editor, action: LayoutAction) {
+    if action is .Close {
+        let window = e.layouts.window
+        e.layouts = LayoutLibrary {}
+        if window != 0 { e.land_window(window) }
+        return
+    }
+    if action is .Open(window) {
+        let .Some(index) = e.layout.window(window) else { return }
+        let host = e.layout.roots[index]
+        if host.detached {
+            e.client.status = "Open named layouts from the workspace window."
+            return
+        }
+        let .Some(scope) = e.layout_scope() else {
+            e.client.status = "Named layouts need a current authorized snapshot and a personal profile."
+            return
+        }
+        let .Some(cat) = e.client.catalog else { return }
+        e.dismiss()
+        e.layouts = LayoutLibrary {
+            window, workspace: host.workspace, revision: e.layout.revision, pending: true, scope,
+            session: cat.session.clone(), catalog: cat.version.clone(),
+            book: NamedLayouts { profile: e.layout.profile.clone() },
+        }
+        e.layout_page(.List)
+        return
+    }
+    if e.layouts.window == 0 || e.layouts.pending { return }
+    let page = e.layouts.page
+    match action {
+        .Open(_) | .Close => (),
+        .Back => e.layout_page(.List),
+        .Go(next) => {
+            if (page == .List && (next == .Save || next == .Import)) ||
+                (page == .Selected && (next == .Update || next == .Rename || next == .Remove || next == .Share)) {
+                e.layout_page(next)
+            }
+        },
+        .Select { id, revision } => {
+            if page != .List || e.layouts.book.index(id, revision).is_none() { return }
+            e.layouts.selected = id
+            e.layouts.version = revision
+            e.layout_page(.Selected)
+        },
+        .Name(value) => if page == .Save || page == .Rename || page == .Accept || page == .Repair {
+            e.layouts.name = value.clone()
+        },
+        .Author(value) => if page == .Share { e.layouts.author = value.clone() },
+        .Label(value) => if page == .Share { e.layouts.label = value.clone() },
+        .Path(value) => if page == .Share || page == .Import { e.layouts.path = value.clone() },
+        .PreviewPage(offset) => if e.layouts.preview is .Some(file) && offset < std.json.encode(file).len() {
+            e.layouts.offset = offset
+        },
+        .Confirm(token) => if token == e.layouts.token && page != .List {
+            e.layouts.pending = true
+        },
+    }
+}
+
+priv fn Editor.can_replace_workspace(e: Editor, root: Root) -> bool {
+    let c = e.client
+    if c.review.is_some() || c.unresolved.is_some() || e.grab.is_some() { return false }
+    if c.pending is .Some(request) {
+        match request.reason { .Poll | .Watch(_) => (), _ => return false }
+    }
+    for group in root.groups {
+        for panel in group.panels {
+            if c.drafts.contains(panel.id) || c.forms.contains(panel.id) || c.bindings.contains(panel.id) ||
+                (panel.kind == "Music" && (e.music.score.dirty || e.music.take.open)) { return false }
+        }
+    }
+    true
+}
+
+priv fn Editor.apply_named(mut e: Editor, item: NamedLayout, index: u64) needs { std.sys.Fs } {
+    if !e.can_replace_workspace(e.layout.roots[index]) {
+        e.layouts.status = "Finish or cancel open edits and pending work before applying this layout."
+        return
+    }
+    let source = item.clone()
+    if source.scope != e.layouts.scope {
+        source.editors.clear()
+        source.focus = 0
+    }
+    let .Some(proposed) = source.arrange(e.layout, index, e.client) else {
+        e.layouts.status = "Layout unavailable. Check pane sizes or return detached tools before retrying."
+        return
+    }
+    let window = e.layouts.window
+    if !e.install_layout(move proposed) {
+        e.last_error = "layout.rejected"
+        e.layouts.status = "Workspace unchanged. Check drafts and profile access, then reopen named layouts."
+        return
+    }
+    e.layouts = LayoutLibrary {}
+    e.land_window(window)
+    e.client.status = "Applied personal layout · ${item.name}"
+}
+
+priv fn Editor.review_template(mut e: Editor, file: LayoutTemplate, page: LayoutPage) {
+    e.layouts.preview = .Some(file.clone())
+    e.layout_page(page)
+}
+
+priv fn Editor.named_operation(mut e: Editor, index: u64, path: str) needs { std.sys.Fs } {
+    let d = e.layouts.clone()
+    let current = read_named(path, e.layout.profile)
+    if d.page == .List {
+        if current is .Some(book) { e.layouts.book = book.clone() }
+        else {
+            e.last_error = "layout.invalid"
+            e.layouts.status = "Saved layouts are unreadable. The file was left intact."
+        }
+        return
+    }
+    if current != .Some(d.book.clone()) || d.revision != e.layout.revision {
+        e.layouts.status = "Workspace or saved layouts changed. Close and reopen to review again."
+        return
+    }
+    let book = d.book.clone()
+    let root = e.layout.roots[index]
+    let name = d.name.trim()
+    if d.page == .Save || d.page == .Rename || d.page == .Accept || d.page == .Repair {
+        if !layout_label(name) { e.layouts.status = "Enter a layout name up to 64 bytes long."; return }
+        for entry in book.entries {
+            if entry.name == name { e.layouts.status = "That name is taken. Choose a different name."; return }
+        }
+    }
+    let message = "Saved · $name"
+    match d.page {
+        .List => return,
+        .Save => {
+            let .Some(item) = NamedLayout.capture(root, name, d.scope, book.next, 1) else {
+                e.layouts.status = "Open a panel before saving a layout."
+                return
+            }
+            book.entries.push(move item)
+        },
+        .Import | .Accept | .Repair => {
+            if !layout_file_path(d.path) {
+                e.layouts.status = "Enter the full path to an .ichor-layout.json file."
+                return
+            }
+            let bytes = private_text(d.path, LAYOUT_TEMPLATE_LIMIT) ?? ""
+            let .Some(file) = parse_template(bytes, e.client) else {
+                e.layouts.status = "Unreadable or unsupported template. No layout changed."
+                return
+            }
+            let repair = file.scope != d.scope || file.shape.unavailable(e.client) != 0
+            let next = if repair { LayoutPage.Repair } else { LayoutPage.Accept }
+            if d.page == .Import {
+                e.review_template(file, next)
+                return
+            }
+            if d.preview != .Some(file.clone()) || d.page != next {
+                e.layouts.status = "File or access changed. Cancel and review again."
+                return
+            }
+            book.entries.push(NamedLayout {
+                id: book.next, revision: 1, name: name.clone(), scope: d.scope.clone(), shape: file.shape.clone(),
+            })
+            message = "Imported · $name. Choose Apply to use it."
+        },
+        .Selected | .Share | .Deliver | .Update | .Rename | .Remove => {
+            let .Some(i) = book.index(d.selected, d.version) else { return }
+            let item = book.entries[i].clone()
+            if d.page == .Selected { e.apply_named(item, index); return }
+            if d.page == .Share || d.page == .Deliver {
+                if !layout_file_path(d.path) {
+                    e.layouts.status = "Enter a new full path ending in .ichor-layout.json."
+                    return
+                }
+                let .Some(file) = item.share(e.client, d.author, d.label) else {
+                    e.layouts.status = "Check view access and enter public labels using letters, numbers, spaces, - or _."
+                    return
+                }
+                if d.page == .Share { e.review_template(file, .Deliver); return }
+                if d.preview != .Some(file.clone()) || !export_template(d.path, file) {
+                    e.layouts.status = "Export refused. Check the preview and use a new file."
+                    return
+                }
+                e.layout_page(.List)
+                e.layouts.status = "Exported a separate file. Nothing was uploaded."
+                return
+            }
+            if d.page == .Remove {
+                let _ = book.entries.remove(i) ?? return
+                message = "Removed · ${item.name}"
+            } else {
+                if item.revision == std.u64.MAX { e.layouts.status = "Save under a new name."; return }
+                if d.page == .Rename {
+                    book.entries[i].name = name.clone()
+                    book.entries[i].revision += 1
+                } else {
+                    let .Some(updated) = NamedLayout.capture(root, item.name, d.scope, item.id, item.revision + 1) else {
+                        e.layouts.status = "Open a panel before updating the layout."
+                        return
+                    }
+                    let _ = book.entries.replace(i, move updated) ?? return
+                    message = "Updated · ${item.name}"
+                }
+            }
+        },
+    }
+    if book.entries.len() > d.book.entries.len() {
+        if book.next == std.u64.MAX || book.entries.len() > 64 {
+            e.layouts.status = "Layout library full. Remove a saved layout to make room."
+            return
+        }
+        book.next += 1
+    }
+    if !save_named(path, d.book, book) {
+        e.last_error = "layout.unsaved"
+        e.layouts.status = "Could not save. Check the profile folder and reopen named layouts."
+        return
+    }
+    e.layouts.book = move book
+    e.layout_page(.List)
+    e.layouts.status = message
+}
+
+fn Editor.layout_files(mut e: Editor) -> bool needs { std.sys.Fs } {
+    if e.layouts.window == 0 { return false }
+    let index = e.layout.window(e.layouts.window)
+    if !(index is .Some(i) && !e.layout.roots[i].detached && e.layout.roots[i].workspace == e.layouts.workspace &&
+        e.client.catalog is .Some(cat) && cat.session == e.layouts.session && cat.version == e.layouts.catalog &&
+        e.layout.profile == e.layouts.book.profile && e.layout_scope() == .Some(e.layouts.scope.clone())) {
+        e.layouts = LayoutLibrary {}
+        e.client.status = "Workspace or authorization changed. Reopen named layouts."
+        return true
+    }
+    if !e.layouts.pending { return false }
+    e.layouts.pending = false
+    let path = "${e.profile_path}.layouts"
+    if (try std.sys.Fs.make_dir_all(e.client.target.profiles)).is_err() {
+        e.layouts.status = "Profile folder unavailable."
+    } else if index is .Some(i) { e.named_operation(i, path) }
+    true
+}

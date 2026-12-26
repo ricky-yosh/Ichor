@@ -1,0 +1,102 @@
+namespace ichoreditor
+
+@derive(std.Json)
+struct SourceAllocation { asset_id: str, source_revision: u64, source_digest: str }
+
+@derive(std.Json)
+struct SourceReceipt {
+    project_id: str, scene_id: str, target: str, content_generation: str, revision: u64,
+    transaction_id: str, original: str, cursor: ichor.scene.Cursor,
+    allocated: SourceAllocation, changed_paths: Vec<str>,
+}
+
+fn SourceReceipt.matches(receipt: SourceReceipt, project: str, scene: str, revision: u64, content: str,
+    method: str, asset: str, digest: str, original: str) -> bool {
+    if revision == std.u64.MAX || receipt.revision != revision + 1 || receipt.project_id != project ||
+        receipt.scene_id != scene || receipt.content_generation != content || receipt.target != "project" ||
+        receipt.transaction_id.is_empty() || receipt.original != original || receipt.cursor.generation.is_empty() ||
+        receipt.cursor.sequence == 0 || receipt.allocated.asset_id != asset ||
+        !receipt.changed_paths.contains("source/$asset") { return false }
+    let saved = receipt.allocated
+    if saved.source_revision == 0 {
+        return method == "author.source.undo" && !original.is_empty() && saved.source_digest.is_empty()
+    }
+    if saved.source_revision != receipt.revision || saved.source_digest.is_empty() { return false }
+    match method {
+        "author.source.apply" => original.is_empty() && saved.source_digest == digest,
+        "author.source.undo" | "author.source.redo" => !original.is_empty(),
+        _ => false,
+    }
+}
+
+priv fn Session.source_unknown(mut c: Session, item: Review) {
+    c.unresolved = .Some(item.clone())
+    c.lost("transport.bad_response")
+}
+
+fn Session.source_accepted(mut c: Session, item: Review, data: std.json.Value) {
+    let .Some(stamp) = item.source else { return }
+    if item.method == "author.source.repair" {
+        if data.as_bool() != .Some(true) { c.source_unknown(item); return }
+        c.source_inspect(item.owner, stamp.asset)
+        return
+    }
+    if item.content_edit() {
+        let .Some(p) = c.projection else { c.source_unknown(item); return }
+        let .Some(state) = c.sources.remove(item.owner) else { c.refresh(); return }
+        if item.method == "content.cancel" {
+            state.delivery.attempt = .None
+            state.delivery.prepared = ""
+        } else if !state.delivery.received(item.method, data, p.snapshot) {
+            state.delivery = Delivery {}
+            state.issue = "Content changed. Read the current generation before proceeding."
+        }
+        c.sources.insert(item.owner, move state)
+        c.status = "${item.method} acknowledged."
+        if item.method == "content.publish" { c.refresh() }
+        return
+    }
+    let original = text_at(item.params, "transaction_id")
+    let .Ok(receipt) = try std.json.decode<SourceReceipt>(data.encode()) else { c.source_unknown(item); return }
+    if !receipt.matches(stamp.base.project, stamp.base.scene, stamp.base.revision, stamp.base.content, item.method,
+        stamp.asset, stamp.digest, original) { c.source_unknown(item); return }
+    if c.sources.remove(item.owner) is .Some(state) {
+        if state.version == stamp.version {
+            let saved = receipt.allocated
+            let history = SourceHistory {
+                transaction: if original.is_empty() { receipt.transaction_id.clone() } else { original.clone() },
+                scene: receipt.scene_id.clone(), asset: saved.asset_id.clone(), digest: saved.source_digest.clone(),
+                revision: saved.source_revision, scope: text_at(item.params, "scope"),
+                redo: item.method == "author.source.undo",
+            }
+            state = SourcePanel {
+                kind: state.kind.clone(), version: state.version + 1, asset: saved.asset_id.clone(),
+                history: .Some(move history), reload: saved.source_revision > 0,
+            }
+        } else {
+            state.plan = .None
+            state.issue = "An earlier draft was saved. Compare the current source before editing."
+        }
+        c.sources.insert(item.owner, move state)
+    }
+    c.status = "${item.method} · ${stamp.asset} · project r${receipt.revision} · ${receipt.transaction_id}"
+    c.poll()
+}
+
+// Do not treat a historical receipt as today's document. First catch up on
+// the project stream, then read the authorized source at the observed head.
+fn Session.source_follow(mut c: Session) {
+    if c.pending.is_some() || c.phase != .Live || !c.allowed("author.source.inspect") { return }
+    let .Some(p) = c.projection else { return }
+    let ids = c.sources.keys_view().to_vec()
+    for id in ids {
+        if !(c.sources.get_view(id) is .Some(s) && s.reload && s.history is .Some(h) &&
+            h.revision <= p.snapshot.revision && h.scene == p.snapshot.scene_id) { continue }
+        let .Some(state) = c.sources.remove(id) else { continue }
+        state.reload = false
+        let asset = state.asset.clone()
+        c.sources.insert(id, move state)
+        c.source_inspect(id, asset)
+        return
+    }
+}

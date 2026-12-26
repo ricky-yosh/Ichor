@@ -1,0 +1,207 @@
+namespace ichoreditor
+
+// An inactive workspace retains its entire tree. Only the primary host
+// exchanges content on switch. Detached roots always keep their own owner.
+fn Layout.create_workspace(mut layout: Layout, name: str) fails { std.NotFound } {
+    let id = layout.structure()?
+    let window = layout.allocate()?
+    let main = layout.roots[0]
+    let root = Root { id: window, workspace: id, suspended: true, width: main.width, height: main.height, scale: main.scale }
+    layout.workspaces.push(Workspace { id, name: name.clone() })
+    layout.roots.push(move root)
+}
+
+fn Layout.switch_workspace(mut layout: Layout, workspace: u64) fails { std.NotFound } {
+    let .Some(index) = layout.workspace_root(workspace) else { fail std.NotFound {} }
+    if index == 0 { return }
+    if !layout.roots[index].suspended { fail std.NotFound {} }
+    let old = layout.roots.remove(index)?
+    let current = layout.roots[0]
+    let next = Root {
+        workspace: old.workspace, tree: old.tree, groups: old.groups.clone(), splits: old.splits.clone(),
+        focus: old.focus, ..current.clone()
+    }
+    let previous = layout.roots.replace(0, move next)?
+    let hidden = Root {
+        workspace: previous.workspace, tree: previous.tree, groups: previous.groups.clone(),
+        splits: previous.splits.clone(), focus: previous.focus, ..old
+    }
+    layout.roots.insert(index, move hidden)?
+}
+
+// A workspace gets a distinct host. Keep another workspace on the main
+// window; a lone workspace cannot leave it without an explicit destination.
+fn Layout.move_workspace(mut layout: Layout, workspace: u64) fails { std.NotFound } {
+    let .Some(old) = layout.workspace_root(workspace) else { fail std.NotFound {} }
+    if old == 0 {
+        let other: u64 = 0
+        for root in layout.roots { if root.suspended { other = root.workspace; break } }
+        layout.switch_workspace(other)?
+    }
+    let .Some(index) = layout.workspace_root(workspace) else { fail std.NotFound {} }
+    if !layout.roots[index].suspended { fail std.NotFound {} }
+    layout.roots[index].suspended = false
+}
+
+// Keep enough local structure to put a removed leaf back in its own slot.
+// No panel copies, draft text, project reads or cursor state enter an anchor.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct ReturnSlot {
+    workspace: u64,
+    window: u64,
+    pane: u64,
+    group: u64,
+    index: u64,
+    left: u64,
+    right: u64,
+    active: u64,
+    focus: u64,
+    fallback: u64 = 0,
+    fallback_active: u64 = 0,
+    branch: Option<PaneSplit> = .None,
+    branch_index: u64 = 0,
+    parent: u64 = 0,
+}
+
+fn ReturnSlot.valid(slot: ReturnSlot, workspace: u64, serial: u64) -> bool {
+    if slot.workspace != workspace || slot.window == 0 || slot.pane == 0 || slot.pane >= serial ||
+        slot.group >= MAX_PANES || slot.index >= 32 || slot.branch_index >= MAX_PANES ||
+        slot.active == 0 || slot.focus == 0 || slot.parent >= serial { return false }
+    if slot.branch is .Some(split) {
+        if split.id == 0 || split.id >= serial || split.divider == 0 || split.divider >= serial ||
+            split.first == 0 || split.second == 0 || split.first >= serial || split.second >= serial ||
+            split.first == split.second || (split.first != slot.pane && split.second != slot.pane) ||
+            split.ratio == 0 || split.ratio >= 10000 { return false }
+    }
+    true
+}
+
+priv fn Root.slot(root: Root, pos: Location) -> ReturnSlot {
+    let group = root.groups[pos.group]
+    let slot = ReturnSlot {
+        workspace: root.workspace, window: root.id, pane: group.id, group: pos.group, index: pos.tab,
+        left: if pos.tab == 0 { 0 } else { group.panels[pos.tab - 1].id },
+        right: if pos.tab + 1 == group.panels.len() { 0 } else { group.panels[pos.tab + 1].id },
+        active: group.active, focus: root.focus,
+    }
+    if group.panels.len() == 1 && root.parent(group.id) is .Some(i) {
+        let branch = root.splits[i]
+        slot.branch = .Some(branch)
+        slot.branch_index = i
+        if root.parent(branch.id) is .Some(parent) { slot.parent = root.splits[parent].id }
+    }
+    slot
+}
+
+fn Layout.detach(mut layout: Layout, pos: Location) fails { std.NotFound } {
+    let r = pos.root
+    if layout.roots[r].detached { fail std.NotFound {} }
+    let slot = layout.roots[r].slot(pos)
+    let item = layout.roots[r].take(pos)?
+    slot.fallback = layout.roots[r].focus
+    let pane = slot.pane
+    if layout.roots[r].pane(slot.pane) is .Some(g) {
+        slot.fallback_active = layout.roots[r].groups[g].active
+        pane = layout.structure()?
+    }
+    let workspace = slot.workspace
+    let focus = item.id
+    item.origin = .Some(move slot)
+    let window = layout.allocate()?
+    layout.roots.push(Root {
+        id: window, workspace, detached: true, tree: pane, focus,
+        groups: [Tabs { id: pane, active: focus, panels: [move item] }],
+    })
+}
+
+priv fn Root.reopen_slot(mut root: Root, slot: ReturnSlot) -> bool {
+    if slot.branch is .Some(split) {
+        let sibling = if split.first == slot.pane { split.second } else { split.first }
+        // A different parent means the user already rearranged this branch.
+        if slot.parent == 0 {
+            if root.tree != sibling { return false }
+        } else {
+            let .Some(i) = root.parent(sibling) else { return false }
+            if root.splits[i].id != slot.parent { return false }
+        }
+        if (try root.replace_node(sibling, split.id)).is_err() { return false }
+        let index = std.num.min(slot.branch_index, root.splits.len())
+        if (try root.splits.insert(index, split)).is_err() { return false }
+    } else {
+        if root.tree != 0 || slot.left != 0 || slot.right != 0 { return false }
+        root.tree = slot.pane
+    }
+    true
+}
+
+priv fn Tabs.return_index(group: Tabs, slot: ReturnSlot) -> u64 {
+    for i in 0..group.panels.len() { if group.panels[i].id == slot.right { return i } }
+    for i in 0..group.panels.len() { if group.panels[i].id == slot.left { return i + 1 } }
+    std.num.min(slot.index, group.panels.len())
+}
+
+priv fn Root.return_panel(mut root: Root, move panel: Panel, slot: ReturnSlot) fails { std.NotFound } {
+    let id = panel.id
+    let restore_focus = root.focus == slot.fallback && slot.focus == id
+    if root.pane(slot.pane) is .Some(g) {
+        let index = root.groups[g].return_index(slot)
+        root.groups[g].panels.insert(index, move panel)?
+        if slot.active == id && root.groups[g].active == slot.fallback_active {
+            if root.focus == root.groups[g].active || restore_focus { root.focus = id }
+            root.groups[g].active = id
+        }
+    } else if root.reopen_slot(slot) {
+        let index = std.num.min(slot.group, root.groups.len())
+        root.groups.insert(index, Tabs { id: slot.pane, active: id, panels: [move panel] })?
+        if root.focus == 0 || restore_focus { root.focus = id }
+    } else {
+        // A replaced branch has no trustworthy slot. Keep the native
+        // window available until the user chooses an explicit destination.
+        fail std.NotFound {}
+    }
+}
+
+fn Layout.return_window(mut layout: Layout, window: u64) fails { std.NotFound } {
+    let .Some(r) = layout.window(window) else { fail std.NotFound {} }
+    if r == 0 { fail std.NotFound {} }
+    if !layout.roots[r].detached {
+        layout.roots[r].suspended = true
+        return
+    }
+    let old = layout.roots.remove(r)?
+    for group in old.groups {
+        for panel in group.panels {
+            let .Some(slot) = panel.origin else { fail std.NotFound {} }
+            let .Some(dest) = layout.workspace_root(slot.workspace) else { fail std.NotFound {} }
+            layout.roots[dest].return_panel(Panel { origin: .None, ..panel.clone() }, slot)?
+        }
+    }
+}
+
+// Explicitly repair a detached window with missing or conflicting origins.
+// Resolve the workspace again after removing the host: root indices move.
+fn Layout.return_to(mut layout: Layout, window: u64, pane: u64) fails { std.NotFound } {
+    let .Some(r) = layout.window(window) else { fail std.NotFound {} }
+    if !layout.roots[r].detached { fail std.NotFound {} }
+    let old = layout.roots.remove(r)?
+    let .Some(dest) = layout.workspace_root(old.workspace) else { fail std.NotFound {} }
+    let target = pane
+    if target == 0 && layout.roots[dest].tree != 0 { fail std.NotFound {} }
+    for group in old.groups {
+        for panel in group.panels {
+            let item = Panel { origin: .None, ..panel.clone() }
+            if target == 0 {
+                target = layout.structure()?
+                layout.roots[dest].tree = target
+                layout.roots[dest].groups.push(Tabs { id: target, active: old.focus, panels: [] })
+            }
+            let .Some(g) = layout.roots[dest].pane(target) else { fail std.NotFound {} }
+            layout.roots[dest].groups[g].panels.push(move item)
+            if panel.id == old.focus {
+                layout.roots[dest].groups[g].active = panel.id
+                layout.roots[dest].focus = panel.id
+            }
+        }
+    }
+}

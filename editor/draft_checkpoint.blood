@@ -1,0 +1,327 @@
+namespace ichoreditor
+
+priv fn Editor.capture(e: Editor, panel: u64, d: Draft, mut next: DraftSet) -> Option<str> {
+    if !d.recoverable_field() || d.project != e.client.target.project || d.scene != e.client.target.scene ||
+        d.value.len() > 4096 || d.old.len() > 4096 { return .None }
+    let location = if e.drafts_private.fields.get_view(panel) is .Some(f) && f.matches(d) { f.location() }
+        else {
+            let field = if d.vector() { 0u64 } else { 3u64 }
+            let end = d.field_text(field)?.len()
+            DraftLocation { field, anchor: end, caret: end }
+        }
+    let record = Checkpoint {
+        id: "", version: 1, panel, editor: e.private_panel(panel),
+        project: d.project.clone(), scene: d.scene.clone(), object_id: d.object_id.clone(),
+        generation: d.generation, axis: d.axis.clone(), old: d.old.clone(), value: d.value.clone(),
+        revision: d.revision, content: d.content.clone(), catalog: d.catalog.clone(), input_version: d.input_version,
+        location,
+    }
+    e.put_record(mut next, move record)
+}
+
+priv fn Editor.put_record(e: Editor, mut next: DraftSet, move record: Checkpoint) -> Option<str> {
+    let panel = record.panel
+    let id = e.drafts_private.active.lookup(panel) ?? private_hash(["draft", e.client.nonce.clone(), next.epoch.clone(), "$panel"])
+    record.id = id.clone()
+    if next.index(id) is .Some(i) {
+        let prior = next.records[i]
+        if prior.editor != record.editor || prior.object_id != record.object_id || prior.generation != record.generation ||
+            prior.axis != record.axis || prior.project != record.project || prior.scene != record.scene ||
+            prior.revision > record.revision { return .None }
+        record.version = prior.version
+        if record == next.records[i] { return .Some(id) }
+        record.version += 1
+        if !record.valid() { return .None }
+        next.records[i] = move record
+    } else {
+        if !record.valid() || next.records.len() >= 16 { return .None }
+        next.records.push(move record)
+    }
+    .Some(id)
+}
+
+priv fn Editor.load_private(mut e: Editor, scope: str) needs { DraftStore } {
+    e.drafts_private.saved.scope = scope.clone()
+    match DraftStore.read(scope) {
+        .Unsupported => {
+            e.drafts_private.unsupported = true
+            e.drafts_private.issue = "Private recovery unavailable on this build • Edits stay in memory."
+        },
+        .Denied => e.drafts_private.issue = "Protected storage unavailable • Unlock this device and retry.",
+        .Read(data) => {
+            let .Some(set) = decode_private(scope, data) else {
+                e.drafts_private.issue = "Private checkpoint damaged or newer • Original retained."
+                return
+            }
+            e.drafts_private.saved = move set
+            e.drafts_private.loaded = true
+        },
+    }
+}
+
+priv fn Editor.purge_private(mut e: Editor) needs { DraftStore } {
+    let scope = e.drafts_private.saved.scope.clone()
+    let epoch = private_hash(["retired", e.client.nonce.clone(), scope.clone(), e.drafts_private.saved.epoch.clone()])
+    let empty = DraftSet { scope: scope.clone(), epoch: epoch.clone() }
+    e.drafts_private = PrivateDrafts { saved: empty.clone(), purge: true, retry_at: e.now.saturating_add(1000),
+        issue: "Private cleanup pending • Unlock this device." }
+    if DraftStore.replace(scope, "", epoch, std.json.encode(empty), true) { e.drafts_private = PrivateDrafts {} }
+}
+
+priv fn DraftSet.forget(mut s: DraftSet, id: str) {
+    if s.index(id) is .Some(i) { let _ = try s.records.remove(i) }
+}
+
+priv fn Editor.protected_send(e: Editor) -> Option<Review> {
+    let .Some(p) = e.client.pending else { return .None }
+    if !p.sent && p.reason is .Submit(r) && (r.private_apply() ||
+        (r.method == "audio.edit" && e.layout.canonical("Music") == .Some(r.owner))) { return .Some(r.clone()) }
+    .None
+}
+
+priv fn Editor.stop_unprotected(mut e: Editor) {
+    if e.protected_send() is .Some(r) {
+        e.client.pending = .None
+        e.client.review = .Some(r)
+        e.client.status = "Apply held • Protect the draft and review again."
+    }
+    if e.drafts_private.closing.is_some() {
+        e.drafts_private.closing = .None
+        e.closing = false
+        e.client.status = "Editor stayed open • The private checkpoint could not be confirmed."
+    }
+    e.drafts_private.remove = .None
+    e.drafts_private.discarding = .None
+    e.drafts_private.score_discard = .None
+    e.drafts_private.drop = ""
+}
+
+// Derive a complete replacement off to the side. Publish first, then release
+// discarded input or permit the worker to observe the pending mutation.
+priv fn Editor.flush_private(mut e: Editor) -> bool needs { DraftStore } {
+    let assets_lost = e.client.phase == .Live && !e.client.source_readable()
+    let music_lost = e.client.phase == .Live && !e.client.allowed("audio.read")
+    if assets_lost || music_lost {
+        // Erase the revoked subset from memory even if the device is
+        // locked. Keep the old epoch only to retire that exact copy.
+        let count = e.drafts_private.saved.records.len()
+        e.drafts_private.saved.records.retain { r => !(assets_lost && r.asset_tool()) && !(music_lost && r.editor == "Music") }
+        if e.drafts_private.saved.records.len() != count { e.drafts_private.redacting = true }
+        if e.drafts_private.saved.outcome is .Some(m) &&
+            ((assets_lost && source_mutation(m.method)) || (music_lost && m.method == "audio.edit")) {
+            if e.client.unresolved is .Some(r) && m.for_request(r) { e.client.unresolved = .None }
+            e.drafts_private.saved.outcome = .None
+            e.drafts_private.redacting = true
+        }
+    }
+    let next = e.drafts_private.saved.clone()
+    let active = Map.new<u64, str>()
+    let burst = std.mem.replace(mut e.drafts_private.typing, .None)
+    let dropping = e.drafts_private.closing == .Some(false)
+    let remove = 0u64
+    if e.drafts_private.remove is .Some((panel, shown, revision)) && e.client.drafts.lookup(panel) == .Some(shown.clone()) &&
+        e.client.projection is .Some(p) && p.snapshot.revision == revision { remove = panel }
+    if !e.drafts_private.drop.is_empty() { next.forget(e.drafts_private.drop) }
+    let tool_discard = if e.drafts_private.discarding is .Some((panel, stamp)) && stamp == e.tool_fingerprint() {
+        panel
+    } else { 0u64 }
+    let tool_count = e.tool_count()
+    let stamp = if tool_count == 0 { "" } else { e.tool_fingerprint() }
+    let tools: Vec<Checkpoint> = []
+    // Avoid recomputing a sparse score or revalidating a source gesture
+    // on every idle host tick. Only reuse owned, still-readable versions.
+    if tool_count != 0 && stamp == e.drafts_private.protected_tools && e.drafts_private.issue.is_empty() {
+        for panel in e.drafts_private.active.keys_view() {
+            let .Some(id) = e.drafts_private.active.lookup(panel) else { continue }
+            if next.index(id) is .Some(i) && next.records[i].tool() { tools.push(next.records[i].clone()) }
+        }
+    }
+    if tools.len() != tool_count { tools = e.tool_records() }
+    let offline = e.client.phase != .Live && stamp == e.drafts_private.protected_tools
+    let gap = tools.len() != tool_count && !offline
+    for panel in e.drafts_private.active.keys_view().to_vec() {
+        if (dropping || panel == tool_discard) && e.drafts_private.active.lookup(panel) is .Some(id) { next.forget(id) }
+        if !e.music.unsaved_score() && e.drafts_private.active.lookup(panel) is .Some(id) &&
+            next.index(id) is .Some(i) && next.records[i].editor == "Music" &&
+            e.music.base is .Some(base) && base.id == next.records[i].object_id &&
+            base.revision == next.records[i].revision { next.forget(id) }
+    }
+    if !dropping {
+        for record in tools {
+            let panel = record.panel
+            if panel == tool_discard { continue }
+            if active.contains(panel) { return false }
+            if e.put_record(mut next, record.clone()) is .Some(id) { active.insert(panel, id) }
+            else { gap = true }
+        }
+    }
+    for panel in e.client.drafts.keys_view().to_vec() {
+        let .Some(d) = e.client.drafts.get_view(panel) else { continue }
+        if dropping || panel == remove {
+            if panel == remove && e.drafts_private.active.lookup(panel) is .Some(id) { next.forget(id) }
+            continue
+        }
+        if burst is .Some((owner, deadline)) && owner == panel && e.now < deadline &&
+            e.drafts_private.closing.is_none() && e.drafts_private.resolved.is_none() &&
+            e.drafts_private.issue.is_empty() && e.protected_send().is_none() &&
+            e.drafts_private.active.lookup(panel) is .Some(id) && next.index(id) is .Some(i) {
+            let prior = next.records[i]
+            if prior.object_id == d.object_id && prior.generation == d.generation &&
+                prior.revision == d.revision && prior.axis == d.axis {
+                e.drafts_private.typing = .Some((panel, deadline))
+                active.insert(panel, id)
+                continue
+            }
+        }
+        if e.capture(panel, d, mut next) is .Some(id) { active.insert(panel, id) }
+        else {
+            gap = true
+            if e.drafts_private.active.lookup(panel) is .Some(id) { active.insert(panel, id) }
+        }
+    }
+    if e.drafts_private.resolved is .Some(committed) && next.outcome is .Some(m) {
+        if committed && next.index(m.id) is .Some(i) && next.records[i].version == m.version {
+            let submitted: Option<Draft> = if next.records[i].tool() { .None } else { .Some(next.records[i].draft()) }
+            next.forget(m.id)
+            for panel in active.keys_view().to_vec() {
+                if active.lookup(panel) == .Some(m.id.clone()) {
+                    let _ = active.remove(panel)
+                    // The working input may have advanced beyond the
+                    // checkpoint quota while its receipt was in flight.
+                    if submitted.is_some() && e.client.drafts.lookup(panel) == submitted { remove = panel }
+                }
+            }
+        }
+        next.outcome = .None
+    }
+    if e.protected_send() is .Some(item) {
+        if !(e.client.pending is .Some(p) && p.work.method == item.method &&
+            p.work.params.encode() == item.params.encode()) { return false }
+        let marker = if source_mutation(item.method) { e.client.mark_source(item, next, active) }
+            else if item.method == "audio.edit" { e.score_marker(item, next, active) }
+            else {
+                let .Some(id) = active.lookup(item.owner) else { return false }
+                let .Some(i) = next.index(id) else { return false }
+                e.client.marker(item, next.records[i])
+            }
+        let .Some(m) = marker else { return false }
+        if next.outcome.is_some() && next.outcome != .Some(m.clone()) { return false }
+        next.outcome = .Some(m)
+    }
+    // An oversized or temporarily unavailable tool edit still owns its
+    // last durable copy for Discard. It cannot bind that older version
+    // to a new submission. Offline Keep requires the exact saved input.
+    if !dropping && (offline || gap) {
+        for panel in e.drafts_private.active.keys_view().to_vec() {
+            if active.contains(panel) || panel == tool_discard { continue }
+            let .Some(id) = e.drafts_private.active.lookup(panel) else { continue }
+            if next.index(id) is .Some(i) && next.records[i].tool() { active.insert(panel, id) }
+        }
+    }
+    if gap && e.drafts_private.closing == .Some(true) { return false }
+    // Keep fences competing writers even if the last protected input was
+    // already current. It never needs to read a sealed record while offline.
+    let changed = e.drafts_private.redacting || e.drafts_private.closing == .Some(true) || next != e.drafts_private.saved
+    if changed && !next.publish(e.client.nonce) { return false }
+    e.drafts_private.saved = move next
+    e.drafts_private.redacting = false
+    e.drafts_private.active = move active
+    if !gap { e.drafts_private.protected_tools = stamp }
+    e.drafts_private.resolved = .None
+    e.drafts_private.remove = .None
+    e.drafts_private.discarding = .None
+    e.drafts_private.drop = ""
+    e.drafts_private.issue = if gap { "Some edits cannot be protected • Keep this editor open." } else { "" }
+    if tool_discard != 0 { e.release_tool(tool_discard) }
+    e.drafts_private.score_discard = .None
+    if dropping {
+        for r in tools { e.release_tool(r.panel) }
+    }
+    if remove != 0 {
+        let _ = e.client.drafts.remove(remove)
+        let _ = e.drafts_private.fields.remove(remove)
+        if e.client.review is .Some(r) && r.owner == remove { e.client.review = .None }
+        e.sync_inspectors()
+    }
+    if e.drafts_private.closing.is_some() {
+        e.drafts_private.closing = .None
+        if dropping { e.client.drafts = Map.new(); e.drafts_private.fields = Map.new() }
+        if e.exit.ending { e.end_after_discard() } else { e.drafts_private.quit = true }
+    }
+    true
+}
+
+fn Editor.private_tick(mut e: Editor) -> bool needs { DraftStore } {
+    let previous = e.drafts_private.issue.clone()
+    let old_epoch = e.drafts_private.saved.epoch.clone()
+    let was_closing = e.drafts_private.closing.is_some()
+    let applying = e.protected_send().is_some()
+    for panel in e.drafts_private.fields.keys_view().to_vec() {
+        if !e.client.drafts.contains(panel) { let _ = e.drafts_private.fields.remove(panel) }
+    }
+    if e.drafts_private.purge || (e.client.phase == .Lost && e.client.catalog.is_none() &&
+        !e.drafts_private.seal && !e.drafts_private.saved.scope.is_empty() &&
+        !e.drafts_private.unsupported) {
+        let retrying = e.drafts_private.purge
+        if !retrying || e.now >= e.drafts_private.retry_at { e.purge_private() }
+        e.stop_unprotected()
+        return !retrying || !e.drafts_private.purge
+    }
+    if was_closing && !e.exit_current() {
+        e.closing = false
+        e.drafts_private.closing = .None
+        e.client.status = "Close cancelled • Review the current work first."
+        return true
+    }
+    if std.mem.replace(mut e.drafts_private.switching, .None) is .Some((id, stamp)) {
+        if !e.scene_discard_current(id, stamp) {
+            e.client.status = "Scene or work changed • Review the switch again."
+            return true
+        }
+        let next = e.drafts_private.saved.clone()
+        for panel in e.drafts_private.active.keys_view() {
+            if e.drafts_private.active.lookup(panel) is .Some(draft) { next.forget(draft) }
+        }
+        if !next.publish(e.client.nonce) {
+            e.drafts_private.issue = "Private discard failed • Current scene and input retained."
+            e.client.status = e.drafts_private.issue.clone()
+            return true
+        }
+        e.drafts_private = PrivateDrafts { saved: move next, loaded: true }
+        e.scene_action(.Activate(id))
+        return true
+    }
+    if e.client.phase != .Live {
+        if e.client.catalog.is_none() { e.drafts_private = PrivateDrafts {} }
+        if was_closing {
+            if e.drafts_private.closing == .Some(true) && (e.private_unknown() || !e.drafts_private.active.is_empty()) && e.drafts_private.issue.is_empty() &&
+                e.drafts_private.loaded && e.client.catalog.is_some() && e.flush_private() { return true }
+            e.stop_unprotected()
+        }
+        return false
+    }
+    let .Some(scope) = e.client.private_scope() else {
+        if !e.drafts_private.saved.scope.is_empty() { e.drafts_private = PrivateDrafts {} }
+        e.drafts_private.unsupported = true
+        e.drafts_private.issue = "Private recovery unavailable • Check project identity."
+        return previous != e.drafts_private.issue
+    }
+    if !e.drafts_private.saved.scope.is_empty() && e.drafts_private.saved.scope != scope {
+        e.drafts_private = PrivateDrafts {}
+    }
+    e.drafts_private.seal = false
+    if !e.drafts_private.loaded && e.drafts_private.issue.is_empty() { e.load_private(scope) }
+    if e.drafts_private.unsupported { return previous != e.drafts_private.issue }
+    if e.drafts_private.redacting && e.now < e.drafts_private.retry_at {
+        e.stop_unprotected()
+        return applying
+    }
+    if e.drafts_private.loaded { e.bind_outcome() }
+    if !e.drafts_private.loaded || !e.resume_private() || !e.flush_private() {
+        if e.drafts_private.redacting { e.drafts_private.retry_at = e.now.saturating_add(1000) }
+        if e.drafts_private.loaded { e.drafts_private.issue = "Private checkpoint failed • Check access, quota or another editor." }
+        e.stop_unprotected()
+    }
+    previous != e.drafts_private.issue || old_epoch != e.drafts_private.saved.epoch || was_closing ||
+        (applying && e.client.pending.is_none())
+}

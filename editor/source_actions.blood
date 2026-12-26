@@ -1,0 +1,180 @@
+namespace ichoreditor
+
+enum SourceAction {
+    List(u64), Inspect(str), Field { key: str, value: str }, Placement(str),
+    Page(u64), Details, Shared, Fork, Preview, Apply, Undo, Redo, Discard, Rebase, New,
+    Pin, Stage, Prepare, Publish, Cancel, Repair(u64),
+}
+
+fn Editor.discard_source(mut e: Editor, panel: u64) {
+    if e.client.source_busy(panel) { return }
+    let .Some(state) = e.client.sources.remove(panel) else { return }
+    state.bump()
+    state.base = .None
+    state.commands = []
+    state.summary = ""
+    state.fork = false
+    state.scope_chosen = false
+    state.fork_id = ""
+    state.placement = ""
+    state.license = ""
+    state.notice = ""
+    if std.mem.replace(mut state.incoming, .None) is .Some(latest) { state.source = .Some(move latest) }
+    state.name = if state.source is .Some(info) { info.name.clone() } else { "" }
+    if e.client.review is .Some(item) && item.owner == panel { e.client.review = .None }
+    e.client.sources.insert(panel, move state)
+}
+
+priv fn SourcePanel.rebase(mut state: SourcePanel, scene: Snapshot) {
+    let .Some(info) = state.incoming else { return }
+    let .Some(base) = state.base else { return }
+    let next = source_base(scene, .Some(info.clone()))
+    if !next.current(scene) || next.source_revision != base.source_revision || next.digest != base.digest ||
+        next.created_revision != base.created_revision ||
+        next.project != base.project || next.scene != base.scene || base.catalog != next.catalog ||
+        base.content != next.content || !info.issue.is_empty() ||
+        (state.source is .Some(old) && old.placements != info.placements) {
+        state.issue = "The source, placement or dependencies changed. Keep the draft for comparison or discard it."
+        return
+    }
+    state.bump()
+    state.base = .Some(move next)
+    state.source = std.mem.replace(mut state.incoming, .None)
+}
+
+priv fn SourcePanel.change(mut state: SourcePanel, action: SourceAction, scene: Snapshot) {
+    if action is .Rebase { state.rebase(scene); return }
+    match action {
+        .Field { key, value } => {
+            match key {
+                "asset" if state.source.is_none() && state.history.is_none() => state.asset = value.clone(),
+                "name" => state.name = value.clone(),
+                "license" if state.source.is_none() => state.license = value.clone(),
+                "notice" if state.source.is_none() => state.notice = value.clone(),
+                "fork" if state.fork => state.fork_id = value.clone(),
+                "scene-license" => state.delivery.license = value.clone(),
+                "scene-notice" => state.delivery.notice = value.clone(),
+                _ => return,
+            }
+        },
+        .Details => { state.details = !state.details; return },
+        .Page(offset) if offset % 6 == 0 && offset <= scene.objects.len() => { state.offset = offset; return },
+        .Placement(id) => state.placement = id.clone(),
+        .Shared => { state.fork = false; state.scope_chosen = true; state.fork_id = ""; state.placement = "" },
+        .Fork if state.source.is_some() => state.fork = true,
+        .New if !state.dirty() => state = SourcePanel { kind: state.kind.clone(), version: state.version },
+        _ => return,
+    }
+    state.bump()
+    if !state.dirty() { state.base = .None }
+    else if state.base.is_none() { state.base = .Some(source_base(scene, state.source)) }
+}
+
+fn Editor.source_action(mut e: Editor, panel: u64, action: SourceAction) {
+    if !e.client.allowed("author.source.inspect") || e.client.source_busy(panel) { return }
+    let .Some(pos) = e.layout.locate(panel) else { return }
+    let root = e.layout.roots[pos.root]
+    let group = root.groups[pos.group]
+    if group.active != panel || !e.visible(root, group) { return }
+    let kind = source_kind(group.panels[pos.tab].kind)
+    if kind.is_empty() { return }
+    if kind == "mesh" && e.unstaged_mesh(panel) {
+        if action is .Inspect(asset) && e.client.sources.get_view(panel) is .Some(s) && asset == s.asset {
+            e.client.source_inspect(panel, asset)
+            return
+        }
+        if action is .New || action is .Inspect(_) || action is .Undo || action is .Redo ||
+            action is .Preview || action is .Apply {
+            e.client.status = "Finish or discard the mesh input first."
+            return
+        }
+    }
+    if (action is .Stage || action is .Prepare || action is .Publish) && e.dirty_mesh() != 0 {
+        e.client.status = "Finish the mesh input before publishing."
+        return
+    }
+    if !e.client.sources.contains(panel) { e.client.sources.insert(panel, SourcePanel { kind: kind.clone() }) }
+    if !(e.client.sources.get_view(panel) is .Some(state) && state.kind == kind) { return }
+    e.panel_focus(panel)
+    match action {
+        .List(offset) => e.client.source_list(panel, offset),
+        .Inspect(id) => e.client.source_inspect(panel, id),
+        .Preview => e.client.source_plan(panel),
+        .Apply => e.client.source_apply(panel),
+        .Undo => e.client.source_reverse(panel, false),
+        .Redo => e.client.source_reverse(panel, true),
+        .Discard => e.discard_tool(panel),
+        .Pin => e.client.source_pin(panel),
+        .Repair(index) => e.client.source_repair(panel, index),
+        .Stage | .Prepare | .Publish | .Cancel => {
+            if e.music.score.dirty || !e.client.drafts.is_empty() {
+                e.client.status = "Finish the scene and music drafts first."
+                return
+            }
+            e.client.source_publish(panel, action)
+        },
+        _ => {
+            let .Some(p) = e.client.projection else { return }
+            let .Some(state) = e.client.sources.remove(panel) else { return }
+            state.change(action, p.snapshot)
+            e.client.sources.insert(panel, move state)
+            if !(action is .Details || action is .Page(_)) && e.client.review is .Some(item) && item.owner == panel {
+                e.client.review = .None
+            }
+        },
+    }
+}
+
+fn Session.source_publish(mut c: Session, panel: u64, action: SourceAction) {
+    let .Some(p) = c.projection else { return }
+    let .Some(state) = c.sources.get_view(panel) else { return }
+    if state.source.is_none() || state.stale(p.snapshot) || c.source_dirty() > 0 || state.dirty() { return }
+    let d = state.delivery
+    let .Some(revision) = d.revision else { return }
+    let body = std.json.object()
+    body.push("project_id", string(c.target.project))
+    body.push("idempotency_key", string(c.key()))
+    let (method, description) = match action {
+        .Stage => {
+            if d.license.trim().is_empty() || d.notice.trim().is_empty() { return }
+            body.push("expected_revision", std.json.Value.from_u64(p.snapshot.revision))
+            body.push("expected_content_revision", std.json.Value.from_u64(revision))
+            body.push("license", string(d.license))
+            body.push("notice", string(d.notice))
+            ("project.stage", "Authorize distribution of all scenes and dependencies at r${p.snapshot.revision}.")
+        },
+        .Prepare => {
+            if !(d.staged is .Some(s) && s.revision == p.snapshot.revision && s.content_revision == revision) { return }
+            body.push("expected_revision", std.json.Value.from_u64(revision))
+            ("content.prepare", "Cook staged content r$revision.")
+        },
+        .Publish | .Cancel => {
+            let .Some(attempt) = d.attempt else { return }
+            body.push("attempt", std.json.Value.from_u64(attempt))
+            if action is .Cancel { ("content.cancel", "Cancel attempt $attempt before publication.") }
+            else { ("content.publish", "Publish attempt $attempt. Running worlds retain their current generation.") }
+        },
+        _ => return,
+    }
+    let stamp = SourceReview {
+        version: state.version, base: source_base(p.snapshot, state.source), asset: state.asset.clone(),
+    }
+    c.source_review(panel, method, body.finish(), description, move stamp)
+}
+
+fn Session.source_repair(mut c: Session, panel: u64, index: u64) {
+    let .Some(p) = c.projection else { return }
+    let .Some(state) = c.sources.get_view(panel) else { return }
+    let .Some(info) = state.source else { return }
+    if info.issue != "block.repair" || index >= info.blocks.len() || state.stale(p.snapshot) { return }
+    let body = std.json.object()
+    body.push("project_id", string(info.project_id))
+    body.push("asset_id", string(info.asset_id))
+    body.push("source_revision", std.json.Value.from_u64(info.source_revision))
+    body.push("index", std.json.Value.from_u64(index))
+    let stamp = SourceReview {
+        version: state.version, asset: info.asset_id.clone(), base: source_base(p.snapshot, state.source),
+    }
+    let label = "Restore ${info.asset_id} block ${index + 1} from verified backup · ${info.blocks[index].size} bytes"
+    c.source_review(panel, "author.source.repair", body.finish(), label, move stamp)
+}

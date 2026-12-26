@@ -1,0 +1,310 @@
+namespace ichoreditor
+
+@derive(Copy, Eq)
+struct Card {
+    rect: PaneRect,
+    compact: bool = false,
+    side: u64 = 0,
+}
+
+@derive(Copy, Eq)
+struct CardMove {
+    requested: Card,
+    alternative: Option<Card>,
+    layout: u64,
+    revision: u64,
+}
+
+struct CardSpace {
+    area: PaneRect,
+    target: Option<PaneRect>,
+    blocked: Vec<PaneRect> = [],
+    gap: u64,
+    previous: u64 = 0,
+}
+
+priv fn clear_of(a: PaneRect, b: PaneRect, gap: u64) -> bool {
+    a.x + a.width + gap <= b.x || b.x + b.width + gap <= a.x ||
+        a.y + a.height + gap <= b.y || b.y + b.height + gap <= a.y
+}
+
+fn CardSpace.contains(space: CardSpace, rect: PaneRect) -> bool {
+    let area = space.area
+    rect.x >= area.x + space.gap && rect.y >= area.y + space.gap &&
+        rect.x + rect.width + space.gap <= area.x + area.width &&
+        rect.y + rect.height + space.gap <= area.y + area.height
+}
+
+fn CardSpace.legal(space: CardSpace, rect: PaneRect) -> bool {
+    if !space.contains(rect) || (space.target is .Some(target) && !clear_of(rect, target, space.gap)) { return false }
+    for obstacle in space.blocked { if !clear_of(rect, obstacle, space.gap) { return false } }
+    true
+}
+
+priv fn side_of(rect: PaneRect, target: PaneRect) -> u64 {
+    if rect.x >= target.x + target.width { 1 }
+    else if rect.x + rect.width <= target.x { 2 }
+    else if rect.y >= target.y + target.height { 3 }
+    else { 4 }
+}
+
+// The nearest point of any free rectangle lies on a host/obstacle edge
+// or at the requested coordinate. Include corners formed by different edges.
+fn CardSpace.nearest(space: CardSpace, requested: Card, previous: u64, manual: bool) -> Option<Card> {
+    let box = requested.rect
+    let area = space.area
+    let gap = space.gap
+    if box.width + gap * 2 > area.width || box.height + gap * 2 > area.height { return .None }
+    let left = area.x + gap
+    let top = area.y + gap
+    let right = area.x + area.width - gap - box.width
+    let bottom = area.y + area.height - gap - box.height
+    let target = space.target ?? PaneRect { id: 0, x: right + box.width / 2, y: top + box.height / 2, width: 0, height: 0 }
+    let cx = if manual { box.x } else { (target.x + target.width / 2).saturating_sub(box.width / 2) }
+    let cy = if manual { box.y } else { (target.y + target.height / 2).saturating_sub(box.height / 2) }
+    let xs: Vec<u64> = [std.num.clamp(cx, left, right), left, right]
+    let ys: Vec<u64> = [std.num.clamp(cy, top, bottom), top, bottom]
+    let obstacles = space.blocked.clone()
+    if space.target.is_some() { obstacles.push(target) }
+    for item in obstacles {
+        xs.push(item.x.saturating_sub(gap + box.width))
+        xs.push(item.x + item.width + gap)
+        ys.push(item.y.saturating_sub(gap + box.height))
+        ys.push(item.y + item.height + gap)
+    }
+    let best: Option<Card> = .None
+    let score = std.u64.MAX
+    for x in xs {
+        for y in ys {
+            let candidate = PaneRect { x, y, ..box }
+            if !space.legal(candidate) { continue }
+            let side = side_of(candidate, target)
+            let dx = std.num.max(x, cx) - std.num.min(x, cx)
+            let dy = std.num.max(y, cy) - std.num.min(y, cy)
+            let distance = (dx * dx + dy * dy) * 8 + (if side == previous { 0 } else { side })
+            if distance < score {
+                score = distance
+                best = .Some(Card { rect: candidate, compact: requested.compact, side })
+            }
+        }
+    }
+    best
+}
+
+fn CardSpace.choose(space: CardSpace, full: Card, compact: Card, manual: Option<Card>) -> Option<Card> {
+    if manual is .Some(anchor) {
+        let resized = PaneRect { x: anchor.rect.x, y: anchor.rect.y, ..full.rect }
+        if space.legal(resized) { return .Some(Card { rect: resized, side: anchor.side }) }
+    }
+    let side = if space.previous != 0 { space.previous } else if manual is .Some(old) { old.side } else { 0 }
+    if space.nearest(full, side, false) is .Some(card) { return .Some(card) }
+    if manual is .Some(anchor) {
+        let resized = PaneRect { x: anchor.rect.x, y: anchor.rect.y, ..compact.rect }
+        if space.legal(resized) { return .Some(Card { rect: resized, side: anchor.side, compact: true }) }
+    }
+    space.nearest(compact, side, false)
+}
+
+priv fn projected(frame: Viewport, id: str, image: PaneRect) -> Option<PaneRect> {
+    let bounds = frame.frame.bounds(id)?
+    let left = bounds.x.saturating_sub(3) * image.width / FRAME_W
+    let top = bounds.y.saturating_sub(3) * image.height / FRAME_H
+    let right = ((bounds.x + bounds.width + 3) * image.width + FRAME_W - 1) / FRAME_W
+    let bottom = ((bounds.y + bounds.height + 3) * image.height + FRAME_H - 1) / FRAME_H
+    .Some(PaneRect { id: image.id, x: image.x + left, y: image.y + top, width: right - left, height: bottom - top })
+}
+
+fn Editor.card_space(e: Editor, id: u64, area: PaneRect) -> Option<CardSpace> {
+    let space = e.card_at(id, area)?
+    // Opening the first draft adds a private recovery row above the panes.
+    // Choose a rectangle that clears the Scene and its selection in both
+    // layouts, before the user presses Edit and the field must stay put.
+    if area.id == 1 && e.client.allowed("author.batch.apply") && !e.has_private_banner() {
+        let row = workspace_row(e.appearance)
+        let after = e.card_at(id, PaneRect { y: area.y + row, height: area.height.saturating_sub(row), ..area })?
+        let bottom = std.num.min(space.area.y + space.area.height, after.area.y + after.area.height)
+        space.area.y = std.num.max(space.area.y, after.area.y)
+        space.area.height = bottom.saturating_sub(space.area.y)
+        if after.target is .Some(target) && after.target != space.target { space.blocked.push(target) }
+        for rect in after.blocked { space.blocked.push(rect) }
+    }
+    .Some(move space)
+}
+
+priv fn Editor.card_at(e: Editor, id: u64, area: PaneRect) -> Option<CardSpace> {
+    let pos = e.layout.locate(id)?
+    let root = e.layout.roots[pos.root]
+    let tabs = root.groups[pos.group]
+    if root.suspended || root.id != area.id || !e.visible(root, tabs) { return .None }
+    let scene = e.layout.locate(tabs.active)?
+    let panel = tabs.panels[scene.tab]
+    if panel.kind != "Scene" { return .None }
+    let boxes = root.geometry(area.width, area.height)?
+    let local = boxes.visible_rect(tabs.id, e.zoom.lookup(root.id) ?? 0)?
+    let pane = PaneRect { x: area.x + local.x, y: area.y + local.y, ..local }
+    let image = scene_image_bounds(e, pane)
+    let stage = PaneRect { width: pane.width, ..image }
+    let gap = e.appearance.gap().to_u64() + 2
+    let space = CardSpace { area: stage, gap, target: .None }
+    let .Some(p) = e.client.projection else { return .None }
+    if e.views.get_view(panel.id) is .Some(view) && !view.image.is_none() &&
+        view.stamp == e.frame(root, panel, p) && !view.stamp.historical {
+        if e.selection(panel.id, p.snapshot) is .Some(item) {
+            space.target = projected(view, item.object_id, image)
+        }
+        if e.selection(id, p.snapshot) is .Some(item) && projected(view, item.object_id, image) is .Some(bounds) &&
+            space.target != .Some(bounds) { space.blocked.push(bounds) }
+    } else if e.selected.contains(panel.id) && !e.client.drafts.contains(id) { return .None }
+    .Some(move space)
+}
+
+// Size the controls in logical units with the current host font. Compact
+// retains the editing field and a named route to the remaining actions.
+priv fn inspector_size(mut v: ui.View<Action>, a: Appearance, id: u64, label: str, compact: bool) -> Card {
+    let font = ui.Font.sized(14.0 * a.scale(), ui.FACE_SEMIBOLD)
+    let row = if compact { "Move   More   Unpin" } else { "Move   More   Unpin   Hide" }
+    let controls = v.measure_text(row, font) + (if compact { 8.0 } else { 10.0 }) * a.pad()
+    let entry = v.measure_text("X    −1234.00    −    +", font) + a.pad() * 6.0
+    let width = std.num.max(controls, std.num.max(entry, v.measure_text(label, font) + a.pad() * 2.0))
+    let rows: f32 = if compact { 5.0 } else { 9.0 }
+    let height = a.target() * rows + a.gap() * (rows - 1.0) + 2.0 * a.pad()
+    Card { rect: PaneRect { id, width: width.ceil().to_u64(), height: height.ceil().to_u64() }, compact }
+}
+
+struct FloatingCard {
+    id: u64,
+    space: CardSpace,
+    card: Option<Card>,
+}
+
+// Sample a committed clean card. A preview, a stale frame or a held
+// field cannot become the tie-breaker for the next selection.
+fn Editor.remember_inspector_sides(mut e: Editor, window: u64, scene: ui.Scene<Action>) {
+    let .Some(index) = e.layout.window(window) else { return }
+    let root = e.layout.roots[index]
+    let area = workspace_area(e, window, root.width, root.height)
+    for group in root.groups {
+        for panel in group.panels {
+            let id = panel.id
+            let .Some(state) = e.inspectors.lookup(id) else { continue }
+            if state.mode != .Floating || state.preview.is_some() || e.client.drafts.contains(id) { continue }
+            let key = ui.key("canvas").child("inspector-$id").child("card")
+            let .Some(rect) = scene.rect_of(key) else { continue }
+            let .Some(space) = e.card_space(id, area) else { continue }
+            let .Some(target) = space.target else { continue }
+            let shown = PaneRect { id, x: rect.x.to_u64(), y: rect.y.to_u64(), width: rect.w.to_u64(), height: rect.h.to_u64() }
+            if !space.legal(shown) { continue }
+            let side = side_of(shown, target)
+            if state.side == side { continue }
+            state.side = side
+            e.inspectors.insert(id, move state)
+        }
+    }
+}
+
+// Reserve all held cards first, including those whose controls are currently
+// unreachable. A clean follower never dislodges another Inspector's field.
+fn Editor.inspector_cards(e: Editor, mut v: ui.View<Action>, root: Root, area: PaneRect) -> Vec<FloatingCard> {
+    let cards: Vec<FloatingCard> = []
+    let used: Vec<PaneRect> = []
+    for held in [true, false] {
+        for group in root.groups {
+            for panel in group.panels {
+                let id = panel.id
+                let .Some(state) = e.inspectors.get_view(id) else { continue }
+                if state.mode != .Floating || state.held.is_some() != held { continue }
+                let .Some(space) = e.card_space(id, area) else { continue }
+                space.previous = state.side
+                for rect in used { space.blocked.push(rect) }
+                let label = e.focus_id(id)
+                let card = if held { state.held } else {
+                    let full = inspector_size(mut v, e.appearance, id, label, false)
+                    let compact = inspector_size(mut v, e.appearance, id, label, true)
+                    space.choose(full, compact, state.manual)
+                }
+                if card is .Some(chosen) { used.push(chosen.rect) }
+                cards.push(FloatingCard { id, space: move space, card })
+            }
+        }
+    }
+    cards
+}
+
+fn Editor.move_space(e: Editor, id: u64) -> Option<FloatingCard> {
+    let pos = e.layout.locate(id)?
+    let root = e.layout.roots[pos.root]
+    let area = workspace_area(e, root.id, root.width, root.height)
+    let v = ui.View.new<Action>(32, root.width.to_f32(), root.height.to_f32())
+    let cards = e.inspector_cards(mut v, root, area)
+    for item in cards {
+        if item.id != id { continue }
+        let result = item.clone()
+        for peer in cards {
+            if peer.id != id && peer.card is .Some(card) { result.space.blocked.push(card.rect) }
+        }
+        return .Some(move result)
+    }
+    .None
+}
+
+fn Editor.hold_card(mut e: Editor, id: u64) {
+    let .Some(state) = e.inspectors.lookup(id) else { return }
+    if state.mode != .Floating || !e.client.drafts.contains(id) || state.held.is_some() { return }
+    if e.move_space(id) is .Some(current) {
+        state.held = current.card
+        e.inspectors.insert(id, move state)
+    }
+}
+
+fn Editor.preview_move(mut e: Editor, id: u64, card: Card, dx: i64, dy: i64, drop: bool) {
+    let .Some(current) = e.move_space(id) else { return }
+    let .Some(state) = e.inspectors.lookup(id) else { return }
+    if card.rect.id != id || card.rect.width > 65536 || card.rect.height > 65536 ||
+        card.rect.x > 65536 || card.rect.y > 65536 || dx < -65536 || dx > 65536 || dy < -65536 || dy > 65536 { return }
+    let requested = card
+    requested.rect.x = std.num.clamp(card.rect.x.to_i64() + dx, 0, 65536).to_u64()
+    requested.rect.y = std.num.clamp(card.rect.y.to_i64() + dy, 0, 65536).to_u64()
+    let legal = current.space.legal(requested.rect)
+    if drop && !legal {
+        state.preview = .None
+        e.client.status = "Cannot place here • Inspector restored."
+    } else {
+        let .Some(p) = e.client.projection else { return }
+        let alternative: Option<Card> = if legal { .Some(requested) } else { current.space.nearest(requested, card.side, true) }
+        state.preview = .Some(CardMove { requested, alternative, layout: e.layout.revision, revision: p.snapshot.revision })
+    }
+    e.inspectors.insert(id, move state)
+    if drop && legal { e.place_card(id) }
+}
+
+fn Editor.preview_repair(mut e: Editor, id: u64) {
+    if e.move_space(id) is .Some(current) && current.card is .Some(card) {
+        let .Some(state) = e.inspectors.lookup(id) else { return }
+        let .Some(p) = e.client.projection else { return }
+        let alternative = current.space.nearest(card, card.side, true)
+        if alternative.is_none() && !card.compact {
+            let v = ui.View.new<Action>(32, current.space.area.width.to_f32(), current.space.area.height.to_f32())
+            let compact = inspector_size(mut v, e.appearance, id, e.focus_id(id), true)
+            alternative = current.space.nearest(compact, card.side, false)
+        }
+        if alternative.is_some() {
+            state.preview = .Some(CardMove { requested: card, alternative, layout: e.layout.revision, revision: p.snapshot.revision })
+            e.inspectors.insert(id, move state)
+            return
+        }
+    }
+    e.client.status = "No clear space • Dock Inspector or Detach Inspector."
+}
+
+fn Editor.place_card(mut e: Editor, id: u64) {
+    let .Some(state) = e.inspectors.lookup(id) else { return }
+    let .Some(preview) = state.preview else { return }
+    state.preview = .None
+    if preview.layout == e.layout.revision && e.client.projection is .Some(p) &&
+        p.snapshot.revision == preview.revision && preview.alternative is .Some(card) &&
+        e.move_space(id) is .Some(current) && current.space.legal(card.rect) {
+        state.manual = .Some(card)
+        if e.client.drafts.contains(id) { state.held = .Some(card) }
+    } else { e.client.status = "Placement changed • Preview a clear position again." }
+    e.inspectors.insert(id, move state)
+}

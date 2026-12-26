@@ -23,12 +23,17 @@ priv struct Receipt {
     @std.Json(omit_empty: true) profile: Option<str> = .None
     key: str
     request_hash: str
+    @std.Json(omit_empty: true) cue_edit: Option<bool> = .None
     reply: ichor.rpc.Reply
 }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
-pub struct ReadParams { pub id: str, pub revision: u64 = 0 }
+pub struct ReadParams {
+    pub id: str, pub revision: u64 = 0
+    @std.Json(omit_empty: true) pub idempotency_key: Option<str> = .None
+    @std.Json(omit_empty: true) pub request_digest: Option<str> = .None
+}
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
@@ -122,7 +127,31 @@ pub fn status(state: State, id: str) -> Status {
     result
 }
 
-priv fn read(state: State, request: ReadParams) -> ichor.rpc.Reply {
+pub fn edit_digest(request: EditParams) -> str { digest("audio.edit${std.json.encode(request)}") }
+
+// Bound reads return only the ordinary authorized historical source. Never
+// expose another method's receipt or infer ownership from an old writer ID.
+priv fn confirmed_edit(state: State, access: ichor.rpc.Access, request: ReadParams, key: str, binding: str) -> bool {
+    for item in state.receipts {
+        if item.cue_edit != .Some(true) || item.key != key || !owned(access, item.writer, item.profile) { continue }
+        if item.request_hash != binding || !item.reply.code.is_empty() { return false }
+        let .Ok(saved) = try std.json.decode<Status>(item.reply.data.encode()) else { return false }
+        if request.id != saved.id || request.revision != saved.revision { return false }
+        let .Some(index) = find_source(state, request.id, request.revision) else { return false }
+        return saved.source_hash == digest(std.json.encode(state.sources[index]))
+    }
+    false
+}
+
+priv fn read(state: State, access: ichor.rpc.Access, request: ReadParams, bound: bool) -> ichor.rpc.Reply {
+    if bound {
+        let .Some(key) = request.idempotency_key else { return ichor.rpc.reject("validation.failed") }
+        let .Some(binding) = request.request_digest else { return ichor.rpc.reject("validation.failed") }
+        if request.revision == 0 || key.trim().is_empty() || key.len() > 128 || binding.len() != 64 {
+            return ichor.rpc.reject("validation.failed")
+        }
+        if !confirmed_edit(state, access, request, key, binding) { return ichor.rpc.reject("outcome.unknown") }
+    }
     let .Some(index) = find_source(state, request.id, request.revision) else {
         return ichor.rpc.reject("audio.missing")
     }
@@ -167,7 +196,7 @@ priv fn publish(mut state: State, request: CookParams) fails { Error } {
 // Historical project receipts can still acknowledge a public edit. An
 // unscoped record cannot establish ownership of private material.
 @derive(Copy)
-priv enum Scope { Project, Private }
+priv enum Scope { Project, Private, CueEdit }
 
 priv fn owned(access: ichor.rpc.Access, writer: str, profile: Option<str>) -> bool {
     writer == access.writer && profile is .Some(id) && id == access.profile
@@ -189,7 +218,7 @@ priv fn mutate(mut state: State, access: ichor.rpc.Access, scope: Scope, key: st
         .Ok(result) => result,
     }
     state.receipts.push(Receipt { writer: access.writer.clone(), profile: .Some(access.profile.clone()), key: key.clone(),
-        request_hash: hash.clone(), reply: reply.clone() })
+        request_hash: hash.clone(), cue_edit: if scope is .CueEdit { .Some(true) } else { .None }, reply: reply.clone() })
     reply
 }
 
@@ -302,7 +331,8 @@ pub fn handle(mut state: State, mut jobs: ichor.jobs.State, access: ichor.rpc.Ac
     if drafting { return draft_operation(mut state, mut jobs, access, method, json) }
     if method == "audio.read" {
         let .Ok(request) = try std.json.decode<ReadParams>(json) else { return ichor.rpc.reject("validation.failed") }
-        return read(state, request)
+        let bound = params.get_view("idempotency_key").is_some() || params.get_view("request_digest").is_some()
+        return read(state, access, request, bound)
     }
     if method == "audio.audition" {
         let .Ok(request) = try std.json.decode<AuditionParams>(json) else { return ichor.rpc.reject("validation.failed") }
@@ -342,7 +372,7 @@ pub fn handle(mut state: State, mut jobs: ichor.jobs.State, access: ichor.rpc.Ac
     }
     if method == "audio.edit" {
         let .Ok(request) = try std.json.decode<EditParams>(json) else { return ichor.rpc.reject("validation.failed") }
-        return mutate(mut state, access, .Project, request.idempotency_key, digest("${method}${std.json.encode(request)}")) {
+        return mutate(mut state, access, .CueEdit, request.idempotency_key, edit_digest(request)) {
             mut dst => try edit(mut dst, request)
         }
     }

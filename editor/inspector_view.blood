@@ -1,0 +1,242 @@
+namespace ichoreditor
+
+// Resolve the ID after a transfer. Docked and floating scopes have
+// different paths, but they share one caller-owned text field and caret.
+fn Editor.inspector_focus(e: Editor, id: u64) -> Option<ui.Id> {
+    let pos = e.layout.locate(id)?
+    let root = e.layout.roots[pos.root]
+    let tabs = root.groups[pos.group]
+    if root.suspended || !e.visible(root, tabs) || tabs.panels[pos.tab].kind != "Inspector" ||
+        !e.client.allowed("session.snapshot") || e.client.open_trial(id).is_some() { return .None }
+    let canvas = ui.key("canvas")
+    let view = canvas.child("groups").child("group-${pos.group}").child("view-$id")
+    if e.inspectors.get_view(id) is .Some(state) && state.mode == .Floating {
+        let card = canvas.child("inspector-$id").child("card")
+        if state.preview.is_some() { return .Some(card.child("view-$id").child("cancel")) }
+        if !e.client.drafts.contains(id) { return .Some(card.child("bar").child("more")) }
+        view = card.child("view-$id").child("content")
+    } else if tabs.active != id { return .None }
+    else if e.inspectors.get_view(id) is .Some(state) && state.mode == .Hidden {
+        return .Some(view.child("bring-back"))
+    }
+    let d = e.client.drafts.get_view(id)?
+    if d.vector() {
+        let axis = if e.drafts_private.fields.get_view(id) is .Some(f) && f.matches(d) { f.field } else { 0 }
+        let label = if axis == 2 { "Z" } else if axis == 1 { "Y" } else { "X" }
+        return .Some(view.child(label).child("value"))
+    }
+    match d.axis {
+        "Name" | "New child" | "Duplicate" | "Actor color" | "Actor collision layer" | "Actor health" | "Actor value" =>
+            .Some(view.child("draft")),
+        _ => .None,
+    }
+}
+
+priv fn inspector_control(mut v: ui.View<Action>, a: Appearance, id: u64, key: str, label: str, move command: InspectorCommand) {
+    a.button(mut v, key, label, .Normal, .Inspector { panel: id, command: move command })
+}
+
+priv fn edit_control(mut v: ui.View<Action>, a: Appearance, id: u64, key: str, label: str, axis: str) {
+    a.button(mut v, key, label, .Normal, .Edit { panel: id, axis: axis.clone() })
+}
+
+priv fn inspector_fields(mut v: ui.View<Action>, e: Editor, id: u64, d: Draft, p: Projection) {
+    let a = e.appearance
+    if d.axis == "Delete" {
+        paragraph(mut v, "Delete ${d.old} and its transform after review. Reparent children first.", a)
+    } else if d.axis == "Parent" {
+        a.label(mut v, "Proposed parent · ${d.value}")
+        for target in p.snapshot.objects {
+            if target.object_id != d.object_id {
+                a.button(mut v, "parent-${target.object_id}", "Under ${target.name} · ${target.object_id}", .Normal,
+                    .Type { panel: id, value: target.object_id.clone() })
+            }
+        }
+    } else if d.axis == "Asset" { a.label(mut v, "${d.asset_kind} · ${d.value}") }
+    else if d.axis.starts_with("Actor ") { actor_fields(mut v, id, d, e) }
+    else if d.axis.starts_with("Data ") { component_draft(mut v, e.client, id, d, p.snapshot) }
+    else if d.vector() { vector_fields(mut v, id, d, e) }
+    else { draft_field(mut v, e, id, d, "draft", "Draft ${d.axis}", d.value, 3) }
+}
+
+priv fn inspector_review(mut v: ui.View<Action>, e: Editor, id: u64, d: Draft, p: Projection) {
+    let a = e.appearance
+    let revision = p.snapshot.revision
+    if e.client.unresolved is .Some(item) && item.owner == id {
+        a.label(mut v, "Outcome unknown • Check the original request.")
+        return
+    }
+    if e.client.pending is .Some(req) && req.reason is .Submit(item) && item.owner == id {
+        a.label(mut v, "Submitted • Waiting for confirmation")
+        return
+    }
+    if p.field_change(d) is .Some(change) {
+        let writable = e.client.allowed("author.batch.apply") && e.client.allowed("author.batch.plan")
+        if revision != d.revision {
+            if !change.conflict.is_empty() {
+                let by = if change.writer.is_empty() { "" } else { " by ${change.writer}" }
+                let style = a.style(mut v, .Error)
+                v.label_styled("${change.conflict} changed$by", style)
+                paragraph(mut v, "Saved ${change.saved.old} at r$revision · Was ${d.old} · Your draft ${d.value}", a)
+            } else {
+                paragraph(mut v, "Saved at r$revision · ${change.saved.old} · Review ${change.proposed}", a)
+            }
+            if writable {
+                let label = if change.conflict.is_empty() { "Review at r$revision" } else { "Apply mine…" }
+                a.button(mut v, "rebase", label, .Primary,
+                    .Inspector { panel: id, command: .Resolve { shown: d.clone(), revision, use_saved: false } })
+            }
+            inspector_control(mut v, a, id, "use-saved", "Use saved",
+                .Resolve { shown: d.clone(), revision, use_saved: true })
+            return
+        }
+        paragraph(mut v, "Unsaved · Saved ${d.old} at r${d.revision}", a)
+        let issue = e.client.inspector_issue(id, d)
+        if !writable { a.label(mut v, "Read only • Edit access unavailable") }
+        else if !issue.is_empty() { paragraph(mut v, issue, a) }
+        else { a.button(mut v, "review", "Review change", .Primary, .Plan(id)) }
+    } else {
+        paragraph(mut v, "Original object or property unavailable. Refresh to check access and identity.", a)
+        a.button(mut v, "refresh", "Refresh saved values", .Normal, .Refresh)
+    }
+    a.button(mut v, "discard", "Discard draft", .Normal, .Discard(id))
+}
+
+fn inspector(mut v: ui.View<Action>, e: Editor, id: u64, p: Projection) {
+    let a = e.appearance
+    if !e.client.allowed("session.snapshot") || !p.stale.is_empty() {
+        a.label(mut v, "Inspector unavailable • Refresh the current session.")
+        return
+    }
+    if e.inspectors.get_view(id) is .Some(state) && state.mode == .Hidden {
+        inspector_control(mut v, a, id, "bring-back", "Bring back Inspector", .BringBack)
+        return
+    }
+    if e.client.open_trial(id) is .Some(trial_id) { trial(mut v, e, id, trial_id); return }
+    let pinned = e.object_pinned(id)
+    let expanded = !(e.inspectors.get_view(id) is .Some(state) && state.mode == .Floating && !state.more)
+    let item = e.selection(id, p.snapshot)
+    if e.client.drafts.get_view(id) is .Some(d) {
+        // Keep the editor above all live feedback. A remote rename, a pin,
+        // a pending request or a conflict cannot displace the caret.
+        let mark = if pinned { "Pinned" } else { "Draft" }
+        a.label(mut v, "$mark · ${d.object_id} · ${d.axis} · r${d.revision}")
+        inspector_fields(mut v, e, id, d, p)
+        inspector_review(mut v, e, id, d, p)
+    } else if item is .Some(target) {
+        a.heading(mut v, target.name)
+        let mark = if pinned { "Pinned to" } else { "Editing" }
+        a.label(mut v, "$mark ${target.object_id} · generation ${target.generation}")
+        a.label(mut v, "Project · r${p.snapshot.revision} · ${std.json.encode(target.position)}")
+        if e.feedback(id, p) is .Some(delta) && delta.after.object_id == target.object_id &&
+            delta.after.generation == target.generation { delta_label(mut v, delta) }
+        if e.client.allowed("author.batch.apply") {
+            v.col("edit", ui.Box.col(a.gap())) { mut v =>
+                edit_control(mut v, a, id, "rename", "Edit name", "Name")
+                edit_control(mut v, a, id, "move", if target.position.len() == 3 { "Edit position" } else { "Add position" }, "Position")
+            }
+        }
+        if expanded {
+            if !target.parent_id.is_empty() { a.label(mut v, "Parent · ${target.parent_id}") }
+            if !target.rotation.is_empty() { a.label(mut v, "Rotation ° · ${std.json.encode(target.rotation)}") }
+            if !target.scale.is_empty() { a.label(mut v, "Scale · ${std.json.encode(target.scale)}") }
+            if !target.asset_id.is_empty() { a.label(mut v, "Asset · ${target.asset_kind} · ${target.asset_id}") }
+            if e.client.allowed("author.batch.apply") {
+                if target.position.len() == 3 {
+                    edit_control(mut v, a, id, "rotate", "Edit rotation", "Rotation")
+                    edit_control(mut v, a, id, "scale", "Edit scale", "Scale")
+                }
+                edit_control(mut v, a, id, "child", "New child", "New child")
+                edit_control(mut v, a, id, "copy", "Copy object", "Duplicate")
+                if !target.parent_id.is_empty() {
+                    edit_control(mut v, a, id, "parent", "Change parent", "Parent")
+                    edit_control(mut v, a, id, "delete", "Delete…", "Delete")
+                }
+            }
+            actor_inspector(mut v, e.client, id, target, a)
+            component_data(mut v, e.client, id, target)
+        }
+    } else { a.label(mut v, "Select an object to inspect it.") }
+    if item.is_some() && e.can_open_mesh(id) { a.button(mut v, "mesh", "Edit model", .Normal, .Mesh { panel: id, action: .Open }) }
+    if expanded && !pinned && !e.client.drafts.contains(id) { objects(mut v, id, p) }
+}
+
+priv fn move_controls(mut v: ui.View<Action>, a: Appearance, id: u64, preview: CardMove) {
+    let card = preview.requested
+    let rect = card.rect
+    let label = if preview.alternative == .Some(card) { "Place here" } else { "Use suggested" }
+    if preview.alternative != .Some(card) {
+        a.label(mut v, if preview.alternative.is_some() { "Blocked • Clear alternative shown" } else { "No clear position • Dock instead" })
+    }
+    a.label(mut v, "Move Inspector · ${rect.x}, ${rect.y}")
+    for (key, dx, dy) in [("Left", -20i64, 0i64), ("Right", 20i64, 0i64), ("Up", 0i64, -20i64), ("Down", 0i64, 20i64)] {
+        inspector_control(mut v, a, id, key, key, .Move { card, dx, dy, drop: false })
+    }
+    if preview.alternative.is_some() { inspector_control(mut v, a, id, "place", label, .Place) }
+    inspector_control(mut v, a, id, "cancel", "Cancel move", .Cancel)
+}
+
+priv fn floating_controls(mut v: ui.View<Action>, e: Editor, id: u64, card: Card, state: Inspector) {
+    let a = e.appearance
+    v.row("bar", ui.Box.row(a.gap())) { mut v =>
+        inspector_control(mut v, a, id, "drag", "Move", .Move { card, dx: 0, dy: 0, drop: false })
+        v.on_drag { event =>
+            if event.kind is .Cancel { .Some(.Inspector { panel: id, command: .Cancel }) }
+            else if event.kind is .Start { .None }
+            else { .Some(.Inspector { panel: id, command: .Move {
+                card, dx: event.dx.to_i64(), dy: event.dy.to_i64(), drop: event.kind is .End,
+            } }) }
+        }
+        inspector_control(mut v, a, id, "more", if state.more { "Less" } else { "More" }, .More)
+        inspector_control(mut v, a, id, "pin", if state.pin.is_some() { "Unpin" } else { "Pin" }, .Pin)
+        if !card.compact { inspector_control(mut v, a, id, "hide", "Hide", .Hide) }
+    }
+}
+
+fn floating_inspectors(mut v: ui.View<Action>, e: Editor, root: Root, area: PaneRect) {
+    if !e.client.allowed("session.snapshot") || e.client.review.is_some() { return }
+    let .Some(p) = e.client.projection else { return }
+    if !p.stale.is_empty() { return }
+    let a = e.appearance
+    let cards = e.inspector_cards(mut v, root, area)
+    for item in cards {
+        let id = item.id
+        let .Some(state) = e.inspectors.get_view(id) else { continue }
+        let .Some(card) = item.card else { continue }
+        let display = if state.preview is .Some(preview) && preview.alternative is .Some(suggested) &&
+            !item.space.contains(card.rect) { suggested } else { card }
+        if !item.space.contains(display.rect) { continue }
+        if state.preview is .Some(preview) && preview.alternative is .Some(suggested) && suggested != display {
+            v.col("inspector-target-$id", place(suggested.rect)) { mut v =>
+                let style = a.style(mut v, .Drop)
+                v.rect("preview", ui.Box { style, h: .Fill })
+            }
+        }
+        v.col("inspector-$id", place(display.rect)) { mut v =>
+            let style = a.style(mut v, .Menu)
+            v.col("card", ui.Box { style, h: .Fill, gap: a.gap(), pad: ui.Insets.all(a.pad()) }) { mut v =>
+                floating_controls(mut v, e, id, display, state)
+                v.scroll("view-$id", ui.Box { h: .Fill, gap: a.gap() }) { mut v =>
+                    if state.preview is .Some(preview) { move_controls(mut v, a, id, preview) }
+                    else {
+                        v.scope("content", |move action: Action| -> Action {
+                            if action is .Edit { axis, .. } {
+                                return .Inspector { panel: id, command: .Edit { axis: axis.clone(), card } }
+                            }
+                            move action
+                        }) { mut v => inspector(mut v, e, id, p) }
+                        if !item.space.legal(card.rect) { a.label(mut v, "Selection overlaps • Move Inspector") }
+                    }
+                    if state.more || state.preview.is_some() {
+                        inspector_control(mut v, a, id, "dock", "Dock", .Dock)
+                        inspector_control(mut v, a, id, "detach", "Detach", .Detach)
+                        inspector_control(mut v, a, id, "hide", "Hide", .Hide)
+                    }
+                }
+            }
+            v.on_input { move event =>
+                if event.kind is .Down { .. } { .Take } else { .Pass }
+            }
+        }
+    }
+}

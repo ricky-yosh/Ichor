@@ -1,0 +1,151 @@
+namespace ichor.author
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Create {
+    op: str,
+    kind: str,
+    name: str,
+    license: str,
+    notice: str,
+    placements: Vec<str>,
+}
+
+priv struct Gesture {
+    source: Source,
+    bind: Vec<str> = [],
+    fork: Option<Dependency> = .None,
+    commands: Vec<std.json.Value> = [],
+}
+
+priv struct Invalid { code: str }
+
+priv fn label(value: str, limit: u64) -> bool {
+    !value.trim().is_empty() && value.len() <= limit && !value.contains("\0")
+}
+
+priv fn create(q: Write, first: std.json.Value) -> Gesture fails { Invalid } {
+    let request = std.json.decode<Create>(first.encode()) ?? fail Invalid { code: "validation.failed" }
+    if q.scope != "shared" || request.op != "source.create" || !label(request.name, 256) {
+        fail Invalid { code: "validation.failed" }
+    }
+    if !label(request.license, 512) || !label(request.notice, 4096) { fail Invalid { code: "asset.rights" } }
+    if request.kind == "sprite" && !request.placements.is_empty() { fail Invalid { code: "asset.binding" } }
+    let source = Source {
+        asset_id: q.asset_id.clone(), kind: request.kind.clone(), name: request.name.clone(), revision: 0,
+        origin: ichor.content.Origin { license: request.license.clone(), notice: request.notice.clone(), distribute: true },
+    }
+    if source.kind == "material" {
+        let document = ichor.content.Document {
+            format: "material", version: 2,
+            objects: [ichor.content.Object { object_id: source.asset_id.clone() }],
+        }
+        source.data = ichor.rpc.success(document).data
+    }
+    Gesture { source, bind: request.placements.clone(), commands: [first.clone()] }
+}
+
+priv fn start(state: State, q: Write, first: std.json.Value) -> Gesture fails { Invalid } {
+    let .Some(i) = source_index(state, q.asset_id) else {
+        if q.source_revision != 0 { fail Invalid { code: "conflict.stale_source" } }
+        return create(q, first)?
+    }
+    let old = state.sources[i]
+    if q.source_revision != old.revision { fail Invalid { code: "conflict.stale_source" } }
+    let gesture = Gesture { source: old.clone() }
+    if q.scope == "fork" {
+        if (first.get("op") ?? .Null).as_str() != .Some("source.fork") { fail Invalid { code: "scope.invalid" } }
+        let asset_id = (first.get("asset_id") ?? .Null).as_str() ?? ""
+        if !ichor.content.author_id(asset_id) || source_index(state, asset_id).is_some() { fail Invalid { code: "asset.id" } }
+        gesture.bind.push((first.get("object_id") ?? .Null).as_str() ?? "")
+        gesture.fork = .Some(source_pin(old))
+        gesture.source.asset_id = asset_id
+        gesture.commands.push(first.clone())
+    }
+    gesture
+}
+
+priv fn domain(source: Source, command: std.json.Value) -> ichor.rpc.Reply {
+    match source.kind {
+        "sprite" => ichor.sprite.edit(source.data, command),
+        "mesh" => ichor.mesh.edit(source.data, command),
+        _ => ichor.rpc.reject("validation.failed"),
+    }
+}
+
+// Copy one straight RGBA swatch into the existing material schema. The
+// upstream bytes stay private. Replacing a block and sampling it are one
+// ordered gesture when the caller wants the replacement color.
+priv fn sample(source: Source, blocks: Blocks, command: std.json.Value) -> std.json.Value
+    needs { std.os.Libc } fails { Invalid } {
+    let invalid = Invalid { code: "validation.failed" }
+    let index = (command.get("index") ?? .Null).as_u64() ?? fail invalid
+    let offset = (command.get("offset") ?? .Null).as_u64() ?? fail invalid
+    let block = source.blocks.get_cloned(index) ?? fail invalid
+    let bytes = blocks.read(block) ?? fail Invalid { code: "block.repair" }
+    if offset >= bytes.len() || bytes.len() - offset < 4 { fail invalid }
+    let rgba = std.bytes.load_u32_be(bytes, offset).to_u64()
+    let document = std.json.decode<ichor.content.Document>(source.data.encode()) ?? fail invalid
+    if document.objects.len() != 1 { fail invalid }
+    for field in mut document.objects[0].fields {
+        if field.id != 4 { continue }
+        field.value = std.json.Value.from_u64(rgba)
+        return ichor.rpc.success(document).data
+    }
+    document.objects[0].fields.push(ichor.content.Field { id: 4, name: "rgba", value: std.json.Value.from_u64(rgba) })
+    ichor.rpc.success(document).data
+}
+
+priv fn apply_command(mut gesture: Gesture, blocks: Blocks, access: ichor.rpc.Access, command: std.json.Value)
+    needs { std.sys.Clock, std.os.Libc } fails { Invalid } {
+    let op = (command.get("op") ?? .Null).as_str() ?? ""
+    match op {
+        "source.rename" => {
+            let name = (command.get("name") ?? .Null).as_str() ?? ""
+            if !label(name, 256) { fail Invalid { code: "validation.failed" } }
+            gesture.source.name = name
+        },
+        "source.dependencies" => {
+            let data = command.get("dependencies") ?? .Null
+            gesture.source.dependencies = std.json.decode<Vec<Dependency>>(data.encode()) ?? fail Invalid { code: "validation.failed" }
+        },
+        "material.sample" if gesture.source.kind == "material" => {
+            gesture.source.data = sample(gesture.source, blocks, command)?
+        },
+        "sprite.import" if gesture.source.kind == "sprite" => {
+            gesture.source.data = sprite_import(gesture.source, blocks, command)?
+        },
+        "sprite.convert" if gesture.fork.is_none() => fail Invalid { code: "scope.invalid" },
+        "source.block" => {
+            if gesture.source.kind == "sprite" && !gesture.source.data.is_null() { fail Invalid { code: "sprite.exists" } }
+            let token = (command.get("token") ?? .Null).as_str() ?? ""
+            let index = (command.get("index") ?? .Null).as_u64() ?? 64
+            if index >= 64 || index > gesture.source.blocks.len() { fail Invalid { code: "validation.failed" } }
+            let block = blocks.resolve(access, token) ?? fail Invalid { code: "block.token" }
+            if index == gesture.source.blocks.len() { gesture.source.blocks.push(block.clone()) }
+            else { gesture.source.blocks[index] = block.clone() }
+            // The normalized plan can be shared without granting upload access.
+            let item = std.json.object()
+            item.push("op", .Str(op))
+            item.push("index", std.json.Value.from_u64(index))
+            item.push("block", ichor.rpc.success(block).data)
+            gesture.commands.push(item.finish())
+            return
+        },
+        "source.migrate" if gesture.source.kind == "material" => {
+            let data = command.get("document") ?? .Null
+            let doc = std.json.decode<ichor.content.Document>(data.encode()) ?? fail Invalid { code: "validation.failed" }
+            let migrated = ichor.content.migrate(doc) catch {
+                ichor.content.Error { code, .. } => fail Invalid { code: code.clone() }
+            }
+            gesture.source.data = ichor.rpc.success(migrated).data
+        },
+        _ => {
+            let reply = domain(gesture.source, command)
+            if !reply.code.is_empty() { fail Invalid { code: reply.code.clone() } }
+            if !reply.data.is_object() { fail Invalid { code: "asset.invalid" } }
+            gesture.source.data = reply.data.clone()
+        },
+    }
+    gesture.commands.push(command.clone())
+}

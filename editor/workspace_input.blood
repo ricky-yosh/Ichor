@@ -1,0 +1,193 @@
+namespace ichoreditor
+
+@derive(Copy, Eq)
+enum WorkspaceMenu { Closed, Chooser, Pane, Rail, Drag }
+
+// A pointer capture and a menu belong to the editor that issued them.
+// Never reinterpret a late drop using a new layout or another workspace.
+@derive(Copy, Eq)
+struct WorkspaceOrigin {
+    window: u64,
+    workspace: u64,
+    revision: u64,
+    focus: u64,
+    zoom: u64,
+    invocation: u64 = 0,
+}
+
+fn Editor.origin(e: Editor, root: Root) -> WorkspaceOrigin {
+    WorkspaceOrigin { window: root.id, workspace: root.workspace, revision: e.layout.revision,
+        focus: root.focus, zoom: e.zoom.lookup(root.id) ?? 0, invocation: e.last_invocation }
+}
+
+struct Chrome {
+    window: u64 = 0,
+    menu: WorkspaceMenu = .Closed,
+    anchor: ui.Id = ui.Id.none(),
+    origin: Option<WorkspaceOrigin> = .None,
+    panel: u64 = 0,
+    divider: u64 = 0,
+    destination: Option<PaneRect> = .None,
+    query: str = "",
+    moved: bool = false,
+}
+
+enum WorkspaceCommand {
+    Layout(Change), Layouts, Shortcuts, Contrast, Enlarge, Fullscreen, Zoom,
+    PinObject, Hide, Float, Inspect,
+}
+
+enum WorkspaceInput {
+    Chooser(u64),
+    Menu { origin: WorkspaceOrigin, panel: u64, anchor: ui.Id, menu: WorkspaceMenu },
+    Filter(str),
+    Invoke { origin: WorkspaceOrigin, panel: u64, command: WorkspaceCommand },
+    Drag { origin: WorkspaceOrigin, panel: u64, divider: u64, area: PaneRect, event: ui.DragEvent },
+}
+
+fn Editor.release_chrome(mut e: Editor, window: u64) {
+    if e.chrome.window == window && window != 0 {
+        e.chrome = Chrome {}
+        e.last_invocation += 1
+    }
+}
+
+fn Editor.cancel_chrome(mut e: Editor, window: u64, mut cmds: ui.Cmds<Action>) -> bool {
+    if e.chrome.window != window || window == 0 { return false }
+    let anchor = e.chrome.anchor
+    e.release_chrome(window)
+    if !anchor.is_none() { cmds.focus(anchor) }
+    else { e.land_window(window) }
+    true
+}
+
+priv fn Editor.current_origin(e: Editor, origin: WorkspaceOrigin) -> bool {
+    let .Some(r) = e.layout.window(origin.window) else { return false }
+    e.client.phase == .Live && !e.closing && e.client.review.is_none() &&
+        (e.focused_window == 0 || e.focused_window == origin.window) &&
+        e.origin(e.layout.roots[r]) == origin
+}
+
+priv fn Editor.show_menu(mut e: Editor, origin: WorkspaceOrigin, menu: WorkspaceMenu,
+                         panel: u64, anchor: ui.Id, mut cmds: ui.Cmds<Action>) {
+    if !e.current_origin(origin) { return }
+    e.dismiss()
+    e.chrome = Chrome { window: origin.window, menu, panel, anchor, origin: .Some(origin) }
+    let first = if menu == .Pane { "close" } else { "find" }
+    cmds.focus(ui.key("canvas").child("popover").child("menu").child(first))
+}
+
+fn Editor.workspace_input(mut e: Editor, event: WorkspaceInput, mut cmds: ui.Cmds<Action>) {
+    match event {
+        .Chooser(window) => {
+            let .Some(i) = e.layout.window(window) else { return }
+            let origin = e.origin(e.layout.roots[i])
+            e.show_menu(origin, .Chooser, 0, ui.Id.none(), mut cmds)
+        },
+        .Menu { origin, panel, anchor, menu } => e.show_menu(origin, menu, panel, anchor, mut cmds),
+        .Filter(value) => {
+            if e.chrome.menu == .Chooser || e.chrome.menu == .Rail { e.chrome.query = value.clone() }
+        },
+        .Invoke { origin, panel, command } => {
+            if !e.current_origin(origin) || (e.chrome.window != 0 && e.chrome.origin != .Some(origin)) { return }
+            let window = origin.window
+            e.release_chrome(window)
+            match command {
+                .Layout(change) => e.change(change),
+                .Layouts => cmds.send(.Layouts(.Open(window))),
+                .Shortcuts => cmds.send(.Shortcut { window, command: .Open }),
+                .Contrast => cmds.send(.Contrast),
+                .Enlarge => cmds.send(.Enlarge),
+                .Fullscreen => cmds.fullscreen(),
+                .Zoom => {
+                    if origin.focus == panel { e.zoom_panel(window, true) }
+                },
+                .PinObject => cmds.send(.Inspector { panel, command: .Pin }),
+                .Float => cmds.send(.Inspector { panel, command: .Float }),
+                .Hide => cmds.send(.Inspector { panel, command: .Hide }),
+                .Inspect => cmds.send(.InspectSelection(panel)),
+            }
+        },
+        .Drag { origin, panel, divider, area, event: drag } => {
+            if drag.kind == .Cancel {
+                if e.chrome.menu == .Drag { let _ = e.cancel_chrome(origin.window, mut cmds) }
+                return
+            }
+            if !e.current_origin(origin) || origin.zoom != 0 { e.release_chrome(origin.window); return }
+            if drag.kind == .Start {
+                e.chrome = Chrome { window: origin.window, menu: .Drag, origin: .Some(origin), panel, divider }
+                return
+            }
+            if e.chrome.menu != .Drag || e.chrome.origin != .Some(origin) ||
+                e.chrome.panel != panel || e.chrome.divider != divider { return }
+            if drag.dx.abs() >= 4.0 || drag.dy.abs() >= 4.0 { e.chrome.moved = true }
+            if !e.chrome.moved {
+                if drag.kind == .End {
+                    e.release_chrome(origin.window)
+                    if panel != 0 { e.change(.Show(panel)) }
+                }
+                return
+            }
+            let proposal = e.drop_at(origin, area, drag)
+            if drag.kind == .Move {
+                e.chrome.destination = if proposal is .Some((_, rect)) { .Some(rect) } else { .None }
+                return
+            }
+            e.release_chrome(origin.window)
+            if proposal is .Some((change, _)) { e.change(change) }
+            else { e.land_window(origin.window) }
+        },
+    }
+}
+
+priv fn Editor.drop_at(e: Editor, origin: WorkspaceOrigin, area: PaneRect, drag: ui.DragEvent) -> Option<(Change, PaneRect)> {
+    let index = e.layout.window(origin.window)?
+    let root = e.layout.roots[index]
+    let boxes = root.geometry(area.width, area.height)?
+    let change = if e.chrome.divider != 0 {
+        resize_at(root, boxes, e.chrome.divider, drag)?
+    } else {
+        let x = drag.x - area.x.to_f32()
+        let y = drag.y - area.y.to_f32()
+        if x < 0.0 || x >= area.width.to_f32() || y < 0.0 || y >= area.height.to_f32() { return .None }
+        place_at(root, boxes, e.chrome.panel, x.to_u64(), y.to_u64())?
+    }
+    let preview = e.layout.clone()
+    if !preview.commit_at(change, origin.revision) { return .None }
+    let after = preview.roots[index]
+    let measured = after.geometry(area.width, area.height)?
+    let id = if e.chrome.divider == 0 { after.active_pane() } else { e.chrome.divider }
+    .Some((change, measured.rect(id)?))
+}
+
+priv fn resize_at(root: Root, boxes: PaneGeometry, divider: u64, drag: ui.DragEvent) -> Option<Change> {
+    for split in root.splits {
+        if split.divider != divider { continue }
+        let parent = boxes.rect(split.id)?
+        let first = boxes.rect(split.first)?
+        let size = if split.vertical { first.height.to_f32() + drag.dy } else { first.width.to_f32() + drag.dx }
+        let span = (if split.vertical { parent.height } else { parent.width }) - DIVIDER_WIDTH
+        let ratio = std.num.clamp<f32>(10000.0 * size / span.to_f32(), 1.0, 9999.0).to_u64()
+        return .Some(.Adjust { divider, ratio })
+    }
+    .None
+}
+
+// The center merges tabs. The nearest outer quarter splits on that edge.
+priv fn place_at(root: Root, boxes: PaneGeometry, id: u64, x: u64, y: u64) -> Option<Change> {
+    for box in boxes.panes {
+        if x < box.x || x >= box.x + box.width || y < box.y || y >= box.y + box.height { continue }
+        let pane = box.id
+        let u = (x - box.x) * 1000 / box.width
+        let v = (y - box.y) * 1000 / box.height
+        let dx = std.num.min(u, 1000 - u)
+        let dy = std.num.min(v, 1000 - v)
+        if dx < 250 || dy < 250 {
+            return .Some(.Divide { id, pane, vertical: dy < dx, before: if dy < dx { v < 500 } else { u < 500 } })
+        }
+        let tabs = root.groups[root.pane(pane)?]
+        let index = std.num.min(tabs.panels.len(), u * (tabs.panels.len() + 1) / 1000)
+        return .Some(.Tab { id, pane, index })
+    }
+    .None
+}

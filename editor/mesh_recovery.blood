@@ -1,0 +1,193 @@
+namespace ichoreditor
+
+// Only the semantic, local input crosses the private checkpoint boundary.
+// The source, raster, plan, credentials and pending transport stay out.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct MeshRecovery {
+    asset: str,
+    source_revision: u64,
+    created_revision: u64,
+    digest: str,
+    workspace: u64,
+    input: MeshInput,
+    name: Option<str> = .None,
+    placement: str = "",
+    fork: bool = false,
+    scope_chosen: bool = false,
+    fork_id: str = "",
+}
+
+fn safe_mesh_number(text: str) -> bool {
+    if text.len() > 256 { return false }
+    for c in text.chars() {
+        if !(c >= '0' && c <= '9') && c != '.' && c != ',' && c != '[' && c != ']' &&
+            c != 'e' && c != 'E' && c != '-' && c != '+' && c != ' ' { return false }
+    }
+    true
+}
+
+fn mesh_checkpoint_valid(r: Checkpoint) -> bool {
+    if r.editor != "Mesh" || r.axis != "Mesh edit" || !r.old.is_empty() || r.value.len() > 3200 ||
+        r.input_version == 0 || r.input_version == std.u64.MAX { return false }
+    let saved = std.json.decode<MeshRecovery>(r.value) ?? return false
+    let i = saved.input
+    if !i.dirty && !saved.fork && saved.name.is_none() { return false }
+    if saved.asset.is_empty() || saved.digest.len() != 64 ||
+        saved.workspace == 0 || saved.created_revision == 0 || saved.created_revision > saved.source_revision ||
+        saved.source_revision > r.revision ||
+        !safe_mesh_number(i.value) || !safe_mesh_number(i.corner) || i.corner.len() > 32 ||
+        !(i.zoom >= 0.2 && i.zoom <= 3.0 && i.yaw.abs() <= std.f64.TAU && i.pitch.abs() <= 1.571) { return false }
+    if !saved.fork && !saved.fork_id.is_empty() { return false }
+    for key in [saved.asset.clone(), saved.placement.clone(), saved.fork_id.clone()] {
+        if key.len() > 128 || key.contains(".grant") || key.contains("..") { return false }
+        for c in key.chars() {
+            if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.') {
+                return false
+            }
+        }
+    }
+    if saved.name is .Some(name) && (name.len() > 128 || name.contains("/") || name.contains("\\") ||
+        name.contains(".grant") || name.contains("\0") || name.contains("\n")) { return false }
+    if (try std.enc.hex_decode_vec(saved.digest)).is_err() { return false }
+    let seen: Set<u64> = Set.new()
+    for id in i.ids { if id == 0 || id >= 4294967295 || !seen.insert(id) { return false } }
+    if i.mode != "vertex" && i.mode != "edge" && i.mode != "face" { return false }
+    if i.axis != "X" && i.axis != "Y" && i.axis != "Z" { return false }
+    if !i.focus.is_empty() && i.focus != "value" && i.focus != "corner" { return false }
+    if i.combination != "Add" && i.combination != "Replace" && i.combination != "Subtract" &&
+        i.combination != "Toggle" { return false }
+    match i.tool {
+        "Extrude" | "Delete" | "Move" | "Scale" | "Rotate" | "Split" | "Weld" | "Dissolve" | "Connect" |
+        "Fill" | "UV" | "Face UVs" | "UV island" | "Cut" | "Stitch" | "Sharp" | "Smooth" | "Normal" | "Unlock" | "Mirror U" | "Pack" => true,
+        _ => false,
+    }
+}
+
+fn MeshDocument.checkpoint(doc: MeshDocument, panel: u64, state: SourcePanel) -> Checkpoint {
+    let saved = MeshRecovery { asset: doc.target.asset.clone(), source_revision: doc.source_revision,
+        digest: doc.digest.clone(), created_revision: doc.created_revision, workspace: doc.scene_workspace, input: doc.input.clone() }
+    if state.source is .Some(original) && original.name != state.name {
+        saved.name = .Some(state.name.clone())
+    }
+    saved.placement = state.placement.clone()
+    saved.fork = state.fork
+    saved.scope_chosen = state.scope_chosen
+    saved.fork_id = state.fork_id.clone()
+    Checkpoint { id: "", version: 1, panel, editor: "Mesh", axis: "Mesh edit", old: "", value: std.json.encode(saved),
+        project: doc.target.project.clone(), scene: doc.target.scene.clone(), object_id: doc.target.object_id.clone(),
+        generation: doc.target.generation, revision: doc.revision, content: doc.generation.clone(),
+        catalog: doc.catalog.clone(), input_version: doc.version, location: DraftLocation {} }
+}
+
+fn mesh_checkpoints(e: Editor, p: Projection) -> Vec<Checkpoint> {
+    let out: Vec<Checkpoint> = []
+    if !e.client.allowed("author.source.inspect") || !e.client.allowed("author.source.read") { return out }
+    for panel in e.mesh.views.keys_view() {
+        let .Some(doc) = e.mesh.views.get_view(panel) else { continue }
+        let .Some(state) = e.client.sources.get_view(panel) else { continue }
+        if !(doc.input.dirty || state.dirty()) || doc.target.project != p.snapshot.project_id ||
+            doc.target.scene != p.snapshot.scene_id { continue }
+        out.push(doc.checkpoint(panel, state))
+    }
+    out
+}
+
+fn Editor.unstaged_mesh(e: Editor, panel: u64) -> bool {
+    e.mesh.views.get_view(panel) is .Some(doc) && !doc.staged && (doc.input.dirty || doc.drag.is_some())
+}
+
+fn Editor.dirty_mesh(e: Editor) -> u64 {
+    let count: u64 = 0
+    for panel in e.mesh.views.keys_view() {
+        if e.client.sources.get_view(panel) is .Some(state) && state.dirty() { continue }
+        if e.mesh.views.get_view(panel) is .Some(doc) && doc.input.dirty { count += 1 }
+    }
+    count
+}
+
+fn Editor.mesh_fingerprint(e: Editor) -> str {
+    let parts: Vec<str> = []
+    let ids = e.mesh.views.keys_view().to_vec()
+    ids.sort()
+    for panel in ids {
+        let .Some(doc) = e.mesh.views.get_view(panel) else { continue }
+        let .Some(state) = e.client.sources.get_view(panel) else { continue }
+        if doc.input.dirty || state.dirty() { parts.push(std.json.encode(doc.checkpoint(panel, state))) }
+    }
+    if parts.is_empty() { "" } else { private_hash(parts) }
+}
+
+fn Editor.can_recover_mesh(e: Editor, r: Checkpoint) -> bool {
+    if !mesh_checkpoint_valid(r) || e.client.phase != .Live || !e.client.allowed("author.source.inspect") ||
+        !e.client.allowed("author.source.read") || e.mesh.opening.is_some() { return false }
+    let .Some(p) = e.client.projection else { return false }
+    let saved = std.json.decode<MeshRecovery>(r.value) ?? return false
+    let target = MeshTarget { project: r.project.clone(), scene: r.scene.clone(), object_id: r.object_id.clone(),
+        generation: r.generation, asset: saved.asset.clone() }
+    if !p.stale.is_empty() || !target.valid(p.snapshot) || p.snapshot.catalog != r.catalog ||
+        p.snapshot.content_generation != r.content || p.snapshot.revision != r.revision { return false }
+    if e.layout.any_editor("Mesh") is .Some(panel) && e.mesh.views.get_view(panel) is .Some(other) &&
+        (other.input.dirty || other.staged) { return false }
+    true
+}
+
+fn Editor.recover_mesh(mut e: Editor, r: Checkpoint) -> bool {
+    if !e.can_recover_mesh(r) || e.client.pending.is_some() { return false }
+    let saved = std.json.decode<MeshRecovery>(r.value) ?? return false
+    let target = MeshTarget { project: r.project.clone(), scene: r.scene.clone(), object_id: r.object_id.clone(),
+        generation: r.generation, asset: saved.asset.clone() }
+    let scratch: u64 = 0
+    if e.client.sources.contains(scratch) { return false }
+    e.client.sources.insert(scratch, SourcePanel { kind: "mesh" })
+    e.client.source_inspect(scratch, saved.asset)
+    if e.client.pending.is_none() { let _ = e.client.sources.remove(scratch); return false }
+    e.mesh.opening = .Some(MeshOpening { from: scratch, scene_workspace: saved.workspace, target, recover: .Some(r.clone()) })
+    true
+}
+
+fn MeshDocument.restore_input(mut doc: MeshDocument, r: Checkpoint) -> bool {
+    if !mesh_checkpoint_valid(r) || doc.target.object_id != r.object_id || doc.target.generation != r.generation ||
+        doc.target.project != r.project || doc.target.scene != r.scene || doc.revision != r.revision ||
+        doc.generation != r.content || doc.catalog != r.catalog { return false }
+    let saved = std.json.decode<MeshRecovery>(r.value) ?? return false
+    if doc.target.asset != saved.asset || doc.source_revision != saved.source_revision ||
+        doc.created_revision != saved.created_revision || doc.digest != saved.digest {
+        return false
+    }
+    for id in saved.input.ids {
+        let present = match saved.input.mode {
+            "face" => (try doc.source.face(id)).is_ok(),
+            "vertex" => (try doc.source.point(id)).is_ok(),
+            _ => (try doc.source.edge(id)).is_ok(),
+        }
+        if !present { return false }
+    }
+    doc.input = saved.input.clone()
+    if doc.input.dirty { doc.compute() }
+    doc.version = r.input_version
+    true
+}
+
+
+fn restore_mesh_form(mut state: SourcePanel, record: Checkpoint, scene: Snapshot) -> bool {
+    let saved = std.json.decode<MeshRecovery>(record.value) ?? return false
+    let .Some(info) = state.source else { return false }
+    if !saved.placement.is_empty() {
+        let .Some(i) = scene.index(saved.placement) else { return false }
+        let object = scene.objects[i]
+        if object.asset_kind != "mesh" || object.asset_id != saved.asset ||
+            !info.placements.contains(SourcePlacement { scene_id: scene.scene_id.clone(),
+                object_id: saved.placement.clone(), generation: object.generation }) { return false }
+    }
+    state.placement = saved.placement.clone()
+    state.fork = saved.fork
+    state.scope_chosen = saved.scope_chosen
+    state.fork_id = saved.fork_id.clone()
+    if saved.name is .Some(name) { state.name = name.clone() }
+    if state.dirty() {
+        state.bump()
+        state.base = .Some(source_base(scene, state.source))
+    }
+    true
+}

@@ -1,0 +1,351 @@
+namespace ichoreditor
+
+// Object pins belong to the authorized editor instance. Panel.pinned
+// controls only persistence of the tab, never an object or a draft.
+@derive(Copy, Eq)
+enum InspectorMode { Docked, Floating, Hidden }
+
+struct Inspector {
+    pin: Option<Selection> = .None,
+    host: u64 = 0,
+    mode: InspectorMode = .Docked,
+    restore_float: bool = false,
+    return_pane: u64 = 0,
+    follow_after_edit: bool = false,
+    more: bool = false,
+    side: u64 = 0,
+    manual: Option<Card> = .None,
+    held: Option<Card> = .None,
+    preview: Option<CardMove> = .None,
+}
+
+enum InspectorCommand {
+    Pin, Float, Hide, Dock, Detach, BringBack, More,
+    Edit { axis: str, card: Card },
+    Resolve { shown: Draft, revision: u64, use_saved: bool },
+    Move { card: Card, dx: i64, dy: i64, drop: bool }, Cancel, Place,
+}
+
+fn Editor.object_pinned(e: Editor, id: u64) -> bool {
+    e.inspectors.get_view(id) is .Some(state) && state.pin.is_some()
+}
+
+priv fn Editor.composing_in(e: Editor, id: u64) -> bool {
+    e.drafts_private.fields.get_view(id) is .Some(input) && !input.state.marked_line.is_empty() &&
+        e.client.drafts.get_view(id) is .Some(d) && input.matches(d)
+}
+
+// A tab can move through the workspace commands without touching the
+// Inspector's own controls. Check the actual proposed mount and focus.
+fn Editor.inspector_allows_layout(mut e: Editor, next: Layout) -> bool {
+    for id in e.drafts_private.fields.keys_view() {
+        if !e.composing_in(id) { continue }
+        let .Some(from) = e.layout.locate(id) else { continue }
+        let old = e.layout.roots[from.root]
+        if next.locate(id) is .Some(to) {
+            let host = next.roots[to.root]
+            if host.id == old.id && host.workspace == old.workspace && host.suspended == old.suspended &&
+                host.focus == old.focus && to.group == from.group && host.groups[to.group].id == old.groups[from.group].id &&
+                host.groups[to.group].active == old.groups[from.group].active &&
+                host.groups[to.group].panels[to.tab].kind == "Inspector" { continue }
+        }
+        e.client.status = "Finish or cancel composing text before leaving this Inspector."
+        return false
+    }
+    true
+}
+
+fn Editor.inspector_allows_change(mut e: Editor, change: Change) -> bool {
+    for id in e.drafts_private.fields.keys_view().to_vec() {
+        if !e.composing_in(id) { continue }
+        let next = e.layout.clone()
+        // A rejected command cannot move a field. Leave its usual reason intact.
+        if !next.commit(change) { return true }
+        return e.inspector_allows_layout(next)
+    }
+    true
+}
+
+priv fn Root.scene_panel(root: Root, prefer: u64) -> Option<u64> {
+    let first: Option<u64> = .None
+    for group in root.groups {
+        for panel in group.panels {
+            if panel.kind != "Scene" || panel.id != group.active { continue }
+            if panel.id == prefer { return .Some(prefer) }
+            if first.is_none() || panel.id == root.focus { first = .Some(panel.id) }
+        }
+    }
+    first
+}
+
+priv fn Editor.follow_scene(mut e: Editor, id: u64, scene: u64) {
+    if e.object_pinned(id) || e.client.drafts.contains(id) { return }
+    if e.selected.get_view(scene) is .Some(item) {
+        e.selected.insert(id, Selection { object_id: item.object_id.clone(), generation: item.generation })
+    } else { let _ = e.selected.remove(id) }
+}
+
+// A scene pick changes only clean, unpinned Inspectors in this workspace.
+// Keep the active scene's own frame, surface and camera strictly local.
+fn Editor.scene_selected(mut e: Editor, panel: u64) {
+    let .Some(pos) = e.layout.locate(panel) else { return }
+    let source = e.layout.roots[pos.root]
+    if source.suspended || source.groups[pos.group].active != panel ||
+        source.groups[pos.group].panels[pos.tab].kind != "Scene" { return }
+    let workspace = source.workspace
+    let views: Vec<u64> = []
+    for root in e.layout.roots {
+        if root.workspace != workspace { continue }
+        for tabs in root.groups {
+            for p in tabs.panels { if p.kind == "Inspector" { views.push(p.id) } }
+        }
+    }
+    for id in views {
+        let state = e.inspectors.lookup(id) ?? Inspector {}
+        state.host = panel
+        state.follow_after_edit = e.client.drafts.contains(id)
+        e.inspectors.insert(id, move state)
+        e.follow_scene(id, panel)
+    }
+}
+
+// Reconcile after an accepted delivery or layout change, including native
+// Close. Never rebind a deleted pin to an identical label or a recycled ID.
+fn Editor.sync_inspectors(mut e: Editor) {
+    if e.client.catalog.is_none() || e.client.projection.is_none() { e.inspectors = Map.new(); return }
+    if e.client.phase != .Live { return }
+    let .Some(p) = e.client.projection else { return }
+    if !p.stale.is_empty() { return }
+    let selected = e.selected.keys_view().to_vec()
+    for id in selected {
+        if e.selection(id, p.snapshot).is_none() { let _ = e.selected.remove(id) }
+    }
+    if e.client.review is .Some(item) && item.draft is .Some(d) &&
+        (item.method == "author.batch.apply" || item.method == "preview.accept") &&
+        (d.revision != p.snapshot.revision || d.current(p.snapshot).is_none() ||
+            !e.client.allowed(item.method) || e.client.drafts.lookup(item.owner) != item.draft) {
+        e.client.review = .None
+        e.client.status = "Saved values changed • Compare the draft before reviewing again."
+    }
+    let previous = e.inspectors.keys_view().to_vec()
+    for id in previous {
+        if e.layout.locate(id).is_none() { let _ = e.inspectors.remove(id) }
+    }
+    for root in e.layout.roots {
+        for tabs in root.groups {
+            for panel in tabs.panels {
+                if panel.kind != "Inspector" { continue }
+                let id = panel.id
+                let state = e.inspectors.lookup(id) ?? Inspector {}
+                if state.pin is .Some(pin) && !(e.selected.get_view(id) is .Some(pick) &&
+                    pin.object_id == pick.object_id && pin.generation == pick.generation) {
+                    state.pin = .None
+                }
+                if state.mode == .Floating && root.detached {
+                    state.return_pane = if panel.origin is .Some(origin) { origin.pane } else { 0 }
+                    state.mode = .Docked
+                    state.preview = .None
+                } else if state.return_pane != 0 && !root.detached {
+                    if tabs.id == state.return_pane && tabs.active != id { state.mode = .Floating }
+                    else { state.held = .None }
+                    state.return_pane = 0
+                } else if state.mode == .Floating && tabs.active == id {
+                    state.mode = .Docked
+                    state.preview = .None
+                    state.held = .None
+                }
+                if state.host != 0 && !(e.layout.locate(state.host) is .Some(host) &&
+                    e.layout.roots[host.root].workspace == root.workspace) {
+                    state.host = 0
+                    state.follow_after_edit = false
+                }
+                if !e.client.drafts.contains(id) {
+                    state.held = .None
+                    if !e.inspectors.contains(id) && !e.selected.contains(id) {
+                        state.host = root.scene_panel(root.focus) ?? 0
+                        state.follow_after_edit = state.host != 0
+                    }
+                    if state.follow_after_edit && state.pin.is_none() && state.host != 0 {
+                        if e.selected.get_view(state.host) is .Some(item) {
+                            e.selected.insert(id, Selection { object_id: item.object_id.clone(), generation: item.generation })
+                        } else { let _ = e.selected.remove(id) }
+                    }
+                    state.follow_after_edit = false
+                }
+                e.inspectors.insert(id, move state)
+            }
+        }
+    }
+}
+
+fn Editor.cancel_inspector_move(mut e: Editor, window: u64) -> bool {
+    let ids = e.inspectors.keys_view().to_vec()
+    for id in ids {
+        let .Some(state) = e.inspectors.lookup(id) else { continue }
+        if state.preview.is_some() && e.layout.locate(id) is .Some(pos) && e.layout.roots[pos.root].id == window {
+            state.preview = .None
+            e.inspectors.insert(id, move state)
+            return true
+        }
+    }
+    false
+}
+
+fn Editor.inspector_tool(mut e: Editor, window: u64, name: str) -> bool {
+    let command: InspectorCommand = match name {
+        "Bring back Inspector" => .BringBack,
+        "Dock Inspector" => .Dock,
+        "Hide Inspector" => .Hide,
+        "Detach Inspector" => .Detach,
+        "Float Inspector" => .Float,
+        "Pin or unpin object" => .Pin,
+        _ => return false,
+    }
+    let .Some(r) = e.layout.window(window) else { return true }
+    let root = e.layout.roots[r]
+    let chosen: Option<u64> = .None
+    for group in root.groups {
+        for p in group.panels {
+            if p.kind != "Inspector" { continue }
+            if chosen.is_none() || e.client.drafts.contains(p.id) || root.focus == p.id { chosen = .Some(p.id) }
+            if root.focus == p.id { break }
+        }
+        if chosen == .Some(root.focus) { break }
+    }
+    if chosen is .Some(id) { e.inspector_action(id, command) }
+    else { e.client.status = "Open an Inspector in this window first." }
+    true
+}
+
+fn Editor.inspector_action(mut e: Editor, id: u64, command: InspectorCommand) {
+    let .Some(pos) = e.layout.locate(id) else { return }
+    let root = e.layout.roots[pos.root]
+    let window = root.id
+    let group = root.groups[pos.group]
+    if root.suspended || group.panels[pos.tab].kind != "Inspector" ||
+        e.client.phase != .Live || !e.client.allowed("session.snapshot") { return }
+    if e.composing_in(id) && !(command is .Pin || command is .More || command is .Cancel) {
+        e.client.status = "Finish or cancel composing text before moving or reviewing this field."
+        return
+    }
+    let state = e.inspectors.lookup(id) ?? Inspector {}
+    match command {
+        .Pin => {
+            if state.pin.is_none() {
+                let .Some(p) = e.client.projection else { return }
+                let .Some(item) = e.selection(id, p.snapshot) else { e.client.status = "Choose a current object first."; return }
+                state.pin = .Some(Selection { object_id: item.object_id.clone(), generation: item.generation })
+            } else {
+                state.pin = .None
+                let host = state.host
+                e.inspectors.insert(id, move state)
+                if host != 0 { e.follow_scene(id, host) }
+                return
+            }
+        },
+        .More => state.more = !state.more,
+        .Float | .Hide => {
+            let floating = command is .Float
+            let host = root.scene_panel(state.host)
+            if floating && (root.detached || host.is_none()) {
+                e.client.status = "Float beside a visible Scene • Dock this Inspector in its workspace first."
+                return
+            }
+            if !root.detached && host is .Some(scene) && e.layout.locate(scene) is .Some(target) {
+                let pane = root.groups[target.group].id
+                if group.active == id || group.id != pane {
+                    e.change(.Park { id, pane })
+                    if !(e.layout.locate(id) is .Some(placed) &&
+                        e.layout.roots[placed.root].groups[placed.group].id == pane &&
+                        e.layout.roots[placed.root].groups[placed.group].active != id) { return }
+                }
+                state.host = scene
+            }
+            if !floating && state.mode != .Hidden { state.restore_float = state.mode == .Floating }
+            state.mode = if floating { .Floating } else { .Hidden }
+            state.preview = .None
+            if !floating { e.client.status = "Inspector hidden • Bring back Inspector keeps your input." }
+        },
+        .Dock => {
+            if state.mode == .Hidden { state.mode = .Docked; e.inspectors.insert(id, move state) }
+            if root.detached { e.change(.Dock(id)) }
+            else if group.active == id { e.change(.Show(id)) }
+            else { e.change(.Split(id)) }
+            return
+        },
+        .Detach => { e.change(.Detach(id)); return },
+        .BringBack => {
+            if state.mode == .Floating {
+                e.preview_repair(id)
+                e.landing = .Some(Landing { window, panel: id })
+                return
+            }
+            if state.mode == .Hidden && state.restore_float && group.active != id && !root.detached {
+                state.mode = .Floating
+            } else {
+                state.mode = .Docked
+                e.inspectors.insert(id, move state)
+                if group.active != id && !root.detached { e.change(.Split(id)) }
+                else { e.change(.Show(id)) }
+                return
+            }
+        },
+        .Edit { axis, card } => {
+            if state.mode != .Floating || e.client.drafts.contains(id) { return }
+            e.edit(id, axis)
+            if e.client.drafts.contains(id) { state.held = .Some(card) }
+        },
+        .Resolve { shown, revision, use_saved } => {
+            e.resolve_field(id, shown, revision, use_saved)
+            return
+        },
+        .Move { card, dx, dy, drop } => {
+            e.preview_move(id, card, dx, dy, drop)
+            return
+        },
+        .Cancel => state.preview = .None,
+        .Place => {
+            e.place_card(id)
+            e.landing = .Some(Landing { window, panel: id })
+            return
+        },
+    }
+    e.inspectors.insert(id, move state)
+    if command is .Float {
+        e.hold_card(id)
+        if e.move_space(id) is .Some(current) && current.card.is_none() {
+            e.client.status = "No clear space • Dock Inspector, Hide Inspector or Detach Inspector."
+        }
+    }
+    if command is .Hide { e.land_window(window) }
+    else if command is .Float || command is .BringBack || command is .Edit { .. } || command is .Cancel {
+        e.landing = .Some(Landing { window, panel: id })
+    }
+}
+
+fn Editor.inspector_for_pick(mut e: Editor, window: u64, pick: Selection) -> Option<u64> {
+    let r = e.layout.window(window)?
+    let workspace = e.layout.roots[r].workspace
+    let chosen: Option<u64> = .None
+    for root in e.layout.roots {
+        if root.workspace != workspace || root.suspended { continue }
+        for group in root.groups {
+            for panel in group.panels {
+                if panel.kind != "Inspector" || e.client.drafts.contains(panel.id) { continue }
+                if e.object_pinned(panel.id) && !(e.selected.get_view(panel.id) is .Some(target) &&
+                    target.object_id == pick.object_id && target.generation == pick.generation) { continue }
+                if chosen.is_none() || root.id == window { chosen = .Some(panel.id) }
+            }
+        }
+    }
+    if chosen is .Some(id) {
+        if !(e.inspectors.get_view(id) is .Some(state) && state.mode == .Floating) { e.change(.Show(id)) }
+        return .Some(id)
+    }
+    if e.layout.editor_in(workspace, "Inspector").is_some() {
+        e.client.status = "Inspector is pinned or has a draft • Open another Inspector or finish editing first."
+        return .None
+    }
+    e.change(.Open { window, kind: "Inspector" })
+    e.layout.editor_in(workspace, "Inspector")
+}

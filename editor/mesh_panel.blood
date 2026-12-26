@@ -1,0 +1,214 @@
+namespace ichoreditor
+
+fn MeshDocument.render(doc: MeshDocument) -> ichor.mesh.Frame fails { ichor.mesh.Error } {
+    let camera = ichor.mesh.Camera { yaw: doc.input.yaw, pitch: doc.input.pitch, zoom: doc.input.zoom }
+    if doc.preview is .Some(next) { return ichor.mesh.frame_on(next, doc.source, camera, next.change.selected)? }
+    ichor.mesh.frame(doc.source, camera, ichor.mesh.Selection { kind: doc.input.mode.clone(), ids: doc.input.ids.clone() })?
+}
+
+// An image belongs to the window surface that received it. Keep suspended
+// input in the document, release the GPU copy, and reconstruct on return.
+fn synchronize_mesh(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) needs { ui.WindowHost } {
+    e.guard_mesh()
+    let wanted: Map<u64, u64> = Map.new()
+    if e.client.phase == .Live && e.client.allowed("author.source.inspect") {
+        for root in e.layout.roots {
+            if root.suspended || !runner.is_open(root.id) { continue }
+            for group in root.groups {
+                if !e.visible(root, group) { continue }
+                if e.mesh.views.get_view(group.active) is .Some(doc) && !doc.offline {
+                    wanted.insert(group.active, root.id)
+                }
+            }
+        }
+    }
+    for id in e.mesh.images.keys_view().to_vec() {
+        if e.mesh.images.get_view(id) is .Some(pic) && wanted.lookup(id) == .Some(pic.window) &&
+            e.mesh.views.get_view(id) is .Some(doc) && doc.serial == pic.serial &&
+            pic.surface == runner.window_handle(pic.window) && !pic.image.is_none() { continue }
+        if e.mesh.images.remove(id) is .Some(old) { release(mut runner, old.window, old.surface, old.image) }
+    }
+    for id in wanted.keys_view() {
+        if e.mesh.images.contains(id) { continue }
+        let .Some(doc) = e.mesh.views.get_view(id) else { continue }
+        let .Some(window) = wanted.lookup(id) else { continue }
+        let frame = doc.render() ?? continue
+        let image = ui.ImageId.none()
+        let _ = runner.with_window(window) { mut host =>
+            image = host.upload_image(frame.pixels, ichor.mesh.WIDTH, ichor.mesh.HEIGHT)
+        }
+        if image.is_none() { continue }
+        frame.pixels = []
+        e.mesh.images.insert(id, MeshImage { window, surface: runner.window_handle(window), serial: doc.serial, image, frame })
+        runner.invalidate(window)
+        runner.wake_now()
+    }
+}
+
+fn mesh_button(mut v: ui.View<Action>, a: Appearance, id: u64, label: str, move action: MeshAction,
+    selected: bool = false) {
+    a.button(mut v, "mesh-$label", label, if selected { .Selected } else { .Normal },
+        .Mesh { panel: id, action: move action })
+}
+
+fn mesh_tools(mut v: ui.View<Action>, e: Editor, panel: Panel) {
+    let id = panel.id
+    let .Some(doc) = e.mesh.views.get_view(id) else { return }
+    let a = e.appearance
+    for tool in ["Move", "Rotate", "Scale"] {
+        mesh_button(mut v, a, id, tool, .Tool(tool.clone()), doc.input.tool == tool)
+    }
+    if doc.input.mode == "face" {
+        mesh_button(mut v, a, id, "Extrude", .Tool("Extrude"), doc.input.tool == "Extrude")
+    }
+}
+
+fn mesh_surface(mut v: ui.View<Action>, e: Editor, id: u64, doc: MeshDocument) {
+    let a = e.appearance
+    v.row("modes", ui.Box { gap: a.gap() }) { mut v =>
+        mesh_button(mut v, a, id, "Vertex", .Mode("vertex"), doc.input.mode == "vertex")
+        mesh_button(mut v, a, id, "Edge", .Mode("edge"), doc.input.mode == "edge")
+        mesh_button(mut v, a, id, "Face", .Mode("face"), doc.input.mode == "face")
+        mesh_button(mut v, a, id, "Back to Scene", .Scene)
+    }
+    if e.mesh.images.get_view(id) is .Some(image) && image.serial == doc.serial && !image.image.is_none() {
+        let serial = image.serial
+        v.image("mesh-surface", ui.Size { w: 544.0, h: 352.0 }, image.image)
+        let pressed = doc.drag.is_some()
+        v.on_input { move input =>
+            match input.kind {
+                .Move if !pressed && input.rect.w > 0.0 && input.rect.h > 0.0 => {
+                    let x = (input.x / input.rect.w).to_f64() * ichor.mesh.WIDTH.to_f64()
+                    let y = (input.y / input.rect.h).to_f64() * ichor.mesh.HEIGHT.to_f64()
+                    .Send(.Mesh { panel: id, action: .Hover { serial, x, y } })
+                },
+                .Leave => .Send(.Mesh { panel: id, action: .Hover { serial, x: -1.0, y: -1.0 } }),
+                .Wheel { dy, .. } if !pressed && dy != 0.0 =>
+                    .Send(.Mesh { panel: id, action: .Zoom(if dy > 0.0 { 0.92 } else { 1.08 }) }),
+                _ => .Pass,
+            }
+        }
+        v.on_drag { event => .Some(.Mesh { panel: id, action: .Drag { serial, event } }) }
+        v.on_key(.Right, ui.Mods {}, .Mesh { panel: id, action: .Next })
+        v.on_key(.Enter, ui.Mods {}, .Mesh { panel: id, action: .Review })
+    } else { a.label(mut v, "Preparing the mesh view…") }
+    v.row("orbit", ui.Box { gap: a.gap() }) { mut v =>
+        mesh_button(mut v, a, id, "Orbit", .OrbitMode, doc.orbit)
+        mesh_button(mut v, a, id, "Fit", .FrameAll)
+        mesh_button(mut v, a, id, "Left", .Orbit(-0.25, 0.0))
+        mesh_button(mut v, a, id, "Right", .Orbit(0.25, 0.0))
+        mesh_button(mut v, a, id, "Up", .Orbit(0.0, 0.2))
+        mesh_button(mut v, a, id, "Down", .Orbit(0.0, -0.2))
+        mesh_button(mut v, a, id, "−", .Zoom(0.8))
+        mesh_button(mut v, a, id, "+", .Zoom(1.25))
+    }
+    v.row("selection-operation", ui.Box { gap: a.gap() }) { mut v =>
+        for value in ["Replace", "Add", "Subtract", "Toggle"] {
+            mesh_button(mut v, a, id, value, .Combination(value.clone()), doc.input.combination == value)
+        }
+    }
+    v.row("keyboard-selection", ui.Box { gap: a.gap() }) { mut v =>
+        mesh_button(mut v, a, id, "Next", .Next)
+        mesh_button(mut v, a, id, "All", .All)
+        mesh_button(mut v, a, id, "Clear", .Clear)
+        if doc.input.mode == "face" { mesh_button(mut v, a, id, "Smooth region", .Grow) }
+        if doc.input.mode == "edge" { mesh_button(mut v, a, id, "Edge loop", .Loop) }
+    }
+}
+
+fn mesh_choices(mut v: ui.View<Action>, a: Appearance, id: u64, input: MeshInput, key: str, tools: Vec<str>) {
+    v.row(key, ui.Box { gap: a.gap() }) { mut v =>
+        for tool in tools { mesh_button(mut v, a, id, tool, .Tool(tool.clone()), input.tool == tool) }
+    }
+}
+
+fn mesh_fields(mut v: ui.View<Action>, e: Editor, id: u64, doc: MeshDocument) {
+    let a = e.appearance
+    let input = doc.input
+    let count = input.ids.len()
+    let tool = input.tool
+    a.heading(mut v, if tool == "Extrude" { "Extrude face" } else { tool.clone() })
+    if count == 0 { a.label(mut v, "Pick a ${input.mode} or use Next.") }
+    else { a.label(mut v, "$count selected · ${input.mode} #${input.ids[count - 1]}") }
+    if doc.orbit { a.label(mut v, "Drag to orbit · Scroll to zoom") }
+    else if doc.hover is .Some(hit) { a.label(mut v, "Hover · ${input.mode} #$hit") }
+    else { a.label(mut v, "Drag outside the model to box select.") }
+    if doc.stale {
+        a.label(mut v, "Source or placement changed. Your previous input is preserved.")
+        mesh_button(mut v, a, id, "Inspect current", .Resume)
+        if doc.input.dirty { mesh_button(mut v, a, id, "Replan on current", .Replan) }
+    } else if !doc.staged {
+        if tool == "Extrude" { a.label(mut v, "Normal · Keep connected") }
+        if input.remaps_uv() {
+            a.label(mut v, "Check existing artwork before remapping UVs.")
+            if doc.needs_repack {
+                a.label(mut v, "Repack before painting · UVs overlap or leave the atlas.")
+            }
+        }
+        if tool == "Move" || tool == "Rotate" || tool == "Scale" {
+            a.label(mut v, "Local axis · Selection center")
+            v.row("axis", ui.Box { gap: a.gap() }) { mut v =>
+                for axis in ["X", "Y", "Z"] { mesh_button(mut v, a, id, axis, .Axis(axis.clone()), input.axis == axis) }
+            }
+        }
+        if tool == "Normal" || tool == "Unlock" || tool == "UV" {
+            a.field(mut v, "mesh-corner", "Vertex ID", input.corner) { move value =>
+                .Mesh { panel: id, action: .Corner(move value) }
+            }
+        }
+        let label = input.field_label()
+        if !label.is_empty() {
+            a.label(mut v, label)
+            a.field(mut v, "mesh-value", label, input.value) { move value =>
+                .Mesh { panel: id, action: .Input(move value) }
+            }
+        }
+        if !doc.issue.is_empty() { v.label_styled(doc.issue, a.style(mut v, .Error)) }
+        if doc.preview is .Some(next) {
+            a.label(mut v, "${doc.source.triangles()} → ${next.triangles()} triangles")
+        }
+        if e.client.allowed("author.source.apply") && e.client.allowed("author.source.plan") {
+            a.button(mut v, "mesh-review", "Review edit", .Primary, .Mesh { panel: id, action: .Review })
+        } else { a.label(mut v, "Read only") }
+    }
+    if input.dirty || doc.staged { mesh_button(mut v, a, id, "Discard edit", .Discard) }
+    if input.dirty || doc.staged { return }
+    match input.mode {
+        "vertex" => mesh_choices(mut v, a, id, input, "vertex-tools", ["Weld", "Connect", "Fill"]),
+        "edge" => {
+            mesh_choices(mut v, a, id, input, "edge-tools", ["Split", "Dissolve"])
+            mesh_choices(mut v, a, id, input, "uv-tools", ["Cut", "Stitch"])
+            mesh_choices(mut v, a, id, input, "normals", ["Sharp", "Smooth"])
+        },
+        _ => {
+            mesh_choices(mut v, a, id, input, "face-tools", ["Extrude", "Delete"])
+            mesh_choices(mut v, a, id, input, "uv-tools", ["UV", "Face UVs", "UV island"])
+            mesh_choices(mut v, a, id, input, "uv-remap", ["Mirror U", "Pack"])
+            mesh_choices(mut v, a, id, input, "normals", ["Normal", "Unlock"])
+        },
+    }
+}
+
+fn mesh_panel(mut v: ui.View<Action>, e: Editor, panel: Panel, p: Projection) {
+    let a = e.appearance
+    let id = panel.id
+    if e.mesh.views.get_view(id) is .Some(doc) {
+        if doc.offline || !p.stale.is_empty() {
+            a.label(mut v, "Refresh before resuming this mesh.")
+            mesh_button(mut v, a, id, "Refresh mesh", .Resume)
+            return
+        }
+        let card = a.style(mut v, .Surface)
+        v.row("mesh-body", ui.Box { gap: a.pad(), w: .Fill }) { mut v =>
+            v.col("mesh-canvas", ui.Box { gap: a.gap() }) { mut v => mesh_surface(mut v, e, id, doc) }
+            v.col("mesh-editor", ui.Box { gap: a.gap(), w: .Fill, style: card, pad: ui.Insets.all(a.pad()) }) { mut v =>
+                mesh_fields(mut v, e, id, doc)
+            }
+        }
+    } else {
+        a.heading(mut v, "Edit a mesh")
+        a.label(mut v, "Inspect a mesh or choose its name, rights and placement below.")
+        mesh_button(mut v, a, id, "Create split box", .Create)
+    }
+    source_controls(mut v, e, panel)
+}

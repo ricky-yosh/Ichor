@@ -1,0 +1,164 @@
+namespace ichoreditor
+
+// Only the inputs needed to reconstruct one private edit belong here. Never
+// persist the inspected document, preview, service key or an upload token.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct SourceDraft {
+    panel: u64, project: str, scene: str, kind: str, version: u64, base: SourceBase,
+    asset: str, name: str, license: str, notice: str, placement: str, fork: bool, fork_id: str,
+    gesture: str,
+}
+
+priv fn SourcePanel.checkpoint(state: SourcePanel, panel: u64) -> Option<SourceDraft> {
+    let base = state.base?
+    .Some(SourceDraft {
+        panel, project: base.project.clone(), scene: base.scene.clone(), kind: state.kind.clone(), version: state.version,
+        base: base.clone(), asset: state.asset.clone(), name: state.name.clone(), license: state.license.clone(),
+        notice: state.notice.clone(), placement: state.placement.clone(), fork: state.fork, fork_id: state.fork_id.clone(),
+        gesture: std.json.encode(state.commands),
+    })
+}
+
+// Recovery accepts short labels and identifiers. Paths, credentials,
+// serialized envelopes and open-ended payload fields stay in memory.
+priv fn source_label(value: str) -> bool {
+    if value.len() > 256 || value.contains("..") || value.contains(".grant") { return false }
+    for c in value.chars() {
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            c == ' ' || c == '_' || c == '.' || c == '-' || c == '(' || c == ')' || c == ',' || c == '©' { continue }
+        return false
+    }
+    true
+}
+
+priv fn source_pin_text(value: str) -> bool {
+    if value.starts_with("sha256:") { return value.len() == 71 && std.enc.is_lower_hex(value[7..]) }
+    source_label(value)
+}
+
+priv fn source_input(value: std.json.Value) -> bool {
+    match value {
+        .Str { value: text } => source_label(text),
+        .List { items } => {
+            for i in 0..items.len() { if !source_input(items[i]) { return false } }
+            true
+        },
+        .Object { keys, .. } => {
+            for i in 0..keys.len() {
+                let key = keys[i]
+                match key {
+                    "token" | "grant" | "endpoint" | "path" | "secret" | "bytes" | "hex" | "media" |
+                    "data" | "session" | "password" | "idempotency_key" => return false,
+                    _ => (),
+                }
+                let .Some(field) = value.get_view(key) else { return false }
+                if !source_input(field) { return false }
+            }
+            true
+        },
+        _ => true,
+    }
+}
+
+fn SourceDraft.valid(d: SourceDraft) -> bool {
+    let kinds: Vec<str> = ["mesh", "terrain", "sprite", "texture", "cinema"]
+    if d.version == 0 || d.version == std.u64.MAX || d.panel == 0 || d.project.is_empty() || d.scene.is_empty() ||
+        d.project != d.base.project || d.scene != d.base.scene || d.base.catalog.is_empty() || d.base.content.is_empty() ||
+        d.base.created_revision > d.base.source_revision || (d.base.created_revision == 0) != (d.base.source_revision == 0) ||
+        d.base.source_revision > d.base.revision || (d.base.source_revision == 0) != d.base.digest.is_empty() ||
+        (d.kind == "mesh" && d.base.source_revision != 0) || d.asset.is_empty() || !kinds.contains(d.kind) ||
+        d.gesture.len() > 3500 || std.json.encode(d).len() > 3500 { return false }
+    for value in [d.asset.clone(), d.name.clone(), d.license.clone(), d.notice.clone(),
+        d.placement.clone(), d.fork_id.clone(), d.scene.clone(), d.project.clone()] {
+        if !source_label(value) { return false }
+    }
+    if !source_pin_text(d.base.catalog) || !source_pin_text(d.base.content) || !source_pin_text(d.base.digest) { return false }
+    let commands = std.json.decode<Vec<std.json.Value>>(d.gesture) ?? return false
+    if std.json.encode(commands) != d.gesture { return false }
+    if commands.is_empty() { return true }
+    for command in commands {
+        if !source_input(command) || !ichor.rpc.unique(command) || !text_at(command, "op").starts_with("${d.kind}.") { return false }
+    }
+    // Use the same closed command shapes that ship with this build. A
+    // restored gesture still needs an authorized read and a fresh plan.
+    for field in ichor.catalog.author_params("author.source.plan") {
+        if field.name == "commands" { return ichor.catalog.accepts(field.shape, ichor.rpc.success(commands).data) }
+    }
+    false
+}
+
+fn Session.source_drafts(c: Session) -> Vec<SourceDraft> {
+    let drafts: Vec<SourceDraft> = []
+    if !c.allowed("author.source.inspect") || !c.allowed("author.source.read") { return drafts }
+    for panel in c.sources.keys_view() {
+        let .Some(state) = c.sources.get_view(panel) else { continue }
+        if !state.dirty() { continue }
+        if state.checkpoint(panel) is .Some(d) && d.valid() { drafts.push(move d) }
+    }
+    drafts
+}
+
+fn Session.source_fingerprint(c: Session) -> str {
+    let parts: Vec<str> = []
+    let ids = c.sources.keys_view().to_vec()
+    ids.sort()
+    for panel in ids {
+        if c.sources.get_view(panel) is .Some(s) && s.dirty() {
+            parts.push(ichor.content.digest(std.json.encode(s.checkpoint(panel))))
+        }
+    }
+    if parts.is_empty() { "" } else { ichor.content.digest(std.json.encode(parts)) }
+}
+
+priv fn source_panel_name(kind: str) -> str {
+    for panel in ["Mesh", "Terrain", "Sprite", "Texture", "Cinematics"] {
+        if source_kind(panel) == kind { return panel.clone() }
+    }
+    ""
+}
+
+// Offer the exact tab when present. Otherwise simulate opening the tool in
+// the main window. The private confirmation identifies the destination ID.
+priv fn source_destination(layout: Layout, d: SourceDraft) -> Option<u64> {
+    if layout.locate(d.panel) is .Some(pos) &&
+        source_kind(layout.roots[pos.root].groups[pos.group].panels[pos.tab].kind) == d.kind {
+        return .Some(d.panel)
+    }
+    let candidate = layout.clone()
+    if !candidate.commit(.Open { window: 1, kind: source_panel_name(d.kind) }) { return .None }
+    let root = candidate.window(1)?
+    let panel = candidate.roots[root].focus
+    let pos = candidate.locate(panel)?
+    if source_kind(candidate.roots[pos.root].groups[pos.group].panels[pos.tab].kind) != d.kind { return .None }
+    .Some(panel)
+}
+
+fn Editor.can_resume_source(e: Editor, d: SourceDraft) -> Option<u64> {
+    let p = e.client.projection?
+    if !e.client.allowed("author.source.inspect") || !e.client.allowed("author.source.read") ||
+        !p.stale.is_empty() || !d.valid() || !d.base.current(p.snapshot) || e.client.pending.is_some() ||
+        e.client.review.is_some() || e.client.unresolved.is_some() { return .None }
+    let target = source_destination(e.layout, d)?
+    if e.client.drafts.contains(target) || e.unstaged_mesh(target) { return .None }
+    if e.client.sources.get_view(target) is .Some(other) && (other.dirty() || other.loading.is_some() ||
+        (other.source is .Some(saved) && (saved.asset_id != d.asset || saved.source_digest != d.base.digest))) { return .None }
+    .Some(target)
+}
+
+fn Editor.resume_source(mut e: Editor, d: SourceDraft, panel: u64) -> bool {
+    if e.can_resume_source(d) != .Some(panel) { return false }
+    let commands = std.json.decode<Vec<std.json.Value>>(d.gesture) ?? return false
+    let state = SourcePanel {
+        kind: d.kind.clone(), asset: d.asset.clone(), name: d.name.clone(), license: d.license.clone(),
+        notice: d.notice.clone(), placement: d.placement.clone(), fork: d.fork, fork_id: d.fork_id.clone(),
+        commands, base: .Some(d.base.clone()), version: d.version, summary: "Recovered draft · Preview again.",
+    }
+    if e.layout.locate(panel).is_none() { e.change(.Open { window: 1, kind: source_panel_name(d.kind) }) }
+    else { e.change(.Show(panel)) }
+    let .Some(pos) = e.layout.locate(panel) else { return false }
+    if source_kind(e.layout.roots[pos.root].groups[pos.group].panels[pos.tab].kind) != d.kind { return false }
+    e.client.sources.insert(panel, move state)
+    if d.base.source_revision != 0 { e.client.source_inspect(panel, d.asset) }
+    true
+}

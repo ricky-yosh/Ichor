@@ -1,0 +1,221 @@
+namespace ichoreditor
+
+fn mesh_catalog(write: bool, read: bool) -> Catalog {
+    let cat = Catalog { writer: "artist", session: "run", workspace_scope: "scope", version: "v1", tools: [] }
+    for method in ["session.snapshot", "session.subscribe", "author.source.inspect", "author.source.read"] {
+        if !read && method.starts_with("author.source.") { continue }
+        cat.tools.push(Tool { name: method.clone(), effect: "Read", read: true })
+    }
+    if write {
+        for name in ["author.source.plan", "author.source.apply"] { cat.tools.push(Tool { name: name.clone(), effect: "Edit" }) }
+    }
+    cat
+}
+
+fn mesh_editor() -> Editor fails { std.json.Bad } {
+    let scene = ichor.scene.State.new()
+    scene.scenes[0].objects[0].asset_kind = "mesh"
+    scene.scenes[0].objects[0].asset_id = "rail"
+    let p = initial(mut scene)?
+    p.snapshot.revision = 1
+    let e = Editor.new(Target { endpoint: "mesh-fixture" }, "fixture")
+    e.client.phase = .Live
+    e.client.catalog = .Some(mesh_catalog(true, true))
+    e.client.projection = .Some(p.clone())
+    e.layout = Layout { profile: "local" }
+    let _ = e.layout.commit(.Open { window: 1, kind: "Inspector" })
+    let owner = e.layout.canonical("Inspector") ?? 0
+    let item = p.snapshot.objects[0]
+    e.select(owner, item.object_id, item.generation)
+    if draft_for(p.snapshot, item.object_id, "Name") is .Some(draft) {
+        draft.value = "Rowbo"
+        e.client.drafts.insert(owner, move draft)
+    }
+    e
+}
+
+fn reply_mesh(mut e: Editor, asset: str, created: u64 = 1) -> bool {
+    let .Some(p) = e.client.projection else { return false }
+    let .Some(req) = std.mem.replace(mut e.client.pending, .None) else { return false }
+    let .Source(request) = req.reason else { return false }
+    if req.work.method != "author.source.inspect" { return false }
+    let source = ichor.mesh.edit(.Null, std.json.Value.parse(r#"{"op":"mesh.box","min":[-1,0,-0.5],"max":[1,1,0.5]}"#) ?? return false)
+    if !source.code.is_empty() { return false }
+    let obj = p.snapshot.objects[0]
+    let info = SourceInfo { project_id: p.snapshot.project_id.clone(), revision: p.snapshot.revision,
+        content_generation: p.snapshot.content_generation.clone(), catalog: p.snapshot.catalog.clone(),
+        asset_id: asset.clone(), source_revision: created, created_revision: created, source_digest: ichor.content.digest(source.data.encode()),
+        kind: "mesh", schema: 1, name: "Rail", license: "CC0", notice: "Test", issue: "",
+        bytes: source.data.encode().len(), placements: [SourcePlacement { scene_id: p.snapshot.scene_id.clone(),
+            object_id: obj.object_id.clone(), generation: obj.generation }],
+        blocks: [], dependencies: [], data: .Some(source.data.clone()) }
+    e.client.source_reply(request, ichor.rpc.success(info).data)
+    e.guard_mesh()
+    true
+}
+
+test "MESH-WORKSPACE-001 S05 preserves Scene text and Mesh elements, camera and unapplied extrusion across switches" {
+    let e = mesh_editor()?
+    let inspector = e.layout.canonical("Inspector") ?? 0
+    let before = e.layout.clone()
+    let original = e.client.drafts.get(inspector)?
+    e.mesh_action(inspector, .Open)
+    assert reply_mesh(mut e, "wrong")
+    assert e.layout == before && e.client.drafts.get(inspector)? == original
+    e.mesh_action(inspector, .Open)
+    assert reply_mesh(mut e, "rail")
+    let panel = e.layout.canonical("Mesh") ?? 0
+    assert panel != 0 && e.layout.roots[0].workspace != 1
+    e.mesh_action(panel, .Orbit(0.2, 0.1))
+    e.mesh_action(panel, .Input("0.08"))
+    let draft = e.mesh.views.get(panel)?
+    assert draft.input.ids == [6, 7] && draft.input.dirty && draft.preview is .Some(m) && m.triangles() == 20
+    assert e.mesh_switch() && e.layout.commit(.SwitchWorkspace(1))
+    assert e.client.drafts.get(inspector)?.value == "Rowbo" && e.selected.get(inspector)?.object_id == "root"
+    e.mesh_action(inspector, .Open)
+    assert reply_mesh(mut e, "rail")
+    assert e.layout.canonical("Mesh") == .Some(panel) && e.mesh.views.get(panel)?.input == draft.input
+    assert e.client.drafts.get(inspector)? == original && e.client.pending.is_none() && e.client.review.is_none()
+    assert e.client.projection is .Some(p) && p.snapshot.revision == 1
+}
+
+test "MESH-WORKSPACE-001 checkpoint restores only matching input, blocks changed topology and purges revoked reads" {
+    let e = mesh_editor()?
+    let inspector = e.layout.canonical("Inspector") ?? 0
+    e.mesh_action(inspector, .Open)
+    assert reply_mesh(mut e, "rail")
+    let panel = e.layout.canonical("Mesh") ?? 0
+    e.mesh_action(panel, .Input("0.08"))
+    let .Some(p) = e.client.projection.clone() else { assert false; return }
+    let .Some(state) = e.client.sources.remove(panel) else { assert false; return }
+    state.fork = true
+    state.fork_id = "port"
+    e.client.sources.insert(panel, move state)
+    let records = mesh_checkpoints(e, p)
+    assert records.len() == 1 && mesh_checkpoint_valid(records[0])
+    let fresh = mesh_editor()?
+    assert fresh.recover_mesh(records[0])
+    assert reply_mesh(mut fresh, "rail")
+    let restored = fresh.layout.canonical("Mesh") ?? 0
+    assert fresh.mesh.views.get(restored)?.input.value == "0.08"
+    assert fresh.client.sources.get(restored)?.fork && fresh.client.sources.get(restored)?.fork_id == "port"
+    assert fresh.client.review.is_none() && fresh.client.pending.is_none()
+    let changed = fresh.mesh.views.get(restored)?
+    changed.created_revision += 1
+    assert !changed.restore_input(records[0])
+    changed.created_revision -= 1
+    changed.digest = "different"
+    assert !changed.restore_input(records[0])
+    e.client.phase = .Lost
+    e.guard_mesh()
+    assert e.mesh.views.get(panel)?.offline
+    e.client.phase = .Live
+    e.client.catalog = .Some(mesh_catalog(false, true))
+    e.guard_mesh()
+    assert e.mesh.views.get(panel)?.offline
+    e.mesh_action(panel, .Resume)
+    assert reply_mesh(mut e, "rail")
+    assert !e.mesh.views.get(panel)?.offline && e.mesh.views.get(panel)?.input.dirty
+    e.mesh_action(panel, .Review)
+    assert e.client.pending.is_none() && e.mesh.views.get(panel)?.input.dirty
+    let stale = p.clone()
+    stale.snapshot.revision += 1
+    stale.snapshot.objects[0].generation += 1
+    e.client.projection = .Some(stale)
+    e.guard_mesh()
+    assert e.mesh.views.get(panel)?.stale && e.mesh.views.get(panel)?.input.value == "0.08"
+    e.client.catalog = .Some(mesh_catalog(false, false))
+    e.guard_mesh()
+    assert e.mesh.views.len() == 0 && !e.can_recover_mesh(records[0])
+}
+
+test "MESH-003 mesh element selection, drag cancellation and frozen 0.04 m drag reject obsolete release" {
+    let e = mesh_editor()?
+    let inspector = e.layout.canonical("Inspector") ?? 0
+    e.mesh_action(inspector, .Open)
+    assert reply_mesh(mut e, "rail")
+    let id = e.layout.canonical("Mesh") ?? 0
+    for mode in ["vertex", "edge", "face"] {
+        e.mesh_action(id, .Mode(mode.clone()))
+        assert e.mesh.views.get(id)?.input.ids.is_empty()
+        e.mesh_action(id, .Next)
+        assert e.mesh.views.get(id)?.input.ids.len() == 1
+    }
+    e.mesh_action(id, .Clear)
+    let .Some(doc) = e.mesh.views.remove(id) else { assert false; return }
+    doc.input.ids = [6, 7]
+    let serial = doc.serial
+    let .Some(slot) = ui.ExternalSlot.new(1) else { assert false; return }
+    let image = MeshImage { window: 1, surface: 1, serial, image: ui.ImageId.external(slot), frame: doc.render()? }
+    let drag = ui.DragEvent { kind: .Start, x: 271.0, y: 110.0, start_x: 271.0, start_y: 110.0,
+        dx: 0.0, dy: 0.0, rect: ui.Rect.new(0.0, 0.0, 544.0, 352.0) }
+    doc.pointer(image, serial, drag)
+    drag.kind = .Move
+    drag.dy = 40.0
+    drag.y += 40.0
+    doc.pointer(image, serial, drag)
+    assert doc.input.dirty && doc.input.value == "0.04"
+    doc.cancel_drag()
+    assert doc.input.value == "0.08" && !doc.input.dirty
+    doc.drag = .Some(MeshDrag { serial: doc.serial, before: doc.input.clone() })
+    doc.input.value = "0.04"
+    doc.compute()
+    let broken = doc.clone()
+    broken.input.corner = "123456789012345678901234567890123"
+    e.mesh.views.insert(id, move broken)
+    let before = e.layout.clone()
+    e.mesh_action(id, .Scene)
+    assert e.layout == before && e.mesh.views.get(id)?.drag.is_some()
+    e.mesh.views.insert(id, move doc)
+    assert e.mesh_switch() && e.mesh.views.get(id)?.drag.is_none()
+    drag.kind = .End
+    e.mesh.images.insert(id, move image)
+    e.mesh_action(id, .Drag { serial, event: drag })
+    assert e.mesh.views.get(id)?.input.value == "0.04"
+    e.mesh_action(id, .Input("0.08"))
+    assert e.mesh.views.get(id)?.preview is .Some(next) && next.triangles() == 20
+    e.mesh_action(id, .Review)
+    assert e.client.pending is .Some(req) && req.work.method == "author.source.plan"
+}
+
+test "MESH-WORKSPACE-001 a recreated source with the same bytes cannot accept an old element selection" {
+    let e = mesh_editor()?
+    let inspector = e.layout.canonical("Inspector") ?? 0
+    e.mesh_action(inspector, .Open)
+    assert reply_mesh(mut e, "rail")
+    let panel = e.layout.canonical("Mesh") ?? 0
+    e.mesh_action(panel, .Input("0.08"))
+    let .Some(p) = e.client.projection.clone() else { assert false; return }
+    p.snapshot.revision = 2
+    e.client.projection = .Some(p)
+    e.guard_mesh()
+    assert e.mesh.views.get(panel)?.stale
+    e.mesh_action(panel, .Resume)
+    assert reply_mesh(mut e, "rail", 2)
+    e.mesh_action(panel, .Replan)
+    e.mesh_action(panel, .Review)
+    assert e.mesh.views.get(panel)?.stale && e.mesh.views.get(panel)?.created_revision == 1
+    assert e.client.pending.is_none() && e.client.review.is_none()
+    e.client.revoke()
+    e.guard_mesh()
+    assert e.mesh.views.len() == 0 && e.client.sources.len() == 0
+}
+
+test "MESH-003 numeric UV tools serialize the same ordered corner repair and island transform as CLI" {
+    let box = std.json.Value.parse(r#"{"op":"mesh.box","min":[-1,0,-0.5],"max":[1,1,0.5]}"#)?
+    let source = ichor.mesh.edit(.Null, box).data
+    let input = MeshInput { mode: "face", ids: [7], tool: "Face UVs", value: "[[0,0],[1,1],[1,0]]" }
+    let repaired = ichor.mesh.edit(source, input.command() ?? .Null)
+    assert repaired.code.is_empty()
+    input = MeshInput { mode: "edge", ids: [1], tool: "Stitch" }
+    let joined = ichor.mesh.edit(repaired.data, input.command() ?? .Null)
+    assert joined.code.is_empty()
+    input = MeshInput { mode: "face", ids: [7], tool: "UV island", value: "[0,0,-1,1,0]" }
+    let transformed = ichor.mesh.preview(joined.data, input.command() ?? .Null)?
+    assert transformed.change.selected.ids == [6, 7]
+    input.set_tool("Mirror U")
+    assert ichor.mesh.preview(joined.data, input.command() ?? .Null)? == transformed
+    input.set_tool("UV island")
+    input.value = "[0,0,"
+    assert input.command().is_none()
+}

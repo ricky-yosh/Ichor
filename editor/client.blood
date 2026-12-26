@@ -47,11 +47,13 @@ struct Review {
     draft: Option<Draft> = .None,
     page: u64 = 0,
     game: Option<TrialGame> = .None,
+    source: Option<SourceReview> = .None,
 }
 
 fn Review.project_edit(item: Review) -> bool {
     if text_at(item.params, "target") == "world" { return false }
     match item.method {
+        "author.source.apply" | "author.source.undo" | "author.source.redo" |
         "author.batch.apply" | "author.scene.create" | "edit.apply" | "preview.accept" | "edit.undo" | "edit.redo" => true,
         _ => false,
     }
@@ -59,7 +61,7 @@ fn Review.project_edit(item: Review) -> bool {
 
 fn Review.content_edit(item: Review) -> bool {
     match item.method {
-        "asset.import" | "asset.remove" | "asset.revoke" | "content.prepare" | "content.publish" | "content.cancel" => true,
+        "project.stage" | "asset.import" | "asset.remove" | "asset.revoke" | "content.prepare" | "content.publish" | "content.cancel" => true,
         _ => false,
     }
 }
@@ -69,6 +71,9 @@ fn Review.build_write(item: Review) -> bool {
 }
 
 fn Review.recoverable(item: Review) -> bool {
+    if item.method == "audio.edit" && !text_at(item.params, "request_digest").is_empty() {
+        return !text_at(item.params, "idempotency_key").is_empty()
+    }
     (item.project_edit() || item.content_edit() || item.build_write()) && !text_at(item.params, "idempotency_key").is_empty()
 }
 
@@ -76,6 +81,7 @@ enum Reason {
     Discover,
     Snapshot,
     Scenes(SceneRead),
+    Source(SourceRequest),
     Poll,
     Watch(Watch),
     Game(GameRequest),
@@ -101,6 +107,7 @@ struct Session {
     loading: Option<Catalog> = .None,
     projection: Option<Projection> = .None,
     scenes: SceneBrowser = SceneBrowser {},
+    sources: Map<u64, SourcePanel> = Map.new(),
     recovery: Option<Recovery> = .None,
     next: u64 = 1,
     nonce: str,
@@ -191,6 +198,8 @@ fn Session.plan(mut c: Session, owner: u64) {
     if !c.allowed("author.batch.apply") { c.status = "method.unavailable • Refresh tools"; return }
     let .Some(p) = c.projection else { return }
     let .Some(draft) = c.drafts.lookup(owner) else { return }
+    let issue = c.inspector_issue(owner, draft)
+    if !issue.is_empty() { c.status = issue; return }
     if draft.axis.starts_with("Data ") && !c.data_ready(draft.axis) {
         c.status = "Component editing unavailable • Check permissions and open reviews."
         return
@@ -203,7 +212,7 @@ fn Session.plan(mut c: Session, owner: u64) {
 }
 
 fn Session.submit(mut c: Session) {
-    let .Some(item) = c.review else { return }
+    let .Some(item) = c.review.clone() else { return }
     let .Some(cat) = c.catalog else { return }
     if c.pending.is_some() { c.status = "Wait for the current read to finish, then submit."; return }
     if c.blocked(item.method) { c.status = "outcome.unknown • Check the previous request first"; return }
@@ -219,6 +228,11 @@ fn Session.submit(mut c: Session) {
         c.status = "Component or permissions changed • Review again."
         return
     }
+    if item.method == "author.batch.apply" && item.draft is .Some(d) {
+        let issue = c.inspector_issue(item.owner, d)
+        if !issue.is_empty() { c.review = .None; c.status = issue; return }
+    }
+    if !c.source_ready(item) { return }
     if item.method == "content.publish" && !c.drafts.is_empty() { c.status = "Finish open drafts before publishing."; return }
     c.queue(item.method, item.params, .Submit(item.clone()))
     c.review = .None
@@ -228,6 +242,11 @@ fn Session.submit(mut c: Session) {
 fn Session.recover(mut c: Session) {
     let .Some(item) = c.unresolved else { return }
     if !item.recoverable() { c.status = "outcome.unknown • Inspect the affected service"; return }
+    if item.method == "audio.edit" {
+        if !c.allowed("audio.read") { c.status = "outcome.unknown • Reconnect to check"; return }
+        c.queue("audio.read", item.params, .Recover(item.clone()))
+        return
+    }
     if item.build_write() {
         let method = "${item.method}.receipt"
         if !c.allowed(method) { c.status = "outcome.unknown • Reconnect to check"; return }
@@ -245,11 +264,15 @@ fn Session.recover(mut c: Session) {
     if !c.allowed("transaction.get") { c.status = "outcome.unknown • Reconnect to check"; return }
     let params = scope_params(c.target.project, item.receipt_scene(c.target.scene))
     params.push("idempotency_key", string(text_at(item.params, "idempotency_key")))
+    if item.source.is_some() {
+        params.push("request_digest", string(ichor.scene.request_digest(item.method, item.params)))
+    }
     c.queue("transaction.get", params.finish(), .Recover(item.clone()))
 }
 
 fn Session.revoke(mut c: Session) {
     c.forget_scenes()
+    c.sources = Map.new()
     c.loading = .None
     c.catalog = .None
     c.projection = .None
@@ -288,6 +311,8 @@ fn Session.lost(mut c: Session, code: str) {
 }
 
 priv fn Session.planned(mut c: Session, data: std.json.Value, owner: u64, draft: Draft) {
+    let issue = c.inspector_issue(owner, draft)
+    if !issue.is_empty() { c.status = issue; return }
     let .Some(p) = c.projection else { return }
     let .Some(active) = c.drafts.lookup(owner) else { return }
     if draft.axis.starts_with("Data ") && !c.data_ready(draft.axis) { return }
@@ -317,6 +342,7 @@ priv fn Session.accepted(mut c: Session, item: Review, data: std.json.Value) {
         c.status = "Session ended."
         return
     }
+    if item.source.is_some() { c.source_accepted(item, data); return }
     let tx = text_at(data, "transaction_id")
     let revision = (data.get("revision") ?? .Null).as_u64()
     if item.project_edit() {
@@ -377,6 +403,7 @@ fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
     let data = reply.reply.data
     if !code.is_empty() {
         if code == "capability.denied" { c.revoke(); return }
+        c.source_error(pending, code)
         if code == "preview.closed" && pending.reason is .Submit(item) && c.closed_trial(item, data) {
             c.poll()
             return
@@ -450,6 +477,7 @@ fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
                     return
                 }
                 if old.version != cat.version || old.tools != cat.tools {
+                    c.source_permissions(cat)
                     c.scenes = SceneBrowser {}
                     c.review = .None
                     c.results = Map.new()
@@ -470,9 +498,11 @@ fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
         .Snapshot => {
             let .Ok(snapshot) = try std.json.decode<Snapshot>(data.encode()) else { c.lost("snapshot.invalid"); return }
             c.snapshot_received(move snapshot)
+            c.source_follow()
         },
         .Scenes(read) => c.scene_reply(read, data),
-        .Poll => c.transactions(data, now, follow),
+        .Source(request) => c.source_reply(request, data),
+        .Poll => { c.transactions(data, now, follow); c.source_follow() },
         .MusicRead { .. } | .RunSound(_) => (),
         .Game(request) => {
             if request.generation != c.game_generation { return }

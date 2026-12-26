@@ -1,11 +1,15 @@
 namespace ichor.content
 
+pub fn author_id(value: str) -> bool { identifier(value) }
+
 /// A user import can replace an asset at any time. Only a source revision
 /// written by the last stage may be updated automatically by the next one.
 @derive(std.Json, Eq)
 pub struct SceneStamp {
     pub asset_id: str,
     pub revision: u64,
+    @std.Json(omit_empty: true) pub source_id: str = "",
+    @std.Json(omit_empty: true) pub source_digest: str = "",
 }
 
 @derive(std.Json)
@@ -53,7 +57,7 @@ priv fn scene_source(scene: ichor.scene.Scene, request: Stage) -> Source {
 }
 
 priv fn stage_scenes(mut state: State, mut stamps: Vec<SceneStamp>, project: ichor.scene.State,
-    audio: ichor.audio.State, access: ichor.rpc.Access, request: Stage) -> ichor.rpc.Reply fails { Error } {
+    audio: ichor.audio.State, authors: ichor.author.State, access: ichor.rpc.Access, request: Stage) -> ichor.rpc.Reply fails { Error } {
     if access.restricted || access.delegated || !access.build || !access.edit || access.writer.is_empty() {
         return ichor.rpc.reject("capability.denied")
     }
@@ -70,7 +74,46 @@ priv fn stage_scenes(mut state: State, mut stamps: Vec<SceneStamp>, project: ich
     }
     let staged = state.clone()
     let owned: Vec<SceneStamp> = []
+    for author in authors.sources {
+        let items = ichor.author.products(author)
+        if items.is_empty() { return ichor.rpc.reject("asset.invalid") }
+        for item in items {
+            let id = item.asset_id
+            if roots.contains(id) { return ichor.rpc.reject("asset.path_collision") }
+            roots.push(id.clone())
+            let stamp = SceneStamp { asset_id: id.clone(), revision: 0, source_id: author.asset_id.clone(),
+                source_digest: author.digest() }
+            if find_index(staged.records, id) is .Some(i) {
+                let current = staged.records[i]
+                if !owns(stamps, current, author.asset_id) { return ichor.rpc.reject("asset.path_collision") }
+                if current.source == item {
+                    stamp.revision = current.revision
+                    owned.push(stamp)
+                    continue
+                }
+            }
+            let revision = staged.revision
+            let records = stage_source(staged, revision, access.writer, item)?
+            commit_source(mut staged, id, move records)
+            stamp.revision = staged.revision
+            owned.push(stamp)
+        }
+    }
+    // An undone creation or fork must not leak a superseded product into
+    // the next publication. Remove only our own unchanged staged revision.
+    for stamp in stamps {
+        if stamp.source_id.is_empty() || roots.contains(stamp.asset_id) { continue }
+        let .Some(i) = find_index(staged.records, stamp.asset_id) else { continue }
+        if staged.records[i].revision != stamp.revision { return ichor.rpc.reject("asset.path_collision") }
+        let revision = staged.revision
+        remove(mut staged, revision, access.writer, stamp.asset_id)?
+    }
+    let sprites: Set<str> = Set.new()
+    for author in authors.sources {
+        if author.kind == "sprite" { let _ = sprites.insert(author.asset_id.clone()) }
+    }
     for scene in project.scenes {
+        if !sprite_bindings(scene, sprites) { return ichor.rpc.reject("asset.binding") }
         let source = scene_source(scene, request)
         let id = source.asset_id
         if roots.contains(id) { return ichor.rpc.reject("asset.path_collision") }
@@ -88,6 +131,12 @@ priv fn stage_scenes(mut state: State, mut stamps: Vec<SceneStamp>, project: ich
         let _ = adopt(mut staged, revision, access.writer, source)?
         owned.push(SceneStamp { asset_id: id.clone(), revision: staged.revision })
     }
+    // A generated material may precede its texture, and a scene may still
+    // point at a retired product until it is restaged. Validate the entire
+    // proposed closure before replacing either public record vector.
+    for stamp in owned {
+        if !stamp.source_id.is_empty() { validate_source(staged.records, stamp.asset_id)? }
+    }
     let reply = ichor.rpc.success(Staged {
         project_id: project.project_id.clone(), revision: project.revision,
         content_revision: staged.revision, roots,
@@ -99,8 +148,56 @@ priv fn stage_scenes(mut state: State, mut stamps: Vec<SceneStamp>, project: ich
 
 pub fn stage_project(mut state: State, mut stamps: Vec<SceneStamp>, project: ichor.scene.State,
     audio: ichor.audio.State, access: ichor.rpc.Access, params: std.json.Value) -> ichor.rpc.Reply {
+    stage_sources(mut state, mut stamps, project, audio, ichor.author.State.new(), access, params)
+}
+
+pub fn stage_sources(mut state: State, mut stamps: Vec<SceneStamp>, project: ichor.scene.State,
+    audio: ichor.audio.State, authors: ichor.author.State, access: ichor.rpc.Access, params: std.json.Value) -> ichor.rpc.Reply {
     let .Ok(request) = try std.json.decode<Stage>(params.encode()) else { return ichor.rpc.reject("validation.failed") }
-    stage_scenes(mut state, mut stamps, project, audio, access, request) catch {
+    stage_scenes(mut state, mut stamps, project, audio, authors, access, request) catch {
         Error { code, asset_id, detail } => ichor.rpc.problem(code, problem(code, asset_id, detail))
     }
+}
+
+priv fn owns(stamps: Vec<SceneStamp>, current: Record, owner: str) -> bool {
+    for stamp in stamps {
+        if stamp.asset_id == current.source.asset_id && stamp.revision == current.revision &&
+            stamp.source_id == owner { return true }
+    }
+    false
+}
+
+/// Ignore an obsolete catalog only when replaying a durable receipt.
+/// The regular handler still checks its method, payload and current grant.
+pub fn recorded(state: State, access: ichor.rpc.Access, params: std.json.Value) -> bool {
+    let key = (params.get("idempotency_key") ?? .Null).as_str() ?? ""
+    find_receipt(state, access.writer, key).is_some()
+}
+
+pub fn source_status(state: State, stamps: Vec<SceneStamp>, authors: ichor.author.State,
+    blocks: ichor.author.Blocks, staging: bool) -> str needs { std.os.Libc } {
+    let seen: Vec<str> = []
+    for source in authors.sources {
+        let problem = ichor.author.issue(authors, source, blocks, state)
+        if !problem.is_empty() { return problem }
+        if staging { continue }
+        let pin = source.digest()
+        let primary = false
+        let clip = false
+        for stamp in stamps {
+            if stamp.source_id != source.asset_id { continue }
+            let .Some(i) = find_index(state.records, stamp.asset_id) else { return "content.stale" }
+            if stamp.revision != state.records[i].revision || stamp.source_digest != pin { return "content.stale" }
+            if stamp.asset_id == source.asset_id { primary = true }
+            if stamp.asset_id == "${source.asset_id}.clip" { clip = true }
+        }
+        if !primary || (source.kind == "sprite" && !clip) { return "content.stale" }
+        seen.push(source.asset_id.clone())
+    }
+    if !staging {
+        for stamp in stamps {
+            if !stamp.source_id.is_empty() && !seen.contains(stamp.source_id) { return "content.stale" }
+        }
+    }
+    ""
 }

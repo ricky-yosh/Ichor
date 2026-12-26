@@ -1,0 +1,164 @@
+namespace ichor.mesh
+
+fn distinct(ids: Vec<u64>) -> Set<u64> fails { Error } {
+    let selected: Set<u64> = Set.new()
+    for id in ids {
+        if id == 0 || !selected.insert(id) { fail error("mesh.selection", id) }
+    }
+    if selected.len() == 0 { fail error("mesh.selection", 0) }
+    selected
+}
+
+fn expand(m: Mesh, kind: str, ids: Vec<u64>) -> Set<u64> fails { Error } {
+    let selected = distinct(ids)?
+    let vertices: Set<u64> = Set.new()
+    let found: u64 = 0
+    if kind == "vertex" {
+        for v in m.vertices {
+            if selected.contains(v.id) { let _ = vertices.insert(v.id); found += 1 }
+        }
+    } else if kind == "edge" {
+        for e in m.edges {
+            if selected.contains(e.id) {
+                let _ = vertices.insert(e.a)
+                let _ = vertices.insert(e.b)
+                found += 1
+            }
+        }
+    } else if kind == "face" {
+        for face in m.faces {
+            if selected.contains(face.id) {
+                for c in face.corners { let _ = vertices.insert(c.vertex) }
+                found += 1
+            }
+        }
+    }
+    if found != selected.len() { fail error("mesh.selection", 0) }
+    vertices
+}
+
+fn transform(mut m: Mesh, op: str, kind: str, ids: Vec<u64>, value: Point, degrees: f64) fails { Error } {
+    let selected = expand(m, kind, ids)?
+    let center = xyz(0.0, 0.0, 0.0)
+    for v in m.vertices { if selected.contains(v.id) { center = center.add(v.position) } }
+    center = center.scale(1.0 / selected.len().to_f64())
+    if op == "mesh.scale" && !(value.x > 0.0 && value.y > 0.0 && value.z > 0.0) {
+        fail error("mesh.scale", 0)
+    }
+    if !(degrees.abs() <= 360000.0) { fail error("mesh.angle", 0) }
+    let axis = if op == "mesh.rotate" { value.unit()? } else { value }
+    let angle = degrees * 0.017453292519943295
+    for v in mut m.vertices {
+        if !selected.contains(v.id) { continue }
+        let p = v.position.sub(center)
+        v.position = match op {
+            "mesh.move" => v.position.add(value),
+            "mesh.scale" => center.add(xyz(p.x * value.x, p.y * value.y, p.z * value.z)),
+            _ => center.add(p.scale(angle.cos())).add(axis.cross(p).scale(angle.sin()))
+                .add(axis.scale(axis.dot(p) * (1.0 - angle.cos()))),
+        }
+    }
+    m.select(kind, ids.clone())
+}
+
+fn face_direction(face: Face, points: Map<u64, Point>) -> Point fails { Error } {
+    let p = points.lookup(face.corners[0].vertex) ?? fail error("mesh.face", face.id)
+    let q = points.lookup(face.corners[1].vertex) ?? fail error("mesh.face", face.id)
+    let r = points.lookup(face.corners[2].vertex) ?? fail error("mesh.face", face.id)
+    q.sub(p).cross(r.sub(p)).unit()?
+}
+
+@derive(Copy)
+priv struct Side { a: u64, b: u64, face: u64 }
+
+// Find connected components by joining faces on an edge. Merely touching
+// at a vertex does not join patches or eliminate either wall.
+fn boundary(patch: Vec<Face>, points: Map<u64, Point>, direction: Point) -> Map<u64, u64> fails { Error } {
+    let sides: Map<u64, Side> = Map.new()
+    let parents: Vec<u64> = []
+    for i in 0..patch.len() {
+        let f = patch[i]
+        if face_direction(f, points)?.sub(direction).length() > EPS { fail error("mesh.patch", f.id) }
+        parents.push(i)
+        for j in 0..f.corners.len() {
+            let a = f.corners[j].vertex
+            let b = f.corners[(j + 1) % f.corners.len()].vertex
+            let key = pair(a, b)
+            if sides.remove(key) is .Some(old) { join(mut parents, i, old.face) }
+            else { sides.insert(key, Side { a, b, face: i }) }
+        }
+    }
+    let component = root(mut parents, 0)
+    for i in 1..parents.len() {
+        if root(mut parents, i) != component { fail error("mesh.disconnected", patch[i].id) }
+    }
+    let walls: Map<u64, u64> = Map.new()
+    for key in sides.keys_view() {
+        let s = sides.lookup(key) ?? fail error("mesh.patch", 0)
+        if walls.contains(s.a) { fail error("mesh.patch", s.a) }
+        walls.insert(s.a, s.b)
+    }
+    if walls.is_empty() { fail error("mesh.boundary", 0) }
+    walls
+}
+
+fn extrude(mut m: Mesh, ids: Vec<u64>, distance: f64) fails { Error } {
+    if !(distance.abs() > EPS && distance.abs() <= 1.0e6) { fail error("mesh.distance", 0) }
+    let selected = distinct(ids)?
+    let patch: Vec<Face> = []
+    for f in m.faces { if selected.contains(f.id) { patch.push(f.clone()) } }
+    if patch.len() != selected.len() { fail error("mesh.selection", 0) }
+    let points = m.positions()
+    let direction = face_direction(patch[0], points)?
+    let walls = boundary(patch, points, direction)?
+    if m.triangles() + 2 * walls.len() > LIMIT { fail error("mesh.limit", 0) }
+    let lifted: Map<u64, u64> = Map.new()
+    let caps: Vec<u64> = []
+    m.replace_faces(selected)
+    for f in patch {
+        let corners: Vec<Corner> = []
+        for c in f.corners {
+            let vertex = c.vertex
+            if !lifted.contains(vertex) {
+                let p = points.lookup(vertex) ?? fail error("mesh.vertex", vertex)
+                lifted.insert(vertex, m.vertex(p.add(direction.scale(distance))))
+            }
+            let top = c
+            top.vertex = lifted.lookup(vertex) ?? fail error("mesh.vertex", vertex)
+            corners.push(top)
+        }
+        let id = m.polygon(move corners)
+        caps.push(id)
+        m.change.replacements.push(Replacement { previous: f.id, faces: [id] })
+    }
+    let original = m.edges.clone()
+    for edge in original {
+        let .Some(a) = lifted.lookup(edge.a) else { continue }
+        let .Some(b) = lifted.lookup(edge.b) else { continue }
+        let rim = walls.lookup(edge.a) == .Some(edge.b) || walls.lookup(edge.b) == .Some(edge.a)
+        m.ensure_edge(a, b, rim || edge.sharp, rim || edge.seam)
+        if rim { m.ensure_edge(edge.a, edge.b, true, true) }
+    }
+    // Walk each boundary in source loop order. This also fixes the UV cut.
+    for f in patch {
+        for c in f.corners {
+            if !walls.contains(c.vertex) { continue }
+            let a = c.vertex
+            let u = 0.0
+            loop {
+                let b = walls.remove(a) ?? fail error("mesh.boundary", a)
+                let p = points.lookup(a) ?? fail error("mesh.vertex", a)
+                let q = points.lookup(b) ?? fail error("mesh.vertex", b)
+                let s = u + p.sub(q).length()
+                let x = lifted.lookup(a) ?? fail error("mesh.vertex", a)
+                let y = lifted.lookup(b) ?? fail error("mesh.vertex", b)
+                let _ = m.polygon([corner(a, u, distance.abs()), corner(b, s, distance.abs()),
+                    corner(y, s, 0.0), corner(x, u, 0.0)])
+                if b == c.vertex { break }
+                u = s
+                a = b
+            }
+        }
+    }
+    m.select("face", move caps)
+}

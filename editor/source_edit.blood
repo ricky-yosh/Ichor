@@ -1,0 +1,184 @@
+namespace ichoreditor
+
+@derive(std.Json)
+priv struct SourceWrite {
+    project_id: str, scene_id: str, expected_revision: u64, content_generation: str, catalog: str,
+    asset_id: str, source_revision: u64, scope: str, schema: u64 = 1,
+    @std.Json(omit_empty: true) commands: Option<Vec<std.json.Value>> = .None,
+    @std.Json(omit_empty: true) idempotency_key: Option<str> = .None,
+    @std.Json(omit_empty: true) digest: Option<str> = .None,
+    @std.Json(omit_empty: true) transaction_id: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct SourceCreate {
+    op: str = "source.create", kind: str, name: str, license: str, notice: str, placements: Vec<str>,
+}
+
+@derive(std.Json)
+priv struct SourceFork { op: str = "source.fork", object_id: str, asset_id: str }
+
+@derive(std.Json)
+priv struct SourceRename { op: str = "source.rename", name: str }
+
+priv fn SourcePanel.gesture(state: SourcePanel, scene: Snapshot) -> Option<Vec<std.json.Value>> {
+    if state.stale(scene) || state.asset.trim().is_empty() || state.name.trim().is_empty() { return .None }
+    let commands: Vec<std.json.Value> = []
+    if state.source is .Some(info) {
+        if !info.issue.is_empty() || info.data.is_none() ||
+            (info.placements.len() > 1 && !state.fork && !state.scope_chosen) { return .None }
+        if state.fork {
+            let index = scene.index(state.placement)?
+            let item = scene.objects[index]
+            if state.fork_id.trim().is_empty() || state.fork_id == state.asset ||
+                item.asset_id != state.asset || !info.placements.contains(SourcePlacement {
+                    scene_id: scene.scene_id.clone(), object_id: item.object_id.clone(), generation: item.generation,
+                }) { return .None }
+            commands.push(ichor.rpc.success(SourceFork {
+                asset_id: state.fork_id.clone(), object_id: state.placement.clone(),
+            }).data.clone())
+        }
+        if info.name != state.name { commands.push(ichor.rpc.success(SourceRename { name: state.name.clone() }).data.clone()) }
+    } else {
+        if state.fork || state.license.trim().is_empty() || state.notice.trim().is_empty() ||
+            (state.base is .Some(base) && base.source_revision != 0) ||
+            (state.history is .Some(h) && h.asset == state.asset && h.revision != 0) { return .None }
+        let uses: Vec<str> = []
+        if !state.placement.is_empty() {
+            let i = scene.index(state.placement)?
+            if !scene.objects[i].asset_id.is_empty() { return .None }
+            uses.push(state.placement.clone())
+        }
+        commands.push(ichor.rpc.success(SourceCreate {
+            kind: state.kind.clone(), name: state.name.clone(), license: state.license.clone(),
+            notice: state.notice.clone(), placements: move uses,
+        }).data.clone())
+    }
+    for command in state.commands { commands.push(command.clone()) }
+    if commands.is_empty() || commands.len() > 64 { return .None }
+    .Some(move commands)
+}
+
+priv fn SourcePanel.write(state: SourcePanel, scene: Snapshot) -> Option<SourceWrite> {
+    let base = source_base(scene, state.source)
+    if state.base is .Some(pin) && pin != base { return .None }
+    .Some(SourceWrite {
+        project_id: base.project.clone(), scene_id: base.scene.clone(), expected_revision: base.revision,
+        content_generation: base.content.clone(), catalog: base.catalog.clone(), asset_id: state.asset.clone(),
+        source_revision: base.source_revision, scope: state.scope(), commands: .Some(state.gesture(scene)?),
+    })
+}
+
+fn Session.source_plan(mut c: Session, panel: u64) {
+    if c.pending.is_some() || c.unresolved.is_some() || c.review.is_some() ||
+        !c.allowed("author.source.plan") || !c.allowed("author.source.apply") { return }
+    let .Some(p) = c.projection else { return }
+    let .Some(state) = c.sources.remove(panel) else { return }
+    state.plan = .None
+    let .Some(write) = state.write(p.snapshot) else {
+        state.issue = "Check your draft, placement, license and source revision."
+        c.sources.insert(panel, move state)
+        return
+    }
+    let base = source_base(p.snapshot, state.source)
+    let request = SourceRequest { panel, version: state.version, asset: state.asset.clone(), base, read: .Plan }
+    let params = ichor.rpc.success(write).data
+    if params.encode().len() > 1048000 || !ichor.rpc.unique(params) || !p.stale.is_empty() {
+        state.issue = "Refresh the project and check the size and values of this edit."
+    } else {
+        state.issue = ""
+        c.queue("author.source.plan", params, .Source(move request))
+    }
+    c.sources.insert(panel, move state)
+}
+
+fn SourcePanel.preview(mut state: SourcePanel, data: std.json.Value, scene: Snapshot) -> bool {
+    let plan = std.json.decode<SourcePlan>(data.encode()) ?? return false
+    let .Some(write) = state.write(scene) else { return false }
+    if plan.project_id != write.project_id || plan.scene_id != write.scene_id || plan.revision != write.expected_revision ||
+        plan.content_generation != write.content_generation || plan.catalog != write.catalog ||
+        plan.asset_id != state.output() || plan.scope != write.scope || plan.source_revision != write.source_revision ||
+        plan.schema != write.schema || plan.digest.is_empty() || plan.source_digest.is_empty() ||
+        !plan.changed_paths.contains("source/${plan.asset_id}") ||
+        ichor.scene.canonical(ichor.rpc.success(plan.commands).data) != ichor.scene.canonical(ichor.rpc.success(write.commands).data) {
+        return false
+    }
+    if !state.fork && state.source is .Some(old) {
+        if plan.placements != old.placements { return false }
+    } else if state.placement.is_empty() {
+        if !plan.placements.is_empty() { return false }
+    } else {
+        let .Some(i) = scene.index(state.placement) else { return false }
+        if plan.placements.len() != 1 || plan.placements[0].scene_id != scene.scene_id ||
+            plan.placements[0].object_id != state.placement || plan.placements[0].generation != scene.objects[i].generation {
+            return false
+        }
+    }
+    state.plan = .Some(move plan)
+    true
+}
+
+fn Session.source_review(mut c: Session, panel: u64, method: str, params: std.json.Value, description: str,
+    move stamp: SourceReview) {
+    if c.pending.is_some() || c.review.is_some() || c.unresolved.is_some() { return }
+    c.prepare(panel, method, params, description)
+    let .Some(item) = std.mem.replace(mut c.review, .None) else { return }
+    item.source = .Some(move stamp)
+    c.review = .Some(move item)
+}
+
+fn Session.source_apply(mut c: Session, panel: u64) {
+    let .Some(p) = c.projection else { return }
+    let .Some(state) = c.sources.get_view(panel) else { return }
+    let .Some(plan) = state.plan else { return }
+    let .Some(write) = state.write(p.snapshot) else { c.status = "Source changed. Inspect and preview again."; return }
+    write.idempotency_key = .Some(c.key())
+    write.digest = .Some(plan.digest.clone())
+    let stamp = SourceReview {
+        version: state.version, base: source_base(p.snapshot, state.source),
+        asset: plan.asset_id.clone(), digest: plan.source_digest.clone(),
+    }
+    let change = if state.summary.is_empty() { "Save ${state.name}" } else { state.summary.clone() }
+    let description = "$change · ${plan.scope} · ${plan.asset_id} · ${plan.placements.len()} placements · ${plan.bytes} bytes"
+    c.source_review(panel, "author.source.apply", ichor.rpc.success(write).data, description, move stamp)
+}
+
+fn Session.source_reverse(mut c: Session, panel: u64, redo: bool) {
+    let .Some(p) = c.projection else { return }
+    let .Some(state) = c.sources.get_view(panel) else { return }
+    let .Some(h) = state.history else { return }
+    if h.redo != redo || state.dirty() || h.scene != p.snapshot.scene_id || h.asset != state.asset ||
+        (state.source is .Some(info) && (h.revision != info.source_revision || h.digest != info.source_digest)) {
+        c.status = "Check the saved source and finish the current draft first."
+        return
+    }
+    let method = if redo { "author.source.redo" } else { "author.source.undo" }
+    let base = source_base(p.snapshot, .None)
+    let write = SourceWrite {
+        project_id: base.project.clone(), scene_id: h.scene.clone(), expected_revision: base.revision,
+        content_generation: base.content.clone(), catalog: base.catalog.clone(),
+        asset_id: h.asset.clone(), source_revision: h.revision, scope: h.scope.clone(),
+        idempotency_key: .Some(c.key()), transaction_id: .Some(h.transaction.clone()),
+    }
+    let stamp = SourceReview { version: state.version, asset: h.asset.clone(), base }
+    let description = "${h.asset} · ${h.scope} · reverse transaction ${h.transaction} at project r${p.snapshot.revision}"
+    c.source_review(panel, method, ichor.rpc.success(write).data, description, move stamp)
+}
+
+fn Session.source_ready(mut c: Session, item: Review) -> bool {
+    if (item.method == "content.publish" || item.method == "project.stage") && c.source_dirty() > 0 {
+        c.status = "Finish open source drafts before staging or publishing."
+        return false
+    }
+    let .Some(stamp) = item.source else { return true }
+    let valid = c.allowed("author.source.inspect") && c.sources.get_view(item.owner) is .Some(state) &&
+        state.version == stamp.version && c.projection is .Some(p) && p.stale.is_empty() && stamp.base.current(p.snapshot) &&
+        (item.method != "author.source.apply" || (c.allowed("author.source.plan") &&
+            state.plan is .Some(plan) && plan.digest == text_at(item.params, "digest") &&
+            plan.asset_id == stamp.asset && plan.source_digest == stamp.digest && !state.stale(p.snapshot)))
+    if !valid {
+        c.review = .None
+        c.status = "Source or project changed. Inspect and preview again."
+    }
+    valid
+}

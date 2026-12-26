@@ -1,0 +1,185 @@
+namespace ichoreditor
+
+// A score delta is local working input. It neither stores nor recreates
+// rights, takes, audio, recipes, event bindings, forks or backend drafts.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct ScoreInput {
+    base: str,
+    notes: Vec<ichor.audio.Note>,
+    removed: Vec<str>,
+    tempo: u64,
+    cursor: u64,
+    selected: Option<u64>,
+    octave: u64,
+    length: u64,
+    velocity: u64,
+    wave: str,
+    page: u64,
+}
+
+fn Music.unsaved_score(m: Music) -> bool { m.score.dirty && !m.fork.current }
+
+fn Music.score_stamp(m: Music) -> str {
+    if !m.unsaved_score() { return "" }
+    let c = m.score
+    // Losing transport clears preview state and advances its own epoch.
+    // Offline Keep compares only the accepted working input.
+    if !c.source.takes.is_empty() || !c.source.layers.is_empty() { return "unavailable/${m.epoch}" }
+    private_hash([score_hash(c.source), "${m.head}/${m.generation}/${c.cursor}/${c.page}/${c.octave}",
+        std.json.encode(c.selected), "${c.length}/${c.velocity}", c.wave.clone()])
+}
+
+fn Music.take_pending(m: Music) -> bool {
+    m.take.open || m.take.clip is .Some(clip) && clip.report.is_some()
+}
+
+priv fn score_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 128 || id.contains(".grant") { return false }
+    for ch in id.chars() {
+        if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' ||
+            ch == '_' || ch == '-' || ch == '.') { return false }
+    }
+    true
+}
+
+priv fn score_wave(name: str) -> bool {
+    name == "sine" || name == "triangle" || name == "square" || name == "noise"
+}
+
+fn Checkpoint.score_input(r: Checkpoint) -> Option<ScoreInput> {
+    if r.editor != "Music" || r.axis != "Score" || r.source.is_some() || !r.old.is_empty() || !score_id(r.object_id) ||
+        r.revision == 0 || r.content.is_empty() || r.catalog.is_empty() || r.value.len() > 3200 { return .None }
+    let s = std.json.decode<ScoreInput>(r.value) ?? return .None
+    if s.base.len() != 64 || (try std.enc.hex_decode_vec(s.base)).is_err() || s.tempo < 20 || s.tempo > 300 ||
+        s.cursor > 57600 || s.octave > 9 || s.length == 0 || s.length > 28800 || s.velocity == 0 ||
+        s.velocity > 127 || !score_wave(s.wave) || s.page >= 128 || std.json.encode(s) != r.value { return .None }
+    let ids = Set.new<str>()
+    for id in s.removed { if !score_id(id) || !ids.insert(id.clone()) { return .None } }
+    for n in s.notes {
+        if !score_id(n.id) || !ids.insert(n.id.clone()) || n.start > 28800 || n.length == 0 ||
+            n.length > 28800 || n.pitch > 127 || n.velocity == 0 || n.velocity > 127 || !score_wave(n.wave) { return .None }
+    }
+    .Some(s)
+}
+
+fn ScoreInput.restore(s: ScoreInput, base: ichor.audio.Source) -> Option<Composition> {
+    if !base.takes.is_empty() || !base.layers.is_empty() || score_hash(base) != s.base { return .None }
+    let source = base.clone()
+    source.tempo = s.tempo
+    for id in s.removed {
+        let count = source.notes.len()
+        source.notes.retain { item => item.id != id }
+        if source.notes.len() + 1 != count { return .None }
+    }
+    for n in s.notes {
+        let replaced = for note in mut source.notes {
+            if note.id == n.id { note = n.clone(); break true }
+        } else { false }
+        if !replaced { source.notes.push(n.clone()) }
+    }
+    if source.notes.len() > 1024 || source == base || (s.selected is .Some(i) && i >= source.notes.len()) { return .None }
+    .Some(Composition { source, dirty: true, cursor: s.cursor, selected: s.selected, octave: s.octave,
+        length: s.length, velocity: s.velocity, wave: s.wave.clone(), page: s.page })
+}
+
+fn Editor.score_record(e: Editor, p: Projection) -> Option<Checkpoint> {
+    let m = e.music
+    if !m.unsaved_score() || !e.client.allowed("audio.read") || m.fork.info.is_some() || m.head == 0 { return .None }
+    let panel = e.layout.canonical("Music")?
+    let base = m.base?
+    let c = m.score
+    if !c.source.takes.is_empty() || !c.source.layers.is_empty() || !base.takes.is_empty() || !base.layers.is_empty() ||
+        base.revision != m.head || base.id != c.source.id { return .None }
+    let delta = m.patch("")?
+    let input = ScoreInput { base: score_hash(base), notes: delta.notes, removed: delta.remove, tempo: c.source.tempo,
+        cursor: c.cursor, selected: c.selected, octave: c.octave, length: c.length, velocity: c.velocity,
+        wave: c.wave.clone(), page: c.page }
+    let r = Checkpoint { id: "", version: 1, panel, editor: "Music", axis: "Score",
+        object_id: base.id.clone(), generation: m.generation, revision: m.head,
+        project: p.snapshot.project_id.clone(), scene: p.snapshot.scene_id.clone(),
+        catalog: p.snapshot.catalog.clone(), content: p.snapshot.content_generation.clone(),
+        old: "", value: std.json.encode(input), input_version: m.epoch, location: DraftLocation {} }
+    if r.score_input()?.restore(base)?.source != c.source { return .None }
+    .Some(r)
+}
+
+fn Editor.score_destination(e: Editor, r: Checkpoint) -> Option<u64> {
+    let m = e.music
+    let p = e.client.projection?
+    let base = m.base?
+    if !e.client.allowed("audio.read") || !e.client.allowed("audio.edit") || e.client.unresolved.is_some() ||
+        e.client.review.is_some() || e.listening || m.score.dirty || m.take_pending() || m.unavailable ||
+        m.incoming.is_some() || m.fork.info.is_some() || m.head != r.revision || m.generation != r.generation ||
+        p.snapshot.catalog != r.catalog || p.snapshot.content_generation != r.content || base.id != r.object_id ||
+        m.score.source != base || r.score_input()?.restore(base).is_none() { return .None }
+    e.layout.canonical("Music")
+}
+
+fn Editor.resume_score(mut e: Editor, r: Checkpoint, panel: u64) -> bool {
+    if e.score_destination(r) != .Some(panel) { return false }
+    let .Some(base) = e.music.base else { return false }
+    let .Some(input) = r.score_input() else { return false }
+    let .Some(score) = input.restore(base) else { return false }
+    e.music.score = move score
+    e.music.previous = .None
+    e.music.invalidate()
+    e.music.status = "Private score resumed • Review the edited notes before saving."
+    true
+}
+
+fn Editor.hold_score_discard(mut e: Editor, panel: u64, action: MusicAction) -> bool {
+    if !e.drafts_private.active.contains(panel) { return false }
+    let destructive = match action {
+        .Command("Clear") => e.music.discard,
+        .Command("Use saved") => e.music.confirm_saved && e.music.incoming.is_some(),
+        .Change("Undo") => e.music.previous is .Some(before) && !before.dirty,
+        _ => false,
+    }
+    if !destructive { return false }
+    e.drafts_private.score_discard = .Some(action.clone())
+    e.discard_tool(panel)
+    true
+}
+
+fn Editor.score_marker(e: Editor, r: Review, next: DraftSet, active: Map<u64, str>) -> Option<Outcome> {
+    let c = e.client
+    let cat = c.catalog?
+    let p = c.projection?
+    let key = text_at(r.params, "idempotency_key")
+    let edit = e.music.patch(key)?
+    if !c.allowed("audio.read") || !c.allowed("audio.edit") || !key.starts_with("gui-${c.nonce}-") ||
+        !e.music.score.dirty || e.music.incoming.is_some() || e.music.unavailable || !score_id(edit.id) ||
+        edit.expected_revision == std.u64.MAX || r.session != cat.session || r.catalog != cat.version ||
+        r.params != ichor.rpc.success(edit).data { return .None }
+    let binding = ichor.audio.edit_digest(edit)
+    let version = 1u64
+    let id = private_hash(["score", key.clone(), binding.clone()])
+    if active.lookup(r.owner) is .Some(saved) {
+        let i = next.index(saved)?
+        if next.records[i].editor != "Music" || next.records[i].object_id != edit.id { return .None }
+        id = saved.clone()
+        version = next.records[i].version
+    }
+    let after = e.music.score.source.clone()
+    after.revision = edit.expected_revision + 1
+    .Some(Outcome { id, version, method: "audio.edit", key, binding, digest: score_hash(after),
+        writer: cat.writer.clone(), project: p.snapshot.project_id.clone(), scene: p.snapshot.scene_id.clone(),
+        object_id: edit.id.clone(), generation: edit.expected_generation, revision: edit.expected_revision,
+        content: p.snapshot.content_generation.clone() })
+}
+
+fn Outcome.score_lookup(m: Outcome) -> std.json.Value {
+    ichor.rpc.success(ichor.audio.ReadParams { id: m.object_id.clone(), revision: m.revision + 1,
+        idempotency_key: .Some(m.key.clone()), request_digest: .Some(m.binding.clone()) }).data
+}
+
+fn Outcome.score_matches(m: Outcome, data: std.json.Value, lookup: bool) -> bool {
+    if lookup {
+        let cue = std.json.decode<OpenCue>(data.encode()) ?? return false
+        return cue.source.id == m.object_id && cue.source.revision == m.revision + 1 &&
+            cue.head_revision >= cue.source.revision && cue.generation >= m.generation && score_hash(cue.source) == m.digest
+    }
+    let head = std.json.decode<ichor.audio.Status>(data.encode()) ?? return false
+    head.id == m.object_id && head.revision == m.revision + 1 && head.generation == m.generation && head.source_hash == m.digest
+}

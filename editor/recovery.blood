@@ -18,6 +18,7 @@ fn Session.barrier(mut c: Session, snapshot: bool) {
         project.stale = ""
         let world = c.world.clone()
         let job = c.job.clone()
+        job.reviews = Map.new()
         world.issue = ""
         job.issue = ""
         c.recovery = .Some(Recovery { project, world, job })
@@ -60,16 +61,29 @@ fn Session.install(mut c: Session, move p: Projection) {
 }
 
 fn Session.snapshot_received(mut c: Session, move snapshot: Snapshot) {
+    if snapshot.projection != "full" { c.revoke(); return }
     if !snapshot.valid(c.target.project, c.target.scene) { c.lost("snapshot.identity"); return }
     let p = Projection { snapshot }
     if c.projection is .Some(prior) {
         let old = prior.snapshot
         if old.cursor.generation == p.snapshot.cursor.generation && (p.snapshot.revision < old.revision ||
             p.snapshot.cursor.sequence < old.cursor.sequence) { c.lost("snapshot.stale"); return }
+        if old.cursor == p.snapshot.cursor && old.content_generation == p.snapshot.content_generation && old != p.snapshot {
+            c.lost("snapshot.mismatch")
+            return
+        }
+        if old.cursor.generation == p.snapshot.cursor.generation && old.project_id == p.snapshot.project_id {
+            p.notices = prior.notices.clone()
+            p.notices_lost = prior.notices_lost
+        }
         if old == p.snapshot {
             p.history = prior.history.clone()
             p.evicted = prior.evicted
-        } else { p.evicted = true }
+            p.evicted_through = prior.evicted_through
+        } else {
+            p.evicted = true
+            p.evicted_through = p.snapshot.cursor.sequence
+        }
     }
     if std.mem.replace(mut c.recovery, .None) is .Some(r) {
         let params = subscription(p.snapshot)
@@ -83,10 +97,13 @@ fn Session.snapshot_received(mut c: Session, move snapshot: Snapshot) {
 // A retained transaction never grants permission to skip a covered range.
 priv fn exact_transactions(data: std.json.Value) -> bool {
     let .Some(events) = data.get_view("events") else { return false }
-    if events.len() > 256 || data.get_view("delivery").is_some() { return false }
+    if events.len() > 256 || data.get_view("delivery").is_some() || data.get_view("covered_range").is_some() { return false }
     for i in 0..events.len() {
         let item = events.at(i) ?? return false
-        if item.get_view("delivery").is_some() || item.get_view("covered_range").is_some() { return false }
+        // These wire fields have defaults in the shared storage type for
+        // old records. A live delivery must state its scope explicitly.
+        if item.get_view("target").is_none() || item.get_view("projection").is_none() || item.get_view("redacted").is_none() ||
+            item.get_view("delivery").is_some() || item.get_view("covered_range").is_some() { return false }
     }
     true
 }
@@ -128,9 +145,10 @@ priv fn Session.resume_world(mut c: Session) {
 fn Session.resume_jobs(mut c: Session) {
     let .Some(r) = c.recovery else { return }
     let .Some(cat) = c.catalog else { return }
-    if !r.job.id.is_empty() && cat.lookup("job.get").is_some() {
+    let streamed = cat.lookup("job.changes").is_some()
+    if (!r.job.id.is_empty() || (streamed && !r.job.cursor.is_empty())) && cat.lookup("job.get").is_some() {
         c.status = "Restoring job activity…"
-        c.request_watch(if cat.lookup("job.changes").is_some() { .Jobs } else { .Job })
+        c.request_watch(if streamed { .Jobs } else { .Job })
     } else { c.finish_recovery() }
 }
 
@@ -138,5 +156,6 @@ fn Session.finish_recovery(mut c: Session) {
     let .Some(r) = std.mem.replace(mut c.recovery, .None) else { return }
     c.world = move r.world
     c.job = move r.job
+    r.project.notice(if r.replaced { "Project snapshot replaced" } else { "Connection restored" })
     c.install(move r.project)
 }

@@ -29,13 +29,40 @@ fn Editor.land_window(mut e: Editor, window: u64) {
     e.landing = .Some(Landing { window: root.id, panel: root.focus })
 }
 
+// A detached Inspector can return to a floating card whose underlying
+// active tab is Scene. Keep only the draft owner across the layout commit.
+fn Editor.returning_draft(e: Editor, change: Change) -> u64 {
+    let window = match change {
+        .CloseWindow(id) => id,
+        .ReturnTo { window, .. } => window,
+        _ => return 0,
+    }
+    let .Some(r) = e.layout.window(window) else { return 0 }
+    let root = e.layout.roots[r]
+    if root.detached && e.client.drafts.contains(root.focus) { root.focus } else { 0 }
+}
+
+// Keep the normal window landing unless the remounted field is visible.
+fn Editor.land_returned_draft(mut e: Editor, id: u64) {
+    if id == 0 || e.inspector_focus(id).is_none() { return }
+    let .Some(pos) = e.layout.locate(id) else { return }
+    e.landing = .Some(Landing { window: e.layout.roots[pos.root].id, panel: id })
+}
+
 fn Editor.land_change(mut e: Editor, change: Change, closing_window: u64) {
     let panel = match change {
         .Open { kind, .. } => e.layout.canonical(kind) ?? return,
         .Show(id) | .Split(id) | .Dock(id) | .Detach(id) | .Reorder(id) => id,
-        .Duplicate(_) | .Promote(_) => e.layout.next - 1,
+        .Duplicate(_) | .Promote(_) | .DuplicateSplit { .. } => e.layout.next - 1,
+        .Divide { id, .. } | .Tab { id, .. } | .Park { id, .. } => id,
+        .MoveEditor { .. } | .SwitchWorkspace(_) => { e.land_window(1); return },
+        .MoveWorkspace(workspace) => {
+            let .Some(i) = e.layout.workspace_root(workspace) else { return }
+            e.land_window(e.layout.roots[i].id)
+            return
+        },
         .Close(_) => { e.land_window(closing_window); return },
-        .CloseWindow(_) | .Preset(_) => { e.land_window(1); return },
+        .ReturnTo { .. } | .CloseWindow(_) | .Preset(_) => { e.land_window(1); return },
         .NewWindow => { e.land_window(e.layout.next - 1); return },
         _ => return,
     }
@@ -63,7 +90,9 @@ fn Landing.control(target: Landing, e: Editor) -> Option<ui.Id> {
     let pos = e.layout.locate(target.panel)?
     let root = e.layout.roots[pos.root]
     let tabs = root.groups[pos.group]
-    if root.id != target.window || tabs.active != target.panel || !e.visible(root, tabs) { return .None }
+    if root.id != target.window { return .None }
+    if e.inspector_focus(target.panel) is .Some(field) { return .Some(field) }
+    if tabs.active != target.panel || !e.visible(root, tabs) { return .None }
     let group = canvas.child("groups").child("group-${pos.group}")
     let panel = tabs.panels[pos.tab]
     if panel.kind == "Agent Activity" && e.client.projection.is_some() && e.client.allowed("session.subscribe") {
@@ -99,4 +128,59 @@ fn deliver_focus(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) needs { 
     let _ = runner.send(mut e, window, .AfterDraw(move next), update)
     runner.invalidate(window)
     runner.wake_now()
+}
+
+@derive(Copy)
+struct PaneControls {
+    window: u64,
+    view: ui.Id,
+    width: f32,
+    height: f32,
+    offset: u64,
+}
+
+// Sample only a committed Rune frame. A remount or a change in viewport
+// height may clamp the shown offset but must not replace the saved one.
+fn Editor.sync_pane_controls(mut e: Editor, window: u64, mut scene: ui.Scene<Action>) -> bool {
+    if e.client.phase != .Live || e.closing || e.reload || e.client.review.is_some() ||
+        e.keys.window != 0 || e.layouts.window != 0 || e.chrome.window != 0 || e.transient.window != 0 ||
+        e.grab.is_some() || scene.eph.preedit.is_some() { return false }
+    let .Some(r) = e.layout.window(window) else { return false }
+    e.remember_inspector_sides(window, scene)
+    for id in e.pane_controls.keys_view().to_vec() {
+        if e.pane_controls.get_view(id) is .Some(old) && old.window == window && scene.rect_of(old.view).is_none() {
+            let _ = e.pane_controls.remove(id)
+        }
+    }
+    let changed = false
+    let focus = scene.slab.v.decl.find(scene.focused())
+    let active: u64 = 0
+    for i in 0..e.layout.roots[r].groups.len() {
+        let tabs = e.layout.roots[r].groups[i]
+        let id = tabs.active
+        let view = ui.key("canvas").child("groups").child("group-$i").child("view-$id")
+        let .Some(rect) = scene.rect_of(view) else { continue }
+        if focus is .Some(node) && scene.slab.v.decl.find(view) is .Some(start) &&
+            node >= start && node < scene.slab.v.decl.end[start.to_u64()] { active = id }
+        let .Some(range) = scene.scroll_range(rect.x + 4.0, rect.y + 4.0) else { continue }
+        if range.key != view.bits { continue }
+        let old = e.pane_controls.lookup(id)
+        let offset = scene.scroll_of(view).to_u64()
+        if old is .Some(prev) && prev.window == window && prev.view == view && prev.width == rect.w && prev.height == rect.h {
+            if prev.offset != offset { let _ = e.layout.commit(.Scroll { id, value: offset }) }
+        } else if e.layout.locate(id) is .Some(pos) {
+            let saved = e.layout.roots[r].groups[i].panels[pos.tab].scroll
+            let goal = std.num.min(saved.to_f32(), range.most)
+            if goal.to_u64() != offset && scene.eph.scroll_by(view, goal - scene.scroll_of(view), range.most, scene.now_ns) {
+                offset = goal.to_u64()
+                changed = true
+            }
+        }
+        e.pane_controls.insert(id, PaneControls { window, view, width: rect.w, height: rect.h, offset })
+    }
+    if active != 0 && active != e.layout.roots[r].focus && e.landing.is_none() {
+        e.panel_focus(active)
+        changed = true
+    }
+    changed
 }

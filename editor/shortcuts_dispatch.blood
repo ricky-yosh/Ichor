@@ -1,0 +1,225 @@
+namespace ichoreditor
+
+enum ShortcutAction {
+    Open, Cancel, Filter(str), Page(bool), Edit(str), Record, Clear, Reset, ResetAll,
+    Capture { serial: u64, key: ui.KeyIn, mods: ui.Mods },
+    Save { serial: u64, reassign: bool },
+    Select { token: u64, command: str, query: str },
+    Invoke { serial: u64, origin: WorkspaceOrigin, key: ShortcutKey, command: str, catalog: str },
+}
+
+fn Tool.command_id(tool: Tool) -> str {
+    if tool.local { tool.name.clone() } else { "rpc/${tool.name}" }
+}
+
+fn Session.command(c: Session, command: str) -> Option<Tool> {
+    if command.starts_with("rpc/") {
+        if c.phase != .Live { return .None }
+        let cat = c.catalog?
+        return cat.lookup(command[4..command.len()])
+    }
+    for item in local_commands(c) {
+        if item.name == command { return .Some(item.clone()) }
+    }
+    .None
+}
+
+fn Editor.search_choice(e: Editor, window: u64, tool: Tool) -> Action {
+    .Shortcut { window, command: .Select {
+        token: e.transient.invocation, command: tool.command_id(), query: e.search.text.clone(),
+    } }
+}
+
+priv fn Editor.command_window(e: Editor, window: u64, filter_input: bool = false) -> bool {
+    (e.keys.composing != window || filter_input) && e.layout.window(window).is_some() &&
+        ((!e.keys.observed_focus && e.focused_window == 0 && window == 1) || e.focused_window == window) &&
+        !e.closing && !e.reload && e.client.review.is_none() && e.client.scenes.candidate.is_none() &&
+        e.grab.is_none() && e.layouts.window == 0 && e.chrome.window == 0 && e.speech.panel == 0
+}
+
+priv fn Editor.cycle_workspace(mut e: Editor, window: u64, forward: bool) {
+    if window != 1 {
+        e.client.status = "Switch workspaces from the main window."
+        return
+    }
+    let all = e.layout.workspaces
+    for i in 0..all.len() {
+        if all[i].id != e.layout.roots[0].workspace { continue }
+        for step in 1..all.len() {
+            let index = (i + (if forward { step } else { all.len() - step })) % all.len()
+            let id = all[index].id
+            if e.layout.workspace_root(id) is .Some(r) && e.layout.roots[r].suspended {
+                e.change(.SwitchWorkspace(id))
+                return
+            }
+        }
+        break
+    }
+    e.client.status = "Open another workspace in this window first."
+}
+
+priv fn Editor.cycle_pane(mut e: Editor, window: u64, forward: bool) {
+    let .Some(r) = e.layout.window(window) else { return }
+    let root = e.layout.roots[r]
+    if root.groups.len() < 2 || e.zoom.contains(window) {
+        e.client.status = "Show another pane in this window first."
+        return
+    }
+    for i in 0..root.groups.len() {
+        if root.groups[i].active != root.focus { continue }
+        let index = (i + (if forward { 1 } else { root.groups.len() - 1 })) % root.groups.len()
+        e.change(.Show(root.groups[index].active))
+        return
+    }
+}
+
+fn Editor.choose_command(mut e: Editor, window: u64, tool: Tool, mut cmds: ui.Cmds<Action>) {
+    if !e.command_window(window) || e.keys.window != 0 { return }
+    let .Some(current) = e.client.command(tool.command_id()) else {
+        e.client.status = "Command unavailable. Refresh tools."
+        return
+    }
+    e.dismiss()
+    if !current.local { e.choose(window, current); return }
+    match current.name {
+        "Keyboard shortcuts" => e.open_shortcuts(window, mut cmds),
+        "Search commands" => cmds.send(.Search(window)),
+        "Workspaces" => cmds.send(.Workspace(.Chooser(window))),
+        "Next workspace" | "Previous workspace" => e.cycle_workspace(window, current.name == "Next workspace"),
+        "Next pane" | "Previous pane" => e.cycle_pane(window, current.name == "Next pane"),
+        "Fullscreen" => cmds.fullscreen(),
+        _ => e.choose(window, current),
+    }
+}
+
+fn Editor.shortcut(mut e: Editor, window: u64, command: ShortcutAction, mut cmds: ui.Cmds<Action>) {
+    if command is .Cancel && e.keys.window == window {
+        e.back_shortcut(window, mut cmds)
+        return
+    }
+    if !e.command_window(window, command is .Filter(_)) { return }
+    match command {
+        .Open => if e.keys.window == 0 && e.client.phase == .Live {
+            e.open_shortcuts(window, mut cmds)
+        },
+        .Select { token, command: id, query } => {
+            e.check_scope()
+            if token == 0 || e.transient.invocation != token || e.search.window != window ||
+                e.search.text != query || e.keys.window != 0 { return }
+            let .Some(item) = e.client.command(id) else {
+                e.client.status = "Command unavailable. Refresh tools."
+                return
+            }
+            e.choose_command(window, item, mut cmds)
+        },
+        .Invoke { serial, origin, key, command: id, catalog } => {
+            let .Some(r) = e.layout.window(window) else { return }
+            let .Some(cat) = e.client.catalog else { return }
+            if serial != e.keys.serial || origin != e.origin(e.layout.roots[r]) || cat.version != catalog ||
+                e.client.phase != .Live || e.keys.window != 0 || e.transient.window != 0 { return }
+            let slash = key.ch == 47 && id == "Search commands" && !e.keys.overridden(id)
+            if !slash && e.keys.effective(id) != .Some(key) { return }
+            let .Some(item) = e.client.command(id) else {
+                e.client.status = "Keyboard shortcut inactive. Refresh tools."
+                return
+            }
+            e.keys.serial += 1
+            e.choose_command(window, item, mut cmds)
+        },
+        _ => if e.keys.window == window && window != 0 { e.edit_shortcut(window, command, mut cmds) },
+    }
+}
+
+priv fn bind_shortcut(mut v: ui.View<Action>, e: Editor, root: Root, catalog: str, command: str, key: ShortcutKey) {
+    let mods = if key.ch == 47 { ui.Mods {} } else { key.mods() }
+    v.key(key.input(), mods, .Shortcut { window: root.id, command: .Invoke {
+        serial: e.keys.serial, origin: e.origin(root), key, command: command.clone(), catalog: catalog.clone(),
+    } })
+}
+
+fn shortcuts(mut v: ui.View<Action>, e: Editor, window: u64) {
+    if e.closing || e.keys.composing == window { return }
+    // View.key carries no repeat bit. Inspect the focused Rune input before
+    // the window fallback, leaving character entry and game actions alone.
+    if v.input_request is .Some(request) && request.event.kind is .Key { key, repeat } && repeat {
+        let input = shortcut_key(key, request.event.mods)
+        if key == .Escape || (input is .Some(chord) && !e.keys.owner(chord).is_empty()) {
+            v.input_request = .None
+            v.request_consumed = true
+            v.input_reply = ui.engine.INPUT_REPLY_TAKE
+        }
+    }
+    v.key(.Escape, ui.Mods {}, .Escape(window))
+    if !e.command_window(window) || e.keys.window != 0 || e.transient.window != 0 { return }
+    let .Some(r) = e.layout.window(window) else { return }
+    let root = e.layout.roots[r]
+    if e.client.phase != .Live {
+        v.key(.Char { ch: 107 }, ui.Mods { cmd: std.os.macos(), ctrl: !std.os.macos() }, .Search(window))
+        return
+    }
+    let .Some(cat) = e.client.catalog else { return }
+    for name in DEFAULT_COMMANDS {
+        if e.keys.effective(name) is .Some(key) { bind_shortcut(mut v, e, root, cat.version, name, key) }
+    }
+    for item in e.keys.overrides {
+        if DEFAULT_COMMANDS.contains(item.command) || e.client.command(item.command).is_none() { continue }
+        if item.key is .Some(key) { bind_shortcut(mut v, e, root, cat.version, item.command, key) }
+    }
+    // Rune gives focused fields and focus-owned game controls first refusal.
+    if !e.keys.overridden("Search commands") && !e.playing_keys(root) {
+        bind_shortcut(mut v, e, root, cat.version, "Search commands", ShortcutKey { ch: 47 })
+    }
+}
+
+priv fn Editor.playing_keys(e: Editor, root: Root) -> bool {
+    let .Some(pos) = e.layout.locate(root.focus) else { return false }
+    let kind = root.groups[pos.group].panels[pos.tab].kind
+    kind == "Play" || kind == "Build and play" || kind == "Trial"
+}
+
+// A focused button or field without an on_input handler otherwise skips
+// the Rune input probe entirely. Opt in just that node, keeping any existing
+// handler and passing through every event it did not consume.
+fn shortcut_focus(mut v: ui.View<Action>, e: Editor, window: u64) {
+    if window != e.focused_window || e.keys.control.is_none() { return }
+    if v.input_request is .Some(request) && request.key == e.keys.control.bits {
+        v.input_request = .None
+        v.request_consumed = true
+        v.input_reply = ui.engine.INPUT_REPLY_PASS
+    }
+    if v.is_probe || e.closing || e.keys.window != 0 { return }
+    let .Some(node) = v.decl.find(e.keys.control) else { return }
+    if !(v.decl.kind[node.to_u64()] is .Button) { return }
+    for mark in v.decl.marks {
+        if mark.node == node && mark.input_handler { return }
+    }
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
+        node, input_handler: true, flags: 0, value_at: 0, value_len: 0,
+    })
+}
+
+// Observe composition without reading or storing marked text. Field edits
+// and the host IME retain their usual handlers until the composition ends.
+fn sync_keyboard(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) {
+    let window = e.focused_window
+    let composing: u64 = 0
+    let control = ui.Id.none()
+    if window != 0 && runner.find_slot(window) is .Some(index) {
+        let lease = runner.take_slot(index)
+        if move lease is .Some(slot) {
+            control = slot.session.scene.focused()
+            if slot.session.scene.eph.preedit.is_some() { composing = window }
+            let revision = e.layout.revision
+            let changed = e.sync_pane_controls(window, mut slot.session.scene)
+            runner.restore_slot(index, move slot)
+            if changed || revision != e.layout.revision { runner.invalidate_all(); runner.wake_now() }
+        }
+    }
+    if e.keys.composing != composing || e.keys.control != control {
+        if e.keys.composing != composing || e.keys.window == 0 { e.keys.serial += 1 }
+        e.keys.control = control
+        e.keys.composing = composing
+        runner.invalidate_all()
+        runner.wake_now()
+    }
+}

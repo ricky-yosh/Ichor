@@ -76,6 +76,61 @@ case I/O error. Reproduce with both development binaries and isolate process
 startup, the race and shutdown. Process-level expiry followed by restart
 and protected draft recovery remain open.
 
+### Workspace and source checkpoint
+
+Local `dev` after `8039aaea`, 26 December 2026. Work in progress.
+The integrated sources were type-checked on macOS arm64 with Blood 0.0.23.
+The counts below are independent development runs on earlier subsets.
+None establishes acceptance of the integrated build.
+
+- **E2E-CODE-004, SES-CATALOG-013.** The Mac clean full lane on
+  `50de360c` passed 627 of 628 native cases. Both debugger cases and the
+  catalog case passed. The isolated template tick comparison against
+  compiled Scene 2 games failed. The lane stopped before later steps.
+- **AUTHOR-001, AUTHOR-002.** The service branch passed 67 native checks
+  including a 46-state, 219-transition model, and 10 CLI/RPC process
+  checks including the existing authored live cases. The four block tests
+  and two transport tests preceded the retention change. Recheck orphan
+  reclamation, live leases, history, corrupt blocks at export and closed
+  backup restoration. No physical interruption claim.
+- **GUI-FOUND-001, GUI-UX-005, GUI-UX-006, GUI-LAYOUT-013.** The personal
+  layout run passed 19 tests including simulated write interruption.
+  The integrated editor run before the final fixes passed 165 of 168.
+  Recheck the Activity draft under 100 edits (GUI-EVENT-010/011 and
+  SES-CONVERGE-012), the floating Inspector during first draft creation
+  (GUI-LAYOUT-006 and GUI-EVENT-006), and Scene run sound discovery.
+  The Inspector placement change followed that run. Live Keychain,
+  detachment, crash recovery and the final score receipt changes need
+  integrated verification.
+- **MESH-WORKSPACE-001, MESH-001, MESH-002, MESH-003.** The typed
+  Scene to Mesh return test passed before the final viewport changes.
+  Earlier mesh tests passed 38/38. The ordinary client and service
+  exercised shared and forked rails, reversal, repair and publication.
+  Repeat picking, the rowboat drag and S05 on a running device.
+- **TERRAIN-001, TERRAIN-002, SPRITE-001, TEXTURE-001, CINEMA-001.**
+  Four terrain stroke cases and three sprite source cases passed in
+  isolation. Terrain, texture and cinematic algorithms are partial and
+  lack end-to-end wiring. Recheck the integrated sprite importer pin,
+  paired products and service. No GUI or package acceptance for these.
+
+Resume from the [queue](queue.md) and [implementation ledger](implementation.md).
+Start with the failures above, then rerun the [development checks](../docs/development.md)
+and full [evidence procedure](evidence.md). Use a fresh output directory
+for the full lane. Never commit fixture grants or raw process output.
+
+```sh
+export BLOOD_NO_VERDICT_CACHE=1
+blood test editor/ --engine native --timeout 900
+blood test engine/author/ engine/mesh/ engine/sprite/ engine/terrain/ engine/texture/ --engine native --timeout 600
+sh tools/build.sh dev
+blood test integration/author*.blood integration/mesh_tests.blood integration/point_tests.blood integration/ipc_tests.blood --engine native --timeout 600
+```
+
+Luna reviewed subsets. The combined checkpoint still needs independent
+code, acceptance and UX review. No native screenshot comparison, motion
+capture, VoiceOver session, Linux qualification, device or release signoff
+is claimed. Earlier matrix gaps and unapproved candidates remain separate.
+
 ## Sea Glass reconciliation
 
 26 December 2026 · Audit baseline `8416809`. The [supplied ledger](../docs/design/sea-glass-v3.md)

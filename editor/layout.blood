@@ -1,42 +1,66 @@
 namespace ichoreditor
 
-// The native host arranges at most two equally sized tab groups per window.
-// Only presentation values live in this tree. Drafts, lookup results, leases,
-// credentials, stream cursors and zoom never enter a saved profile.
+// The profile carries presentation only. Selections with protected targets,
+// subscriptions, drafts and Maximize belong to the live editor.
 @derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
 struct Panel {
     id: u64,
     kind: str,
+    tab: u64 = 0,
     pinned: bool = false,
     x: i64 = 0,
     y: i64 = 0,
+    magnification: u64 = 1000,
+    scroll: u64 = 0,
     filter: str = "",
     payload: str = "",
+    origin: Option<ReturnSlot> = .None,
 }
 
 @derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
 struct Tabs {
+    id: u64,
     active: u64,
     panels: Vec<Panel>,
 }
 
 @derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
 struct Root {
     id: u64,
+    workspace: u64 = 1,
+    suspended: bool = false,
+    detached: bool = false,
     width: u64 = 1120,
     height: u64 = 780,
     scale: u64 = 1,
+    placement: Option<WindowPlacement> = .None,
+    tree: u64 = 0,
+    splits: Vec<PaneSplit> = [],
     groups: Vec<Tabs> = [],
     focus: u64 = 0,
 }
 
 @derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct Workspace { id: u64, name: str }
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
 struct Layout {
-    schema: u64 = 1,
+    schema: u64 = 2,
     profile: str,
     revision: u64 = 0,
+    // Preserve schema 1's window/editor sequence. Structural IDs belong
+    // to their own namespace, so creating a divider never burns a view ID.
     next: u64 = 2,
+    serial: u64 = 2,
+    workspaces: Vec<Workspace> = [Workspace { id: 1, name: "Scene" }],
     roots: Vec<Root> = [Root { id: 1 }],
+    navigation: str = "header",
+    rail: str = "compact",
     follow: bool = false,
     quiet: bool = false,
     reduced: bool = false,
@@ -59,14 +83,22 @@ fn Layout.locate(layout: Layout, id: u64) -> Option<Location> {
 
 fn Layout.window(layout: Layout, id: u64) -> Option<u64> {
     for i in 0..layout.roots.len() {
-        if layout.roots[i].id == id { return .Some(i) }
+        if layout.roots[i].id == id && !layout.roots[i].suspended { return .Some(i) }
     }
     .None
 }
 
-fn Layout.canonical(layout: Layout, kind: str) -> Option<u64> {
+fn Layout.workspace_root(layout: Layout, id: u64) -> Option<u64> {
+    for i in 0..layout.roots.len() {
+        if layout.roots[i].workspace == id && !layout.roots[i].detached { return .Some(i) }
+    }
+    .None
+}
+
+fn Layout.editor_in(layout: Layout, workspace: u64, kind: str) -> Option<u64> {
     let first = std.u64.MAX
     for root in layout.roots {
+        if workspace != 0 && root.workspace != workspace { continue }
         for group in root.groups {
             for p in group.panels {
                 if p.kind == kind { first = std.num.min(first, p.id) }
@@ -76,30 +108,67 @@ fn Layout.canonical(layout: Layout, kind: str) -> Option<u64> {
     if first == std.u64.MAX { .None } else { .Some(first) }
 }
 
+fn Layout.canonical(layout: Layout, kind: str) -> Option<u64> {
+    if layout.roots.is_empty() { return .None }
+    layout.editor_in(layout.roots[0].workspace, kind)
+}
+
+fn Layout.any_editor(layout: Layout, kind: str) -> Option<u64> { layout.editor_in(0, kind) }
+
+priv fn structural(mut ids: Set<u64>, id: u64, serial: u64) -> bool {
+    id > 0 && id < serial && ids.insert(id)
+}
+
 fn Layout.valid(layout: Layout) -> bool {
-    if layout.schema != 1 || layout.profile.is_empty() || layout.roots.is_empty() ||
-        layout.roots.len() > 12 || layout.roots[0].id != 1 || layout.next == std.u64.MAX { return false }
+    if layout.schema != 2 || layout.profile.is_empty() || layout.roots.is_empty() ||
+        layout.roots.len() > 32 || layout.roots[0].id != 1 || layout.roots[0].suspended || layout.roots[0].detached ||
+        layout.next == std.u64.MAX || layout.serial == std.u64.MAX ||
+        layout.workspaces.is_empty() || layout.workspaces.len() > 16 { return false }
+    if layout.rail != "compact" && layout.rail != "reserved" && layout.rail != "hidden" { return false }
+    match layout.navigation {
+        "header" | "strip" | "top" | "bottom" | "left" | "right" => (),
+        _ => return false,
+    }
     let ids = Set.new<u64>()
+    let nodes = Set.new<u64>()
+    let names = Set.new<str>()
+    let owners = Set.new<u64>()
+    for workspace in layout.workspaces {
+        if !structural(mut nodes, workspace.id, layout.serial) || workspace.name.trim().is_empty() ||
+            workspace.name.len() > 128 || !names.insert(workspace.name.clone()) { return false }
+        let _ = owners.insert(workspace.id)
+    }
+    let hosted = Set.new<u64>()
     for root in layout.roots {
         if root.id == 0 || root.id >= layout.next || !ids.insert(root.id) ||
+            !owners.contains(root.workspace) || (root.suspended && root.detached) ||
+            (!root.detached && !hosted.insert(root.workspace)) ||
             root.width < 960 || root.height < 560 || root.width > 16384 || root.height > 16384 ||
-            root.scale == 0 || root.scale > 8 || root.groups.len() > 2 { return false }
+            root.scale == 0 || root.scale > 8 || root.groups.len() > MAX_PANES ||
+            root.splits.len() >= MAX_PANES { return false }
+        if root.placement is .Some(placement) && !placement.valid() { return false }
+        for split in root.splits {
+            if !structural(mut nodes, split.id, layout.serial) ||
+                !structural(mut nodes, split.divider, layout.serial) { return false }
+        }
         let focused = root.groups.is_empty() && root.focus == 0
         for group in root.groups {
             let active = false
-            if group.panels.len() > 32 { return false }
+            if !structural(mut nodes, group.id, layout.serial) || group.panels.len() > 32 { return false }
             for p in group.panels {
-                if p.id == 0 || p.id >= layout.next || !ids.insert(p.id) || p.kind.is_empty() ||
-                    p.kind.len() > 256 || p.filter.len() > 256 || p.payload.len() > 4096 ||
+                if p.id == 0 || p.id >= layout.next || !ids.insert(p.id) || !structural(mut nodes, p.tab, layout.serial) ||
+                    p.kind.is_empty() || p.kind.len() > 256 || p.filter.len() > 256 || p.payload.len() > 4096 ||
+                    p.magnification == 0 || p.magnification > 1000000 || p.scroll > 1000000000 ||
                     p.x < -1000000 || p.x > 1000000 || p.y < -1000000 || p.y > 1000000 { return false }
+                if p.origin is .Some(slot) && (!root.detached || !slot.valid(root.workspace, layout.serial)) { return false }
                 if group.active == p.id { active = true }
             }
             if !active { return false }
             if root.focus == group.active { focused = true }
         }
-        if !focused { return false }
+        if !focused || root.geometry(root.width, root.height).is_none() { return false }
     }
-    true
+    hosted.len() == owners.len()
 }
 
 enum Change {
@@ -107,46 +176,35 @@ enum Change {
     Promote(u64), Show(u64),
     Pin(u64),
     Duplicate(u64),
+    DuplicateSplit { id: u64, vertical: bool, before: bool },
     Reorder(u64),
     Split(u64),
+    Divide { id: u64, pane: u64, vertical: bool, before: bool },
+    Adjust { divider: u64, ratio: u64 },
+    Tab { id: u64, pane: u64, index: u64 },
+    Park { id: u64, pane: u64 },
     Dock(u64),
     Detach(u64),
     Close(u64),
     CloseWindow(u64),
+    ReturnTo { window: u64, pane: u64 },
     NewWindow,
+    CreateWorkspace(str),
+    SwitchWorkspace(u64),
+    MoveEditor { id: u64, workspace: u64 },
+    MoveWorkspace(u64),
+    Navigation(str),
+    Rail(str),
+    Position { window: u64, placement: WindowPlacement },
     Resize { window: u64, width: u64, height: u64, scale: u64 },
     Pan { id: u64, dx: i64, dy: i64 },
+    Magnify { id: u64, value: u64 },
+    Scroll { id: u64, value: u64 },
     Filter { id: u64, value: str },
     Follow(bool),
     Quiet,
     Reduced,
     Preset(str),
-}
-
-fn Root.place(mut root: Root, move panel: Panel, group: u64) {
-    let id = panel.id
-    if group == root.groups.len() {
-        root.groups.push(Tabs { active: id, panels: [move panel] })
-    } else {
-        root.groups[group].panels.push(move panel)
-        root.groups[group].active = id
-    }
-    root.focus = id
-}
-
-fn Root.take(mut root: Root, pos: Location) -> Panel fails { std.NotFound } {
-    let item = root.groups[pos.group].panels.remove(pos.tab)?
-    let group = root.groups[pos.group]
-    if group.panels.is_empty() {
-        let _ = root.groups.remove(pos.group)?
-    } else if item.id == group.active {
-        let fallback = std.num.min(pos.tab, group.panels.len() - 1)
-        root.groups[pos.group].active = group.panels[fallback].id
-    }
-    if root.focus == item.id {
-        root.focus = if root.groups.is_empty() { 0 } else { root.groups[std.num.min(pos.group, root.groups.len() - 1)].active }
-    }
-    item
 }
 
 fn Layout.allocate(mut layout: Layout) -> u64 fails { std.NotFound } {
@@ -156,118 +214,25 @@ fn Layout.allocate(mut layout: Layout) -> u64 fails { std.NotFound } {
     id
 }
 
-fn Layout.build(mut layout: Layout, change: Change) fails { std.NotFound } {
-    let id = match change {
-        .Promote(window) => {
-            let .Some(r) = layout.window(window) else { fail std.NotFound {} }
-            let id = layout.allocate()?
-            let group: u64 = if layout.roots[r].groups.is_empty() { 0 } else { 1 }
-            layout.roots[r].place(Panel { id, kind: "Transaction", pinned: true }, group)
-            return
-        },
-        .Open { window, kind } => {
-            if layout.canonical(kind) is .Some(existing) { existing } else {
-                let .Some(r) = layout.window(window) else { fail std.NotFound {} }
-                let new_id = layout.allocate()?
-                let group = if layout.roots[r].groups.len() < 2 { layout.roots[r].groups.len() } else { 1 }
-                layout.roots[r].place(Panel { id: new_id, kind: kind.clone() }, group)
-                return
-            }
-        },
-        .Resize { window, width, height, scale } => {
-            let .Some(r) = layout.window(window) else { fail std.NotFound {} }
-            layout.roots[r].width = width
-            layout.roots[r].height = height
-            layout.roots[r].scale = scale
-            return
-        },
-        .CloseWindow(w) => {
-            let .Some(r) = layout.window(w) else { fail std.NotFound {} }
-            if r == 0 { fail std.NotFound {} }
-            let old = layout.roots.remove(r)?
-            for group in old.groups {
-                for panel in group.panels { layout.roots[0].place(panel.clone(), 0) }
-            }
-            return
-        },
-        .NewWindow => {
-            let new_id = layout.allocate()?
-            layout.roots.push(Root { id: new_id })
-            return
-        },
-        .Follow(on) => { layout.follow = on; return },
-        .Quiet => { layout.quiet = !layout.quiet; return },
-        .Reduced => { layout.reduced = !layout.reduced; return },
-        .Preset(name) => {
-            layout.roots = [Root { id: 1 }]
-            let kinds: Vec<str> = match name {
-                "Quiet Canvas" => [],
-                "Split Lens" => ["Scene", "Inspector"],
-                "Orbit / Timeline" => ["Scene", "Agent Activity"],
-                _ => fail std.NotFound {},
-            }
-            for i in 0..kinds.len() {
-                let new_id = layout.allocate()?
-                layout.roots[0].place(Panel { id: new_id, kind: kinds[i].clone(), pinned: true }, i)
-            }
-            return
-        },
-        .Show(id) | .Pin(id) | .Duplicate(id) | .Reorder(id) | .Split(id) | .Dock(id) | .Detach(id) | .Close(id) |
-        .Pan { id, .. } | .Filter { id, .. } => id,
-    }
-    let .Some(pos) = layout.locate(id) else { fail std.NotFound {} }
-    let r = pos.root
-    let g = pos.group
-    let t = pos.tab
-    let panel = layout.roots[r].groups[g].panels[t].clone()
-    match change {
-        .Open { .. } | .Show(_) => {
-            layout.roots[r].groups[g].active = id
-            layout.roots[r].focus = id
-        },
-        .Pin(_) => layout.roots[r].groups[g].panels[t].pinned = !panel.pinned,
-        .Pan { dx, dy, .. } => {
-            if dx < -1000000 || dx > 1000000 || dy < -1000000 || dy > 1000000 { fail std.NotFound {} }
-            layout.roots[r].groups[g].panels[t].x += dx
-            layout.roots[r].groups[g].panels[t].y += dy
-        },
-        .Filter { value, .. } => layout.roots[r].groups[g].panels[t].filter = value.clone(),
-        .Duplicate(_) => {
-            if panel.kind != "Scene" && panel.kind != "Inspector" { fail std.NotFound {} }
-            let new_id = layout.allocate()?
-            layout.roots[r].place(Panel { id: new_id, pinned: false, ..panel }, if g == 0 { 1 } else { 0 })
-        },
-        .Reorder(_) => {
-            let count = layout.roots[r].groups[g].panels.len()
-            layout.roots[r].groups[g].panels.swap(t, (t + 1) % count)
-        },
-        .Close(_) | .Split(_) | .Dock(_) | .Detach(_) => {
-            let item = layout.roots[r].take(pos)?
-            match change {
-                .Split(_) => {
-                    if layout.roots[r].groups.len() != 1 { fail std.NotFound {} }
-                    layout.roots[r].place(move item, 1)
-                },
-                .Dock(_) => layout.roots[0].place(move item, 0),
-                .Detach(_) => {
-                    let window = Root { id: layout.allocate()? }
-                    window.place(move item, 0)
-                    layout.roots.push(move window)
-                },
-                _ => (),
-            }
-            if r != 0 && layout.roots[r].groups.is_empty() { let _ = layout.roots.remove(r)? }
-        },
-        _ => fail std.NotFound {},
-    }
+fn Layout.structure(mut layout: Layout) -> u64 fails { std.NotFound } {
+    if layout.serial == std.u64.MAX { fail std.NotFound {} }
+    let id = layout.serial
+    layout.serial += 1
+    id
 }
 
-fn Layout.commit(mut layout: Layout, change: Change) -> bool {
+fn Layout.commit_at(mut layout: Layout, change: Change, revision: u64) -> bool {
+    if revision != layout.revision || revision == std.u64.MAX || !layout.valid() { return false }
     let proposed = layout.clone()
-    if layout.revision == std.u64.MAX || (try proposed.build(change)).is_err() || !proposed.valid() { return false }
+    if (try proposed.build(change)).is_err() || !proposed.valid() { return false }
     if proposed != layout {
         proposed.revision += 1
         layout = move proposed
     }
     true
+}
+
+fn Layout.commit(mut layout: Layout, change: Change) -> bool {
+    let revision = layout.revision
+    layout.commit_at(change, revision)
 }

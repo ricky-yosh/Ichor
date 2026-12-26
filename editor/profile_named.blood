@@ -1,0 +1,215 @@
+namespace ichoreditor
+
+// A named layout can remember local editor identities. Only the shape
+// (with its own contiguous references) is eligible for a shared file.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct LayoutSlot { kind: str, requires_access: str }
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct LayoutPane { tabs: Vec<LayoutSlot> = [], active: u64 = 0 }
+
+@derive(std.Json, Eq, Copy)
+@std.Json(deny_unknown_fields)
+struct LayoutBranch { first: u64, second: u64, vertical: bool, ratio: u64 }
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct LayoutShape {
+    tree: u64 = 0,
+    panes: Vec<LayoutPane> = [],
+    splits: Vec<LayoutBranch> = [],
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct NamedLayout {
+    id: u64, revision: u64, name: str, scope: str,
+    shape: LayoutShape,
+    // An imported copy has no local bindings or focus path.
+    editors: Vec<Panel> = [],
+    focus: u64 = 0,
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct NamedLayouts {
+    profile: str, schema: u64 = 1, next: u64 = 1, entries: Vec<NamedLayout> = [],
+}
+
+fn layout_label(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 || name != name.trim() { return false }
+    for ch in name.chars() { if ch < 32 || ch == 127 { return false } }
+    true
+}
+
+// Never use a method name, an extension ID or a user-supplied panel title
+// as a shareable kind. Capability labels convey requirements only.
+fn layout_slot(kind: str) -> LayoutSlot {
+    let requires_access = match kind {
+        "Scene" | "Inspector" => "scene",
+        "Mesh" | "Terrain" | "Sprite" | "Texture" | "Cinematics" => "source",
+        "Agent Activity" => "activity",
+        "Assets" => "content",
+        "Music" => "audio",
+        "Workspace graphics" => "graphics",
+        "Build and play" => "code",
+        "Play" => "play",
+        "Live world" => "world",
+        "Recorded events" => "events",
+        "Job monitor" => "jobs",
+        "Package project" => "packaging",
+        _ => return LayoutSlot { kind: "Unavailable", requires_access: "none" },
+    }
+    LayoutSlot { kind: kind.clone(), requires_access }
+}
+
+fn NamedLayout.capture(root: Root, name: str, scope: str, id: u64, revision: u64) -> Option<NamedLayout> {
+    if root.detached || root.suspended || root.groups.is_empty() || !layout_label(name) { return .None }
+    let item = NamedLayout {
+        id, revision, name: name.clone(), scope: scope.clone(), shape: LayoutShape {}, focus: root.focus,
+    }
+    let nodes = Map.new<u64, u64>()
+    for g in root.groups {
+        let pane = LayoutPane {}
+        for panel in g.panels {
+            if panel.id == g.active { pane.active = pane.tabs.len() }
+            pane.tabs.push(layout_slot(panel.kind))
+            let local = panel.clone()
+            if !panel.keeps_payload() { local.payload = "" }
+            item.editors.push(move local)
+        }
+        item.shape.panes.push(move pane)
+        nodes.insert(g.id, nodes.len() + 1)
+    }
+    for split in root.splits { nodes.insert(split.id, nodes.len() + 1) }
+    item.shape.tree = nodes.lookup(root.tree)?
+    for split in root.splits {
+        item.shape.splits.push(LayoutBranch {
+            first: nodes.lookup(split.first)?, second: nodes.lookup(split.second)?,
+            vertical: split.vertical, ratio: split.ratio,
+        })
+    }
+    .Some(item)
+}
+
+fn NamedLayouts.index(book: NamedLayouts, id: u64, revision: u64) -> Option<u64> {
+    for i in 0..book.entries.len() {
+        if book.entries[i].id == id && book.entries[i].revision == revision { return .Some(i) }
+    }
+    .None
+}
+
+// Reuse a matching personal editor at most once and only in its own root.
+// Imported slots never identify local editors, even if the numbers coincide.
+fn NamedLayout.arrange(item: NamedLayout, layout: Layout, index: u64, client: Session) -> Option<Layout> {
+    let shape = item.shape
+    if index >= layout.roots.len() || layout.revision == std.u64.MAX ||
+        shape.panes.is_empty() || shape.panes.len() > MAX_PANES || shape.splits.len() + 1 != shape.panes.len() {
+        return .None
+    }
+    let root = layout.roots[index].clone()
+    if root.detached || root.suspended { return .None }
+    root.groups.clear()
+    root.splits.clear()
+    root.focus = 0
+    let proposed = layout.clone()
+    let nodes = Map.new<u64, u64>()
+    for i in 0..(shape.panes.len() + shape.splits.len()) {
+        nodes.insert(i + 1, proposed.structure() ?? return .None)
+    }
+    root.tree = nodes.lookup(shape.tree)?
+    for i in 0..shape.splits.len() {
+        let branch = shape.splits[i]
+        root.splits.push(PaneSplit {
+            id: nodes.lookup(shape.panes.len() + i + 1)?, divider: proposed.structure() ?? return .None,
+            first: nodes.lookup(branch.first)?, second: nodes.lookup(branch.second)?,
+            vertical: branch.vertical, ratio: branch.ratio,
+        })
+    }
+    let local = !item.editors.is_empty()
+    let seen = Set.new<u64>()
+    let singletons = Set.new<str>()
+    for other in layout.roots {
+        if !other.detached || other.workspace != root.workspace { continue }
+        for group in other.groups {
+            for p in group.panels { let _ = singletons.insert(layout_slot(p.kind).kind.clone()) }
+        }
+    }
+    let count: u64 = 0
+    for i in 0..shape.panes.len() {
+        let pane = shape.panes[i]
+        if pane.tabs.len() > 32 || pane.active >= pane.tabs.len() { return .None }
+        let group = Tabs { id: nodes.lookup(i + 1)?, active: 0, panels: [] }
+        for j in 0..pane.tabs.len() {
+            let slot = pane.tabs[j]
+            if layout_slot(slot.kind) != slot { return .None }
+            // A recall cannot manufacture multiple owners for a singleton
+            // form or gameplay surface. Blank placeholders can repeat.
+            if slot.kind != "Scene" && slot.kind != "Inspector" && slot.kind != "Mesh" &&
+                slot.kind != "Unavailable" && !singletons.insert(slot.kind.clone()) { return .None }
+            let restored = Panel { id: 0, kind: slot.kind.clone(), pinned: true }
+            if local {
+                let source = item.editors.get_cloned(count)?
+                if source.id == 0 || !seen.insert(source.id) || layout_slot(source.kind) != slot ||
+                    source.origin.is_some() { return .None }
+                if layout.locate(source.id) is .Some(pos) && pos.root == index &&
+                    layout.roots[index].groups[pos.group].panels[pos.tab].kind == source.kind {
+                    restored = layout.roots[index].groups[pos.group].panels[pos.tab].clone()
+                } else {
+                    restored = Panel { id: 0, tab: 0, ..source.clone() }
+                }
+            }
+            if panel_capability(client, restored.kind) == "unavailable" {
+                restored = Panel { id: 0, kind: "Unavailable", pinned: true }
+            }
+            if restored.id == 0 {
+                restored.id = proposed.allocate() ?? return .None
+                restored.tab = proposed.structure() ?? return .None
+            }
+            if j == pane.active {
+                group.active = restored.id
+                if (!local && i == 0) || (local && item.editors[count].id == item.focus) { root.focus = restored.id }
+            }
+            group.panels.push(move restored)
+            count += 1
+        }
+        root.groups.push(move group)
+    }
+    if (local && item.editors.len() != count) || (!local && item.focus != 0) { return .None }
+    let _ = proposed.roots.replace(index, move root) ?? return .None
+    proposed.revision += 1
+    if !proposed.valid() { return .None }
+    .Some(proposed)
+}
+
+fn NamedLayouts.valid(book: NamedLayouts) -> bool {
+    if book.schema != 1 || book.profile.is_empty() || book.next == 0 || book.entries.len() > 64 { return false }
+    let ids = Set.new<u64>()
+    let names = Set.new<str>()
+    for item in book.entries {
+        if item.id == 0 || item.id >= book.next || !ids.insert(item.id) || item.revision == 0 ||
+            !layout_label(item.name) || !names.insert(item.name.clone()) || item.scope.is_empty() { return false }
+    }
+    true
+}
+
+fn read_named(path: str, profile: str) -> Option<NamedLayouts> needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(path) ?? return .None) { return .Some(NamedLayouts { profile: profile.clone() }) }
+    let bytes = private_text(path, PROFILE_LIMIT)?
+    let saved = std.json.decode<Saved>(bytes) ?? return .None
+    if saved.registry != 1 || saved.checksum != std.hash.crc32(saved.data) { return .None }
+    let book = std.json.decode<NamedLayouts>(saved.data) ?? return .None
+    if book.profile != profile || !book.valid() { return .None }
+    .Some(book)
+}
+
+fn save_named(path: str, before: NamedLayouts, after: NamedLayouts) -> bool needs { std.sys.Fs } {
+    if before.profile != after.profile || !after.valid() { return false }
+    let bytes = checkpoint_bytes(std.json.encode(after))
+    if bytes.len() > PROFILE_LIMIT { return false }
+    std.sys.Fs.with_lock("$path.lock", .ExclusiveNonBlocking) {
+        read_named(path, after.profile) == .Some(before.clone()) && private_replace(path, bytes)
+    } ?? false
+}

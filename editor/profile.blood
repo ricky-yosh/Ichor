@@ -1,9 +1,26 @@
 namespace ichoreditor
 
+const PROFILE_LIMIT: u64 = 16777216
+const PROFILE_BUILD: str = "ichoreditor/1 Blood/0.0.23"
+
 @derive(std.Json)
-priv struct Saved {
+@std.Json(deny_unknown_fields)
+struct Saved {
     data: str,
     checksum: u32,
+    build: str = PROFILE_BUILD,
+    registry: u64 = 1,
+}
+
+@derive(std.Json)
+priv struct LayoutHeader { profile: str, schema: u64 }
+
+priv struct LayoutCheckpoint {
+    layout: Option<Layout> = .None,
+    bytes: str = "",
+    legacy: bool = false,
+    protected: bool = false,
+    dropped: bool = false,
 }
 
 struct Restore {
@@ -17,19 +34,49 @@ fn profile_key(writer: str, client: str, workspace_scope: str) -> str {
     ])))
 }
 
-priv fn read_layout(path: str, profile: str) -> Option<Layout> needs { std.sys.Fs } {
-    let bytes = std.sys.Fs.read_text(path) ?? ""
-    let .Ok(saved) = try std.json.decode<Saved>(bytes) else { return .None }
-    if saved.checksum != std.hash.crc32(saved.data) { return .None }
-    let .Ok(layout) = try std.json.decode<Layout>(saved.data) else { return .None }
-    if layout.profile != profile || !layout.valid() { return .None }
-    .Some(layout)
+fn checkpoint_bytes(data: str) -> str {
+    std.json.encode(Saved { data: data.clone(), checksum: std.hash.crc32(data) })
+}
+
+priv fn read_layout(path: str, profile: str) -> LayoutCheckpoint needs { std.sys.Fs } {
+    let bytes = private_text(path, PROFILE_LIMIT) ?? return LayoutCheckpoint {
+        protected: std.sys.Fs.exists(path) ?? true,
+    }
+    let saved = std.json.decode<Saved>(bytes) ?? return LayoutCheckpoint {
+        protected: (try std.json.Value.parse(bytes)).is_ok(),
+    }
+    let head = std.json.decode<LayoutHeader>(saved.data) ?? return LayoutCheckpoint {
+        protected: (try std.json.Value.parse(saved.data)).is_ok(),
+    }
+    if head.profile != profile || (head.schema != 1 && head.schema != 2) || saved.registry != 1 {
+        return LayoutCheckpoint { protected: true }
+    }
+    if saved.checksum != std.hash.crc32(saved.data) { return LayoutCheckpoint {} }
+    let .Some(layout) = decode_layout(saved.data, profile) else { return LayoutCheckpoint {} }
+    let keep = layout.saved()
+    if !keep.valid() { return LayoutCheckpoint {} }
+    LayoutCheckpoint { layout: .Some(keep.clone()), bytes, legacy: head.schema == 1, dropped: keep != layout }
 }
 
 fn restore(path: str, profile: str) -> Restore needs { std.sys.Fs } {
-    if read_layout(path, profile) is .Some(layout) { return Restore { layout } }
-    if read_layout("$path.previous", profile) is .Some(layout) {
-        return Restore { layout, status: "layout.recovered • Restored the previous saved workspace" }
+    let current = read_layout(path, profile)
+    let prior = read_layout("$path.previous", profile)
+    if current.layout is .Some(layout) &&
+        !(prior.layout is .Some(backup) && backup.revision > layout.revision) {
+        return Restore { layout, status: if current.dropped {
+            "layout.repaired • Removed temporary panels or unsupported private data."
+        } else if current.legacy {
+            "layout.migrated • Restored saved tabs from version 1. Choose destinations for older detached windows."
+        } else { "" } }
+    }
+    if prior.layout is .Some(layout) {
+        return Restore { layout, status: if current.protected {
+            "layout.recovered • Restored the previous layout. The current file is protected from replacement."
+        } else if prior.dropped {
+            "layout.recovered • Restored the previous layout without temporary panels or unsupported private data."
+        } else if prior.legacy {
+            "layout.recovered • Migrated the previous version 1 layout. Check detached windows."
+        } else { "layout.recovered • Restored the previous saved workspace" } }
     }
     let exists = (std.sys.Fs.exists(path) ?? true) || (std.sys.Fs.exists("$path.previous") ?? true)
     Restore {
@@ -38,16 +85,23 @@ fn restore(path: str, profile: str) -> Restore needs { std.sys.Fs } {
     }
 }
 
-// Invitations, draft fields and ephemeral panel placements never become a
-// durable pin. Unknown extensions retain their payload for a future install.
+// Opaque extension state is local only. First-party panels and RPC forms
+// have no payload slot in the personal layout format.
+fn Panel.keeps_payload(panel: Panel) -> bool {
+    !panel.payload.is_empty() && !panel.kind.starts_with("rpc/") &&
+        panel.kind != "Agent brief" && panel.kind != "Transaction" && panel.kind != "Layout diagnostics" &&
+        panel.kind != "Unavailable" && layout_slot(panel.kind).kind == "Unavailable"
+}
+
 fn Layout.saved(layout: Layout) -> Layout {
     let saved = layout.clone()
     for root in layout.roots {
         for group in root.groups {
             for panel in group.panels {
-                if panel.pinned || !panel.payload.is_empty() { continue }
+                if panel.keeps_payload() || (panel.pinned && panel.payload.is_empty()) { continue }
                 if saved.locate(panel.id) is .Some(pos) {
-                    let _ = saved.roots[pos.root].take(pos) ?? return Layout { profile: "" }
+                    if panel.pinned { saved.roots[pos.root].groups[pos.group].panels[pos.tab].payload = "" }
+                    else { let _ = saved.roots[pos.root].take(pos) ?? return Layout { profile: "" } }
                 }
             }
         }
@@ -55,20 +109,39 @@ fn Layout.saved(layout: Layout) -> Layout {
     saved
 }
 
-fn persist(path: str, layout: Layout) -> bool needs { std.sys.Fs } {
+fn persist(path: str, layout: Layout, expected_revision: Option<u64> = .None) -> bool needs { std.sys.Fs } {
     if !layout.valid() { return false }
-    if read_layout(path, layout.profile) is .Some(old) {
-        if old.revision > layout.revision { return false }
-        if old == layout { return true }
-        if (try std.sys.write_text("$path.previous", encode_layout(old))).is_err() { return false }
-    } else if std.sys.Fs.exists(path) ?? true {
-        if read_layout("$path.previous", layout.profile).is_none() { return false }
-    }
-    (try std.sys.write_text(path, encode_layout(layout))).is_ok()
+    std.sys.Fs.with_lock("$path.lock", .ExclusiveNonBlocking) {
+        save_layout(path, layout, expected_revision)
+    } ?? false
 }
 
-priv fn encode_layout(layout: Layout) -> str {
-    let data = std.json.encode(layout)
-    let checksum = std.hash.crc32(data)
-    std.json.encode(Saved { data, checksum })
+priv fn save_layout(path: str, layout: Layout, expected_revision: Option<u64>) -> bool needs { std.sys.Fs } {
+    let current = read_layout(path, layout.profile)
+    let prior = read_layout("$path.previous", layout.profile)
+    if current.protected || prior.protected { return false }
+    if prior.layout is .Some(backup) && backup.revision >= layout.revision && backup != layout { return false }
+    let latest = std.num.max<u64>(if current.layout is .Some(c) { c.revision } else { 0 },
+        if prior.layout is .Some(p) { p.revision } else { 0 })
+    if current.layout == .Some(layout.clone()) && !current.legacy { return true }
+    if expected_revision is .Some(expected) && latest != expected { return false }
+    if current.layout is .Some(old) && old.revision >= layout.revision && old != layout { return false }
+    let bytes = checkpoint_bytes(std.json.encode(layout))
+    if bytes.len() > PROFILE_LIMIT { return false }
+    // Keep the original schema 1 bytes even after .previous rotates on
+    // the next edit. A read or a failed startup never performs migration.
+    if current.legacy || prior.legacy {
+        let legacy = if current.legacy && current.layout.is_some() { current.bytes.clone() }
+            else if prior.legacy && prior.layout.is_some() { prior.bytes.clone() } else { "" }
+        if !legacy.is_empty() && !(std.sys.Fs.exists("$path.schema1") ?? return false) &&
+            !private_replace("$path.schema1", legacy) { return false }
+    }
+    if current.layout is .Some(old) {
+        if !(prior.layout is .Some(backup) && backup.revision > old.revision) &&
+            !private_replace("$path.previous", current.bytes) { return false }
+    } else if prior.layout.is_none() &&
+        ((std.sys.Fs.exists(path) ?? true) || (std.sys.Fs.exists("$path.previous") ?? true)) {
+        return false
+    }
+    private_replace(path, bytes)
 }

@@ -1,0 +1,201 @@
+namespace ichoreditor
+
+enum PrivateAction {
+    Field { panel: u64, field: u64, change: ui.FieldChange },
+    Keep(u64), Review { token: u64, panel: u64 },
+    Resume { epoch: str, id: str, panel: u64 }, Later, Show, Next, Discard { epoch: str, id: str }, Retry,
+}
+
+struct PrivateDrafts {
+    saved: DraftSet = DraftSet {},
+    loaded: bool = false,
+    unsupported: bool = false,
+    purge: bool = false,
+    redacting: bool = false,
+    seal: bool = false,
+    retry_at: u64 = 0,
+    issue: str = "",
+    active: Map<u64, str> = Map.new(),
+    protected_tools: str = "",
+    fields: Map<u64, DraftText> = Map.new(),
+    typing: Option<(u64, u64)> = .None,
+    later: bool = false,
+    resume: Option<(str, str, u64)> = .None,
+    page: u64 = 0,
+    drop: str = "",
+    discarding: Option<(u64, str)> = .None,
+    score_discard: Option<MusicAction> = .None,
+    remove: Option<(u64, Draft, u64)> = .None,
+    resolved: Option<bool> = .None,
+    closing: Option<bool> = .None,
+    switching: Option<(str, str)> = .None,
+    quit: bool = false,
+}
+
+fn Editor.private_unknown(e: Editor) -> bool { e.drafts_private.saved.outcome.is_some() }
+
+fn Editor.discard_draft(mut e: Editor, panel: u64) {
+    if e.drafts_private.active.contains(panel) {
+        let .Some(d) = e.client.drafts.lookup(panel) else { return }
+        let .Some(p) = e.client.projection else { return }
+        e.drafts_private.remove = .Some((panel, d, p.snapshot.revision))
+        return
+    }
+    let _ = e.client.drafts.remove(panel)
+    let _ = e.drafts_private.fields.remove(panel)
+    e.client.review = .None
+}
+
+fn Editor.private_panel(e: Editor, id: u64) -> str {
+    let .Some(pos) = e.layout.locate(id) else { return "" }
+    e.layout.roots[pos.root].groups[pos.group].panels[pos.tab].kind.clone()
+}
+
+fn Editor.private_offer(e: Editor) -> Option<Checkpoint> {
+    let state = e.drafts_private
+    if !state.loaded || state.redacting || e.client.private_scope() != .Some(state.saved.scope.clone()) { return .None }
+    let items: Vec<u64> = []
+    for i in 0..state.saved.records.len() {
+        let r = state.saved.records[i]
+        if r.project != e.client.target.project || r.scene != e.client.target.scene { continue }
+        if r.asset_tool() && (!e.client.source_readable() || (r.editor == "Mesh" && !e.can_recover_mesh(r))) { continue }
+        if r.editor == "Music" && !e.client.allowed("audio.read") { continue }
+        let claimed = false
+        for panel in state.active.keys_view().to_vec() {
+            if state.active.lookup(panel) == .Some(r.id.clone()) { claimed = true; break }
+        }
+        if !claimed { items.push(i) }
+    }
+    if items.is_empty() { return .None }
+    .Some(state.saved.records[items[state.page % items.len()]].clone())
+}
+
+priv fn Editor.destination(e: Editor, r: Checkpoint) -> Option<u64> {
+    let .Some(p) = e.client.projection else { return .None }
+    if r.tool() { return e.tool_destination(r) }
+    let s = p.snapshot
+    let live = draft_for(s, r.object_id, r.axis)?
+    if live.generation != r.generation || live.catalog != r.catalog || live.content != r.content ||
+        s.revision < r.revision || !e.client.allowed("author.batch.plan") || !e.client.allowed("author.batch.apply") ||
+        (r.axis.starts_with("Actor ") && !e.client.actor_allowed(r.axis)) { return .None }
+    let panel = if e.private_panel(r.panel) == r.editor { r.panel } else { e.layout.canonical(r.editor)? }
+    if e.client.drafts.contains(panel) || e.client.review.is_some() { return .None }
+    if e.object_pinned(panel) && !(e.selected.get_view(panel) is .Some(item) &&
+        item.object_id == r.object_id && item.generation == r.generation) { return .None }
+    .Some(panel)
+}
+
+fn Editor.private_action(mut e: Editor, action: PrivateAction, mut cmds: ui.Cmds<Action>) {
+    if e.closing {
+        match action {
+            .Keep(token) => e.keep_private(token),
+            .Review { token, panel } => {
+                if e.exit.token != token || e.exit.review != panel || panel == 0 { return }
+                e.closing = false
+                if e.client.review.is_none() { e.client.plan(panel) }
+            },
+            _ => (),
+        }
+        return
+    }
+    if action is .Field { panel, field, change } { e.draft_input(panel, field, change, mut cmds); return }
+    if e.client.private_scope() != .Some(e.drafts_private.saved.scope.clone()) || e.drafts_private.purge { return }
+    if action is .Retry {
+        e.drafts_private.issue = ""
+        return
+    }
+    let .Some(r) = e.private_offer() else { return }
+    match action {
+        .Show => e.drafts_private.later = false,
+        .Later => e.drafts_private.later = true,
+        .Next => e.drafts_private.page = e.drafts_private.page.saturating_add(1),
+        .Discard { epoch, id } => {
+            if !e.drafts_private.later && id == r.id && epoch == e.drafts_private.saved.epoch {
+                e.drafts_private.drop = id.clone()
+            }
+        },
+        .Resume { epoch, id, panel } => {
+            if e.drafts_private.later || epoch != e.drafts_private.saved.epoch || r.id != id ||
+                e.destination(r) != .Some(panel) { return }
+            e.drafts_private.resume = .Some((epoch.clone(), id.clone(), panel))
+        },
+        _ => (),
+    }
+}
+
+// Claim the complete version conditionally before exposing the draft in its
+// editor. A second process that already discarded or replaced it wins.
+fn Editor.resume_private(mut e: Editor) -> bool needs { DraftStore } {
+    let .Some((epoch, id, panel)) = std.mem.replace(mut e.drafts_private.resume, .None) else { return true }
+    let .Some(r) = e.private_offer() else { return false }
+    if e.drafts_private.later || epoch != e.drafts_private.saved.epoch || r.id != id ||
+        e.destination(r) != .Some(panel) { return false }
+    let claimed = e.drafts_private.saved.clone()
+    if !claimed.publish(e.client.nonce) { return false }
+    e.drafts_private.saved = move claimed
+    if r.tool() {
+        if !e.resume_tool(r, panel) { return false }
+        if r.editor != "Mesh" { e.recovered_tool(id, panel) }
+        return true
+    }
+    let d = r.draft()
+    let .Some(value) = d.field_text(r.location.field) else { return false }
+    let field = d.start_field(r.location.field, value)
+    field.state.select(r.location.anchor, r.location.caret)
+    e.select(panel, r.object_id, r.generation)
+    e.drafts_private.fields.insert(panel, move field)
+    e.drafts_private.active.insert(panel, id)
+    e.client.drafts.insert(panel, d)
+    e.hold_card(panel)
+    e.client.status = "Private draft resumed • Compare with the saved version and review before applying."
+    true
+}
+
+fn Editor.has_private_banner(e: Editor) -> bool {
+    if e.client.phase != .Live || e.closing || !e.client.allowed("session.snapshot") ||
+        !(e.client.projection is .Some(p) && p.stale.is_empty() && p.snapshot.projection == "full") { return false }
+    if !e.client.drafts.is_empty() || e.tool_count() > 0 { return true }
+    e.client.private_scope() == .Some(e.drafts_private.saved.scope.clone()) &&
+        ((!e.drafts_private.issue.is_empty() && !e.drafts_private.unsupported) || e.private_offer().is_some() || e.private_unknown())
+}
+
+fn private_banner(mut v: ui.View<Action>, e: Editor) {
+    if !e.has_private_banner() { return }
+    let s = e.drafts_private
+    let a = e.appearance
+    let version = 0u64
+    for r in s.saved.records {
+        if s.active.lookup(r.panel) == .Some(r.id.clone()) { version = std.num.max(version, r.version) }
+    }
+    v.row("private", ui.Box { h: .Fixed(a.target()), gap: a.gap(), align: .Center }) { mut v =>
+        if !s.issue.is_empty() {
+            let text = if version == 0 { s.issue.clone() } else { "Last save v$version · New input pending · ${s.issue}" }
+            let style = a.style(mut v, .Error)
+            v.text_box("issue", text, .Fill, .Fixed(a.target()), style)
+            if !s.unsupported { a.button(mut v, "retry", "Retry protection", .Normal, .Private(.Retry)) }
+        } else if e.private_offer() is .Some(r) {
+            if s.later { a.button(mut v, "show", "Review private drafts", .Normal, .Private(.Show)) }
+            else {
+                let epoch = s.saved.epoch.clone()
+                let id = r.id.clone()
+                let text = if r.editor == "Music" { "Open ${r.object_id} in Music" }
+                    else if r.tool() { "unfinished edit" }
+                    else if r.value.len() > 32 { "${r.value[0..r.value.floor_char_boundary(32)]}…" } else { r.value.clone() }
+                let style = a.style(mut v, .Body)
+                v.text_box("summary", "Private · ${r.axis} · $text · v${r.version}", .Fill, .Fixed(a.target()), style)
+                if e.destination(r) is .Some(panel) {
+                    let editor = if r.editor == "Source" { r.axis.clone() } else { r.editor.clone() }
+                    a.button(mut v, "resume", "Resume in $editor $panel", .Primary,
+                        .Private(.Resume { epoch: epoch.clone(), id: id.clone(), panel }))
+                } else { a.label(mut v, "Review only • Check target and access") }
+                a.button(mut v, "later", "Later", .Normal, .Private(.Later))
+                a.button(mut v, "discard", "Discard", .Normal, .Private(.Discard { epoch, id }))
+                if s.saved.records.len() > 1 { a.button(mut v, "next", "Next", .Normal, .Private(.Next)) }
+            }
+        } else if e.private_unknown() && s.typing.is_some() {
+            a.label(mut v, "Submission protected • Last save v$version · New input pending")
+        } else if e.private_unknown() { a.label(mut v, "Private submission protected • Check its outcome before applying.") }
+        else if s.typing.is_some() { a.label(mut v, "Last save v$version · New input pending") }
+        else { a.label(mut v, if version == 0 { "Private checkpoint pending" } else { "Private checkpoint v$version · up to date" }) }
+    }
+}

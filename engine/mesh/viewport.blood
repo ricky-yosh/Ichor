@@ -1,0 +1,294 @@
+namespace ichor.mesh
+
+// The same orthographic projection owns pixels, visibility and hits. A Rune
+// client keeps the frame pinned to the displayed source, camera and gesture.
+pub const WIDTH: u64 = 816
+pub const HEIGHT: u64 = 528
+
+@derive(Copy, Eq)
+pub struct Camera { pub yaw: f64, pub pitch: f64, pub zoom: f64 }
+
+pub struct Frame {
+    pub pixels: Vec<u8>,
+    positions: Map<u64, Point> = Map.new(),
+    depth: Vec<f64>,
+    owners: Vec<u64>,
+}
+
+fn Camera.project(c: Camera, p: Point) -> Point {
+    let z = p.x * c.yaw.sin() + p.z * c.yaw.cos()
+    xyz(p.x * c.yaw.cos() - p.z * c.yaw.sin(), z * c.pitch.sin() - p.y * c.pitch.cos(),
+        z * c.pitch.cos() + p.y * c.pitch.sin())
+}
+
+fn Frame.pixel(mut frame: Frame, index: u64, color: u32) {
+    let i = index * 4
+    frame.pixels[i] = (color >> 16).to_u8()
+    frame.pixels[i + 1] = ((color >> 8) & 255).to_u8()
+    frame.pixels[i + 2] = (color & 255).to_u8()
+    frame.pixels[i + 3] = 255
+}
+
+fn orient(a: Point, b: Point, x: f64, y: f64) -> f64 {
+    (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)
+}
+
+// Two-tone solid lighting distinguishes upward faces from side walls even
+// before an asset has a material. Selection has its own amber highlight.
+fn clay(normal: Point, up: Point, selected: bool) -> u32 {
+    let n = normal.scale(-1.0 / normal.length())
+    let light = n.dot(xyz(-0.36, -0.81, 0.46)).clamp(0.0, 1.0)
+    if selected { return 0xe8772b + (light * 22.0).to_u32() * 0x010301 }
+    if n.dot(up) > 0.97 { return 0xbd976e + (light * 56.0).to_u32() * 0x010101 }
+    0x863426 + (light * 55.0).to_u32() * 0x020101
+}
+
+fn Frame.fill(mut frame: Frame, face: u64, a: Point, b: Point, c: Point, up: Point, selected: bool) {
+    let area = orient(a, b, c.x, c.y)
+    if area.abs() < 1.0e-9 { return }
+    let lo = low(a, low(b, c))
+    let hi = high(a, high(b, c))
+    let normal = b.sub(a).cross(c.sub(a))
+    let color = clay(normal, up, selected)
+    let start = lo.x.floor().clamp(0.0, WIDTH.to_f64()).to_u64()
+    let end = hi.x.ceil().clamp(0.0, WIDTH.to_f64()).to_u64()
+    for y in lo.y.floor().clamp(0.0, HEIGHT.to_f64()).to_u64()..hi.y.ceil().clamp(0.0, HEIGHT.to_f64()).to_u64() {
+        for x in start..end {
+            let u = x.to_f64() + 0.5
+            let v = y.to_f64() + 0.5
+            let s = orient(b, c, u, v) / area
+            let t = orient(c, a, u, v) / area
+            let w = 1.0 - s - t
+            if s < -EPS || t < -EPS || w < -EPS { continue }
+            let i = y * WIDTH + x
+            let z = a.z * s + b.z * t + c.z * w
+            if z < frame.depth[i] - EPS || ((z - frame.depth[i]).abs() <= EPS && face >= frame.owners[i]) { continue }
+            frame.depth[i] = z
+            frame.owners[i] = face
+            frame.pixel(i, color)
+        }
+    }
+}
+
+fn Frame.visible(frame: Frame, p: Point) -> bool {
+    if !(p.x >= 0.0 && p.y >= 0.0 && p.x < WIDTH.to_f64() && p.y < HEIGHT.to_f64()) { return false }
+    let x = p.x.to_u64()
+    let y = p.y.to_u64()
+    let i = y * WIDTH + x
+    if frame.owners[i] != 0 { return p.z + 1.0 >= frame.depth[i] }
+    // A silhouette vertex can lie just outside the nearest pixel center.
+    // Test adjacent surface samples before showing its hidden counterpart.
+    for yy in y.saturating_sub(1)..std.num.min(y + 2, HEIGHT) {
+        for xx in x.saturating_sub(1)..std.num.min(x + 2, WIDTH) {
+            if frame.depth[yy * WIDTH + xx] > p.z + 2.0 { return false }
+        }
+    }
+    true
+}
+
+fn Frame.dot(mut frame: Frame, p: Point, radius: f64, color: u32) {
+    if !frame.visible(p) { return }
+    let start = (p.x - radius).floor().max(0.0).to_u64()
+    let end = (p.x + radius).ceil().min(WIDTH.to_f64()).to_u64()
+    for y in (p.y - radius).floor().max(0.0).to_u64()..(p.y + radius).ceil().min(HEIGHT.to_f64()).to_u64() {
+        for x in start..end {
+            let dx = x.to_f64() + 0.5 - p.x
+            let dy = y.to_f64() + 0.5 - p.y
+            if dx * dx + dy * dy <= radius * radius { frame.pixel(y * WIDTH + x, color) }
+        }
+    }
+}
+
+fn Frame.line(mut frame: Frame, a: Point, b: Point, selected: bool) {
+    let d = b.sub(a)
+    let count = (d.x.abs().max(d.y.abs()) * 1.5).ceil().clamp(1.0, 4096.0).to_u64()
+    for i in 0..=count {
+        frame.dot(a.add(d.scale(i.to_f64() / count.to_f64())), if selected { 2.35 } else { 0.9 },
+            if selected { 0xffda5c } else { 0x482d2b })
+    }
+}
+
+// Invert the orthographic projection at the model floor. Grid lines and the
+// contact shadow stay attached to the model as the camera orbits and zooms.
+fn Frame.floor(mut out: Frame, camera: Camera, extent: Point, middle: Point, scale: f64) {
+    let cp = camera.pitch.cos()
+    let sp = camera.pitch.sin()
+    let cy = camera.yaw.cos()
+    let sy = camera.yaw.sin()
+    let plane = -extent.y * 0.5
+    let unit = 0.5 * scale
+    let dx = (cy * cy + sy * sy / (sp * sp).max(0.01)).sqrt() * 0.62
+    let dz = (sy * sy + cy * cy / (sp * sp).max(0.01)).sqrt() * 0.62
+    let rx = (extent.x * scale * 0.60).max(1.0)
+    let rz = (extent.z * scale * 0.62).max(1.0)
+    for y in 0..HEIGHT {
+        let v = y.to_f64() + 0.5 - middle.y
+        let base = 0xeee8e4 - (y * 11 / HEIGHT).to_u32() * 0x010101
+        for x in 0..WIDTH {
+            let color = base
+            if sp > 0.1 {
+                let u = x.to_f64() + 0.5 - middle.x
+                let w = (v + plane * scale * cp) / sp
+                let a = cy * u + sy * w
+                let b = cy * w - sy * u
+                let shade = (1.0 - a * a / (rx * rx) - b * b / (rz * rz)).max(0.0)
+                color -= (shade * shade * 48.0).to_u32() * 0x010101
+                if unit > 6.0 && ((a - (a / unit).round() * unit).abs() < dx ||
+                    (b - (b / unit).round() * unit).abs() < dz) { color -= 0x141313 }
+            }
+            out.pixel(y * WIDTH + x, color)
+        }
+    }
+}
+
+pub fn frame(m: Mesh, camera: Camera, selected: Selection) -> Frame fails { Error } {
+    frame_on(m, m, camera, selected)?
+}
+
+// Keep the framing pinned to the inspected surface throughout one gesture.
+// A moving vertex or lifted cap must not shift the camera under the pointer.
+pub fn frame_on(m: Mesh, basis: Mesh, camera: Camera, selected: Selection) -> Frame fails { Error } {
+    if !(camera.zoom >= 0.2 && camera.zoom <= 3.0 && camera.yaw.is_finite() && camera.pitch.is_finite()) ||
+        m.vertices.is_empty() || basis.vertices.is_empty() || m.triangles() > LIMIT { fail error("mesh.camera", 0) }
+    let size = WIDTH * HEIGHT
+    let out = Frame { pixels: Vec.filled<u8>(size * 4, 255), depth: Vec.filled<f64>(size, -1.0e9),
+        owners: Vec.filled<u64>(size, 0) }
+    let lo = basis.vertices[0].position
+    let hi = lo
+    for v in basis.vertices { lo = low(lo, v.position); hi = high(hi, v.position) }
+    let center = hi.add(lo).scale(0.5)
+    let left = camera.project(basis.vertices[0].position.sub(center))
+    let right = left
+    for v in basis.vertices {
+        let projected = camera.project(v.position.sub(center))
+        left = low(left, projected)
+        right = high(right, projected)
+    }
+    let fit_x = WIDTH.to_f64() * 0.90 / (right.x - left.x).max(EPS)
+    let fit_y = HEIGHT.to_f64() * 0.81 / (right.y - left.y).max(EPS)
+    let scale = fit_x.min(fit_y) * camera.zoom
+    let middle = xyz(WIDTH.to_f64() * 0.5 - (left.x + right.x) * scale * 0.5,
+        HEIGHT.to_f64() * 0.5 - (left.y + right.y) * scale * 0.5, 0.0)
+    out.floor(camera, hi.sub(lo), middle, scale)
+    let up = camera.project(xyz(0.0, 1.0, 0.0))
+    for v in m.vertices {
+        out.positions.insert(v.id, camera.project(v.position.sub(center)).scale(scale).add(middle))
+    }
+    let highlighted: Set<u64> = Set.new()
+    for id in selected.ids { let _ = highlighted.insert(id) }
+    let rim: Set<u64> = Set.new()
+    for f in m.faces {
+        let points: Vec<Point> = []
+        let active = selected.kind == "face" && highlighted.contains(f.id)
+        for i in 0..f.corners.len() {
+            let id = f.corners[i].vertex
+            points.push(out.positions.lookup(id) ?? fail error("mesh.vertex", id))
+            if active { let _ = rim.insert(pair(id, f.corners[(i + 1) % f.corners.len()].vertex)) }
+        }
+        for i in 1..points.len() - 1 { out.fill(f.id, points[0], points[i], points[i + 1], up, active) }
+    }
+    for active in [false, true] {
+        for edge in m.edges {
+            let lit = rim.contains(pair(edge.a, edge.b)) || (selected.kind == "edge" && highlighted.contains(edge.id))
+            if lit != active { continue }
+            let a = out.positions.lookup(edge.a) ?? fail error("mesh.edge", edge.id)
+            let b = out.positions.lookup(edge.b) ?? fail error("mesh.edge", edge.id)
+            out.line(a, b, active)
+        }
+    }
+    for v in m.vertices {
+        let p = out.positions.lookup(v.id) ?? fail error("mesh.vertex", v.id)
+        let lit = selected.kind == "vertex" && highlighted.contains(v.id)
+        out.dot(p, if lit { 6.0 } else { 2.6 }, 0x332625)
+        out.dot(p, if lit { 4.5 } else { 1.4 }, if lit { 0xffda5c } else { 0xffefe1 })
+    }
+    out
+}
+
+fn nearest_segment(a: Point, b: Point, x: f64, y: f64) -> Point {
+    let d = b.sub(a)
+    let size = d.x * d.x + d.y * d.y
+    if size <= EPS { return if a.z >= b.z { a } else { b } }
+    let t = ((x - a.x) * d.x + (y - a.y) * d.y) / size
+    a.add(d.scale(t.clamp(0.0, 1.0)))
+}
+
+pub fn Frame.pick(frame: Frame, m: Mesh, kind: str, x: f64, y: f64) -> Option<u64> {
+    if !(x >= 0.0 && y >= 0.0 && x < WIDTH.to_f64() && y < HEIGHT.to_f64()) { return .None }
+    if kind == "face" {
+        let id = frame.owners[y.to_u64() * WIDTH + x.to_u64()]
+        return if id == 0 { .None } else { .Some(id) }
+    }
+    let best: Option<u64> = .None
+    let distance = 81.0
+    let depth = -1.0e9
+    let count = if kind == "vertex" { m.vertices.len() } else { m.edges.len() }
+    for i in 0..count {
+        let id = if kind == "vertex" { m.vertices[i].id } else { m.edges[i].id }
+        let p = if kind == "vertex" { frame.positions.lookup(id)? }
+            else { nearest_segment(frame.positions.lookup(m.edges[i].a)?, frame.positions.lookup(m.edges[i].b)?, x, y) }
+        if !frame.visible(p) { continue }
+        let d = (p.x - x) * (p.x - x) + (p.y - y) * (p.y - y)
+        if d > distance + EPS { continue }
+        if (distance - d).abs() <= EPS && (p.z < depth - EPS || ((p.z - depth).abs() <= EPS && id >= (best ?? std.u64.MAX))) { continue }
+        distance = d
+        depth = p.z
+        best = .Some(id)
+    }
+    best
+}
+
+// Clip to the selection rectangle, then test only its visible portion at
+// raster resolution. An edge can cross a narrow box far from its midpoint.
+fn Frame.crosses(frame: Frame, a: Point, b: Point, lo: Point, hi: Point) -> bool {
+    let d = b.sub(a)
+    let enter: f64 = 0.0
+    let leave: f64 = 1.0
+    let intervals: Vec<(f64, f64, f64, f64)> = [(a.x, d.x, lo.x, hi.x), (a.y, d.y, lo.y, hi.y)]
+    for (offset, direction, lower, upper) in intervals {
+        if direction.abs() <= EPS {
+            if offset < lower || offset > upper { return false }
+            continue
+        }
+        let first = (lower - offset) / direction
+        let last = (upper - offset) / direction
+        enter = enter.max(first.min(last))
+        leave = leave.min(first.max(last))
+        if enter > leave { return false }
+    }
+    let span = d.x.abs().max(d.y.abs()) * (leave - enter)
+    let steps = (span * 2.0).ceil().max(1.0).to_u64()
+    for i in 0..steps + 1 {
+        let t = enter + (leave - enter) * i.to_f64() / steps.to_f64()
+        if frame.visible(a.add(d.scale(t))) { return true }
+    }
+    false
+}
+
+pub fn Frame.box(frame: Frame, m: Mesh, kind: str, a: Point, b: Point) -> Vec<u64> {
+    let lo = low(a, b)
+    let hi = high(a, b)
+    let ids: Vec<u64> = []
+    if kind == "face" {
+        let found: Set<u64> = Set.new()
+        for y in lo.y.clamp(0.0, HEIGHT.to_f64()).to_u64()..hi.y.clamp(0.0, HEIGHT.to_f64()).to_u64() {
+            for x in lo.x.clamp(0.0, WIDTH.to_f64()).to_u64()..hi.x.clamp(0.0, WIDTH.to_f64()).to_u64() {
+                let id = frame.owners[y * WIDTH + x]
+                if id != 0 && found.insert(id) { ids.push(id) }
+            }
+        }
+    } else if kind == "edge" {
+        for edge in m.edges {
+            let p = frame.positions.lookup(edge.a) ?? continue
+            let q = frame.positions.lookup(edge.b) ?? continue
+            if frame.crosses(p, q, lo, hi) { ids.push(edge.id) }
+        }
+    } else {
+        for v in m.vertices {
+            let p = frame.positions.lookup(v.id) ?? continue
+            if p.x >= lo.x && p.y >= lo.y && p.x <= hi.x && p.y <= hi.y && frame.visible(p) { ids.push(v.id) }
+        }
+    }
+    ids.sort()
+    ids
+}

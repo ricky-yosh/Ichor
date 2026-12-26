@@ -1,0 +1,178 @@
+namespace ichor.author
+
+@derive(std.Json)
+priv struct Plan {
+    project_id: str,
+    scene_id: str,
+    revision: u64,
+    content_generation: str,
+    catalog: str,
+    asset_id: str,
+    source_revision: u64,
+    source_digest: str,
+    scope: str,
+    schema: u64,
+    commands: Vec<std.json.Value>,
+    placements: Vec<Placement>,
+    bytes: u64,
+    changed_paths: Vec<str>,
+    diagnostics: Vec<std.json.Value> = [],
+    digest: str = "",
+}
+
+priv fn save(mut state: State, asset: str, next: Option<Source>) {
+    if source_index(state, asset) is .Some(i) {
+        if next is .Some(source) { state.sources[i] = source.clone() }
+        else { state.sources.retain { source => source.asset_id != asset } }
+    } else if next is .Some(source) { state.sources.push(source.clone()) }
+}
+
+priv fn allocation(asset: str, source: Option<Source>) -> ichor.scene.SourceAllocation {
+    if source is .Some(value) {
+        return ichor.scene.SourceAllocation { asset_id: asset.clone(), source_revision: value.revision, source_digest: value.digest() }
+    }
+    ichor.scene.SourceAllocation { asset_id: asset.clone(), source_revision: 0, source_digest: "" }
+}
+
+priv fn complete(move state: State, move scene: ichor.scene.State, reply: ichor.rpc.Reply) -> Prepared {
+    state.history.retain { change => scene.revision - change.last_action < 256 }
+    if std.json.encode(state).len() > 33_554_432 { return reject("asset.limit") }
+    Prepared { reply: reply.clone(), next: .Some(move state), scene: .Some(move scene) }
+}
+
+priv fn reverse(state: State, scene: ichor.scene.State, content: ichor.content.State, blocks: Blocks,
+    access: ichor.rpc.Access, method: str, q: Write, binding: str) -> Prepared needs { std.os.Libc } {
+    let conflict = if method == "author.source.undo" { "conflict.undo" } else { "conflict.redo" }
+    for i in 0..state.history.len() {
+        let change = state.history[i]
+        if q.transaction_id != .Some(change.transaction_id.clone()) || change.asset_id != q.asset_id { continue }
+        if q.scope != (if change.fork.is_some() { "fork" } else { "shared" }) { return reject("scope.invalid") }
+        if change.fork is .Some(pin) {
+            let .Some(j) = source_index(state, pin.asset_id) else { return reject(conflict) }
+            if source_pin(state.sources[j]) != pin { return reject(conflict) }
+            let problem = issue(state, state.sources[j], blocks, content)
+            if !problem.is_empty() { return reject(problem) }
+        }
+        let previous: Option<Source> = .None
+        if source_index(state, q.asset_id) is .Some(j) {
+            let current = state.sources[j]
+            if current.revision != q.source_revision { return reject("conflict.stale_source") }
+            let problem = issue(state, current, blocks, content)
+            if !problem.is_empty() { return reject(problem) }
+            previous = .Some(current.clone())
+        } else if q.source_revision != 0 { return reject("conflict.stale_source") }
+        if placements(scene, q.asset_id) != change.placements { return reject(conflict) }
+        let restore: Option<Source> = .None
+        if change.inverse is .Some(prior) {
+            let problem = issue(state, prior, blocks, content)
+            if !problem.is_empty() { return reject(problem) }
+            let value = prior.clone()
+            if value.kind == "sprite" && previous is .Some(current) {
+                value.data = ichor.sprite.reserve(prior.data, current.data)
+                if value.data.is_null() { return reject("asset.invalid") }
+            }
+            if value.kind == "mesh" && previous is .Some(current) {
+                value.data = ichor.mesh.reserve(prior.data, current.data)
+                if value.data.is_null() { return reject("asset.invalid") }
+            }
+            value.revision = scene.revision + 1
+            restore = .Some(value)
+        }
+        let prepared = ichor.scene.prepare_source(scene, access, method, q, binding, allocation(q.asset_id, restore), [], "")
+        let .Some(next_scene) = prepared.next else { return Prepared { reply: prepared.reply.clone() } }
+        let next = state.clone()
+        next.history[i].inverse = move previous
+        next.history[i].placements = placements(next_scene, q.asset_id)
+        next.history[i].last_action = next_scene.revision
+        save(mut next, q.asset_id, restore)
+        return complete(move next, move next_scene, prepared.reply)
+    }
+    reject(conflict)
+}
+
+priv fn gesture_plan(q: Write, scene: ichor.scene.State, access: ichor.rpc.Access, gesture: Gesture, state: State,
+    after: ichor.scene.State, reply: ichor.rpc.Reply) -> Prepared {
+    let result = Plan {
+        project_id: scene.project_id.clone(), scene_id: q.scene_id.clone(), revision: scene.revision,
+        catalog: scene.catalog.clone(), content_generation: scene.content_generation.clone(),
+        asset_id: gesture.source.asset_id.clone(), source_revision: q.source_revision, source_digest: gesture.source.digest(),
+        scope: q.scope.clone(), schema: q.schema, commands: gesture.commands.clone(),
+        placements: placements(after, gesture.source.asset_id), bytes: std.json.encode(gesture.source).len(),
+        changed_paths: std.json.decode<Vec<str>>((reply.data.get("changed_paths") ?? .Null).encode()) ?? [],
+    }
+    if gesture.source.kind == "sprite" && source_index(state, q.asset_id) is .Some(i) {
+        result.diagnostics = ichor.sprite.impact(state.sources[i].data, gesture.source.data)
+    }
+    let pins: Vec<str> = ["author.source/1", scene.project_lineage.clone(), access.writer.clone(),
+        access.profile.clone(), q.asset_id.clone(), std.json.encode(result)]
+    result.digest = ichor.content.digest(std.json.encode(pins))
+    if q.digest is .Some(value) && value != result.digest { return reject("conflict.plan_digest") }
+    Prepared { reply: ichor.rpc.success(result) }
+}
+
+/// Compute a proposed replacement. The host publishes it together with
+/// the project event and receipt, after the final precommit check.
+pub fn prepare(state: State, scene: ichor.scene.State, content: ichor.content.State, blocks: Blocks,
+    access: ichor.rpc.Access, method: str, params: std.json.Value) -> Prepared needs { std.sys.Clock, std.os.Libc } {
+    if !access.edit || access.restricted || access.delegated || access.writer.trim().is_empty() {
+        return reject("capability.denied")
+    }
+    let plan = method == "author.source.plan"
+    let reversal = method == "author.source.undo" || method == "author.source.redo"
+    if !plan && !reversal && method != "author.source.apply" { return reject("method.unknown") }
+    let q = std.json.decode<Write>(params.encode()) ?? return reject("validation.failed")
+    if !plan && !label(q.idempotency_key ?? "", 256) { return reject("validation.failed") }
+    let binding = ichor.scene.request_digest(method, params)
+    if ichor.scene.source_guard(scene, access, q, binding) is .Some(reply) { return Prepared { reply } }
+    if !ichor.catalog.accepts(.Record(ichor.catalog.author_params(method)), params) { return reject("validation.failed") }
+    if !ichor.content.author_id(q.asset_id) { return reject("asset.id") }
+    if reversal && !label(q.transaction_id ?? "", 256) { return reject("validation.failed") }
+    if reversal { return reverse(state, scene, content, blocks, access, method, q, binding) }
+    let commands = q.commands ?? []
+    if commands.is_empty() { return reject("validation.failed") }
+    let gesture = start(state, q, ichor.scene.canonical(commands[0])) catch {
+        Invalid { code } => return reject(code)
+    }
+    let asset = gesture.source.asset_id.clone()
+    let before: Option<Source> = .None
+    if gesture.fork.is_some() {
+        let .Some(base) = source_index(state, q.asset_id) else { return reject("asset.missing") }
+        let problem = issue(state, state.sources[base], blocks, content)
+        if !problem.is_empty() { return reject(problem) }
+    }
+    if source_index(state, asset) is .Some(i) {
+        if !available(state.sources[i], blocks) { return reject("block.repair") }
+        before = .Some(state.sources[i].clone())
+    } else if scene.scene_index(asset).is_some() || (try ichor.content.inspect(content, asset)).is_ok() ||
+        !placements(scene, asset).is_empty() {
+        return reject("asset.path_collision")
+    }
+    for i in gesture.commands.len()..commands.len() {
+        apply_command(mut gesture, blocks, access, ichor.scene.canonical(commands[i])) catch {
+            Invalid { code } => return reject(code)
+        }
+        if gesture.source.data.encode().len() > 4_194_304 { return reject("asset.limit") }
+    }
+    gesture.source.revision = scene.revision + 1
+    if before.is_none() { gesture.source.created_revision = gesture.source.revision }
+    let problem = issue(state, gesture.source, blocks, content)
+    if !problem.is_empty() { return reject(problem) }
+    let items = products(gesture.source)
+    if items.is_empty() { return reject("asset.invalid") }
+    let updated = allocation(asset, .Some(gesture.source.clone()))
+    let prepared = ichor.scene.prepare_source(scene, access, method, q, binding, updated, gesture.bind, items[0].kind, gesture.source.kind == "sprite")
+    let .Some(next_scene) = prepared.next else { return Prepared { reply: prepared.reply.clone() } }
+    let next = state.clone()
+    next.history.push(Change {
+        transaction_id: (prepared.reply.data.get("transaction_id") ?? .Null).as_str() ?? "",
+        asset_id: asset.clone(), inverse: before, placements: placements(next_scene, asset),
+        last_action: next_scene.revision, fork: gesture.fork.clone(),
+    })
+    save(mut next, asset, .Some(gesture.source.clone()))
+    let proposal = complete(move next, move next_scene, prepared.reply)
+    if (plan || q.digest.is_some()) && proposal.scene is .Some(after) {
+        let result = gesture_plan(q, scene, access, gesture, state, after, prepared.reply)
+        if plan || !result.reply.code.is_empty() { return result }
+    }
+    proposal
+}
