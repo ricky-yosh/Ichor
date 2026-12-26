@@ -1,0 +1,339 @@
+namespace ichorchecks
+
+// Simulation-input time is in hundredths of a tick, independent of the
+// pacer's monotonic nanoseconds. Queue releases before their tied presses.
+// These scene games take one discrete press per turn, never a held poll.
+priv fn timed_turns(spec: ichor.gamecode.GameSpec) -> Vec<Vec<i64>>
+    needs { std.test.Asserts } fails { ichor.input.Invalid } {
+    let input = ichor.input.State.new()
+    ichor.input.State.device(mut input, "keys", "root", .Keyboard)?
+    for (key, name) in [("f", "fire"), ("d", "right"), ("a", "left")] {
+        ichor.input.State.bind(mut input, .{ device: "keys", control: key.clone(), action: name.clone() })?
+    }
+    for (time, key) in [(100u64, "d"), (99, "f"), (200, "d"), (300, "a"), (400, "f"), (500, "d")] {
+        let release = ichor.input.Event { time, sequence: 2, device: "keys", origin: .Virtual, control: key.clone() }
+        ichor.input.State.queue(mut input, release)?
+        ichor.input.State.queue(mut input, .{ sequence: 1, value: 1000, ..release })?
+    }
+    let turns: Vec<Vec<i64>> = []
+    for tick in 1..=9 {
+        let assigned = ichor.input.State.advance(mut input, tick * 100)?
+        assert assigned.tick == tick && assigned.policy == 1 && assigned.held.is_empty()
+        let presses: Vec<i64> = []
+        for edge in assigned.actions {
+            if edge.edge != .Press { continue }
+            let .Some(code) = ichor.gamecode.action_code(spec, edge.name) else { assert false; return [] }
+            presses.push(code)
+        }
+        if tick <= 6 {
+            assert assigned.actions.len() == 2 && presses.len() == 1
+            assert assigned.actions[0].sequence == 1 && assigned.actions[1].edge == .Release
+        } else { assert assigned.actions.is_empty() }
+        turns.push(move presses)
+    }
+    turns
+}
+
+priv fn paced_batches(spec: ichor.gamecode.GameSpec, turns: Vec<Vec<i64>>) -> Vec<Vec<i64>>
+    needs { std.test.Asserts } {
+    let clock = ichor.input.Pacer.new(spec)
+    let queue = turns[0].clone()
+    assert ichor.input.Pacer.fixed_hz(clock) == 60 && ichor.input.Pacer.start(mut clock)
+    assert ichor.input.Pacer.advance(mut clock, 0, true, mut queue).is_empty()
+    assert ichor.input.Pacer.advance(mut clock, 16_666_666, true, mut queue).is_empty()
+    let first = ichor.input.Pacer.advance(mut clock, 16_666_667, true, mut queue)
+    assert first.len() == 1 && queue.is_empty()
+
+    // A busy worker misses eight intervals. Drop wall time only, keep
+    // the fifth press and the half-tick remainder for the next turn.
+    for i in 1..6 {
+        queue.push(turns[i][0])
+        assert ichor.input.Pacer.advance(mut clock, (i + 1) * 16_666_667, false, mut queue).is_empty()
+    }
+    assert queue.len() == 5 && clock.dropped == 0
+    let catch_up = ichor.input.Pacer.advance(mut clock, 158_333_334, true, mut queue)
+    assert catch_up.len() == 4 && queue == turns[5] && clock.dropped == 4
+    assert ichor.input.Pacer.advance(mut clock, 166_666_666, true, mut queue).is_empty()
+    let last = ichor.input.Pacer.advance(mut clock, 166_666_667, true, mut queue)
+    assert last == turns[5] && queue.is_empty()
+
+    // Focus loss retires a queued restart. One intentional paused Step
+    // resolves idle through the same descriptor as continuous play.
+    queue.push(7)
+    ichor.input.Pacer.cancel(mut clock, mut queue)
+    assert !ichor.input.Pacer.running(clock) && queue.is_empty()
+    assert ichor.input.Pacer.advance(mut clock, 6_000_000_000, true, mut queue).is_empty()
+    let .Some(idle) = ichor.gamecode.action_code(spec, "idle") else { assert false; return [] }
+    assert ichor.input.Pacer.start(mut clock)
+    assert ichor.input.Pacer.advance(mut clock, 6_000_000_000, true, mut queue).is_empty()
+    queue.push(7)
+    assert ichor.input.Pacer.advance(mut clock, 11_000_000_000, false, mut queue).is_empty()
+    assert !ichor.input.Pacer.running(clock) && queue.is_empty()
+    assert ichor.input.Pacer.start(mut clock)
+    assert ichor.input.Pacer.advance(mut clock, 12_000_000_000, true, mut queue).is_empty()
+    let resumed = ichor.input.Pacer.advance(mut clock, 12_033_333_334, true, mut queue)
+    assert resumed == [idle, idle] && clock.dropped == 4
+    [first, catch_up, last, [idle], resumed]
+}
+
+priv fn committed_turn(snapshot: std.json.Value, tick: u64, code: i64, actions: Vec<str>)
+    needs { std.test.Asserts } {
+    assert flag(snapshot, "paused") && number(snapshot, "fixed_hz") == 60
+    assert text(snapshot, "phase") == "after_simulation" && text(snapshot, "observation.phase") == "after_simulation"
+    assert text(snapshot, "observation.safe_point_id") == "sp-$tick"
+    for path in ["tick", "observation.tick", "authored.game.tick", "authored.frame.tick",
+        "input_cursor", "action_count", "gameplay_ticks"] {
+        assert number(snapshot, path) == tick
+    }
+    assert field(snapshot, "authored.frame.action") == value(code)
+    assert field(snapshot, "pending").len() == 0
+    let delivered = items(field(snapshot, "deliveries"))
+    assert delivered.len() == tick
+    for i in 0..tick {
+        assert number(delivered[i], "tick") == i + 1 && text(delivered[i], "action") == actions[i]
+    }
+    let actor = by_id(field(snapshot, "authored.game.actors"), "root")
+    assert equivalent(field(actor, "position"), field(snapshot, "player.position"))
+}
+
+// Independent expected path for the two templates. The query result and
+// the gameplay effect it causes belong to different ticks.
+priv fn check_game_turn(snapshot: std.json.Value, tick: u64, ridge: bool) needs { std.test.Asserts } {
+    let dx: Vec<f64> = [0.0, 1.0, 2.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0]
+    let origin = if ridge { 0.0 } else { -4.0 }
+    assert real(snapshot, "player.position.0") == origin + dx[tick - 1]
+    let game = field(snapshot, "authored.game")
+    let events = column(field(game, "events"), "name")
+    if tick == 1 {
+        assert events == ["enter", "fire"]
+        if ridge { assert text(by_id(field(game, "hits"), "shot"), "actor") == "game-pillar" }
+    } else if ridge && tick == 2 {
+        assert events == ["blocked", "move"] && text(game, "events.0.target") == "game-pillar"
+    } else if !ridge && tick == 4 {
+        assert events == ["pickup", "move"] && text(game, "events.0.target") == "game-key"
+        assert !flag(by_id(field(game, "actors"), "game-key"), "visible")
+    } else if tick == 5 { assert events == ["fire"] }
+    else if ridge && tick == 6 { assert events == ["miss", "move"] }
+    else if tick <= 6 { assert events == ["move"] }
+    else { assert events.is_empty() }
+    if !ridge && tick == 3 { assert text(by_id(field(game, "hits"), "tile"), "actor") == "game-key" }
+}
+
+priv fn retry_batch(h: App, prior: std.json.Value, request: std.json.Value) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, std.os.Errno } {
+    let target = snapshot_target(prior)
+    let before = h.call("run.snapshot", target)?
+    let trace = h.call("run.recording", at_snapshot(before))?
+    let bad = items(field(request, "actions"))
+    bad[2] = json("999")
+    let refused = action(prior, "failed", obj([("actions", array(bad))]))
+    let error = h.call("run.play", refused, "owner", "game.unknown_action")?
+    assert number(error, "details.attempted_tick") == 4 && number(error, "details.staged_input_cursor") == 3
+    assert text(error, "details.attempted_phase") == "fixed.update"
+    assert equivalent(field(error, "details.confirmed"), field(before, "observation"))
+    assert equivalent(h.call("run.play", refused, "owner", "game.unknown_action")?, error)
+    let _ = h.call("run.play", keyed(request, "failed"), "owner", "idempotency.reused")?
+    assert equivalent(h.call("run.snapshot", target)?, before)
+    assert equivalent(h.call("run.recording", at_snapshot(before))?, trace)
+
+    // Lose a successful reply and retry via the ordinary CLI. The prior
+    // failure remains bound even after the successful fresh attempt.
+    let _ = h.by_socket("run.play", request, "owner", true)?
+    let committed = h.call("run.snapshot", target)?
+    let recovered = h.call("run.play", request)?
+    assert equivalent(field(recovered, "observation"), field(committed, "observation"))
+    assert equivalent(h.call("run.play", refused, "owner", "game.unknown_action")?, error)
+    let stale = put(keyed(request, "stale"), "expected_revision", field(committed, "revision"))
+    let _ = h.call("run.play", stale, "owner", "conflict.stale_observation")?
+    assert equivalent(h.call("run.snapshot", target)?, committed)
+    recovered
+}
+
+priv fn replay_turns(h: App, build: std.json.Value, control: std.json.Value, paced: std.json.Value,
+    codes: Vec<i64>, games: Vec<std.json.Value>)
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let baseline = h.call("run.recording", at_snapshot(control))?
+    let trace = h.call("run.recording", at_snapshot(paced))?
+    for key in ["source_digest", "build_digest", "catalog_digest"] {
+        assert text(trace, key) == text(build, key)
+    }
+    for key in ["project_id", "scene_id", "project_revision", "content_generation", "world_id"] {
+        assert field(trace, key) == field(paced, key)
+    }
+    assert text(trace, "scene_digest") == text(baseline, "scene_digest")
+    assert text(trace, "initial_digest") == text(baseline, "initial_digest")
+    assert equivalent(field(trace, "ticks"), field(baseline, "ticks"))
+    let ticks = items(field(trace, "ticks"))
+    assert ticks.len() == codes.len()
+    let before = h.call("run.snapshot", snapshot_target(paced))?
+    // Equal ticks cannot authorize a digest from a different world.
+    let other = action(paced, "other", pick(baseline, ["sha256"]))
+    let _ = h.call("run.replay", other, "owner", "replay.stale")?
+    assert equivalent(h.call("run.snapshot", snapshot_target(paced))?, before)
+    for i in 0..ticks.len() {
+        let game = std.json.decode<ichor.gamecode.PlayState>(games[i].encode())?
+        assert field(ticks[i], "code") == value(codes[i])
+        assert text(ticks[i], "digest") == sha(std.json.encode(game))
+        assert text(ticks[i], "events_digest") == sha(std.json.encode(game.events))
+        game.events.clear()
+        assert text(ticks[i], "state_digest") == sha(std.json.encode(game))
+        let verify = action(paced, "verify-$i", pick(trace, ["sha256"]))
+        let result = h.call("run.replay", put(verify, "event_tick", value(i + 1)))?
+        assert number(result, "verified_ticks") == ticks.len() && number(result, "moment.tick") == i + 1
+        assert text(result, "sha256") == text(trace, "sha256")
+        assert text(result, "world_id") == text(trace, "world_id")
+        assert text(result, "moment.build_digest") == text(trace, "build_digest")
+        assert text(result, "moment.content_generation") == text(trace, "content_generation")
+        assert text(result, "final_digest") == text(ticks[ticks.len() - 1], "digest")
+        assert equivalent(field(result, "moment.events"), field(games[i], "events"))
+    }
+    assert equivalent(h.call("run.snapshot", snapshot_target(paced))?, before)
+    assert equivalent(h.call("run.recording", at_snapshot(paced))?, trace)
+}
+
+test "E2E-RUN-001 EXE-TIME-001 EXE-TIME-002 VER-REPLAY-001 paced batches match single turns and owner replay" {
+    provide { std.sys.Host, std.os.Libc } {
+        for template in ["roguelike", "shooter"] {
+            let ridge = template == "shooter"
+            let dir = temporary()?
+            defer Workspace.close(move dir)
+            let h = App.new(dir.path())
+            let server = h.game(template)?
+            defer std.sys.IoChild.abort(move server)
+            let source = h.call("project.create", create_game(template))?
+            if ridge {
+                // Zero really fires in this game. Hard-coded idle would
+                // change both the ammunition and the next tick's events.
+                let path = "${h.source()}/module.json"
+                let module = json(std.sys.Fs.read_text(path)?)
+                let bindings = json(r#"[{"code":0,"action":"fire"},{"code":37,"action":"idle"}]"#)
+                let game = put(field(module, "game"), "actions", bindings)
+                overwrite(path, put(module, "game", game).encode())?
+                source = h.reconcile("remap")?
+            }
+            let build = h.build_game(source)?
+            let spec = std.json.decode<ichor.gamecode.GameSpec>(field(build, "descriptor.game").encode())?
+            assert spec.seed == 41 && spec.physics == "ichor.reference"
+            let project = h.call("session.snapshot", project_scene())?
+            let world = h.call("session.snapshot", play_world())?
+            let control = h.call("run.start_authored", authored_start(build, project, world, "control"))?
+            let paced = h.call("run.start_authored", authored_start(build, project, world, "paced"))?
+            assert text(control, "world_id") != text(paced, "world_id")
+            let actions: Vec<str> = ["fire", "right", "right", "left", "fire", "right", "idle", "idle", "idle"]
+            let codes: Vec<i64> = if ridge { [0, 1, 1, -1, 0, 1, 37, 37, 37] } else { [4, 1, 1, -1, 4, 1, 0, 0, 0] }
+            let games: Vec<std.json.Value> = []
+            let turns = timed_turns(spec)?
+            let steady = ichor.input.Pacer.new(spec)
+            let queue: Vec<i64> = []
+            assert ichor.input.Pacer.start(mut steady)
+            assert ichor.input.Pacer.advance(mut steady, 0, true, mut queue).is_empty()
+            for i in 0..codes.len() {
+                queue.append_cloned(turns[i])
+                let deadline = ((i + 1) * SECOND + 59) / 60
+                let single = ichor.input.Pacer.advance(mut steady, deadline, true, mut queue)
+                assert single == [codes[i]] && queue.is_empty() && steady.dropped == 0
+                let request = put(action(control, "single-$i"), "actions", value(single))
+                control = h.call("run.play", request)?
+                committed_turn(control, i + 1, codes[i], actions)
+                check_game_turn(control, i + 1, ridge)
+                games.push(field(control, "authored.game"))
+            }
+            let at: u64 = 0
+            for batch in paced_batches(spec, turns) {
+                assert batch == codes.slice(at, at + batch.len())
+                let request = put(action(paced, "batch-$at"), "actions", value(batch))
+                paced = if at == 1 { retry_batch(h, paced, request)? } else { h.call("run.play", request)? }
+                at += batch.len()
+                committed_turn(paced, at, codes[at - 1], actions)
+                assert equivalent(field(paced, "authored.game"), games[at - 1])
+            }
+            assert at == codes.len()
+            replay_turns(h, build, control, paced, codes, games)?
+            assert equivalent(h.call("session.snapshot", project_scene())?, project)
+            assert equivalent(h.call("session.snapshot", play_world())?, world)
+            let _ = h.call("run.close", action(control, "close"))?
+            let _ = h.call("run.close", action(paced, "close"))?
+            h.stop(mut server)?
+        }
+    }
+}
+
+// The ordinary paused runner also accepts several actions on the same
+// tick. Exercise that policy directly, without serializing a tie into
+// separate turns in the single-action authored protocol.
+test "E2E-RUN-001 EXE-TIME-001 tied presses survive a failed Step and late input cannot mutate the run" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = h.start("paused")?
+        defer std.sys.IoChild.abort(move server)
+        let play = h.call("session.snapshot", play_world())?
+        let project = h.call("session.snapshot", project_scene())?
+        let pins = revision(merge(scope_params(), pick(project, ["content_generation"])), number(project, "revision"))
+        let session = pick(field(play, "observation"), ["session_incarnation"])
+        let launch = merge(put(pins, "target", str_value("run")), session)
+        let run = h.call("run.start", keyed(launch, "start"))?
+        let target = snapshot_target(run)
+        let input = ichor.input.State.new()
+        ichor.input.State.device(mut input, "keys", "root", .Keyboard)?
+        for (time, sequence, key, name) in [(100u64, 2u64, "a", "left"), (99, 1, "e", "use"), (100, 1, "d", "right")] {
+            ichor.input.State.bind(mut input, .{ device: "keys", control: key.clone(), action: name.clone() })?
+            ichor.input.State.queue(mut input, .{
+                time, sequence, device: "keys", control: key.clone(), value: 1000, origin: .Virtual,
+            })?
+        }
+        ichor.input.State.queue(mut input, .{ time: 101, sequence: 1, device: "keys", kind: .Blur, origin: .Virtual })?
+        ichor.input.State.queue(mut input, .{ time: 102, sequence: 1, device: "keys", kind: .Focus, origin: .Virtual })?
+        ichor.input.State.queue(mut input, .{
+            time: 103, sequence: 1, device: "keys", control: "d", value: 1000, origin: .Virtual,
+        })?
+        let expected = json(r#"[{"tick":1,"action":"use"},{"tick":2,"action":"right"},{"tick":2,"action":"left"}]"#)
+        for tick in 1..=2 {
+            let frame = ichor.input.State.advance(mut input, tick * 100)?
+            if tick == 2 { assert frame.held.is_empty() }
+            for edge in frame.actions {
+                if edge.edge != .Press { continue }
+                let entry = obj([("tick", value(frame.tick)), ("action", str_value(edge.name))])
+                let append = action(run, "queue-$tick-${edge.sequence}", entry)
+                run = h.call("run.queue", append)?
+                assert equivalent(h.by_socket("run.queue", append)?, run)
+                assert flag(run, "paused") && number(run, "tick") == 0 && number(run, "input_cursor") == 0
+                assert number(run, "gameplay_ticks") == 0 && field(run, "deliveries").len() == 0
+            }
+        }
+        let frozen = input.clone()
+        let old = ichor.input.Event { time: 199, sequence: 4, device: "keys", control: "a", origin: .Virtual }
+        assert (try ichor.input.State.queue(mut input, old)).err() is .Some(reason) && reason.code == "input.late"
+        assert input == frozen && equivalent(field(run, "pending"), expected)
+        let first = action(run, "first", json(r#"{"expected_actions":["use"]}"#))
+        let one = h.call("run.step", first)?
+        assert equivalent(h.call("run.step", first)?, one)
+        assert number(one, "tick") == 1 && number(one, "input_cursor") == 1 && flag(one, "paused")
+        assert equivalent(field(one, "pending"), array(items(expected).slice(1, 3)))
+        assert equivalent(field(one, "deliveries"), array(items(expected).slice(0, 1)))
+        let before = h.call("run.snapshot", target)?
+        let late = action(one, "late", field(expected, "0"))
+        let _ = h.call("run.queue", late, "owner", "input.late")?
+        assert equivalent(h.call("run.snapshot", target)?, before)
+        let wrong = action(one, "reversed", json(r#"{"expected_actions":["left","right"]}"#))
+        let failure = h.call("run.step", wrong, "owner", "run.input_mismatch")?
+        assert number(failure, "details.attempted_tick") == 2 && number(failure, "details.staged_input_cursor") == 2
+        assert equivalent(h.call("run.snapshot", target)?, before)
+        let second = action(one, "second", json(r#"{"expected_actions":["right","left"]}"#))
+        let two = h.call("run.step", second)?
+        assert equivalent(h.call("run.step", wrong, "owner", "run.input_mismatch")?, failure)
+        assert equivalent(h.by_socket("run.step", second)?, two)
+        assert number(two, "tick") == 2 && number(two, "input_cursor") == 2 && number(two, "action_count") == 3
+        assert equivalent(field(two, "deliveries"), expected) && field(two, "pending").len() == 0
+        let empty = ichor.input.State.advance(mut input, 300)?
+        assert empty.actions.is_empty() && empty.held.is_empty()
+        let three = h.call("run.step", action(two, "empty", json(r#"{"expected_actions":[]}"#)))?
+        assert number(three, "tick") == 3 && number(three, "input_cursor") == 2 && flag(three, "paused")
+        assert equivalent(field(three, "deliveries"), expected) && number(three, "gameplay_ticks") == 3
+        assert equivalent(h.call("session.snapshot", play_world())?, play)
+        assert equivalent(h.call("session.snapshot", project_scene())?, project)
+        let _ = h.call("run.close", action(three, "close"))?
+        h.stop(mut server)?
+    }
+}

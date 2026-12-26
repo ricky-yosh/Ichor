@@ -550,6 +550,22 @@ output or assistive technology.
   verify, install, play and resume passed outside the checkout.
   The native advisory scan refused Debian. Repeat in Ubuntu 24.04
   x86-64. No hosted, desktop, signing or release credit.
+- **E2E-RUN-001, EXE-TIME-001/002, VER-REPLAY-001**.
+  [Pacing](../integration/pacing_tests.blood) on `7c5d300d` with the
+  `0997e822` Linux tools passed 11/11 native checks in the command
+  below. Both authored games matched every tick and event across
+  nine single turns, bounded catch-up and owner replay. The 3D
+  fixture binds 0 to fire and 37 to idle. Four excess intervals
+  dropped no commands. Tied presses survived a failed Step and a
+  late input changed no state. Separate VM [frame checks](../engine/input/frame_tests.blood)
+  on `f54fd109` passed 5/5 plus 64 generated device and focus
+  histories (`--seeds 20261226:64` on SVC-INPUT-001). The VM rejects
+  a suite-wide timeout with seeds. The exact named case ran with its
+  own budget. No physical input, display pacing or device timing credit.
+
+  ```sh
+  blood test integration/pacing_tests.blood engine/input/pacing_tests.blood engine/schedule/clock_tests.blood engine/live/replay_tests.blood --engine native --timeout 2100 --json
+  ```
 
 ## Merged-main debugging and catalog checks
 
