@@ -34,7 +34,7 @@ and context, including after restart. Exclude source, assets, names, paths,
 secrets, arguments, IDs supplied by clients, exception text, stacks and dumps
 before buffering or writing. Never collect stdout, [edit history](agent-discovery.md#committed-edit-lookup),
 [debug artifacts](agent-debug.md#diagnostics-and-profiling), verification
-traces, action tapes or replay tokens here.
+traces, action tapes, replay tokens or [private draft recovery data](draft-recovery.md) here.
 
 Bound records, total bytes, file count, age and report size by profile.
 Rotate oldest first. Keep expiry metadata local and enforce expiry on
@@ -83,7 +83,7 @@ unsupported schema as unavailable. Never substitute the reader's build.
 | ID | Proposed check |
 | --- | --- |
 | `SUPPORT-001` | Exercise [local retention](#what-survives-restart) across rotation, expiry, clean restart and a kill during a later write. Recover a known flushed failure within budget. Require unknown for an interrupted operation, no expired entries and no overrun. Simulate full or unwritable storage and require the original result plus explicit diagnostic loss. |
-| `SUPPORT-002` | M3 runs [preview and export](#what-the-user-shares) without Debug. Compare CLI text, decoded JSON text and saved bytes for one frozen snapshot while new events arrive. M6 requires identical GUI preview and copied text. Cancel preserves the clipboard. Deny expired and revoked references. Require no unintended writes or outbound transfers. Plant private markers in paths, source, asset metadata and errors. Inspect buffers, rotated logs and outputs for allowed fields and values only. |
+| `SUPPORT-002` | M3 runs [preview and export](#what-the-user-shares) without Debug. Compare CLI text, decoded JSON text and saved bytes for one frozen snapshot while new events arrive. M6 requires identical GUI preview and copied text. Cancel preserves the clipboard. Deny expired and revoked references. Require no unintended writes or outbound transfers. Plant private markers in paths, source, asset metadata, unsaved drafts, recovery markers and errors. Inspect buffers, rotated logs and outputs for allowed fields and values only. |
 
 Next → [Matrix](../../../PROGRESS/matrix.md#cap-support--local-app-diagnostics-and-support-reports)
 · [Profile checks](agent-contract-map.md#control-fixtures-by-profile)

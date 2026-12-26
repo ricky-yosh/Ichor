@@ -152,6 +152,17 @@ class DesignTests(unittest.TestCase):
             self.assertEqual(rows[key]["basis"], "D-EDITOR-WORKSPACES")
             self.assertIn("GUI-EVENT-006", rows[key]["related"])
 
+    def test_clean_reopen_is_separate_from_unillustrated_draft_recovery(self):
+        rows = {r["id"]: r for r in self.data["design_references"]}
+        self.assertIn("GUI-LAYOUT-009", rows["UX-054"]["related"])
+        self.assertNotIn("GUI-LAYOUT-013", rows["UX-054"]["related"])
+        recovery = {"GUI-LAYOUT-009", "GUI-LAYOUT-011", "GUI-LAYOUT-012", "GUI-LAYOUT-013",
+                    "GUI-EVENT-006", "GUI-EVENT-008", "GUI-UX-002", "SES-RETRY-006",
+                    "SUPPORT-002", "MESH-WORKSPACE-001"}
+        self.assertTrue(any(r["basis"] == "D-EDITOR-WORKSPACES" and
+                            "draft-recovery.md#kill-and-reopen" in r["boundary"] and
+                            recovery <= set(r["related"]) for r in self.data["unillustrated"]))
+
     def test_workspace_journey_keeps_independent_observations(self):
         queue = (ROOT / "PROGRESS/queue.md").read_text(encoding="utf-8")
         journey, = (line for line in queue.splitlines() if "[Personal workspaces and native windows]" in line)

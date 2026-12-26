@@ -59,11 +59,11 @@ P1.4a must pin applicable variants and budgets before device runs.
 Keep the [five approved capabilities and S05](../decisions-made/asset-authoring.md).
 The following choices affect what can be recovered or played.
 
-- **P0.3 · Unsubmitted drafts after exit.** In-memory suspension protects
-  the round trip. A private crash journal could also restore work after
-  process loss but retains sensitive source outside the project. Recommend
-  suspension plus the existing close warning until retention, purge and
-  reauthorization rules are approved. Committed edits must always recover.
+- **P0.3 · Draft protection.** [Private crash recovery](../decisions-made/editor-workspaces.md#owner-clarifications)
+  supersedes the suspension-only proposal. Storing unsaved source carries
+  a disclosure risk. Qualify [protected storage, purge and reauthorization](tooling/draft-recovery.md)
+  per host and editor kind. Keep service receipt durability independent.
+  Recovery never authorizes an edit.
 - **P0.5 · Large source storage.** A self-contained snapshot simplifies
   backup but must fit the current 128 MiB limit. Recommend [immutable
   blocks rooted in bsqlite](tooling/authoring/README.md#large-inputs-and-recovery)

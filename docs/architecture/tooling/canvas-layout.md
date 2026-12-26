@@ -273,9 +273,9 @@ old display position. Validate before replacing anything. Keep the original
 recoverable. Reject foreign or newer unknown versions without overwrite.
 
 On orderly exit review dirty work. Allow cancellation. Require explicit
-resolution or approved private custody before losing it. Do not put draft
-bytes in diagnostics, templates or the profile. [Crash recovery for
-unsubmitted drafts](../decision-queue.md#authoring-review) is open.
+resolution or confirmed [private custody](draft-recovery.md#offer-recovery).
+Keep recovery of unsaved drafts outside layout files, templates and
+diagnostics. A restored pane cannot silently restore or apply a draft.
 
 The GUI exposes a layout diagnostic snapshot containing layout revision,
 profile/window IDs, tree validation result, repair actions, panel capability
@@ -298,11 +298,11 @@ input and verification observations. Player widgets have their own checks.
 | `GUI-LAYOUT-006` | Check invocation, owner, focus and dismissal, explicit promotion and zero tooltip or drag-preview writes. Check [Inspector avoidance, compact fallback and stillness](workspace-witnesses.md#select-pin-and-resolve) with draft continuity. Require [manual placement and explicit recovery](inspector-continuity.md#hold-unfinished-input) after host shrink. |
 | `GUI-LAYOUT-007` | Two principals/client profiles can use the same backend session while personal layout, selection, focus, camera, transient state, and private view data remain independent. Navigation placement and named layouts persist locally. No cross-workspace pinning. Check [explicit sanitized export and import](personal-layouts.md#compare-two-profiles) with no private state or implicit application. |
 | `GUI-LAYOUT-008` | [Detach](workspace-witnesses.md#detach-and-recover) survives workspace switches. On monitor removal, DPI change, window recreation and no-display recovery preserve IDs, clamp or rehome, restore legal focus and report repairs. Reject late handle events. |
-| `GUI-LAYOUT-009` | [Migrate schema 1](workspace-witnesses.md#restore-a-profile) with pure versioned transforms and atomic last-good recovery. Preserve permitted unknown payloads in placeholders. Report every repair and drop. Separate last-session restore from [explicit named save, update and recall](personal-layouts.md#compare-two-profiles). |
+| `GUI-LAYOUT-009` | [Migrate schema 1](workspace-witnesses.md#restore-a-profile) with pure versioned transforms and atomic last-good recovery. Preserve permitted unknown payloads in placeholders. Report every repair and drop. Separate last-session restore from [explicit named save, update and recall](personal-layouts.md#compare-two-profiles) and [private draft recovery](draft-recovery.md#kill-and-reopen). |
 | `GUI-LAYOUT-010` | A panel lacking a capability or authorized field renders an explicit unavailable/redacted state; applying a preset never grants capability or writes project/session/world state. Recheck the [imported template](personal-layouts.md#validate-before-applying) after an access or generation change. |
-| `GUI-LAYOUT-011` | A captured layout diagnostic contains schema/build/profile/layout revision, repair/focus/cursor health and error references while excluding credentials and unauthorized content. |
-| `GUI-LAYOUT-012` | Principal activation tears down old private subscriptions/transients before rendering the new profile; reconnect restores stale views only after an authorized snapshot matches identity, incarnation, content generation, and projection. |
-| `GUI-LAYOUT-013` | Native Close returns the same detached editor and draft to origin or explicit destination. Check return of a whole workspace separately. Check [missing origin and last window](workspace-witnesses.md#detach-and-recover), session ownership, recoverable layout and pending work. Explicit session close reports it. Never infer commit from closure. |
+| `GUI-LAYOUT-011` | A captured layout diagnostic contains schema/build/profile/layout revision, repair/focus/cursor health and error references while excluding credentials, unauthorized content and [private recovery data](draft-recovery.md#kill-and-reopen). |
+| `GUI-LAYOUT-012` | Principal activation tears down old private subscriptions/transients before rendering the new profile; reconnect restores stale views only after an authorized snapshot matches identity, incarnation, content generation, and projection. Revoke access before [recovery](draft-recovery.md#offer-recovery) and verify protected drafts are purged before display. |
+| `GUI-LAYOUT-013` | Native Close returns the same detached editor and draft to origin or explicit destination. Check return of a whole workspace separately. Check [missing origin and last window](workspace-witnesses.md#detach-and-recover), session ownership, recoverable layout and pending work. Explicit session close reports it. Never infer commit from closure. [Kill and reopen](draft-recovery.md#kill-and-reopen) with an unsaved draft and an uncertain Apply. Require private explicit recovery, no automatic application and no loss of later input acknowledged as protected. |
 | `GUI-LAYOUT-014` | Run the [zoom round trip](canvas-contract-map.md#zoom-round-trip) by search and shortcut. Maximize one pane over stationary siblings in nested splits. Restore exact bounds, dividers, tabs, active IDs, editors and drafts under unchanged conditions. Check independent windows, Focus and OS fullscreen. No layout writes or engine mutations from toggles. Offscreen work cannot displace zoom, focus, selection or camera. |
 
 ## Evidence and open gates

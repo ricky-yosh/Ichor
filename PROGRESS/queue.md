@@ -5,7 +5,7 @@ Choose a workflow or stage. Use **Coverage** on the contract row to open its exa
 For UI work compare [current editor paths](../docs/design/audit/README.md) with the linked [reference scope](matrix.md#design-references).
 The [accepted directions](decisions.md#approved-decisions) define the product. The proposed acceptance checks below record no approvals or test results.
 
-Contract definition digest: `sha256:1c744d0e75163146bdbbab7f53da59dfc7f9777405f670a94e4b4b27ac5a8d87`.
+Contract definition digest: `sha256:93348d01d1c7d1f61e9009fddd9105f55fb2dac7c8a5ecb019ab4cd9f5f7b834`.
 
 [260 checks](matrix.md) · [41 groups](capabilities.json) · [68 uncontracted candidates](#uncontracted-candidates) · [34 subsystem interfaces](../docs/architecture/dependencies.md)
 

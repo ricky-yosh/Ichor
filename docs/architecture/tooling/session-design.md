@@ -103,7 +103,8 @@ a write-ahead log for a volatile session. For persisted targets the
 [project store](#project-storage) recovers state, revision, event and
 durable outcome together. A crash before commit restores the previous
 state with no commit. A crash after commit preserves the accepted outcome
-and event even if the writer lost the reply.
+and event even if the writer lost the reply. The editor’s [private checkpoint](draft-recovery.md#if-apply-was-in-flight)
+contains no authority. Only the service can confirm the outcome.
 
 Every session pins a ContentGeneration (catalog publication revision plus immutable product manifest identity; not an individual asset content_revision):
 derived-product hashes, importer/schema versions, and migration set. A session

@@ -208,7 +208,8 @@ Copying text grants no authorization and creates no network handoff; clipboard t
   before replacing a draft or deleting its target. No guessed merge.
   A second race reopens review. Handle [pending outcomes](canvas-events.md#coalescing-concurrency-and-disconnect)
   and [revocation](canvas-layout.md#personal-independence-and-collaboration-boundaries)
-  before resuming. Test [pins and concurrent writes](workspace-witnesses.md#select-pin-and-resolve).
+  before resuming. Test [pins and concurrent writes](workspace-witnesses.md#select-pin-and-resolve)
+  and [private recovery after a crash](draft-recovery.md).
 - Ordinary Undo targets your own work. To [undo an agent change](session-design.md#reversing-an-agent-edit),
   review the selected transaction, submit explicitly, then inspect Redo.
   Denial or conflict preserves the current state.
@@ -306,7 +307,7 @@ single “ease” score.
 | ID | Proposed measurable assertion |
 | --- | --- |
 | `GUI-UX-001` | With a fresh GUI profile and one existing authorized project/session fixture, at least 29 of 30 runs reach a connected inspectable canvas within 3 user activations: (1) Open or Connect, (2) select the named existing target, (3) confirm displayed project/session identity. Typing/search and optional walkthrough actions are reported separately; disabled walkthrough is the threshold fixture. Unavailable is separately classified; no run creates a hidden project/session. |
-| `GUI-UX-002` | For a supported deterministic edit, at least 29 of 30 runs show target, expected revision, diff, and accepted resulting revision before/after commit; stale drafts remain uncommitted. Use the [character comparison fixture](canvas-contract-map.md#character-comparison-fixture) for visible and hidden targets, draft and focus checks, and authorized agent Undo and Redo. Run the [Inspector comparison](workspace-witnesses.md#select-pin-and-resolve) with conflicting and unrelated writes. |
+| `GUI-UX-002` | For a supported deterministic edit, at least 29 of 30 runs show target, expected revision, diff, and accepted resulting revision before/after commit; stale drafts remain uncommitted. Use the [character comparison fixture](canvas-contract-map.md#character-comparison-fixture) for visible and hidden targets, draft and focus checks, and authorized agent Undo and Redo. Run the [Inspector comparison](workspace-witnesses.md#select-pin-and-resolve) with conflicting and unrelated writes. Repeat from [recovered input](draft-recovery.md#kill-and-reopen) and require explicit review. |
 | `GUI-UX-003` | Injected stale revision, lost acknowledgement, capability absence, and expired artifact cases show a stable code/status plus one legal next action in all 30 runs per injected case; no silent retry or current-artifact substitution occurs. |
 | `GUI-UX-004` | Command-bar discovery finds a registered read/edit/job operation in p95 ≤ 2 seconds interaction time and ≤ 4 keystrokes after focusing search for a preregistered short alias fixture, while exposing capability and effect before invocation. |
 | `GUI-UX-005` | Keyboard-only and screen-reader semantic flows complete open → select → inspect → review → cancel in at least 29 of 30 runs with no focus trap; every canvas-only action has a semantic equivalent. On each [claimed device](../../decisions-made/native-storage-and-ui.md#editor) repeat with the platform screen reader. Record focus, announcements and return after cancel separately from any in-memory semantic snapshot. Cover [compact navigation and native shortcut customization](workspace-witnesses.md#route-one-command), conflict recovery and keyboard alternatives to dragging. |

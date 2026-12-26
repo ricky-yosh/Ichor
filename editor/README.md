@@ -219,7 +219,9 @@ running. The welcome prompt copies text only.
   See the [Player guide](../player/README.md) for details.
 - Closing the editor leaves the project service running. For unfinished
   work, review what the editor would discard and what stays on the
-  service. **Keep editing** returns to your work.
+  service. **Keep editing** returns to your work. Unsaved Inspector input
+  lives in memory. The [private crash recovery plan](../docs/architecture/tooling/draft-recovery.md)
+  is pending. Reconcile a lost Apply reply before closing.
 - The service owner can choose **End session**. Finish any review,
   wait for pending submissions and resolve unknown outcomes first. Check
   the summary of locally visible drafts, trials, runs and jobs. Other

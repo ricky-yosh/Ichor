@@ -91,3 +91,27 @@ to recursive trees, identity-preserving return, native events and damaged
 profiles. Keep scene reopen pins, Activity retention, Inspector identity
 and [graphics preferences](../../architecture/presentation/presets/inspection.md#workspace-selection)
 distinct.
+
+## What survives a process exit
+
+[`Draft`](../../../editor/rpc.blood) holds target, generation, axis, base,
+text and trial fields. It has no caret or selection range. [`Session`](../../../editor/client.blood) holds
+drafts by panel and the unresolved review in memory. [`Session.install`](../../../editor/recovery.blood)
+can clear drafts on project, scene, cursor generation or content change.
+`Session.revoke` clears private state. A new session ID during discovery
+also triggers teardown and confirmation. [`Editor.exit_prompt`](../../../editor/exit.blood)
+warns about discarding edits and losing local recovery details. It reports
+an explicitly saved music draft separately.
+
+[`Session.recover` and `Session.accepted`](../../../editor/client.blood)
+look up a project edit by its original key and guard cleanup against
+further typing. [`read_request`](../../../engine/scene/read.blood) checks
+authority, writer, scene and delegated binding where applicable. The
+receipt reports the outcome. It cannot reconstruct lost form input.
+[`ipc test_lost_reply_crash_and_writer_resume`](../../../integration/ipc_tests.blood)
+covers a service crash. It supplies no editor draft checkpoint.
+
+[GUI-LAYOUT-013](../../../PROGRESS/matrix.md#gui-layout-013) needs a
+[real process kill](../../architecture/tooling/draft-recovery.md#kill-and-reopen)
+with independent checks for missing text, duplicated Apply and disclosure.
+Neither UX-054 nor the current exit prompt demonstrates this.

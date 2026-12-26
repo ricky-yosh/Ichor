@@ -47,7 +47,7 @@ it does not scrape the viewport or treat a screenshot as authoritative state.
 | Capture/export | Backend job and artifact service | Request, cancel, poll/subscribe, and show pinned provenance, stale status, and artifact retrieval. |
 | Selection, camera, scroll, filter, focus, docking, windows | Local frontend view/profile reducer | Persist per principal/client profile; never advance an engine revision. |
 | [Workspace graphics preset](../presentation/presets/inspection.md#workspace-selection) | Backend preference for this person and workspace | Show the same saved selection as the CLI, separately from the active view and any one-run request. |
-| Draft edits and optimistic indicators | Local frontend projection | Keep visibly separate from committed values; submit only through typed mutation. |
+| Draft edits and optimistic indicators | Local frontend projection | Keep visibly separate from committed values. Submit only through typed mutation. Recover [unsaved drafts privately](draft-recovery.md) after authorization and explicit user choice. |
 
 Closing a native window is a local layout action, not `session.close` and not
 evidence that a request committed. Explicit session close remains an

@@ -110,7 +110,9 @@ GUI-LAYOUT-002/008/012/013 · E2E-UI-004 · [UX-044](../../../PROGRESS/matrix.md
    Verify the draft remains. Explicitly resolve dirty input, close and
    reopen. Verify a shared or busy session stays available, pending outcomes
    reconcile once and no draft was silently saved or lost. Exercise explicit session shutdown
-   separately. Closing a window gives no extra rights.
+   separately. Closing a window gives no extra rights. Then
+   [kill and reopen](draft-recovery.md#kill-and-reopen). Restoring a
+   native window and recovering its private edits are separate checks.
 
 ## Restore a profile
 

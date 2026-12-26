@@ -52,6 +52,12 @@ with an accessible remappable shortcut. [VS Code’s keybinding editor](https://
 exposes duplicate bindings and reset. Compare [native equivalents](../architecture/tooling/canvas-experience.md#native-shortcuts)
 on each host. A key hint cannot establish delivery or IME safety.
 
+[VS Code’s working-copy backup tracker](https://github.com/microsoft/vscode/blob/17baf841131aa23349f217ca7c570c76ee87b957/src/vs/workbench/services/workingCopy/common/workingCopyBackupTracker.ts#L345-L405)
+matches backups to editors and can open them inactive with preserved focus.
+For Ichor, [authorize first](../architecture/tooling/draft-recovery.md#offer-recovery)
+and offer explicit resumption. Opening an editor cannot establish the
+outcome of a submitted edit. Test those independently.
+
 ## Edits and explicit requests
 
 Ordinary “change the light” work follows the [edit rule](../architecture/tooling/canvas-events.md#showing-an-accepted-edit).

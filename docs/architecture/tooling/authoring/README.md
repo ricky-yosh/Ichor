@@ -166,6 +166,12 @@ read denial separately. Follow the [shared commit rules](#one-edit-through-two-c
 Report each tool independently. Neither the common controls nor a successful
 Scene–Mesh round trip qualify the others.
 
+Repeat with [private crash recovery](../draft-recovery.md#kill-and-reopen)
+for each completed but unapplied gesture. Compare the exact last protected
+tool input with the service’s unchanged source. Verify a missing dependency,
+changed topology or revoked source cannot silently redirect or publish it.
+Measure checkpoint bytes, latency and UI stalls on large strokes separately.
+
 ## How to check a workflow
 
 Keep [scene edit atomicity](../scene-edit-verification.md) as the pilot.

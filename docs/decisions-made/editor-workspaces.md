@@ -49,6 +49,10 @@ the open options in the [panel research](../research/editor-panels.md).
   Enabling Follow adds scoped feedback. A job result stays available for
   [non-disruptive review](../architecture/tooling/canvas-events.md#review-a-job-result).
   Completion, failure and agent requests cannot open a panel or redirect input.
+- Provide [private recovery of unsaved drafts](../architecture/tooling/draft-recovery.md)
+  after a crash. Recheck identity and access, then let the user decide
+  what to resume. Never apply or resubmit automatically. Keep the project,
+  private recovery and shared layout templates separate.
 
 ## Consequences
 

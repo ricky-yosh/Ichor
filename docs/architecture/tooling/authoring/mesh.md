@@ -136,6 +136,8 @@ view. A layout preset cannot substitute for suspension.
   replacement and revocation.
   Require zero writes from the switch and no silent draft loss or retargeting.
   Repeat with [unfinished work](README.md#keep-unfinished-work-in-rune) across workspaces.
+  [Kill and reopen](../draft-recovery.md#kill-and-reopen) with two protected drafts.
+  Recover only the chosen input. Verify neither edit was applied.
 - `MESH-003` — M6 GUI, after MESH-WORKSPACE-001 and MESH-002.
   Exercise [18 in Rune](#running-editor) with pointer and keyboard. Compare
   selections, transforms, extrusion, repairs, UVs and normals with the CLI.
