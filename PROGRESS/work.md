@@ -145,6 +145,17 @@ output or assistive technology.
   blood test engine/sprite/ engine/delivery/export_tests.blood --engine native --timeout 600
   blood test integration/sprite_tests.blood integration/sprite_export_tests.blood --engine native --timeout 600
   ```
+- **E2E-CODE-004**. The base `6f03759d` failed both strict launch checks
+  with `debug.launch_denied` in an isolated Linux container. LLDB 19.1.7
+  from Debian tried to disable address randomization, even for a trivial
+  child. Keeping it enabled let that child exit normally. On change
+  `unknkqok` the [strict Python comparison](../tests/source_debug/README.md)
+  and 7/7 native cases passed. Both suites kept line 4 of `game.advance`
+  after rejecting the line 5 comment. Two separate children agreed on
+  breakpoint, inspect, step and exit stacks. The native command was
+  `blood test dev/source_debug/control_tests.blood engine/gamecode/project_tests.blood integration/source_debug_tests.blood --engine native --timeout 600`.
+  The development server used this change. The other four tools were
+  from `6f03759d`. Host CI, LLDB 18 fallback and Mac parity remain open.
 
 ## Merged-main debugging and catalog checks
 

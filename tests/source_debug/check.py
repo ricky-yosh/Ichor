@@ -78,6 +78,9 @@ class SourceDebug(unittest.TestCase):
             self.local.stop()
             return self.unavailable(bound)
         self.assertEqual(bound["breakpoint"]["function"], "game.advance")
+        self.assertEqual(self.debug("debug.source.breakpoint", dict(point, line=5),
+                                    errors=["debug.unbound"]), "debug.unbound")
+        self.assertEqual(self.debug("debug.source.status", game.PROJECT)["breakpoint"], bound["breakpoint"])
         launch = dict(pin, frame=game.FRAME, actions=["inspect", "step", "continue"])
         self.assertEqual(self.debug("debug.source.run", dict(launch, command="unsafe"),
                                     errors=["validation.failed"]), "validation.failed")

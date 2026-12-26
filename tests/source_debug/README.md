@@ -31,6 +31,8 @@ another player's private state.
 The local host needs `/usr/bin/lldb` with its Python API and permission to launch
 its own child. Each request uses a private LLDB debugger and its listener, so
 the LLDB command-line event thread cannot consume the same process stops.
+Child launch keeps address randomization enabled. Compare source locations across
+launches. Reject line 5 of the starter (a comment) and retain the line 4 binding.
 Keep startup files, symbol-file scripts and inherited child environment disabled.
 
 LLDB 18 can resolve a source line without returning a DWARF function. In
