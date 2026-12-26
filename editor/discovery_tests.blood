@@ -1,0 +1,103 @@
+namespace ichoreditor
+
+test "SES-DISC-001 SES-CATALOG-013 reject an incomplete catalog or a changed revision between pages" {
+    let cat = ichor.catalog.State.new()
+    cat.session_incarnation = "test"
+    let access = ichor.rpc.Access { writer: "member", edit: true, cursor_key: "fixture" }
+    let query = std.json.Value.parse(r#"{"projection":["summary","params"],"limit":1}"#)?
+    let page = ichor.catalog.handle(mut cat, access, "control.discover", query)
+    assert page.code.is_empty()
+    let e = Editor.new(Target { endpoint: "test/artist.grant" }, "fixture")
+    e.client.discover()
+    e.answer(Answer { id: 1, reply: page.clone() }, 0)
+    assert e.client.catalog.is_none() && e.client.loading.is_some() && e.client.pending.is_some()
+    let changed = page.data.encode().replace("\"revision\":1", "\"revision\":2")
+    e.answer(Answer { id: 2, reply: ichor.rpc.Reply { code: "", data: std.json.Value.parse(changed)? } }, 0)
+    assert e.client.phase == .Lost && e.client.loading.is_none() && e.client.catalog.is_none()
+    assert e.client.status.starts_with("catalog.changed")
+    for (from, to) in [("cat-1", "other"), ("operations", "types"), ("schema:", "foreign:"), ("summary", "examples")] {
+        let malformed = std.json.Value.parse(page.data.encode().replace(from, to))?
+        assert decode_catalog(malformed).is_none()
+    }
+}
+
+test "SES-REDACT-022 a redacted delivery retires cached actions and late full data before a fresh snapshot" {
+    let state = ichor.scene.State.new()
+    let cat = ichor.catalog.State.new()
+    let e = connected(mut cat, mut state)
+    e.change(.Preset("Split Lens"))
+    e.select(3, "root", 0)
+    e.search_for(1, "get")
+    let old_choice = e.search_choice(1, matches(e.client, "get")[0])
+    e.client.forms.insert(2, "private form")
+    e.client.results.insert(2, string("private result"))
+    assert move_x(mut state, "agent", 7)?.code.is_empty()
+    e.client.poll()
+    let .Some(work) = e.client.pending.clone() else { assert false; return }
+    let hidden = changes(mut state, 0, true)?
+    let full = changes(mut state, 0, false)?
+    assert hidden.events.len() == 1 && hidden.events[0].projection == "occurrence" && hidden.events[0].redacted
+    e.answer(Answer { id: work.work.id, reply: ichor.rpc.success(hidden) }, 1)
+    assert e.client.phase == .Lost && e.client.status.starts_with("capability.denied")
+    assert e.client.projection.is_none() && e.client.catalog.is_none() && e.client.forms.is_empty() && e.client.results.is_empty()
+    assert e.search.window == 0 && e.selected.is_empty() && e.history.is_empty() && e.replay.is_empty()
+    e.client.discover()
+    e.answer(Answer { id: work.work.id, reply: ichor.rpc.success(full) }, 2)
+    assert e.client.projection.is_none() && e.client.pending is .Some(pending) && pending.work.method == "control.discover"
+    while e.client.pending.is_some() { assert serve(mut e, mut cat, mut state, 3) }
+    assert e.client.phase == .Confirm && e.client.projection.is_none()
+    e.client.refresh()
+    assert serve(mut e, mut cat, mut state, 4)
+    assert e.client.phase == .Live
+    let .Some(project) = e.client.projection else { assert false; return }
+    assert project.snapshot == initial(mut state)?.snapshot && project.history.is_empty() && project.cue.is_none()
+    let cmds = ui.Cmds.new<Action>()
+    update(mut e, move old_choice, mut cmds)
+    assert e.layout.canonical("rpc/state.get").is_none() && e.client.pending.is_none()
+}
+
+// Reassemble only the semantic text emitted for the requested operation.
+// Byte offsets make a skipped tail or duplicated piece observable.
+fn rendered_schema(scene: ui.Scene<Action>, scroll: ui.Id) -> str {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let removed: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = scene.a11y.pack_full(mut nodes, mut removed, mut bytes)
+    let text = ""
+    for node in nodes {
+        if node.id != scroll.child("bytes-${text.len()}").bits { continue }
+        let offset = node.label_at.to_u64()
+        text.push(std.text.from_utf8_slice(bytes.view_of()[offset..offset + node.label_len.to_u64()]) ?? return "")
+    }
+    text
+}
+
+test "SES-CATALOG-013 a long UTF-8 parameter schema scrolls through its final byte without moving the live form" {
+    let state = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut state)
+    let .Some(cat) = e.client.catalog.clone() else { assert false; return }
+    let schema = "{\"description\":\""
+    while schema.len() < REVIEW_PAGE - 1 { schema.push("x") }
+    schema.push("雪")
+    while schema.len() < REVIEW_PAGE * 3 { schema.push("塩") }
+    schema.push("海岸\"}")
+    for tool in mut cat.tools {
+        if tool.name == "state.get" { tool.schema = schema.clone() }
+    }
+    e.client.catalog = .Some(move cat)
+    e.choose(1, matches(e.client, "get")[0])
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 780.0)
+    scene.prefer(.Instant)
+    render_memory(mut scene, e)
+    let view = ui.key("canvas").child("groups").child("group-0").child("view-2")
+    let scroll = view.child("schema-state.get")
+    let .Some(bounds) = scene.rect_of(scroll) else { assert false; return }
+    let .Some(button) = scene.rect_of(view.child("review")) else { assert false; return }
+    assert button.y >= bounds.y + bounds.h && button.y + button.h < 780.0
+    scene.input_with(mut e, .Wheel { x: bounds.x + 8.0, y: bounds.y + 8.0, dy: 65536.0 }, draw_main, route)
+    render_memory(mut scene, e)
+    assert scene.scroll_of(scroll) > 0.0 && scene.rect_of(view.child("review")) == .Some(button)
+    assert rendered_schema(scene, scroll) == schema
+    assert e.client.pending.is_none() && e.client.review.is_none()
+}

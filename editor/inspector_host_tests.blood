@@ -1,0 +1,328 @@
+namespace ichoreditor
+
+// Writer b issues a fresh command through the ordinary CLI. It never
+// receives the Inspector's draft, grant, generated plan or recovery key.
+priv fn competing_save(dir: str, revision: u64, command: str)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let params = scope_params("p-demo", "scene-main")
+    params.push("target", string("project"))
+    params.push("content_generation", string("cg-1"))
+    params.push("expected_revision", std.json.Value.from_u64(revision - 1))
+    params.push("idempotency_key", string("peer-$revision"))
+    params.push("commands", std.json.Value.parse("[$command]")?)
+    let result = editor_cli(dir, "edit.apply", params.finish())?
+    assert (result.get("revision") ?? .Null).as_u64() == .Some(revision)
+}
+
+priv fn competing_position(dir: str, revision: u64, x: u64)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let prefix = r#"{"op":"component.set","object":{"object_id":"root"},"type":"Transform","field":"position","value":"#
+    competing_save(dir, revision, "$prefix[$x,5,1]}")?
+}
+
+priv fn inspector_snapshot(e: Editor, dir: str, revision: u64, x: u64)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let observed = editor_cli(dir, "session.snapshot", scope_params("p-demo", "scene-main").finish())?
+    let saved = std.json.decode<Snapshot>(observed.encode())?
+    assert saved.revision == revision && saved.cursor.sequence == revision
+    assert saved.objects[0].object_id == "root" && saved.objects[0].position == [x.to_f64(), 5.0, 1.0].to_vec()
+    let .Some(p) = e.client.projection else { assert false; return }
+    assert e.client.phase == .Live && p.stale.is_empty() && p.snapshot == saved && p.history.len() == revision - 1
+    for i in 0..p.history.len() {
+        let event = p.history[i].event
+        assert event.sequence == i + 2 && event.revision == i + 2 && event.transaction_id == "tx-${i + 2}"
+    }
+}
+
+priv fn inspector_press(mut scene: ui.Scene<Action>, mut e: Editor, id: ui.Id, label: str) needs { std.test.Asserts } {
+    scene.input_with(mut e, .Focus { id }, draw_main, route)
+    if scene.focused() != id {
+        let revision = if e.client.projection is .Some(p) { p.snapshot.revision } else { 0 }
+        let present = scene.slab.shown.find(id).is_some()
+        std.test.fail_msg("Inspector could not focus $label at r$revision · present $present · request ${e.client.next}")
+    }
+    assert scene.focused() == id
+    scene.input_with(mut e, .Key { key: .Enter }, draw_main, route)
+    mesh_render(mut scene, mut e)
+}
+
+priv fn inspector_poll(mut scene: ui.Scene<Action>, mut e: Editor,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) needs { std.test.Asserts } {
+    e.client.poll()
+    assert e.client.pending is .Some(r) && r.work.method == "session.subscribe"
+    assert drain(mut e, inbox, outbox)
+    mesh_render(mut scene, mut e)
+}
+
+priv fn inspector_plan(mut scene: ui.Scene<Action>, mut e: Editor, button: ui.Id, revision: u64,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) needs { std.test.Asserts } {
+    inspector_press(mut scene, mut e, button, "plan")
+    assert e.client.pending is .Some(req) && req.work.method == "author.batch.plan"
+    assert drain(mut e, inbox, outbox)
+    mesh_render(mut scene, mut e)
+    let .Some(item) = e.client.review else { assert false; return }
+    assert item.method == "author.batch.apply" && item.owner == 3 && !text_at(item.params, "digest").is_empty()
+    assert (item.params.get("expected_revision") ?? .Null).as_u64() == .Some(revision)
+    let .Some(d) = item.draft else { assert false; return }
+    assert d.revision == revision && item.description.contains("${d.object_id} · ${d.axis} · revision $revision")
+    assert item.description.contains("${d.old} → ${d.value}") && e.client.pending.is_none()
+    inspector_land(mut scene, mut e, ui.key("canvas").child("review").child("actions").child("cancel"))
+}
+
+// Match the desktop runner's focus transfer after mounting a new view.
+priv fn inspector_land(mut scene: ui.Scene<Action>, mut e: Editor, id: ui.Id) needs { std.test.Asserts } {
+    let .Some(next) = std.mem.replace(mut e.landing, .None) else { assert false; return }
+    assert next.control(e) == .Some(id)
+    scene.input_with(mut e, .Focus { id }, draw_main, route)
+    assert scene.focused() == id
+}
+
+// Keep a partial, unpinned X field on the same card while a different
+// object, the untouched Y axis, and finally X itself change.
+priv fn inspector_conflict(mut scene: ui.Scene<Action>, mut e: Editor, dir: str,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError, std.json.Bad, NotFound } {
+    inspector_press(mut scene, mut e, mesh_view(2).child("camera").child("right"), "right")
+    inspector_press(mut scene, mut e, mesh_view(2).child("object-root"), "object-root")
+    inspector_press(mut scene, mut e, mesh_view(3, 1).child("edit").child("move"), "move")
+    e.inspector_action(3, .Float)
+    mesh_render(mut scene, mut e)
+    let card = ui.key("canvas").child("inspector-3").child("card")
+    let view = card.child("view-3").child("content")
+    let x = view.child("X").child("value")
+    mesh_type(mut scene, mut e, x, "14.")
+    let draft = e.client.drafts.get(3)?
+    assert draft.fields()[0] == "14." && draft.object_id == "root" && draft.revision == 1 && !e.object_pinned(3)
+    assert std.json.decode<Vec<f64>>(draft.old)? == [12.0f64, 2.0, 1.0].to_vec()
+    let layout = e.layout.clone()
+    let held = e.inspectors.get(3)?.held
+    let bounds = scene.rect_of(x)
+    assert held.is_some() && bounds.is_some() && layout.roots[0].groups[0].panels[0].x != 0
+    let location = DraftLocation { field: 0, anchor: 3, caret: 3 }
+    for r in 2..=4 {
+        if r == 2 { competing_save(dir, r, r#"{"op":"entity.rename","object":{"name":"Pier"},"name":"Dock"}"#)? }
+        else { competing_position(dir, r, if r == 3 { 12 } else { 16 })? }
+        inspector_poll(mut scene, mut e, inbox, outbox)
+        assert e.layout == layout && e.inspectors.get(3)?.held == held && scene.rect_of(x) == bounds
+        assert scene.focused() == x && e.inspector_focus(3) == .Some(x) && e.focus_id(2) == "root" && e.focus_id(3) == "root"
+        assert e.client.drafts.get(3)? == draft && e.drafts_private.fields.get(3)?.location() == location
+        let .Some(p) = e.client.projection else { assert false; return }
+        let .Some(change) = p.field_change(draft) else { assert false; return }
+        assert p.snapshot.revision == r && p.snapshot.objects[1].name == "Dock"
+        assert change.conflict == (if r == 4 { "Position X" } else { "" })
+        if r > 2 { assert change.proposed.starts_with("[14.,5") }
+        if r == 4 {
+            assert change.writer == "b" && std.json.decode<Vec<f64>>(change.saved.old)? == [16.0f64, 5.0, 1.0].to_vec()
+            let nodes: Vec<ui.engine.A11yNode> = []
+            let gone: Vec<u64> = []
+            let bytes: Vec<u8> = []
+            assert scene.a11y.pack_full(mut nodes, mut gone, mut bytes) == .Some(x)
+            let labels = std.text.from_utf8(bytes) ?? ""
+            assert labels.contains("Position X changed by b") && labels.contains("Draft · root · Position · r1")
+            assert labels.contains("Saved ${change.saved.old}") && labels.contains("Was ${draft.old}") &&
+                labels.contains("Your draft ${draft.value}")
+        }
+    }
+    inspector_press(mut scene, mut e, view.child("rebase"), "rebase")
+    assert e.client.pending.is_none() && e.client.review.is_none() && e.client.drafts.get(3)? == draft
+    mesh_type(mut scene, mut e, x, "14")
+    inspector_plan(mut scene, mut e, view.child("rebase"), 4, inbox, outbox)
+    let merged = e.client.drafts.get(3)?
+    assert std.json.decode<Vec<f64>>(merged.value)? == [14.0f64, 5.0, 1.0].to_vec()
+    let actions = ui.key("canvas").child("review").child("actions")
+    inspector_press(mut scene, mut e, actions.child("cancel"), "cancel")
+    assert e.client.drafts.get(3)? == merged && e.client.review.is_none() && e.client.pending.is_none()
+    inspector_snapshot(e, dir, 4, 16)?
+    inspector_plan(mut scene, mut e, view.child("review"), 4, inbox, outbox)
+    inspector_press(mut scene, mut e, actions.child("submit"), "submit")
+}
+
+// Drop only the successful worker-to-editor answer. The service really
+// commits. An edit typed after Submit belongs to a different input version.
+priv fn inspector_lost(mut scene: ui.Scene<Action>, mut e: Editor, dir: str,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts, DraftStore } fails { std.sys.IoError, std.json.Bad, NotFound } {
+    let _ = e.private_tick()
+    let .Some(marker) = e.drafts_private.saved.outcome.clone() else { assert false; return }
+    let .Some(req) = e.client.pending.clone() else { assert false; return }
+    assert req.work.method == "author.batch.apply" && marker.key == text_at(req.work.params, "idempotency_key")
+    assert inbox.try_send(req.work.clone()).is_ok()
+    let view = ui.key("canvas").child("inspector-3").child("card").child("view-3").child("content")
+    mesh_type(mut scene, mut e, view.child("X").child("value"), "15")
+    let later = e.client.drafts.get(3)?
+    assert later.fields()[0] == "15" && later.revision == 4
+    let answer = outbox.recv() ?? { assert false; return }
+    assert answer.id == req.work.id && answer.reply.code.is_empty() && text_at(answer.reply.data, "transaction_id") == "tx-5"
+    e.answer(Answer { id: answer.id, reply: ichor.rpc.reject("transport.disconnected") }, 1)
+    assert e.client.phase == .Lost && e.client.unresolved.is_some() && e.client.drafts.get(3)? == later
+    assert !e.client.results.contains(3) && e.client.projection is .Some(p) && p.snapshot.revision == 4 && !p.stale.is_empty()
+    let welcome = ui.key("canvas").child("welcome")
+    mesh_render(mut scene, mut e)
+    inspector_press(mut scene, mut e, welcome.child("reconnect"), "reconnect")
+    while e.client.pending.is_some() { assert exchange(mut e, inbox, outbox) }
+    assert e.client.phase == .Confirm
+    mesh_render(mut scene, mut e)
+    inspector_press(mut scene, mut e, welcome.child("confirm"), "confirm")
+    assert drain(mut e, inbox, outbox)
+    inspector_snapshot(e, dir, 5, 14)?
+    assert e.client.unresolved.is_some() && e.client.pending.is_none() && !e.client.results.contains(3)
+    mesh_render(mut scene, mut e)
+    inspector_press(mut scene, mut e, ui.key("canvas").child("signals").child("uncertain").child("check"), "check")
+    let _ = e.private_tick()
+    assert e.client.pending is .Some(lookup) && lookup.work.method == "transaction.get" && lookup.work.params == marker.lookup()
+    assert drain(mut e, inbox, outbox)
+    let _ = e.private_tick()
+    assert e.client.unresolved.is_none() && !e.private_unknown() && e.client.results.get(3)? == answer.reply.data
+    assert e.client.drafts.get(3)? == later && e.drafts_private.saved.records.len() == 1
+    // Explicit wire replay by the test after reconciliation, never a GUI
+    // retry. The original writer and exact request must yield one receipt.
+    assert inbox.try_send(req.work.clone()).is_ok()
+    let replay = outbox.recv() ?? { assert false; return }
+    assert replay.id == req.work.id && replay.reply == answer.reply && e.client.pending.is_none()
+    inspector_snapshot(e, dir, 5, 14)?
+    mesh_render(mut scene, mut e)
+    inspector_press(mut scene, mut e, view.child("use-saved"), "use-saved")
+    let _ = e.private_tick()
+    assert e.client.drafts.is_empty() && e.drafts_private.saved.records.is_empty() && e.client.pending.is_none()
+    e.inspector_action(3, .Dock)
+}
+
+priv fn inspector_reverse(mut scene: ui.Scene<Action>, mut e: Editor, dir: str,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    e.change(.Open { window: 1, kind: "Agent Activity" })
+    let .Some(panel) = e.layout.canonical("Agent Activity") else { assert false; return }
+    let .Some(pos) = e.layout.locate(panel) else { assert false; return }
+    mesh_render(mut scene, mut e)
+    inspector_land(mut scene, mut e, mesh_view(panel, pos.group).child("filter"))
+    let canvas = ui.key("canvas")
+    for (method, sequence, x) in [("edit.undo", 5u64, 16u64), ("edit.redo", 6, 14)] {
+        inspector_press(mut scene, mut e, mesh_view(panel, pos.group).child("tx-$sequence"), "tx-$sequence")
+        let token = e.transient.invocation
+        inspector_press(mut scene, mut e, canvas.child("detail-$token").child("actions").child(method), method)
+        assert e.client.review is .Some(item) && item.method == method && text_at(item.params, "transaction_id") == "tx-5" &&
+            item.description.contains("Original edit by a at r5") && item.description.contains("scene-main/root/Transform.position")
+        assert e.client.pending.is_none()
+        inspector_press(mut scene, mut e, canvas.child("review").child("actions").child("submit"), "submit")
+        assert e.client.pending is .Some(req) && req.work.method == method
+        assert drain(mut e, inbox, outbox)
+        inspector_snapshot(e, dir, sequence + 1, x)?
+        mesh_render(mut scene, mut e)
+    }
+    e.change(.Close(panel))
+    mesh_render(mut scene, mut e)
+}
+
+// Stale before notification is a service conflict. After notification
+// the original two controls must both be rejected locally, even when
+// the draft text is unchanged and the object is still pinned.
+priv fn inspector_stale(mut scene: ui.Scene<Action>, mut e: Editor, dir: str,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts, DraftStore } fails { std.sys.IoError, std.json.Bad, NotFound } {
+    competing_position(dir, 8, 12)?
+    inspector_poll(mut scene, mut e, inbox, outbox)
+    e.inspector_action(3, .Pin)
+    let .Some(pos) = e.layout.locate(3) else { assert false; return }
+    let view = mesh_view(3, pos.group)
+    let x = view.child("X").child("value")
+    mesh_render(mut scene, mut e)
+    inspector_press(mut scene, mut e, view.child("edit").child("move"), "move")
+    mesh_type(mut scene, mut e, x, "14")
+    let shown = e.client.drafts.get(3)?
+    assert shown.revision == 8 && shown.fields()[0] == "14" && e.object_pinned(3)
+    inspector_plan(mut scene, mut e, view.child("review"), 8, inbox, outbox)
+    competing_position(dir, 9, 16)?
+    inspector_press(mut scene, mut e, ui.key("canvas").child("review").child("actions").child("submit"), "submit")
+    let _ = e.private_tick()
+    let .Some(req) = e.client.pending.clone() else { assert false; return }
+    assert req.work.method == "author.batch.apply" && inbox.try_send(req.work.clone()).is_ok()
+    let answer = outbox.recv() ?? { assert false; return }
+    assert answer.id == req.work.id && answer.reply.code == "conflict.stale_revision"
+    assert (answer.reply.data.get("expected") ?? .Null).as_u64() == .Some(8)
+    assert (answer.reply.data.get("current") ?? .Null).as_u64() == .Some(9)
+    assert answer.reply.data.get("changed_paths")? == std.json.Value.parse(r#"["scene-main/root/Transform.position"]"#)?
+    e.answer(answer, 1)
+    assert e.client.status.starts_with("conflict.stale_revision") && e.client.pending is .Some(poll) && poll.work.method == "session.subscribe"
+    assert drain(mut e, inbox, outbox)
+    let _ = e.private_tick()
+    inspector_snapshot(e, dir, 9, 16)?
+    assert !e.private_unknown() && e.client.unresolved.is_none() && e.client.drafts.get(3)? == shown
+    mesh_render(mut scene, mut e)
+    assert scene.slab.shown.find(view.child("use-saved")).is_some() && scene.slab.shown.find(view.child("rebase")).is_some()
+    competing_position(dir, 10, 18)?
+    inspector_poll(mut scene, mut e, inbox, outbox)
+    let cmds = ui.Cmds.new<Action>()
+    for use_saved in [true, false] {
+        update(mut e, .Inspector { panel: 3, command: .Resolve { shown: shown.clone(), revision: 9, use_saved } }, mut cmds)
+        let _ = e.private_tick()
+        assert e.client.status.starts_with("Comparison changed") && e.client.pending.is_none() && e.client.review.is_none()
+        assert e.client.drafts.get(3)? == shown && e.object_pinned(3)
+    }
+    inspector_snapshot(e, dir, 10, 18)?
+    inspector_plan(mut scene, mut e, view.child("rebase"), 10, inbox, outbox)
+    assert e.client.review is .Some(item) && item.description.contains("[18")
+    // A third change invalidates the new review too. No late Submit.
+    competing_position(dir, 11, 12)?
+    inspector_poll(mut scene, mut e, inbox, outbox)
+    assert e.client.review.is_none()
+    inspector_land(mut scene, mut e, x)
+    update(mut e, .Submit, mut cmds)
+    assert e.client.pending.is_none() && e.client.drafts.get(3)?.fields()[0] == "14"
+    competing_position(dir, 12, 16)?
+    inspector_poll(mut scene, mut e, inbox, outbox)
+    inspector_press(mut scene, mut e, view.child("use-saved"), "use-saved")
+    let _ = e.private_tick()
+    assert e.client.drafts.is_empty() && e.client.pending.is_none() && e.client.review.is_none()
+    assert e.object_pinned(3) && e.focus_id(3) == "root"
+    inspector_snapshot(e, dir, 12, 16)?
+}
+
+priv fn inspector_removed(mut scene: ui.Scene<Action>, mut e: Editor, dir: str,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError, std.json.Bad, NotFound } {
+    let .Some(p) = e.client.projection.clone() else { assert false; return }
+    let old = p.snapshot.objects[1].object_id.clone()
+    e.inspector_action(3, .Pin)
+    mesh_render(mut scene, mut e)
+    inspector_press(mut scene, mut e, mesh_view(2).child("object-$old"), "object-$old")
+    e.inspector_action(3, .Pin)
+    let .Some(pos) = e.layout.locate(3) else { assert false; return }
+    let view = mesh_view(3, pos.group)
+    mesh_render(mut scene, mut e)
+    inspector_press(mut scene, mut e, view.child("edit").child("rename"), "rename")
+    mesh_type(mut scene, mut e, view.child("draft"), "My dock")
+    let draft = e.client.drafts.get(3)?
+    assert draft.object_id == old && e.object_pinned(3)
+    inspector_plan(mut scene, mut e, view.child("review"), 12, inbox, outbox)
+    competing_save(dir, 13, r#"{"op":"entity.delete","object":{"name":"Dock"}}"#)?
+    inspector_poll(mut scene, mut e, inbox, outbox)
+    assert !e.selected.contains(2) && !e.selected.contains(3) && !e.object_pinned(3)
+    assert e.client.review.is_none() && e.client.drafts.get(3)? == draft
+    inspector_land(mut scene, mut e, view.child("refresh"))
+    assert scene.slab.shown.find(view.child("draft")).is_none() && scene.slab.shown.find(view.child("discard")).is_some()
+    competing_save(dir, 14, r#"{"op":"entity.create","parent":{"object_id":"root"},"name":"Dock","temp_id":"new-dock"}"#)?
+    inspector_poll(mut scene, mut e, inbox, outbox)
+    let cmds = ui.Cmds.new<Action>()
+    update(mut e, .Submit, mut cmds)
+    update(mut e, .Plan(3), mut cmds)
+    assert e.client.review.is_none() && e.client.pending.is_none() && e.client.drafts.get(3)? == draft
+    assert !e.selected.contains(2) && !e.selected.contains(3) && !e.object_pinned(3)
+    assert scene.slab.shown.find(view.child("refresh")).is_some() && scene.slab.shown.find(view.child("rebase")).is_none()
+    assert scene.slab.shown.find(view.child("draft")).is_none() && scene.slab.shown.find(view.child("review")).is_none()
+    inspector_snapshot(e, dir, 14, 16)?
+}
+
+fn inspector_host(mut e: Editor, dir: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts, DraftStore } fails { std.sys.IoError, std.json.Bad, NotFound } {
+    let scene = ui.Scene.open<Action>(8192, 1440.0, 1200.0)
+    scene.prefer(.Instant)
+    assert e.client.catalog is .Some(cat) && cat.writer == "a"
+    e.change(.Preset("Split Lens"))
+    e.change(.Resize { window: 1, width: 1440, height: 1200, scale: 1 })
+    mesh_render(mut scene, mut e)
+    inspector_conflict(mut scene, mut e, dir, inbox, outbox)?
+    inspector_lost(mut scene, mut e, dir, inbox, outbox)?
+    inspector_reverse(mut scene, mut e, dir, inbox, outbox)?
+    inspector_stale(mut scene, mut e, dir, inbox, outbox)?
+    inspector_removed(mut scene, mut e, dir, inbox, outbox)?
+}

@@ -608,6 +608,26 @@ output or assistive technology.
   Component hashes, JSONL, exact camera and history metadata, PPM and
   WAV matched the retained run. The test leaves device playback and
   comparison across different presentation profiles open.
+- **GUI-CMD-002, GUI-UX-002, GUI-EVENT-006/009, SES-DISC-001,
+  SES-READ-003, SES-CATALOG-013, SES-REDACT-022, EXPORT-001–006**.
+  On `09f166eb`, `blood test editor/inspector_tests.blood editor/package_project_tests.blood editor/discovery_tests.blood editor/rpc_tests.blood editor/client_tests.blood editor/shortcuts_tests.blood editor/navigation_tests.blood --engine native --timeout 900 --json`
+  passed 37/37. With the `0997e822` development tools,
+  `blood test integration/inspector_editor_tests.blood integration/export_editor_tests.blood integration/discovery_editor_tests.blood --engine native --timeout 2100 --json`
+  passed 3/3. The [Inspector](../integration/inspector_editor_tests.blood)
+  kept both competing values. The observer saw one Apply, its Undo and
+  Redo, and 13 attributed events from r1 to r14 including peer changes.
+  A withheld reply, expired choices and Use saved added no retries.
+  [Discovery](../integration/discovery_editor_tests.blood) exposed the
+  scoped schema before confirmation. Removing the grant at submit
+  cleared private fields. Reconnecting with another grant showed the
+  same r2 snapshot as the CLI. The [export](../integration/export_editor_tests.blood)
+  compared staged and published bytes after dependency removal. An edit
+  between prepare and publish left the r1 package intact and disabled
+  hash transfer for the failed job. CLI repetitions changed presentation
+  settings without changing package bytes or modes. A later rights denial
+  produced no third package. Rune memory scenes and real processes only.
+  Check the native clipboard, file manager, visual and keyboard routes
+  and filesystem crash boundaries separately.
 
 ## Merged-main debugging and catalog checks
 
