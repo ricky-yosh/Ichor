@@ -482,9 +482,9 @@ The service reports `cursor.expired`. All affected panels show a snapshot
 barrier and stale badge. Once a consistent snapshot arrives, panels replace
 their read model atomically and rerun context selection. A deleted object held
 by a pinned context remains as a stale, read-only placeholder with its original
-identity and last authorized provenance; it is not silently replaced by a
-recreated object. A user can explicitly clear the pin. A recreated object with
-a new generation is not treated as the same selection.
+identity and provenance only while still authorized. On read loss purge
+it. Clear the deleted selection. A user can explicitly clear the pin.
+A recreated generation cannot inherit the selection, pin or draft.
 
 ## Contract checks
 

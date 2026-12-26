@@ -63,7 +63,17 @@ Click the visible top search or focus it with the configurable shortcut. Both po
 
 Search ranks exact tool name/alias, category and project context, then recent usage; no agent transcript required. Results explain disabled states and keyboard navigation. Enter on a search hit opens/focuses a tool or prepares a typed operation; it must not implicitly perform an irreversible or rule-bypassing action. Explicit submit is a separate user action. All invoked engine mutations carry the canonical revision/observation/idempotency rules and return actionable conflict or validation results.
 
-Expose [placement, shortcut customization](canvas-experience.md#workspace-controls) and [named layout actions](personal-layouts.md#three-different-actions) by search. The command bar includes “Copy agent onboarding”, “Pause following”, “Resume following”, “Agent Activity”, “Restore personal layout”, “New panel window” and “Reduce motion”. Offer [Zoom Panel / Restore Layout](canvas-layout.md#zoom-panel--restore-layout) as a reversible window-local toggle, distinct from recovering the saved profile. Expose [Focus mode](canvas-experience.md#accessibility-and-reduced-distraction) and native fullscreen separately. Every contextual panel has a stable tool identity and can be opened manually regardless of whether it currently appears.
+Expose [workspace placement and shortcut customization](canvas-experience.md#workspace-controls)
+and [named layout actions](personal-layouts.md#three-different-actions) in search.
+**Open project** resumes the last working layout. Offer **Save named layout**,
+**Recall named layout**, **Share template** and **Import template** separately.
+[Zoom Panel / Restore Layout](canvas-layout.md#zoom-panel--restore-layout)
+only toggles the temporary overlay in the current window.
+
+Include Copy agent onboarding, Agent Activity, [Follow, Pause and Resume](canvas-events.md#showing-an-accepted-edit),
+New panel window, Reduce motion, [Focus mode](canvas-experience.md#accessibility-and-reduced-distraction)
+and native fullscreen separately. Every contextual panel has a stable tool
+identity and a manual open route even when hidden.
 
 ## Editing together
 

@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import runpy
 import tempfile
 import unittest
 
@@ -163,22 +164,52 @@ class DesignTests(unittest.TestCase):
                             "draft-recovery.md#kill-and-reopen" in r["boundary"] and
                             recovery <= set(r["related"]) for r in self.data["unillustrated"]))
 
+    def test_new_workspace_routes_check_the_primary_milestone(self):
+        # Load the local generator without shadowing the standard queue module.
+        journeys = runpy.run_path(str(ROOT / "PROGRESS/tools/queue.py"))["journeys"]
+        stages = {row["id"]: row for row in self.gates["milestones"]}
+        owners = {key: row for row in self.data["capabilities"] for key in row["contract_ids"]}
+        for key, route in (("AG-JOB-001", "Follow and job results"),
+                           ("SUPPORT-002", "Private draft recovery")):
+            wrong = {**owners, key: {**owners[key], "primary_milestone": "M6"}}
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, f"{route} assigns {key}"):
+                list(journeys(wrong, stages))
+
     def test_workspace_journey_keeps_independent_observations(self):
         queue = (ROOT / "PROGRESS/queue.md").read_text(encoding="utf-8")
         journey, = (line for line in queue.splitlines() if "[Personal workspaces and native windows]" in line)
         self.assertIn("(../docs/architecture/tooling/workspace-witnesses.md)", journey)
         self.assertRegex(journey, r"M3 SES-CONFLICT-005.*M6 GUI-LAYOUT-001–014.*E2E-UI-004.*M7")
         self.assertIn("GUI-UX-002/005/006/008", journey)
-        self.assertIn("GUI-EVENT-006/008–010", journey)
+        self.assertIn("GUI-EVENT-006/008–011", journey)
+        self.assertIn("GUI-CMD-001", journey)
+        for route, checks in {
+            "personal-layouts.md#compare-two-profiles": ("SES-REDACT-022", "GUI-LAYOUT-007/009/010/012"),
+            "canvas-contract-map.md#job-results-without-interruption": ("AG-JOB-001/002", "GUI-EVENT-010/011"),
+            "draft-recovery.md#kill-and-reopen": ("SES-RETRY-006", "GUI-LAYOUT-009/011–013"),
+        }.items():
+            row, = (line for line in queue.splitlines() if f"tooling/{route})" in line)
+            for check in checks:
+                self.assertIn(check, row)
         edges = {r["consumer"]: r["consumes"] for r in self.gates["integration_relations"]}
         cases = {
             "GUI-LAYOUT-014": ["GUI-LAYOUT-001", "GUI-LAYOUT-003", "GUI-LAYOUT-005"],
+            "GUI-LAYOUT-010": ["GUI-LAYOUT-007", "GUI-LAYOUT-009", "GUI-LAYOUT-012"],
+            "GUI-LAYOUT-012": ["GUI-EVENT-008", "SES-REDACT-022"],
+            "GUI-LAYOUT-013": ["GUI-LAYOUT-009", "GUI-LAYOUT-011", "GUI-LAYOUT-012",
+                               "GUI-EVENT-006", "GUI-EVENT-008", "SUPPORT-002"],
+            "GUI-UX-002": ["GUI-LAYOUT-013", "GUI-EVENT-006"],
+            "GUI-UX-005": ["GUI-CMD-001", "GUI-LAYOUT-005"],
+            "GUI-UX-008": ["GUI-EVENT-010", "GUI-EVENT-011", "GUI-EVENT-013", "E2E-RUN-005"],
+            "GUI-EVENT-010": ["GUI-LAYOUT-005", "GUI-EVENT-011", "SES-CONVERGE-012"],
+            "GUI-EVENT-011": ["AG-JOB-001", "AG-JOB-002", "GUI-EVENT-001", "GUI-EVENT-008"],
+            "GUI-EVENT-013": ["SES-SCOPE-008", "SES-RETRY-006"],
             "E2E-UI-004": ["GUI-LAYOUT-002", "GUI-LAYOUT-008", "GUI-LAYOUT-013", "RENDER-LIFETIME-001"],
             "GUI-FOUND-001": ["GUI-UX-005", "GUI-UX-006", "GUI-LAYOUT-009"],
             "GUI-EVENT-006": ["SES-CONFLICT-005", "SES-RETRY-006", "SES-REDACT-022"],
         }
         for owner in ("TERRAIN-003", "MESH-WORKSPACE-001", "SPRITE-003", "TEXTURE-003", "CINEMA-003"):
-            cases[owner] = ["GUI-LAYOUT-002", "GUI-LAYOUT-003", "GUI-EVENT-006"]
+            cases[owner] = ["GUI-LAYOUT-002", "GUI-LAYOUT-003", "GUI-LAYOUT-013", "GUI-EVENT-006"]
         for owner, checks in cases.items():
             self.assertTrue(set(checks).issubset(edges[owner]), owner)
         # Limit cycle detection to observations reused by the workspace fixtures.

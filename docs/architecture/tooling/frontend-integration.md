@@ -103,7 +103,8 @@ viewport picking, permissions or game output.
   Switching appearance issues no project edits. Include the [window
   toolbar, field editing and compact overflow](workspace-witnesses.md#route-one-command).
   Check disabled and pending actions through keyboard and pointer, focus
-  return, measured contrast against the selected target and motion override.
+  return, [measured contrast and hit areas](workspace-witnesses.md#measure-on-the-host)
+  against the selected target and motion override.
   [Literal style uses](../../design/audit/foundation.md#style-and-reuse) remain to reconcile.
 
 ## Local and remote frontend transports

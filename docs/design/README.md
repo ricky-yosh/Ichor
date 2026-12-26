@@ -15,8 +15,10 @@ include gizmos, snapping and graph editors.
 
 [Personal workspaces](../decisions-made/editor-workspaces.md) add independent
 UI and UX studies. Start with [revision rulings and recovery](revisions.md).
-The [original v3 ledger](sea-glass-v3.md) identifies replacements. Earlier
-alternatives remain available for comparison.
+The [original v3 ledger](sea-glass-v3.md) identifies replacements.
+Use the [five linked checks](../architecture/tooling/workspace-witnesses.md#ledger-checks)
+and [later approvals](../decisions-made/editor-workspaces.md#owner-clarifications).
+Earlier alternatives remain available for comparison.
 
 - [Panes, tabs and windows](catalog-panes.md) · [Workspace lifecycle](catalog-workspaces.md)
 - [Navigation](catalog-navigation.md) · [Inspector and drafts](catalog-inspection.md) · [Activity and shared views](catalog-activity.md)

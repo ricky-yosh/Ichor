@@ -17,7 +17,8 @@ panels. A project becomes legible through a few progressively revealed lenses:
 | **Orbit/Timeline** | Canvas is the hub; a bottom timeline and radial context actions open for simulation/debug | Makes time, selection, and jobs visible without modal dialogs | Radial actions can be hard to learn and keyboard users may prefer linear lists |
 
 These are proposed **panel layouts**. Quiet Canvas is the suggested
-starting layout. Split Lens and Orbit/Timeline arrange panels for editing
+starting arrangement. All use the same [workspace navigation](#workspace-controls),
+initially integrated in the header. Split Lens and Orbit/Timeline arrange panels for editing
 and debugging. Switching layouts preserves Follow, access rights and the
 [workspace graphics preset](../presentation/presets/inspection.md#workspace-selection)
 selection. [Follow starts off](canvas-events.md#showing-an-accepted-edit).

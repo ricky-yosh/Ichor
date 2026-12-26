@@ -8,7 +8,7 @@
 
 **Local storage and editor** — [Blood bsqlite and native UI (Rune)](native-storage-and-ui.md)
 
-**Personal editor workspaces** — [Navigation, named layouts, native shortcuts, windows and protected drafts](editor-workspaces.md)
+**Personal editor workspaces** — [Navigation, named layouts, shortcuts, windows, Follow and private recovery](editor-workspaces.md)
 
 **Physics portability** — [Game code targets Ichor’s physics API](physics-backends.md)
 

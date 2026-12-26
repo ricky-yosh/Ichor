@@ -5,7 +5,7 @@ Choose a workflow or stage. Use **Coverage** on the contract row to open its exa
 For UI work compare [current editor paths](../docs/design/audit/README.md) with the linked [reference scope](matrix.md#design-references).
 The [accepted directions](decisions.md#approved-decisions) define the product. The proposed acceptance checks below record no approvals or test results.
 
-Contract definition digest: `sha256:93348d01d1c7d1f61e9009fddd9105f55fb2dac7c8a5ecb019ab4cd9f5f7b834`.
+Contract definition digest: `sha256:b7b955f4cc14e6c5718c9df2f33f7fd87ea614278ecb011a35e291b02120e9f5`.
 
 [260 checks](matrix.md) · [41 groups](capabilities.json) · [68 uncontracted candidates](#uncontracted-candidates) · [34 subsystem interfaces](../docs/architecture/dependencies.md)
 
@@ -59,7 +59,10 @@ Keep headless, editor, offline and device evidence separate. At M7 distinguish a
 | [Jobs and diagnostics](../docs/architecture/tooling/agent-contract-map.md) | M3 AG-JOB-001/002 and SUPPORT-001/002 → M4 import and build → M6 capture and clipboard → M7 repeat AG-DEBUG-001, SES-DEBUG-011 and SUPPORT-001/002 on the packaged app and backend |
 | [Paused door and failed Step](../docs/architecture/tooling/agent-contract-map.md) | M3 SES-DEBUG-015 → M5 VER-RUN-002 and native recovery → M6 SES-CONVERGE-012, RENDER-SNAP-002 and E2E-RUN-006 → M7 adapter cost |
 | [History and live edits](../docs/architecture/tooling/canvas-contract-map.md) | M3 SES-UNDO-009 and SES-REDO-010 → M6 GUI-UX-002, GUI-EVENT-010, E2E-UI-003 and GUI-LAYOUT-014 |
-| [Personal workspaces and native windows](../docs/architecture/tooling/workspace-witnesses.md) | M3 SES-CONFLICT-005, SES-RETRY-006 and SES-REDACT-022 → M6 GUI-LAYOUT-001–014, GUI-FOUND-001, GUI-UX-002/005/006/008, GUI-EVENT-006/008–010 and E2E-UI-004 → M7 repeat device checks on the candidate |
+| [Personal workspaces and native windows](../docs/architecture/tooling/workspace-witnesses.md) | M3 SES-CONFLICT-005, SES-RETRY-006 and SES-REDACT-022 → M6 GUI-LAYOUT-001–014, GUI-FOUND-001, GUI-CMD-001, GUI-UX-002/005/006/008, GUI-EVENT-006/008–011 and E2E-UI-004 → M7 repeat device checks on the candidate |
+| [Named layouts and explicit sharing](../docs/architecture/tooling/personal-layouts.md#compare-two-profiles) | M3 SES-REDACT-022 → M6 GUI-LAYOUT-007/009/010/012 with two profiles → M7 inspect export and import on device |
+| [Follow and job results](../docs/architecture/tooling/canvas-contract-map.md#job-results-without-interruption) | M3 AG-JOB-001/002 → M6 SES-CONVERGE-012, GUI-EVENT-010/011 and GUI-UX-008 with Follow off first → M7 repeat with native input |
+| [Private draft recovery](../docs/architecture/tooling/draft-recovery.md#kill-and-reopen) | M3 SES-RETRY-006, SES-REDACT-022 and SUPPORT-002 → M6 GUI-LAYOUT-009/011–013, GUI-EVENT-006/008, GUI-UX-002 and MESH-WORKSPACE-001 → M7 repeat per host and check package exclusion |
 | [Native storage and editor](../docs/decisions-made/native-storage-and-ui.md) | M3 SES-ATOMIC-019 and SES-RETRY-006 → M6 E2E-UI-001 typed paths, GUI-UX-005/007, GUI-LAYOUT-008 and SUPPORT-002 on device → M7 QUAL-09 package boundaries |
 | [Pose and event handoffs](../docs/architecture/simulation/integration-workflow.md) | M5 E2E-RUN-002/004 with offline intent → M6 RENDER-SNAP-002 and separate device evidence where applicable |
 | [Point & Tell](creator-workflows.md#point--tell) | M3 AG-EDIT-006 → M5 VER-REPLAY-001/005 → M6 GUI-UX-009 |
@@ -322,13 +325,13 @@ Each [registry](capabilities.json) leaf appears at its primary assessment. Reuse
 | CAP-GUI-CMD | CAP-GUI-CMD-002 | [GUI-CMD-002](../docs/architecture/tooling/reactive-canvas.md) | — | — | [matrix](matrix.md#gui-cmd-002) |
 | CAP-GUI-CMD | CAP-GUI-CMD-003 | [GUI-CMD-003](../docs/architecture/tooling/reactive-canvas.md) | — | AG-DISC-003, SES-CATALOG-013 | [matrix](matrix.md#gui-cmd-003) |
 | CAP-GUI-UX | CAP-GUI-UX-001 | [GUI-UX-001](../docs/architecture/tooling/canvas-experience.md) | — | — | [matrix](matrix.md#gui-ux-001) |
-| CAP-GUI-UX | CAP-GUI-UX-002 | [GUI-UX-002](../docs/architecture/tooling/canvas-experience.md) | AG-READ-002, GUI-EVENT-006, GUI-EVENT-008, GUI-EVENT-009, GUI-LAYOUT-006, SES-CONVERGE-012, SES-REDO-010, SES-UNDO-009 | — | [matrix](matrix.md#gui-ux-002) |
+| CAP-GUI-UX | CAP-GUI-UX-002 | [GUI-UX-002](../docs/architecture/tooling/canvas-experience.md) | AG-READ-002, GUI-EVENT-006, GUI-EVENT-008, GUI-EVENT-009, GUI-LAYOUT-006, GUI-LAYOUT-013, SES-CONVERGE-012, SES-REDO-010, SES-UNDO-009 | — | [matrix](matrix.md#gui-ux-002) |
 | CAP-GUI-UX | CAP-GUI-UX-003 | [GUI-UX-003](../docs/architecture/tooling/canvas-experience.md) | — | — | [matrix](matrix.md#gui-ux-003) |
 | CAP-GUI-UX | CAP-GUI-UX-004 | [GUI-UX-004](../docs/architecture/tooling/canvas-experience.md) | — | — | [matrix](matrix.md#gui-ux-004) |
-| CAP-GUI-UX | CAP-GUI-UX-005 | [GUI-UX-005](../docs/architecture/tooling/canvas-experience.md) | GUI-LAYOUT-005 | — | [matrix](matrix.md#gui-ux-005) |
+| CAP-GUI-UX | CAP-GUI-UX-005 | [GUI-UX-005](../docs/architecture/tooling/canvas-experience.md) | GUI-CMD-001, GUI-LAYOUT-005 | — | [matrix](matrix.md#gui-ux-005) |
 | CAP-GUI-UX | CAP-GUI-UX-006 | [GUI-UX-006](../docs/architecture/tooling/canvas-experience.md) | — | — | [matrix](matrix.md#gui-ux-006) |
 | CAP-GUI-UX | CAP-GUI-UX-007 | [GUI-UX-007](../docs/architecture/tooling/canvas-experience.md) | — | — | [matrix](matrix.md#gui-ux-007) |
-| CAP-GUI-UX | CAP-GUI-UX-008 | [GUI-UX-008](../docs/architecture/tooling/canvas-experience.md) | GUI-CMD-002, GUI-LAYOUT-005, SES-PREVIEW-023 | — | [matrix](matrix.md#gui-ux-008) |
+| CAP-GUI-UX | CAP-GUI-UX-008 | [GUI-UX-008](../docs/architecture/tooling/canvas-experience.md) | E2E-RUN-005, GUI-CMD-002, GUI-EVENT-010, GUI-EVENT-011, GUI-EVENT-013, GUI-LAYOUT-005, SES-PREVIEW-023 | — | [matrix](matrix.md#gui-ux-008) |
 | CAP-GUI-LAYOUT | CAP-GUI-LAYOUT-001 | [GUI-LAYOUT-001](../docs/architecture/tooling/canvas-layout.md) | — | — | [matrix](matrix.md#gui-layout-001) |
 | CAP-GUI-LAYOUT | CAP-GUI-LAYOUT-002 | [GUI-LAYOUT-002](../docs/architecture/tooling/canvas-layout.md) | GUI-LAYOUT-001 | — | [matrix](matrix.md#gui-layout-002) |
 | CAP-GUI-LAYOUT | CAP-GUI-LAYOUT-003 | [GUI-LAYOUT-003](../docs/architecture/tooling/canvas-layout.md) | GUI-LAYOUT-001, GUI-LAYOUT-004 | — | [matrix](matrix.md#gui-layout-003) |
@@ -338,10 +341,10 @@ Each [registry](capabilities.json) leaf appears at its primary assessment. Reuse
 | CAP-GUI-LAYOUT | CAP-GUI-LAYOUT-007 | [GUI-LAYOUT-007](../docs/architecture/tooling/canvas-layout.md) | — | — | [matrix](matrix.md#gui-layout-007) |
 | CAP-GUI-LAYOUT | CAP-GUI-LAYOUT-008 | [GUI-LAYOUT-008](../docs/architecture/tooling/canvas-layout.md) | GUI-LAYOUT-002, GUI-LAYOUT-005, GUI-LAYOUT-012 | — | [matrix](matrix.md#gui-layout-008) |
 | CAP-GUI-LAYOUT | CAP-GUI-LAYOUT-009 | [GUI-LAYOUT-009](../docs/architecture/tooling/canvas-layout.md) | GUI-LAYOUT-001, GUI-LAYOUT-007 | — | [matrix](matrix.md#gui-layout-009) |
-| CAP-GUI-LAYOUT | CAP-GUI-LAYOUT-010 | [GUI-LAYOUT-010](../docs/architecture/tooling/canvas-layout.md) | — | — | [matrix](matrix.md#gui-layout-010) |
+| CAP-GUI-LAYOUT | CAP-GUI-LAYOUT-010 | [GUI-LAYOUT-010](../docs/architecture/tooling/canvas-layout.md) | GUI-LAYOUT-007, GUI-LAYOUT-009, GUI-LAYOUT-012 | — | [matrix](matrix.md#gui-layout-010) |
 | CAP-GUI-LAYOUT | CAP-GUI-LAYOUT-011 | [GUI-LAYOUT-011](../docs/architecture/tooling/canvas-layout.md) | — | — | [matrix](matrix.md#gui-layout-011) |
-| CAP-GUI-LAYOUT | CAP-GUI-LAYOUT-012 | [GUI-LAYOUT-012](../docs/architecture/tooling/canvas-layout.md) | — | — | [matrix](matrix.md#gui-layout-012) |
-| CAP-GUI-LAYOUT | CAP-GUI-LAYOUT-013 | [GUI-LAYOUT-013](../docs/architecture/tooling/canvas-layout.md) | GUI-LAYOUT-002, GUI-LAYOUT-009, SES-RETRY-006 | — | [matrix](matrix.md#gui-layout-013) |
+| CAP-GUI-LAYOUT | CAP-GUI-LAYOUT-012 | [GUI-LAYOUT-012](../docs/architecture/tooling/canvas-layout.md) | GUI-EVENT-008, SES-REDACT-022 | — | [matrix](matrix.md#gui-layout-012) |
+| CAP-GUI-LAYOUT | CAP-GUI-LAYOUT-013 | [GUI-LAYOUT-013](../docs/architecture/tooling/canvas-layout.md) | GUI-EVENT-006, GUI-EVENT-008, GUI-LAYOUT-002, GUI-LAYOUT-009, GUI-LAYOUT-011, GUI-LAYOUT-012, SES-RETRY-006, SUPPORT-002 | — | [matrix](matrix.md#gui-layout-013) |
 | CAP-GUI-LAYOUT | CAP-GUI-LAYOUT-014 | [GUI-LAYOUT-014](../docs/architecture/tooling/canvas-layout.md) | GUI-LAYOUT-001, GUI-LAYOUT-003, GUI-LAYOUT-005, GUI-LAYOUT-008, GUI-LAYOUT-012 | — | [matrix](matrix.md#gui-layout-014) |
 | CAP-GUI-EVENT | CAP-GUI-EVENT-001 | [GUI-EVENT-001](../docs/architecture/tooling/canvas-events.md) | SES-CURSOR-021, SES-EVENT-004, SES-REDACT-022, SES-RESUME-007 | — | [matrix](matrix.md#gui-event-001) |
 | CAP-GUI-EVENT | CAP-GUI-EVENT-002 | [GUI-EVENT-002](../docs/architecture/tooling/canvas-events.md) | — | — | [matrix](matrix.md#gui-event-002) |
@@ -350,12 +353,12 @@ Each [registry](capabilities.json) leaf appears at its primary assessment. Reuse
 | CAP-GUI-EVENT | CAP-GUI-EVENT-005 | [GUI-EVENT-005](../docs/architecture/tooling/canvas-events.md) | — | — | [matrix](matrix.md#gui-event-005) |
 | CAP-GUI-EVENT | CAP-GUI-EVENT-006 | [GUI-EVENT-006](../docs/architecture/tooling/canvas-events.md) | SES-CONFLICT-005, SES-REDACT-022, SES-RETRY-006 | — | [matrix](matrix.md#gui-event-006) |
 | CAP-GUI-EVENT | CAP-GUI-EVENT-007 | [GUI-EVENT-007](../docs/architecture/tooling/canvas-events.md) | — | — | [matrix](matrix.md#gui-event-007) |
-| CAP-GUI-EVENT | CAP-GUI-EVENT-008 | [GUI-EVENT-008](../docs/architecture/tooling/canvas-events.md) | — | — | [matrix](matrix.md#gui-event-008) |
+| CAP-GUI-EVENT | CAP-GUI-EVENT-008 | [GUI-EVENT-008](../docs/architecture/tooling/canvas-events.md) | SES-REDACT-022 | — | [matrix](matrix.md#gui-event-008) |
 | CAP-GUI-EVENT | CAP-GUI-EVENT-009 | [GUI-EVENT-009](../docs/architecture/tooling/canvas-events.md) | — | — | [matrix](matrix.md#gui-event-009) |
-| CAP-GUI-EVENT | CAP-GUI-EVENT-010 | [GUI-EVENT-010](../docs/architecture/tooling/canvas-events.md) | — | — | [matrix](matrix.md#gui-event-010) |
-| CAP-GUI-EVENT | CAP-GUI-EVENT-011 | [GUI-EVENT-011](../docs/architecture/tooling/canvas-events.md) | — | — | [matrix](matrix.md#gui-event-011) |
+| CAP-GUI-EVENT | CAP-GUI-EVENT-010 | [GUI-EVENT-010](../docs/architecture/tooling/canvas-events.md) | GUI-EVENT-011, GUI-LAYOUT-005, SES-CONVERGE-012 | — | [matrix](matrix.md#gui-event-010) |
+| CAP-GUI-EVENT | CAP-GUI-EVENT-011 | [GUI-EVENT-011](../docs/architecture/tooling/canvas-events.md) | AG-JOB-001, AG-JOB-002, GUI-EVENT-001, GUI-EVENT-008 | — | [matrix](matrix.md#gui-event-011) |
 | CAP-GUI-EVENT | CAP-GUI-EVENT-012 | [GUI-EVENT-012](../docs/architecture/tooling/canvas-events.md) | — | — | [matrix](matrix.md#gui-event-012) |
-| CAP-GUI-EVENT | CAP-GUI-EVENT-013 | [GUI-EVENT-013](../docs/architecture/tooling/canvas-events.md) | — | — | [matrix](matrix.md#gui-event-013) |
+| CAP-GUI-EVENT | CAP-GUI-EVENT-013 | [GUI-EVENT-013](../docs/architecture/tooling/canvas-events.md) | SES-RETRY-006, SES-SCOPE-008 | — | [matrix](matrix.md#gui-event-013) |
 | CAP-GUI-EVENT | CAP-GUI-EVENT-014 | [GUI-EVENT-014](../docs/architecture/tooling/canvas-events.md) | — | — | [matrix](matrix.md#gui-event-014) |
 | CAP-RUN-FLOW | CAP-E2E-RUN-006 | [E2E-RUN-006](../docs/architecture/simulation/integration-workflow.md) | RENDER-SNAP-002, SES-CONVERGE-012, SES-DEBUG-015 | — | [matrix](matrix.md#e2e-run-006) |
 | CAP-FRONTEND | CAP-GUI-FOUND-001 | [GUI-FOUND-001](../docs/architecture/tooling/frontend-integration.md) | GUI-LAYOUT-001, GUI-LAYOUT-007, GUI-LAYOUT-009, GUI-UX-005, GUI-UX-006 | — | [matrix](matrix.md#gui-found-001) |
@@ -368,12 +371,12 @@ Each [registry](capabilities.json) leaf appears at its primary assessment. Reuse
 | CAP-POINT-TELL | CAP-GUI-UX-009 | [GUI-UX-009](../docs/architecture/tooling/canvas-experience.md) | AG-EDIT-006, GUI-UX-005, VER-REPLAY-001, VER-REPLAY-005 | — | [matrix](matrix.md#gui-ux-009) |
 | CAP-PLAYABLE-PREVIEW | CAP-GUI-UX-010 | [GUI-UX-010](../docs/architecture/tooling/canvas-experience.md) | SES-CONVERGE-012, SES-PREVIEW-024, SES-REDO-010, VER-RUN-004 | — | [matrix](matrix.md#gui-ux-010) |
 | CAP-MUSIC | CAP-GUI-UX-011 | [GUI-UX-011](../docs/architecture/tooling/canvas-experience.md) | E2E-ASSET-003, E2E-RUN-007, SES-CONVERGE-012, SVC-AUDIO-001 | — | [matrix](matrix.md#gui-ux-011) |
-| CAP-TERRAIN | CAP-TERRAIN-003 | [TERRAIN-003](../docs/architecture/tooling/authoring/terrain.md) | GUI-CMD-002, GUI-EVENT-006, GUI-FOUND-001, GUI-LAYOUT-002, GUI-LAYOUT-003, RENDER-SNAP-001, TERRAIN-001, TERRAIN-002 | — | [matrix](matrix.md#terrain-003) |
+| CAP-TERRAIN | CAP-TERRAIN-003 | [TERRAIN-003](../docs/architecture/tooling/authoring/terrain.md) | GUI-CMD-002, GUI-EVENT-006, GUI-FOUND-001, GUI-LAYOUT-002, GUI-LAYOUT-003, GUI-LAYOUT-013, RENDER-SNAP-001, TERRAIN-001, TERRAIN-002 | — | [matrix](matrix.md#terrain-003) |
 | CAP-MESH | CAP-MESH-WORKSPACE-001 | [MESH-WORKSPACE-001](../docs/architecture/tooling/authoring/mesh.md) | GUI-EVENT-006, GUI-EVENT-008, GUI-EVENT-009, GUI-FOUND-001, GUI-LAYOUT-002, GUI-LAYOUT-003, GUI-LAYOUT-013, MESH-001 | — | [matrix](matrix.md#mesh-workspace-001) |
 | CAP-MESH | CAP-MESH-003 | [MESH-003](../docs/architecture/tooling/authoring/mesh.md) | GUI-CMD-002, MESH-002, MESH-WORKSPACE-001 | — | [matrix](matrix.md#mesh-003) |
-| CAP-SPRITE | CAP-SPRITE-003 | [SPRITE-003](../docs/architecture/tooling/authoring/sprite.md) | GUI-CMD-002, GUI-EVENT-006, GUI-FOUND-001, GUI-LAYOUT-002, GUI-LAYOUT-003, SPRITE-001, SPRITE-002 | — | [matrix](matrix.md#sprite-003) |
-| CAP-TEXTURE | CAP-TEXTURE-003 | [TEXTURE-003](../docs/architecture/tooling/authoring/texture.md) | GUI-CMD-002, GUI-EVENT-006, GUI-FOUND-001, GUI-LAYOUT-002, GUI-LAYOUT-003, RENDER-SNAP-001, TEXTURE-002 | — | [matrix](matrix.md#texture-003) |
-| CAP-CINEMA | CAP-CINEMA-003 | [CINEMA-003](../docs/architecture/tooling/authoring/cinematics.md) | CINEMA-001, CINEMA-002, GUI-EVENT-006, GUI-FOUND-001, GUI-LAYOUT-002, GUI-LAYOUT-003, RENDER-AA-001, RENDER-SNAP-002 | — | [matrix](matrix.md#cinema-003) |
+| CAP-SPRITE | CAP-SPRITE-003 | [SPRITE-003](../docs/architecture/tooling/authoring/sprite.md) | GUI-CMD-002, GUI-EVENT-006, GUI-FOUND-001, GUI-LAYOUT-002, GUI-LAYOUT-003, GUI-LAYOUT-013, SPRITE-001, SPRITE-002 | — | [matrix](matrix.md#sprite-003) |
+| CAP-TEXTURE | CAP-TEXTURE-003 | [TEXTURE-003](../docs/architecture/tooling/authoring/texture.md) | GUI-CMD-002, GUI-EVENT-006, GUI-FOUND-001, GUI-LAYOUT-002, GUI-LAYOUT-003, GUI-LAYOUT-013, RENDER-SNAP-001, TEXTURE-002 | — | [matrix](matrix.md#texture-003) |
+| CAP-CINEMA | CAP-CINEMA-003 | [CINEMA-003](../docs/architecture/tooling/authoring/cinematics.md) | CINEMA-001, CINEMA-002, GUI-EVENT-006, GUI-FOUND-001, GUI-LAYOUT-002, GUI-LAYOUT-003, GUI-LAYOUT-013, RENDER-AA-001, RENDER-SNAP-002 | — | [matrix](matrix.md#cinema-003) |
 
 ### M7
 

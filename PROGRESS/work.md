@@ -6,8 +6,39 @@ was exercised, what failed and what remains. For editor work include the
 [UI comparison](evidence.md#ui-acceptance). Use [implementation.md](implementation.md)
 for code and test declarations even when no run is recorded.
 
-[Editor audit](#editor-audit) · [Blood 0.0.23](#blood-0023-migration) · [Continuous builds](#continuous-builds) · [Beta handoff](#coverage-at-the-beta-handoff) ·
+[Sea Glass](#sea-glass-reconciliation) · [Editor audit](#editor-audit) · [Blood 0.0.23](#blood-0023-migration) · [Continuous builds](#continuous-builds) · [Beta handoff](#coverage-at-the-beta-handoff) ·
 [Scene edit pilot](#scene-edit-pilot) · [Open qualification](#open-qualification)
+
+## Sea Glass reconciliation
+
+26 December 2026 · Audit baseline `8416809`. The [supplied ledger](../docs/design/sea-glass-v3.md)
+matches SHA-256 `fbbf7c3aa2a1048165ac60ed664720703a1cc0eb01bbe1a96a74532698b875f5`.
+Reconciled [30 studies and 35 atlas entries](../docs/design/revisions.md#revision-rulings)
+and [subsequent owner decisions](../docs/decisions-made/editor-workspaces.md#owner-clarifications).
+All 182 catalog IDs resolve in the matrix. UI-087 remains exploratory
+without a contract. The UI-096 comparison is still missing.
+
+On clean `43a8a40`, Debian 13 x86-64, Blood 0.0.23 (`304e45c1`), reran
+existing cases using the [audit command and disposable setup](#editor-audit).
+Application and Blood test sources match `0f2d488`.
+
+- `editor/` passed **76/76**. GUI-LAYOUT-012/013, GUI-EVENT-006/009 and
+  GUI-CMD-002 cover in-memory purge, exit review, receipt lookup, continued
+  typing, selection and stale plans. GUI-LAYOUT-014 remains a model check.
+  The host case exercised unavailable service handling with smoke disabled.
+- `ichorchecks.ipc test_lost_reply_crash_and_writer_resume`,
+  `ichorchecks.live test_project_and_isolated_run`, `integration/jobs_tests.blood`
+  and `integration/support_tests.blood` passed **10/10**. SES-RETRY-006,
+  SES-SCOPE-008, AG-JOB-001/002 and SUPPORT-002 have process observations
+  for receipt recovery, isolated inputs, job history and report boundaries.
+- `integration/ --tag progress` passed **24/24**. The [Python suite](README.md#reproduce-the-inventory-and-matrix)
+  passed **26/26** on the same content. These check documentation integrity.
+
+No runner-reported failure, cached verdict, skip, refusal or omission.
+No window, screen reader or macOS observation. No new GUI behavior was
+exercised. [All five ledger checks](../docs/architecture/tooling/workspace-witnesses.md#ledger-checks),
+template exchange, native key remapping, quiet job review and **private
+draft recovery** need new evidence, including an editor process kill.
 
 ## Editor audit
 

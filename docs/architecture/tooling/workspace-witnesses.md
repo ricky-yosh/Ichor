@@ -17,6 +17,28 @@ receipts, world and saved graphics preference before and after. **Zero**
 game writes, gameplay input or Undo entries from local actions. Isolate
 scripted edits and verify their exact effects separately.
 
+## Ledger checks
+
+Follow the [original check numbers](../../design/sea-glass-v3.md#acceptance-checks-for-the-implementation-audit)
+through these cases. Report each observation separately under its existing ID.
+
+1. **Exact text and identity** · [Unpinned switch](#select-pin-and-resolve)
+   and [native return](#detach-and-recover) under GUI-EVENT-006 and GUI-LAYOUT-013.
+2. **Competing saves** · [Both resolutions and the next race](#select-pin-and-resolve)
+   under GUI-UX-002 and SES-CONFLICT-005. Include the [observer](canvas-contract-map.md#character-comparison-fixture).
+3. **Fit and clearance** · [Window and rail variants](#route-one-command)
+   with [two pins and a floating card](#select-pin-and-resolve) under GUI-LAYOUT-005/006.
+4. **Return and reopen** · [Transfer views](#split-move-and-switch), [lose a display](#detach-and-recover)
+   and [restore](#restore-a-profile) under GUI-LAYOUT-002/008/009 and E2E-UI-004.
+5. **Access throughout** · [Keyboard, reader, focus, movement and contrast](#route-one-command)
+   under GUI-UX-005/006 and GUI-FOUND-001. Repeat cancelled and interrupted paths.
+
+For [owner clarifications](../../decisions-made/editor-workspaces.md#owner-clarifications)
+also run [template sharing](personal-layouts.md#compare-two-profiles),
+[native remapping](#route-one-command), [job review](canvas-contract-map.md#job-results-without-interruption)
+and [private restart](draft-recovery.md#kill-and-reopen). No single clip
+establishes these behaviors.
+
 ## Split, move and switch
 
 GUI-LAYOUT-001–005/007 · [Panes](../../design/catalog-panes.md) · [Workspaces](../../design/catalog-workspaces.md)
@@ -72,14 +94,34 @@ GUI-CMD-001 · GUI-LAYOUT-005/006/007 · GUI-UX-005/006/008 · GUI-FOUND-001
   visible refusal, no stolen text or game input and one-scope Escape.
 - **Access.** Verify visible focus, named targets, text equivalents for
   pending and pinned states, announcements, contrast and measured target
-  sizes against the registered host criteria. Repeat with platform reader,
-  enlarged text, high contrast and keyboard only. Verify top search in
-  normal mode and test alternate controls for every drag.
+  sizes against the [registered criteria](#measure-on-the-host). Repeat
+  with platform reader, enlarged text, high contrast and keyboard only.
+  Verify top search in normal mode and alternate controls for every drag.
 - Cross Focus on/off (UX-068), Maximize, true OS fullscreen and reduced
   motion. Verify OS state, retained signals, no trapped focus, no motion
   when reduced and unchanged settings for each independent toggle.
   Compare the [same primitives](frontend-integration.md#editor-ui-foundation)
   in two workspaces. No restyling of authored content.
+
+### Measure on the host
+
+Proposed comparison floors for Ichor-drawn controls, subject to stricter
+host rules. Register the target and units before testing.
+
+- Check [label text at 4.5:1](https://github.com/w3c/wcag/blob/1c963c2e30c429e04071ce0d4d564f2382642d29/techniques/general/G18.html#L1-L12)
+  and [essential control and state cues at 3:1](https://github.com/w3c/wcag/blob/1c963c2e30c429e04071ce0d4d564f2382642d29/understanding/21/non-text-contrast.html#L22-L45)
+  against adjacent backgrounds, including focus over a moving viewport.
+  Compare unrounded ratios on the lightest and darkest fixture frames.
+- Try a 24 × 24 logical-unit hit area for toolbar, tab and field actions.
+  Check actual input regions and edge clicks at each scale. Fail undersized
+  or overlapping actions. Move excess actions to accessible overflow.
+  The [web precedent](https://github.com/w3c/wcag/blob/1c963c2e30c429e04071ce0d4d564f2382642d29/understanding/22/target-size-minimum.html#L24-L47)
+  uses CSS pixels and allows exceptions. This native trial assumes no CSS
+  conversion or WCAG qualification.
+- Record the platform reader, locale, actual announcement and focus return.
+  Fail on missing names, values or changes, private detail after revocation,
+  inaccessible actions, duplicate invocations or travel in reduced mode.
+  Compare OS-owned chrome by behavior. The filmed title bars are illustrative.
 
 ## Detach and recover
 

@@ -127,7 +127,11 @@ headless edit cannot establish what a person saw or could do in Rune.
    needs distinct assertions. Keep alternatives out of the expected result.
    Specify what to compare and any allowed differences before the run.
    Flag missing references and exploratory details. A mockup adds no feature
-   commitment, acceptance threshold or runtime evidence.
+   commitment, acceptance threshold or runtime evidence. For Sea Glass
+   use the [five ledger checks](../docs/architecture/tooling/workspace-witnesses.md#ledger-checks)
+   and the [later approvals](../docs/decisions-made/editor-workspaces.md#owner-clarifications).
+   Treat each numbered comparison and each unillustrated requirement as
+   a separate observation. Use a synthetic conflict and crash fixture.
 2. **Reproduce each state.** Record the build and launch command, host and
    renderer, fixture and data revision, permissions, window and viewport
    dimensions, display scale, layout, camera, selection, settings and input
@@ -160,7 +164,9 @@ headless edit cannot establish what a person saw or could do in Rune.
    Retain captures, comparisons and test outputs with hashes in authorized
    storage outside Git. Share only redacted references. Exclude grants,
    endpoints, local paths, private project or player data and raw speech
-   from shared evidence.
+   from shared evidence. For [process loss](../docs/architecture/tooling/draft-recovery.md#kill-and-reopen)
+   record the last protected version, kill point, independent service
+   outcome and disclosure checks. Never attach a checkpoint or retry key.
 
 For [GUI-UX-009](matrix.md#gui-ux-009), compare the visible target
 and scope with [41](../docs/design/README.md#agent-collaboration). Then

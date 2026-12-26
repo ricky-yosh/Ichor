@@ -102,18 +102,21 @@ a wall, a loaded structure and persistent rubble. Presentation, target cost
 and update recovery use the corresponding M6–M8 evidence.
 
 **M6 personal workspaces.** Keep the [accepted model](../docs/decisions-made/editor-workspaces.md).
-The [previous fixture runs](work.md#editor-audit) leave these assertions open.
+The [existing runs](work.md#sea-glass-reconciliation) leave the
+[expanded checks](../docs/architecture/tooling/workspace-witnesses.md#ledger-checks) open.
 
-1. Check the [tree and legacy profiles](../docs/architecture/tooling/workspace-witnesses.md#restore-a-profile)
-   before binding input to the new identities. Preserve service recovery
-   and headless permissions from M3.
-2. Qualify [keyboard, toolbar and focus](../docs/architecture/tooling/workspace-witnesses.md#route-one-command)
-   and the shared foundation. Exercise the [Zoom Panel / Restore Layout case](../docs/architecture/tooling/canvas-contract-map.md#zoom-round-trip)
-   and [native window return](matrix.md#e2e-ui-004) on each claimed host.
+1. Reuse M3 permission, receipt and job checks. Qualify the
+   [tree and legacy profiles](../docs/architecture/tooling/workspace-witnesses.md#restore-a-profile)
+   before [named recall and sharing](../docs/architecture/tooling/personal-layouts.md).
+2. Test [integrated tabs, remapping, toolbar and focus](../docs/architecture/tooling/workspace-witnesses.md#route-one-command)
+   and the shared foundation. Exercise [Maximize](../docs/architecture/tooling/canvas-contract-map.md#zoom-round-trip)
+   and [native return](matrix.md#e2e-ui-004) on each claimed host.
 3. Race [Inspector edits](../docs/architecture/tooling/workspace-witnesses.md#select-pin-and-resolve)
-   and resume each authoring workflow separately. Recheck host-dependent
-   evidence for the M7 target. [Panel options](../docs/architecture/decision-queue.md)
-   still under review cannot earn credit from these fixtures.
+   and [job results](../docs/architecture/tooling/canvas-contract-map.md#job-results-without-interruption)
+   with Follow off first. Check [process loss](../docs/architecture/tooling/draft-recovery.md#kill-and-reopen)
+   separately from suspension in every authoring workflow. M7 repeats
+   host and privacy checks on the candidate. Keep [unapproved options](../docs/architecture/decision-queue.md)
+   outside these claims.
 
 The proposed [3D hair motion sequence](hair-motion.md) connects M5 guide
 physics with M6 follower and crowd checks, M7 device costs and M8 restore.

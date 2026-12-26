@@ -28,6 +28,12 @@ Check the [scene and replay cases](creator-workflows.md#point--tell) too.
 A comparison of corrected targets on both clients, real microphone refusal
 and matching running-app screenshots still need evidence.
 
+Use the [ledger checks](../docs/architecture/tooling/workspace-witnesses.md#ledger-checks)
+to trace an original Sea Glass interaction. For a case without a clip, follow
+[private recovery](../docs/architecture/tooling/draft-recovery.md#kill-and-reopen)
+from [GUI-LAYOUT-013](matrix.md#gui-layout-013) to [current exit behavior](../docs/design/audit/workspace.md#what-survives-a-process-exit)
+and [remaining observations](work.md#sea-glass-reconciliation).
+
 For **Maximize** use the [worked route](../docs/design/audit/README.md#trace-a-change)
 from GUI-LAYOUT-014 to both clips and the current model test. The
 [reviewed run](work.md#editor-audit) leaves exact native restoration open.
