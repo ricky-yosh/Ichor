@@ -772,6 +772,28 @@ output or assistive technology.
   blood test integration/capture_editor_tests.blood integration/connect_editor_tests.blood --engine native --timeout 2100 --json
   ```
 
+- **GUI-UX-002, GUI-EVENT-010, SES-CONFLICT-005**. On `f1cabb8a`
+  the two groups below passed 57/57 and 2/2 against the `de886b5a`
+  dev tools. A hidden or clipped Inspector used to suppress Activity
+  even when the comparison was absent. At 960×560 with enlarged text
+  the first resized Rune frame now uses the current bounds. The
+  [30 mixed-input rounds](../editor/review_host_tests.blood) used fresh
+  memory clients on one disposable owner. CLI and direct RPC supplied
+  15 visible peer changes each. All 30 offscreen resets came from the CLI.
+  A stale plan never committed. Each explicit rebase showed the target,
+  revision and X 8 → 5 diff and the resulting revision. Recovery before
+  these rounds also refused stale Apply. Reviewed Undo and Redo returned
+  X 8 → 2 → 8. An independent writer checked all 93 post-setup events
+  through r94, including writer and reversal targets. The adjacent
+  [Inspector case](../integration/inspector_editor_tests.blood) covered
+  uncertain Apply. Verify native focus, actual overlap, screen readers,
+  Keychain restart and visual differences separately.
+
+  ```sh
+  blood test editor/activity_tests.blood editor/status_witness_tests.blood editor/main_tests.blood editor/inspector_tests.blood editor/navigation_tests.blood editor/client_tests.blood editor/recovery_tests.blood editor/projection_tests.blood editor/viewport_tests.blood --engine native --timeout 900 --json
+  blood test integration/review_editor_tests.blood integration/inspector_editor_tests.blood --engine native --timeout 2100 --json
+  ```
+
 ## Merged-main debugging and catalog checks
 
 26 December 2026 · Local Mac arm64, macOS 27.3.1, Blood 0.0.23

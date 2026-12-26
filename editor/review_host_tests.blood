@@ -1,0 +1,282 @@
+namespace ichoreditor
+
+// Compare individual visible Rune nodes. A matching value in the raw
+// request, in an offscreen control or split across nodes cannot count.
+fn review_shows(scene: ui.Scene<Action>, text: str) -> bool {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let gone: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = scene.a11y.pack_full(mut nodes, mut gone, mut bytes)
+    let labels = std.text.from_utf8(bytes) ?? return false
+    for node in nodes {
+        if node.w <= 0.0 || node.h <= 0.0 { continue }
+        let start = node.label_at.to_u64()
+        if labels[start..start + node.label_len.to_u64()] == text { return true }
+    }
+    false
+}
+
+priv fn review_snapshot(e: Editor, dir: str, revision: u64, x: u64)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let observed = editor_cli(dir, "session.snapshot", scope_params("p-demo", "scene-main").finish())?
+    let saved = std.json.decode<Snapshot>(observed.encode())?
+    assert saved.revision == revision && saved.cursor.sequence == revision
+    assert saved.objects[0].object_id == "root" && saved.objects[0].position == [x.to_f64(), 5.0, 1.0].to_vec()
+    assert e.client.phase == .Live && e.client.projection is .Some(p) && p.stale.is_empty() && p.snapshot == saved
+}
+
+priv fn review_position(mut scene: ui.Scene<Action>, mut e: Editor, button: ui.Id, revision: u64, old: u64,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.test.Asserts } fails { std.json.Bad, NotFound } {
+    inspector_plan(mut scene, mut e, button, revision, inbox, outbox)
+    let draft = e.client.drafts.get(3)?
+    assert draft.object_id == "root" && draft.axis == "Position" && draft.revision == revision
+    assert std.json.decode<Vec<f64>>(draft.old)? == [old.to_f64(), 5.0, 1.0].to_vec()
+    assert std.json.decode<Vec<f64>>(draft.value)? == [5.0f64, 5.0, 1.0].to_vec()
+    assert review_shows(scene, "Review author.batch.apply")
+    assert review_shows(scene, "root · Position · revision $revision · ${draft.old} → ${draft.value}")
+    assert review_shows(scene, "Cancel") && review_shows(scene, "Apply edit now")
+}
+
+priv fn review_accepted(mut scene: ui.Scene<Action>, mut e: Editor, panel: u64, method: str, revision: u64,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) needs { std.test.Asserts, DraftStore }
+    fails { NotFound } {
+    inspector_press(mut scene, mut e, ui.key("canvas").child("review").child("actions").child("submit"), "submit")
+    let _ = e.private_tick()
+    assert e.client.pending is .Some(req) && req.work.method == method
+    assert drain(mut e, inbox, outbox)
+    let _ = e.private_tick()
+    mesh_render(mut scene, mut e)
+    let receipt = e.client.results.get(panel)?
+    assert (receipt.get("revision") ?? .Null).as_u64() == .Some(revision)
+    assert text_at(receipt, "transaction_id") == "tx-$revision"
+    assert review_shows(scene, "$method · revision $revision · tx-$revision")
+    assert review_shows(scene, "scene-main · r$revision")
+    assert e.client.drafts.is_empty() && !e.private_unknown() && e.client.review.is_none() && e.client.pending.is_none()
+}
+
+// Race a real stale Submit before notification, then keep the competing
+// save and reverse that exact transaction with an authorized owner grant.
+priv fn review_reversals(mut e: Editor, dir: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts, DraftStore } fails { std.sys.IoError, std.json.Bad, NotFound } {
+    let scene = ui.Scene.open<Action>(8192, 1440.0, 900.0)
+    scene.prefer(.Instant)
+    e.change(.Preset("Split Lens"))
+    e.change(.Resize { window: 1, width: 1440, height: 900, scale: 1 })
+    mesh_render(mut scene, mut e)
+    let inspector = mesh_view(3, 1)
+    inspector_press(mut scene, mut e, mesh_view(2).child("object-root"), "Mira")
+    inspector_press(mut scene, mut e, inspector.child("edit").child("move"), "move")
+    mesh_type(mut scene, mut e, inspector.child("X").child("value"), "5")
+    let draft = e.client.drafts.get(3)?
+    let location = e.drafts_private.fields.get(3)?.location()
+    assert e.private_tick() && e.drafts_private.saved.records.len() == 1
+
+    // Reset both the Editor and Rune surface. Only the private fixture
+    // store survives. Reauthorize, then deliberately resume and review.
+    let target = e.client.target.clone()
+    e = Editor.new(target, "review-recovered")
+    editor_reconnect(mut e, inbox, outbox)
+    e.change(.Preset("Split Lens"))
+    e.change(.Resize { window: 1, width: 1440, height: 900, scale: 1 })
+    let _ = e.private_tick()
+    scene = ui.Scene.open<Action>(8192, 1440.0, 900.0)
+    scene.prefer(.Instant)
+    mesh_render(mut scene, mut e)
+    assert e.private_offer() is .Some(record) && record.draft() == draft && record.location == location
+    assert e.client.drafts.is_empty() && e.client.review.is_none() && e.client.pending.is_none()
+    let resume = ui.key("canvas").child("signals").child("private").child("resume")
+    inspector_press(mut scene, mut e, resume, "resume")
+    let _ = e.private_tick()
+    mesh_render(mut scene, mut e)
+    assert e.client.drafts.get(3)? == draft && e.drafts_private.fields.get(3)?.location() == location
+    assert e.client.review.is_none() && e.client.pending.is_none()
+    review_snapshot(e, dir, 1, 2)?
+    review_position(mut scene, mut e, inspector.child("review"), 1, 2, inbox, outbox)?
+    competing_position(dir, 2, 8)?
+    let canvas = ui.key("canvas")
+    inspector_press(mut scene, mut e, canvas.child("review").child("actions").child("submit"), "stale submit")
+    let _ = e.private_tick()
+    assert e.client.pending is .Some(req) && req.work.method == "author.batch.apply"
+    assert exchange(mut e, inbox, outbox)
+    assert e.client.status.starts_with("conflict.stale_revision") && e.client.pending is .Some(poll) &&
+        poll.work.method == "session.subscribe"
+    assert drain(mut e, inbox, outbox)
+    let _ = e.private_tick()
+    mesh_render(mut scene, mut e)
+    assert e.client.drafts.get(3)? == draft && !e.client.results.contains(3) && !e.follow()
+    assert review_shows(scene, "Position X changed by b") && !review_shows(scene, "Activity · r2")
+    review_snapshot(e, dir, 2, 8)?
+    inspector_press(mut scene, mut e, inspector.child("use-saved"), "use saved")
+    let _ = e.private_tick()
+    assert e.client.drafts.is_empty() && e.client.pending.is_none() && e.client.review.is_none()
+    e.change(.Open { window: 1, kind: "Agent Activity" })
+    let .Some(pos) = e.layout.locate(4) else { assert false; return }
+    let activity = mesh_view(4, pos.group)
+    mesh_render(mut scene, mut e)
+    inspector_land(mut scene, mut e, activity.child("filter"))
+    for (method, sequence, x) in [("edit.undo", 2u64, 2u64), ("edit.redo", 3, 8)] {
+        inspector_press(mut scene, mut e, activity.child("tx-$sequence"), "peer transaction")
+        let token = e.transient.invocation
+        inspector_press(mut scene, mut e, canvas.child("detail-$token").child("actions").child(method), method)
+        assert e.client.review is .Some(item) && item.method == method && text_at(item.params, "transaction_id") == "tx-2"
+        assert review_shows(scene, "Original edit by b at r2 · tx-2 · scene-main/root/Transform.position")
+        assert e.client.pending.is_none()
+        review_snapshot(e, dir, sequence, if sequence == 2 { 8 } else { 2 })?
+        review_accepted(mut scene, mut e, 4, method, sequence + 1, inbox, outbox)?
+        review_snapshot(e, dir, sequence + 1, x)?
+        assert e.client.projection is .Some(p) && p.history.len() == sequence && p.history[sequence - 1].event.original == "tx-2"
+    }
+}
+
+// Install a memory slot for the regular software frame. Inspect actual
+// upload pixels and the independent pick buffer, never a model of them.
+priv fn review_frame(mut scene: ui.Scene<Action>, mut e: Editor, revision: u64, visible: bool)
+    needs { std.test.Asserts } fails { ichor.render.Error } {
+    let .Some(p) = e.client.projection else { assert false; return }
+    let root = e.layout.roots[0]
+    let source = e.frame(root, root.groups[0].panels[0], p)
+    assert source.panel == 2 && source.revision == revision && !source.historical
+    let .Some(delta) = source.emphasis else { assert false; return }
+    assert delta.transaction_id == "tx-$revision" && delta.after.object_id == "root"
+    let view = extract(p.snapshot, source)?
+    if visible {
+        assert delta.before.position == [2.0f64, 5.0, 1.0].to_vec() && delta.after.position == [8.0f64, 5.0, 1.0].to_vec()
+        assert view.origin == .Some(ichor.render.Bounds { x: 217, y: 193, width: 14, height: 14 })
+        assert view.destination == .Some(ichor.render.Bounds { x: 313, y: 193, width: 14, height: 14 })
+        assert view.frame.pick_object(224, 200).is_none() && view.frame.pick_object(320, 200) == .Some("root")
+        let pixels = view.pixels()
+        let ghost = (193 * FRAME_W + 217) * 4
+        let outline = (193 * FRAME_W + 313) * 4
+        assert pixels.slice(ghost, ghost + 4) == [255u8, 255, 255, 255].to_vec()
+        assert pixels.slice(outline, outline + 4) == [255u8, 197, 66, 255].to_vec()
+        assert view.frame.rgba == extract(p.snapshot, stamp(root, root.groups[0].panels[0], p.snapshot, .None, false))?.frame.rgba
+    } else {
+        assert view.origin.is_none() && view.destination.is_none() && view.pixels() == view.frame.rgba
+    }
+    let .Some(slot) = ui.ExternalSlot.new(1) else { assert false; return }
+    view.image = ui.ImageId.external(slot)
+    e.views.insert(2, move view)
+    mesh_render(mut scene, mut e)
+    let canvas = ui.key("canvas")
+    assert scene.rect_of(canvas.child("groups").child("group-0").child("frame")).is_some()
+    assert review_shows(scene, "Activity · r$revision") == !visible
+    assert scene.rect_of(canvas.child("signals").child("state").child("cue")).is_some() == !visible
+}
+
+priv fn review_peer(dir: str, revision: u64, direct: bool)
+    needs { std.sys.Process, std.sys.Env, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    if !direct { competing_position(dir, revision, 8)?; return }
+    let q = scope_params("p-demo", "scene-main")
+    q.push("target", string("project"))
+    q.push("content_generation", string("cg-1"))
+    q.push("expected_revision", std.json.Value.from_u64(revision - 1))
+    q.push("idempotency_key", string("move-$revision"))
+    q.push("commands", std.json.Value.parse(r#"[{"op":"component.set","object":{"object_id":"root"},"type":"Transform","field":"position","value":[8,5,1]}]"#)?)
+    let reply = peer(dir, "b", "edit.apply", q.finish())
+    assert reply.code.is_empty() && text_at(reply.data, "transaction_id") == "tx-$revision"
+}
+
+// An inactive Inspector tab leaves the destination offscreen as the
+// peer resets X to 2. Keep typing in search and require one quiet cue.
+priv fn review_offscreen(mut scene: ui.Scene<Action>, mut e: Editor, dir: str, revision: u64,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError, std.json.Bad, ichor.render.Error } {
+    e.change(.Preset("Split Lens"))
+    e.change(.Resize { window: 1, width: 1440, height: 900, scale: 1 })
+    e.change(.Pan { id: 2, dx: 35, dy: 0 })
+    e.change(.Open { window: 1, kind: "Agent Activity" })
+    e.change(.Pin(4))
+    mesh_render(mut scene, mut e)
+    let activity = mesh_view(4, 1)
+    inspector_land(mut scene, mut e, activity.child("filter"))
+    assert !e.follow() && e.layout.roots[0].groups[1].active == 4
+    inspector_press(mut scene, mut e, activity.child("following").child("toggle"), "Enable Follow")
+    assert e.follow()
+    assert click(mut scene, mut e, command_input())
+    scene.input_with(mut e, .Commit { text: "act" }, draw_main, route)
+    mesh_render(mut scene, mut e)
+    let layout = e.layout.clone()
+    let search = scene.rect_of(command_input())
+    assert search.is_some() && e.search.text == "act" && scene.focused() == command_input()
+    competing_position(dir, revision, 2)?
+    inspector_poll(mut scene, mut e, inbox, outbox)
+    review_frame(mut scene, mut e, revision, false)?
+    assert e.layout == layout && scene.rect_of(command_input()) == search && scene.focused() == command_input()
+    assert e.client.projection is .Some(p) && p.history.len() == 1 && p.history[0].event.writer == "b"
+    assert scene.rect_of(activity.child("tx-$revision")).is_some()
+    scene.input_with(mut e, .Commit { text: "ivity" }, draw_main, route)
+    assert e.search.text == "activity" && scene.focused() == command_input()
+    scene.input_with(mut e, .Key { key: .Escape }, draw_main, route)
+    assert e.search.window == 0 && e.client.pending.is_none()
+    // End the first emphasis explicitly so the next same-writer event
+    // begins at the saved 2 instead of extending the preceding move.
+    inspector_press(mut scene, mut e, activity.child("following").child("toggle"), "Pause Follow")
+    assert !e.follow()
+    inspector_press(mut scene, mut e, activity.child("following").child("toggle"), "Resume Follow")
+    assert e.follow()
+    e.change(.Show(3))
+    e.change(.Pan { id: 2, dx: -35, dy: 0 })
+    mesh_render(mut scene, mut e)
+    review_snapshot(e, dir, revision, 2)?
+}
+
+priv fn review_round(mut e: Editor, dir: str, round: u64, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.os.Libc, std.test.Asserts, DraftStore }
+    fails { std.sys.IoError, std.json.Bad, ichor.render.Error, NotFound } {
+    let scene = ui.Scene.open<Action>(8192, 1440.0, 900.0)
+    scene.prefer(.Instant)
+    let base = 5 + 3 * round
+    review_offscreen(mut scene, mut e, dir, base, inbox, outbox)?
+    let view = mesh_view(3, 1)
+    let x = view.child("X").child("value")
+    inspector_press(mut scene, mut e, mesh_view(2).child("object-root"), "Mira")
+    inspector_press(mut scene, mut e, view.child("edit").child("move"), "move")
+    mesh_type(mut scene, mut e, x, "5")
+    let select = ui.FieldChange { operation: .Select, selection: ui.FieldSelection { anchor: 1, caret: 0 } }
+    assert scene.edit_field_with(mut e, x, select, draw_main, route)
+    let _ = e.private_tick()
+    mesh_render(mut scene, mut e)
+    let draft = e.client.drafts.get(3)?
+    let selection = e.drafts_private.fields.get(3)?.location()
+    assert draft.revision == base && draft.fields()[0] == "5" && draft.object_id == "root"
+    assert selection == DraftLocation { field: 0, anchor: 1, caret: 0 }
+    let bounds = scene.rect_of(x)
+    let layout = e.layout.clone()
+    let scroll = scene.scroll_of(view)
+    assert bounds.is_some() && scene.focused() == x && e.focus_id(2) == "root" && e.focus_id(3) == "root"
+    review_peer(dir, base + 1, round % 2 == 1)?
+    inspector_poll(mut scene, mut e, inbox, outbox)
+    review_frame(mut scene, mut e, base + 1, true)?
+    assert e.layout == layout && scene.scroll_of(view) == scroll && scene.focused() == x && scene.rect_of(x) == bounds
+    assert e.focus_id(2) == "root" && e.focus_id(3) == "root" && e.client.drafts.get(3)? == draft
+    assert e.drafts_private.fields.get(3)?.location() == selection && e.client.review.is_none()
+    assert review_shows(scene, "X  ${2.0f64} → ${8.0f64}") && review_shows(scene, "Position X changed by b")
+    let .Some(p) = e.client.projection else { assert false; return }
+    let .Some(change) = p.field_change(draft) else { assert false; return }
+    assert p.history.len() == 2 && change.conflict == "Position X" && change.writer == "b"
+    assert review_shows(scene, "Saved ${change.saved.old} at r${base + 1} · Was ${draft.old} · Your draft ${draft.value}")
+    // A late invocation on the original base cannot submit or rebase.
+    let cmds = ui.Cmds.new<Action>()
+    update(mut e, .Plan(3), mut cmds)
+    assert e.client.pending.is_none() && e.client.review.is_none() && e.client.drafts.get(3)? == draft
+    review_position(mut scene, mut e, view.child("rebase"), base + 1, 8, inbox, outbox)?
+    review_snapshot(e, dir, base + 1, 8)?
+    review_accepted(mut scene, mut e, 3, "author.batch.apply", base + 2, inbox, outbox)?
+    review_snapshot(e, dir, base + 2, 5)?
+    assert review_shows(scene, "Project · r${base + 2} · ${std.json.encode([5.0f64, 5.0, 1.0].to_vec())}")
+    assert e.client.projection is .Some(saved) && saved.history.len() == 3 && saved.history[2].event.writer == "owner"
+}
+
+fn review_host(mut e: Editor, dir: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.os.Libc, std.test.Asserts, DraftStore }
+    fails { std.sys.IoError, std.json.Bad, ichor.render.Error, NotFound } {
+    assert e.client.catalog is .Some(cat) && cat.writer == "owner"
+    review_reversals(mut e, dir, inbox, outbox)?
+    for round in 0..30u64 {
+        let current = Editor.new(e.client.target, "review-$round")
+        editor_reconnect(mut current, inbox, outbox)
+        assert current.client.projection is .Some(p) && p.history.is_empty() && p.snapshot.revision == 4 + 3 * round
+        review_round(mut current, dir, round, inbox, outbox)?
+    }
+}
