@@ -117,6 +117,34 @@ output or assistive technology.
   recovered the one prior edit. No clock or deadline changes to the
   ordinary process suite. Inspect the private expiry JSON and binary
   hashes separately from the integrated process receipts.
+- **SPRITE-001/002**. Change `suwzqlvm` on `a8ddaa98` passed 11/11
+  native tests in `engine/sprite/ engine/delivery/export_tests.blood`.
+  The [service](../integration/sprite_tests.blood) and [installed game](../integration/sprite_export_tests.blood)
+  files passed 6/6 (`--engine native --timeout 600`) against the five
+  dev tools built on combined authoring snapshot `dc062e3c`.
+  `sprite-shore-crab-v1` kept two identical swatches separately editable
+  through PNG and restart. Invalid imports, unauthorized reads, stale
+  recolor and precommit loss gave no partial edit. Undo, Redo, G1/G2
+  and revocation of either peer were checked separately. The installed
+  player matched the expected claw and shell blocks on ticks 1–9 with
+  source, project and export offline. At 400 × 240 the game camera fits
+  40 pixels per metre, giving 5 × 5 blocks. The first test assumed 16.
+  The [assembly witness](../engine/delivery/export_tests.blood) also
+  removed the clip after resolution and verified that the prior release
+  still launched. Opaque PPM checks cannot qualify native transparency,
+  motion or input. Repeat on the integrated release build.
+  Local evidence keys are `sprite-I` (engine and export, then package
+  cache refusal), `sprite-I2` (process retry and lint), `combined-dev1-shas`
+  and `run-index.jsonl`. Both offline package checks passed after restoring
+  the pinned tree. These are development observations. Reproduce with
+  `BLOOD_NO_VERDICT_CACHE=1` on the [Linux setup](#linux-dev-continuation).
+
+  ```sh
+  sh tools/build.sh dev
+  export ICHOR_BIN_DIR="$PWD/build"
+  blood test engine/sprite/ engine/delivery/export_tests.blood --engine native --timeout 600
+  blood test integration/sprite_tests.blood integration/sprite_export_tests.blood --engine native --timeout 600
+  ```
 
 ## Merged-main debugging and catalog checks
 

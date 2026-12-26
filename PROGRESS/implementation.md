@@ -528,8 +528,8 @@ A declaration alone cannot qualify a target.
 
 | Contract IDs | Mapping | Code | Test declaration | Remaining work |
 | --- | --- | --- | --- | --- |
-| SPRITE-001 | recorded (backend) | [engine/sprite/source.blood](../engine/sprite/source.blood) | [SPRITE-001 sprite-shore-crab-v1 raw swatches, masked four-connected fill and visible source over](../engine/sprite/source_tests.blood) | Exercise service import, rights, sheet export, undo and restart through both ordinary clients. Verify paired product revocation and playback. |
-| SPRITE-002 | pending | [engine/render/authored.blood](../engine/render/authored.blood) | [published animated atlas keeps actor identity, tick and product across capture and playback](../engine/render/authored_tests.blood) | Check exact frame selection, transparent pixels and adoption of the edited atlas and clip together in play and package. |
+| SPRITE-001 | recorded (backend) | [engine/sprite/source.blood](../engine/sprite/source.blood) | [SPRITE-001 sprite-shore-crab-v1 raw swatches, masked four-connected fill and visible source over](../engine/sprite/source_tests.blood) | [CLI · indexed and RGBA exchange](../integration/sprite_tests.blood) covers authorization, invalid sheets, reversible strokes and lost replies. Keep native visual and latency checks separate. |
+| SPRITE-002 | recorded | [engine/content/runtime.blood](../engine/content/runtime.blood) | [SPRITE-002 retain independent clocks, swap both peers together and enforce rights on old and new handles](../engine/sprite/publication_tests.blood) | [Published rendering](../engine/render/authored_tests.blood), [missing clip](../engine/delivery/export_tests.blood) and [installed G2](../integration/sprite_export_tests.blood). Compare transparent edges at 1× and 4× in the native editor. |
 | SPRITE-003 | pending | [editor/assets.blood](../editor/assets.blood) | [Animation imports retain graph bytes and scoped rights without texture options](../editor/assets_tests.blood) | Compare 19 at pixel zoom. Exercise selection, layer and frame edits, loop preview, cancellation and conflict recovery. |
 
 ## CAP-TEXTURE

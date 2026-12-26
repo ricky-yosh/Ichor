@@ -6,7 +6,7 @@ Contract definition digest: `sha256:b7b955f4cc14e6c5718c9df2f33f7fd87ea614278ecb
 
 **260 proposed checks and 68 uncontracted candidates.**
 
-The [ledger](implementation.md#reading-the-references) links 247 IDs to tests that exercise at least part of the assertion (recorded). For 13 IDs it points to related work (pending). Neither label establishes a [verified result](evidence.md#what-a-status-means) or gate approval. Groups and candidates add no acceptance IDs.
+The [ledger](implementation.md#reading-the-references) links 248 IDs to tests that exercise at least part of the assertion (recorded). For 12 IDs it points to related work (pending). Neither label establishes a [verified result](evidence.md#what-a-status-means) or gate approval. Groups and candidates add no acceptance IDs.
 
 **Read one row.** Backend includes engine and runtime checks. CLI includes separately authorized Debug cases. GUI means the editor, distinct from [in-game UI](../docs/architecture/presentation/ui.md). **ref** = the named test covers at least part of that surface, **related** = a supplemental test file, **gap** = no test mapped for that surface, **—** = no separate assignment here. Infrastructure checks can sit outside all three. See [actual runs](work.md) and [open qualification](work.md#open-qualification).
 
@@ -525,8 +525,8 @@ The [ledger](implementation.md#reading-the-references) links 247 IDs to tests th
 
 | Leaf | Owner / design source | Stage | Ledger or gap | Backend | CLI | GUI | Pointers | Design IDs |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| CAP-SPRITE-001 | [SPRITE-001](../docs/architecture/tooling/authoring/sprite.md) | M4 | [recorded](implementation.md#cap-sprite) | ref | gap | — | <a name="sprite-001"></a>[code](../engine/sprite/source.blood) · [test](../engine/sprite/source_tests.blood) | [19](#design-19) [missing states](#design-gaps) |
-| CAP-SPRITE-002 | [SPRITE-002](../docs/architecture/tooling/authoring/sprite.md) | M5 | [pending](implementation.md#cap-sprite) | gap | — | — | <a name="sprite-002"></a>[code](../engine/render/authored.blood) · [test](../engine/render/authored_tests.blood) | [19](#design-19) [missing states](#design-gaps) |
+| CAP-SPRITE-001 | [SPRITE-001](../docs/architecture/tooling/authoring/sprite.md) | M4 | [recorded](implementation.md#cap-sprite) | ref | [related](../integration/sprite_tests.blood) | — | <a name="sprite-001"></a>[code](../engine/sprite/source.blood) · [test](../engine/sprite/source_tests.blood) | [19](#design-19) [missing states](#design-gaps) |
+| CAP-SPRITE-002 | [SPRITE-002](../docs/architecture/tooling/authoring/sprite.md) | M5 | [recorded](implementation.md#cap-sprite) | ref | — | — | <a name="sprite-002"></a>[code](../engine/content/runtime.blood) · [test](../engine/sprite/publication_tests.blood) | [19](#design-19) [missing states](#design-gaps) |
 | CAP-SPRITE-003 | [SPRITE-003](../docs/architecture/tooling/authoring/sprite.md) | M6 | [pending](implementation.md#cap-sprite) | — | — | gap | <a name="sprite-003"></a>[code](../editor/assets.blood) · [test](../editor/assets_tests.blood) | [19](#design-19) [missing states](#design-gaps) |
 
 ## CAP-TEXTURE — Texture painting
