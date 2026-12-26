@@ -47,7 +47,8 @@ or Rust bridge.
 
 **24 December 2026.** The future [editor UI foundation](../architecture/tooling/frontend-integration.md#editor-ui-foundation)
 requires semantic tokens and customizable reusable primitives across
-workspaces. The separate UI run will define the controls and appearance.
+workspaces. The [workspace decision](editor-workspaces.md) fixes the interaction boundaries.
+The UI pass still has to qualify controls and appearance.
 
 Keep focus, drafts, camera and layout in the editor. Submit operations
 through the same authorized JSON-RPC interface as the CLI. This lets

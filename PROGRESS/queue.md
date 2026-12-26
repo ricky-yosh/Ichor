@@ -294,7 +294,7 @@ Each [registry](capabilities.json) leaf appears at its primary assessment. Reuse
 
 ### M6
 
-- accepted-direction · [D-BLOOD](../README.md), [D-2D-3D](../docs/decisions-made/game-targets.md), [D-JSON-RPC](../docs/decisions-made/engine-control.md), [D-NATIVE-STORAGE-UI](../docs/decisions-made/native-storage-and-ui.md), [D-PHYS-API](../docs/decisions-made/physics-backends.md), [D-PREVIEW](../docs/architecture/presentation/presets/README.md), [D-POINT-TELL](../docs/decisions-made/point-and-tell.md), [D-PLAYABLE-PREVIEW](../docs/decisions-made/playable-previews.md), [D-MUSIC-AUTHORING](../docs/decisions-made/music-authoring.md), [D-ASSET-AUTHORING](../docs/decisions-made/asset-authoring.md)
+- accepted-direction · [D-BLOOD](../README.md), [D-2D-3D](../docs/decisions-made/game-targets.md), [D-JSON-RPC](../docs/decisions-made/engine-control.md), [D-NATIVE-STORAGE-UI](../docs/decisions-made/native-storage-and-ui.md), [D-PHYS-API](../docs/decisions-made/physics-backends.md), [D-PREVIEW](../docs/architecture/presentation/presets/README.md), [D-POINT-TELL](../docs/decisions-made/point-and-tell.md), [D-PLAYABLE-PREVIEW](../docs/decisions-made/playable-previews.md), [D-MUSIC-AUTHORING](../docs/decisions-made/music-authoring.md), [D-ASSET-AUTHORING](../docs/decisions-made/asset-authoring.md), [D-EDITOR-WORKSPACES](../docs/decisions-made/editor-workspaces.md)
 - pending-review · [P1.1](../docs/architecture/decision-queue.md), [P1.2b](../docs/architecture/decision-queue.md), [P1.3](../docs/architecture/decision-queue.md)
 - open · [D-PLATFORM-ACCESS](../docs/open-questions/tooling/platform-access.md), [D-SOUND-DESIGN](../PROGRESS/sound-design.md)
 

@@ -13,7 +13,14 @@ now have approved workflows. Use the [source-to-play checks](../architecture/too
 for behavior beyond the frames. [Related controls still under review](../architecture/decision-queue.md#authoring-review)
 include gizmos, snapping and graph editors.
 
-Open the **PNG** for layout and the **MP4** for transitions. Times are
+[Personal workspaces](../decisions-made/editor-workspaces.md) add independent
+UI and UX studies. Compare a primary with its labelled alternatives. Check
+the [revision rulings and recovery map](revisions.md) before inferring scope.
+
+- [Panes, tabs and windows](catalog-panes.md) · [Workspace lifecycle](catalog-workspaces.md)
+- [Navigation](catalog-navigation.md) · [Inspector and drafts](catalog-inspection.md) · [Activity and shared views](catalog-activity.md)
+
+Open a **PNG or JPEG** for layout and an **MP4** for transitions. Times are
 approximate. A dash means there is no dedicated clip. Check
 [shared interactions](#shared-interactions) as well. For example, compare
 the library, translucent preview and selection after drop in **16** with

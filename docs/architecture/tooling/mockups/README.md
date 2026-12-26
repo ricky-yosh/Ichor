@@ -1,7 +1,7 @@
 # Reactive canvas GUI mockups
 
-**Early SVG wireframes.** For current UI tasks use the [PNG and interaction
-clip for the task](../../../design/README.md) and compare the [running editor](../../../../editor/README.md).
+**Early SVG wireframes.** For current UI tasks use the [still and interaction
+references for the task](../../../design/README.md) and compare the [running editor](../../../../editor/README.md).
 These sketches preserve earlier layout ideas and accessibility notes.
 They use native text and shapes without scripts or external assets.
 Their timing and geometry are illustrative.
@@ -22,7 +22,9 @@ list is a personal layout choice, separate from a one-change pop-out.
 
 ![Two monitors showing independent cameras on the same project and a pinned tab group](04-two-windows.svg)
 
-[Open original SVG](04-two-windows.svg). Window recovery and view duplication are local layout operations. Both views identify the same project revision.
+[Open original SVG](04-two-windows.svg). The pinned-group caption is historical. Follow the
+[workspace decision](../../../decisions-made/editor-workspaces.md). There is no
+cross-workspace pin. Window recovery and view duplication are local layout operations. Both views identify the same project revision.
 
 ## 5. Open command bar — discover then review
 
@@ -32,4 +34,4 @@ list is a personal layout choice, separate from a one-change pop-out.
 
 ## Semantic annotations
 
-These are static images, not executable or keyboard-focusable controls. Their image descriptions are provided by SVG title/description and Markdown alt text. The real semantic tree must expose named buttons/actions and group headings, keyboard equivalents for docking, visible focus, non-color status text, and scalable/high-contrast typography. For example, the welcome order is prompt preview → Copy prompt → next prompt preview → Open → Create → Connect → command bar; the selected project/session identity and confirmation appear before connection. In the command-bar review, search input → results list → selected result → parameter fields → Cancel/Apply is the keyboard path; Escape dismisses and restores prior focus. A pinned panel, tab and floating window each have named local layout actions; selecting them cannot mutate an engine target. See [accessibility and reduced distraction](../canvas-experience.md#accessibility-and-reduced-distraction).
+These are static images, not executable or keyboard-focusable controls. Their image descriptions are provided by SVG title/description and Markdown alt text. The real semantic tree must expose named buttons/actions and group headings, keyboard equivalents for docking, visible focus, non-color status text, and scalable/high-contrast typography. For example, the welcome order is prompt preview → Copy prompt → next prompt preview → Open → Create → Connect → command bar; the selected project/session identity and confirmation appear before connection. In the command-bar review, search input → results list → selected result → parameter fields → Cancel/Apply is the keyboard path; Escape dismisses and restores prior focus. A retained Activity view, tab and detached window each need named local layout actions. Selecting them cannot mutate an engine target. See [accessibility and reduced distraction](../canvas-experience.md#accessibility-and-reduced-distraction).

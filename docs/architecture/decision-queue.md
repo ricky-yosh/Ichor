@@ -34,10 +34,12 @@ concurrency, ABI, schemas, modules and devices to each target. Platform,
 device and workload selection can proceed alongside P0 reviews and must
 precede performance claims.
 
-For P1.1, review [panel discovery and restore options](../research/editor-panels.md)
-and the [proposed zoom case](tooling/canvas-contract-map.md#zoom-round-trip).
-Follow's initial setting, named layouts, shortcuts and stricter job-reveal
-policy remain open. Preserve [human control](../decisions-made/engine-control.md)
+For P1.1, preserve [personal workspaces](../decisions-made/editor-workspaces.md).
+Qualify host behavior with the [Maximize witness](tooling/canvas-contract-map.md#zoom-round-trip).
+Review [discovery and restore options](../research/editor-panels.md), Follow's
+initial setting, named layouts, default navigation and headers, exact bindings
+and stricter job-reveal policy. Resolve [missing comparisons](../design/revisions.md)
+before approving additional variants. Preserve [human control](../decisions-made/engine-control.md)
 under every option.
 
 For the [approved creator workflows](../../PROGRESS/creator-workflows.md),
@@ -82,7 +84,8 @@ terrain material painting, [shader graphs](../../PROGRESS/matrix.md#design-21),
 [standalone animation curves](../../PROGRESS/matrix.md#design-26),
 [rigging](../../PROGRESS/matrix.md#design-27) and [animation graph editing](../../PROGRESS/matrix.md#design-28)
 separately. Existing animation, material and tile behavior keeps its own
-scope. The references select no toolbar, shortcut, layout or decoration.
+scope. Apply the [toolbar and layout decision](../decisions-made/editor-workspaces.md)
+independently of the exploratory artwork.
 
 ## End-to-end acceptance fixtures
 

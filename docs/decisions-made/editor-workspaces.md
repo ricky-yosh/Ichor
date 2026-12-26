@@ -1,0 +1,45 @@
+# Keep editor workspaces personal and the project shared
+
+**Accepted 26 December 2026 · D-EDITOR-WORKSPACES.** Source is the product
+owner’s pre-implementation audit instruction, sections 2, 3, 5 and 6.
+It resolves the workspace part of [P1.1](../architecture/decision-queue.md).
+The [revision record](../design/revisions.md) identifies the unavailable
+original ledger and the limits of each comparison.
+
+## Decision
+
+- Project → workspaces → panes → tabs → editor. Support nested splits,
+  pane-local tabs and independent views. Camera, selection, focus, zoom,
+  scroll, navigation placement and arrangement are personal. Let people
+  position workspace navigation. No cross-workspace pinning.
+- Maximize (the existing Zoom Panel command) overlays one pane while its
+  siblings and dividers remain still. Restore the same editors, tabs,
+  drafts, focus and exact geometry under unchanged conditions. Keep Focus
+  for reducing distractions and OS fullscreen independent of this operation.
+- Detach into a native window and reclaim the vacated space. A detached
+  editor survives workspace switches. Ordinary window Close returns that
+  editor and its draft to its origin unless explicitly redirected. Recover
+  safely when an origin, display or permission changes.
+- One stationary bottom-centered contextual toolbar per workspace window
+  follows the active pane. The floating inspector avoids a visible selection
+  without moving the camera and stays still during edits. Support compact,
+  docked, hidden and detached use. An inspector pin binds to object identity.
+- Protect dirty input. Surface competing human or agent changes to the same
+  field. Agent activity must not steal focus, move unrelated cameras or
+  replace a selection. Preserve [human control of live edits](engine-control.md), the
+  [shared UI foundation](native-storage-and-ui.md#editor) and the
+  [five authoring workflows](asset-authoring.md), including unfinished work.
+
+## Consequences
+
+A preset rebuild or an extra toolbar in each pane would make it easier to
+reuse the current shell but would disturb working context. Stable identities,
+local transactions and native lifecycle recovery now precede visual parity.
+Keep one Rune client over the same backend and permissions as the CLI.
+
+Use the [layout contracts](../architecture/tooling/canvas-layout.md) and
+[Zoom witness](../architecture/tooling/canvas-contract-map.md#zoom-round-trip).
+Revisit host mechanics if accessibility, display recovery or draft safety
+fails. [Open choices](../architecture/decision-queue.md) include navigation
+defaults, header policy, templates, bindings and styling. The decision grants
+no approval to incidental graphs, gizmos or snapping controls.

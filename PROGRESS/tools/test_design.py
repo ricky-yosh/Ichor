@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from design import catalog, design_index
+import media
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,6 +43,40 @@ class DesignTests(unittest.TestCase):
             for owner in record["related"]:
                 self.assertIn(f"(#{owner.lower()})", state)
                 self.assertIn(f"[{key}](#design-{key.lower()})", links[owner])
+
+    def test_workspace_import_is_independent_of_the_first_catalog(self):
+        items = catalog(ROOT / "docs/design")
+        records = {r["id"]: r for r in self.data["design_references"]}
+        for family, numbers in [("UI", range(60, 114)), ("UX", range(38, 96))]:
+            for n in numbers:
+                self.assertIn(f"{family}-{n:03}", items)
+        self.assertNotEqual(items["38"][1], items["UX-038"][1])
+        for n in ("093", "094"):
+            self.assertEqual(items["UI-" + n][1], [])
+            self.assertTrue(items["UX-" + n][1])
+            self.assertFalse(records["UI-" + n]["related"])
+        for a, b in [("UI-071", "UI-100"), ("UI-096", "UI-103")]:
+            self.assertEqual(items[a][1][0], items[b][1][0])
+            self.assertNotEqual(items[a][1][1], items[b][1][1])
+        self.assertEqual(records["UI-096"]["basis"], "Evidence pending")
+        for key, revision in [("UX-043", "v2"), ("UX-089", "v3")]:
+            self.assertIn("GUI-LAYOUT-014", records[key]["related"])
+            self.assertTrue(items[key][1][0].endswith("-" + revision + ".mp4"))
+        for n in [44, 50, 54, 55, 62, 77, 79, 81, 89]:
+            self.assertIn("/alternatives/", items[f"UX-{n:03}"][1][1])
+
+    def test_provenance_covers_originals_and_resolves_current_bytes(self):
+        rows = media.inventory(ROOT)
+        # Count only the immutable source editions. Future imports can add editions.
+        originals = [r for r in rows if r["edition"].startswith(("#24 ", "d891aeb", "e1da37d"))]
+        self.assertEqual(len(originals), 287)
+        self.assertEqual(sum(int(r["bytes"]) for r in originals if r["routes"] != "diagram"), 455605357)
+        media.validate(ROOT, rows)
+        first = rows[0]
+        for edit in ({"original": "../escape"}, {"routes": "UI-093"}, {"disposition": "alias"},
+                     {"canonical": "../x.png"}, {"sha256": "0" * 64}, {"bytes": "0"}):
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                media.validate(ROOT, [{**first, **edit}, *rows[1:]])
 
     def test_approved_authoring_routes_from_source_to_editor(self):
         families = {"11": "TERRAIN", "18": "MESH", "19": "SPRITE", "20": "TEXTURE", "29": "CINEMA"}
@@ -91,7 +126,7 @@ class DesignTests(unittest.TestCase):
 
     def test_rejects_missing_swapped_or_unlisted_files(self):
         with tempfile.TemporaryDirectory() as scratch:
-            directory = Path(scratch)
+            directory = Path(scratch).resolve()
             (directory / "ui-images").mkdir()
             index = directory / "README.md"
             row = "| [01 Start](ui-images/01-start.png) | — |"
