@@ -60,7 +60,8 @@ class Policy(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unexpected build"):
                 check.release_files(build, False)
             self.assertEqual(set(check.release_files(build, True)), {*expected, "ichor-editor", "ichor-player"})
-            for marker in (b"ichorchecks", b"debug.fault.arm", b"pkg/verify/", b"ICHOR_MUTANT"):
+            for marker in (b"ichorchecks", b"debug.fault.arm", b"pkg/verify/", b"verify.spec",
+                           b"verify.Model.", b"ICHOR_MUTANT"):
                 (build / "ichor-player").write_bytes(marker)
                 with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "development marker"):
                     check.release_files(build, True)

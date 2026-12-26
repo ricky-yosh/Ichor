@@ -53,7 +53,9 @@ class Run:
         self.cwd = self.scratch / label
         self.cwd.mkdir(exist_ok=package == "checks")
         for key in ("HOME", "TMPDIR"):
-            folder = self.cwd / key
+            # The compiler refuses a cache below its checkout. Keep each
+            # workspace's home and scratch private, including the clean rebuild.
+            folder = self.scratch / (label + "-" + key)
             folder.mkdir(exist_ok=True)
             self.env[key] = str(folder)
         if package and not (self.cwd / package).exists():

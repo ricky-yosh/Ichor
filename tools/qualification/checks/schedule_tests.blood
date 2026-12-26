@@ -1,29 +1,65 @@
 namespace checks
 
-// One atomic publication per producer. The exclusive writer waits for both.
-priv fn graph(prefix: Vec<u16>, by_arrival: bool) -> verify.ConcRunResult {
-    let first: u16 = if prefix.get_cloned(0) == .Some(1) { 1 } else { 0 }
-    let second: u16 = 1 - first
-    let events: Vec<verify.ConcEvent> = []
-    let values: Vec<u64> = [3, 5]
-    let slots: Vec<u64> = [0, 0]
-    for id in [first, second] {
-        let value = values[id.to_u64()]
-        let slot = if by_arrival { events.len() } else { id.to_u64() }
-        slots[slot] = value
-        events.push(.{ actor: id, obj: 1, access: .Write, site: 1,
-            value, progress: events.len() + 1 })
+// A separate, standalone Blood probe. Keeping the prefix distinguishes the
+// two schedules even when both generate the same exclusive result.
+@derive(Eq, Hash)
+priv struct Delivery {
+    choices: Vec<u16> = []
+    enabled_at: Vec<Vec<u16>> = []
+    values: Vec<u64> = []
+    slots: Vec<u64> = [0, 0]
+}
+
+@derive(Copy)
+priv struct Publishers { by_arrival: bool }
+
+priv fn runnable(s: Delivery) -> Vec<u16> {
+    match s.choices.len() {
+        0 => [0, 1]
+        1 => [1 - s.choices[0]]
+        2 => [2]
+        _ => []
     }
-    let result = 2 * slots[0] + slots[1]
-    events.push(.{ actor: 2, obj: 1, access: .Rmw, site: 2, value: result, progress: 3 })
-    verify.ConcRunResult {
-        choices: [first, second, 2],
-        enabled_at: [[0, 1], [second], [2]],
-        events: move events,
-        end: if result == 11 { .Ok } else {
-            .Failed { tag: "delivery-order", message: "exclusive writer saw $result instead of 11" }
-        },
+}
+
+impl verify.Model<Delivery, u16> for Publishers {
+    fn init(_m: Self, mut out: Vec<Delivery>) { out.push(Delivery {}) }
+
+    fn actions(_m: Self, s: Delivery, mut out: Vec<u16>) {
+        for actor in runnable(s) { out.push(actor) }
     }
+
+    fn step(m: Self, s: Delivery, actor: u16) -> Option<Delivery> {
+        let ready = runnable(s)
+        if !ready.contains(actor) { return .None }
+        let next = s.clone()
+        next.enabled_at.push(move ready)
+        next.choices.push(actor)
+        if actor < 2 {
+            let slot = if m.by_arrival { s.values.len() } else { actor.to_u64() }
+            let values: Vec<u64> = [3, 5]
+            next.slots[slot] = values[actor.to_u64()]
+            next.values.push(next.slots[slot])
+        } else {
+            next.values.push(2 * s.slots[0] + s.slots[1])
+        }
+        .Some(move next)
+    }
+
+    fn check(_m: Self, s: Delivery, mut broken: Vec<verify.FailureId>) {
+        if s.values.len() == 3 && s.values[2] != 11 {
+            broken.push(verify.FailureId.invariant("exclusive", .Custom("delivery-order")))
+        }
+    }
+}
+
+priv fn graph(steps: Vec<u16>, by_arrival: bool) -> Delivery needs { std.test.Asserts } {
+    let s = Delivery {}
+    for actor in steps {
+        let .Some(next) = verify.Model.step(Publishers { by_arrival }, s, actor) else { assert false; return s }
+        s = move next
+    }
+    s
 }
 
 @derive(Copy)
@@ -44,20 +80,28 @@ priv fn publish(id: u16, first: u16, both: std.sync.Channel<bool>, gate: std.syn
 }
 
 test "publish orders" {
-    let config = verify.ConcConfig { max_actors: 3, max_steps: 4, max_schedules: 3 }
-    let verdict = verify.explore_dfs(config, { prefix => graph(prefix, false) })
-    dbg(verdict.clone())
-    assert verdict is .Proved { schedules: 2, steps: 6 }
-    // A receiver using delivery order as slot identity must fail in reverse order.
-    let control = verify.explore_dfs(config, { prefix => graph(prefix, true) })
-    let .Failed { failure } = control else { assert false; return }
-    let reduced = verify.shrink_choices(failure, { prefix => graph(prefix, true) })
-    dbg(failure.clone())
-    dbg(reduced.clone())
-    assert failure.tag == "delivery-order" && failure.choices == [1, 0, 2]
-    assert failure == reduced
-    assert graph(reduced.choices, true).events == reduced.events
-    assert graph(reduced.choices, false).end is .Ok
+    let correct = verify.spec<Publishers, Delivery, u16>(Publishers { by_arrival: false }).try_explore(.{ name: "orders" })
+    assert correct.space.is_exhausted()
+    let .Proved { stats: .Graph { states, edges, depth, .. } } = correct.verdict else { assert false; return }
+    assert states == 7 && edges == 6 && depth == 3
+    dbg(edges)
+    // The shortest violation from the exact search must reproduce on the
+    // receiver using arrival order, then disappear with the same actors.
+    let control = verify.spec<Publishers, Delivery, u16>(Publishers { by_arrival: true }).try_explore(.{ name: "orders" })
+    let .Violated { id, witness: .Trace { steps, .. }, .. } = control.verdict else { assert false; return }
+    assert id == verify.FailureId.in_suite("orders", "exclusive", .Custom("delivery-order"))
+    assert steps == [1, 0, 2]
+    let replay = graph(steps, true)
+    assert replay.values == [5, 3, 13]
+    assert graph(steps, false).values == [5, 3, 11]
+    let found = false
+    for i in 0..control.space.states_len() {
+        if control.space.get_cloned(i) == .Some(replay.clone()) { found = true }
+    }
+    assert found
+    dbg(id.text())
+    dbg(steps)
+    dbg(replay.values)
     provide { std.tasks.PoolTasks } {
         let orders: Vec<u16> = [0, 1]
         for first in orders {
@@ -77,12 +121,14 @@ test "publish orders" {
             std.sync.Channel.release(move gate)
             let published = std.sync.Channel.into_vec(move commands)
             assert published.len() == 2
-            let model = graph([first], false)
+            let model = graph([first, 1 - first, 2], false)
+            assert model.enabled_at == [[0, 1], [1 - first], [2]]
+            dbg(model.enabled_at)
             let trace: Vec<u16> = []
             // Apply disjoint writes, then one conflicting write on the caller.
             let slots: Vec<u64> = [0, 0]
             for command in published {
-                assert command.value == model.events[trace.len()].value
+                assert command.value == model.values[trace.len()]
                 slots[command.id.to_u64()] = command.value
                 trace.push(command.id)
             }
@@ -90,7 +136,7 @@ test "publish orders" {
             trace.push(2)
             dbg(trace.clone())
             assert trace == model.choices
-            assert slots[0] == model.events[2].value
+            assert slots[0] == model.values[2]
             assert slots == [11, 5]
             assert std.perf.thread_id() == caller
         }
