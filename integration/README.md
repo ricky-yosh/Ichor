@@ -40,7 +40,7 @@ platform gate.
 | smoke | Raw debug rejection, delegation and launcher reopen |
 | full | Smoke plus portable process cases, including crash recovery, delivery and recordings |
 | tools, progress | Tool APIs and generated documentation in disposable copies |
-| bench, timed | [Agent workflow](../tools/agent-bench/README.md) in full CI and [compiler delay](build_wait_tests.blood), on demand |
+| bench, timed | [Agent workflow](../tools/agent-bench/README.md) in full CI and [compiler delay](build_wait_tests.blood) or [real grant expiry](point_expiry_tests.blood), on demand |
 | graphics | [CPU editor settings](graphics_tests.blood) across restart |
 | rune, lldb, bundle, platform | [Host-specific pairs](../PROGRESS/native-parity.md) |
 
@@ -49,3 +49,18 @@ Python tooling invoke the real command or use [narrow API adapters](fixtures/obs
 Blood owns the inputs,
 actions and assertions. Record the selected revision, tool versions and any
 unavailable gate with the [verification evidence](../PROGRESS/evidence.md).
+
+### Grant expiry across restart
+
+Run this timed witness separately on an idle host with the same service and
+CLI. It waits for the full one-hour grant, then kills and reopens the owner.
+Leave the ordinary process lane and its timeout unchanged.
+
+```sh
+BLOOD_NO_VERDICT_CACHE=1 blood test integration/point_expiry_tests.blood --engine native --timeout 3700 --json
+```
+
+Require expired and then absent permissions to refuse fresh work. Exact
+retry and digest-bound lookup must recover the original receipt, with one
+edit event and an unchanged snapshot. Run the correction and explicit
+revocation cases in [point_tests.blood](point_tests.blood) separately.

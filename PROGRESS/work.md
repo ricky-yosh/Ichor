@@ -102,6 +102,21 @@ output or assistive technology.
   replays each reproduced the same witness. Private pilot log, executable
   checksums and replay files retained. This run predates the importer
   and authoring changes.
+- **AG-EDIT-006, SES-RETRY-006**. On `rrpltkoo` over `e345586f`,
+  against the clean `6f03759d` development binaries, the Point, preview
+  and IPC files passed 24/24. The [checkpoint author, mesh, point and
+  IPC command](#26-december-local-checkpoint) passed 27/27. Repeating
+  `ichorchecks.point test_two_clients_race_at_the_same_revision` five
+  times passed 5/5. Each run started two waiting clients, checked the
+  correction or edit winner and loser, sole binding and event count,
+  and stopped the owner. The reported 11/12 failure did not recur here.
+  The [real-time expiry test](../integration/README.md#grant-expiry-across-restart)
+  ran independently on snapshot `7edb1b48` over `6f03759d` against its
+  local dev service and CLI. Passed 1/1 after a full hour. New work
+  expired, restart removed the live grant and exact retries still
+  recovered the one prior edit. No clock or deadline changes to the
+  ordinary process suite. Inspect the private expiry JSON and binary
+  hashes separately from the integrated process receipts.
 
 ## Merged-main debugging and catalog checks
 
