@@ -105,8 +105,29 @@ def catalog(directory):
     return items
 
 
+def studio_links(ledger, items):
+    """Join the recovered v3 tables by explicit clip ID, never by matching numbers."""
+    clips = re.findall(r"^\d+:\d\d \| UX-(\d+) \| ", ledger, re.M)
+    stills = re.findall(r"^(\d+) \| UX-(\d+) \| ", ledger, re.M)
+    motion = [f"UX-{int(n):03}" for n in clips]
+    atlas = [(f"UI-{int(n):03}", f"UX-{int(m):03}") for n, m in stills]
+    # Include both logical uses of a shared primary. Earlier alternatives stay separate.
+    for keys, suffix in ((motion, "-v3.mp4"), ([a for a, _ in atlas], "-v3.jpg")):
+        primaries = {key for key, (_, paths) in items.items() if paths and paths[0].endswith(suffix)}
+        if not keys or len(keys) != len(set(keys)) or set(keys) != primaries:
+            raise ValueError(f"v3 ledger and catalog disagree for {suffix}")
+    links = defaultdict(list)
+    for still, clip in atlas:
+        if clip not in motion:
+            raise ValueError(f"unknown v3 source for {still}: {clip}")
+        links[still].append(clip)
+        links[clip].append(still)
+    return links
+
+
 def design_index(root, data, gates):
     items = catalog(root / "docs/design")
+    studio = studio_links((root / "docs/design/sea-glass-v3.md").read_text(encoding="utf-8"), items)
     links = defaultdict(list)
     checks = {k for row in data["capabilities"] for k in row["contract_ids"]}
     candidates = {row["id"] for row in data["capabilities"] if row["kind"] == "uncontracted"}
@@ -149,6 +170,8 @@ def design_index(root, data, gates):
              f"[Catalog](../docs/design/README.md) · {counts}. Each clip is counted once, including shared transitions. "
              "Use the catalog for timings. In Design IDs, **none** calls out an editor check without a reference. "
              "The [missing states](#design-gaps) can also affect partially illustrated workflows.", "",
+             "The [v3 ledger](../docs/design/sea-glass-v3.md#atlas-replacements) links stills to source clips in both directions. "
+             "These links trace intent, including variants. Check [visual limits](../docs/design/revisions.md#revision-rulings) before comparison.", "",
              "**D-…** links the approved behavior only. **Proposed** points to a planned check. "
              "**Explore** has no approved requirement for the depicted tool or interaction. "
              "**Review** flags a scope or authority question. Related IDs can cover just the underlying operation. "
@@ -169,6 +192,8 @@ def design_index(root, data, gates):
     for key, (title, paths) in items.items():
         record = records[key]
         files = " · ".join(f"[{label(key, p)}](../docs/design/{p})" for p in paths) or "Retired"
+        if key in studio:
+            files += " · " + ("from " if key.startswith("UI-") else "stills ") + shortcuts(studio[key])
         lines.append(f'| <a name="design-{key.lower()}"></a>**{key}** {title} | {files} | {describe(record)}')
         for owner in record["related"]:
             links[owner].append(f"[{key}](#design-{key.lower()})")

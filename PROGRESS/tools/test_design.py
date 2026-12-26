@@ -1,12 +1,13 @@
 """Checks for the matrix's editor references. No editor, permissions or runtime implied."""
 from graphlib import TopologicalSorter
+import hashlib
 import json
 from pathlib import Path
 import re
 import tempfile
 import unittest
 
-from design import catalog, design_index
+from design import catalog, design_index, studio_links
 import media
 
 
@@ -65,6 +66,31 @@ class DesignTests(unittest.TestCase):
             self.assertTrue(items[key][1][0].endswith("-" + revision + ".mp4"))
         for n in [44, 50, 54, 55, 62, 77, 79, 81, 89]:
             self.assertIn("/alternatives/", items[f"UX-{n:03}"][1][1])
+
+    def test_v3_source_is_intact_and_only_explicit_pairs_link_both_ways(self):
+        directory = ROOT / "docs/design"
+        items = catalog(directory)
+        ledger = (directory / "sea-glass-v3.md").read_text(encoding="utf-8")
+        self.assertEqual(hashlib.sha256(ledger.encode()).hexdigest(),
+                         "fbbf7c3aa2a1048165ac60ed664720703a1cc0eb01bbe1a96a74532698b875f5")
+        pairs = studio_links(ledger, items)
+        self.assertEqual(len([k for k in pairs if k.startswith("UI-")]), 35)
+        self.assertEqual(pairs["UX-092"], ["UI-071", "UI-100", "UI-101"])
+        self.assertEqual(pairs["UX-063"], ["UI-096", "UI-102", "UI-103"])
+        self.assertEqual(pairs["UI-081"], ["UX-059"])
+        self.assertEqual(pairs["UI-105"], ["UX-073"])
+        self.assertNotIn("UI-093", pairs)
+        self.assertNotIn("UX-043", pairs)
+        _, lines = design_index(ROOT, self.data, self.gates)
+        for key, others in pairs.items():
+            row, = (line for line in lines if f'name="design-{key.lower()}"' in line)
+            for other in others:
+                self.assertIn(key, pairs[other])
+                self.assertIn(f"[{other}](#design-{other.lower()})", row)
+        for old, new in (("62 | UX-89", "63 | UX-89"), ("62 | UX-89", "62 | UX-43"),
+                         ("0:08 | UX-81", "0:08 | UX-61"), ("0:08 | UX-81", "")):
+            with self.subTest(old=old, new=new), self.assertRaisesRegex(ValueError, "v3"):
+                studio_links(ledger.replace(old, new), items)
 
     def test_workspace_checks_join_design_authority_and_native_oracles(self):
         key = "D-EDITOR-WORKSPACES"

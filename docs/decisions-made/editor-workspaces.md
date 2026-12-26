@@ -3,8 +3,9 @@
 **Accepted 26 December 2026 · D-EDITOR-WORKSPACES.** Source is the product
 owner’s pre-implementation audit instruction, sections 2, 3, 5 and 6.
 It resolves the workspace part of [P1.1](../architecture/decision-queue.md).
-The [revision record](../design/revisions.md) identifies the unavailable
-original ledger and the limits of each comparison.
+The [recovered ledger](../design/sea-glass-v3.md#approved-behavior) supplies
+approved interactions. Check the [visual limits](../design/revisions.md#revision-rulings)
+before using any comparison.
 
 ## Decision
 

@@ -59,7 +59,9 @@ rg -F GUI-UX-009 PROGRESS/{queue,matrix,implementation,work}.md docs/architectur
   Only cite accepted decisions for the part they establish. Use
   `unillustrated` for missing states. Regenerate both directions together.
   For reference changes follow the [edition and alias rules](../docs/design/revisions.md).
-  Keep the [source map](../docs/design/provenance.tsv) complete. Run
+  The [v3 ledger](../docs/design/sea-glass-v3.md) is an immutable input.
+  Its two tables supply the atlas-to-clip links. Keep the
+  [source map](../docs/design/provenance.tsv) complete. Run
   `python3 PROGRESS/tools/media.py` to compare routes, hashes and sizes.
   Add `--decode` with ffprobe and ffmpeg for a full decode of stills and
   clips. These checks validate the library only.

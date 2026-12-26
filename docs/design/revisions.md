@@ -9,11 +9,14 @@ then approved studies **within scope**. Use current code and tests to describe
 the implementation. Keep unresolved studies exploratory. A later export date
 or a newer filename cannot establish approval.
 
-The owner’s 26 December 2026 audit request supplies the
-[workspace rules](../decisions-made/editor-workspaces.md) and explicit
-revision corrections below. The original **Sea Glass v3 studio decision
-ledger** and associated private design-studio history were unavailable to
-this audit. Reconcile those originals before claiming further approval.
+The owner supplied the original [Sea Glass v3 reference patch](sea-glass-v3.md)
+after the audit at `8416809`. This copy is unchanged. Read its
+[approved behavior](sea-glass-v3.md#approved-behavior) with the
+[workspace decision](../decisions-made/editor-workspaces.md). Keep the
+[proposed details](sea-glass-v3.md#proposed-details-for-review), example
+values, key hints and retake prompts separate from acceptance. Current
+owner decisions take precedence. No private chat is needed to use this tree.
+
 The [first catalog](https://github.com/ricky-yosh/Ichor/pull/21),
 [authoring decision](../decisions-made/asset-authoring.md) and
 [cloud import](https://github.com/ricky-yosh/Ichor/pull/24) have different
@@ -38,20 +41,38 @@ scope. Import preserved variants for review.
 
 ## Revision rulings
 
+The [replacement table](sea-glass-v3.md#replacement-ledger) specifies 30
+motion studies. Its times include chapter cards in a reel. Use the individual
+files for frame comparisons. The [atlas](sea-glass-v3.md#atlas-replacements)
+names 35 replacements from those studies. The [matrix](../../PROGRESS/matrix.md#design-references)
+links each pair both ways. A link records the intended source, even where
+the actual still is a variant. See the [originals by hash](provenance.tsv).
+
 - [UI-071](../../PROGRESS/matrix.md#design-ui-071) and
-  [UI-100](../../PROGRESS/matrix.md#design-ui-100) share the top-row JPEG
-  for UX-092. Only the earlier UI-100 alternative shows the extra tab row.
-- [UI-096](../../PROGRESS/matrix.md#design-ui-096) is byte-identical to
-  [UI-103](../../PROGRESS/matrix.md#design-ui-103). The image shows Harbor
-  active. Request a distinct persistent-header comparison before sign-off.
-- The active-pane and repeated toolbars in UI-093/094 are superseded by
-  [UI-102/103](catalog-panes.md#stills). Ignore the extra strip fragment in
-  UI-081. [UX-093/094](catalog-navigation.md#motion) remain independent.
-- Keep the two-pane UX-043 v2 and four-pane UX-089 v3 witnesses. The latter
-  also has a mixed-pane alternative. Compare [044, 062, 079 and 089](catalog-panes.md#motion),
+  [UI-100](../../PROGRESS/matrix.md#design-ui-100) intentionally share the
+  **separate** workspace strip below search from UX-092. Only the earlier
+  UI-100 comparison adds editor tabs below it. UI-101 integrates the tabs.
+- [UI-096](../../PROGRESS/matrix.md#design-ui-096) intends persistent headers
+  in UX-063 but shares [UI-103](../../PROGRESS/matrix.md#design-ui-103)
+  byte for byte. Titles are visible in one Harbor frame. Obtain a distinct
+  Always comparison through focus change before visual sign-off.
+- [UI-081](../../PROGRESS/matrix.md#design-ui-081) expands the **left** edge
+  of UX-059. Use its rail only. Ignore the extra toolbar fragment. Retire
+  UI-093/094 in favor of [UI-102/103](catalog-panes.md#stills). Keep
+  [UX-093/094](catalog-navigation.md#motion) for dock clearance and bottom tabs.
+- [UI-105](../../PROGRESS/matrix.md#design-ui-105) shows the floating
+  conflict controls. Compare UX-073 applying 14 with UX-091 taking 16
+  while pinned. UX-061 shows a **clean** resize. UX-081 holds a draft
+  through a different target’s update. UX-090 covers clean deletion only.
+- Keep UX-043 v2 for two panes and UX-089 v3 for four. Exclude UX-043 v1
+  in the old pilot reel. Missing chrome in a Maximize frame cannot override
+  normal search or imply Focus. Older shells, including UX-070/076/090,
+  supply behavior only. Use the current toolbar, search, naming and target rules.
+- Listed v3 studies replace earlier versions for comparison. Preserve
+  distinct [044, 062, 079 and 089](catalog-panes.md#motion),
   [050, 054, 055 and 077](catalog-workspaces.md#motion) and
-  [081](catalog-inspection.md#motion) at the indicated actions. Their
-  differences survive the v3 patch. Retain unaffected v1/v2 studies.
+  [081](catalog-inspection.md#motion) alternatives for history. Retain
+  unlisted revisions under their existing IDs.
 
 ## Recovery
 

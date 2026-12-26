@@ -14,8 +14,9 @@ for behavior beyond the frames. [Related controls still under review](../archite
 include gizmos, snapping and graph editors.
 
 [Personal workspaces](../decisions-made/editor-workspaces.md) add independent
-UI and UX studies. Compare a primary with its labelled alternatives. Check
-the [revision rulings and recovery map](revisions.md) before inferring scope.
+UI and UX studies. Start with [revision rulings and recovery](revisions.md).
+The [original v3 ledger](sea-glass-v3.md) identifies replacements. Earlier
+alternatives remain available for comparison.
 
 - [Panes, tabs and windows](catalog-panes.md) · [Workspace lifecycle](catalog-workspaces.md)
 - [Navigation](catalog-navigation.md) · [Inspector and drafts](catalog-inspection.md) · [Activity and shared views](catalog-activity.md)
