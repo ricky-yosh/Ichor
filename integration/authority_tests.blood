@@ -192,3 +192,113 @@ test "AG-DEBUG-001 setup cannot leak to an unrelated operation, cancellation or 
         h.stop(mut new_owner)?
     }
 }
+
+priv fn door_feed(snap: std.json.Value) -> std.json.Value needs { std.test.Asserts } {
+    merge(door_target(), obj([("generation", field(snap, "cursor.generation")),
+        ("after_sequence", field(snap, "cursor.sequence"))]))
+}
+
+test "VER-REPLAY-003 the accepted teleport, input and Step have distinct stamps while a failed Step never commits" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let child = h.start("trace", [], true)?
+        defer std.sys.IoChild.abort(move child)
+        let initial = door_open(h)?
+        let project = h.call("session.snapshot", scope_params())?
+        let freeze = action(initial, "pause")
+        let paused = h.debug("debug.pause", freeze)?
+        let teleport = "debug.override.teleport"
+        let request = teleport_params(paused)
+        let moved = h.debug(teleport, request)?
+        assert equivalent(moved, h.by_socket(teleport, request, "debug")?)
+        let rev = number(initial, "revision") + 1
+        assert number(moved, "revision") == rev && real(moved, "player.position.0") == 12.0
+        let key = json(r#"{"tick":91,"action":"use"}"#)
+        let press = action(moved, "press", key)
+        let queued = h.debug("debug.queue", press)?
+        let before = both_reads(h, "session.snapshot", door_target(), "owner")?
+        assert number(before, "input_cursor") == 0 && field(before, "deliveries").len() == 0
+        let stop = action(queued, "interrupt", json(r#"{"failure_phase":"after_input"}"#))
+        let failure = h.debug("debug.step", stop, "tick.failed", 1)?
+        assert number(failure, "details.attempted_tick") == 91 && text(failure, "details.attempted_phase") == "after_input"
+        assert number(failure, "details.staged_input_cursor") == 1
+        assert equivalent(field(failure, "details.confirmed"), field(before, "observation"))
+        let attempt = text(failure, "details.trace_id")
+        assert !attempt.is_empty() && equivalent(failure, h.debug("debug.step", stop, "tick.failed", 1)?)
+        assert equivalent(before, both_reads(h, "session.snapshot", door_target(), "owner")?)
+        let retry = action(before, "fresh")
+        let done = h.debug("debug.step", retry)?
+        assert number(done, "tick") == 91 && number(done, "input_cursor") == 1 && number(done, "physics_ticks") == 1
+        assert field(done, "deliveries").len() == 1 && equivalent(field(done, "deliveries"), field(before, "pending"))
+        let feed = both_reads(h, "session.subscribe", door_feed(paused), "owner")?
+        let events = items(field(feed, "events"))
+        assert events.len() == 3 && equivalent(field(feed, "cursor"), field(done, "cursor"))
+        let traces: Set<str> = Set.new()
+        for (i, snapshot, op) in [(0u64, moved, teleport.clone()), (1u64, queued, "debug.queue"), (2u64, done, "debug.step")] {
+            let event = events[i]
+            let trace = text(event, "trace_id")
+            assert !trace.is_empty() && trace != attempt && trace == text(snapshot, "trace_id") && text(event, "operation") == op
+            assert number(event, "cursor.revision") == rev && equivalent(field(event, "cursor"), field(snapshot, "cursor"))
+            assert number(event, "observation.tick") == (if i == 2 { 91 } else { 90 })
+            assert !text(event, "observation.phase").is_empty() && equivalent(field(event, "observation"), field(snapshot, "observation"))
+            traces.insert(trace)
+        }
+        assert traces.len() == 3 && equivalent(field(events[0], "input"), pick(request, ["object_id", "position", "reason"]))
+        assert equivalent(field(events[1], "input"), key)
+        assert equivalent(project, h.call("session.snapshot", scope_params())?)
+        h.stop(mut child)?
+
+        // Production refuses a disposable project. Keep the request
+        // parameters byte-identical, but use a clean host and owner grant.
+        let clean = temporary()?
+        defer Workspace.close(move clean)
+        let service = App.new(clean.path())
+        let normal = service.start("production")?
+        defer std.sys.IoChild.abort(move normal)
+        let fresh = door_open(service)?
+        let original = service.call("session.snapshot", scope_params())?
+        for (op, params) in [("debug.pause", freeze), (teleport.clone(), request), ("debug.queue", press),
+            ("debug.step", stop), ("debug.step", retry)] {
+            let denial = service.wire("owner", op, params)?
+            assert text(denial, "error.data.code") == "method.unknown" && denial.get_view("result").is_none()
+            assert equivalent(fresh, service.call("session.snapshot", door_target())?)
+            assert equivalent(original, service.call("session.snapshot", scope_params())?)
+        }
+        service.stop(mut normal)?
+    }
+}
+
+test "VER-OBS-002 observation expiry preserves the event stream and requires an exact resnapshot before continuing" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let child = h.start("retention", [], true)?
+        defer std.sys.IoChild.abort(move child)
+        let project = h.call("session.snapshot", scope_params())?
+        let initial = door_open(h)?
+        let first = h.debug("debug.pause", action(initial, "pause"))?
+        let page = put(door_target(), "after", field(first, "observation"))
+        let latest = first.clone()
+        for i in 0..32 { latest = h.debug("debug.step", action(latest, "advance-$i"))? }
+        let edge = both_reads(h, "world.observe", page)?
+        assert field(edge, "items").len() == 32 && equivalent(field(edge, "observation"), field(latest, "observation"))
+        let extra = h.debug("debug.step", action(latest, "expire"))?
+        let refusal = both_reads(h, "world.observe", page, "a", "cursor.expired")?
+        assert text(refusal, "details.retry") == "session.snapshot" && text(refusal, "details.world_id") == "w4"
+        let events = both_reads(h, "session.subscribe", door_feed(first))?
+        assert field(events, "events").len() == 33 && equivalent(field(events, "cursor"), field(extra, "cursor"))
+        let resumed = both_reads(h, "session.snapshot", door_target())?
+        assert number(resumed, "revision") == number(first, "revision")
+        assert number(resumed, "tick") == 123 && equivalent(field(resumed, "observation"), field(extra, "observation"))
+        let next = put(door_target(), "after", field(resumed, "observation"))
+        assert field(both_reads(h, "world.observe", next)?, "items").len() == 0
+        let step = h.debug("debug.step", action(resumed, "again"))?
+        let update = both_reads(h, "world.observe", next)?
+        assert field(update, "items").len() == 1 && equivalent(field(update, "items.0.observation"), field(step, "observation"))
+        assert equivalent(project, h.call("session.snapshot", scope_params())?)
+        h.stop(mut child)?
+    }
+}

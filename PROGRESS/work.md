@@ -589,6 +589,25 @@ output or assistive technology.
   passed `blood check` and `blood lint` on editor and integration. Native
   presentation, image retirement, spoken feedback and visual comparison
   remain open.
+- **SES-VERIFY-016, CONTENT-001, VER-REPLAY-003, VER-OBS-002, VER-ART-001,
+  VER-VIS-001**. On `ac0a4d81` with `0997e822` development tools,
+  [launcher](../integration/launcher_tests.blood) and [installed scene](../integration/export_scene_tests.blood)
+  ran with [control](../integration/authority_tests.blood) and [capture](../integration/jobs_tests.blood).
+  `blood test integration/authority_tests.blood integration/jobs_tests.blood integration/launcher_tests.blood integration/export_scene_tests.blood --engine native --timeout 600 --json`
+  passed 11/11. On untrusted reopen, discovery excluded authored runs. A trusted
+  owner saw the correct contract and build pins. The package manifest,
+  content file, recipe and pixel hash identified `paint` and excluded the
+  unselected `alternate` with identical source bytes. Launcher and installed
+  scene also passed 2/2 on `090e5f9f` with the `de886b5a` tools.
+  The production service rejected pause, override, queued input and Step
+  without changing the world or project.
+  On the disposable service a failed Step retained its private attempt,
+  committed no event, and delivered the input once on a fresh Step.
+  Observation 33 expired the 32-item page, the event cursor still
+  resumed, and the next read after resnapshot returned one change.
+  Component hashes, JSONL, exact camera and history metadata, PPM and
+  WAV matched the retained run. The test leaves device playback and
+  comparison across different presentation profiles open.
 
 ## Merged-main debugging and catalog checks
 
