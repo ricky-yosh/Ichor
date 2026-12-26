@@ -90,12 +90,12 @@ priv fn terrain_product(h: App, pin: std.json.Value, id: str, large: bool = fals
     product
 }
 
-priv fn terrain_run(h: App, pin: std.json.Value, rev: u64) -> std.json.Value
+priv fn terrain_run(h: App, pin: std.json.Value, rev: u64, key: str = "") -> std.json.Value
     needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
     let session = h.call("session.info", json("{}"))?
     let args = merge(scope_params(), pick(session, ["session_incarnation"]))
     let start = put(merge(revision(args, rev), pick(pin, ["content_generation"])), "target", str_value("run"))
-    h.checked("run.start", keyed(start, "view-$rev"))?
+    h.checked("run.start", keyed(start, if key.is_empty() { "view-$rev" } else { key.clone() }))?
 }
 
 priv fn terrain_image(h: App, run: std.json.Value, product: std.json.Value) -> str
@@ -111,6 +111,29 @@ priv fn terrain_image(h: App, run: std.json.Value, product: std.json.Value) -> s
     sha(ppm)
 }
 
+// Both the editor worker and CLI witnesses start at the same P10/G4
+// boundary, with an independent scene using an identical flat surface.
+fn terrain_seam(h: App, large: bool = false) -> (u64, std.json.Value)
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let second = merge(scene_target(), json(r#"{"expected_revision":0,"idempotency_key":"second","scene_id":"scene-other",
+        "commands":[{"op":"scene.create","name":"Control scene"}]}"#))
+    let _ = h.checked("author.scene.create", second)?
+    let _ = terrain_create(h, 1, true, large)?
+    let _ = terrain_create(h, 2, false, large)?
+    for i in 3..10 {
+        let marker = json(r#"{"op":"entity.create","parent":{"object_id":"root"},"temp_id":"mark"}"#)
+        let cmd = put(marker, "name", str_value("Marker $i"))
+        let args = put(revision(scene_target(), i), "commands", array([cmd]))
+        let _ = h.checked("edit.apply", keyed(args, "marker-$i"))?
+    }
+    let staged = terrain_stage(h, 10, 0)?
+    let head = number(staged, "content_revision")
+    let _ = publish_content(h, head)?
+    let _ = publish_content(h, head)?
+    let g4 = publish_content(h, head)?
+    (head, g4)
+}
+
 test "TERRAIN-001 TERRAIN-002 terrain-seam-v1 CLI and RPC P10 G4 to P13 G5 with recovery and pinned picks" {
     provide { std.sys.Host, std.os.Libc } {
         let dir = temporary()?
@@ -121,22 +144,7 @@ test "TERRAIN-001 TERRAIN-002 terrain-seam-v1 CLI and RPC P10 G4 to P13 G5 with 
         let discovery = h.checked("control.discover",
             json(r#"{"ids":["author.source.plan"],"projection":["params"],"max_depth":16}"#), "a")?
         assert discovery.encode().contains("terrain.create") && discovery.encode().contains("terrain.stroke")
-        let second = merge(scene_target(), json(r#"{"expected_revision":0,"idempotency_key":"second","scene_id":"scene-other",
-            "commands":[{"op":"scene.create","name":"Control scene"}]}"#))
-        let _ = h.checked("author.scene.create", second)?
-        let _ = terrain_create(h, 1, true)?
-        let _ = terrain_create(h, 2)?
-        for i in 3..10 {
-            let marker = json(r#"{"op":"entity.create","parent":{"object_id":"root"},"temp_id":"mark"}"#)
-            let cmd = put(marker, "name", str_value("Marker $i"))
-            let args = put(revision(scene_target(), i), "commands", array([cmd]))
-            let _ = h.checked("edit.apply", keyed(args, "marker-$i"))?
-        }
-        let staged = terrain_stage(h, 10, 0)?
-        let head = number(staged, "content_revision")
-        let _ = publish_content(h, head)?
-        let _ = publish_content(h, head)?
-        let g4 = publish_content(h, head)?
+        let (head, g4) = terrain_seam(h)?
         let pin = text(g4, "content_generation")
         assert pin.starts_with("cg-4-")
         let flat = terrain_read(h)?
@@ -262,6 +270,18 @@ test "TERRAIN-002 256 by 256 installed terrain traverses both sides across cold 
     provide { std.sys.Host, std.os.Libc } { terrain_install_case(true)? }
 }
 
+fn terrain_walker(h: App, source: str) -> std.json.Value
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let _ = h.call("project.create", create_game("3d"))?
+    overwrite("$source/src/game.blood", std.bytes.of_str(terrain_game()))?
+    let module = json(std.sys.Fs.read_text("$source/module.json")?)
+    let systems = json(r#"[{"id":"walk","reads":["actors","motion"],"writes":["actors","motion","queries"]}]"#)
+    let descriptor = put(module, "game", put(field(module, "game"), "systems", systems))
+    overwrite("$source/module.json", descriptor.encode())?
+    h.reconcile("adopt-game")?
+}
+
 priv fn terrain_install_case(large: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.test.Asserts }
     fails { std.sys.IoError, std.os.Errno, std.Malformed } {
     let dir = temporary()?
@@ -269,14 +289,8 @@ priv fn terrain_install_case(large: bool) needs { std.sys.Env, std.sys.Fs, std.s
     let h = App.new(dir.path())
     let server = h.media("terrain-game")?
     defer std.sys.IoChild.abort(move server)
-    let _ = h.call("project.create", create_game("3d"))?
     let source = dir.join("source")?
-    overwrite("$source/src/game.blood", std.bytes.of_str(terrain_game()))?
-    let module = json(std.sys.Fs.read_text("$source/module.json")?)
-    let systems = json(r#"[{"id":"walk","reads":["actors","motion"],"writes":["actors","motion","queries"]}]"#)
-    let descriptor = put(module, "game", put(field(module, "game"), "systems", systems))
-    overwrite("$source/module.json", descriptor.encode())?
-    let project = h.reconcile("adopt-game")?
+    let project = terrain_walker(h, source)?
     let _ = terrain_create(h, 0, false, large)?
     let generation = "cg-1"
     let old: u64 = 0

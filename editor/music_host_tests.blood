@@ -1,0 +1,299 @@
+namespace ichoreditor
+
+// The ordinary worker owns every request. Exercise Music through the Rune
+// memory scene and the same review buttons as a window. Never open a device.
+priv fn score_request(mut scene: ui.Scene<Action>, mut e: Editor, inbox: std.sync.Channel<Work>,
+    outbox: std.sync.Channel<Answer>, button: str, method: str) needs { std.test.Asserts } {
+    let view = cinema_view(2)
+    let id = if button == "Open" { view.child("open").child(button) } else { view.child(button) }
+    cinema_render(mut scene, mut e)
+    if scene.slab.shown.find(id).is_none() { std.test.fail_msg("Missing Music control for $method"); return }
+    cinema_press(mut scene, mut e, id)
+    if button.starts_with("Review") {
+        assert e.client.pending.is_none() && e.client.review is .Some(r) && r.owner == 2 && r.method == method
+        let actions = ui.key("canvas").child("review").child("actions")
+        assert scene.slab.shown.find(actions.child("cancel")).is_some()
+        cinema_press(mut scene, mut e, actions.child("submit"))
+    }
+    assert e.client.review.is_none() && e.client.pending is .Some(p) && p.work.method == method
+    assert drain(mut e, inbox, outbox)
+    assert !e.listening && e.listen.is_none() && !e.client.results.contains(2)
+    cinema_render(mut scene, mut e)
+}
+
+priv fn score_read(dir: str, m: Music) -> OpenCue
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let params = ichor.rpc.success(ichor.audio.ReadParams { id: m.score.source.id.clone() }).data
+    let saved = std.json.decode<OpenCue>(editor_cli(dir, "audio.read", params)?.encode())?
+    assert m.base == .Some(saved.source.clone()) && m.head == saved.head_revision
+    assert m.score.dirty || m.score.source == saved.source
+    assert m.published == saved.published_revision && m.generation == saved.generation && m.hash == saved.product_hash
+    saved
+}
+
+// Feed one explicit request to the ordinary render worker. Stop at the
+// verified bytes, before listen_tick can hand them to a device.
+priv fn score_preview(mut e: Editor, kind: ListenKind) -> Wave needs { std.test.Asserts } {
+    let .Some(request) = std.mem.replace(mut e.listen, .None) else { assert false; return Wave { epoch: 0 } }
+    let requests = std.sync.Channel.new<Listen>(1)
+    let replies = std.sync.Channel.new<Wave>(1)
+    defer std.sync.Channel.release(move requests)
+    defer std.sync.Channel.release(move replies)
+    assert requests.try_send(move request).is_ok()
+    requests.close()
+    listening(requests, replies)
+    let .Ok(wave) = replies.try_recv() else { assert false; return Wave { epoch: 0 } }
+    assert wave.error.is_empty() && wave.kind == kind && e.audible(wave.epoch, kind)
+    wave
+}
+
+priv fn score_take(mut scene: ui.Scene<Action>, mut e: Editor, dir: str, inbox: std.sync.Channel<Work>,
+    outbox: std.sync.Channel<Answer>) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.test.Asserts }
+    fails { std.sys.IoError, std.json.Bad } {
+    let view = cinema_view(2)
+    let before = e.music.score.source.clone()
+    assert before.notes.is_empty() && before.takes.is_empty() && before.revision == 1
+    for cancel in [true, false] {
+        cinema_press(mut scene, mut e, view.child("take-kind").child("Make a sweep"))
+        cinema_type(mut scene, mut e, view.child("take-id"), "rising")
+        cinema_type(mut scene, mut e, view.child("take-duration"), "25")
+        cinema_type(mut scene, mut e, view.child("take-attribution"), "Ichor test sweep")
+        cinema_press(mut scene, mut e, view.child("Prepare local preview"))
+        e.take_files()
+        assert e.music.take.clip.is_none() && e.music.status.contains("rights") && e.client.pending.is_none()
+        for label in ["Confirm modification rights", "Confirm distribution rights", "Prepare local preview"] {
+            cinema_press(mut scene, mut e, view.child(label))
+        }
+        e.take_files()
+        let .Some(local) = e.music.take.clip.clone() else { assert false; return }
+        assert local.frames == 1200 && local.report.is_none() && e.client.review.is_none() && e.client.pending.is_none()
+        e.music_action(2, .Take(.Listen(local.take.digest.clone())))
+        let wave = score_preview(mut e, .Local)
+        assert std.enc.base64_str(wave.bytes, .Standard) == local.take.wav_base64
+        score_request(mut scene, mut e, inbox, outbox, "Review private preparation", "audio.prepare")
+        let .Some(prepared) = e.music.take.clip else { assert false; return }
+        assert prepared.report is .Some(report) && report.digest == local.take.digest && report.frames == local.frames
+        assert score_read(dir, e.music)?.source == before
+        if cancel {
+            score_request(mut scene, mut e, inbox, outbox, "Review cancellation", "audio.cancel")
+            assert !e.music.take.open && score_read(dir, e.music)?.source == before
+        } else {
+            score_request(mut scene, mut e, inbox, outbox, "Review adoption", "audio.adopt")
+            let saved = score_read(dir, e.music)?
+            assert saved.head_revision == 2 && saved.published_revision == 0
+            assert saved.source.layers.is_empty() && saved.source.takes.len() == 1
+            let take = saved.source.takes[0]
+            assert take.adopted_by == "owner" && take.adopted_revision == 2 && take.wav_base64 == local.take.wav_base64
+            assert take.digest == local.take.digest && take.recipe == local.take.recipe && take.rights == local.take.rights
+        }
+    }
+}
+
+priv fn score_mix(mut scene: ui.Scene<Action>, mut e: Editor, inbox: std.sync.Channel<Work>,
+    outbox: std.sync.Channel<Answer>, event: bool) needs { std.test.Asserts } fails { ichor.audio.Error } {
+    let dry = draft_audio(e.music.score.source)?
+    if event { score_request(mut scene, mut e, inbox, outbox, "Review event audition", "audio.sequence") }
+    else { score_request(mut scene, mut e, inbox, outbox, "Review published audition", "audio.audition") }
+    assert e.music.job.is_some() && e.music.peak > 0 && e.music.wav.is_empty()
+    score_request(mut scene, mut e, inbox, outbox, "Fetch and verify WAV", "artifact.get")
+    assert e.music.wav == dry && dry.len() == 44 + 36000 * 2
+    e.music_action(2, .Command("Listen"))
+    assert drain(mut e, inbox, outbox)
+    assert score_preview(mut e, .Published).bytes == dry
+}
+
+// Hold the actual artifact response until a local edit supersedes it.
+// A subsequent CLI edit must invalidate the review without taking focus.
+priv fn score_race(mut scene: ui.Scene<Action>, mut e: Editor, dir: str, inbox: std.sync.Channel<Work>,
+    outbox: std.sync.Channel<Answer>) needs { std.sys.Process, std.sys.Env, std.test.Asserts }
+    fails { std.sys.IoError, std.json.Bad } {
+    let old = score_read(dir, e.music)?
+    let epoch = e.music.epoch
+    e.music_action(2, .Command("Listen"))
+    assert exchange(mut e, inbox, outbox)
+    assert e.client.pending is .Some(p) && p.work.method == "artifact.get" && inbox.try_send(p.work.clone()).is_ok()
+    let late = outbox.recv() ?? { assert false; return }
+    assert late.reply.code.is_empty()
+    let gain = cinema_view(2).child("gain-layer-1").child("action")
+    scene.input_with(mut e, .Focus { id: gain }, draw_main, route)
+    assert scene.focused() == gain
+    for key in [ui.KeyIn.PageDown, .Left, .Left] {
+        scene.input_with(mut e, .Key { key }, draw_main, route)
+        cinema_render(mut scene, mut e)
+    }
+    assert e.music.score.source.layers[0].gain_db == -12
+    e.answer(late, 0)
+    assert e.music.job.is_none() && e.music.wav.is_empty() && !e.audible(epoch, .Published) && e.listen.is_none()
+    cinema_press(mut scene, mut e, cinema_view(2).child("Review editing credits"))
+    assert e.client.review is .Some(r) && r.method == "audio.edit"
+    let layer = old.source.layers[0].clone()
+    layer.gain_db = -4
+    layer.offset = 9
+    let edit = ichor.audio.EditParams { id: "credits", expected_revision: 3, expected_generation: 3,
+        layers: [layer], idempotency_key: "competing-gain" }
+    let receipt = editor_cli(dir, "audio.edit", ichor.rpc.success(edit).data)?
+    assert (receipt.get("revision") ?? .Null).as_u64() == .Some(4)
+    for follow in [false, true] {
+        e.change(.Follow(follow))
+        assert e.follow() == follow
+        let layout = e.layout.clone()
+        e.rotation = 0
+        e.poll()
+        assert drain(mut e, inbox, outbox)
+        assert e.music.incoming is .Some(saved) && saved.head_revision == 4 && saved.source.layers[0].gain_db == -4
+        assert e.layout == layout && e.client.review.is_none() && e.listen.is_none()
+        assert e.music.head == 3 && e.music.score.source.layers[0].gain_db == -12
+    }
+    // Request a subscription from an expired generation. Require the worker
+    // to resnapshot and refresh the saved cue before allowing reapplication.
+    let .Some(project) = e.client.projection else { assert false; return }
+    let expired = project.snapshot.clone()
+    expired.cursor.generation = "expired"
+    e.client.queue("session.subscribe", subscription(expired), .Poll)
+    assert exchange(mut e, inbox, outbox)
+    assert e.last_error == "cursor.expired" && e.music.unavailable && e.client.phase == .Lost
+    assert e.client.pending is .Some(snapshot) && snapshot.work.method == "session.snapshot"
+    assert drain(mut e, inbox, outbox)
+    e.music_action(2, .Command("Refresh"))
+    assert drain(mut e, inbox, outbox)
+    assert !e.music.unavailable && e.music.score.source.layers[0].gain_db == -12 && e.listen.is_none()
+    cinema_render(mut scene, mut e)
+    cinema_press(mut scene, mut e, cinema_view(2).child("Reapply draft to r4"))
+    e.music_action(2, .Gain { cue: "credits", layer: "layer-1", revision: 3, db: 12 })
+    assert e.music.head == 4 && e.music.score.source.layers[0].gain_db == -12 && e.music.score.source.layers[0].offset == 9
+    score_request(mut scene, mut e, inbox, outbox, "Review editing credits", "audio.edit")
+    let updated = score_read(dir, e.music)?
+    assert updated.head_revision == 5 && updated.published_revision == 3
+    assert updated.product_hash == old.product_hash && !e.music.ready()
+}
+
+priv fn compose_score(mut scene: ui.Scene<Action>, mut e: Editor, dir: str,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, ichor.audio.Error } {
+    let view = cinema_view(2)
+    for (key, value) in [("license", "CC0"), ("attribution", "Ichor test melody"), ("reviewer", "composer")] {
+        cinema_type(mut scene, mut e, view.child(key), value)
+    }
+    cinema_press(mut scene, mut e, view.child("Review saving source"))
+    assert e.client.status.contains("rights") && e.client.pending.is_none() && e.client.review.is_none()
+    for label in ["Confirm modification rights", "Confirm distribution rights"] {
+        cinema_press(mut scene, mut e, view.child(label))
+    }
+    score_request(mut scene, mut e, inbox, outbox, "Review saving source", "audio.save")
+    let blank = score_read(dir, e.music)?
+    assert blank.head_revision == 1 && blank.generation == 0 && blank.product_hash.is_empty()
+    score_request(mut scene, mut e, inbox, outbox, "Review publication", "audio.cook")
+    assert e.music.status == "source.invalid" && e.music.head == 1 && e.music.published == 0
+    assert score_read(dir, e.music)?.source == blank.source
+    score_take(mut scene, mut e, dir, inbox, outbox)?
+    cinema_press(mut scene, mut e, view.child("Add rising as a layer"))
+    for (row, key) in [("keys-0", "C4"), ("keys-0", "E4"), ("keys-1", "G4")] {
+        cinema_press(mut scene, mut e, view.child(row).child(key))
+    }
+    e.music_action(2, .Command("Listen draft"))
+    let preview = score_preview(mut e, .Local)
+    score_request(mut scene, mut e, inbox, outbox, "Review editing credits", "audio.edit")
+    assert !e.audible(preview.epoch, .Local)
+    score_request(mut scene, mut e, inbox, outbox, "Review publication", "audio.cook")
+    score_mix(mut scene, mut e, inbox, outbox, false)?
+    assert e.music.wav == preview.bytes
+    score_race(mut scene, mut e, dir, inbox, outbox)?
+    score_request(mut scene, mut e, inbox, outbox, "Review publication", "audio.cook")
+    score_mix(mut scene, mut e, inbox, outbox, false)?
+    assert e.music.wav != preview.bytes
+    cinema_type(mut scene, mut e, view.child("event"), "level.one.complete")
+    score_request(mut scene, mut e, inbox, outbox, "Review binding this cue", "audio.bind")
+}
+
+// Use the event name and sequence to distinguish victory from other
+// occurrences on the same tick of a real run.
+priv fn score_victory(mut e: Editor, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.test.Asserts } {
+    let .Some(p) = e.client.projection else { assert false; return }
+    let run = ichor.playback.Run { project_id: p.snapshot.project_id.clone(), expected_revision: p.snapshot.revision,
+        content_generation: p.snapshot.content_generation.clone(), genre: "roguelike", seed: 101, ticks: 60,
+        inputs: [.{ tick: 1, action: "right", pressed: true }, .{ tick: 60, action: "interact", pressed: true }] }
+    e.choose(1, matches(e.client, "game.run")[0])
+    e.client.prepare(3, "game.run", ichor.rpc.success(run).data, "Play to victory")
+    e.client.submit()
+    assert drain(mut e, inbox, outbox)
+    let .Some(result) = e.client.results.get_view(3) else { assert false; return }
+    let id = text_at(result, "run_id")
+    e.recording(1, 3, id, false)
+    let .Some(tape) = e.client.tape else { assert false; return }
+    let index = for i in 0..tape.events.len() {
+        if tape.events[i].name == "victory" { break i }
+    } else { assert false; return }
+    e.client.choose_moment(id, index, false)
+    e.change(.Open { window: 1, kind: "Music" })
+    assert e.victory(false) is .Some(selected) && selected.tick == 60
+}
+
+priv fn revise_score(mut scene: ui.Scene<Action>, mut e: Editor, dir: str,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, ichor.audio.Error } {
+    let view = cinema_view(2)
+    score_request(mut scene, mut e, inbox, outbox, "Open", "audio.read")
+    let original = score_read(dir, e.music)?.source
+    assert original == e.music.score.source && e.music.ready() && original.revision == 5
+    cinema_type(mut scene, mut e, view.child("event"), "level.one.complete")
+    score_request(mut scene, mut e, inbox, outbox, "Read binding", "audio.binding")
+    assert e.music.bound()
+    score_victory(mut e, inbox, outbox)
+    let .Some(victory) = e.victory(false) else { assert false; return }
+    let preview: Vec<u8> = []
+    for discard in [true, false] {
+        cinema_render(mut scene, mut e)
+        cinema_type(mut scene, mut e, view.child("fork"), "credits-b")
+        cinema_press(mut scene, mut e, view.child("3 · G4 · pulse 96 · length 48"))
+        cinema_press(mut scene, mut e, view.child("length").child("1/16"))
+        assert e.music.score.source.notes[2].length == 24
+        cinema_press(mut scene, mut e, view.child("dynamics").child("Undo"))
+        assert e.music.score.source == original
+        cinema_press(mut scene, mut e, view.child("keys-0").child("E4"))
+        preview = draft_audio(e.music.alternate())?
+        score_request(mut scene, mut e, inbox, outbox, "Review private save", "audio.draft.save")
+        assert e.music.fork.current && score_read(dir, e.music)?.source == original
+        e.music_action(2, .Ending { play: false, event: victory.clone() })
+        assert e.client.pending is .Some(req) && req.work.method == "audio.draft.trial"
+        assert drain(mut e, inbox, outbox)
+        let wave = score_preview(mut e, .Ending)
+        assert wave.bytes == preview
+        if discard {
+            score_request(mut scene, mut e, inbox, outbox, "Review discard and restore original", "audio.draft.discard")
+            assert !e.audible(wave.epoch, .Ending) && e.music.score.source == original && e.music.ready()
+        }
+    }
+    score_request(mut scene, mut e, inbox, outbox, "Review save and select", "audio.draft.accept")
+    assert !e.music.ready() && score_read(dir, e.music)?.head_revision == 1 && e.music.published == 0
+    score_request(mut scene, mut e, inbox, outbox, "Review undo · restore credits", "audio.undo")
+    assert e.music.score.source == original && e.music.ready()
+    score_request(mut scene, mut e, inbox, outbox, "Review redo · restore credits-b", "audio.redo")
+    assert score_read(dir, e.music)?.head_revision == 2 && !e.music.ready()
+    score_request(mut scene, mut e, inbox, outbox, "Review publication", "audio.cook")
+    assert e.music.route is .Some(r) && r.saved.cue == "credits-b" && r.active is .Some(a) && a.cue == "credits"
+    score_mix(mut scene, mut e, inbox, outbox, false)?
+    assert e.music.wav == preview
+}
+
+fn music_host(mut e: Editor, dir: str, scenario: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, ichor.audio.Error } {
+    e.change(.Open { window: 1, kind: "Music" })
+    assert e.layout.canonical("Music") == .Some(2)
+    let scene = ui.Scene.open<Action>(8192, 1280.0, 1600.0)
+    scene.prefer(.Instant)
+    cinema_render(mut scene, mut e)
+    cinema_type(mut scene, mut e, cinema_view(2).child("id"), "credits")
+    if scenario == "score" { compose_score(mut scene, mut e, dir, inbox, outbox)? }
+    else { revise_score(mut scene, mut e, dir, inbox, outbox)? }
+    score_request(mut scene, mut e, inbox, outbox, "Review activation", "audio.activate")
+    assert e.music.route is .Some(route) && route.active == .Some(route.saved.clone())
+    score_mix(mut scene, mut e, inbox, outbox, true)?
+    score_request(mut scene, mut e, inbox, outbox, "Read project content", "content.pin")
+    let .Some(rev) = e.assets.revision else { assert false; return }
+    score_request(mut scene, mut e, inbox, outbox, "Review link to content r$rev", "audio.link")
+    assert e.assets.revision == .Some(rev + 2) && e.music.status.starts_with("Linked ")
+}

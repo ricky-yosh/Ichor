@@ -175,6 +175,9 @@ with edit and build access.
   [published replay case](../integration/audio_music_tests.blood).
 - **M6.** [GUI-UX-011](../docs/architecture/tooling/canvas-experience.md#measurement-plan-and-proposed-contract-checks)
   covers [the selected scene victory and recording access](../editor/music_trial_tests.blood).
+  [Live composition](../integration/music_editor_tests.blood) checks
+  the Rune controls against CLI reads, two published endings, resumed
+  audio and replay across restarts. It compares offline samples.
   The optional [editor music scenario](../editor/smoke.py) compares private
   and service WAV bytes. [SOUND-005](../editor/music_tests.blood) covers
   conflicting gain edits and late renders.

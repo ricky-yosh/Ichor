@@ -1,0 +1,99 @@
+namespace ichorchecks
+
+// Start a new world on the published generation. At this distance the
+// front hull projects one scene unit per pixel, just as in the CLI plan.
+priv fn paint_adopted(h: App, pin: std.json.Value, ids: std.json.Value, rev: u64)
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let session = h.call("session.info", json("{}"))?
+    let scope = merge(scope_params(), pick(session, ["session_incarnation"]))
+    let start = merge(revision(scope, rev), pick(pin, ["content_generation"]))
+    let run = h.checked("run.start", keyed(put(start, "target", str_value("run")), "inspect-hull"))?
+    let header = "P6\n80 40\n255\n"
+    for (id, center, color) in [("boat", 40u64, 0x00bcbcu32), ("second", 240u64, 0xbcbcbcu32)] {
+        let view = put(json(r#"{"width":80,"height":40,"y":20,"z":-20}"#), "x", value(center))
+        let request = put(at_snapshot(run), "view", view)
+        let image = h.checked("run.render", put(request, "pick", json(r#"{"x":15,"y":15}"#)))?
+        assert text(image, "pick.source_id") == text(ids, id)
+        assert text(image, "origin.publication.content_generation") == text(pin, "content_generation")
+        let ppm = base64(image, "ppm_base64")
+        assert sha(ppm) == text(image, "sha256") && ppm.len() == header.len() + 80 * 40 * 3
+        assert std.bytes.starts_with(ppm, header)
+        for x in [15u64, 25u64, 35u64, 45u64, 55u64, 65u64] {
+            let rgb = std.bytes.load_u32_be(ppm, header.len() + 3 * (80 * 15 + x)) >> 8
+            if x == 55 { assert rgb == (if id == "boat" { 0xff0000 } else { 0 }) }
+            else { assert rgb == color }
+        }
+    }
+}
+
+@tag("graphics")
+test "TEXTURE-003 hull-paint-v1 Rune and CLI agree across stale Apply, undo, redo, reopen, publication and installed play" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let d = delivery(App.new(dir.path()))?
+        d.app.profile()?
+        let first = d.app.media("run")?
+        defer std.sys.IoChild.abort(move first)
+        let project = d.rpc("project.create", create_game("3d"))?
+        let ids = paint_scene(d.app)?
+        // The independent CLI gesture uses the contract's 80 × 40 camera,
+        // not the editor's fitted 512 × 320 canvas or its captured path.
+        let stroke = hull_stroke(ids, false)
+        let ink = json(r#"{"rgb":65535,"roughness":224}"#)
+        let cyan = put(stroke, "commands", array([put(field(stroke, "commands.0"), "ink", ink)]))
+        let plan = d.app.checked(SOURCE_PLAN, cyan, "a")?
+        assert equivalent(plan, d.app.by_socket(SOURCE_PLAN, cyan, "a")?)
+        assert number(plan, "diagnostics.0.covered_texels") == 5
+        let mask = text(plan, "diagnostics.0.mask_digest")
+        d.app.memory_editor(dir.path(), "texture")?
+        let saved = mesh_read(d.app, "finish")?
+        assert number(saved, "revision") == 9 && number(saved, "source_revision") == 9
+        assert field(saved, "placements").len() == 2 && field(saved, "data.layers.0.strokes").len() == 1
+        let painted = field(saved, "data.layers.0.strokes.0")
+        assert number(painted, "ink.rgb") == 65535 && number(painted, "ink.roughness") == 224
+        assert number(painted, "coverage.texels") == 5 && sha(field(painted, "coverage.spans").encode()) == mask
+        d.app.stop(mut first)?
+        let next = d.app.media("run")?
+        defer std.sys.IoChild.abort(move next)
+        assert equivalent(mesh_read(d.app, "finish")?, saved)
+        let eye = text(hull_observer(d.app, 9)?, "eye")
+        d.app.memory_editor(dir.path(), "texture-reopen")?
+        let pin = d.rpc("content.pin", project_params())?
+        let published = mesh_read(d.app, "finish")?
+        assert text(published, "content_generation") == text(pin, "content_generation")
+        assert text(pin, "content_generation") != text(saved, "content_generation")
+        assert number(published, "source_revision") == 12 && number(published, "dependencies.0.source_revision") == 11
+        let trim = mesh_read(d.app, "trim")?
+        assert number(trim, "source_revision") == 13 && number(trim, "data.layers.0.strokes.0.ink.rgb") == 0xffffff
+        assert field(published, "placements").len() == 1 && text(published, "placements.0.object_id") == text(ids, "slot")
+        assert field(trim, "placements").len() == 1 && text(trim, "placements.0.object_id") == text(ids, "slot2")
+        let spans = json(r#"[{"start":100,"count":3,"weight":0.5},{"start":106,"count":1,"weight":0.5},
+            {"start":108,"count":1,"weight":0.5}]"#)
+        assert equivalent(field(published, "data.layers.0.strokes.0.coverage.spans"), spans)
+        assert equivalent(field(trim, "data.layers.0.strokes.0.coverage.spans"), spans)
+        assert number(published, "revision") == 14 && text(mesh_read(d.app, "post")?, "name") == "Mooring post"
+        paint_adopted(d.app, pin, ids, 14)?
+        let build = d.compile(project, pin, "hull")?
+        let run = hull_run(d.app, build, eye, "paint")?
+        let frame = hull_frame(d.app, run, ids, 0x00bcbc)?
+        let hash = d.release(hull_export(build, pin, 14, "paint"))?
+        let maps: Vec<str> = ["finish", "finish.color", "finish.orm", "finish.normal",
+            "trim", "trim.color", "trim.orm", "trim.normal"]
+        let products = hull_package(d, hash, pin, maps)?
+        for x in [4u64, 5u64, 6u64, 10u64, 12u64] {
+            assert hull_texel(products, "finish.color", x, 3) == 0x00bcbcff
+            assert hull_texel(products, "finish.orm", x, 3) == 0x118060d3
+            assert hull_texel(products, "trim.color", x, 3) == 0xbcbcbcff
+            assert hull_texel(products, "trim.orm", x, 3) == 0x118060d3
+        }
+        assert hull_texel(products, "finish.color", 11, 3) == 255
+        assert hull_texel(products, "finish.orm", 11, 3) == 0x112060d3
+        d.shutdown(mut next)?
+        std.sys.Fs.rename(d.source, dir.join("source-offline")?)?
+        std.sys.Fs.rename(d.app.project, dir.join("project-offline")?)?
+        let _ = d.load(hash)?
+        std.sys.Fs.rename(d.packages, dir.join("export-offline")?)?
+        hull_play(d, hash, eye, run, frame)?
+    }
+}

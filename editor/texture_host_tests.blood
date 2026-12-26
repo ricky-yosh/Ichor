@@ -1,0 +1,403 @@
+namespace ichoreditor
+
+// The opt-in worker test owns the authenticated connection. The memory
+// scene routes normal Rune input and checks the two CPU images before GPU
+// upload. Only the external image handles stand in for a window surface.
+priv fn paint_view() -> ui.Id {
+    ui.key("canvas").child("groups").child("group-0").child("view-2")
+}
+
+priv fn paint_redraw(mut scene: ui.Scene<Action>, mut e: Editor) {
+    scene.invalidate()
+    render_memory(mut scene, e)
+}
+
+priv fn paint_frames(mut scene: ui.Scene<Action>, mut e: Editor) -> ichor.texture.Views
+    needs { std.test.Asserts } fails { NotFound } {
+    let state = e.client.sources.get_view(2) ?? fail NotFound {}
+    let frames = state.paint_frames() ?? fail NotFound {}
+    let model = ui.ExternalSlot.new(1) ?? fail NotFound {}
+    let uv = ui.ExternalSlot.new(2) ?? fail NotFound {}
+    e.paint_images.insert(2, PaintImage { window: 1, surface: 1, serial: state.paint.serial, version: state.version,
+        asset: state.asset.clone(), model: ui.ImageId.external(model), uv: ui.ImageId.external(uv),
+        width: frames.uv.width, height: frames.uv.height })
+    paint_redraw(mut scene, mut e)
+    let body = paint_view().child("paint-body")
+    assert scene.slab.shown.find(body.child("paint-scene").child("paint-canvas").child("model")).is_some()
+    assert scene.slab.shown.find(body.child("paint-palette").child("paint-uv")).is_some()
+    move frames
+}
+
+priv fn paint_field_text(mut scene: ui.Scene<Action>, mut e: Editor, id: ui.Id, value: str) needs { std.test.Asserts } {
+    scene.input_with(mut e, .Focus { id }, draw_main, route)
+    assert scene.focused() == id
+    scene.input_with(mut e, .Key { key: .Home }, draw_main, route)
+    scene.input_with(mut e, .Key { key: .End, mods: ui.Mods { shift: true } }, draw_main, route)
+    scene.input_with(mut e, .Commit { text: value.clone() }, draw_main, route)
+    paint_redraw(mut scene, mut e)
+}
+
+priv fn paint_inspect(mut scene: ui.Scene<Action>, mut e: Editor,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) needs { std.test.Asserts } {
+    let key = paint_view().child("source-picker").child("source-Inspect")
+    assert click(mut scene, mut e, key)
+    assert drain(mut e, inbox, outbox)
+    paint_redraw(mut scene, mut e)
+}
+
+priv fn paint_select(mut scene: ui.Scene<Action>, mut e: Editor, name: str,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) needs { std.test.Asserts } {
+    let .Some(p) = e.client.projection else { assert false; return }
+    let id = ""
+    let slot = ""
+    for item in p.snapshot.objects {
+        if item.name == name { id = item.object_id.clone(); slot = item.reference_id.clone() }
+    }
+    assert !id.is_empty() && !slot.is_empty()
+    assert click(mut scene, mut e, paint_view().child("paint-View $name · $id → $slot"))
+    assert drain(mut e, inbox, outbox)
+    assert e.client.sources.get_view(2) is .Some(s) && s.paint.model is .Some(m) &&
+        m.object_id == id && m.slot_id == slot && m.asset_id == "hull"
+}
+
+priv fn paint_submit(mut scene: ui.Scene<Action>, mut e: Editor, button: str,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) needs { std.test.Asserts } {
+    paint_redraw(mut scene, mut e)
+    assert click(mut scene, mut e, paint_view().child("source-Review $button"))
+    assert e.client.review is .Some(r) && r.owner == 2 && e.client.pending.is_none()
+    assert click(mut scene, mut e, ui.key("canvas").child("review").child("actions").child("submit"))
+    assert e.client.review.is_none() && e.client.pending.is_some()
+    assert drain(mut e, inbox, outbox)
+    paint_redraw(mut scene, mut e)
+}
+
+priv fn paint_saved(dir: str, asset: str = "finish") -> SourceInfo
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let query = std.json.object()
+    query.push("project_id", string("p-demo"))
+    query.push("asset_id", string(asset))
+    let reply = editor_cli(dir, "author.source.inspect", query.finish())?
+    std.json.decode<SourceInfo>(reply.encode())?
+}
+
+priv fn paint_peer_edit(dir: str, asset: str, command: str, key: str, revision: u64)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let source = paint_saved(dir, asset)?
+    let edit = SourceWrite { project_id: source.project_id.clone(), scene_id: "scene-main",
+        expected_revision: source.revision, content_generation: source.content_generation.clone(), catalog: source.catalog.clone(),
+        asset_id: asset.clone(), source_revision: source.source_revision, scope: "shared",
+        commands: .Some([std.json.Value.parse(command)?]), idempotency_key: .Some(key.clone()) }
+    let receipt = editor_cli(dir, "author.source.apply", ichor.rpc.success(edit).data)?
+    assert (receipt.get("revision") ?? .Null).as_u64() == .Some(revision)
+}
+
+// Fit maps the 80 × 40 front face to the center of a 512 × 320 canvas
+// at 5.76 px per scene unit. Check both UV islands, the hidden rear
+// island and the gap under the post without sampling the cursor overlay.
+priv fn paint_pixels(frames: ichor.texture.Views, color: u32, base: u32 = 255, post: u32 = 0xff0000ff, shift: u64 = 0)
+    needs { std.test.Asserts } {
+    assert frames.model.width == 512 && frames.model.height == 320 && frames.uv.width == 216 && frames.uv.height == 54
+    for x in [112u64, 169u64, 227u64, 284u64, 400u64] {
+        assert std.bytes.load_u32_be(frames.model.pixels, (131 * 512 + x) * 4) == color
+    }
+    assert std.bytes.load_u32_be(frames.model.pixels, (131 * 512 + 342) * 4) == post
+    for x in [2u64, 3u64, 4u64, 5u64, 10u64, 11u64, 12u64, 13u64, 18u64, 25u64] {
+        let column = if x <= 5 { x + shift } else { x }
+        let sample = (2 * column + 1) * 216 / 64
+        let expected = if (x >= 3 && x <= 5) || x == 10 || x == 12 { color } else { base }
+        assert std.bytes.load_u32_be(frames.uv.pixels, (23 * 216 + sample) * 4) == expected
+    }
+}
+
+priv fn paint_gesture(mut scene: ui.Scene<Action>, mut e: Editor, interrupt: str) -> str
+    needs { std.test.Asserts } fails { NotFound } {
+    let surface = paint_view().child("paint-body").child("paint-scene").child("paint-canvas")
+    let node = scene.slab.shown.find(surface) ?? fail NotFound {}
+    let rect = scene.slab.shown.presented[node]
+    assert rect.w == 512.0 && rect.h == 320.0
+    let x = rect.x + (if interrupt == "miss" { 342.0f32 } else { 112.0f32 })
+    let y = rect.y + 131.25
+    scene.input_with(mut e, .Down { x, y }, draw_main, route)
+    assert scene.is_dragging()
+    let mask = ""
+    if interrupt != "scope" && interrupt != "miss" {
+        for next in [rect.x + 400.0, x] {
+            scene.input_with(mut e, .Move { x: next, y }, draw_main, route)
+            paint_pixels(paint_frames(mut scene, mut e)?, 0x00bcbcff)
+            assert scene.is_dragging() && scene.slab.shown.find(surface.child("ring")).is_some()
+            let state = e.client.sources.get_view(2) ?? fail NotFound {}
+            assert state.paint.drag != 0 && state.commands.is_empty() && e.client.pending.is_none()
+            let preview = state.paint_preview() ?? fail NotFound {}
+            let stroke = preview.layers[0].strokes[0]
+            assert stroke.coverage.texels == 5
+            if mask.is_empty() { mask = stroke.coverage.digest() }
+            assert stroke.coverage.digest() == mask
+        }
+    }
+    if interrupt == "escape" { scene.input_with(mut e, .Key { key: .Escape }, draw_main, route) }
+    if interrupt == "lost" { scene.input_with(mut e, .Cancel, draw_main, route) }
+    scene.input_with(mut e, .Up { x, y }, draw_main, route)
+    let state = e.client.sources.get_view(2) ?? fail NotFound {}
+    assert state.paint.drag == 0 && state.paint.path.is_empty() && e.client.review.is_none()
+    if !interrupt.is_empty() {
+        assert !state.dirty() && e.client.pending.is_none()
+        if interrupt == "miss" { assert state.paint.issue == "texture.miss" }
+        paint_pixels(paint_frames(mut scene, mut e)?, 255)
+    } else {
+        assert state.commands.len() == 1 && e.client.pending is .Some(request) && request.work.method == "author.source.plan"
+    }
+    mask
+}
+
+priv fn paint_conflict(mut scene: ui.Scene<Action>, mut e: Editor, dir: str, mask: str,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, NotFound } {
+    let saved = paint_saved(dir)?
+    let drafts = e.client.source_drafts()
+    assert saved.revision == 5 && saved.placements.len() == 2 && drafts.len() == 1
+    let old = e.client.sources.get(2)?
+    let plan = old.plan ?? fail NotFound {}
+    assert plan.scope == "shared" && plan.placements == saved.placements && plan.revision == saved.revision
+    let impact = std.json.decode<ichor.texture.Impact>(plan.diagnostics[0].encode())?
+    assert impact.mask_digest == mask && impact.covered_texels == 5 && impact.changed_texels == 5
+    assert impact.preview.len() == 5 && impact.layer == 1 && impact.stroke == 2
+    for sample in impact.preview { assert sample.color == 0x00bcbcff && sample.packed == 0x118060d3 }
+    // Inspecting the scalar map must neither rewrite the ink nor replan.
+    let row = paint_view().child("paint-body").child("paint-scene").child("paint-display")
+    assert click(mut scene, mut e, row.child("paint-Roughness"))
+    paint_pixels(paint_frames(mut scene, mut e)?, 0x808080ff, 0x202020ff)
+    assert click(mut scene, mut e, row.child("paint-Composite"))
+    paint_pixels(paint_frames(mut scene, mut e)?, 0x00bcbcff)
+    assert e.layout.commit(.CreateWorkspace("Modeling"))
+    let other = e.layout.workspaces[1].id
+    e.change(.SwitchWorkspace(other))
+    assert e.layout.roots[0].workspace == other
+    assert e.client.source_drafts() == drafts && e.client.pending.is_none()
+    // Writer b advances the project without changing the selected surface.
+    // Submit before polling so the service must reject the old review.
+    let edit = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","target":"project",
+        "content_generation":"cg-1","expected_revision":5,"idempotency_key":"paint-peer",
+        "commands":[{"op":"entity.create","parent":{"object_id":"root"},"name":"Mooring","temp_id":"moor"}]}"#)?
+    let receipt = editor_cli(dir, "edit.apply", edit)?
+    assert (receipt.get("revision") ?? .Null).as_u64() == .Some(6)
+    e.change(.SwitchWorkspace(1))
+    assert e.layout.roots[0].workspace == 1 && e.layout.roots[0].focus == 2 && e.client.source_drafts() == drafts
+    paint_pixels(paint_frames(mut scene, mut e)?, 0x00bcbcff)
+    paint_submit(mut scene, mut e, "Apply", inbox, outbox)
+    let stale = e.client.sources.get(2)?
+    assert stale.issue.starts_with("conflict.stale_revision") && stale.plan.is_none()
+    assert e.layout.roots[0].focus == 2 && e.client.source_drafts() == drafts && stale.commands == old.commands
+    let current = paint_saved(dir)?
+    assert current.revision == 6 && current.source_digest == saved.source_digest && current.data == saved.data
+    paint_inspect(mut scene, mut e, inbox, outbox)
+    assert click(mut scene, mut e, paint_view().child("source-Rebase unchanged source"))
+    assert drain(mut e, inbox, outbox)
+    assert e.client.sources.get(2)?.plan.is_none() && e.client.review.is_none()
+    paint_pixels(paint_frames(mut scene, mut e)?, 0x00bcbcff)
+    assert click(mut scene, mut e, paint_view().child("source-Preview changes"))
+    assert drain(mut e, inbox, outbox)
+    let fresh = e.client.sources.get(2)?.plan ?? fail NotFound {}
+    assert fresh.revision == 6 && fresh.digest != plan.digest && fresh.commands == plan.commands
+    assert text_at(fresh.diagnostics[0], "mask_digest") == mask
+}
+
+priv fn paint_shared(mut scene: ui.Scene<Action>, mut e: Editor, dir: str,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, ichor.texture.Error, NotFound } {
+    paint_select(mut scene, mut e, "Second", inbox, outbox)
+    paint_redraw(mut scene, mut e)
+    paint_select(mut scene, mut e, "Boat", inbox, outbox)
+    paint_pixels(paint_frames(mut scene, mut e)?, 255)
+    let _ = paint_gesture(mut scene, mut e, "scope")?
+    assert click(mut scene, mut e, paint_view().child("source-scope").child("shared"))
+    let palette = paint_view().child("paint-body").child("paint-palette")
+    let colors = palette.child("swatches")
+    assert click(mut scene, mut e, colors.child("pigment-1"))
+    assert e.client.sources.get(2)?.paint.settings.color == 0xf37960
+    assert click(mut scene, mut e, colors.child("pigment-0"))
+    paint_field_text(mut scene, mut e, palette.child("paint-Size (px)"), "80")
+    let teal = e.client.sources.get(2)?.paint.settings
+    assert teal.color == 0x206c66 && teal.diameter == "80"
+    assert click(mut scene, mut e, colors.child("pigment-3"))
+    assert click(mut scene, mut e, palette.child("color").child("paint-Color + roughness"))
+    paint_field_text(mut scene, mut e, palette.child("paint-Value (0–255)"), "224")
+    paint_field_text(mut scene, mut e, palette.child("paint-Opacity (%)"), "50")
+    paint_pixels(paint_frames(mut scene, mut e)?, 255)
+    for interrupt in ["miss", "escape", "lost"] {
+        let _ = paint_gesture(mut scene, mut e, interrupt)?
+    }
+    let before = paint_saved(dir)?
+    assert before.revision == 5 && ichor.texture.read(before.data ?? .Null)?.layers[0].strokes.is_empty()
+    let mask = paint_gesture(mut scene, mut e, "")?
+    let request = e.client.pending ?? fail NotFound {}
+    let cli = editor_cli(dir, "author.source.plan", request.work.params)?
+    assert drain(mut e, inbox, outbox)
+    let plan = e.client.sources.get(2)?.plan ?? fail NotFound {}
+    // The authorization digest is bound to the writer. The proposed source
+    // bytes and every diagnostic must agree across the two identities.
+    assert plan.digest != text_at(cli, "digest") && plan.source_digest == text_at(cli, "source_digest")
+    assert plan.diagnostics == std.json.decode<Vec<std.json.Value>>((cli.get("diagnostics") ?? .Null).encode())?
+    paint_pixels(paint_frames(mut scene, mut e)?, 0x00bcbcff)
+    paint_conflict(mut scene, mut e, dir, mask, inbox, outbox)?
+    for (button, rev) in [("Apply", 7u64), ("Undo", 8u64), ("Redo", 9u64)] {
+        paint_submit(mut scene, mut e, button, inbox, outbox)
+        let saved = paint_saved(dir)?
+        let state = e.client.sources.get(2)?
+        assert saved.revision == rev && saved.source_revision == rev && saved.placements == before.placements
+        assert !state.dirty() && state.source is .Some(info) && info.data == saved.data
+        let painting = ichor.texture.read(saved.data ?? .Null)?
+        if button == "Undo" {
+            assert painting.layers[0].strokes.is_empty()
+            paint_pixels(paint_frames(mut scene, mut e)?, 255)
+        } else {
+            assert painting.layers[0].strokes.len() == 1
+            let stroke = painting.layers[0].strokes[0]
+            assert stroke.coverage.digest() == mask && stroke.ink.rgb == .Some(0x00ffff) && stroke.ink.roughness == .Some(224)
+            assert stroke.path.len() == 3 && stroke.path[0] == stroke.path[2] && stroke.path[1].x == 400.0
+            assert stroke.brush.diameter == 80.0 && stroke.brush.opacity == 0.5
+            paint_pixels(paint_frames(mut scene, mut e)?, 0x00bcbcff)
+        }
+    }
+}
+
+priv fn paint_reproject(mut scene: ui.Scene<Action>, mut e: Editor, dir: str,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, NotFound } {
+    let saved = paint_saved(dir)?
+    let shift = r#"{"op":"mesh.uv_transform","face":1,"translate":[0.03125,0],"scale":[1,1],"degrees":0}"#
+    paint_peer_edit(dir, "hull", shift, "shift-uv", 11)?
+    e.client.poll()
+    assert drain(mut e, inbox, outbox)
+    paint_redraw(mut scene, mut e)
+    paint_inspect(mut scene, mut e, inbox, outbox)
+    let stale = e.client.sources.get(2)?
+    assert stale.source is .Some(info) && info.issue == "texture.stale_mesh"
+    let view = paint_view()
+    for cancel in [true, false] {
+        paint_pixels(paint_frames(mut scene, mut e)?, 0x00bcbcff)
+        assert click(mut scene, mut e, view.child("paint-Review reprojection"))
+        let draft = e.client.sources.get(2)?
+        assert draft.reprojecting() && !draft.scope_chosen && draft.plan.is_none() && e.client.pending.is_none()
+        paint_pixels(paint_frames(mut scene, mut e)?, 0x00bcbcff, 255, 0xff0000ff, 1)
+        assert click(mut scene, mut e, view.child("source-scope").child("shared"))
+        assert click(mut scene, mut e, view.child("source-Preview changes"))
+        assert drain(mut e, inbox, outbox)
+        let plan = e.client.sources.get(2)?.plan ?? fail NotFound {}
+        let impact = std.json.decode<ichor.texture.Impact>(plan.diagnostics[0].encode())?
+        assert impact.changed_texels == 2 && impact.preview[0].x == 3 && impact.preview[1].x == 6
+        assert impact.preview[0].color == 255 && impact.preview[1].color == 0x00bcbcff
+        if cancel {
+            paint_redraw(mut scene, mut e)
+            assert click(mut scene, mut e, view.child("source-Discard draft"))
+            assert !e.client.sources.get(2)?.dirty() && e.client.pending.is_none()
+            let unchanged = paint_saved(dir)?
+            assert unchanged.revision == 11 && unchanged.source_digest == saved.source_digest && unchanged.data == saved.data
+        }
+    }
+    paint_submit(mut scene, mut e, "Apply", inbox, outbox)
+    let mapped = paint_saved(dir)?
+    assert mapped.source_revision == 12 && mapped.dependencies[0].source_revision == 11 && mapped.issue.is_empty()
+    paint_pixels(paint_frames(mut scene, mut e)?, 0x00bcbcff, 255, 0xff0000ff, 1)
+}
+
+priv fn paint_fork(mut scene: ui.Scene<Action>, mut e: Editor, dir: str,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, ichor.texture.Error, NotFound } {
+    let shared = paint_saved(dir)?
+    let prior = ichor.texture.read(shared.data ?? .Null)?
+    let wrong = prior.model.slot_id
+    paint_select(mut scene, mut e, "Second", inbox, outbox)
+    // The second boat sees the same paint but the red post is out of view.
+    paint_pixels(paint_frames(mut scene, mut e)?, 0x00bcbcff, 255, 255, 1)
+    let second = e.client.sources.get(2)?.paint.model ?? fail NotFound {}
+    let slot = second.slot_id
+    let view = paint_view()
+    let body = view.child("paint-body")
+    let recolor = body.child("paint-scene").child("stroke-2").child("paint-Recolor")
+    assert slot != wrong && click(mut scene, mut e, view.child("source-scope").child("fork-one"))
+    paint_field_text(mut scene, mut e, view.child("source-fork"), "trim")
+    assert click(mut scene, mut e, view.child("source-Use $wrong"))
+    let palette = body.child("paint-palette")
+    assert click(mut scene, mut e, palette.child("swatches").child("pigment-4"))
+    assert click(mut scene, mut e, palette.child("color").child("paint-Color + roughness"))
+    paint_field_text(mut scene, mut e, palette.child("paint-Value (0–255)"), "224")
+    assert click(mut scene, mut e, recolor)
+    let blocked = e.client.sources.get(2)?
+    assert !blocked.paint_scope() && blocked.placement == wrong && blocked.commands.is_empty() && e.client.pending.is_none()
+    let guidance = "Choose Shared or fork $slot with a new source ID before painting."
+    assert memory_labels(mut scene, e).contains(guidance)
+    assert click(mut scene, mut e, view.child("source-Placement · $wrong · Change"))
+    assert click(mut scene, mut e, view.child("source-Use $slot"))
+    assert !memory_labels(mut scene, e).contains(guidance)
+    assert click(mut scene, mut e, recolor)
+    assert drain(mut e, inbox, outbox)
+    let plan = e.client.sources.get(2)?.plan ?? fail NotFound {}
+    assert plan.scope == "fork" && plan.asset_id == "trim" && plan.placements.len() == 1 && plan.placements[0].object_id == slot
+    assert text_at(plan.diagnostics[0], "mask_digest") == prior.layers[0].strokes[0].coverage.digest()
+    paint_pixels(paint_frames(mut scene, mut e)?, 0xbcbcbcff, 255, 255, 1)
+    paint_submit(mut scene, mut e, "Apply", inbox, outbox)
+    let trim = paint_saved(dir, "trim")?
+    let original = paint_saved(dir)?
+    assert original.source_digest == shared.source_digest && original.data == shared.data
+    assert original.placements.len() == 1 && original.placements[0].object_id == wrong
+    assert trim.placements == plan.placements && trim.source_digest == plan.source_digest && trim.source_revision == 13
+    let fork = ichor.texture.read(trim.data ?? .Null)?
+    assert fork.model.object_id == second.object_id && fork.layers[0].strokes[0].coverage == prior.layers[0].strokes[0].coverage
+}
+
+fn texture_host(mut e: Editor, dir: str, scenario: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, ichor.texture.Error, NotFound } {
+    e.choose(1, matches(e.client, "paint")[0])
+    assert e.layout.canonical("Texture") == .Some(2)
+    let scene = ui.Scene.open<Action>(8192, 1440.0, 2100.0)
+    scene.prefer(.Instant)
+    paint_redraw(mut scene, mut e)
+    paint_field_text(mut scene, mut e, paint_view().child("source-asset"), "finish")
+    paint_inspect(mut scene, mut e, inbox, outbox)
+    if scenario == "texture" {
+        paint_shared(mut scene, mut e, dir, inbox, outbox)?
+        return
+    }
+    let reopened = paint_saved(dir)?
+    assert reopened.source_revision == 9 && e.client.sources.get(2)?.source is .Some(loaded) && loaded.data == reopened.data
+    paint_pixels(paint_frames(mut scene, mut e)?, 0x00bcbcff)
+    paint_reproject(mut scene, mut e, dir, inbox, outbox)?
+    paint_fork(mut scene, mut e, dir, inbox, outbox)?
+    let saved = paint_saved(dir, "trim")?
+    assert click(mut scene, mut e, paint_view().child("source-Read publication"))
+    assert drain(mut e, inbox, outbox)
+    paint_redraw(mut scene, mut e)
+    paint_field_text(mut scene, mut e, paint_view().child("source-scene-license"), "CC0")
+    paint_field_text(mut scene, mut e, paint_view().child("source-scene-notice"), "Paint scene")
+    paint_submit(mut scene, mut e, "staging all scenes", inbox, outbox)
+    // An unrelated saved source invalidates the staged set. The failed
+    // cook must leave the previous pin and the editable fork intact.
+    paint_peer_edit(dir, "post", r#"{"op":"source.rename","name":"Mooring post"}"#, "post-name", 14)?
+    paint_submit(mut scene, mut e, "cook", inbox, outbox)
+    let failed = e.client.sources.get(2)?
+    assert failed.issue.starts_with("content.stale") && failed.delivery.attempt.is_none()
+    let current = paint_saved(dir, "trim")?
+    assert current.source_digest == saved.source_digest && current.content_generation == saved.content_generation
+    e.client.poll()
+    assert drain(mut e, inbox, outbox)
+    paint_redraw(mut scene, mut e)
+    paint_inspect(mut scene, mut e, inbox, outbox)
+    paint_submit(mut scene, mut e, "staging all scenes", inbox, outbox)
+    paint_submit(mut scene, mut e, "cook", inbox, outbox)
+    assert e.client.sources.get(2)?.delivery.attempt.is_some()
+    paint_submit(mut scene, mut e, "cancellation", inbox, outbox)
+    assert e.client.sources.get(2)?.delivery.attempt.is_none()
+    let cancelled = paint_saved(dir, "trim")?
+    assert cancelled.data == saved.data && cancelled.content_generation == saved.content_generation
+    paint_submit(mut scene, mut e, "cook", inbox, outbox)
+    paint_submit(mut scene, mut e, "publication", inbox, outbox)
+    paint_inspect(mut scene, mut e, inbox, outbox)
+    let published = paint_saved(dir, "trim")?
+    assert published.data == saved.data && published.content_generation != saved.content_generation
+    paint_pixels(paint_frames(mut scene, mut e)?, 0xbcbcbcff, 255, 255, 1)
+}

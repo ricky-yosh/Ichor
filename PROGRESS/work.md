@@ -485,6 +485,37 @@ output or assistive technology.
   Separately sampled seed 41, 256 accepted histories up to 64 steps.
   This run excludes the planted server and installed-release qualification.
 
+### Live authoring checks
+
+- **TERRAIN-003, TEXTURE-003, GUI-UX-011, SOUND-002/003**. On
+  `54d54d36`, native `blood test` of `integration/{terrain,texture,music}_editor_tests.blood`
+  plus `integration/{terrain,texture}_tests.blood` passed 11/11 (2,100 s
+  per case, memory Rune, real socket owner and CLI from `f7e9e122`).
+  The [ridge](../integration/terrain_editor_tests.blood) retained both
+  passes across a competing sample and reversal. At 35%, 45 samples
+  changed by 10,834 mm in total. The 63% pass took the center to
+  980 mm. The [hull](../integration/texture_editor_tests.blood)
+  refused a stale Apply, preserved its placement and checked coverage
+  spans through publication, installation and play. The [score](../integration/music_editor_tests.blood)
+  retained take attribution, refused a late edit and changed only the
+  chosen ending. Both offline auditions matched all 36,000 samples
+  at tick 60 and replay. Resuming the older voice at tick 61 returned
+  35,200 samples before republication and a stale-generation refusal
+  afterward. No native 11/20, device listening or assistive technology
+  observations.
+- **MESH-WORKSPACE-001, MESH-003, SPRITE-003, CINEMA-003,
+  GUI-UX-009**. The same build and host dispatch passed 7/7 native
+  checks in the following files under `integration/`. These include
+  both rail scopes, interrupted drafts with fixture protection, refork,
+  lost replies, publication, 100 strokes and a Point correction. This
+  verifies memory controls and IPC. Compare S05, 19 and 29 in native
+  windows and repeat private recovery against Keychain separately.
+  Editor and integration `blood check` and `blood lint` were clean.
+
+  ```sh
+  blood test integration/mesh_editor_tests.blood integration/mesh_reopen_tests.blood integration/sprite_editor_tests.blood integration/cinema_editor_tests.blood integration/point_input_tests.blood --engine native --timeout 2100
+  ```
+
 ## Merged-main debugging and catalog checks
 
 26 December 2026 · Local Mac arm64, macOS 27.3.1, Blood 0.0.23
