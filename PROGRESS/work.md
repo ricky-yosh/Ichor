@@ -794,6 +794,26 @@ output or assistive technology.
   blood test integration/review_editor_tests.blood integration/inspector_editor_tests.blood --engine native --timeout 2100 --json
   ```
 
+- **CINEMA-002/003**. `2bead486` passed 42/42 on the group below.
+  Two players with identical public pins reject one another's frames
+  and cancellations. A rejected tick no longer consumes a pending
+  withdrawal. The service owns first product identity. The private
+  panel cross-checks subsequent image, Listen and Measure replies
+  for that publication and ignores a canceled renewal. Wrong nonempty
+  hashes failed twice on `c0478c03`, late renewal once on `95bb78c2`.
+  [120 Dawn placements](../engine/cinema/seek_tests.blood) compare
+  100 alternating seeks at ticks 191 and 71,640 with linear frames and
+  all 800 dry samples per destination. The provisional warm seek p95
+  was 76,593 ns against 1 ms, max 336,898 ns, peak index 182,000 B
+  and peak queue 2. On `a8db837b` seek 61 took 20,647,890 ns, missing
+  the zero-over-1/60 s target once. Cause unresolved. These measure
+  software seek after binding. Recheck scheduling, service, rendering,
+  device sync and hardware separately.
+
+  ```sh
+  blood test engine/cinema/ engine/delivery/cinema_tests.blood engine/render/cinema_tests.blood editor/cinema_tests.blood editor/cinema_service_tests.blood editor/cinema_input_tests.blood --engine native --timeout 2100 --json --show-output
+  ```
+
 ## Merged-main debugging and catalog checks
 
 26 December 2026 · Local Mac arm64, macOS 27.3.1, Blood 0.0.23

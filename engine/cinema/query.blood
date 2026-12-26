@@ -52,13 +52,22 @@ pub fn observe(project: ichor.scene.State, content: ichor.content.State, q: Quer
     }
     let i = project.scene_index(q.scene_id) ?? fail error("scene.missing", q.scene_id)
     let film = bind(content, q.content_generation, project.scenes[i], q.asset_id)?
+    let result = film.scrub(q)?
+    if q.capture == .Some(true) { result.image = .Some(capture(project, content, q.scene_id, result.frame)?) }
+    if q.audio_ticks is .Some(ticks) { result.audio = .Some(film.listen(q.tick, ticks)?) }
+    result
+}
+
+// Sample the pinned destination without advancing a player or scheduling
+// starts. Even consecutive requests are discontinuities for this view.
+fn Film.scrub(film: Film, q: Query) -> Observation fails { Error } {
+    if film.project_id != q.project_id || film.scene_id != q.scene_id || film.asset_id != q.asset_id {
+        fail error("scope.invalid", q.asset_id)
+    }
+    if film.generation != q.content_generation { fail error("conflict.stale_generation", q.asset_id) }
     let frame = film.sample(q.tick)?
-    // Every observation is a silent destination sample, including seeks to
-    // consecutive frames. It has no audio queue or live-world cursor.
     frame.cut = true
-    let image: Option<Image> = if q.capture == .Some(true) { .Some(capture(project, content, q.scene_id, frame)?) } else { .None }
-    let audio: Option<Audition> = if q.audio_ticks is .Some(ticks) { .Some(film.listen(q.tick, ticks)?) } else { .None }
-    Observation { query: q.clone(), product_hash: film.product_hash.clone(), frame, image, audio }
+    Observation { query: q.clone(), product_hash: film.product_hash.clone(), frame }
 }
 
 pub fn handle(project: ichor.scene.State, content: ichor.content.State, access: ichor.rpc.Access,
@@ -74,12 +83,19 @@ pub fn handle(project: ichor.scene.State, content: ichor.content.State, access: 
     }
 }
 
+// The service resolves the initial product. Retain just its identity while
+// this view samples that publication, even across scene revision changes.
+priv struct PreviewProduct {
+    project: str, scene: str, asset: str, generation: str, hash: str,
+}
+
 /// One private editor view owns this request sequence. Do not accept an
 /// earlier destination even if its tick happens to match the latest seek.
 pub struct Preview {
     priv request_id: u64 = 0,
     priv pending: Option<Query> = .None,
     priv visible: Option<Observation> = .None,
+    priv product: Option<PreviewProduct> = .None,
 }
 
 pub fn Preview.new() -> Preview { Preview {} }
@@ -97,22 +113,53 @@ pub fn Preview.seek(mut preview: Preview, project: ichor.scene.State, scene_id: 
     query
 }
 
+pub fn Preview.current(preview: Preview, project: ichor.scene.State, q: Query) -> bool {
+    preview.pending is .Some(pending) && pending == q && q.expected_revision == project.revision &&
+        q.project_id == project.project_id && q.content_generation == project.content_generation
+}
+
+// A rejected response must neither establish a new binding nor consume
+// the request. Only call after validating the image or audition payload.
+priv fn Preview.finish(mut preview: Preview, q: Query, hash: str) -> bool {
+    if hash.is_empty() { return false }
+    if preview.product is .Some(pin) && pin.project == q.project_id && pin.scene == q.scene_id &&
+        pin.asset == q.asset_id && pin.generation == q.content_generation {
+        if hash != pin.hash { return false }
+    } else {
+        preview.product = .Some(PreviewProduct { project: q.project_id.clone(), scene: q.scene_id.clone(),
+            asset: q.asset_id.clone(), generation: q.content_generation.clone(), hash: hash.clone() })
+    }
+    preview.pending = .None
+    true
+}
+
 pub fn Preview.accept(mut preview: Preview, project: ichor.scene.State, result: Observation) -> bool {
-    let .Some(q) = preview.pending else { return false }
-    if result.audio.is_some() || q != result.query || q.expected_revision != project.revision || q.project_id != project.project_id ||
-        q.content_generation != project.content_generation || result.frame.tick != q.tick ||
+    let q = result.query
+    if result.audio.is_some() || !result.frame.cut || !preview.current(project, q) || result.frame.tick != q.tick ||
         (q.capture == .Some(true)) != result.image.is_some() { return false }
     if result.image is .Some(image) {
         if (try image.pixels()).is_err() { return false }
     }
-    preview.pending = .None
+    if !preview.finish(q, result.product_hash) { return false }
     preview.visible = .Some(result.clone())
     true
 }
 
+/// Record a verified audition or its silent renewal without displaying a
+/// frame. The private voice adds the requested span after allocating a seek.
+pub fn Preview.confirm_audio(mut preview: Preview, project: ichor.scene.State, query: Query, hash: str) -> bool {
+    if query.capture.is_some() { return false }
+    let seek = query.clone()
+    seek.audio_ticks = .None
+    preview.current(project, seek) && preview.finish(seek, hash)
+}
+
 pub fn Preview.visible(preview: Preview) -> Option<Observation> { preview.visible.clone() }
 
-pub fn Preview.clear(mut preview: Preview) {
+// A seek clears the display. Revoking access also drops the product
+// identity while keeping request numbers monotonic for delayed replies.
+pub fn Preview.clear(mut preview: Preview, revoked: bool = false) {
     preview.pending = .None
     preview.visible = .None
+    if revoked { preview.product = .None }
 }

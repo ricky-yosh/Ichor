@@ -130,14 +130,14 @@ test "CINEMA-003 Rune competing edit mid-drag keeps the draft and replans explic
     assert e.client.sources.get(5)?.cinema.sequence is .Some(result) && result.shots[0].end == 192
 }
 
-priv fn cinema_audio_fixture() -> Editor needs { std.test.Asserts } {
+priv fn cinema_audio_fixture(tick: u64 = 598) -> Editor needs { std.test.Asserts } {
     let e = cinema_fixture()
     let .Some(cat) = e.client.catalog.clone() else { assert false; return e }
     for method in ["cinema.sample", "audio.read"] {
         if cat.lookup(method).is_none() { cat.tools.push(Tool { name: method.clone(), effect: "read", read: true }) }
     }
     e.client.catalog = .Some(cat)
-    e.cinema_action(5, .Seek(598))
+    e.cinema_action(5, .Seek(tick))
     e.cinema_action(5, .Listen)
     assert e.cinema_listener() == .Some(5) && e.cinema_audio_request(5)
     e
@@ -178,4 +178,109 @@ test "CINEMA-003 a stale or timed-out request releases only the private cinema o
         changed.client.projection = .Some(move p)
         assert !changed.cinema_audio_request(5) && changed.cinema_listener().is_none()
     }
+}
+
+priv fn cinema_test_sample(q: ichor.cinema.Query, product: str) -> ichor.cinema.Observation fails { ichor.audio.Error } {
+    let sample = ichor.cinema.Observation { query: q.clone(), product_hash: product.clone(),
+        frame: ichor.cinema.Frame { tick: q.tick, shot: "C", camera: "lantern", cut: true } }
+    if q.audio_ticks is .Some(ticks) {
+        let frames = ticks * ichor.cinema.STRIDE
+        let bytes = ichor.audio.wav(Vec.filled<i16>(frames, 42))?
+        sample.audio = .Some(ichor.cinema.Audition { first: q.tick * ichor.cinema.STRIDE, frames,
+            wav_base64: std.enc.base64_str(bytes, .Standard), wav_hash: "sha256:${std.enc.hex_32(std.crypto.sha256(bytes))}" })
+    }
+    if q.capture == .Some(true) {
+        let width = ichor.cinema.IMAGE_WIDTH
+        let height = ichor.cinema.IMAGE_HEIGHT
+        let bytes = Vec.filled<u8>(width * height * 4, 42)
+        sample.image = .Some(ichor.cinema.Image { width, height, image_base64: std.enc.base64_str(bytes, .Standard),
+            image_hash: "sha256:${std.enc.hex_32(std.crypto.sha256(bytes))}" })
+    }
+    sample
+}
+
+test "CINEMA-003 Rune rejects a changed publication between silent capture and private audio" {
+    let e = cinema_audio_fixture()
+    let .Some(first) = e.client.pending else { assert false; return }
+    let query = std.json.decode<ichor.cinema.Query>(first.work.params.encode())?
+    source_answer(mut e, ichor.rpc.success(cinema_test_sample(query, "published")?))
+    assert e.client.sources.get(5)?.cinema.voice.wave.is_some()
+    e.cinema_action(5, .Seek(598))
+    e.cinema_action(5, .Sample)
+    let .Some(capture) = e.client.pending else { assert false; return }
+    let image = std.json.decode<ichor.cinema.Query>(capture.work.params.encode())?
+    let bad = e.clone()
+    source_answer(mut bad, ichor.rpc.success(cinema_test_sample(image, "other")?))
+    assert bad.client.sources.get(5)?.cinema.preview.visible().is_none() && !bad.client.sources.get(5)?.issue.is_empty()
+    source_answer(mut e, ichor.rpc.success(cinema_test_sample(image, "published")?))
+    assert e.client.sources.get(5)?.cinema.preview.visible().is_some()
+    for action in [CinemaAction.Listen, CinemaAction.Measure] {
+        let attempt = e.clone()
+        attempt.cinema_action(5, action)
+        assert attempt.cinema_audio_request(5)
+        let .Some(request) = attempt.client.pending else { assert false; return }
+        let audio = std.json.decode<ichor.cinema.Query>(request.work.params.encode())?
+        let wrong = attempt.clone()
+        source_answer(mut wrong, ichor.rpc.success(cinema_test_sample(audio, "changed")?))
+        let state = wrong.client.sources.get(5)?
+        assert state.cinema.voice.wave.is_none() && state.cinema.mix.is_none() && !state.issue.is_empty()
+        assert !wrong.cinema_audio_request(5) && wrong.cinema_listener().is_none()
+        source_answer(mut attempt, ichor.rpc.success(cinema_test_sample(audio, "published")?))
+        let accepted = attempt.client.sources.get(5)?.cinema
+        if action is .Listen { assert accepted.voice.wave.is_some() }
+        else { assert accepted.mix.is_some() }
+    }
+    // A lost permission clears the prior picture and product but not the
+    // request counter. A delayed result cannot fill a newly authorized seek.
+    let .Some(catalog) = e.client.catalog.clone() else { assert false; return }
+    let limited = catalog.clone()
+    limited.tools.retain { tool => tool.name != "cinema.sample" }
+    e.client.catalog = .Some(move limited)
+    let _ = e.cinema_tick()
+    assert e.client.sources.get(5)?.cinema.preview.visible().is_none()
+    e.client.catalog = .Some(move catalog)
+    e.cinema_action(5, .Sample)
+    let .Some(retry) = e.client.pending else { assert false; return }
+    let restored = std.json.decode<ichor.cinema.Query>(retry.work.params.encode())?
+    assert restored.request_id > image.request_id
+    source_answer(mut e, ichor.rpc.success(cinema_test_sample(restored, "replacement")?))
+    assert e.client.sources.get(5)?.cinema.preview.visible() is .Some(view) && view.product_hash == "replacement"
+    e.client.revoke()
+    assert e.client.sources.is_empty() && e.cinema_listener().is_none()
+}
+
+test "CINEMA-003 a silent lease renewal belongs only to a live audition of the same product" {
+    let e = cinema_audio_fixture(438)
+    let .Some(first) = e.client.pending else { assert false; return }
+    let owner = std.json.decode<ichor.cinema.Query>(first.work.params.encode())?
+    assert owner.audio_ticks == .Some(162)
+    source_answer(mut e, ichor.rpc.success(cinema_test_sample(owner, "published")?))
+    assert e.cinema_audio_request(5)
+    // Model only the output handoff. The verified wave would still be
+    // playing at the first silent renewal, 90 ticks after tick 438.
+    let .Some(state) = e.client.sources.remove(5) else { assert false; return }
+    assert state.cinema.voice.wave.is_some()
+    state.cinema.voice.wave = .None
+    state.cinema.voice.playing = true
+    let deadline = state.cinema.voice.deadline
+    e.client.sources.insert(5, move state)
+    e.now += 1500
+    assert e.cinema_audio_request(5)
+    let .Some(pending) = e.client.pending else { assert false; return }
+    let probe = std.json.decode<ichor.cinema.Query>(pending.work.params.encode())?
+    assert probe.audio_ticks.is_none() && probe.capture.is_none() && probe.request_id > owner.request_id
+    let wrong = e.clone()
+    source_answer(mut wrong, ichor.rpc.success(cinema_test_sample(probe, "other")?))
+    assert !wrong.client.sources.get(5)?.issue.is_empty() && !wrong.cinema_audio_request(5)
+    assert wrong.cinema_listener().is_none()
+    let stopped = e.clone()
+    stopped.listening = true
+    assert !stopped.cinema_audio_request(5) && stopped.cinema_listener().is_none()
+    source_answer(mut stopped, ichor.rpc.success(cinema_test_sample(probe, "published")?))
+    assert stopped.client.sources.get(5)?.cinema.preview.visible().is_none()
+    source_answer(mut e, ichor.rpc.success(cinema_test_sample(probe, "published")?))
+    assert e.cinema_audio_request(5)
+    let active = e.client.sources.get(5)?.cinema
+    assert active.voice.deadline > deadline && active.voice.owner == .Some(owner)
+    assert active.preview.visible().is_none() && e.client.pending.is_none()
 }
