@@ -1,0 +1,196 @@
+namespace ichor.gamecode
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Bootstrap {
+    pub project_snapshot: str,
+    pub scene_revision: u64,
+}
+
+fn bootstrap_current(base: Bootstrap, id: str, content: ichor.content.State, scene: ichor.scene.State) -> bool {
+    content.project_id == id && scene.project_id == id && base.scene_revision == scene.revision &&
+        base.project_snapshot == ichor.content.snapshot(content) &&
+        scene.content_generation == ichor.content.generation(content)
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Pair {
+    pub base_generation: str,
+    pub project_snapshot: str,
+    pub scene_revision: u64,
+    pub importer_digest: str,
+    pub schema_digest: str,
+    pub product_key: str,
+    pub product_hash: str,
+}
+
+priv fn Pair.bootstrap(pin: Pair) -> Bootstrap {
+    Bootstrap { project_snapshot: pin.project_snapshot.clone(), scene_revision: pin.scene_revision }
+}
+
+// A candidate names the proposed generation. Only its pins leave this
+// private cook. Recreate and compare every pin under the activation lock.
+priv fn cook_pair(mut content: ichor.content.State, scene: ichor.scene.State, build: Build,
+    base: Bootstrap, writer: str) -> Result<Build, ichor.rpc.Reply> needs { std.sys.Process, std.sys.Env } {
+    let .Some(d) = build.descriptor.collision else { return .Err(ichor.rpc.reject("build.incompatible")) }
+    let .Some(c) = ichor.content.collision_binding(content, scene.scenes, d) else {
+        return .Err(ichor.rpc.reject("build.incompatible"))
+    }
+    let product = ichor.content.cook_collision(mut content, c, writer) catch {
+        issue => return .Err(ichor.rpc.problem("build.cook", issue)),
+    }
+    let next = build.clone()
+    next.content_generation = ichor.content.generation(content)
+    next.pair = .Some(Pair {
+        base_generation: scene.content_generation.clone(), project_snapshot: base.project_snapshot.clone(),
+        scene_revision: base.scene_revision, importer_digest: c.implementation(), schema_digest: c.schema_digest.clone(),
+        product_key: product.key.clone(), product_hash: product.product_hash.clone(),
+    })
+    .Ok(move next)
+}
+
+priv fn matches_collision(build: Build, scenes: Vec<ichor.scene.Scene>, item: ichor.content.Product) -> bool {
+    let .Some(pair) = build.pair else { return false }
+    let .Some(c) = item.recipe.collision else { return false }
+    if build.descriptor.collision != .Some(c.importer.clone()) || c.importer.asset_id != item.asset_id ||
+        pair.importer_digest != c.implementation() || pair.schema_digest != c.schema_digest ||
+        pair.product_hash != item.product_hash || pair.product_key != item.key { return false }
+    for scene in scenes { if c.matches(scene) { return true } }
+    false
+}
+
+/// Discovery must not advertise an incompatible new launch. The original
+/// run still resolves against its captured scene and generation.
+pub fn current_collision(build: Build, content: ichor.content.State, scenes: Vec<ichor.scene.Scene>) -> bool {
+    let .Some(d) = build.descriptor.collision else { return build.pair.is_none() }
+    let item = ichor.content.resolve(content, build.content_generation, d.asset_id, "terrain") ?? return false
+    matches_collision(build, scenes, item)
+}
+
+/// Both authoring export and cold package admission use this same check.
+pub fn pair_in_bundle(build: Build, bundle: ichor.content.Bundle, scenes: Vec<ichor.scene.Scene>) -> bool {
+    let found = false
+    for item in bundle.products {
+        if item.recipe.collision.is_none() { continue }
+        if found || !matches_collision(build, scenes, item) { return false }
+        found = true
+    }
+    if build.pair is .Some(pin) {
+        return found && pin.project_snapshot == bundle.project_snapshot && build.content_generation == bundle.content_generation
+    }
+    !found && build.descriptor.collision.is_none()
+}
+
+// While this record exists, the database commit is authoritative. It
+// specifies one deterministic journal transition, never an arbitrary
+// path or file payload. Do not serve until that transition is installed.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Activation {
+    lineage: str,
+    database: str,
+    root_device: u64,
+    root_inode: u64,
+    directory_device: u64,
+    directory_inode: u64,
+    before: str,
+    after: str,
+    writer: str,
+    key: str,
+    fingerprint: str,
+}
+
+pub fn activation_lock(state: State) -> Option<str> needs { std.sys.Fs } {
+    let root = state.pinned_root() ?? return .None
+    directory("$root/.ichor-game") ?? return .None
+    .Some("$root/.ichor-game/lock")
+}
+
+priv fn promote(mut journal: Journal, activation: Activation) -> Option<Build> {
+    let .Some(candidate) = std.mem.replace(mut journal.project.candidate, .None) else { return .None }
+    journal.project.active = .Some(candidate.clone())
+    journal.receipts.push(Receipt { writer: activation.writer.clone(), key: activation.key.clone(),
+        fingerprint: activation.fingerprint.clone(), reply: ichor.rpc.success(candidate) })
+    .Some(move candidate)
+}
+
+priv fn Activation.bound(a: Activation, root: str, database: str, scene: ichor.scene.State) -> bool needs { std.sys.Fs } {
+    if a.lineage != scene.project_lineage || database != a.database { return false }
+    let source = std.sys.Fs.lstat(root) ?? return false
+    let dir = std.sys.Fs.lstat("$root/.ichor-game") ?? return false
+    source.kind == .Dir && dir.kind == .Dir && source.dev == a.root_device && source.inode == a.root_inode &&
+        dir.dev == a.directory_device && dir.inode == a.directory_inode
+}
+
+/// Called only with the exclusive journal lock held by the project owner.
+/// A retry resolves its durable receipt before consulting today's head.
+pub fn prepare_activation(state: State, access: ichor.rpc.Access, params: std.json.Value,
+    mut content: ichor.content.State, scene: ichor.scene.State, database: str, issue: str)
+    -> Result<Activation, ichor.rpc.Reply> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let p = validate(state, access, "code.restart", params)?
+    let root = state.pinned_root() ?? return .Err(ichor.rpc.reject("source.untrusted"))
+    let journal = read_journal(root) ?? return .Err(ichor.rpc.reject("code.io"))
+    if journal.project.project_id != p.project_id || p.project_id != scene.project_id {
+        return .Err(ichor.rpc.reject("project.missing"))
+    }
+    if previous(journal, access, "code.restart", p) is .Some(outcome) { return .Err(outcome.clone()) }
+    if p.expected_revision != journal.project.project_revision {
+        return .Err(ichor.rpc.problem("conflict.stale_revision", journal.project))
+    }
+    if !issue.is_empty() { return .Err(ichor.rpc.reject(issue)) }
+    let stale = ichor.rpc.reject("build.stale")
+    let .Some(build) = journal.project.candidate.clone() else { return .Err(stale) }
+    let .Some(pair) = build.pair else { return .Err(stale) }
+    if p.catalog_digest != build.catalog_digest || p.content_generation != build.content_generation ||
+        pair.base_generation != scene.content_generation || !bootstrap_current(pair.bootstrap(), p.project_id, content, scene) ||
+        build.build_digest != p.build_digest || build.source_digest != journal.project.source_digest ||
+        build.project_id != p.project_id || !intact(root, build) { return .Err(stale) }
+    let pinned = load_source(root, build.source_digest) ?? return .Err(stale)
+    if (try std.json.decode<Descriptor>(pinned.module)).ok() != .Some(build.descriptor.clone()) { return .Err(stale) }
+    let source = std.sys.Fs.lstat(root) ?? return .Err(stale)
+    let dir = std.sys.Fs.lstat("$root/.ichor-game") ?? return .Err(stale)
+    let activation = Activation {
+        lineage: scene.project_lineage.clone(), database: database.clone(), root_device: source.dev, root_inode: source.inode,
+        directory_device: dir.dev, directory_inode: dir.inode, before: hash(std.json.encode(journal)), after: "",
+        writer: access.writer.clone(), key: p.idempotency_key.clone(), fingerprint: hash("code.restart/${std.json.encode(p)}"),
+    }
+    if cook_pair(mut content, scene, build, pair.bootstrap(), access.writer)? != build { return .Err(stale) }
+    let checked = journal.project.clone()
+    let result = activate(root, mut checked, build, p, ichor.content.generation(content))
+    if !result.code.is_empty() { return .Err(move result) }
+    let _ = promote(mut journal, activation) ?? return .Err(stale)
+    let next = std.json.encode(journal)
+    if next.len() > 16_777_216 { return .Err(ichor.rpc.reject("code.io")) }
+    activation.after = hash(next)
+    if !authorized(state) || !activation.bound(root, database, scene) { return .Err(ichor.rpc.reject("source.untrusted")) }
+    let current = read_text("$root/.ichor-game/project.json", 16_777_216) ?? return .Err(stale)
+    if hash(current) != activation.before || !intact(root, build) { return .Err(stale) }
+    .Ok(move activation)
+}
+
+/// Complete a durable projection exactly once, including after a crash
+/// following the database CAS or the journal rename. Never rerun game code.
+pub fn Activation.install(a: Activation, state: State, database: str, scene: ichor.scene.State,
+    content: ichor.content.State) -> Option<Build> needs { std.sys.Fs } {
+    let root = state.pinned_root() ?? return .None
+    if !a.bound(root, database, scene) { return .None }
+    let path = "$root/.ichor-game/project.json"
+    let text = read_text(path, 16_777_216) ?? return .None
+    let journal = std.json.decode<Journal>(text) ?? return .None
+    if journal.project.project_id != scene.project_id || content.project_id != scene.project_id { return .None }
+    let current = hash(text)
+    if current == a.before { let _ = promote(mut journal, a) ?? return .None }
+    else if current != a.after { return .None }
+    let next = std.json.encode(journal)
+    if hash(next) != a.after || next.len() > 16_777_216 { return .None }
+    let .Some(build) = journal.project.active else { return .None }
+    let .Some(d) = build.descriptor.collision else { return .None }
+    let .Some(pair) = build.pair else { return .None }
+    if !bootstrap_current(pair.bootstrap(), build.project_id, content, scene) || build.content_generation != scene.content_generation ||
+        !intact(root, build) { return .None }
+    let item = ichor.content.resolve(content, build.content_generation, d.asset_id, "terrain") ?? return .None
+    if !matches_collision(build, scene.scenes, item) || !authorized(state) || !a.bound(root, database, scene) { return .None }
+    if current == a.before { write(path, next) ?? return .None }
+    .Some(build.clone())
+}

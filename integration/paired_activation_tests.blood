@@ -1,0 +1,786 @@
+namespace ichorchecks
+
+// The arena uses one real TRN1 with an initially flat collision surface.
+// These are source bytes, deliberately independent of the engine encoder.
+priv fn arena_import(rev: u64, mm: u32) -> std.json.Value needs { std.test.Asserts } {
+    let data = std.bytes.of_str("TRN1")
+    data.push_u16_le(2)
+    data.push_u16_le(8)
+    data.push_u16_le(1000)
+    data.push_u32_le(2147483648 + mm)
+    data.push_u16_le(0)
+    let source = imported("ridge", "terrain", "terrain/ridge.trn", data, "Arena collision")
+    keyed(put(revision(project_params(), rev), "source", source), "height-$rev")
+}
+
+priv fn arena_component(h: App, rev: u64, pin: std.json.Value) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let commands = if rev == 0 {
+        json(r#"[
+            {"op":"asset.reference","object":{"object_id":"root"},"type":"terrain","asset_id":"ridge"},
+            {"op":"component.add","object":{"object_id":"root"},"type":"Ground@1","value":{
+                "fields":[{"id":"clearance","constraint":{"Integer":{"min":0,"max":1000}}}],"values":{"clearance":0}}}
+        ]"#)
+    } else {
+        json(r#"[
+            {"op":"component.remove","object":{"object_id":"root"},"type":"Ground@1"},
+            {"op":"component.add","object":{"object_id":"root"},"type":"Ground@2","value":{
+                "fields":[{"id":"lift_mm","constraint":{"Integer":{"min":0,"max":1000}}}],"values":{"lift_mm":250}}}
+        ]"#)
+    }
+    let input = merge(revision(project_scene(), rev), pick(pin, ["content_generation"]))
+    let edit = h.call("edit.apply", keyed(put(input, "commands", commands), "ground-$rev"))?
+    assert number(edit, "revision") == rev + 1
+    assert text(edit, "transaction_id") == "tx-${rev + 1}"
+    stage_arena(h, rev + 1, pin)?
+}
+
+priv fn stage_arena(h: App, revision_no: u64, pin: std.json.Value) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let stage = json(r#"{"license":"CC0","notice":"Signal Ridge collision test"}"#)
+    let args = put(revision(merge(project_params(), stage), revision_no), "expected_content_revision", field(pin, "revision"))
+    h.call("project.stage", keyed(args, "scenes-$revision_no"))?
+}
+
+priv fn arena_descriptor(base: std.json.Value, paired: bool) -> std.json.Value needs { std.test.Asserts } {
+    let systems = json(r#"[{"id":"walk","reads":["actors","motion"],"writes":["actors","motion","queries"]}]"#)
+    let game = put(field(base, "game"), "systems", systems)
+    if !paired { return put(base, "game", game) }
+    game = put(game, "state_schema", str_value("Ridge@2"))
+    game = put(game, "systems", array([put(field(systems, "0"), "id", str_value("stride"))]))
+    let collision = json(r#"{"asset_id":"ridge","bootstrap":"source:ridge","scene_id":"scene-main",
+        "object_id":"root","component":"Ground@2","field":"lift_mm"}"#)
+    put(put(put(base, "version", json("2")), "game", game), "collision", collision)
+}
+
+priv fn paired_args(h: App, source: std.json.Value, key: str) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, std.os.Errno } {
+    let pin = agreed(h, "content.pin", project_params())?
+    let scene = agreed(h, "session.snapshot", project_scene())?
+    let bootstrap = put(pick(pin, ["project_snapshot"]), "scene_revision", field(scene, "revision"))
+    put(h.build_args(source, key, "release")?, "bootstrap", bootstrap)
+}
+
+test "E2E-CODE-002 Signal Ridge refuses a collision importer whose bootstrap requires its own product" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = h.game("cycle")?
+        defer std.sys.IoChild.abort(move server)
+        let _ = h.call("project.create", create_game("shooter"))?
+        let _ = h.call("asset.import", arena_import(0, 0))?
+        let pin = publish_content(h, 1, true)?
+        let module = "${h.source()}/module.json"
+        let descriptor = arena_descriptor(json(std.sys.Fs.read_text(module)?), true)
+        let cycle = put(field(descriptor, "collision"), "bootstrap", str_value("product:ridge"))
+        overwrite(module, put(descriptor, "collision", cycle).encode())?
+        let adopted = h.reconcile("cycle")?
+        let args = paired_args(h, adopted, "cyclic")?
+        let malformed = put(args, "bootstrap", put(field(args, "bootstrap"), "path", str_value("outside")))
+        let _ = h.call("code.build", malformed, "owner", "validation.failed")?
+        rejected_rpc(h, "owner", "code.build", malformed, "validation.failed")?
+        let _ = h.call("code.build", args, "owner", "build.cycle")?
+        rejected_rpc(h, "owner", "code.build", args, "build.cycle")?
+        assert equivalent(agreed(h, "code.status", project_params())?, adopted)
+        assert equivalent(agreed(h, "content.pin", project_params())?, pin)
+        let _ = h.call("code.build.receipt", args, "owner", "outcome.unknown")?
+        h.stop(mut server)?
+    }
+}
+
+priv fn check_arena_run(h: App, build: std.json.Value, key: str, distance: f64, stride: f64 = 0.5) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, std.os.Errno } {
+    let scene = agreed(h, "session.snapshot", project_scene())?
+    let world = h.call("session.snapshot", play_world())?
+    let run = h.call("run.start_authored", authored_start(build, scene, world, "start-$key"))?
+    assert text(run, "content_generation") == text(build, "content_generation")
+    assert text(run, "authored.build_digest") == text(build, "build_digest") && number(run, "tick") == 0
+    let play = h.by_socket("run.play", action(run, "play-$key", json(r#"{"actions":[0]}"#)))?
+    let hit = by_id(field(play, "authored.game.hits"), "center")
+    assert text(hit, "actor") == "root" && (real(hit, "distance") - distance).abs() < 1.0e-8
+    // Tick one spawns the walker. Tick two distinguishes the callbacks,
+    // independently of the height reported by the cooked collision shape.
+    let moved = h.call("run.play", action(play, "step-$key", json(r#"{"actions":[0]}"#)))?
+    let game = field(moved, "authored.game")
+    let walker = by_id(field(game, "actors"), "game-walker")
+    assert number(game, "tick") == 2
+    assert real(walker, "position.0") == -2.0 - stride && real(walker, "position.2") == -2.0 - stride
+    let _ = h.call("run.close", action(moved, "close-$key"))?
+    game
+}
+
+test "E2E-CODE-002 Signal Ridge activates a pinned collision product and both clients discover the matching catalog" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = arena_service(mut h, "pair")?
+        defer std.sys.IoChild.abort(move server)
+        let _ = h.call("project.create", create_game("shooter"))?
+        let _ = h.call("asset.import", arena_import(0, 0))?
+        let staged = arena_component(h, 0, publish_content(h, 1, true)?)?
+        let g1 = publish_content(h, number(staged, "content_revision"), true)?
+        let start_scene = agreed(h, "session.snapshot", project_scene())?
+        let first = field(start_scene, "objects.0.components.0")
+        assert text(first, "kind") == "Ground@1" && number(first, "values.clearance") == 0
+        let root = h.source()
+        let path = "$root/src/game.blood"
+        let module = "$root/module.json"
+        let base = json(std.sys.Fs.read_text(module)?)
+        overwrite(path, terrain_game())?
+        overwrite(module, arena_descriptor(base, false).encode())?
+        let a = h.reconcile("arena-a")?
+        let args = h.build_args(a, "compile-a", "release")?
+        let old = h.compile(args)?
+        assert equivalent(h.call("code.restart", restart_args(args, old))?, old)
+        let _ = check_arena_run(h, old, "before", 2.0)?
+        arena_catalog(h, old, "walk")?
+
+        let world = h.call("session.snapshot", play_world())?
+        let held = h.call("run.start_authored", authored_start(old, start_scene, world, "continuous"))?
+        let step = json(r#"{"actions":[0]}"#)
+        let ongoing = h.by_socket("run.play", action(held, "continuous-first", step))?
+        assert number(ongoing, "tick") == 1 && number(ongoing, "project_revision") == 1
+        let next_scene = arena_component(h, 1, g1)?
+        let module_b = arena_descriptor(base, true)
+        overwrite(module, module_b.encode())?
+        let edited = terrain_game().replace(r#""walk""#, r#""stride""#).replace("0.5", "0.75")
+        overwrite(path, edited.replace("let x: f64 = -2.0", "let x: f64 = missing_height"))?
+        let invalid = h.reconcile("broken")?
+        let broken = paired_args(h, invalid, "broken-build")?
+        let failure = h.call("code.build", broken, "owner", "build.failed")?
+        let report = field(failure, "details")
+        assert equivalent(field(h.wire("owner", "code.build.receipt", broken)?, "error.data"), failure)
+        assert text(report, "source_digest") == text(invalid, "source_digest")
+        assert text(report, "toolchain_digest") == text(old, "toolchain_digest")
+        let issues = items(field(report, "diagnostics"))
+        assert issues.len() >= 1 && issues.len() <= 16
+        for diagnostic in issues {
+            assert text(diagnostic, "message").len() <= 512 && field(diagnostic, "related").len() <= 4
+            assert text(diagnostic, "severity") == "error" && !text(diagnostic, "remediation").is_empty()
+        }
+        assert text(issues[0], "code") == "blood.unbound_name"
+        assert text(issues[0], "location.uri") == "src/game.blood"
+        assert number(issues[0], "location.line") == 8 && number(issues[0], "location.column") == 18
+        assert equivalent(agreed(h, "code.status", project_params())?, invalid)
+        arena_catalog(h, old, "walk")?
+        let _ = check_arena_run(h, old, "invalid", 2.0)?
+
+        overwrite(path, edited)?
+        let b = h.reconcile("arena-b")?
+        let compile = paired_args(h, b, "compile-b")?
+        let before = agreed(h, "content.pin", project_params())?
+        let failing = keyed(compile, "failed-cook")
+        let flag_file = dir.join("fail")?
+        std.sys.write_text(flag_file, "stop worker")?
+        let cook = h.call("code.build", failing, "owner", "build.cook")?
+        assert text(cook, "details.code") == "worker.crashed"
+        std.sys.Fs.remove(flag_file)?
+        assert equivalent(agreed(h, "code.status", project_params())?, b)
+        assert equivalent(agreed(h, "content.pin", project_params())?, before)
+        arena_catalog(h, old, "walk")?
+        let _ = check_arena_run(h, old, "cook-failed", 2.0)?
+        let candidate = h.call("code.build", compile)?
+        assert text(candidate, "content_generation") != text(g1, "content_generation")
+        assert text(candidate, "pair.base_generation") == text(g1, "content_generation")
+        assert text(candidate, "pair.project_snapshot") == text(compile, "bootstrap.project_snapshot")
+        assert number(candidate, "pair.scene_revision") == number(next_scene, "revision")
+        assert equivalent(field(candidate, "descriptor"), module_b)
+        let pending = agreed(h, "code.status", project_params())?
+        assert equivalent(field(pending, "active"), old) && equivalent(field(pending, "candidate"), candidate)
+        assert text(agreed(h, "content.pin", project_params())?, "content_generation") == text(g1, "content_generation")
+        let restart = merge(restart_args(compile, candidate), pick(candidate, ["content_generation", "catalog_digest"]))
+        let journal = "$root/.ichor-game/project.json"
+        let saved = std.sys.Fs.read(journal)?
+        arena_catalog(h, old, "walk")?
+        // Restart rechecks the candidate in a private worker. Losing that
+        // worker cannot consume the candidate or leave a success receipt.
+        std.sys.write_text(flag_file, "interrupt activation cook")?
+        let refused = h.call("code.restart", restart, "owner", "build.cook")?
+        assert text(refused, "details.code") == "worker.crashed"
+        rejected_rpc(h, "owner", "code.restart", restart, "build.cook")?
+        std.sys.Fs.remove(flag_file)?
+        let _ = h.call("code.restart.receipt", restart, "owner", "outcome.unknown")?
+        assert equivalent(agreed(h, "code.status", project_params())?, pending)
+        let old_mixed = merge(restart, pick(old, ["build_digest", "catalog_digest"]))
+        let new_mixed = merge(restart, pick(g1, ["content_generation"]))
+        for mixed in [old_mixed, new_mixed, restart_args(compile, candidate)] {
+            let _ = h.call("code.restart", mixed, "owner", "build.stale")?
+            rejected_rpc(h, "owner", "code.restart", mixed, "build.stale")?
+        }
+        let resolve = json(r#"{"project_id":"p-demo","asset_id":"ridge","kind":"terrain"}"#)
+        let old_product = agreed(h, "content.resolve", merge(resolve, pick(g1, ["content_generation"])))?
+        let _ = h.call("content.resolve", merge(resolve, pick(candidate, ["content_generation"])), "owner", "content.generation")?
+        assert std.sys.Fs.read(journal)? == saved && equivalent(agreed(h, "content.pin", project_params())?, before)
+        race_reimport(h, restart, number(before, "revision"))?
+        assert std.sys.Fs.read(journal)? == saved && equivalent(agreed(h, "code.status", project_params())?, pending)
+        let latest = agreed(h, "content.pin", project_params())?
+        assert text(latest, "content_generation") == text(g1, "content_generation")
+        assert text(latest, "project_snapshot") != text(before, "project_snapshot")
+        assert number(latest, "revision") == number(before, "revision") + 1
+        let _ = h.call("code.restart", restart, "owner", "build.stale")?
+        let _ = h.call("code.build", keyed(compile, "stale-compile"), "owner", "build.stale")?
+        assert equivalent(agreed(h, "code.build.receipt", compile)?, candidate)
+        assert equivalent(agreed(h, "content.resolve", merge(resolve, pick(g1, ["content_generation"])))?, old_product)
+        arena_catalog(h, old, "walk")?
+        let _ = check_arena_run(h, old, "raced", 2.0)?
+        let resumed = h.call("run.play", action(ongoing, "continuous-second", step))?
+        let unchanged: Vec<str> = ["world_id", "project_revision", "content_generation", "build", "schema", "catalog"]
+        assert number(resumed, "tick") == 2 && equivalent(pick(resumed, unchanged), pick(ongoing, unchanged))
+        assert text(resumed, "authored.build_digest") == text(old, "build_digest")
+        let flat = by_id(field(resumed, "authored.game.hits"), "center")
+        assert text(flat, "actor") == "root" && (real(flat, "distance") - 2.0).abs() < 1.0e-8
+        let _ = h.call("run.close", action(resumed, "continuous-close"))?
+
+        let fresh = paired_args(h, b, "fresh")?
+        let head = merge(project_params(), merge(pick(latest, ["content_generation"]), pick(next_scene, ["revision"])))
+        let request = job_request("code.build", "fresh", fresh, head)
+        let job = h.queue(request)?
+        let done = h.job("job.execute", job)?
+        assert text(done, "status") == "succeeded" && equivalent(done, h.by_socket("job.get", job)?)
+        let final = h.download_json(done, "paired-build.json")?
+        assert equivalent(final, agreed(h, "code.build.receipt", fresh)?)
+        assert text(final, "pair.project_snapshot") == text(latest, "project_snapshot")
+        assert text(final, "pair.product_hash") != text(candidate, "pair.product_hash")
+        assert text(final, "content_generation") != text(candidate, "content_generation")
+        assert text(final, "catalog_digest") != text(old, "catalog_digest")
+        assert text(final, "build_digest") != text(old, "build_digest")
+        assert text(final, "source_digest") == text(b, "source_digest")
+        assert text(final, "toolchain_digest") == text(old, "toolchain_digest")
+        let activate = merge(restart_args(fresh, final), pick(final, ["content_generation", "catalog_digest"]))
+        let _ = h.call("code.restart", activate, "a", "permission.denied")?
+        rejected_rpc(h, "agent", "code.restart", activate, "permission.denied")?
+        let _ = h.by_socket("code.restart", activate, "owner", true)?
+        h.kill(mut server)?
+        let reopened = arena_service(mut h, "reopened")?
+        defer std.sys.IoChild.abort(move reopened)
+        let active = agreed(h, "code.status", project_params())?
+        assert equivalent(field(active, "active"), final) && field(active, "candidate") == .Null
+        assert equivalent(agreed(h, "code.restart.receipt", activate)?, final)
+        let installed_journal = std.sys.Fs.read(journal)?
+        let g2 = agreed(h, "content.pin", project_params())?
+        assert text(g2, "content_generation") == text(final, "content_generation")
+        assert text(g2, "project_snapshot") == text(latest, "project_snapshot")
+        assert equivalent(agreed(h, "code.restart", activate)?, final)
+        let _ = h.call("code.restart", merge(activate, pick(g1, ["content_generation"])), "owner", "idempotency.conflict")?
+        assert equivalent(agreed(h, "content.pin", project_params())?, g2) && std.sys.Fs.read(journal)? == installed_journal
+        let product = agreed(h, "content.resolve", merge(resolve, pick(g2, ["content_generation"])))?
+        let data = raw_array(product, "data")
+        assert data.len() == 16 && std.bytes.load_u32_le(data, 10) == 2147483998
+        assert sha(data) == text(product, "product_hash") && text(product, "product_hash") == text(final, "pair.product_hash")
+        assert text(product, "key") == text(final, "pair.product_key")
+        assert text(product, "key") == sha(field(product, "recipe").encode())
+        let collision = field(product, "recipe.collision.importer")
+        assert equivalent(collision, field(final, "descriptor.collision"))
+        let implementation = text(product, "recipe.environment.implementation")
+        assert lower_hex(implementation, 64)
+        assert text(final, "pair.importer_digest") == sha("$implementation/${sha(collision.encode())}")
+        let current_scene = agreed(h, "session.snapshot", project_scene())?
+        let second = field(current_scene, "objects.0.components.0")
+        assert text(second, "kind") == "Ground@2" && number(second, "values.lift_mm") == 250
+        assert text(final, "pair.schema_digest") == sha(field(second, "fields").encode())
+        assert sha(field(first, "fields").encode()) != text(final, "pair.schema_digest")
+        assert text(product, "recipe.collision.schema_digest") == text(final, "pair.schema_digest")
+        assert number(product, "recipe.collision.offset_mm") == 250
+        assert text(product, "recipe.source_hash") == sha(raw_array(arena_import(0, 100), "source.bytes"))
+        assert equivalent(agreed(h, "content.resolve", merge(resolve, pick(g1, ["content_generation"])))?, old_product)
+        arena_catalog(h, final, "stride")?
+        let reopened_world = h.call("session.snapshot", play_world())?
+        let a_g2 = authored_start(old, current_scene, reopened_world, "a-g2")
+        let b_g1 = merge(authored_start(final, current_scene, reopened_world, "b-g1"), pick(g1, ["content_generation"]))
+        for (mixed, code) in [(a_g2, "build.stale"), (b_g1, "conflict.stale_generation")] {
+            let _ = h.call("run.start_authored", mixed, "owner", code)?
+            rejected_rpc(h, "owner", "run.start_authored", mixed, code)?
+        }
+        let live = check_arena_run(h, final, "after", 1.65, 0.75)?
+        let pins = merge(pick(g2, ["content_generation", "project_snapshot"]), pick(final, ["build_digest"]))
+        let scope = merge(merge(project_params(), pick(next_scene, ["revision", "roots"])), pins)
+        let export = h.call("export.prepare", keyed(put(scope, "current_only", value(true)), "export"))?
+        let published = h.call("export.publish", pick(export, ["job_id"]))?
+        assert equivalent(field(published, "manifest.build"), final)
+        let package = text(published, "package_hash")
+        let evidence: Vec<str> = ["source_digest", "build_digest", "catalog_digest", "content_generation"]
+        std.sys.Stdio.eprintln("E2E-CODE-002 shooter tx-1 A/G1 ${pick(old, evidence).encode()}")
+        std.sys.Stdio.eprintln("E2E-CODE-002 shooter tx-2 B/G2 ${pick(final, evidence).encode()} ${field(final, "pair").encode()}")
+        std.sys.Stdio.eprintln("profile=${text(final, "profile")} target=${text(final, "target")} compiler=${text(final, "toolchain_digest")}")
+        std.sys.Stdio.eprintln("build_job=${text(job, "job_id")} export_job=${text(export, "job_id")} package=$package")
+        h.stop(mut reopened)?
+        std.sys.Fs.rename(root, dir.join("offline")?)?
+        let installed = dir.join("installed")?
+        let release = manifest_path(dir.join("exports")?, package)
+        let manifest = "$release/manifest.json"
+        let original = std.sys.Fs.read_text(manifest)?
+        assert sha(original) == package && equivalent(json(original), field(published, "manifest"))
+        // Even a valid external hash cannot bless a mismatched pair. Feed
+        // the verifier the new hash so only the closure check can fail.
+        let incompatible = original.replace(text(final, "pair.importer_digest"), text(old, "catalog_digest"))
+        assert incompatible != original
+        overwrite(manifest, incompatible)?
+        let denied = installer(["verify", release.clone(), sha(incompatible)], "export.build")?
+        assert text(denied, "input") == "collision" && number(denied, "revision") == number(next_scene, "revision")
+        overwrite(manifest, original)?
+        let copy = installer(["install", installed.clone(), release.clone(), package.clone()])?
+        assert text(copy, "package_hash") == package
+        std.sys.Fs.rename(release, dir.join("detached")?)?
+        let played = installer(["play", installed.clone(), package.clone(), "--actions", "[0]"])?
+        let hit = by_id(field(played, "game.hits"), "center")
+        assert text(hit, "actor") == "root" && (real(hit, "distance") - 1.65).abs() < 1.0e-8
+        let continued = installer(["play", installed, package, "--actions", "[0]"])?
+        assert equivalent(field(continued, "game"), live)
+    }
+}
+
+// Interpose only on the existing worker executable. A queued, authenticated
+// socket request must overlap a genuine in-flight reimport, then lose to it
+// at the serial project owner. Timing never decides which operation wins.
+priv fn arena_service(mut h: App, name: str) -> std.sys.IoChild
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno } {
+    let gate = "${h.root}/worker-$name"
+    let real = quoted(std.sys.Fs.resolve(tool("ichord"))?)
+    let body = r#"test "$1" = --content-worker || exit 1
+if test -f "$base/fail"; then /bin/cat >/dev/null; exit 2; fi
+if test -f "$base/hold"; then
+    /bin/mv "$base/hold" "$base/started"
+    count=0
+    while ! test -f "$base/release"; do
+        count=$((count+1)); test "$count" -le 300 || exit 1
+        /bin/sleep 0.01
+    done
+fi"#
+    script(gate, "base=${quoted(h.root)}\n$body\nexec $real \"$@\"")?
+    let args: Vec<str> = ["--trusted-source", h.source(), "--export-root", "${h.root}/exports"]
+    let server = content_server(mut h, name, args, gate)?
+    h.timeout = 180
+    server
+}
+
+priv fn race_reimport(h: App, restart: std.json.Value, revision: u64)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let root = h.root
+    let args = arena_import(revision, 100)
+    let child = h.waiting(request("asset.import", args, "a"))?
+    defer std.sys.IoChild.abort(move child)
+    std.sys.write_text("$root/hold", "ready")?
+    child.close_stdin()
+    let end = std.perf.now_ns() + 10 * SECOND
+    while !std.sys.Fs.exists("$root/started")? && child.try_wait()?.is_none() && std.perf.now_ns() < end {
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    assert std.sys.Fs.exists("$root/started")? && child.try_wait()?.is_none()
+    let fd = h.connect()?
+    defer std.os.close_quiet(move fd)
+    let packet = h.packet("owner")?
+    defer packet.zeroize()
+    packet.push_bytes(frame("code.restart", restart, h.request_id))
+    send(fd, packet)?
+    assert child.try_wait()?.is_none()
+    std.sys.write_text("$root/release", "continue")?
+    let imported = field(h.document(collected(mut child, end)?, "asset.import"), "result")
+    assert number(imported, "revision") == revision + 1 && text(imported, "writer") == "a"
+    assert text(imported, "source_hash") == sha(raw_array(args, "source.bytes"))
+    let size = std.bytes.load_u32_be(receive(fd, 4)?, 0).to_u64()
+    assert size > 0 && size <= 16_777_216
+    let raw = receive(fd, size)?
+    h.private_output(raw)
+    let reply = json(raw.to_str()?)
+    assert text(reply, "jsonrpc") == "2.0" && number(reply, "id") == h.request_id
+    assert reply.get_view("result").is_none() && text(reply, "error.data.code") == "build.stale"
+    let _ = h.call("code.restart.receipt", restart, "owner", "outcome.unknown")?
+}
+
+priv fn arena_catalog(h: App, build: std.json.Value, name: str)
+    needs { std.sys.Env, std.sys.Process, std.os.Libc, std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.os.Errno } {
+    let current = agreed(h, "code.status", project_params())?
+    assert equivalent(field(current, "active"), build)
+    assert text(build, "descriptor.game.systems.0.id") == name
+    assert sha(field(build, "descriptor").encode()) == text(build, "catalog_digest")
+    let root = "${h.source()}/.ichor-game"
+    assert sha(std.sys.Fs.read("$root/builds/${text(build, "build_digest")}/game")?) == text(build, "build_digest")
+    assert sha(std.sys.Fs.read("$root/${text(build, "source_digest")}.json")?) == text(build, "source_digest")
+    let query = json(r#"{"catalog":"verification","ids":["run.start_authored","run.play"]}"#)
+    let page = agreed(h, "control.discover", query)?
+    let entries = field(page, "entries")
+    assert entries.len() == 2
+    for id in ["run.start_authored", "run.play"] {
+        let entry = by_id(entries, id)
+        assert strings(field(entry, "requires")) == ["build"]
+        let pins = field(entry, "pins")
+        assert text(pins, "build_revision") == text(build, "build_digest")
+        for key in ["source_digest", "catalog_digest", "content_generation"] {
+            assert text(pins, key) == text(build, key)
+        }
+    }
+    let limited = h.by_socket("control.discover", query, "a")?
+    assert field(limited, "entries").len() == 0 && !limited.encode().contains(text(build, "catalog_digest"))
+}
+
+// Activation launches the candidate's registration probe only after a
+// successful private recook. The unexported test module stays pure. The
+// pause makes the probe observable, but only a live child proves this cut.
+priv fn observed_registration() -> str {
+    let declaration = r#"pub fn register() -> Vec<System> {"#
+    let observing = r#"pub fn register() -> Vec<System> {
+    let end = std.perf.now_ns() + 1_000_000_000
+    while std.perf.now_ns() < end {}"#
+    terrain_game().replace(r#""walk""#, r#""stride""#).replace(declaration, observing)
+}
+
+// Match only the game child of this test's owner, without reading process
+// arguments. Never signal a discovered PID. IoChild owns the server PID.
+priv fn probing_child(h: App) -> u64
+    needs { std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let query = std.sys.command("/usr/bin/pgrep")
+    query.args = ["-P", "${h.pid}", "-x", "game"]
+    std.sys.timeout(mut query, SECOND)
+    let got = checked_bytes(query)?
+    assert got.stderr.is_empty()
+    if got.status is .Code { code: 1 } && got.stdout.is_empty() { return 0 }
+    assert got.status is .Code { code: 0 }
+    let pid = std.num.parse_u64((got.stdout.to_str() ?? "").trim()) ?? 0
+    assert pid > 1 && pid != h.pid.to_u64()
+    pid
+}
+
+test "E2E-CODE-002 killing the owner during registration preserves the previous pair and pending candidate" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = h.game("initial", true, dir.join("exports")?)?
+        defer std.sys.IoChild.abort(move server)
+        let _ = h.call("project.create", create_game("shooter"))?
+        let _ = h.call("asset.import", arena_import(0, 0))?
+        let staged = arena_component(h, 0, publish_content(h, 1, true)?)?
+        let pin = publish_content(h, number(staged, "content_revision"), true)?
+        let root = h.source()
+        let module = "$root/module.json"
+        let base = json(std.sys.Fs.read_text(module)?)
+        overwrite(module, arena_descriptor(base, false).encode())?
+        overwrite("$root/src/game.blood", terrain_game())?
+        let args = h.build_args(h.reconcile("first")?, "working", "release")?
+        let old = h.compile(args)?
+        assert equivalent(h.call("code.restart", restart_args(args, old))?, old)
+        let _ = arena_component(h, 1, pin)?
+        overwrite(module, arena_descriptor(base, true).encode())?
+        overwrite("$root/src/game.blood", observed_registration())?
+        let next = paired_args(h, h.reconcile("second")?, "probing")?
+        let build = h.call("code.build", next)?
+        let restart = merge(restart_args(next, build), pick(build, ["content_generation", "catalog_digest"]))
+        let pending = agreed(h, "code.status", project_params())?
+        let before = agreed(h, "content.pin", project_params())?
+        assert equivalent(field(pending, "active"), old) && equivalent(field(pending, "candidate"), build)
+        let journal = "$root/.ichor-game/project.json"
+        let saved = std.sys.Fs.read(journal)?
+        let image = std.sys.Fs.read(h.project)?
+        assert probing_child(h)? == 0 && !journal_busy(h)?
+        let client = h.waiting(request("code.restart", restart))?
+        defer std.sys.IoChild.abort(move client)
+        client.close_stdin()
+        let end = std.perf.now_ns() + 10 * SECOND
+        let probe: u64 = 0
+        while std.perf.now_ns() < end && client.wait_within(5_000_000)?.is_none() {
+            probe = probing_child(h)?
+            if probe != 0 { break }
+        }
+        assert probe > 1 && server.pid() == h.pid && server.try_wait()?.is_none()
+        std.sys.Process.kill(server.pid().to_u64(), std.os.SIGSTOP)?
+        assert stopped_child(server.pid(), end)? && probing_child(h)? == probe
+        assert journal_busy(h)? && client.try_wait()?.is_none()
+        assert std.sys.Fs.read(journal)? == saved && std.sys.Fs.read(h.project)? == image
+        h.kill(mut server)?
+        let lost = collected(mut client, end)?
+        assert lost.status is .Code { code } && code != 0
+        h.private_output(lost.stdout)
+        h.private_output(lost.stderr)
+        assert std.sys.Fs.read(journal)? == saved && std.sys.Fs.read(h.project)? == image
+        let reopened = h.game("reopened")?
+        defer std.sys.IoChild.abort(move reopened)
+        assert equivalent(agreed(h, "code.status", project_params())?, pending)
+        assert equivalent(agreed(h, "content.pin", project_params())?, before)
+        let _ = h.call("code.restart.receipt", restart, "owner", "outcome.unknown")?
+        rejected_rpc(h, "owner", "code.restart.receipt", restart, "outcome.unknown")?
+        let input = json(r#"{"project_id":"p-demo","asset_id":"ridge","kind":"terrain"}"#)
+        let blocked = merge(input, pick(build, ["content_generation"]))
+        let _ = h.call("content.resolve", blocked, "owner", "content.generation")?
+        arena_catalog(h, old, "walk")?
+        let _ = check_arena_run(h, old, "precommit", 2.0)?
+        assert equivalent(agreed(h, "code.restart", restart)?, build)
+        assert equivalent(agreed(h, "code.restart.receipt", restart)?, build)
+        assert text(agreed(h, "content.pin", project_params())?, "content_generation") == text(build, "content_generation")
+        arena_catalog(h, build, "stride")?
+        let _ = check_arena_run(h, build, "retried", 1.75)?
+        let restored = text(before, "content_generation")
+        let retried = text(build, "content_generation")
+        std.sys.Stdio.eprintln("E2E-CODE-002 interrupted after recook before commit, restored=$restored retried=$retried")
+        h.stop(mut reopened)?
+    }
+}
+
+// Compare by package-relative name. Even the manifest and release
+// executable must match byte for byte, independent of output roots.
+priv fn compare_arena_packages(dir: Workspace, results: Vec<std.json.Value>)
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+    let package = text(results[0], "package_hash")
+    assert text(results[1], "package_hash") == package
+    assert equivalent(field(results[0], "manifest"), field(results[1], "manifest"))
+    let entries = field(results[0], "manifest.entries")
+    assert items(entries).len() == 4
+    let empty = manifest_path(dir.join("packages-empty")?, package)
+    let warm = manifest_path(dir.join("packages-warm")?, package)
+    for name in ["manifest.json", "game", "NOTICE.txt", "scenes.json", "content.json"] {
+        let bytes = std.sys.Fs.read("$empty/$name")?
+        assert bytes == std.sys.Fs.read("$warm/$name")?
+        assert std.sys.Fs.lstat("$empty/$name")?.mode == std.sys.Fs.lstat("$warm/$name")?.mode
+        if name == "manifest.json" { continue }
+        let file = by_id(entries, name, "name")
+        assert sha(bytes) == text(file, "hash") && bytes.len() == number(file, "bytes")
+    }
+    let games: Vec<std.json.Value> = []
+    for mode in ["empty", "warm"] {
+        let release = manifest_path(dir.join("packages-$mode")?, package)
+        let player = dir.join("player-$mode")?
+        std.sys.Fs.create_dir(player)?
+        let installed = "$player/install"
+        let copy = installer(["install", installed.clone(), release.clone(), package.clone()])?
+        assert text(copy, "package_hash") == package
+        std.sys.Fs.rename(release, dir.join("detached-$mode")?)?
+        // The installed game runs with only the copied launcher and
+        // its own install directory. No inherited PATH or author tools.
+        let cmd = command("ichor-install", ["play", "install", package.clone(), "--actions", "[0,0]"])
+        let launcher = "$player/ichor-install"
+        let _ = std.sys.Fs.copy_file(cmd.program, launcher)?
+        cmd.program = launcher
+        std.sys.in_dir(mut cmd, player)
+        cmd.env = .Some([])
+        let out = execute(cmd)?
+        assert out.stderr.is_empty()
+        let played = json(out.stdout.to_str() ?? fail std.sys.io(.Invalid, "installed game"))
+        exclude_fields(played, ["history", "wav_base64", "audio_error"])
+        let game = field(played, "game")
+        let walker = by_id(field(game, "actors"), "game-walker")
+        assert number(game, "tick") == 2 && real(walker, "position.0") == -2.75 && real(walker, "position.2") == -2.75
+        let hit = by_id(field(game, "hits"), "center")
+        assert text(hit, "actor") == "root" && (real(hit, "distance") - 1.65).abs() < 1.0e-8
+        games.push(move game)
+    }
+    assert equivalent(games[0], games[1])
+}
+
+// Keep both builds on the same closed fixture, including its random
+// project lineage, source-root inode, scene revision and generation index.
+// The private activation cook always revalidates the candidate from source.
+// Vary cache use at the content prepare and compiler boundaries instead.
+test "E2E-CODE-002 EXPORT-003 empty and warm caches give identical paired exports and installed play" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = h.game("seed", true, dir.join("seed-exports")?)?
+        defer std.sys.IoChild.abort(move server)
+        let _ = h.call("project.create", create_game("shooter"))?
+        let _ = h.call("asset.import", arena_import(0, 100))?
+        let staged = arena_component(h, 0, publish_content(h, 1, true)?)?
+        let stage = arena_component(h, 1, publish_content(h, number(staged, "content_revision"), true)?)?
+        let root = h.source()
+        let module = "$root/module.json"
+        overwrite(module, arena_descriptor(json(std.sys.Fs.read_text(module)?), true).encode())?
+        overwrite("$root/src/game.blood", terrain_game().replace(r#""walk""#, r#""stride""#).replace("0.5", "0.75"))?
+        let source = h.reconcile("paired")?
+        let args = paired_args(h, source, "seed-build")?
+        let seed = h.call("code.build", args)?
+        let restart = merge(restart_args(args, seed), pick(seed, ["content_generation", "catalog_digest"]))
+        assert equivalent(h.call("code.restart", restart)?, seed)
+        let before = agreed(h, "content.pin", project_params())?
+        h.stop(mut server)?
+
+        let journal = "$root/.ichor-game/project.json"
+        let image = std.sys.Fs.read(h.project)?
+        let saved = std.sys.Fs.read(journal)?
+        let cache = dir.join("compiler-cache")?
+        std.sys.Fs.create_dir(cache)?
+        h.env = .Some(env_with(["BLOOD_CACHE_DIR=$cache"]))
+        let results: Vec<std.json.Value> = []
+        for mode in ["empty", "warm"] {
+            let warm = mode == "warm"
+            if warm {
+                overwrite(h.project, image)?
+                overwrite(journal, saved)?
+            }
+            assert std.sys.Fs.read(h.project)? == image && std.sys.Fs.read(journal)? == saved
+            // A warm compiler cache must not mask reuse of an old binary.
+            let builds = "$root/.ichor-game/builds"
+            std.sys.Fs.rename(builds, dir.join("prior-$mode")?)?
+            assert !std.sys.Fs.exists(builds)? && std.sys.Fs.list(cache)?.is_empty() == !warm
+            let output = dir.join("packages-$mode")?
+            let owner = h.game("owner-$mode", true, output)?
+            defer std.sys.IoChild.abort(move owner)
+            assert equivalent(agreed(h, "content.pin", project_params())?, before)
+            let prepare = put(revision(project_params(), number(before, "revision")), "clean", value(!warm))
+            let ticket = h.call("content.prepare", prepare)?
+            let reused = strings(field(ticket, "reused"))
+            if warm {
+                assert reused.len() == 2 && reused.contains("ridge") && reused.contains("scene-main")
+            } else { assert reused.is_empty() }
+            let published = h.call("content.publish", publish_params(ticket))?
+            let resolve = json(r#"{"project_id":"p-demo","asset_id":"ridge","kind":"terrain"}"#)
+            let product = agreed(h, "content.resolve", merge(resolve, pick(published, ["content_generation"])))?
+            assert sha(raw_array(product, "data")) == text(seed, "pair.product_hash")
+            assert text(product, "key") == text(seed, "pair.product_key")
+            let request = paired_args(h, source, "rebuild")?
+            let build = h.call("code.build", request)?
+            let objects: u64 = 0
+            for entry in std.sys.Fs.list("$cache/objs")? {
+                if entry.name.ends_with(".o") { objects += 1 }
+            }
+            assert objects > 0
+            assert text(build, "build_digest") == text(seed, "build_digest")
+            assert text(build, "pair.base_generation") == text(published, "content_generation")
+            assert text(build, "pair.product_hash") == text(seed, "pair.product_hash")
+            let activate = merge(restart_args(request, build), pick(build, ["content_generation", "catalog_digest"]))
+            assert equivalent(agreed(h, "code.restart", activate)?, build)
+            let pin = agreed(h, "content.pin", project_params())?
+            assert text(pin, "content_generation") == text(build, "content_generation")
+            let pins = merge(pick(pin, ["content_generation", "project_snapshot"]), pick(build, ["build_digest"]))
+            let scope = merge(merge(project_params(), pick(stage, ["revision", "roots"])), pins)
+            let job = h.call("export.prepare", keyed(put(scope, "current_only", value(true)), "release"))?
+            let result = h.call("export.publish", pick(job, ["job_id"]))?
+            assert text(result, "status") == "succeeded" && text(result, "freshness") == "current"
+            assert equivalent(field(result, "manifest.build"), build)
+            let products = field(result, "manifest.products")
+            let ridge = by_id(products, "ridge", "asset_id")
+            assert items(products).len() == 2 && text(by_id(products, "scene-main", "asset_id"), "kind") == "scene"
+            assert text(ridge, "kind") == "terrain" && text(ridge, "hash") == text(build, "pair.product_hash")
+            assert sha(field(ridge, "recipe").encode()) == text(build, "pair.product_key")
+            let package = text(result, "package_hash")
+            let path = manifest_path(output, package)
+            package_entries(path)?
+            assert sha(std.sys.Fs.read("$path/manifest.json")?) == package
+            assert equivalent(installer(["verify", path, package.clone()])?, field(result, "manifest"))
+            let reuse = field(ticket, "reused").encode()
+            std.sys.Stdio.eprintln("E2E-CODE-002 cache=$mode objects=$objects reused=$reuse package=$package ${pins.encode()}")
+            results.push(move result)
+            h.stop(mut owner)?
+        }
+        std.sys.Fs.rename(root, dir.join("offline")?)?
+        std.sys.Fs.rename(h.project, dir.join("offline.db")?)?
+        compare_arena_packages(dir, results)?
+    }
+}
+
+test "E2E-CODE-002 a committed activation needs its exact journal and database to finish recovery" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = h.game("initial", true, dir.join("exports")?)?
+        defer std.sys.IoChild.abort(move server)
+        let _ = h.call("project.create", create_game("shooter"))?
+        let _ = h.call("asset.import", arena_import(0, 0))?
+        let staged = arena_component(h, 0, publish_content(h, 1, true)?)?
+        let pin = publish_content(h, number(staged, "content_revision"), true)?
+        let _ = arena_component(h, 1, pin)?
+        let root = h.source()
+        let module = "$root/module.json"
+        let descriptor = arena_descriptor(json(std.sys.Fs.read_text(module)?), true)
+        overwrite(module, descriptor.encode())?
+        overwrite("$root/src/game.blood", terrain_game().replace(r#""walk""#, r#""stride""#))?
+        let args = paired_args(h, h.reconcile("ground")?, "pair")?
+        let build = h.call("code.build", args)?
+        let restart = merge(restart_args(args, build), pick(build, ["content_generation", "catalog_digest"]))
+        let private_dir = "$root/.ichor-game"
+        let journal = "$private_dir/project.json"
+        let before = std.sys.Fs.read(journal)?
+        // Existing files (including the lock) remain usable. Only the
+        // projection's durable rename is denied after the database CAS.
+        file_mode(private_dir, 0o500)?
+        let reply = try h.wire("owner", "code.restart", restart)
+        file_mode(private_dir, 0o700)?
+        assert text(reply?, "error.data.code") == "outcome.unknown"
+        assert server.wait_within(10 * SECOND)? is .Some(.Code { code: 8 })
+        assert std.sys.Fs.read(journal)? == before
+
+        let pending_image = std.sys.Fs.read(h.project)?
+        let original = dir.join("original")?
+        std.sys.Fs.rename(root, original)?
+        std.sys.Fs.create_dir(root)?
+        std.sys.Fs.rename("$original/.ichor-game", private_dir)?
+        let wrong_root = command("ichord", ["--session", dir.join("wrong-root")?, "--project", h.project.clone(),
+            "--trusted-source", root.clone()])
+        let _ = execute(wrong_root, 4)?
+        assert std.sys.Fs.read(journal)? == before
+        std.sys.Fs.rename(private_dir, "$original/.ichor-game")?
+        std.sys.Fs.rename(root, dir.join("substitute")?)?
+        std.sys.Fs.rename(original, root)?
+        let other = dir.join("duplicate.db")?
+        std.sys.Fs.write(other, pending_image)?
+        file_mode(other, 0o600)?
+        let wrong_db = command("ichord", ["--session", dir.join("wrong-db")?, "--project", other, "--trusted-source", root.clone()])
+        let _ = execute(wrong_db, 4)?
+        assert std.sys.Fs.read(journal)? == before
+
+        let repaired = h.game("repaired")?
+        defer std.sys.IoChild.abort(move repaired)
+        assert equivalent(agreed(h, "code.restart.receipt", restart)?, build)
+        let confirmed = agreed(h, "content.pin", project_params())?
+        assert text(confirmed, "content_generation") == text(build, "content_generation")
+        let installed = std.sys.Fs.read(journal)?
+        assert installed != before
+        h.stop(mut repaired)?
+
+        // Recreate the other interruption point from the real committed
+        // image, after the journal rename but before clearing the intent.
+        overwrite(h.project, pending_image)?
+        // The second recovery also restages the changed scene, which
+        // requires the same export root used for the original stage.
+        let resumed = h.game("projected", true, dir.join("exports")?)?
+        defer std.sys.IoChild.abort(move resumed)
+        assert equivalent(agreed(h, "code.restart.receipt", restart)?, build)
+        assert equivalent(agreed(h, "code.restart", restart)?, build)
+        assert equivalent(agreed(h, "content.pin", project_params())?, confirmed)
+        assert std.sys.Fs.read(journal)? == installed
+        arena_catalog(h, build, "stride")?
+        let _ = check_arena_run(h, build, "recovered", 1.75)?
+        let scene = agreed(h, "session.snapshot", project_scene())?
+        let world = h.call("session.snapshot", play_world())?
+        let start = authored_start(build, scene, world, "retained")
+        let held = h.call("run.start_authored", start)?
+        let edit = revision(merge(project_scene(), pick(scene, ["content_generation"])), number(scene, "revision"))
+        let modify = json(r#"[{"op":"component.set","object":{"object_id":"root"},"type":"Ground@2","field":"lift_mm","value":400}]"#)
+        let _ = h.call("edit.apply", keyed(put(edit, "commands", modify), "lift"), "b")?
+        let changed = agreed(h, "session.snapshot", project_scene())?
+        let stale = authored_start(build, changed, world, "stale")
+        let _ = h.call("run.start_authored", stale, "owner", "build.stale")?
+        rejected_rpc(h, "owner", "run.start_authored", stale, "build.stale")?
+        let query = json(r#"{"catalog":"verification","ids":["run.start_authored"]}"#)
+        assert field(agreed(h, "control.discover", query)?, "entries").len() == 0
+        assert equivalent(h.by_socket("run.start_authored", start)?, held)
+        let old = h.by_socket("run.play", action(held, "old-scene", json(r#"{"actions":[0]}"#)))?
+        let hit = by_id(field(old, "authored.game.hits"), "center")
+        assert text(hit, "actor") == "root" && (real(hit, "distance") - 1.75).abs() < 1.0e-8
+        let _ = h.call("run.close", action(old, "close-retained"))?
+
+        let staged_change = stage_arena(h, number(changed, "revision"), confirmed)?
+        let latest = paired_args(h, agreed(h, "code.status", project_params())?, "changed")?
+        let next = h.call("code.build", latest)?
+        assert text(next, "pair.product_hash") != text(build, "pair.product_hash")
+        let attempt = merge(restart_args(latest, next), pick(next, ["content_generation", "catalog_digest"]))
+        let change = put(revision(project_params(), number(staged_change, "content_revision")), "asset_id", str_value("ridge"))
+        let revoked = h.call("asset.revoke", keyed(change, "withdraw"), "b")?
+        let previous = std.sys.Fs.read(journal)?
+        let _ = h.call("code.restart", attempt, "owner", "build.stale")?
+        rejected_rpc(h, "owner", "code.restart", attempt, "build.stale")?
+        let resolve = json(r#"{"project_id":"p-demo","asset_id":"ridge","kind":"terrain"}"#)
+        let blocked = merge(resolve, pick(confirmed, ["content_generation"]))
+        let _ = h.call("content.resolve", blocked, "owner", "asset.rights")?
+        assert equivalent(agreed(h, "code.restart", restart)?, build)
+        assert equivalent(agreed(h, "code.restart.receipt", restart)?, build)
+        assert equivalent(agreed(h, "content.pin", project_params())?, revoked)
+        assert equivalent(field(agreed(h, "code.status", project_params())?, "active"), build)
+        assert std.sys.Fs.read(journal)? == previous
+        rejected_rpc(h, "owner", "content.resolve", blocked, "asset.rights")?
+        h.stop(mut resumed)?
+    }
+}

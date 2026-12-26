@@ -1,0 +1,116 @@
+namespace ichorchecks
+
+// Build is a direct-owner capability. Use two independently authenticated
+// clients with that grant, including a fresh peer and grant on every reopen.
+priv fn agreed(h: App, method: str, params: std.json.Value) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, std.os.Errno } {
+    let result = h.call(method, params)?
+    assert equivalent(result, h.by_socket(method, params)?)
+    result
+}
+
+priv fn source_request(disk: std.json.Value, key: str) -> std.json.Value needs { std.test.Asserts } {
+    let scope = revision(project_params(), number(disk, "project_revision"))
+    keyed(merge(scope, pick(disk, ["disk_digest"])), key)
+}
+
+// Hash the actual pinned bytes. Comparing two clients alone could accept
+// the same wrong snapshot from both, especially if disk changed at reopen.
+priv fn pinned_arena(h: App, project: std.json.Value, source: str, revision: u64)
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let state = agreed(h, "code.status", project_params())?
+    assert equivalent(state, project) && number(state, "project_revision") == revision
+    let keys: Vec<str> = ["project_id", "project_revision", "source_digest"]
+    assert equivalent(pick(h.disk()?, keys), pick(project, keys))
+    let root = h.source()
+    let digest = text(state, "source_digest")
+    assert lower_hex(digest, 64)
+    let snapshot = std.sys.Fs.read_text("$root/.ichor-game/$digest.json")?
+    assert sha(snapshot) == digest
+    let pinned = json(snapshot)
+    assert text(pinned, "manifest") == std.sys.Fs.read_text("$root/package.blood")?
+    assert text(pinned, "bridge") == std.sys.Fs.read_text("$root/src/entry.blood")?
+    assert text(pinned, "module") == std.sys.Fs.read_text("$root/module.json")?
+    assert items(field(pinned, "files")).len() == 1 && text(pinned, "files.0.name") == "src/game.blood"
+    assert text(pinned, "files.0.text") == source
+}
+
+test "E2E-CODE-001 Signal Ridge rejects an external conflict and recovers a lost source adoption across reopen" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = h.game("bootstrap")?
+        defer std.sys.IoChild.abort(move server)
+        let scope = project_params()
+        let create = create_game("shooter")
+        let project = h.call("project.create", create)?
+        assert equivalent(h.by_socket("project.create", create)?, project)
+        assert field(project, "active") == .Null && field(project, "candidate") == .Null
+        let original = agreed(h, "session.info", json("{}"))?
+        assert flag(original, "trusted_source") && lower_hex(text(original, "project_lineage"), 64)
+        let source = h.source()
+        let path = "$source/src/game.blood"
+        let journal = "$source/.ichor-game/project.json"
+        let template = std.sys.Fs.read_text(path)?
+        let module = json(std.sys.Fs.read_text("$source/module.json")?)
+        assert text(module, "game.state_schema") == "Ridge@1" && number(module, "game.dimension") == 3
+        assert std.sys.Fs.read_text("engine/gamecode/templates/shooter.blood")?.contains(sha(template))
+        pinned_arena(h, project, template, 1)?
+        assert text(h.disk()?, "disk_digest") == text(project, "source_digest")
+
+        let reviewed = template.replace("MAGAZINE: i64 = 5", "MAGAZINE: i64 = 8")
+        let external = template.replace("MAGAZINE: i64 = 5", "MAGAZINE: i64 = 9")
+        overwrite(path, reviewed)?
+        let first = h.disk()?
+        assert text(first, "disk_digest") != text(project, "source_digest")
+        let request = source_request(first, "reviewed")
+        let before = std.sys.Fs.read(journal)?
+        overwrite(path, external)?
+        let changed = h.disk()?
+        assert text(changed, "disk_digest") != text(first, "disk_digest")
+        let _ = h.call("source.reconcile", request, "owner", "source.conflict")?
+        rejected_rpc(h, "owner", "source.reconcile", request, "source.conflict")?
+        assert std.sys.Fs.read_text(path)? == external && std.sys.Fs.read(journal)? == before
+        pinned_arena(h, project, template, 1)?
+
+        // The socket client consumes only the frame length. Kill the
+        // authority before either client can observe the actual outcome.
+        let adopt = source_request(changed, "adopt")
+        let _ = h.by_socket("source.reconcile", adopt, "owner", true)?
+        h.kill(mut server)?
+        overwrite(path, reviewed)?
+        let second = h.game("recovered")?
+        defer std.sys.IoChild.abort(move second)
+        let info = agreed(h, "session.info", json("{}"))?
+        assert text(info, "session_incarnation") != text(original, "session_incarnation")
+        assert equivalent(info, put(original, "session_incarnation", field(info, "session_incarnation")))
+        let adopted = agreed(h, "code.status", scope)?
+        assert equivalent(adopted, put(put(project, "project_revision", json("2")), "source_digest", field(changed, "disk_digest")))
+        pinned_arena(h, adopted, external, 2)?
+        assert text(h.disk()?, "disk_digest") == text(first, "disk_digest")
+        let committed = std.sys.Fs.read(journal)?
+        assert equivalent(agreed(h, "source.reconcile", adopt)?, adopted)
+        let _ = h.call("source.reconcile", keyed(request, "adopt"), "owner", "idempotency.conflict")?
+        let stale = h.call("source.reconcile", request, "owner", "conflict.stale_revision")?
+        assert equivalent(field(stale, "details"), adopted)
+        rejected_rpc(h, "owner", "source.reconcile", request, "conflict.stale_revision")?
+        assert std.sys.Fs.read(journal)? == committed && std.sys.Fs.read_text(path)? == reviewed
+        let final = h.reconcile("explicit")?
+        assert text(final, "source_digest") == text(first, "disk_digest")
+        h.stop(mut second)?
+
+        // Replay the first adoption after the later one. Its original
+        // receipt must remain available without restoring historical state.
+        let third = h.game("verified")?
+        defer std.sys.IoChild.abort(move third)
+        let latest = std.sys.Fs.read(journal)?
+        assert equivalent(agreed(h, "source.reconcile", adopt)?, adopted)
+        assert equivalent(agreed(h, "project.create", create)?, project)
+        pinned_arena(h, final, reviewed, 3)?
+        assert std.sys.Fs.read(journal)? == latest
+        std.sys.Stdio.eprintln("E2E-CODE-001 shooter template=${text(project, "source_digest")} adopt=${text(adopted, "source_digest")} explicit=${text(final, "source_digest")}")
+        h.stop(mut third)?
+    }
+}

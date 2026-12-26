@@ -814,6 +814,30 @@ output or assistive technology.
   blood test engine/cinema/ engine/delivery/cinema_tests.blood engine/render/cinema_tests.blood editor/cinema_tests.blood editor/cinema_service_tests.blood editor/cinema_input_tests.blood --engine native --timeout 2100 --json --show-output
   ```
 
+- **E2E-CODE-001/002, SES-CATALOG-013, CONTENT-019, EXPORT-003**.
+  At `97e839e8` 53/53 native cases passed. On `9159b15f` with
+  `sh tools/build.sh release` from `44ddf077` the six process cases and
+  two extra precommit interruptions passed. CLI and socket clients
+  [reconciled a lost source adoption](../integration/activation_parity_tests.blood)
+  across another disk edit. [Signal Ridge](../integration/paired_activation_tests.blood)
+  rejected circular, stale, failed-cook and mixed collision pairs.
+  `4eb77db4` had allowed a fresh launch after a collision field changed.
+  Both transports now refuse that launch and retain the pinned run.
+  Killing the owner during registration left the prior database and
+  journal intact with the candidate pending. After database publication
+  recovery requires the matching journal, root and database.
+  In one closed project lineage the empty and populated cache exports
+  matched byte for byte (package SHA-256
+  `684df10eb643f0e98a6ead066d564b72a8f83b9d5be1765ae1e36f92ac2b4bd3`).
+  Both installed copies reached tick 2. Warm preparation reused ridge
+  and scene-main. Compiler objects were present, internal hits unknown.
+  Recheck integrated pins, native editor and target installations.
+
+  ```sh
+  blood test engine/content/collision_tests.blood engine/content/catalog_tests.blood engine/content/terrain_tests.blood engine/live/terrain_tests.blood engine/delivery/terrain_tests.blood engine/gamecode/project_tests.blood engine/gamecode/module_tests.blood engine/gamecode/terrain_binding_tests.blood engine/catalog/verification_tests.blood engine/catalog/protocol_tests.blood engine/jobs/dispatch_tests.blood --engine native --timeout 2100 --json
+  blood test integration/activation_parity_tests.blood integration/paired_activation_tests.blood --engine native --timeout 2100 --show-output --json
+  ```
+
 ## Merged-main debugging and catalog checks
 
 26 December 2026 · Local Mac arm64, macOS 27.3.1, Blood 0.0.23
