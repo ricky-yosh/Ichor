@@ -431,3 +431,109 @@ test "TERRAIN-003 Rune memory terrain capture survives preview redraws and rejec
         }
     }
 }
+
+test "TERRAIN-003 a fork follows the reviewed placement after Apply and a second disconnected inspection" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("rune-terrain-fork")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let .Some(blocks) = ichor.author.Blocks.open(std.path.join(dir.path(), "ridge.db"), "p-demo") else {
+            assert false
+            return
+        }
+        let service = SourceService { blocks }
+        let catalog = ichor.catalog.State.new()
+        let setup = connected(mut catalog, mut service.scene)
+        setup.layout = Layout { profile: "setup", next: 5 }
+        assert setup.layout.commit(.Open { window: 1, kind: "Terrain" })
+        let create = setup.layout.canonical("Terrain") ?? 0
+        setup.client.sources.insert(create, SourcePanel {
+            kind: "terrain", asset: "ridge", name: "Ridge", license: "CC0", notice: "Sculptor", placement: "root",
+        })
+        setup.terrain_action(create, .Create)
+        setup.source_action(create, .Preview)
+        assert service.step(mut setup) == "author.source.plan"
+        assert terrain_commit(mut setup, mut service, create, .Apply, "author.source.apply")
+        let params = std.json.Value.parse(r#"{
+            "target":"project","project_id":"p-demo","scene_id":"scene-main","content_generation":"cg-1",
+            "expected_revision":1,"idempotency_key":"second","commands":[
+            {"op":"entity.duplicate","object":{"object_id":"root"},"temp_id":"copy","parent":{"object_id":"root"},"name":"East"}]
+        }"#)?
+        let copy = ichor.scene.handle(mut service.scene, ichor.rpc.Access { writer: "human", edit: true }, "edit.apply", params)
+        assert copy.code.is_empty()
+        let other = text_at(copy.data.get("allocated")?, "copy")
+        let e = connected(mut catalog, mut service.scene)
+        // Keep the profile derived from the authenticated principal across reconnect.
+        let profile = e.layout.profile.clone()
+        assert e.layout.commit(.Open { window: 1, kind: "Inspector" })
+        let owner = e.layout.canonical("Inspector") ?? 0
+        e.select(owner, "root", service.scene.scenes[0].objects[0].generation)
+        e.terrain_action(owner, .Open)
+        assert service.step(mut e) == "author.source.inspect"
+        e.guard_terrain()
+        let panel = e.layout.canonical("Terrain") ?? 0
+        assert e.terrain.views.get(panel)?.target.object_id == "root"
+        e.source_action(panel, .Fork)
+        e.source_action(panel, .Field { key: "fork", value: "island" })
+        e.source_action(panel, .Placement(other.clone()))
+        assert terrain_pass(mut e, panel, 232.5, 312.5)
+        e.terrain_action(panel, .Review)
+        assert service.step(mut e) == "author.source.plan"
+        e.guard_terrain()
+        assert e.terrain.views.get(panel)?.target.object_id == "root"
+        e.source_action(panel, .Apply)
+        e.client.submit()
+        assert service.step(mut e) == "author.source.apply"
+        e.guard_terrain()
+        assert service.step(mut e) == "session.subscribe"
+        e.guard_terrain()
+        assert service.scene.scenes[0].objects[0].asset_id == "ridge" &&
+            service.scene.scenes[0].objects[1].asset_id == "island"
+        assert service.step(mut e, true) == "author.source.inspect"
+        e.guard_terrain()
+        assert e.terrain.views.get(panel)?.offline && e.client.unresolved.is_none()
+        e.client.discover()
+        while e.client.pending.is_some() {
+            assert serve(mut e, mut catalog, mut service.scene, 0)
+        }
+        assert e.client.phase == .Confirm
+        e.client.refresh()
+        while e.client.pending.is_some() {
+            assert serve(mut e, mut catalog, mut service.scene, 0)
+        }
+        assert e.client.phase == .Live && e.client.projection is .Some(p) && p.stale.is_empty()
+        assert e.layout.profile == profile && e.client.sources.contains(panel)
+        let .Some(spot) = e.layout.locate(panel) else { assert false; return }
+        if e.layout.roots[spot.root].suspended {
+            let workspace = e.layout.roots[spot.root].workspace
+            e.change(.SwitchWorkspace(workspace))
+        }
+        assert e.layout.canonical("Terrain") == .Some(panel)
+        e.source_action(panel, .Inspect("island"))
+        assert service.step(mut e) == "author.source.inspect"
+        e.guard_terrain()
+        let saved = e.terrain.views.get(panel)?
+        assert saved.target.asset == "island" && saved.target.object_id == other
+        assert saved.target.generation == service.scene.scenes[0].objects[1].generation
+        assert !saved.offline && !saved.dirty() && !saved.stale && saved.source.height(0, 0) == .Some(350)
+        assert service.scene.revision == 3 && e.client.pending.is_none()
+        for method in ["author.source.undo", "author.source.redo"] {
+            let undo = method == "author.source.undo"
+            if undo { e.source_action(panel, .Undo) } else { e.source_action(panel, .Redo) }
+            e.client.submit()
+            assert service.step(mut e) == method
+            e.guard_terrain()
+            assert service.step(mut e) == "session.subscribe"
+            e.guard_terrain()
+            assert service.step(mut e) == "author.source.inspect"
+            e.guard_terrain()
+            let visible = e.terrain.views.get(panel)?
+            let asset = if undo { "ridge" } else { "island" }
+            assert visible.target.object_id == other && visible.target.asset == asset &&
+                visible.target.generation == saved.target.generation && !visible.awaiting_source && !visible.stale
+            assert visible.source.height(0, 0) == (if undo { .Some(0) } else { .Some(350) })
+            assert service.scene.scenes[0].objects[1].asset_id == asset && service.scene.scenes[0].objects[0].asset_id == "ridge"
+            assert e.client.pending.is_none()
+        }
+        assert service.scene.revision == 5
+    }
+}

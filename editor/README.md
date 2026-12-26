@@ -280,6 +280,10 @@ or **Fork one** with a new source ID and the intended placement.
 
 - **[Mesh](../docs/architecture/tooling/authoring/mesh.md)**. Choose a
   vertex, edge or face on the model, then inspect the operation's preview.
+  Return to Scene and back to continue an unfinished drag result. Undo
+  on a fork shows the original mesh on that placement. Redo returns to
+  the fork. If a different placement or generation is current, inspect
+  again before reviewing another change.
 - **[Terrain](../docs/architecture/tooling/authoring/terrain.md)**. Choose
   a placement. Drag to preview a stroke. **Review stroke** stages it.
 - **[Sprite](../docs/architecture/tooling/authoring/sprite.md)**. Select

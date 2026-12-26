@@ -1,0 +1,311 @@
+namespace ichoreditor
+
+// Independent observations and the intervening edit use a second writer's
+// regular CLI. Keep grants, raw replies and secret-bearing arguments out
+// of assertion output.
+fn rail_cli(dir: str, method: str, params: std.json.Value) -> std.json.Value
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError } {
+    let cli = std.sys.Env.var("ICHOR_EDITOR_CLI") ?? ""
+    assert !cli.is_empty()
+    let cmd = std.sys.command(cli)
+    cmd.args = ["--endpoint", "$dir/run/b.grant", "--json", method.clone(), params.encode()]
+    std.sys.timeout(mut cmd, 30_000_000_000)
+    let out = std.sys.run_bytes(cmd, 1_048_576)?
+    assert !out.timed_out && !out.truncated && out.status is .Code { code: 0 }
+    let reply = std.json.Value.parse_bytes(out.stdout) ?? .Null
+    assert text_at(reply, "operation") == method && reply.get_view("error").is_none()
+    reply.get("result") ?? .Null
+}
+
+priv fn saved_rail(dir: str, asset: str = "rail") -> SourceInfo
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let request = std.json.object()
+    request.push("project_id", string("p-demo"))
+    request.push("asset_id", string(asset))
+    std.json.decode<SourceInfo>(rail_cli(dir, "author.source.inspect", request.finish())?.encode())?
+}
+
+priv fn rail_competitor(dir: str, before: SourceInfo)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let op = std.json.Value.parse(r#"{"op":"source.rename","name":"Starboard"}"#)?
+    let write = SourceWrite { project_id: before.project_id.clone(), scene_id: "scene-main", schema: 1,
+        content_generation: before.content_generation.clone(), catalog: before.catalog.clone(), scope: "shared",
+        expected_revision: before.revision, source_revision: before.source_revision, asset_id: "rail",
+        idempotency_key: .Some("other-artist"), commands: .Some([op]) }
+    let receipt = rail_cli(dir, "author.source.apply", ichor.rpc.success(write).data)?
+    assert (receipt.get("revision") ?? .Null).as_u64() == .Some(3)
+}
+
+fn rail_connect(mut e: Editor, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.test.Asserts } {
+    e.client.discover()
+    while e.client.pending.is_some() { assert exchange(mut e, inbox, outbox) }
+    assert e.client.phase == .Confirm
+    e.client.refresh()
+    assert drain(mut e, inbox, outbox)
+}
+
+fn rail_open(mut scene: ui.Scene<Action>, mut e: Editor, button: ui.Id,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) -> u64 needs { std.test.Asserts } {
+    mesh_press(mut scene, mut e, button)
+    assert e.client.pending is .Some(p) && p.work.method == "author.source.inspect"
+    assert drain(mut e, inbox, outbox)
+    mesh_render(mut scene, mut e)
+    let panel = e.layout.canonical("Mesh") ?? 0
+    assert panel != 0 && e.layout.roots[0].focus == panel
+    assert e.mesh.views.get_view(panel) is .Some(doc) && doc.target.object_id == "root" && !doc.offline
+    panel
+}
+
+priv fn rail_submit(mut scene: ui.Scene<Action>, mut e: Editor, panel: u64, button: str, method: str)
+    needs { std.test.Asserts } {
+    mesh_press(mut scene, mut e, mesh_view(panel).child("source-Review $button"))
+    assert e.client.pending.is_none() && e.client.review is .Some(r) && r.owner == panel && r.method == method
+    let controls = ui.key("canvas").child("review").child("actions")
+    assert scene.slab.shown.find(controls.child("cancel")).is_some()
+    mesh_press(mut scene, mut e, controls.child("submit"))
+    assert e.client.review.is_none() && e.client.pending is .Some(p) && p.work.method == method
+}
+
+// Use a second, freshly authorized editor, with only the test private
+// store in common. Each draft requires its own explicit resume.
+priv fn rail_recover(e: Editor, panel: u64, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.test.Asserts, std.sys.Fs, DraftStore } fails { std.sys.IoError, std.Malformed } {
+    let saved = e.clone()
+    let next = Editor.new(e.client.target, "mesh-recovery")
+    rail_connect(mut next, inbox, outbox)
+    next.change(.Preset("Split Lens"))
+    assert saved.private_tick() && saved.drafts_private.saved.records.len() == 2
+    let .Some(scope) = saved.client.private_scope() else { assert false; return }
+    let bytes = std.sys.Fs.read_text(scope)?
+    assert bytes.contains("Rowbo") && !bytes.contains("idempotency_key") && !bytes.contains(".grant") &&
+        !bytes.contains("vertices") && !bytes.contains("source_digest")
+    let _ = next.private_tick()
+    assert next.client.drafts.is_empty() && next.mesh.views.is_empty() && next.client.pending.is_none()
+    let scene = ui.Scene.open<Action>(8192, 1440.0, 1440.0)
+    scene.prefer(.Instant)
+    mesh_render(mut scene, mut next)
+    let banner = ui.key("canvas").child("signals").child("private")
+    if next.private_offer() is .Some(first) && first.editor != "Mesh" {
+        mesh_press(mut scene, mut next, banner.child("next"))
+    }
+    assert next.private_offer() is .Some(r) && r.editor == "Mesh"
+    mesh_press(mut scene, mut next, banner.child("resume"))
+    let _ = next.private_tick()
+    assert next.client.pending is .Some(request) && request.work.method == "author.source.inspect"
+    assert drain(mut next, inbox, outbox)
+    let _ = next.private_tick()
+    let .Some(id) = next.layout.canonical("Mesh") else { assert false; return }
+    let .Some(doc) = e.mesh.views.get_view(panel) else { assert false; return }
+    assert next.mesh.views.get_view(id) is .Some(recovered) && recovered.target == doc.target &&
+        recovered.input == doc.input && recovered.preview == doc.preview && recovered.digest == doc.digest
+    assert next.client.sources.get_view(id) is .Some(form) && e.client.sources.get_view(panel) is .Some(previous) &&
+        form.scope() == previous.scope() && form.fork_id == previous.fork_id && form.scope_chosen == previous.scope_chosen
+    assert next.client.drafts.is_empty() && next.private_offer() is .Some(left) && left.value == "Rowbo"
+    mesh_render(mut scene, mut next)
+    mesh_press(mut scene, mut next, mesh_canvas(id).child("modes").child("mesh-Back to Scene"))
+    mesh_press(mut scene, mut next, banner.child("resume"))
+    let _ = next.private_tick()
+    assert next.private_offer().is_none() && next.client.drafts.lookup(3) == e.client.drafts.lookup(3)
+    assert next.mesh.views.get_view(id) is .Some(kept) && kept.input == doc.input && kept.preview == doc.preview
+    assert next.client.review.is_none() && next.client.pending.is_none()
+}
+
+priv fn rail_drafts(mut scene: ui.Scene<Action>, mut e: Editor, fork: bool,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) -> u64
+    needs { std.test.Asserts, std.sys.Fs, DraftStore } fails { std.sys.IoError, std.Malformed } {
+    let inspector = mesh_view(3, 1)
+    mesh_press(mut scene, mut e, inspector.child("edit").child("rename"))
+    mesh_type(mut scene, mut e, inspector.child("draft"), "Rowbo")
+    let .Some(draft) = e.client.drafts.lookup(3) else { assert false; return 0 }
+    assert draft.value == "Rowbo" && draft.revision == 2 && draft.object_id == "root"
+    let previous = e.layout.roots[0].clone()
+    let panel = rail_open(mut scene, mut e, inspector.child("mesh"), inbox, outbox)
+    assert e.mesh.views.get_view(panel) is .Some(original) && original.source.triangles() == 12
+    rail_picks(mut scene, mut e, panel)
+    rail_drag(mut scene, mut e, panel, true)
+    rail_drag(mut scene, mut e, panel, false)
+    assert e.layout.roots[0] == previous && e.client.drafts.lookup(3) == .Some(draft.clone())
+    assert e.selected.get_view(2) is .Some(selected) && selected.object_id == draft.object_id &&
+        selected.generation == draft.generation && scene.focused() == inspector.child("draft")
+    assert rail_open(mut scene, mut e, inspector.child("mesh"), inbox, outbox) == panel
+    assert e.mesh.views.get_view(panel) is .Some(half) && half.input.value == "0.04" && half.drag.is_none()
+    let view = mesh_view(panel)
+    mesh_press(mut scene, mut e, mesh_canvas(panel).child("orbit").child("mesh-Left"))
+    mesh_press(mut scene, mut e, view.child("source-scope").child(if fork { "fork-one" } else { "shared" }))
+    if fork { mesh_type(mut scene, mut e, view.child("source-fork"), "port") }
+    let value = mesh_card(panel).child("mesh-value")
+    mesh_type(mut scene, mut e, value, "0.08")
+    let .Some(before) = e.mesh.views.lookup(panel) else { assert false; return 0 }
+    assert before.input.ids == [6, 7] && before.input.value == "0.08" && before.input.yaw != (MeshInput {}).yaw &&
+        before.preview is .Some(raised) && rail_cap(raised, 1.08)
+    mesh_press(mut scene, mut e, mesh_canvas(panel).child("modes").child("mesh-Back to Scene"))
+    assert e.layout.roots[0] == previous && e.client.drafts.lookup(3) == .Some(draft.clone())
+    assert rail_open(mut scene, mut e, inspector.child("mesh"), inbox, outbox) == panel
+    assert e.landing is .Some(landing) && landing.control(e) == .Some(value)
+    assert e.mesh.views.get_view(panel) is .Some(resumed) && resumed.target == before.target &&
+        resumed.input == before.input && resumed.preview == before.preview && resumed.revision == before.revision
+    assert e.client.sources.get_view(panel) is .Some(form) && form.fork == fork &&
+        (if fork { form.fork_id == "port" && form.placement == "root" } else { form.scope_chosen })
+    rail_recover(e, panel, inbox, outbox)?
+    panel
+}
+
+// Deliver a real mutation through the worker but suppress its success
+// before it reaches the editor. Reconnect and query the original identity
+// exactly once, while the scene is still the active workspace.
+priv fn rail_lost(mut scene: ui.Scene<Action>, mut e: Editor, panel: u64,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) needs { std.test.Asserts } {
+    let .Some(req) = e.client.pending.clone() else { assert false; return }
+    let key = text_at(req.work.params, "idempotency_key")
+    assert req.work.method == "author.source.apply" && !key.is_empty()
+    assert inbox.try_send(req.work.clone()).is_ok()
+    mesh_press(mut scene, mut e, mesh_canvas(panel).child("modes").child("mesh-Back to Scene"))
+    assert e.layout.roots[0].workspace == 1 && e.client.pending is .Some(p) && p.work.id == req.work.id
+    let reply = outbox.recv() ?? { assert false; return }
+    assert reply.id == req.work.id && reply.reply.code.is_empty() &&
+        (reply.reply.data.get("revision") ?? .Null).as_u64() == .Some(4)
+    e.answer(Answer { id: reply.id, reply: ichor.rpc.reject("transport.disconnected") }, 1)
+    assert e.client.phase == .Lost && e.mesh.views.get_view(panel) is .Some(doc) && doc.offline
+    rail_connect(mut e, inbox, outbox)
+    assert e.client.unresolved is .Some(r) && text_at(r.params, "idempotency_key") == key
+    e.client.recover()
+    assert e.client.pending is .Some(lookup) && lookup.work.method == "transaction.get" &&
+        text_at(lookup.work.params, "idempotency_key") == key
+    assert exchange(mut e, inbox, outbox)
+    assert e.client.unresolved.is_none() && e.client.drafts.get_view(3) is .Some(d) && d.value == "Rowbo"
+    assert e.client.sources.get_view(panel) is .Some(form) && form.history is .Some(history) &&
+        history.transaction == text_at(reply.reply.data, "transaction_id") && history.revision == 4 && !form.dirty() &&
+        (if history.scope == "fork" { history.focus is .Some(at) && at.object_id == "root" } else { history.focus.is_none() })
+    // Lose the subsequent read as well. The receipt is already known, so
+    // only a fresh source read is needed. Never submit the mutation again.
+    assert e.mesh.views.get_view(panel) is .Some(waiting) && waiting.awaiting_source && !waiting.input.dirty
+    for _ in 0..16 {
+        if e.client.pending is .Some(next) && next.work.method == "author.source.inspect" { break }
+        assert exchange(mut e, inbox, outbox)
+    }
+    let .Some(read) = e.client.pending.clone() else { assert false; return }
+    assert read.work.method == "author.source.inspect" && inbox.try_send(read.work.clone()).is_ok()
+    let saved = outbox.recv() ?? { assert false; return }
+    assert saved.id == read.work.id && saved.reply.code.is_empty()
+    e.answer(Answer { id: saved.id, reply: ichor.rpc.reject("transport.disconnected") }, 2)
+    assert e.client.phase == .Lost && e.client.unresolved.is_none() &&
+        e.mesh.views.get_view(panel) is .Some(held) && held.awaiting_source && held.offline
+    rail_connect(mut e, inbox, outbox)
+    mesh_render(mut scene, mut e)
+    mesh_shortcut(mut scene, mut e, "Next workspace")
+    assert e.layout.canonical("Mesh") == .Some(panel)
+    mesh_press(mut scene, mut e, mesh_view(panel).child("source-picker").child("source-Inspect"))
+    assert e.client.pending is .Some(inspect) && inspect.work.method == "author.source.inspect"
+    assert drain(mut e, inbox, outbox)
+    mesh_render(mut scene, mut e)
+    assert e.mesh.views.get_view(panel) is .Some(live) && !live.awaiting_source && !live.offline && !live.stale
+}
+
+priv fn rail_publish(mut scene: ui.Scene<Action>, mut e: Editor, panel: u64,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) needs { std.test.Asserts } {
+    let view = mesh_view(panel)
+    mesh_press(mut scene, mut e, view.child("source-Read publication"))
+    assert drain(mut e, inbox, outbox)
+    mesh_render(mut scene, mut e)
+    mesh_type(mut scene, mut e, view.child("source-scene-license"), "CC0")
+    mesh_type(mut scene, mut e, view.child("source-scene-notice"), "Ichor rail fixture")
+    let .Some(initial) = e.client.projection.clone() else { assert false; return }
+    for (button, method) in [("staging all scenes", "project.stage"), ("cook", "content.prepare"),
+        ("cancellation", "content.cancel"), ("cook", "content.prepare"), ("publication", "content.publish")] {
+        rail_submit(mut scene, mut e, panel, button, method)
+        assert drain(mut e, inbox, outbox)
+        mesh_render(mut scene, mut e)
+        assert e.client.projection is .Some(p) && p.snapshot.revision == initial.snapshot.revision &&
+            (p.snapshot.content_generation == initial.snapshot.content_generation) == (method != "content.publish")
+    }
+    mesh_press(mut scene, mut e, mesh_card(panel).child("mesh-Inspect current"))
+    assert drain(mut e, inbox, outbox)
+    assert e.mesh.views.get_view(panel) is .Some(doc) && !doc.stale && doc.source.triangles() == 20
+}
+
+fn mesh_host(mut e: Editor, dir: str, scenario: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts, std.sys.Fs, DraftStore }
+    fails { std.sys.IoError, std.json.Bad, std.Malformed, ichor.mesh.Error } {
+    let fork = scenario.starts_with("mesh-fork")
+    let asset = if fork { "port" } else { "rail" }
+    let scene = ui.Scene.open<Action>(8192, 1440.0, 1800.0)
+    scene.prefer(.Instant)
+    e.change(.Preset("Split Lens"))
+    mesh_render(mut scene, mut e)
+    assert e.layout.canonical("Scene") == .Some(2) && e.layout.canonical("Inspector") == .Some(3)
+    mesh_press(mut scene, mut e, mesh_view(2).child("camera").child("right"))
+    mesh_press(mut scene, mut e, mesh_view(2).child("object-root"))
+    if scenario.ends_with("-reopen") {
+        let panel = rail_open(mut scene, mut e, mesh_view(2).child("model"), inbox, outbox)
+        let reopened = saved_rail(dir, asset)?
+        assert reopened.revision == 6 && e.mesh.views.get_view(panel) is .Some(doc) && doc.digest == reopened.source_digest &&
+            doc.source == ichor.mesh.read(reopened.data ?? .Null)? && doc.input.ids == [8, 9]
+        rail_publish(mut scene, mut e, panel, inbox, outbox)
+        return
+    }
+    let initial = saved_rail(dir)?
+    assert initial.revision == 2 && initial.placements.len() == 2
+    if !fork { rail_tools(e.client.target, dir, initial, inbox, outbox)? }
+    let panel = rail_drafts(mut scene, mut e, fork, inbox, outbox)?
+    let unchanged = saved_rail(dir)?
+    assert unchanged.revision == 2 && unchanged.source_digest == initial.source_digest && unchanged.data == initial.data
+    let card = mesh_card(panel)
+    let .Some(before) = e.mesh.views.lookup(panel) else { assert false; return }
+    for revision in [2u64, 3u64] {
+        mesh_press(mut scene, mut e, card.child("mesh-review"))
+        assert e.client.pending is .Some(q) && q.work.method == "author.source.plan"
+        assert drain(mut e, inbox, outbox)
+        mesh_render(mut scene, mut e)
+        let .Some(form) = e.client.sources.get_view(panel) else { assert false; return }
+        let .Some(plan) = form.plan else { std.test.fail_msg("Expected a reviewed mesh plan"); return }
+        assert plan.revision == revision && plan.placements.len() == (if fork { 1 } else { 2 }) &&
+            plan.asset_id == asset && plan.scope == (if fork { "fork" } else { "shared" })
+        let expected = std.json.Value.parse(r#"{"op":"mesh.extrude","faces":[6,7],"distance_m":0.08}"#)?
+        assert ichor.scene.canonical(plan.commands[plan.commands.len() - 1]) == ichor.scene.canonical(expected)
+        rail_submit(mut scene, mut e, panel, "Apply", "author.source.apply")
+        if revision == 3 { break }
+        rail_competitor(dir, initial)?
+        assert drain(mut e, inbox, outbox)
+        mesh_render(mut scene, mut e)
+        assert e.client.sources.get_view(panel) is .Some(rejected) && rejected.issue.contains("conflict.stale_revision") &&
+            rejected.plan.is_none() && rejected.dirty()
+        assert e.mesh.views.get_view(panel) is .Some(stale) && stale.stale && stale.input == before.input &&
+            stale.preview == before.preview && stale.revision == 2
+        mesh_press(mut scene, mut e, card.child("mesh-Inspect current"))
+        assert drain(mut e, inbox, outbox)
+        mesh_render(mut scene, mut e)
+        assert e.client.sources.get_view(panel) is .Some(compared) && compared.incoming is .Some(current) &&
+            current.name == "Starboard" && current.revision == 3 && current.data == initial.data
+        mesh_press(mut scene, mut e, card.child("mesh-Replan on current"))
+        assert e.client.pending.is_none() && e.client.review.is_none()
+        assert e.mesh.views.get_view(panel) is .Some(updated) && !updated.stale && !updated.staged &&
+            updated.input == before.input && updated.preview == before.preview && updated.revision == 3
+    }
+    rail_lost(mut scene, mut e, panel, inbox, outbox)
+    let saved = saved_rail(dir, asset)?
+    let raised = ichor.mesh.read(saved.data ?? .Null)?
+    assert saved.revision == 4 && saved.name == "Starboard" && rail_cap(raised, 1.08)
+    assert before.preview == .Some(raised.clone())
+    assert e.mesh.views.get_view(panel) is .Some(doc) && !doc.offline && !doc.stale && !doc.input.dirty &&
+        doc.target.object_id == "root" && doc.target.asset == asset && doc.input.yaw == before.input.yaw &&
+        doc.source == raised && doc.input.ids == [8, 9]
+    rail_submit(mut scene, mut e, panel, "Undo", "author.source.undo")
+    assert drain(mut e, inbox, outbox)
+    mesh_render(mut scene, mut e)
+    let restored = saved_rail(dir)?
+    let original = ichor.mesh.read(restored.data ?? .Null)?
+    assert restored.revision == 5 && restored.placements == initial.placements && original.vertices == before.source.vertices &&
+        original.edges == before.source.edges && original.faces == before.source.faces
+    assert e.mesh.views.get_view(panel) is .Some(rebound) && rebound.target.object_id == "root" &&
+        rebound.target.asset == "rail" && !rebound.awaiting_source && !rebound.input.dirty &&
+        rebound.source == original && rebound.input.yaw == before.input.yaw && !rebound.stale
+    rail_submit(mut scene, mut e, panel, "Redo", "author.source.redo")
+    assert drain(mut e, inbox, outbox)
+    mesh_render(mut scene, mut e)
+    let again = saved_rail(dir, asset)?
+    assert again.revision == 6 && again.data == saved.data && again.placements == saved.placements
+    assert e.mesh.views.get_view(panel) is .Some(redone) && redone.source == raised && redone.target.object_id == "root" &&
+        redone.target.asset == asset && redone.input.yaw == before.input.yaw && !redone.stale
+    assert e.client.drafts.get_view(3) is .Some(d) && d.value == "Rowbo" && d.revision == 2
+}

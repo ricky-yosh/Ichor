@@ -405,6 +405,23 @@ output or assistive technology.
   both sides after cold continuation. The smaller fixture exercised
   reversal, interruptions and replay. The server recomputed visibility
   after a hill changed and after reopen. No target frame budget credit.
+- **MESH-WORKSPACE-001, MESH-003, AUTHOR-001, TERRAIN-003**.
+  At `b7739390`, 58/58 native checks across mesh, authoring, terrain,
+  source history, navigation and toolbar. [Memory Rune and CLI](../integration/mesh_editor_tests.blood)
+  with `integration/mesh_tests.blood` passed 6/6 using the clean `f7e9e122`
+  tools. On mesh-rowboat-v1, switch Scene → Mesh → Scene → Mesh with
+  Inspector “Rowbo” and the rail intact. Pick by depth, cancel, drag
+  0.04 to 0.08 m, reject an intervening rename and explicitly replan.
+  Lose Apply and then the post-receipt inspection. Reconnect, inspect,
+  reverse, restart and publish both shared and forked cases. Compare
+  the saved source and query all four events since setup.
+  Earlier [placement checks](../editor/source_service_tests.blood)
+  caught a missing reload after Undo. [Terrain](../editor/terrain_tests.blood)
+  stayed on the old asset after a second lost read. History now follows
+  the exact placement on both sides and targets the original transaction.
+  A changed object, generation, kind or binding blocks reversal before
+  review and at submit. Independent source and fixture review complete.
+  Native S05, 11 and 18 comparison and platform recovery remain open.
 
 ## Merged-main debugging and catalog checks
 

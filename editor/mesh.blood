@@ -62,6 +62,7 @@ struct MeshDocument {
     stale: bool = false,
     offline: bool = false,
     staged: bool = false,
+    awaiting_source: bool = false,
     needs_repack: bool = false,
 }
 
@@ -124,6 +125,10 @@ fn mesh_destination(mut layout: Layout) -> Option<u64> {
 
 fn mesh_document(target: MeshTarget, workspace: u64, state: SourcePanel, s: Snapshot) -> Option<MeshDocument> {
     let .Some(info) = state.source else { return .None }
+    mesh_from_info(target, workspace, info, s)
+}
+
+fn mesh_from_info(target: MeshTarget, workspace: u64, info: SourceInfo, s: Snapshot) -> Option<MeshDocument> {
     if info.asset_id != target.asset || info.kind != "mesh" || !target.valid(s) || info.project_id != target.project ||
         info.revision != s.revision || info.content_generation != s.content_generation || info.catalog != s.catalog {
         return .None
@@ -180,14 +185,18 @@ fn Editor.finish_mesh_open(mut e: Editor, opening: MeshOpening, s: Snapshot) {
         return
     }
     if !e.inspector_allows_layout(layout) || !e.mesh_switch() { return }
+    let same = false
     if e.mesh.views.remove(panel) is .Some(old) {
         fresh.serial = old.serial + 1
         if opening.recover.is_none() && old.target == opening.target {
             old.offline = false
             old.serial = fresh.serial
-            old.stale = old.revision != s.revision || old.digest != fresh.digest || old.generation != s.content_generation ||
+            old.stale = old.awaiting_source || old.revision != s.revision || old.source_revision != fresh.source_revision ||
+                old.digest != fresh.digest || old.generation != s.content_generation ||
                 old.created_revision != fresh.created_revision || old.catalog != s.catalog
-            if old.input.dirty || old.staged || !old.stale { fresh = move old }
+            same = !old.stale
+            old.scene_workspace = opening.scene_workspace
+            if pending || old.input.dirty || old.staged || same { fresh = move old }
         }
     }
     if pending || fresh.staged {
@@ -199,6 +208,14 @@ fn Editor.finish_mesh_open(mut e: Editor, opening: MeshOpening, s: Snapshot) {
     } else {
         if e.client.sources.get_view(panel) is .Some(prior) && prior.asset == state.asset {
             state.history = prior.history.clone()
+            // A reviewed ownership choice belongs only to the exact inspected
+            // placement and source. Retain it across a matching round trip.
+            if same {
+                state.scope_chosen = prior.scope_chosen
+                state.placement = prior.placement.clone()
+                state.details = prior.details
+                state.delivery = prior.delivery.clone()
+            }
         }
         e.client.sources.insert(panel, move state)
     }
@@ -249,13 +266,37 @@ fn Editor.guard_mesh(mut e: Editor) {
         if e.layout.roots[pos.root].groups[pos.group].panels[pos.tab].kind != "Mesh" { continue }
         let .Some(state) = e.client.sources.get_view(panel) else { continue }
         let .Some(info) = state.source else {
-            if !state.reload && !state.dirty() && !e.unstaged_mesh(panel) { let _ = e.mesh.views.remove(panel) }
+            // Apply, Undo and Redo acknowledge the allocation first. Keep
+            // the originating placement and camera while the subscription
+            // catches up and the inspector reads the entire saved source.
+            if !state.dirty() && !e.unstaged_mesh(panel) {
+                if state.history.is_none() { let _ = e.mesh.views.remove(panel) }
+                else if e.mesh.views.get_view(panel) is .Some(doc) && !doc.awaiting_source &&
+                    e.mesh.views.remove(panel) is .Some(saved) {
+                    // The artist can change the fork placement after an
+                    // earlier preview. Follow only the accepted plan.
+                    if state.history is .Some(h) && (h.revision > 0 || h.restored()) && h.focus is .Some(placement) &&
+                        placement.scene_id == saved.target.scene {
+                        saved.target.asset = h.display_asset()
+                        saved.target.object_id = placement.object_id.clone()
+                        saved.target.generation = placement.generation
+                    }
+                    saved.discard()
+                    saved.awaiting_source = true
+                    saved.stale = true
+                    saved.offline = false
+                    e.mesh.views.insert(panel, move saved)
+                }
+            }
             continue
         }
         if info.kind != "mesh" || info.data.is_none() { continue }
         if e.mesh.views.get_view(panel) is .Some(current) {
-            if current.offline || current.drag.is_some() { continue }
-            if current.target.asset == info.asset_id && current.created_revision == info.created_revision &&
+            // An acknowledged document has no cached source in its panel.
+            // A complete new read can finish it even after a second disconnect.
+            if (current.offline && !current.awaiting_source) || current.drag.is_some() { continue }
+            if !current.awaiting_source && current.target.asset == info.asset_id &&
+                current.created_revision == info.created_revision && current.source_revision == info.source_revision &&
                 current.digest == info.source_digest && current.revision == info.revision &&
                 current.catalog == info.catalog && current.generation == info.content_generation { continue }
             if current.input.dirty && (!current.staged || !state.commands.is_empty() ||

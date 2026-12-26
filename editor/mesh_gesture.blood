@@ -120,6 +120,7 @@ fn MeshDocument.pointer(mut doc: MeshDocument, image: MeshImage, serial: u64, ev
     }
     let .Some(drag) = doc.drag else { return }
     if serial != drag.serial && serial != doc.serial { return }
+    defer { if event.kind == .End { doc.drag = .None } }
     if event.dx.abs() >= 2.0 || event.dy.abs() >= 2.0 {
         if drag.orbit {
             doc.input.yaw = drag.before.yaw + event.dx.to_f64().clamp(-2048.0, 2048.0) * 0.006
@@ -143,7 +144,6 @@ fn MeshDocument.pointer(mut doc: MeshDocument, image: MeshImage, serial: u64, ev
             doc.compute()
         }
     }
-    if event.kind == .End { doc.drag = .None }
 }
 
 fn Editor.mesh_escape(mut e: Editor, window: u64) -> bool {
@@ -203,25 +203,7 @@ fn Editor.mesh_action(mut e: Editor, panel: u64, action: MeshAction) {
     }
     if action is .Cancel { doc.cancel_drag(); return }
     if e.client.source_busy(panel) { return }
-    if action is .Replan {
-        if doc.offline || doc.staged || !doc.stale { return }
-        let .Some(state) = e.client.sources.get_view(panel) else { return }
-        let .Some(next) = mesh_document(doc.target, doc.scene_workspace, state, p.snapshot) else {
-            e.client.status = "Inspect the same mesh and placement again before replanning."
-            return
-        }
-        if doc.created_revision != next.created_revision || state.stale(p.snapshot) {
-            e.client.status = "This source was replaced or changed. Keep the old input for comparison."
-            return
-        }
-        next.input = doc.input.clone()
-        next.serial = doc.serial
-        next.version = doc.version
-        next.compute()
-        if next.preview.is_none() { e.client.status = "The original elements changed • Keep this draft for comparison."; return }
-        doc = move next
-        return
-    }
+    if action is .Replan { e.replan_mesh(panel, mut doc, p.snapshot); return }
     if doc.stale || doc.offline || !doc.target.valid(p.snapshot) || doc.revision != p.snapshot.revision { return }
     if action is .Review {
         if !e.client.allowed("author.source.plan") || !e.client.allowed("author.source.apply") { return }
@@ -274,4 +256,53 @@ fn Editor.mesh_action(mut e: Editor, panel: u64, action: MeshAction) {
         .Zoom(scale) => { doc.drag = .None; doc.hover = .None; doc.input.zoom = (doc.input.zoom * scale).clamp(0.2, 3.0); doc.serial += 1 },
         _ => doc.change_selection(action),
     }
+}
+
+// A competing write can arrive after Review. Keep the original input and
+// comparison until it also previews against the newly inspected source.
+// Retire the old plan and require a separate review of the new result.
+priv fn Editor.replan_mesh(mut e: Editor, panel: u64, mut doc: MeshDocument, scene: Snapshot) {
+    if doc.offline || !doc.stale || !doc.input.dirty || e.client.pending.is_some() ||
+        e.client.review.is_some() || e.client.unresolved.is_some() || !e.client.source_readable() { return }
+    let .Some(state) = e.client.sources.remove(panel) else { return }
+    defer e.client.sources.insert(panel, move state)
+    let .Some(info) = (if state.incoming.is_some() { state.incoming.clone() } else { state.source.clone() }) else { return }
+    let .Some(next) = mesh_from_info(doc.target, doc.scene_workspace, info, scene) else {
+        e.client.status = "Inspect the same mesh and placement again before replanning."
+        return
+    }
+    if !info.issue.is_empty() || doc.created_revision != next.created_revision ||
+        next.source_revision < doc.source_revision || state.asset != doc.target.asset {
+        e.client.status = "This source was replaced or changed. Keep the old input for comparison."
+        return
+    }
+    if state.fork && !state.placement.is_empty() && state.source is .Some(old) {
+        for placement in old.placements {
+            if placement.object_id == state.placement && placement.scene_id == scene.scene_id && !info.placements.contains(placement) {
+                e.client.status = "The fork placement changed. Keep the old input for comparison."
+                return
+            }
+        }
+    }
+    next.input = doc.input.clone()
+    next.serial = doc.serial
+    next.version = doc.version
+    next.compute()
+    if next.preview.is_none() {
+        e.client.status = "The original elements changed • Keep this draft for comparison."
+        return
+    }
+    if state.source is .Some(prior) {
+        if state.name == prior.name { state.name = info.name.clone() }
+        if prior.placements != info.placements { state.scope_chosen = false }
+    }
+    state.bump()
+    state.source = .Some(move info)
+    state.incoming = .None
+    state.commands = []
+    state.summary = ""
+    state.base = if state.dirty() { .Some(source_base(scene, state.source)) } else { .None }
+    state.delivery = Delivery { license: state.delivery.license.clone(), notice: state.delivery.notice.clone() }
+    doc = move next
+    e.client.status = "Preview updated • Review the new result before applying."
 }
