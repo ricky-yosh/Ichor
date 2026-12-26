@@ -1,0 +1,137 @@
+namespace ichorchecks
+
+priv fn since_project(cursor: std.json.Value) -> std.json.Value needs { std.test.Asserts } {
+    merge(scope_params(), obj([("generation", field(cursor, "generation")), ("after_sequence", field(cursor, "sequence"))]))
+}
+
+priv fn project_metadata(h: App, revision: u64, x: u64, title: str)
+    -> std.json.Value needs { std.sys.Process, std.sys.Env, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno } {
+    let view = both_reads(h, "session.snapshot", scope_params(), "b")?
+    let obj = both_reads(h, "state.get", put(scope_params(), "object_id", str_value("root")), "b")?
+    assert number(view, "revision") == revision && equivalent(obj, field(view, "objects.0"))
+    assert text(obj, "name") == title && real(obj, "position.0") == x.to_f64()
+    assert number(obj, "revision") == revision && number(obj, "name_revision") == revision
+    assert number(obj, "position_revision") == revision
+    view
+}
+
+test "SES-EVENT-004 SES-CURSOR-021 SES-CONVERGE-012 SES-RESUME-007 SES-READ-003 retain ordered edit and reversal through restart" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let child = h.start()?
+        defer std.sys.IoChild.abort(move child)
+        let start = field(both_reads(h, "session.snapshot", scope_params())?, "cursor")
+        let fast = start.clone()
+        let seen: Vec<std.json.Value> = []
+        let command = json(r#"[
+            {"op":"entity.rename","object":{"object_id":"root"},"name":"Harbor"},
+            {"op":"component.set","object":{"object_id":"root"},"type":"Transform","field":"position","value":[8,0,0]}
+        ]"#)
+        let step = "session.subscribe"
+        let slow = since_project(start)
+        let ops = ["edit.apply", "edit.undo", "edit.redo"]
+        for r in 0..ops.len() {
+            let base = keyed(revision(scene_target(), r), "move-$r")
+            let request = if r == 0 { put(base, "commands", command) } else { base.clone() }
+            let saved = h.call(ops[r], request, "a")?
+            assert equivalent(saved, h.by_socket(ops[r], request, "a")?)
+            assert number(saved, "revision") == r + 1 && number(saved, "cursor.sequence") == r + 1
+            assert text(saved, "cursor.generation") == text(start, "generation")
+            let next = both_reads(h, step, since_project(fast), "b")?
+            assert field(next, "events").len() == 1 && equivalent(field(next, "cursor"), field(saved, "cursor"))
+            let event = field(next, "events.0")
+            assert text(event, "operation") == ops[r] && text(event, "transaction_id") == text(saved, "transaction_id")
+            assert number(event, "sequence") == r + 1 && number(event, "revision") == r + 1
+            assert equivalent(next, both_reads(h, step, since_project(fast), "b")?)
+            seen.push(event)
+            fast = field(next, "cursor")
+            let restored = r == 1
+            let view = project_metadata(h, r + 1, if restored { 0 } else { 8 }, if restored { "Root" } else { "Harbor" })?
+            assert equivalent(fast, field(view, "cursor"))
+            assert field(both_reads(h, step, since_project(fast), "b")?, "events").len() == 0
+        }
+        let full = both_reads(h, "transaction.list", slow, "a")?
+        assert equivalent(array(seen), field(full, "events"))
+        let history = merge(scope_params(), json(r#"{"object_id":"root","fields":["Transform.position"],"after_revision":0}"#))
+        let operation = "history.inspect"
+        let changes = both_reads(h, operation, history)?
+        let rows = field(changes, "items")
+        assert rows.len() == 3
+        for i in 0..ops.len() {
+            assert text(rows, "$i.actor") == "self" && text(rows, "$i.operation") == ops[i]
+            assert text(rows, "$i.transaction_id") == text(full, "events.$i.transaction_id")
+            assert real(rows, "$i.before.value.0") == (if i == 1 { 8.0 } else { 0.0 })
+            assert real(rows, "$i.after.value.0") == (if i == 1 { 0.0 } else { 8.0 })
+        }
+        let expanded = put(history, "expand", json("true"))
+        let all = field(both_reads(h, operation, expanded, "b")?, "items")
+        assert all.len() == 6
+        for row in items(all) { assert text(row, "actor") == "unknown" }
+        let page = put(expanded, "limit", json("1"))
+        let first = both_reads(h, operation, page)?
+        let again = put(page, "cursor", field(first, "next"))
+        assert field(first, "items").len() == 1 && field(both_reads(h, operation, again)?, "items").len() == 1
+        let _ = both_reads(h, operation, again, "b", "history.cursor_invalid")?
+        let _ = both_reads(h, operation, put(again, "expand", json("false")), "a", "history.cursor_invalid")?
+        let _ = both_reads(h, operation, put(history, "writer", str_value("forged")), "a", "validation.failed")?
+        let _ = both_reads(h, operation, history, "viewer", "capability.denied")?
+        let restricted = both_reads(h, step, slow, "viewer")?
+        let notice = field(restricted, "events")
+        assert notice.len() == 3 && equivalent(field(restricted, "cursor"), fast)
+        for row in items(notice) {
+            assert text(row, "projection") == "occurrence" && flag(row, "redacted")
+            assert text(row, "operation") == "state.changed" && text(row, "writer").is_empty()
+            for name in ["objects", "changed_paths", "removed"] { assert field(row, name).len() == 0 }
+            assert row.get_view("inserted_at").is_none() && text(row, "original").is_empty() && text(row, "scene_id").is_empty()
+        }
+        assert !notice.encode().contains("Harbor")
+        let _ = both_reads(h, "session.snapshot", scope_params(), "viewer", "capability.denied")?
+        h.stop(mut child)?
+        let reopened = h.start("resume")?
+        defer std.sys.IoChild.abort(move reopened)
+        assert equivalent(full, both_reads(h, step, slow, "b")?)
+        assert field(both_reads(h, step, since_project(fast), "a")?, "events").len() == 0
+        let _ = both_reads(h, step, put(slow, "generation", str_value("other")), "a", "cursor.expired")?
+        let view = project_metadata(h, 3, 8, "Harbor")?
+        let resumed = since_project(field(view, "cursor"))
+        let saved = h.by_socket("edit.apply", rename_child("root", 3), "b")?
+        let next = both_reads(h, step, resumed)?
+        assert field(next, "events").len() == 1 && text(next, "events.0.transaction_id") == text(saved, "transaction_id")
+        assert number(next, "cursor.sequence") == 4
+        h.stop(mut reopened)?
+    }
+}
+
+test "SES-CONFLICT-005 SES-UNDO-REF-018 current paths and new incoming reference prevent stale reversal" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let child = h.start()?
+        defer std.sys.IoChild.abort(move child)
+        let edit = "edit.apply"
+        let fresh = h.by_socket(edit, keyed(family_request(0), "new"), "a")?
+        let object = text(fresh, "allocated.child")
+        let rename = rename_child(object, 1)
+        assert number(h.call(edit, rename, "a")?, "revision") == 2
+        let loser = put(rename, "commands", json(field(rename, "commands").encode().replace("Child-1", "Stale")))
+        let stale = both_reads(h, edit, loser, "b", "conflict.stale_revision")?
+        assert number(stale, "details.current") == 2 && number(stale, "details.expected") == 1
+        assert field(stale, "details.changed_paths").len() == 1
+        assert text(stale, "details.changed_paths.0") == "scene-main/$object/name"
+        let _ = both_reads(h, edit, loser, "viewer", "capability.denied")?
+        let link = json(r#"[{"op":"component.add","object":{"object_id":"root"},"type":"Reference","value":{"target":{"name":"Child-1"}}}]"#)
+        let request = keyed(put(revision(scene_target(), 2), "commands", link), "point")
+        assert number(h.by_socket(edit, request, "b")?, "revision") == 3
+        let snapshot = both_reads(h, "session.snapshot", scope_params())?
+        assert text(snapshot, "objects.0.reference_id") == object
+        let refused = keyed(revision(scene_target(), 3), "revert")
+        let _ = both_reads(h, "edit.undo", refused, "a", "conflict.undo")?
+        assert equivalent(snapshot, both_reads(h, "session.snapshot", scope_params())?)
+        assert text(snapshot, "objects.2.name") == "Child-1" && number(snapshot, "revision") == 3
+        h.stop(mut child)?
+    }
+}

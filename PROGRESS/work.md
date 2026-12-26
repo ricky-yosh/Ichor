@@ -422,6 +422,23 @@ output or assistive technology.
   A changed object, generation, kind or binding blocks reversal before
   review and at submit. Independent source and fixture review complete.
   Native S05, 11 and 18 comparison and platform recovery remain open.
+- **AG-DISC-001–004, AG-READ-001–003, AG-EDIT-001–005, SES-CATALOG-013,
+  SES-DISC-001, SES-READ-003, SES-REDACT-022, SES-CONFLICT-005,
+  SES-UNDO-REF-018, SES-CURSOR-021, SES-EVENT-004, SES-RESUME-007,
+  SES-CONVERGE-012**. Snapshot `93edb5bd`, 7/7 process checks with
+  `f7e9e122` tools. Run `blood test integration/agent_wire_tests.blood
+  integration/agent_edits_tests.blood integration/agent_stream_tests.blood
+  --engine native --timeout 600 --json`. Ordinary CLI and framed reads
+  agreed on discovery and pinned pages. Reusing a cursor under another
+  writer or projection failed. Stale plans, a rollback fault and a wrong
+  generation produced no unintended edits or import jobs. Compared
+  logical IDs for scene CRUD. Fast and delayed reads agreed on all three
+  edit, Undo and Redo events through restart. Restricted events carried
+  occurrence information only. A new reference prevented reversal.
+  Independent review distinguished these from a changed live catalog,
+  trusted partial-history grants, duplicate application in a GUI and
+  a simultaneous world, jobs and project reconnect. Those still need
+  separate qualification.
 
 ## Merged-main debugging and catalog checks
 

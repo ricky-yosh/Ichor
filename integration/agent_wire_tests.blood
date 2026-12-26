@@ -1,0 +1,167 @@
+namespace ichorchecks
+
+// Only repeat reads or identity-bound retries. Compare the domain result
+// independent of CLI exit status, JSON-RPC id and presentation hints.
+fn both_reads(h: App, method: str, params: std.json.Value, writer: str = "a", error: str = "")
+    -> std.json.Value needs { std.sys.Env, std.sys.Process, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno } {
+    let body = h.wire(writer, method, params)?
+    if !error.is_empty() { assert text(body, "error.data.code") == error }
+    let socket = field(body, if error.is_empty() { "result" } else { "error.data" })
+    let cli = h.call(method, params, writer, error)?
+    assert equivalent(cli, socket)
+    if error == "read.cursor_invalid" || error == "read.snapshot_expired" || error == "scope.invalid" ||
+        error == "history.incomplete" || error == "history.cursor_invalid" || error == "capability.denied" {
+        assert (cli.get("details") ?? .Null) == .Null
+        for key in ["next", "cursor", "items", "revision", "projection", "catalog", "fields", "objects"] {
+            assert cli.get_view(key).is_none()
+        }
+    }
+    cli
+}
+
+test "AG-DISC-001 to 004 SES-DISC-001 SES-CATALOG-013 ordinary discovery binds budgets, base and capability to the same service" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let child = h.start()?
+        defer std.sys.IoChild.abort(move child)
+        let op = "control.discover"
+        let before = h.call("session.snapshot", scope_params())?
+        let summary = both_reads(h, op, json("{}"))?
+        assert !text(summary, "digest").is_empty() && !text(summary, "catalog_id").is_empty()
+        assert number(summary, "revision") > 0 && field(summary, "entries").len() > 1
+        let previous = ""
+        for entry in items(field(summary, "entries")) {
+            let id = text(entry, "id")
+            assert id > previous && !text(entry, "version").is_empty()
+            for key in ["params", "result", "examples"] { assert entry.get_view(key).is_none() }
+            previous = id
+        }
+        let query = json(r#"{"limit":1,"max_bytes":1024}"#)
+        let first = both_reads(h, op, query)?
+        let page = put(query, "cursor", field(first, "next"))
+        let second = both_reads(h, op, page)?
+        assert first.encode().len() <= 1024 && second.encode().len() <= 1024
+        assert text(first, "entries.0.id") < text(second, "entries.0.id")
+        assert text(first, "digest") == text(second, "digest")
+        let _ = both_reads(h, op, page, "b", "catalog.cursor_invalid")?
+        for modified in [put(page, "limit", json("2")), put(page, "max_bytes", json("2048")),
+            put(page, "max_depth", json("1")), put(page, "namespace", str_value("state")),
+            put(page, "projection", json(r#"["params"]"#))] {
+            let _ = both_reads(h, op, modified, "a", "catalog.cursor_invalid")?
+        }
+        let entry = json(r#"{"ids":["edit.apply"],"projection":["params"]}"#)
+        let scoped = both_reads(h, op, entry, "viewer")?
+        assert field(scoped, "entries").len() == 0
+        let forged = put(entry, "requested_capabilities", json(r#"["world_edit"]"#))
+        assert field(both_reads(h, op, forged, "viewer")?, "entries").len() == 0
+        let projected = both_reads(h, op, put(entry, "max_depth", json("0")))?
+        let edit = field(projected, "entries.0")
+        assert text(edit, "id") == "edit.apply" && edit.get_view("result").is_none()
+        let reference = text(field(edit, "params"), r#"$ref"#)
+        assert reference == "schema:edit.apply.params"
+        let deep = both_reads(h, op, put(entry, "max_depth", json("1")))?
+        let props = field(deep, "entries.0.params.properties.commands")
+        assert text(props, r#"$ref"#) == "schema:edit.apply.params#/properties/commands"
+        let huge = both_reads(h, op, put(entry, "max_bytes", json("1024")), "a", "catalog.entry_too_large")?
+        assert text(huge, "details.entry_id") == "edit.apply"
+        let since = obj([("catalog_id", field(summary, "catalog_id")), ("since", field(summary, "revision")),
+            ("base_digest", field(summary, "digest"))])
+        let same = both_reads(h, op, since)?
+        assert number(same, "base_revision") == number(summary, "revision")
+        for name in ["added", "removed", "changed", "entries"] { assert field(same, name).len() == 0 }
+        let _ = both_reads(h, op, since, "b", "catalog.revision_unavailable")?
+        let _ = both_reads(h, op, put(since, "base_digest", str_value("different")), "a", "catalog.revision_unavailable")?
+        assert equivalent(before, h.by_socket("session.snapshot", scope_params())?)
+        h.stop(mut child)?
+    }
+}
+
+fn family_request(rev: u64) -> std.json.Value needs { std.test.Asserts } {
+    put(revision(scene_target(), rev), "commands", json(r#"[
+        {"op":"component.set","object":{"temp_id":"child"},"type":"Transform","field":"position","value":[1,2,3]},
+        {"op":"entity.create","temp_id":"child","parent":{"temp_id":"parent"},"name":"Child"},
+        {"op":"entity.create","temp_id":"parent","parent":{"object_id":"root"},"name":"Parent"},
+        {"op":"component.set","object":{"temp_id":"child"},"type":"Transform","field":"position","value":[4,5,6]},
+        {"op":"component.add","object":{"temp_id":"child"},"type":"Transform","value":{"position":[0,0,0]}}
+    ]"#))
+}
+
+fn rename_child(id: str, rev: u64) -> std.json.Value needs { std.test.Asserts } {
+    let rename = json(r#"{"op":"entity.rename"}"#)
+    let cmd = merge(rename, obj([("name", str_value("Child-$rev")), ("object", obj([("object_id", str_value(id))]))]))
+    keyed(put(revision(scene_target(), rev), "commands", array([cmd])), "rename-$rev")
+}
+
+test "AG-READ-001 to 003 SES-READ-003 SES-REDACT-022 CLI projection pins both pages and expires instead of drifting" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let child = h.start()?
+        defer std.sys.IoChild.abort(move child)
+        let change = h.call("edit.apply", keyed(family_request(0), "new"), "a")?
+        let ids = field(change, "allocated")
+        let lag = merge(scope_params(), obj([("after_sequence", json("1")), ("generation", field(change, "cursor.generation"))]))
+        let history = merge(scope_params(), json(r#"{"fields":["name"],"after_revision":1,"limit":1}"#))
+        history = put(history, "object_id", field(ids, "child"))
+        let son = text(ids, "child")
+        let query = put(merge(scope_params(), json(r#"{"paths":["name","Reference.target"],"limit":1,
+            "projection":["values","field_revisions"]}"#)), "objects", array([field(ids, "parent"), field(ids, "child")]))
+        let op = "state.inspect"
+        let first = both_reads(h, op, query)?
+        assert number(first, "revision") == 1 && text(first, "items.0.object_id") == text(ids, "parent")
+        let values = field(first, "items.0.fields")
+        assert text(values, "name.value") == "Parent" && number(values, "name.field_revision") == 1
+        assert text(values.get("Reference.target")?, "state") == "unknown"
+        assert values.get_view("Transform.position").is_none()
+        let redacted = both_reads(h, op, query, "viewer")?
+        let hidden = field(redacted, "items.0.fields")
+        assert hidden.get("name")? == json(r#"{"state":"redacted"}"#)
+        assert hidden.get("name")? == hidden.get("Reference.target")?
+        let private_paths = put(query, "paths", json(r#"["Transform.position","invented.missing","Reference.target"]"#))
+        let empty = field(both_reads(h, op, private_paths, "viewer")?, "items.0.fields")
+        for key in ["Transform.position", "invented.missing", "Reference.target"] {
+            assert empty.get(key)? == hidden.get("name")?
+        }
+        assert !redacted.encode().contains("Parent") && !redacted.encode().contains("Child")
+        let page = put(query, "cursor", field(first, "next"))
+        assert number(h.by_socket("edit.apply", rename_child(son, 1), "b")?, "revision") == 2
+        let second = both_reads(h, op, page)?
+        assert number(second, "revision") == 1 && text(second, "items.0.object_id") == son
+        assert text(second, "items.0.fields.name.value") == "Child"
+        let current = put(query, "objects", array([str_value(son)]))
+        assert text(both_reads(h, op, current)?, "items.0.fields.name.value") == "Child-1"
+        let pinned = put(current, "at", json(r#"{"revision":1}"#))
+        assert text(both_reads(h, op, pinned)?, "items.0.fields.name.value") == "Child"
+        let _ = both_reads(h, op, put(page, "project_id", str_value("elsewhere")), "a", "scope.invalid")?
+        for modified in [put(page, "projection", json(r#"["values"]"#)), put(page, "limit", json("2")),
+            put(page, "max_bytes", json("8192")), put(page, "scene_id", str_value("another")),
+            put(page, "at", json(r#"{"revision":2}"#)),
+            put(page, "paths", json(r#"["name"]"#)), put(page, "objects", array([str_value(son)]))] {
+            let _ = both_reads(h, op, modified, "a", "read.cursor_invalid")?
+        }
+        let _ = both_reads(h, op, page, "b", "read.cursor_invalid")?
+        for i in 2..257u64 {
+            assert number(h.by_socket("edit.apply", rename_child(son, i), "b")?, "revision") == i + 1
+        }
+        assert equivalent(second, both_reads(h, op, page)?)
+        let retained = both_reads(h, "session.subscribe", lag)?
+        assert field(retained, "events").len() == 256 && number(retained, "events.255.revision") == 257
+        let previous = both_reads(h, "history.inspect", history)?
+        assert text(previous, "items.0.after.value") == "Child-1" && !text(previous, "next").is_empty()
+        assert number(h.by_socket("edit.apply", rename_child(son, 257), "b")?, "revision") == 258
+        let _ = both_reads(h, op, page, "a", "read.snapshot_expired")?
+        let _ = both_reads(h, "session.subscribe", lag, "a", "cursor.expired")?
+        let _ = both_reads(h, "history.inspect", history, "a", "history.incomplete")?
+        let resumed = field(both_reads(h, "session.snapshot", scope_params())?, "cursor")
+        let renew = put(lag, "after_sequence", field(resumed, "sequence"))
+        assert number(resumed, "sequence") == 258
+        assert field(both_reads(h, "session.subscribe", renew)?, "events").len() == 0
+        let _ = both_reads(h, op, pinned, "a", "read.snapshot_expired")?
+        assert text(both_reads(h, op, current)?, "items.0.fields.name.value") == "Child-257"
+        h.stop(mut child)?
+    }
+}
