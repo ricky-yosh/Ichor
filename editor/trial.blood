@@ -1,5 +1,117 @@
 namespace ichoreditor
 
+// Keep this only for the handoff between the matching IPC reply and
+// the next mounted frame. Never redirect a later draft or another editor.
+struct TrialReturn {
+    origin: ui.Id, view: ui.Id, draft: Draft, accepted: bool, catalog: str, session: str,
+}
+
+priv fn Editor.trial_view(e: Editor, id: u64) -> Option<ui.Id> {
+    let pos = e.layout.locate(id)?
+    let root = e.layout.roots[pos.root]
+    let tabs = root.groups[pos.group]
+    if tabs.panels[pos.tab].kind != "Inspector" || !e.visible(root, tabs) { return .None }
+    let canvas = ui.key("canvas")
+    if e.inspectors.get_view(id) is .Some(state) {
+        if state.preview.is_some() || state.mode == .Hidden { return .None }
+        if state.mode == .Floating {
+            let placement = e.move_space(id)?
+            let card = placement.card?
+            if !placement.space.contains(card.rect) { return .None }
+            return .Some(canvas.child("inspector-$id").child("card").child("view-$id").child("content"))
+        }
+    }
+    if tabs.active != id { return .None }
+    .Some(canvas.child("groups").child("group-${pos.group}").child("view-$id"))
+}
+
+fn Editor.trial_return(e: Editor, answer: Answer) -> Option<Landing> {
+    let pending = e.client.pending?
+    if pending.work.id != answer.id || e.landing.is_some() { return .None }
+    let .Submit(item) = pending.reason else { return .None }
+    let start = item.method == "preview.start" || item.method == "preview.start_game"
+    let accept = item.method == "preview.accept"
+    if !answer.reply.code.is_empty() || !(start || accept || item.method == "preview.discard") { return .None }
+    let draft = item.draft.clone()?
+    if item.draft != e.client.drafts.lookup(item.owner) { return .None }
+    let pos = e.layout.locate(item.owner)?
+    let view = e.trial_view(item.owner)?
+    let submit = ui.key("canvas").child("review").child("actions").child("submit")
+    let origin = if start { e.inspector_focus(item.owner) ?? submit }
+        else if accept { submit } else { view.child("finish").child("discard") }
+    if start {
+        draft.trial_id = text_at(answer.reply.data, "trial_id")
+        draft.trial_digest = text_at(item.params, "digest")
+        draft.trial_game = item.game.clone()
+        if draft.trial_id.is_empty() { return .None }
+    } else { draft.end_trial() }
+    let returning = TrialReturn {
+        origin, view, draft, accepted: accept, catalog: item.catalog.clone(), session: item.session.clone(),
+    }
+    .Some(Landing { window: e.layout.roots[pos.root].id, panel: item.owner, trial: .Some(move returning) })
+}
+
+fn Landing.trial_control(target: Landing, e: Editor, t: TrialReturn) -> Option<ui.Id> {
+    let id = target.panel
+    let pos = e.layout.locate(id)?
+    let root = e.layout.roots[pos.root]
+    if root.id != target.window || e.focused_window != target.window || e.keys.window != 0 || e.keys.composing != 0 ||
+        e.layouts.window != 0 || e.chrome.window != 0 || e.transient.window != 0 || e.client.phase != .Live ||
+        e.client.review.is_some() || e.client.unresolved.is_some() || e.closing || e.reload ||
+        !e.client.allowed("session.snapshot") { return .None }
+    if e.keys.control.is_none() {
+        let floating = e.inspectors.get_view(id) is .Some(state) && state.mode == .Floating
+        if root.focus != id && !(floating && root.focus == root.groups[pos.group].active) { return .None }
+    } else if e.keys.control != t.origin { return .None }
+    let catalog = e.client.catalog?
+    let p = e.client.projection?
+    if t.session != catalog.session || t.catalog != catalog.version || !p.stale.is_empty() ||
+        e.trial_view(id) != .Some(t.view) { return .None }
+    if !t.draft.trial_id.is_empty() {
+        let pin = e.trial_pin(id)?
+        if !e.client.allowed("preview.step") || pin.tick != 0 || pin.trial_id != t.draft.trial_id ||
+            !(e.client.drafts.get_view(id) is .Some(current) && current == t.draft) { return .None }
+        // Moving focus must not step either copy. Keyboard input starts
+        // only after the controls for this exact pair have mounted.
+        if pin.game.is_some() { return .Some(t.view.child("focus-trial")) }
+        return .Some(t.view.child("play").child("wait"))
+    }
+    if e.client.open_trial(id).is_some() { return .None }
+    if !t.accepted {
+        if e.client.drafts.get_view(id) is .Some(current) && current == t.draft { return e.inspector_focus(id) }
+        return .None
+    }
+    // Acceptance consumes the proposed field. Restore its action instead
+    // of fabricating a new draft over a possibly newer selection.
+    if e.client.drafts.contains(id) || !e.client.allowed("author.batch.apply") { return .None }
+    let selected = e.selection(id, p.snapshot)?
+    if selected.object_id != t.draft.object_id || selected.generation != t.draft.generation { return .None }
+    let expanded = !(e.inspectors.get_view(id) is .Some(s) && s.mode == .Floating && !s.more)
+    let action = match t.draft.axis {
+        "Name" => t.view.child("edit").child("rename"),
+        "Position" => t.view.child("edit").child("move"),
+        "Rotation" if expanded && selected.position.len() == 3 => t.view.child("rotate"),
+        "Scale" if expanded && selected.position.len() == 3 => t.view.child("scale"),
+        "New child" if expanded => t.view.child("child"),
+        "Duplicate" if expanded => t.view.child("copy"),
+        "Parent" if expanded && !selected.parent_id.is_empty() => t.view.child("parent"),
+        _ if e.inspectors.get_view(id) is .Some(s) && s.mode == .Floating =>
+            ui.key("canvas").child("inspector-$id").child("card").child("bar").child("more"),
+        _ => ui.key("canvas").child("groups").child("group-${pos.group}").child("tabs").child("tab-$id"),
+    }
+    .Some(action)
+}
+
+// A real docking change can remount an open trial outside the active
+// tab. Focus its keyboard entry, never advance it as a side effect.
+fn Editor.trial_entry(e: Editor, id: u64) -> Option<ui.Id> {
+    if !e.client.allowed("preview.step") { return .None }
+    let view = e.trial_view(id)?
+    let pin = e.trial_pin(id)?
+    if pin.game.is_some() { return .Some(view.child("focus-trial")) }
+    .Some(view.child("play").child("wait"))
+}
+
 // Never replace the trial observation with a render reply. Both images
 // must belong to that same observed step before either can be displayed.
 @derive(Eq)
@@ -100,9 +212,7 @@ fn Editor.trial_pin(e: Editor, panel: u64) -> Option<TrialPin> {
     let scope = e.preview_scope(panel)?
     let pos = e.layout.locate(panel)?
     let root = e.layout.roots[pos.root]
-    let tabs = root.groups[pos.group]
-    if tabs.active != panel || !e.visible(root, tabs) || tabs.panels[pos.tab].kind != "Inspector" ||
-        scope.project != e.client.target.project || scope.scene != e.client.target.scene { return .None }
+    if e.trial_view(panel).is_none() || scope.project != e.client.target.project || scope.scene != e.client.target.scene { return .None }
     let draft = e.client.drafts.get_view(panel)?
     let data = e.client.results.get_view(panel)?
     let .Some(p) = e.client.projection else { return .None }

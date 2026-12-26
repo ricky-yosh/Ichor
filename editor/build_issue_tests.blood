@@ -1,0 +1,86 @@
+namespace ichoreditor
+
+test "E2E-CODE-002 show only recognized source markers from the submitted build" {
+    let digest = ichor.gamecode.hash("reconciled")
+    let method = "code.build"
+    let body = std.json.object()
+    body.push("source_digest", string(digest))
+    let request = Review { owner: 2, method, params: body.finish(), catalog: "c", session: "s", description: "" }
+    let error = r#"{"severity":"error","code":"blood.unbound_name","message":"Private name",
+        "location":{"uri":"src/agent/game.blood","line":4,"column":12},
+        "related":[{"uri":"/private/tmp/source","line":6,"column":1}]}"#
+    let report = r#"{"source_digest":"SOURCE","toolchain_digest":"COMPILER","diagnostics":[ISSUE]}"#
+        .replace("SOURCE", digest).replace("COMPILER", ichor.gamecode.hash("compiler"))
+    let reply = ichor.rpc.Reply { code: "build.failed", data: std.json.Value.parse(report.replace("ISSUE", error))? }
+    let .Some(signal) = request.build_failure(reply) else { assert false; return }
+    assert signal.contains("blood.unbound_name · src/agent/game.blood:4:12")
+    assert !signal.contains("Private") && !signal.contains("private") && !signal.contains(digest)
+    request.method = "code.restart"
+    assert request.build_failure(reply).is_none()
+    request.method = "code.build"
+    reply.code = "capability.denied"
+    assert request.build_failure(reply).is_none()
+    reply.code = "build.failed"
+    for value in [report.replace(digest, ichor.gamecode.hash("other")), report.replace(ichor.gamecode.hash("compiler"), "bad"),
+        report.replace("[ISSUE]", "[]"), report.replace("[ISSUE]", "null")] {
+        reply.data = std.json.Value.parse(value.replace("ISSUE", error))?
+        assert request.build_failure(reply).is_none()
+    }
+    for uri in ["../game.blood", "/src/game.blood", "src/../game.blood", "src//game.blood",
+        "src/.hidden/game.blood", "src/è.blood", "src/game.grant", "src/file:/game.blood", "src/%2E%2E/game.blood"] {
+        let broken = error.replace("src/agent/game.blood", uri)
+        reply.data = std.json.Value.parse(report.replace("ISSUE", broken))?
+        let .Some(fallback) = request.build_failure(reply) else { assert false; return }
+        assert !fallback.contains(uri) && !fallback.contains("blood.unbound_name") && fallback.contains("Review source")
+    }
+    for invalid in [error.replace("blood.unbound_name", "blood.hidden/value"),
+        error.replace("error", "warning"), error.replace(":12", ":0"), error.replace(":4", ":-1")] {
+        let corrected = error.replace("blood.unbound_name", "blood.compile")
+        reply.data = std.json.Value.parse(report.replace("ISSUE", "$invalid,$corrected"))?
+        let .Some(reporting) = request.build_failure(reply) else { assert false; return }
+        assert reporting.contains("blood.compile") && !reporting.contains("blood.unbound_name") && !reporting.contains("hidden")
+    }
+}
+
+test "E2E-CODE-002 a late source marker cannot cross project, compilation or session boundaries" {
+    let catalog = ichor.catalog.State.new()
+    let state = ichor.scene.State.new()
+    let original = connected(mut catalog, mut state)
+    let .Some(cat) = original.client.catalog.clone() else { assert false; return }
+    for name in ["code.status", "code.build"] { cat.tools.push(Tool { name: name.clone(), effect: "execute" }) }
+    original.client.catalog = .Some(cat.clone())
+    original.change(.Open { window: 1, kind: "Build and play" })
+    let source = ichor.gamecode.hash("reviewed")
+    original.studio.builds = .Some(BuildState {
+        project_id: "p-demo", project_revision: 2, source_digest: source.clone(), candidate: .None, active: .None,
+    })
+    original.build_project(2, "code.build", "development")
+    let .Some(build) = original.client.review.clone() else { assert false; return }
+    let body = r#"{"source_digest":"SOURCE","toolchain_digest":"COMPILER","diagnostics":[
+        {"severity":"error","code":"blood.compile","location":{"uri":"src/game.blood","line":1,"column":2}}]}"#
+        .replace("SOURCE", source).replace("COMPILER", ichor.gamecode.hash("toolchain"))
+    let reply = ichor.rpc.Reply { code: "build.failed", data: std.json.Value.parse(body)? }
+    for key in ["matching", "session", "catalog", "project", "revision", "content", "source", "denied"] {
+        let e = original.clone()
+        let item = build.clone()
+        let .Some(current) = e.studio.builds.clone() else { assert false; return }
+        if key == "session" { item.session = "another" }
+        if key == "catalog" { item.catalog = "another" }
+        if key == "project" { e.client.target.project = "another" }
+        if key == "revision" { current.project_revision += 1 }
+        if key == "source" { current.source_digest = ichor.gamecode.hash("another") }
+        if key == "content" {
+            let .Some(projection) = e.client.projection.clone() else { assert false; return }
+            projection.snapshot.content_generation = "cg-next"
+            e.client.projection = .Some(move projection)
+        }
+        if key == "denied" {
+            let denied = cat.clone()
+            denied.tools.retain { t => t.name != "code.build" }
+            e.client.catalog = .Some(move denied)
+        }
+        e.studio.builds = .Some(move current)
+        e.studio_reply(item, reply)
+        assert e.studio.status.contains("src/game.blood:1:2") == (key == "matching")
+    }
+}

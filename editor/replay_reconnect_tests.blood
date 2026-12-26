@@ -1,0 +1,97 @@
+namespace ichoreditor
+
+// Only private fixture flags cross this barrier. The parent really stops
+// the owner and waits for the offline request before reopening the project.
+priv fn recording_barrier(dir: str, signal: str, resume: str)
+    needs { std.sys.Fs, std.sys.Clock, std.test.Asserts } fails { std.sys.IoError } {
+    std.sys.write_text("$dir/$signal", "ready")?
+    let deadline = std.sys.Clock.now() + 30_000_000_000
+    while !std.sys.Fs.exists("$dir/$resume")? {
+        assert std.sys.Clock.now() < deadline
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
+// Dispatch one deliberate read with the real worker. Unlike a live
+// action, it must terminate in Lost, with no automatic rediscovery.
+priv fn lose_recording_access(mut scene: ui.Scene<Action>, mut e: Editor, view: ui.Id,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) needs { std.test.Asserts } {
+    mesh_render(mut scene, mut e)
+    mesh_press(mut scene, mut e, view.child("recordings"))
+    assert e.client.pending is .Some(read) && read.work.method == "run.recordings"
+    assert exchange(mut e, inbox, outbox)
+    assert e.client.phase == .Lost && e.client.pending.is_none()
+}
+
+priv fn recording_discover(mut scene: ui.Scene<Action>, mut e: Editor, welcome: ui.Id,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) needs { std.test.Asserts } {
+    mesh_render(mut scene, mut e)
+    mesh_press(mut scene, mut e, welcome.child("reconnect"))
+    assert e.client.pending.is_some()
+    while e.client.pending is .Some(request) {
+        assert request.work.method == "control.discover"
+        assert exchange(mut e, inbox, outbox)
+    }
+}
+
+fn replay_reconnect(mut e: Editor, dir: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Clock, std.sys.Fs, std.test.Asserts, std.os.Libc }
+    fails { std.sys.IoError, std.os.Errno } {
+    let scene = ui.Scene.open<Action>(8192, 1280.0, 1720.0)
+    scene.prefer(.Instant)
+    let .Some(before) = e.studio.history.trace.clone() else { assert false; return }
+    let .Some(catalog) = e.client.catalog.clone() else { assert false; return }
+    let .Some(prior) = e.client.projection.clone() else { assert false; return }
+    let welcome = ui.key("canvas").child("welcome")
+    let previous = mesh_view(2)
+    assert !before.id.is_empty() && before.events.is_some()
+    recording_barrier(dir, "replay-saved", "owner-stopped")?
+    lose_recording_access(mut scene, mut e, previous, inbox, outbox)
+    assert e.client.phase == .Lost && e.client.status.contains("transport.disconnected")
+    assert e.client.projection is .Some(stale) && !stale.stale.is_empty()
+    let hidden = memory_labels(mut scene, e)
+    assert hidden.contains("Reconnect to this session") && !hidden.contains(before.verdict)
+    recording_barrier(dir, "offline-observed", "new-session")?
+    recording_discover(mut scene, mut e, welcome, inbox, outbox)
+    assert e.client.phase == .Lost && e.client.catalog.is_none() && e.client.status.contains("session.changed")
+    assert e.client.projection.is_none() && e.studio.history.trace.is_none() && e.client.tape.is_none()
+    recording_discover(mut scene, mut e, welcome, inbox, outbox)
+    assert e.client.phase == .Confirm && e.client.projection.is_none()
+    let .Some(next) = e.client.catalog.clone() else { assert false; return }
+    assert next.writer == catalog.writer && next.session != catalog.session
+    assert memory_labels(mut scene, e).contains(next.session)
+    mesh_press(mut scene, mut e, welcome.child("confirm"))
+    assert drain(mut e, inbox, outbox)
+    assert e.client.phase == .Live && e.client.pending.is_none() && e.client.review.is_none()
+    let .Some(fresh) = e.client.projection.clone() else { assert false; return }
+    assert fresh.stale.is_empty() && fresh.snapshot.objects == prior.snapshot.objects
+    assert fresh.snapshot.revision == prior.snapshot.revision && fresh.snapshot.content_generation == prior.snapshot.content_generation
+    assert e.studio.run.is_none() && e.studio.history.trace.is_none() && e.client.tape.is_none()
+    e.choose(1, matches(e.client, "Build and play")[0])
+    let .Some(panel) = e.layout.canonical("Build and play") else { assert false; return }
+    let .Some(position) = e.layout.locate(panel) else { assert false; return }
+    let view = mesh_view(panel, position.group)
+    run_press(mut scene, mut e, view.child("status"), "code.status", false, inbox, outbox)
+    run_press(mut scene, mut e, view.child("recordings"), "run.recordings", false, inbox, outbox)
+    run_press(mut scene, mut e, view.child("saved-0"), "run.read_recording", false, inbox, outbox)
+    let tick = before.record.ticks.len()
+    run_press(mut scene, mut e, view.child("tick-${tick - 1}"), "run.replay_recording", true, inbox, outbox)
+    let .Some(now) = e.studio.history.trace.clone() else { assert false; return }
+    assert now.id == before.id && now.record == before.record && now.verdict == before.verdict
+    let .Some(events) = now.events else { assert false; return }
+    let .Some(old) = before.events else { assert false; return }
+    assert old.run_id == events.run_id && old.events == events.events
+    mesh_press(mut scene, mut e, view.child("point-events"))
+    assert e.client.tape is .Some(bound) && bound.recording_id == now.id
+    e.change(.Show(panel))
+    // Remove the actual grant with the service still running. A denied
+    // refresh must discard the replay, its selection and its event tape.
+    std.os.unlink("$dir/run/owner.grant")?
+    lose_recording_access(mut scene, mut e, view, inbox, outbox)
+    assert e.client.phase == .Lost && e.client.status.contains("capability.denied")
+    assert e.client.tape.is_none() && e.studio.history.trace.is_none() && e.studio.history.items.is_empty()
+    assert e.client.catalog.is_none() && e.client.projection.is_none() && e.client.results.is_empty()
+    assert e.client.review.is_none() && e.client.pending.is_none()
+    let labels = memory_labels(mut scene, e)
+    assert !labels.contains(now.id) && !labels.contains(now.verdict) && !labels.contains("After rewind")
+}

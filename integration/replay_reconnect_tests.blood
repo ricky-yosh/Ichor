@@ -1,0 +1,63 @@
+namespace ichorchecks
+
+priv fn recording_signal(dir: str, name: str, mut host: std.sys.IoChild, end: u64)
+    needs { std.sys.Fs, std.sys.Clock, std.test.Asserts } fails { std.sys.IoError } {
+    while !std.sys.Fs.exists("$dir/$name")? {
+        if host.try_wait()?.is_some() { std.test.fail_msg("Recording editor exited before $name"); return }
+        assert std.perf.now_ns() < end
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
+@tag("graphics")
+test "E2E-RUN-006 a live recording editor resnapshots a restarted owner and loses replay access on revocation" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        h.profile()?
+        let owner = h.game("run")?
+        defer std.sys.IoChild.abort(move owner)
+        let created = h.call("project.create", create_game("roguelike"))?
+        let _ = h.build_game(created)?
+        let before = h.call("session.snapshot", project_scene(), "b")?
+        let cli = std.sys.Fs.resolve(tool("ichor"))?
+        let env: Vec<str> = ["ICHOR_EDITOR_CLI=$cli", "ICHOR_EDITOR_SMOKE=${h.root}", "ICHOR_EDITOR_CASE=record-session"]
+        let cmd = host_command(h.root, "editor", env, 900)?
+        let end = std.perf.now_ns() + 900 * SECOND
+        let host = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        defer std.sys.IoChild.abort(move host)
+        host.close_stdin()
+        recording_signal(h.root, "replay-saved", mut host, end)?
+        let user = project_params()
+        let saved = h.call("run.recordings", user)?
+        assert saved.len() == 1
+        let read = put(user, "recording_id", field(saved, "0.recording_id"))
+        let args = put(read, "event_tick", value(3u64))
+        let replay = h.call("run.replay_recording", args)?
+        h.stop(mut owner)?
+        std.sys.write_text(dir.join("owner-stopped")?, "ready")?
+        recording_signal(h.root, "offline-observed", mut host, end)?
+        let renewed = h.game("run")?
+        defer std.sys.IoChild.abort(move renewed)
+        assert equivalent(h.by_socket("run.replay_recording", args)?, replay)
+        assert equivalent(h.call("run.replay_recording", args)?, replay)
+        std.sys.write_text(dir.join("new-session")?, "ready")?
+        let result = collected(mut host, end)?
+        assert result.status == .Code(0)
+        let marker = "Ichor record-session memory editor and IPC passed"
+        assert result.stdout.to_str()?.contains(marker) || result.stderr.to_str()?.contains(marker)
+        assert !std.sys.Fs.exists(h.grant("owner"))?
+        let _ = h.call("run.replay_recording", args, "a", "capability.denied")?
+        let after = h.call("session.snapshot", project_scene(), "b")?
+        for key in ["objects", "revision", "content_generation"] { assert equivalent(field(before, key), field(after, key)) }
+        h.kill(mut renewed)?
+
+        // A new grant after another restart still sees the same archive.
+        let again = h.game("recovered")?
+        defer std.sys.IoChild.abort(move again)
+        assert equivalent(h.call("run.recordings", user)?, saved)
+        assert equivalent(h.call("run.replay_recording", args)?, replay)
+        h.stop(mut again)?
+    }
+}

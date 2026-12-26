@@ -112,9 +112,13 @@ authored change enters history. Authorized CLI writes can proceed directly.
   has [two-client cases](../integration/preview_tests.blood) for discard, revocation,
   interruption and a lost reply.
 - **M6.** [GUI-UX-010](../docs/architecture/tooling/canvas-experience.md#measurement-plan-and-proposed-contract-checks)
-  has [editor checks](../editor/trial_tests.blood) for paired input, edit
-  acceptance and a late frame after access loss. These use fixture build
-  metadata. The [process case](../integration/draft_tests.blood) builds the template.
+  has [model checks](../editor/trial_tests.blood) for paired input and a
+  late frame after access loss. The [live doorway](../integration/trial_editor_tests.blood)
+  compares private saves and the visible project with a CLI peer. The
+  [2D build](../integration/game_trial_editor_tests.blood) plays the paired
+  interaction before accepting Lamp placement. The doorway case also
+  reviews the accepted edit in Activity, cancels, then completes Undo
+  and Redo. Both use Rune memory.
 
 ### Deferred manual acceptance
 

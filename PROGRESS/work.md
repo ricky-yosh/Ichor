@@ -689,6 +689,44 @@ output or assistive technology.
   blood test player/ integration/player_memory_tests.blood integration/export_release_tests.blood engine/delivery/install_tests.blood engine/delivery/update_tests.blood --engine native --timeout 2100 --json
   blood test engine/delivery/install_tests.blood engine/delivery/update_tests.blood integration/export_release_tests.blood --engine native --timeout 900 --json
   ```
+- **E2E-CODE-001/002, GUI-UX-010, VER-RUN-004, E2E-RUN-006**.
+  On `2733c52a` with `de886b5a` binaries, 11/11 passed. The
+  [build panel](../integration/build_editor_tests.blood) originally
+  lost the compiler diagnostic. It now shows `blood.unbound_name`
+  at line four without echoing the source. The old game and catalog
+  survived the failed build. A repaired build changed movement only
+  after reviewed restart. A coupled code and content change needs its
+  own activation evidence.
+  [Doorway](../integration/trial_editor_tests.blood) checked admission
+  with four busy pairs and eight shared inputs including pickup, save
+  and load. Discard left no transaction. Acceptance committed only the
+  transform. [Template](../integration/game_trial_editor_tests.blood)
+  exercised interaction and Lamp placement. An earlier 1,440-wide
+  trial exceeded its bounds. Both sizes now fit the checked commands.
+  [Vault and Ridge](../integration/recording_editor_tests.blood) matched
+  software pixels after rewind and reproduced the recorded events at
+  ticks 3 and 2 after reopening. Another writer could not read them.
+  This exercises Rune memory with a live service and ordinary CLI.
+  Native focus and presentation remain open.
+
+  ```sh
+  blood test editor/build_issue_tests.blood editor/trial_tests.blood integration/build_editor_tests.blood integration/recording_editor_tests.blood integration/recordings_tests.blood integration/trial_editor_tests.blood integration/game_trial_editor_tests.blood --engine native --timeout 2100 --json
+  ```
+- **E2E-RUN-006, GUI-UX-010**. After review, the paired trial and
+  recording cases passed 5/5 on `82d19766` with the same tools.
+  The [Activity case](../integration/trial_editor_tests.blood) cancelled
+  each review before reversing and redoing the accepted doorway edit.
+  Both reopened recordings now check the new owner's live world before
+  and after CLI and Rune replay. [Owner loss](../integration/replay_reconnect_tests.blood)
+  passed 1/1 on `4628f718`. The open editor required confirmation and
+  a fresh snapshot. Removing its grant cleared replay access. After
+  another restart the authorized CLI recovered the same archive.
+  These checks do not exercise the native focus ring or OS recovery.
+
+  ```sh
+  blood test integration/game_trial_editor_tests.blood integration/recording_editor_tests.blood integration/trial_editor_tests.blood --engine native --timeout 2100 --json
+  blood test integration/replay_reconnect_tests.blood --engine native --timeout 2100 --json
+  ```
 
 ## Merged-main debugging and catalog checks
 

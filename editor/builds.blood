@@ -143,6 +143,57 @@ fn build_requirement(method: str, reply: ichor.rpc.Reply) -> Option<str> {
     .Some("Build stopped · ${reply.code} · ${problem.code}\n$scope\nUnmet requirement · ${problem.requirement}\n$action")
 }
 
+// Never copy compiler messages, related excerpts or host paths into editor
+// status. A diagnostic applies to one reconciled source, even on a retry.
+priv fn source_marker(issue: std.json.Value) -> Option<str> {
+    let code = text_at(issue, "code")
+    if text_at(issue, "severity") != "error" || !code.starts_with("blood.") ||
+        code.len() <= 6 || code.len() > 70 { return .None }
+    for c in code[6..].chars() {
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') { return .None }
+    }
+    let loc = issue.get_view("location")?
+    let uri = text_at(loc, "uri")
+    if !uri.starts_with("src/") || !uri.ends_with(".blood") || uri.len() > 512 ||
+        std.path.normalize(uri) != uri { return .None }
+    for part in uri.split("/") {
+        if !ichor.content.author_id(part) || part.starts_with(".") { return .None }
+    }
+    let line = (loc.get("line") ?? .Null).as_u64()?
+    let column = (loc.get("column") ?? .Null).as_u64()?
+    if line == 0 || column == 0 { return .None }
+    .Some("$code · $uri:$line:$column")
+}
+
+fn Review.build_failure(item: Review, result: ichor.rpc.Reply) -> Option<str> {
+    if item.method != "code.build" || result.code != "build.failed" ||
+        !result.data.is_object() || !ichor.rpc.unique(result.data) { return .None }
+    let source = text_at(item.params, "source_digest")
+    if !ichor.gamecode.digest_ok(source) || text_at(result.data, "source_digest") != source ||
+        !ichor.gamecode.digest_ok(text_at(result.data, "toolchain_digest")) { return .None }
+    let .List { items } = result.data.get_view("diagnostics")? else { return .None }
+    if items.len() == 0 || items.len() > 16 { return .None }
+    let message = "Build stopped · build.failed"
+    for index in 0..items.len() {
+        if source_marker(items[index]) is .Some(marker) { message = "$message\n$marker" }
+    }
+    .Some("$message\nReview source, reconcile changes and build again.")
+}
+
+priv fn Editor.compile_notice(e: Editor, item: Review, result: ichor.rpc.Reply) -> Option<str> {
+    if item.method != "code.build" || result.code != "build.failed" ||
+        e.client.phase != .Live || !e.client.allowed("code.status") || !e.client.allowed("code.build") { return .None }
+    let cat = e.client.catalog?
+    let p = e.client.projection?
+    let state = e.studio.builds?
+    if cat.version != item.catalog || cat.session != item.session || !p.stale.is_empty() ||
+        e.client.target.project != state.project_id || p.snapshot.project_id != state.project_id ||
+        state.project_id != text_at(item.params, "project_id") || state.source_digest != text_at(item.params, "source_digest") ||
+        p.snapshot.content_generation != text_at(item.params, "content_generation") ||
+        (item.params.get("expected_revision") ?? .Null).as_u64() != .Some(state.project_revision) { return .None }
+    item.build_failure(result)
+}
+
 fn Editor.studio_reply(mut e: Editor, item: Review, result: ichor.rpc.Reply) {
     if history_method(item.method) {
         e.check_history()
@@ -175,7 +226,7 @@ fn Editor.studio_reply(mut e: Editor, item: Review, result: ichor.rpc.Reply) {
             run.image = .None
             e.studio.run = .Some(move run)
         }
-        e.studio.status = build_requirement(item.method, result) ?? result.code.clone()
+        e.studio.status = build_requirement(item.method, result) ?? e.compile_notice(item, result) ?? result.code.clone()
         if item.method == "code.status" && result.code == "project.missing" {
             e.studio.missing = true
             e.studio.builds = .None
