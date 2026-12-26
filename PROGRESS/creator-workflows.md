@@ -51,6 +51,9 @@ Existing backups stay unchanged.
 - **M6.** [GUI-UX-009](../docs/architecture/tooling/canvas-experience.md#measurement-plan-and-proposed-contract-checks)
   has checks for [verified events and removal](../editor/run_recordings_tests.blood)
   and [speech](../editor/speech_tests.blood), including denial and cancellation.
+  [The process fixture](../integration/point_input_tests.blood) uses memory
+  input against an ordinary CLI peer. Keep the [headless observations](work.md#linux-dev-continuation)
+  separate from the native interaction checks below.
 
 ### Deferred manual acceptance
 

@@ -454,6 +454,21 @@ output or assistive technology.
   The [private record](../editor/mesh_reopen_tests.blood) crossed the
   restart as synthetic bytes in a disposable fixture. Repeat with native
   protected storage, interrupted saves and grant changes on macOS.
+- **GUI-UX-009, AG-EDIT-006, SPRITE-003**. At `e7128686`, 45/45 native
+  checks passed in Point, navigation, speech, recording, client and sprite
+  suites. With the `f7e9e122` tool set, 8/8 process tests passed in
+  `integration/{point_input,sprite_editor,point}_tests.blood`
+  (`--engine native --timeout 2100 --show-output`). Memory Rune used
+  the live worker and a separate CLI. [Correction](../integration/point_input_tests.blood)
+  checked floor → rail, camera change, same-tick identity and reconciliation
+  with a lost response. Project and edit history stayed unchanged.
+  [Crab](../integration/sprite_editor_tests.blood) covered competing edits,
+  paired publication, cold reads and a separate 16-frame 64×64 load.
+  Over 100 reviewed strokes, p95 was 86.9 ms through plan and 106.2 ms
+  through commit and reopen. Counted 106,797 serialized request bytes,
+  786,432 decoded cel bytes and 28,581,888 B peak editor host RSS. One
+  busy Linux host, no device budget verdict. Native 19, dictation, consent,
+  accessible input and device playback remain open.
 
 ## Merged-main debugging and catalog checks
 

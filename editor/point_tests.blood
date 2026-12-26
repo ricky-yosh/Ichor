@@ -1,0 +1,202 @@
+namespace ichoreditor
+
+fn point_frame(mut e: Editor, id: u64) needs { std.test.Asserts } fails { ichor.render.Error } {
+    let .Some(p) = e.client.projection else { assert false; return }
+    let .Some(pos) = e.layout.locate(id) else { assert false; return }
+    let window = e.layout.roots[pos.root]
+    let source = e.frame(window, window.groups[pos.group].panels[pos.tab], p)
+    let view = extract(p.snapshot, source)?
+    let .Some(slot) = ui.ExternalSlot.new(1) else { assert false; return }
+    view.image = ui.ImageId.external(slot)
+    view.surface = 1
+    e.views.insert(id, move view)
+}
+
+priv fn floor_scene() -> ichor.scene.State {
+    let state = ichor.scene.State.new()
+    state.scenes[0].objects.push(.{ object_id: "floor", parent_id: "root", name: "Balcony floor", position: [-3.0, 1.0, 0.0] })
+    state.scenes[0].objects.push(.{ object_id: "rail", parent_id: "root", name: "Balcony railing", position: [3.0, 1.0, 0.0] })
+    state
+}
+
+priv fn floor_editor() -> Editor needs { std.test.Asserts } fails { ichor.render.Error } {
+    let state = floor_scene()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut state)
+    e.change(.Open { window: 1, kind: "Scene" })
+    point_frame(mut e, 2)?
+    e.select(2, "floor", 0)
+    e.client.forms.insert(2, "Put the lamp here")
+    e.recipients.insert(2, "agent")
+    e
+}
+
+test "GUI-UX-009 Camera changes invalidate the reviewed surface before Submit" {
+    let e = floor_editor()?
+    let cmds = ui.Cmds.new<Action>()
+    update(mut e, .Point { panel: 2, method: "point.grant" }, mut cmds)
+    assert e.client.review.is_some() && e.client.pending.is_none()
+    e.change(.Pan { id: 2, dx: 2, dy: 0 })
+    point_frame(mut e, 2)?
+    update(mut e, .Submit, mut cmds)
+    assert e.client.review.is_none() && e.client.pending.is_none() && e.client.status.starts_with("frame.stale")
+    assert e.client.forms.lookup(2) == .Some("Put the lamp here") && e.recipients.lookup(2) == .Some("agent")
+    e.select(2, "rail", 0)
+    update(mut e, .Point { panel: 2, method: "point.grant" }, mut cmds)
+    let .Some(review) = e.client.review else { assert false; return }
+    assert review.description.contains("Balcony railing") && review.description.contains("agent")
+    assert review.description.contains("Planning access only")
+    update(mut e, .Submit, mut cmds)
+    assert e.client.pending is .Some(sent) && sent.work.method == "point.grant"
+}
+
+test "GUI-UX-009 Replacing a surface or the same-tick occurrence retires its open review" {
+    let e = floor_editor()?
+    let cmds = ui.Cmds.new<Action>()
+    update(mut e, .Point { panel: 2, method: "point.resolve" }, mut cmds)
+    assert e.client.review.is_some()
+    let .Some(p) = e.client.projection.clone() else { assert false; return }
+    let .Some(index) = p.snapshot.index("floor") else { assert false; return }
+    p.snapshot.objects[index].generation += 1
+    e.client.projection = .Some(p.clone())
+    update(mut e, .Submit, mut cmds)
+    assert e.client.pending.is_none() && e.client.review.is_none() && e.client.status.starts_with("frame.stale")
+    e.change(.Open { window: 1, kind: "Recorded events" })
+    let .Some(panel) = e.layout.canonical("Recorded events") else { assert false; return }
+    let tape = Tape {
+        run_id: "take-a", project: p.snapshot.project_id.clone(), revision: p.snapshot.revision,
+        scene: p.snapshot.scene_id.clone(), generation: p.snapshot.content_generation.clone(), selected: .Some(0),
+        events: [
+            Moment { name: "ring", emitter: "bell", tick: 7, phase: "safe", sequence: 2 },
+            Moment { name: "ring", emitter: "bell", tick: 7, phase: "safe", sequence: 3 },
+        ],
+    }
+    e.client.tape = .Some(tape.clone())
+    e.client.forms.insert(panel, "Shorten this ring")
+    e.recipients.insert(panel, "agent")
+    update(mut e, .Point { panel, method: "point.grant" }, mut cmds)
+    let .Some(review) = e.client.review else { assert false; return }
+    assert review.description.contains("take-a") && review.description.contains("#2")
+    for change in ["occurrence", "take", "phase", "domain"] {
+        let other = e.clone()
+        let replaced = tape.clone()
+        if change == "occurrence" { replaced.selected = .Some(1) }
+        else if change == "take" { replaced.run_id = "take-b" }
+        else if change == "phase" { replaced.events[0].phase = "new-safe-point" }
+        else { replaced.domain = "authored" }
+        other.client.tape = .Some(replaced)
+        update(mut other, .Submit, mut cmds)
+        assert other.client.review.is_none() && other.client.pending.is_none() && other.client.status.starts_with("reference.stale")
+        assert other.client.forms.lookup(panel) == .Some("Shorten this ring")
+    }
+}
+
+test "GUI-UX-009 Do not acknowledge a response for a different task recipient or broader grant" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+        for key in ["writer", "owner", "commit", "trial", "object", "placement", "version", "instruction", "scope", "empty", "revoked"] {
+            let e = floor_editor()?
+            let cmds = ui.Cmds.new<Action>()
+            update(mut e, .Point { panel: 2, method: "point.grant" }, mut cmds)
+            update(mut e, .Submit, mut cmds)
+            let .Some(request) = e.client.pending.clone() else { assert false; return }
+            let owner = ichor.rpc.Access { writer: "human", edit: true }
+            let delegate = ichor.rpc.Access { writer: "agent", edit: true, delegated: true }
+            let points = ichor.point.State.for_grants([owner.clone(), delegate])
+            let scene = floor_scene()
+            let reply = ichor.point.dispatch(mut points, scene, owner, request.work.method, request.work.params)
+            assert reply.code.is_empty()
+            let changed = std.json.decode<PointTask>(reply.data.encode())?
+            match key {
+                "writer" => changed.writer = "another",
+                "owner" => changed.owner = "another",
+                "commit" => changed.commit = true,
+                "trial" => changed.trial = true,
+                "object" => changed.reference.object_id = "rail",
+                "placement" => changed.reference.placement_id = "elsewhere",
+                "version" => changed.binding_version += 1,
+                "instruction" => changed.instruction = "A different instruction",
+                "scope" => changed.operations.push("asset.import"),
+                "empty" => { changed.task_id = ""; changed.expires_at_ns = 0 },
+                _ => changed.revoked = true,
+            }
+            e.answer(Answer { id: request.work.id, reply: ichor.rpc.success(changed) }, 0)
+            assert e.client.bindings.is_empty() && e.client.results.is_empty()
+            assert e.client.phase == .Lost && e.client.unresolved.is_some()
+        }
+    }
+}
+
+test "GUI-UX-009 Lost correction uses the original writer's read-only inspect and keeps a newer local draft" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let e = floor_editor()?
+        let cmds = ui.Cmds.new<Action>()
+        let owner = ichor.rpc.Access { writer: "human", edit: true }
+        let delegate = ichor.rpc.Access { writer: "agent", edit: true, delegated: true }
+        let points = ichor.point.State.for_grants([owner.clone(), delegate.clone()])
+        let scene = floor_scene()
+        let catalog = ichor.catalog.State.new()
+        catalog.session_incarnation = "session-a"
+        update(mut e, .Point { panel: 2, method: "point.grant" }, mut cmds)
+        update(mut e, .Submit, mut cmds)
+        let .Some(grant) = e.client.pending.clone() else { assert false; return }
+        let original = ichor.point.dispatch(mut points, scene, owner, grant.work.method, grant.work.params)
+        e.answer(Answer { id: grant.work.id, reply: original.clone() }, 0)
+        assert serve(mut e, mut catalog, mut scene, 0)
+        assert e.client.bindings.lookup(2) == .Some(original.data.clone())
+        e.select(2, "rail", 0)
+        update(mut e, .Fill { panel: 2, value: "A separate draft" }, mut cmds)
+        update(mut e, .Writer { panel: 2, writer: "another" }, mut cmds)
+        update(mut e, .Point { panel: 2, method: "point.correct" }, mut cmds)
+        let .Some(review) = e.client.review else { assert false; return }
+        assert review.description.contains("Put the lamp here") && review.description.contains("agent")
+        assert !review.description.contains("separate draft") && !review.description.contains("another")
+        update(mut e, .Submit, mut cmds)
+        let .Some(sent) = e.client.pending.clone() else { assert false; return }
+        let reply = ichor.point.dispatch(mut points, scene, owner, sent.work.method, sent.work.params)
+        assert reply.code.is_empty()
+        e.answer(Answer { id: sent.work.id, reply: ichor.rpc.reject("transport.disconnected") }, 0)
+        assert e.client.phase == .Lost && e.client.unresolved.is_some()
+        e.client.discover()
+        while e.client.pending.is_some() { assert serve(mut e, mut catalog, mut scene, 0) }
+        e.client.refresh()
+        while e.client.pending.is_some() { assert serve(mut e, mut catalog, mut scene, 0) }
+        assert e.client.phase == .Live && e.client.unresolved is .Some(item) && item.recoverable()
+        for changed in ["writer", "access", "scope", "session"] {
+            let denied = e.clone()
+            let .Some(cat) = denied.client.catalog.clone() else { assert false; return }
+            if changed == "writer" { cat.writer = "another" }
+            else if changed == "scope" { cat.workspace_scope = "different-profile" }
+            else if changed == "session" { cat.session = "session-b" }
+            else { cat.tools.retain { tool => tool.name != "point.inspect" } }
+            denied.client.catalog = .Some(cat)
+            update(mut denied, .Check, mut cmds)
+            assert denied.client.pending.is_none() && denied.client.unresolved.is_some()
+            assert denied.client.status.starts_with("outcome.unknown") && denied.client.bindings.lookup(2) == .Some(original.data.clone())
+        }
+        update(mut e, .Check, mut cmds)
+        let .Some(query) = e.client.pending.clone() else { assert false; return }
+        assert query.work.method == "point.inspect" && query.work.params.len() == 1
+        let checked = ichor.point.dispatch(mut points, scene, owner, query.work.method, query.work.params)
+        assert checked == reply && checked == ichor.point.dispatch(mut points, scene, delegate, query.work.method, query.work.params)
+        // The same owner may already have chosen another surface on another client.
+        let concurrent = e.clone()
+        let body = scope_params("p-demo", "scene-main")
+        body.push("content_generation", string("cg-1"))
+        body.push("expected_revision", std.json.Value.from_u64(0))
+        body.push("binding_version", std.json.Value.from_u64(2))
+        body.push("idempotency_key", string("other-screen"))
+        body.push("task_id", string(text_at(original.data, "task_id")))
+        body.push("reference", original.data.get("reference") ?? .Null)
+        let competing = ichor.point.dispatch(mut points, scene, owner, "point.correct", body.finish())
+        assert competing.code.is_empty()
+        let latest = ichor.point.dispatch(mut points, scene, owner, query.work.method, query.work.params)
+        assert latest == competing && latest != checked
+        concurrent.answer(Answer { id: query.work.id, reply: latest }, 0)
+        assert concurrent.client.unresolved.is_some() && concurrent.client.pending.is_none()
+        assert concurrent.client.status.starts_with("outcome.unknown") && concurrent.client.bindings.lookup(2) == .Some(original.data.clone())
+        e.answer(Answer { id: query.work.id, reply: checked }, 0)
+        assert e.client.unresolved.is_none() && e.client.bindings.lookup(2) == .Some(reply.data.clone())
+        assert e.client.forms.lookup(2) == .Some("A separate draft") && e.recipients.lookup(2) == .Some("another")
+        assert scene.revision == 0 && scene.sequence == 0
+    }
+}

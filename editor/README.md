@@ -235,6 +235,11 @@ running. The welcome prompt copies text only.
   events**. Select an emitter and sequence, enter an instruction and
   recipient, and review the task. Select a different event and choose
   **Correct target** to keep the instruction and replace only the binding.
+  A changed target or camera invalidates an open review. If the reply to
+  a correction is lost, **Check outcome** reads the current binding
+  without resending the correction. Use Page Up and Page Down in the
+  focused pane to reach controls below the fold. Tab out of an active
+  text field before paging.
   Typing needs no microphone access. **Dictate on this Mac** starts an
   optional on-device take. Stop, review and choose whether to add the
   transcript to the instruction. Escape discards it. See the
