@@ -1,4 +1,5 @@
 """Checks for the matrix's editor references. No editor, permissions or runtime implied."""
+from graphlib import TopologicalSorter
 import json
 from pathlib import Path
 import re
@@ -64,6 +65,58 @@ class DesignTests(unittest.TestCase):
             self.assertTrue(items[key][1][0].endswith("-" + revision + ".mp4"))
         for n in [44, 50, 54, 55, 62, 77, 79, 81, 89]:
             self.assertIn("/alternatives/", items[f"UX-{n:03}"][1][1])
+
+    def test_workspace_checks_join_design_authority_and_native_oracles(self):
+        key = "D-EDITOR-WORKSPACES"
+        stage = next(m for m in self.gates["milestones"] if m["id"] == "M6")
+        self.assertIn(key, stage["decision_refs"])
+        rows = {r["id"]: r for r in self.data["design_references"]}
+        for check, refs in {
+            "GUI-LAYOUT-001": ["UI-061", "UX-038", "UX-084"],
+            "GUI-LAYOUT-005": ["UI-102", "UI-103", "UX-063", "UX-092"],
+            "GUI-LAYOUT-006": ["R02", "S02", "UX-081"],
+            "GUI-LAYOUT-014": ["UX-043", "UX-089"],
+            "GUI-UX-006": ["UI-112", "UX-068"],
+            "GUI-EVENT-006": ["UI-105", "UX-073", "UX-091"],
+            "GUI-EVENT-009": ["S01", "UX-066"],
+            "GUI-FOUND-001": ["UI-108", "UX-061"],
+            "E2E-UI-004": ["UX-044", "UX-046", "UX-077"],
+        }.items():
+            self.assertIn(check, stage["candidate_contracts"])
+            for ref in refs:
+                with self.subTest(check=check, ref=ref):
+                    self.assertEqual(rows[ref]["basis"], key)
+                    self.assertIn(check, rows[ref]["related"])
+        self.assertEqual(rows["UI-081"]["basis"], "Conflict")
+        for ref in ("09", "21", "28", "40"):
+            self.assertEqual(rows[ref]["basis"], "Explore")
+
+    def test_workspace_journey_keeps_independent_observations(self):
+        queue = (ROOT / "PROGRESS/queue.md").read_text(encoding="utf-8")
+        journey, = (line for line in queue.splitlines() if "[Personal workspaces and native windows]" in line)
+        self.assertIn("(../docs/architecture/tooling/workspace-witnesses.md)", journey)
+        self.assertRegex(journey, r"M3 SES-CONFLICT-005.*M6 GUI-LAYOUT-001–014.*E2E-UI-004.*M7")
+        self.assertIn("GUI-UX-002/005/006/008", journey)
+        self.assertIn("GUI-EVENT-006/008–010", journey)
+        edges = {r["consumer"]: r["consumes"] for r in self.gates["integration_relations"]}
+        cases = {
+            "GUI-LAYOUT-014": ["GUI-LAYOUT-001", "GUI-LAYOUT-003", "GUI-LAYOUT-005"],
+            "E2E-UI-004": ["GUI-LAYOUT-002", "GUI-LAYOUT-008", "GUI-LAYOUT-013", "RENDER-LIFETIME-001"],
+            "GUI-FOUND-001": ["GUI-UX-005", "GUI-UX-006", "GUI-LAYOUT-009"],
+            "GUI-EVENT-006": ["SES-CONFLICT-005", "SES-RETRY-006", "SES-REDACT-022"],
+        }
+        for owner in ("TERRAIN-003", "MESH-WORKSPACE-001", "SPRITE-003", "TEXTURE-003", "CINEMA-003"):
+            cases[owner] = ["GUI-LAYOUT-002", "GUI-LAYOUT-003", "GUI-EVENT-006"]
+        for owner, checks in cases.items():
+            self.assertTrue(set(checks).issubset(edges[owner]), owner)
+        # Limit cycle detection to observations reused by the workspace fixtures.
+        pending, graph = list(cases), {}
+        while pending:
+            name = pending.pop()
+            if name not in graph:
+                graph[name] = edges.get(name, [])
+                pending.extend(graph[name])
+        TopologicalSorter(graph).prepare()
 
     def test_provenance_covers_originals_and_resolves_current_bytes(self):
         rows = media.inventory(ROOT)

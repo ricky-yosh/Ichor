@@ -28,6 +28,10 @@ Check the [scene and replay cases](creator-workflows.md#point--tell) too.
 A comparison of corrected targets on both clients, real microphone refusal
 and matching running-app screenshots still need evidence.
 
+For **Maximize** use the [worked route](../docs/design/audit/README.md#trace-a-change)
+from GUI-LAYOUT-014 to both clips and the current model test. The
+[reviewed run](work.md#editor-audit) leaves exact native restoration open.
+
 For the [new authoring journeys](../docs/architecture/game-development-workflows.md#authoring-journeys),
 start from [18](matrix.md#design-18). [MESH-003](matrix.md#mesh-003)
 requires [S05](matrix.md#mesh-workspace-001), including resuming an

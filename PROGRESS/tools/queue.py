@@ -55,6 +55,7 @@ def journeys(owners, stages):
         ("Jobs and diagnostics", controls, "M3 AG-JOB-001/002 and SUPPORT-001/002 → M4 import and build → M6 capture and clipboard → M7 repeat AG-DEBUG-001, SES-DEBUG-011 and SUPPORT-001/002 on the packaged app and backend"),
         ("Paused door and failed Step", controls, "M3 SES-DEBUG-015 → M5 VER-RUN-002 and native recovery → M6 SES-CONVERGE-012, RENDER-SNAP-002 and E2E-RUN-006 → M7 adapter cost"),
         ("History and live edits", "../docs/architecture/tooling/canvas-contract-map.md", "M3 SES-UNDO-009 and SES-REDO-010 → M6 GUI-UX-002, GUI-EVENT-010, E2E-UI-003 and GUI-LAYOUT-014"),
+        ("Personal workspaces and native windows", "../docs/architecture/tooling/workspace-witnesses.md", "M3 SES-CONFLICT-005, SES-RETRY-006 and SES-REDACT-022 → M6 GUI-LAYOUT-001–014, GUI-FOUND-001, GUI-UX-002/005/006/008, GUI-EVENT-006/008–010 and E2E-UI-004 → M7 repeat device checks on the candidate"),
         ("Native storage and editor", "../docs/decisions-made/native-storage-and-ui.md", "M3 SES-ATOMIC-019 and SES-RETRY-006 → M6 E2E-UI-001 typed paths, GUI-UX-005/007, GUI-LAYOUT-008 and SUPPORT-002 on device → M7 QUAL-09 package boundaries"),
         ("Pose and event handoffs", "../docs/architecture/simulation/integration-workflow.md", "M5 E2E-RUN-002/004 with offline intent → M6 RENDER-SNAP-002 and separate device evidence where applicable"),
         ("Point & Tell", "creator-workflows.md#point--tell", "M3 AG-EDIT-006 → M5 VER-REPLAY-001/005 → M6 GUI-UX-009"),
@@ -80,7 +81,7 @@ def journeys(owners, stages):
         if not (PROGRESS / link.split("#")[0]).is_file() or set(re.findall(r"\bM\d+\b", steps)) - stages.keys():
             raise ValueError(f"invalid workflow route {name}")
         references(steps, owners)
-        if link.startswith(("creator-workflows.md#", authoring, games + "#")):
+        if link.startswith(("creator-workflows.md#", authoring, games + "#", "../docs/architecture/tooling/workspace-witnesses.md")):
             for step in steps.split(" → "):
                 stage = step.split(" ", 1)[0]
                 for key in references(step, owners):
@@ -121,6 +122,7 @@ def queue(registry, gates):
         "Choose a workflow or stage. Use **Coverage** on the contract row to open its exact "
         "[matrix](matrix.md) entry, including separate backend, CLI and GUI references. "
         "Record runs by ID in [work.md](work.md) with [evidence](evidence.md) for the build, profile and fixture.",
+        "For UI work compare [current editor paths](../docs/design/audit/README.md) with the linked [reference scope](matrix.md#design-references).",
         "The [accepted directions](decisions.md#approved-decisions) define the product. "
         "The proposed acceptance checks below record no approvals or test results.", "", digest, "",
         f"[{len(owners)} checks](matrix.md) · [{len(registry['groups'])} groups](capabilities.json) · "

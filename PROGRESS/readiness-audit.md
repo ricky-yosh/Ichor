@@ -6,6 +6,9 @@ and [implementation ledger](implementation.md) for current scope.
 The [Blood comparison](../docs/research/blood-verification.md) superseded
 the Tear plan. Use the [current test policy](../AGENTS.md#model-based-testing)
 and [two-client harness](../verification/README.md) for development.
+The [workspace decision](../docs/decisions-made/editor-workspaces.md)
+and [source audit](../docs/design/audit/README.md) supersede the open
+status of personal layout and Zoom below.
 
 ## Source comparison
 

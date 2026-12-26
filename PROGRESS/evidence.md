@@ -121,8 +121,10 @@ headless edit cannot establish what a person saw or could do in Rune.
    [matrix](matrix.md) and read the owner's assertion and
    [approved scope](../docs/decisions-made/README.md). Follow its
    [design references](matrix.md#design-references) to the relevant
-   [PNG states and MP4 interactions](../docs/design/README.md), including
-   shared clips. Record the IDs, reference revision and relevant time ranges.
+   [PNG or JPEG states and MP4 interactions](../docs/design/README.md), including
+   shared clips. Record the IDs, edition, relevant time ranges and
+   [approved comparison scope](../docs/design/revisions.md). A shared image
+   needs distinct assertions. Keep alternatives out of the expected result.
    Specify what to compare and any allowed differences before the run.
    Flag missing references and exploratory details. A mockup adds no feature
    commitment, acceptance threshold or runtime evidence.
@@ -130,7 +132,10 @@ headless edit cannot establish what a person saw or could do in Rune.
    renderer, fixture and data revision, permissions, window and viewport
    dimensions, display scale, layout, camera, selection, settings and input
    steps. Use disposable data. Capture comparable screenshots of the running
-   app at the referenced states, including the surrounding controls. Identify
+   app at the initial, intermediate and final states, including surrounding
+   controls. Record pointer or key, focus and caret, draft, geometry and
+   visible feedback at each transition. Separate timestamps for input,
+   acceptance and display. Identify
    offscreen captures and any [device checks](../tools/platform/README.md#manual-beta-checks)
    still needed.
 3. **Compare and exercise.** Review each expected state beside its actual
@@ -139,10 +144,19 @@ headless edit cannot establish what a person saw or could do in Rune.
    gaps visible. Run [state and interaction tests](../editor/README.md#verification)
    through the transitions. Check the resulting UI and underlying state
    after success, cancellation, invalid input and failure or recovery as
-   applicable. Assert what must stay unchanged on rejection.
+   applicable. Interrupt an in-flight transition. Test keyboard, pointer
+   and assistive input separately. Race a second writer, revoke access
+   and reopen. Compare CLI reads, revisions, history and Undo where
+   applicable. For local changes require zero game mutations. Verify
+   [workspace geometry and focus](../docs/architecture/tooling/workspace-witnesses.md)
+   on native windows. A model, offscreen image or semantic tree alone
+   cannot prove OS behavior or platform accessibility. Assert what must
+   stay unchanged on rejection.
 4. **Record the result.** In [work.md](work.md), link the contract and design
    IDs to the run, screenshot comparisons and test results. Include expected
    and observed behavior, deviations, test names and outstanding checks.
+   Keep earlier runs bound to their tested scope. Repeat expanded
+   assertions on the current target before claiming completion.
    Retain captures, comparisons and test outputs with hashes in authorized
    storage outside Git. Share only redacted references. Exclude grants,
    endpoints, local paths, private project or player data and raw speech
