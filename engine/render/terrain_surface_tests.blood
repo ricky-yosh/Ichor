@@ -90,3 +90,104 @@ test "TERRAIN-002 the brush and stroke share a foreground pixel on a sloped came
     }
     assert changed > 20 && background > 0
 }
+
+test "TERRAIN-002 published terrain frames warm the same owners and retain old leases through evictions and adoption" {
+    let flat = ichor.terrain.Grid { tiles: 256, span: 64 }
+    let content = ichor.content.State.new()
+    let source = ichor.content.Source { asset_id: "ridge", path: "terrain/ridge.trn", kind: "terrain",
+        bytes: ichor.terrain.encode(flat)?, origin: .{ license: "CC0", notice: "Terrain", distribute: true } }
+    let _ = ichor.content.adopt(mut content, 0, "artist", source)?
+    let project = ichor.scene.State.new()
+    project.scenes[0].objects[0].asset_kind = "terrain"
+    project.scenes[0].objects[0].asset_id = "ridge"
+    for _ in 0..3 {
+        let ticket = ichor.content.prepare(mut content, 1, "artist", false)?
+        project.content_generation = ichor.content.publish(mut content, "artist", ticket.attempt, true)?
+    }
+    assert project.content_generation.starts_with("cg-4-")
+    let views = TerrainViews { fetch_limit: 9 }
+    let camera = View { width: 33, height: 33, pitch: std.f64.PI / 2.0, x: -2.0, y: -3.0, z: -2.0 }
+    let first = views.pinned(project, content, "scene-main", 0, camera)?
+    assert first.terrain.len() == 1 && first.terrain[0].patch.fetched == 9
+    let left = views.resident("ridge")
+    assert left.len() == 9 && first.terrain[0].patch.pinned() == left
+    views.fetch_limit = 0
+    let warm = views.pinned(project, content, "scene-main", 1, camera)?
+    assert warm.triangles == first.triangles && warm.terrain[0].patch.fetched == 0
+    let delayed = extract(first)?
+    camera.x = 0.0
+    camera.z = 0.0
+    views.fetch_limit = 6
+    assert (try views.pinned(project, content, "scene-main", 2, camera)).err() is
+        .Some(Error { code: "scene-limit", resource: "terrain", .. })
+    assert views.resident("ridge") == left
+    views.fetch_limit = 7
+    let middle = views.pinned(project, content, "scene-main", 2, camera)?
+    assert middle.terrain[0].patch.fetched == 7 && views.resident("ridge").len() == 16
+    camera.x = 2.0
+    camera.z = 2.0
+    views.fetch_limit = 0
+    let right = views.pinned(project, content, "scene-main", 3, camera)?
+    assert right.terrain[0].patch.fetched == 0 && views.resident("ridge").len() == 9
+    assert right.terrain[0].patch.pinned() == views.resident("ridge") && views.resident("ridge") != left
+    camera.x = -2.0
+    camera.z = -2.0
+    views.fetch_limit = 5
+    let back = views.pinned(project, content, "scene-main", 4, camera)?
+    assert back.terrain[0].patch.fetched == 5 && views.resident("ridge") == left
+    camera.x = 4000.0
+    camera.z = 4000.0
+    views.fetch_limit = 9
+    let far = views.pinned(project, content, "scene-main", 5, camera)?
+    assert far.terrain[0].patch.fetched == 9 && far.terrain[0].patch.height(0, 0).is_none()
+    assert delayed.scene.terrain[0].patch.height(0, 0) == .Some(0)
+    let raised = ichor.terrain.sculpt(flat, .{ path: [.{ x_mm: -2000, z_mm: 0 }, .{ x_mm: 2000, z_mm: 0 }] })?.grid
+    source.bytes = ichor.terrain.encode(raised)?
+    let _ = ichor.content.adopt(mut content, 1, "artist", source)?
+    let ticket = ichor.content.prepare(mut content, 2, "artist", false)?
+    project.content_generation = ichor.content.publish(mut content, "artist", ticket.attempt, true)?
+    assert project.content_generation.starts_with("cg-5-")
+    views.fetch_limit = 0
+    assert (try views.pinned(project, content, "scene-main", 6, camera)).is_err()
+    assert views.resident("ridge").is_empty()
+    camera.x = 0.0
+    camera.z = 0.0
+    views.fetch_limit = 16
+    let current = views.pinned(project, content, "scene-main", 6, camera)?
+    assert current.terrain[0].patch.fetched == 16 && current.terrain[0].patch.height(0, 0) == .Some(350)
+    assert current.terrain[0].patch.surface(2500.0, 500.0) == .Some(329.0)
+    assert delayed.scene.terrain[0].patch.surface(2500.0, 500.0) == .Some(0.0)
+    let renderer = Renderer.new(3)
+    let fence = renderer.submit(delayed, Settings { width: 33, height: 33 }, pipeline(false))?
+    assert renderer.complete(fence)?.pick_object(16, 16) == .Some("root")
+    ichor.content.revoke(mut content, 2, "artist", "ridge")?
+    assert (try views.pinned(project, content, "scene-main", 7, camera)).err() is
+        .Some(Error { code: "asset.rights", .. })
+    assert views.resident("ridge").is_empty()
+}
+
+test "TERRAIN-002 draft redraws retain a camera lease and ignore the preceding stroke preview" {
+    let grid = ichor.terrain.Grid { tiles: 256, span: 64 }
+    let camera = View { width: 33, height: 33, pitch: std.f64.PI / 2.0, x: -2.0, y: -3.0, z: -2.0 }
+    let frame = terrain_frame(grid, camera, "ridge", 10)?
+    assert frame.lease.patch.fetched == 9
+    let warm = frame.redraw(grid, camera, "ridge", 10)?
+    assert warm.lease.patch.fetched == 0
+    camera.x = 0.0
+    camera.z = 0.0
+    let moved = warm.redraw(grid, camera, "ridge", 10)?
+    assert moved.lease.patch.fetched == 7
+    let scene = terrain_preview(grid, camera, "ridge", 10)?
+    assert moved.pick(16, 16) == terrain_preview_pick(scene, 16, 16)?
+    assert (try terrain_preview_pick(scene, 16, 16, Point { x: 1.0 })).is_err()
+    scene.terrain[0].patch.release()
+    assert (try terrain_preview_pick(scene, 16, 16)).is_err()
+    assert moved.pick(16, 16) == .Some(ichor.terrain.Point { x_mm: 0, z_mm: 0 })
+    let edited = ichor.terrain.sculpt(grid, .{ path: [.{ x_mm: 0, z_mm: 0 }] })?.grid
+    let saved = terrain_frame(edited, camera, "ridge", 11)?
+    assert (try saved.redraw(grid, camera, "ridge", 11)).err() is .Some(Error { code: "content.terrain", .. })
+    let preview = terrain_frame(edited, camera, "ridge", 10, true)?
+    assert preview.lease.patch.height(0, 0) == .Some(350)
+    let cancelled = preview.redraw(grid, camera, "ridge", 10)?
+    assert cancelled.lease.patch.height(0, 0) == .Some(0) && cancelled.lease.patch.fetched == 16
+}

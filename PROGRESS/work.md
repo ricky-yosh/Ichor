@@ -361,6 +361,18 @@ output or assistive technology.
   blood test editor/ --engine native --timeout 900 --json
   blood test integration/cinema_editor_tests.blood integration/cinema_tests.blood --engine native --timeout 2100 --json
   ```
+- **TERRAIN-001/002/003**. At `f7e9e122`, `tilesIntegrated` passed
+  35/35 native checks in `engine/terrain/`, the terrain tests under
+  content, delivery, gamecode, live, physics and render, and
+  [Rune terrain](../editor/terrain_tests.blood). The memory pointer
+  witness first lost capture on redraw at `932ed1ac`. A stroke now
+  survives its own preview and refuses a stale release. Ground probes,
+  translated placement, seam traversal and rendering reuse authenticated
+  page leases, including after eviction. The placement cap admits
+  256 instances of one product and rejects 257. The unique product
+  cap admits 4 MiB and rejects the next encodable size. Installed
+  process runs have a separate gate. Measure stalls, peak memory and
+  visual continuity against 11 on target hardware.
 
 ## Merged-main debugging and catalog checks
 

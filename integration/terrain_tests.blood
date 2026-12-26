@@ -6,10 +6,14 @@ priv fn terrain_scope(rev: u64, source: u64, generation: str = "cg-1") -> std.js
         ("content_generation", str_value(generation))]))
 }
 
-priv fn terrain_create(h: App, rev: u64, control: bool = false) -> std.json.Value
+priv fn terrain_create(h: App, rev: u64, control: bool = false, large: bool = false) -> std.json.Value
     needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
     let commands = json(r#"[{"op":"source.create","kind":"terrain","name":"Ground","license":"CC0","notice":"Ichor ground","placements":["root"]},
         {"op":"terrain.create","version":1,"tiles":2,"span":8,"spacing_mm":1000,"base_mm":0}]"#)
+    if large {
+        let grid = merge(field(commands, "1"), json(r#"{"tiles":256,"span":64}"#))
+        commands = array([field(commands, "0"), grid])
+    }
     let args = put(terrain_scope(rev, 0), "commands", commands)
     if control { args = merge(args, json(r#"{"scene_id":"scene-other","asset_id":"control"}"#)) }
     h.checked("author.source.apply", keyed(args, if control { "control" } else { "ridge" }), "a")?
@@ -30,12 +34,13 @@ priv fn terrain_stroke() -> std.json.Value needs { std.test.Asserts } {
 }
 
 priv fn terrain_height(data: std.json.Value, x: i64, z: i64) -> i64 needs { std.test.Asserts } {
+    let span = number(data, "span").to_i64()
     let tx: i64 = if x < 0 { -1 } else { 0 }
     let tz: i64 = if z < 0 { -1 } else { 0 }
     for block in items(field(data, "blocks")) {
         if real(block, "tile.x").to_i64() != tx || real(block, "tile.z").to_i64() != tz { continue }
         for s in items(field(block, "samples")) {
-            if number(s, "index").to_i64() == (z - tz * 8) * 9 + x - tx * 8 { return real(s, "y_mm").to_i64() }
+            if number(s, "index").to_i64() == (z - tz * span) * (span + 1) + x - tx * span { return real(s, "y_mm").to_i64() }
         }
     }
     real(data, "base_mm").to_i64()
@@ -67,7 +72,7 @@ priv fn terrain_stage(h: App, rev: u64, content: u64) -> std.json.Value
     result
 }
 
-priv fn terrain_product(h: App, pin: std.json.Value, id: str) -> std.json.Value
+priv fn terrain_product(h: App, pin: std.json.Value, id: str, large: bool = false) -> std.json.Value
     needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
     let args = merge(project_params(), obj([("asset_id", str_value(id)), ("kind", str_value("terrain")),
         ("content_generation", field(pin, "content_generation"))]))
@@ -76,7 +81,11 @@ priv fn terrain_product(h: App, pin: std.json.Value, id: str) -> std.json.Value
     assert bytes.len() >= 16 && std.bytes.eq(bytes[0..4], b"TRN1")
     assert sha(bytes) == text(product, "product_hash")
     assert text(product, "recipe.source_hash") == text(product, "product_hash")
-    assert std.bytes.load_u16_le(bytes, 4) == 2 && std.bytes.load_u16_le(bytes, 6) == 8
+    if large {
+        assert std.bytes.load_u16_le(bytes, 4) == 256 && std.bytes.load_u16_le(bytes, 6) == 64
+    } else {
+        assert std.bytes.load_u16_le(bytes, 4) == 2 && std.bytes.load_u16_le(bytes, 6) == 8
+    }
     assert std.bytes.load_u16_le(bytes, 8) == 1000 && std.bytes.load_u32_le(bytes, 10) == 2147483648
     product
 }
@@ -246,56 +255,89 @@ priv fn terrain_walk(game: std.json.Value, tick: u64, x: f64, height: f64) needs
 }
 
 test "TERRAIN-002 terrain-seam-v1 3D traversal replay and installed cold continuation" {
-    provide { std.sys.Host, std.os.Libc } {
-        let dir = temporary()?
-        defer Workspace.close(move dir)
-        let h = App.new(dir.path())
-        let server = h.media("terrain-game")?
-        defer std.sys.IoChild.abort(move server)
-        let _ = h.call("project.create", create_game("3d"))?
-        let source = dir.join("source")?
-        overwrite("$source/src/game.blood", std.bytes.of_str(terrain_game()))?
-        let module = json(std.sys.Fs.read_text("$source/module.json")?)
-        let systems = json(r#"[{"id":"walk","reads":["actors","motion"],"writes":["actors","motion","queries"]}]"#)
-        let descriptor = put(module, "game", put(field(module, "game"), "systems", systems))
-        overwrite("$source/module.json", descriptor.encode())?
-        let project = h.reconcile("adopt-game")?
-        let _ = terrain_create(h, 0)?
-        let args = put(terrain_scope(1, 1), "commands", array([terrain_stroke()]))
-        let _ = h.checked("author.source.apply", keyed(args, "ridge-stroke"), "a")?
-        let staged = terrain_stage(h, 2, 0)?
-        let pin = publish_content(h, number(staged, "content_revision"))?
-        let build = media_build(h, project, pin, "release", "build", "start")?
-        let scene = h.call("session.snapshot", project_scene())?
-        let world = h.call("session.snapshot", play_world())?
-        let run = h.call("run.start_authored", authored_start(build, scene, world, "open"))?
-        let first = h.call("run.play", action(run, "forward", json(r#"{"actions":[0,1,1,1,1]}"#)))?
-        terrain_walk(field(first, "authored.game"), 5, 0.0, 0.35)
-        let back = json(r#"{"actions":[1,1,1,1,-1,-1,-1,-1,-1,-1,-1,-1]}"#)
-        let played = h.call("run.play", action(first, "back", back))?
-        let game = field(played, "authored.game")
-        terrain_walk(game, 17, -2.0, 0.272)
-        let trace = h.call("run.recording", at_snapshot(played))?
-        let replay = h.call("run.replay", action(played, "verify", pick(trace, ["sha256"])))?
-        assert number(replay, "verified_ticks") == 17
-        assert text(replay, "final_digest") == text(trace, "ticks.16.digest")
-        let pins = merge(pick(pin, ["content_generation", "project_snapshot"]), pick(build, ["build_digest"]))
-        let scope = merge(merge(project_params(), pick(scene, ["revision"])), pick(staged, ["roots"]))
-        let prepare = keyed(put(merge(scope, pins), "current_only", value(true)), "export")
-        let job = h.call("export.prepare", prepare)?
-        let package = text(h.call("export.publish", pick(job, ["job_id"]))?, "package_hash")
-        h.stop(mut server)?
-        std.sys.Fs.rename(source, dir.join("offline")?)?
-        let installed = dir.join("installed")?
-        let path = manifest_path(dir.join("packages")?, package)
-        let copy = installer(["install", installed.clone(), path.clone(), package.clone()])?
-        assert text(copy, "package_hash") == package
-        std.sys.Fs.rename(path, dir.join("detached")?)?
-        let middle = installer(["play", installed.clone(), package.clone(), "--actions", "[0,1,1,1,1]"])?
-        assert equivalent(field(middle, "game"), field(first, "authored.game"))
-        let finished = installer(["play", installed, package, "--actions", "[1,1,1,1,-1,-1,-1,-1,-1,-1,-1,-1]"])?
-        assert equivalent(field(finished, "game"), game)
+    provide { std.sys.Host, std.os.Libc } { terrain_install_case(false)? }
+}
+
+test "TERRAIN-002 256 by 256 installed terrain traverses both sides across cold process continuations" {
+    provide { std.sys.Host, std.os.Libc } { terrain_install_case(true)? }
+}
+
+priv fn terrain_install_case(large: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let dir = temporary()?
+    defer Workspace.close(move dir)
+    let h = App.new(dir.path())
+    let server = h.media("terrain-game")?
+    defer std.sys.IoChild.abort(move server)
+    let _ = h.call("project.create", create_game("3d"))?
+    let source = dir.join("source")?
+    overwrite("$source/src/game.blood", std.bytes.of_str(terrain_game()))?
+    let module = json(std.sys.Fs.read_text("$source/module.json")?)
+    let systems = json(r#"[{"id":"walk","reads":["actors","motion"],"writes":["actors","motion","queries"]}]"#)
+    let descriptor = put(module, "game", put(field(module, "game"), "systems", systems))
+    overwrite("$source/module.json", descriptor.encode())?
+    let project = h.reconcile("adopt-game")?
+    let _ = terrain_create(h, 0, false, large)?
+    let generation = "cg-1"
+    let old: u64 = 0
+    if large {
+        old = number(terrain_stage(h, 1, 0)?, "content_revision")
+        let _ = publish_content(h, old)?
+        let _ = publish_content(h, old)?
+        let g4 = publish_content(h, old)?
+        generation = text(g4, "content_generation")
+        assert generation.starts_with("cg-4-")
+        assert raw_array(terrain_product(h, g4, "ridge", true)?, "data").len() == 16
     }
+    let args = put(terrain_scope(1, 1, generation), "commands", array([terrain_stroke()]))
+    let _ = h.checked("author.source.apply", keyed(args, "ridge-stroke"), "a")?
+    let staged = terrain_stage(h, 2, old)?
+    let pin = publish_content(h, number(staged, "content_revision"))?
+    if large {
+        assert text(pin, "content_generation").starts_with("cg-5-")
+        terrain_ridge(field(terrain_read(h)?, "data"))
+        let product = terrain_product(h, pin, "ridge", true)?
+        assert raw_array(product, "data").len() == 16 + 4 * 4 + 45 * 6
+    }
+    let build = media_build(h, project, pin, "release", "build", "start")?
+    let scene = h.call("session.snapshot", project_scene())?
+    let world = h.call("session.snapshot", play_world())?
+    let run = h.call("run.start_authored", authored_start(build, scene, world, "open"))?
+    let first = h.call("run.play", action(run, "forward", json(r#"{"actions":[0,1,1,1,1]}"#)))?
+    terrain_walk(field(first, "authored.game"), 5, 0.0, 0.35)
+    let back = json(r#"{"actions":[1,1,1,1,-1,-1,-1,-1,-1,-1,-1,-1]}"#)
+    let played = h.call("run.play", action(first, "back", back))?
+    let game = field(played, "authored.game")
+    terrain_walk(game, 17, -2.0, 0.272)
+    let trace = h.call("run.recording", at_snapshot(played))?
+    let replay = h.call("run.replay", action(played, "verify", pick(trace, ["sha256"])))?
+    assert number(replay, "verified_ticks") == 17
+    assert text(replay, "final_digest") == text(trace, "ticks.16.digest")
+    let pins = merge(pick(pin, ["content_generation", "project_snapshot"]), pick(build, ["build_digest"]))
+    let scope = merge(merge(project_params(), pick(scene, ["revision"])), pick(staged, ["roots"]))
+    let prepare = keyed(put(merge(scope, pins), "current_only", value(true)), "export")
+    let job = h.call("export.prepare", prepare)?
+    let package = text(h.call("export.publish", pick(job, ["job_id"]))?, "package_hash")
+    h.stop(mut server)?
+    std.sys.Fs.rename(source, dir.join("offline")?)?
+    let installed = dir.join("installed")?
+    let path = manifest_path(dir.join("packages")?, package)
+    let copy = installer(["install", installed.clone(), path.clone(), package.clone()])?
+    assert text(copy, "package_hash") == package
+    std.sys.Fs.rename(path, dir.join("detached")?)?
+    let middle = installer(["play", installed.clone(), package.clone(), "--actions", "[0,1,1,1,1]"])?
+    assert equivalent(field(middle, "game"), field(first, "authored.game"))
+    let tail = "[1,1,1,1,-1,-1,-1,-1,-1,-1,-1,-1]"
+    if large {
+        let right = installer(["play", installed.clone(), package.clone(), "--actions", "[1,1,1,1]"])?
+        terrain_walk(field(right, "game"), 9, 2.0, 0.272)
+        let again = installer(["play", installed.clone(), package.clone(), "--actions", "[-1,-1,-1,-1]"])?
+        terrain_walk(field(again, "game"), 13, 0.0, 0.35)
+        assert equivalent(field(again, "game.hits"), field(middle, "game.hits"))
+        tail = "[-1,-1,-1,-1]"
+    }
+    let finished = installer(["play", installed, package, "--actions", tail])?
+    assert equivalent(field(finished, "game"), game)
 }
 
 test "TERRAIN-001 real service rejects invalid and interrupted batches, restores all brushes and guards reversal" {

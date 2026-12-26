@@ -1,5 +1,43 @@
 namespace ichor.render
 
+/// The samples and object transform used for one prepared mesh. A later
+/// view may evict the source blocks without changing an outstanding pick.
+pub struct TerrainLease {
+    pub id: u64
+    pub origin: Point
+    pub patch: ichor.terrain.Patch
+}
+
+priv struct TerrainAsset {
+    key: str
+    grid: ichor.terrain.Grid
+    pages: ichor.terrain.Residency
+}
+
+/// Cache sparse backing and hot pages only for the current publication.
+/// Authenticate and check rights on every render before consulting this.
+pub struct TerrainViews {
+    priv generation: str = ""
+    priv fields: Map<str, TerrainAsset> = []
+    pub fetch_limit: u64 = std.u64.MAX
+}
+
+pub fn TerrainViews.empty() -> TerrainViews { TerrainViews {} }
+
+pub fn TerrainViews.resident(t: TerrainViews, asset: str) -> Vec<ichor.terrain.Tile> {
+    let .Some(field) = t.fields.get_view(asset) else { return [] }
+    field.pages.resident()
+}
+
+priv fn terrain_asset(mut t: TerrainViews, item: ichor.content.Product) -> TerrainAsset fails { Error } {
+    if t.fields.remove(item.asset_id) is .Some(held) && held.key == item.key { return move held }
+    let grid = ichor.content.read_terrain(item) catch {
+        ichor.content.Error { code, asset_id, .. } => fail Error { code, resource: asset_id }
+    }
+    let pages = grid.residency() ?? fail Error { code: "content.terrain", resource: item.asset_id.clone() }
+    TerrainAsset { key: item.key.clone(), grid: move grid, pages: move pages }
+}
+
 @derive(Copy)
 priv struct TerrainCorner {
     point: Point
@@ -37,15 +75,19 @@ priv fn same_level(a: TerrainCorner, b: TerrainCorner) -> bool {
     a.level && b.level && a.height == b.height
 }
 
-priv fn draw_terrain(mut scene: Scene, id: u64, grid: ichor.terrain.Grid, world: Point,
-    rotation: Transform, camera: View) fails { Error } {
+priv fn draw_terrain(mut scene: Scene, id: u64, grid: ichor.terrain.Grid, mut pages: ichor.terrain.Residency,
+    world: Point, rotation: Transform, camera: View, mut remaining: u64) fails { Error } {
     let origin = sub(world, scene.eye)
     let distance = if camera.pitch.sin() > 1.0e-6 {
         ((origin.y - grid.base_mm.to_f64() / 1000.0) / camera.pitch.sin()).max(0.0)
     } else { 0.0 }
     let x = (rotation.x.z * distance - origin.x) * 1000.0
     let z = (rotation.z.z * distance - origin.z) * 1000.0
-    let patch = grid.patch(x, z) ?? fail Error { code: "content.terrain" }
+    let patch = pages.patch(grid, x, z, remaining) catch {
+        ichor.terrain.Error { code: "asset.limit" } => fail Error { code: "scene-limit", resource: "terrain" },
+        ichor.terrain.Error { .. } => fail Error { code: "content.terrain" },
+    }
+    remaining -= patch.fetched
     let top = terrain_row(patch, patch.z, origin, rotation, scene.eye)?
     for row in 1..=patch.side.to_u64() {
         let bottom = terrain_row(patch, patch.z + row.to_i64(), origin, rotation, scene.eye)?
@@ -66,21 +108,28 @@ priv fn draw_terrain(mut scene: Scene, id: u64, grid: ichor.terrain.Grid, world:
         }
         top = move bottom
     }
+    scene.terrain.push(TerrainLease { id, origin: world, patch: move patch })
 }
 
 /// Private draft geometry has no publication identity. Review and pick
 /// against the same pinned camera, in scene metres with positive Y down.
 pub fn terrain_preview(grid: ichor.terrain.Grid, camera: View, object_id: str, revision: u64, origin: Point = Point {})
     -> Scene fails { Error } {
+    let pages = grid.residency() catch { ichor.terrain.Error { code } => fail Error { code } }
+    preview_pages(grid, mut pages, camera, object_id, revision, origin)?
+}
+
+priv fn preview_pages(grid: ichor.terrain.Grid, mut pages: ichor.terrain.Residency, camera: View, object_id: str,
+    revision: u64, origin: Point) -> Scene fails { Error } {
     check_camera(camera)?
     if object_id.is_empty() || !finite(origin) { fail Error { code: "invalid-object" } }
-    grid.validate() catch { ichor.terrain.Error { code } => fail Error { code } }
     let rotation = orientation(camera)
     let eye = Point { x: camera.x, y: camera.y, z: camera.z }
     let scene = Scene { revision, eye, viewport: .Some(camera.clone()) }
     scene.names.insert(1, object_id.clone())
     scene.sun = vector(rotation, scene.sun)
-    draw_terrain(mut scene, 1, grid, origin, rotation, camera)?
+    let remaining = std.u64.MAX
+    draw_terrain(mut scene, 1, grid, mut pages, origin, rotation, camera, mut remaining)?
     scene
 }
 
@@ -89,7 +138,9 @@ pub fn terrain_preview(grid: ichor.terrain.Grid, camera: View, object_id: str, r
 pub fn terrain_preview_pick(scene: Scene, x: u64, y: u64, origin: Point = Point {})
     -> Option<ichor.terrain.Point> fails { Error } {
     let .Some(camera) = scene.viewport else { fail Error { code: "invalid-view" } }
-    if scene.publication.is_some() || !finite(origin) { fail Error { code: "invalid-view" } }
+    if scene.publication.is_some() || !finite(origin) || scene.terrain.len() != 1 ||
+        scene.terrain[0].origin != origin { fail Error { code: "invalid-view" } }
+    let lease = scene.terrain[0]
     if x >= camera.width || y >= camera.height { return .None }
     let h = camera.height.to_f64()
     let focal = h * (camera.zoom / 16.0)
@@ -97,11 +148,16 @@ pub fn terrain_preview_pick(scene: Scene, x: u64, y: u64, origin: Point = Point 
         y: (2.0 * (y.to_f64() + 0.5) - h) / focal, z: 1.0 }
     let nearest: f64 = 0.0
     for facet in scene.triangles {
+        if facet.id != lease.id { continue }
         let depth = intersect(scene.eye, direction, facet).depth
         if depth >= NEAR && (nearest == 0.0 || depth < nearest * (1.0 - EDGE_EPSILON)) { nearest = depth }
     }
     if nearest == 0.0 { return .None }
-    .Some(terrain_unproject(camera, orientation(camera), origin, direction, nearest)?)
+    let point = terrain_unproject(camera, orientation(camera), origin, direction, nearest)?
+    if lease.patch.surface(point.x_mm.to_f64(), point.z_mm.to_f64()).is_none() {
+        fail Error { code: "content.terrain" }
+    }
+    .Some(point)
 }
 
 priv fn terrain_unproject(camera: View, rotation: Transform, origin: Point, direction: Point, nearest: f64)
