@@ -238,10 +238,10 @@ owned engine session alive while it has running work, pending project edits, or
 other attached clients; the GUI shows a reopen/reconnect affordance and keeps
 local layout recovery data. If the user explicitly requests session close,
 the GUI first reports pending edits and jobs and obtains the normal session
-ownership/close confirmation. A process shutdown must preserve pending local
-layout commands and mark unresolved engine requests as requiring reconnect;
-it must not claim that a project edit committed merely because its window was
-closed.
+ownership/close confirmation. [Resolve unknown submissions before ending
+the session](draft-recovery.md#offer-recovery). Across ordinary exit preserve
+pending local layout work separately. Reconcile service outcomes by their
+original identities after reconnect. Closure itself confirms no edit.
 
 After transport reconnect, restore the local layout immediately but mark each
 target-bound view disconnected/stale. Rebind subscriptions using the session

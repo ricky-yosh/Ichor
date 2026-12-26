@@ -88,11 +88,13 @@ trusted one-to-one association, including key uniqueness for this writer.
 Never retire on a guessed match or use a stored marker as permission.
 
 A confirmed matching commit retires **only** that submitted version.
-Preserve later input for fresh comparison. A definitive refusal leaves
-the draft editable. A missing, expired, mismatched or inaccessible result
-stays unknown, even after a crash between recording and sending. Block
-resubmission and reconcile with authorized history. Explicit dismissal
-cannot imply success or authorize a retry. Never replay a volatile action
+Preserve later input for fresh comparison. **Discard** clears local input
+without cancelling a submission or erasing its unresolved marker. A
+definitive refusal leaves any retained draft editable. A missing, expired,
+mismatched or inaccessible result stays unknown, even after a crash
+between recording and sending. Block resubmission and reconcile with
+authorized history. Explicit dismissal cannot imply success or
+authorize a retry. Never replay a volatile action
 into another session. Apply the same privacy and cleanup rules to markers.
 If read access is revoked purge protected details. Do not report success.
 
@@ -115,7 +117,9 @@ labels. Observe the disk, process and service independently.
 3. **GUI-EVENT-006 and GUI-UX-002** · Kill before send, after server
    commit before reply and during receipt cleanup. Race later typing and
    another CLI writer, then restart each process independently. Test
-   ordinary exit with Keep while unresolved, an expired key, a denied
-   receipt and an incompatible catalog. Compare receipts, revisions,
+   ordinary exit with Keep while unresolved, discarding only the draft,
+   an expired key, a denied receipt and an incompatible catalog. Compare
+   [a later save and all three outcomes](canvas-events.md#lost-response-then-conflict)
+   against the current projection. Inspect receipts, revisions,
    history and drafts. Require at most one original commit and zero new
    mutations from recovery. Only a new reviewed intent can change data.

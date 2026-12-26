@@ -462,12 +462,19 @@ replay the first pulse as an authoritative value.
 
 ### Lost response then conflict
 
-The GUI submits an idempotent edit and loses the response. It shows `pending`
-and queries the transaction/cursor. If the event is found, it reconciles by
-transaction ID. If the current revision advanced and the service returns
-`conflict.stale_revision`, it removes the pending marker, keeps the newer
-value, and offers a deliberate reread/resubmit. It never displays the
-optimistic value as committed between those outcomes.
+The GUI submits 14, loses the response and observes 18 from another writer.
+Show 18 as saved. The later revision alone says nothing about the earlier
+request. Query its [original binding](session-design.md#mutations-and-retries).
+
+- A matching receipt for 14 settles that operation once. Keep 18 current
+  and preserve any text entered since submission.
+- A delayed, definitive `conflict.stale_revision` reply for the original
+  submission means it failed. Keep the draft for a fresh read, plan and
+  explicit review. An already committed request returns its retained
+  receipt on an authorized identical retry, even after 18 was saved.
+- A missing receipt leaves the result unknown. Even a matching value
+  written by someone else cannot settle it. [Reopening the editor](draft-recovery.md#if-apply-was-in-flight)
+  must never mint a replacement request or silently clear the marker.
 
 ### Redacted concurrent edit
 
