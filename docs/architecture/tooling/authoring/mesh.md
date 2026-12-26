@@ -92,7 +92,10 @@ and picks and check materials. Preserve authored colliders and gameplay.
 
 ## Scene to mesh and back
 
-Keep both contexts private to the person, project and workspace.
+Keep both contexts private to the person and project. Use [personal editor
+identities](../canvas-layout.md#vocabulary-and-ownership) in the originating
+and destination workspaces. Resume the actual editors, including a detached
+view. A layout preset cannot substitute for suspension.
 
 1. **Scene → Edit model.** Retain the selected object and generation, camera,
    layout, focus, tool and unfinished inspector text. Read the source via
@@ -132,6 +135,7 @@ Keep both contexts private to the person, project and workspace.
   Repeat mid-drag, with a lost reply and after reconnect, conflicting edits,
   replacement and revocation.
   Require zero writes from the switch and no silent draft loss or retargeting.
+  Repeat with [unfinished work](README.md#keep-unfinished-work-in-rune) across workspaces.
 - `MESH-003` — M6 GUI, after MESH-WORKSPACE-001 and MESH-002.
   Exercise [18 in Rune](#running-editor) with pointer and keyboard. Compare
   selections, transforms, extrusion, repairs, UVs and normals with the CLI.

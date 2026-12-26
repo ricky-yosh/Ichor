@@ -246,7 +246,7 @@ running. The welcome prompt copies text only.
   against the original writer, transaction and changed paths. The service
   checks permissions and later edits before applying a reversal.
   Escape, focus moving outside the strip, disconnect, closing the view or
-  expiry after two minutes closes it. **Pin as panel** creates a separate
+  expiry after two minutes closes it. **Pin as panel** promotes the temporary Activity detail to a separate
   panel. Only the new dock position and panel type survive the session.
 - **Layout diagnostics** shows a report of validation, window and panel IDs,
   the focused panel, access, recent repair and subscription health. The
@@ -276,11 +276,12 @@ workspaces. Pin saves panel placement, without binding an Inspector to an
 object. Detach creates a secondary root. Its Close places tabs in the main
 window's first group. Zoom filters visible groups. There is no nested tree,
 stationary overlay or return-to-origin record. See the [migration risks](../docs/design/audit/workspace.md)
-before extending this shell.
+and the [accepted target](../docs/decisions-made/editor-workspaces.md) before extending this shell.
 
 The personal layout directory defaults to `~/.ichor/profiles`.
 `--profiles-dir DIR` changes it and `--profile NAME` selects a device
-profile. Layouts and scene pins use the writer, device profile and opaque
+profile. A scene pin is a reopen choice. Layouts and these pins use the writer,
+device profile and opaque
 `workspace_scope` returned by discovery for this profile and project
 [lineage](../engine/delivery/README.md#project-lineage). Without that scope
 the editor skips local persistence. After upgrading from name-only storage,

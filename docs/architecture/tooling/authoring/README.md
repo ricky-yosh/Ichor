@@ -149,6 +149,23 @@ untouched by that request.
   against the exact source, catalog and notices. Require no mixed set,
   silent fallback or replacement of the prior package.
 
+## Keep unfinished work in Rune
+
+At M6 run the [workspace checks](../workspace-witnesses.md#split-move-and-switch)
+with each tool’s **unapplied** input. Use a terrain stroke across a seam,
+the selected mesh patch and Scene text, a masked cel move, a texture
+stroke or a proposed shot cut. Compare focus, selection, source identity,
+base revision, draft and preview across a tab move, hide, workspace
+switch, [detach and return](../workspace-witnesses.md#detach-and-recover).
+Test after the gesture has ended. Test cancellation or suspension during
+a gesture separately under each tool’s rules.
+
+Require exact resumption on a match. Reconnect and race a CLI edit while
+away. Keep authorized input for comparison and reject stale Apply. Exercise
+read denial separately. Follow the [shared commit rules](#one-edit-through-two-clients).
+Report each tool independently. Neither the common controls nor a successful
+Scene–Mesh round trip qualify the others.
+
 ## How to check a workflow
 
 Keep [scene edit atomicity](../scene-edit-verification.md) as the pilot.

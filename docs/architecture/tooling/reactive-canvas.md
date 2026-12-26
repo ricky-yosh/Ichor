@@ -1,10 +1,10 @@
 # Ichor reactive canvas
 
-**Proposed GUI design for the agreed shared session.** Ichor remains a general-purpose 2D/3D code-first engine in Blood. The GUI is a visual collaborator on the same [authoritative backend](../../decisions-made/engine-control.md) used by the [Agent CLI and development Debug CLI](agent-interface.md). It is not an embedded chatbot, a second engine, or a prerequisite for building games.
+**Interaction proposal within the [accepted workspace model](../../decisions-made/editor-workspaces.md).** Ichor remains a general-purpose 2D/3D code-first engine in Blood. The GUI is a visual collaborator on the same [authoritative backend](../../decisions-made/engine-control.md) used by the [Agent CLI and development Debug CLI](agent-interface.md). It is not an embedded chatbot, a second engine, or a prerequisite for building games.
 
 ## Design intent
 
-The initial workspace contains a blank canvas, a visible command search at the top, connection status, and copyable onboarding prompts. No permanent crowded toolbar, hierarchy, inspector, console or asset browser occupies the canvas. A person can follow an agent moving a character even with the scene closed.
+The initial workspace contains a blank canvas, a visible command search at the top, connection status, and copyable onboarding prompts. The [single contextual toolbar](canvas-experience.md#workspace-controls) belongs to a working window. The welcome screen needs no hierarchy, inspector, console or asset browser. A person can follow an agent moving a character even with the scene closed.
 The [edit feedback rule](canvas-events.md#showing-an-accepted-edit)
 keeps committed state and Activity live. Follow adds local emphasis or a
 quiet offscreen cue. An ordinary edit never opens a tool or changes the
@@ -12,7 +12,7 @@ user's view. A build or test may surface its own status card.
 
 The command bar reaches every tool. Follow can be scoped to a session or
 client, paused or disabled. Its starting preference remains open. People can
-keep a manual workspace, pin panels or reduce motion independently.
+keep a manual workspace, retain views locally and reduce motion independently.
 
 ## Architecture and ownership
 
@@ -63,7 +63,7 @@ Click the visible top search or focus it with the configurable shortcut. Both po
 
 Search ranks exact tool name/alias, category and project context, then recent usage; no agent transcript required. Results explain disabled states and keyboard navigation. Enter on a search hit opens/focuses a tool or prepares a typed operation; it must not implicitly perform an irreversible or rule-bypassing action. Explicit submit is a separate user action. All invoked engine mutations carry the canonical revision/observation/idempotency rules and return actionable conflict or validation results.
 
-The command bar includes “Copy agent onboarding”, “Pause following”, “Resume following”, “Agent Activity”, “Restore personal layout”, “New panel window” and “Reduce motion”. Offer [Zoom Panel / Restore Layout](canvas-layout.md#zoom-panel--restore-layout) as a reversible window-local toggle, distinct from recovering the saved profile. Every contextual panel has a stable tool identity and can be opened manually regardless of whether it currently appears.
+The command bar includes “Copy agent onboarding”, “Pause following”, “Resume following”, “Agent Activity”, “Restore personal layout”, “New panel window” and “Reduce motion”. Offer [Zoom Panel / Restore Layout](canvas-layout.md#zoom-panel--restore-layout) as a reversible window-local toggle, distinct from recovering the saved profile. Expose [Focus mode](canvas-experience.md#accessibility-and-reduced-distraction) and native fullscreen separately. Every contextual panel has a stable tool identity and can be opened manually regardless of whether it currently appears.
 
 ## Editing together
 
@@ -76,7 +76,7 @@ the new revision or conflict. Layout reset never calls engine Undo.
 
 ## Explore the design
 
-| Focus | Proposal |
+| Focus | Owner and scope |
 | --- | --- |
 | Interaction concepts, onboarding, activity and ergonomics | [Canvas experience](canvas-experience.md) |
 | Layout, docking and window ownership | [Canvas layout](canvas-layout.md) |
@@ -90,9 +90,9 @@ the new revision or conflict. Layout reset never calls engine Undo.
 
 1. **First launch:** no project panels open; copy onboarding prompt for external agent; verify no secret/token in clipboard. Manually open a tool via command bar. No embedded chat is required.
 2. **Agent creates a 2D scene:** use the [Agent Activity walkthrough](canvas-experience.md#agent-activity), enable Follow and observe the command-bar cue with the scene closed, then explicitly show the move in the scene and compare local feedback on the next move. GUI and CLI reach the same authorized projection.
-3. **Human takes over:** pin inspector, edit field using current revision and observation, show pending/accepted/conflict. A racing agent edit does not overwrite the human's uncommitted input; user can refresh/retry or discard, and undo emits a compensating transaction.
+3. **Human takes over:** pin the inspected object, edit a field using current revision and observation, show pending/accepted/conflict. A racing agent edit does not overwrite the human's uncommitted input; user can refresh/retry or discard, and undo emits a compensating transaction.
 4. **Agent tests/exports:** current preview becomes stale after another edit; diagnostic/build card links to exact source tuple and artifacts. Failed/cancelled jobs never masquerade as successful output. A human selects recent activity to inspect historical results without editing or resetting state.
-5. **Multi-window:** pin and dock two views, duplicate one with independent camera, detach a preview to another monitor, disconnect monitor and restore accessible placement. Transient agent panels never overwrite saved personal geometry. Quiet mode suppresses auto-reveal while preserving activity and manual tools.
+5. **Multi-window:** dock two views in one workspace, duplicate one with independent camera, detach a preview to another monitor, disconnect monitor and restore accessible placement. Transient agent panels never overwrite saved personal geometry. Quiet presentation suppresses auto-reveal while preserving activity and manual tools. Exercise [native return](workspace-witnesses.md#detach-and-recover).
 
 ## Interface acceptance
 

@@ -4,9 +4,10 @@
 canvas, inspectors, activity history, and contextual panels consume the typed
 engine events defined by the [shared session protocol](session-design.md). It
 does not add a second authority, event transport, mutation protocol, or
-animation clock. The engine remains authoritative; a panel is a disposable
-projection that may be stale, incomplete, or disconnected without changing
-the project, session, world, or observation state.
+animation clock. The engine remains authoritative. Rebuild a committed
+projection from a snapshot. Protect [local
+drafts and focus](canvas-experience.md#inspect-edit-and-recover) independently.
+A stale, incomplete or disconnected panel cannot change authoritative state.
 
 The design applies to editor canvases and developer tooling. Player-facing UI
 may reuse the event envelope and projection machinery, but its privacy,
@@ -224,6 +225,11 @@ Activation policy:
 - Activation does not imply selection mutation in the world. Selection is a
   GUI-local context; if it must be shared, it uses a separate typed semantic
   UI operation with its own authorization and revision rules.
+- Resolve only within the authorized [workspace context](canvas-layout.md#reactive-panels-and-focus).
+  Even an eligible job reveal cannot steal input, move a camera, expose a
+  covered pane, change a toolbar context or switch workspaces. A hidden
+  view can update without becoming visible. On deletion clear its invalid
+  selection. Never follow a reused ID or name into a new generation.
 - If the source event becomes stale before opening, show the panel as stale
   and request a read/snapshot; never animate a value as current.
 
@@ -343,8 +349,8 @@ or superseded cue.
 
 ### Explicit inspection
 
-**Show in Scene / Show on Map** reuses the canonical view for the target
-or opens it once if closed. Repeated requests reuse it. Keep its camera
+**Show in Scene / Show on Map** reuses the compatible canonical view for the target
+in the requested workspace or opens it once if closed. Repeated requests reuse it. Keep its camera
 fixed and use text when the move is outside the view. Reauthorize the row
 and label replay **historical** with its original revisions. On a compatible
 current frame draw the retained origin ghost and destination marker as
@@ -398,7 +404,9 @@ never imply that bounded history is complete. History entries link to a
 snapshot/detail request rather than embedding unauthorized or unbounded
 payloads.
 
-Users control distraction independently of the Quiet Canvas layout.
+Keep attention policy independent of [Focus mode](canvas-experience.md#accessibility-and-reduced-distraction),
+the Quiet Canvas layout and reduced motion. The `quiet` policy below is a
+feedback choice. No mode implicitly enables Follow or camera tracking.
 Every policy preserves [personal views](canvas-layout.md) and focus.
 
 | Policy | Default behavior |
@@ -472,10 +480,10 @@ before claiming any result.
 | `GUI-EVENT-003` | Request snapshot catch-up after a per-stream gap/expiry and assert an atomic replacement with all stream watermarks; resume delivers neither duplicates nor skipped post-watermark events. |
 | `GUI-EVENT-004` | Deliver the same event ID with altered payload/target/authorization and require `event.duplicate_mismatch`, snapshot recovery, and no partial application. |
 | `GUI-EVENT-005` | Apply `latest` only to transient previews. Reject summaries of retained observations, edits, undo, redo or job facts. Combine only repaints for job progress and committed bursts after exact application. Delivery bounds hold, declared count/range summaries are exact, and no extrema/endpoint is inferred without a registered reducer. Starting at cursor N, accept an authorized summary covering N+1..N+3 with count 3, advance only that stream to N+3, accept exact N+4, and replay the identical summary without changing state/cursor. Separately reject a summary starting beyond N+1, overlapping the cursor, with wrong count/end/generation/authorization, or covering a retained terminal/error/lifecycle event: no partial application or advancement, and per-stream snapshot recovery. Verify retained transactions and terminal outcomes still apply exactly once. |
-| `GUI-EVENT-006` | Race a local pending edit with an accepted remote edit, stale conflict, lost response, and idempotent retry; GUI never labels an unresolved intent authoritative and reconciles exactly once by transaction/key. |
+| `GUI-EVENT-006` | Race a local pending edit with an accepted remote edit, stale conflict, lost response, and idempotent retry; GUI never labels an unresolved intent authoritative and reconciles exactly once by transaction/key. Compare [same-field and unrelated edits](workspace-witnesses.md#select-pin-and-resolve) in pinned and unpinned views. |
 | `GUI-EVENT-007` | Disconnect during events and reconnect with retained per-stream cursors; panel resumes exactly once. Expire one cursor and require an atomic snapshot barrier before returning to `live`. |
 | `GUI-EVENT-008` | Deliver a projection-tagged redacted change and revoke permission; values become invalidated/unknown, sensitive cache and queued old-epoch deliveries/activations are purged, and no fabricated convergence or delta animation occurs. |
-| `GUI-EVENT-009` | Emit versioned contextual activations, an explicit user selection, object deletion, and recreated generation; unknown versions are diagnosed, inferred activation is deduped, explicit context wins, and the recreated identity is never focused as the deleted one. |
+| `GUI-EVENT-009` | Emit versioned contextual activations, an explicit user selection, object deletion, and recreated generation; unknown versions are diagnosed, inferred activation is deduped, explicit context wins, and the recreated identity is never focused as the deleted one. Check [clear, unpin and late picks](workspace-witnesses.md#select-pin-and-resolve). |
 | `GUI-EVENT-010` | Inject 100 accepted edits, 1,000 supersedable preview observations and 5 terminal outcomes in 10 s at a fixed declared presentation clock. Assert the registered reveal/concurrent-panel/pulse/toast bounds, no personal geometry or focus displacement, and exact authoritative final projection/terminal history. Repeat with Follow paused, resumed, quiet/distraction mode, and reduced-motion; no queued reveal storm or large motion. Replay feedback is deterministic under its declared clock. Run the [character comparison fixture](canvas-contract-map.md#character-comparison-fixture) for burst, lifetime and recovery assertions. |
 | `GUI-EVENT-011` | Compare activity history with the source event streams under coalescing and bounded retention; retain boundaries, conflicts, denials, redactions, lifecycle barriers, and terminal outcomes while excluding unauthorized payloads and emitting eviction/resync barriers. |
 | `GUI-EVENT-012` | Replace a projection on snapshot, world reset, rewind, device loss, and animation/physics handoff; presentation history resets without moving authoritative state or reissuing external effects. |

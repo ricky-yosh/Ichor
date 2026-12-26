@@ -166,6 +166,7 @@ roughness. Use red and byte 224 below, blue and byte 64 above with a 0.5 upper m
   at x = 15, 25, 35, 45 and 65 and the red post at 55. Inspect roughness
   alone, then the composite. Escape or lost capture drops the drag preview.
   A competing CLI edit before apply shows a conflict and preserves focus.
+  Repeat with [unfinished work](README.md#keep-unfinished-work-in-rune) across workspaces.
   Replan explicitly. Exercise Undo, Redo, reopen and cook failure. Inspect
   the saved stroke through the CLI after each transition.
 

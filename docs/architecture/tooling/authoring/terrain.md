@@ -177,3 +177,4 @@ checks. Reject a mismatched collider before play. Report per device.
 - `TERRAIN-003` — M6 GUI requires TERRAIN-001, TERRAIN-002, GUI-FOUND-001,
   GUI-CMD-002 and RENDER-SNAP-001. Compare [design 11 and interactions](#use-the-brush-in-rune-at-m6)
   with saved sample values and the same generation's gameplay observations.
+  Repeat with [unfinished work](README.md#keep-unfinished-work-in-rune) across workspaces.

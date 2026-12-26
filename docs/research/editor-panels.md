@@ -2,6 +2,9 @@
 
 **Panel research · 13 December 2026.** These P1.1 comparisons predate
 the [native Blood UI decision](../decisions-made/native-storage-and-ui.md#editor).
+The [workspace decision](../decisions-made/editor-workspaces.md) now settles
+object pins, nested splits, window return, Maximize and toolbar placement.
+Treat earlier alternatives on those points as historical.
 Use the [current editor](../../editor/README.md) and [design references](../design/README.md)
 for UI work. Compare the remaining interaction choices against the
 [canvas proposal](../architecture/tooling/reactive-canvas.md) and
@@ -35,8 +38,9 @@ alone with a named **Debug** template. Save Scene, Debugger and Log, move
 Log, then restart. Expect the last working arrangement. Explicitly loading
 Debug should recall the saved copy without running a game. Test monitor
 loss, compatible view reuse and cancelling a switch that would hide a draft.
-Only **Update Debug** would replace the template. Project scoping and
-crash recovery of draft contents need separate decisions.
+Only **Update Debug** would replace the template. The [current profile](../design/audit/workspace.md#persistence-and-test-assumptions)
+already distinguishes project scope. Named templates and crash recovery
+of draft contents need separate decisions.
 
 [tmux](https://github.com/tmux/tmux/blob/3.5a/tmux.1#L3232-L3235) toggles a pane within a window.
 [WezTerm](https://github.com/wezterm/wezterm/blob/e404ea204a8094a27deae186d66c922ba6bb1b72/docs/config/lua/keyassignment/TogglePaneZoomState.md#L5-L7) restores the

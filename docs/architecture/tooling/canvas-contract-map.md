@@ -2,9 +2,10 @@
 
 **Proposed checks.** Find the [design references and scope](../../../PROGRESS/matrix.md#design-references)
 for the task. Follow [UI acceptance](../../../PROGRESS/evidence.md#ui-acceptance)
-for captures and [editor tests](../../../editor/README.md#verification). See the
+for captures and [editor tests](../../../editor/README.md#verification). Run the
+[workspace and Inspector witnesses](workspace-witnesses.md), the
 [character comparison](#character-comparison-fixture) and
-[zoom round trip](#zoom-round-trip) for worked examples.
+[zoom round trip](#zoom-round-trip).
 
 | Proposed checks | Canonical source | Shared oracle and new GUI observable |
 | --- | --- | --- |
@@ -12,7 +13,7 @@ for captures and [editor tests](../../../editor/README.md#verification). See the
 | GUI-UX-001–008 | [Experience](canvas-experience.md#measurement-plan-and-proposed-contract-checks) | AG-UX and SES, with editor-specific focus and accessibility observations. Check calm first launch, copy-only onboarding, explicit draft review, presets and mode parity. |
 | GUI-UX-009–011 | [Creator checks](canvas-experience.md#measurement-plan-and-proposed-contract-checks) | [Point & Tell, playable trials and music](../../../PROGRESS/creator-workflows.md) require real interaction beyond the headless checks. |
 | GUI-FOUND-001 | [Editor UI foundation](frontend-integration.md#editor-ui-foundation) | Compare shared primitives across workspaces, themes and accessibility settings without changing project state. |
-| TERRAIN-003, MESH-WORKSPACE-001, MESH-003, SPRITE-003, TEXTURE-003, CINEMA-003 | [Authoring journeys](../game-development-workflows.md#authoring-journeys) | Compare [each tool](authoring/README.md) with the CLI and playback. Resume both unfinished edits across [S05](authoring/mesh.md#scene-to-mesh-and-back) before accepting mesh interaction. |
+| TERRAIN-003, MESH-WORKSPACE-001, MESH-003, SPRITE-003, TEXTURE-003, CINEMA-003 | [Authoring journeys](../game-development-workflows.md#authoring-journeys) | Compare [each tool](authoring/README.md#keep-unfinished-work-in-rune) with the CLI and playback through a workspace change. Resume both unfinished edits across [S05](authoring/mesh.md#scene-to-mesh-and-back) before accepting mesh interaction. |
 | GUI-LAYOUT-001–014 | [Layout](canvas-layout.md#proposed-contract-checks) | SES projections and local layout fixtures for tree validity, independent views, persistence, focus, monitor recovery, profile isolation, diagnostics and [zoom](#zoom-round-trip). |
 | GUI-EVENT-001–014 | [Events](canvas-events.md#contract-checks) | SES event/observation streams, VER and AG-JOB/DISC; ordered projection, separate cursors, stale/revoked/pending states, bounded auto-reveal, history and render feedback. |
 
@@ -118,23 +119,46 @@ input preservation or frame safety failures.
 
 ## Zoom round trip
 
-Proposed M6 fixture for [GUI-LAYOUT-014](canvas-layout.md#zoom-panel--restore-layout).
+M6 proposal for **GUI-LAYOUT-014**. [Maximize](canvas-layout.md#zoom-panel--restore-layout)
+and Zoom are the same check. Use the [workspace setup](workspace-witnesses.md)
+and collect host, frame and control observations. Keep the existing
+[model](../../../editor/zoom_tests.blood) and [run history](../../../PROGRESS/work.md#editor-audit)
+as narrower evidence.
 
-1. Start with a focused Scene, a split containing two tabs and an unfinished
-   Inspector draft. Record the tree, geometry, focus, camera, selection,
-   saved profile digest and layout revision. Observe a second window when
-   supported. Keep Mira outside both the normal and enlarged view.
-2. Zoom Scene via search. With Follow on, deliver the [offscreen move](#character-comparison-fixture).
-   Require one Activity entry and the cue in reserved command-bar space.
-   Verify uninterrupted Scene
-   focus, fixed camera, unchanged selection, no other window change and
-   no panel reveal. Count the agent's transaction separately from the toggles.
-3. Restore and compare the recorded state, including the intact draft and
-   saved digest. Repeat via shortcut with Follow off and quiet history.
-   During text composition, exercise a candidate shortcut that conflicts
-   with the input method. Check for lost characters or an accidental toggle
-   before accepting the binding. Test monitor loss and revocation separately
-   under GUI-LAYOUT-008/012.
+1. Run [UX-043 v2](../../../PROGRESS/matrix.md#design-ux-043) with two
+   panes and [UX-089 v3](../../../PROGRESS/matrix.md#design-ux-089) with
+   four on both axes. Use unequal dividers. Start with Scene focused,
+   a second tab, a dirty inactive Inspector and another native window with
+   its own camera and focus path. Keep Mira outside all relevant views,
+   including the enlarged Scene. Record workspace, tree, editor IDs, tabs,
+   active IDs, control paths, drafts, selections, cameras, all rectangles,
+   local revision and saved profile digest.
+2. Maximize Scene via search. Compare [the enlarged pane](../../../PROGRESS/matrix.md#design-ui-066).
+   At every presentation sample through both transitions require **zero**
+   sibling and divider displacement in the underlying tree. Trace arranged
+   bounds as well as visible pixels. Require the selected pane to cover
+   the available area, with other panes inaccessible to pointer, keyboard
+   and reader actions. No second toolbar. Try an interrupted transition
+   and a repeated toggle. End in one consistent state.
+3. With Follow on, deliver the [offscreen move](#character-comparison-fixture).
+   Expect one Activity entry and a cue in reserved command-bar space.
+   Require uninterrupted Scene focus, stable camera and selection, no other
+   window or layout change and no reveal. Count the agent’s commit separately.
+   Keep the active editor and projection live.
+4. Restore. Under unchanged conditions compare exact bounds, divider
+   positions, all IDs, tab order, active tabs, drafts including caret,
+   focus, cameras, selections, saved bytes and revision with step 1.
+   Zero profile writes, layout revisions or engine commands from either
+   toggle. Separate ordinary viewport presentation and incoming events.
+   Repeat with the second window independently maximized. Restoring one
+   cannot restore or resize the other.
+5. Repeat by shortcut with Follow off and quiet history. Try a conflicting
+   key during composition. Require no lost characters or accidental toggle.
+   Compare [reduced motion](../../../PROGRESS/matrix.md#design-ux-079),
+   Focus and OS fullscreen independently. Separately resize, lose the
+   monitor, remove the view and revoke read during Maximize. Follow
+   [recovery](workspace-witnesses.md#detach-and-recover) and GUI-LAYOUT-008/012
+   instead of restoring stale geometry or protected data.
 
 ## Review record
 

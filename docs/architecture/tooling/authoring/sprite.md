@@ -107,6 +107,7 @@ a running world only on explicit adoption.
   Compare captured playback with the decoded atlas and [running screenshots](#compare-the-running-editor)
   with 19. Match CLI state after interactive commit, cancellation, rejection,
   conflict and recovery. Measure the larger workload separately.
+  Repeat with [unfinished work](README.md#keep-unfinished-work-in-rune) across workspaces.
 
 ## sprite-shore-crab-v1
 

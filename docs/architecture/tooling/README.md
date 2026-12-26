@@ -24,7 +24,7 @@ follow the [two-client edit fixture](scene-edit-verification.md) for M3.
 The [reactive canvas](reactive-canvas.md) adds a client at
 [M6](../../../PROGRESS/milestones.md#dependency-dag).
 
-[Thin frontend integration and native viewport](frontend-integration.md)
+[Native viewport and UI foundation](frontend-integration.md) · [Workspace rules](canvas-layout.md) · [Window and Inspector checks](workspace-witnesses.md) · [Current source paths](../../design/audit/README.md)
 
 **Protocol design to evaluate.** Describe parameter, result, and error schemas once and expose the available methods at runtime. OpenRPC provides a discoverable schema format. Bevy Remote demonstrates world queries, mutation, and reflection over JSON-RPC. Compare schema generation from registered operations with maintaining an explicit versioned contract before choosing tooling. [OpenRPC](https://open-rpc.org/) · [Bevy Remote](https://docs.rs/bevy/latest/bevy/remote/index.html)
 

@@ -1,10 +1,9 @@
 # Reactive blank-canvas GUI experience
 
-**Status: proposal.** This is a human-facing presentation of the shared typed
-GUI/CLI authority described in [`agent-interface.md`](agent-interface.md). It
-does not introduce an editor runtime, a second project/world store, a visual
-scripting language, or an embedded chatbot. Engine implementation, rendering,
-layout, and Blood bindings remain out of scope.
+Use the accepted [workspace model](../../decisions-made/editor-workspaces.md)
+and [shared authority](agent-interface.md). Specific onboarding, layouts,
+keys, wording and measures below are proposals. The [implementation walk](../../design/audit/README.md)
+separates current behavior from these targets.
 
 ## Product shape
 
@@ -22,6 +21,27 @@ starting layout. Split Lens and Orbit/Timeline arrange panels for editing
 and debugging. Switching layouts preserves Follow, access rights and the
 [workspace graphics preset](../presentation/presets/inspection.md#workspace-selection)
 selection. Follow's initial setting remains open.
+
+### Workspace controls
+
+Offer configurable workspace navigation. Distinguish the workspace, active
+pane and that pane’s active tab visually and semantically, even with icons,
+overflow or a shared header. Moving navigation preserves editor identities,
+input, camera and selection. No default edge, reveal gesture or header
+density follows from the [studies](../../design/catalog-navigation.md).
+
+In a working window use **one stationary bottom-centered contextual toolbar**.
+Switch its actions in place when the active pane or editor changes.
+Never move it to that pane or repeat it in siblings. Pane-local headers
+and fields may remain. Focus in the toolbar, a menu or search keeps the
+origin context. Return to the invoking control on dismissal. Reject an
+obsolete action if the editor, target or access changed. Do not reach
+through a modal. Background events cannot seize context.
+
+Keep a named, keyboard-reachable overflow on compact widths. Expose every
+applicable action, active tool, disabled reason and route back. Keep the
+toolbar anchor stable and out of the way of navigation, drafts and status.
+Test [context and keyboard routing](workspace-witnesses.md#route-one-command).
 
 ### Blank-canvas states
 
@@ -53,8 +73,8 @@ animated demo, unsolicited telemetry, or persistent assistant panel.
    strip; it does not infer a default world from stale local context.
 3. An optional nonblocking first-run walkthrough highlights canvas, command bar, copy onboarding prompt, and status
    strip in four steps. Every step is skippable (one Skip action), replayable from Help, and usable with keyboard focus; it does not open or persist panels, and skipping keeps focus on the previous control.
-4. Selecting an object reveals a context rail with inspect, frame, rename, and
-   edit actions that are available in the current capability set. A mutation
+4. Selecting an object updates the [Inspector](#inspect-edit-and-recover).
+   A context rail could offer inspect, frame, rename and edit where allowed. A mutation
    preview names target, expected revision, fields, and resulting operation.
 5. Commit returns transaction/revision evidence. The canvas animates selection
    feedback only after the accepted result arrives; lost acknowledgements offer
@@ -116,28 +136,58 @@ Copying text grants no authorization and creates no network handoff; clipboard t
 
 ### Inspect, edit, and recover
 
-1. Click, keyboard-select, or use the outline to establish a persistent target.
-2. The inspector displays only selected fields by default, with an affordance
-   to request a bounded projection. Unknown, inaccessible, and omitted values
-   remain distinct.
-3. Edit mode shows a draft diff and validation result. **Apply** is disabled
-   until required fields and target revision are known.
-4. After another client changes the target, the inspector marks the draft
-   stale, preserves the user’s uncommitted values locally, and offers reread,
-   compare, or discard. It never merges by guessing.
-5. Use ordinary Undo for your own work. To [undo an agent change](session-design.md#reversing-an-agent-edit),
-   review the selected transaction, submit explicitly, then inspect Redo.
-   A denial or conflict preserves the current state.
+- Pick on a compatible displayed frame or use the keyboard or outline.
+  Scope to editor, target, generation and revision. Show selection,
+  committed fields and an option for more authorized detail. Distinguish
+  omitted, unknown and denied values. An empty hit or explicit clear
+  deselects locally. Dismiss an idle unpinned card. Deselecting, changing
+  tools or hiding cannot discard or apply a draft.
+- Float near the visible selection. Fit inside the work area clear of
+  its projected bounds, active controls and reserved chrome. Never pan
+  the camera. If space runs out, compact with reachable details or offer
+  docking, hiding or [native detach](canvas-layout.md#docking-tabbing-floating-and-pinning).
+  Keep inspection reachable even when the target fills the view. Recompute
+  on a new selection **before** editing. During input hold the card, caret
+  and scroll still, even on remote motion or an error. Only an explicit
+  move or a host constraint can force repositioning. Keep the draft and
+  focus through that transition.
+- An **Inspector pin** binds this editor to the inspected identity and
+  generation. Another selection cannot retarget it. Unpin explicitly.
+  Keep unresolved input bound to its original target. Clear a deleted
+  selection, mark the old target unavailable and reject late picks.
+  A new object of the same name cannot inherit its pin, draft or command.
+- Capture editable value, field identity and base revision. Show validation
+  and diff. Apply requires the current target, access and a reviewed plan.
+  For another human’s or agent’s write to the same field, show permitted
+  actor, field, base, mine and saved values with revision and outcome.
+  Keep text and composition. If details are hidden say what is unavailable.
+  Distinguish a separate field or object change from that conflict. Even
+  then, invalidate a stale plan and check dependencies before submitting.
+- Offer comparison, taking saved values explicitly or reviewing a fresh
+  proposal using the draft. No guessed merge. A second race reopens review.
+  Handle [pending outcomes](canvas-events.md#coalescing-concurrency-and-disconnect)
+  and [revocation](canvas-layout.md#personal-independence-and-collaboration-boundaries)
+  before resuming. Test [pins and concurrent writes](workspace-witnesses.md#select-pin-and-resolve).
+- Ordinary Undo targets your own work. To [undo an agent change](session-design.md#reversing-an-agent-edit),
+  review the selected transaction, submit explicitly, then inspect Redo.
+  Denial or conflict preserves the current state.
 
 ### Run, capture, and diagnose
 
-A contextual run strip, manually opened or revealed during a qualifying run, groups permitted run, pause, step, capture, replay, and job status. It is absent at first launch; development-only controls require the discovered backend capability. A
-job opens a compact progress popover with queued/running/terminal state,
-manifest, input revision, and cancel semantics. Detailed logs and artifacts
+Expose run, pause, step, capture, replay and job actions through the same
+window toolbar or search. The suggested run strip is a context of that
+toolbar. It is absent at first launch. Require actual backend capabilities,
+including development-only controls. Job feedback may use a bounded
+popover under the [reveal policy](canvas-events.md#contextual-panel-activation).
+Show queued/running/terminal state, manifest, input revision and cancellation.
+Detailed logs and artifacts
 open in a separate result view. A capture labelled historical/stale stays
 labelled stale even if the canvas has advanced.
 
 ## Text wireframes
+
+Early copy and hierarchy sketches. Use the [current references](../../design/README.md)
+and [workspace controls](#workspace-controls) for placement.
 
 ### Quiet Canvas / welcome
 
@@ -193,13 +243,14 @@ have equivalent outline/list actions; color is never the only stale, selected,
 error, or capability signal. Names and roles are localized strings separate
 from object IDs, while diagnostics preserve stable IDs.
 
-Reduced-distraction mode hides nonessential grid, animation, minimap, hover
-previews, decorative transitions, and noncritical notifications. It keeps
-focus, selection, revision, errors, progress, and confirmation affordances.
-Respect OS reduced-motion, high-contrast, font scaling, pointer-size, and
-screen-reader settings. A “focus canvas” command must not trap keyboard focus;
-the command bar and status strip remain reachable. Audio cues are optional and
-never the sole notification channel.
+**Focus mode** reduces distraction independently of Maximize, OS
+fullscreen, Follow and the accessibility preferences. Test hiding grid,
+decorative motion, minimap, hover previews and noncritical notifications.
+Keep command access, focus, selection, revision, errors, progress and
+confirmation reachable. Preserve drafts and reserved toolbar position.
+No keyboard trap. Do not rewrite a preference when temporarily suppressing
+a cue. Honor OS reduced motion, high contrast, text scale, pointer size
+and screen readers in every mode. Never rely on sound alone.
 
 ## Measurement plan and proposed contract checks
 
@@ -214,13 +265,13 @@ single “ease” score.
 | ID | Proposed measurable assertion |
 | --- | --- |
 | `GUI-UX-001` | With a fresh GUI profile and one existing authorized project/session fixture, at least 29 of 30 runs reach a connected inspectable canvas within 3 user activations: (1) Open or Connect, (2) select the named existing target, (3) confirm displayed project/session identity. Typing/search and optional walkthrough actions are reported separately; disabled walkthrough is the threshold fixture. Unavailable is separately classified; no run creates a hidden project/session. |
-| `GUI-UX-002` | For a supported deterministic edit, at least 29 of 30 runs show target, expected revision, diff, and accepted resulting revision before/after commit; stale drafts remain uncommitted. Use the [character comparison fixture](canvas-contract-map.md#character-comparison-fixture) for visible and hidden targets, draft and focus checks, and authorized agent Undo and Redo. |
+| `GUI-UX-002` | For a supported deterministic edit, at least 29 of 30 runs show target, expected revision, diff, and accepted resulting revision before/after commit; stale drafts remain uncommitted. Use the [character comparison fixture](canvas-contract-map.md#character-comparison-fixture) for visible and hidden targets, draft and focus checks, and authorized agent Undo and Redo. Run the [Inspector comparison](workspace-witnesses.md#select-pin-and-resolve) with conflicting and unrelated writes. |
 | `GUI-UX-003` | Injected stale revision, lost acknowledgement, capability absence, and expired artifact cases show a stable code/status plus one legal next action in all 30 runs per injected case; no silent retry or current-artifact substitution occurs. |
 | `GUI-UX-004` | Command-bar discovery finds a registered read/edit/job operation in p95 ≤ 2 seconds interaction time and ≤ 4 keystrokes after focusing search for a preregistered short alias fixture, while exposing capability and effect before invocation. |
-| `GUI-UX-005` | Keyboard-only and screen-reader semantic flows complete open → select → inspect → review → cancel in at least 29 of 30 runs with no focus trap; every canvas-only action has a semantic equivalent. On each [claimed device](../../decisions-made/native-storage-and-ui.md#editor) repeat with the platform screen reader. Record focus, announcements and return after cancel separately from any in-memory semantic snapshot. |
-| `GUI-UX-006` | Reduced-distraction mode removes declared nonessential surfaces and motion while preserving 100% of required focus, revision, error, progress, and confirmation signals in an accessibility snapshot. |
+| `GUI-UX-005` | Keyboard-only and screen-reader semantic flows complete open → select → inspect → review → cancel in at least 29 of 30 runs with no focus trap; every canvas-only action has a semantic equivalent. On each [claimed device](../../decisions-made/native-storage-and-ui.md#editor) repeat with the platform screen reader. Record focus, announcements and return after cancel separately from any in-memory semantic snapshot. Cover [compact navigation and command routing](workspace-witnesses.md#route-one-command). |
+| `GUI-UX-006` | Focus removes declared distractions and motion while retaining 100% of required focus, revision, error, progress and confirmation signals in an accessibility snapshot. Toggle independently of Maximize, fullscreen and motion preferences in the [running window](workspace-witnesses.md#route-one-command). |
 | `GUI-UX-007` | Copy onboarding/brief emits exactly the previewed text and explicitly selected context, no secrets or hidden transcript; zero automatic process launches, connection changes or engine mutations in fixture runs. Agent transactions are separately authenticated and reflected without a GUI gate. |
-| `GUI-UX-008` | Quiet Canvas, Split Lens and Orbit/Timeline show the same committed revisions, transactions, job states and artifact freshness. Run the [layout and graphics isolation check](../presentation/presets/inspection.md#layout-and-graphics-isolation) with the same personal profile. |
+| `GUI-UX-008` | Quiet Canvas, Split Lens and Orbit/Timeline show the same committed revisions, transactions, job states and artifact freshness. Switch the active editor and compare [toolbar context](workspace-witnesses.md#route-one-command). Run the [layout and graphics isolation check](../presentation/presets/inspection.md#layout-and-graphics-isolation) with the same personal profile. |
 | `GUI-UX-009` | Exercise [Point & Tell](point-and-tell.md) on a scene surface and a real replay moment with speech and typing. Show target, attachment and reach. Change camera or replace geometry between display and pick. Resolve the displayed occurrence or require reselection. Correct without repeating the instruction. Check pending and acknowledged choices against the second client's reference. Deny microphone access and complete the typed path. No implicit edit. |
 | `GUI-UX-010` | Take control of the [playable proposal](playable-previews.md), cross the doorway and inspect the live view from a second client. Require distinct trial and live state. Show an admission refusal without taking focus or changing the live view. Discard, then repeat with explicit accept. Only acceptance shows the reviewed edit once in Activity. Restore the prior layout, focus, camera, selection and draft on exit. |
 | `GUI-UX-011` | In the selected [music workflow](music-authoring.md), compose and audition a phrase, reopen it and revise its ending. Compare [saved, failed cook, published and adopted states](song-and-level.md) with the CLI. Hear the chosen revision in the game on an authorized device. Match the auditioned revision. A late old render cannot replace it or overwrite an unfinished edit. |
