@@ -1,7 +1,7 @@
 # Session storage
 
 `ichorstore` keeps one complete session snapshot in a local SQLite 3 file.
-Blood 0.0.19 supplies `bsqlite` through the workspace lock. Use an existing
+Blood 0.0.23 supplies `bsqlite` through the workspace lock. Use an existing
 directory owned by the effective user with no group or other write access.
 Use a physical path without symlinks, including on macOS. Only private
 regular files (0600, one hard link, same owner) qualify. Keep the directory

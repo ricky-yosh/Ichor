@@ -5,7 +5,7 @@ both suites and the retired viewer. Use [current native selectors](README.md#sel
 and [remaining host checks](../PROGRESS/native-parity.md#pairs-still-required)
 for development. [Comparison results](../PROGRESS/native-parity.md) · [Case map](python-coverage.tsv)
 
-Use a private Linux x86-64 checkout, [Blood 0.0.19](../docs/research/blood-setup.md)
+Use a private Linux x86-64 checkout, [Blood 0.0.23](../docs/research/blood-setup.md)
 and the offline viewer prerequisites in `PROGRESS/projections-native-checks.md` at `fea80a5`.
 Set `ICHOR_NATIVE_BIN` and `CHROMIUM` before starting. Use a Clang setup
 that can build the [headless UI](../PROGRESS/native-parity.md#linux-reproduction).

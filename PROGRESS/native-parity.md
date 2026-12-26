@@ -74,9 +74,10 @@ Discovery, a missing-input failure and a host skip give no positive result.
 
 ## Linux reproduction
 
-With the pinned **Blood 0.0.19** and a fresh native object cache, use
-Clang 19 on Linux x86-64 with Wayland client, XCB and xkbcommon headers
-visible to Clang. From the fetched Ichor workspace run
+The original run used a fresh native object cache and Clang 19 on Linux
+x86-64 with Wayland client, XCB and xkbcommon headers visible to Clang.
+See the [current desktop gate](../tools/ci/README.md#linux-desktop-blocker)
+before repeating the editor build.
 
 ```sh
 mkdir -p build

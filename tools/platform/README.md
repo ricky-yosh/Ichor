@@ -17,7 +17,7 @@ below is separate from that hands-on beta check.
 
 ## Run
 
-Use [Blood 0.0.19](../../docs/research/blood-setup.md) and an ordinary
+Use [Blood 0.0.23](../../docs/research/blood-setup.md) and an ordinary
 account that can create local UNIX sockets. The only service connections
 are to temporary test authorities. Start with a fresh evidence directory.
 Keep it private because the logs include local paths and device details.

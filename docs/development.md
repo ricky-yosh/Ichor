@@ -6,10 +6,16 @@ Check shared changes in [both example games](examples/editable-games.md).
 
 Read [host setup](research/blood-setup.md) and `~/.blood/default/share/skill/SKILL.md`.
 For a standard install, run `export PATH="$HOME/.blood/bin:$PATH"` and confirm
-[Blood 0.0.19](../workspace.blood) with `blood --version`. From the root run
+[Blood 0.0.23](../workspace.blood) with `blood --version`. From the root run
 `blood pkg fetch` with [package.lock](../package.lock). Choose a [build mode](../tools/ci/README.md#reproduce-locally)
 and try the [headless starter](getting-started.md#start-a-project).
 The engine renders in software and mixes audio offline.
+
+Use the same compiler for Ichor and authored games. The [game source
+reader](../engine/gamecode/source.blood) requires the exact generated
+manifest. Preserve authored files and regenerate the trusted manifest from
+the current template before rebuilding an older project. Recheck build,
+content and replay identities. Never relabel an existing binary or recording.
 
 - Linux x86-64 uses Clang and LLD for headless and terminal work.
 - macOS 15+ arm64 uses Xcode Command Line Tools, Metal for Rune smoke tests and `afplay` for sound.

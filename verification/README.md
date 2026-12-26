@@ -1,6 +1,6 @@
 # Two-client scene edit pilot
 
-Run from the checkout root with Blood 0.0.19 and its matching test dependency.
+Run from the checkout root with Blood 0.0.23 and its matching test dependency.
 Build both the production and development servers and their clients first.
 
 ```sh

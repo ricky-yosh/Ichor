@@ -8,7 +8,7 @@ declared mechanism. No platform, milestone or engine contract is promoted here.
 
 Follow [Blood setup](../docs/research/blood-setup.md). Return from
 `$work/hello` to the [Ichor workspace root](../docs/getting-started.md#build)
-in the same shell. Keep `$work` and its v0.0.19 source checkout.
+in the same shell. Keep `$work` and its v0.0.23 source checkout.
 Use Python 3, Git, Clang and the host linker.
 On Linux include LLD and binutils on PATH. On macOS select Xcode or its
 command-line tools. Run as a regular user so file permissions apply.
@@ -38,7 +38,33 @@ local paths and machine details in authorized storage. The runner exits
 nonzero on fixture failures. A successful exit cannot establish evidence
 retention, independent CI execution or target qualification.
 
+## Blood 0.0.23 on Linux
+
+At `dd64d8c` on Debian 13 x86-64, setup and B-01 through B-08 passed
+using the [pinned source and archive](../tools/qualification/manifest.json),
+Clang and LLD 19.1.7. The installed compiler reported `#304e45c1`,
+store `#ce5d0f30`. Its executable SHA-256 was
+`94a976eface5c6d2aa6e47ecc67791e0efbd041c6cc01b56c430428855e3d654`.
+
+- B-01 reproduced the seeded VM failure and replayed both the original and
+  reduced inputs before and after correction. All four symbol probes
+  reported `missing-lldb`. Debugger operation remains open.
+- [B-04](../tools/qualification/checks/schedule_tests.blood) compared both
+  modeled publication orders with overlapping workers on distinct threads.
+  The planted fault exposed `[5, 3, 13]` on trace `[1, 0, 2]`. The fixed
+  reduction produced 11 in either order. Cancellation and drain also passed.
+- The [virtual clock probe](../tools/qualification/host/clock_tests.blood)
+  encountered a lint false positive. The [sleep rule](https://github.com/anomalyco/blood/blob/v0.0.23/compiler/lint/rules/test_quality.blood#L1824-L1836)
+  misses [SimClock](https://github.com/anomalyco/blood/blob/v0.0.23/std/tasks.blood#L1926-L1931).
+  Calling its underlying fiber sleep kept the exact one-second VM
+  assertion and passed lint without suppressions.
+- The local summary records `retention_verified: false` and
+  `target_qualification: incomplete`. Repeat independently on Ubuntu and
+  macOS arm64. See the separate [Ichor run](work.md#blood-0023-migration).
+
 ## Local observations
+
+These Mac results predate the current pin. They provide no 0.0.23 qualification.
 
 On 22 December 2026 the local development host ran macOS 27.3.1 on arm64
 with Apple Clang 21.0.0 (clang-2100.3.34.2) and Apple ld 27037.1.

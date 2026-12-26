@@ -23,11 +23,13 @@ Other links in the deep dives are inherited research or unverified evaluation le
 
 ## Verification tools
 
-The [December 2026 comparison](blood-verification.md) separates local
-Blood 0.0.19 test runs and a subprocess experiment from source review
-of Tear 0.4.0. It informs the [test strategy](../architecture/tooling/verification-design.md#choosing-a-test).
-For subsequent runs on the Ichor control path, see the [two-client
-pilot](../../PROGRESS/work.md#scene-edit-pilot) and [CI replay](../../PROGRESS/work.md#continuous-builds).
+The [current comparison](blood-verification.md) connects the released
+Blood APIs to the [test strategy](../architecture/tooling/verification-design.md#choosing-a-test)
+and [Ichor runs](../../PROGRESS/work.md#blood-0023-migration).
+The [original comparison](https://github.com/ricky-yosh/Ichor/blob/d891aebac6355c15b54fa027db44e7ffa3582dac/docs/research/blood-verification.md)
+separates earlier Blood experiments from source review of Tear 0.4.0.
+See the [two-client pilot](../../PROGRESS/work.md#scene-edit-pilot)
+and [CI replay](../../PROGRESS/work.md#continuous-builds) for prior evidence.
 
 ## Agent-oriented transaction precedent: Sculta
 

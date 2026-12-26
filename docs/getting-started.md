@@ -14,7 +14,7 @@ For a source build on Apple silicon, follow the steps below. On Linux x86-64,
 use `sh tools/build.sh release` in place of the desktop command.
 [Linux desktop builds are blocked](../tools/ci/README.md#linux-desktop-blocker).
 
-Install [Blood 0.0.19](research/blood-setup.md) and put `blood` on your
+Install [Blood 0.0.23](research/blood-setup.md) and put `blood` on your
 path. Run these commands from the workspace root. The lockfile pins the
 official packages to the release source commit and content hashes.
 

@@ -2,7 +2,7 @@
 
 [Build](../docs/getting-started.md) · [Reproduce CI](../tools/ci/README.md) · [Evidence](../PROGRESS/evidence.md)
 
-Run from the repository root as an ordinary user with Blood 0.0.19 and
+Run from the repository root as an ordinary user with Blood 0.0.23 and
 the locked packages fetched. Build matching release and development tools
 with `sh tools/build.sh dev`. Set `ICHOR_BIN_DIR` to the absolute binary
 directory if you use another build. Use a disposable checkout for CI.

@@ -1,6 +1,6 @@
 # Ichor editor
 
-The desktop adapter uses Rune, Blood’s native UI. Blood 0.0.19 exposes
+The desktop adapter uses Rune, Blood’s native UI. Blood 0.0.23 exposes
 the toolkit as `ui` and `ui.app` in `pkg/ui`. It connects to an existing
 local Ichor service over the same protected JSON-RPC transport as the CLI.
 The editor never reads a project database directly.

@@ -166,8 +166,8 @@ raw evidence to authorized storage and redact shared reports.
 | Witness | How to repeat it |
 | --- | --- |
 | Seeded runner test | Save original and reduced `bt1_` tokens separately. Use `blood test --replay '<token>'` with the exact test root and supported engine. Verify which witness the printed command selects. |
-| Library tape | Route the token to the producing API. `TrialOptions.replay` runs one token and ignores fresh trials. `regress` runs saved cases before new trials. Use `Spec.replay_trace` for a compatible model, `replay_simulate` for a simulation or `LinearOptions.replay` with the original calls. Recheck the full history after replaying a subset. |
-| Graph or schedule | Save the root and trace, edge or lasso (stem and cycle). For `ConcFailure` store the tag, original choices, `shrink_choices` result and events. Rerun the pinned harness and verify the same failure. These witnesses use their own replay data. |
+| Library tape | Save the campaign seed and the trial seed carried by the token separately. Route the token to the producing API. `TrialOptions.replay` runs one token and ignores fresh trials. `regress` runs saved cases before new trials. Use `Spec.replay_trace` for a compatible model, `replay_simulate` for a simulation or `LinearOptions.replay` with the original calls. Recheck the full history after replaying a subset. |
+| Graph or schedule | Save the root and trace, edge or lasso (stem and cycle). For [publication schedules](../engine/schedule/publication_tests.blood) save the failure ID, shortest actor trace, enabled sets, conflicts and observed events. Rerun the pinned harness and verify the same failure. These witnesses use their own replay data. |
 | Native process test | Save the action tape and token plus actual ordered interactions. Reconstruct on a clean project and backend for every candidate. Require identical failure identity and first divergent state on replay. |
 | Engine run | Follow the [tick and checkpoint contract](../docs/architecture/tooling/verification-design.md#replay-and-determinism-contract). Model choices alone cannot reconstruct a game. |
 

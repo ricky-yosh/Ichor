@@ -6,8 +6,37 @@ was exercised, what failed and what remains. For editor work include the
 [UI comparison](evidence.md#ui-acceptance). Use [implementation.md](implementation.md)
 for code and test declarations even when no run is recorded.
 
-[Continuous builds](#continuous-builds) · [Beta handoff](#coverage-at-the-beta-handoff) ·
+[Blood 0.0.23](#blood-0023-migration) · [Continuous builds](#continuous-builds) · [Beta handoff](#coverage-at-the-beta-handoff) ·
 [Scene edit pilot](#scene-edit-pilot) · [Open qualification](#open-qualification)
+
+## Blood 0.0.23 migration
+
+Local Debian 13 x86-64 development run on `d891aeb` plus `adf5368`,
+`9a2b4cd` and `dd64d8c`. See [compiler and probe evidence](blood-runs.md#blood-0023-on-linux)
+and [CI reproduction](../tools/ci/README.md#reproduce-locally).
+Verdict caching was disabled. Keep raw logs and replay workspaces private.
+
+| Check | Observed result |
+| --- | --- |
+| SES-CATALOG-013 | The original [query fixture](../engine/catalog/discover_tests.blood) sent duplicate depths before and after changing compilers. With one explicit depth, all three targeted tests passed natively and in release. All 43 catalog tests passed natively. |
+| EXE-CONCUR-001 and SES-DEBUG-015 | Both [pool orders](../engine/schedule/publication_tests.blood) and the shortest arrival-order failure replayed. The [clock model](../dev/live/model_tests.blood) caught the planted Step offset on original and reduced inputs and passed both clean controls. The 17-case release selection also covered CONTENT-019, game snapshots and Finder. |
+| SES-ATOMIC-019 | The [pilot](../verification/README.md#replay) used the scanned release server. Seven native tests passed. The finite model reached 1,781 states and 23,148 edges at depth six. Sampling accepted 256 histories at seed 41. Real clients exercised 13 fixed and 61 generated actions. The planted partial commit shrank from five actions to two in 87 attempts. Both separate replays reproduced the same batch divergence. Both clean controls passed. |
+| Workspace | All 12 locked packages verified online and offline. SDK and template checks, `blood check`, lint and 544 fresh headless native tests passed. The full command stopped at tooling (28/37). A separate `--release` run passed the identical 544 tests. Both runs completed all 579 cases with zero skips, refusals, omissions or cached verdicts. |
+| Separate Linux stages | The package build and release exclusion scans passed. Two clean builds matched on all three release binary hashes. The extracted CLI archive built, packaged, verified, installed, played and resumed the starter. All 91 process cases and one agent smoke case passed. |
+| Editor and player | Both release entry points compiled and 84/84 native module tests passed. The host lacks Wayland, XCB and xkbcommon headers. This exercises the headless build only. Keep the [desktop gate](../tools/ci/README.md#linux-desktop-blocker) open. |
+
+**Full run incomplete.** [#24](https://github.com/ricky-yosh/Ichor/pull/24)
+added 147 media files absent from the design catalog. On the base and the
+migration branch this blocks matrix and queue validation and two Python
+progress tests. A disposable control with the same migration code and only
+the pre-#24 design tree passed 37/37 tooling and 12/12 Python progress
+tests. The design catalog owner must reconcile the references before rerunning CI.
+
+The optional debugger check skipped. Both required debugger checks failed
+with `debug.unavailable` because this host lacks `/usr/bin/lldb`.
+Repeat on a permitted host. The OSV query was denied and the Ubuntu
+native advisory check requires Ubuntu 24.04. No Mac execution, GUI
+qualification or publishing occurred. Earlier entries describe their own pins.
 
 ## Beta scope
 
@@ -36,7 +65,7 @@ automated suite on `main`, version tags and manual full runs.
 
 - `286e785` pinned Blood 0.0.19. Local fast-forward from
   `codex/toolchain` retained the worker commit unchanged. The installed
-  macOS arm64 archive receipt matched [setup](../docs/research/blood-setup.md).
+  macOS arm64 archive receipt matched the [historical setup](https://github.com/ricky-yosh/Ichor/blob/d891aebac6355c15b54fa027db44e7ffa3582dac/docs/research/blood-setup.md).
   Tagged source `2d107f137191b2c89b36998034017627a48fbf34` differs from
   the installed skill only in the manual install version. With that checkout
   outside Ichor, `bash skills/blood/check-examples` passed 49 tests in

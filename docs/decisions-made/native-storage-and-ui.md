@@ -7,13 +7,13 @@ the editor's final appearance remain separate decisions.
 ## Project persistence
 
 The backend owns the project database. Use
-[Blood's bsqlite](https://github.com/anomalyco/blood/tree/v0.0.19/pkg/bsqlite)
+[Blood's bsqlite](https://github.com/anomalyco/blood/tree/v0.0.23/pkg/bsqlite)
 from the [pinned toolchain](../research/blood-setup.md) in place of Turso.
 It implements SQLite transactions in Blood. No hosted database, account,
 network service or external SQLite binding is required.
 
 Use bound values in a versioned snapshot table. Restrict SQL to the
-[release's supported subset](https://github.com/anomalyco/blood/blob/v0.0.19/pkg/bsqlite/README.md#file-format-and-sql-support).
+[release's supported subset](https://github.com/anomalyco/blood/blob/v0.0.23/pkg/bsqlite/README.md#file-format-and-sql-support).
 Use the keyed constructors with fresh OS randomness when opening untrusted
 data. The default constructors use a fixed zero hash key. Keep the
 database and any journal together in a private local directory. Publish
@@ -36,11 +36,11 @@ project sizes, recovery time or write amplification exceed approved budgets.
 
 ## Editor
 
-Use Blood's [native UI](https://github.com/anomalyco/blood/tree/v0.0.19/pkg/ui)
-and [application host](https://github.com/anomalyco/blood/tree/v0.0.19/pkg/ui/app).
+Use Blood's [native UI](https://github.com/anomalyco/blood/tree/v0.0.23/pkg/ui)
+and [application host](https://github.com/anomalyco/blood/tree/v0.0.23/pkg/ui/app).
 In Ichor, Rune refers to these packages, named `ui` and `ui.app` in the
 release. Only the desktop apps depend on
-[`ui.desktop`](https://github.com/anomalyco/blood/tree/v0.0.19/pkg/ui/desktop)
+[`ui.desktop`](https://github.com/anomalyco/blood/tree/v0.0.23/pkg/ui/desktop)
 for native file and folder selection. Keep typed paths available on
 hosts without a native dialog. The editor needs no separate Rune checkout
 or Rust bridge.
