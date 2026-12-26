@@ -86,6 +86,22 @@ output or assistive technology.
   [schema 2 guide](../editor/README.md#workspace-layouts) instead of
   assuming the old two-group limit. Physical monitor changes,
   platform delivery and crash recovery remain open.
+- **SES-PREVIEW-024, SES-RETRY-006**. The clean `6f03759d` process lane
+  passed 100/103. One obsolete mesh assertion and two preview tests
+  assumed the old error or replay behavior. On change `lpkulyww` over
+  `5a6e9506`, `blood test integration/preview_tests.blood engine/preview/
+  --engine native --timeout 600` passed 30/30 against the clean dev binaries.
+  [Accept vs revoke](../integration/preview_tests.blood) now requires
+  one attributed commit and a redacted refusal on both transports after
+  withdrawal, before and after restart. With no withdrawal the exact
+  receipt survives restart, while a changed payload is rejected.
+- **Scene edit pilot**. On clean `6f03759d` the production-server
+  [qualification run](../verification/qualify.sh) passed 7/7 with the
+  pinned test-only package, including 1,781 states and 23,148 edges
+  through depth six. The original and minimized injected-failure
+  replays each reproduced the same witness. Private pilot log, executable
+  checksums and replay files retained. This run predates the importer
+  and authoring changes.
 
 ## Merged-main debugging and catalog checks
 
