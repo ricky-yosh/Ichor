@@ -106,3 +106,112 @@ class DesignTests(unittest.TestCase):
             (directory / "ui-images/02-end.png").write_bytes(b"fixture")
             with self.assertRaisesRegex(ValueError, "unlisted design assets"):
                 catalog(directory)
+
+
+class CatalogTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.index = self.root / "README.md"
+        self.ui = "ui-images/panes/ui-071-tabs-v3.jpg"
+        self.ux = "ux-videos/panes/ux-038-split-v2.mp4"
+
+    def asset(self, path):
+        p = self.root / path
+        p.parent.mkdir(exist_ok=True, parents=True)
+        p.write_bytes(b"fixture")
+        return p
+
+    def row(self, key, path, note="Observe"):
+        return (f"| [{key} Title]({path}) | {note} | "
+                f"[scope](../../PROGRESS/matrix.md#design-{key.lower()}) |")
+
+    def read(self, *rows):
+        self.index.write_text("\n".join(rows), encoding="utf-8")
+        return catalog(self.root)
+
+    def test_independent_numbering_jpegs_and_scoped_shared_revision(self):
+        self.asset(self.ui)
+        self.asset(self.ux)
+        legacy = "ui-images/38-input.png"
+        other = "ui-images/alternatives/ui-100-row.jpeg"
+        self.asset(legacy)
+        self.asset(other)
+        rows = [f"| [38 Mapping]({legacy}) | — |", self.row("UI-071", self.ui),
+                self.row("UI-100", self.ui, f"Earlier [alternative]({other})"),
+                self.row("UX-038", self.ux)]
+        items = self.read(*rows)
+        self.assertEqual(set(items), {"38", "UI-071", "UI-100", "UX-038"})
+        self.assertEqual(items["UI-100"][1], [self.ui, other])
+        self.assertEqual(items["UX-038"][1], [self.ux])
+        with self.assertRaisesRegex(ValueError, "alias"):
+            self.read(*rows[2:])
+        for bad in (rows[1], self.row("UI-070", self.ui), self.row("UX-071", self.ui),
+                    self.row("071", self.ui), self.row("UX-38", self.ux),
+                    self.row("UX-039", self.ux).replace("#design-ux-039", "#design-38")):
+            with self.subTest(row=bad), self.assertRaises(ValueError):
+                self.read(*rows, bad)
+
+    def test_import_names_are_provenance_only(self):
+        for path in ("ui-images/060 - Two panes.png", "ui-images/UI images/ui-060-pane.png",
+                     "ui-images/ui-061-wrong-prefix.png", "ui-images/060-two-panes.png"):
+            asset = self.asset(path)
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "invalid design asset"):
+                self.read(self.row("UI-060", path))
+            asset.unlink()
+        normal = "ui-images/panes/ui-060-two-panes-v2.png"
+        self.asset(normal)
+        self.assertIn("UI-060", self.read(self.row("UI-060", normal)))
+
+    def test_retirement_does_not_retire_independent_motion(self):
+        retired = "| UI-093 Toolbar | Superseded by UI-102. | [scope](../../PROGRESS/matrix.md#design-ui-093) |"
+        path = "ux-videos/ux-093-inspector.mp4"
+        self.asset(path)
+        motion = self.row("UX-093", path)
+        self.assertEqual(self.read(retired, motion)["UI-093"][1], [])
+        with self.assertRaisesRegex(ValueError, "retired"):
+            self.read(self.row("UI-093", path), motion)
+        with self.assertRaisesRegex(ValueError, "missing design asset"):
+            self.read(retired.replace("093", "095"), motion)
+
+    def test_assets_and_chapters_cannot_hide_or_escape(self):
+        good = self.row("UI-071", self.ui)
+        real = self.asset(self.ui)
+        self.read(good)
+        for bad in ("/" + self.ui, "../" + self.ui, self.ui.replace("panes/", "panes/../panes/"),
+                    self.ui.replace("/", "%2f"), self.ui.replace("/", "\\"), self.ui + "#anchor"):
+            with self.subTest(path=bad), self.assertRaises(ValueError):
+                self.read(self.row("UI-071", bad))
+        chapter = self.root / "catalog-panes.md"
+        chapter.write_text(good, encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "unlinked"):
+            self.read(good)
+        route = "[Panes](catalog-panes.md)"
+        self.read(route)
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            self.read(route, good)
+        orphan = self.asset("ui-images/other.jpeg")
+        with self.assertRaisesRegex(ValueError, "unlisted"):
+            self.read(route)
+        orphan.unlink()
+        real.write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "invalid design asset"):
+            self.read(route)
+        real.unlink()
+        with self.assertRaisesRegex(ValueError, "invalid design asset"):
+            self.read(route)
+        real.symlink_to(chapter)
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            self.read(route)
+
+    def test_rejects_fake_clip_pair_and_silent_variant(self):
+        still = "ui-images/38-input.png"
+        clip = "ux-videos/38-39-pair.mp4"
+        self.asset(still)
+        self.asset(clip)
+        with self.assertRaisesRegex(ValueError, "invalid design asset"):
+            self.read(f"| [38 Input]({still}) | [Invented]({clip}) |")
+        self.asset(self.ux)
+        with self.assertRaisesRegex(ValueError, "invalid design asset"):
+            self.read(self.row("UX-038", self.ux, f"[alternative]({self.ux})"))
