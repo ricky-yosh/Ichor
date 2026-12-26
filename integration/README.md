@@ -57,6 +57,22 @@ Blood owns the inputs,
 actions and assertions. Record the selected revision, tool versions and any
 unavailable gate with the [verification evidence](../PROGRESS/evidence.md).
 
+### Mesh at the source limit
+
+The [two-client witness](mesh_limit_tests.blood) stages a split-top mesh,
+checks the over-limit refusal and reopens the last fitting edit for Undo
+and Redo. The timed case submits 20 new edits on independent copies of
+the same closed project. Use matching tools. Measure the [CPU gesture](../editor/mesh_limit_tests.blood)
+separately from RPC plan and CLI Apply.
+
+```sh
+blood test editor/mesh_limit_tests.blood --engine native --release --timeout 600 --show-output
+blood test integration/mesh_limit_tests.blood --engine native --timeout 600 --show-output
+```
+
+Record host load, build mode, p95, maximum where available and any
+provisional miss separately from the correctness result.
+
 ### Grant expiry across restart
 
 Run this timed witness separately on an idle host with the same service and

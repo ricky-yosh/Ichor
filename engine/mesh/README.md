@@ -7,6 +7,22 @@ for `author.source.plan`. The regular CLI and the socket take the same
 parameters. The [process fixture](../../integration/mesh_tests.blood)
 shows both routes on the same project.
 
+## Large source input
+
+When one request cannot hold the initial mesh, stage the UTF-8 bytes
+of one `mesh.create` object in order as verified source blocks.
+Use `source.create`, the indexed `source.block` tokens and
+`{"op":"mesh.import","format":"mesh.create/1"}` in the same gesture.
+The [reader](../author/mesh_import.blood) accepts at most 4 MiB and
+uses the normal topology checks. Existing geometry rejects replacement
+blocks. Inspect the compact plan, then apply as the same writer and
+profile. [Exercise both clients](../../integration/mesh_limit_tests.blood).
+
+Version 1 [omits default flags](storage.blood) only when the full
+encoding would exceed 4 MiB. A missing `sharp` means true. Missing
+`locked` and `seam` mean false. IDs, nondefault flags, normals and
+source size limits still apply on Undo and Redo.
+
 ## A first edit
 
 Inspect the object and its mesh first. Keep the project, scene, object

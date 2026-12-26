@@ -838,6 +838,26 @@ output or assistive technology.
   blood test integration/activation_parity_tests.blood integration/paired_activation_tests.blood --engine native --timeout 2100 --show-output --json
   ```
 
+- **MESH-001/003, AUTHOR-001**. The [split rails](../integration/README.md#mesh-at-the-source-limit)
+  exceed 4 MiB with explicit defaults. `497a4a59` passed 72/72 including
+  obstruction, 1,365-box refusal and 1,364-box success at 816×528.
+  No limit increased. On `88bd8347` both release cases passed.
+  For 20 fitting drags, nearest-rank p95 pick, CPU preview and Cancel
+  were 0.005, 77.32 and 1.04 ms against provisional 16, 150 and 16 ms.
+  Peak RSS was 262,369,280 B against 1 GiB. Retain misses too. Earlier
+  release `6a4d81de` measured 241 ms preview, integrated dev 608 ms.
+  With `a5b27b54` tools the two near-limit and five mesh process cases
+  passed including a real reopen, receipt replay, Undo and Redo.
+  On 20 copies planning missed 2 s p95 twice (2.51 s with `61488c78`
+  tools, 3.68 s with `a5b27b54`). Apply met 5 s p95 at 2.15 and 4.42 s,
+  with a 5.18 s maximum in the latter. Shared CPU load varied.
+  Recheck on a quiet host. No display or native pointer result.
+
+  ```sh
+  blood test engine/author/blocks_tests.blood engine/catalog/ engine/mesh/ editor/mesh_limit_tests.blood editor/mesh_tests.blood --engine native --timeout 600 --show-output --json
+  blood test integration/mesh_tests.blood --engine native --timeout 2100 --json
+  ```
+
 ## Merged-main debugging and catalog checks
 
 26 December 2026 · Local Mac arm64, macOS 27.3.1, Blood 0.0.23
