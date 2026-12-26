@@ -647,6 +647,27 @@ output or assistive technology.
   ```sh
   blood test editor/job_capture_tests.blood editor/monitor_tests.blood integration/capture_editor_tests.blood editor/physics_issue_tests.blood engine/gamecode/queries_tests.blood engine/gamecode/dynamics_tests.blood cmd/launcher/build_tests.blood integration/physics_editor_tests.blood integration/physics_capability_tests.blood --engine native --timeout 2100 --json
   ```
+- **SOUND-005, SES-PREVIEW-023, GUI-UX-008**. On `6a9d4c12` with
+  `de886b5a` dev binaries, the combined native run passed 13/13.
+  [Wood B](../editor/sound_host_tests.blood) kept a private −54 dB
+  drag beside the saved −2 dB with Follow off and on. Stale submission
+  failed. A held r12 artifact response did not start playback after
+  r13. Stop cancelled listening during the final verification read.
+  The CLI read the resolved trim at r14. The recook yielded 240 samples
+  at 7943. Reopening matched the same source and product hash. The
+  service rendered synchronously before the delivery delay. Check
+  subscription expiry, device sound and native focus separately.
+  [Graphics](../integration/graphics_tests.blood) checked keyboard and
+  pointer search, stale preference r1, cancellation at r2 and explicit
+  Balanced at r3. The CLI saw the change on the same profile only.
+  The draft, layout bytes, project, history and shipping recipe stayed
+  fixed. A separate session covered Fast Preview, restart, a one-off
+  CPU Final and return to the saved settings. These Rune memory cases
+  do not measure device rendering or gameplay tier parity.
+
+  ```sh
+  blood test editor/graphics_command_tests.blood editor/creator_tests.blood editor/music_layers_tests.blood editor/music_tests.blood engine/presets/model_tests.blood integration/graphics_tests.blood integration/sound_editor_tests.blood --engine native --timeout 2100 --json
+  ```
 
 ## Merged-main debugging and catalog checks
 

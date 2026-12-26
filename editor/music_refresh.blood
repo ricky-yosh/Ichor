@@ -1,8 +1,37 @@
 namespace ichoreditor
 
+// The cue read exposes a revision, not a writer. Compare only successive
+// authorized sources, never a draft, a replacement take or a recovery gap.
+struct GainChange {
+    request: u64,
+    expires: u64,
+    before: Map<str, i64> = Map.new(),
+}
+
+priv fn gain_change(old: ichor.audio.Source, saved: ichor.audio.Source, request: u64, now: u64) -> Option<GainChange> {
+    if saved.revision != old.revision.saturating_add(1) { return .None }
+    let change = GainChange { request, expires: now.saturating_add(2000) }
+    for layer in old.layers {
+        let .Some(i) = layer_at(saved, layer.id) else { continue }
+        let next = saved.layers[i]
+        if next.gain_db != layer.gain_db && next.take == layer.take && same_recording(old, saved, layer.take) {
+            change.before.insert(layer.id.clone(), layer.gain_db)
+        }
+    }
+    if change.before.is_empty() { return .None }
+    .Some(move change)
+}
+
+fn Editor.follow_gain(e: Editor, delta: GainChange) -> bool {
+    e.follow() && e.following.writer.is_empty() && e.following.view == 0 &&
+        e.following.first_request <= delta.request && e.now < delta.expires
+}
+
 fn Music.invalidate(mut m: Music) {
     m.epoch = m.epoch.wrapping_add(1)
+    m.gains = .None
     m.job = .None
+    m.verified_read = .None
     m.trial = .None
     m.peak = 0
     m.wav.clear()
@@ -10,6 +39,11 @@ fn Music.invalidate(mut m: Music) {
 
 fn Music.install(mut m: Music, cue: OpenCue) {
     m.invalidate()
+    if cue.source.id != m.score.source.id { m.last_render = 0 }
+    let same = m.base is .Some(base) && base.id == cue.source.id
+    let open = same && m.base is .Some(base) &&
+        layer_at(base, m.expanded_layer) is .Some(i) && layer_at(cue.source, m.expanded_layer) is .Some(j) &&
+        base.layers[i].take == cue.source.layers[j].take && same_recording(base, cue.source, base.layers[i].take)
     m.score = Composition { source: cue.source.clone() }
     m.score.cursor = m.score.end()
     m.base = .Some(cue.source.clone())
@@ -17,8 +51,8 @@ fn Music.install(mut m: Music, cue: OpenCue) {
     m.incoming = .None
     m.confirm_saved = false
     m.unavailable = false
-    m.layer_page = 0
-    m.expanded_layer = ""
+    m.layer_page = if same { std.num.min(m.layer_page, cue.source.layers.len().saturating_sub(1) / 4) } else { 0 }
+    if !open { m.expanded_layer = "" }
     m.take.first = 0
     m.head = cue.head_revision
     m.generation = cue.generation
@@ -85,6 +119,7 @@ priv fn Music.merged(m: Music, saved: ichor.audio.Source) -> Option<ichor.audio.
 }
 
 fn Music.reconcile(mut m: Music, reapply: bool) {
+    if m.unavailable { return }
     let .Some(cue) = m.incoming.clone() else { return }
     if !reapply {
         if m.score.dirty && !m.confirm_saved { m.confirm_saved = true; return }
@@ -114,17 +149,21 @@ fn Editor.watch_music(mut e: Editor, listen: Option<u64>) {
     e.client.queue("audio.read", body.finish(), .MusicRead { panel, listen })
 }
 
-priv fn Music.receive(mut m: Music, data: std.json.Value) -> bool {
+priv fn Music.receive(mut m: Music, data: std.json.Value, request: u64, now: u64) -> bool {
     let .Ok(cue) = try std.json.decode<OpenCue>(data.encode()) else { return false }
     if cue.source.id != m.score.source.id || cue.source.revision != cue.head_revision ||
         cue.head_revision < m.head || cue.generation < m.generation { return false }
     if m.incoming is .Some(newer) {
         if cue.head_revision < newer.head_revision || cue.generation < newer.generation { return false }
+        if newer.head_revision == cue.head_revision && newer.source != cue.source { return false }
+        if newer.generation == cue.generation &&
+            (newer.product_hash != cue.product_hash || newer.published_revision != cue.published_revision) { return false }
         if newer.head_revision == cue.head_revision && newer.generation == cue.generation {
             m.unavailable = false
             return true
         }
     }
+    if cue.generation == m.generation && (cue.product_hash != m.hash || cue.published_revision != m.published) { return false }
     if cue.head_revision == m.head {
         let .Some(base) = m.base else { return false }
         if base != cue.source { return false }
@@ -137,6 +176,10 @@ priv fn Music.receive(mut m: Music, data: std.json.Value) -> bool {
         m.unavailable = false
         return true
     }
+    let gains: Option<GainChange> = if m.unavailable { .None }
+        else if m.incoming is .Some(newer) { gain_change(newer.source, cue.source, request, now) }
+        else if m.base is .Some(base) { gain_change(base, cue.source, request, now) }
+        else { .None }
     m.switch = .None
     m.fork.current = false
     if m.score.dirty {
@@ -149,12 +192,17 @@ priv fn Music.receive(mut m: Music, data: std.json.Value) -> bool {
         m.install(cue)
         m.status = "Saved cue updated to r${m.head}."
     }
+    m.gains = move gains
     true
 }
 
-// A published Listen gesture rechecks the current source, then retrieves
-// its artifact under the server's current rights before starting playback.
+// An artifact can remain authorized as history after a newer cue edit.
+// Bind the final source check to this exact request, after the download.
 fn Editor.verify_music(mut e: Editor) {
+    if e.music.verified_read == .Some(e.client.next) {
+        e.watch_music(.Some(e.music.epoch))
+        return
+    }
     let .Some(panel) = e.layout.any_editor("Music") else { return }
     let .Some(job) = e.music.job else { return }
     let .Some(artifact) = job.artifact else { return }
@@ -190,19 +238,32 @@ fn Editor.music_read_answer(mut e: Editor, answer: Answer) -> bool {
             e.music.invalidate()
             e.music.status = "Audition no longer available. Render a fresh copy."
         } else if !e.listening {
-            e.audition(.Verified { bytes: e.music.wav.clone(), epoch: e.music.epoch, kind: .Published })
+            e.music.verified_read = .Some(e.client.next)
+            return true
         }
         return false
     }
     if text_at(work.work.params, "id") != e.music.score.source.id { return false }
     let epoch = e.music.epoch
     let unavailable = e.music.unavailable
-    if !answer.reply.code.is_empty() || !e.music.receive(answer.reply.data) {
+    if !answer.reply.code.is_empty() || !e.music.receive(answer.reply.data, answer.id, e.now) {
         e.music.invalidate()
         e.music.unavailable = true
+        e.music.confirm_saved = false
         e.music.status = "Saved cue unavailable. Refresh to check again."
     } else if unavailable && e.music.epoch == epoch { e.music.status = "Saved cue refreshed." }
+    if e.music.gains is .Some(change) && change.request == answer.id {
+        if std.mem.replace(mut e.client.projection, .None) is .Some(project) {
+            project.notice("Music · Saved layer gain changed")
+            e.client.projection = .Some(move project)
+        }
+        if !e.follow_gain(change) { e.music.gains = .None }
+    }
     if e.music.epoch != epoch && e.client.review is .Some(item) && item.owner == panel { e.client.review = .None }
-    listen == .Some(e.music.epoch) && !e.listening && e.showing("Music") && e.client.allowed("artifact.get") &&
-        e.client.projection is .Some(p) && e.music.current(p.snapshot) && !e.music.wav.is_empty()
+    if listen != .Some(e.music.epoch) || e.listening || !e.showing("Music") || !e.client.allowed("artifact.get") ||
+        !(e.client.projection is .Some(p) && e.music.current(p.snapshot)) || e.music.wav.is_empty() { return false }
+    if e.music.verified_read != .Some(answer.id) { return true }
+    e.music.verified_read = .None
+    e.audition(.Verified { bytes: e.music.wav.clone(), epoch: e.music.epoch, kind: .Published })
+    false
 }

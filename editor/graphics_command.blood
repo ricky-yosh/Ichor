@@ -1,0 +1,147 @@
+namespace ichoreditor
+
+// Command search owns no panel. Keep the focused editor's result, draft and
+// camera out of the preference read and save, even when it is an Inspector.
+struct PresetCommand {
+    origin: WorkspaceOrigin,
+    context: str,
+    preset: str,
+}
+
+fn Session.can_choose_preset(c: Session) -> bool {
+    c.allowed("presentation.inspect") && c.allowed("presentation.workspace.set") &&
+        c.catalog is .Some(cat) && !cat.workspace_scope.is_empty()
+}
+
+priv fn Editor.preset_context(e: Editor, window: u64) -> Option<str> {
+    if !e.client.can_choose_preset() || e.closing || e.reload || e.transient.window != 0 ||
+        e.keys.window != 0 || e.layouts.window != 0 || e.chrome.window != 0 ||
+        (e.focused_window != window && (e.keys.observed_focus || e.focused_window != 0 || window != 1)) { return .None }
+    let cat = e.client.catalog?
+    let t = e.client.target
+    let p = e.client.projection?
+    if !p.stale.is_empty() || p.snapshot.project_id != t.project || p.snapshot.scene_id != t.scene ||
+        e.layout.profile != profile_key(cat.writer, t.device, cat.workspace_scope) { return .None }
+    let key: Vec<str> = [cat.session.clone(), cat.writer.clone(), cat.version.clone(), cat.workspace_scope.clone(),
+        t.endpoint.clone(), t.project.clone(), e.layout.profile.clone()]
+    .Some(std.enc.hex_32(std.hash.blake3(std.json.encode(key))))
+}
+
+priv fn PresetCommand.current(command: PresetCommand, e: Editor) -> bool {
+    let window = command.origin.window
+    let .Some(i) = e.layout.window(window) else { return false }
+    e.origin(e.layout.roots[i]) == command.origin && e.preset_context(window) == .Some(command.context.clone())
+}
+
+fn Editor.choose_preset(mut e: Editor, window: u64, preset: str) {
+    if e.client.pending.is_some() { e.client.status = "Request in progress. Try again when it finishes."; return }
+    if e.client.unresolved.is_some() || e.client.review.is_some() {
+        e.client.status = "Finish the previous request first."
+        return
+    }
+    let .Some(i) = e.layout.window(window) else { return }
+    let .Some(context) = e.preset_context(window) else { e.client.status = "Refresh workspace graphics."; return }
+    let origin = e.origin(e.layout.roots[i])
+    e.graphics(0, .Inspect)
+    if e.client.pending.is_some() {
+        e.preset = .Some(PresetCommand { origin, context, preset: preset.clone() })
+        e.client.status = "Reading the shared workspace preference…"
+    }
+}
+
+fn preset_label(preset: str) -> str {
+    match preset {
+        "balanced" => "Balanced",
+        "fast_preview" => "Fast Preview",
+        "final" => "Final",
+        _ => "None",
+    }
+}
+
+fn preset_choice(value: std.json.Value) -> str {
+    let preset = text_at(value, "preset")
+    if preset == "final" { "Final · ${text_at(value, "target_id")}" } else { preset_label(preset) }
+}
+
+fn Editor.review_preset(mut e: Editor, owner: u64, preset: str, value: std.json.Value, move body: std.json.ObjectBuilder) {
+    let .Some(rev) = (value.get("preference_revision") ?? .Null).as_u64() else { return }
+    let workspace = e.client.target.project
+    if text_at(value, "workspace_id") != workspace { e.client.status = "Read the current workspace preference first."; return }
+    let saved = preset_choice(value.get("saved") ?? .Null)
+    body.push("expected_revision", std.json.Value.from_u64(rev))
+    body.push("idempotency_key", string(e.client.key()))
+    e.client.prepare(owner, "presentation.workspace.set", body.finish(),
+        "Workspace $workspace · Saved $saved at preference revision $rev. Save ${preset_label(preset)} for this profile in the editor and CLI.")
+}
+
+// Consume just the panel-free responses. Let Session handle denial,
+// disconnection, stale revisions and uncertain outcomes as usual.
+fn Editor.preset_answer(mut e: Editor, answer: Answer) -> bool {
+    let .Some(req) = e.client.pending else { return false }
+    if req.work.id != answer.id { return false }
+    let .Submit(item) = req.reason else { return false }
+    if item.owner != 0 || (item.method != "presentation.inspect" && item.method != "presentation.workspace.set") { return false }
+    if !answer.reply.code.is_empty() { e.preset = .None; return false }
+    let saving = item.method == "presentation.workspace.set"
+    let params = item.params.clone()
+    e.client.pending = .None
+    let .Some(command) = std.mem.replace(mut e.preset, .None) else { return true }
+    let value = answer.reply.data
+    let workspace = e.client.target.project
+    if !command.current(e) || text_at(value, "workspace_id") != workspace || text_at(params, "workspace_id") != workspace ||
+        e.client.review.is_some() || e.client.unresolved.is_some() {
+        e.client.status = "Workspace changed. Read its graphics preference again."
+        return true
+    }
+    let saved = value.get("saved") ?? .Null
+    let .Some(rev) = (value.get("preference_revision") ?? .Null).as_u64() else {
+        e.client.status = "Invalid workspace preference. Read it again."
+        return true
+    }
+    if saving {
+        if rev == 0 || (params.get("expected_revision") ?? .Null).as_u64() != .Some(rev - 1) ||
+            text_at(value, "source") != "workspace" || text_at(saved, "preset") != command.preset ||
+            (value.get("requested") ?? .Null) != saved {
+            e.client.status = "Check the saved workspace preference."
+            return true
+        }
+        if e.layout.editor_in(command.origin.workspace, "Workspace graphics") is .Some(panel) {
+            e.client.results.insert(panel, value.clone())
+        }
+        e.client.status = "Saved ${preset_label(command.preset)} · Workspace $workspace · Preference revision $rev"
+    } else {
+        let body = std.json.object()
+        body.push("workspace_id", string(workspace))
+        body.push("preset", string(command.preset))
+        e.review_preset(0, command.preset, value, move body)
+        if e.client.review.is_some() { e.preset = .Some(command) }
+    }
+    true
+}
+
+fn Editor.cancel_preset(mut e: Editor) -> bool {
+    let .Some(command) = e.preset else { return false }
+    if e.client.pending is .Some(req) && req.work.method == "presentation.workspace.set" { return false }
+    if e.client.review is .Some(item) && (item.owner != 0 || item.method != "presentation.workspace.set") { return false }
+    if command.current(e) { e.land_window(command.origin.window) }
+    e.client.review = .None
+    e.preset = .None
+    e.client.status = "Review cancelled"
+    true
+}
+
+fn Editor.submit_preset(mut e: Editor) -> bool {
+    let .Some(item) = e.client.review else { return false }
+    if item.owner != 0 || item.method != "presentation.workspace.set" { return false }
+    if e.preset is .Some(command) && command.current(e) && text_at(item.params, "preset") == command.preset &&
+        text_at(item.params, "workspace_id") == e.client.target.project {
+        let window = command.origin.window
+        e.client.submit()
+        if e.client.review.is_none() { e.land_window(window) }
+    } else {
+        e.client.review = .None
+        e.preset = .None
+        e.client.status = "Workspace changed. Review the preference again."
+    }
+    true
+}
