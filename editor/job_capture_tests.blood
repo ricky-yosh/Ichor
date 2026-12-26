@@ -1,0 +1,144 @@
+namespace ichoreditor
+
+priv fn job_submit_button(mut scene: ui.Scene<Action>, mut e: Editor, button: ui.Id, method: str)
+    needs { std.test.Asserts } {
+    mesh_render(mut scene, mut e)
+    mesh_press(mut scene, mut e, button)
+    assert e.client.review is .Some(action) && action.method == method && e.client.pending.is_none()
+    mesh_press(mut scene, mut e, ui.key("canvas").child("review").child("actions").child("submit"))
+    assert e.client.pending is .Some(request) && request.work.method == method && e.client.review.is_none()
+}
+
+priv fn scene_copy(e: Editor, id: u64) -> Viewport
+    fails { NotFound, ichor.render.Error } {
+    let p = e.client.projection ?? fail NotFound {}
+    let loc = e.layout.locate(id) ?? fail NotFound {}
+    let window = e.layout.roots[loc.root]
+    let panel = window.groups[loc.group].panels[loc.tab]
+    extract(p.snapshot, e.frame(window, panel, p))?
+}
+
+fn pinned_capture_host(mut e: Editor, dir: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, NotFound, ichor.render.Error } {
+    e.client.watch_job()
+    assert drain(mut e, inbox, outbox)
+    assert e.client.job.history.len() == 1
+    let first = e.client.job.history[0]
+    let job = first.job.job_id.clone()
+    assert !job.is_empty() && first.job.operation == "game.run" && first.job.status == "queued"
+    e.change(.Open { window: 1, kind: "Scene" })
+    let view = e.layout.canonical("Scene") ?? fail NotFound {}
+    e.change(.Pan { id: view, dx: 1, dy: 0 })
+    let frozen = scene_copy(e, view)?
+    let before = frozen.frame.rgba.clone()
+    let camera = frozen.stamp.camera_x
+    assert frozen.stamp.revision == 0 && frozen.frame.origin.revision == 0 && camera != 0
+    e.change(.Open { window: 1, kind: "Job monitor" })
+    let panel = e.layout.canonical("Job monitor") ?? fail NotFound {}
+    let pos = e.layout.locate(panel) ?? fail NotFound {}
+    let card = mesh_view(panel, pos.group)
+    let scene = ui.Scene.open<Action>(8192, 1600.0, 1280.0)
+    scene.prefer(.Instant)
+    mesh_render(mut scene, mut e)
+    mesh_type(mut scene, mut e, card.child("job"), job)
+    mesh_press(mut scene, mut e, card.child("watch"))
+    assert drain(mut e, inbox, outbox)
+    assert e.client.job.current is .Some(queued) && queued.job_id == job && queued.freshness == "current"
+    let original = e.layout.clone()
+    job_submit_button(mut scene, mut e, card.child("execute"), "job.execute")
+    // Another authorized writer updates the scene while the reviewed
+    // Execute is queued in the worker. The job owns its earlier pin.
+    let move_door = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","target":"project",
+        "content_generation":"cg-1","expected_revision":0,"idempotency_key":"capture-b","commands":[{"op":"component.set",
+        "object":{"object_id":"root"},"type":"Transform","field":"position","value":[3,0,0]}]}"#)?
+    let saved = editor_cli(dir, "edit.apply", move_door)?
+    assert !text_at(saved, "transaction_id").is_empty()
+    assert drain(mut e, inbox, outbox)
+    e.client.watch_job()
+    assert drain(mut e, inbox, outbox)
+    let .Some(done) = e.client.job.current.clone() else { assert false; return }
+    assert done.status == "succeeded" && done.input_revision == 0 && done.current_revision == 1 && done.freshness == "stale"
+    assert e.client.projection is .Some(p) && p.history.len() == 1 && p.snapshot.revision == 1
+    let updated = scene_copy(e, view)?
+    assert updated.stamp.revision == 1 && updated.frame.origin.revision == 1 && updated.stamp.camera_x == camera
+    assert updated.frame.rgba != before && frozen.frame.rgba == before && frozen.stamp.revision == 0
+    job_submit_button(mut scene, mut e, card.child("artifact"), "artifact.get")
+    assert drain(mut e, inbox, outbox)
+    assert done.artifact is .Some(artifact) && e.client.job.verified == artifact.hash
+    let .Some(offer) = e.client.job.capture else { std.test.fail_msg("Missing pinned image descriptor"); return }
+    assert offer.historical && offer.pixels.is_empty() && offer.description.camera == "room-v1"
+    // Move the live Scene independently before requesting the attachment.
+    // Neither its new camera nor its newer object position belongs there.
+    e.change(.Pan { id: view, dx: 4, dy: -1 })
+    let panned = scene_copy(e, view)?
+    assert panned.stamp.camera_x != camera && panned.frame.rgba != updated.frame.rgba
+    assert panned.stamp.revision == 1 && frozen.frame.rgba == before
+    let reviewing = e.layout.clone()
+    assert reviewing != original
+    job_submit_button(mut scene, mut e, card.child("capture"), "artifact.get")
+    let .Some(request) = e.client.pending.clone() else { assert false; return }
+    let .Submit(item) = request.reason else { assert false; return }
+    assert text_at(item.params, "artifact_id") == "capture-$job"
+    let peer_copy = editor_cli(dir, "artifact.get", item.params, true)?
+    assert drain(mut e, inbox, outbox)
+    let .Some(frame) = e.client.job.capture.clone() else { std.test.fail_msg(e.client.status); return }
+    let .Some(bytes) = frame.attachment.verified(peer_copy) else { assert false; return }
+    assert !frame.pixels.is_empty() && ppm_pixels(bytes, 128, 80) == .Some(frame.pixels.clone())
+    assert frame.description.history == "disabled" && frame.description.tick == 16
+    let .Some(slot) = ui.ExternalSlot.new(1) else { assert false; return }
+    e.capture_image = .Some(Picture { panel, window: 1, surface: 1, digest: frame.attachment.hash.clone(),
+        image: ui.ImageId.external(slot) })
+    let message = memory_labels(mut scene, e)
+    assert message.contains("Freshness · stale") && message.contains("Historical capture · r0 · cg-1 · tick 16")
+    assert message.contains("Camera room-v1") && message.contains("History disabled") && message.contains("exact-bytes")
+    assert scene.slab.shown.find(card.child("capture-frame").child("frame")).is_some()
+    assert e.layout == reviewing && e.client.projection is .Some(p) && p.history.len() == 1
+    assert scene_copy(e, view)?.frame.rgba == panned.frame.rgba
+    // Keep the bytes and hash but cross the job boundary. No image or
+    // previous verification may survive the wrong manifest.
+    let bad = std.json.object()
+    for key in ["status", "job_id", "artifact_id", "bytes", "offset", "media_type", "hash", "data_base64",
+        "input_revision", "content_generation", "manifest_ref", "freshness"] {
+        bad.push(key, peer_copy.get(key) ?? .Null)
+    }
+    bad.push("manifest_hash", string("different-attempt"))
+    assert !e.client.job.accept_artifact(item.params, bad.finish())
+    assert e.client.job.capture.is_none() && e.client.job.verified.is_empty()
+    assert !memory_labels(mut scene, e).contains("Historical capture")
+    assert scene.slab.shown.find(card.child("capture-frame").child("frame")).is_none()
+}
+
+fn expired_capture_host(mut e: Editor, dir: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts }
+    fails { std.sys.IoError, NotFound } {
+    e.client.watch_job()
+    assert drain(mut e, inbox, outbox)
+    assert e.client.job.history.len() == 1
+    let job = e.client.job.history[0].job.job_id.clone()
+    e.change(.Open { window: 1, kind: "Job monitor" })
+    let panel = e.layout.canonical("Job monitor") ?? fail NotFound {}
+    let pos = e.layout.locate(panel) ?? fail NotFound {}
+    let card = mesh_view(panel, pos.group)
+    let scene = ui.Scene.open<Action>(8192, 1600.0, 1280.0)
+    scene.prefer(.Instant)
+    mesh_render(mut scene, mut e)
+    mesh_type(mut scene, mut e, card.child("job"), job)
+    mesh_press(mut scene, mut e, card.child("watch"))
+    assert drain(mut e, inbox, outbox)
+    job_submit_button(mut scene, mut e, card.child("artifact"), "artifact.get")
+    assert drain(mut e, inbox, outbox)
+    assert e.client.job.capture is .Some(offer) && offer.historical
+    job_submit_button(mut scene, mut e, card.child("capture"), "artifact.get")
+    let expire = std.json.object()
+    expire.push("job_id", string(job))
+    expire.push("kind", string("artifact"))
+    expire.push("idempotency_key", string("expire"))
+    let _ = editor_cli(dir, "job.expire", expire.finish(), true)?
+    assert drain(mut e, inbox, outbox)
+    assert e.client.status.contains("artifact.expired")
+    assert e.client.job.capture.is_none() && e.client.job.verified.is_empty()
+    let visible = memory_labels(mut scene, e)
+    assert visible.contains("artifact.expired") && !visible.contains("Historical capture")
+    assert scene.slab.shown.find(card.child("capture-frame").child("frame")).is_none()
+}

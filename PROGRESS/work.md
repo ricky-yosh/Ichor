@@ -628,6 +628,25 @@ output or assistive technology.
   produced no third package. Rune memory scenes and real processes only.
   Check the native clipboard, file manager, visual and keyboard routes
   and filesystem crash boundaries separately.
+- **PHYS-CAP-001, VER-RUN-003, E2E-UI-003**. At `56c0f9ee` with
+  `de886b5a` development tools, the following native run passed 17/17.
+  [2D and 3D builds](../integration/physics_capability_tests.blood)
+  rejected an unknown adapter with the same fields over the CLI and
+  direct RPC. The build panel distinguished a bad adapter from a zero
+  fixed rate. The human command withheld a private path and built after
+  correction. The play service refused rollback at tick zero in both
+  example games. The supported control reached tick 16.
+  [Capture](../integration/capture_editor_tests.blood) matched the
+  original room-v1 camera, r0 and tick 16 PPM after a CLI edit to r1.
+  An unauthorized read and an expired artifact both failed. After
+  removing two unused effects and two copies, `4472261f` repeated the
+  capture and monitor subset (4/4). This compares memory controls,
+  service observations and verified image bytes. Native upload and
+  visual comparison remain open.
+
+  ```sh
+  blood test editor/job_capture_tests.blood editor/monitor_tests.blood integration/capture_editor_tests.blood editor/physics_issue_tests.blood engine/gamecode/queries_tests.blood engine/gamecode/dynamics_tests.blood cmd/launcher/build_tests.blood integration/physics_editor_tests.blood integration/physics_capability_tests.blood --engine native --timeout 2100 --json
+  ```
 
 ## Merged-main debugging and catalog checks
 
@@ -1382,9 +1401,10 @@ This run covers documentation and routing only.
 ## Open qualification
 
 The [approved authoring workflows](../docs/decisions-made/asset-authoring.md)
-have no run evidence yet. Track [AUTHOR-001](matrix.md#author-001),
-[AUTHOR-002](matrix.md#author-002) and each tool through the
-[queue](queue.md#cross-stage-journeys). [GUI-FOUND-001](matrix.md#gui-found-001)
+have [Linux source and service observations](#linux-dev-continuation) and
+[editor memory checks](#live-authoring-checks). Track
+[AUTHOR-001](matrix.md#author-001), [AUTHOR-002](matrix.md#author-002)
+and each tool through the [queue](queue.md#cross-stage-journeys). [GUI-FOUND-001](matrix.md#gui-found-001)
 and the [S05 round trip](matrix.md#mesh-workspace-001) still need
 running-app evidence. Related beta tests do not cover those checks.
 

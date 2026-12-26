@@ -1,0 +1,104 @@
+namespace ichorchecks
+
+// Two clients read the same typed incompatibility. A rejected build
+// cannot replace the active code, create a candidate or start a world.
+fn reject_adapter(h: App, adapter: str, key: str, hz: u64 = 60) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let path = "${h.source()}/module.json"
+    let source = json(std.sys.Fs.read_text(path)?)
+    let configured = put(field(source, "game"), "physics", str_value(adapter))
+    let game = put(configured, "fixed_hz", std.json.Value.from_u64(hz))
+    overwrite(path, put(source, "game", game).encode())?
+    let adopted = h.reconcile("select-$key")?
+    let args = h.build_args(adopted, "try-$key")?
+    let snapshot = h.call("session.snapshot", project_scene())?
+    let issue = h.call("code.build", args, "owner", "build.incompatible")?
+    let details = field(issue, "details")
+    let wire = h.wire("owner", "code.build", keyed(args, "socket-$key"))?
+    assert text(wire, "error.data.code") == "build.incompatible" && equivalent(details, field(wire, "error.data.details"))
+    assert exact_keys(details, ["code", "requirement", "profile", "adapter"])
+    if hz == 0 {
+        assert text(details, "code") == "profile.invalid" && text(details, "requirement") == "hz"
+    } else {
+        assert text(details, "code") == "capability.unsupported" && text(details, "requirement") == "backend"
+    }
+    assert equivalent(h.call("code.status", project_params())?, adopted)
+    assert equivalent(h.call("session.snapshot", project_scene())?, snapshot)
+    details
+}
+
+test "PHYS-CAP-001 CLI and socket name the rejected 2D and 3D adapter before launch without echoing a path" {
+    provide { std.sys.Host, std.os.Libc } {
+        for dimension in ["2d", "3d"] {
+            let dir = temporary()?
+            defer Workspace.close(move dir)
+            let h = App.new(dir.path())
+            let child = h.game("run")?
+            defer std.sys.IoChild.abort(move child)
+            let _ = h.call("project.create", create_game(dimension))?
+            let issue = reject_adapter(h, "ichor.missing", "unknown")?
+            assert text(issue, "adapter") == "ichor.missing" && text(issue, "profile") == "si-$dimension-v1"
+            let hidden = reject_adapter(h, "${h.root}/private-source\nnamespace game", "invalid")?
+            assert text(hidden, "adapter") == "<invalid>" && text(hidden, "profile") == text(issue, "profile")
+            let rate = reject_adapter(h, "ichor.reference", "bad-rate", 0)?
+            assert text(rate, "adapter") == "ichor.reference" && text(rate, "profile") == text(issue, "profile")
+            h.stop(mut child)?
+        }
+    }
+}
+
+test "VER-RUN-003 the ordinary CLI refuses an unsupported game requirement at tick zero without execution" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let child = h.start("run")?
+        defer std.sys.IoChild.abort(move child)
+        let before = h.call("session.snapshot", project_scene())?
+        for genre in ["roguelike", "shooter"] {
+            let play = put(job_run(), "genre", str_value(genre))
+            let requested = put(play, "required", json(r#"["rollback"]"#))
+            let error = h.call("game.run", requested, "owner", "capability.unsupported")?
+            let issue = field(error, "details")
+            assert text(issue, "code") == "capability.unsupported" && text(issue, "backend") == "ichor.serial"
+            assert text(issue, "requirement") == "rollback" && number(issue, "tick") == 0
+            let wire = h.wire("owner", "game.run", requested)?
+            assert wire.get_view("result").is_none() && equivalent(issue, field(wire, "error.data.details"))
+            let control = h.call("game.run", play)?
+            assert number(control, "recording.ticks.0.tick") == 1 && number(control, "checkpoint.snapshot.tick") == 16
+        }
+        assert equivalent(h.call("session.snapshot", project_scene())?, before)
+        h.stop(mut child)?
+    }
+}
+
+test "PHYS-CAP-001 human build names the incompatible adapter or rate without a path and succeeds on correction" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let project = h.select_project("Incompatible")
+        defer close_project(project)
+        let _ = h.launch("new", ["--template", "2d", "--headless"])?
+        let path = "$project/module.json"
+        let module = json(std.sys.Fs.read_text(path)?)
+        let game = field(module, "game")
+        for rate in [false, true] {
+            let invalid = if rate { put(game, "fixed_hz", std.json.Value.from_u64(0)) }
+                else { put(game, "physics", str_value("$project/private/file")) }
+            overwrite(path, put(module, "game", invalid).encode())?
+            let message = h.launch("build", [], 1)?
+            assert message.contains("code.build failed") && message.contains("si-2d-v1") && !message.contains(project)
+            if rate {
+                assert message.contains("profile.invalid") && message.contains("game.fixed_hz") && !message.contains("game.physics")
+            } else {
+                assert message.contains("capability.unsupported") && message.contains("backend") && message.contains("<invalid>")
+                assert message.contains("game.physics") && !message.contains("game.fixed_hz")
+            }
+        }
+        overwrite(path, module.encode())?
+        let _ = h.launch("build")?
+        let _ = h.launch("close")?
+    }
+}
