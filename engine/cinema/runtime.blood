@@ -1,0 +1,282 @@
+namespace ichor.cinema
+
+/// A world has one game view. Its instance ID is the accepting world tick.
+/// A save carries only this validated cursor, never queued starts, decoded
+/// products, user-supplied camera transforms or permission to reuse a lease.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Cursor {
+    pub asset_id: str, pub generation: str, pub product_hash: str,
+    pub instance: u64, pub tick: u64,
+}
+
+@derive(std.Json, Eq)
+pub struct Presentation {
+    pub step: Step,
+    pub asset_id: str,
+    @std.Json(omit_empty: true) pub refused: Vec<str> = [],
+    @std.Json(omit_empty: true) pub dry_hash: str = "",
+}
+
+pub fn Presentation.cut(p: Presentation) -> bool {
+    p.step.cancel_previous || (p.step.frame is .Some(frame) && frame.cut)
+}
+
+/// The PCM and starts cover just this committed request. Place the block
+/// on the same absolute 48 kHz clock as gameplay intents. Gaps between
+/// successive instances in a batch must stay silent.
+pub struct Sound {
+    pub first: u64 = 0,
+    pub pcm: Vec<i16> = [],
+    pub starts: Vec<Start> = [],
+    // A catch-up batch can include the end of a leased film and the
+    // beginning of another from the explicitly adopted publication.
+    pub generations: Vec<str> = [],
+    pub error: str = "",
+}
+
+@derive(Copy, std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Span { pub first: u64, pub frames: u64 }
+
+pub fn Sound.span(sound: Sound) -> Option<Span> {
+    if sound.pcm.is_empty() { return .None }
+    .Some(Span { first: sound.first, frames: sound.pcm.len() })
+}
+
+priv fn append_sound(mut sound: Sound, tick: u64, samples: Vec<i16>, starts: Vec<Start>) {
+    if !sound.error.is_empty() { return }
+    if tick > (std.u64.MAX - STRIDE) / STRIDE { sound.error = "render.range"; return }
+    let first = tick * STRIDE
+    if sound.pcm.is_empty() { sound.first = first }
+    if first < sound.first || first - sound.first < sound.pcm.len() ||
+        first - sound.first >= 1024 * STRIDE || starts.len() + sound.starts.len() > CAPACITY {
+        sound.error = "cinema.queue"
+        return
+    }
+    let offset = first - sound.first
+    if sound.pcm.len() < offset {
+        sound.pcm.reserve(offset - sound.pcm.len())
+        while sound.pcm.len() < offset { sound.pcm.push(0) }
+    }
+    sound.pcm.append_cloned(samples)
+    sound.starts.append_cloned(starts)
+}
+
+pub fn has_film(scene: ichor.scene.Scene) -> bool {
+    for object in scene.objects { if object.asset_kind == "cinema" { return true } }
+    false
+}
+
+priv struct Library {
+    scene: ichor.scene.Scene, bundle: ichor.content.Bundle, triggers: Map<str, str> = [],
+}
+
+/// Retain the director for the whole fixed-update batch (including offline
+/// replay). All consumers are synchronous and receive independent frame and
+/// PCM values. No decoder or private voice lives in a timeline checkpoint.
+pub struct Screen {
+    priv library: Option<Library> = .None,
+    priv director: Director = Director.new(),
+    priv pin: Option<Cursor> = .None,
+    priv loss: Option<Error> = .None,
+}
+
+/// An existing run can still commit gameplay if the cinema closure is
+/// withdrawn. Never reopen revoked media for the cancellation frame.
+pub fn Screen.withdrawn(saved: Option<Cursor>, failure: Error) -> Screen {
+    Screen { pin: saved.clone(), loss: .Some(failure.clone()) }
+}
+
+pub fn Screen.disabled(s: Screen) -> bool { s.loss.is_some() && s.library.is_none() }
+
+pub fn Screen.cursor(s: Screen) -> Option<Cursor> { s.pin.clone() }
+
+pub fn Screen.frame(s: Screen) -> Option<Presentation> fails { Error } {
+    let .Some(pin) = s.pin else { return .None }
+    let p = s.director.players[player(s.director, pin.instance)?]
+    let frame = p.film.sample(pin.tick)?
+    frame.cut = true
+    .Some(Presentation { asset_id: pin.asset_id.clone(), step: Step {
+        instance: pin.instance, pass: 1, view: "game", tick: pin.tick, frame: .Some(move frame),
+    } })
+}
+
+priv fn acquire_game(mut d: Director, library: Library, id: str, instance: u64, event: str)
+    -> Cursor fails { Error } {
+    if instance == 0 || instance <= d.last { fail error("cinema.tick", id) }
+    let film = film_at(library.bundle, library.scene, id, "")?
+    let pin = Cursor { asset_id: id.clone(), generation: film.generation.clone(),
+        product_hash: film.product_hash.clone(), instance, tick: 0 }
+    d.last = instance - 1
+    let _ = d.trigger(move film, library.scene, "game", event)?
+    pin
+}
+
+priv fn prepare_screen(scene: ichor.scene.Scene, move bundle: ichor.content.Bundle, hz: u64,
+    saved: Option<Cursor>, tick: u64) -> Screen fails { Error } {
+    if hz != HZ { fail error("cinema.rate", scene.scene_id) }
+    let library = Library { scene: scene.clone(), bundle }
+    for object in scene.objects {
+        if object.asset_kind != "cinema" { continue }
+        let id = object.asset_id
+        let item = product(library.bundle.products, id)?
+        let sequence = ichor.content.read_cinema(item) ?? fail error("cinema.binding", id)
+        if sequence.placement(scene, id)?.is_none() { fail error("cinema.binding", id) }
+        if sequence.trigger == "cinema.skip" || !ichor.gamecode.event_name(sequence.trigger) ||
+            library.triggers.contains(sequence.trigger) { fail error("cinema.trigger", id) }
+        library.triggers.insert(sequence.trigger.clone(), id.clone())
+    }
+    let screen = Screen {}
+    if saved is .Some(pin) {
+        let invalid = error("save.incompatible", pin.asset_id)
+        if pin.instance == 0 || pin.instance > tick || tick - pin.instance != pin.tick ||
+            pin.generation != library.bundle.content_generation { fail invalid }
+        let item = product(library.bundle.products, pin.asset_id)?
+        let sequence = ichor.content.read_cinema(item) ?? fail invalid
+        if pin.product_hash != item.product_hash || pin.tick >= sequence.duration ||
+            library.triggers.lookup(sequence.trigger) != .Some(pin.asset_id.clone()) { fail invalid }
+        let _ = acquire_game(mut screen.director, library, pin.asset_id, pin.instance, sequence.trigger)?
+        screen.director.players[0].next = pin.tick + 1
+        screen.pin = saved.clone()
+    }
+    screen.library = .Some(move library)
+    screen
+}
+
+priv fn live_screen(scene: ichor.scene.Scene, content: ichor.content.State, build: ichor.gamecode.Build,
+    generation: str, saved: Option<Cursor>, tick: u64) -> Screen fails { Error } {
+    let roots: Vec<str> = []
+    for object in scene.objects { if object.asset_kind == "cinema" { roots.push(object.asset_id.clone()) } }
+    if roots.is_empty() && saved.is_none() { return Screen {} }
+    if content.project_id != build.project_id { fail error("scope.invalid", scene.scene_id) }
+    let .Some(spec) = build.descriptor.game else { fail error("cinema.trigger", scene.scene_id) }
+    let bundle = ichor.content.published_bundle(content, generation, roots) catch {
+        ichor.content.Error { code, asset_id, .. } => fail error(code, asset_id)
+    }
+    prepare_screen(scene, move bundle, spec.fixed_hz, saved, tick)?
+}
+
+pub fn Screen.live(scene: ichor.scene.Scene, content: ichor.content.State, build: ichor.gamecode.Build,
+    saved: Option<Cursor>, tick: u64) -> Screen fails { Error } {
+    live_screen(scene, content, build, build.content_generation, saved, tick)?
+}
+
+/// Only the run owner can switch the trigger library at a committed barrier.
+/// Reopen a retained instance from its original publication, including all
+/// its media. Neither the new duration nor its trigger table can retime it.
+/// An installed save still has to match its single package generation.
+pub fn Screen.adopted(scene: ichor.scene.Scene, content: ichor.content.State, build: ichor.gamecode.Build,
+    generation: str, saved: Option<Cursor>, tick: u64, playing: bool = false) -> Screen fails { Error } {
+    if saved is .Some(pin) && pin.generation != generation {
+        let active = live_screen(scene, content, build, pin.generation, saved, tick) catch {
+            Error { code, id, .. } => {
+                if !playing || code != "asset.rights" { fail error(code, id) }
+                // Release a withdrawn instance once, then permit subsequent
+                // triggers in this same batch to use the authorized library.
+                let next = live_screen(scene, content, build, generation, .None, 0)?
+                next.pin = saved.clone()
+                next.loss = .Some(error(code, id))
+                return next
+            }
+        }
+        let next = live_screen(scene, content, build, generation, .None, 0) catch {
+            Error { code, id, .. } => {
+                if !playing || code != "asset.rights" { fail error(code, id) }
+                // The replacement alone was withdrawn. Keep this lease,
+                // but never fall back to launching the obsolete version.
+                let .Some(library) = std.mem.replace(mut active.library, .None) else { fail error(code, id) }
+                library.triggers = []
+                active.library = .Some(move library)
+                return active
+            }
+        }
+        active.library = std.mem.replace(mut next.library, .None)
+        return active
+    }
+    live_screen(scene, content, build, generation, saved, tick)?
+}
+
+pub fn Screen.installed(scene: ichor.scene.Scene, bundle: ichor.content.Bundle, hz: u64,
+    saved: Option<Cursor>, tick: u64) -> Screen fails { Error } {
+    if !has_film(scene) && saved.is_none() { return Screen {} }
+    ichor.content.cold_load(bundle, ichor.content.TARGET) catch {
+        ichor.content.Error { code, asset_id, .. } => fail error(code, asset_id)
+    }
+    prepare_screen(scene, bundle.clone(), hz, saved, tick)?
+}
+
+/// The host calls this only on a detached candidate after reduce_bound.
+/// The first matching event takes the view. Skip wins over all triggers on
+/// that tick. Completion allows another trigger at the exclusive end.
+pub fn Screen.advance(mut s: Screen, world: ichor.gamecode.PlayState, mut sound: Sound)
+    -> Option<Presentation> fails { Error } {
+    if std.mem.replace(mut s.loss, .None) is .Some(issue) {
+        let .Some(pin) = std.mem.replace(mut s.pin, .None) else { return .None }
+        let tick = pin.tick + 1
+        let id = if issue.id.is_empty() { pin.asset_id.clone() } else { issue.id.clone() }
+        let step = Step { instance: pin.instance, pass: 1, view: "game", tick, cancel_previous: true,
+            lost: .Some(Error { code: issue.code.clone(), id, tick }) }
+        return .Some(Presentation { step, asset_id: pin.asset_id.clone() })
+    }
+    let .Some(library) = s.library else { return .None }
+    if world.tick == 0 || world.scene_id != library.scene.scene_id { fail error("cinema.tick", world.scene_id) }
+    let skip = false
+    let triggers: Vec<str> = []
+    for event in world.events {
+        if event.name == "cinema.skip" { skip = true }
+        if library.triggers.contains(event.name) { triggers.push(event.name.clone()) }
+    }
+    let ended: Option<Presentation> = .None
+    if s.pin is .Some(pin) {
+        if world.tick <= pin.instance || world.tick - pin.instance != pin.tick + 1 {
+            fail error("cinema.tick", pin.asset_id)
+        }
+        let i = player(s.director, pin.instance)?
+        if skip || pin.tick + 1 == s.director.players[i].film.duration() {
+            let step = s.director.stop(pin.instance)?
+            ended = .Some(Presentation { step, asset_id: pin.asset_id.clone() })
+            s.director.release(pin.instance, .Both)?
+            s.pin = .None
+        }
+    }
+    if skip { return ended }
+    let refused: Vec<str> = []
+    for event in triggers {
+        let id = library.triggers.lookup(event) ?? fail error("cinema.trigger", event)
+        if s.pin.is_some() { refused.push(id); continue }
+        s.pin = .Some(acquire_game(mut s.director, library, id, world.tick, event)?)
+    }
+    let .Some(pin) = std.mem.replace(mut s.pin, .None) else { return ended }
+    let instance = pin.instance
+    // Game projection preserves the authored hierarchy, including hidden
+    // objects. Check the actual simulation membership before using it.
+    let present: Set<str> = []
+    for actor in world.actors { let _ = present.insert(actor.id.clone()) }
+    let missing = ""
+    for id in s.director.players[0].film.bindings.keys_view() {
+        if s.director.players[0].film.bindings.get_view(id) is .Some(binding) &&
+            binding.transform && !present.contains(id) { missing = id.clone(); break }
+    }
+    let step = if missing.is_empty() { s.director.advance(instance, library.scene)? } else {
+        let lost = s.director.stop(instance)?
+        lost.lost = .Some(Error { code: "cinema.lost", id: missing, tick: lost.tick })
+        lost
+    }
+    let result = Presentation { step, asset_id: pin.asset_id.clone(), refused }
+    if result.step.frame.is_none() {
+        s.director.release(instance, .Both)?
+        return .Some(move result)
+    }
+    pin.tick = result.step.tick
+    let starts = s.director.drain(instance)?
+    if !s.director.players[0].film.media.audio.is_empty() {
+        let samples = s.director.mix(instance, pin.tick * STRIDE, STRIDE)?
+        let wave = ichor.audio.wav(samples) ?? fail error("cinema.range", pin.asset_id)
+        result.dry_hash = std.enc.hex_32(std.crypto.sha256(wave))
+        if !sound.generations.contains(pin.generation) { sound.generations.push(pin.generation.clone()) }
+        append_sound(mut sound, world.tick, samples, starts)
+    }
+    s.pin = .Some(move pin)
+    .Some(move result)
+}

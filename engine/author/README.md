@@ -142,7 +142,14 @@ before sending an operation. These examples use real CLI and socket clients.
 - [Cinematics](../../integration/cinema_tests.blood) pin animation and
   audio dependencies in the same edit as their placement. Use
   `cinema.sample` to check the published sequence at a pinned tick.
-  This read never starts or advances play.
+  This read never starts or advances play. For a running authored game,
+  use [run.adopt_cinema](../../integration/cinema_adoption_tests.blood)
+  at a paused barrier with the observed run preconditions, a fresh retry
+  key and the current published `cinema_generation`. A changed scene
+  needs a reload. The call changes the next trigger and observation.
+  The active shot retains its camera, animation and audio generation
+  while authorized. [Replay](../live/replay.blood) follows the recorded
+  switches. Read the new observation before playing again.
 
 ## Publish
 
@@ -153,4 +160,6 @@ package. Prepare and publish with `content.prepare` and `content.publish`.
 If a source changed in the meantime, restage and recook. Inspect
 `asset.inspect` for the source revision and digest in the generated
 origin. The published product's provenance binds that origin. A running
-world retains its previous generation until an explicit reopen.
+world keeps its launch generation until an explicit reopen. The
+cinema-only switch above leaves game code, collision and the gameplay
+sound bank on the original build.

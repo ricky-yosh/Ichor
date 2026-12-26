@@ -1,0 +1,119 @@
+namespace ichorchecks
+
+// Keep one dependency exclusive to the replacement. Withdrawing this cue
+// must not invalidate an older instance or resurrect its trigger library.
+priv fn publish_return(h: App, film: FilmRun) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let current = number(film.staged, "content_revision")
+    let extra = imported("return", "cue", "cinema/return.cue", dawn_cue("return").encode(), "Dawn return")
+    let record = h.call("asset.import", keyed(put(revision(project_params(), current), "source", extra), "extra"))?
+    let pins = items(field(dawn_read(h)?, "dependencies"))
+    pins.push(obj([("asset_id", str_value("return")), ("source_revision", field(record, "revision")),
+        ("digest", field(record, "source_hash"))]))
+    let edits = items(json(r#"[
+        {"op":"cinema.shot.roll","shot":"B","tick":450},
+        {"op":"cinema.track.add","id":"Return","kind":"foley"},
+        {"op":"cinema.clip.add","track":"Return","clip":{"id":"wake","asset_id":"return","start":137,"end":457,"source_in":0,"length":320}}]"#))
+    edits.push(put(json(r#"{"op":"source.dependencies"}"#), "dependencies", array(pins)))
+    let params = put(dawn_request(3, 3, text(film.pin, "content_generation")), "commands", array(edits))
+    let review = h.call("author.source.plan", params, "a")?
+    let _ = h.call("author.source.apply", keyed(put(params, "digest", field(review, "digest")), "next"), "a")?
+    let staged = dawn_stage(h, 4, number(record, "revision"), "return-stage")?
+    publish_content(h, staged)?
+}
+
+test "CINEMA-002 E2E-RUN-005 run.adopt_cinema retains the old B cut, records the switch and isolates withdrawal" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = h.media("cinema-adopt")?
+        defer std.sys.IoChild.abort(move server)
+        let film = start_dawn(h, dir.join("source")?)?
+        h.catalog(["run.adopt_cinema", "run.play", "run.recording", "run.replay"])?
+        let shared = h.call("session.snapshot", play_world())?
+        let other = h.call("run.start_authored", authored_start(film.build, film.scene, shared, "separate"))?
+        let old = text(film.pin, "content_generation")
+        let boat = h.call("run.play", put(action(film.run, "boat"), "actions", film_ticks(241)))?
+        let lease = field(boat, "authored.cinema_lease")
+        assert text(lease, "generation") == old && number(lease, "tick") == 240 && number(lease, "instance") == 1
+        let prior = h.call("run.checkpoint", action(boat, "save", json(r#"{"name":"before"}"#)))?
+        let trace = h.call("run.recording", at_snapshot(prior))?
+        assert !key_names(trace).contains("cinema_adoptions")
+        let next = publish_return(h, film)?
+        let generation = text(next, "content_generation")
+        assert old != generation && equivalent(trace, h.call("run.recording", at_snapshot(prior))?)
+        let single = json(r#"{"actions":[0]}"#)
+        let retained = h.call("run.play", action(other, "first", single))?
+        assert text(retained, "authored.cinema_lease.generation") == old
+        let _ = film_audio(h, retained, 0, 800, "theme")?
+        let request = put(action(prior, "switch"), "cinema_generation", str_value(generation))
+        let _ = h.call("run.adopt_cinema", request, "a", "capability.denied")?
+        let _ = h.call("run.adopt_cinema", request, "agent", "capability.denied")?
+        let wrong = put(keyed(request, "wrong"), "cinema_generation", str_value(old))
+        let _ = h.call("run.adopt_cinema", wrong, "owner", "conflict.stale_generation")?
+        assert equivalent(at_snapshot(prior), at_snapshot(h.call("run.snapshot", snapshot_target(prior))?))
+        let adopted = h.call("run.adopt_cinema", request)?
+        assert equivalent(adopted, h.call("run.adopt_cinema", request)?)
+        let _ = h.call("run.adopt_cinema", keyed(wrong, "switch"), "owner", "idempotency.reused")?
+        let _ = h.call("run.play", action(prior, "late", single), "owner", "conflict.stale_observation")?
+        assert number(adopted, "observation.sequence") == number(prior, "observation.sequence") + 1
+        assert text(adopted, "authored.cinema_generation") == generation
+        for path in ["tick", "revision", "input_cursor", "content_generation", "authored.cinema_lease",
+            "authored.cinema", "authored.game", "authored.build_digest"] {
+            assert equivalent(field(adopted, path), field(prior, path))
+        }
+        let _ = h.call("run.rewind", action(adopted, "old", json(r#"{"name":"before"}"#)), "owner", "checkpoint.incompatible")?
+        let name = json(r#"{"name":"leased"}"#)
+        let saved = h.call("run.checkpoint", action(adopted, "leased", name))?
+        let near = h.call("run.play", put(action(saved, "near"), "actions", film_ticks(197)))?
+        assert text(near, "authored.cinema.step.frame.shot") == "B" && number(near, "authored.cinema.step.tick") == 437
+        let cut = h.call("run.play", action(near, "old-cut", single))?
+        assert text(cut, "authored.cinema.step.frame.shot") == "C" && flag(cut, "authored.cinema.step.frame.cut")
+        assert number(cut, "authored.cinema.step.tick") == 438 && text(cut, "authored.cinema_lease.generation") == old
+        let skip = json(r#"{"actions":[4]}"#)
+        let stopped = h.call("run.play", action(cut, "stop", skip))?
+        assert !key_names(field(stopped, "authored")).contains("cinema_lease")
+        let trigger = json(r#"{"actions":[5]}"#)
+        let fresh = h.call("run.play", action(stopped, "new", trigger))?
+        assert text(fresh, "authored.cinema_lease.generation") == generation
+        assert text(fresh, "authored.cinema_lease.product_hash") != text(lease, "product_hash")
+        let audio = h.call("run.audio", at_snapshot(fresh))?
+        assert column(field(audio, "cinema_starts"), "clip") == ["theme", "wake"]
+        assert text(audio, "cinema_generations.0") == generation && samples(base64(audio, "wav_base64"))[137] == 4368
+        let changed = h.call("run.play", put(action(fresh, "new-cut"), "actions", film_ticks(438)))?
+        assert number(changed, "authored.cinema.step.tick") == 438 && text(changed, "authored.cinema.step.frame.shot") == "B"
+        let edge = h.call("run.play", put(action(changed, "edge"), "actions", film_ticks(11)))?
+        assert number(edge, "authored.cinema.step.tick") == 449 && text(edge, "authored.cinema.step.frame.shot") == "B"
+        let lantern = h.call("run.play", action(edge, "lantern", single))?
+        assert text(lantern, "authored.cinema.step.frame.shot") == "C" && flag(lantern, "authored.cinema.step.frame.cut")
+        assert number(lantern, "authored.cinema.step.tick") == 450
+        let recording = h.call("run.recording", at_snapshot(lantern))?
+        assert field(recording, "cinema_adoptions").len() == 1
+        assert number(recording, "cinema_adoptions.0.after_tick") == 241 && text(recording, "cinema_adoptions.0.generation") == generation
+        let verify = put(action(lantern, "verify", pick(recording, ["sha256"])), "event_tick", field(changed, "tick"))
+        let replay = h.call("run.replay", verify)?
+        assert number(replay, "verified_ticks") == 891 && equivalent(field(replay, "moment.cinema"), field(changed, "authored.cinema"))
+        assert equivalent(field(replay, "moment.cinema_lease"), field(changed, "authored.cinema_lease"))
+        let archive = h.call("run.record", action(lantern, "keep", json(r#"{"name":"Return"}"#)))?
+        let read = merge(project_params(), pick(archive, ["recording_id"]))
+        assert equivalent(h.call("run.read_recording", read)?, recording)
+        let back = h.call("run.rewind", action(lantern, "rewind", name))?
+        assert equivalent(field(back, "authored.cinema_lease"), lease)
+        let revoke = put(revision(project_params(), number(next, "revision")), "asset_id", str_value("return"))
+        let _ = h.call("asset.revoke", keyed(revoke, "withdraw-return"))?
+        let _ = h.call("run.read_recording", read, "owner", "asset.rights")?
+        let _ = h.call("run.replay", verify, "owner", "asset.rights")?
+        let _ = h.call("run.adopt_cinema", request, "owner", "asset.rights")?
+        let safe = h.call("run.play", action(back, "still", single))?
+        assert text(safe, "authored.cinema_lease.generation") == old && number(safe, "authored.cinema_lease.tick") == 241
+        let _ = film_audio(h, safe, 192800, 800, "")?
+        let _ = h.call("run.render", merge(at_snapshot(safe), json(r#"{"view":{"width":400,"height":240}}"#)))?
+        let exit = h.call("run.play", action(safe, "end", skip))?
+        let denied = h.call("run.play", action(exit, "no-fallback", trigger))?
+        assert !key_names(field(denied, "authored")).contains("cinema")
+        assert text(h.call("run.audio", at_snapshot(denied))?, "wav_base64").is_empty()
+        assert equivalent(shared, h.call("session.snapshot", play_world())?)
+        h.stop(mut server)?
+    }
+}

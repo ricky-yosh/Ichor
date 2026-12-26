@@ -5,6 +5,9 @@ pub struct Authored {
     pub object_id: str
     pub build_digest: str
     pub frame: ichor.gamecode.Frame
+    @std.Json(omit_empty: true) pub cinema: Option<ichor.cinema.Presentation> = .None
+    @std.Json(omit_empty: true) pub cinema_generation: str = ""
+    @std.Json(omit_empty: true) pub cinema_lease: Option<ichor.cinema.Cursor> = .None
     @std.Json(omit_empty: true) pub game: Option<ichor.gamecode.PlayState> = .None
 }
 
@@ -19,6 +22,10 @@ priv struct Program {
     ticks: Vec<ReplayTick> = []
     sound_history: Vec<ichor.audio.History> = []
     sound: SoundBatch = SoundBatch {}
+    cinema: Option<ichor.cinema.Presentation> = .None
+    cursor: Option<ichor.cinema.Cursor> = .None
+    cinema_disabled: bool = false
+    cinema_adoptions: Vec<CinemaAdoption> = []
 }
 
 priv fn attach_program(mut t: Timeline, scene: ichor.scene.Scene,
@@ -81,11 +88,11 @@ priv fn scene_bindings(build: ichor.gamecode.Build, scene: ichor.scene.Scene, co
 /// The module advances displacement from the authored origin. Every frame
 /// runs on this staged timeline, including delivery and barrier validation.
 priv fn play_frames(mut t: Timeline, source: ichor.gamecode.State, actions: Vec<i64>, deadline: u64,
-    bindings: ichor.gamecode.SceneBindings, bank: Result<ichor.audio.SceneBank, ichor.audio.Error>) -> str
+    bindings: ichor.gamecode.SceneBindings, mut screen: ichor.cinema.Screen, bank: Result<ichor.audio.SceneBank, ichor.audio.Error>) -> str
     needs { std.sys.Fs, std.sys.Process } {
     let .Some(program) = std.mem.replace(mut t.program, .None) else { return "run.mode" }
     if program.build.descriptor.game is .Some(spec) {
-        let code = play_game(mut t, source, spec, mut program, actions, deadline, bindings, bank)
+        let code = play_game(mut t, source, spec, mut program, actions, deadline, bindings, mut screen, bank)
         if code.is_empty() { t.program = .Some(move program) }
         return code
     }
@@ -124,8 +131,16 @@ priv fn play_run(mut run: State, source: ichor.gamecode.State, content: ichor.co
     }
     let staged = run.current.clone()
     let .Some(scene) = run.scene else { return ichor.rpc.reject("run.mode") }
+    let screen = run_screen(program, scene, content, true) catch {
+        ichor.cinema.Error { code, id, .. } => {
+            if code != "asset.rights" && code != "content.missing" && code != "content.generation" {
+                return finish_attempt(mut run, access, "run.play", request, change, move binding, move staged, code)
+            }
+            ichor.cinema.Screen.withdrawn(program.cursor, ichor.cinema.Error { code, id })
+        }
+    }
     let code = match scene_bindings(program.build, scene, content) {
-        .Ok(bindings) => play_frames(mut staged, source, actions, play_deadline(), bindings, sound_bank(program, content)),
+        .Ok(bindings) => play_frames(mut staged, source, actions, play_deadline(), bindings, mut screen, sound_bank(program, content)),
         .Err(error) => error,
     }
     finish_attempt(mut run, access, "run.play", request, change, move binding, move staged, code)
@@ -137,7 +152,8 @@ pub fn handle_runtime(mut state: State, project: ichor.scene.State, content: ich
     access: ichor.rpc.Access, method: str, params: std.json.Value) -> ichor.rpc.Reply
     needs { std.sys.Fs, std.sys.Process } {
     let checkpoint = method == "run.checkpoint" || method == "run.rewind"
-    if method != "run.start_authored" && method != "run.play" && !checkpoint {
+    let adoption = method == "run.adopt_cinema"
+    if method != "run.start_authored" && method != "run.play" && !checkpoint && !adoption {
         return handle_project(mut state, project, access, method, params)
     }
     if !access.build || access.writer.is_empty() || access.restricted || access.delegated {
@@ -152,7 +168,10 @@ pub fn handle_runtime(mut state: State, project: ichor.scene.State, content: ich
     if params.len() != 7 || request.target != "run" { return invalid() }
     let name = ""
     let actions: Vec<i64> = []
-    if checkpoint {
+    if adoption {
+        name = (params.get("cinema_generation") ?? .Null).as_str() ?? return invalid()
+        if name.is_empty() || name.len() > 128 { return invalid() }
+    } else if checkpoint {
         name = (params.get("name") ?? .Null).as_str() ?? return invalid()
     } else {
         let .Ok(input) = try params.get("actions") else { return invalid() }
@@ -164,6 +183,9 @@ pub fn handle_runtime(mut state: State, project: ichor.scene.State, content: ich
     }
     for run in mut state.runs {
         if owns(run.state.current.runner, access) && run.state.current.scope.world_id == request.world_id {
+            if adoption {
+                return adopt_cinema(mut run.state, project, content, source, access, request, name)
+            }
             if checkpoint {
                 return game_checkpoint(mut run.state, source, access, method, request, name)
             }

@@ -248,6 +248,25 @@ output or assistive technology.
   ```sh
   blood test engine/author/ engine/terrain/ engine/content/terrain_tests.blood --engine native --show-output
   ```
+- **CINEMA-001/002, E2E-RUN-005, VER-REPLAY-001, TEXTURE-002**.
+  At `61c6ba8e`, 181/181 native cases passed across live runs, cinema,
+  audio, catalog, delivery, game code and player (`film-U1`). At
+  `9192b68c`, `film-P1` passed 23/23 process cases against the
+  [mixed dev tools](#linux-dev-continuation) used for `domains-E2`.
+  [Adopt at 240](../integration/cinema_adoption_tests.blood) changed
+  the next B/C cut to 450, kept the active cut at 438 and replayed
+  891 ticks. A second run, no-op retry, changed request and rights
+  withdrawal checked isolation. [Installed play](../integration/cinema_runtime_tests.blood)
+  compared game, camera, pixels and dry audio after taking sources
+  and export offline. [Hull checks](../integration/texture_export_tests.blood)
+  include failed cyan cook, cold fork, mirrored normals, mip and
+  revoked companion. Repeat with the matched tools and on device.
+  No native window, speaker, GPU or editor comparison here.
+
+  ```sh
+  blood test engine/live/ engine/cinema/ engine/audio/ engine/catalog/ engine/delivery/ engine/gamecode/ player/ --engine native --timeout 900
+  blood test integration/cinema*_tests.blood integration/texture*_tests.blood integration/terrain_tests.blood integration/sprite*_tests.blood --engine native --timeout 600
+  ```
 
 ## Merged-main debugging and catalog checks
 
