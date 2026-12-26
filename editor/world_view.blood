@@ -1,0 +1,73 @@
+namespace ichoreditor
+
+// Current world pictures are reads of a specific safe point. Never project
+// from the editable scene, interpolate a maintenance edit, or advance to draw.
+fn Session.request_world_frame(mut c: Session) {
+    if !c.world.pictures || !c.allowed("world.render") || !c.world.ready() || c.pending.is_some() { return }
+    let .Some(frame) = c.world.current else { return }
+    if frame.catalog.is_empty() { c.world.picture_issue = "world.catalog"; return }
+    let body = std.json.object()
+    body.push("target", string("world"))
+    body.push("world_id", string(frame.world_id))
+    body.push("expected_revision", std.json.Value.from_u64(frame.revision))
+    body.push("expected_observation", ichor.rpc.success(frame.observation).data)
+    body.push("content_generation", string(frame.content_generation))
+    body.push("view", ichor.rpc.success(ichor.render.View { width: FRAME_W, height: FRAME_H, zoom: 16.0 }).data)
+    c.queue("world.render", body.finish(), .Watch(.Frame))
+}
+
+// Unpublished transform handles have no asset rights to recheck. A
+// published frame still needs a fresh owner read on a quiet tick because
+// revocation can invalidate content without changing the world cursor.
+fn WorldWatch.reusable(w: WorldWatch) -> bool {
+    w.ready() && w.image.is_some() && w.handles_only
+}
+
+fn WorldWatch.rendered(mut w: WorldWatch, code: str, data: std.json.Value) {
+    w.image = .None
+    if !w.ready() { return }
+    let .Some(frame) = w.current else { return }
+    if !code.is_empty() {
+        // Release the input slot on a moving world. The next ordinary poll
+        // reads through the missing barrier before asking for more pixels.
+        w.picture_issue = code.clone()
+        if code == "conflict.stale_observation" || code == "conflict.stale_revision" { w.syncing = true }
+        return
+    }
+    w.handles_only = false
+    if data.get_view("origin") is .Some(origin) && origin.get_view("viewport") is .Some(view) &&
+        (try std.json.decode<ichor.render.View>(view.encode())) is .Ok(camera) &&
+        camera == (ichor.render.View { width: FRAME_W, height: FRAME_H, zoom: 16.0 }) {
+        w.image = frame.picture("world", frame.catalog, data)
+        w.handles_only = (origin.get("publication") ?? .Null) == .Null &&
+            origin.get_view("products") is .Some(products) && products.is_array() && products.len() == 0
+    }
+    w.picture_issue = if w.image.is_none() { "world.invalid_frame" } else { "" }
+}
+
+fn synchronize_world(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) needs { ui.WindowHost } {
+    let next: Option<Picture> = .None
+    if e.client.allowed("world.render") && e.client.world.ready() && e.showing("Live world") &&
+        e.client.world.image is .Some(image) && e.layout.canonical("Live world") is .Some(panel) &&
+        e.layout.locate(panel) is .Some(pos) {
+        let window = e.layout.roots[pos.root].id
+        if runner.is_open(window) {
+            next = .Some(Picture { panel, window, surface: runner.window_handle(window), digest: image.hash.clone() })
+        }
+    }
+    if e.client.world.image is .Some(active) {
+        synchronize_picture(mut e.world_image, mut runner, next, active.pixels, FRAME_W, FRAME_H)
+    } else { synchronize_picture(mut e.world_image, mut runner, .None, [], FRAME_W, FRAME_H) }
+}
+
+fn world_frame(mut v: ui.View<Action>, e: Editor, panel: u64, frame: LiveFrame) {
+    if !e.client.allowed("world.render") { e.appearance.label(mut v, "World image unavailable for this grant."); return }
+    let w = e.client.world
+    if !w.picture_issue.is_empty() {
+        e.appearance.label(mut v, "No live frame · ${w.picture_issue} · Check access and refresh.")
+    } else if w.image is .Some(image) && e.world_image is .Some(upload) && upload.panel == panel &&
+        upload.digest == image.hash && e.layout.locate(panel) is .Some(pos) && upload.window == e.layout.roots[pos.root].id {
+        observer_image(mut v, "live-frame", ui.Size { w: FRAME_W.to_f32(), h: FRAME_H.to_f32() },
+            upload.image, "Live world ${frame.world_id} at tick ${frame.tick}, observation ${frame.observation.sequence}")
+    } else { e.appearance.label(mut v, "Preparing the live frame…") }
+}

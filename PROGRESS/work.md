@@ -566,6 +566,29 @@ output or assistive technology.
   ```sh
   blood test integration/pacing_tests.blood engine/input/pacing_tests.blood engine/schedule/clock_tests.blood engine/live/replay_tests.blood --engine native --timeout 2100 --json
   ```
+- **GUI-EVENT-014, SES-CONVERGE-012, GUI-FOUND-001, GUI-UX-005/006**.
+  On `e13e087f`, `blood test integration/world_editor_tests.blood integration/appearance_tests.blood --engine native --timeout 2100 --json`
+  passed 2/2 with the `0997e822` tools. At tick 90, the second editor
+  could read and pick the door but could not move it. The owner moved it
+  once from x=2 to 8. An older render failed closed, reconnect restored
+  matching pixels and one event, and a restricted read cleared the pose.
+  Physics and queued input changed only at Step 91. Compare the
+  [paused read](matrix.md#design-51) and [separate running inputs](matrix.md#design-ux-075).
+  In Scene and Mesh, shared paper and type changes, a local toolbar
+  radius, contrast, scale, Focus and reduced motion preserved both
+  drafts, IME, mesh picks, authorized plan and play bytes. This checks
+  memory geometry, semantic labels and real IPC. The first full editor
+  run stopped under memory pressure. The next passed 228/229. In
+  **GUI-EVENT-003** a recovered cursor alone issued an unwanted image
+  read. On `56832944`, `blood test editor/ --engine native --timeout 900 --json`
+  passed 229/229. Rerunning the world fixture alone passed 1/1, including
+  a mismatched cursor generation that elicited `cursor.expired` and
+  fresh pixels after catch-up. Actual eviction after 257 writes is a
+  separate [world test](../engine/live/world_tests.blood). After a lint
+  correction to the image reuse guard, `6891565a` repeated 229/229 and
+  passed `blood check` and `blood lint` on editor and integration. Native
+  presentation, image retirement, spoken feedback and visual comparison
+  remain open.
 
 ## Merged-main debugging and catalog checks
 

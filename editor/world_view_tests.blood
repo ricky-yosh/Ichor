@@ -1,0 +1,145 @@
+namespace ichoreditor
+
+priv fn door_request(frame: LiveFrame) -> std.json.ObjectBuilder {
+    let q = std.json.object()
+    q.push("target", string("world"))
+    q.push("world_id", string(frame.world_id))
+    q.push("expected_revision", std.json.Value.from_u64(frame.revision))
+    q.push("expected_observation", ichor.rpc.success(frame.observation).data)
+    q.push("content_generation", string(frame.content_generation))
+    q
+}
+
+// Pull the same safe point through a different writer's ordinary CLI and
+// pick the centre of the door. A position label alone is insufficient.
+priv fn match_door(mut scene: ui.Scene<Action>, mut e: Editor, dir: str, x: u64) -> str
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let .Some(frame) = e.client.world.current.clone() else { assert false; return "" }
+    assert frame.paused && frame.tick == 90 && e.client.world.ready()
+    let .Some(image) = e.client.world.image else {
+        std.test.fail_msg("Missing paused frame · ${e.client.world.picture_issue}")
+        return ""
+    }
+    let request = door_request(frame)
+    request.push("view", std.json.Value.parse(r#"{"width":384,"height":240,"zoom":16}"#)?)
+    let pick = std.json.object()
+    pick.push("x", std.json.Value.from_u64(192 + x * 16))
+    pick.push("y", std.json.Value.from_u64(120))
+    request.push("pick", pick.finish())
+    let read = editor_cli(dir, "world.render", request.finish())?
+    assert image.hash == text_at(read, "sha256") && image.pixels.len() == FRAME_W * FRAME_H * 4
+    let .Some(hit) = read.get_view("pick") else { assert false; return "" }
+    assert text_at(hit, "source_id") == "door"
+    assert frame.picture("world", frame.catalog, read) is .Some(p) && p.pixels == image.pixels
+    let .Some(slot) = ui.ExternalSlot.new(1) else { assert false; return "" }
+    e.world_image = .Some(Picture { panel: 2, window: 1, surface: 1, digest: image.hash.clone(), image: ui.ImageId.external(slot) })
+    let labels = memory_labels(mut scene, e)
+    let view = ui.key("canvas").child("groups").child("group-0").child("view-2")
+    let .Some(node) = scene.slab.shown.find(view.child("live-frame").child("frame")) else { assert false; return "" }
+    let box = scene.slab.shown.presented[node]
+    assert box.w == FRAME_W.to_f32() && box.h == FRAME_H.to_f32()
+    assert labels.contains("Live inspector")
+    assert labels.contains("Live world w4 at tick 90, observation ${frame.observation.sequence}")
+    let found = false
+    for obj in frame.objects {
+        if obj.source_id != "door" { continue }
+        assert obj.position[0] == x.to_f64() && obj.object_id == text_at(hit, "object_id")
+        assert labels.contains("door · ${std.json.encode(obj.position)}")
+        found = true
+    }
+    assert found
+    image.hash.clone()
+}
+
+fn world_editor_host(mut e: Editor, dir: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    e.change(.Open { window: 1, kind: "Live world" })
+    let scene = ui.Scene.open<Action>(4096, 1440.0, 1200.0)
+    scene.prefer(.Instant)
+    let cmds = ui.Cmds.new<Action>()
+    update(mut e, .Fill { panel: 2, value: "w4" }, mut cmds)
+    let view = ui.key("canvas").child("groups").child("group-0").child("view-2")
+    render_memory(mut scene, e)
+    assert click(mut scene, mut e, view.child("watch"))
+    assert drain(mut e, inbox, outbox)
+    let prior = match_door(mut scene, mut e, dir, 2)?
+    let .Some(old) = e.client.world.current.clone() else { assert false; return }
+    let layout = e.layout.clone()
+    e.client.watch_world()
+    assert exchange(mut e, inbox, outbox) && e.client.pending.is_none() && e.client.world.reusable()
+    assert e.client.world.image is .Some(retained) && retained.hash == prior
+    // Expire the local cursor. The same subscription-only case lives in
+    // recovery_tests. This explicit monitor also needs a new verified image.
+    let outdated = old.clone()
+    outdated.cursor.generation = "expired"
+    e.client.world.cursor = .Some(outdated.cursor.clone())
+    e.client.world.current = .Some(move outdated)
+    e.client.watch_world()
+    for method in ["session.subscribe", "session.snapshot", "session.subscribe", "world.render"] {
+        assert e.client.pending is .Some(work) && work.work.method == method
+        if method == "world.render" { assert e.client.world.ready() && e.client.world.image.is_none() }
+        assert exchange(mut e, inbox, outbox)
+    }
+    assert e.client.pending.is_none() && e.client.world.evicted && e.client.world.ready()
+    assert match_door(mut scene, mut e, dir, 2)? == prior
+    // Race an exact queued render against a revision change without Step.
+    e.client.request_world_frame()
+    assert e.client.pending is .Some(work) && work.work.method == "world.render"
+    let request = door_request(old)
+    request.push("idempotency_key", string("move-once-before-step"))
+    let command = std.json.object()
+    command.push("op", string("set"))
+    command.push("path", string("transform.position"))
+    command.push("value", std.json.Value.parse("[8,0,0]")?)
+    for obj in old.objects {
+        if obj.source_id == "door" { command.push("object_id", string(obj.object_id)) }
+    }
+    request.push("command", command.finish())
+    let move_once = request.finish()
+    // Ordinary project editors may read the frame but cannot write a world.
+    assert peer(dir, "b", "edit.apply", move_once).code == "capability.denied"
+    let saved = editor_cli(dir, "edit.apply", move_once, true)?
+    assert editor_cli(dir, "edit.apply", move_once, true)? == saved
+    assert exchange(mut e, inbox, outbox)
+    assert e.client.world.picture_issue == "conflict.stale_revision"
+    assert !e.client.world.ready() && e.client.world.image.is_none() && e.client.pending.is_none()
+    assert !memory_labels(mut scene, e).contains("Live inspector")
+    e.client.watch_world()
+    assert drain(mut e, inbox, outbox)
+    let after = match_door(mut scene, mut e, dir, 8)?
+    assert after != prior
+    let w = e.client.world
+    assert w.events.len() == 1 && w.events[0].writer == "owner" && w.events[0].operation == "edit.apply"
+    assert w.events[0].transaction_id == text_at(saved, "transaction_id") && !w.events[0].transaction_id.is_empty()
+    assert w.current is .Some(now) && now.revision == old.revision + 1 && now.observation == w.events[0].observation
+    assert e.client.projection is .Some(project) && project.history.is_empty() && project.snapshot.revision == 0
+    assert e.layout == layout
+    // Lose the connection while the pose is stationary. Rebuild the pixels
+    // under the recovered grant without advancing or duplicating the event.
+    let endpoint = e.client.target.endpoint.clone()
+    e.client.target.endpoint = "$dir/absent.grant"
+    e.client.watch_world()
+    assert exchange(mut e, inbox, outbox) && e.client.phase == .Lost && e.client.world.image.is_none()
+    e.client.target.endpoint = endpoint
+    editor_reconnect(mut e, inbox, outbox)
+    assert match_door(mut scene, mut e, dir, 8)? == after
+    assert e.client.world.events.len() == 1 && e.layout == layout
+
+    // A restricted writer now answers the next read. A stale local catalog
+    // must never preserve the previous grant's pixels or inspected values.
+    deny_world(mut e, dir, inbox, outbox)
+    let cleared = memory_labels(mut scene, e)
+    assert !cleared.contains("Live world w4 at tick") && !cleared.contains("Live inspector")
+}
+
+fn deny_world(mut e: Editor, dir: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.test.Asserts } {
+    assert e.client.world.image.is_some() && e.world_image.is_some()
+    e.client.target.endpoint = "$dir/run/viewer.grant"
+    e.client.request_world_frame()
+    assert e.client.pending is .Some(work) && work.work.method == "world.render"
+    assert exchange(mut e, inbox, outbox)
+    assert e.client.phase == .Lost && e.client.status.starts_with("capability.denied")
+    assert e.client.catalog.is_none() && e.client.projection.is_none()
+    assert e.client.world.current.is_none() && e.client.world.image.is_none() && e.client.world.events.is_empty()
+}
