@@ -69,6 +69,12 @@ output or assistive technology.
   reconcile an in-flight edit when an old layout also has a Music tab.
   These are model receipts. Test real audio, Keychain recovery, service
   interruption and native detach separately.
+- **GUI-LAYOUT-006, GUI-EVENT-006, GUI-FOUND-001**. After the editor
+  ownership and receipt lint fixes (`ysvnpslx` over `4fa62b41`), the same
+  editor suite passed 174/174. `blood check` and `blood lint --json`
+  over all [CI scopes](../tools/ci/check.py) passed with zero findings.
+  This clears the 22 checkpoint lint findings on this tree. Run the
+  complete wrapper again after merging authoring changes.
 
 ## Merged-main debugging and catalog checks
 
