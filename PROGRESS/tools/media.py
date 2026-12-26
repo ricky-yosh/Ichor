@@ -107,7 +107,7 @@ def decode(path):
             raise ValueError(f"invalid duration: {path}")
     trace = subprocess.check_output([
         "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-threads", "2", "-i", str(path),
-        "-map", "0:v:0", "-vsync", "0", "-progress", "pipe:1", "-f", "null", "-"])
+        "-map", "0:v:0", "-fps_mode", "passthrough", "-progress", "pipe:1", "-f", "null", "-"])
     frames = int(re.findall(rb"^frame=(\d+)$", trace, re.M)[-1])
     if frames < 1 or frames != (int(stream["nb_frames"]) if movie else 1):
         raise ValueError(f"incomplete decode: {path}")
