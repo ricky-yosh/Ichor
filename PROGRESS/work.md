@@ -231,6 +231,23 @@ output or assistive technology.
   ```sh
   blood test engine/author/blocks_tests.blood integration/author_export_tests.blood integration/author_recovery_tests.blood --engine native --timeout 600
   ```
+- **AUTHOR-001/002 · TERRAIN, SPRITE, TEXTURE, CINEMA-001/002**.
+  The [typed editing model](../engine/author/domain_model_tests.blood)
+  drove two writers through inspect, draft, plan, cancel, competing writes,
+  retry, Undo/Redo, grant loss, publication and adoption. Test-only
+  `pkg/verify` exhausted 54 states and 263 outgoing transitions per
+  domain (depth 8). One shortest prefix per state and an 18-action
+  continuation cover the specified inputs. Compare the retained request,
+  receipts, event sequence, catalog, scene, source and [consumer values](../engine/author/domain_values_model_tests.blood).
+  Negative controls alter draft revision, adopt early or demand the
+  wrong product. The original material model stayed at 46 states and
+  219 transitions. On `9192b68c` the following run passed 38/38
+  (`domain-U2`). The restart action serializes and reopens state in
+  process. Check physical recovery and native controls separately.
+
+  ```sh
+  blood test engine/author/ engine/terrain/ engine/content/terrain_tests.blood --engine native --show-output
+  ```
 
 ## Merged-main debugging and catalog checks
 
