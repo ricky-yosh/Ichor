@@ -132,6 +132,16 @@ class DesignTests(unittest.TestCase):
                          {"GUI-CMD-001", "GUI-LAYOUT-005", "GUI-LAYOUT-014", "GUI-UX-005"}):
             self.assertTrue(any(required <= gap for gap in gaps), required)
 
+    def test_follow_references_and_job_review_have_distinct_scope(self):
+        rows = {r["id"]: r for r in self.data["design_references"]}
+        for key in ("S07", "UI-092", "UX-071"):
+            self.assertEqual(rows[key]["basis"], "D-EDITOR-WORKSPACES")
+            self.assertIn("GUI-EVENT-010", rows[key]["related"])
+        review = {"AG-JOB-001", "AG-JOB-002", "SES-CONVERGE-012", "GUI-LAYOUT-005",
+                  "GUI-EVENT-010", "GUI-EVENT-011", "GUI-UX-008"}
+        self.assertTrue(any(r["basis"] == "D-EDITOR-WORKSPACES" and review <= set(r["related"])
+                            for r in self.data["unillustrated"]))
+
     def test_workspace_journey_keeps_independent_observations(self):
         queue = (ROOT / "PROGRESS/queue.md").read_text(encoding="utf-8")
         journey, = (line for line in queue.splitlines() if "[Personal workspaces and native windows]" in line)

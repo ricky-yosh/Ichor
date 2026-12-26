@@ -45,6 +45,10 @@ the open options in the [panel research](../research/editor-panels.md).
   import separate. Layouts never grant access or change game state.
 - Provide [native, customizable shortcuts](../architecture/tooling/canvas-experience.md#native-shortcuts).
   Preserve visible, keyboard-accessible command discovery and review.
+- **Agent Follow starts off.** Keep authorized edits and Activity current.
+  Enabling Follow adds scoped feedback. A job result stays available for
+  [non-disruptive review](../architecture/tooling/canvas-events.md#review-a-job-result).
+  Completion, failure and agent requests cannot open a panel or redirect input.
 
 ## Consequences
 

@@ -91,8 +91,10 @@ It cannot represent every changed field. [`feedback_visible`](../../../editor/pa
 scans all active groups, while `status` can draw a cue in each root.
 Check a second window and an unrelated selection for a missing or
 duplicated offscreen signal. **Pause following** suppresses
-cues while Activity continues. `Layout.follow` is a single profile flag,
-not a per-pane camera subscription. `Snapshot.valid` requires a full project
+cues while Activity continues. [`Layout`](../../../editor/layout.blood)
+defaults `follow` to false. [`Editor.follow`](../../../editor/editor.blood)
+also checks Quiet. A single saved flag cannot express the proposed scoped
+opt-in or establish [safe restart and result review](../../architecture/tooling/canvas-contract-map.md#job-results-without-interruption). `Snapshot.valid` requires a full project
 projection. Partial-authority presentation still needs work. [`Session.transactions`](../../../editor/recovery.blood)
 suppresses replay cues during recovery. A redacted project delivery
 triggers `Session.revoke`, clearing protected state. Removing a grant

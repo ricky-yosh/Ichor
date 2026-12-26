@@ -7,7 +7,7 @@ They use native text and shapes without scripts or external assets.
 Their timing and geometry are illustrative.
 
 Follow the [Agent Activity walkthrough](../canvas-experience.md#agent-activity)
-for interaction details. The top search stays visible. A floating Activity
+for interaction details. The top search stays visible in normal mode. Follow is off by default. A floating Activity
 list is a personal layout choice, separate from a one-change pop-out.
 
 ## Earlier sketches superseded in part by the canvas review
@@ -15,8 +15,8 @@ list is a personal layout choice, separate from a one-change pop-out.
 | Original concept | Use today |
 | --- | --- |
 | [1. Quiet Canvas](01-calm-start.svg) | Follow the [welcome wireframe](../canvas-experience.md#quiet-canvas--welcome) for top search. The bottom command bar in this sketch is outdated. |
-| [2. Follow](02-reactive-scene.svg) | The user already opened the Inspector and Activity. Disregard the automatic-panel caption. Follow the [edit comparison rule](../canvas-events.md#showing-an-accepted-edit). |
-| [3. Split Lens](03-personal-docking.svg) | This illustrates a deliberate personal placement. Use the same top search as Quiet Canvas. |
+| [2. Follow](02-reactive-scene.svg) | The user explicitly enabled Follow and opened the Inspector and Activity. Disregard the automatic-panel caption. Follow the [edit comparison rule](../canvas-events.md#showing-an-accepted-edit). |
+| [3. Split Lens](03-personal-docking.svg) | Deliberate personal placement. The automatic-panels caption is historical. Quiet suppresses emphasis. [No mode opens panels automatically](../canvas-events.md#activity-history-and-distraction-policy). Use the same top search as Quiet Canvas. |
 
 ## 4. Duplicate view — multi-window
 
@@ -30,7 +30,7 @@ cross-workspace pin. Window recovery and view duplication are local layout opera
 
 ![Expanded command bar with typed operation effects and a separate material edit review](05-command-bar.svg)
 
-[Open original SVG](05-command-bar.svg). The focus ring and read/edit/job labels illustrate navigation; picking a result does not submit a mutation.
+[Open original SVG](05-command-bar.svg). Follow enabled assumes a prior opt-in. The focus ring and read/edit/job labels illustrate navigation; picking a result does not submit a mutation.
 
 ## Semantic annotations
 

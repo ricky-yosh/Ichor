@@ -20,7 +20,7 @@ These are proposed **panel layouts**. Quiet Canvas is the suggested
 starting layout. Split Lens and Orbit/Timeline arrange panels for editing
 and debugging. Switching layouts preserves Follow, access rights and the
 [workspace graphics preset](../presentation/presets/inspection.md#workspace-selection)
-selection. Follow's initial setting remains open.
+selection. [Follow starts off](canvas-events.md#showing-an-accepted-edit).
 
 ### Workspace controls
 
@@ -221,11 +221,10 @@ Copying text grants no authorization and creates no network handoff; clipboard t
 Expose run, pause, step, capture, replay and job actions through the same
 window toolbar or search. The suggested run strip is a context of that
 toolbar. It is absent at first launch. Require actual backend capabilities,
-including development-only controls. Job feedback may use a bounded
-popover under the [reveal policy](canvas-events.md#contextual-panel-activation).
-Show queued/running/terminal state, manifest, input revision and cancellation.
-Detailed logs and artifacts
-open in a separate result view. A capture labelled historical/stale stays
+including development-only controls. Show queued, running and terminal
+state, manifest, input revision and cancellation. Keep [result review](canvas-events.md#review-a-job-result)
+available through Activity and search. Detailed logs and artifacts open only
+on a deliberate request. A capture labelled historical/stale stays
 labelled stale even if the canvas has advanced.
 
 ## Text wireframes
@@ -315,7 +314,7 @@ single “ease” score.
 | `GUI-UX-005` | Keyboard-only and screen-reader semantic flows complete open → select → inspect → review → cancel in at least 29 of 30 runs with no focus trap; every canvas-only action has a semantic equivalent. On each [claimed device](../../decisions-made/native-storage-and-ui.md#editor) repeat with the platform screen reader. Record focus, announcements and return after cancel separately from any in-memory semantic snapshot. Cover [compact navigation and native shortcut customization](workspace-witnesses.md#route-one-command), conflict recovery and keyboard alternatives to dragging. |
 | `GUI-UX-006` | Focus removes declared distractions and motion while retaining 100% of required focus, revision, error, progress and confirmation signals in an accessibility snapshot. Toggle independently of Maximize, fullscreen and motion preferences in the [running window](workspace-witnesses.md#route-one-command). |
 | `GUI-UX-007` | Copy onboarding/brief emits exactly the previewed text and explicitly selected context, no secrets or hidden transcript; zero automatic process launches, connection changes or engine mutations in fixture runs. Agent transactions are separately authenticated and reflected without a GUI gate. |
-| `GUI-UX-008` | Quiet Canvas, Split Lens and Orbit/Timeline show the same committed revisions, transactions, job states and artifact freshness. Switch the active editor and compare [toolbar context](workspace-witnesses.md#route-one-command). Run the [layout and graphics isolation check](../presentation/presets/inspection.md#layout-and-graphics-isolation) with the same personal profile. |
+| `GUI-UX-008` | Quiet Canvas, Split Lens and Orbit/Timeline show the same committed revisions, transactions, job states and artifact freshness. Switch the active editor and compare [toolbar context](workspace-witnesses.md#route-one-command). Check [quiet job completion and explicit review](canvas-contract-map.md#job-results-without-interruption). Run the [layout and graphics isolation check](../presentation/presets/inspection.md#layout-and-graphics-isolation) with the same personal profile. |
 | `GUI-UX-009` | Exercise [Point & Tell](point-and-tell.md) on a scene surface and a real replay moment with speech and typing. Show target, attachment and reach. Change camera or replace geometry between display and pick. Resolve the displayed occurrence or require reselection. Correct without repeating the instruction. Check pending and acknowledged choices against the second client's reference. Deny microphone access and complete the typed path. No implicit edit. |
 | `GUI-UX-010` | Take control of the [playable proposal](playable-previews.md), cross the doorway and inspect the live view from a second client. Require distinct trial and live state. Show an admission refusal without taking focus or changing the live view. Discard, then repeat with explicit accept. Only acceptance shows the reviewed edit once in Activity. Restore the prior layout, focus, camera, selection and draft on exit. |
 | `GUI-UX-011` | In the selected [music workflow](music-authoring.md), compose and audition a phrase, reopen it and revise its ending. Compare [saved, failed cook, published and adopted states](song-and-level.md) with the CLI. Hear the chosen revision in the game on an authorized device. Match the auditioned revision. A late old render cannot replace it or overwrite an unfinished edit. |

@@ -60,15 +60,14 @@ An external agent has no authority to operate the GUI. A future suggestion
 could offer a local **Show** action subject to current access.
 
 [VS Code tasks](https://github.com/microsoft/vscode-docs/blob/4a7b499a600f8cce47dc8703749005c84cf3d8f6/docs/debugtest/tasks.md#L287-L304) separate reveal, focus and
-reuse. Compare the [current Follow and Attention proposal](../architecture/tooling/canvas-events.md#activity-history-and-distraction-policy)
-with a stricter **Show results when ready** option for jobs. Bind a one-time
-request to person, workspace, session, job, result kind and expiry. Compare
-no request, approval, cancellation and permission loss. With the stricter
-option only a current approval can reveal one temporary read-only result
-in spare space. Reuse a visible match, otherwise fall back to a badge when
-space is unavailable. Require no tab switch, window creation, resize or focus
-change. Pause, disconnect or changed context cancels pending reveals. These
-are alternatives to test, independent of the initial Follow preference.
+reuse. The earlier options were Follow-triggered reveals or **Show results
+when ready** with one expiring request per person, workspace, session, job
+and result kind. Both create a race with later typing or a workspace switch.
+The [accepted result policy](../architecture/tooling/canvas-events.md#review-a-job-result)
+keeps outcomes available. Start with an explicit read when the user is ready,
+without delayed opens. Test discovery and time to review against the
+[non-interruption requirements](../architecture/tooling/canvas-contract-map.md#job-results-without-interruption).
+Follow starts off and only adds scoped edit feedback.
 
 ## What still needs a prototype
 

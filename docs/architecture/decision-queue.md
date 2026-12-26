@@ -37,8 +37,9 @@ precede performance claims.
 For P1.1, preserve [personal workspaces](../decisions-made/editor-workspaces.md).
 Qualify host behavior with the [Maximize witness](tooling/canvas-contract-map.md#zoom-round-trip).
 Test [integrated tabs and native shortcuts](tooling/canvas-experience.md#workspace-controls)
-and [named layouts with explicit sharing](tooling/personal-layouts.md). Review
-Follow’s initial setting and job-result presentation. Resolve [missing comparisons](../design/revisions.md)
+and [named layouts with explicit sharing](tooling/personal-layouts.md).
+Check [Follow off and deliberate review](tooling/canvas-events.md#review-a-job-result)
+with real input and concurrent jobs. Resolve [missing comparisons](../design/revisions.md)
 before approving additional variants. Preserve [human control](../decisions-made/engine-control.md)
 under every option.
 

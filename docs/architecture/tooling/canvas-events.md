@@ -15,9 +15,9 @@ accessibility, and presentation policy must be declared separately.
 
 ## Invariants
 
-1. **Events are facts; panel effects are interpretation.** A committed typed
-   transaction or observation event is the input. Opening a panel, flashing a
-   row, showing a toast, and appending history are local derived effects.
+1. **Events are facts.** A committed typed transaction or observation
+   feeds a local projection, status and Activity. Only an explicit human
+   action opens a view. A service event cannot own input or placement.
 2. **No GUI-owned authority.** A projection never writes authoritative state
    directly. Mutations go through the typed operation catalog with expected
    revision/observation and idempotency rules. A local optimistic marker is
@@ -176,9 +176,8 @@ An edit uses [commit feedback](#showing-an-accepted-edit) only. A human
 opening a tool through [command search](canvas-experience.md#command-bar-verbs-not-conversation)
 can deliberately reveal and focus an existing compatible view. Neither an
 external instruction to “show” a panel nor a CLI transaction substitutes
-for that action. The [per-job reveal alternative](../../research/editor-panels.md#edits-and-explicit-requests)
-remains open for non-edit results. See the current
-[presentation policies](#activity-history-and-distraction-policy).
+for that action. Keep [result review](#review-a-job-result) independent of
+[attention policy](#activity-history-and-distraction-policy).
 
 Panel activation is a GUI-local request derived from a typed event and current
 context. It is not an engine event and must not be replayed as a mutation.
@@ -204,34 +203,40 @@ a widget command.
 }
 ```
 
-Activation policy:
+**Activation policy.** An inferred activation can update a visible target
+or status. It has no focus request. An explicit user choice takes precedence.
+Validate the projection, authorization epoch and [workspace context](canvas-layout.md#reactive-panels-and-focus)
+again at delivery. A stale choice prompts refresh. A redacted event cannot
+instantiate an Inspector or disclose the target. Deduplicate cues by
+context and source cursor after applying each event, preserving every
+authorized boundary under [bounded retention](#activity-history-and-distraction-policy).
+A hidden view can update without becoming visible. On deletion clear
+invalid selection. Never follow a reused name into a new generation.
+Sharing a selection still needs its own authorized semantic operation.
 
-- Explicit user selection wins over an inferred activation and cancels its
-  pending focus request.
-- The proposed **Quiet Canvas** layout leaves the contextual region
-  empty and never displaces personal panels. For edits use the
-  [comparison rule](#showing-an-accepted-edit). Other qualifying activity,
-  such as a build, may reveal a contextual panel under Follow. Explicit
-  selection can open a tool according to the user's focus preference.
-- A panel may open or focus only if the object identity and authorized
-  projection are present. An event affecting an unreadable object produces a
-  redacted history entry, not an inspector for an inferred object.
-- Deduplicate local reveal requests for the same context after applying
-  each event. Keep its latest source cursor and every committed Activity
-  entry under [bounded retention](#activity-history-and-distraction-policy).
-  A conflict, denial, error, disconnect,
-  or terminal job event is retained separately and may open a diagnostics
-  panel only when that policy is enabled.
-- Activation does not imply selection mutation in the world. Selection is a
-  GUI-local context; if it must be shared, it uses a separate typed semantic
-  UI operation with its own authorization and revision rules.
-- Resolve only within the authorized [workspace context](canvas-layout.md#reactive-panels-and-focus).
-  Even an eligible job reveal cannot steal input, move a camera, expose a
-  covered pane, change a toolbar context or switch workspaces. A hidden
-  view can update without becoming visible. On deletion clear its invalid
-  selection. Never follow a reused ID or name into a new generation.
-- If the source event becomes stale before opening, show the panel as stale
-  and request a read/snapshot; never animate a value as current.
+### Review a job result
+
+The [editor decision](../../decisions-made/editor-workspaces.md#owner-clarifications)
+requires non-disruptive review. Use this initial design for the [job fixture](canvas-contract-map.md#job-results-without-interruption).
+
+1. Update existing status space and Activity for each authorized job and
+   attempt, including failure and cancellation. Keep a readable state and
+   a route back after a badge is dismissed. Preserve the active task even
+   when the agent asks to show a result. Never queue a reveal for later,
+   bring a window forward, jump to a row or change a filter. Keep errors
+   actionable without taking focus. An already visible matching monitor
+   may refresh in place. Never replace another result under review.
+2. The user chooses **Review result** in Activity or search. Recheck the
+   job, attempt, scope and [artifact provenance](frontend-integration.md#capture-ui-and-artifact-authority).
+   Reuse a compatible visible result. Otherwise offer a local read-only
+   detail in the invoking surface. Keep a return path to its prior control,
+   text, caret, selection and scroll. If space or ownership prevents display,
+   keep status available and offer a deliberate later visit. Only explicit
+   navigation moves focus. Closing a result never cancels, reruns or applies it.
+3. Label historical results with their pinned inputs. Mark unknown,
+   expired or unavailable explicitly. Reconcile uncertain completion by job
+   identity. Never fetch a replacement by display name. On read loss purge
+   protected rows, details, pending opens and announcements everywhere.
 
 ## Coalescing, concurrency, and disconnect
 
@@ -315,10 +320,19 @@ when Follow is off. Pending work gets a pending marker, rejection a diagnostic.
 Neither creates a committed comparison. No edit opens a panel, switches tools,
 scrolls, changes selection, moves a camera or takes focus automatically.
 
-With Follow **off or paused**, a visible value updates in place and
-an offscreen edit remains inspectable. A pinned Activity panel stays live
-under its filter. Neither case draws attention or opens a panel. Pinning
-never turns Follow on.
+**Agent Follow starts off.** For the first implementation keep opt-in local
+to the person, client, project and current session. Let the person narrow it
+to an agent and a view. Explicit Resume starts at the live watermark.
+Layout switches retain this choice without transferring a view scope.
+Pause on disconnect, require a fresh authorized snapshot before resuming,
+and clear the choice on restart, session replacement, principal change or
+loss of scope. Never enable from a restored legacy flag, connection, pin,
+template or message. No Follow mode tracks a camera. Explicitly resume even after a brief disconnect.
+
+With Follow **off or paused**, a visible value updates in place and an
+offscreen edit remains inspectable. A pinned Activity panel stays live
+under its filter. No automatic emphasis. Validation, conflicts, redaction
+and job status remain visible even with all optional cues suppressed.
 
 With Follow **enabled**, suppose Mira moves from X = 2 to X = 8.
 
@@ -386,9 +400,8 @@ Only subsequent fresh commits qualify. Purge revoked detail everywhere,
 including detached views and accessibility output. Recheck scope on restore.
 
 Reduced motion uses immediate static outlines and accessible text without
-pulses or fades. Compare opt-in Follow with automatic
-Follow after explicit connection. Duration and burst window remain open.
-Neither preference permits automatic offscreen windows.
+pulses or fades. On pause remove pending emphasis immediately. Do not
+replay missed cues on resume. Duration and burst window are provisional.
 
 ## Activity history and distraction policy
 
@@ -412,12 +425,18 @@ Every policy preserves [personal views](canvas-layout.md) and focus.
 | Policy | Default behavior |
 | --- | --- |
 | `quiet` | Suppress automatic emphasis. Keep state and Activity live in every layout. |
-| `normal` | Focus on explicit selection, update committed values and show bounded toasts for actionable errors. Contextual auto-reveal remains off unless Follow is enabled. |
-| `follow` | Use the [edit comparison rule](#showing-an-accepted-edit) for commits and bounded contextual reveals for other qualifying events. Pausing Follow suppresses auto-open and leaves a badge. |
-| `attention` | If explicitly enabled, surface diagnostics for conflicts, denials and job failures without taking focus or displacing a view. |
-| `replay` | Deterministic, timestamped feedback for verification capture; no wall-clock animation or random jitter. |
+| `normal` | Default. Route explicit selections, refresh committed values and show bounded status for actionable errors. |
+| `follow` | Explicit [edit comparisons](#showing-an-accepted-edit) in the selected scope. No extra panel privileges. |
+| `attention` | Opt in to more prominent inline diagnostics for conflicts, denials and failures. No reveal or displacement. |
+| `replay` | Deterministic, timestamped feedback for verification capture. No wall-clock animation or random jitter. |
 
-Proposed starting presentation budget (not measured product guarantees): at most 2 automatic panel reveals per rolling 5 seconds in each workspace, at most 3 concurrently auto-revealed panels workspace-wide, at most 1 pulse per panel per 500 ms, and at most 1 noncritical toast per 5 seconds. Merge overflow into an activity badge and offer explicit expansion; always preserve required history/provenance and existing user views. Reuse a matching open panel rather than opening another. If no eligible space exists, do not resize or displace personal panels. Edit cues consume no panel reveals. Dismiss transient job panels only after their job/transaction group settles and an idle grace period (illustrative 5 s); hold while focused, hovered, edited, pinned or containing unresolved actionable error. Pausing Follow cancels pending reveals; resume starts from the current watermark, not a burst of missed presentations. Motion duration hypothesis 120–200 ms for the pulse itself, with no forced camera movement; reduced motion replaces travel with immediate semantic state and non-motion cues.
+**Zero automatic panel reveals**, including concurrent, delayed, resumed
+or failed jobs. This replaces the earlier nonzero reveal budget. For the
+fixture try at most one pulse per panel per 500 ms, 120–200 ms per pulse
+and one noncritical toast per workspace per five seconds. These are
+unmeasured starting values. Combine excess cues in reserved status space
+without dropping history, conflicts or outcomes. Keep explicitly opened
+results available until dismissal, invalidation or loss of access.
 
 Rate-limit pulses/toasts by category and context. Do not flash on every
 coalesced observation or steal keyboard focus from text entry. Reduced-motion
@@ -484,8 +503,8 @@ before claiming any result.
 | `GUI-EVENT-007` | Disconnect during events and reconnect with retained per-stream cursors; panel resumes exactly once. Expire one cursor and require an atomic snapshot barrier before returning to `live`. |
 | `GUI-EVENT-008` | Deliver a projection-tagged redacted change and revoke permission; values become invalidated/unknown, sensitive cache and queued old-epoch deliveries/activations are purged, and no fabricated convergence or delta animation occurs. |
 | `GUI-EVENT-009` | Emit versioned contextual activations, an explicit user selection, object deletion, and recreated generation; unknown versions are diagnosed, inferred activation is deduped, explicit context wins, and the recreated identity is never focused as the deleted one. Check [clear, unpin and late picks](workspace-witnesses.md#select-pin-and-resolve). |
-| `GUI-EVENT-010` | Inject 100 accepted edits, 1,000 supersedable preview observations and 5 terminal outcomes in 10 s at a fixed declared presentation clock. Assert the registered reveal/concurrent-panel/pulse/toast bounds, no personal geometry or focus displacement, and exact authoritative final projection/terminal history. Repeat with Follow paused, resumed, quiet/distraction mode, and reduced-motion; no queued reveal storm or large motion. Replay feedback is deterministic under its declared clock. Run the [character comparison fixture](canvas-contract-map.md#character-comparison-fixture) for burst, lifetime and recovery assertions. |
-| `GUI-EVENT-011` | Compare activity history with the source event streams under coalescing and bounded retention; retain boundaries, conflicts, denials, redactions, lifecycle barriers, and terminal outcomes while excluding unauthorized payloads and emitting eviction/resync barriers. |
+| `GUI-EVENT-010` | Inject 100 accepted edits, 1,000 supersedable preview observations and 5 terminal outcomes in 10 s at a fixed declared presentation clock. Start with Follow off. Require zero automatic panel opens or queued reveals, bounded pulses and toasts, no personal geometry or focus displacement and exact final projection and terminal history. Run [explicit job review](canvas-contract-map.md#job-results-without-interruption) with Follow on and off. Repeat with Follow paused, resumed, quiet/distraction mode, and reduced-motion; no queued reveal storm or large motion. Replay feedback is deterministic under its declared clock. Run the [character comparison fixture](canvas-contract-map.md#character-comparison-fixture) for burst, lifetime and recovery assertions. |
+| `GUI-EVENT-011` | Compare activity history with the source event streams under coalescing and bounded retention; retain boundaries, conflicts, denials, redactions, lifecycle barriers, and terminal outcomes while excluding unauthorized payloads and emitting eviction/resync barriers. Match [reviewed results](canvas-contract-map.md#job-results-without-interruption) to authorized attempts and dispositions. |
 | `GUI-EVENT-012` | Replace a projection on snapshot, world reset, rewind, device loss, and animation/physics handoff; presentation history resets without moving authoritative state or reissuing external effects. |
 | `GUI-EVENT-013` | Attempt panel-driven direct state mutation and stale optimistic commit; only typed catalog operations can change authority, with expected revision/observation and idempotency enforced. |
 | `GUI-EVENT-014` | Run identical events through GUI and headless projection consumers; authorized values, unknown/redacted states, per-stream cursors, and terminal diagnostics converge to the same snapshot, independent of widget timing. |
@@ -496,8 +515,8 @@ before claiming any result.
   use JSON-RPC notifications or a separate equivalent stream.
 - Retention budgets for activity summaries, redacted metadata, and renderer
   caches, including secure eviction requirements.
-- The initial panel catalog and which non-edit events can activate panels
-  under each product mode.
+- The initial panel catalog and which status details fit compact layouts.
+  No job outcome gets automatic panel activation.
 - Accessibility platform mappings for semantic focus and announcements,
   after the input/UI service contract is measured.
 - Whether deterministic replay captures visual policy decisions or only the

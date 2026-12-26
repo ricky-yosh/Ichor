@@ -8,10 +8,10 @@ The initial workspace contains a blank canvas, a visible command search at the t
 The [edit feedback rule](canvas-events.md#showing-an-accepted-edit)
 keeps committed state and Activity live. Follow adds local emphasis or a
 quiet offscreen cue. An ordinary edit never opens a tool or changes the
-user's view. A build or test may surface its own status card.
+user's view. A build or test updates [status and Activity](canvas-events.md#review-a-job-result).
 
-The command bar reaches every tool. Follow can be scoped to a session or
-client, paused or disabled. Its starting preference remains open. People can
+The command bar reaches every tool. [Agent Follow](canvas-events.md#showing-an-accepted-edit)
+starts off. Users can enable it for a scope, pause it or turn it off. People can
 keep a manual workspace, retain views locally and reduce motion independently.
 
 ## Architecture and ownership
@@ -38,7 +38,7 @@ The projection/cache logically separates three layers:
 | --- | --- | --- |
 | Project, simulation, job and content state | Engine backend | Defined by target revision, safe-point observation, identities and content generation; all mutations use typed validation and retry semantics. |
 | Personal layout and panel view state | GUI-owned user workspace | Private per person, device and project. Only explicitly [sanitized templates](personal-layouts.md) transfer arrangement. Panel camera/scroll/filter conventions are view-local unless explicitly bound to authored state. |
-| Temporary activity presentation | Local GUI policy | Suggestions and ephemeral panel instances keyed to semantic activity; may be muted, dismissed or discarded without changing project state. |
+| Temporary activity presentation | Local GUI policy | Local cues and explicitly requested inspections. Dismissal leaves project and job state intact. |
 
 The [saved visual preset](../presentation/presets/inspection.md#workspace-selection)
 is shared with the CLI through the backend. Restoring a panel layout does
@@ -92,7 +92,7 @@ the new revision or conflict. Layout reset never calls engine Undo.
 2. **Agent creates a 2D scene:** use the [Agent Activity walkthrough](canvas-experience.md#agent-activity), enable Follow and observe the command-bar cue with the scene closed, then explicitly show the move in the scene and compare local feedback on the next move. GUI and CLI reach the same authorized projection.
 3. **Human takes over:** pin the inspected object, edit a field using current revision and observation, show pending/accepted/conflict. A racing agent edit does not overwrite the human's uncommitted input; user can refresh/retry or discard, and undo emits a compensating transaction.
 4. **Agent tests/exports:** current preview becomes stale after another edit; diagnostic/build card links to exact source tuple and artifacts. Failed/cancelled jobs never masquerade as successful output. A human selects recent activity to inspect historical results without editing or resetting state.
-5. **Multi-window:** dock two views in one workspace, duplicate one with independent camera, detach a preview to another monitor, disconnect monitor and restore accessible placement. Transient agent panels never overwrite saved personal geometry. Quiet presentation suppresses auto-reveal while preserving activity and manual tools. Exercise [native return](workspace-witnesses.md#detach-and-recover).
+5. **Multi-window:** dock two views in one workspace, duplicate one with independent camera, detach a preview to another monitor, disconnect monitor and restore accessible placement. Job status changes preserve saved geometry. Quiet presentation suppresses emphasis while preserving Activity and manual tools. Exercise [native return](workspace-witnesses.md#detach-and-recover).
 
 ## Interface acceptance
 

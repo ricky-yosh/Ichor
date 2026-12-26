@@ -75,6 +75,9 @@ after hiding and reconnecting. Require [`JobArtifact.verified`](../../../editor/
 to match ID, type, bytes and digest. Repeat
 [`jobs test_job_stream_resumes_without_duplicate_terminals`](../../../integration/jobs_tests.blood)
 with a stale capture and a cancellation race.
+[`Session.resume_jobs`](../../../editor/recovery.blood) resumes the watched
+job after reconnect. A selected monitor does not establish
+[multi-job review without interruption](../../architecture/tooling/canvas-contract-map.md#job-results-without-interruption).
 
 **Layout diagnostics** offers a separate [owner support report](../../../editor/support.blood).
 `diagnostics.report` freezes a preview. Copy rechecks
