@@ -9,6 +9,32 @@ for code and test declarations even when no run is recorded.
 [Sea Glass](#sea-glass-reconciliation) · [Editor audit](#editor-audit) · [Blood 0.0.23](#blood-0023-migration) · [Continuous builds](#continuous-builds) · [Beta handoff](#coverage-at-the-beta-handoff) ·
 [Scene edit pilot](#scene-edit-pilot) · [Open qualification](#open-qualification)
 
+## Linux dev continuation
+
+26 December 2026 · Debian 13 x86-64, Blood 0.0.23 (`304e45c1`, source
+`f3fc22cb`), Clang and LLD 19.1.7. All Blood tests below used
+`BLOOD_NO_VERDICT_CACHE=1`. Private test receipts and command logs stay
+outside Git. The [checkpoint commands](#26-december-local-checkpoint)
+use the native test engine. An editor suite on this host exercises
+model and memory paths. It cannot qualify Mac windows, Keychain, audible
+output or assistive technology.
+
+- **Incoming `6f03759d`**. On a clean copy, the [qualification probes](../tools/ci/README.md#reproduce-locally)
+  passed setup and B-01 through B-08. The full wrapper passed lock,
+  SDK, template and Blood checks, then stopped on 22 lint findings.
+  Separately, the five authoring directories passed 40/40. Cinema had
+  no matching tests. Neither result covers service or installed play.
+- **GUI-EVENT-010, GUI-EVENT-011, SES-CONVERGE-012, GUI-LAYOUT-014**.
+  The checkpoint editor run passed 169/172. On change `wmmlznmkozpt`,
+  `blood test editor/ --engine native --timeout 900` passed 172/172
+  twice, isolated and integrated. [Activity](../editor/activity_tests.blood)
+  now checks the maximized pane ID and the active and focused editor
+  through 100 commits, 1,000 previews and five outcomes. [Search](../editor/main_tests.blood)
+  exercises the native-platform shortcut and verifies no text leaks to the
+  filter. [Scene audio](../editor/run_sound_tests.blood) uses a cursor key
+  for authenticated catalog pagination. These were fixture corrections.
+  Native input, placement, focus and sound observations remain open.
+
 ## Merged-main debugging and catalog checks
 
 26 December 2026 · Local Mac arm64, macOS 27.3.1, Blood 0.0.23
