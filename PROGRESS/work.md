@@ -61,6 +61,14 @@ output or assistive technology.
   failed with `debug.unavailable` (missing `/usr/bin/lldb`). No
   breakpoint or hosted parity credit. The separate tooling run passed
   28/37 with copy and I/O failures, then 37/37 on repeat. Cause open.
+- **GUI-LAYOUT-002, GUI-LAYOUT-013, GUI-EVENT-006**. On change
+  `uxyqwszl` over `1bcd2b54`, `blood test editor/ --engine native --timeout 900`
+  passed 174/174. [Score cases](../editor/draft_music_tests.blood)
+  keep a private take and score with their editor across suspension,
+  workspace moves and secondary Close. Only the owning editor can
+  reconcile an in-flight edit when an old layout also has a Music tab.
+  These are model receipts. Test real audio, Keychain recovery, service
+  interruption and native detach separately.
 
 ## Merged-main debugging and catalog checks
 

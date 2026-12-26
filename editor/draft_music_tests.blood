@@ -121,3 +121,106 @@ test "GUI-EVENT-006 audio receipt recovery reads only the bound revision and nev
         assert fresh.music.base.is_none() && fresh.client.pending.is_none() && audio == saved
     }
 }
+
+test "GUI-LAYOUT-002 GUI-LAYOUT-013 Music follows its owner through suspension, display moves and Close" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let e = private_editor(mut cat, mut scene, "first")
+        let .Some(panel) = open_private_cue(mut e) else { assert false; return }
+        e.music_action(panel, .Change("Faster"))
+        let changed = e.music.score.source.clone()
+        assert e.music.score.dirty
+        e.change(.CreateWorkspace("Sound"))
+        let workspace = e.layout.workspaces[1].id
+        e.change(.MoveEditor { id: panel, workspace })
+        let _ = e.private_tick()
+        assert !e.showing("Music") && e.layout.any_editor("Music") == .Some(panel)
+        assert e.drafts_private.active.contains(panel) && e.drafts_private.saved.records.len() == 1
+        e.music_action(panel, .Change("Slower"))
+        e.music_action(panel, .Command("audio.edit"))
+        let held = e.layout.clone()
+        e.change(.Open { window: 1, kind: "Music" })
+        assert e.layout == held && e.client.status.contains("Sound")
+        assert e.client.review.is_none() && e.client.pending.is_none() && e.music.score.source == changed
+        e.change(.MoveWorkspace(workspace))
+        let .Some(index) = e.layout.workspace_root(workspace) else { assert false; return }
+        let window = e.layout.roots[index].id
+        assert window != 1 && e.showing("Music")
+        e.change(.Open { window, kind: "Music" })
+        let .Some(landed) = e.landing.clone() else { assert false; return }
+        assert landed.window == window && landed.panel == panel
+        e.music_action(panel, .Change("Faster"))
+        let latest = e.music.score.source.clone()
+        assert latest != changed && e.music.score.dirty
+        e.change(.Close(panel))
+        assert e.layout.any_editor("Music") == .Some(panel) && e.client.status.contains("Unfinished")
+        e.change(.CloseWindow(window))
+        let _ = e.private_tick()
+        assert !e.showing("Music") && e.music.score.source == latest
+        assert e.drafts_private.active.contains(panel) && e.drafts_private.saved.records.len() == 1
+        let fresh = private_editor(mut cat, mut scene, "second")
+        let _ = fresh.private_tick()
+        let .Some(record) = fresh.private_offer() else { assert false; return }
+        assert record.panel == panel && fresh.music.base.is_none() && fresh.client.pending.is_none()
+        let .Some(owner) = open_private_cue(mut fresh) else { assert false; return }
+        assert fresh.music.score.source != latest
+        let cmds = ui.Cmds.new<Action>()
+        let resume = PrivateAction.Resume { epoch: fresh.drafts_private.saved.epoch.clone(), id: record.id.clone(), panel: owner }
+        update(mut fresh, .Private(resume), mut cmds)
+        let _ = fresh.private_tick()
+        assert fresh.music.score.source == latest && fresh.music.score.dirty
+        assert fresh.client.pending.is_none() && fresh.client.review.is_none() && scene.revision == 0
+    }
+}
+
+test "GUI-EVENT-006 GUI-LAYOUT-013 an in-flight score receipt resolves only its owner after workspace Close" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let jobs = ichor.jobs.State.new()
+        let audio = ichor.audio.State.new()
+        let access = ichor.rpc.Access { writer: "human", edit: true }
+        let initial = ichor.audio.SaveParams { source: private_cue(), expected_revision: 0,
+            expected_generation: 0, idempotency_key: "create" }
+        assert ichor.audio.handle(mut audio, mut jobs, access, "audio.save", ichor.rpc.success(initial).data).code.is_empty()
+        let e = private_editor(mut cat, mut scene, "first")
+        let .Some(panel) = open_private_cue(mut e) else { assert false; return }
+        e.music_action(panel, .Change("Slower"))
+        let _ = e.private_tick()
+        let tempo = e.music.score.source.tempo
+        e.change(.CreateWorkspace("Second"))
+        e.change(.MoveWorkspace(1))
+        let .Some(index) = e.layout.workspace_root(1) else { assert false; return }
+        let window = e.layout.roots[index].id
+        assert window != 1 && e.showing("Music")
+        // Simulate a pre-fix profile with a second slot in the primary host.
+        e.change(.Open { window: 1, kind: "Scene" })
+        let other = e.layout.roots[0].focus
+        e.layout.roots[0].groups[0].panels[0].kind = "Music"
+        assert e.layout.valid() && e.layout.canonical("Music") == .Some(other)
+        assert e.layout.any_editor("Music") == .Some(panel)
+        e.music_action(other, .Change("Faster"))
+        e.music_action(other, .Command("audio.edit"))
+        assert e.music.score.source.tempo == tempo && e.client.review.is_none() && e.client.pending.is_none()
+        e.music_action(panel, .Command("audio.edit"))
+        e.client.submit()
+        let _ = e.private_tick()
+        let .Some(request) = e.client.pending.clone() else { assert false; return }
+        let .Some(marker) = e.drafts_private.saved.outcome.clone() else { assert false; return }
+        assert marker.method == "audio.edit" && e.drafts_private.active.lookup(panel) == .Some(marker.id.clone())
+        assert !e.drafts_private.active.contains(other)
+        request.sent = true
+        e.client.pending = .Some(request.clone())
+        e.change(.CloseWindow(window))
+        let _ = e.private_tick()
+        assert !e.showing("Music") && e.drafts_private.saved.outcome == .Some(marker.clone())
+        let reply = ichor.audio.handle(mut audio, mut jobs, access, request.work.method, request.work.params)
+        assert reply.code.is_empty() && marker.score_matches(reply.data, false)
+        e.answer(Answer { id: request.work.id, reply }, 2)
+        let _ = e.private_tick()
+        assert e.music.head == 2 && !e.music.score.dirty && e.music.score.source.tempo == tempo
+        assert e.drafts_private.saved.outcome.is_none() && e.drafts_private.saved.records.is_empty()
+        assert e.client.review.is_none() && e.client.unresolved.is_none() && scene.revision == 0
+    }
+}
