@@ -1,0 +1,130 @@
+namespace ichoreditor
+
+// All camera arithmetic is in logical points. Reject a sample outside
+// the visible box before converting to unsigned, including at -0.5.
+@derive(Copy, Eq)
+struct SpriteGrid {
+    width: u64, height: u64, zoom: u64, left: i64, top: i64, w: u64, h: u64,
+}
+
+fn SpriteInput.grid(i: SpriteInput, s: ichor.sprite.Sprite, w: u64, h: u64) -> SpriteGrid {
+    SpriteGrid { width: s.width, height: s.height, zoom: i.zoom, w, h,
+        left: (w.to_i64() - (s.width * i.zoom).to_i64()) / 2 + i.pan_x,
+        top: (h.to_i64() - (s.height * i.zoom).to_i64()) / 2 + i.pan_y }
+}
+
+fn SpriteGrid.point(g: SpriteGrid, x: f32, y: f32) -> Option<SpritePoint> {
+    if !(x >= 0.0 && y >= 0.0 && x < g.w.to_f32() && y < g.h.to_f32()) { return .None }
+    let sx = x.to_i64() - g.left
+    let sy = y.to_i64() - g.top
+    if sx < 0 || sy < 0 || sx.to_u64() >= g.width * g.zoom || sy.to_u64() >= g.height * g.zoom { return .None }
+    .Some(SpritePoint { x: sx.to_u64() / g.zoom, y: sy.to_u64() / g.zoom })
+}
+
+fn SpriteInput.shift(mut i: SpriteInput, x: i64, y: i64) {
+    i.pan_x = std.num.clamp<i64>(x, -1048576, 1048576)
+    i.pan_y = std.num.clamp<i64>(y, -1048576, 1048576)
+}
+
+fn SpriteInput.nudge(mut i: SpriteInput, s: ichor.sprite.Sprite, dx: i64, dy: i64) {
+    i.x = std.num.clamp<i64>(i.x.to_i64() + dx, 0, s.width.to_i64() - 1).to_u64()
+    i.y = std.num.clamp<i64>(i.y.to_i64() + dy, 0, s.height.to_i64() - 1).to_u64()
+}
+
+fn SourcePanel.cancel_sprite_drag(mut state: SourcePanel) {
+    let .Some(drag) = std.mem.replace(mut state.sprite.drag, .None) else { return }
+    state.sprite.input = move drag.before
+    if drag.command.is_some() { state.load_sprite(false) }
+}
+
+fn SourcePanel.end_sprite_drag(mut state: SourcePanel, scene: Snapshot) {
+    let .Some(drag) = std.mem.replace(mut state.sprite.drag, .None) else { return }
+    let i = state.sprite.input
+    if i.tool == "Select" { state.sprite.select_box(drag.start); return }
+    if i.tool == "Pick" { state.sprite.pick(); return }
+    if i.tool == "Hand" { return }
+    let .Some(command) = drag.command else { return }
+    // Finish against the observed source even when a poll has moved the
+    // head. State.stale prevents that captured intent from being submitted.
+    let summary = "${i.tool} · layer #${i.layer} · frame #${i.frame}"
+    if state.base.is_none() { state.base = .Some(source_base(scene, state.source)) }
+    state.bump()
+    state.commands = [move command]
+    state.summary = summary
+    state.sprite.anchor = .None
+}
+
+fn SourcePanel.pointer_sprite(mut state: SourcePanel, scene: Snapshot, event: ui.DragEvent) {
+    if event.kind == .Cancel { state.cancel_sprite_drag(); return }
+    if !(event.x.is_finite() && event.y.is_finite() && event.dx.is_finite() && event.dy.is_finite() &&
+        event.rect.w >= 1.0 && event.rect.w <= 16384.0 && event.rect.h >= 1.0 && event.rect.h <= 16384.0) {
+        state.cancel_sprite_drag()
+        return
+    }
+    let .Some(s) = state.sprite.model else { return }
+    let grid = state.sprite.input.grid(s, event.rect.w.to_u64(), event.rect.h.to_u64())
+    let pixel = grid.point(event.x - event.rect.x, event.y - event.rect.y)
+    if event.kind == .Start {
+        if state.sprite.drag.is_some() || (pixel.is_none() && state.sprite.input.tool != "Hand") { return }
+        state.sprite.issue = ""
+        state.sprite.anchor = .None
+        state.sprite.drag = .Some(SpriteDrag { before: state.sprite.input.clone(), bounds: event.rect,
+            start: pixel ?? SpritePoint { x: 0, y: 0 } })
+    }
+    let .Some(drag) = std.mem.replace(mut state.sprite.drag, .None) else { return }
+    if drag.bounds != event.rect {
+        state.sprite.drag = .Some(move drag)
+        state.cancel_sprite_drag()
+        return
+    }
+    let tool = drag.before.tool
+    if tool == "Hand" {
+        state.sprite.input.shift(drag.before.pan_x + event.dx.clamp(-1048576.0, 1048576.0).round().to_i64(),
+            drag.before.pan_y + event.dy.clamp(-1048576.0, 1048576.0).round().to_i64())
+    } else if pixel is .Some(point) {
+        let sample: Vec<u64> = [point.x, point.y]
+        let repeated = !drag.samples.is_empty() && drag.samples[drag.samples.len() - 1] == sample
+        state.sprite.input.x = point.x
+        state.sprite.input.y = point.y
+        if !repeated && tool != "Select" && tool != "Pick" {
+            if drag.samples.len() >= 4096 {
+                state.sprite.drag = .Some(move drag)
+                state.cancel_sprite_drag()
+                state.sprite.issue = "Stroke too long. Draw a shorter stroke."
+                return
+            }
+            if tool != "Pencil" && tool != "Eraser" { drag.samples.clear() }
+            drag.samples.push(move sample)
+            if state.sprite.input.paint(drag.samples) is .Some(command) {
+                if state.sprite_preview(command) { drag.command = .Some(move command) }
+                else {
+                    let issue = state.sprite.issue.clone()
+                    state.sprite.drag = .Some(move drag)
+                    state.cancel_sprite_drag()
+                    state.sprite.issue = issue
+                    return
+                }
+            }
+        }
+    } else if event.kind == .End {
+        state.sprite.drag = .Some(move drag)
+        state.cancel_sprite_drag()
+        return
+    }
+    state.sprite.drag = .Some(move drag)
+    if event.kind == .End { state.end_sprite_drag(scene) }
+}
+
+fn SourcePanel.sprite_activate(mut state: SourcePanel, scene: Snapshot) {
+    let i = state.sprite.input
+    let point = SpritePoint { x: i.x, y: i.y }
+    if i.tool == "Pick" { state.sprite.pick(); return }
+    if i.tool == "Select" {
+        if state.sprite.anchor is .Some(start) { state.sprite.select_box(start) }
+        else { state.sprite.anchor = .Some(point) }
+        return
+    }
+    let .Some(command) = i.paint([[point.x, point.y]]) else { return }
+    let summary = "${i.tool} · layer #${i.layer} · frame #${i.frame}"
+    let _ = state.sprite_stage(scene, move command, summary)
+}

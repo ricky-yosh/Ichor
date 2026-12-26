@@ -271,6 +271,35 @@ running. The welcome prompt copies text only.
   and camera moves render with the current saved choice. A named preview
   applies to one frame. Saving a preset requires a separate review.
 
+## Work on an editable source
+
+Search **Mesh**, **Terrain**, **Sprite**, **Texture** or **Cinematics**.
+Use **Browse** or enter the source ID and **Inspect**. Check the project
+revision, placements and rights. For a shared edit choose **Shared**
+or **Fork one** with a new source ID and the intended placement.
+
+- **[Mesh](../docs/architecture/tooling/authoring/mesh.md)**. Choose a
+  vertex, edge or face on the model, then inspect the operation's preview.
+- **[Terrain](../docs/architecture/tooling/authoring/terrain.md)**. Choose
+  a placement. Drag to preview a stroke. **Review stroke** stages it.
+- **[Sprite](../docs/architecture/tooling/authoring/sprite.md)**. Select
+  the frame and layer before drawing. Preview the loop. After publication
+  bind the atlas and animation as a pair.
+- **[Texture](../docs/architecture/tooling/authoring/texture.md)**. Choose
+  the mesh placement, write channel, color, size and opacity. Compare
+  the model with its UV image and check the mask before applying.
+- **[Cinematics](../docs/architecture/tooling/authoring/cinematics.md)**.
+  Inspect a shot or cue. Keep picture ticks and sound samples distinct.
+  Check the cut by scrubbing before submitting.
+
+Previewing leaves the source unchanged. Review the plan and choose
+**Review Apply**, then submit the reviewed request. For an uncertain
+outcome use **Check receipt**. Inspect again on conflict and compare
+before retrying. Saving source, cooking products and publishing them
+are separate operations. Check **Read publication** before changing
+what future runs load. For fixtures and native capture gaps follow
+[the run ledger](../PROGRESS/work.md#linux-dev-continuation).
+
 ## Workspace layouts
 
 The [schema 2 model](layout.blood) keeps local workspaces, recursive

@@ -1,0 +1,325 @@
+namespace ichoreditor
+
+fn Editor.can_open_sprite(e: Editor, panel: u64) -> bool {
+    if !e.client.source_readable() { return false }
+    let .Some(p) = e.client.projection else { return false }
+    let .Some(pos) = e.layout.locate(panel) else { return false }
+    let root = e.layout.roots[pos.root]
+    let group = root.groups[pos.group]
+    if !e.visible(root, group) || group.active != panel || group.panels[pos.tab].kind != "Scene" ||
+        !p.stale.is_empty() || e.replay.contains(panel) { return false }
+    let .Some(item) = e.selection(panel, p.snapshot) else { return false }
+    if item.asset_kind != "texture" || item.asset_id.is_empty() { return false }
+    for clip in p.snapshot.objects {
+        if clip.asset_kind == "animation" && clip.reference_id == item.object_id &&
+            clip.asset_id == "${item.asset_id}.clip" { return true }
+    }
+    false
+}
+
+fn Editor.open_sprite(mut e: Editor, panel: u64) {
+    if !e.can_open_sprite(panel) || e.client.pending.is_some() { return }
+    let .Some(pos) = e.layout.locate(panel) else { return }
+    let .Some(p) = e.client.projection else { return }
+    let .Some(item) = e.selection(panel, p.snapshot) else { return }
+    let asset = item.asset_id.clone()
+    let window = e.layout.roots[pos.root].id
+    let workspace = e.layout.roots[pos.root].workspace
+    if e.layout.editor_in(workspace, "Sprite") is .Some(id) && e.client.sources.get_view(id) is .Some(old) &&
+        (e.client.source_busy(id) || old.sprite.drag.is_some() || (old.dirty() && old.asset != asset)) {
+        e.client.status = "Finish the current sprite input before opening another source."
+        return
+    }
+    e.change(.Open { window, kind: "Sprite" })
+    let .Some(id) = e.layout.editor_in(workspace, "Sprite") else { return }
+    let .Some(at) = e.layout.locate(id) else { return }
+    if e.layout.roots[at.root].focus != id || !e.visible(e.layout.roots[at.root], e.layout.roots[at.root].groups[at.group]) {
+        return
+    }
+    let state = e.client.sources.remove(id) ?? SourcePanel { kind: "sprite" }
+    state.sprite.origin = panel
+    let inspect = !state.dirty() && (state.asset != asset || state.source.is_none() || state.sprite.offline ||
+        (e.client.projection is .Some(next) && state.stale(next.snapshot)))
+    e.client.sources.insert(id, move state)
+    if inspect { e.client.source_inspect(id, asset) }
+}
+
+fn Editor.cancel_sprite_capture(mut e: Editor, window: u64) {
+    for id in e.client.sources.keys_view().to_vec() {
+        if !(e.layout.locate(id) is .Some(pos) && e.layout.roots[pos.root].id == window &&
+            e.client.sources.get_view(id) is .Some(form) && form.sprite.drag.is_some()) { continue }
+        if e.client.sources.remove(id) is .Some(state) {
+            state.cancel_sprite_drag()
+            e.client.sources.insert(id, move state)
+        }
+    }
+}
+
+fn Editor.sprite_escape(mut e: Editor, window: u64) -> bool {
+    if e.client.review.is_some() || e.transient.window != 0 { return false }
+    let .Some(index) = e.layout.window(window) else { return false }
+    let panel = e.layout.roots[index].focus
+    let .Some(state) = e.client.sources.get_view(panel) else { return false }
+    if state.kind != "sprite" || (state.sprite.drag.is_none() && state.sprite.anchor.is_none() &&
+        !state.sprite.input.editing() && state.commands.is_empty()) { return false }
+    e.sprite_action(panel, .Cancel)
+    true
+}
+
+fn Editor.guard_sprites(mut e: Editor, remount: bool = false) {
+    for id in e.client.sources.keys_view().to_vec() {
+        let .Some(form) = e.client.sources.get_view(id) else { continue }
+        if form.kind != "sprite" { continue }
+        if e.client.catalog.is_none() || (e.client.phase == .Live && !e.client.source_readable()) {
+            let _ = e.client.sources.remove(id)
+            continue
+        }
+        let offline = e.client.phase != .Live || e.client.projection.is_none()
+        let hidden = !(e.layout.locate(id) is .Some(pos) && e.layout.roots[pos.root].groups[pos.group].active == id &&
+            e.visible(e.layout.roots[pos.root], e.layout.roots[pos.root].groups[pos.group]))
+        let stale = e.client.projection is .Some(p) && (form.stale(p.snapshot) || !p.stale.is_empty())
+        let reconnect = form.sprite.offline && !offline && form.source.is_none() &&
+            !(form.base is .Some(base) && base.source_revision > 0)
+        let land = form.sprite.land && form.sprite.model.is_some()
+        if !(offline || hidden || stale || reconnect || land || (remount && form.sprite.drag.is_some())) { continue }
+        let .Some(state) = e.client.sources.remove(id) else { continue }
+        if land {
+            state.sprite.land = false
+            if !offline && !stale && !hidden && e.landing.is_none() && e.layout.locate(id) is .Some(at) &&
+                e.layout.roots[at.root].focus == id {
+                e.landing = .Some(Landing { window: e.layout.roots[at.root].id, panel: id })
+            }
+        }
+        if reconnect { state.sprite.offline = false }
+        if offline || hidden || remount { state.cancel_sprite_drag() }
+        else if stale && e.client.projection is .Some(p) { state.end_sprite_drag(p.snapshot) }
+        if offline {
+            state.sprite.offline = true
+            state.plan = .None
+        }
+        if stale { state.plan = .None }
+        state.sprite.playing = false
+        e.client.sources.insert(id, move state)
+    }
+}
+
+fn Editor.sprite_playing(e: Editor) -> bool {
+    if !e.client.source_readable() { return false }
+    for id in e.client.sources.keys_view() {
+        if e.client.sources.get_view(id) is .Some(state) && state.sprite.playing { return true }
+    }
+    false
+}
+
+fn Editor.tick_sprites(mut e: Editor) {
+    if !e.sprite_playing() { return }
+    for id in e.client.sources.keys_view().to_vec() {
+        if !(e.client.sources.get_view(id) is .Some(form) && form.sprite.playing) { continue }
+        if e.client.sources.remove(id) is .Some(state) {
+            state.sprite.advance(e.now)
+            e.client.sources.insert(id, move state)
+        }
+    }
+}
+
+fn SpriteEditor.navigate(mut ed: SpriteEditor, action: SpriteAction, now: u64, draft: bool) -> bool {
+    let .Some(s) = ed.model else { return false }
+    match action {
+        .Play => { ed.advance(now); ed.playing = !ed.playing; ed.clock = now },
+        .Step(delta) if delta == 1 || delta == -1 => {
+            let duration = s.duration()
+            let tick = (ed.tick + (if delta > 0 { 1 } else { duration - 1 })) % duration
+            ed.seek(tick)
+        },
+        .Scrub(tick) if tick < s.duration() => ed.seek(tick),
+        .Frame(id) => {
+            let f = s.frame_index(id) ?? return true
+            ed.input.focus = "frame"
+            if draft { ed.seek(sprite_start(s, f)) } else { ed.focus_frame(id) }
+        },
+        .Previous => { ed.input.previous = !ed.input.previous; return true },
+        .Next => { ed.input.next = !ed.input.next; return true },
+        .Swatches(page) => { if page <= 15 && page * 16 < s.palette.len() { ed.palette_page = page }; return true },
+        .Pan(dx, dy) if dx >= -1024 && dx <= 1024 && dy >= -1024 && dy <= 1024 => {
+            let x = ed.input.pan_x + dx
+            let y = ed.input.pan_y + dy
+            ed.input.shift(x, y)
+            return true
+        },
+        .Zoom(delta) if delta == -1 || delta == 1 => {
+            let old = ed.input.zoom
+            let zoom = std.num.clamp<i64>(old.to_i64() + delta, 1, 128)
+            ed.input.pan_x = ed.input.pan_x * zoom / old.to_i64()
+            ed.input.pan_y = ed.input.pan_y * zoom / old.to_i64()
+            let x = ed.input.pan_x
+            let y = ed.input.pan_y
+            ed.input.shift(x, y)
+            ed.input.zoom = zoom.to_u64()
+            return true
+        },
+        _ => return false,
+    }
+    if !draft && !ed.playing && ed.model is .Some(model) { ed.input.frame = model.frames[model.at_tick(ed.tick)].id }
+    true
+}
+
+fn SourcePanel.sprite_change(mut state: SourcePanel, scene: Snapshot, action: SpriteAction, now: u64, write: bool) {
+    if state.sprite.drag.is_some() {
+        if action is .Drag(event) { state.pointer_sprite(scene, event) }
+        return
+    }
+    let draft = !state.commands.is_empty() || state.sprite.input.editing()
+    if state.sprite.navigate(action, now, draft) { return }
+    if state.sprite.playing { return }
+    if action is .Size(key, value) && state.source.is_none() && state.commands.is_empty() && write {
+        if key == "Width" { state.sprite.input.width = value.clone() }
+        else if key == "Height" { state.sprite.input.height = value.clone() }
+        else if key == "Slots" { state.sprite.input.colors = value.clone() }
+        else { return }
+        state.sprite.input.field = "Size"
+        state.sprite.issue = ""
+        state.bump()
+        if state.base.is_none() { state.base = .Some(source_base(scene, .None)) }
+        return
+    }
+    if action is .Mode(mode) && state.source.is_none() && state.commands.is_empty() && write &&
+        (mode == "rgba" || mode == "indexed") {
+        state.sprite.input.mode = mode.clone()
+        state.sprite.input.field = "Size"
+        state.bump()
+        if state.base.is_none() { state.base = .Some(source_base(scene, .None)) }
+        return
+    }
+    if action is .Create && write { state.sprite_create(scene); return }
+    if action is .Edit(label) && write { state.sprite_edit(scene, label); return }
+    if action is .Text(text) && write && state.sprite.input.editing() && state.sprite.input.field != "Size" {
+        state.sprite.input.text = text.clone()
+        state.sprite.issue = ""
+        state.bump()
+        return
+    }
+    let .Some(s) = state.sprite.model else { return }
+    let floating = state.commands.len() == 1 && text_at(state.commands[0], "op") == "sprite.transform"
+    if draft && !floating { return }
+    let tool = state.sprite.input.tool
+    let transform = state.sprite.input.transform()
+    if transform && write && (action is .Rotate || action is .FlipX || action is .FlipY) {
+        if action is .Rotate { state.sprite.input.turns = (state.sprite.input.turns + 1) % 4 }
+        if action is .FlipX { state.sprite.input.flip_x = !state.sprite.input.flip_x }
+        if action is .FlipY { state.sprite.input.flip_y = !state.sprite.input.flip_y }
+        state.sprite_activate(scene)
+        return
+    }
+    if action is .Nudge(dx, dy) && dx >= -1 && dx <= 1 && dy >= -1 && dy <= 1 && (!floating || write) {
+        state.sprite.input.nudge(s, dx, dy)
+        state.sprite.input.focus = "canvas"
+        if floating { state.sprite_activate(scene) }
+        return
+    }
+    if floating {
+        if action is .Drag(event) && transform && write { state.pointer_sprite(scene, event) }
+        return
+    }
+    let navigable = tool == "Hand" || tool == "Select" || tool == "Pick"
+    match action {
+        .Tool(value) => state.sprite.choose_tool(value),
+        .Combine(value) if value == "Replace" || value == "Add" || value == "Subtract" => {
+            state.sprite.choose_tool("Select")
+            state.sprite.input.combine = value.clone()
+        },
+        .Deselect => {
+            state.sprite.input.mask = .None
+            state.sprite.anchor = .None
+            if transform { state.sprite.choose_tool("Select") }
+        },
+        .Slot(index) if index < s.palette.len() => {
+            state.sprite.select_slot(index)
+            state.sprite.input.focus = "slot"
+        },
+        .Layer(id) => {
+            if (try s.layer_index(id)).is_err() { return }
+            state.sprite.input.layer = id
+            state.sprite.input.focus = "layer"
+            state.sprite.issue = ""
+        },
+        .Activate if write || navigable => state.sprite_activate(scene),
+        .Drag(event) if write || navigable => { state.sprite.input.focus = "canvas"; state.pointer_sprite(scene, event) },
+        .Hover(x, y, rect) if rect.w > 0.0 && rect.h > 0.0 && rect.w <= 16384.0 && rect.h <= 16384.0 => {
+            let grid = state.sprite.input.grid(s, rect.w.to_u64(), rect.h.to_u64())
+            if grid.point(x, y) is .Some(pixel) {
+                state.sprite.input.x = pixel.x
+                state.sprite.input.y = pixel.y
+            }
+        },
+        .StartField(label) if write => {
+            let .Some(text) = state.sprite.value(label) else { return }
+            state.sprite.input.field = label.clone()
+            state.sprite.input.text = text
+            state.sprite.input.focus = "field"
+            state.sprite.issue = ""
+            state.bump()
+            if state.base.is_none() { state.base = .Some(source_base(scene, state.source)) }
+        },
+        _ => (),
+    }
+}
+
+fn Editor.sprite_action(mut e: Editor, panel: u64, action: SpriteAction) {
+    if action is .Open { e.open_sprite(panel); return }
+    let .Some(pos) = e.layout.locate(panel) else { return }
+    let root = e.layout.roots[pos.root]
+    let group = root.groups[pos.group]
+    if group.active != panel || group.panels[pos.tab].kind != "Sprite" || !e.visible(root, group) ||
+        !e.client.source_readable() || e.client.source_busy(panel) || e.client.review.is_some() { return }
+    let .Some(p) = e.client.projection else { return }
+    if action is .Scene {
+        if e.client.sources.get_view(panel) is .Some(form) && e.layout.locate(form.sprite.origin) is .Some(at) &&
+            e.layout.roots[at.root].workspace == root.workspace &&
+            e.layout.roots[at.root].groups[at.group].panels[at.tab].kind == "Scene" {
+            e.change(.Show(form.sprite.origin))
+        }
+        return
+    }
+    if action is .Cancel {
+        if !(e.client.sources.get_view(panel) is .Some(s) && (s.sprite.drag.is_some() || s.sprite.anchor.is_some())) {
+            e.discard_tool(panel)
+            return
+        }
+        if e.client.sources.remove(panel) is .Some(state) {
+            state.cancel_sprite_drag()
+            state.sprite.anchor = .None
+            e.client.sources.insert(panel, move state)
+        }
+        return
+    }
+    if !p.stale.is_empty() { return }
+    if action is .Recover {
+        if e.client.sources.get_view(panel) is .Some(state) { e.client.source_inspect(panel, state.asset) }
+        return
+    }
+    let space: Option<SpriteSpace> = if action is .Fit { e.sprite_space(panel, root.width, root.height) } else { .None }
+    if action is .Drag(event) && event.kind != .Start &&
+        !(e.client.sources.get_view(panel) is .Some(active) && active.sprite.drag.is_some()) { return }
+    let window = root.id
+    if !(action is .Hover(_, _, _)) { e.panel_focus(panel) }
+    let state = e.client.sources.remove(panel) ?? SourcePanel { kind: "sprite" }
+    defer e.client.sources.insert(panel, move state)
+    if state.kind != "sprite" { return }
+    let write = e.client.allowed("author.source.plan") && e.client.allowed("author.source.apply")
+    if action is .Replan && write { state.replan_sprite(p.snapshot); return }
+    if state.stale(p.snapshot) || state.sprite.offline { return }
+    // An earlier read must not replace the surface while the pointer is down.
+    if action is .Drag(event) && event.kind == .Start && e.client.pending is .Some(req) &&
+        req.reason is .Source(read) && read.panel == panel { state.bump() }
+    if space is .Some(area) && state.sprite.drag.is_none() && state.sprite.model is .Some(s) {
+        let fit = std.num.min<u64>(area.w / s.width, area.h / s.height)
+        state.sprite.input.shift(0, 0)
+        state.sprite.input.zoom = std.num.clamp<u64>(fit, 1, 128)
+        return
+    }
+    state.sprite_change(p.snapshot, action, e.now, write)
+    if (action is .StartField(_) && state.sprite.input.editing()) ||
+        (action is .Edit(_) && !state.commands.is_empty()) {
+        e.landing = .Some(Landing { window, panel })
+    }
+}

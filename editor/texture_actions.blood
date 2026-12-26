@@ -1,0 +1,200 @@
+namespace ichoreditor
+
+priv fn PaintTool.edit(tool: PaintTool, p: ichor.texture.Painting, action: PaintAction) -> Option<std.json.Value> {
+    let command = std.json.object()
+    let layer = tool.layer
+    let op = match action {
+        .AddLayer => {
+            command.push("name", string("Layer ${p.next_id}"))
+            "layer_add"
+        },
+        .Reproject => {
+            let model = tool.model?
+            command.push("object_id", string(model.object_id))
+            command.push("width", std.json.Value.from_u64(p.width))
+            command.push("height", std.json.Value.from_u64(p.height))
+            command.push("accept", .Bool(true))
+            "reproject"
+        },
+        .Hide(id) | .Below(id) | .Remove(id) | .SetMask(id) | .SetOpacity(id) => {
+            let i: u64 = 0
+            while i < p.layers.len() && p.layers[i].id != id { i += 1 }
+            if i >= p.layers.len() { return .None }
+            command.push("layer", std.json.Value.from_u64(id))
+            if action is .Remove(_) { "layer_remove" }
+            else if action is .Below(_) {
+                if i == 0 { return .None }
+                command.push("index", std.json.Value.from_u64(i - 1))
+                "layer_move"
+            } else {
+                let original = p.layers[i]
+                let opacity = if action is .SetOpacity(_) { tool.settings.brush()?.opacity } else { original.opacity }
+                let mask = if action is .SetMask(_) { (try std.num.parse_u64(tool.settings.scalar)).ok()?.to_f64() / 255.0 }
+                    else { original.mask }
+                command.push("visible", .Bool(if action is .Hide(_) { !original.visible } else { original.visible }))
+                command.push("opacity", ichor.rpc.success(opacity).data)
+                command.push("mask", ichor.rpc.success(mask).data)
+                "layer_set"
+            }
+        },
+        .HideStroke(id) | .Earlier(id) => {
+            let i: u64 = 0
+            while i < p.layers.len() && p.layers[i].id != layer { i += 1 }
+            if i == p.layers.len() { return .None }
+            let strokes = p.layers[i].strokes
+            let j: u64 = 0
+            while j < strokes.len() && strokes[j].id != id { j += 1 }
+            if j == strokes.len() { return .None }
+            command.push("layer", std.json.Value.from_u64(layer))
+            command.push("stroke", std.json.Value.from_u64(id))
+            if action is .Earlier(_) {
+                if j == 0 { return .None }
+                command.push("index", std.json.Value.from_u64(j - 1))
+                "stroke_move"
+            } else {
+                command.push("visible", .Bool(!strokes[j].visible))
+                "stroke_set"
+            }
+        },
+        .Recolor(id) | .RemoveStroke(id) => {
+            command.push("layer", std.json.Value.from_u64(layer))
+            command.push("stroke", std.json.Value.from_u64(id))
+            if action is .RemoveStroke(_) { "stroke_remove" }
+            else {
+                command.push("ink", tool.settings.value()?)
+                "recolor"
+            }
+        },
+        _ => return .None,
+    }
+    command.push("op", string("texture.$op"))
+    .Some(command.finish())
+}
+
+priv fn PaintTool.settings_change(mut tool: PaintTool, action: PaintAction) {
+    if tool.drag != 0 { return }
+    match action {
+        .Swatch(rgb) if rgb <= 0xffffff => tool.settings.color = rgb,
+        .Channel(name) => tool.settings.display = name.clone(),
+        .Write(name) => tool.settings.ink = name.clone(),
+        .Erase => tool.settings.erase = !tool.settings.erase,
+        .Layer(id) => tool.layer = id,
+        .Fit => if tool.model is .Some(model) {
+            tool.camera = (try ichor.texture.fit(model, PAINT_WIDTH, PAINT_HEIGHT)).ok()
+        },
+        .Orbit(yaw, pitch) => if tool.camera is .Some(view) {
+            let camera = view
+            camera.yaw = (camera.yaw + yaw).clamp(-std.f64.TAU, std.f64.TAU)
+            camera.pitch = (camera.pitch + pitch).clamp(-std.f64.PI * 0.5, std.f64.PI * 0.5)
+            tool.camera = .Some(camera)
+        },
+        .Zoom(scale) => if tool.camera is .Some(view) {
+            let camera = view
+            camera.scale = (camera.scale * scale).clamp(0.000001, 65536.0)
+            tool.camera = .Some(camera)
+        },
+        .Brush(field, text) if text.len() <= 24 => match field {
+            "Size (px)" => tool.settings.diameter = text.clone(),
+            "Opacity (%)" => tool.settings.opacity = text.clone(),
+            "Hardness (%)" => tool.settings.hardness = text.clone(),
+            "Spacing (px)" => tool.settings.spacing = text.clone(),
+            "Flow (%)" => tool.settings.flow = text.clone(),
+            "Value (0–255)" => tool.settings.scalar = text.clone(),
+            "Tangent X" => tool.settings.nx = text.clone(),
+            "Bitangent Y" => tool.settings.ny = text.clone(),
+            "Normal Z" => tool.settings.nz = text.clone(),
+            _ => return,
+        },
+        .Hover { serial, x, y } if serial == tool.serial => {
+            tool.cursor = if x >= 0.0 && y >= 0.0 { .Some(ichor.texture.Sample { x, y }) } else { .None }
+        },
+        _ => return,
+    }
+    tool.serial += 1
+}
+
+fn Editor.paint_escape(mut e: Editor, window: u64) -> bool {
+    let .Some(index) = e.layout.window(window) else { return false }
+    let panel = e.layout.roots[index].focus
+    if !(e.client.sources.get_view(panel) is .Some(s) && s.paint.drag != 0) { return false }
+    e.paint_action(panel, .Cancel)
+    true
+}
+
+fn Editor.cancel_paint(mut e: Editor, window: u64) {
+    for id in e.client.sources.keys_view().to_vec() {
+        if !(e.client.sources.get_view(id) is .Some(s) && s.paint.drag != 0) { continue }
+        if window != 0 && e.layout.locate(id) is .Some(pos) && e.layout.roots[pos.root].id != window { continue }
+        if e.client.sources.remove(id) is .Some(state) {
+            state.paint.cancel()
+            e.client.sources.insert(id, move state)
+        }
+    }
+}
+
+fn Editor.paint_action(mut e: Editor, panel: u64, action: PaintAction) {
+    let .Some(pos) = e.layout.locate(panel) else { return }
+    let root = e.layout.roots[pos.root]
+    let group = root.groups[pos.group]
+    if group.active != panel || !e.visible(root, group) || group.panels[pos.tab].kind != "Texture" { return }
+    if action is .Cancel { e.cancel_paint(root.id); return }
+    if !e.client.source_readable() || !e.client.allowed("author.source.surface") ||
+        e.client.phase != .Live || e.client.source_busy(panel) { return }
+    if action is .Select(object) { e.client.paint_surface(panel, object); return }
+    let .Some(p) = e.client.projection else { return }
+    if !p.stale.is_empty() { return }
+    let can_edit = e.client.allowed("author.source.plan") && e.client.allowed("author.source.apply")
+    if action is .Create(object) {
+        if !can_edit { return }
+        let .Some(i) = p.snapshot.index(object) else { return }
+        let mesh = p.snapshot.objects[i]
+        if mesh.asset_kind != "mesh" || mesh.reference_id.is_empty() { return }
+        let .Some(j) = p.snapshot.index(mesh.reference_id) else { return }
+        if !p.snapshot.objects[j].asset_id.is_empty() { return }
+        let op = std.json.object()
+        op.push("op", string("texture.create"))
+        op.push("object_id", string(object))
+        for key in ["width", "height"] { op.push(key, std.json.Value.from_u64(256)) }
+        op.push("mip", .Bool(false))
+        op.push("gutter", std.json.Value.from_u64(1))
+        op.push("base", ichor.rpc.success(ichor.texture.Base { color: 0xf5e6ccff }).data)
+        e.source_action(panel, .Placement(mesh.reference_id.clone()))
+        e.client.source_stage(panel, [op.finish()], "Create a 256 × 256 editable finish on ${mesh.name}.")
+        return
+    }
+    let .Some(state) = e.client.sources.remove(panel) else { return }
+    let command: Option<std.json.Value> = .None
+    if state.kind == "texture" && !state.stale(p.snapshot) && state.source is .Some(info) && info.data is .Some(data) {
+        if action is .Channel(_) { state.paint.settings_change(action) }
+        else if state.commands.is_empty() {
+            if action is .Drag { serial, event } {
+                if can_edit && info.issue.is_empty() && state.paint.model is .Some(model) &&
+                    (!state.fork || (state.placement == model.slot_id && !state.fork_id.is_empty())) &&
+                    (state.fork || state.scope_chosen || info.placements.len() == 1) {
+                    command = state.paint.pointer(serial, event)
+                } else {
+                    state.paint.cancel()
+                    state.paint.issue = "Choose Shared or a matching fork placement before painting."
+                }
+            } else if can_edit && (action is .AddLayer || action is .Hide(_) || action is .Below(_) ||
+                action is .Remove(_) || action is .SetMask(_) || action is .SetOpacity(_) ||
+                action is .HideStroke(_) || action is .Earlier(_) || action is .RemoveStroke(_) ||
+                action is .Recolor(_) || action is .Reproject) &&
+                (try ichor.texture.read(data)) is .Ok(painting) && state.paint.edit(painting, action) is .Some(edit) {
+                command = .Some(edit.clone())
+            } else { state.paint.settings_change(action) }
+        }
+        if command is .Some(cmd) && state.paint.model is .Some(model) {
+            if (try ichor.texture.preview(data, model, cmd)) is .Err(problem) {
+                state.paint.issue = problem.code.clone()
+                command = .None
+            }
+        }
+    }
+    e.client.sources.insert(panel, move state)
+    if command is .Some(op) {
+        let label = text_at(op, "op")
+        e.client.source_stage(panel, [op.clone()], "Review $label before saving the source.")
+        e.client.source_plan(panel)
+    }
+}

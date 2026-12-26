@@ -1,0 +1,273 @@
+namespace ichoreditor
+
+// The camera and the original frame stay fixed for every hit in one drag.
+// Only pointer-up turns the in-progress path into recoverable local input.
+fn TerrainDocument.compute(mut doc: TerrainDocument) {
+    let stroke = doc.stroke.clone()
+    if doc.drag is .Some(active) { stroke.path = active.points.clone() }
+    doc.preview = .None
+    doc.issue = ""
+    doc.serial += 1
+    if doc.drag.is_none() { doc.version += 1 }
+    match try ichor.terrain.sculpt(doc.source, stroke) {
+        .Ok(change) => doc.preview = .Some(move change),
+        .Err(error) => doc.issue = match error.code {
+            "asset.limit" => "Shorten the stroke or reduce its radius.",
+            "terrain.overflow" => "The stroke exceeds the height range.",
+            "terrain.hit" => "The brush left the terrain.",
+            _ => error.code.clone(),
+        },
+    }
+}
+
+fn TerrainDocument.discard(mut doc: TerrainDocument) {
+    doc.drag = .None
+    doc.preview = .None
+    doc.hover = .None
+    doc.stroke.path = []
+    doc.issue = ""
+    doc.serial += 1
+    doc.version += 1
+    doc.staged = false
+}
+
+fn TerrainDocument.cancel_drag(mut doc: TerrainDocument) {
+    if doc.drag.is_none() { return }
+    doc.drag = .None
+    doc.preview = .None
+    doc.hover = .None
+    doc.issue = ""
+    doc.serial += 1
+}
+
+priv fn terrain_hit(frame: ichor.render.TerrainFrame, x: f64, y: f64) -> Option<ichor.terrain.Point> {
+    if !(x >= 0.0 && y >= 0.0 && x < 1.0 && y < 1.0) { return .None }
+    frame.pick((x * frame.width.to_f64()).to_u64(), (y * frame.height.to_f64()).to_u64())
+}
+
+fn TerrainDocument.pointer(mut doc: TerrainDocument, image: TerrainImage, serial: u64, event: ui.DragEvent) {
+    if event.kind == .Start {
+        if doc.dirty() || doc.drag.is_some() || serial != doc.serial || serial != image.serial { return }
+        doc.drag = .Some(TerrainDrag { serial, frame: image.frame.clone() })
+    }
+    let .Some(active) = doc.drag else { return }
+    if serial != active.serial && serial != doc.serial { return }
+    if event.kind == .Cancel { doc.cancel_drag(); return }
+    if !(event.rect.w > 0.0 && event.rect.h > 0.0 && event.rect.w.is_finite() && event.rect.h.is_finite()) {
+        doc.cancel_drag()
+        return
+    }
+    let x = ((event.x - event.rect.x) / event.rect.w).to_f64()
+    let y = ((event.y - event.rect.y) / event.rect.h).to_f64()
+    let .Some(point) = terrain_hit(active.frame, x, y) else {
+        doc.cancel_drag()
+        doc.issue = "Stroke cancelled • Stay on visible ground."
+        return
+    }
+    let count = active.points.len()
+    let changed = count == 0 || active.points[count - 1] != point
+    if changed && count >= 256 {
+        doc.cancel_drag()
+        doc.issue = "Stroke cancelled • Use at most 256 points."
+        return
+    }
+    let .Some(drag) = std.mem.replace(mut doc.drag, .None) else { return }
+    if changed { drag.points.push(point) }
+    doc.hover = .Some(point)
+    if event.kind == .End { doc.stroke.path = move drag.points }
+    else { doc.drag = .Some(move drag) }
+    if changed { doc.compute() }
+    else if event.kind == .End { doc.version += 1 }
+}
+
+fn Editor.terrain_escape(mut e: Editor, window: u64) -> bool {
+    let .Some(index) = e.layout.window(window) else { return false }
+    let panel = e.layout.roots[index].focus
+    let .Some(doc) = e.terrain.views.get_view(panel) else { return false }
+    if doc.drag.is_none() { return false }
+    e.terrain_action(panel, .Cancel)
+    true
+}
+
+fn Editor.discard_terrain(mut e: Editor, panel: u64) {
+    if e.client.source_busy(panel) { return }
+    e.discard_source(panel)
+    if e.terrain.views.remove(panel) is .Some(doc) {
+        doc.discard()
+        e.terrain.views.insert(panel, move doc)
+    }
+}
+
+priv fn Editor.refine_terrain(mut e: Editor, panel: u64, mut doc: TerrainDocument, s: Snapshot) {
+    let .Some(state) = e.client.sources.remove(panel) else { return }
+    defer e.client.sources.insert(panel, move state)
+    if !doc.staged || state.stale(s) || state.commands.is_empty() { return }
+    if e.client.review is .Some(item) && item.owner == panel { e.client.review = .None }
+    state.bump()
+    state.commands = []
+    state.summary = ""
+    if !state.dirty() { state.base = .None }
+    doc.staged = false
+    doc.version += 1
+}
+
+// Rebuild the private preview against an explicitly inspected revision.
+// Keep the old input untouched if the placement, identity or path no longer fits.
+priv fn Editor.replan_terrain(mut e: Editor, panel: u64, mut doc: TerrainDocument, s: Snapshot) {
+    if doc.offline || !doc.stale || !doc.dirty() || doc.catalog != s.catalog { return }
+    let .Some(form) = e.client.sources.get_view(panel) else { return }
+    let state = form.to_owned()
+    let incoming: Option<SourceInfo> = std.mem.replace(mut state.incoming, .None)
+    if incoming is .Some(latest) {
+        let unchanged_name = state.source is .Some(old) && old.name == state.name
+        let changed_uses = state.source is .Some(old) && old.placements != latest.placements
+        if unchanged_name { state.name = latest.name.clone() }
+        if changed_uses {
+            state.scope_chosen = false
+            state.fork = false
+            state.fork_id = ""
+            state.placement = doc.target.object_id.clone()
+        }
+        state.source = .Some(move latest)
+    }
+    let .Some(next) = terrain_document(doc.target, doc.scene_workspace, state, s) else {
+        e.client.status = "Inspect the same terrain and placement before replanning."
+        return
+    }
+    if next.created_revision != doc.created_revision {
+        e.client.status = "Terrain was replaced • Original stroke retained."
+        return
+    }
+    next.keep_view(doc)
+    next.stroke = doc.stroke.clone()
+    next.hover = doc.hover
+    next.serial = doc.serial
+    next.version = doc.version
+    next.compute()
+    if next.preview.is_none() { e.client.status = "The original stroke no longer fits this surface."; return }
+    if e.client.review is .Some(item) && item.owner == panel { e.client.review = .None }
+    state.bump()
+    state.commands = []
+    state.summary = ""
+    state.base = .None
+    if state.dirty() { state.base = .Some(source_base(s, state.source)) }
+    e.client.sources.insert(panel, move state)
+    doc = move next
+}
+
+priv fn TerrainDocument.change_camera(mut doc: TerrainDocument, action: TerrainAction) -> bool {
+    let c = doc.camera
+    match action {
+        .Fit => c = TerrainCamera {},
+        .Orbit(dx, dy) if dx >= -1.0 && dx <= 1.0 && dy >= -1.0 && dy <= 1.0 => {
+            c.yaw += dx
+            if c.yaw > std.f64.PI { c.yaw -= std.f64.TAU }
+            if c.yaw < -std.f64.PI { c.yaw += std.f64.TAU }
+            c.pitch = (c.pitch + dy).clamp(0.18, std.f64.PI / 2.0)
+        },
+        .Zoom(scale) if scale >= 0.25 && scale <= 4.0 => c.zoom = (c.zoom * scale).clamp(0.25, 16.0),
+        .Pan(x, z) if x >= -1 && x <= 1 && z >= -1 && z <= 1 => {
+            let h = doc.source.extent()
+            let step = std.num.max(1, (std.num.min(64, h).to_f64() * 0.5 / c.zoom).round().to_i64())
+            c.x = std.num.max(-h, std.num.min(h, c.x + x * step))
+            c.z = std.num.max(-h, std.num.min(h, c.z + z * step))
+        },
+        _ => return false,
+    }
+    if c != doc.camera {
+        doc.camera = c
+        doc.hover = .None
+        doc.serial += 1
+    }
+    true
+}
+
+priv fn TerrainDocument.settings(mut doc: TerrainDocument, action: TerrainAction) {
+    match action {
+        .Tool(tool) if tool == "raise" || tool == "lower" || tool == "flatten" || tool == "smooth" =>
+            doc.stroke.brush = tool.clone(),
+        .Radius(mm) if mm >= 1 && mm <= 16384 => doc.stroke.radius_mm = mm,
+        .Strength(bp) if bp >= 0 && bp <= 10000 => doc.stroke.strength_bp = bp,
+        .Falloff(bp) if bp >= 0 && bp <= 10000 => doc.stroke.falloff_bp = bp,
+        .Step(delta) if delta == 100 || delta == -100 =>
+            doc.stroke.strength_bp = std.num.max(0, std.num.min(10000, doc.stroke.strength_bp + delta)),
+        _ => return,
+    }
+    doc.issue = ""
+    if doc.dirty() { doc.compute() }
+}
+
+fn Editor.terrain_action(mut e: Editor, panel: u64, action: TerrainAction) {
+    if action is .Open { e.open_terrain(panel); return }
+    let .Some(pos) = e.layout.locate(panel) else { return }
+    let root = e.layout.roots[pos.root]
+    if root.suspended || root.groups[pos.group].active != panel ||
+        root.groups[pos.group].panels[pos.tab].kind != "Terrain" { return }
+    if action is .Scene {
+        let .Some(doc) = e.terrain.views.get_view(panel) else { return }
+        let workspace = doc.scene_workspace
+        e.change(.SwitchWorkspace(workspace))
+        return
+    }
+    let .Some(p) = e.client.projection else { return }
+    if e.client.phase != .Live || !e.client.source_readable() || !p.stale.is_empty() { return }
+    if e.client.source_busy(panel) { return }
+    if action is .Discard { e.discard_tool(panel); return }
+    if action is .Create && !e.terrain.views.contains(panel) {
+        e.client.source_stage(panel, [ichor.rpc.success(ichor.terrain.Create {}).data], "Flat 16 × 16 m terrain · 1 m grid")
+        return
+    }
+    let .Some(doc) = e.terrain.views.remove(panel) else { return }
+    defer e.terrain.views.insert(panel, move doc)
+    if action is .Cancel { doc.cancel_drag(); return }
+    if action is .Resume {
+        if !doc.target.valid(p.snapshot) || e.client.pending.is_some() || e.terrain.opening.is_some() ||
+            e.client.sources.contains(0) { return }
+        e.client.sources.insert(0, SourcePanel { kind: "terrain" })
+        e.client.source_inspect(0, doc.target.asset)
+        if e.client.pending.is_some() {
+            e.terrain.opening = .Some(TerrainOpening { from: 0, scene_workspace: doc.scene_workspace,
+                target: doc.target.clone(), resume: panel })
+        } else { let _ = e.client.sources.remove(0) }
+        return
+    }
+    if action is .Replan { e.replan_terrain(panel, mut doc, p.snapshot); return }
+    if doc.stale || doc.offline || !doc.target.valid(p.snapshot) || doc.revision != p.snapshot.revision ||
+        doc.catalog != p.snapshot.catalog || doc.generation != p.snapshot.content_generation { return }
+    if !(e.client.sources.get_view(panel) is .Some(form) && form.source is .Some(info) &&
+        info.asset_id == doc.target.asset && info.source_digest == doc.digest && info.source_revision == doc.source_revision &&
+        info.created_revision == doc.created_revision && info.issue.is_empty()) { return }
+    if doc.drag.is_none() && doc.change_camera(action) { return }
+    if action is .Hover { serial, x, y } {
+        if doc.serial != serial || doc.drag.is_some() { return }
+        if e.terrain.images.get_view(panel) is .Some(image) && image.serial == serial && image.window == root.id &&
+            !image.image.is_none() { doc.hover = terrain_hit(image.frame, x, y) }
+        return
+    }
+    if !e.client.allowed("author.source.plan") || !e.client.allowed("author.source.apply") { return }
+    if e.client.review.is_some() { return }
+    if action is .Refine { e.refine_terrain(panel, mut doc, p.snapshot); return }
+    if doc.staged { return }
+    if action is .Drag { serial, event } {
+        let .Some(image) = e.terrain.images.get_view(panel) else { doc.cancel_drag(); return }
+        if image.window == root.id && !image.image.is_none() { doc.pointer(image, serial, event) }
+        else { doc.cancel_drag() }
+        return
+    }
+    if doc.drag.is_some() { return }
+    if action is .Review {
+        if !doc.dirty() || doc.preview.is_none() || e.client.pending.is_some() { return }
+        let .Some(form) = e.client.sources.get_view(panel) else { return }
+        let .Some(info) = form.source else { return }
+        if form.stale(p.snapshot) || info.source_digest != doc.digest || info.asset_id != doc.target.asset ||
+            info.source_revision != doc.source_revision || info.created_revision != doc.created_revision { return }
+        let command = ichor.rpc.success(doc.stroke).data
+        e.client.source_stage(panel, [command], "${doc.stroke.brush} · ${doc.stroke.path.len()} points · ${doc.stroke.radius_mm} mm")
+        if e.client.sources.get_view(panel) is .Some(state) && !state.commands.is_empty() {
+            doc.staged = true
+            e.client.source_plan(panel)
+        }
+        return
+    }
+    doc.settings(action)
+}

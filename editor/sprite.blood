@@ -1,0 +1,217 @@
+namespace ichoreditor
+
+// The source panel owns exactly one uncommitted gesture. The editor carries
+// its local controls between reads. Only SpriteInput can cross the private
+// checkpoint boundary, never model pixels, a pointer capture or a clock.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct SpriteInput {
+    layer: u64 = 1, frame: u64 = 1,
+    tool: str = "Pencil", combine: str = "Replace",
+    mask: Option<Vec<ichor.sprite.Rect>> = .None,
+    x: u64 = 0, y: u64 = 0, zoom: u64 = 1, pan_x: i64 = 0, pan_y: i64 = 0,
+    slot: u64 = 1, ink: u32 = 0xff6244ff,
+    turns: u64 = 0, flip_x: bool = false, flip_y: bool = false,
+    previous: bool = false, next: bool = false,
+    field: str = "", text: str = "",
+    width: str = "8", height: str = "8", colors: str = "16", mode: str = "rgba",
+    focus: str = "canvas",
+}
+
+@derive(Copy, Eq)
+struct SpritePoint { x: u64, y: u64 }
+
+struct SpriteDrag {
+    before: SpriteInput,
+    bounds: ui.Rect,
+    start: SpritePoint,
+    samples: Vec<Vec<u64>> = [],
+    command: Option<std.json.Value> = .None,
+}
+
+struct SpriteEditor {
+    input: SpriteInput = SpriteInput {},
+    model: Option<ichor.sprite.Sprite> = .None,
+    drag: Option<SpriteDrag> = .None,
+    anchor: Option<SpritePoint> = .None,
+    origin: u64 = 0,
+    tick: u64 = 0, playing: bool = false, clock: u64 = 0, fraction: u64 = 0,
+    palette_page: u64 = 0,
+    land: bool = false,
+    offline: bool = false,
+    issue: str = "",
+}
+
+enum SpriteAction {
+    Open, Scene, Recover, Replan, Cancel,
+    Tool(str), Combine(str), Deselect, Nudge(i64, i64), Activate, Pan(i64, i64), Zoom(i64), Fit,
+    Hover(f32, f32, ui.Rect), Drag(ui.DragEvent),
+    Slot(u64), Layer(u64), Frame(u64), Swatches(u64),
+    StartField(str), Text(str), Size(str, str), Mode(str), Create,
+    Edit(str), Rotate, FlipX, FlipY, Previous, Next, Play, Step(i64), Scrub(u64),
+}
+
+fn SpriteInput.editing(i: SpriteInput) -> bool { !i.field.is_empty() }
+
+fn SpriteInput.transform(i: SpriteInput) -> bool { i.tool == "Move" || i.tool == "Copy" }
+
+fn sprite_palette() -> Vec<u32> {
+    [0, 0xff6244ff, 0xff906dff, 0xffefd0ff, 0xf9d39fff, 0xe19c78ff, 0xbd6351ff, 0xa53739ff,
+        0x312d4aff, 0x5e5886ff, 0x5481a3ff, 0x306c73ff, 0x64b4a5ff, 0xb9e8d4ff, 0xe9f8f3ff, 0xffffffff]
+}
+
+fn sprite_hex(c: u32) -> str {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u32_be(c)
+    std.text.upper(std.enc.hex_str(bytes.view_of()))
+}
+
+fn sprite_start(s: ichor.sprite.Sprite, frame: u64) -> u64 {
+    let tick = 0u64
+    for i in 0..frame { tick += s.frames[i].ticks }
+    tick
+}
+
+fn SpriteEditor.seek(mut ed: SpriteEditor, tick: u64) {
+    let .Some(s) = ed.model else { return }
+    ed.tick = tick % s.duration()
+    ed.playing = false
+    ed.fraction = 0
+}
+
+// Playhead and edit target are independent while reviewing a draft.
+fn SpriteEditor.advance(mut ed: SpriteEditor, now: u64) {
+    let .Some(s) = ed.model else { return }
+    if !ed.playing || now <= ed.clock { return }
+    let loop_ticks = s.duration()
+    let ms = (now - ed.clock) % (loop_ticks * 1000)
+    let amount = ms * 60 + ed.fraction
+    ed.fraction = amount % 1000
+    ed.tick = (ed.tick + amount / 1000) % loop_ticks
+    ed.clock = now
+}
+
+fn SpriteEditor.select_slot(mut ed: SpriteEditor, slot: u64) {
+    let .Some(s) = ed.model else { return }
+    if slot >= s.palette.len() { return }
+    ed.input.slot = slot
+    ed.input.ink = if s.mode == "indexed" { slot.to_u32() } else { s.palette[slot] }
+    ed.palette_page = slot / 16
+}
+
+fn SpriteEditor.focus_frame(mut ed: SpriteEditor, id: u64) {
+    let .Some(s) = ed.model else { return }
+    let i = s.frame_index(id) ?? return
+    let tick = sprite_start(s, i)
+    ed.seek(tick)
+    ed.input.frame = id
+}
+
+fn SpriteEditor.align(mut ed: SpriteEditor, fresh: bool) {
+    let .Some(s) = ed.model else { return }
+    if fresh {
+        ed.input = SpriteInput { zoom: std.num.max<u64>(1, std.num.min<u64>(64,
+            std.num.min<u64>(420 / s.width, 360 / s.height))) }
+    }
+    if fresh || (try s.layer_index(ed.input.layer)).is_err() { ed.input.layer = s.layers[s.layers.len() - 1].id }
+    if fresh || (try s.frame_index(ed.input.frame)).is_err() { ed.input.frame = s.frames[0].id }
+    if ed.input.x >= s.width || ed.input.y >= s.height { ed.input.x = 0; ed.input.y = 0 }
+    if ed.input.mask.is_some() && (try s.mask(ed.input.mask)).is_err() {
+        ed.input.mask = .None
+        if ed.input.transform() { ed.input.tool = "Select" }
+    }
+    let slot = if ed.input.slot < s.palette.len() { ed.input.slot } else { 0u64 }
+    let bind = s.mode == "indexed" || ed.input.slot < s.palette.len()
+    let frame = ed.input.frame
+    ed.focus_frame(frame)
+    if bind { ed.select_slot(slot) }
+    else { ed.input.slot = 256 }
+}
+
+fn SpriteEditor.reset(mut ed: SpriteEditor) {
+    ed.input.field = ""
+    ed.input.text = ""
+    ed.drag = .None
+    ed.anchor = .None
+    ed.playing = false
+    ed.issue = ""
+}
+
+// Never retain a decoded image over a new asset or a recreated identity.
+// Preserve ID-based selection through an acknowledged edit and reordering.
+fn SourcePanel.load_sprite(mut state: SourcePanel, fresh: bool) {
+    if state.kind != "sprite" { return }
+    let ed = SpriteEditor { origin: state.sprite.origin, land: state.sprite.land }
+    if !fresh { ed.input = state.sprite.input.clone() }
+    state.sprite = move ed
+    let .Some(info) = state.source else { return }
+    let .Some(data) = info.data else { return }
+    if !info.issue.is_empty() { return }
+    let source = ichor.sprite.read(data) ?? {
+        state.sprite.issue = "Cannot decode this sprite. Inspect the source again."
+        return
+    }
+    state.sprite.model = .Some(move source)
+    if !state.commands.is_empty() {
+        let command = state.commands[0].clone()
+        let _ = state.sprite_preview(command)
+    }
+    state.sprite.align(fresh)
+}
+
+fn SpriteEditor.receipt(ed: SpriteEditor) -> SpriteEditor {
+    let input = ed.input.clone()
+    input.field = ""
+    input.text = ""
+    if ed.model is .Some(s) {
+        input.frame = s.frames[s.at_tick(ed.tick)].id
+        if (try s.layer_index(input.layer)).is_err() { input.layer = s.layers[s.layers.len() - 1].id }
+    }
+    SpriteEditor { origin: ed.origin, input, land: true }
+}
+
+fn SourcePanel.sprite_preview(mut state: SourcePanel, command: std.json.Value) -> bool {
+    if state.source is .Some(info) && info.data is .Some(data) {
+        match try ichor.sprite.preview(data, command) {
+            .Ok(model) => {
+                state.sprite.model = .Some(move model)
+                state.sprite.issue = ""
+                return true
+            },
+            .Err(problem) => state.sprite.issue = problem.code.clone(),
+        }
+    } else if text_at(command, "op") == "sprite.create" {
+        match try ichor.sprite.preview(.Null, command) {
+            .Ok(model) => {
+                state.sprite.model = .Some(move model)
+                state.sprite.align(true)
+                state.sprite.issue = ""
+                return true
+            },
+            .Err(problem) => state.sprite.issue = problem.code.clone(),
+        }
+    }
+    false
+}
+
+fn SourcePanel.sprite_stage(mut state: SourcePanel, scene: Snapshot, move command: std.json.Value, label: str) -> bool {
+    if !state.sprite_preview(command) { return false }
+    if state.base.is_none() { state.base = .Some(source_base(scene, state.source)) }
+    state.bump()
+    state.commands = [move command]
+    state.summary = label.clone()
+    state.sprite.playing = false
+    state.sprite.anchor = .None
+    true
+}
+
+fn SourcePanel.sprite_ready(state: SourcePanel) -> bool {
+    if state.kind != "sprite" { return true }
+    if state.sprite.offline || state.sprite.drag.is_some() || state.sprite.input.editing() { return false }
+    if state.commands.len() > 1 || (!state.commands.is_empty() &&
+        text_at(state.commands[0], "op") == "sprite.convert" && !state.fork) { return false }
+    if state.source.is_none() && (state.commands.len() != 1 || text_at(state.commands[0], "op") != "sprite.create") {
+        return false
+    }
+    state.commands.is_empty() || (state.sprite.model.is_some() && state.sprite.issue.is_empty())
+}

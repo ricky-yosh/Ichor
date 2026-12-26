@@ -1,0 +1,111 @@
+namespace ichoreditor
+
+// A checkpoint can carry coordinates, colors and the active control, but
+// not arbitrary text fields, source bytes, UI objects or authority.
+fn SpriteInput.valid(i: SpriteInput) -> bool {
+    if i.layer == 0 || i.frame == 0 || i.x >= 8192 || i.y >= 8192 || i.zoom == 0 || i.zoom > 128 ||
+        i.pan_x < -1048576 || i.pan_x > 1048576 || i.pan_y < -1048576 || i.pan_y > 1048576 ||
+        i.slot > 256 || i.turns > 3 || i.text.len() > 128 || !source_label(i.text) ||
+        (i.mode != "rgba" && i.mode != "indexed") || i.width.len() > 12 || i.height.len() > 12 || i.colors.len() > 3 { return false }
+    for text in [i.width.clone(), i.height.clone(), i.colors.clone()] {
+        for c in text.chars() { if c < '0' || c > '9' { return false } }
+    }
+    if i.mask is .Some(rects) {
+        if rects.len() > 128 { return false }
+        for r in rects {
+            if r.x >= 8192 || r.y >= 8192 || r.width == 0 || r.height == 0 ||
+                r.width > 8192 - r.x || r.height > 8192 - r.y { return false }
+        }
+    }
+    match i.tool {
+        "Pencil" | "Eraser" | "Fill" | "Pick" | "Select" | "Hand" | "Move" | "Copy" => (),
+        _ => return false,
+    }
+    match i.combine { "Replace" | "Add" | "Subtract" => (), _ => return false }
+    match i.field {
+        "" | "New color" | "RGBA" | "Layer name" | "New layer" | "Opacity" | "Ticks" | "Size" => (),
+        _ => return false,
+    }
+    match i.focus { "canvas" | "layer" | "frame" | "slot" | "field" => true, _ => false }
+}
+
+// Resume after an authorized inspect of exactly the protected revision.
+// The shared preview and Apply still require an explicit new review.
+fn SourcePanel.restore_sprite(mut state: SourcePanel, info: SourceInfo) -> bool {
+    if state.kind != "sprite" || state.source.is_some() || info.asset_id != state.asset ||
+        !info.issue.is_empty() || state.commands.len() > 1 { return false }
+    let .Some(base) = state.base else { return false }
+    if base.project != info.project_id || base.revision != info.revision || base.catalog != info.catalog ||
+        base.content != info.content_generation || base.digest != info.source_digest ||
+        base.created_revision != info.created_revision || base.source_revision != info.source_revision { return false }
+    let .Some(data) = info.data else { return false }
+    let model = if state.commands.is_empty() { ichor.sprite.read(data) ?? return false }
+        else { ichor.sprite.preview(data, state.commands[0]) ?? return false }
+    let input = state.sprite.input
+    if !input.valid() || input.x >= model.width || input.y >= model.height ||
+        (try model.frame_index(input.frame)).is_err() || (try model.layer_index(input.layer)).is_err() ||
+        (try model.mask(input.mask)).is_err() || (model.mode == "indexed" && input.ink.to_u64() >= model.palette.len()) {
+        return false
+    }
+    state.source = .Some(info.clone())
+    state.sprite.model = .Some(move model)
+    state.sprite.align(false)
+    state.sprite.land = true
+    state.sprite.offline = false
+    state.plan = .None
+    true
+}
+
+priv fn same_sprite_basis(old: ichor.sprite.Sprite, current: ichor.sprite.Sprite, command: std.json.Value) -> bool {
+    if old.width != current.width || old.height != current.height || old.mode != current.mode ||
+        old.layers.len() != current.layers.len() || old.frames.len() != current.frames.len() ||
+        old.palette != current.palette { return false }
+    for j in 0..old.layers.len() { if old.layers[j].id != current.layers[j].id { return false } }
+    for f in 0..old.frames.len() { if old.frames[f].id != current.frames[f].id { return false } }
+    if text_at(command, "op") == "sprite.transform" {
+        // A move always refers to its original snapshot, even if a second
+        // writer has since changed a different pixel on that layer.
+        let frame = (command.get("frame") ?? .Null).as_u64() ?? return false
+        let layer = (command.get("layer") ?? .Null).as_u64() ?? return false
+        let f = old.frame_index(frame) ?? return false
+        let j = old.layer_index(layer) ?? return false
+        let rects = std.json.decode<Vec<ichor.sprite.Rect>>((command.get("mask") ?? .Null).encode()) ?? return false
+        let mask = old.mask(.Some(move rects)) ?? return false
+        let a = old.cel(f, j) ?? return false
+        let b = current.cel(f, j) ?? return false
+        for i in 0..mask.len() { if mask[i] && a[i] != b[i] { return false } }
+    }
+    true
+}
+
+fn SourcePanel.replan_sprite(mut state: SourcePanel, scene: Snapshot) {
+    let .Some(info) = state.incoming else { return }
+    let .Some(old) = state.source else { return }
+    if state.commands.len() != 1 { return }
+    state.issue = "Source, placement or selection changed. Keep the draft for comparison or discard it."
+    let next = source_base(scene, state.incoming)
+    let .Some(base) = state.base else { return }
+    if !next.current(scene) || next.project != base.project || next.scene != base.scene ||
+        next.catalog != base.catalog || next.content != base.content || next.created_revision != base.created_revision ||
+        info.asset_id != state.asset || info.placements != old.placements || info.dependencies.len() != old.dependencies.len() ||
+        !info.issue.is_empty() || old.name != state.name { return }
+    for j in 0..old.dependencies.len() {
+        let a = old.dependencies[j]
+        let b = info.dependencies[j]
+        if a.asset_id != b.asset_id || a.source_revision != b.source_revision || a.digest != b.digest { return }
+    }
+    let .Some(prior) = old.data else { return }
+    let .Some(data) = info.data else { return }
+    let a = ichor.sprite.read(prior) ?? return
+    let b = ichor.sprite.read(data) ?? return
+    if !same_sprite_basis(a, b, state.commands[0]) { return }
+    let current = ichor.sprite.preview(data, state.commands[0]) ?? return
+    state.name = info.name.clone()
+    state.base = .Some(move next)
+    state.source = std.mem.replace(mut state.incoming, .None)
+    state.bump()
+    state.sprite.model = .Some(move current)
+    state.sprite.offline = false
+    state.sprite.issue = ""
+    state.sprite.align(false)
+}

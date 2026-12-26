@@ -286,6 +286,18 @@ output or assistive technology.
   ```sh
   blood test engine/terrain/ engine/content/ engine/render/terrain_surface_tests.blood engine/physics/terrain_query_tests.blood engine/live/terrain_tests.blood engine/gamecode/terrain*_tests.blood engine/delivery/terrain_tests.blood engine/author/texture_terrain_tests.blood --engine native --timeout 600
   ```
+- **TERRAIN-003, SPRITE-003, TEXTURE-003, CINEMA-003**. At `93cae53c`
+  the native editor subset (terrain, sprite including load, texture,
+  cinema, authoring, mesh, source, run sound, inspector, workspace view)
+  passed 55/55. [Terrain](../editor/terrain_tests.blood) compared the
+  35% and 63% passes with service plans, undo and redo. [Sprite](../editor/sprite_tests.blood)
+  exercised indexed layers, timing, selection, pointer cancellation,
+  conflict and protected resume. [Texture](../editor/texture_tests.blood)
+  checked paint events against the mask and recovered a dropped reply.
+  [Cinema](../editor/cinema_tests.blood) retained a competing roll draft.
+  These use local test dispatch and memory Rune. Direct drag actions
+  cannot establish pointer capture over a repaint. Native comparisons
+  against 11, 18/S05, 19, 20 and 29 remain open.
 
 ## Merged-main debugging and catalog checks
 

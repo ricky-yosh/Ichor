@@ -1,0 +1,226 @@
+namespace ichoreditor
+
+priv const TERRAIN_W: u64 = 545
+priv const TERRAIN_H: u64 = 353
+
+fn TerrainDocument.view(doc: TerrainDocument) -> ichor.render.View {
+    let c = doc.camera
+    let half = std.num.min(64, doc.source.extent()).to_f64() * doc.source.spacing_mm.to_f64() / 1000.0
+    let distance = (half * TERRAIN_H.to_f64() / 160.0).max(0.04)
+    let x = (c.x * doc.source.spacing_mm).to_f64() / 1000.0
+    let z = (c.z * doc.source.spacing_mm).to_f64() / 1000.0
+    let y = -doc.source.base_mm.to_f64() / 1000.0
+    ichor.render.View { width: TERRAIN_W, height: TERRAIN_H, zoom: 32.0 * c.zoom,
+        x: x - distance * c.yaw.sin() * c.pitch.cos(), z: z - distance * c.yaw.cos() * c.pitch.cos(),
+        y: y - distance * c.pitch.sin(), yaw: c.yaw, pitch: c.pitch }
+}
+
+fn TerrainDocument.render(doc: TerrainDocument) -> ichor.render.TerrainFrame fails { ichor.render.Error } {
+    if doc.preview is .Some(next) {
+        return ichor.render.terrain_frame(next.grid, doc.view(), doc.target.asset, doc.revision)?
+    }
+    ichor.render.terrain_frame(doc.source, doc.view(), doc.target.asset, doc.revision)?
+}
+
+priv fn TerrainImage.current(image: TerrainImage, doc: TerrainDocument, window: u64, surface: u64) -> bool {
+    !image.image.is_none() && image.window == window && image.surface == surface &&
+        image.serial == doc.serial && image.hover == doc.hover && image.radius == doc.stroke.radius_mm &&
+        image.falloff == doc.stroke.falloff_bp
+}
+
+// Reuse the inverse-projected depth cache on hover. Only a geometry or
+// camera change needs the full raster. GPU images belong to one surface.
+fn synchronize_terrain(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) needs { ui.WindowHost } {
+    e.guard_terrain()
+    let wanted: Map<u64, u64> = Map.new()
+    if e.client.phase == .Live && e.client.source_readable() {
+        for root in e.layout.roots {
+            if root.suspended || !runner.is_open(root.id) { continue }
+            for group in root.groups {
+                if !e.visible(root, group) { continue }
+                if e.terrain.views.get_view(group.active) is .Some(doc) && !doc.offline {
+                    wanted.insert(group.active, root.id)
+                }
+            }
+        }
+    }
+    for id in e.terrain.images.keys_view().to_vec() {
+        if wanted.contains(id) { continue }
+        if e.terrain.images.remove(id) is .Some(old) { release(mut runner, old.window, old.surface, old.image) }
+    }
+    for id in wanted.keys_view() {
+        let .Some(doc) = e.terrain.views.get_view(id) else { continue }
+        let .Some(window) = wanted.lookup(id) else { continue }
+        let surface = runner.window_handle(window)
+        if e.terrain.images.get_view(id) is .Some(pic) && pic.current(doc, window, surface) { continue }
+        let cached: Option<ichor.render.TerrainFrame> = .None
+        if e.terrain.images.remove(id) is .Some(old) {
+            release(mut runner, old.window, old.surface, old.image)
+            if old.serial == doc.serial { cached = .Some(move old.frame) }
+        }
+        if cached.is_none() { cached = (try doc.render()).ok() }
+        let .Some(frame) = cached else {
+            e.client.status = "Terrain view unavailable • Inspect the saved surface again."
+            e.terrain_switch()
+            continue
+        }
+        let pixels = frame.pixels(doc.hover, doc.stroke.radius_mm, doc.stroke.falloff_bp)
+        let image = ui.ImageId.none()
+        let _ = runner.with_window(window) { mut host =>
+            image = host.upload_image(pixels, TERRAIN_W, TERRAIN_H)
+        }
+        if image.is_none() {
+            e.client.status = "Terrain view unavailable • Window image upload failed."
+            e.terrain_switch()
+            continue
+        }
+        e.terrain.images.insert(id, TerrainImage { window, surface, serial: doc.serial, image, frame,
+            hover: doc.hover, radius: doc.stroke.radius_mm, falloff: doc.stroke.falloff_bp })
+        runner.invalidate(window)
+        runner.wake_now()
+    }
+}
+
+priv fn terrain_button(mut v: ui.View<Action>, a: Appearance, id: u64, label: str, move action: TerrainAction,
+    selected: bool = false) {
+    a.button(mut v, "terrain-$label", label, if selected { .Selected } else { .Normal },
+        .Terrain { panel: id, action: move action })
+}
+
+fn terrain_tools(mut v: ui.View<Action>, e: Editor, panel: Panel) {
+    let .Some(doc) = e.terrain.views.get_view(panel.id) else { return }
+    if doc.stale || doc.staged || doc.offline { return }
+    terrain_button(mut v, e.appearance, panel.id, "Raise", .Tool("raise"), doc.stroke.brush == "raise")
+    terrain_button(mut v, e.appearance, panel.id, "Lower", .Tool("lower"), doc.stroke.brush == "lower")
+    terrain_button(mut v, e.appearance, panel.id, "Fit", .Fit)
+}
+
+priv fn terrain_surface(mut v: ui.View<Action>, e: Editor, id: u64, doc: TerrainDocument) {
+    let a = e.appearance
+    if e.terrain.images.get_view(id) is .Some(image) && image.serial == doc.serial && !image.image.is_none() {
+        let serial = image.serial
+        v.image("terrain-surface", ui.Size { w: TERRAIN_W.to_f32(), h: TERRAIN_H.to_f32() }, image.image)
+        let pressed = doc.drag.is_some()
+        v.on_input { move input =>
+            match input.kind {
+                .Move if !pressed && input.rect.w > 0.0 && input.rect.h > 0.0 => {
+                    let x = (input.x / input.rect.w).to_f64()
+                    let y = (input.y / input.rect.h).to_f64()
+                    .Send(.Terrain { panel: id, action: .Hover { serial, x, y } })
+                },
+                .Leave => .Send(.Terrain { panel: id, action: .Hover { serial, x: -1.0, y: -1.0 } }),
+                .Wheel { dy, .. } if !pressed && dy != 0.0 =>
+                    .Send(.Terrain { panel: id, action: .Zoom(if dy > 0.0 { 0.92 } else { 1.08 }) }),
+                _ => .Pass,
+            }
+        }
+        v.on_drag { event => .Some(.Terrain { panel: id, action: .Drag { serial, event } }) }
+        v.on_key(.Up, ui.Mods {}, .Terrain { panel: id, action: .Step(100) })
+        v.on_key(.Down, ui.Mods {}, .Terrain { panel: id, action: .Step(-100) })
+        v.on_key(.Enter, ui.Mods {}, .Terrain { panel: id, action: .Review })
+    } else { a.label(mut v, "Preparing the terrain view…") }
+    v.row("orbit", ui.Box { gap: a.gap() }) { mut v =>
+        terrain_button(mut v, a, id, "Fit", .Fit)
+        terrain_button(mut v, a, id, "Left", .Orbit(-0.25, 0.0))
+        terrain_button(mut v, a, id, "Right", .Orbit(0.25, 0.0))
+        terrain_button(mut v, a, id, "Higher", .Orbit(0.0, 0.2))
+        terrain_button(mut v, a, id, "Lower view", .Orbit(0.0, -0.2))
+        terrain_button(mut v, a, id, "−", .Zoom(0.8))
+        terrain_button(mut v, a, id, "+", .Zoom(1.25))
+    }
+    v.row("pan", ui.Box { gap: a.gap() }) { mut v =>
+        terrain_button(mut v, a, id, "−X", .Pan(-1, 0))
+        terrain_button(mut v, a, id, "+X", .Pan(1, 0))
+        terrain_button(mut v, a, id, "−Z", .Pan(0, -1))
+        terrain_button(mut v, a, id, "+Z", .Pan(0, 1))
+        terrain_button(mut v, a, id, "Back to Scene", .Scene)
+    }
+    if doc.hover is .Some(p) { a.label(mut v, "X ${p.x_mm} mm   Z ${p.z_mm} mm") }
+    else { a.label(mut v, "Drag to sculpt · Scroll to zoom · ↑ ↓ strength · Esc cancels") }
+}
+
+priv fn terrain_slider(mut v: ui.View<Action>, id: u64, a: Appearance, key: str, label: str, number: i64, locked: bool) {
+    let radius = key == "Radius"
+    let spec = ui.kit.SliderSpec { min: if radius { 1.0 } else { 0.0 }, max: if radius { 16384.0 } else { 10000.0 },
+        step: if radius { 1.0 } else { 100.0 }, width: 210.0 * a.scale(), disabled: locked }
+    a.label(mut v, "$key    $label")
+    ui.kit.slider<Action>(mut v, "terrain-$key", key, number.to_f32(), spec, .Light) { value =>
+        let action = match key {
+            "Radius" => TerrainAction.Radius(value.to_i64()),
+            "Falloff" => TerrainAction.Falloff(value.to_i64()),
+            _ => TerrainAction.Strength(value.to_i64()),
+        }
+        .Terrain { panel: id, action: move action }
+    }
+}
+
+priv fn terrain_fields(mut v: ui.View<Action>, e: Editor, id: u64, doc: TerrainDocument) {
+    let a = e.appearance
+    let stroke = doc.stroke
+    let editable = e.client.allowed("author.source.apply") && e.client.allowed("author.source.plan")
+    let locked = doc.drag.is_some() || doc.staged || doc.stale || !editable
+    a.heading(mut v, "Terrain")
+    a.label(mut v, "Saved r${doc.source_revision} · Project r${doc.revision}")
+    paragraph(mut v, "Active · ${doc.generation}", a)
+    if !locked {
+        v.row("sculpt", ui.Box { gap: a.gap() }) { mut v =>
+            terrain_button(mut v, a, id, "Raise", .Tool("raise"), stroke.brush == "raise")
+            terrain_button(mut v, a, id, "Lower", .Tool("lower"), stroke.brush == "lower")
+        }
+        v.row("level", ui.Box { gap: a.gap() }) { mut v =>
+            terrain_button(mut v, a, id, "Flatten", .Tool("flatten"), stroke.brush == "flatten")
+            terrain_button(mut v, a, id, "Smooth", .Tool("smooth"), stroke.brush == "smooth")
+        }
+    } else { a.label(mut v, "Sculpt · ${stroke.brush}") }
+    let radius = if stroke.radius_mm % 1000 == 0 { "${stroke.radius_mm / 1000} m" }
+        else { "${stroke.radius_mm} mm" }
+    terrain_slider(mut v, id, a, "Radius", radius, stroke.radius_mm, locked)
+    terrain_slider(mut v, id, a, "Strength", "${stroke.strength_bp / 100}%", stroke.strength_bp, locked)
+    terrain_slider(mut v, id, a, "Falloff", "${stroke.falloff_bp / 100}%", stroke.falloff_bp, locked)
+    if doc.preview is .Some(next) {
+        let i = next.impact
+        a.label(mut v, "${i.changed} samples · Δ ${i.sum_delta_mm} mm")
+        a.label(mut v, "${i.written.len()} tiles · ${i.rebuild.len()} to rebuild")
+        if i.changed != 0 {
+            paragraph(mut v, "XZ mm · (${i.min_mm.x_mm}, ${i.min_mm.z_mm}) to (${i.max_mm.x_mm}, ${i.max_mm.z_mm})", a)
+        }
+    }
+    if !doc.issue.is_empty() { v.label_styled(doc.issue, a.style(mut v, .Error)) }
+    if doc.stale {
+        paragraph(mut v, "The saved source or placement changed. Your input is retained.", a)
+        terrain_button(mut v, a, id, "Inspect current", .Resume)
+        if doc.dirty() { terrain_button(mut v, a, id, "Replan on current", .Replan) }
+    } else if !editable { a.label(mut v, "Read only") }
+    else if doc.drag.is_some() { terrain_button(mut v, a, id, "Cancel stroke", .Cancel) }
+    else if doc.staged { terrain_button(mut v, a, id, "Adjust stroke", .Refine) }
+    else if doc.dirty() && doc.preview.is_some() {
+        a.button(mut v, "terrain-review", "Review stroke", .Primary, .Terrain { panel: id, action: .Review })
+    }
+    if doc.dirty() { terrain_button(mut v, a, id, "Discard stroke", .Discard) }
+}
+
+fn terrain_panel(mut v: ui.View<Action>, e: Editor, panel: Panel, p: Projection) {
+    let a = e.appearance
+    let id = panel.id
+    if e.terrain.views.get_view(id) is .Some(doc) {
+        if doc.offline || !p.stale.is_empty() {
+            a.label(mut v, "Refresh before resuming this terrain.")
+            terrain_button(mut v, a, id, "Refresh terrain", .Resume)
+            return
+        }
+        let card = a.style(mut v, .Toolbar)
+        v.row("terrain-body", ui.Box { gap: a.pad(), w: .Fill }) { mut v =>
+            v.col("terrain-canvas", ui.Box { gap: a.gap() }) { mut v => terrain_surface(mut v, e, id, doc) }
+            v.col("terrain-editor", ui.Box { gap: a.gap(), w: .Fill, style: card, pad: ui.Insets.all(a.pad()) }) { mut v =>
+                terrain_fields(mut v, e, id, doc)
+            }
+        }
+    } else {
+        a.heading(mut v, "Sculpt terrain")
+        a.label(mut v, "Inspect terrain or choose its ID, rights and placement below.")
+        if e.client.allowed("author.source.apply") && e.client.allowed("author.source.plan") {
+            terrain_button(mut v, a, id, "Create flat terrain", .Create)
+        }
+    }
+    source_controls(mut v, e, panel)
+}

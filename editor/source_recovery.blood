@@ -8,6 +8,7 @@ struct SourceDraft {
     panel: u64, project: str, scene: str, kind: str, version: u64, base: SourceBase,
     asset: str, name: str, license: str, notice: str, placement: str, fork: bool, fork_id: str,
     gesture: str,
+    @std.Json(omit_empty: true) sprite: Option<SpriteInput> = .None,
 }
 
 priv fn SourcePanel.checkpoint(state: SourcePanel, panel: u64) -> Option<SourceDraft> {
@@ -17,12 +18,13 @@ priv fn SourcePanel.checkpoint(state: SourcePanel, panel: u64) -> Option<SourceD
         base: base.clone(), asset: state.asset.clone(), name: state.name.clone(), license: state.license.clone(),
         notice: state.notice.clone(), placement: state.placement.clone(), fork: state.fork, fork_id: state.fork_id.clone(),
         gesture: std.json.encode(state.commands),
+        sprite: if state.kind == "sprite" { .Some(state.sprite.input.clone()) } else { .None },
     })
 }
 
 // Recovery accepts short labels and identifiers. Paths, credentials,
 // serialized envelopes and open-ended payload fields stay in memory.
-priv fn source_label(value: str) -> bool {
+fn source_label(value: str) -> bool {
     if value.len() > 256 || value.contains("..") || value.contains(".grant") { return false }
     for c in value.chars() {
         if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
@@ -37,7 +39,7 @@ priv fn source_pin_text(value: str) -> bool {
     source_label(value)
 }
 
-priv fn source_input(value: std.json.Value) -> bool {
+priv fn source_input(value: std.json.Value, paint: bool = false) -> bool {
     match value {
         .Str { value: text } => source_label(text),
         .List { items } => {
@@ -47,6 +49,20 @@ priv fn source_input(value: std.json.Value) -> bool {
         .Object { keys, .. } => {
             for i in 0..keys.len() {
                 let key = keys[i]
+                if key == "model_digest" && paint {
+                    let .Some(pin) = value.get_view(key) else { return false }
+                    let .Str { value: digest } = pin else { return false }
+                    if digest.len() != 64 || !std.enc.is_lower_hex(digest) { return false }
+                    continue
+                }
+                if key == "path" && paint {
+                    // A numeric stroke path is never a filesystem path. The
+                    // closed texture command schema is also checked below.
+                    let .Some(points) = value.get_view(key) else { return false }
+                    if points.len() == 0 || points.len() > ichor.texture.PATH_LIMIT ||
+                        (try std.json.decode<Vec<ichor.texture.Sample>>(points.encode())).is_err() { return false }
+                    continue
+                }
                 match key {
                     "token" | "grant" | "endpoint" | "path" | "secret" | "bytes" | "hex" | "media" |
                     "data" | "session" | "password" | "idempotency_key" => return false,
@@ -62,23 +78,27 @@ priv fn source_input(value: std.json.Value) -> bool {
 }
 
 fn SourceDraft.valid(d: SourceDraft) -> bool {
+    let limit: u64 = if d.kind == "texture" { 12288 } else { 3500 }
+    if d.sprite is .Some(input) && (d.kind != "sprite" || !input.valid()) { return false }
     let kinds: Vec<str> = ["mesh", "terrain", "sprite", "texture", "cinema"]
     if d.version == 0 || d.version == std.u64.MAX || d.panel == 0 || d.project.is_empty() || d.scene.is_empty() ||
         d.project != d.base.project || d.scene != d.base.scene || d.base.catalog.is_empty() || d.base.content.is_empty() ||
         d.base.created_revision > d.base.source_revision || (d.base.created_revision == 0) != (d.base.source_revision == 0) ||
         d.base.source_revision > d.base.revision || (d.base.source_revision == 0) != d.base.digest.is_empty() ||
-        (d.kind == "mesh" && d.base.source_revision != 0) || d.asset.is_empty() || !kinds.contains(d.kind) ||
-        d.gesture.len() > 3500 || std.json.encode(d).len() > 3500 { return false }
+        ((d.kind == "mesh" || d.kind == "terrain") && d.base.source_revision != 0) || d.asset.is_empty() || !kinds.contains(d.kind) ||
+        d.gesture.len() > limit || std.json.encode(d).len() > limit { return false }
     for value in [d.asset.clone(), d.name.clone(), d.license.clone(), d.notice.clone(),
         d.placement.clone(), d.fork_id.clone(), d.scene.clone(), d.project.clone()] {
         if !source_label(value) { return false }
     }
     if !source_pin_text(d.base.catalog) || !source_pin_text(d.base.content) || !source_pin_text(d.base.digest) { return false }
     let commands = std.json.decode<Vec<std.json.Value>>(d.gesture) ?? return false
+    if d.sprite.is_some() && commands.len() > 1 { return false }
     if std.json.encode(commands) != d.gesture { return false }
     if commands.is_empty() { return true }
     for command in commands {
-        if !source_input(command) || !ichor.rpc.unique(command) || !text_at(command, "op").starts_with("${d.kind}.") { return false }
+        let paint = d.kind == "texture" && text_at(command, "op") == "texture.paint"
+        if !source_input(command, paint) || !ichor.rpc.unique(command) || !text_at(command, "op").starts_with("${d.kind}.") { return false }
     }
     // Use the same closed command shapes that ship with this build. A
     // restored gesture still needs an authorized read and a fresh plan.
@@ -140,7 +160,7 @@ fn Editor.can_resume_source(e: Editor, d: SourceDraft) -> Option<u64> {
         !p.stale.is_empty() || !d.valid() || !d.base.current(p.snapshot) || e.client.pending.is_some() ||
         e.client.review.is_some() || e.client.unresolved.is_some() { return .None }
     let target = source_destination(e.layout, d)?
-    if e.client.drafts.contains(target) || e.unstaged_mesh(target) { return .None }
+    if e.client.drafts.contains(target) || e.unstaged_mesh(target) || e.unstaged_terrain(target) { return .None }
     if e.client.sources.get_view(target) is .Some(other) && (other.dirty() || other.loading.is_some() ||
         (other.source is .Some(saved) && (saved.asset_id != d.asset || saved.source_digest != d.base.digest))) { return .None }
     .Some(target)
@@ -153,6 +173,13 @@ fn Editor.resume_source(mut e: Editor, d: SourceDraft, panel: u64) -> bool {
         kind: d.kind.clone(), asset: d.asset.clone(), name: d.name.clone(), license: d.license.clone(),
         notice: d.notice.clone(), placement: d.placement.clone(), fork: d.fork, fork_id: d.fork_id.clone(),
         commands, base: .Some(d.base.clone()), version: d.version, summary: "Recovered draft · Preview again.",
+    }
+    if d.sprite is .Some(input) {
+        state.sprite.input = input.clone()
+        if d.base.source_revision == 0 && !state.commands.is_empty() {
+            let command = state.commands[0].clone()
+            if !state.sprite_preview(command) { return false }
+        }
     }
     if e.layout.locate(panel).is_none() { e.change(.Open { window: 1, kind: source_panel_name(d.kind) }) }
     else { e.change(.Show(panel)) }
