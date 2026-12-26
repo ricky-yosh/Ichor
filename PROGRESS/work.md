@@ -11,7 +11,7 @@ for code and test declarations even when no run is recorded.
 
 ## Linux dev continuation
 
-26 December 2026 · Debian 13 x86-64, Blood 0.0.23 (`304e45c1`, source
+26–27 December 2026 · Debian 13 x86-64, Blood 0.0.23 (`304e45c1`, source
 `f3fc22cb`), Clang and LLD 19.1.7. All Blood tests below used
 `BLOOD_NO_VERDICT_CACHE=1`. Private test receipts and command logs stay
 outside Git. The [checkpoint commands](#26-december-local-checkpoint)
@@ -870,6 +870,27 @@ output or assistive technology.
 
   ```sh
   blood test editor/authoring_colors_tests.blood editor/theme_tests.blood editor/sprite_tests.blood editor/cinema_input_tests.blood --engine native --timeout 600 --json
+  ```
+
+- **TEXTURE-001–003, CONTENT-019**. On `7cb78fe7`, one
+  [Rune load case](../editor/texture_load_tests.blood) passed. Memory input,
+  fake image slots and both CPU previews used a 2048² hull and 100 strokes
+  of 256 points. Point 257 rejected the entire stroke. For 25,600 samples
+  p95 was 7.82 ms against provisional 16.67 ms. This hides a 3.90 s worst
+  sample. Press, release to queue and release through both views cost
+  2.10, 1.34 and 2.81 s p95. Keep this responsiveness defect open.
+  Span capacity was 2,460,800 B against 4 MiB. Estimated peak mask work
+  including reserve was 36,015,232 B against 64 MiB. Process peak RSS was
+  214,818,816 B painting and 526,512,128 B including publication. CPU cook
+  took 1.70 s, encoding 2.97 s. Separately, staging took 3.88 s and clean
+  preparation 0.30 s. Corruption blocked staging. Retry reproduced six
+  independently pinned map digests. The combined `bd2fcb4f` run after
+  brush lint and importer repinning passed 39/39. Repeat through 100
+  service commits and real display capture before claiming latency there.
+
+  ```sh
+  ICHOR_TEXTURE_LOAD=1 blood test editor/texture_load_tests.blood --engine native --timeout 2100 --show-output
+  blood test engine/texture/ engine/author/texture_tests.blood engine/author/texture_terrain_tests.blood engine/author/domain_model_tests.blood editor/texture_tests.blood editor/texture_load_tests.blood engine/content/catalog_tests.blood --engine native --timeout 2100 --json --show-output
   ```
 
 ## Merged-main debugging and catalog checks

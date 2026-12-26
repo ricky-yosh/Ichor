@@ -50,7 +50,7 @@ struct Composite {
     normal: ichor.mesh.Point,
 }
 
-fn Composite.layer(mut out: Composite, layer: Layer, index: u64) fails { Error } {
+fn Composite.layer(mut out: Composite, layer: Layer, index: u64, drag: u64, strength: f64) fails { Error } {
     if !layer.visible || layer.opacity == 0.0 { return }
     let mask = layer.mask
     let rgb = VectorBlend {}
@@ -60,7 +60,7 @@ fn Composite.layer(mut out: Composite, layer: Layer, index: u64) fails { Error }
     let metallic = Blend {}
     for stroke in layer.strokes {
         if !stroke.visible { continue }
-        let w = stroke.coverage.weight(index)
+        let w = if drag != 0 && stroke.id == drag { strength } else { stroke.coverage.weight(index) }
         if w == 0.0 { continue }
         let v = stroke.ink
         if v.mask is .Some(m) { mask = mask * (1.0 - w) + m * w }
@@ -78,13 +78,13 @@ fn Composite.layer(mut out: Composite, layer: Layer, index: u64) fails { Error }
     if normal.alpha > 0.0 { out.normal = unit(normal.over(out.normal, amount))? }
 }
 
-fn Painting.composite(p: Painting, index: u64, basis: Basis) -> Composite fails { Error } {
+fn Painting.composite(p: Painting, index: u64, basis: Basis, drag: u64 = 0, strength: f64 = 0.0) -> Composite fails { Error } {
     let packed = p.base.packed
     let out = Composite {
         rgb: decode_rgb(p.base.color >> 8), occlusion: (packed >> 24).to_f64(),
         roughness: ((packed >> 16) & 255).to_f64(), metallic: ((packed >> 8) & 255).to_f64(), normal: basis.normal,
     }
-    for layer in p.layers { out.layer(layer, index)? }
+    for layer in p.layers { out.layer(layer, index, drag, strength)? }
     out.normal = basis.local(out.normal)
     out
 }
@@ -99,9 +99,18 @@ fn maps(w: u64, h: u64, base: Base) -> Maps {
         packed: Vec.filled<u32>(w * h, base.packed), normal: Vec.filled<u32>(w * h, 0x8080ffff) }
 }
 
+fn Maps.store(mut out: Maps, i: u64, result: Composite, base: Base) fails { Error } {
+    out.color[i] = encode_rgb(result.rgb, base.color & 255)
+    out.packed[i] = (result.occlusion.round().to_u32() << 24) | (result.roughness.round().to_u32() << 16) |
+        (result.metallic.round().to_u32() << 8) | (base.packed & 255)
+    out.normal[i] = encode_normal(result.normal)?
+}
+
 fn compose(p: Painting, a: Atlas) -> Maps fails { Error } {
     let out = maps(a.width, a.height, p.base)
-    let covered = Vec.filled<bool>(a.owners.len(), false)
+    // Between span boundaries all input weights are constant. Preserve
+    // both flags when another layer crosses an earlier boundary.
+    let covered = Vec.filled<u8>(a.owners.len(), 0)
     let strokes: u64 = 0
     let work: u64 = 0
     for layer in p.layers {
@@ -111,9 +120,14 @@ fn compose(p: Painting, a: Atlas) -> Maps fails { Error } {
                 if span.start >= covered.len() || span.count > covered.len() - span.start { fail problem("texture.mask") }
                 work += span.count
                 if work > 268_435_456 { fail problem("texture.limit") }
-                for i in span.start..span.start + span.count {
+                let end = span.start + span.count
+                if layer.visible && s.visible {
+                    covered[span.start] |= 2
+                    if end < covered.len() { covered[end] |= 2 }
+                }
+                for i in span.start..end {
                     if a.owners[i] == 0 { fail problem("texture.mask") }
-                    if layer.visible && s.visible { covered[i] = true }
+                    if layer.visible && s.visible { covered[i] |= 1 }
                 }
             }
         }
@@ -121,14 +135,19 @@ fn compose(p: Painting, a: Atlas) -> Maps fails { Error } {
     let bases: Vec<Basis> = []
     for patch in a.patches { bases.push(patch.basis()?) }
     for i in 0..covered.len() {
-        if !covered[i] { continue }
+        if (covered[i] & 1) == 0 { continue }
         work += strokes
         if work > 268_435_456 { fail problem("texture.limit") }
+        // Base samples are uniform. A different patch can have a
+        // different tangent frame even inside one continuous span.
+        if covered[i] == 1 && i > 0 && a.owners[i] == a.owners[i - 1] {
+            out.color[i] = out.color[i - 1]
+            out.packed[i] = out.packed[i - 1]
+            out.normal[i] = out.normal[i - 1]
+            continue
+        }
         let result = p.composite(i, bases[a.owners[i].to_u64() - 1])?
-        out.color[i] = encode_rgb(result.rgb, p.base.color & 255)
-        out.packed[i] = (result.occlusion.round().to_u32() << 24) | (result.roughness.round().to_u32() << 16) |
-            (result.metallic.round().to_u32() << 8) | (p.base.packed & 255)
-        out.normal[i] = encode_normal(result.normal)?
+        out.store(i, result, p.base)?
     }
     out
 }

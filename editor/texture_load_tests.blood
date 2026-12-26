@@ -1,0 +1,425 @@
+namespace ichoreditor
+
+// Local CPU profile. Run with ICHOR_TEXTURE_LOAD=1 and --show-output.
+// The small 257-point rejection runs even without the scale workload.
+// No window host, transport, project history or device timing is implied.
+priv const HULL_PREVIEW_NS: u64 = 16_666_667
+priv const HULL_SPAN_BYTES: u64 = 4_194_304
+priv const HULL_MASK_BYTES: u64 = 67_108_864
+priv const HULL_COOK_NS: u64 = 10_000_000_000
+priv const HULL_PRODUCTS_NS: u64 = 30_000_000_000
+priv const HULL_STAGE_NS: u64 = 60_000_000_000
+priv const HULL_PREPARE_NS: u64 = 30_000_000_000
+
+priv struct HullTimings {
+    points: Vec<u64> = [], press: Vec<u64> = [], queued: Vec<u64> = [], release: Vec<u64> = [],
+    spans: u64 = 0, targets: u64 = 0, texels: u64 = 0, mask_capacity: u64 = 0, target_capacity: u64 = 0,
+}
+
+// hull-paint-v1 normalized UVs, two front planks, a rear face and the
+// opaque red post. The same UVs scale to a square 2048 × 2048 atlas.
+priv fn load_hull() -> ichor.texture.Model fails { ichor.mesh.Error, std.json.Bad } {
+    let op = std.json.Value.parse(r#"{"op":"mesh.create","positions":[[0,0,0],[0,40,0],[40,40,0],[40,0,0],
+        [80,40,0],[80,0,0],[0,0,1],[0,40,1],[80,40,1],[80,0,1]],"polygons":[
+        [{"vertex":1,"u":0.0625,"v":0.25},{"vertex":2,"u":0.0625,"v":0.75},
+         {"vertex":3,"u":0.1875,"v":0.75},{"vertex":4,"u":0.1875,"v":0.25}],
+        [{"vertex":4,"u":0.3125,"v":0.25},{"vertex":3,"u":0.3125,"v":0.75},
+         {"vertex":5,"u":0.4375,"v":0.75},{"vertex":6,"u":0.4375,"v":0.25}],
+        [{"vertex":7,"u":0.5625,"v":0.25},{"vertex":8,"u":0.5625,"v":0.75},
+         {"vertex":9,"u":0.8125,"v":0.75},{"vertex":10,"u":0.8125,"v":0.25}]]}"#)?
+    let mesh = ichor.mesh.preview(.Null, op)?
+    let a = ichor.mesh.xyz(50.0, 0.0, -1.0)
+    let b = ichor.mesh.xyz(50.0, 40.0, -1.0)
+    let c = ichor.mesh.xyz(60.0, 40.0, -1.0)
+    let d = ichor.mesh.xyz(60.0, 0.0, -1.0)
+    ichor.texture.Model { object_id: "boat", generation: 1, asset_id: "hull", revision: 1,
+        digest: ichor.content.digest(std.json.encode(mesh)), mesh, slot_id: "slot", slot_generation: 1,
+        blockers: [ichor.texture.Blocker { triangle: ichor.texture.Triangle { a, b, c }, rgba: 0xff0000ff },
+            ichor.texture.Blocker { triangle: ichor.texture.Triangle { a, b: c, c: d }, rgba: 0xff0000ff }] }
+}
+
+// Like the memory editor, only the two existing image handles stand in
+// for the window host. Every new sample traverses Rune capture and draw.
+priv fn hull_panel(mut e: Editor, painting: ichor.texture.Painting, n: u64) -> (ui.Scene<Action>, ui.Rect)
+    needs { std.test.Asserts } fails { NotFound } {
+    let .Some(projection) = e.client.projection else { fail NotFound {} }
+    let s = projection.snapshot
+    let data = ichor.rpc.success(painting).data
+    let raw = data.encode()
+    assert !data.is_null() && raw.len() <= SOURCE_LIMIT
+    let info = SourceInfo { project_id: s.project_id.clone(), revision: s.revision, content_generation: s.content_generation.clone(),
+        catalog: s.catalog.clone(), asset_id: "coat", source_revision: n + 1, created_revision: 1,
+        source_digest: ichor.content.digest(raw), kind: "texture", schema: 1, name: "Coat", license: "CC0", notice: "Hull",
+        issue: "", bytes: raw.len(), placements: [SourcePlacement { scene_id: s.scene_id.clone(), object_id: "slot", generation: 1 }],
+        blocks: [], dependencies: [], data: .Some(move data) }
+    let state = SourcePanel { kind: "texture", asset: "coat", name: "Coat", source: .Some(move info) }
+    assert state.paint.bind(painting.model.clone())
+    e.client.sources.insert(7, move state)
+    e.paint_action(7, .Write("Color + roughness"))
+    e.paint_action(7, .Swatch(if n % 2 == 0 { 0xffffff } else { 0x00ffff }))
+    e.paint_action(7, .Brush("Value (0–255)", if n % 2 == 0 { "224" } else { "64" }))
+    e.paint_action(7, .Brush("Opacity (%)", "50"))
+    e.paint_action(7, .Brush("Size (px)", "42"))
+    let held = e.client.sources.get_view(7) ?? fail NotFound {}
+    let model = ui.ExternalSlot.new(1) ?? fail NotFound {}
+    let uv = ui.ExternalSlot.new(2) ?? fail NotFound {}
+    e.paint_images.insert(7, PaintImage { window: 1, surface: 1, serial: held.paint.serial, version: held.version,
+        asset: held.asset.clone(), model: ui.ImageId.external(model), uv: ui.ImageId.external(uv),
+        width: 216, height: 216 * painting.height / painting.width })
+    let scene = ui.Scene.open<Action>(4096, 1440.0, 1080.0)
+    scene.prefer(.Instant)
+    render_memory(mut scene, e)
+    let body = ui.key("canvas").child("groups").child("group-0").child("view-7").child("paint-body")
+    let canvas = body.child("paint-scene").child("paint-canvas")
+    let node = scene.slab.shown.find(canvas) ?? fail NotFound {}
+    let rect = scene.slab.shown.presented[node]
+    assert rect.w == 512.0 && rect.h == 320.0
+    assert scene.slab.shown.find(body.child("paint-palette").child("paint-uv")).is_some()
+    (move scene, rect)
+}
+
+// Integer oracle in 1/80 px units. The fit is 5.76 px per world unit.
+// One front texel is 72 × 18 units, with the post hiding columns 704–767.
+// For any covered row the hard horizontal capsule leaves exactly three
+// runs. Compute the two rounded end caps independently of triangle tests.
+priv fn hull_mask(y: u64, mask: ichor.texture.Mask) needs { std.test.Asserts } {
+    let index = 0u64
+    let texels = 0u64
+    for row in 512..1536 {
+        let cy = 3584 + 18 * (row - 512) + 9
+        let dy = std.num.max(cy, y) - std.num.min(cy, y)
+        if dy > 1680 { continue }
+        let radius = 1680 * 1680 - dy * dy
+        let left = 128u64
+        while left < 224 {
+            let dx = 112 * 80 - (2048 + 72 * (left - 128) + 36)
+            if dx * dx <= radius { break }
+            left += 1
+        }
+        let right = 896u64
+        while right > 800 {
+            let dx = 256 * 80 + 72 * (right - 641) + 36 - 400 * 80
+            if dx * dx <= radius { break }
+            right -= 1
+        }
+        for (start, end) in [(left, 384u64), (640u64, 704u64), (768u64, right)] {
+            assert index < mask.spans.len()
+            assert mask.spans[index] == ichor.texture.Span { start: row * 2048 + start, count: end - start, weight: 0.5 }
+            texels += end - start
+            index += 1
+        }
+    }
+    assert mask.spans.len() == index && mask.texels == texels && texels > 0
+}
+
+priv fn hull_pixels(frames: ichor.texture.Views, expected: u32) needs { std.test.Asserts } {
+    assert frames.model.width == 512 && frames.model.height == 320 && frames.uv.width == 216 && frames.uv.height == 216
+    for x in [112u64, 169u64, 227u64, 255u64, 256u64, 284u64, 400u64] {
+        assert std.bytes.load_u32_be(frames.model.pixels, (131 * 512 + x) * 4) == expected
+    }
+    assert std.bytes.load_u32_be(frames.model.pixels, (131 * 512 + 342) * 4) == 0xff0000ff
+    for x in [26u64, 40u64, 68u64, 84u64] {
+        assert std.bytes.load_u32_be(frames.uv.pixels, (94 * 216 + x) * 4) == expected
+    }
+    // Hidden behind the post, rear island and the unpainted UV gap.
+    for x in [77u64, 140u64] { assert std.bytes.load_u32_be(frames.uv.pixels, (94 * 216 + x) * 4) == 255 }
+    assert std.bytes.load_u32_be(frames.uv.pixels, (94 * 216 + 54) * 4) == 0x41474bff
+}
+
+// Repeated 50% white and cyan over black. The red limit is 2/3 on
+// white and 1/3 on cyan, green and blue approach 1. These are the
+// independently rounded sRGB values at points touched by every pass.
+priv fn hull_color(n: u64) -> u32 {
+    let ramp: Vec<u32> = [0xbcbcbcff, 0x89e1e1ff, 0xcff0f0ff, 0x98f8f8ff, 0xd4fbfbff, 0x9bfdfdff, 0xd5fefeff]
+    if n < ramp.len() { ramp[n] } else if n % 2 == 0 { 0xd5ffffff } else { 0x9cffffff }
+}
+
+priv fn hull_point(i: u64, y: u64) -> ichor.texture.Sample {
+    let x = if i <= 128 { 448 + 9 * i } else { 448 + (255 - i) * 1152 / 127 }
+    ichor.texture.Sample { x: x.to_f64() / 4.0, y: y.to_f64() / 4.0 }
+}
+
+priv fn hull_input(rect: ui.Rect, i: u64, row: u64, release: bool = false) -> ui.Input {
+    let point = hull_point(i, row)
+    let x = rect.x + point.x.to_f32()
+    let y = rect.y + point.y.to_f32()
+    if release { .Up { x, y } } else if i == 0 { .Down { x, y } } else { .Move { x, y } }
+}
+
+priv fn hull_capacity(p: ichor.texture.Painting) -> u64 {
+    let total = 0u64
+    for layer in p.layers {
+        for stroke in layer.strokes {
+            total += std.mem.size_of<ichor.texture.Mask>() + stroke.coverage.spans.cap() * std.mem.size_of<ichor.texture.Span>()
+        }
+    }
+    total
+}
+
+priv fn hull_overflow(ready: Editor, p: ichor.texture.Painting) needs { std.test.Asserts, std.sys.Stdio } fails { NotFound } {
+    let e = ready.clone()
+    let (scene, rect) = hull_panel(mut e, p, p.layers[0].strokes.len())?
+    let before = e.client.sources.get_view(7) ?? fail NotFound {}
+    let version = before.version
+    let initial = before.paint_frames() ?? fail NotFound {}
+    for i in 0..256 {
+        let before_input = std.perf.heap_bytes()
+        scene.input_with(mut e, hull_input(rect, i, 525), draw_main, route)
+        if i == 128 {
+            let pointer_bytes = std.perf.heap_bytes() - before_input
+            let before_frame = std.perf.heap_bytes()
+            let pair = (e.client.sources.get_view(7) ?? fail NotFound {}).paint_frames() ?? fail NotFound {}
+            let frame_bytes = std.perf.heap_bytes() - before_frame
+            assert pair.model.pixels.len() == 512 * 320 * 4
+            std.sys.Stdio.eprintln("TEXTURE-003 midpoint width=${p.width} input_allocated_bytes=$pointer_bytes views_allocated_bytes=$frame_bytes")
+        }
+    }
+    let active = e.client.sources.get_view(7) ?? fail NotFound {}
+    assert active.paint.path.len() == 256 && active.paint.live.is_some() && active.commands.is_empty()
+    assert scene.is_dragging()
+    scene.input_with(mut e, hull_input(rect, 1, 525, true), draw_main, route)
+    assert !scene.is_dragging()
+    let final_state = e.client.sources.get_view(7) ?? fail NotFound {}
+    assert final_state.paint.drag == 0 && final_state.paint.cursor.is_none() && final_state.paint.path.is_empty()
+    assert final_state.paint.live.is_none() && final_state.paint.issue == "Stroke exceeds 256 points. Nothing was applied."
+    assert !final_state.dirty() && final_state.commands.is_empty() && final_state.version == version
+    assert final_state.plan.is_none() && final_state.history.is_none() && e.client.review.is_none() && e.client.pending.is_none()
+    assert final_state.paint_preview() == .Some(p.clone())
+    let after = final_state.paint_frames() ?? fail NotFound {}
+    assert after.model.pixels == initial.model.pixels && after.uv.pixels == initial.uv.pixels
+}
+
+priv fn hull_stroke(ready: Editor, p: ichor.texture.Painting, n: u64, mut times: HullTimings)
+    -> ichor.texture.Painting needs { std.test.Asserts } fails { NotFound, ichor.texture.Error } {
+    let e = ready.clone()
+    let (scene, rect) = hull_panel(mut e, p, n)?
+    let serial = (e.client.sources.get_view(7) ?? fail NotFound {}).paint.serial
+    let y = 513 + n % 25
+    let expected = hull_color(n)
+    let path: Vec<ichor.texture.Sample> = []
+    for i in 0..256 {
+        path.push(hull_point(i, y))
+        let event = hull_input(rect, i, y)
+        let start = std.perf.now_ns()
+        scene.input_with(mut e, event, draw_main, route)
+        let state = e.client.sources.get_view(7) ?? fail NotFound {}
+        let frames = state.paint_frames() ?? fail NotFound {}
+        let elapsed = std.perf.now_ns() - start
+        times.points.push(elapsed)
+        assert scene.is_dragging() && state.paint.live.is_some()
+        if i == 0 {
+            let .Some(live) = state.paint.live else { fail NotFound {} }
+            times.press.push(elapsed)
+            times.targets = std.num.max(times.targets, live.target_bytes())
+            times.target_capacity = std.num.max(times.target_capacity, live.target_bytes(true))
+            times.mask_capacity = std.num.max(times.mask_capacity, hull_capacity(live.press()))
+        }
+        assert state.paint.drag == serial && state.paint.path.len() == i + 1 && state.commands.is_empty()
+        let tip = path[i].x.to_u64()
+        let under_tip: u32 = if tip >= 314 && tip < 371 { 0xff0000ff } else { expected }
+        assert std.bytes.load_u32_be(frames.model.pixels, (131 * 512 + tip) * 4) == under_tip
+        assert std.bytes.load_u32_be(frames.model.pixels, (131 * 512 + 112) * 4) == expected
+        assert std.bytes.load_u32_be(frames.model.pixels, (131 * 512 + 342) * 4) == 0xff0000ff
+        assert std.bytes.load_u32_be(frames.uv.pixels, (94 * 216 + 26) * 4) == expected
+        assert std.bytes.load_u32_be(frames.uv.pixels, (94 * 216 + 77) * 4) == 255
+        if i == 128 || i == 255 { hull_pixels(frames, expected) }
+    }
+    assert e.client.pending.is_none() && e.client.review.is_none()
+    let held = e.client.sources.get_view(7) ?? fail NotFound {}
+    let last = held.paint_frames() ?? fail NotFound {}
+    let end = hull_input(rect, 255, y, true)
+    let released = std.perf.now_ns()
+    scene.input_with(mut e, end, draw_main, route)
+    let current = e.client.sources.get_view(7) ?? fail NotFound {}
+    times.queued.push(std.perf.now_ns() - released)
+    let staged = current.paint_frames() ?? fail NotFound {}
+    times.release.push(std.perf.now_ns() - released)
+    assert !scene.is_dragging() && staged.model.pixels == last.model.pixels && staged.uv.pixels == last.uv.pixels
+    assert current.paint.live.is_none() && current.paint.path.is_empty() && current.commands.len() == 1
+    let .Some(request) = e.client.pending else { fail NotFound {} }
+    assert request.work.method == "author.source.plan" && e.client.review.is_none()
+    // Exercise exactly the queued edit against the serialized editable
+    // source. The controller cannot send pixels or an intermediate mask.
+    let q = ichor.rpc.parse(request.work.line()) ?? fail NotFound {}
+    let commands = q.params.get("commands") ?? fail NotFound {}
+    let command = commands.at(0) ?? fail NotFound {}
+    assert command == current.commands[0] && !command.encode().contains("coverage")
+    let .Some(info) = current.source else { fail NotFound {} }
+    let .Some(data) = info.data else { fail NotFound {} }
+    let next = ichor.texture.preview(data, p.model, command)?
+    let camera = current.paint.camera ?? fail NotFound {}
+    let full = next.views(camera, .Composite, 216)?
+    assert last.model.pixels == full.model.pixels && last.uv.pixels == full.uv.pixels
+    assert next.next_id == n + 3 && next.layers.len() == 1 && next.layers[0].strokes.len() == n + 1
+    let stroke = next.layers[0].strokes[n]
+    assert stroke.id == n + 2 && stroke.path == path && stroke.path.len() == 256
+    hull_mask(y * 20, stroke.coverage)
+    times.texels += stroke.coverage.texels
+    times.spans += stroke.coverage.spans.len()
+    times.mask_capacity = std.num.max(times.mask_capacity, hull_capacity(next))
+    next
+}
+
+// Isolate content staging from editor and project-history costs. Compare
+// the cold material's decoded bytes with both complete uncompressed levels.
+priv fn hull_material(source: ichor.author.Source, corrupt: std.json.Value, levels: Vec<ichor.texture.Maps>)
+    needs { std.test.Asserts, std.sys.Stdio } fails { std.json.Bad, ichor.content.Error } {
+    let authors = ichor.author.State.new()
+    let damaged = source.clone()
+    damaged.data = corrupt.clone()
+    authors.sources.push(move damaged)
+    let content = ichor.content.State.new()
+    let stamps: Vec<ichor.content.SceneStamp> = []
+    let project = ichor.scene.State.new()
+    let audio = ichor.audio.State.new()
+    let owner = ichor.rpc.Access { writer: "artist", edit: true, build: true }
+    let params = std.json.Value.parse(r#"{"project_id":"p-demo","expected_revision":0,"expected_content_revision":0,
+        "license":"CC0","notice":"Scene","idempotency_key":"hull-load"}"#)?
+    let before = ichor.content.snapshot(content)
+    let bad = ichor.content.stage_sources(mut content, mut stamps, project, audio, authors, owner, params)
+    assert bad.code == "asset.invalid" && stamps.is_empty() && content.revision == 0
+    assert ichor.content.snapshot(content) == before && ichor.content.generation(content) == "cg-1"
+    authors.sources[0] = source.clone()
+    let start = std.perf.now_ns()
+    let staged = ichor.content.stage_sources(mut content, mut stamps, project, audio, authors, owner, params)
+    let stage = std.perf.now_ns() - start
+    assert staged.code.is_empty() && content.revision == 8 && stamps.len() == 8
+    let began = std.perf.now_ns()
+    let ticket = ichor.content.prepare(mut content, 8, "artist", true)?
+    let clean = std.perf.now_ns() - began
+    assert ticket.reused.is_empty()
+    let generation = ichor.content.publish(mut content, "artist", ticket.attempt, true)?
+    let bundle = ichor.content.published_bundle(content, generation, ["coat"])?
+    ichor.content.cold_load(bundle, ichor.content.TARGET)?
+    assert bundle.products.len() == 7 && bundle.notices == ["CC0 — Hull"]
+    let links = ichor.content.paint_links("coat", true)
+    // Independent reference. For each center use the integer capsule
+    // test from hull_mask, halve the old linear value at each hit and
+    // add half the ink, then round once. Copy the two seam columns into
+    // the gutters, filter 2 × 2 in working space and hash each map with
+    // its little-endian width and height. Order is color, ORM, normal.
+    let expected_hashes: Vec<str> = [
+        "9ef2116f19559003714a76175e4bed30ef6dc4c0ecff80477b695ab619343d6c",
+        "f41aa20fae5761a6cb26473945061d6600b35f2ae8ce7e1ce536714aa5023277",
+        "7616cfc36741d4fba71f31c155b34991537aae6667bddafef9537d05bba332c8",
+        "e2bc2c0e6f687b618ed0d136506386c2935ccabee80df71c4dd64da3be0630ff",
+        "5d24722451f3c25276e0f7b354dd0fc5e1c73a0bd9d00cf993b42c9ac71be5ba",
+        "2c2430b7a7cd09aebfed9ce987f4fecefd25ec7a6ccee0074094ed57584ac52c",
+    ]
+    let checked = 0u64
+    for item in bundle.products {
+        for i in 0..links.len() {
+            if item.asset_id != links[i].asset_id { continue }
+            assert item.product_hash == expected_hashes[i]
+            let map = ichor.content.read_texture(item)?
+            let expected = levels[i / 3]
+            assert map.width == expected.width && map.height == expected.height
+            if i % 3 == 0 { assert map.pixels == expected.color }
+            if i % 3 == 1 { assert map.pixels == expected.packed }
+            if i % 3 == 2 { assert map.pixels == expected.normal }
+            checked += 1
+        }
+    }
+    assert checked == 6
+    std.sys.Stdio.eprintln("TEXTURE-002 hull-paint-load-v1 stage_ns=$stage clean_prepare_ns=$clean maps=$checked generation=$generation")
+    assert stage > 0 && stage <= HULL_STAGE_NS && clean > 0 && clean <= HULL_PREPARE_NS
+}
+
+priv fn hull_cook(p: ichor.texture.Painting) needs { std.test.Asserts, std.sys.Stdio }
+    fails { ichor.texture.Error, std.json.Bad, ichor.content.Error } {
+    // A structurally readable span in the unowned gutter must still
+    // abort the complete cook. Retry from the original editable data.
+    let broken = p.clone()
+    broken.layers[0].strokes[99].coverage.spans[0].start = 0
+    let corrupt = ichor.rpc.success(broken).data
+    let origin = ichor.content.Origin { license: "CC0", notice: "Hull", distribute: true }
+    assert ichor.texture.read(corrupt)? == broken
+    let .Err(failure) = try broken.cook() else { assert false; return }
+    assert failure.code == "texture.mask" && ichor.texture.products("coat", corrupt, origin).is_empty()
+    let start = std.perf.now_ns()
+    let levels = p.cook()?
+    let elapsed = std.perf.now_ns() - start
+    assert levels.len() == 2
+    for level in 0..2 {
+        let maps = levels[level]
+        let scale = level + 1
+        assert maps.width == 2048 / scale && maps.height == 2048 / scale
+        for x in [224u64, 383u64, 384u64, 385u64, 386u64, 638u64, 639u64, 640u64, 672u64, 736u64, 790u64, 1248u64] {
+            let covered = x != 386 && x != 736 && x != 1248
+            let i = 896 / scale * maps.width + x / scale
+            assert maps.color[i] == (if covered { 0x9cffffff } else { 255 })
+            assert maps.packed[i] == (if covered { 0x117560d3 } else { 0x112060d3 })
+            assert maps.normal[i] == 0x8080ffff
+        }
+    }
+    let source = ichor.author.Source { asset_id: "coat", kind: "texture", revision: 101, name: "Coat",
+        data: ichor.rpc.success(p).data, origin }
+    assert source.data.encode().len() <= SOURCE_LIMIT && ichor.texture.read(source.data)? == p
+    let began = std.perf.now_ns()
+    let products = ichor.author.products(source)
+    let encoded = std.perf.now_ns() - began
+    assert products.len() == 7 && products[0].kind == "material"
+    let links = ichor.content.paint_links("coat", true)
+    let bytes = 0u64
+    for i in 1..7 {
+        let png = products[i]
+        assert png.asset_id == links[i - 1].asset_id && png.kind == "texture"
+        let side = if i <= 3 { 2048u32 } else { 1024u32 }
+        assert std.bytes.load_u32_be(png.bytes, 0) == 0x89504e47
+        assert std.bytes.load_u32_be(png.bytes, 16) == side && std.bytes.load_u32_be(png.bytes, 20) == side
+        assert png.origin.output_digest == ichor.content.digest(png.bytes)
+        bytes += png.bytes.len()
+    }
+    std.sys.Stdio.eprintln("TEXTURE-002 hull-paint-load-v1 cook_ns=$elapsed products_ns=$encoded png_bytes=$bytes source_bytes=${source.data.encode().len()} source_digest=${source.digest()}")
+    assert elapsed > 0 && elapsed <= HULL_COOK_NS && encoded > 0 && encoded <= HULL_PRODUCTS_NS
+    hull_material(source, corrupt, levels)?
+}
+
+test "TEXTURE-003 Rune rejects point 257 and profiles 100 full hull strokes with ICHOR_TEXTURE_LOAD=1" {
+    provide { std.sys.Host } {
+        let model = load_hull()?
+        let base = ichor.texture.Base { packed: 0x112060d3 }
+        let catalog = ichor.catalog.State.new()
+        let project = ichor.scene.State.new()
+        let ready = connected(mut catalog, mut project)
+        ready.layout = Layout { profile: ready.layout.profile.clone(), next: 7 }
+        assert ready.layout.commit(.Open { window: 1, kind: "Texture" })
+        hull_overflow(ready, ichor.texture.create(model, 32, 8, 2, true, base)?)?
+        let .Some(mode) = std.sys.Env.var("ICHOR_TEXTURE_LOAD") else {
+            std.sys.Stdio.eprintln("TEXTURE-003 point 257 checked. 2048² profile requires ICHOR_TEXTURE_LOAD=1.")
+            return
+        }
+        assert mode == "1"
+        let p = ichor.texture.create(model, 2048, 2048, 2, true, base)?
+        let times = HullTimings {}
+        for n in 0..100 { p = hull_stroke(ready, p, n, mut times)? }
+        assert times.points.len() == 25600 && times.press.len() == 100
+        assert times.queued.len() == 100 && times.release.len() == 100
+        assert times.spans == 55992 && times.texels == 5460968
+        hull_overflow(ready, p)?
+        let paint_peak = std.perf.peak_rss_bytes() ?? 0
+        hull_cook(p)?
+        times.points.sort()
+        times.press.sort()
+        times.queued.sort()
+        times.release.sort()
+        // Payload accounting is separate from process high-water RSS.
+        // Count allocated elements, excluding allocator slack. The owner
+        // grid coexists with row seeds at cook, coverage flags at compose
+        // or the pixel lookup and projection bins when a drag starts.
+        let masks = times.spans * std.mem.size_of<ichor.texture.Span>() + 100 * std.mem.size_of<ichor.texture.Mask>()
+        let owners = p.width * p.height * std.mem.size_of<u32>()
+        let lookup = (512 * 320 + 216 * 216) * std.mem.size_of<u32>()
+        let work = masks + owners + std.num.max(owners, lookup + std.num.max(times.targets, p.width * p.height))
+        let reserved = times.mask_capacity + owners +
+            std.num.max(owners, lookup + std.num.max(times.target_capacity, p.width * p.height))
+        let rss = std.perf.peak_rss_bytes() ?? 0
+        std.sys.Stdio.eprintln("TEXTURE-003 hull-paint-load-v1 samples=${times.points.len()} p95_ns=${times.points[24319]} max_ns=${times.points[25599]} press_p95_ns=${times.press[94]} queue_p95_ns=${times.queued[94]} release_views_p95_ns=${times.release[94]}")
+        std.sys.Stdio.eprintln("TEXTURE-003 texels=${times.texels} spans=${times.spans} mask_bytes=$masks preview_target_bytes=${times.targets} peak_mask_work_bytes=$work paint_peak_rss_bytes=$paint_peak process_peak_rss_bytes=$rss")
+        std.sys.Stdio.eprintln("TEXTURE-003 mask_capacity_bytes=${times.mask_capacity} preview_capacity_bytes=${times.target_capacity} mask_work_with_reserve_bytes=$reserved")
+        assert times.points[24319] > 0 && times.points[24319] <= HULL_PREVIEW_NS
+        assert times.mask_capacity >= masks && times.mask_capacity <= HULL_SPAN_BYTES
+        assert times.target_capacity >= times.targets && reserved >= work && reserved <= HULL_MASK_BYTES
+        assert masks > 0 && masks <= HULL_SPAN_BYTES && times.targets > 0 && work <= HULL_MASK_BYTES && paint_peak > 0 && rss >= paint_peak
+    }
+}
