@@ -6,7 +6,9 @@
 The model, editing rules and checks below are proposals. [Design 29](../../../../PROGRESS/matrix.md#design-29)
 shows a selected shot, camera view and two audio tracks. It has no dedicated
 interaction clip. Its toolbar and artwork impose no further requirements.
-The sequencer, fixture and running-app evidence are pending.
+Follow the [source fixture](../../../../integration/cinema_tests.blood) and
+[Linux observations](../../../../PROGRESS/work.md#linux-dev-continuation).
+The running editor and device comparison is open.
 
 ## Edit a sequence
 

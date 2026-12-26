@@ -1,0 +1,136 @@
+namespace ichor.content
+
+priv fn cinema_asset(id: str, bytes: [u8]) -> ichor.cinema.Asset fails { Error } {
+    let invalid = problem("content.data", id, "cinema")
+    if bytes.len > MAX_INPUT { fail problem("asset.limit", id, "cinema") }
+    let text = std.text.from_utf8_slice(bytes) ?? fail invalid
+    let asset = std.json.decode<ichor.cinema.Asset>(text) ?? fail invalid
+    if asset.id != id || std.json.encode(asset) != text { fail invalid }
+    asset
+}
+
+priv fn cinema_links(asset: ichor.cinema.Asset) -> Vec<Link> fails { Error } {
+    asset.links() catch {
+        ichor.cinema.Error { code, id, .. } => fail problem(code, asset.id, id)
+    }
+}
+
+priv fn scan_cinema(source: Source) -> Scan fails { Error } {
+    let asset = cinema_asset(source.asset_id, source.bytes)?
+    Scan { links: cinema_links(asset)?, data: source.bytes.clone() }
+}
+
+// Equal file bytes at a new revision still require explicit review. Check
+// before accepting cache hits, including on rescans and isolated cooks.
+priv fn check_cinema_pins(records: Vec<Record>, source: Source) fails { Error } {
+    let asset = cinema_asset(source.asset_id, source.bytes)?
+    if asset.pins.len() > 32 { fail problem("asset.limit", asset.id, "cinema pins") }
+    for pin in asset.pins {
+        let .Some(i) = find_index(records, pin.asset_id) else { fail problem("scan.missing", asset.id, pin.asset_id) }
+        if records[i].revision != pin.source_revision || records[i].source_hash != pin.digest {
+            fail problem("asset.dependency", asset.id, pin.asset_id)
+        }
+    }
+}
+
+priv fn cinema_product(item: Product) -> ichor.cinema.Asset fails { Error } {
+    if item.kind != "cinema" || item.recipe.kind != "cinema" || item.recipe.schema != 2 ||
+        item.recipe.environment != (Environment {}) || item.recipe.flip_y || item.data.len() > MAX_INPUT ||
+        !item.recipe.sprite_source.is_empty() || item.recipe.source_hash != item.product_hash ||
+        digest(item.data) != item.product_hash || hash(item.recipe) != item.key {
+        fail problem("content.data", item.asset_id, "cinema identity")
+    }
+    let asset = cinema_asset(item.asset_id, item.data)?
+    let links = cinema_links(asset)?
+    if links.len() != item.recipe.dependencies.len() { fail problem("content.closure", asset.id, "cinema") }
+    for i in 0..links.len() {
+        let dep = item.recipe.dependencies[i]
+        if links[i].asset_id != dep.asset_id || links[i].kind != dep.kind {
+            fail problem("content.closure", asset.id, links[i].asset_id)
+        }
+    }
+    asset
+}
+
+pub fn read_cinema(item: Product) -> ichor.cinema.Sequence fails { Error } {
+    let asset = cinema_product(item)?
+    asset.sequence.clone()
+}
+
+pub fn cinema_audio(item: Product) -> ichor.audio.Capture fails { Error } {
+    if item.kind != "cue" { fail problem("asset.kind", item.asset_id, "cue") }
+    let cue = cue_product(item)?
+    ichor.audio.audition(cue, ichor.audio.Event { id: 1, name: item.asset_id.clone() }) catch {
+        ichor.audio.Error { code } => fail problem(code, item.asset_id, "cinema cue")
+    }
+}
+
+// The ordinary closure validator checks product keys. Verify the stronger
+// source and placement contracts too, even on a cold, source-free load.
+priv fn check_cinema(products: Vec<Product>, item: Product) fails { Error } {
+    let asset = cinema_product(item)?
+    for pin in asset.pins {
+        let child = product(products, pin.asset_id)?
+        if child.recipe.source_hash != pin.digest { fail problem("asset.dependency", asset.id, pin.asset_id) }
+    }
+    let _ = ichor.cinema.media(asset.sequence, products) catch {
+        ichor.cinema.Error { code, id, .. } => fail problem(code, asset.id, id)
+    }
+}
+
+pub fn cinema_bindings(scene: ichor.scene.Scene, authors: ichor.author.State) -> bool {
+    let triggers: Set<str> = []
+    for source in authors.sources {
+        if source.kind != "cinema" { continue }
+        let sequence = ichor.cinema.read(source.data) ?? return false
+        let placement = sequence.placement(scene, source.asset_id) ?? return false
+        if placement.is_some() && !triggers.insert(sequence.trigger.clone()) { return false }
+    }
+    true
+}
+
+pub fn cinema_scene(scene: ichor.scene.Scene, bundle: Bundle) -> bool {
+    let triggers: Set<str> = []
+    for object in scene.objects {
+        if object.asset_kind != "cinema" { continue }
+        let item = product(bundle.products, object.asset_id) ?? return false
+        let sequence = read_cinema(item) ?? return false
+        let placement = sequence.placement(scene, item.asset_id) ?? return false
+        if placement.is_none() || !triggers.insert(sequence.trigger.clone()) { return false }
+    }
+    true
+}
+
+/// A plan may reuse published media, but never trust an editor-supplied
+/// length or joint name. Check one self-contained input at a time through
+/// the ordinary importer. Failed checks leave no staged records or products.
+pub fn cinema_edit_error(source: ichor.author.Source, content: State) -> str {
+    let issue = ichor.cinema.dependency_error(source, content)
+    if !issue.is_empty() { return issue }
+    let sequence = ichor.cinema.read(source.data) ?? return "cinema.source"
+    let remaining: u64 = 180 * ichor.audio.RATE
+    for pin in source.dependencies {
+        let record = inspect(content, pin.asset_id) ?? return "asset.dependency"
+        let previous: Vec<Product> = []
+        if !content.generations.is_empty() {
+            let current = content.generations[content.generations.len() - 1]
+            for item in current.products {
+                if item.asset_id == pin.asset_id { previous.push(item.clone()); break }
+            }
+        }
+        let reused: Vec<str> = []
+        let inputs = cook([record], previous, Environment {}, mut reused) ?? return "asset.dependency"
+        let selected = sequence.clone()
+        let frames: u64 = 0
+        for track in mut selected.tracks {
+            track.clips.retain { clip => clip.asset_id == pin.asset_id }
+            if !track.ticks() && !track.clips.is_empty() { frames = track.clips[0].length }
+        }
+        if frames > remaining { return "cinema.limit" }
+        remaining -= frames
+        let _ = ichor.cinema.media(selected, inputs) catch {
+            ichor.cinema.Error { code, .. } => return code
+        }
+    }
+    ""
+}

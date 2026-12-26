@@ -35,6 +35,9 @@ priv fn allocation(asset: str, source: Option<Source>) -> ichor.scene.SourceAllo
 }
 
 priv fn complete(move state: State, move scene: ichor.scene.State, reply: ichor.rpc.Reply) -> Prepared {
+    for root in scene.scenes {
+        if !ichor.content.terrain_bindings(root) || !ichor.content.cinema_bindings(root, state) { return reject("asset.binding") }
+    }
     state.history.retain { change => scene.revision - change.last_action < 256 }
     if std.json.encode(state).len() > 33_554_432 { return reject("asset.limit") }
     Prepared { reply: reply.clone(), next: .Some(move state), scene: .Some(move scene) }
@@ -66,13 +69,25 @@ priv fn reverse(state: State, scene: ichor.scene.State, content: ichor.content.S
         if change.inverse is .Some(prior) {
             let problem = issue(state, prior, blocks, content)
             if !problem.is_empty() { return reject(problem) }
+            if prior.kind == "cinema" {
+                let invalid = ichor.content.cinema_edit_error(prior, content)
+                if !invalid.is_empty() { return reject(invalid) }
+            }
             let value = prior.clone()
             if value.kind == "sprite" && previous is .Some(current) {
                 value.data = ichor.sprite.reserve(prior.data, current.data)
                 if value.data.is_null() { return reject("asset.invalid") }
             }
+            if value.kind == "texture" && previous is .Some(current) {
+                value.data = ichor.texture.reserve(prior.data, current.data)
+                if value.data.is_null() { return reject("texture.source") }
+            }
             if value.kind == "mesh" && previous is .Some(current) {
                 value.data = ichor.mesh.reserve(prior.data, current.data)
+                if value.data.is_null() { return reject("asset.invalid") }
+            }
+            if value.kind == "cinema" && previous is .Some(current) {
+                value.data = ichor.cinema.reserve(prior.data, current.data)
                 if value.data.is_null() { return reject("asset.invalid") }
             }
             value.revision = scene.revision + 1
@@ -100,8 +115,22 @@ priv fn gesture_plan(q: Write, scene: ichor.scene.State, access: ichor.rpc.Acces
         placements: placements(after, gesture.source.asset_id), bytes: std.json.encode(gesture.source).len(),
         changed_paths: std.json.decode<Vec<str>>((reply.data.get("changed_paths") ?? .Null).encode()) ?? [],
     }
-    if gesture.source.kind == "sprite" && source_index(state, q.asset_id) is .Some(i) {
-        result.diagnostics = ichor.sprite.impact(state.sources[i].data, gesture.source.data)
+    if source_index(state, q.asset_id) is .Some(i) {
+        let before = state.sources[i].data
+        result.diagnostics = match gesture.source.kind {
+            "sprite" => ichor.sprite.impact(before, gesture.source.data),
+            "terrain" => ichor.terrain.impact(before, gesture.source.data),
+            "cinema" => ichor.cinema.impact(before, gesture.source.data),
+            _ => [],
+        }
+    }
+    // Net change first, followed by the ordered per-gesture read and
+    // invalidation footprints, including strokes that cancel each other.
+    result.diagnostics.append_cloned(gesture.strokes)
+    if gesture.source.kind == "texture" {
+        let prior: std.json.Value = if source_index(state, q.asset_id) is .Some(i) { state.sources[i].data.clone() } else { .Null }
+        result.diagnostics = ichor.texture.impact(gesture.source.asset_id, prior, gesture.source.data, gesture.commands)
+        if result.diagnostics.is_empty() { return reject("texture.source") }
     }
     let pins: Vec<str> = ["author.source/1", scene.project_lineage.clone(), access.writer.clone(),
         access.profile.clone(), q.asset_id.clone(), std.json.encode(result)]
@@ -143,25 +172,45 @@ pub fn prepare(state: State, scene: ichor.scene.State, content: ichor.content.St
     if source_index(state, asset) is .Some(i) {
         if !available(state.sources[i], blocks) { return reject("block.repair") }
         before = .Some(state.sources[i].clone())
-    } else if scene.scene_index(asset).is_some() || (try ichor.content.inspect(content, asset)).is_ok() ||
+    } else if paint_companion(state, asset) || scene.scene_index(asset).is_some() || (try ichor.content.inspect(content, asset)).is_ok() ||
         !placements(scene, asset).is_empty() {
         return reject("asset.path_collision")
     }
     for i in gesture.commands.len()..commands.len() {
-        apply_command(mut gesture, blocks, access, ichor.scene.canonical(commands[i])) catch {
-            Invalid { code } => return reject(code)
+        let command = ichor.scene.canonical(commands[i])
+        let op = (command.get("op") ?? .Null).as_str() ?? ""
+        if gesture.source.kind == "texture" && op.starts_with("texture.") {
+            if op == "texture.reproject" && !plan && q.digest.is_none() { return reject("texture.accept") }
+            texture_command(mut gesture, state, scene, content, blocks, q, command) catch {
+                Invalid { code } => return reject(code)
+            }
+        } else {
+            apply_command(mut gesture, blocks, access, command) catch {
+                Invalid { code } => return reject(code)
+            }
         }
         if gesture.source.data.encode().len() > 4_194_304 { return reject("asset.limit") }
+    }
+    if gesture.source.kind == "texture" {
+        let reason = texture_check(state, scene, content, blocks, q, gesture)
+        if !reason.is_empty() { return reject(reason) }
     }
     gesture.source.revision = scene.revision + 1
     if before.is_none() { gesture.source.created_revision = gesture.source.revision }
     let problem = issue(state, gesture.source, blocks, content)
     if !problem.is_empty() { return reject(problem) }
+    if gesture.source.kind == "cinema" {
+        let invalid = ichor.content.cinema_edit_error(gesture.source, content)
+        if !invalid.is_empty() { return reject(invalid) }
+    }
     let items = products(gesture.source)
     if items.is_empty() { return reject("asset.invalid") }
     let updated = allocation(asset, .Some(gesture.source.clone()))
     let prepared = ichor.scene.prepare_source(scene, access, method, q, binding, updated, gesture.bind, items[0].kind, gesture.source.kind == "sprite")
     let .Some(next_scene) = prepared.next else { return Prepared { reply: prepared.reply.clone() } }
+    if gesture.source.kind == "cinema" && !ichor.cinema.bindings(next_scene, asset, gesture.source.data) {
+        return reject("asset.binding")
+    }
     let next = state.clone()
     next.history.push(Change {
         transaction_id: (prepared.reply.data.get("transaction_id") ?? .Null).as_str() ?? "",

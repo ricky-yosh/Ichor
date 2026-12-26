@@ -1,0 +1,125 @@
+namespace ichor.cinema
+
+priv fn source(id: str, kind: str, text: str) -> ichor.content.Source {
+    ichor.content.Source { asset_id: id.clone(), kind: kind.clone(), path: "film/$id.$kind",
+        origin: ichor.content.Origin { license: "CC0", notice: "Dawn $id", distribute: true },
+        bytes: std.bytes.of_str(text) }
+}
+
+priv fn publish(mut content: ichor.content.State, sequence: Sequence) -> str fails { ichor.content.Error } {
+    let row = ichor.content.inspect(content, "row")?
+    let hit = ichor.content.inspect(content, "hit")?
+    let pins: Vec<ichor.author.Dependency> = [
+        ichor.author.Dependency { asset_id: "row", source_revision: row.revision, digest: row.source_hash.clone() },
+        ichor.author.Dependency { asset_id: "hit", source_revision: hit.revision, digest: hit.source_hash.clone() },
+    ]
+    let origin = ichor.content.Origin { license: "CC0", notice: "Dawn timeline", distribute: true }
+    let items = products("dawn", ichor.rpc.success(sequence).data, origin, pins)
+    let before = content.revision
+    let _ = ichor.content.adopt(mut content, before, "owner", items[0])?
+    let ticket = ichor.content.prepare(mut content, before + 1, "owner", false)?
+    ichor.content.publish(mut content, "owner", ticket.attempt, true)?
+}
+
+test "CINEMA-001 CINEMA-002 cold load enforces input identity, cut adoption, closure and rights" {
+    let content = ichor.content.State.new()
+    let row = source("row", "animation", std.json.encode(row_asset()))
+    let hit = source("hit", "cue", std.json.encode(test_cue("hit")?))
+    let _ = ichor.content.adopt(mut content, 0, "owner", row)?
+    let _ = ichor.content.adopt(mut content, 1, "owner", hit)?
+    let s = reviewed()?
+    s.tracks.retain { track => track.kind != "music" }
+    let pin = publish(mut content, s)?
+    let bundle = ichor.content.published_bundle(content, pin, ["dawn"])?
+    assert bundle.products.len() == 3 && bundle.notices.contains("CC0 — Dawn hit")
+    let scene = dawn_scene()
+    let old = bind(content, pin, scene, "dawn")?
+    let installed = open(bundle, scene, "dawn")?
+    assert installed.sample(240)? == old.sample(240)? && installed.mix(192000, 800)?[137] == 4096
+    assert old.sample(438)?.shot == "C" && old.generation() == pin
+    let missing = bundle.clone()
+    missing.products.retain { item => item.asset_id != "hit" }
+    assert (try open(missing, scene, "dawn")).is_err()
+    let changed = bundle.clone()
+    changed.products[2].recipe.dependencies[0].key = "unrelated"
+    assert (try open(changed, scene, "dawn")).is_err()
+    apply(mut s, r#"{"op":"cinema.shot.roll","shot":"B","tick":450}"#)?
+    let next = publish(mut content, s)?
+    let fresh = bind(content, next, scene, "dawn")?
+    assert next != pin && old.sample(438)?.shot == "C"
+    assert fresh.sample(438)?.shot == "B" && fresh.sample(450)?.shot == "C"
+    old.check_rights(content)?
+    let rev = content.revision
+    let _ = ichor.content.adopt(mut content, rev, "owner", row)?
+    let stale = try ichor.content.prepare(mut content, rev + 1, "owner", false)
+    assert stale.err() is .Some(ichor.content.Error { code: "asset.dependency", .. })
+    assert ichor.content.generation(content) == next
+    ichor.content.revoke(mut content, rev + 1, "owner", "hit")?
+    assert (try old.check_rights(content)).is_err() && (try fresh.check_rights(content)).is_err()
+    assert (try bind(content, pin, scene, "dawn")).is_err()
+    assert (try ichor.content.published_bundle(content, next, ["dawn"])).is_err()
+}
+
+test "CINEMA-001 false source length or joint cannot replace the last complete publication" {
+    let content = ichor.content.State.new()
+    let _ = ichor.content.adopt(mut content, 0, "owner", source("row", "animation", std.json.encode(row_asset())))?
+    let _ = ichor.content.adopt(mut content, 1, "owner", source("hit", "cue", std.json.encode(test_cue("hit")?)))?
+    let sequence = reviewed()?
+    sequence.tracks.retain { track => track.kind != "music" }
+    let active = publish(mut content, sequence)?
+    let bad = sequence.clone()
+    bad.tracks[0].clips[0].length += 1
+    assert (try publish(mut content, bad)).is_err() && ichor.content.generation(content) == active
+    bad = sequence.clone()
+    bad.tracks[0].joint = "rudder"
+    assert (try publish(mut content, bad)).is_err() && ichor.content.generation(content) == active
+    let prior = bind(content, active, dawn_scene(), "dawn")?
+    assert prior.sample(240)?.poses[0].value[0] == 9.0
+}
+
+test "CINEMA-003 private preview drops late replies and mismatched project revisions" {
+    let project = ichor.scene.State.new()
+    project.scenes[0] = dawn_scene()
+    let preview = Preview.new()
+    let request = preview.seek(project, "scene-main", "dawn", 191)?
+    let destination = preview.seek(project, "scene-main", "dawn", 240)?
+    let late = Observation { query: request, product_hash: "old",
+        frame: Frame { tick: 191, shot: "A", camera: "lighthouse", cut: true } }
+    let right = Observation { query: destination, product_hash: "active",
+        frame: Frame { tick: 240, shot: "B", camera: "boat", cut: true } }
+    assert preview.accept(project, right) && !preview.accept(project, late)
+    assert preview.visible() == .Some(right.clone())
+    let _ = preview.seek(project, "scene-main", "dawn", 240)?
+    assert !preview.accept(project, right)
+    let current = right.clone()
+    current.query = preview.seek(project, "scene-main", "dawn", 240)?
+    project.revision += 1
+    assert !preview.accept(project, current)
+    preview.clear()
+    assert preview.visible().is_none()
+}
+
+test "CINEMA-001 source review verifies real clip lengths and joints without publication" {
+    let content = ichor.content.State.new()
+    let row = source("row", "animation", std.json.encode(row_asset()))
+    let hit = source("hit", "cue", std.json.encode(test_cue("hit")?))
+    let row_hash = ichor.content.adopt(mut content, 0, "owner", row)?
+    let hit_hash = ichor.content.adopt(mut content, 1, "owner", hit)?
+    let sequence = reviewed()?
+    sequence.tracks.retain { track => track.kind != "music" }
+    let before = ichor.content.snapshot(content)
+    let saved = ichor.author.Source { asset_id: "dawn", kind: "cinema", name: "Dawn", revision: 1,
+        origin: row.origin.clone(), data: ichor.rpc.success(sequence).data.clone(), dependencies: [
+            ichor.author.Dependency { asset_id: "row", source_revision: 1, digest: row_hash },
+            ichor.author.Dependency { asset_id: "hit", source_revision: 2, digest: hit_hash },
+        ] }
+    assert ichor.content.cinema_edit_error(saved, content).is_empty()
+    sequence.tracks[1].clips[0].length += 1
+    saved.data = ichor.rpc.success(sequence).data
+    assert ichor.content.cinema_edit_error(saved, content) == "cinema.range"
+    sequence.tracks[1].clips[0].length -= 1
+    sequence.tracks[0].joint = "missing"
+    saved.data = ichor.rpc.success(sequence).data
+    assert ichor.content.cinema_edit_error(saved, content) == "cinema.binding"
+    assert ichor.content.snapshot(content) == before && ichor.content.generation(content) == "cg-1"
+}

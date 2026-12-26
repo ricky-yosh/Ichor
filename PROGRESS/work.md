@@ -170,6 +170,47 @@ output or assistive technology.
   perturb each measured cycle and both games. Registration, hashes,
   traces and summaries retained privately. The 2 MiB allowance is a
   local regression limit. No device or platform qualification changed.
+- **TERRAIN-001/002, TEXTURE-001/002, CINEMA-001/002, MESH-001/002**.
+  On `b66b1ef9` with dev tools built from the combined authoring tree
+  `523379b9`, the four process files below passed 13/13. The first
+  terrain run incorrectly required an authorized conflict to omit
+  details. Its correction compares the entire error through stdin and
+  the socket. Denied writers still get no private detail.
+  [Terrain](../integration/terrain_tests.blood) checked P10/G4 through
+  P13/G5, restart, adoption, replay and an installed 3D traversal.
+  [Hull paint](../integration/texture_tests.blood) compared a five-texel
+  mask across Undo, Redo and reopen, fork recovery and filtered maps.
+  [Dawn](../integration/cinema_tests.blood) covered two clients, lost
+  redo, rights, cancel, publication and sampling. These runs predate
+  terrain occlusion in the painter.
+- **TEXTURE-001, TERRAIN-001**. Change `tvyrprpz` on `4968995c`
+  initially missed a translated terrain blocker. The [service fixture](../integration/texture_terrain_tests.blood)
+  failed at the hidden plan on the former server (`44e5a5ed`).
+  Offline at `d27f1a01` all 241 checks in the second command passed.
+  A ridge now blocks the first sample and moving it behind restores
+  the five-texel mask. The [published grid](../engine/author/texture_terrain_tests.blood)
+  test first miscounted hull triangles, then exposed a revocation
+  mapped to `texture.occluder`. Pinned and editable projections agree,
+  a revoked grid reports `asset.rights`, and exceeding the blocker cap
+  refuses the edit. Local receipts are `domains12b`, `tex-regression-d4`,
+  `coreproof2`, `paintVis3`, `coreproof3` and `run-index.jsonl`.
+  No editor, display, device or release qualification from these tests.
+
+  ```sh
+  # After sh tools/build.sh dev with ICHOR_BIN_DIR set to that build
+  blood test integration/{mesh,terrain,texture,cinema}_tests.blood --engine native --timeout 600
+  blood test engine/author/ engine/catalog/ engine/content/ engine/cinema/ engine/terrain/ engine/texture/ engine/physics/ engine/render/ engine/delivery/terrain_tests.blood engine/gamecode/terrain*_tests.blood engine/sprite/ engine/mesh/ engine/live/terrain_tests.blood editor/music_tests.blood editor/music_layers_tests.blood --engine native --timeout 600
+  ```
+- **TEXTURE-001, TERRAIN-001**. At `f4bc5847` the fourteen process
+  cases above including `integration/texture_terrain_tests.blood` passed.
+  A competing writer made the reviewed plan stale. A fresh plan and
+  direct apply through the ridge both failed. Apply still failed after
+  a hard restart. Moving it behind restored five texels at revision nine.
+  The first run lacked dev tools, so the two injected interruptions
+  errored at launch (12/14). For `domains-E2` the server was built
+  from `16084a24`, the other four tools from `523379b9`. This mixed
+  run checks the ridge interaction. The offline rights case above uses
+  the later error mapping. Repeat with one clean dev build.
 
 ## Merged-main debugging and catalog checks
 

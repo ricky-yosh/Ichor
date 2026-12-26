@@ -6,7 +6,7 @@ Contract definition digest: `sha256:b7b955f4cc14e6c5718c9df2f33f7fd87ea614278ecb
 
 **260 proposed checks and 68 uncontracted candidates.**
 
-The [ledger](implementation.md#reading-the-references) links 250 IDs to tests that exercise at least part of the assertion (recorded). For 10 IDs it points to related work (pending). Neither label establishes a [verified result](evidence.md#what-a-status-means) or gate approval. Groups and candidates add no acceptance IDs.
+The [ledger](implementation.md#reading-the-references) links 254 IDs to tests that exercise at least part of the assertion (recorded). For 6 IDs it points to related work (pending). Neither label establishes a [verified result](evidence.md#what-a-status-means) or gate approval. Groups and candidates add no acceptance IDs.
 
 **Read one row.** Backend includes engine and runtime checks. CLI includes separately authorized Debug cases. GUI means the editor, distinct from [in-game UI](../docs/architecture/presentation/ui.md). **ref** = the named test covers at least part of that surface, **related** = a supplemental test file, **gap** = no test mapped for that surface, **—** = no separate assignment here. Infrastructure checks can sit outside all three. See [actual runs](work.md) and [open qualification](work.md#open-qualification).
 
@@ -508,8 +508,8 @@ The [ledger](implementation.md#reading-the-references) links 250 IDs to tests th
 
 | Leaf | Owner / design source | Stage | Ledger or gap | Backend | CLI | GUI | Pointers | Design IDs |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| CAP-TERRAIN-001 | [TERRAIN-001](../docs/architecture/tooling/authoring/terrain.md) | M4 | [recorded](implementation.md#cap-terrain) | ref | gap | — | <a name="terrain-001"></a>[code](../engine/terrain/stroke.blood) · [test](../engine/terrain/stroke_tests.blood) | [11](#design-11) [missing states](#design-gaps) |
-| CAP-TERRAIN-002 | [TERRAIN-002](../docs/architecture/tooling/authoring/terrain.md) | M5 | [recorded](implementation.md#cap-terrain) | ref | — | — | <a name="terrain-002"></a>[code](../engine/terrain/grid.blood) · [test](../engine/terrain/stroke_tests.blood) | [11](#design-11) [missing states](#design-gaps) |
+| CAP-TERRAIN-001 | [TERRAIN-001](../docs/architecture/tooling/authoring/terrain.md) | M4 | [recorded](implementation.md#cap-terrain) | ref | ref | — | <a name="terrain-001"></a>[code](../engine/terrain/commands.blood) · [test](../integration/terrain_tests.blood) | [11](#design-11) [missing states](#design-gaps) |
+| CAP-TERRAIN-002 | [TERRAIN-002](../docs/architecture/tooling/authoring/terrain.md) | M5 | [recorded](implementation.md#cap-terrain) | ref | — | — | <a name="terrain-002"></a>[code](../engine/physics/terrain_query.blood) · [test](../integration/terrain_tests.blood) | [11](#design-11) [missing states](#design-gaps) |
 | CAP-TERRAIN-003 | [TERRAIN-003](../docs/architecture/tooling/authoring/terrain.md) | M6 | [pending](implementation.md#cap-terrain) | — | — | gap | <a name="terrain-003"></a>[code](../editor/viewport.blood) · [test](../editor/viewport_tests.blood) | [11](#design-11) [missing states](#design-gaps) |
 
 ## CAP-MESH — Interactive 3D mesh editing
@@ -533,16 +533,16 @@ The [ledger](implementation.md#reading-the-references) links 250 IDs to tests th
 
 | Leaf | Owner / design source | Stage | Ledger or gap | Backend | CLI | GUI | Pointers | Design IDs |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| CAP-TEXTURE-001 | [TEXTURE-001](../docs/architecture/tooling/authoring/texture.md) | M4 | [pending](implementation.md#cap-texture) | gap | gap | — | <a name="texture-001"></a>[code](../engine/texture/brush.blood) · [test](../engine/texture/brush_tests.blood) | [20](#design-20) [UI-089](#design-ui-089) [UX-070](#design-ux-070) [missing states](#design-gaps) |
-| CAP-TEXTURE-002 | [TEXTURE-002](../docs/architecture/tooling/authoring/texture.md) | M5 | [pending](implementation.md#cap-texture) | gap | — | — | <a name="texture-002"></a>[code](../engine/render/authored.blood) · [test](../engine/render/authored_tests.blood) | [20](#design-20) [missing states](#design-gaps) |
+| CAP-TEXTURE-001 | [TEXTURE-001](../docs/architecture/tooling/authoring/texture.md) | M4 | [recorded](implementation.md#cap-texture) | ref | ref | — | <a name="texture-001"></a>[code](../engine/author/texture_scene.blood) · [test](../integration/texture_tests.blood) | [20](#design-20) [UI-089](#design-ui-089) [UX-070](#design-ux-070) [missing states](#design-gaps) |
+| CAP-TEXTURE-002 | [TEXTURE-002](../docs/architecture/tooling/authoring/texture.md) | M5 | [recorded](implementation.md#cap-texture) | ref | — | — | <a name="texture-002"></a>[code](../engine/content/texture.blood) · [test](../engine/author/texture_tests.blood) | [20](#design-20) [missing states](#design-gaps) |
 | CAP-TEXTURE-003 | [TEXTURE-003](../docs/architecture/tooling/authoring/texture.md) | M6 | [pending](implementation.md#cap-texture) | — | — | gap | <a name="texture-003"></a>[code](../editor/viewport.blood) · [test](../editor/viewport_tests.blood) | [20](#design-20) [UI-089](#design-ui-089) [UX-070](#design-ux-070) [missing states](#design-gaps) |
 
 ## CAP-CINEMA — Cinematic sequencing
 
 | Leaf | Owner / design source | Stage | Ledger or gap | Backend | CLI | GUI | Pointers | Design IDs |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| CAP-CINEMA-001 | [CINEMA-001](../docs/architecture/tooling/authoring/cinematics.md) | M4 | [pending](implementation.md#cap-cinema) | gap | gap | — | <a name="cinema-001"></a>[code](../engine/animation/publication.blood) · [test](../integration/animation_tests.blood) | [29](#design-29) [missing states](#design-gaps) |
-| CAP-CINEMA-002 | [CINEMA-002](../docs/architecture/tooling/authoring/cinematics.md) | M5 | [pending](implementation.md#cap-cinema) | gap | — | — | <a name="cinema-002"></a>[code](../engine/render/history.blood) · [test](../engine/render/history_tests.blood) | [29](#design-29) [missing states](#design-gaps) |
+| CAP-CINEMA-001 | [CINEMA-001](../docs/architecture/tooling/authoring/cinematics.md) | M4 | [recorded](implementation.md#cap-cinema) | ref | ref | — | <a name="cinema-001"></a>[code](../engine/cinema/commands.blood) · [test](../integration/cinema_tests.blood) | [29](#design-29) [missing states](#design-gaps) |
+| CAP-CINEMA-002 | [CINEMA-002](../docs/architecture/tooling/authoring/cinematics.md) | M5 | [recorded](implementation.md#cap-cinema) | ref | — | — | <a name="cinema-002"></a>[code](../engine/cinema/playback.blood) · [test](../engine/cinema/playback_tests.blood) | [29](#design-29) [missing states](#design-gaps) |
 | CAP-CINEMA-003 | [CINEMA-003](../docs/architecture/tooling/authoring/cinematics.md) | M6 | [pending](implementation.md#cap-cinema) | — | — | gap | <a name="cinema-003"></a>[code](../editor/viewport.blood) · [test](../editor/viewport_tests.blood) | [29](#design-29) [missing states](#design-gaps) |
 
 ## Design references

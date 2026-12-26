@@ -1,0 +1,92 @@
+namespace ichor.render
+
+test "TERRAIN-003 private preview, published picks and cold pixels agree on the nonplanar seam" {
+    let content = ichor.content.State.new()
+    let project = ichor.scene.State.new()
+    let grid = ichor.terrain.sculpt(.{}, .{ path: [.{ x_mm: -2000, z_mm: 0 }, .{ x_mm: 2000, z_mm: 0 }] })?.grid
+    let source = ichor.content.Source { asset_id: "ridge", path: "terrain/ridge.trn", kind: "terrain",
+        bytes: ichor.terrain.encode(grid)?, origin: .{ license: "CC0", notice: "Terrain", distribute: true } }
+    let _ = ichor.content.adopt(mut content, 0, "artist", source)?
+    let ticket = ichor.content.prepare(mut content, 1, "artist", false)?
+    project.content_generation = ichor.content.publish(mut content, "artist", ticket.attempt, true)?
+    project.scenes[0].objects[0].position = [1048576.0, -1.0, 0.0]
+    project.scenes[0].objects.push(.{ object_id: "field", name: "Field", parent_id: "root",
+        asset_id: "ridge", asset_kind: "terrain", position: [0.01, 0.0, -3.0] })
+    let origin = Point { x: 1048576.01, y: -1.0, z: -3.0 }
+    let bundle = ichor.content.published_bundle(content, project.content_generation, ["ridge"])?
+    let restored = std.json.decode<ichor.content.Bundle>(std.json.encode(bundle))?
+    for sample in [Point { x: 2.5, z: 0.5, y: -0.329 }, Point { y: -0.350 }] {
+        let camera = View { width: 33, height: 33, pitch: std.f64.PI / 2.0,
+            x: origin.x + sample.x, z: origin.z + sample.z, y: origin.y - 2.0 }
+        let preview = terrain_preview(grid, camera, "field", 10, origin)?
+        assert preview.triangles.len() == 512 && preview.publication.is_none()
+        let hit = terrain_preview_pick(preview, 16, 16, origin)?
+        assert hit == .Some(ichor.terrain.Point { x_mm: (sample.x * 1000.0).to_i64(), z_mm: (sample.z * 1000.0).to_i64() })
+        assert terrain_pick(grid, camera, 16, 16, origin)? == hit
+        assert terrain_preview_pick(preview, 33, 0, origin)?.is_none()
+        let live = authored(project, content, "scene-main", 0, camera)?
+        let cold = from_bundle(project, restored, "scene-main", 0, camera)?
+        assert cold.triangles == live.triangles && cold.publication == live.publication
+        let depth: f64 = 1.0e9
+        for t in live.triangles {
+            let d = intersect(live.eye, Point { z: 1.0 }, t).depth
+            if d > NEAR { depth = depth.min(d) }
+        }
+        assert (depth - (2.0 + sample.y)).abs() < 0.000001
+        let frame = capture(live, 33, 33)?
+        assert frame.pick_object(16, 16) == .Some("field") && frame.origin.publication.is_some()
+        assert capture(cold, 33, 33)?.rgba == frame.rgba && capture(preview, 33, 33)?.rgba == frame.rgba
+        assert (try terrain_preview_pick(live, 16, 16, origin)).is_err()
+        for mode in [AA.Native, AA.Spatial, AA.Supersample] {
+            let renderer = Renderer.new(3)
+            let settings = Settings { width: 33, height: 33, aa: mode }
+            let fence = renderer.submit(extract(live)?, settings, pipeline(false))?
+            assert renderer.complete(fence)?.pick_object(16, 16) == .Some("field")
+        }
+    }
+    project.scenes[0].objects[0].scale = [1.0, 2.0, 1.0]
+    assert (try from_bundle(project, restored, "scene-main", 0, View { width: 33, height: 33 })).is_err()
+}
+
+test "TERRAIN-003 a downward oblique view streams the patch ahead, across yaw and an origin shift" {
+    let grid = ichor.terrain.Grid { tiles: 256, span: 64 }
+    let origin = Point { x: 1048576.01, y: 2.0, z: -2.0 }
+    for yaw in [0.0f64, std.f64.PI / 2.0, -std.f64.PI / 2.0, std.f64.PI] {
+        let camera = View { width: 33, height: 33, pitch: std.f64.PI / 4.0, yaw,
+            x: origin.x - 256.0 * yaw.sin(), y: origin.y - 256.0, z: origin.z - 256.0 * yaw.cos() }
+        let scene = terrain_preview(grid, camera, "ground", 12, origin)?
+        assert scene.triangles.len() == 256
+        assert terrain_preview_pick(scene, 16, 16, origin)? == .Some(ichor.terrain.Point { x_mm: 0, z_mm: 0 })
+        assert capture(scene, 33, 33)?.pick_object(16, 16) == .Some("ground")
+    }
+    let sky = View { width: 33, height: 33, y: -5.0, pitch: -std.f64.PI / 4.0 }
+    assert terrain_pick(grid, sky, 16, 16)?.is_none()
+}
+
+test "TERRAIN-002 the brush and stroke share a foreground pixel on a sloped camera view" {
+    let ridge = ichor.terrain.sculpt(.{}, .{ path: [.{ x_mm: 0, z_mm: 0 }] })?.grid
+    let camera = View { width: 91, height: 61, x: -4.0, y: -6.0, z: -4.0, pitch: 0.8, yaw: std.f64.PI / 4.0 }
+    let scene = terrain_preview(ridge, camera, "ridge", 12)?
+    let frame = terrain_frame(ridge, camera, "ridge", 12)?
+    let hover = frame.pick(45, 30)
+    assert hover.is_some() && frame.pick(91, 30).is_none() && frame.pick(45, 61).is_none()
+    let clean = frame.pixels(.None, 3000, 6000)
+    let ring = frame.pixels(hover, 3000, 6000)
+    let flat = frame.pixels(hover, 3000, 0)
+    assert clean != ring && flat != ring && clean.len() == 91 * 61 * 4
+    let changed: u64 = 0
+    let background: u64 = 0
+    for y in 0..61 {
+        for x in 0..91 {
+            let point = frame.pick(x, y)
+            if x % 11 == 0 && y % 7 == 0 { assert point == terrain_preview_pick(scene, x, y)? }
+            let i = (x + 91 * y) * 4
+            if point.is_none() { background += 1 }
+            if clean[i] != ring[i] {
+                assert point.is_some()
+                changed += 1
+            }
+        }
+    }
+    assert changed > 20 && background > 0
+}

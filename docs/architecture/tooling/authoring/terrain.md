@@ -87,7 +87,9 @@ predeclared profile budgets. Missing limits leave the claim incomplete.
 
 ## Test terrain-seam-v1
 
-**Planned, unrun.** No terrain implementation or fixture evidence yet.
+[Source and process cases](../../../../integration/terrain_tests.blood) exercise
+the shared service and a cold game. See [current runs and limits](../../../../PROGRESS/work.md#linux-dev-continuation)
+for host coverage. The brush comparison still needs the running editor.
 Prepare disposable copies at project P10 and generation G4. Bind a flat
 17 × 17 grid from −8 to +8 m on both axes, 1 m spacing, four tiles of
 8 × 8 quads meeting at (0, 0). Use XZ metres and Y millimetres below.

@@ -1,0 +1,85 @@
+namespace ichor.render
+
+@derive(Copy)
+priv struct TerrainPixel {
+    x: i32 = 0
+    z: i32 = 0
+    rgba: u32
+    scale: f32 = 0.0
+}
+
+/// Private, camera-local cache. A brush follows the visible heightfield,
+/// including the silhouette and self-occlusion of the actual edited mesh.
+pub struct TerrainFrame {
+    pub width: u64
+    pub height: u64
+    samples: Vec<TerrainPixel>
+}
+
+pub fn terrain_frame(grid: ichor.terrain.Grid, camera: View, asset: str, revision: u64) -> TerrainFrame fails { Error } {
+    if camera.width > 1024 || camera.height > 768 { fail Error { code: "invalid-view" } }
+    let scene = terrain_preview(grid, camera, asset, revision)?
+    let raster = blank(camera.width, camera.height, 0x97c6bdff)
+    raster.zoom = camera.zoom / 16.0
+    draw_mesh(mut raster, scene, std.u64.MAX, false)
+    let rotation = orientation(camera)
+    let samples = Vec.with_capacity<TerrainPixel>(raster.pixels.len())
+    for y in 0..camera.height {
+        for x in 0..camera.width {
+            let pixel = raster.pixels[y * camera.width + x]
+            if pixel.depth < NEAR { samples.push(TerrainPixel { rgba: pixel.rgba }); continue }
+            let p = terrain_unproject(camera, rotation, Point {}, ray(raster, x, y), pixel.depth)?
+            let scale = (2000.0 * pixel.depth / (camera.height.to_f64() * raster.zoom)).clamp(0.5, 1.0e8)
+            let color = pixel.rgba
+            // Grid lines are useful at sculpting scales. Fade them out when
+            // there are too many cells per pixel to distinguish their edges.
+            let step = grid.spacing_mm.to_f64()
+            if scale * 6.0 < step {
+                let u = p.x_mm.to_f64() / step
+                let v = p.z_mm.to_f64() / step
+                let edge = (u - u.round()).abs().min((v - v.round()).abs()) * step
+                if edge < scale * 0.55 { color = over(0xe6f6d927, color) }
+            }
+            samples.push(TerrainPixel { x: p.x_mm.to_i32(), z: p.z_mm.to_i32(), rgba: color, scale: scale.to_f32() })
+        }
+    }
+    TerrainFrame { width: camera.width, height: camera.height, samples }
+}
+
+pub fn TerrainFrame.pick(frame: TerrainFrame, x: u64, y: u64) -> Option<ichor.terrain.Point> {
+    if x >= frame.width || y >= frame.height { return .None }
+    let pixel = frame.samples[y * frame.width + x]
+    if pixel.scale == 0.0 { return .None }
+    .Some(ichor.terrain.Point { x_mm: pixel.x.to_i64(), z_mm: pixel.z.to_i64() })
+}
+
+priv fn ring(pixel: TerrainPixel, hover: ichor.terrain.Point, outer: f64, inner: f64) -> u32 {
+    let width = pixel.scale.to_f64()
+    if width == 0.0 { return pixel.rgba }
+    let x = pixel.x.to_f64() - hover.x_mm.to_f64()
+    let z = pixel.z.to_f64() - hover.z_mm.to_f64()
+    let distance = (x * x + z * z).sqrt()
+    if distance > outer + 2.0 * width { return pixel.rgba }
+    let line = (distance - outer).abs() / width
+    if distance < 2.0 * width || line <= 1.0 { return 0xffffffff }
+    if line <= 1.8 { return over(0x12333399, pixel.rgba) }
+    if inner > width * 3.0 && (distance - inner).abs() < width * 1.1 {
+        let angle = std.f64.atan2(z, x) + std.f64.PI
+        if (angle * 40.0 / std.f64.TAU).floor().to_i64() % 2 == 0 { return 0xffffffff }
+    }
+    if distance >= outer { return pixel.rgba }
+    let factor = if distance <= inner { 1.0 } else { (outer - distance) / (outer - inner) }
+    over(0xa0ffee00 + (15.0 + factor * 40.0).to_u32(), pixel.rgba)
+}
+
+pub fn TerrainFrame.pixels(frame: TerrainFrame, hover: Option<ichor.terrain.Point>, radius_mm: i64,
+    falloff_bp: i64) -> Vec<u8> {
+    let outer = radius_mm.to_f64()
+    let inner = outer * (1.0 - falloff_bp.to_f64() / 10000.0)
+    let bytes = std.bytes.Bytes.with_capacity(frame.samples.len() * 4)
+    for pixel in frame.samples {
+        let color = if hover is .Some(p) { ring(pixel, p, outer, inner) } else { pixel.rgba }
+        bytes.push_u32_be(color)
+    }
+    std.bytes.Bytes.into_vec(move bytes)
+}

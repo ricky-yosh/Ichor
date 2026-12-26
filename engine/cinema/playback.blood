@@ -1,0 +1,232 @@
+namespace ichor.cinema
+
+/// One event per clip in a pass, including a cue already active at the start
+/// of an audition. The source position and fade are independent of buffering.
+@derive(std.Json, Eq)
+pub struct Start {
+    pub instance: u64, pub pass: u64, pub track: u64, pub clip: str, pub asset_id: str,
+    pub product_hash: str, pub sample: u64, pub source_in: u64, pub frames: u64,
+    pub offset: u64, pub gain_db: i64, pub fade_in: u64, pub fade_out: u64,
+}
+
+@derive(std.Json, Eq)
+pub struct Step {
+    pub instance: u64, pub pass: u64, pub view: str, pub tick: u64,
+    pub frame: Option<Frame> = .None, pub starts: Vec<Start> = [],
+    pub cancel_previous: bool = false, pub lost: Option<Error> = .None,
+}
+
+priv const CAPACITY: u64 = 256
+
+priv struct Player {
+    film: Film, instance: u64, view: str,
+    first: u64, end: u64, repeat: bool, next: u64,
+    pass: u64 = 1, revision: u64 = 0, paused: bool = false,
+    stopped: bool = false, rendered: bool = false, released: bool = false,
+    queue: Vec<Start> = [],
+}
+
+/// The world owns one director. A private editor audition gets a separate
+/// director, so a scrub can never cancel the live world's playback.
+pub struct Director {
+    priv last: u64 = 0,
+    priv players: Vec<Player> = [],
+}
+
+pub fn Director.new() -> Director { Director {} }
+pub fn Director.pinned(d: Director) -> u64 { d.players.len() }
+
+priv fn player(d: Director, instance: u64) -> u64 fails { Error } {
+    for i in 0..d.players.len() {
+        if d.players[i].instance == instance { return i }
+    }
+    fail error("cinema.missing", "$instance")
+}
+
+priv fn claims(sequence: Sequence) -> Set<str> {
+    let result: Set<str> = []
+    for track in sequence.tracks {
+        if track.ticks() { let _ = result.insert("${track.actor}/${track.channel}") }
+    }
+    for shot in sequence.shots {
+        for key in shot.keys { let _ = result.insert("${shot.camera}/${key.channel}") }
+    }
+    result
+}
+
+priv fn acquire(mut d: Director, move film: Film, scene: ichor.scene.Scene, view: str,
+    first: u64, end: u64, repeat: bool) -> u64 fails { Error } {
+    if first >= end || end > film.duration() { fail error("cinema.range", film.asset_id) }
+    if !valid_id(view) || d.players.len() >= 32 || d.last == std.u64.MAX { fail error("cinema.limit", view) }
+    if lost(film, scene) is .Some(id) { fail error("cinema.lost", id) }
+    let channels = claims(film.sequence)
+    for item in d.players {
+        if item.stopped { continue }
+        if item.view == view { fail error("cinema.busy", view) }
+        let owned = claims(item.film.sequence)
+        for key in channels.items_view() {
+            if owned.contains(key) { fail error("cinema.busy", key) }
+        }
+    }
+    d.last += 1
+    d.players.push(Player { film, instance: d.last, view: view.clone(), first, end, next: first, repeat })
+    d.last
+}
+
+pub fn Director.trigger(mut d: Director, move film: Film, scene: ichor.scene.Scene, view: str,
+    event: str) -> u64 fails { Error } {
+    if event != film.sequence.trigger { fail error("cinema.trigger", event) }
+    let end = film.duration()
+    acquire(mut d, move film, scene, view, 0, end, false)?
+}
+
+pub fn Director.audition(mut d: Director, move film: Film, scene: ichor.scene.Scene, view: str,
+    first: u64, end: u64, repeat: bool) -> u64 fails { Error } {
+    acquire(mut d, move film, scene, view, first, end, repeat)?
+}
+
+pub fn Director.cursor(d: Director, instance: u64) -> u64 fails { Error } {
+    d.players[player(d, instance)?].next
+}
+
+pub fn Director.pause(mut d: Director, instance: u64, paused: bool) fails { Error } {
+    let i = player(d, instance)?
+    if d.players[i].stopped || d.players[i].revision == std.u64.MAX { fail error("cinema.tick", "$instance") }
+    if d.players[i].paused != paused {
+        d.players[i].paused = paused
+        d.players[i].revision += 1
+    }
+}
+
+priv fn schedule(p: Player, tick: u64, pass: u64) -> Vec<Start> fails { Error } {
+    let first = tick * STRIDE
+    let last = first + STRIDE
+    let starts: Vec<Start> = []
+    for t in 0..p.film.sequence.tracks.len() {
+        let track = p.film.sequence.tracks[t]
+        if track.ticks() { continue }
+        for i in track.first(first)..track.clips.len() {
+            let clip = track.clips[i]
+            if clip.start >= last { break }
+            if tick != p.first && clip.start < first { continue }
+            if starts.len() >= CAPACITY { fail error("cinema.queue", clip.id) }
+            let cue = p.film.media.audio.get_view(clip.asset_id) ?? fail error("cinema.binding", clip.id)
+            let sample = std.num.max(first, clip.start)
+            let offset = sample - clip.start
+            starts.push(Start { instance: p.instance, pass, track: t, clip: clip.id.clone(),
+                asset_id: clip.asset_id.clone(), product_hash: cue.intent.product_hash.clone(),
+                sample, source_in: clip.source_in + offset, frames: std.num.min(clip.end, p.end * STRIDE) - sample,
+                offset, gain_db: clip.gain_db, fade_in: clip.fade_in, fade_out: clip.fade_out })
+        }
+    }
+    starts.sort_by { (a: Start, b: Start) -> std.Ordering =>
+        if a.sample != b.sample { a.sample.cmp(b.sample) }
+        else if a.track != b.track { a.track.cmp(b.track) }
+        else { a.clip.cmp(b.clip) }
+    }
+    starts
+}
+
+/// Discard a proposal on a failed simulation tick. The opaque revision covers
+/// every pause, loop and cursor transition. Redelivery cannot restart a cue.
+pub struct Proposal {
+    priv revision: u64, priv product_hash: str, priv generation: str, priv step: Step,
+    priv first: u64, priv end: u64, priv repeat: bool, priv next: u64, priv pass: u64,
+}
+
+pub fn Director.prepare(d: Director, instance: u64, scene: ichor.scene.Scene,
+    single: bool = false) -> Proposal fails { Error } {
+    let p = d.players[player(d, instance)?]
+    if p.stopped || (p.paused && !single) || p.revision == std.u64.MAX {
+        fail error("cinema.tick", "$instance")
+    }
+    let step = Step { instance, pass: p.pass, view: p.view.clone(), tick: p.next }
+    if lost(p.film, scene) is .Some(id) {
+        step.lost = .Some(Error { code: "cinema.lost", id, tick: p.next })
+        step.cancel_previous = true
+    } else if p.next == p.end && !p.repeat {
+        step.cancel_previous = true
+    } else {
+        if p.next == p.end {
+            if p.pass == std.u64.MAX { fail error("cinema.limit", "$instance") }
+            step.pass += 1
+            step.tick = p.first
+            step.cancel_previous = true
+        }
+        let frame = p.film.sample(step.tick)?
+        if step.tick == p.first { frame.cut = true }
+        step.frame = .Some(move frame)
+        step.starts = schedule(p, step.tick, step.pass)?
+        if !step.cancel_previous && p.queue.len() + step.starts.len() > CAPACITY {
+            fail error("cinema.queue", "$instance")
+        }
+    }
+    Proposal { revision: p.revision, product_hash: p.film.product_hash.clone(),
+        generation: p.film.generation.clone(), first: p.first, end: p.end, repeat: p.repeat,
+        next: p.next, pass: p.pass, step }
+}
+
+priv fn stop_player(mut p: Player) {
+    p.queue.clear()
+    p.stopped = true
+}
+
+pub fn Director.commit(mut d: Director, proposal: Proposal) -> Step fails { Error } {
+    let step = proposal.step
+    let i = player(d, step.instance)?
+    if d.players[i].stopped || d.players[i].revision != proposal.revision ||
+        d.players[i].film.product_hash != proposal.product_hash || d.players[i].film.generation != proposal.generation ||
+        d.players[i].first != proposal.first || d.players[i].end != proposal.end ||
+        d.players[i].repeat != proposal.repeat || d.players[i].next != proposal.next ||
+        d.players[i].pass != proposal.pass || d.players[i].view != step.view { fail error("cinema.tick", "${step.instance}") }
+    if step.cancel_previous { d.players[i].queue.clear() }
+    if step.frame.is_some() {
+        d.players[i].queue.append_cloned(step.starts)
+        d.players[i].next = step.tick + 1
+        d.players[i].pass = step.pass
+    } else { stop_player(mut d.players[i]) }
+    d.players[i].revision += 1
+    step.clone()
+}
+
+pub fn Director.advance(mut d: Director, instance: u64, scene: ichor.scene.Scene,
+    single: bool = false) -> Step fails { Error } {
+    let proposal = d.prepare(instance, scene, single)?
+    d.commit(proposal)?
+}
+
+pub fn Director.drain(mut d: Director, instance: u64) -> Vec<Start> fails { Error } {
+    let i = player(d, instance)?
+    std.mem.take(mut d.players[i].queue)
+}
+
+pub fn Director.mix(d: Director, instance: u64, first: u64, frames: u64) -> Vec<i16> fails { Error } {
+    let p = d.players[player(d, instance)?]
+    let end = p.end * STRIDE
+    if p.stopped || first < p.first * STRIDE || first > end || frames > end - first {
+        fail error("cinema.range", "$instance")
+    }
+    p.film.mix(first, frames)?
+}
+
+pub fn Director.stop(mut d: Director, instance: u64) -> Step fails { Error } {
+    let i = player(d, instance)?
+    stop_player(mut d.players[i])
+    let p = d.players[i]
+    Step { instance, pass: p.pass, view: p.view.clone(), tick: p.next, cancel_previous: true }
+}
+
+@derive(Copy)
+pub enum Release { Frame, Voices, Both }
+
+/// Ownership returns at handoff. Reclaim the pinned bytes only after both
+/// consumers acknowledge their final use, in either order.
+pub fn Director.release(mut d: Director, instance: u64, consumer: Release) fails { Error } {
+    let i = player(d, instance)?
+    if !d.players[i].stopped { fail error("cinema.busy", "$instance") }
+    if consumer is .Frame || consumer is .Both { d.players[i].rendered = true }
+    if consumer is .Voices || consumer is .Both { d.players[i].released = true }
+    if d.players[i].rendered && d.players[i].released {
+        d.players.retain { p => p.instance != instance }
+    }
+}

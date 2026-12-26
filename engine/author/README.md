@@ -113,6 +113,28 @@ of a current or retained inverse. Repair verifies the private backup.
 It never replaces a newer source revision. Back up the closed database
 together with its sibling `.blocks` directory.
 
+## Domain edits
+
+Keep the project grant and revision rules above. Read the current catalog
+before sending an operation. These examples use real CLI and socket clients.
+
+- [Mesh](../mesh/README.md) retains element IDs during a shared edit or fork.
+  Compare [both rowboats](../../integration/mesh_tests.blood) after reversal.
+- [Terrain](../../integration/terrain_tests.blood) creates the tiled grid and
+  applies a world-space brush. Inspect the returned changed sample ranges.
+  Rebuild the affected neighbors before switching the published terrain.
+- [Sprites](../../integration/sprite_tests.blood) keep layer, frame and
+  palette identity in the editable source. Publish the sheet and timing
+  together. Inspect the selected generation before playback.
+- [Texture paint](../../integration/texture_tests.blood) reads the pinned
+  placement with `author.source.surface`. Submit the stroke to the service,
+  which resolves visibility and UV coverage. The [painted material](../content/texture.blood)
+  references the color, normal and packed maps as a set.
+- [Cinematics](../../integration/cinema_tests.blood) pin animation and
+  audio dependencies in the same edit as their placement. Use
+  `cinema.sample` to check the published sequence at a pinned tick.
+  This read never starts or advances play.
+
 ## Publish
 
 Run `project.stage` on the trusted project with the current scene and

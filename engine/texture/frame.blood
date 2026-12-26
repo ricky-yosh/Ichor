@@ -1,0 +1,123 @@
+namespace ichor.texture
+
+@derive(Copy)
+pub enum Channel { Composite, Roughness, Occlusion, Metallic, Normal }
+
+pub struct Frame {
+    pub width: u64, pub height: u64, pub pixels: Vec<u8>,
+}
+
+priv fn frame(w: u64, h: u64) -> Frame fails { Error } {
+    if w == 0 || h == 0 || w > 4096 || h > 4096 || w * h > 4_194_304 { fail problem("texture.extent") }
+    Frame { width: w, height: h, pixels: Vec.filled<u8>(4 * w * h, 0) }
+}
+
+priv fn Frame.set(mut f: Frame, i: u64, rgba: u32) {
+    std.bytes.store_u32_be(mut f.pixels.items, i * 4, rgba)
+}
+
+priv fn display(image: Maps, i: u64, channel: Channel, tint: u32) -> u32 {
+    let v = match channel {
+        .Composite => {
+            let pixel = image.color[i]
+            let result: u32 = 0
+            for shift in [0u32, 8u32, 16u32, 24u32] {
+                let a = (pixel >> shift) & 255
+                let b = (tint >> shift) & 255
+                result |= ((a * b + 127) / 255) << shift
+            }
+            return result
+        },
+        .Roughness => (image.packed[i] >> 16) & 255,
+        .Occlusion => image.packed[i] >> 24,
+        .Metallic => (image.packed[i] >> 8) & 255,
+        .Normal => return image.normal[i],
+    }
+    (v * 0x01010100) | 255
+}
+
+/// Center the chosen placement. The fitted lens never changes while a
+/// stroke is in progress, even when the pointer crosses a nearby occluder.
+pub fn fit(model: Model, w: u64, h: u64) -> Camera fails { Error } {
+    let first = model.mesh.vertices.get(0) ?? fail problem("texture.surface")
+    let lo = model.transform.world(first.position)
+    let hi = lo
+    for vertex in model.mesh.vertices {
+        let p = model.transform.world(vertex.position)
+        lo = ichor.mesh.xyz(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z))
+        hi = ichor.mesh.xyz(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z))
+    }
+    let extent = hi.sub(lo)
+    let scale = (w.to_f64() / extent.x.max(EPS)).min(h.to_f64() / extent.y.max(EPS))
+    let camera = Camera { width: w, height: h, center: lo.add(hi).scale(0.5), scale: (scale * 0.90).min(65536.0) }
+    if !camera.valid() { fail problem("texture.surface") }
+    camera
+}
+
+priv fn draw_surface(p: Painting, camera: Camera, layout: Atlas, maps: Maps, channel: Channel) -> Frame fails { Error } {
+    let out = frame(camera.width, camera.height)?
+    let depth = Vec.filled<f64>(out.width * out.height, std.f64.MAX)
+    for i in 0..depth.len() { out.set(i, 0x30393eff) }
+    let screen = projection(layout, p.model, camera)
+    let work: u64 = 0
+    for i in 0..screen.surfaces.len() {
+        let t = screen.surfaces[i]
+        let x0 = t.a.x.min(t.b.x).min(t.c.x).floor().clamp(0.0, camera.width.to_f64()).to_u64()
+        let x1 = t.a.x.max(t.b.x).max(t.c.x).ceil().clamp(0.0, camera.width.to_f64()).to_u64()
+        let y0 = t.a.y.min(t.b.y).min(t.c.y).floor().clamp(0.0, camera.height.to_f64()).to_u64()
+        let y1 = t.a.y.max(t.b.y).max(t.c.y).ceil().clamp(0.0, camera.height.to_f64()).to_u64()
+        work += (x1 - x0) * (y1 - y0)
+        if work > 67_108_864 { fail problem("texture.limit") }
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let pixel = y * camera.width + x
+                let bary = t.weights(center(pixel, camera.width)) ?? continue
+                let z = t.at(bary).z
+                if z >= depth[pixel] - EPS { continue }
+                depth[pixel] = z
+                if i >= screen.target_count {
+                    out.set(pixel, p.model.blockers[i - screen.target_count].rgba)
+                    continue
+                }
+                let uv = layout.patches[i].uv.at(bary)
+                let col = uv.x.floor().clamp(0.0, (p.width - 1).to_f64()).to_u64()
+                let row = uv.y.floor().clamp(0.0, (p.height - 1).to_f64()).to_u64()
+                let color = display(maps, row * p.width + col, channel, p.base.tint)
+                out.set(pixel, if t.area() < -EPS { color } else { 0x71787cff })
+            }
+        }
+    }
+    out
+}
+
+pub fn Frame.cursor(mut f: Frame, position: Sample, diameter: f64) {
+    let radius = diameter * 0.5
+    for i in 0..f.width * f.height {
+        let distance = squared(center(i, f.width), position).sqrt()
+        if (distance - radius).abs() <= 1.3 {
+            f.set(i, if distance < radius { 0xffffffff } else { 0x15241dff })
+        }
+    }
+}
+
+pub struct Views { pub model: Frame, pub uv: Frame }
+
+/// Both views sample a single unpadded composite. Channel inspection never
+/// rewrites ink. Keep the UV sheet proportional and mark unused gutters.
+pub fn Painting.views(p: Painting, camera: Camera, channel: Channel, side: u64) -> Views fails { Error } {
+    if !camera.valid() || side == 0 || side > 1024 { fail problem("texture.extent") }
+    let layout = p.layout()?
+    let maps = compose(p, layout)?
+    let model = draw_surface(p, camera, layout, maps, channel)?
+    let extent = std.num.max(p.width, p.height)
+    let uv = frame(std.num.max(1, side * p.width / extent), std.num.max(1, side * p.height / extent))?
+    for y in 0..uv.height {
+        for x in 0..uv.width {
+            let i = (y * p.height / uv.height) * p.width + x * p.width / uv.width
+            let bg = if (x / 8 + y / 8) % 2 == 0 { 0x4c545aff } else { 0x41474bff }
+            let color = if layout.owners[i] == 0 { bg } else { display(maps, i, channel, 0xffffffff) }
+            uv.set(y * uv.width + x, color)
+        }
+    }
+    Views { model: move model, uv: move uv }
+}

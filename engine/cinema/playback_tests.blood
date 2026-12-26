@@ -1,0 +1,261 @@
+namespace ichor.cinema
+
+fn dawn_scene() -> ichor.scene.Scene {
+    let scene = ichor.scene.Scene { scene_id: "scene-main" }
+    scene.objects.push(ichor.scene.Object { object_id: "arrival", name: "Arrival",
+        asset_kind: "cinema", asset_id: "dawn", generation: 1 })
+    for id in ["lighthouse", "boat", "lantern", "oar"] {
+        scene.objects.push(ichor.scene.Object { object_id: id.clone(), name: id.clone(),
+            position: [0.0, 0.0, 0.0], generation: 1 })
+    }
+    scene
+}
+
+fn row_asset() -> ichor.animation.Asset {
+    let start = ichor.animation.Transform {}
+    let end = ichor.animation.Transform { translation: ichor.animation.Vec3 { x: 16.5 } }
+    let clip = ichor.animation.Clip { id: "pull", version: 1, looping: false,
+        keys: [ichor.animation.Key { tick: 0, local: [start] }, ichor.animation.Key { tick: 132, local: [end] }],
+        markers: [ichor.animation.Marker { tick: 72, name: "ignore" }] }
+    let source = ichor.animation.Source { id: "row", version: 1, is_3d: true,
+        rig: [ichor.animation.Joint { name: "blade", parent: 0 }], clips: [clip], nodes: [.Sample(0)] }
+    ichor.animation.Asset { format: "ichor.animation/1", graph: source }
+}
+
+fn tone(i: u64) -> i16 {
+    let phase = (i % 96).to_i64() - 48
+    let amplitude = if phase < 0 { -phase } else { phase }
+    (16 * (24 - amplitude)).to_i16()
+}
+
+fn test_cue(id: str) -> ichor.audio.Source fails { ichor.audio.Error } {
+    let length: u64 = if id == "hit" { 320 } else { 480000 }
+    let pcm: Vec<i16> = Vec.filled(length, 0)
+    if id == "hit" { pcm[0] = 4096 }
+    else { for i in 0..length { pcm[i] = tone(i) } }
+    let rights = ichor.audio.Rights { license: "CC0", attribution: "Dawn $id", reviewer: "audio", modify: true, distribute: true }
+    let take = ichor.audio.import_take("test", "$id.wav", rights, ichor.audio.wav(pcm)?)?
+    ichor.audio.Source { id: id.clone(), revision: 1, rights, takes: [take],
+        layers: [ichor.audio.Layer { id: "dry", take: "test" }], notes: [] }
+}
+
+priv fn fixture(sequence: Sequence) -> Film fails { Error, ichor.animation.Error, ichor.audio.Error } {
+    sequence.validate()?
+    let media = Media {}
+    let source = row_asset().graph
+    media.animation.insert("row", ichor.animation.compile(move source)?)
+    for id in ["hit", "tone"] {
+        let cue = ichor.audio.cook(test_cue(id)?, 1)?
+        let capture = ichor.audio.audition(cue, ichor.audio.Event { id: 1, name: id.clone() })?
+        media.audio.insert(id.clone(), move capture)
+    }
+    let bindings: Map<str, Binding> = []
+    for obj in dawn_scene().objects {
+        bindings.insert(obj.object_id.clone(), Binding { generation: obj.generation, transform: obj.object_id != "arrival" })
+    }
+    Film { project_id: "p-demo", scene_id: "scene-main", asset_id: "dawn", generation: "cg-test",
+        product_hash: "test", sequence: sequence.clone(), media, leases: [], placement: "arrival", bindings }
+}
+
+priv fn buffered(film: Film, block: u64) -> Vec<i16> fails { Error } {
+    let result: Vec<i16> = []
+    let end = film.duration() * STRIDE
+    while result.len() < end {
+        let next = film.mix(result.len(), std.num.min(end - result.len(), block))?
+        result.append_cloned(next)
+    }
+    result
+}
+
+test "CINEMA-002 cinema-dawn-v1 hard cuts, visual-only oar and every dry sample match across buffer sizes" {
+    let film = fixture(reviewed()?)?
+    for t in 0..600 {
+        let frame = film.sample(t)?
+        assert frame.tick == t && frame.shot == (if t < 192 { "A" } else if t < 438 { "B" } else { "C" })
+        assert frame.cut == (t == 0 || t == 192 || t == 438)
+        assert frame.poses.is_empty() == (t < 186 || t >= 300)
+    }
+    let pose = film.sample(240)?.poses[0]
+    assert pose.actor == "oar" && pose.source_tick == 72 && pose.value[0] == 9.0
+    assert (try film.sample(600)).is_err() && (try film.mix(std.u64.MAX, 1)).is_err()
+    let dry = buffered(film, 256)?
+    assert dry.len() == 480000 && dry == buffered(film, 1024)? && dry[192137] == 4368
+    let mismatch: u64 = 0
+    for i in 0..dry.len() {
+        if dry[i] != tone(i) + (if i == 192137 { 4096 } else { 0 }) { mismatch += 1 }
+    }
+    assert mismatch == 0
+    assert film.mix(192000, 288000)? == dry.slice(192000, dry.len())
+}
+
+test "CINEMA-002 linked edit, shortest-arc rotation, endpoint holds and sample-accurate fades" {
+    let s = directed()?
+    let film = fixture(s)?
+    let frame = film.sample(240)?
+    assert frame.position[0] == 2.0 && frame.fov == 50.0
+    assert (frame.orientation[1] - (std.f64.PI / 24.0).sin()).abs() < 1.0e-10
+    assert film.sample(437)?.position[0] == 4.0 && film.sample(438)?.position.is_empty()
+    let dry = film.mix(153600, 40000)?
+    assert dry[0] == 0 && dry[1200] == 96 && dry[2399] == -184 && dry[2400] == -192
+    assert dry[192137 - 153600] == 4232
+    apply(mut s, RIPPLE)?
+    assert s.duration == 606 && s.shots[0].end == 198 && s.shots[1].end == 444
+    assert s.tracks[0].clips[0].start == 186 && s.tracks[2].clips[0].start == 196937
+    film.sequence = s.clone()
+    assert film.sample(246)?.position[0] == 2.0 && film.mix(158400, 40000)? == dry
+    apply(mut s, r#"{"op":"cinema.key.retime","shot":"B","id":"x1","tick":246}"#)?
+    film.sequence = s.clone()
+    assert film.sample(246)?.position[0] == 4.0
+    apply(mut s, r#"{"op":"cinema.key.replace","shot":"B","key":{"id":"x0","tick":198,"channel":"position","value":[1,0,0],"interpolation":"hold"}}"#)?
+    film.sequence = s.clone()
+    assert film.sample(245)?.position[0] == 1.0 && film.sample(246)?.position[0] == 4.0
+}
+
+test "CINEMA-002 fixed-step pause, discard, replay and handoff preserve the instance and its leases" {
+    let film = fixture(reviewed()?)?
+    let scene = dawn_scene()
+    let d = Director.new()
+    let id = d.trigger(film.clone(), scene, "main", "arrival")?
+    assert (try d.trigger(film.clone(), scene, "main", "arrival")).is_err()
+    assert (try d.trigger(film.clone(), scene, "other", "arrival")).is_err()
+    let trace: Vec<Step> = []
+    for t in 0..600 {
+        if t == 240 {
+            d.pause(id, true)?
+            assert (try d.prepare(id, scene)).is_err()
+            let _ = d.prepare(id, scene, true)?
+            assert d.cursor(id)? == 240 && d.drain(id)?.is_empty()
+        }
+        let next = d.prepare(id, scene, t == 240)?
+        let step = d.commit(next)?
+        assert step.frame == .Some(film.sample(t)?) && step.tick == t
+        assert (try d.commit(next)).is_err()
+        assert d.drain(id)? == step.starts && d.drain(id)?.is_empty()
+        if t == 240 {
+            assert step.starts.len() == 1 && step.starts[0].sample == 192137
+            assert step.starts[0].clip == "splash" && (try d.advance(id, scene)).is_err()
+            d.pause(id, false)?
+        } else if t == 0 { assert step.starts.len() == 1 && step.starts[0].sample == 0 }
+        else { assert step.starts.is_empty() }
+        trace.push(step)
+    }
+    let end = d.advance(id, scene)?
+    assert end.tick == 600 && end.frame.is_none() && end.cancel_previous && end.lost.is_none()
+    d.release(id, .Frame)?
+    assert d.pinned() == 1
+    d.release(id, .Voices)?
+    assert d.pinned() == 0
+    let replay = Director.new()
+    let next = replay.trigger(move film, scene, "main", "arrival")?
+    for batch in 0..75 {
+        for i in 0..8 { assert replay.advance(next, scene)? == trace[batch * 8 + i] }
+    }
+    assert replay.advance(next, scene)? == end && replay.drain(next)?.is_empty()
+}
+
+test "CINEMA-002 private audition starts active cues at source offsets and loops with a fresh pass" {
+    let film = fixture(directed()?)?
+    let scene = dawn_scene()
+    let d = Director.new()
+    let id = d.audition(move film, scene, "preview", 239, 242, true)?
+    let passes: Vec<i16> = []
+    let starts: Vec<u64> = []
+    for pass in 1..3 {
+        for tick in 239..242 {
+            let proposal = d.prepare(id, scene)?
+            let result = d.commit(proposal)?
+            assert (try d.commit(proposal)).is_err()
+            assert result.tick == tick && result.pass == pass
+            assert result.cancel_previous == (tick == 239 && pass == 2)
+            for start in d.drain(id)? {
+                if start.clip == "splash" { starts.push(passes.len() + start.sample - tick * STRIDE) }
+                else { assert tick == 239 && start.source_in == tick * STRIDE }
+            }
+            passes.append_cloned(d.mix(id, tick * STRIDE, STRIDE)?)
+        }
+    }
+    assert passes.slice(0, 2400) == passes.slice(2400, 4800)
+    assert starts.len() == 2 && starts[0] == 937 && starts[1] == 3337
+    let _ = d.advance(id, scene)?
+    assert d.stop(id)?.cancel_previous && d.drain(id)?.is_empty()
+    assert (try d.mix(id, 239 * STRIDE, STRIDE)).is_err()
+    d.release(id, .Both)?
+    assert d.pinned() == 0
+}
+
+test "CINEMA-002 despawn and object reincarnation return the view at the failing tick" {
+    let film = fixture(reviewed()?)?
+    for replace in [true, false] {
+        let scene = dawn_scene()
+        let d = Director.new()
+        let id = d.audition(film.clone(), scene, "preview", 239, 300, false)?
+        let _ = d.advance(id, scene)?
+        if replace { scene.objects[2].generation += 1 }
+        else { scene.objects.retain { o => o.object_id != "boat" } }
+        let step = d.advance(id, scene)?
+        assert step.frame.is_none() && step.cancel_previous && d.drain(id)?.is_empty()
+        assert step.lost == .Some(Error { code: "cinema.lost", id: "boat", tick: 240 })
+        assert (try d.advance(id, scene)).is_err()
+        let next = d.trigger(film.clone(), dawn_scene(), "preview", "arrival")?
+        assert d.pinned() == 2 && next != id
+        d.release(id, .Both)?
+        assert d.pinned() == 1 && d.advance(next, dawn_scene())?.tick == 0
+    }
+}
+
+test "CINEMA-002 ownership follows placement identity and proposals cannot cross audition ranges" {
+    let film = fixture(reviewed()?)?
+    let scene = dawn_scene()
+    let a = Director.new()
+    let b = Director.new()
+    let first = a.audition(film.clone(), scene, "private", 239, 242, false)?
+    let next = b.audition(move film, scene, "private", 240, 241, true)?
+    let proposal = a.prepare(first, scene)?
+    assert (try b.commit(proposal)).is_err() && b.cursor(next)? == 240
+    assert a.commit(proposal)?.tick == 239
+    let transformed = scene.clone()
+    transformed.objects[2].position.clear()
+    let lost = a.advance(first, transformed)?
+    assert lost.lost == .Some(Error { code: "cinema.lost", id: "boat", tick: 240 })
+    scene.objects[0].asset_id = ""
+    scene.objects[0].asset_kind = ""
+    scene.objects[1].asset_id = "dawn"
+    scene.objects[1].asset_kind = "cinema"
+    let switched = b.advance(next, scene)?
+    assert switched.lost == .Some(Error { code: "cinema.lost", id: "arrival", tick: 240 })
+    assert switched.cancel_previous && switched.frame.is_none() && b.drain(next)?.is_empty()
+}
+
+test "CINEMA-002 queue pressure refuses the whole tick and retry preserves tie order and pass" {
+    let s = reviewed()?
+    let a = Track { id: "lead", kind: "foley" }
+    let b = Track { id: "bed", kind: "music" }
+    for i in 0..128 {
+        a.clips.push(Clip { id: "z-$i", asset_id: "hit", start: i, end: i + 1, source_in: 0, length: 320 })
+        b.clips.push(Clip { id: "a-$i", asset_id: "hit", start: i, end: i + 1, source_in: 0, length: 320 })
+    }
+    a.clips.push(Clip { id: "retry", asset_id: "hit", start: 800, end: 801, source_in: 0, length: 320 })
+    s.tracks = [a, b]
+    let scene = dawn_scene()
+    let d = Director.new()
+    let id = d.trigger(fixture(s)?, scene, "game", "arrival")?
+    let initial = d.advance(id, scene)?
+    assert initial.starts.len() == CAPACITY && initial.starts[0].clip == "z-0" && initial.starts[1].clip == "a-0"
+    let blocked = try d.prepare(id, scene)
+    assert blocked.err() is .Some(Error { code: "cinema.queue", .. })
+    assert d.cursor(id)? == 1 && d.drain(id)? == initial.starts
+    let retry = d.advance(id, scene)?
+    assert retry.starts.len() == 1 && retry.starts[0].sample == 800 && retry.starts[0].pass == 1
+}
+
+test "CINEMA-003 verified private audition matches the exact dry suffix and rejects a shifted or forged response" {
+    let film = fixture(reviewed()?)?
+    let sound = film.listen(240, 360)?
+    let bytes = sound.wave(240, 360)?
+    let pcm = ichor.audio.decode_wav(bytes)?
+    assert pcm == film.mix(192000, 288000)? && pcm[137] == 4368
+    assert (try sound.wave(239, 360)).is_err() && (try sound.wave(240, std.u64.MAX)).is_err()
+    assert (try film.listen(240, 361)).is_err() && (try film.listen(1, 0)).is_err()
+    sound.wav_hash = "changed"
+    assert (try sound.wave(240, 360)).is_err()
+}

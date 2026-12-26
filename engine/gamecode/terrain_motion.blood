@@ -1,0 +1,151 @@
+namespace ichor.gamecode
+
+@derive(Copy)
+priv struct Support {
+    field: u64
+    point: ichor.physics.TerrainSupport
+}
+
+priv fn ground_half(shape: ichor.physics.Shape) -> ichor.physics.Vector {
+    match shape {
+        .Box(half) => half,
+        .Ball(r) => ichor.physics.v(r, r, r),
+        .Capsule(h, r) => ichor.physics.v(r, r + h, r),
+    }
+}
+
+priv fn ground_error(code: str) -> str {
+    if code == "query.limit" { "game.limit" } else { "game.motion_invalid" }
+}
+
+// A static sweep is never quietly downgraded to discrete integration.
+// A vertical sweep uses the exact support threshold. A horizontal sweep
+// over the field needs no terrain response if the entire swept volume
+// stays above it or outside its extent.
+priv fn sweep_clear(layout: ichor.physics.World, grid: ichor.terrain.Grid, origin: ichor.physics.Vector,
+    body: ichor.physics.Body, start: ichor.physics.Vector, mut budget: ichor.physics.TerrainBudget) -> Result<bool, str> {
+    let delta = body.position.sub(start)
+    if delta.x == 0.0 && delta.z == 0.0 { return .Ok(true) }
+    let half = ground_half(body.shape)
+    let center = start.add(delta.scale(0.5))
+    let extent = half.add(ichor.physics.v(delta.x.abs() * 0.5, 0.0, delta.z.abs() * 0.5))
+    let height = layout.terrain_support(grid, origin, center, extent, mut budget) catch {
+        ichor.physics.Error { code, .. } => return .Err(ground_error(code))
+    }
+    let .Some(y) = height else { return .Ok(true) }
+    .Ok(start.y.min(body.position.y) - half.y > y + layout.settings().tolerance)
+}
+
+// Select exactly one supporting field. Stable scene order breaks ties,
+// including identical heights where translated terrain placements meet.
+priv fn support_at(layout: ichor.physics.World, fields: TerrainSet, grounds: Vec<Ground>,
+    body: ichor.physics.Body, start: ichor.physics.Vector, mut budget: ichor.physics.TerrainBudget)
+    -> Result<Option<Support>, str> {
+    let best: Option<Support> = .None
+    for field in grounds {
+        let .Some(grid) = fields.grids.get_view(field.asset) else { return .Err("game.physics_unavailable") }
+        if body.continuous && !sweep_clear(layout, grid, field.origin, body, start, mut budget)? {
+            return .Err("game.sweep_unsupported")
+        }
+        let hit = layout.terrain_contact(grid, field.origin, body, mut budget) catch {
+            ichor.physics.Error { code, .. } => return .Err(ground_error(code))
+        }
+        let .Some(point) = hit else { continue }
+        if best is .Some(prior) && prior.point.y >= point.y { continue }
+        best = .Some(Support { field: field.actor, point })
+    }
+    .Ok(best)
+}
+
+priv fn support_pair(a: u64, b: u64) -> ichor.physics.Pair {
+    ichor.physics.Pair { a: std.num.min(a, b), b: std.num.max(a, b), sensor: false }
+}
+
+// This constraint is applied to the detached post-step pose, before
+// primitive contacts or query results are published. A kinematic target
+// remains under author control. Dynamic contacts remove approach speed,
+// then limit tangential drag by the normal impulse.
+priv fn ground_response(mut actor: Actor, mut body: BodyState, support: ichor.physics.TerrainSupport,
+    quiet: u64, hz: u64) -> Result<(), str> {
+    if body.authority != "dynamic" { return .Ok(()) }
+    let normal = support.normal
+    let velocity = motion_input(body.velocity)
+    let approach = velocity.dot(normal)
+    if approach < 0.0 {
+        let tangent = velocity.sub(normal.scale(approach))
+        let speed = tangent.length()
+        velocity = if speed <= -0.5 * approach { ichor.physics.v(0.0, 0.0, 0.0) }
+            else { tangent.scale(1.0 + 0.5 * approach / speed) }
+    }
+    actor.position[1] = actor.position[1].min(-support.y)
+    if !game_position(actor.position, 3) { return .Err("game.motion_invalid") }
+    if body.reset != "continuous" { body.previous = actor.position.clone() }
+    body.quiet = if velocity.length() < 0.00001 { std.num.min(hz, quiet + 1) } else { 0 }
+    body.sleeping = body.quiet == hz
+    body.velocity = if body.sleeping { [0.0, 0.0, 0.0] } else { motion_output(velocity) }
+    .Ok(())
+}
+
+priv fn terrain_motion(spec: GameSpec, fields: TerrainSet, grounds: Vec<Ground>, prior: Map<str, BodyState>,
+    actors: Vec<Actor>, requests: Map<str, Motion>, mut next: PlayState, mut bodies: Vec<BodyState>,
+    mut budget: ichor.physics.TerrainBudget)
+    -> Result<Vec<ichor.physics.Pair>, str> {
+    let touching: Vec<ichor.physics.Pair> = []
+    if grounds.is_empty() { return .Ok(touching) }
+    let layout = query_world(spec)?
+    for body in mut bodies {
+        let i = game_actor_at(next.actors, body.actor) ?? return .Err("game.motion_invalid")
+        let shape = motion_collider(next.actors[i], 3)?
+        let start = shape.position
+        let quiet: u64 = 0
+        if prior.lookup(body.actor) is .Some(old) && body.reset == "continuous" { quiet = old.quiet }
+        if body.sweep == "static" {
+            shape.continuous = true
+            shape.motion = .Dynamic
+            start = motion_input(actors[i].position)
+            if requests.lookup(body.actor) is .Some(command) && command.op == "correct" {
+                start = motion_input(command.vector)
+            }
+        }
+        let .Some(hit) = support_at(layout, fields, grounds, shape, start, mut budget)? else { continue }
+        if shape.position.y - hit.point.y > layout.settings().tolerance { continue }
+        ground_response(mut next.actors[i], mut body, hit.point, quiet, spec.fixed_hz)?
+        touching.push(support_pair(i, hit.field))
+    }
+    .Ok(touching)
+}
+
+// The serialized game contains IDs, never a collider or a support cache.
+// Rebuild active terrain contacts against the authenticated product before
+// accepting a save, replay continuation or externally supplied input.
+priv fn terrain_history(spec: GameSpec, world: PlayState, fields: TerrainSet) -> bool {
+    let .Some(history) = world.dynamics else { return true }
+    let driven: Set<str> = []
+    for body in history.bodies { let _ = driven.insert(body.actor.clone()) }
+    let .Ok(grounds) = placements(fields, world, driven) else { return false }
+    let .Ok(layout) = query_world(spec) else { return false }
+    let budget = ichor.physics.TerrainBudget {}
+    let count: u64 = 0
+    for body in history.bodies {
+        let i = game_actor_at(world.actors, body.actor) ?? return false
+        let .Ok(shape) = motion_collider(world.actors[i], 3) else { return false }
+        let .Ok(result) = support_at(layout, fields, grounds, shape, shape.position, mut budget) else { return false }
+        let .Some(hit) = result else { continue }
+        let gap = shape.position.y - hit.point.y
+        if gap > layout.settings().tolerance { continue }
+        if body.authority == "dynamic" && gap < -layout.settings().tolerance { return false }
+        let pair = support_pair(i, hit.field)
+        for c in history.contacts {
+            if c.kind != "end" && c.a == world.actors[pair.a].id && c.b == world.actors[pair.b].id {
+                break
+            }
+        } else { return false }
+        count += 1
+    }
+    for c in history.contacts {
+        if c.kind == "end" || (!fields.prototypes.contains(c.a) && !fields.prototypes.contains(c.b)) { continue }
+        if count == 0 { return false }
+        count -= 1
+    }
+    count == 0
+}

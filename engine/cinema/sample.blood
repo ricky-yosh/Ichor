@@ -1,0 +1,147 @@
+namespace ichor.cinema
+
+@derive(std.Json, Eq)
+pub struct Pose {
+    pub actor: str, pub joint: str, pub channel: str, pub value: Vec<f64>,
+    pub track: str, pub clip: str, pub asset_id: str, pub source_tick: u64,
+}
+
+/// Empty channels leave the bound camera's current transform and lens intact.
+/// A discontinuity invalidates only the selected view's temporal history.
+@derive(std.Json, Eq)
+pub struct Frame {
+    pub tick: u64, pub shot: str, pub camera: str, pub cut: bool,
+    pub position: Vec<f64> = [], pub orientation: Vec<f64> = [], pub fov: f64 = 0.0,
+    pub poses: Vec<Pose> = [],
+}
+
+priv fn interpolate(a: Key, b: Key, tick: u64) -> Vec<f64> {
+    if a.tick == tick || a.interpolation == "hold" { return a.value.clone() }
+    let t = (tick - a.tick).to_f64() / (b.tick - a.tick).to_f64()
+    let left = 1.0 - t
+    let right = t
+    // Slerp along the shortest arc. Near zero, normalized linear
+    // interpolation avoids division by a vanishing sine.
+    if a.channel == "orientation" {
+        let dot = 0.0
+        for j in 0..4 { dot += a.value[j] * b.value[j] }
+        let cosine = std.num.min(1.0, dot.abs())
+        if cosine < 0.999999 {
+            let sine = (1.0 - cosine * cosine).sqrt()
+            let angle = std.f64.atan2(sine, cosine)
+            left = ((1.0 - t) * angle).sin() / sine
+            right = (t * angle).sin() / sine
+        }
+        if dot < 0.0 { right = -right }
+    }
+    let result: Vec<f64> = []
+    let norm = 0.0
+    for j in 0..a.value.len() {
+        let v = left * a.value[j] + right * b.value[j]
+        result.push(v)
+        norm += v * v
+    }
+    if a.channel == "orientation" {
+        let length = norm.sqrt()
+        for n in mut result { n /= length }
+    }
+    result
+}
+
+priv fn curve(shot: Shot, channel: str, tick: u64) -> Vec<f64> {
+    let prior: Option<u64> = .None
+    for i in 0..shot.keys.len() {
+        let key = shot.keys[i]
+        if key.channel != channel { continue }
+        if key.tick > tick {
+            if prior is .Some(j) { return interpolate(shot.keys[j], key, tick) }
+            return key.value.clone()
+        }
+        prior = .Some(i)
+    }
+    if prior is .Some(j) { return shot.keys[j].value.clone() }
+    []
+}
+
+priv fn pose_at(media: Media, track: Track, clip: Clip, tick: u64) -> Pose fails { Error } {
+    let at = clip.source_in + (tick - clip.start)
+    let invalid = Error { code: "cinema.binding", id: clip.id.clone(), tick }
+    let graph = media.animation.get_view(clip.asset_id) ?? fail invalid
+    let joint = graph.joint_index(track.joint) ?? fail invalid
+    // This pure sample emits no gameplay markers, root motion or physics work.
+    let pose = ichor.animation.sample_at(graph, at, 1.0) ?? fail invalid
+    let local = pose.local[joint]
+    let v = local.translation
+    let q = local.rotation
+    let value: Vec<f64> = match track.channel {
+        "position" => [v.x, v.y, v.z],
+        "orientation" => [q.axis.x, q.axis.y, q.axis.z, q.w],
+        "scale" => [local.scale],
+        _ => fail invalid,
+    }
+    Pose { actor: track.actor.clone(), joint: track.joint.clone(), channel: track.channel.clone(),
+        value, track: track.id.clone(), clip: clip.id.clone(), asset_id: clip.asset_id.clone(), source_tick: at }
+}
+
+/// Preview the shot and its camera keys without opening any media. The
+/// published sampler below applies the bound animation channels as well.
+pub fn Sequence.camera(sequence: Sequence, tick: u64) -> Frame fails { Error } {
+    let i = sequence.shot_at(tick) ?? fail Error { code: "cinema.range", tick }
+    let shot = sequence.shots[i]
+    Frame { tick, shot: shot.id.clone(), camera: shot.camera.clone(), cut: tick == shot.start,
+        position: curve(shot, "position", tick), orientation: curve(shot, "orientation", tick),
+        fov: curve(shot, "fov", tick).get(0) ?? 0.0 }
+}
+
+pub fn Film.sample(film: Film, tick: u64) -> Frame fails { Error } {
+    let sequence = film.sequence
+    let frame = sequence.camera(tick) ?? fail Error { code: "cinema.range", id: film.asset_id.clone(), tick }
+    for track in sequence.tracks {
+        if !track.ticks() { continue }
+        let j = track.first(tick)
+        if j == track.clips.len() || track.clips[j].start > tick { continue }
+        let pose = pose_at(film.media, track, track.clips[j], tick)?
+        if pose.actor == frame.camera {
+            if pose.channel == "position" { frame.position = pose.value.clone() }
+            if pose.channel == "orientation" { frame.orientation = pose.value.clone() }
+        }
+        frame.poses.push(move pose)
+    }
+    frame
+}
+
+priv fn envelope(clip: Clip, sample: u64) -> f64 {
+    let offset = sample - clip.start
+    if offset < clip.fade_in { return offset.to_f64() / clip.fade_in.to_f64() }
+    let remaining = clip.end - 1 - sample
+    if remaining < clip.fade_out { return remaining.to_f64() / clip.fade_out.to_f64() }
+    1.0
+}
+
+/// Worker-side, deterministic dry mix. Evaluate fades from the absolute
+/// position, sum in track order, round and saturate once. The buffer boundary
+/// and the preceding seek must have no effect on any output sample.
+pub fn Film.mix(film: Film, first: u64, frames: u64) -> Vec<i16> fails { Error } {
+    let length = film.sequence.duration * STRIDE
+    if first > length || frames > length - first || frames > 60 * ichor.audio.RATE {
+        fail error("cinema.range", film.asset_id)
+    }
+    let end = first + frames
+    let sums: Vec<f64> = Vec.filled(frames, 0.0)
+    for track in film.sequence.tracks {
+        if track.ticks() { continue }
+        for i in track.first(first)..track.clips.len() {
+            let clip = track.clips[i]
+            if clip.start >= end { break }
+            let cue = film.media.audio.get_view(clip.asset_id) ?? fail error("cinema.binding", clip.id)
+            let gain = std.f64.pow(10.0, clip.gain_db.to_f64() / 20.0)
+            for sample in std.num.max(clip.start, first)..std.num.min(clip.end, end) {
+                let source = clip.source_in + (sample - clip.start)
+                sums[sample - first] += cue.dry[source].to_f64() * gain * envelope(clip, sample)
+            }
+        }
+    }
+    let dry: Vec<i16> = Vec.with_capacity(frames)
+    for value in sums { dry.push(std.num.clamp(value.round(), -32768.0, 32767.0).to_i16()) }
+    dry
+}

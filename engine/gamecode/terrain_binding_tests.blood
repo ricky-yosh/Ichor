@@ -1,0 +1,138 @@
+namespace ichor.gamecode
+
+test "TERRAIN-002 ground motion and game probes use the same translated published field after save and reload" {
+    let state = ichor.content.State.new()
+    let grid = ichor.terrain.sculpt(.{}, .{ path: [.{ x_mm: -2000, z_mm: 0 }, .{ x_mm: 2000, z_mm: 0 }] })?.grid
+    let source = ichor.content.Source { asset_id: "ridge", path: "ground.trn", kind: "terrain",
+        bytes: ichor.terrain.encode(grid)?, origin: .{ license: "CC0", notice: "Land", distribute: true } }
+    let _ = ichor.content.adopt(mut state, 0, "artist", source)?
+    let ticket = ichor.content.prepare(mut state, 1, "artist", true)?
+    let pin = ichor.content.publish(mut state, "artist", ticket.attempt, true)?
+    let pack = ichor.content.bundle(state, pin, ichor.content.snapshot(state), ["ridge"], true)?
+    let scene = ichor.scene.State.new().scenes[0].clone()
+    scene.objects[0].position = [0.0, -2.0, 0.0]
+    scene.objects[0].actor = .Some(ichor.scene.Actor { solid: true, shape: "box", layer: 1 })
+    scene.objects.push(.{ object_id: "ground", name: "Ground", asset_id: "ridge", asset_kind: "terrain",
+        parent_id: "land", position: [-1.0, 0.0, 0.0], actor: .Some(ichor.scene.Actor { layer: 2 }) })
+    scene.objects.push(.{ object_id: "land", name: "Land", position: [1.0, -1.0, 0.0] })
+    let spec = GameSpec { dimension: 3, state_schema: "Seam@1", systems: [
+        .{ id: "move", writes: ["actors", "motion", "queries"] }] }
+    let .Ok(start) = begin(spec, scene, "root") else { assert false; return }
+    let .Ok(fields) = terrain_set(spec, scene, pack) else { assert false; return }
+    let .Ok(cold) = terrain_set(spec, scene, std.json.decode<ichor.content.Bundle>(std.json.encode(pack))?) else {
+        assert false
+        return
+    }
+    let output = GameOutput { changes: [.{ system: "move", motion: [
+        .{ actor: "root", op: "ground", vector: [0.0, 0.0, 0.0] }], queries: [
+        .{ id: "center", kind: "ray", start: [0.0, -3.0, 0.0], delta: [0.0, 3.0, 0.0], ignore: "root", mask: 3 },
+        .{ id: "seam", kind: "ray", start: [2.5, -3.0, 0.5], delta: [0.0, 3.0, 0.0], mask: 2 },
+        .{ id: "nearest", kind: "ray", start: [0.0, -3.0, 0.0], delta: [0.0, 3.0, 0.0], mask: 3 },
+        .{ id: "overlap", kind: "overlap", start: [0.0, -1.85, 0.0], delta: [0.1, 0.5, 0.1], mask: 2 },
+        .{ id: "outside", kind: "ray", start: [9.0, -3.0, 0.0], delta: [0.0, 3.0, 0.0], mask: 2 },
+    ] }] }
+    let .Ok(input) = prepare(spec, start, 0) else { assert false; return }
+    let .Ok(walk) = reduce_bound(spec, input, output, [], fields) else { assert false; return }
+    assert valid_save(spec, scene, walk, fields) && valid_save(spec, scene, walk, cold)
+    assert !valid_save(spec, scene, walk)
+    let .Some(impact) = walk.dynamics else { assert false; return }
+    assert impact.contacts == [Contact { a: "root", b: "ground", kind: "begin" }]
+    let forged_state = walk.clone()
+    let no_contact = impact.clone()
+    no_contact.contacts.clear()
+    forged_state.dynamics = .Some(no_contact)
+    assert !valid_save(spec, scene, forged_state, fields)
+    assert walk.actors[0].position == [0.0, -1.85, 0.0]
+    assert walk.hits.len() == 5
+    assert walk.hits[0].actor == "ground" && (walk.hits[0].distance - 1.65).abs() < 1.0e-8
+    assert walk.hits[1].actor == "ground" && (walk.hits[1].distance - 1.671).abs() < 1.0e-8
+    assert walk.hits[2].actor == "root" && walk.hits[3].actor == "ground" && walk.hits[4].actor.is_empty()
+    assert reduce_bound(spec, input, output, [], cold) == .Ok(walk.clone())
+    assert reduce(spec, input, output) == .Err("game.physics_unavailable")
+    let .Ok(next) = prepare(spec, walk, 0) else { assert false; return }
+    let .Ok(stay) = reduce_bound(spec, next, output, [], cold) else { assert false; return }
+    let .Some(held) = stay.dynamics else { assert false; return }
+    assert held.contacts == [Contact { a: "root", b: "ground", kind: "stay" }]
+    let request = output.clone()
+    request.changes[0].motion[0].vector = [0.0, 0.1, 2.5]
+    let .Ok(slope) = reduce_bound(spec, next, request, [], cold) else { assert false; return }
+    assert (slope.actors[0].position[1] + 1.794).abs() < 1.0e-8
+    assert valid_save(spec, scene, slope, cold)
+    let .Some(lifted) = slope.dynamics else { assert false; return }
+    assert lifted.contacts == [Contact { a: "root", b: "ground", kind: "end" }]
+    request.changes[0].motion[0].vector[2] = 7.51
+    assert reduce_bound(spec, next, request, [], fields) == .Err("game.motion_invalid")
+    request.changes[0].motion[0].vector[2] = 9.0
+    assert reduce_bound(spec, next, request, [], fields) == .Err("game.motion_invalid")
+    assert next.world == walk
+    let invalid = output.clone()
+    let forged = walk.actors[1].clone()
+    forged.shape = "box"
+    invalid.changes[0].put.push(forged)
+    assert reduce_bound(spec, next, invalid, [], fields) == .Err("game.invalid_actor")
+    let rotated = walk.actors[2].clone()
+    rotated.rotation = [0.0, 90.0, 0.0]
+    invalid.changes[0].put = [rotated]
+    assert reduce_bound(spec, next, invalid, [], fields) == .Err("game.invalid_actor")
+    let changed = pack.clone()
+    changed.products[0].data[0] = 0
+    assert terrain_set(spec, scene, changed).is_err()
+    changed.products.clear()
+    assert terrain_set(spec, scene, changed).is_err()
+    spec.dimension = 2
+    assert begin(spec, scene, "root") == .Err("game.physics_unavailable")
+}
+
+test "TERRAIN-002 dynamic boxes and balls land, sleep, wake and refuse unsupported horizontal terrain sweeps" {
+    let scene = ichor.scene.State.new().scenes[0].clone()
+    scene.objects.push(.{ object_id: "floor", name: "Ground", asset_id: "ridge", asset_kind: "terrain",
+        position: [0.0, 0.0, 0.0] })
+    let fields = TerrainSet {}
+    fields.prototypes.insert("floor", "ridge")
+    let ridge = ichor.terrain.sculpt(.{}, .{ path: [.{ x_mm: 0, z_mm: 0 }] })?.grid
+    fields.grids.insert("ridge", move ridge)
+    let output = GameOutput { changes: [.{ system: "move", motion: [
+        .{ actor: "root", op: "simulate", vector: [0.0, 0.0, 0.0] }] }] }
+    let idle = GameOutput { changes: [.{ system: "move" }] }
+    for adapter in ["ichor.reference", "ichor.xpbd"] {
+        let spec = GameSpec { dimension: 3, state_schema: "Fall@1", systems: [.{ id: "move", writes: ["motion"] }],
+            fixed_hz: 4, physics: adapter.clone() }
+        for shape in ["box", "ball"] {
+            scene.objects[0].actor = .Some(ichor.scene.Actor { solid: true, shape: shape.clone() })
+            scene.objects[0].position = [0.0, -1.0, 0.0]
+            let .Ok(start) = begin(spec, scene, "root") else { assert false; return }
+            let .Ok(input) = prepare(spec, start, 0) else { assert false; return }
+            let .Ok(fall) = reduce_bound(spec, input, output, [], fields) else { assert false; return }
+            let .Some(hit) = fall.dynamics else { assert false; return }
+            assert (fall.actors[0].position[1] + 0.85).abs() < 1.0e-9
+            assert hit.contacts == [Contact { a: "root", b: "floor", kind: "begin" }] && hit.bodies[0].quiet == 1
+            assert valid_save(spec, scene, fall, fields)
+            let world = std.json.decode<PlayState>(std.json.encode(fall))?
+            for _ in 0..3 {
+                let .Ok(prior) = prepare(spec, world, 0) else { assert false; return }
+                let .Ok(held) = reduce_bound(spec, prior, idle, [], fields) else { assert false; return }
+                assert valid_save(spec, scene, held, fields)
+                world = move held
+            }
+            let .Some(rest) = world.dynamics else { assert false; return }
+            assert rest.bodies[0].sleeping && rest.contacts == [Contact { a: "root", b: "floor", kind: "stay" }]
+            let .Ok(asleep) = prepare(spec, world, 0) else { assert false; return }
+            let jump = GameOutput { changes: [.{ system: "move", motion: [
+                .{ actor: "root", op: "velocity", vector: [0.0, -5.0, 0.0] }] }] }
+            let .Ok(air) = reduce_bound(spec, asleep, jump, [], fields) else { assert false; return }
+            let .Some(wake) = air.dynamics else { assert false; return }
+            assert !wake.bodies[0].sleeping && wake.contacts == [Contact { a: "root", b: "floor", kind: "end" }]
+            assert valid_save(spec, scene, air, fields)
+            let request = output.clone()
+            request.changes[0].motion[0].sweep = "static"
+            request.changes[0].motion[0].vector[0] = 1.0
+            assert reduce_bound(spec, input, request, [], fields) == .Err("game.sweep_unsupported")
+            if adapter == "ichor.reference" {
+                scene.objects[0].position = [11.0, -1.0, 0.0]
+                let .Ok(away) = begin(spec, scene, "root") else { assert false; return }
+                let .Ok(far) = prepare(spec, away, 0) else { assert false; return }
+                assert reduce_bound(spec, far, request, [], fields).is_ok()
+            }
+        }
+    }
+}

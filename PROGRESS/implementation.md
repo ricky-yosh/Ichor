@@ -62,10 +62,11 @@ cell and the current owner define the gap. No reference grants visual credit.
   run built-in systems for the four unmodified scene templates. Use
   **Build and play** for custom code. [Private scene ending trials](../engine/audio/README.md#try-a-victory-from-build-and-play)
   require a verified victory at 60 Hz and the original published binding.
-- **[Asset authoring](../docs/decisions-made/asset-authoring.md).** Terrain,
-  mesh editing with S05, sprites, painting and sequencing are planned.
-  The [shared checks](#cap-authoring) and five workflow groups below
-  point to related code only.
+- **[Asset authoring](../docs/decisions-made/asset-authoring.md).** Start
+  with the [shared service](../engine/author/README.md#domain-edits),
+  then the [source and delivery checks](#cap-authoring). Compare the
+  [actual runs](work.md#linux-dev-continuation) by revision. Verify the
+  native tools, including Scene to Mesh and back, on a supported host.
 - **Host support.** [Local packages](../engine/delivery/README.md) target
   the build host. macOS arm64 and Linux x86-64 have separate package
   formats. Linux targets headless and terminal use. Its runtime still
@@ -511,8 +512,8 @@ A declaration alone cannot qualify a target.
 
 | Contract IDs | Mapping | Code | Test declaration | Remaining work |
 | --- | --- | --- | --- | --- |
-| TERRAIN-001 | recorded (backend) | [engine/terrain/stroke.blood](../engine/terrain/stroke.blood) | [TERRAIN-001 terrain-seam-v1 swept ridge, retrace, lower, flatten and immutable smoothing](../engine/terrain/stroke_tests.blood) | Complete ordinary source commands, pinned neighbor checks, publication, rebuild, undo and service restart. |
-| TERRAIN-002 | recorded | [engine/terrain/grid.blood](../engine/terrain/grid.blood) | [TERRAIN-002 streamed terrain-seam-v1 edits four out of 65536 tiles with the same samples](../engine/terrain/stroke_tests.blood) | Integrate the streamed product with collision and rendering. Compare actual seam samples during tile residency changes and a cold launch. |
+| TERRAIN-001 | recorded (backend, CLI) | [engine/terrain/commands.blood](../engine/terrain/commands.blood) | [TERRAIN-001 TERRAIN-002 terrain-seam-v1 CLI and RPC P10 G4 to P13 G5 with recovery and pinned picks](../integration/terrain_tests.blood) | [Sparse strokes](../engine/terrain/stroke_tests.blood), rejection, restart and publication. Trace cold edit and in-flight lease retention under eviction. |
+| TERRAIN-002 | recorded | [engine/physics/terrain_query.blood](../engine/physics/terrain_query.blood) | [TERRAIN-002 terrain-seam-v1 3D traversal replay and installed cold continuation](../integration/terrain_tests.blood) | [Patch and pick checks](../engine/render/terrain_surface_tests.blood) cover seam geometry. Measure actual residency, stalls and device parity on the large grid. |
 | TERRAIN-003 | pending | [editor/viewport.blood](../editor/viewport.blood) | [Dragging a nested handle converts screen motion to a reviewed local draft and rejects stale frames](../editor/viewport_tests.blood) | Compare the 11 brush footprint and slope before and after a stroke. Exercise cancel, conflicting edits and rendered seam checks. |
 
 ## CAP-MESH
@@ -536,14 +537,14 @@ A declaration alone cannot qualify a target.
 
 | Contract IDs | Mapping | Code | Test declaration | Remaining work |
 | --- | --- | --- | --- | --- |
-| TEXTURE-001 | pending | [engine/texture/brush.blood](../engine/texture/brush.blood) | [TEXTURE-001 swept and spaced brushes carry residual distance and apply opacity once](../engine/texture/brush_tests.blood) | Local brush and seam round trips exercised. Finish mesh and scene authority, channel publication, seam painting and service clients. |
-| TEXTURE-002 | pending | [engine/render/authored.blood](../engine/render/authored.blood) | [published OBJ samples UVs in perspective and packaged playback preserves colors and picks](../engine/render/authored_tests.blood) | Check painted material samples, padding, packed channels and old versus adopted products in a cold package. |
+| TEXTURE-001 | recorded (backend, CLI) | [engine/author/texture_scene.blood](../engine/author/texture_scene.blood) | [TEXTURE-001 hull-paint-v1 real CLI and JSON-RPC share plans and undo, redo, reopen and recolor one mask](../integration/texture_tests.blood) | [Terrain occlusion](../engine/author/texture_terrain_tests.blood) and [correspondence](../engine/author/texture_tests.blood) supplement writer tests. Standalone screen quads and animated occluders refuse projection. Measure long strokes. |
+| TEXTURE-002 | recorded | [engine/content/texture.blood](../engine/content/texture.blood) | [TEXTURE-002 staged cyan paint respects failure, world adoption and offline rendering](../engine/author/texture_tests.blood) | [Packed maps and gutters](../integration/texture_tests.blood) supplement offline samples. Compare the installed fork, filtered seam and revoked companion on each target. |
 | TEXTURE-003 | pending | [editor/viewport.blood](../editor/viewport.blood) | [Dragging a nested handle converts screen motion to a reviewed local draft and rejects stale frames](../editor/viewport_tests.blood) | Compare 20 across size and color changes, hull and UV views. Check cancel, failed publication and recovery after UV changes. |
 
 ## CAP-CINEMA
 
 | Contract IDs | Mapping | Code | Test declaration | Remaining work |
 | --- | --- | --- | --- | --- |
-| CINEMA-001 | pending | [engine/animation/publication.blood](../engine/animation/publication.blood) | [animation test_beacon](../integration/animation_tests.blood) | Clip publication lacks a sequence. Exercise typed shot and track edits, dependency pins, rights, reversal and reopen. |
-| CINEMA-002 | pending | [engine/render/history.blood](../engine/render/history.blood) | [RENDER-AA-001 camera and surface reprojection, explicit invalidations and history isolation](../engine/render/history_tests.blood) | Test camera authority, pose and sample timing, seeks, replay, interruption and handoff in the published sequence and installed game. |
+| CINEMA-001 | recorded (backend, CLI) | [engine/cinema/commands.blood](../engine/cinema/commands.blood) | [CINEMA-001 CINEMA-002 cinema-dawn-v1 two clients, undo, lost redo, reopen, cancel cook and sample](../integration/cinema_tests.blood) | [Edit checks](../engine/cinema/commands_tests.blood) supplement pinned dependencies and stale writer tests. Compare reviewed direction edits across service, GUI and cold recovery. |
+| CINEMA-002 | recorded | [engine/cinema/playback.blood](../engine/cinema/playback.blood) | [CINEMA-002 cinema-dawn-v1 hard cuts, visual-only oar and every dry sample match across buffer sizes](../engine/cinema/playback_tests.blood) | Logic and dry timing only. Check live ownership, trace replay and withdrawal, installed game, device playback and long seeks. |
 | CINEMA-003 | pending | [editor/viewport.blood](../editor/viewport.blood) | [Viewport frame binds revision, view and camera. Feedback never changes hit testing or capture.](../editor/viewport_tests.blood) | Compare 29 on both sides of cuts and during scrub. Verify track edits and recovery, late previews and separate audio evidence. |

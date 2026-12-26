@@ -1,0 +1,114 @@
+namespace ichor.cinema
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Query {
+    pub project_id: str, pub scene_id: str, pub expected_revision: u64, pub content_generation: str,
+    pub asset_id: str, pub tick: u64, pub request_id: u64,
+    @std.Json(omit_empty: true) pub capture: Option<bool> = .None,
+    @std.Json(omit_empty: true) pub audio_ticks: Option<u64> = .None,
+}
+
+@derive(std.Json, Eq)
+pub struct Observation {
+    pub query: Query, pub product_hash: str, pub frame: Frame,
+    @std.Json(omit_empty: true) pub image: Option<Image> = .None,
+    @std.Json(omit_empty: true) pub audio: Option<Audition> = .None,
+}
+
+pub fn query_fields() -> Vec<ichor.catalog.Field> {
+    [field("project_id", .Text), field("scene_id", .Text), field("expected_revision", .UInt),
+        field("content_generation", .Text), field("asset_id", .Text), field("tick", .UInt), field("request_id", .UInt),
+        ichor.catalog.optional("capture", .Bool), ichor.catalog.optional("audio_ticks", .UInt)]
+}
+
+pub fn result_shape() -> ichor.catalog.Shape {
+    let pose: ichor.catalog.Shape = .Record([field("actor", .Text), field("joint", .Text), field("channel", .Text),
+        field("value", .BoundedList(.Number, 1, 4)), field("track", .Text), field("clip", .Text),
+        field("asset_id", .Text), field("source_tick", .UInt)])
+    .Record([field("query", .Record(query_fields())), field("product_hash", .Text),
+        ichor.catalog.optional("image", image_shape()), ichor.catalog.optional("audio", audition_shape()),
+        field("frame", .Record([field("tick", .UInt), field("shot", .Text), field("camera", .Text),
+            field("cut", .Bool), field("position", .BoundedList(.Number, 0, 3)),
+            field("orientation", .BoundedList(.Number, 0, 4)), field("fov", .Number),
+            field("poses", .BoundedList(pose, 0, 32))]))])
+}
+
+pub fn observe(project: ichor.scene.State, content: ichor.content.State, q: Query) -> Observation fails { Error } {
+    if project.project_id != q.project_id || content.project_id != q.project_id { fail error("scope.invalid", "") }
+    if project.revision != q.expected_revision { fail error("conflict.stale_revision", "") }
+    if project.content_generation != q.content_generation || ichor.content.generation(content) != q.content_generation {
+        fail error("conflict.stale_generation", "")
+    }
+    if !ichor.content.author_id(q.asset_id) || q.tick >= LIMIT || q.request_id == 0 {
+        fail error("validation.failed", "")
+    }
+    if q.audio_ticks is .Some(ticks) && (ticks == 0 || ticks > AUDITION_TICKS || ticks > LIMIT - q.tick) {
+        fail error("cinema.range", q.asset_id)
+    }
+    let i = project.scene_index(q.scene_id) ?? fail error("scene.missing", q.scene_id)
+    let film = bind(content, q.content_generation, project.scenes[i], q.asset_id)?
+    let frame = film.sample(q.tick)?
+    // Every observation is a silent destination sample, including seeks to
+    // consecutive frames. It has no audio queue or live-world cursor.
+    frame.cut = true
+    let image: Option<Image> = if q.capture == .Some(true) { .Some(capture(project, content, q.scene_id, frame)?) } else { .None }
+    let audio: Option<Audition> = if q.audio_ticks is .Some(ticks) { .Some(film.listen(q.tick, ticks)?) } else { .None }
+    Observation { query: q.clone(), product_hash: film.product_hash.clone(), frame, image, audio }
+}
+
+pub fn handle(project: ichor.scene.State, content: ichor.content.State, access: ichor.rpc.Access,
+    method: str, params: std.json.Value) -> ichor.rpc.Reply {
+    if method != "cinema.sample" { return ichor.rpc.reject("method.unknown") }
+    if access.restricted || access.delegated || access.writer.trim().is_empty() {
+        return ichor.rpc.reject("capability.denied")
+    }
+    let q = std.json.decode<Query>(params.encode()) ?? return ichor.rpc.reject("validation.failed")
+    match try observe(project, content, q) {
+        .Ok(result) => ichor.rpc.success(result),
+        .Err(e) => ichor.rpc.problem(e.code, e),
+    }
+}
+
+/// One private editor view owns this request sequence. Do not accept an
+/// earlier destination even if its tick happens to match the latest seek.
+pub struct Preview {
+    priv request_id: u64 = 0,
+    priv pending: Option<Query> = .None,
+    priv visible: Option<Observation> = .None,
+}
+
+pub fn Preview.new() -> Preview { Preview {} }
+
+pub fn Preview.seek(mut preview: Preview, project: ichor.scene.State, scene_id: str, asset_id: str,
+    tick: u64, image: bool = false) -> Query fails { Error } {
+    if preview.request_id == std.u64.MAX || tick >= LIMIT { fail error("cinema.range", asset_id) }
+    preview.request_id += 1
+    let query = Query { project_id: project.project_id.clone(), scene_id: scene_id.clone(),
+        expected_revision: project.revision, content_generation: project.content_generation.clone(),
+        asset_id: asset_id.clone(), tick, request_id: preview.request_id,
+        capture: if image { .Some(true) } else { .None } }
+    preview.visible = .None
+    preview.pending = .Some(query.clone())
+    query
+}
+
+pub fn Preview.accept(mut preview: Preview, project: ichor.scene.State, result: Observation) -> bool {
+    let .Some(q) = preview.pending else { return false }
+    if result.audio.is_some() || q != result.query || q.expected_revision != project.revision || q.project_id != project.project_id ||
+        q.content_generation != project.content_generation || result.frame.tick != q.tick ||
+        (q.capture == .Some(true)) != result.image.is_some() { return false }
+    if result.image is .Some(image) {
+        if (try image.pixels()).is_err() { return false }
+    }
+    preview.pending = .None
+    preview.visible = .Some(result.clone())
+    true
+}
+
+pub fn Preview.visible(preview: Preview) -> Option<Observation> { preview.visible.clone() }
+
+pub fn Preview.clear(mut preview: Preview) {
+    preview.pending = .None
+    preview.visible = .None
+}
