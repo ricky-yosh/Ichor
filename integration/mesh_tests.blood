@@ -40,6 +40,29 @@ priv fn mesh_counts(info: std.json.Value, vertices: u64, edges: u64, faces: u64)
     assert field(info, "data.faces").len() == faces
 }
 
+// A second authorized author receives the exact intervening write set.
+// Keep the request on stdin and check the whole error, including stderr.
+// Restricted clients still go through the no-details assertion in checked.
+priv fn stale_lift(h: App, edit: std.json.Value, plan: std.json.Value, fork: bool)
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    let method = "author.source.apply"
+    let stale = keyed(edit, "race")
+    let _ = h.checked(method, stale, "agent", "capability.denied")?
+    let end = std.perf.now_ns() + h.timeout * SECOND
+    let child = h.waiting(request(method, stale, "b"))?
+    defer std.sys.IoChild.abort(move child)
+    child.close_stdin()
+    let out = collected(mut child, end)?
+    assert out.stderr.is_empty()
+    let response = h.document(out, method, 0, "conflict.stale_revision")
+    let paths = if fork { json(r#"["scene-main/root/asset","source/port"]"#) } else { json(r#"["source/rail"]"#) }
+    assert equivalent(paths, field(plan, "changed_paths"))
+    let details = put(json(r#"{"current":3,"expected":2}"#), "changed_paths", paths)
+    let expected = put(json(r#"{"code":"conflict.stale_revision"}"#), "details", details)
+    assert equivalent(field(response, "error.data"), expected)
+    assert equivalent(field(h.wire("b", method, stale)?, "error.data"), expected)
+}
+
 test "MESH-001 mesh-rowboat-v1 CLI and socket plans, shared and forked lifts, restart and reversal" {
     provide { std.sys.Host, std.os.Libc } {
         for fork in [false, true] {
@@ -67,7 +90,7 @@ test "MESH-001 mesh-rowboat-v1 CLI and socket plans, shared and forked lifts, re
             let lookup = keyed(scope_params(), "lift")
             let receipt = h.checked("transaction.get", lookup, "a")?
             assert number(receipt, "revision") == 3
-            let _ = h.checked("author.source.apply", keyed(edit, "race"), "b", "conflict.stale_revision")?
+            stale_lift(h, edit, plan, fork)?
             let id = if fork { "port" } else { "rail" }
             let raised = mesh_read(h, id)?
             mesh_counts(raised, 12, 21, 11)
@@ -240,5 +263,62 @@ test "MESH-001 split weld dissolve connect delete and fill preserve topology and
         defer std.sys.IoChild.abort(move next)
         assert equivalent(filled, mesh_read(h, "rail")?)
         h.stop(mut next)?
+    }
+}
+
+priv fn planned_lift(h: App, fork: bool, writer: str) -> Request
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let commands: Vec<std.json.Value> = []
+    if fork { commands.push(json(r#"{"op":"source.fork","asset_id":"port","object_id":"root"}"#)) }
+    commands.push(json(r#"{"op":"mesh.extrude","faces":[6,7],"distance_m":0.08}"#))
+    let args = put(mesh_scope(2, 2, "rail", fork), "commands", array(commands))
+    let plan = h.checked("author.source.plan", args, writer)?
+    request("author.source.apply", keyed(put(args, "digest", field(plan, "digest")), "lift-$writer"), writer)
+}
+
+test "MESH-001 competing shared and forked rail gestures can publish only one result" {
+    provide { std.sys.Host, std.os.Libc } {
+        // Check both forced orders as well as two live clients released together.
+        let orders: Vec<Option<u64>> = [.None, .Some(0), .Some(1)]
+        for order in orders {
+            let dir = temporary()?
+            defer Workspace.close(move dir)
+            let h = App.new(dir.path())
+            let server = h.start("rail-race")?
+            defer std.sys.IoChild.abort(move server)
+            let old = mesh_create(h)?
+            let shared = planned_lift(h, false, "a")?
+            let forked = planned_lift(h, true, "b")?
+            let (left, right) = h.compete(shared, forked, order)?
+            assert left.error.is_empty() != right.error.is_empty()
+            let fork = right.error.is_empty()
+            if order is .Some(first) { assert fork == (first == 1) }
+            let (winner, receipt, loser, refusal) = if fork { (forked, right, shared, left) } else { (shared, left, forked, right) }
+            assert refusal.error == "conflict.stale_revision" && number(refusal.data, "details.current") == 3
+            assert number(refusal.data, "details.expected") == 2 && number(receipt.data, "revision") == 3
+            assert equivalent(field(refusal.data, "details.changed_paths"), field(receipt.data, "changed_paths"))
+            assert equivalent(h.by_socket(winner.method, winner.params, winner.writer)?, receipt.data)
+            assert equivalent(field(h.wire(loser.writer, loser.method, loser.params)?, "error.data"), refusal.data)
+            assert number(h.checked("session.snapshot", scope_params())?, "revision") == 3
+            let lookup = keyed(scope_params(), "lift-${loser.writer}")
+            let _ = h.checked("transaction.get", lookup, loser.writer, "outcome.unknown")?
+            let query = put(scope_params(), "after_sequence", value<u64>(2))
+            let events = field(h.by_socket("transaction.list", query, "owner")?, "events")
+            assert events.len() == 1 && text(events, "0.writer") == winner.writer
+            assert text(events, "0.transaction_id") == text(receipt.data, "transaction_id")
+            let rail = mesh_read(h, "rail")?
+            if fork {
+                assert equivalent(field(old, "data"), field(rail, "data")) && field(rail, "placements").len() == 1
+                let port = mesh_read(h, "port")?
+                assert field(port, "placements").len() == 1 && text(port, "placements.0.object_id") == "root"
+                mesh_counts(port, 12, 21, 11)
+            } else {
+                mesh_counts(rail, 12, 21, 11)
+                assert field(rail, "placements").len() == 2
+                let missing = put(project_params(), "asset_id", str_value("port"))
+                let _ = h.checked("author.source.inspect", missing, "a", "asset.missing")?
+            }
+            h.stop(mut server)?
+        }
     }
 }

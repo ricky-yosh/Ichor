@@ -34,6 +34,19 @@ output or assistive technology.
   filter. [Scene audio](../editor/run_sound_tests.blood) uses a cursor key
   for authenticated catalog pagination. These were fixture corrections.
   Native input, placement, focus and sound observations remain open.
+- **MESH-001, AUTHOR-001**. On `6f03759d` only 25/26 combined process
+  cases passed. The authorized second author received a scoped conflict,
+  while the rowboat test expected null details. On `lstmtzrp` with the
+  same service and CLI, 27/27 passed. [The mesh checks](../integration/mesh_tests.blood)
+  compare all changed paths and both revisions on stdin and socket,
+  require no details for the delegated caller, race shared against forked
+  extrusion with two live clients and force each order separately. One
+  event, one owner receipt, no loser receipt and an unchanged revision
+  after retry. The original shared and fork tests include a lost reply,
+  restart and reversal. These binaries came from the five build steps
+  in the [development wrapper](../tools/build.sh) after restarting the
+  Debug pair in fresh compiler storage on a disk-full error.
+  S05 visual, pointer, cold game and platform checks remain separate.
 
 ## Merged-main debugging and catalog checks
 
