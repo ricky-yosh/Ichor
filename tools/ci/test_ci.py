@@ -20,13 +20,24 @@ class Policy(unittest.TestCase):
             ("blake3:", "invalid:"),
             ('"pkg/verify"', '"pkg/other"'),
             ('"pkg/ui/app"', '"pkg/ui"'),
-            ('"refs/tags/v0.0.19"', '"refs/heads/main"'),
+            ('"refs/tags/v0.0.23"', '"refs/heads/main"'),
             ('version: "0.1.0"', 'version: "latest"'),
             ("test_only: true", "test_only: false"),
             ("test_only: true", ""),
         ):
             with self.subTest(before=before, after=after), self.assertRaises(ValueError):
                 check.validate_lock(lock.replace(before, after))
+
+    def test_compiler_receipts(self):
+        version = check.PLAN["compiler"]
+        installer = (check.ROOT / "tools/ci/install.sh").read_text()
+        self.assertIn(f"version={version}\n", installer)
+        self.assertIn(f"commit={check.PLAN['source']}\n", installer)
+        recipes = (check.ROOT / "engine/content/catalog.blood").read_text()
+        for host, target in (("Darwin arm64", "MacOs"), ("Linux x86_64", "Linux")):
+            digest = check.PLAN["archives"][host]
+            self.assertIn(f"sha={digest} ", installer)
+            self.assertIn(f'.{target} => "blood-{version}-sha256:{digest}"', recipes)
 
     def test_release_scan(self):
         with tempfile.TemporaryDirectory() as temp:

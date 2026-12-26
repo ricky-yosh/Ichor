@@ -28,7 +28,8 @@ def collect_delivery(run, build, folder):
     # Run isolates HOME. Receipts are keyed by the package fetch URL, so
     # match the workspace build's cache and any pinned local source mirror.
     xdg = Path(os.environ.get("XDG_CACHE_HOME", ""))
-    cache = (xdg if xdg.is_absolute() else Path.home() / ".cache") / "blood/pkgs"
+    base = (xdg if xdg.is_absolute() else Path.home() / ".cache") / "blood"
+    cache = Path(os.environ.get("BLOOD_CACHE_DIR") or base) / "v1/pkgs"
     packages = Path(os.environ.get("BLOOD_PKG_CACHE") or cache).resolve()
     env = dict(previous, ICHOR_BIN_DIR=str(build.resolve()), ICHOR_DELIVERY_OUT=str(folder.resolve()),
                BLOOD_PKG_CACHE=str(packages), GIT_ALLOW_PROTOCOL="file")

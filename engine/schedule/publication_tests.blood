@@ -1,28 +1,79 @@
 namespace ichor.schedule
 
-// Actors count (0) and produce (1) append to a shared completion log (1).
-// Actor reduce (2) may read and finalize it only after both writes. One event
-// per actor, no preemption, and both arrival orders are feasible.
-priv fn publication(prefix: Vec<u16>, publish_by_arrival: bool) -> verify.ConcRunResult {
-    let first: u16 = if prefix.get_cloned(0) == .Some(1) { 1 } else { 0 }
-    let next: u16 = 1 - first
-    let values: Vec<u64> = [2, 3]
-    let visible: Vec<u64> = [0, 0]
-    let events: Vec<verify.ConcEvent> = []
-    for actor in [first, next] {
-        let slot = if publish_by_arrival { events.len() } else { actor.to_u64() }
-        let value = values[actor.to_u64()]
-        visible[slot] = value
-        events.push(.{ actor, obj: 1, access: .Write, site: 1, value, progress: events.len() + 1 })
+// Each actor takes one atomic step. Keep the trace in the state so the
+// explorer cannot merge the two arrivals just because the totals agree.
+@derive(Copy, Eq, Hash, Show)
+priv enum PublicationAccess { Write, Rmw }
+
+@derive(Copy, Eq, Hash, Show)
+priv struct PublicationEvent {
+    actor: u16, obj: u64 = 1, access: PublicationAccess, site: u64, value: u64, progress: u64
+}
+
+// Both kinds of event write the completion log.
+priv fn PublicationEvent.conflicts(a: PublicationEvent, b: PublicationEvent) -> bool {
+    a.actor != b.actor && a.obj != 0 && a.obj == b.obj
+}
+
+@derive(Eq, Hash)
+priv struct Publication {
+    choices: Vec<u16> = []
+    enabled_at: Vec<Vec<u16>> = []
+    events: Vec<PublicationEvent> = []
+    visible: Vec<u64> = [0, 0]
+}
+
+@derive(Copy)
+priv struct Orders { by_arrival: bool }
+
+priv fn enabled(s: Publication) -> Vec<u16> {
+    match s.choices.len() {
+        0 => [0, 1]
+        1 => [1 - s.choices[0]]
+        2 => [2]
+        _ => []
     }
-    let total = visible[0] + visible[1]
-    events.push(.{ actor: 2, obj: 1, access: .Rmw, site: 2, value: total, progress: 3 })
-    verify.ConcRunResult {
-        choices: [first, next, 2], enabled_at: [[0, 1], [next], [2]], events
-        end: if visible == [2, 3] && total == 5 { .Ok } else {
-            .Failed { tag: "arrival-order", message: "visible event order changed" }
+}
+
+impl verify.Model<Publication, u16> for Orders {
+    fn init(_m: Self, mut out: Vec<Publication>) { out.push(Publication {}) }
+
+    fn actions(_m: Self, s: Publication, mut out: Vec<u16>) {
+        for actor in enabled(s) { out.push(actor) }
+    }
+
+    fn step(m: Self, s: Publication, actor: u16) -> Option<Publication> {
+        let ready = enabled(s)
+        if !ready.contains(actor) { return .None }
+        let next = s.clone()
+        next.enabled_at.push(move ready)
+        next.choices.push(actor)
+        if actor < 2 {
+            let slot = if m.by_arrival { s.events.len() } else { actor.to_u64() }
+            let value = 2 + actor.to_u64()
+            next.visible[slot] = value
+            next.events.push(.{ actor, access: .Write, site: 1, value, progress: next.choices.len() })
+        } else {
+            let total = s.visible[0] + s.visible[1]
+            next.events.push(.{ actor, access: .Rmw, site: 2, value: total, progress: 3 })
+        }
+        .Some(move next)
+    }
+
+    fn check(_m: Self, s: Publication, mut broken: Vec<verify.FailureId>) {
+        if s.events.len() == 3 && (s.visible != [2, 3] || s.events[2].value != 5) {
+            broken.push(verify.FailureId.invariant("publish", .Custom("arrival-order")))
         }
     }
+}
+
+priv fn publication(choices: Vec<u16>, by_arrival: bool) -> Publication needs { std.test.Asserts } {
+    let s = Publication {}
+    for actor in choices {
+        let .Some(next) = verify.Model.step(Orders { by_arrival }, s, actor) else { assert false; return s }
+        s = move next
+    }
+    s
 }
 
 // Force each modeled publication order inside the real pool. These channels
@@ -48,25 +99,36 @@ impl Program for OrderProbe {
 }
 
 test "EXE-CONCUR-001 exact publication schedules, negative witness and real pool replay" {
-    let bounds = verify.ConcConfig { max_actors: 3, max_steps: 4, max_preemptions: 0, max_schedules: 3 }
-    let correct = verify.explore_dfs(bounds, { prefix => publication(prefix, false) })
-    assert correct is .Proved { schedules: 2, steps: 6 }
-    let broken = verify.explore_dfs(bounds, { prefix => publication(prefix, true) })
-    let .Failed { failure } = broken else { assert false; return }
-    let reduced = verify.shrink_choices(failure, { prefix => publication(prefix, true) })
-    assert failure.tag == "arrival-order" && failure.choices == [1, 0, 2]
-    assert reduced == failure
-    let replay = publication(reduced.choices, true)
-    assert replay.events == failure.events && replay.end is .Failed { tag: "arrival-order", .. }
-    assert publication(reduced.choices, false).end is .Ok
-    dbg(correct)
-    dbg(failure)
-    dbg(reduced)
+    let correct = verify.spec<Orders, Publication, u16>(Orders { by_arrival: false }).try_explore(.{ name: "publication" })
+    assert correct.space.is_exhausted()
+    assert correct.verdict is .Proved { stats: .Graph { states: 7, edges: 6, depth: 3, .. } }
+    let broken = verify.spec<Orders, Publication, u16>(Orders { by_arrival: true }).try_explore(.{ name: "publication" })
+    // The exact breadth-first search supplies a shortest failing trace. Replay
+    // every step and compare the full event log against the explored state.
+    let .Violated { id, witness: .Trace { steps, .. }, .. } = broken.verdict else { assert false; return }
+    assert id == verify.FailureId.in_suite("publication", "publish", .Custom("arrival-order"))
+    assert steps == [1, 0, 2]
+    let replay = publication(steps, true)
+    let failures: Vec<verify.FailureId> = []
+    verify.Model.check(Orders { by_arrival: true }, replay, mut failures)
+    assert failures == [verify.FailureId.invariant("publish", .Custom("arrival-order"))]
+    assert replay.visible == [3, 2] && replay.events[2].value == 5
+    let found = false
+    for i in 0..broken.space.states_len() {
+        if broken.space.get_cloned(i) == .Some(replay.clone()) { found = true }
+    }
+    assert found
+    let fixed = publication(steps, false)
+    assert fixed.visible == [2, 3] && fixed.events[2].value == 5
+    dbg(id.text())
+    dbg(steps)
+    dbg(replay.events)
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let plan = reduction_plan()?
         let starts: Vec<u16> = [0, 1]
         for first in starts {
-            let model = publication([first], false)
+            let model = publication([first, 1 - first, 2], false)
+            assert model.enabled_at == [[0, 1], [1 - first], [2]]
             assert model.events[0].conflicts(model.events[1]) && model.events[1].conflicts(model.events[2])
             let probe = OrderProbe {
                 first, gate: std.sync.Channel.new<bool>(1), log: std.sync.Channel.new<u16>(3)

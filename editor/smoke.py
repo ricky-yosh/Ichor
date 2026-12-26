@@ -115,8 +115,9 @@ def smoke(server, cli, screenshot, scenario, template):
                 })
             if scenario == "project":
                 # Keep the fetched package receipts visible when isolating HOME.
-                if not env.get("BLOOD_PKG_CACHE") and not os.path.isabs(env.get("XDG_CACHE_HOME", "")):
-                    env["BLOOD_PKG_CACHE"] = str(Path.home() / ".cache/blood/pkgs")
+                if (not env.get("BLOOD_PKG_CACHE") and not env.get("BLOOD_CACHE_DIR")
+                        and not os.path.isabs(env.get("XDG_CACHE_HOME", ""))):
+                    env["BLOOD_PKG_CACHE"] = str(Path.home() / ".cache/blood/v1/pkgs")
                 env.update(HOME=isolated["HOME"], XDG_CONFIG_HOME=isolated["XDG_CONFIG_HOME"],
                            ICHOR_EDITOR_CLI=str(cli.resolve()), ICHOR_EDITOR_TEMPLATE=template)
             if scenario == "monitor":
