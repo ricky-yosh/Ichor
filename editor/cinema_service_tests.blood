@@ -1,0 +1,422 @@
+namespace ichoreditor
+
+// The three imported inputs use the ordinary content decoder. The 80-cycle
+// tone loops in source layers to keep every inspect reply inside the wire
+// limit, with one final half layer to make exactly ten seconds.
+fn cinema_inputs() -> Vec<ichor.content.Source> fails { ichor.audio.Error } {
+    let origin = ichor.content.Origin { license: "CC0", notice: "Dawn", distribute: true }
+    let animation = r#"{"format":"ichor.animation/1","graph":{"id":"row","version":1,"is_3d":true,
+        "rig":[{"name":"blade","parent":0}],"clips":[{"id":"pull","version":1,"looping":false,
+        "keys":[{"tick":0,"local":[{}]},{"tick":132,"local":[{"translation":{"x":16.5}}]}]}],
+        "nodes":[{"Sample":{"clip":0}}]}}"#
+    let result: Vec<ichor.content.Source> = [ichor.content.Source { asset_id: "row", kind: "animation",
+        path: "cinema/row.animation", origin: origin.clone(), bytes: std.bytes.of_str(animation) }]
+    let rights = ichor.audio.Rights { license: "CC0", attribution: "Dawn", reviewer: "tester",
+        modify: true, distribute: true }
+    for id in ["tone", "hit"] {
+        let frames: u64 = if id == "tone" { 7680 } else { 320 }
+        let pcm: Vec<i16> = Vec.filled(frames, 0)
+        if id == "hit" { pcm[0] = 4096 }
+        else {
+            for i in 0..frames {
+                let phase = (i % 96).to_i64() - 48
+                pcm[i] = (16 * (24 - (if phase < 0 { -phase } else { phase }))).to_i16()
+            }
+        }
+        let take = ichor.audio.import_take("test", "$id.wav", rights, ichor.audio.wav(pcm)?)?
+        let layers: Vec<ichor.audio.Layer> = []
+        let count: u64 = if id == "tone" { 63 } else { 1 }
+        for i in 0..count {
+            layers.push(ichor.audio.Layer { id: "layer-$i", take: "test", offset: i * frames,
+                trim_end: if i == 62 { 3840 } else { 0 } })
+        }
+        let cue = ichor.audio.Source { id: id.clone(), revision: 1, rights: rights.clone(), takes: [take], layers, notes: [] }
+        result.push(ichor.content.Source { asset_id: id.clone(), kind: "cue", path: "cinema/$id.cue",
+            origin: origin.clone(), bytes: std.bytes.of_str(std.json.encode(cue)) })
+    }
+    result
+}
+
+fn cinema_open(mut service: SourceService) -> Editor needs { std.test.Asserts } {
+    let cat = ichor.catalog.State.new()
+    cat.project_lineage = "fixture-lineage"
+    let e = connected(mut cat, mut service.scene)
+    e.choose(1, matches(e.client, "shots")[0])
+    assert e.layout.canonical("Cinematics") == .Some(2)
+    assert e.client.allowed("author.source.plan") && e.client.allowed("asset.inspect")
+    e
+}
+
+fn cinema_create(mut e: Editor, boat: str, lantern: str) needs { std.test.Asserts } {
+    for (key, value) in [("asset", "dawn"), ("name", "Dawn arrival"), ("license", "CC0"), ("notice", "Dawn")] {
+        e.source_action(2, .Field { key: key.clone(), value: value.clone() })
+    }
+    e.source_action(2, .Placement("root"))
+    e.cinema_action(2, .Command("create"))
+    for (id, camera, tick) in [("B", boat.clone(), 180u64), ("C", lantern.clone(), 438u64)] {
+        e.cinema_action(2, .Seek(tick))
+        e.cinema_action(2, .Field { name: "shot", text: id.clone() })
+        e.cinema_action(2, .Field { name: "camera", text: camera.clone() })
+        e.cinema_action(2, .Command("shot.split"))
+    }
+    let _ = e.cinema_tick()
+    assert e.client.sources.get_view(2) is .Some(state) && state.cinema.sequence is .Some(s) && s.shots.len() == 3
+}
+
+fn cinema_add_track(mut e: Editor, kind: str, track: str, actor: str, media: str) needs { std.test.Asserts } {
+    e.cinema_action(2, .Kind(kind.clone()))
+    e.cinema_action(2, .Field { name: "new-track", text: track.clone() })
+    if kind == "animation" {
+        e.cinema_action(2, .Field { name: "actor", text: actor.clone() })
+        e.cinema_action(2, .Field { name: "joint", text: "blade" })
+    }
+    e.cinema_action(2, .Command("track.add"))
+    e.cinema_action(2, .Section("Media"))
+    e.cinema_action(2, .Field { name: "media", text: media.clone() })
+    e.cinema_action(2, .Media)
+    assert e.client.pending is .Some(q) && q.work.method == "asset.inspect" &&
+        text_at(q.work.params, "asset_id") == media
+}
+
+fn cinema_add_clip(mut e: Editor, clip: str, from: str, to: str, offset: str, length: str)
+    needs { std.test.Asserts } {
+    assert e.client.sources.get_view(2) is .Some(state) && state.cinema.media.is_some()
+    for (name, text) in [("new-clip", clip.clone()), ("from", from.clone()), ("to", to.clone()),
+        ("source-in", offset.clone()), ("length", length.clone())] {
+        e.cinema_action(2, .Field { name: name.clone(), text: text.clone() })
+    }
+    e.cinema_action(2, .Command("clip.add"))
+    let _ = e.cinema_tick()
+    assert e.client.sources.get_view(2) is .Some(state) && state.cinema.clip == clip && state.cinema.issue.is_empty()
+}
+
+fn cinema_reviewed_edit(mut e: Editor) {
+    for (item, field, value, command) in [("A", "cut", "192", "shot.roll"),
+        ("swing", "start", "186", "clip.trim"), ("splash", "start", "192137", "clip.move")] {
+        e.cinema_action(2, .Select(item.clone()))
+        e.cinema_action(2, .Field { name: field.clone(), text: value.clone() })
+        e.cinema_action(2, .Command(command.clone()))
+    }
+    let _ = e.cinema_tick()
+}
+
+fn cinema_commit(mut service: SourceService, mut e: Editor, method: str = "apply")
+    needs { std.sys.Clock, std.os.Libc, std.test.Asserts } {
+    let prior = service.scene.revision
+    if method == "apply" {
+        e.source_action(2, .Preview)
+        let result = service.step(mut e)
+        if result != "author.source.plan" { std.test.fail_msg("Cinema plan failed · $result"); return }
+        assert service.scene.revision == prior
+        e.source_action(2, .Apply)
+    } else { e.source_action(2, if method == "redo" { .Redo } else { .Undo }) }
+    assert e.client.review is .Some(review) && review.method == "author.source.$method"
+    e.client.submit()
+    assert service.step(mut e) == "author.source.$method"
+    assert service.scene.revision == prior + 1
+    assert service.step(mut e) == "session.subscribe"
+    assert service.step(mut e) == "author.source.inspect"
+    let _ = e.cinema_tick()
+    assert e.client.sources.get_view(2) is .Some(state) && state.cinema.sequence.is_some() &&
+        !state.dirty() && state.source is .Some(info) && info.source_revision == prior + 1
+}
+
+fn cinema_check(s: ichor.cinema.Sequence, edited: bool) needs { std.test.Asserts } {
+    let cut: u64 = if edited { 192 } else { 180 }
+    assert s.shots[0].end == cut && s.shots[1].start == cut && s.shots[1].end == 438
+    assert s.tracks.len() == 3 && s.tracks[1].clips[0].end == 480000
+    let row = s.tracks[0].clips[0]
+    let hit = s.tracks[2].clips[0]
+    assert row.end == 300 && row.start == (if edited { 186 } else { 180 }) &&
+        row.source_in == (if edited { 18 } else { 12 })
+    assert hit.start == (if edited { 192137 } else { 192000 }) && hit.end == hit.start + 320
+}
+
+priv fn cinema_base(mut service: SourceService) -> Editor
+    needs { std.sys.Clock, std.os.Libc, std.test.Asserts } fails { ichor.audio.Error, ichor.content.Error } {
+    for id in ["boat", "lantern", "oar"] {
+        service.scene.scenes[0].objects.push(ichor.scene.Object { object_id: id.clone(), name: id.clone(),
+            position: [0.0, 0.0, 0.0], generation: 1 })
+    }
+    for input in cinema_inputs()? {
+        let revision = service.content.revision
+        let _ = ichor.content.adopt(mut service.content, revision, "human", input)?
+    }
+    let e = cinema_open(mut service)
+    cinema_create(mut e, "boat", "lantern")
+    cinema_add_track(mut e, "animation", "Oar", "oar", "row")
+    assert service.step(mut e) == "asset.inspect"
+    cinema_add_clip(mut e, "swing", "180", "300", "12", "133")
+    cinema_add_track(mut e, "music", "Music", "", "tone")
+    assert service.step(mut e) == "asset.inspect"
+    cinema_add_clip(mut e, "theme", "0", "480000", "0", "480000")
+    cinema_add_track(mut e, "foley", "Foley", "", "hit")
+    assert service.step(mut e) == "asset.inspect"
+    cinema_add_clip(mut e, "splash", "192000", "192320", "0", "320")
+    assert service.authored.sources.is_empty() && service.scene.revision == 0
+    e
+}
+
+test "CINEMA-003 Rune builds Dawn from blank, recovers exact pinned input, saves, reverses and reopens through a new client" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("rune-cinema")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let .Some(blocks) = ichor.author.Blocks.open(std.path.join(dir.path(), "source.db"), "p-demo") else { assert false; return }
+        let service = SourceService { blocks }
+        let fresh = cinema_base(mut service)?
+        let draft = fresh.client.source_drafts()
+        assert draft.len() == 1 && draft[0].valid() && draft[0].gesture.contains("source.dependencies")
+        let e = cinema_open(mut service)
+        assert e.resume_source(draft[0], 2) && e.client.pending.is_none() && e.client.review.is_none()
+        let _ = e.cinema_tick()
+        assert e.client.sources.get(2)?.commands == fresh.client.sources.get(2)?.commands
+        let .Some(initial) = e.client.sources.get(2)?.cinema.sequence else { assert false; return }
+        cinema_check(initial, false)
+        cinema_commit(mut service, mut e)
+        let pins = service.authored.sources[0].dependencies.clone()
+        assert pins.len() == 3 && pins[0].asset_id == "row" && pins[1].asset_id == "tone" && pins[2].asset_id == "hit"
+        cinema_reviewed_edit(mut e)
+        let gesture = e.client.source_drafts()
+        assert gesture.len() == 1 && gesture[0].base.source_revision == 1
+        let recovered = cinema_open(mut service)
+        assert recovered.resume_source(gesture[0], 2)
+        assert service.step(mut recovered) == "author.source.inspect"
+        let _ = recovered.cinema_tick()
+        let ready = recovered.client.sources.get(2)?
+        assert ready.source.is_some() && ready.incoming.is_none() && ready.plan.is_none() && ready.dirty()
+        assert ready.commands == e.client.sources.get(2)?.commands && recovered.client.pending.is_none()
+        assert service.scene.revision == 1 && ichor.cinema.read(service.authored.sources[0].data)? == initial
+        cinema_commit(mut service, mut recovered)
+        let edited = ichor.cinema.read(service.authored.sources[0].data)?
+        cinema_check(edited, true)
+        assert !e.can_resume_source(gesture[0]).is_some()
+        cinema_commit(mut service, mut recovered, "undo")
+        assert ichor.cinema.read(service.authored.sources[0].data)? == initial
+        cinema_commit(mut service, mut recovered, "redo")
+        assert ichor.cinema.read(service.authored.sources[0].data)? == edited
+        let reopened = cinema_open(mut service)
+        assert reopened.can_resume_source(gesture[0]).is_none()
+        reopened.source_action(2, .Inspect("dawn"))
+        assert service.step(mut reopened) == "author.source.inspect"
+        let _ = reopened.cinema_tick()
+        let state = reopened.client.sources.get(2)?
+        assert !state.dirty() && state.cinema.sequence == .Some(edited.clone()) && state.cinema_pins().len() == 3
+        assert std.json.encode(state.cinema_pins()) == std.json.encode(pins)
+        assert state.source is .Some(info) && info.source_revision == 4 && info.placements[0].object_id == "root"
+    }
+}
+
+fn cinema_direct(mut e: Editor) {
+    e.cinema_action(2, .Select("B"))
+    for (key, tick, channel, value) in [
+        ("x0", 192u64, "position", "[0,0,0]"), ("x1", 288u64, "position", "[4,0,0]"),
+        ("q0", 192u64, "orientation", "[0,0,0,1]"),
+        ("q1", 288u64, "orientation", "[0,0.25881904510252074,0,0.9659258262890683]"),
+        ("f0", 192u64, "fov", "[60]"), ("f1", 288u64, "fov", "[40]"),
+    ] {
+        e.cinema_action(2, .Seek(tick))
+        e.cinema_action(2, .Field { name: "key", text: key.clone() })
+        e.cinema_action(2, .Field { name: "key-channel", text: channel.clone() })
+        e.cinema_action(2, .Field { name: "key-value", text: value.clone() })
+        e.cinema_action(2, .Command("key.add"))
+    }
+    e.cinema_action(2, .Select("theme"))
+    e.cinema_action(2, .Field { name: "start", text: "153600" })
+    e.cinema_action(2, .Command("clip.trim"))
+    e.cinema_action(2, .Field { name: "gain", text: "-6" })
+    e.cinema_action(2, .Field { name: "fade-in", text: "2400" })
+    e.cinema_action(2, .Command("clip.mix"))
+    let _ = e.cinema_tick()
+}
+
+priv fn cinema_publish(mut service: SourceService, mut e: Editor)
+    needs { std.test.Asserts, std.sys.Clock, std.os.Libc } fails { ichor.content.Error } {
+    let params = std.json.object()
+    params.push("project_id", string("p-demo"))
+    params.push("idempotency_key", string("dawn-${service.scene.revision}"))
+    params.push("license", string("CC0"))
+    params.push("notice", string("Dawn"))
+    params.push("expected_revision", std.json.Value.from_u64(service.scene.revision))
+    params.push("expected_content_revision", std.json.Value.from_u64(service.content.revision))
+    let access = ichor.rpc.Access { writer: "human", edit: true, build: true }
+    let staged = ichor.content.stage_sources(mut service.content, mut service.stamps, service.scene,
+        ichor.audio.State.new(), service.authored, access, params.finish())
+    assert staged.code.is_empty()
+    let rev = service.content.revision
+    let ticket = ichor.content.prepare(mut service.content, rev, "human", false)?
+    service.scene.content_generation = ichor.content.publish(mut service.content, "human", ticket.attempt, true)?
+    e.client.refresh()
+    assert service.step(mut e) == "session.snapshot"
+    e.source_action(2, .Inspect("dawn"))
+    assert service.step(mut e) == "author.source.inspect"
+    let _ = e.cinema_tick()
+}
+
+test "CINEMA-003 published captures reject the late A seek, B keys and linked Foley yield two exact bounded auditions" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("rune-cinema-sample")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let .Some(blocks) = ichor.author.Blocks.open(std.path.join(dir.path(), "source.db"), "p-demo") else { assert false; return }
+        let service = SourceService { blocks }
+        let e = cinema_base(mut service)?
+        cinema_reviewed_edit(mut e)
+        cinema_direct(mut e)
+        // Rehearse alternate key timing before keeping the full directing pass.
+        for tick in [240u64, 288u64] {
+            for id in ["x1", "q1", "f1"] {
+                e.cinema_action(2, .Select(id.clone()))
+                e.cinema_action(2, .Seek(tick))
+                e.cinema_action(2, .Command("key.retime"))
+            }
+        }
+        let _ = e.cinema_tick()
+        let resumed = cinema_open(mut service)
+        resumed.client.nonce = "restored-cinema"
+        provide { std.sys.MemFs, DraftStore.Fixture } {
+            assert e.private_tick()
+            let .Some(scope) = e.client.private_scope() else { assert false; return }
+            let bytes = std.sys.Fs.read_text(scope)?
+            assert bytes.len() > 4096 && !bytes.contains("idempotency_key") && !bytes.contains("wav_base64") &&
+                !bytes.contains("source_hash") && !bytes.contains(".grant")
+            let _ = resumed.private_tick()
+            let .Some(record) = resumed.private_offer() else { assert false; return }
+            assert record.editor == "Source" && record.axis == "cinema" && resumed.client.pending.is_none()
+            let cmds = ui.Cmds.new<Action>()
+            let epoch = resumed.drafts_private.saved.epoch.clone()
+            update(mut resumed, .Private(.Resume { epoch, id: record.id.clone(), panel: 2 }), mut cmds)
+            let _ = resumed.private_tick()
+            let _ = resumed.cinema_tick()
+            assert resumed.client.sources.get(2)?.commands == e.client.sources.get(2)?.commands
+            assert resumed.client.sources.get(2)?.cinema.sequence == e.client.sources.get(2)?.cinema.sequence
+            assert resumed.client.pending.is_none() && resumed.client.review.is_none() && service.scene.revision == 0
+            assert resumed.cinema_escape(1) && resumed.client.sources.get(2)?.dirty()
+            let _ = resumed.private_tick()
+            assert !resumed.client.sources.get(2)?.dirty() && resumed.drafts_private.saved.records.is_empty()
+        }
+        let .Some(s) = e.client.sources.get(2)?.cinema.sequence else { assert false; return }
+        let middle = s.camera(240)?
+        assert middle.position[0] == 2.0 && middle.fov == 50.0 && (middle.orientation[1] - 0.13052619222).abs() < 0.000001
+        e.cinema_action(2, .Select("x0"))
+        e.cinema_action(2, .Field { name: "key", text: "collision" })
+        e.cinema_action(2, .Command("key.add"))
+        assert e.client.sources.get(2)?.cinema.issue.contains("cinema.duplicate_key")
+        assert e.client.sources.get(2)?.cinema.sequence == .Some(s.clone())
+        cinema_commit(mut service, mut e)
+        for id in ["x1", "q1", "f1"] {
+            e.cinema_action(2, .Select(id.clone()))
+            e.cinema_action(2, .Seek(240))
+            e.cinema_action(2, .Command("key.retime"))
+        }
+        cinema_commit(mut service, mut e)
+        let moved = ichor.cinema.read(service.authored.sources[0].data)?.camera(240)?
+        assert moved.position[0] == 4.0 && moved.fov == 40.0
+        cinema_commit(mut service, mut e, "undo")
+        assert ichor.cinema.read(service.authored.sources[0].data)? == s
+        e.cinema_action(2, .Select("A"))
+        e.cinema_action(2, .Field { name: "delta", text: "6" })
+        e.cinema_action(2, .Field { name: "links", text: r#"["x0","x1","q0","q1","f0","f1","theme","splash"]"# })
+        e.cinema_action(2, .Command("shot.ripple"))
+        cinema_commit(mut service, mut e)
+        let linked = ichor.cinema.read(service.authored.sources[0].data)?
+        assert linked.duration == 606 && linked.camera(246)?.position[0] == 2.0
+        assert linked.tracks[0].clips[0].start == 186 && linked.tracks[2].clips[0].start == 196937
+        cinema_commit(mut service, mut e, "undo")
+        assert ichor.cinema.read(service.authored.sources[0].data)? == s
+        cinema_publish(mut service, mut e)?
+        let revision = service.scene.revision
+        let cursor = service.scene.cursor()
+        e.cinema_action(2, .Select("B"))
+        e.cinema_action(2, .Follow)
+        e.cinema_action(2, .Seek(191))
+        let _ = e.cinema_tick()
+        let .Some(request) = e.client.pending.clone() else { assert false; return }
+        let .Source(late) = request.reason else { assert false; return }
+        assert service.step(mut e) == "cinema.sample"
+        let .Some(first) = e.client.sources.get(2)?.cinema.preview.visible() else { assert false; return }
+        assert first.frame.shot == "A" && first.frame.cut && first.image.is_some() && first.audio.is_none()
+        for (tick, shot) in [(192u64, "B"), (437u64, "B"), (438u64, "C"), (240u64, "B")] {
+            e.cinema_action(2, .Seek(tick))
+            let _ = e.cinema_tick()
+            assert service.step(mut e) == "cinema.sample"
+            let .Some(picture) = e.client.sources.get(2)?.cinema.preview.visible() else { assert false; return }
+            assert picture.frame.shot == shot && picture.frame.tick == tick && picture.frame.cut && picture.audio.is_none()
+            let .Some(image) = picture.image else { assert false; return }
+            assert image.pixels()?.len() == 384 * 216 * 4
+        }
+        e.client.source_reply(late, ichor.rpc.success(first).data)
+        let .Some(current) = e.client.sources.get(2)?.cinema.preview.visible() else { assert false; return }
+        assert current.frame.tick == 240 && current.frame.shot == "B" && current.frame.poses[0].source_tick == 72
+        assert current.frame.poses[0].value[0] == 9.0 && current.frame.fov == 50.0 && current.audio.is_none()
+        assert e.client.sources.get(2)?.cinema.shot == "B" && e.cinema_listener().is_none()
+        e.cinema_action(2, .Field { name: "span", text: "3" })
+        let scene = ui.Scene.open<Action>(8192, 1280.0, 1080.0)
+        scene.prefer(.Instant)
+        e.cinema_action(2, .Seek(239))
+        e.cinema_action(2, .Follow)
+        cinema_render(mut scene, mut e)
+        cinema_press(mut scene, mut e, cinema_view(2).child("cinema-Measure published mix"))
+        assert e.cinema_audio_request(2) && service.step(mut e) == "cinema.sample"
+        cinema_render(mut scene, mut e)
+        assert e.cinema_listener().is_none() && e.client.sources.get(2)?.cinema.mix is .Some(mix) &&
+            mix.frames == 2400 && mix.sample == 192137 && mix.peak == 4232 && mix.bars.len() == 128
+        let _ = cinema_bounds(scene, cinema_view(2).child("mix-levels"))
+        let prior: Vec<i16> = []
+        let token: u64 = 0
+        for pass in 0..2 {
+            e.cinema_action(2, .Seek(239))
+            e.cinema_action(2, .Listen)
+            assert e.cinema_audio_request(2) && service.step(mut e) == "cinema.sample"
+            let .Some(wave) = e.client.sources.get(2)?.cinema.voice.wave else { assert false; return }
+            let pcm = ichor.audio.decode_wav(wave.bytes)?
+            assert pcm.len() == 2400 && pcm[937] == 4232 && wave.epoch > token
+            if pass == 1 { assert pcm == prior }
+            prior = pcm.clone()
+            token = wave.epoch
+            e.cinema_action(2, .Stop)
+            assert e.cinema_listener().is_none() && e.client.sources.get(2)?.cinema.voice.wave.is_none()
+        }
+        assert service.scene.revision == revision && service.scene.cursor() == cursor && !e.client.sources.get(2)?.dirty()
+    }
+}
+
+test "CINEMA-003 protected media recovery and review recheck scope, access and current rights" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("rune-cinema-rights")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let .Some(blocks) = ichor.author.Blocks.open(std.path.join(dir.path(), "source.db"), "p-demo") else { assert false; return }
+        let service = SourceService { blocks }
+        let e = cinema_base(mut service)?
+        let cursor = service.scene.cursor()
+        let draft = e.client.source_drafts()[0]
+        let other = cinema_open(mut service)
+        let foreign = draft.clone()
+        foreign.gesture = draft.gesture.replace(r#""dependencies":[{"asset_id":"row""#, r#""dependencies":[{"asset_id":"other""#)
+        assert foreign.gesture != draft.gesture && other.can_resume_source(foreign).is_none()
+        let unsafe = draft.clone()
+        unsafe.gesture = draft.gesture.replace(r#""dependencies":[{"asset_id":"row""#, r#""dependencies":[{"asset_id":"private.grant""#)
+        assert !unsafe.valid() && !other.resume_source(unsafe, 2)
+        let .Some(tools) = e.client.catalog.clone() else { assert false; return }
+        let restricted = tools.clone()
+        restricted.tools.retain { tool => tool.name != "asset.inspect" }
+        other.client.catalog = .Some(restricted.clone())
+        assert !other.resume_source(draft, 2) && other.client.pending.is_none()
+        e.source_action(2, .Preview)
+        assert service.step(mut e) == "author.source.plan"
+        e.source_action(2, .Apply)
+        assert e.client.review.is_some()
+        e.client.catalog = .Some(move restricted)
+        e.client.submit()
+        assert e.client.review.is_none() && e.client.pending.is_none()
+        e.client.catalog = .Some(move tools)
+        e.source_action(2, .Preview)
+        assert service.step(mut e) == "author.source.plan"
+        e.source_action(2, .Apply)
+        let revision = service.content.revision
+        ichor.content.revoke(mut service.content, revision, "human", "hit")?
+        e.client.submit()
+        assert service.step(mut e) == "asset.rights"
+        assert service.scene.cursor() == cursor && service.scene.revision == 0 && service.authored.sources.is_empty()
+        let state = e.client.sources.get(2)?
+        assert state.dirty() && state.plan.is_none() && state.issue.contains("asset.rights")
+    }
+}

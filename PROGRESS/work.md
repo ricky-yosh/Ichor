@@ -340,6 +340,27 @@ output or assistive technology.
   ```sh
   ICHOR_REQUIRE_SOURCE_DEBUG=1 blood test integration/code_cycle_tests.blood integration/gamecode_tests.blood integration/source_debug_tests.blood integration/workflow_trust_tests.blood --engine native --timeout 600 --json
   ```
+- **GUI-FOUND-001, GUI-UX-005/006, GUI-LAYOUT-005, CINEMA-003**.
+  On `eb0be8d9` the full native editor suite passed 211/211.
+  [Role checks](../editor/theme_tests.blood) changed tokens on Assets
+  and Mesh, measured the local strip override and preserved a live draft.
+  [Toolbar checks](../editor/workspace_toolbar_tests.blood) exercised
+  overflow, stale context, scaled caret restoration and two Scene copies.
+  On `f4de8440` the [Dawn process](../integration/cinema_editor_tests.blood)
+  and [CLI](../integration/cinema_tests.blood) coverage passed 3/3
+  with release tools from `94ebd77c`. After another writer moved the
+  first cut, explicit replan, Apply, Undo and Redo left Dawn at r6.
+  A second service and fresh editor reopened and published the same
+  source. The CLI independently read the cut at 192, animation in-point
+  18 and Foley start 192137. Sampled 384 × 216 service images changed
+  across 191/192 and 437/438. Both reads at 240 matched with no scene
+  mutation. These frames do not depict the editor. Compare running
+  windows with 29 and listen on a device before native acceptance.
+
+  ```sh
+  blood test editor/ --engine native --timeout 900 --json
+  blood test integration/cinema_editor_tests.blood integration/cinema_tests.blood --engine native --timeout 2100 --json
+  ```
 
 ## Merged-main debugging and catalog checks
 

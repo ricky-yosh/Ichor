@@ -315,7 +315,9 @@ draft while the project stays with the service.
 **Maximize** (also **Zoom Panel** in search) uses the pane’s window area
 without changing the stored split tree. **Restore Layout** reveals the
 underlying bounds. Focus mode and native fullscreen are separate.
-[The single toolbar](workspace_view.blood) follows the active editor.
+[One centered toolbar](workspace_toolbar.blood) follows each window’s
+active editor. **More** opens the remaining actions. Changing target,
+editor or permissions invalidates the old actions.
 [Close](actions.blood) on a detached host tries its saved return slots
 as one operation. A missing or replaced origin keeps the host open.
 Use **Dock all in workspace** to select a new destination. Closing a
@@ -362,7 +364,8 @@ viewport zoom, authored swatches and game output alone.
 [Sea Glass controls](theme.blood) use stable Rune keys for identity.
 Blood 0.0.23 accepts Light or Dark on the window. Ichor starts with
 Light and resolves semantic roles into Rune's per-frame style palette.
-The Inspector and Assets forms share these fields and actions. A field
+Edit [local tokens](palette.blood) once for the shared controls.
+The toolbar uses a compact spacing and radius override. A field
 keeps a light fill and a dark caret. Rune draws keyboard focus. A thicker
 outline marks hover. Pressing a button reverses its text and background.
 A checkmark identifies the selection. Text identifies unavailable or

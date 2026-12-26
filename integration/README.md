@@ -48,7 +48,7 @@ platform gate.
 | full | Smoke plus portable process cases, including crash recovery, delivery and recordings |
 | tools, progress | Tool APIs and generated documentation in disposable copies |
 | bench, timed | [Agent workflow](../tools/agent-bench/README.md) in full CI and [compiler delay](build_wait_tests.blood) or [real grant expiry](point_expiry_tests.blood), on demand |
-| graphics | [CPU editor settings](graphics_tests.blood) across restart |
+| graphics | [CPU editor settings](graphics_tests.blood) across restart and [Dawn](cinema_editor_tests.blood) through memory Rune and authenticated IPC |
 | rune, lldb, bundle, platform | [Host-specific pairs](../PROGRESS/native-parity.md) |
 
 The process drivers use Blood and ordinary system tools. Tests of existing

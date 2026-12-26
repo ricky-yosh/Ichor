@@ -1,7 +1,7 @@
 namespace ichoreditor
 
 @derive(Copy, Eq)
-enum WorkspaceMenu { Closed, Chooser, Pane, Rail, Drag }
+enum WorkspaceMenu { Closed, Chooser, Pane, Rail, Drag, Tools }
 
 // A pointer capture and a menu belong to the editor that issued them.
 // Never reinterpret a late drop using a new layout or another workspace.
@@ -25,6 +25,8 @@ struct Chrome {
     menu: WorkspaceMenu = .Closed,
     anchor: ui.Id = ui.Id.none(),
     origin: Option<WorkspaceOrigin> = .None,
+    context: Option<ToolContext> = .None,
+    press: Option<ToolIntent> = .None,
     panel: u64 = 0,
     divider: u64 = 0,
     destination: Option<PaneRect> = .None,
@@ -34,13 +36,14 @@ struct Chrome {
 
 enum WorkspaceCommand {
     Layout(Change), Layouts, Shortcuts, Contrast, Enlarge, Fullscreen, Zoom,
-    PinObject, Hide, Float, Inspect,
 }
 
 enum WorkspaceInput {
     Chooser(u64),
     Menu { origin: WorkspaceOrigin, panel: u64, anchor: ui.Id, menu: WorkspaceMenu },
-    Filter(str),
+    Filter { origin: WorkspaceOrigin, value: str },
+    Tool(ToolIntent), PressTool { intent: ToolIntent, event: ui.DragEvent },
+    ToolFocus { origin: WorkspaceOrigin, control: ui.Id },
     Invoke { origin: WorkspaceOrigin, panel: u64, command: WorkspaceCommand },
     Drag { origin: WorkspaceOrigin, panel: u64, divider: u64, area: PaneRect, event: ui.DragEvent },
 }
@@ -63,17 +66,81 @@ fn Editor.cancel_chrome(mut e: Editor, window: u64, mut cmds: ui.Cmds<Action>) -
 
 priv fn Editor.current_origin(e: Editor, origin: WorkspaceOrigin) -> bool {
     let .Some(r) = e.layout.window(origin.window) else { return false }
-    e.client.phase == .Live && !e.closing && e.client.review.is_none() &&
-        (e.focused_window == 0 || e.focused_window == origin.window) &&
+    e.client.phase == .Live && !e.closing && !e.reload && e.client.review.is_none() &&
+        e.layouts.window == 0 && e.keys.window == 0 &&
+        ((!e.keys.observed_focus && e.focused_window == 0 && origin.window == 1) || e.focused_window == origin.window) &&
         e.origin(e.layout.roots[r]) == origin
+}
+
+// A menu hidden by a new context must not leave a keyboard barrier behind.
+fn Editor.check_chrome(mut e: Editor) {
+    if e.chrome.press is .Some(press) && (!e.current_origin(press.origin) ||
+        !(e.tool_context(press.origin) is .Some(current) && current == press.context)) {
+        e.chrome.press = .None
+    }
+    let .Some(origin) = e.chrome.origin else { return }
+    if e.current_origin(origin) {
+        if e.chrome.context.is_none() || e.chrome.context == e.tool_context(origin) { return }
+        if e.landing.is_none() { e.land_window(origin.window) }
+    }
+    e.release_chrome(origin.window)
+}
+
+priv fn Editor.tool_action(mut e: Editor, origin: WorkspaceOrigin, context: ToolContext,
+                           action: ToolAction, mut cmds: ui.Cmds<Action>) {
+    if !e.current_origin(origin) || e.keys.composing == origin.window || e.grab.is_some() ||
+        e.transient.window != 0 || e.client.scenes.candidate.is_some() ||
+        !(e.tool_context(origin) is .Some(current) && current == context) { return }
+    let menu = e.chrome.menu == .Tools && e.chrome.origin == .Some(origin)
+    if !menu && e.chrome.window != 0 { return }
+    let id = origin.focus
+    let anchor = toolbar_id().child("more")
+    if action == .More || action == .Pane {
+        if menu != (action == .Pane) { return }
+        e.show_menu(origin, if menu { .Pane } else { .Tools }, id, anchor, mut cmds)
+        return
+    }
+    if action != .Zoom {
+        let allowed = for item in e.context_tools(id, context) {
+            if item.action == action && item.reason.is_empty() { break true }
+        } else { false }
+        if !allowed { return }
+    }
+    if menu { let _ = e.cancel_chrome(origin.window, mut cmds) }
+    match action {
+        .Inspect => e.position(id, 0.0, 0.0),
+        .Scenes => e.scene_action(.Open(origin.window)),
+        .Pan(dx) => e.change(.Pan { id, dx, dy: 0 }),
+        .PinObject(_) => e.inspector_action(id, .Pin),
+        .Float => e.inspector_action(id, .Float),
+        .Hide => e.inspector_action(id, .Hide),
+        .BringBack => e.inspector_action(id, .BringBack),
+        .PinPane => e.change(.Pin(id)),
+        .Mesh(tool) => e.mesh_action(id, .Tool(tool.clone())),
+        .Sprite(tool) => e.sprite_action(id, .Tool(tool.clone())),
+        .Terrain(tool) => e.terrain_action(id, .Tool(tool.clone())),
+        .FitTerrain => e.terrain_action(id, .Fit),
+        .Zoom => e.zoom_panel(origin.window, true),
+        .More | .Pane => (),
+    }
 }
 
 priv fn Editor.show_menu(mut e: Editor, origin: WorkspaceOrigin, menu: WorkspaceMenu,
                          panel: u64, anchor: ui.Id, mut cmds: ui.Cmds<Action>) {
-    if !e.current_origin(origin) { return }
+    if !e.current_origin(origin) || e.keys.composing == origin.window { return }
+    if e.chrome.window != 0 && !(e.chrome.menu == .Tools && menu == .Pane && e.chrome.origin == .Some(origin)) { return }
+    if menu == .Pane || menu == .Tools {
+        let .Some(pos) = e.layout.locate(panel) else { return }
+        let root = e.layout.roots[pos.root]
+        let group = root.groups[pos.group]
+        if root.id != origin.window || group.active != panel || !e.visible(root, group) { return }
+    }
     e.dismiss()
-    e.chrome = Chrome { window: origin.window, menu, panel, anchor, origin: .Some(origin) }
-    let first = if menu == .Pane { "close" } else { "find" }
+    e.last_invocation += 1
+    let opened = WorkspaceOrigin { invocation: e.last_invocation, ..origin }
+    let context: Option<ToolContext> = if menu == .Tools { e.tool_context(opened) } else { .None }
+    e.chrome = Chrome { window: origin.window, menu, panel, anchor, origin: .Some(opened), context }
+    let first = if menu == .Pane || menu == .Tools { "close" } else { "find" }
     cmds.focus(ui.key("canvas").child("popover").child("menu").child(first))
 }
 
@@ -85,11 +152,30 @@ fn Editor.workspace_input(mut e: Editor, event: WorkspaceInput, mut cmds: ui.Cmd
             e.show_menu(origin, .Chooser, 0, ui.Id.none(), mut cmds)
         },
         .Menu { origin, panel, anchor, menu } => e.show_menu(origin, menu, panel, anchor, mut cmds),
-        .Filter(value) => {
-            if e.chrome.menu == .Chooser || e.chrome.menu == .Rail { e.chrome.query = value.clone() }
+        .Tool(intent) => e.tool_action(intent.origin, intent.context, intent.action, mut cmds),
+        .PressTool { intent, event: drag } => {
+            if drag.kind == .Start {
+                if e.current_origin(intent.origin) && e.keys.composing == 0 { e.chrome.press = .Some(intent.clone()) }
+                return
+            }
+            let held = std.mem.replace(mut e.chrome.press, .None)
+            if drag.kind == .End && held is .Some(press) && press == intent && drag.rect.contains(drag.x, drag.y) {
+                e.tool_action(intent.origin, intent.context, intent.action, mut cmds)
+            }
+        },
+        .ToolFocus { origin, control } => {
+            if !e.current_origin(origin) || e.chrome.window != 0 || e.transient.window != 0 ||
+                e.layout.quiet || e.keys.composing == origin.window { return }
+            if control.is_none() { e.land_window(origin.window) } else { cmds.focus(control) }
+        },
+        .Filter { origin, value } => {
+            if e.chrome.origin == .Some(origin) && (e.chrome.menu == .Chooser || e.chrome.menu == .Rail) {
+                e.chrome.query = value.clone()
+            }
         },
         .Invoke { origin, panel, command } => {
-            if !e.current_origin(origin) || (e.chrome.window != 0 && e.chrome.origin != .Some(origin)) { return }
+            if !e.current_origin(origin) || e.chrome.origin != .Some(origin) || e.chrome.panel != panel ||
+                e.chrome.menu == .Tools || e.chrome.menu == .Drag { return }
             let window = origin.window
             e.release_chrome(window)
             match command {
@@ -102,19 +188,15 @@ fn Editor.workspace_input(mut e: Editor, event: WorkspaceInput, mut cmds: ui.Cmd
                 .Zoom => {
                     if origin.focus == panel { e.zoom_panel(window, true) }
                 },
-                .PinObject => cmds.send(.Inspector { panel, command: .Pin }),
-                .Float => cmds.send(.Inspector { panel, command: .Float }),
-                .Hide => cmds.send(.Inspector { panel, command: .Hide }),
-                .Inspect => cmds.send(.InspectSelection(panel)),
             }
         },
         .Drag { origin, panel, divider, area, event: drag } => {
             if drag.kind == .Cancel {
-                if e.chrome.menu == .Drag { let _ = e.cancel_chrome(origin.window, mut cmds) }
+                if e.chrome.menu == .Drag && e.chrome.origin == .Some(origin) { let _ = e.cancel_chrome(origin.window, mut cmds) }
                 return
             }
-            if !e.current_origin(origin) || origin.zoom != 0 { e.release_chrome(origin.window); return }
-            if drag.kind == .Start {
+            if !e.current_origin(origin) || origin.zoom != 0 { return }
+            if drag.kind == .Start && e.chrome.window == 0 {
                 e.chrome = Chrome { window: origin.window, menu: .Drag, origin: .Some(origin), panel, divider }
                 return
             }
