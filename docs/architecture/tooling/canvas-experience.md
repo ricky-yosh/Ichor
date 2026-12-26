@@ -186,15 +186,12 @@ Copying text grants no authorization and creates no network handoff; clipboard t
   omitted, unknown and denied values. An empty hit or explicit clear
   deselects locally. Dismiss an idle unpinned card. Deselecting, changing
   tools or hiding cannot discard or apply a draft.
-- Float near the visible selection. Fit inside the work area clear of
-  its projected bounds, active controls and reserved chrome. Never pan
-  the camera. If space runs out, compact with reachable details or offer
-  docking, hiding or [native detach](canvas-layout.md#docking-tabbing-floating-and-pinning).
-  Keep inspection reachable even when the target fills the view. Recompute
-  on a new selection **before** editing. During input hold the card, caret
-  and scroll still, even on remote motion or an error. Only an explicit
-  move or a host constraint can force repositioning. Keep the draft and
-  focus through that transition.
+- [Place the card](inspector-continuity.md#place-the-card) near the
+  selection without covering it, moving the camera or changing zoom.
+  Keep manual placement predictable. Offer compact controls, details,
+  docking, hiding and native detach. Preserve the same fields and draft.
+  Hold unfinished input still. If it becomes unreachable, offer
+  [explicit recovery](inspector-continuity.md#hold-unfinished-input).
 - An **Inspector pin** binds this editor to the inspected identity and
   generation. Another selection cannot retarget it. Unpin explicitly.
   Keep unresolved input bound to its original target. Clear a deleted
@@ -207,9 +204,9 @@ Copying text grants no authorization and creates no network handoff; clipboard t
   Keep text and composition. If details are hidden say what is unavailable.
   Distinguish a separate field or object change from that conflict. Even
   then, invalidate a stale plan and check dependencies before submitting.
-- Offer comparison, taking saved values explicitly or reviewing a fresh
-  proposal using the draft. No guessed merge. A second race reopens review.
-  Handle [pending outcomes](canvas-events.md#coalescing-concurrency-and-disconnect)
+- [Resolve the exact change](inspector-continuity.md#resolve-the-exact-change)
+  before replacing a draft or deleting its target. No guessed merge.
+  A second race reopens review. Handle [pending outcomes](canvas-events.md#coalescing-concurrency-and-disconnect)
   and [revocation](canvas-layout.md#personal-independence-and-collaboration-boundaries)
   before resuming. Test [pins and concurrent writes](workspace-witnesses.md#select-pin-and-resolve).
 - Ordinary Undo targets your own work. To [undo an agent change](session-design.md#reversing-an-agent-edit),
@@ -225,7 +222,8 @@ including development-only controls. Show queued, running and terminal
 state, manifest, input revision and cancellation. Keep [result review](canvas-events.md#review-a-job-result)
 available through Activity and search. Detailed logs and artifacts open only
 on a deliberate request. A capture labelled historical/stale stays
-labelled stale even if the canvas has advanced.
+labelled stale even if the canvas has advanced. Compare the [project and
+running inputs](inspector-continuity.md#edit-beside-play) before reporting adoption.
 
 ## Text wireframes
 
@@ -314,7 +312,7 @@ single “ease” score.
 | `GUI-UX-005` | Keyboard-only and screen-reader semantic flows complete open → select → inspect → review → cancel in at least 29 of 30 runs with no focus trap; every canvas-only action has a semantic equivalent. On each [claimed device](../../decisions-made/native-storage-and-ui.md#editor) repeat with the platform screen reader. Record focus, announcements and return after cancel separately from any in-memory semantic snapshot. Cover [compact navigation and native shortcut customization](workspace-witnesses.md#route-one-command), conflict recovery and keyboard alternatives to dragging. |
 | `GUI-UX-006` | Focus removes declared distractions and motion while retaining 100% of required focus, revision, error, progress and confirmation signals in an accessibility snapshot. Toggle independently of Maximize, fullscreen and motion preferences in the [running window](workspace-witnesses.md#route-one-command). |
 | `GUI-UX-007` | Copy onboarding/brief emits exactly the previewed text and explicitly selected context, no secrets or hidden transcript; zero automatic process launches, connection changes or engine mutations in fixture runs. Agent transactions are separately authenticated and reflected without a GUI gate. |
-| `GUI-UX-008` | Quiet Canvas, Split Lens and Orbit/Timeline show the same committed revisions, transactions, job states and artifact freshness. Switch the active editor and compare [toolbar context](workspace-witnesses.md#route-one-command). Check [quiet job completion and explicit review](canvas-contract-map.md#job-results-without-interruption). Run the [layout and graphics isolation check](../presentation/presets/inspection.md#layout-and-graphics-isolation) with the same personal profile. |
+| `GUI-UX-008` | Quiet Canvas, Split Lens and Orbit/Timeline show the same committed revisions, transactions, job states and artifact freshness. Switch the active editor and compare [toolbar context](workspace-witnesses.md#route-one-command). Check [quiet job completion and explicit review](canvas-contract-map.md#job-results-without-interruption). Compare [project edits with pinned run inputs](inspector-continuity.md#edit-beside-play). Run the [layout and graphics isolation check](../presentation/presets/inspection.md#layout-and-graphics-isolation) with the same personal profile. |
 | `GUI-UX-009` | Exercise [Point & Tell](point-and-tell.md) on a scene surface and a real replay moment with speech and typing. Show target, attachment and reach. Change camera or replace geometry between display and pick. Resolve the displayed occurrence or require reselection. Correct without repeating the instruction. Check pending and acknowledged choices against the second client's reference. Deny microphone access and complete the typed path. No implicit edit. |
 | `GUI-UX-010` | Take control of the [playable proposal](playable-previews.md), cross the doorway and inspect the live view from a second client. Require distinct trial and live state. Show an admission refusal without taking focus or changing the live view. Discard, then repeat with explicit accept. Only acceptance shows the reviewed edit once in Activity. Restore the prior layout, focus, camera, selection and draft on exit. |
 | `GUI-UX-011` | In the selected [music workflow](music-authoring.md), compose and audition a phrase, reopen it and revise its ending. Compare [saved, failed cook, published and adopted states](song-and-level.md) with the CLI. Hear the chosen revision in the game on an authorized device. Match the auditioned revision. A late old render cannot replace it or overwrite an unfinished edit. |

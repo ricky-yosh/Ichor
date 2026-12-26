@@ -84,7 +84,8 @@ do not establish interactive selection in this preview. Check overlapping
 sprites, occluded meshes, changed cameras and deleted or recreated IDs
 against the displayed frame and [GUI-EVENT-009](../../../PROGRESS/matrix.md#gui-event-009).
 
-**Missing interaction** · Exercise a floating inspector near each edge.
+**Missing interaction** · Exercise [floating placement](../../architecture/tooling/inspector-continuity.md#place-the-card)
+near each edge.
 Keep it clear of the selection without moving the camera. Hold it still
 during input. Filter components, pin the object, change selection and
 unpin. Keep drafts and keyboard focus through agent updates. Repeat with

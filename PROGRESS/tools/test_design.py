@@ -142,6 +142,16 @@ class DesignTests(unittest.TestCase):
         self.assertTrue(any(r["basis"] == "D-EDITOR-WORKSPACES" and review <= set(r["related"])
                             for r in self.data["unillustrated"]))
 
+    def test_editing_next_to_play_does_not_approve_live_propagation(self):
+        rows = {r["id"]: r for r in self.data["design_references"]}
+        for key in ("UI-091", "UX-075"):
+            self.assertEqual(rows[key]["basis"], "Proposed")
+            self.assertTrue({"GUI-EVENT-013", "GUI-UX-008", "SES-SCOPE-008", "E2E-RUN-005"}
+                            <= set(rows[key]["related"]))
+        for key in ("UX-046", "UX-064", "UX-073", "UX-091"):
+            self.assertEqual(rows[key]["basis"], "D-EDITOR-WORKSPACES")
+            self.assertIn("GUI-EVENT-006", rows[key]["related"])
+
     def test_workspace_journey_keeps_independent_observations(self):
         queue = (ROOT / "PROGRESS/queue.md").read_text(encoding="utf-8")
         journey, = (line for line in queue.splitlines() if "[Personal workspaces and native windows]" in line)

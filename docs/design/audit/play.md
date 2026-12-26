@@ -32,7 +32,10 @@
   requires world edit access. The separate [Debug CLI](../../../dev/cli/main.blood)
   and [development service](../../../dev/live/control.blood) support
   `debug.pause`, `debug.queue`, `debug.step` and `debug.resume`.
-  The monitor alone supplies no Step button.
+  The monitor alone supplies no Step button. It reports a mismatch of
+  pinned project revision or content generation. It does not demonstrate
+  [editing beside Play](../../architecture/tooling/inspector-continuity.md#edit-beside-play)
+  in UX-075 or adoption of new physics.
 
 For [SES-DEBUG-015](../../../PROGRESS/matrix.md#ses-debug-015), run the
 [paused door check](../../architecture/tooling/agent-debug.md#paused-door-check)

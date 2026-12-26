@@ -28,7 +28,9 @@ project revision can trigger it. Compare [UX-081](../../../PROGRESS/matrix.md#de
 with [UX-073](../../../PROGRESS/matrix.md#design-ux-073) and
 [UX-091](../../../PROGRESS/matrix.md#design-ux-091). Neither a dirty badge
 nor `Rebase` establishes actor-attributed, same-field comparison. Require
-a real supported field for the race. The depicted Mass control is a study.
+a real supported field for the [race](../../architecture/tooling/workspace-witnesses.md#select-pin-and-resolve).
+[`draft_for`](../../../editor/rpc.blood) carries the full Position vector.
+Vary one component and verify the others. The depicted Mass control is a study.
 
 [46](../../../PROGRESS/matrix.md#design-46) · [47](../../../PROGRESS/matrix.md#design-47) · [GUI-EVENT-006](../../../PROGRESS/matrix.md#gui-event-006)
 

@@ -88,11 +88,14 @@ GUI-LAYOUT-002/008/012/013 · E2E-UI-004 · [UX-044](../../../PROGRESS/matrix.md
 1. Fail creation before detach. Expect the source intact. Then detach
    a dirty Inspector and separately a viewport. Confirm distinct native
    handles and independent surfaces with OS observations, reclaimed source
-   space, same editor ID, target, draft and focus path. Change workspace.
-   The detached view remains open. Native Close returns it once at origin.
-   Switch back and compare tab neighbors, bounds and text. Repeat after
-   explicit redirection, with a collapsed origin branch, with several
-   tabs and with removed destinations. Require [safe return](canvas-layout.md#docking-tabbing-floating-and-pinning).
+   space, same pane and editor IDs, target, selection range and focus
+   path. Use 14, then repeat with `14.` and record exact caret and text.
+   Switch from Scene to Modeling. The native Inspector stays open.
+   Close into inactive Scene without activating it. Return to Scene.
+   Compare all bounds, neighbors, camera, selection, scroll and draft.
+   Detach again and explicitly dock left. Require exactly one instance,
+   unchanged text and no Apply. Repeat with a collapsed origin branch,
+   several tabs and removed destinations. Require [safe return](canvas-layout.md#docking-tabbing-floating-and-pinning).
    Restore a schema 1 secondary root with no origin. Start a new draft and
    press native Close. Offer a destination. Cancel and retain the same
    editor and draft. No guessed placement in the first group.
@@ -133,24 +136,39 @@ GUI-EVENT-006/008/009/010 · GUI-LAYOUT-005/006 · GUI-UX-002/005
    in 2D and 3D. Compare keyboard and outline. Try overlap, occlusion,
    stale frame and empty space. Require the intended visible identity or
    explicit refusal. Move the selection near each edge before typing.
-   Measure zero card overlap where a clear placement fits. Force compact
-   mode, docking, hiding and return (UX-061/065/080). Verify unchanged
-   camera, accessible details and focus. A cancel cannot commit.
-2. [Pin Rowboat](../../design/catalog-inspection.md), select Pier and
-   switch tools (UX-064/066). Keep the pinned identity, field text, caret
-   and base while editing. Measure zero unsolicited movement during input.
-   Unpin with a draft. Protect it before retargeting. Delete and recreate
-   the same name (UX-090). Require a cleared selection, no rebound pin
-   or late Apply. A background update cannot activate the editor.
-3. On a supported numeric field use base 12 and draft 14. Compare a Pier
-   update (UX-081), another field, then Sol saving 16 on the same field
-   (UI-105, UX-073/091). Repeat with a human writer. Match the [conflict
-   presentation](canvas-experience.md#inspect-edit-and-recover). The Mass
-   label is illustrative. Take saved, cancel, or reread, plan and explicitly
-   review 14 on separate copies. Require zero writes for the first two and
-   one receipt for the last. Undo and Redo through authorized history.
-4. Race the replan, drop the reply, disconnect and revoke write or read
-   separately. Check [reconciliation](session-design.md#concurrent-edits-undo-and-redo)
+   Check [placement](inspector-continuity.md#place-the-card) against each
+   exclusion, minimum size, full-screen selection and a manual overlap.
+   Measure zero initial overlap, camera or scale change. Narrow and widen
+   a clean card (UX-061). Repeat dirty, including monitor loss. Verify no
+   unsolicited reflow and reachable recovery. Cancel a move, then dock,
+   resize, hide, reveal and float (UX-065/080). Compare exact draft, fields
+   and focus. Only deliberate Apply can commit.
+2. [Follow a clean selection](../../design/catalog-inspection.md), type
+   `14.` on Rowboat with no pin, activate Material and return (UX-064).
+   Track editor and pane IDs, property, text, base, caret, focus and
+   camera at every transition. Compare the same incomplete decimal after
+   [native Close](#detach-and-recover). No write, lost caret or retarget.
+   Test composition separately. Pin Rowboat RB-07 (12 kg) and Lighthouse
+   LT-02 (5.00) with Pier PR-03 active (UX-066). Unpin clean and dirty.
+3. Delete a clean selection (UX-090). Then cancel a local deletion of a
+   dirty target and race an external delete against review. Recreate the
+   name and reuse the ID with another generation. Require cleared selection,
+   no rebound pin, no late Apply and [safe draft handling](inspector-continuity.md#resolve-the-exact-change).
+4. Use a supported field such as Position X in a reviewed transform.
+   Keep other axes fixed. Mass and IDs are illustrative. Start at 12,
+   type 14. Compare a Pier update (UX-081), another property, then Sol
+   saving 16 on **this** property. Repeat with a human writer. Confirm
+   target, saved and draft values are announced inline (UI-105) with
+   no displaced field, unsolicited panel, focus change or camera move.
+5. Branch from that conflict. In UX-073, reread and explicitly approve
+   14 against 16. Require one new receipt and authorized Undo to 16 and
+   Redo to 14. In UX-091 take saved 16 on the pinned Inspector with zero
+   writes. Cancel separately and retain 14. Race both resolutions with a
+   new observed save of 18. Reject old choices and require a fresh decision.
+   Submit against a stale revision before notification and require refusal.
+6. Drop the reply, disconnect and revoke write or read separately. Check
+   [reconciliation](session-design.md#concurrent-edits-undo-and-redo)
    and [purge](canvas-layout.md#personal-independence-and-collaboration-boundaries)
-   in every view. Run [visible and offscreen agent feedback](canvas-contract-map.md#character-comparison-fixture)
-   while composing. No interruption, guessed merge or automatic retry.
+   across the affected profile’s views. Run [agent feedback](canvas-contract-map.md#character-comparison-fixture)
+   while composing. No interruption or automatic retry. Compare
+   [editing beside Play](inspector-continuity.md#edit-beside-play) separately.

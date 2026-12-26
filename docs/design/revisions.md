@@ -64,6 +64,10 @@ the actual still is a variant. See the [originals by hash](provenance.tsv).
   conflict controls. Compare UX-073 applying 14 with UX-091 taking 16
   while pinned. UX-061 shows a **clean** resize. UX-081 holds a draft
   through a different target’s update. UX-090 covers clean deletion only.
+  See [placement, deletion and second saves](../architecture/tooling/inspector-continuity.md).
+- UX-075 and UI-091 compare authoring beside a run. Keep the depicted
+  [preview update](../architecture/tooling/inspector-continuity.md#edit-beside-play)
+  proposed. Approval of explicit Apply gives no authority to rewrite live physics.
 - Keep UX-043 v2 for two panes and UX-089 v3 for four. Exclude UX-043 v1
   in the old pilot reel. Missing chrome in a Maximize frame cannot override
   normal search or imply Focus. Older shells, including UX-070/076/090,
