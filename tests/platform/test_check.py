@@ -100,7 +100,7 @@ class Checker(unittest.TestCase):
 
     def test_obsolete_physics_adapter_is_incompatible(self):
         self.edit("game-3d-arena-v1-native.json",
-                  lambda rows: rows[2]["manifest"].update(backend_revision="ichor.reference/1/blood-0.0.19"))
+                  lambda rows: rows[2]["manifest"].update(backend_revision="ichor.reference/1/blood-0.0.23"))
         self.assertIn("drift", check.make_report(self.out)["errors"]["performance"])
 
     def test_changed_seed_is_incompatible(self):

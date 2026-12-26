@@ -64,7 +64,7 @@ game="$(mktemp -d)/Lantern"
 ```
 
 Ichor itself is already compiled. Building a game's Blood source still needs
-[Blood 0.0.19 and native tools](../../docs/research/blood-setup.md).
+[Blood 0.0.23 and native tools](../../docs/research/blood-setup.md).
 Finder can locate the standard `~/.blood/bin/blood` install. For Linux use Clang and LLD.
 Follow [the starter](../../docs/getting-started.md#start-a-project) with `./ichor`
 in place of `build/ichor`. Only grant code execution to trusted projects.
@@ -93,7 +93,7 @@ Use `both`, `linux` or `macos` for each mode. Manual runs never publish releases
 
 All three modes run `plan` (version, whitespace, contract definitions, matrix, queue and
 progress tests) and `policy` (actionlint, CI and packaging harness tests, advisory checks).
-Blood 0.0.19 has no formatter. Keep the existing `check (ubuntu-24.04)` and
+Blood 0.0.23 has no formatter. Keep the existing `check (ubuntu-24.04)` and
 `check (macos-15)` contexts. If a ruleset requires the retired `contract-projection`,
 replace it with `plan` for consistency checks. Add `policy` to require the advisory gate.
 The workflow does not change repository settings.
@@ -152,6 +152,9 @@ Clang and LLD 18, LLDB with its Python bindings and
 [the Ubuntu runtime security baseline](../../.github/actions/blood/action.yml).
 On macOS use Xcode Command Line Tools. The [installer](install.sh) creates a private
 compiler. For saved inputs use `sh tools/ci/install.sh NEW_DIR BLOOD_GIT_DIR ARCHIVE`.
+Use a private temporary parent outside Git checkouts. The compiler rejects
+in-tree stores. For packaging use a build shell with `umask 022` so the
+released executables have the required mode 0755. Keep evidence private.
 
 ```sh
 set -eu
@@ -193,7 +196,7 @@ with PyYAML and
 
 ## Integrity and advisory coverage
 
-- [Pinned inputs](../qualification/manifest.json) cover Blood 0.0.19, its source
+- [Pinned inputs](../qualification/manifest.json) cover Blood 0.0.23, its source
   commit and host archive SHA-256. The installer checks the Git objects, commit,
   upstream archive verification and receipt on cache hits too. Resolve manifests
   without the lock, compare canonical bytes, verify versions, sources, BLAKE3
@@ -223,15 +226,14 @@ installs Wayland/XCB and text headers, Clang/LLD 19 for C23 `#embed`, Vulkan and
 checksum-pinned wgpu-native v29.0.1.1. It attempts **both** release builds
 and exits nonzero if either fails.
 
-In the [Ubuntu 24.04 reproduction](https://github.com/ricky-yosh/Ichor/actions/runs/51280170917/job/158405648234),
-Blood 0.0.19 with Clang 19.1.1 rejected GNU-style inline assembly in
-[Rune's Linux shell](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/pkg/ui/linux/shell_linux.c#L12-L19).
-[UI_LINUX_DEP_LIB](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/pkg/ui/linux/ui_linux.h#L75)
-emits ELF dependency directives via `__asm__`. The
-[pinned compiler](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/compiler/emit/native/compile.blood#L16)
-uses `-fno-gnu-inline-asm`. Editor and player both exited 1. LLD resolves the
-separate headless TLS issue. Wait for an approved upstream fix, rerun this check
-and qualify native launch and dependencies before adding a Linux desktop artifact.
+The [Ubuntu 24.04 reproduction](https://github.com/ricky-yosh/Ichor/actions/runs/51280170917/job/158405648234)
+failed both builds under an earlier release. The same conflict remains
+visible in 0.0.23 source. [Rune's Linux shell](https://github.com/anomalyco/blood/blob/v0.0.23/pkg/ui/linux/shell_linux.c#L12-L19)
+uses [inline assembly for ELF dependencies](https://github.com/anomalyco/blood/blob/v0.0.23/pkg/ui/linux/ui_linux.h#L73-L77).
+The [compiler](https://github.com/anomalyco/blood/blob/v0.0.23/compiler/emit/native/compile.blood#L16)
+disables it for external packages. Keep that protection. A build using
+the headless stub cannot qualify a Linux desktop artifact. Repeat with
+the desktop headers and check native launch before changing the gate.
 
 ## Create a release
 

@@ -89,6 +89,9 @@ has its own target scoped to the personal profile and workspace. The
 its preference revision to both clients. Saving a choice advances only
 that revision. A one-run request does not write this target. Neither
 operation authorizes a project edit or enters the project's undo history.
+A [pane, tab or workspace switch](canvas-layout.md) is local. It cannot
+select or save a different preview setting, change a grant, apply an
+Inspector draft or substitute a new target for a pending request.
 
 Atomicity includes validation and publication within that target: the service
 must validate the complete command, prepare all derived changes and event data,
@@ -100,7 +103,8 @@ a write-ahead log for a volatile session. For persisted targets the
 [project store](#project-storage) recovers state, revision, event and
 durable outcome together. A crash before commit restores the previous
 state with no commit. A crash after commit preserves the accepted outcome
-and event even if the writer lost the reply.
+and event even if the writer lost the reply. The editor’s [private checkpoint](draft-recovery.md#if-apply-was-in-flight)
+contains no authority. Only the service can confirm the outcome.
 
 Every session pins a ContentGeneration (catalog publication revision plus immutable product manifest identity; not an individual asset content_revision):
 derived-product hashes, importer/schema versions, and migration set. A session
@@ -298,7 +302,10 @@ for the caller, and reconnect recovery uses the cursor/snapshot protocol.
 The GUI therefore does not maintain a private authority. On receiving a CLI
 event it updates its view; on a local edit it displays pending/accepted or
 conflict status and then reconciles against the response/event. A CLI can use
-the same API without starting a GUI.
+the same API without starting a GUI. Test the [same-field race](workspace-witnesses.md#select-pin-and-resolve)
+against this boundary. A new target revision can invalidate a plan even
+if the field is unchanged. Require fresh authorization and validation.
+Reconcile a lost reply with its original identity before any new submit.
 
 ## Concurrent edits, undo, and redo
 

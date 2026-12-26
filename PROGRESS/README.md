@@ -11,7 +11,8 @@ exact row in the [matrix](matrix.md), the coverage index for the full
    matrix owner link. Search that file for the exact ID to read its assertion.
    [Proposals](../docs/architecture/decision-queue.md) and
    [scope candidates](scope-review.md) still need review.
-2. For editor work, open the row's design IDs and any
+2. For editor work, check [current routes and limits](../docs/design/audit/README.md).
+   Open the row's design IDs and any
    [missing states](matrix.md#design-gaps). Starting with an image or clip?
    Use [Design references](matrix.md#design-references) to go back to the checks.
 3. Use **code**, **test** and the [ledger](implementation.md#reading-the-references)
@@ -26,6 +27,16 @@ The [speech test](../editor/speech_tests.blood) covers denied input.
 Check the [scene and replay cases](creator-workflows.md#point--tell) too.
 A comparison of corrected targets on both clients, real microphone refusal
 and matching running-app screenshots still need evidence.
+
+Use the [ledger checks](../docs/architecture/tooling/workspace-witnesses.md#ledger-checks)
+to trace an original Sea Glass interaction. For a case without a clip, follow
+[private recovery](../docs/architecture/tooling/draft-recovery.md#kill-and-reopen)
+from [GUI-LAYOUT-013](matrix.md#gui-layout-013) to [current exit behavior](../docs/design/audit/workspace.md#what-survives-a-process-exit)
+and [remaining observations](work.md#sea-glass-reconciliation).
+
+For **Maximize** use the [worked route](../docs/design/audit/README.md#trace-a-change)
+from GUI-LAYOUT-014 to both clips and the current model test. The
+[reviewed run](work.md#editor-audit) leaves exact native restoration open.
 
 For the [new authoring journeys](../docs/architecture/game-development-workflows.md#authoring-journeys),
 start from [18](matrix.md#design-18). [MESH-003](matrix.md#mesh-003)
@@ -53,6 +64,13 @@ rg -F GUI-UX-009 PROGRESS/{queue,matrix,implementation,work}.md docs/architectur
   without a contract. Link to the relevant IDs and describe the limit.
   Only cite accepted decisions for the part they establish. Use
   `unillustrated` for missing states. Regenerate both directions together.
+  For reference changes follow the [edition and alias rules](../docs/design/revisions.md).
+  The [v3 ledger](../docs/design/sea-glass-v3.md) is an immutable input.
+  Its two tables supply the atlas-to-clip links. Keep the
+  [source map](../docs/design/provenance.tsv) complete. Run
+  `python3 PROGRESS/tools/media.py` to compare routes, hashes and sizes.
+  Add `--decode` with ffprobe and ffmpeg for a full decode of stills and
+  clips. These checks validate the library only.
 - [Milestones](milestones.md) and [gates](gates.json) route checks,
   [Blood prerequisites](decisions.md#blood-qualification-gates) and
   [profile approval](decisions.md#pending-decisions). Reuse IDs across

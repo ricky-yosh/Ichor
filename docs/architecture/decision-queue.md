@@ -34,10 +34,13 @@ concurrency, ABI, schemas, modules and devices to each target. Platform,
 device and workload selection can proceed alongside P0 reviews and must
 precede performance claims.
 
-For P1.1, review [panel discovery and restore options](../research/editor-panels.md)
-and the [proposed zoom case](tooling/canvas-contract-map.md#zoom-round-trip).
-Follow's initial setting, named layouts, shortcuts and stricter job-reveal
-policy remain open. Preserve [human control](../decisions-made/engine-control.md)
+For P1.1, preserve [personal workspaces](../decisions-made/editor-workspaces.md).
+Qualify host behavior with the [Maximize witness](tooling/canvas-contract-map.md#zoom-round-trip).
+Test [integrated tabs and native shortcuts](tooling/canvas-experience.md#workspace-controls)
+and [named layouts with explicit sharing](tooling/personal-layouts.md).
+Check [Follow off and deliberate review](tooling/canvas-events.md#review-a-job-result)
+with real input and concurrent jobs. Resolve [missing comparisons](../design/revisions.md)
+before approving additional variants. Preserve [human control](../decisions-made/engine-control.md)
 under every option.
 
 For the [approved creator workflows](../../PROGRESS/creator-workflows.md),
@@ -56,11 +59,11 @@ P1.4a must pin applicable variants and budgets before device runs.
 Keep the [five approved capabilities and S05](../decisions-made/asset-authoring.md).
 The following choices affect what can be recovered or played.
 
-- **P0.3 · Unsubmitted drafts after exit.** In-memory suspension protects
-  the round trip. A private crash journal could also restore work after
-  process loss but retains sensitive source outside the project. Recommend
-  suspension plus the existing close warning until retention, purge and
-  reauthorization rules are approved. Committed edits must always recover.
+- **P0.3 · Draft protection.** [Private crash recovery](../decisions-made/editor-workspaces.md#owner-clarifications)
+  supersedes the suspension-only proposal. Storing unsaved source carries
+  a disclosure risk. Qualify [protected storage, purge and reauthorization](tooling/draft-recovery.md)
+  per host and editor kind. Keep service receipt durability independent.
+  Recovery never authorizes an edit.
 - **P0.5 · Large source storage.** A self-contained snapshot simplifies
   backup but must fit the current 128 MiB limit. Recommend [immutable
   blocks rooted in bsqlite](tooling/authoring/README.md#large-inputs-and-recovery)
@@ -82,7 +85,8 @@ terrain material painting, [shader graphs](../../PROGRESS/matrix.md#design-21),
 [standalone animation curves](../../PROGRESS/matrix.md#design-26),
 [rigging](../../PROGRESS/matrix.md#design-27) and [animation graph editing](../../PROGRESS/matrix.md#design-28)
 separately. Existing animation, material and tile behavior keeps its own
-scope. The references select no toolbar, shortcut, layout or decoration.
+scope. Apply the [toolbar and layout decision](../decisions-made/editor-workspaces.md)
+independently of the exploratory artwork.
 
 ## End-to-end acceptance fixtures
 

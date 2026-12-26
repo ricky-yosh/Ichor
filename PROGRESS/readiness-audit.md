@@ -6,6 +6,9 @@ and [implementation ledger](implementation.md) for current scope.
 The [Blood comparison](../docs/research/blood-verification.md) superseded
 the Tear plan. Use the [current test policy](../AGENTS.md#model-based-testing)
 and [two-client harness](../verification/README.md) for development.
+The [workspace decision](../docs/decisions-made/editor-workspaces.md)
+and [source audit](../docs/design/audit/README.md) supersede the open
+status of personal layout and Zoom below.
 
 ## Source comparison
 
@@ -56,9 +59,9 @@ written proposal. Neither request approved an implementation.
 | Contradictory or stale | M3 explicitly permits headless work but the starting matrix placed GUI/CLI convergence there. Moved SES-CONVERGE-012 to M6 and separated [job identity, publication and presentation fixtures](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile). Refreshed the [Tear inventory](https://github.com/ricky-yosh/Ichor/blob/2d46f84ea4e816039e2ba5431faca3e7418db1ad/docs/architecture/tooling/tear-scene-edits.md) after #4. |
 | Missing acceptance coverage | [Session retries](../docs/architecture/tooling/session-design.md#mutations-and-retries) distinguish durable project outcomes from volatile sessions. Aligned SES-RETRY-006, SES-CONFLICT-005 and SES-CURSOR-021 with restart, authorized path disclosure and duplicate delivery cases. |
 | Contradictory or stale | [Frontend integration](../docs/architecture/tooling/frontend-integration.md) said its four checks were absent, though registered. E2E-UI-001 also consumed the player control check expanded in #6. It now uses editor startup and session checks. Indexed the [player inventory comparison](../docs/research/subsystems/presentation/player-ui.md) separately. |
-| Agreed but missing | The requested [Zoom Panel / Restore Layout](../docs/architecture/tooling/canvas-layout.md#zoom-panel--restore-layout) section was in the workspace brief only. Linked the research and proposed an M6 [Scene round trip](../docs/architecture/tooling/canvas-contract-map.md#zoom-round-trip). No shortcut or toolkit was approved. |
+| Agreed but missing | The requested [Zoom Panel / Restore Layout](../docs/architecture/tooling/canvas-layout.md#zoom-panel--restore-layout) section was in the workspace brief only. Linked the research and proposed an M6 [Scene round trip](../docs/architecture/tooling/canvas-contract-map.md#zoom-round-trip). At that review no shortcut or toolkit was approved. Later decisions cover [Rune](../docs/decisions-made/native-storage-and-ui.md#editor) and [customizable shortcuts](../docs/decisions-made/editor-workspaces.md#owner-clarifications). |
 | Contradictory or stale | Earlier [sketches](../docs/architecture/tooling/mockups/README.md) put search at the bottom or implied agent edits opened panels. Marked those details superseded by #5. [Command search](../docs/architecture/tooling/canvas-experience.md#agent-activity) and [edit feedback](../docs/architecture/tooling/canvas-events.md#showing-an-accepted-edit) remain the reference. |
-| Still open | The [panel brief](../docs/research/editor-panels.md) suggests a per-job reveal request stricter than the [current Follow and Attention proposal](../docs/architecture/tooling/canvas-events.md#activity-history-and-distraction-policy). It remains an alternative alongside unresolved Follow defaults, personal named layouts and target locking. |
+| Still open at review | The [earlier options](../docs/research/editor-panels.md#edits-and-explicit-requests) preceded [object pins, named layouts and default-off Follow](../docs/decisions-made/editor-workspaces.md). See [non-disruptive result review](../docs/architecture/tooling/canvas-events.md#review-a-job-result) for the replacement. |
 
 **Outside Ichor · Missing acceptance coverage.** Campaign GM separately proposes
 [draft protection](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/41175ceebf244a9f666a094ef75ccb43361c0768/docs/architecture/sync.md#protect-the-draft)

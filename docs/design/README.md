@@ -3,7 +3,7 @@
 Start with the [design references in the matrix](../../PROGRESS/matrix.md#design-references)
 to look up a screen or interaction by ID. Follow any linked contracts to their
 owners and check [approved scope](../decisions-made/README.md) and the
-[current editor](../../editor/README.md). The [catalog change](https://github.com/ricky-yosh/Ichor/pull/21)
+[current editor](../../editor/README.md). Follow the [source audit](audit/README.md) for reachable actions, controls, tests and gaps. The [catalog change](https://github.com/ricky-yosh/Ichor/pull/21)
 records design intent. Exploratory concepts add no product
 commitments, permissions or platform support. Preserve the
 [Rune editor and service boundary](../decisions-made/native-storage-and-ui.md#editor).
@@ -13,7 +13,17 @@ now have approved workflows. Use the [source-to-play checks](../architecture/too
 for behavior beyond the frames. [Related controls still under review](../architecture/decision-queue.md#authoring-review)
 include gizmos, snapping and graph editors.
 
-Open the **PNG** for layout and the **MP4** for transitions. Times are
+[Personal workspaces](../decisions-made/editor-workspaces.md) add independent
+UI and UX studies. Start with [revision rulings and recovery](revisions.md).
+The [original v3 ledger](sea-glass-v3.md) identifies replacements.
+Use the [five linked checks](../architecture/tooling/workspace-witnesses.md#ledger-checks)
+and [later approvals](../decisions-made/editor-workspaces.md#owner-clarifications).
+Earlier alternatives remain available for comparison.
+
+- [Panes, tabs and windows](catalog-panes.md) · [Workspace lifecycle](catalog-workspaces.md)
+- [Navigation](catalog-navigation.md) · [Inspector and drafts](catalog-inspection.md) · [Activity and shared views](catalog-activity.md)
+
+Open a **PNG or JPEG** for layout and an **MP4** for transitions. Times are
 approximate. A dash means there is no dedicated clip. Check
 [shared interactions](#shared-interactions) as well. For example, compare
 the library, translucent preview and selection after drop in **16** with

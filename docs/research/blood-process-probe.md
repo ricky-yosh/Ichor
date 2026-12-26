@@ -9,8 +9,10 @@ This small check uses a native test with an explicit tape. A fresh
 revision independently. In the faulty child, applying a stale plan advances
 the revision. The control leaves it alone.
 
-From the same shell as the [pinned installation](blood-setup.md), copy
-the released sources to a temporary workspace outside Ichor.
+The original run used the [archived setup](https://github.com/ricky-yosh/Ichor/blob/d891aebac6355c15b54fa027db44e7ffa3582dac/docs/research/blood-setup.md)
+and copied those sources to a temporary workspace outside Ichor. The
+example below uses the earlier cursor API. For the current API see
+[process verification](blood-verification.md#crossing-a-process-boundary).
 
 ```sh
 scratch=$(mktemp -d)

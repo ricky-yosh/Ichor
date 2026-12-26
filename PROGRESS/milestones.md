@@ -23,7 +23,7 @@ The [gate registry](gates.json) is the authored graph; the table summarizes the 
 | M3 | Shared authoring and headless control | M2; B-05 and required local transport path from B-07 | Regular CLI and separate development-only Debug CLI on the Blood backend, without a GUI. Test JSON-RPC discovery, project/world isolation, atomic edits, conflict, retry, reconnect, [inspect, undo and redo](../docs/architecture/tooling/agent-discovery.md#scoped-history-fixture), job identity and authorized artifacts. Run the [scene-edit pilot](../docs/architecture/tooling/scene-edit-verification.md) on the real control path. Require [Debug rejection and report checks](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile). CAP-SESSION/AGENT-DISC/AGENT-EDIT/DEBUG/JOBS/SUPPORT. |
 | M4 | Source, content and package pipeline | M3 and B-01/B-05/B-06. B-02/B-03/B-04/B-07/B-08 as applicable. | Code/source snapshot, candidate build/catalog activation or explicit restart, asset import/typed product/generation and cold package load without source. CAP-CODE-FLOW/CONTENT/ASSET-FLOW and early EXPORT fixtures shared with M7. Optional hot reload and source-level debugging require their own profile evidence. |
 | M5 | Integrated gameplay and simulation verification | M4; B-04; B-03/B-07/B-08 for applicable mechanisms and deterministic claims | Representative 2D and 3D headless simulation fixtures; input/animation/physics authority and semantic event/replay/save oracles for required services. CAP-PHYS/INPUT/ANIM/AUDIO/NET/UI/SCRIPT/VERIFY/RUN-FLOW. Separate [player controls, captures and live device evidence](../docs/architecture/presentation/ui.md#evidence-by-profile). Register separate optional network rollback, device audio or other lanes. P1.2a is the headless verification decision; P1.2b visual capture and GUI client-parity fixtures wait for M6; network-disabled profiles cannot claim multiplayer. |
-| M6 | Presentation and reactive GUI | M4, M5 and [profile-specific Blood evidence](../docs/architecture/tooling/frontend-integration.md#blood-dependent-qualification) | P1.2b visual verification uses P1.2a headless replay. Check 2D/3D rendering, resource lifetimes, history, fences and the selected viewport or capture path. A real editor adds [GUI/CLI convergence and job parity](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile), [personal layout, command search, Activity and Follow](../docs/architecture/tooling/canvas-contract-map.md#character-comparison-fixture). CAP-RENDER/FRONTEND/GUI-CMD/GUI-UX/GUI-LAYOUT/GUI-EVENT. Qualify remote and local profiles separately. |
+| M6 | Presentation and reactive GUI | M4, M5 and [profile-specific Blood evidence](../docs/architecture/tooling/frontend-integration.md#blood-dependent-qualification) | P1.2b visual verification uses P1.2a headless replay. Check 2D/3D rendering, resource lifetimes, history, fences and the selected viewport or capture path. A real editor adds [workspace and window checks](../docs/architecture/tooling/workspace-witnesses.md), [GUI/CLI convergence and job parity](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile), [personal layout, command search, Activity and Follow](../docs/architecture/tooling/canvas-contract-map.md#character-comparison-fixture). CAP-RENDER/FRONTEND/GUI-CMD/GUI-UX/GUI-LAYOUT/GUI-EVENT. Qualify remote and local profiles separately. |
 | M7 | Target and release-candidate qualification | M4, M5; M6 only for presentation profiles; profile-required B-01–08; P1.4a approved pinned profile, workloads and thresholds before runs | CAP-QUAL/PERF/EXPORT/AGENT-UX: Q1–Q4 scope, preregistered performance and UX budgets, exact package closure, reproducible build, install/update/uninstall/lifecycle and [release exclusions](../docs/architecture/delivery/distribution.md#release-closure). Repeat [app and backend checks](../docs/architecture/tooling/agent-contract-map.md#control-fixtures-by-profile) where applicable. Consume M4 export owner fixtures when compatible; rerun against the release tuple if stale or profile differs. |
 | M8 | Product release decision | M7; P1.4b qualification signoff on M7 evidence | CAP-PRODUCT save migration/update recovery, 2D and 3D representative source-to-update workflows, all applicable required owner checks for the approved release profile. Explicit human release approval; no required fail/incomplete/skipped/stale/unsupported result. |
 
@@ -52,7 +52,7 @@ Dependency edges are specified in gates.json (probe and approval gates are exter
 - **Editable sources.** Follow the [room and landing journeys](../docs/architecture/game-development-workflows.md#authoring-journeys).
   Test M3 concurrent edits and M4 recovery under [AUTHOR-001 and AUTHOR-002](../docs/architecture/tooling/authoring/README.md#two-writers-and-a-restart).
   For each approved tool check M4 CLI and service edits, M5 play and M6
-  [editor interaction](evidence.md#ui-acceptance). Require the [UI foundation](matrix.md#gui-found-001)
+  [editor interaction](evidence.md#ui-acceptance) including [unfinished work](../docs/architecture/tooling/authoring/README.md#keep-unfinished-work-in-rune). Require the [UI foundation](matrix.md#gui-found-001)
   and [S05 suspension and resume](matrix.md#mesh-workspace-001) before
   [MESH-003](matrix.md#mesh-003). Repeat gameplay in a cold M7 installation.
 - **Source and simulation.** [E2E-CODE-001/002](../docs/architecture/runtime/code-workflow.md#residual-end-to-end-contracts)
@@ -101,8 +101,22 @@ The [destruction sequence](destruction.md) proposes M5 headless checks for
 a wall, a loaded structure and persistent rubble. Presentation, target cost
 and update recovery use the corresponding M6–M8 evidence.
 
-M6 includes the proposed [editor Zoom Panel / Restore Layout case](../docs/architecture/tooling/canvas-contract-map.md#zoom-round-trip).
-It does not approve the [open panel options](../docs/research/editor-panels.md).
+**M6 personal workspaces.** Keep the [accepted model](../docs/decisions-made/editor-workspaces.md).
+The [existing runs](work.md#sea-glass-reconciliation) leave the
+[expanded checks](../docs/architecture/tooling/workspace-witnesses.md#ledger-checks) open.
+
+1. Reuse M3 permission, receipt and job checks. Qualify the
+   [tree and legacy profiles](../docs/architecture/tooling/workspace-witnesses.md#restore-a-profile)
+   before [named recall and sharing](../docs/architecture/tooling/personal-layouts.md).
+2. Test [integrated tabs, remapping, toolbar and focus](../docs/architecture/tooling/workspace-witnesses.md#route-one-command)
+   and the shared foundation. Exercise [Maximize](../docs/architecture/tooling/canvas-contract-map.md#zoom-round-trip)
+   and [native return](matrix.md#e2e-ui-004) on each claimed host.
+3. Race [Inspector edits](../docs/architecture/tooling/workspace-witnesses.md#select-pin-and-resolve)
+   and [job results](../docs/architecture/tooling/canvas-contract-map.md#job-results-without-interruption)
+   with Follow off first. Check [process loss](../docs/architecture/tooling/draft-recovery.md#kill-and-reopen)
+   separately from suspension in every authoring workflow. M7 repeats
+   host and privacy checks on the candidate. Keep [unapproved options](../docs/architecture/decision-queue.md)
+   outside these claims.
 
 The proposed [3D hair motion sequence](hair-motion.md) connects M5 guide
 physics with M6 follower and crowd checks, M7 device costs and M8 restore.

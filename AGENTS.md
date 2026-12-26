@@ -8,8 +8,8 @@ Read the [README](README.md) and run `git status --short --branch`. Preserve loc
    in the [matrix](PROGRESS/matrix.md), for example [GUI-UX-009](PROGRESS/matrix.md#gui-ux-009).
 2. Read the linked owner's assertion and [approved decisions](docs/decisions-made/README.md).
    Keep [proposals](docs/architecture/decision-queue.md) and uncontracted candidates separate.
-3. For UI work, use the design IDs to open the [matching PNGs and MP4s](docs/design/README.md),
-   including shared interactions. Use the [reverse index](PROGRESS/matrix.md#design-references) to start from a design.
+3. For UI work, compare [current code paths](docs/design/audit/README.md) with the linked
+   [stills and motion](docs/design/README.md). Check [scope and missing states](PROGRESS/matrix.md#design-references).
 4. Use [implementation.md](PROGRESS/implementation.md) for code, named tests and gaps.
    See [work.md](PROGRESS/work.md) for actual runs. A `recorded` test can be partial. A `pending`
    reference points to related work. Neither proves a pass.

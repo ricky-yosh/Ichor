@@ -6,8 +6,113 @@ was exercised, what failed and what remains. For editor work include the
 [UI comparison](evidence.md#ui-acceptance). Use [implementation.md](implementation.md)
 for code and test declarations even when no run is recorded.
 
-[Continuous builds](#continuous-builds) · [Beta handoff](#coverage-at-the-beta-handoff) ·
+[Sea Glass](#sea-glass-reconciliation) · [Editor audit](#editor-audit) · [Blood 0.0.23](#blood-0023-migration) · [Continuous builds](#continuous-builds) · [Beta handoff](#coverage-at-the-beta-handoff) ·
 [Scene edit pilot](#scene-edit-pilot) · [Open qualification](#open-qualification)
+
+## Sea Glass reconciliation
+
+26 December 2026 · Audit baseline `8416809`. The [supplied ledger](../docs/design/sea-glass-v3.md)
+matches SHA-256 `fbbf7c3aa2a1048165ac60ed664720703a1cc0eb01bbe1a96a74532698b875f5`.
+Reconciled [30 studies and 35 atlas entries](../docs/design/revisions.md#revision-rulings)
+and [subsequent owner decisions](../docs/decisions-made/editor-workspaces.md#owner-clarifications).
+All 182 catalog IDs resolve in the matrix. UI-087 remains exploratory
+without a contract. The UI-096 comparison is still missing.
+
+On clean `43a8a40`, Debian 13 x86-64, Blood 0.0.23 (`304e45c1`), reran
+existing cases using the [audit command and disposable setup](#editor-audit).
+Application and Blood test sources match `0f2d488`.
+
+- `editor/` passed **76/76**. GUI-LAYOUT-012/013, GUI-EVENT-006/009 and
+  GUI-CMD-002 cover in-memory purge, exit review, receipt lookup, continued
+  typing, selection and stale plans. GUI-LAYOUT-014 remains a model check.
+  The host case exercised unavailable service handling with smoke disabled.
+- `ichorchecks.ipc test_lost_reply_crash_and_writer_resume`,
+  `ichorchecks.live test_project_and_isolated_run`, `integration/jobs_tests.blood`
+  and `integration/support_tests.blood` passed **10/10**. SES-RETRY-006,
+  SES-SCOPE-008, AG-JOB-001/002 and SUPPORT-002 have process observations
+  for receipt recovery, isolated inputs, job history and report boundaries.
+- `integration/ --tag progress` passed **24/24**. The [Python suite](README.md#reproduce-the-inventory-and-matrix)
+  passed **26/26** on the same content. These check documentation integrity.
+
+No runner-reported failure, cached verdict, skip, refusal or omission.
+No window, screen reader or macOS observation. No new GUI behavior was
+exercised. [All five ledger checks](../docs/architecture/tooling/workspace-witnesses.md#ledger-checks),
+template exchange, native key remapping, quiet job review and **private
+draft recovery** need new evidence, including an editor process kill.
+
+## Editor audit
+
+26 December 2026 · Debian 13 x86-64 · Blood 0.0.23 (`304e45c1`).
+[Source audit](../docs/design/audit/README.md) on `0f2d488`. Repeated the
+module checks and exercised processes on `bb8327e` with identical
+application and test sources. No Mac, graphical desktop or device run.
+
+Use `BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS=1 blood test TARGETS --engine native --timeout 600 --json`.
+Use an owned, private `TMPDIR` and the [integration driver](../integration/README.md).
+The four required tools were built from this checkout outside the repo using
+the [build script's](../tools/build.sh) release CLI/service and dev Debug
+CLI/service commands, with `ICHOR_BIN_DIR` set to that directory.
+
+- **GUI-LAYOUT-014, GUI-UX-005/006, GUI-EVENT-006, E2E-UI-001** and related
+  module coverage. `editor/ player/` passed 84/84 (76 and 8). See
+  [Zoom model limits](../docs/design/audit/workspace.md#what-zoom-proves).
+  Without smoke variables the [editor host case](../editor/host_tests.blood)
+  checks a lost connection, and the [player host case](../player/host_tests.blood)
+  returns early. An initial standalone player run passed 7/8. The
+  [existing-destination assertion](../player/setup_tests.blood#L138)
+  failed with the sandbox's default `/tmp` (owner 65534, outside the
+  [allowed ancestor policy](../engine/delivery/finder.blood)). The unchanged
+  suite passed under the private directory. No real Finder install tested.
+- **GUI-UX-008 / SES-PREVIEW-023** · `integration/graphics_tests.blood`
+  with `--timeout 2100` passed 1/1. Editor worker, service restart, CLI,
+  isolated saved Fast Preview and one-off Final on CPU. No window opened.
+- **GUI-CMD-001, SES-DEBUG-015, VER-RUN-004, AG-EDIT-006, SUPPORT-002**
+  and related process behavior. The `integration/` files `ipc_tests.blood`,
+  `preview_tests.blood`, `point_tests.blood`, `jobs_tests.blood` and
+  `support_tests.blood` passed 30/30. These exercise grants, discovery,
+  rejection, private trials, corrections, stream recovery and reports.
+  No graphical command parity or clipboard result follows.
+- **CONTENT-002 and related source paths** · `integration/import_assets_tests.blood`,
+  `integration/content_tests.blood` and `integration/animation_tests.blood`
+  passed 11/11. Import, publication, recovery and sampling leave the five
+  [editable source journeys](../docs/design/audit/assets.md#five-approved-workflows-still-need-editable-sources)
+  open.
+
+No runner-reported skips, refusals, omissions or cached verdicts on those
+successful selections. The reference slice also passed 19 Python tests and
+24 native progress cases. The [catalog](../docs/design/revisions.md) now
+accounts for the import, including 35 JPEGs the old scanner ignored.
+The expanded M6 assertions require new [UI evidence](evidence.md#ui-acceptance).
+No gate or full CI rerun is claimed.
+
+## Blood 0.0.23 migration
+
+Local Debian 13 x86-64 development run on `d891aeb` plus `adf5368`,
+`9a2b4cd` and `dd64d8c`. See [compiler and probe evidence](blood-runs.md#blood-0023-on-linux)
+and [CI reproduction](../tools/ci/README.md#reproduce-locally).
+Verdict caching was disabled. Keep raw logs and replay workspaces private.
+
+| Check | Observed result |
+| --- | --- |
+| SES-CATALOG-013 | The original [query fixture](../engine/catalog/discover_tests.blood) sent duplicate depths before and after changing compilers. With one explicit depth, all three targeted tests passed natively and in release. All 43 catalog tests passed natively. |
+| EXE-CONCUR-001 and SES-DEBUG-015 | Both [pool orders](../engine/schedule/publication_tests.blood) and the shortest arrival-order failure replayed. The [clock model](../dev/live/model_tests.blood) caught the planted Step offset on original and reduced inputs and passed both clean controls. The 17-case release selection also covered CONTENT-019, game snapshots and Finder. |
+| SES-ATOMIC-019 | The [pilot](../verification/README.md#replay) used the scanned release server. Seven native tests passed. The finite model reached 1,781 states and 23,148 edges at depth six. Sampling accepted 256 histories at seed 41. Real clients exercised 13 fixed and 61 generated actions. The planted partial commit shrank from five actions to two in 87 attempts. Both separate replays reproduced the same batch divergence. Both clean controls passed. |
+| Workspace | All 12 locked packages verified online and offline. SDK and template checks, `blood check`, lint and 544 fresh headless native tests passed. The full command stopped at tooling (28/37). A separate `--release` run passed the identical 544 tests. Both runs completed all 579 cases with zero skips, refusals, omissions or cached verdicts. |
+| Separate Linux stages | The package build and release exclusion scans passed. Two clean builds matched on all three release binary hashes. The extracted CLI archive built, packaged, verified, installed, played and resumed the starter. All 91 process cases and one agent smoke case passed. |
+| Editor and player | Both release entry points compiled and 84/84 native module tests passed. The host lacks Wayland, XCB and xkbcommon headers. This exercises the headless build only. Keep the [desktop gate](../tools/ci/README.md#linux-desktop-blocker) open. |
+
+**Historical full run incomplete.** [#24](https://github.com/ricky-yosh/Ichor/pull/24)
+added 147 media files absent from the design catalog. On the base and the
+migration branch this blocks matrix and queue validation and two Python
+progress tests. A disposable control with the same migration code and only
+the pre-#24 design tree passed 37/37 tooling and 12/12 Python progress
+tests. The [editor audit](#editor-audit) later resolved this catalog blocker.
+
+The optional debugger check skipped. Both required debugger checks failed
+with `debug.unavailable` because this host lacks `/usr/bin/lldb`.
+Repeat on a permitted host. The OSV query was denied and the Ubuntu
+native advisory check requires Ubuntu 24.04. No Mac execution, GUI
+qualification or publishing occurred. Earlier entries describe their own pins.
 
 ## Beta scope
 
@@ -36,7 +141,7 @@ automated suite on `main`, version tags and manual full runs.
 
 - `286e785` pinned Blood 0.0.19. Local fast-forward from
   `codex/toolchain` retained the worker commit unchanged. The installed
-  macOS arm64 archive receipt matched [setup](../docs/research/blood-setup.md).
+  macOS arm64 archive receipt matched the [historical setup](https://github.com/ricky-yosh/Ichor/blob/d891aebac6355c15b54fa027db44e7ffa3582dac/docs/research/blood-setup.md).
   Tagged source `2d107f137191b2c89b36998034017627a48fbf34` differs from
   the installed skill only in the manual install version. With that checkout
   outside Ichor, `bash skills/blood/check-examples` passed 49 tests in

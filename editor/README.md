@@ -1,13 +1,15 @@
 # Ichor editor
 
-The desktop adapter uses Rune, Blood’s native UI. Blood 0.0.19 exposes
+The desktop adapter uses Rune, Blood’s native UI. Blood 0.0.23 exposes
 the toolkit as `ui` and `ui.app` in `pkg/ui`. It connects to an existing
 local Ichor service over the same protected JSON-RPC transport as the CLI.
 The editor never reads a project database directly.
 
 For UI work, look up the [design IDs and related checks](../PROGRESS/matrix.md#design-references)
 and follow [UI acceptance](../PROGRESS/evidence.md#ui-acceptance) for
-comparable captures, state changes and failure tests.
+comparable captures, state changes and failure tests. The
+[source walk](../docs/design/audit/README.md) separates current routes from
+the [accepted workspace target](../docs/decisions-made/editor-workspaces.md).
 
 ## Run
 
@@ -217,7 +219,9 @@ running. The welcome prompt copies text only.
   See the [Player guide](../player/README.md) for details.
 - Closing the editor leaves the project service running. For unfinished
   work, review what the editor would discard and what stays on the
-  service. **Keep editing** returns to your work.
+  service. **Keep editing** returns to your work. Unsaved Inspector input
+  lives in memory. The [private crash recovery plan](../docs/architecture/tooling/draft-recovery.md)
+  is pending. Reconcile a lost Apply reply before closing.
 - The service owner can choose **End session**. Finish any review,
   wait for pending submissions and resolve unknown outcomes first. Check
   the summary of locally visible drafts, trials, runs and jobs. Other
@@ -244,7 +248,7 @@ running. The welcome prompt copies text only.
   against the original writer, transaction and changed paths. The service
   checks permissions and later edits before applying a reversal.
   Escape, focus moving outside the strip, disconnect, closing the view or
-  expiry after two minutes closes it. **Pin as panel** creates a separate
+  expiry after two minutes closes it. **Pin as panel** promotes the temporary Activity detail to a separate
   panel. Only the new dock position and panel type survive the session.
 - **Layout diagnostics** shows a report of validation, window and panel IDs,
   the focused panel, access, recent repair and subscription health. The
@@ -266,9 +270,20 @@ running. The welcome prompt copies text only.
   and camera moves render with the current saved choice. A named preview
   applies to one frame. Saving a preset requires a separate review.
 
+## Current layout limits
+
+The [schema 1 reducer](layout.blood) supports at most two equal tab groups
+per window. A preset replaces the arrangement. It cannot retain independent
+workspaces. Pin saves panel placement, without binding an Inspector to an
+object. Detach creates a secondary root. Its Close places tabs in the main
+window's first group. Zoom filters visible groups. There is no nested tree,
+stationary overlay or return-to-origin record. See the [migration risks](../docs/design/audit/workspace.md)
+and the [accepted target](../docs/decisions-made/editor-workspaces.md) before extending this shell.
+
 The personal layout directory defaults to `~/.ichor/profiles`.
 `--profiles-dir DIR` changes it and `--profile NAME` selects a device
-profile. Layouts and scene pins use the writer, device profile and opaque
+profile. A scene pin is a reopen choice. Layouts and these pins use the writer,
+device profile and opaque
 `workspace_scope` returned by discovery for this profile and project
 [lineage](../engine/delivery/README.md#project-lineage). Without that scope
 the editor skips local persistence. After upgrading from name-only storage,
@@ -307,6 +322,11 @@ checking. No fairness assumption or illegal action applies. A test-only
 mutation that writes the layout on the first toggle must fail with the
 one-step edge `First`. Reproduce both verdicts with
 `BLOOD_NO_VERDICT_CACHE=1 blood test editor/zoom_tests.blood --engine native`.
+
+The zoom model observes in-memory layout equality and a pending request,
+without observing persisted bytes, service traffic, IME, dividers or native
+window geometry. Keep the [expanded M6 witness](../docs/architecture/tooling/canvas-contract-map.md#zoom-round-trip)
+open.
 
 The [graphics smoke](../integration/graphics_tests.blood) uses the native worker and CPU renderer without
 opening a window. It saves Fast Preview through editor review, restarts the

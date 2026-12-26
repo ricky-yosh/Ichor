@@ -192,6 +192,7 @@ undo once and compare both audition passes again.
   Foley rows. Record differences in fixture art and waveforms. Capture
   both sides of each cut. Compare the CINEMA-002 samples and require
   no history reuse across cuts under RENDER-SNAP-002 and RENDER-AA-001.
+  Repeat with [unfinished work](README.md#keep-unfinished-work-in-rune) across workspaces.
   Exercise scrub, play, pause, stop, Escape, invalid trim, undo, redo and
   reopen. Deliver the tick 191 preview after 240. Keep B visible and silent.
   During a drag commit a competing CLI roll. Keep the draft and focus,

@@ -40,7 +40,7 @@ startup order or a list of required packages. Scope the device paths using the
 | Texture painting | Editable sources, pinned mesh surfaces, UVs, material channels and visible hits | Revisable strokes, masks and channel-correct material products |
 | Cinematic sequencing | Editable sources, scene bindings, fixed clock, camera, animation and audio services | Timed cuts, sampled poses and synchronized cue intents for a view |
 | Debug CLI | Development build, backend capabilities and scoped targets | Named setup, faults and live controls excluded from release |
-| Editor | Same backend, authorized live changes, personal layout | Synchronized inspectors, Activity and user-controlled views |
+| Editor | Same backend, authorized live changes, Rune host, personal layout and view identities | Synchronized inspectors, Activity, independent editors and native windows |
 | Verification | Versioned fixtures, inputs, profiles and runtime observations | Headless replay, separate visual checks and retained evidence |
 | Distribution | Compiler and target SDK, assets, plugin manifest, build settings | Validated target packages and build reports |
 
@@ -57,6 +57,11 @@ startup order or a list of required packages. Scope the device paths using the
   [Playable previews](tooling/playable-previews.md) exercise proposals.
   [Music authoring](tooling/music-authoring.md) supplies game content.
   These responsibilities can share modules.
+- Establish [workspace identity, recovery and constraints](tooling/canvas-layout.md#tree-and-invariants)
+  before interactions depend on pane placement. Check real input and
+  [surface lifetimes](tooling/workspace-witnesses.md#detach-and-recover)
+  before crediting window behavior. The [two-group shell](../design/audit/workspace.md)
+  cannot qualify nested workflows.
 - [Source editing](tooling/authoring/README.md) starts headlessly. Rune
   consumes the [UI foundation](tooling/frontend-integration.md#editor-ui-foundation).
   [S05](tooling/authoring/mesh.md#scene-to-mesh-and-back) gates interactive

@@ -14,8 +14,9 @@ Ordinary edits preserve personal layout, focus, drafts, camera and selection.
 People can inspect the work and explicitly undo or redo eligible changes.
 See [edit feedback](../architecture/tooling/canvas-events.md#showing-an-accepted-edit)
 and [history permissions](../architecture/tooling/session-design.md#concurrent-edits-undo-and-redo).
-Review [Follow’s initial setting and panel reveal policy](../architecture/decision-queue.md)
-separately from [who may grant reversal rights and how long inverses last](../open-questions/tooling/shared-session.md).
+The [editor decision](editor-workspaces.md#owner-clarifications) settles Follow
+and result review. [Who may grant reversal rights and how long inverses last](../open-questions/tooling/shared-session.md)
+are separate session questions.
 
 ## Pausing a live world
 

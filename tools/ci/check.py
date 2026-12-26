@@ -212,7 +212,7 @@ def production_binary(path):
     require(data, f"empty executable {path.name}")
     for marker in (b"ichordev", b"ichorverify", b"ichorchecks", b"debug.fault.arm", b"debug.fault.inspect",
                    b"fault.precommit", b"debug.source.run", b"debug.source.breakpoint",
-                   b"pkg/verify/", b"verify.explore_dfs", b"ICHOR_MUTANT"):
+                   b"pkg/verify/", b"verify.spec", b"verify.Model.", b"ICHOR_MUTANT"):
         require(marker not in data, f"{path.name} contains development marker {marker!r}")
     return data
 
@@ -329,7 +329,8 @@ def integrations(out, editor):
 def pilot(out):
     # The emitted replay scripts use absolute paths. Keep the original working
     # copies available locally without putting mutants or test stores in build/.
-    scratch = Path(tempfile.mkdtemp(prefix="pilot-", dir=ROOT / ".blood"))
+    # Blood now keeps its stores outside the checkout and creates no .blood/.
+    scratch = Path(tempfile.mkdtemp(prefix="ichor-pilot-"))
     try:
         command(out / "pilot.log", "sh", "verification/qualify.sh", "--ci-server", out / "production.sha256",
                 env=dict(os.environ, TMPDIR=str(scratch)))

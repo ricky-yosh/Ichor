@@ -105,7 +105,7 @@ class GameCode(unittest.TestCase):
         self.assertEqual(candidate, self.rpc("code.status", PROJECT)["candidate"])
         for field in ["source_digest", "content_generation", "profile"]:
             self.assertEqual(candidate[field], args[field])
-        self.assertTrue(candidate["toolchain"].startswith("blood 0.0.19 "))
+        self.assertTrue(candidate["toolchain"].startswith("blood 0.0.23 "))
         self.assertRegex(candidate["toolchain_digest"], r"^[0-9a-f]{64}$")
         code = self.source / ".ichor-game"
         digest = candidate["build_digest"]

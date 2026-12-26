@@ -264,7 +264,7 @@ native package and recovery tests. These cover the local profile only.
 
 ## Reproduce delivery checks
 
-Run these from the repository with Blood 0.0.19 and its locked test-only
+Run these from the repository with Blood 0.0.23 and its locked test-only
 `pkg/verify` dependency.
 
 ```sh

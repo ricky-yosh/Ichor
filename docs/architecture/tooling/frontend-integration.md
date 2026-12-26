@@ -1,8 +1,8 @@
 # Frontend integration boundary
 
 **Status: proposed integration contract.** This document joins the existing
-typed session, rendering, UI, event-projection, and layout proposals at their
-frontend/backend boundary. The editor uses [Blood's native UI](../../decisions-made/native-storage-and-ui.md#editor).
+typed session, rendering, UI and event proposals to the [agreed personal
+workspace model](../../decisions-made/editor-workspaces.md). The editor uses [Blood's native UI](../../decisions-made/native-storage-and-ui.md#editor).
 Window, graphics and transport qualification remain separate.
 For traceability, existing `SES-*`, `GUI-*`, `SVC-*`, `RENDER-*`, and
 `VER-*` checks remain the owners of the individual invariants.
@@ -47,7 +47,7 @@ it does not scrape the viewport or treat a screenshot as authoritative state.
 | Capture/export | Backend job and artifact service | Request, cancel, poll/subscribe, and show pinned provenance, stale status, and artifact retrieval. |
 | Selection, camera, scroll, filter, focus, docking, windows | Local frontend view/profile reducer | Persist per principal/client profile; never advance an engine revision. |
 | [Workspace graphics preset](../presentation/presets/inspection.md#workspace-selection) | Backend preference for this person and workspace | Show the same saved selection as the CLI, separately from the active view and any one-run request. |
-| Draft edits and optimistic indicators | Local frontend projection | Keep visibly separate from committed values; submit only through typed mutation. |
+| Draft edits and optimistic indicators | Local frontend projection | Keep visibly separate from committed values. Submit only through typed mutation. Recover [unsaved drafts privately](draft-recovery.md) after authorization and explicit user choice. |
 
 Closing a native window is a local layout action, not `session.close` and not
 evidence that a request committed. Explicit session close remains an
@@ -100,7 +100,12 @@ viewport picking, permissions or game output.
   distinguishable without color alone. Repeat by keyboard, at high contrast,
   with enlarged text and with reduced motion. Require legible actions,
   preserved input and the same typed intents under GUI-UX-005/006.
-  Switching appearance issues no project edits.
+  Switching appearance issues no project edits. Include the [window
+  toolbar, field editing and compact overflow](workspace-witnesses.md#route-one-command).
+  Check disabled and pending actions through keyboard and pointer, focus
+  return, [measured contrast and hit areas](workspace-witnesses.md#measure-on-the-host)
+  against the selected target and motion override.
+  [Literal style uses](../../design/audit/foundation.md#style-and-reuse) remain to reconcile.
 
 ## Local and remote frontend transports
 
@@ -187,12 +192,13 @@ one may be a camera overview and another a detail camera, with different
 subscriptions or bounded rates. Duplicating a view creates a new local ID; it
 does not clone entities, jobs, subscriptions, or edit history.
 
-The layout tree and focus state are local reducers with their own monotonic
-layout revision and atomic last-known-good persistence. Docking, tabbing,
-floating, pinning, monitor recovery, and profile migration never change
-project/session/world revision. Shared/team layouts are explicit sanitized
-imports, not broadcast personal state. Applying one cannot grant capabilities
-or write backend state.
+Use the [local layout reducer](canvas-layout.md#tree-and-invariants).
+Resolve input and surfaces by the current editor, native window and lease
+generation. Quiesce old resources before reuse. Neither docking nor
+migration changes project, session or world revisions. Keep [named layouts
+private until explicit sharing](personal-layouts.md). Review the sanitized
+template before import. Never confer rights or change the recipient’s layout
+through publication.
 
 Panels consume validated event projections, never raw transport. Transaction,
 observation, and lifecycle streams retain independent cursor domains. A gap,
@@ -260,7 +266,7 @@ recovery. Check native windows, dialogs and clipboard on each claimed host.
 | `E2E-UI-001` | Local frontend opens a named session, receives the typed session descriptor and discovers authorized operations, renders an authorized native viewport, and shows project/session identity. No hidden fallback target or second authority appears. Include the typed path and picker cases above. For source projects repeat the [M6 reopen and catalog checks](../runtime/code-workflow.md#residual-end-to-end-contracts) against the CLI. | `SES-DISC-001`, `SES-READ-003`, `RENDER-HEADLESS-001`, `RENDER-SNAP-001/002`, `RENDER-LIFETIME-001`, `GUI-UX-001` |
 | `E2E-UI-002` | On an explicitly qualified remote profile, authenticate and negotiate scope, lose a reply during a typed edit, reconnect with old and new credentials/authorization epochs, and verify secure denial or exact outcome reconciliation without duplicated mutation or wrong local fallback. | `SES-CONFLICT-005`, `SES-RETRY-006`, `SES-REDACT-022`, `GUI-EVENT-014` |
 | `E2E-UI-003` | A viewport frame and capture job retain pinned revision/content/camera/history provenance while another client edits; UI labels historical/stale output and never substitutes current bytes or state. Check [comparison frame compatibility](canvas-contract-map.md#character-comparison-fixture) on the same presentation path. | `RENDER-SNAP-002`, `RENDER-CAPTURE-001`, `SES-PREVIEW-020`, `VER-VIS-001` |
-| `E2E-UI-004` | Two native surface leases for independent views of the same backend world; detach one to a second window, resize/recreate after monitor loss while a frame is in flight, quiesce old surface/resources and keep the other rendering. No invalid resource use, hidden world change, or lost view identity. | `GUI-LAYOUT-003/008`, `RENDER-LIFETIME-001` |
+| `E2E-UI-004` | Two native surface leases for independent views of the same backend world; detach one to a second window, resize/recreate after monitor loss while a frame is in flight, quiesce old surface/resources and keep the other rendering. Check [native Close and origin recovery](workspace-witnesses.md#detach-and-recover), including the same dirty editor after switching workspace. No invalid resource use, hidden world change or lost identity. | `GUI-LAYOUT-002/003/008/013`, `RENDER-LIFETIME-001` |
 
 Existing GUI-EVENT-001–014 and GUI-LAYOUT-013 already own event recovery and last-window/pending-intent behavior; execute them as prerequisites rather than introduce duplicate IDs. Each E2E fixture must register the required capabilities, exact target and
 incarnation, schema/catalog/content/build versions, transport mode, native or

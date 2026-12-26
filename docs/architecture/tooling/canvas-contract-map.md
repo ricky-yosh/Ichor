@@ -2,9 +2,10 @@
 
 **Proposed checks.** Find the [design references and scope](../../../PROGRESS/matrix.md#design-references)
 for the task. Follow [UI acceptance](../../../PROGRESS/evidence.md#ui-acceptance)
-for captures and [editor tests](../../../editor/README.md#verification). See the
+for captures and [editor tests](../../../editor/README.md#verification). Run the
+[workspace and Inspector witnesses](workspace-witnesses.md), the
 [character comparison](#character-comparison-fixture) and
-[zoom round trip](#zoom-round-trip) for worked examples.
+[zoom round trip](#zoom-round-trip).
 
 | Proposed checks | Canonical source | Shared oracle and new GUI observable |
 | --- | --- | --- |
@@ -12,9 +13,9 @@ for captures and [editor tests](../../../editor/README.md#verification). See the
 | GUI-UX-001–008 | [Experience](canvas-experience.md#measurement-plan-and-proposed-contract-checks) | AG-UX and SES, with editor-specific focus and accessibility observations. Check calm first launch, copy-only onboarding, explicit draft review, presets and mode parity. |
 | GUI-UX-009–011 | [Creator checks](canvas-experience.md#measurement-plan-and-proposed-contract-checks) | [Point & Tell, playable trials and music](../../../PROGRESS/creator-workflows.md) require real interaction beyond the headless checks. |
 | GUI-FOUND-001 | [Editor UI foundation](frontend-integration.md#editor-ui-foundation) | Compare shared primitives across workspaces, themes and accessibility settings without changing project state. |
-| TERRAIN-003, MESH-WORKSPACE-001, MESH-003, SPRITE-003, TEXTURE-003, CINEMA-003 | [Authoring journeys](../game-development-workflows.md#authoring-journeys) | Compare [each tool](authoring/README.md) with the CLI and playback. Resume both unfinished edits across [S05](authoring/mesh.md#scene-to-mesh-and-back) before accepting mesh interaction. |
+| TERRAIN-003, MESH-WORKSPACE-001, MESH-003, SPRITE-003, TEXTURE-003, CINEMA-003 | [Authoring journeys](../game-development-workflows.md#authoring-journeys) | Compare [each tool](authoring/README.md#keep-unfinished-work-in-rune) with the CLI and playback through a workspace change. Resume both unfinished edits across [S05](authoring/mesh.md#scene-to-mesh-and-back) before accepting mesh interaction. |
 | GUI-LAYOUT-001–014 | [Layout](canvas-layout.md#proposed-contract-checks) | SES projections and local layout fixtures for tree validity, independent views, persistence, focus, monitor recovery, profile isolation, diagnostics and [zoom](#zoom-round-trip). |
-| GUI-EVENT-001–014 | [Events](canvas-events.md#contract-checks) | SES event/observation streams, VER and AG-JOB/DISC; ordered projection, separate cursors, stale/revoked/pending states, bounded auto-reveal, history and render feedback. |
+| GUI-EVENT-001–014 | [Events](canvas-events.md#contract-checks) | SES event/observation streams, VER and AG-JOB/DISC; ordered projection, separate cursors, stale/revoked/pending states, zero automatic reveals, history and render feedback. |
 
 ## Fixture and metric registration
 
@@ -23,7 +24,7 @@ Register fixture ID/version, project/content/profile/catalog identity, capabilit
 | Fixture hypothesis | Script and oracle |
 | --- | --- |
 | First launch / onboarding | Fresh local profile, disconnected, blank canvas with top search, connection status and copy prompts. Copy/paste fixture compares pre-shown bytes, checks no secret/hidden context and zero network/process/engine mutation. Open an existing authorized project by three explicit actions; no permanent run strip/panels. |
-| Reactive burst | Connected Follow preference, 100 accepted edits, 1,000 supersedable preview observations and five job outcomes over 10 s virtual presentation time. Compare backend oracle and authorized projection; check reveal/pulse/toast budgets, no focus steal, held draft/pin geometry unchanged. |
+| Reactive burst | Default off then explicit Follow, 100 accepted edits, 1,000 supersedable preview observations and five job outcomes over 10 s virtual presentation time. Compare backend oracle and authorized projection; check zero automatic reveals and pulse/toast budgets, no focus steal, held draft/pin geometry unchanged. |
 | Human and agent conflict | Two concurrent clients and a selected object. GUI reads, types draft, CLI commits, GUI submits old revision; conflict, no effect and draft preserved. Reread and explicitly reapply; verify resulting event and caller-scoped undo with dependent reference conditions. |
 | Reconnect / permission change | Duplicate, malformed duplicate, gapped transaction and observation streams, session reset, auth revocation mid-queue, cursor expiry. No hidden details or fabricated state; catch-up/resnapshot then converge. No auto-reveal burst from history. |
 | Personal layout | Two profiles on same project, duplicate overview/detail cameras, dock/tab/pin and detach preview to monitor B. Toggle Follow/quiet, lose B, change DPI, close last window with pending edit, reopen. Assert local state isolation, recoverable view and focus, unchanged engine revisions (except explicit edits), no silent retry. |
@@ -36,9 +37,13 @@ Provisional experience metrics (not measured): fixed 30 supported runs per task/
 Use the [shared rule](canvas-events.md#showing-an-accepted-edit) on an
 isolated authored scene with one character and a second unrelated target.
 Record the authorized transaction trace and GUI frame, overlay, focus and
-layout traces. Run under both proposed Follow defaults with explicit on/off
-controls. Start positive feedback cases with Follow enabled. Record separate
-outcomes under each M6 check. Journey success rates cannot waive privacy,
+layout traces. Connect a fresh profile with Follow off. Open Activity and
+pin it without enabling Follow. Confirm visible edits update once and
+offscreen edits remain discoverable without unsolicited cues. Explicitly
+enable Follow for positive feedback cases. Narrow it to one agent and pane,
+then change a neighbor and send a second agent’s edit. Only eligible views
+gain emphasis. The retained facts still match the authorized CLI trace.
+Reset scope between cases. Record separate outcomes under each M6 check. Journey success rates cannot waive privacy,
 input preservation or frame safety failures.
 
 - **GUI-CMD-001 and GUI-LAYOUT-002 · Search and pin.** From Quiet Canvas,
@@ -73,8 +78,9 @@ input preservation or frame safety failures.
   readable static feedback and zero animation. Pending, rejected, duplicate,
   simulation-only and catch-up inputs produce no new comparisons. Interrupt
   a burst with a human edit, reset or disconnect. Never bridge the boundary.
-  Clear live cues on reset or disconnect. Require no backlog cues and one cue for the
-  first fresh eligible commit. With Follow disabled or paused
+  Clear live cues on reset or disconnect. Reauthorize and explicitly
+  resume. Require no backlog cues and one cue for the first fresh eligible
+  commit. Restart with an old Follow flag. Check the new session starts off. With Follow disabled or paused
   repeat visible and offscreen edits with Activity closed and pinned.
   Require zero automatic emphasis, updated committed state and one
   inspectable Activity entry per transaction, with unchanged personal layout.
@@ -116,25 +122,79 @@ input preservation or frame safety failures.
   layout and verify no comparison values persisted. Run revocation checks
   on the main views even when detachment is unsupported.
 
+## Job results without interruption
+
+GUI-EVENT-010/011 · GUI-UX-002/008 · GUI-LAYOUT-005 · [Result policy](canvas-events.md#review-a-job-result) · [Job identity and publication](agent-contract-map.md#control-fixtures-by-profile)
+
+1. Run the reactive burst above while composing an incomplete decimal in
+   a maximized pane. Put a different result in a second window. Inject
+   five outcomes. Use a successful capture, a failed build, a failed
+   preview after a committed edit, an import cancelled before publication
+   and a published job whose cancellation lost the race. Drop one reply,
+   duplicate a terminal event and deliver an agent suggestion to open a
+   panel. Repeat off, on, paused, in Quiet and with Attention enabled.
+2. Compare each authorized job and attempt with CLI reads. Require five
+   terminal facts recorded once, including the recovered reply, and a
+   route to inspect each. Distinguish committed edit and failed preview.
+   Require **zero** added windows or panels, focus changes, scroll jumps,
+   layout writes, camera moves, tool switches or changes to draft, caret
+   and IME. Hidden tabs stay hidden. Overflow, mute and reconnect cannot
+   lose outcomes or turn earlier events into new notifications.
+3. Review **each** outcome by pointer and keyboard. Open each twice.
+   Require one matching read-only detail, accessible labels and focus
+   return. Verify exact job, attempt, input revision and artifact ID and
+   hash or explicit absence. Check the published result survived cancellation. Interleave another completion, no space, expiry,
+   a newer same-name artifact and late replies after revocation. Never
+   substitute bytes or show restricted content. Verify zero retries,
+   writes, installs or gameplay actions from review. Force history eviction
+   separately and verify the barrier, authorized lookup or explicit absence.
+
 ## Zoom round trip
 
-Proposed M6 fixture for [GUI-LAYOUT-014](canvas-layout.md#zoom-panel--restore-layout).
+M6 proposal for **GUI-LAYOUT-014**. [Maximize](canvas-layout.md#zoom-panel--restore-layout)
+and Zoom are the same check. Use the [workspace setup](workspace-witnesses.md)
+and collect host, frame and control observations. Keep the existing
+[model](../../../editor/zoom_tests.blood) and [run history](../../../PROGRESS/work.md#editor-audit)
+as narrower evidence.
 
-1. Start with a focused Scene, a split containing two tabs and an unfinished
-   Inspector draft. Record the tree, geometry, focus, camera, selection,
-   saved profile digest and layout revision. Observe a second window when
-   supported. Keep Mira outside both the normal and enlarged view.
-2. Zoom Scene via search. With Follow on, deliver the [offscreen move](#character-comparison-fixture).
-   Require one Activity entry and the cue in reserved command-bar space.
-   Verify uninterrupted Scene
-   focus, fixed camera, unchanged selection, no other window change and
-   no panel reveal. Count the agent's transaction separately from the toggles.
-3. Restore and compare the recorded state, including the intact draft and
-   saved digest. Repeat via shortcut with Follow off and quiet history.
-   During text composition, exercise a candidate shortcut that conflicts
-   with the input method. Check for lost characters or an accidental toggle
-   before accepting the binding. Test monitor loss and revocation separately
-   under GUI-LAYOUT-008/012.
+1. Run [UX-043 v2](../../../PROGRESS/matrix.md#design-ux-043) with two
+   panes and [UX-089 v3](../../../PROGRESS/matrix.md#design-ux-089) with
+   four on both axes. Use unequal dividers. Exercise the lower-right
+   Right viewport from the study, then use that slot for the Scene test.
+   Start with Scene focused, a second tab, a dirty inactive Inspector and another native window with
+   its own camera and focus path. Keep Mira outside all relevant views,
+   including the enlarged Scene. Record workspace, tree, editor IDs, tabs,
+   active IDs, control paths, drafts, selections, cameras, all rectangles,
+   local revision and saved profile digest.
+2. Maximize Scene via search. Compare [the enlarged pane](../../../PROGRESS/matrix.md#design-ui-066).
+   At every presentation sample through both transitions require **zero**
+   sibling and divider displacement in the underlying tree. Trace arranged
+   bounds as well as visible pixels. Require the selected pane to cover
+   the available area, with other panes inaccessible to pointer, keyboard
+   and reader actions. No second toolbar. Try an interrupted transition
+   and a repeated toggle. End in one consistent state.
+3. With Follow on, deliver the [offscreen move](#character-comparison-fixture).
+   Expect one Activity entry and a cue in reserved command-bar space.
+   Require uninterrupted Scene focus, stable camera and selection, no other
+   window or layout change and no reveal. Count the agent’s commit separately.
+   Keep the active editor and projection live.
+4. Restore. Under unchanged conditions compare exact bounds, divider
+   positions, all IDs, tab order, active tabs, drafts including caret,
+   focus, cameras, selections, saved bytes and revision with step 1.
+   Zero profile writes, layout revisions or engine commands from either
+   toggle. Separate ordinary viewport presentation and incoming events.
+   Repeat with the second window independently maximized. Restoring one
+   cannot restore or resize the other.
+5. Repeat by [remapped shortcut](canvas-experience.md#native-shortcuts) with
+   Follow off and quiet history. Try a conflicting
+   key during composition. Require no lost characters or accidental toggle.
+   Compare [reduced motion](../../../PROGRESS/matrix.md#design-ux-079),
+   Focus, native OS window maximize and OS fullscreen independently. Require
+   the same end state with zero travel under reduced motion. Native maximize
+   changes host bounds only. Separately resize, lose the
+   monitor, remove the view and revoke read during Maximize. Follow
+   [recovery](workspace-witnesses.md#detach-and-recover) and GUI-LAYOUT-008/012
+   instead of restoring stale geometry or protected data.
 
 ## Review record
 

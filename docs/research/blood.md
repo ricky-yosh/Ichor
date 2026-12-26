@@ -1,10 +1,9 @@
 # What do we know about Blood?
 
 The [project README](../../README.md) names Blood as the intended language
-for Ichor and its games. The [pre-alpha toolchain](blood-setup.md) built
-and ran a starter project and passed upstream's skill tests on Linux x86-64
-and macOS arm64. Each Ichor target still needs its own qualification
-evidence.
+for Ichor and its games. The [pinned toolchain](blood-setup.md) built and
+ran the starter on Linux x86-64. The previous macOS results belong to
+a different compiler. Both platforms need their own qualification evidence.
 
 | Evidence to collect | Decision it would inform |
 | --- | --- |
@@ -15,12 +14,12 @@ evidence.
 | Tasks, threads, and synchronization primitives | Which scheduler and audio callback designs are viable |
 | Type metadata, code generation, and module support | How components and plugins publish schemas and register operations |
 
-Compare [local B-01–B-08 observations](../../PROGRESS/blood-runs.md#local-observations)
+Compare [local B-01–B-08 observations](../../PROGRESS/blood-runs.md#blood-0023-on-linux)
 and [CI history](../../PROGRESS/work.md#continuous-builds) with the target
 under review. Record the source, version and limits of new observations.
 See the [platform question](../open-questions/tooling/platform-access.md).
 
-[Testing and verification in Blood 0.0.19](blood-verification.md) records
+[Testing and verification in Blood 0.0.23](blood-verification.md) records
 the released runner, model checks, replay and native process experiments.
 These results guide development tests and leave all target probes open.
 

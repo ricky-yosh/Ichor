@@ -76,7 +76,7 @@ Generation changes, crash recovery and full fault coverage remain separate.
    symbolic actions and replay tokens, redacted requests/replies, snapshots,
    cursor deltas and the first divergence. For faults include name, phase,
    arming, consumption, sibling isolation and the unarmed control.
-2. Mark each command's draws as one span. Feed `verify.ShrinkCursor`
+2. Mark each command's draws as one span. Feed `std.tape.ShrinkCursor`
    candidates to the fresh real fixture. Confirm the initial failure
    reproduces before reducing. Only keep a smaller witness for
    the same assertion, operation, fault phase and divergent state predicate.
