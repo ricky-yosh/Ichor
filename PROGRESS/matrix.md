@@ -6,7 +6,7 @@ Contract definition digest: `sha256:b7b955f4cc14e6c5718c9df2f33f7fd87ea614278ecb
 
 **260 proposed checks and 68 uncontracted candidates.**
 
-The [ledger](implementation.md#reading-the-references) links 258 IDs to tests that exercise at least part of the assertion (recorded). For 2 IDs it points to related work (pending). Neither label establishes a [verified result](evidence.md#what-a-status-means) or gate approval. Groups and candidates add no acceptance IDs.
+The [ledger](implementation.md#reading-the-references) links 259 IDs to tests that exercise at least part of the assertion (recorded). For 1 IDs it points to related work (pending). Neither label establishes a [verified result](evidence.md#what-a-status-means) or gate approval. Groups and candidates add no acceptance IDs.
 
 **Read one row.** Backend includes engine and runtime checks. CLI includes separately authorized Debug cases. GUI means the editor, distinct from [in-game UI](../docs/architecture/presentation/ui.md). **ref** = the named test covers at least part of that surface, **related** = a supplemental test file, **gap** = no test mapped for that surface, **—** = no separate assignment here. Infrastructure checks can sit outside all three. See [actual runs](work.md) and [open qualification](work.md#open-qualification).
 
@@ -416,9 +416,9 @@ The [ledger](implementation.md#reading-the-references) links 258 IDs to tests th
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | CAP-E2E-CODE-001 | [E2E-CODE-001](../docs/architecture/runtime/code-workflow.md) | M4 | [recorded](implementation.md#cap-code-flow) | [related](../integration/workflow_trust_tests.blood) | [related](../integration/workflow_trust_tests.blood) | ref | <a name="e2e-code-001"></a>[code](../editor/launcher.blood) · [test](../editor/launcher_tests.blood) | [02](#design-02) |
 | CAP-E2E-CODE-002 | [E2E-CODE-002](../docs/architecture/runtime/code-workflow.md) | M4 | [recorded](implementation.md#cap-code-flow) | [related](../integration/build_wait_tests.blood) | [related](../integration/build_wait_tests.blood) | ref | <a name="e2e-code-002"></a>[code](../editor/builds.blood) · [test](../editor/host_tests.blood) | [36](#design-36) [56](#design-56) |
-| CAP-E2E-CODE-003 | [E2E-CODE-003](../docs/architecture/runtime/code-workflow.md) | M4 | [pending](implementation.md#cap-code-flow) | gap | gap | — | <a name="e2e-code-003"></a>[code](../engine/gamecode/project.blood) · [test](../integration/gamecode_tests.blood) | [36](#design-36) |
+| CAP-E2E-CODE-003 | [E2E-CODE-003](../docs/architecture/runtime/code-workflow.md) | M4 | [recorded](implementation.md#cap-code-flow) | ref | ref | — | <a name="e2e-code-003"></a>[code](../engine/gamecode/project.blood) · [test](../integration/code_cycle_tests.blood) | [36](#design-36) |
 | CAP-E2E-CODE-004 | [E2E-CODE-004](../docs/architecture/runtime/code-workflow.md) | M4 | [recorded](implementation.md#cap-code-flow) | ref | ref | — | <a name="e2e-code-004"></a>[code](../dev/source_debug/debugger.blood) · [test](../tests/source_debug/check.py) | — |
-| CAP-E2E-CODE-005 | [E2E-CODE-005](../docs/architecture/runtime/code-workflow.md) | M4 | [recorded](implementation.md#cap-code-flow) | ref | gap | — | <a name="e2e-code-005"></a>[code](../engine/gamecode/bridge.blood) · [test](../engine/gamecode/bridge_tests.blood) | [56](#design-56) |
+| CAP-E2E-CODE-005 | [E2E-CODE-005](../docs/architecture/runtime/code-workflow.md) | M4 | [recorded](implementation.md#cap-code-flow) | ref | [related](../integration/code_cycle_tests.blood) | — | <a name="e2e-code-005"></a>[code](../engine/gamecode/bridge.blood) · [test](../engine/gamecode/bridge_tests.blood) | [56](#design-56) |
 
 ## CAP-ASSET-FLOW — Source-to-package asset workflow
 

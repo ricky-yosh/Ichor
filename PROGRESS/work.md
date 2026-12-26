@@ -319,6 +319,27 @@ output or assistive technology.
   with 64 MiB. With a 1 GiB mount and one job the same native tooling
   group passed 37/37. This demonstrates a resource failure signature.
   The prior macOS I/O errors lack matching syscall evidence.
+- **E2E-CODE-003/004/005, SES-CATALOG-013**. An optimized server at
+  `f4bc5847` could activate after the candidate executable disappeared
+  while its child was running. [Restart controls](../integration/code_cycle_tests.blood)
+  now interrupt the owner under the writer lock, displace the executable
+  or trusted directory, and lose the activation reply. Expect no new
+  receipt on refusal, one recoverable success after commit and a conflict
+  on changed retry. In Scene 2 a mismatched registration left the old
+  module running at tick 2. After repair a stale tick 3 failed without
+  advancement. A fresh world started at 0 and moved 0.75 on tick 1.
+  At `abf3bb7f` the engine/catalog subset passed 19/19. At `80b8f5cd`
+  the four integration files below passed 9/9 with the rebuilt release
+  server (`584f8bbb5bba` SHA-256), remaining tools from `94ebd77c` and
+  strict LLDB 19.1.7. The [hosted failures](#merged-main-debugging-and-catalog-checks)
+  were independently confirmed in both raw test reports. Linux
+  `d27f1a01` passed 19/19 catalog, template, restart and debugger tests.
+  This covers restart and refusal of state transfer. Mac and hosted
+  parity remain open.
+
+  ```sh
+  ICHOR_REQUIRE_SOURCE_DEBUG=1 blood test integration/code_cycle_tests.blood integration/gamecode_tests.blood integration/source_debug_tests.blood integration/workflow_trust_tests.blood --engine native --timeout 600 --json
+  ```
 
 ## Merged-main debugging and catalog checks
 
