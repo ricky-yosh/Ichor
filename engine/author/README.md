@@ -111,7 +111,16 @@ For a missing or corrupt block, an editor with build permission can
 call `author.source.repair` with the source identity, revision and index
 of a current or retained inverse. Repair verifies the private backup.
 It never replaces a newer source revision. Back up the closed database
-together with its sibling `.blocks` directory.
+together with its sibling `.blocks` directory. Stop the service first.
+Preserve private permissions and include the backup and history blocks.
+Restore to a fresh path, issue new grants and verify reads and receipts
+before editing. [The cold-copy test](../../integration/author_recovery_tests.blood)
+checks both Undo and Redo with the original offline.
+
+At capacity, reclamation must wait until neither the current root nor a
+retained inverse nor any finished staging token needs the content.
+[The quota test](blocks_tests.blood) releases two tokens independently.
+A caller holding already-read bytes can finish after reclamation.
 
 ## Domain edits
 

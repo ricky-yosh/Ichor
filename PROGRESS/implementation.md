@@ -506,7 +506,7 @@ A declaration alone cannot qualify a target.
 | Contract IDs | Mapping | Code | Test declaration | Remaining work |
 | --- | --- | --- | --- | --- |
 | AUTHOR-001 | recorded (backend, CLI) | [engine/author/transaction.blood](../engine/author/transaction.blood) | [AUTHOR-001 source-edit-v1 CLI writers race and resume their RPC receipt after restart](../integration/author_tests.blood) | Requalify the integrated service and client for lost replies, competing writers, history and revocation in every source domain. |
-| AUTHOR-002 | recorded (backend, CLI) | [engine/author/blocks.blood](../engine/author/blocks.blood) | [AUTHOR-002 source-recovery-v1 kills the authority after install and reopens with the old root](../integration/author_blocks_tests.blood) | Rerun the [block quota regression](../engine/author/blocks_tests.blood). Exercise multi-block reversal, interrupted publication and restoration of a closed database with all retained blocks. |
+| AUTHOR-002 | recorded (backend, CLI) | [engine/author/blocks.blood](../engine/author/blocks.blood) | [AUTHOR-002 source-recovery-v1 kills the authority after install and reopens with the old root](../integration/author_blocks_tests.blood) | Repeat the [two leases](../engine/author/blocks_tests.blood), [cold restore and reversal](../integration/author_recovery_tests.blood) and [corrupt export](../integration/author_export_tests.blood) on each host. Exercise interrupted publication for every domain. |
 
 ## CAP-TERRAIN
 

@@ -211,6 +211,26 @@ output or assistive technology.
   from `16084a24`, the other four tools from `523379b9`. This mixed
   run checks the ridge interaction. The offline rights case above uses
   the later error mapping. Repeat with one clean dev build.
+- **AUTHOR-001/002**. With the same mixed tools, 43/43 process checks
+  passed on `985adfa4` across author, mesh, Point, IPC, sprite, terrain,
+  texture and cinema. At `d4c7967c` the [closed copy](../integration/author_recovery_tests.blood)
+  restored two 640 KiB blocks, an older inverse, transaction lookup and
+  exact retry with the original database and blocks moved offline. Undo
+  and Redo read the expected bytes. The original kept revision two.
+  [Corruption after preparation](../integration/author_export_tests.blood)
+  blocked both a fresh export and pending publication. A viewer could
+  not repair it. The authorized repair recovered the package hash.
+  The [quota case](../engine/author/blocks_tests.blood) held one digest
+  twice, checked retention after one cancel and reclamation after both.
+  Seven of seven passed in `copy-3` with the private process fixtures.
+  With all five tools built cleanly from `f4bc5847`, the same 43 cases
+  passed again including the strengthened restore (`core-U-proc`,
+  tests at `61c6ba8e`). This excludes later runtime adoption checks.
+  Reproduce with a dev build and `ICHOR_BIN_DIR` as above.
+
+  ```sh
+  blood test engine/author/blocks_tests.blood integration/author_export_tests.blood integration/author_recovery_tests.blood --engine native --timeout 600
+  ```
 
 ## Merged-main debugging and catalog checks
 

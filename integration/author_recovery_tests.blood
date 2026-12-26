@@ -91,3 +91,75 @@ test "AUTHOR-002 source-recovery-v1 replace one block, lose reply, reopen, rever
         h.stop(mut third)?
     }
 }
+
+test "AUTHOR-002 a closed project copy restores both 640 KiB blocks, history and the exact receipt" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let original = h.start("original")?
+        defer std.sys.IoChild.abort(move original)
+        let zero = Vec.filled<u8>(655360, 0)
+        let one = Vec.filled<u8>(655360, 1)
+        let two = Vec.filled<u8>(655360, 2)
+        let left = stage_block(h, zero)?
+        let right = stage_block(h, one)?
+        let initial = array([create_source(["root"]), block_command(0, left), block_command(1, right)])
+        let _ = h.checked(SOURCE_APPLY, keyed(put(source_args(0, 0), "commands", initial), "blocks"))?
+        let token = stage_block(h, two)?
+        let edit = keyed(put(source_args(1, 1), "commands", array([block_command(1, token)])), "replace-right")
+        let saved = h.checked(SOURCE_APPLY, edit)?
+        assert number(saved, "revision") == 2
+        h.stop(mut original)?
+
+        // Copy just the closed root and its private block directory. Reopen
+        // at a new path with no session, grants, caches or live staging area.
+        let copy = App.new(dir.path())
+        copy.project = dir.join("restore.db")?
+        for suffix in ["", ".blocks"] {
+            let cmd = std.sys.command("/bin/cp")
+            cmd.args = ["-pR", "${h.project}$suffix", "${copy.project}$suffix"]
+            std.sys.timeout(mut cmd, 30 * SECOND)
+            let _ = execute(cmd)?
+        }
+        for digest in [sha(zero), sha(one), sha(two)] {
+            for suffix in ["", ".backup"] {
+                let leaf = "$digest$suffix"
+                let live = "${h.project}.blocks/$leaf"
+                let cold = "${copy.project}.blocks/$leaf"
+                assert std.sys.Fs.stat(cold)?.file_id() != std.sys.Fs.stat(live)?.file_id()
+                assert std.sys.stat_mode(std.os.lstat_bytes(cold)?) == 0o100600
+            }
+        }
+        // No absolute lookup into the original project can satisfy a
+        // reopened read or silently repair the copy.
+        let hidden = dir.join("offline-original")?
+        for suffix in ["", ".blocks"] {
+            std.sys.Fs.rename("${h.project}$suffix", "$hidden$suffix")?
+        }
+        let restored = copy.start("restored")?
+        defer std.sys.IoChild.abort(move restored)
+        verify_bytes(copy, 2, 0, zero)?
+        verify_bytes(copy, 2, 1, two)?
+        assert equivalent(copy.by_socket("transaction.get", keyed(scope_params(), "replace-right"))?, saved)
+        assert equivalent(copy.checked(SOURCE_APPLY, edit)?, saved)
+        let undo = keyed(put(source_args(2, 2), "transaction_id", str_value("tx-2")), "undo-copy")
+        let redo = keyed(put(source_args(3, 3), "transaction_id", str_value("tx-2")), "redo-copy")
+        assert number(copy.checked("author.source.undo", undo)?, "revision") == 3
+        verify_bytes(copy, 3, 0, zero)?
+        verify_bytes(copy, 3, 1, one)?
+        assert number(copy.checked("author.source.redo", redo)?, "revision") == 4
+        verify_bytes(copy, 4, 0, zero)?
+        verify_bytes(copy, 4, 1, two)?
+        copy.stop(mut restored)?
+        for suffix in ["", ".blocks"] {
+            assert !std.sys.Fs.exists("${h.project}$suffix")?
+            std.sys.Fs.rename("$hidden$suffix", "${h.project}$suffix")?
+        }
+        let unchanged = h.start("unchanged")?
+        defer std.sys.IoChild.abort(move unchanged)
+        assert number(h.checked(SOURCE_INSPECT, source_id())?, "revision") == 2
+        verify_bytes(h, 2, 1, two)?
+        h.stop(mut unchanged)?
+    }
+}
