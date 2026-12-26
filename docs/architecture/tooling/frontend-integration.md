@@ -194,9 +194,10 @@ does not clone entities, jobs, subscriptions, or edit history.
 Use the [local layout reducer](canvas-layout.md#tree-and-invariants).
 Resolve input and surfaces by the current editor, native window and lease
 generation. Quiesce old resources before reuse. Neither docking nor
-migration changes project, session or world revisions. Team layouts remain
-open. If approved, require explicit sanitized import without new grants
-or sharing personal state.
+migration changes project, session or world revisions. Keep [named layouts
+private until explicit sharing](personal-layouts.md). Review the sanitized
+template before import. Never confer rights or change the recipient’s layout
+through publication.
 
 Panels consume validated event projections, never raw transport. Transaction,
 observation, and lifecycle streams retain independent cursor domains. A gap,

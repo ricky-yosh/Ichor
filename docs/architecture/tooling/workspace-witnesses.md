@@ -34,27 +34,47 @@ GUI-LAYOUT-001–005/007 · [Panes](../../design/catalog-panes.md) · [Workspace
    Check one CLI edit in both views, including a paused cursor after expiry.
    Each resumes on the correct snapshot, with no fork or duplicate effect.
    Repeat with [each approved authoring tool](authoring/README.md#keep-unfinished-work-in-rune).
-3. Run both [Maximize cases](canvas-contract-map.md#zoom-round-trip).
+3. Move just the Rowboat editor to Modeling (UX-050). Require one owner,
+   reclaimed space and unchanged active workspace. Visit Modeling.
+   Contrast with moving the whole workspace to display B (UX-053).
+   Close its window and compare both trees. Repeat after removing the
+   origin. Test both actions by keyboard, including cancel and a failed host.
+4. Run both [Maximize cases](canvas-contract-map.md#zoom-round-trip).
    A local editor switch cannot load a template or reset a hidden pane.
 
 ## Route one command
 
-GUI-LAYOUT-005/006 · GUI-UX-005/006/008 · GUI-FOUND-001
+GUI-CMD-001 · GUI-LAYOUT-005/006/007 · GUI-UX-005/006/008 · GUI-FOUND-001
 
-- Compare [UI-102/103 and UX-045/063](../../design/catalog-panes.md).
-  Activate Harbor, Model and another editor. Observe one toolbar anchored
-  at bottom center in each workspace window. Compare its center and bottom
-  edge through every activation at fixed dimensions. Only actions change.
-  Tab into overflow, return, then switch context with a menu pending.
-  Reject a late invocation. Check exactly one authorized intended action
-  on a valid invocation. A focus change submits nothing.
-- Move [navigation](../../design/catalog-navigation.md) between supported
-  placements (UX-059/092/094). Keep workspace and editor tabs distinct.
-  Resize through overflow and back. All destinations and actions stay
-  reachable with names, visible focus and no hit-through. Check IME,
-  native shortcuts and an active Play view. Escape closes only its scope.
-  Confirm with the platform screen reader, high contrast and increased
-  scale. UI-096 lacks a distinct header comparison.
+- **Context.** Start fresh at [UI-101](../../../PROGRESS/matrix.md#design-ui-101).
+  Compare [UI-102/103 and UX-045/063](../../design/catalog-panes.md).
+  Activate Harbor, Model and Material. Check one toolbar, correct editor
+  label and actions. At fixed size and placement its midpoint must equal
+  the full client midpoint within half a device pixel for rounding. Require
+  zero anchor drift on activation, even with a dock and unequal panes.
+  Tab into overflow, return, then switch with a menu pending. Reject a late
+  invocation. Focus alone submits nothing.
+- **Navigation.** At both widths move between integrated and separate top,
+  bottom, left and right placement. Exercise [UX-056–060 and UX-092–094](../../design/catalog-navigation.md),
+  overlay and reserved width, edge reveal, enlarged text and two pinned
+  Inspectors. Reserve bottom clearance. Reopen each preference. Verify
+  compact and expanded bounds, no covered input or hit-through, keyboard
+  access to hidden workspaces, overflow filtering and cancel. Preserve
+  camera scale, composition and pane tabs. Compare UI-095 on hover and
+  keyboard focus. UI-096 lacks a distinct persistent comparison.
+- **Shortcuts.** In [native controls](canvas-experience.md#native-shortcuts)
+  remap search and Maximize, cancel another change, restart, inspect menu
+  labels, unbind and reset. Compare the same action through search, menu,
+  pointer and shortcut. Try a collision, explicit reassignment, a reserved
+  key, denied command, keyboard layout change and another user. Exercise
+  key repeat, duplicate native delivery, an inactive window, IME preedit,
+  text editing, a modal and Play. Require one intended action or a
+  visible refusal, no stolen text or game input and one-scope Escape.
+- **Access.** Verify visible focus, named targets, text equivalents for
+  pending and pinned states, announcements, contrast and measured target
+  sizes against the registered host criteria. Repeat with platform reader,
+  enlarged text, high contrast and keyboard only. Verify top search in
+  normal mode and test alternate controls for every drag.
 - Cross Focus on/off (UX-068), Maximize, true OS fullscreen and reduced
   motion. Verify OS state, retained signals, no trapped focus, no motion
   when reduced and unchanged settings for each independent toggle.
@@ -100,8 +120,9 @@ current and previous copies, a newer schema and another same-name project.
 Reopen accepted placements, navigation, active tabs and windows without
 restoring credentials, temporary overlays or private drafts. Verify safe
 fallback, repair and sanitized diagnostics. Switch principal mid-recovery.
-No inherited state. If template import qualifies, repeat with stale scope
-and cancelled repair. Never treat a template as automatic recovery.
+No inherited state. Compare **both** reopened working arrangements,
+then run the [Debug save, recall and sharing case](personal-layouts.md#compare-two-profiles).
+Inspect the files and the recipient’s view.
 
 ## Select, pin and resolve
 

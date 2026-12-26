@@ -27,7 +27,8 @@ equal groups in a window. It cannot represent this model.
 | **Pinned** | A durable placement inside one workspace. Different from an [Inspector object pin](canvas-experience.md#inspect-edit-and-recover), Pin Activity or a scene startup preference. No cross-workspace pins. |
 | **Transient** | Invocation-scoped menu, popup, tooltip, peek, palette or drag preview. An editor in a floating card can outlive a presentation change. |
 | **Personal profile** | Local arrangement and eligible view state isolated by principal, device/client and project scope. |
-| **Team preset** | Proposed optional sanitized, versioned template. Import is local. Templates and named layouts remain [open](../decision-queue.md). |
+| **Named layout** | Personal, explicitly saved workspace arrangement independent of session recovery. |
+| **Shared template** | Reviewed, versioned structural copy. Only explicit import and Apply can use it locally. |
 
 Panel kind registration must declare a stable schema/version, supported hosts
 (dock/tab/floating), duplicate policy, persistence class, minimum dimensions,
@@ -127,10 +128,17 @@ is transient. Neither operation invokes duplicate-view creation.
   whole return is safe. Without trustworthy origin metadata, ask for a
   destination and keep the editor available. This is distinct from
   closing a tab or exiting.
-- **Switch** suspends all affected editors together or stays put on error.
+- **Switch** suspends affected editors together or stays put on error.
   Preserve independent inactive states. Restore after validation and
-  resubscribe where needed. A workspace transfer, if offered, moves the
-  one owner explicitly. It gives no cross-workspace visibility rights.
+  resubscribe where needed. Keep detached editors live.
+- **Move an editor** transfers one existing owner to the chosen workspace.
+  Reclaim its space without switching to the destination until asked.
+  **Move a workspace** hosts its whole root on the chosen display.
+  Preserve all nested views and return anchors. Closing that host returns
+  the workspace to its previous window as a workspace, preserving the
+  active workspace there. If the previous window has gone, offer a
+  reachable destination and keep the current window until return succeeds. Never flatten the tree into the first group.
+  Neither operation pins across workspaces.
 
 ## Zoom Panel / Restore Layout
 
@@ -190,17 +198,12 @@ still-readable input. Collaboration updates cannot displace personal views.
 
 [Saved graphics settings](../presentation/presets/inspection.md#workspace-selection)
 belong to a separate backend preference shared with the user's CLI.
-Layout recovery, team presets and Zoom never update that preference.
+Layout recovery, named layouts, shared templates and Zoom never update it.
 
-If sharing qualifies, require explicit publication and local import or a
-separate typed bookmark operation. Exclude private state from templates
-and reports. Immutable presets carry author, schema, source project/content-generation scope,
-capability requirements, and redaction metadata. A project or content
-generation mismatch is reported before import; the user may cancel, or choose
-an explicit partial import that drops target-bound view state and records every
-repair. Applying a preset repairs unsupported leaves locally; it does not grant
-capabilities or mutate project state. Personal changes are never broadcast as
-collaboration edits. Project edits made from a panel still use target revision,
+[Named layouts and sharing](personal-layouts.md) have separate local
+and export controls. A bookmark containing project data still needs its
+own typed authorization. Never broadcast local rearrangements.
+Project edits made from a panel still use target revision,
 observation preconditions, idempotency, [undo authorization](session-design.md#reversing-an-agent-edit)
 and redacted projection rules in the [session protocol](session-design.md).
 
@@ -288,18 +291,18 @@ input and verification observations. Player widgets have their own checks.
 | ID | Minimum assertion |
 | --- | --- |
 | `GUI-LAYOUT-001` | [Nested splits](workspace-witnesses.md#split-move-and-switch) on both axes retain unique identities, one parent per non-root, no cycles or orphans, valid pane-local active tabs, finite ratios and bounds, exact separator accounting and panel minima. Invalid transactions have no partial effect. |
-| `GUI-LAYOUT-002` | Dock, reorder, resize, split, pin/unpin, close, move between windows, duplicate and [native detach or return](workspace-witnesses.md#detach-and-recover) each commit once at a new recoverable local revision. Verify crash replay or last-good recovery. Cancel and invalid drop leave the tree intact. No change to project, session or world revision. Include [Activity pin and optional pop-out cases](canvas-contract-map.md#character-comparison-fixture). |
+| `GUI-LAYOUT-002` | Dock, reorder, resize, split, pin/unpin, close, move an editor between workspaces, move a whole workspace between displays, duplicate and [native detach or return](workspace-witnesses.md#detach-and-recover) each commit once at a new recoverable local revision. Verify crash replay or last-good recovery. Cancel and invalid drop leave the tree intact. No change to project, session or world revision. Include [Activity pin and optional pop-out cases](canvas-contract-map.md#character-comparison-fixture). |
 | `GUI-LAYOUT-003` | Reuse a compatible editor. Explicit duplication gives independent selection, camera, scroll, zoom, filters, focus and cursor with a new view ID over the same target. Switch workspaces and back without resetting editors or cloning an entity, asset, job or history. |
 | `GUI-LAYOUT-004` | A view receiving a change event applies it once; an expired/lost cursor performs an authorized snapshot and cannot claim convergence from stale data or a different world incarnation. |
-| `GUI-LAYOUT-005` | Require semantic delivery and visible focus through pane, tab and workspace changes, composition, close, hide, access loss and recovery. Verify [navigation and one stationary contextual toolbar per window](workspace-witnesses.md#route-one-command) including overflow and legal focus return. |
+| `GUI-LAYOUT-005` | Require semantic delivery and visible focus through pane, tab and workspace changes, composition, close, hide, access loss and recovery. Verify [navigation and one stationary contextual toolbar per window](workspace-witnesses.md#route-one-command) including integrated default tabs, all four edges, remapped shortcuts, overflow and legal focus return. |
 | `GUI-LAYOUT-006` | Check invocation, owner, focus and dismissal, explicit promotion and zero tooltip or drag-preview writes. Check [Inspector avoidance, compact fallback and stillness](workspace-witnesses.md#select-pin-and-resolve) with draft continuity. |
-| `GUI-LAYOUT-007` | Two principals/client profiles can use the same backend session while personal layout, selection, focus, camera, transient state, and private view data remain independent. Navigation placement persists locally. No cross-workspace pinning. Any shared preset requires explicit sanitized versioned import. |
+| `GUI-LAYOUT-007` | Two principals/client profiles can use the same backend session while personal layout, selection, focus, camera, transient state, and private view data remain independent. Navigation placement and named layouts persist locally. No cross-workspace pinning. Check [explicit sanitized export and import](personal-layouts.md#compare-two-profiles) with no private state or implicit application. |
 | `GUI-LAYOUT-008` | [Detach](workspace-witnesses.md#detach-and-recover) survives workspace switches. On monitor removal, DPI change, window recreation and no-display recovery preserve IDs, clamp or rehome, restore legal focus and report repairs. Reject late handle events. |
-| `GUI-LAYOUT-009` | [Migrate schema 1](workspace-witnesses.md#restore-a-profile) with pure versioned transforms and atomic last-good recovery. Preserve permitted unknown payloads in placeholders. Report every repair and drop. |
-| `GUI-LAYOUT-010` | A panel lacking a capability or authorized field renders an explicit unavailable/redacted state; applying a preset never grants capability or writes project/session/world state. |
+| `GUI-LAYOUT-009` | [Migrate schema 1](workspace-witnesses.md#restore-a-profile) with pure versioned transforms and atomic last-good recovery. Preserve permitted unknown payloads in placeholders. Report every repair and drop. Separate last-session restore from [explicit named save, update and recall](personal-layouts.md#compare-two-profiles). |
+| `GUI-LAYOUT-010` | A panel lacking a capability or authorized field renders an explicit unavailable/redacted state; applying a preset never grants capability or writes project/session/world state. Recheck the [imported template](personal-layouts.md#validate-before-applying) after an access or generation change. |
 | `GUI-LAYOUT-011` | A captured layout diagnostic contains schema/build/profile/layout revision, repair/focus/cursor health and error references while excluding credentials and unauthorized content. |
 | `GUI-LAYOUT-012` | Principal activation tears down old private subscriptions/transients before rendering the new profile; reconnect restores stale views only after an authorized snapshot matches identity, incarnation, content generation, and projection. |
-| `GUI-LAYOUT-013` | Native Close returns the same editor and draft to origin or explicit destination. Check [missing origin and last window](workspace-witnesses.md#detach-and-recover), session ownership, recoverable layout and pending work. Explicit session close reports it. Never infer commit from closure. |
+| `GUI-LAYOUT-013` | Native Close returns the same detached editor and draft to origin or explicit destination. Check return of a whole workspace separately. Check [missing origin and last window](workspace-witnesses.md#detach-and-recover), session ownership, recoverable layout and pending work. Explicit session close reports it. Never infer commit from closure. |
 | `GUI-LAYOUT-014` | Run the [zoom round trip](canvas-contract-map.md#zoom-round-trip) by search and shortcut. Maximize one pane over stationary siblings in nested splits. Restore exact bounds, dividers, tabs, active IDs, editors and drafts under unchanged conditions. Check independent windows, Focus and OS fullscreen. No layout writes or engine mutations from toggles. Offscreen work cannot displace zoom, focus, selection or camera. |
 
 ## Evidence and open gates

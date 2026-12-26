@@ -24,24 +24,67 @@ selection. Follow's initial setting remains open.
 
 ### Workspace controls
 
-Offer configurable workspace navigation. Distinguish the workspace, active
-pane and that pane’s active tab visually and semantically, even with icons,
-overflow or a shared header. Moving navigation preserves editor identities,
-input, camera and selection. No default edge, reveal gesture or header
-density follows from the [studies](../../design/catalog-navigation.md).
+Start a project workspace with **integrated header tabs** and top command
+search. Keep search available in normal mode, even during Maximize.
+Show the project name as a plain label. Use a separate action for project
+switching. Distinguish workspace tabs, active pane and that pane’s editor
+tabs visually and semantically. Changing navigation preserves editor IDs,
+input, camera and selection.
 
-In a working window use **one stationary bottom-centered contextual toolbar**.
-Switch its actions in place when the active pane or editor changes.
-Never move it to that pane or repeat it in siblings. Pane-local headers
-and fields may remain. Focus in the toolbar, a menu or search keeps the
-origin context. Return to the invoking control on dismissal. Reject an
-obsolete action if the editor, target or access changed. Do not reach
-through a modal. Background events cannot seize context.
+For the [placement studies](../../design/catalog-navigation.md) use these
+reversible starting choices. Derive breakpoints from measured labels,
+scaled controls and usable space. Keep the actual names accessible.
 
-Keep a named, keyboard-reachable overflow on compact widths. Expose every
-applicable action, active tool, disabled reason and route back. Keep the
-toolbar anchor stable and out of the way of navigation, drafts and status.
-Test [context and keyboard routing](workspace-witnesses.md#route-one-command).
+- Persist integrated, separate top strip, bottom strip or left/right rail
+  locally. At narrow widths keep a current-workspace indicator and named,
+  searchable overflow. A compact rendering never changes the saved choice.
+- For a side rail reserve a compact strip. Expand labels as an overlay
+  by default to avoid moving panes. Offer reserved width for sustained use.
+  In retractable mode the collapsed strip becomes an accessible edge target.
+  Allow deliberate reveal by pointer, keyboard and search. Hold while in use,
+  dismiss on Escape and restore focus. Block hits through the overlay.
+  Keep a reachable chooser if expansion would cover active input or controls.
+- Start split panes with persistent editor labels and a focus indicator.
+  Reveal secondary controls on focus as well as hover, in reserved space.
+  Keep a named keyboard route in compact mode. UI-096 still needs a
+  [distinct comparison](../../design/revisions.md#revision-rulings).
+
+Use **one bottom-centered toolbar per workspace window**. Center against
+the whole client width, including docks and rails. Reserve vertical space
+above bottom navigation. Keep the active editor label. Change tools and
+label in place. Never repeat the toolbar in each pane. A menu, toolbar
+or search retains the invoking context. Restore legal focus on dismissal.
+Reject stale actions when the editor, target or access changes. Provide
+a named overflow with every applicable action, disabled reason and return
+route. Keep status and drafts clear. Check [routing](workspace-witnesses.md#route-one-command).
+
+### Native shortcuts
+
+Use one command ID and current enablement for search, toolbar, native menu
+equivalents and key dispatch. Resolve platform modifiers and keyboard
+layout in the active Rune window. No system-wide capture. The following
+defaults are candidates for host tests. Preserve Command-K on Mac and
+Control-K elsewhere for search, plus `/` in idle non-text canvas context.
+Try Command-Shift-Option-Z on Mac and Control-Shift-Enter elsewhere for
+Maximize. Keep the host’s standard editing, window and fullscreen commands.
+
+Provide a searchable command and key list with context, effective binding,
+source and conflicts. Capture only during explicit remap. Show the
+platform’s key names in menus and hints. Allow change, clear, cancel,
+reset one or reset all. Save confirmed overrides privately by principal,
+device and platform, independent of project and layout. Reject known
+reserved keys. Require explicit reassignment for overlapping contexts.
+Retain inaccessible or removed commands as inactive without leaking names
+or assigning their binding to another action. Revalidate after layout,
+locale, keyboard or tool changes. Explain conflicts and leave search usable.
+
+Respect [input ownership](canvas-layout.md#reactive-panels-and-focus),
+including IME, text, modal, capture and Play contexts. Escape dismisses only
+the innermost eligible scope. Deduplicate native menu and key delivery.
+One key press opens one review or triggers one local action. Never auto-repeat
+Apply, Undo or toggles, send gameplay input too, or skip confirmation.
+[Current keys and host limits](../../design/audit/foundation.md#keyboard-focus-and-accessibility)
+still need real-device checks.
 
 ### Blank-canvas states
 
@@ -96,7 +139,8 @@ The welcome surface offers plain text preview and copy, plus manual Open/Create/
 
 ### Command bar: verbs, not conversation
 
-Click the top search or focus it with `Ctrl/Cmd-K` or `/` outside text entry. It is a typed action launcher backed
+Click the top search or use its [current shortcut](#native-shortcuts).
+It is a typed action launcher backed
 by the discoverable catalog, not a chat box. It supports operation names,
 project nouns, recent safe actions, and parameter forms; it must show required
 capabilities, target, expected revision, and whether an action reads, edits, or
@@ -268,7 +312,7 @@ single “ease” score.
 | `GUI-UX-002` | For a supported deterministic edit, at least 29 of 30 runs show target, expected revision, diff, and accepted resulting revision before/after commit; stale drafts remain uncommitted. Use the [character comparison fixture](canvas-contract-map.md#character-comparison-fixture) for visible and hidden targets, draft and focus checks, and authorized agent Undo and Redo. Run the [Inspector comparison](workspace-witnesses.md#select-pin-and-resolve) with conflicting and unrelated writes. |
 | `GUI-UX-003` | Injected stale revision, lost acknowledgement, capability absence, and expired artifact cases show a stable code/status plus one legal next action in all 30 runs per injected case; no silent retry or current-artifact substitution occurs. |
 | `GUI-UX-004` | Command-bar discovery finds a registered read/edit/job operation in p95 ≤ 2 seconds interaction time and ≤ 4 keystrokes after focusing search for a preregistered short alias fixture, while exposing capability and effect before invocation. |
-| `GUI-UX-005` | Keyboard-only and screen-reader semantic flows complete open → select → inspect → review → cancel in at least 29 of 30 runs with no focus trap; every canvas-only action has a semantic equivalent. On each [claimed device](../../decisions-made/native-storage-and-ui.md#editor) repeat with the platform screen reader. Record focus, announcements and return after cancel separately from any in-memory semantic snapshot. Cover [compact navigation and command routing](workspace-witnesses.md#route-one-command). |
+| `GUI-UX-005` | Keyboard-only and screen-reader semantic flows complete open → select → inspect → review → cancel in at least 29 of 30 runs with no focus trap; every canvas-only action has a semantic equivalent. On each [claimed device](../../decisions-made/native-storage-and-ui.md#editor) repeat with the platform screen reader. Record focus, announcements and return after cancel separately from any in-memory semantic snapshot. Cover [compact navigation and native shortcut customization](workspace-witnesses.md#route-one-command), conflict recovery and keyboard alternatives to dragging. |
 | `GUI-UX-006` | Focus removes declared distractions and motion while retaining 100% of required focus, revision, error, progress and confirmation signals in an accessibility snapshot. Toggle independently of Maximize, fullscreen and motion preferences in the [running window](workspace-witnesses.md#route-one-command). |
 | `GUI-UX-007` | Copy onboarding/brief emits exactly the previewed text and explicitly selected context, no secrets or hidden transcript; zero automatic process launches, connection changes or engine mutations in fixture runs. Agent transactions are separately authenticated and reflected without a GUI gate. |
 | `GUI-UX-008` | Quiet Canvas, Split Lens and Orbit/Timeline show the same committed revisions, transactions, job states and artifact freshness. Switch the active editor and compare [toolbar context](workspace-witnesses.md#route-one-command). Run the [layout and graphics isolation check](../presentation/presets/inspection.md#layout-and-graphics-isolation) with the same personal profile. |
@@ -278,11 +322,9 @@ single “ease” score.
 
 ### Open decisions
 
-Compare [panel discovery, personal layouts and temporary job results](../../research/editor-panels.md)
-before choosing defaults. The [zoom fixture](canvas-contract-map.md#zoom-round-trip)
-keeps its shortcut provisional.
-
-Review the proposed Quiet Canvas default and Follow preference; decide exact canvas semantic-tree granularity,
-whether command-bar recents are local or project-scoped, handoff packaging for
-external agents, and the first viewport/accessibility matrix. Keep thresholds
-provisional until fixtures, input devices, and a baseline client are pinned.
+Review the proposed Quiet Canvas starting arrangement and exact canvas
+semantic-tree granularity separately from the approved [workspace defaults](../../decisions-made/editor-workspaces.md#owner-clarifications).
+For the first comparison keep a bounded, private list of recent command IDs
+per profile, reauthorized before display. Exclude parameters and search text.
+Use copy-only agent handoff and the [workspace host cases](workspace-witnesses.md).
+Keep thresholds provisional until fixtures, devices and a baseline are pinned.

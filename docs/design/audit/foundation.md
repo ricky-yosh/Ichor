@@ -59,7 +59,8 @@ glyph library or motion duration was established by the available decisions.
 plus Up, Down and Enter on active search. Five results per page show names
 and effects. [`Editor.choose`](../../../editor/editor.blood) acts on the selected
 tool after [`matches`](../../../editor/search.blood) ranks names and aliases. No parallel
-native menu hierarchy or shortcut editor was found. [`Landing.control`](../../../editor/navigation.blood) resolves controls
+native menu hierarchy or shortcut editor was found. Compare the fixed
+registrations with the [customizable native command path](../../architecture/tooling/canvas-experience.md#native-shortcuts). [`Landing.control`](../../../editor/navigation.blood) resolves controls
 again at delivery. [Transient tokens](../../../editor/transient.blood)
 scope dismissal and focus return. Check wrong-window, delayed delivery and
 lost composition against [game keys](../../../editor/game_view.blood),

@@ -2,7 +2,7 @@
 
 [Design index](README.md) · [Editions and limits](revisions.md) · [Workspace decision](../decisions-made/editor-workspaces.md)
 
-Compare placement without assuming a default. UI-093 and UI-094 retired two toolbar arrangements. UX-093 and UX-094 remain separate navigation studies below.
+Use UI-101 for the integrated default and UX-092 for the separate strip option. UI-093 and UI-094 retired two toolbar arrangements. UX-093 and UX-094 remain separate navigation studies below.
 
 The descriptions are observations. Open **scope** for authority, applicable checks and missing evidence.
 
@@ -11,7 +11,7 @@ The descriptions are observations. Open **scope** for authority, applicable chec
 | Reference | What to compare | Coverage |
 | --- | --- | --- |
 | [UI-071 Top workspace strip](ui-images/navigation/ui-071-top-row-v3.jpg) | **v3** · Top row in the shared navigation example from UX-092. [alternative](ui-images/alternatives/navigation/ui-071-top-row-study.png) · Tabs sit below the search header. | [scope](../../PROGRESS/matrix.md#design-ui-071) |
-| [UI-080 Compact left rail](ui-images/navigation/ui-080-left-compact-v3.jpg) | **v3** · Workspace icons run down the left. [alternative](ui-images/alternatives/navigation/ui-080-left-compact-study.png) · Earlier rail beside a mixed split. | [scope](../../PROGRESS/matrix.md#design-ui-080) |
+| [UI-080 Compact left rail](ui-images/navigation/ui-080-left-compact-v3.jpg) | **v3** · Workspace icons run down the left. Compare the expanded companion below. [alternative](ui-images/alternatives/navigation/ui-080-left-compact-study.png) · Earlier rail beside a mixed split. | [scope](../../PROGRESS/matrix.md#design-ui-080) |
 | [UI-081 Expanded left rail](ui-images/navigation/ui-081-left-expanded-v3.jpg) | **v3** · Expanded companion to the left edge in UX-059. Ignore the extra partial tool strip. [alternative](ui-images/alternatives/navigation/ui-081-left-expanded-study.png) · A dense mixed view with a labelled rail. | [scope](../../PROGRESS/matrix.md#design-ui-081) |
 | [UI-082 Compact right rail](ui-images/navigation/ui-082-right-compact-v3.jpg) | **v3** · Workspace icons appear on the right. [alternative](ui-images/alternatives/navigation/ui-082-right-compact-study.png) · Earlier scene and model split. | [scope](../../PROGRESS/matrix.md#design-ui-082) |
 | [UI-083 Expanded right rail](ui-images/navigation/ui-083-right-expanded-v3.jpg) | **v3** · Right rail with names. [alternative](ui-images/alternatives/navigation/ui-083-right-expanded-study.png) · Expanded Workspaces panel and settings. | [scope](../../PROGRESS/matrix.md#design-ui-083) |

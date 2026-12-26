@@ -127,8 +127,9 @@ as narrower evidence.
 
 1. Run [UX-043 v2](../../../PROGRESS/matrix.md#design-ux-043) with two
    panes and [UX-089 v3](../../../PROGRESS/matrix.md#design-ux-089) with
-   four on both axes. Use unequal dividers. Start with Scene focused,
-   a second tab, a dirty inactive Inspector and another native window with
+   four on both axes. Use unequal dividers. Exercise the lower-right
+   Right viewport from the study, then use that slot for the Scene test.
+   Start with Scene focused, a second tab, a dirty inactive Inspector and another native window with
    its own camera and focus path. Keep Mira outside all relevant views,
    including the enlarged Scene. Record workspace, tree, editor IDs, tabs,
    active IDs, control paths, drafts, selections, cameras, all rectangles,
@@ -152,10 +153,13 @@ as narrower evidence.
    toggle. Separate ordinary viewport presentation and incoming events.
    Repeat with the second window independently maximized. Restoring one
    cannot restore or resize the other.
-5. Repeat by shortcut with Follow off and quiet history. Try a conflicting
+5. Repeat by [remapped shortcut](canvas-experience.md#native-shortcuts) with
+   Follow off and quiet history. Try a conflicting
    key during composition. Require no lost characters or accidental toggle.
    Compare [reduced motion](../../../PROGRESS/matrix.md#design-ux-079),
-   Focus and OS fullscreen independently. Separately resize, lose the
+   Focus, native OS window maximize and OS fullscreen independently. Require
+   the same end state with zero travel under reduced motion. Native maximize
+   changes host bounds only. Separately resize, lose the
    monitor, remove the view and revoke read during Maximize. Follow
    [recovery](workspace-witnesses.md#detach-and-recover) and GUI-LAYOUT-008/012
    instead of restoring stale geometry or protected data.

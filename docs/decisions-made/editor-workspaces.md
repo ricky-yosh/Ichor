@@ -31,6 +31,21 @@ before using any comparison.
   [shared UI foundation](native-storage-and-ui.md#editor) and the
   [five authoring workflows](asset-authoring.md), including unfinished work.
 
+## Owner clarifications
+
+**Accepted 26 December 2026** in the follow-up accompanying the
+[original ledger](../design/sea-glass-v3.md). These choices supersede
+the open options in the [panel research](../research/editor-panels.md).
+
+- Start with **workspace tabs integrated in the header**. Keep placement
+  configurable, including a separate strip, top, bottom and retractable
+  sides. Keep top search available in normal mode. Pane tabs are distinct.
+- Support personal [named layouts and explicit template sharing](../architecture/tooling/personal-layouts.md).
+  Keep last-session restore, recalling a name, sharing and applying an
+  import separate. Layouts never grant access or change game state.
+- Provide [native, customizable shortcuts](../architecture/tooling/canvas-experience.md#native-shortcuts).
+  Preserve visible, keyboard-accessible command discovery and review.
+
 ## Consequences
 
 A preset rebuild or an extra toolbar in each pane would make it easier to
@@ -41,6 +56,7 @@ Keep one Rune client over the same backend and permissions as the CLI.
 Use the [layout contracts](../architecture/tooling/canvas-layout.md) and
 [Zoom witness](../architecture/tooling/canvas-contract-map.md#zoom-round-trip).
 Revisit host mechanics if accessibility, display recovery or draft safety
-fails. [Open choices](../architecture/decision-queue.md) include navigation
-defaults, header policy, templates, bindings and styling. The decision grants
+fails. [P1.1](../architecture/decision-queue.md) still gates host qualification.
+The proposed bindings, breakpoints and storage mechanisms can change after
+testing without reopening these behaviors. The decision grants
 no approval to incidental graphs, gizmos or snapping controls.

@@ -2,7 +2,7 @@
 
 [Design index](README.md) · [Editions and limits](revisions.md) · [Workspace decision](../decisions-made/editor-workspaces.md)
 
-Check personal recovery independently from optional named templates. Display illustrations need reproduction on real hosts.
+Compare [automatic restore, named recall and template sharing](../architecture/tooling/personal-layouts.md) separately. No clip illustrates export or import. Display illustrations need reproduction on real hosts.
 
 The descriptions are observations. Open **scope** for authority, applicable checks and missing evidence.
 

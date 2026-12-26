@@ -31,7 +31,9 @@
   forms, bindings and results reset. Canonical panel changes can also
   reset the graphics camera, Music, Assets or Play. These presets cannot
   implement workspace switching, [S05](assets.md#five-approved-workflows-still-need-editable-sources)
-  or the detached editor in UX-046.
+  or the detached editor in UX-046. No integrated workspace switcher,
+  named save/update or [template export and import](../../architecture/tooling/personal-layouts.md)
+  is established by the built-in presets.
 
 ## Detach and return
 

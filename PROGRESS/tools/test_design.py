@@ -117,6 +117,21 @@ class DesignTests(unittest.TestCase):
         for ref in ("09", "21", "28", "40"):
             self.assertEqual(rows[ref]["basis"], "Explore")
 
+    def test_approved_workspace_defaults_and_unillustrated_actions(self):
+        rows = {r["id"]: r for r in self.data["design_references"]}
+        for key, owner in (("UI-101", "GUI-LAYOUT-007"), ("UX-092", "GUI-LAYOUT-005"),
+                           ("UX-058", "GUI-LAYOUT-006"), ("UX-093", "GUI-LAYOUT-005"),
+                           ("UI-069", "GUI-LAYOUT-009"), ("UI-078", "GUI-LAYOUT-010"),
+                           ("UX-055", "GUI-LAYOUT-007"), ("UX-045", "GUI-CMD-001")):
+            with self.subTest(key=key):
+                self.assertEqual(rows[key]["basis"], "D-EDITOR-WORKSPACES")
+                self.assertIn(owner, rows[key]["related"])
+        gaps = [set(r["related"]) for r in self.data["unillustrated"]
+                if r["basis"] == "D-EDITOR-WORKSPACES"]
+        for required in ({"GUI-LAYOUT-007", "GUI-LAYOUT-009", "GUI-LAYOUT-010"},
+                         {"GUI-CMD-001", "GUI-LAYOUT-005", "GUI-LAYOUT-014", "GUI-UX-005"}):
+            self.assertTrue(any(required <= gap for gap in gaps), required)
+
     def test_workspace_journey_keeps_independent_observations(self):
         queue = (ROOT / "PROGRESS/queue.md").read_text(encoding="utf-8")
         journey, = (line for line in queue.splitlines() if "[Personal workspaces and native windows]" in line)

@@ -37,7 +37,7 @@ The projection/cache logically separates three layers:
 | State | Authority | Scope and lifetime |
 | --- | --- | --- |
 | Project, simulation, job and content state | Engine backend | Defined by target revision, safe-point observation, identities and content generation; all mutations use typed validation and retry semantics. |
-| Personal layout and panel view state | GUI-owned user workspace | Persistent per person/device or explicitly portable profile; not a game asset or engine transaction. Panel camera/scroll/filter conventions are view-local unless explicitly bound to authored state. |
+| Personal layout and panel view state | GUI-owned user workspace | Private per person, device and project. Only explicitly [sanitized templates](personal-layouts.md) transfer arrangement. Panel camera/scroll/filter conventions are view-local unless explicitly bound to authored state. |
 | Temporary activity presentation | Local GUI policy | Suggestions and ephemeral panel instances keyed to semantic activity; may be muted, dismissed or discarded without changing project state. |
 
 The [saved visual preset](../presentation/presets/inspection.md#workspace-selection)
@@ -63,7 +63,7 @@ Click the visible top search or focus it with the configurable shortcut. Both po
 
 Search ranks exact tool name/alias, category and project context, then recent usage; no agent transcript required. Results explain disabled states and keyboard navigation. Enter on a search hit opens/focuses a tool or prepares a typed operation; it must not implicitly perform an irreversible or rule-bypassing action. Explicit submit is a separate user action. All invoked engine mutations carry the canonical revision/observation/idempotency rules and return actionable conflict or validation results.
 
-The command bar includes “Copy agent onboarding”, “Pause following”, “Resume following”, “Agent Activity”, “Restore personal layout”, “New panel window” and “Reduce motion”. Offer [Zoom Panel / Restore Layout](canvas-layout.md#zoom-panel--restore-layout) as a reversible window-local toggle, distinct from recovering the saved profile. Expose [Focus mode](canvas-experience.md#accessibility-and-reduced-distraction) and native fullscreen separately. Every contextual panel has a stable tool identity and can be opened manually regardless of whether it currently appears.
+Expose [placement, shortcut customization](canvas-experience.md#workspace-controls) and [named layout actions](personal-layouts.md#three-different-actions) by search. The command bar includes “Copy agent onboarding”, “Pause following”, “Resume following”, “Agent Activity”, “Restore personal layout”, “New panel window” and “Reduce motion”. Offer [Zoom Panel / Restore Layout](canvas-layout.md#zoom-panel--restore-layout) as a reversible window-local toggle, distinct from recovering the saved profile. Expose [Focus mode](canvas-experience.md#accessibility-and-reduced-distraction) and native fullscreen separately. Every contextual panel has a stable tool identity and can be opened manually regardless of whether it currently appears.
 
 ## Editing together
 
@@ -98,7 +98,7 @@ the new revision or conflict. Layout reset never calls engine Undo.
 
 | ID | Acceptance (proposed) |
 | --- | --- |
-| GUI-CMD-001 | For each available registered tool in a versioned fixture catalog, find it by canonical name and declared alias using the command bar, open the correct panel/action form with the same capability scope. Missing or unauthorized commands are not actionable; no panel is required to be permanently visible. Run the [Agent Activity search and reuse case](canvas-contract-map.md#character-comparison-fixture). |
+| GUI-CMD-001 | For each available registered tool in a versioned fixture catalog, find it by canonical name and declared alias using the command bar, open the correct panel/action form with the same capability scope. Missing or unauthorized commands are not actionable; no panel is required to be permanently visible. Match [native shortcut, menu and pointer dispatch](workspace-witnesses.md#route-one-command) through customization and revocation. Run the [Agent Activity search and reuse case](canvas-contract-map.md#character-comparison-fixture). |
 | GUI-CMD-002 | Search/keyboard selection alone cannot trigger an engine mutation. Submit a typed action, inject stale project revision or world observation, and verify the same canonical SES conflict/no-change oracle as CLI; after authorized refresh and explicit resubmit both views converge. |
 | GUI-CMD-003 | A plugin catalog change updates discoverable entries without silently closing a user-pinned panel or invoking a removed tool; unavailable stale panel reports reason and offers manual recovery. Reuse SES-CATALOG-013 and AG-DISC-003. |
 
