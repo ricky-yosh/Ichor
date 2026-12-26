@@ -23,7 +23,8 @@ for what you can do in this checkout.
   references and gaps. See [one example](../PROGRESS/README.md#follow-one-feature).
 - **Trace a design.** Check the [approved decisions](decisions-made/README.md),
   then open the relevant [architecture area](architecture/README.md).
-  For editor work, check the [screen and interaction IDs](../PROGRESS/matrix.md#design-references).
+  For editor work, check the [screen and interaction IDs](../PROGRESS/matrix.md#design-references)
+  and [actual command, state and host paths](design/audit/README.md).
 - **Check the result.** Use the [development checks](development.md#test-the-change)
   and [evidence guide](../PROGRESS/evidence.md) to record scoped results.
 

@@ -7,7 +7,9 @@ The editor never reads a project database directly.
 
 For UI work, look up the [design IDs and related checks](../PROGRESS/matrix.md#design-references)
 and follow [UI acceptance](../PROGRESS/evidence.md#ui-acceptance) for
-comparable captures, state changes and failure tests.
+comparable captures, state changes and failure tests. The
+[source walk](../docs/design/audit/README.md) separates current routes from
+the [accepted workspace target](../docs/decisions-made/editor-workspaces.md).
 
 ## Run
 
@@ -266,6 +268,16 @@ running. The welcome prompt copies text only.
   and camera moves render with the current saved choice. A named preview
   applies to one frame. Saving a preset requires a separate review.
 
+## Current layout limits
+
+The [schema 1 reducer](layout.blood) supports at most two equal tab groups
+per window. A preset replaces the arrangement. It cannot retain independent
+workspaces. Pin saves panel placement, without binding an Inspector to an
+object. Detach creates a secondary root. Its Close places tabs in the main
+window's first group. Zoom filters visible groups. There is no nested tree,
+stationary overlay or return-to-origin record. See the [migration risks](../docs/design/audit/workspace.md)
+before extending this shell.
+
 The personal layout directory defaults to `~/.ichor/profiles`.
 `--profiles-dir DIR` changes it and `--profile NAME` selects a device
 profile. Layouts and scene pins use the writer, device profile and opaque
@@ -307,6 +319,11 @@ checking. No fairness assumption or illegal action applies. A test-only
 mutation that writes the layout on the first toggle must fail with the
 one-step edge `First`. Reproduce both verdicts with
 `BLOOD_NO_VERDICT_CACHE=1 blood test editor/zoom_tests.blood --engine native`.
+
+The zoom model observes in-memory layout equality and a pending request,
+without observing persisted bytes, service traffic, IME, dividers or native
+window geometry. Keep the [expanded M6 witness](../docs/architecture/tooling/canvas-contract-map.md#zoom-round-trip)
+open.
 
 The [graphics smoke](../integration/graphics_tests.blood) uses the native worker and CPU renderer without
 opening a window. It saves Fast Preview through editor review, restarts the

@@ -6,8 +6,53 @@ was exercised, what failed and what remains. For editor work include the
 [UI comparison](evidence.md#ui-acceptance). Use [implementation.md](implementation.md)
 for code and test declarations even when no run is recorded.
 
-[Blood 0.0.23](#blood-0023-migration) · [Continuous builds](#continuous-builds) · [Beta handoff](#coverage-at-the-beta-handoff) ·
+[Editor audit](#editor-audit) · [Blood 0.0.23](#blood-0023-migration) · [Continuous builds](#continuous-builds) · [Beta handoff](#coverage-at-the-beta-handoff) ·
 [Scene edit pilot](#scene-edit-pilot) · [Open qualification](#open-qualification)
+
+## Editor audit
+
+26 December 2026 · Debian 13 x86-64 · Blood 0.0.23 (`304e45c1`).
+[Source audit](../docs/design/audit/README.md) on `0f2d488`. Repeated the
+module checks and exercised processes on `bb8327e` with identical
+application and test sources. No Mac, graphical desktop or device run.
+
+Use `BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS=1 blood test TARGETS --engine native --timeout 600 --json`.
+Use an owned, private `TMPDIR` and the [integration driver](../integration/README.md).
+The four required tools were built from this checkout outside the repo using
+the [build script's](../tools/build.sh) release CLI/service and dev Debug
+CLI/service commands, with `ICHOR_BIN_DIR` set to that directory.
+
+- **GUI-LAYOUT-014, GUI-UX-005/006, GUI-EVENT-006, E2E-UI-001** and related
+  module coverage. `editor/ player/` passed 84/84 (76 and 8). See
+  [Zoom model limits](../docs/design/audit/workspace.md#what-zoom-proves).
+  Without smoke variables the [editor host case](../editor/host_tests.blood)
+  checks a lost connection, and the [player host case](../player/host_tests.blood)
+  returns early. An initial standalone player run passed 7/8. The
+  [existing-destination assertion](../player/setup_tests.blood#L138)
+  failed with the sandbox's default `/tmp` (owner 65534, outside the
+  [allowed ancestor policy](../engine/delivery/finder.blood)). The unchanged
+  suite passed under the private directory. No real Finder install tested.
+- **GUI-UX-008 / SES-PREVIEW-023** · `integration/graphics_tests.blood`
+  with `--timeout 2100` passed 1/1. Editor worker, service restart, CLI,
+  isolated saved Fast Preview and one-off Final on CPU. No window opened.
+- **GUI-CMD-001, SES-DEBUG-015, VER-RUN-004, AG-EDIT-006, SUPPORT-002**
+  and related process behavior. The `integration/` files `ipc_tests.blood`,
+  `preview_tests.blood`, `point_tests.blood`, `jobs_tests.blood` and
+  `support_tests.blood` passed 30/30. These exercise grants, discovery,
+  rejection, private trials, corrections, stream recovery and reports.
+  No graphical command parity or clipboard result follows.
+- **CONTENT-002 and related source paths** · `integration/import_assets_tests.blood`,
+  `integration/content_tests.blood` and `integration/animation_tests.blood`
+  passed 11/11. Import, publication, recovery and sampling leave the five
+  [editable source journeys](../docs/design/audit/assets.md#five-approved-workflows-still-need-editable-sources)
+  open.
+
+No runner-reported skips, refusals, omissions or cached verdicts on those
+successful selections. The reference slice also passed 19 Python tests and
+24 native progress cases. The [catalog](../docs/design/revisions.md) now
+accounts for the import, including 35 JPEGs the old scanner ignored.
+The expanded M6 assertions require new [UI evidence](evidence.md#ui-acceptance).
+No gate or full CI rerun is claimed.
 
 ## Blood 0.0.23 migration
 
@@ -25,12 +70,12 @@ Verdict caching was disabled. Keep raw logs and replay workspaces private.
 | Separate Linux stages | The package build and release exclusion scans passed. Two clean builds matched on all three release binary hashes. The extracted CLI archive built, packaged, verified, installed, played and resumed the starter. All 91 process cases and one agent smoke case passed. |
 | Editor and player | Both release entry points compiled and 84/84 native module tests passed. The host lacks Wayland, XCB and xkbcommon headers. This exercises the headless build only. Keep the [desktop gate](../tools/ci/README.md#linux-desktop-blocker) open. |
 
-**Full run incomplete.** [#24](https://github.com/ricky-yosh/Ichor/pull/24)
+**Historical full run incomplete.** [#24](https://github.com/ricky-yosh/Ichor/pull/24)
 added 147 media files absent from the design catalog. On the base and the
 migration branch this blocks matrix and queue validation and two Python
 progress tests. A disposable control with the same migration code and only
 the pre-#24 design tree passed 37/37 tooling and 12/12 Python progress
-tests. The design catalog owner must reconcile the references before rerunning CI.
+tests. The [editor audit](#editor-audit) later resolved this catalog blocker.
 
 The optional debugger check skipped. Both required debugger checks failed
 with `debug.unavailable` because this host lacks `/usr/bin/lldb`.

@@ -11,7 +11,8 @@ exact row in the [matrix](matrix.md), the coverage index for the full
    matrix owner link. Search that file for the exact ID to read its assertion.
    [Proposals](../docs/architecture/decision-queue.md) and
    [scope candidates](scope-review.md) still need review.
-2. For editor work, open the row's design IDs and any
+2. For editor work, check [current routes and limits](../docs/design/audit/README.md).
+   Open the row's design IDs and any
    [missing states](matrix.md#design-gaps). Starting with an image or clip?
    Use [Design references](matrix.md#design-references) to go back to the checks.
 3. Use **code**, **test** and the [ledger](implementation.md#reading-the-references)
