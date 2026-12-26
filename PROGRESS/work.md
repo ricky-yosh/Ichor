@@ -47,6 +47,20 @@ output or assistive technology.
   in the [development wrapper](../tools/build.sh) after restarting the
   Debug pair in fresh compiler storage on a disk-full error.
   S05 visual, pointer, cold game and platform checks remain separate.
+- **CONTENT-019, MESH-002, TEXTURE-001**. Change `orpsvtkr` on `b65a2e8b`
+  passed 92/92 native tests in `engine/{mesh,render,texture,content}/`
+  (`--timeout 600`). The updated importer accepts prior MSH2 data and
+  still rejects it under an OBJ-only pin. A round trip preserves hull color
+  and tangent normals at a UV seam. The brush and topology test files also
+  passed 4/4 with `--engine vm`. These checks exclude live painting,
+  installed gameplay and native display comparisons.
+- **SES-CATALOG-013, E2E-CODE-004**. The clean `6f03759d` Linux full
+  headless targets passed 591/591 native tests including catalog and
+  template checks. The dev wrapper built all five tools. The strict
+  `ICHOR_REQUIRE_SOURCE_DEBUG=1 python3 -B tests/source_debug/check.py -v`
+  failed with `debug.unavailable` (missing `/usr/bin/lldb`). No
+  breakpoint or hosted parity credit. The separate tooling run passed
+  28/37 with copy and I/O failures, then 37/37 on repeat. Cause open.
 
 ## Merged-main debugging and catalog checks
 
