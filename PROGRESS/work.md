@@ -9,6 +9,43 @@ for code and test declarations even when no run is recorded.
 [Sea Glass](#sea-glass-reconciliation) · [Editor audit](#editor-audit) · [Blood 0.0.23](#blood-0023-migration) · [Continuous builds](#continuous-builds) · [Beta handoff](#coverage-at-the-beta-handoff) ·
 [Scene edit pilot](#scene-edit-pilot) · [Open qualification](#open-qualification)
 
+## Merged-main debugging and catalog checks
+
+26 December 2026 · Local Mac arm64, macOS 27.3.1, Blood 0.0.23
+(`d1b78d0b`), source `f3fc22cb`. Disabled the verdict cache.
+The [merged-main run](https://github.com/ricky-yosh/Ichor/actions/runs/51911158994)
+on `f02bddec` reported 542/544 native cases on Linux and 625/628 on Mac.
+Both hosts returned `debug.unbound` in the two **E2E-CODE-004** cases.
+The additional Mac failure at `engine/gamecode/project_tests.blood:128`
+checked LLDB output for `game.advance` at line 4. The earlier stale
+request deliberately used the wrong generation.
+
+- **Backend**. The [full lane](../tools/ci/README.md) on a clean local
+  checkout of `f02bddec` passed 628/628 native cases, including the
+  **SES-CATALOG-013** declarations. Reversing the source debug and
+  gamecode test targets passed 5/5. The separate tooling suite returned
+  35/37 with I/O errors in the archive marker and read-only queue tests.
+  The lane stopped there. The process and release checks did not run.
+- **Debugger**. On the same Mac, LLDB 18.1.8 resolved the exact source
+  location but returned an invalid function at that address. Apple LLDB
+  21 returned a typed function. Both found the game code symbol. The
+  [binding change](../dev/source_debug/debugger.blood) uses the pinned
+  compiler's symbol format only for a code symbol when the function is
+  unavailable. An isolated comparison passed six bindings across Mach-O,
+  ELF and the starter dSYM with the two debuggers. All six refused the
+  adjusted location for a comment on line 5. This comparison exercises
+  symbol resolution only. Keep hosted runner parity and child execution
+  separate.
+- **E2E-CODE-004**, local change `xnqxwpyupxqy` on `ed5011b0`.
+  `blood test dev/source_debug/control_tests.blood engine/gamecode/project_tests.blood --engine native --timeout 600 --show-output --json`
+  passed 5/5 with no skipped, refused or cached cases. Both the isolated
+  scene and the protected build launched, stopped and exited. The
+  [negative case](../dev/source_debug/control_tests.blood) retained the
+  exact breakpoint after a request on a comment. The reverse-order run
+  above used the unmodified code.
+- **CLI and GUI**. No new ordinary CLI or native window credit from those
+  backend and binding checks.
+
 ## Sea Glass reconciliation
 
 26 December 2026 · Audit baseline `8416809`. The [supplied ledger](../docs/design/sea-glass-v3.md)

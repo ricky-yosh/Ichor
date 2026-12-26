@@ -39,7 +39,7 @@ class SourceDebug(unittest.TestCase):
                                 stdin=subprocess.DEVNULL, capture_output=True)
         secret = grant.read_bytes()[-32:]
         for private in (secret, secret.hex().encode(), bytes(local.root), b"lldb.debugger",
-                        b"lldb.SBDebugger", b"ICHOR_DEBUG_RESULT"):
+                        b"lldb.SBDebugger", b"ICHOR_DEBUG_RESULT", b"blood$game_"):
             self.assertFalse(private in result.stdout + result.stderr, "private debug data exposed")
         doc = json.loads(result.stdout)
         if "error" in doc:

@@ -33,6 +33,12 @@ its own child. Each request uses a private LLDB debugger and its listener, so
 the LLDB command-line event thread cannot consume the same process stops.
 Keep startup files, symbol-file scripts and inherited child environment disabled.
 
+LLDB 18 can resolve a source line without returning a DWARF function. In
+that case the debugger reads the name from the matching Blood 0.0.23 game
+code symbol. The binding still requires the exact image, file and line.
+If LLDB moves a breakpoint from a comment to the next statement, Ichor
+returns `debug.unbound` and keeps the previous binding.
+
 A sandboxed macOS probe on this host returned `debug.launch_failed`.
 The authorized native check bound, stopped, inspected the stack, stepped and
 continued successfully. Missing tools return `debug.unavailable`. A launch
