@@ -668,6 +668,27 @@ output or assistive technology.
   ```sh
   blood test editor/graphics_command_tests.blood editor/creator_tests.blood editor/music_layers_tests.blood editor/music_tests.blood engine/presets/model_tests.blood integration/graphics_tests.blood integration/sound_editor_tests.blood --engine native --timeout 2100 --json
   ```
+- **QUAL-04/09, RENDER-HEADLESS-001, E2E-RUN-001, E2E-PROD-001,
+  EXPORT-004**. On `693a3b2f` with `de886b5a` dev binaries, 15/15 passed.
+  [Installed inputs](../integration/player_memory_tests.blood) delete
+  the builder before installing. Rune memory keys and the real worker
+  reached the starter wall and finish, carried the Vault key to floor
+  two and resolved the saved Ridge shot as hit, damage and victory.
+  Both games resumed with a changed executable and v2 HUD. Stale saves
+  lost no progress. This covers software pixels and ticks. Physical
+  input, presentation, Finder and signed distribution remain open.
+  On `e37608b8`, 3/3 install and update checks passed again. After
+  [stopping the child](../integration/install_interrupt_tests.blood)
+  with B staged under the activation lock, killing it left A and its
+  save intact. In a separate attempt with stdout disconnected, a new
+  process observed B and the migrated save before reading exit status
+  or retrying. Retry preserved selector bytes. Rollback restored A
+  and reinstall recovered B's spent key. Repeat per filesystem.
+
+  ```sh
+  blood test player/ integration/player_memory_tests.blood integration/export_release_tests.blood engine/delivery/install_tests.blood engine/delivery/update_tests.blood --engine native --timeout 2100 --json
+  blood test engine/delivery/install_tests.blood engine/delivery/update_tests.blood integration/export_release_tests.blood --engine native --timeout 900 --json
+  ```
 
 ## Merged-main debugging and catalog checks
 
