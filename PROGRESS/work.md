@@ -995,6 +995,30 @@ output or assistive technology.
   blood test engine/mesh/publication_tests.blood --engine native --timeout 600 --json
   blood test integration/mesh_runtime_tests.blood integration/mesh_tests.blood integration/mesh_limit_tests.blood --engine native --timeout 2100 --json --show-output
   ```
+- **ECS-SCHED-002, EXE-SCHED-004, EXE-PLUGIN-003**. At `cc3e57cc`
+  25/25 native scheduler tests passed, including [disjoint writers
+  and a rejected initializer](../engine/schedule/ownership_tests.blood).
+  Check the opaque exclusion edges, pool rendezvous and serial result,
+  then reverse cleanup, dispatch and reuse in the static trusted host.
+  VM planning passed 3/3. At `a1509663` both scheduler
+  counts repeated and check and lint passed. On seeds 20261227:64, animation graph,
+  ECS history, audio replay and input frames each ran 64 cases on
+  both engines. Playback's independent movement count ran 64 natively.
+  The VM refused playback for host effects and ran zero cases.
+  These are fixture checks, with no cross-host timing or device claim.
+
+  ```sh
+  blood test engine/schedule/ --engine native --timeout 600 --json
+  blood test engine/schedule/plan_tests.blood --engine vm --json
+  for engine in native vm
+  do
+    blood test engine/animation/graph_tests.blood -k "catch-up matches analytic" --engine "$engine" --seeds 20261227:64 --json
+    blood test engine/ecs/history_tests.blood -k "seeded live histories" --engine "$engine" --seeds 20261227:64 --json
+    blood test engine/audio/replay_tests.blood -k "varied callback sizes" --engine "$engine" --seeds 20261227:64 --json
+    blood test engine/input/frame_tests.blood -k "generated device and focus histories" --engine "$engine" --seeds 20261227:64 --json
+    blood test engine/playback/game_tests.blood -k "independent movement count" --engine "$engine" --seeds 20261227:64 --json
+  done
+  ```
 
 ## Merged-main debugging and catalog checks
 

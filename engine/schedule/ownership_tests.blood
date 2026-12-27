@@ -1,0 +1,89 @@
+namespace ichor.schedule
+
+// No dependency edge forces this grouping. Only the opaque exclusion
+// separates the reducer from the two mutually independent writers.
+test "ECS-SCHED-002 EXE-SCHED-004 isolate opaque work even when all three systems declare disjoint access" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let plan = Plan.compile([
+            System { id: "reduce", group: "game", phase: .Fixed, reads: ["elsewhere"], opaque: true },
+            System { id: "produce", group: "game", phase: .Fixed, writes: ["m"] },
+            System { id: "count", group: "game", phase: .Fixed, writes: ["n"] },
+        ])?
+        let graph = plan.dump()
+        assert graph.dependencies.is_empty() && graph.exclusions.len() == 2 && graph.batches.len() == 2
+        for edge in graph.exclusions {
+            assert edge.reason is .OpaqueExclusive && (edge.a == "reduce" || edge.b == "reduce")
+        }
+        let solo = if graph.batches[0].ids.contains("reduce") { 0u64 } else { 1u64 }
+        assert graph.batches[solo].ids == ["reduce"] && graph.batches[1 - solo].ids.len() == 2
+        let reference: Map<str, ichor.ecs.Value> = []
+        let expected = plan.run(Simulation {}, mut reference, .Fixed, 2, 3, .Serial)?
+        let world: Map<str, ichor.ecs.Value> = []
+        // Both workers must rendezvous on different threads. A scalar run
+        // or an opaque callback moved off the calling thread fails too.
+        let workers = Overlap {
+            caller: std.perf.thread_id()
+            left: std.sync.Channel.new<u64>(1)
+            right: std.sync.Channel.new<u64>(1)
+        }
+        let result = try plan.run(workers, mut world, .Fixed, 2, 3, .Pool)
+        std.sync.Channel.release(move workers.left)
+        std.sync.Channel.release(move workers.right)
+        let .Ok(actual) = result else { assert false; return }
+        assert actual.trace.calls.len() == 3 && actual.trace.executor == .Pool
+        for call in actual.trace.calls {
+            assert call.batch == (if call.id == "reduce" { solo } else { 1 - solo })
+        }
+        assert actual.events == expected.events && reference == world
+        assert world.lookup("sum") == .Some(.Integer(if solo == 1 { 5 } else { 0 }))
+    }
+}
+
+priv fn reject_after_queueing(mut scope: Scope) {
+    activate_count(mut scope)
+    scope.own("extra", .Integer(37))
+    scope.queue("late", false, read_value)
+    scope.reject("missing device")
+}
+
+test "EXE-PLUGIN-003 unwind a failed trusted initializer before reusing the same callback and resource names" {
+    let host = Host.new()
+    host.install(fixture_manifest(), fixture_approval(), register_count, activate_count)?
+    let original = host.dump()
+    let native = fixture_manifest()
+    native.id = "observer"
+    native.trust = .Native
+    native.dependencies = [Dependency { id: "demo", version: "1" }]
+    let grant = fixture_approval()
+    grant.id = native.id.clone()
+    grant.trust = .Native
+    let attempt = try host.install(native, grant, register_sink, reject_after_queueing)
+    assert attempt.err() == .Some(.Failed("missing device")) && host.dump() == original
+    let actions: Vec<Action> = []
+    let items: Vec<str> = []
+    for step in host.transitions() {
+        if step.owner != "observer" { continue }
+        actions.push(step.action)
+        if !step.item.is_empty() { items.push(step.item.clone()) }
+    }
+    assert actions == [Action.Discover, .Load, .Register, .Validate, .Activate,
+        .Cancel, .Cancel, .Cancel, .Remove, .Release, .Release, .Unload]
+    assert items == ["late", "once", "query", "sink", "extra", "data"]
+    assert (try host.dispatch("observer", "late", "extra")).err() == .Some(.MissingDependency("observer"))
+    assert host.dispatch("demo", "query", "data")? == .Integer(21)
+    host.install(native, grant, register_sink, activate_count)?
+    assert (try host.dispatch("observer", "late", "data")).err() == .Some(.MissingSystem("late"))
+    assert (try host.dispatch("observer", "query", "extra")).err() == .Some(.MissingResource("extra"))
+    assert host.dispatch("observer", "once", "data")? == .Integer(21)
+    host.quiesce()
+    assert (try host.dispatch("observer", "query", "data")).err() == .Some(.Inactive)
+    host.shutdown()
+    let complete = host.transitions()
+    host.shutdown()
+    assert complete == host.transitions()
+    let terminal: Vec<str> = []
+    for step in complete {
+        if step.action is .Unload { terminal.push(step.owner.clone()) }
+    }
+    assert terminal == ["observer", "observer", "demo"]
+}
