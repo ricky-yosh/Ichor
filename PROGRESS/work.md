@@ -1141,6 +1141,26 @@ output or assistive technology.
   blood test editor/command_form_tests.blood editor/host_tests.blood editor/exit_tests.blood editor/client_tests.blood editor/shortcuts_tests.blood editor/discovery_tests.blood editor/navigation_tests.blood editor/point_tests.blood editor/trial_tests.blood editor/connect_host_tests.blood editor/creator_tests.blood editor/speech_tests.blood editor/surface_tests.blood editor/build_pair_tests.blood editor/build_issue_tests.blood --engine native --timeout 2100 --json --show-output
   blood test integration/host_driver_tests.blood integration/command_form_tests.blood integration/discovery_editor_tests.blood integration/point_input_tests.blood integration/paired_editor_tests.blood --engine native --timeout 2100 --json --show-output
   ```
+- **GUI-LAYOUT-013, MESH-WORKSPACE-001, TERRAIN-003, SPRITE-003,
+  TEXTURE-003, CINEMA-003, SOUND-005, GUI-UX-011**. With `9e0c74b9` dev binaries,
+  [six checkpoint scenarios](../integration/README.md#reopen-private-authoring-work)
+  and a peer fork checked Reopen, Later and explicit Resume against a
+  restarted service. At `e958b095` the texture child failed at
+  `checked_bytes` (6/7). A concurrent Linux OOM kill left the cause
+  ambiguous. The repeat at `3af4c085` passed 7/7. Neither run had a
+  reliable signal witness. At `67460988`, 9/9 passed including two
+  harness checks. Each of the six killed children wrote the intended
+  marker immediately before signal 9 and the kernel kill count stayed
+  unchanged. The owner never received an automatic draft submission.
+  On the merged host `863e98a2`, 54/54 native checks passed and
+  the two harness controls and interrupted texture process passed again.
+  Fixtures simulate protected storage. A device kill, credentials,
+  revocation in the real store and window restoration still need hardware.
+
+  ```sh
+  blood test editor/terrain_tests.blood editor/host_tests.blood editor/draft_tests.blood editor/draft_music_tests.blood editor/texture_tests.blood editor/sprite_tests.blood editor/cinema_tests.blood --engine native --timeout 900 --json
+  blood test integration/host_driver_tests.blood integration/texture_checkpoint_tests.blood --engine native --timeout 2100 --json --show-output
+  ```
 
 ## Merged-main debugging and catalog checks
 

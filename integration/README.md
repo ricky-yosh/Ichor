@@ -110,3 +110,34 @@ restart and installed play with the author tree offline. With both
 variables absent this is a same-build control. A control alone cannot
 qualify a version change. [Candidate checks](../engine/content/collision_tests.blood)
 still require the current importer to publish.
+
+## Reopen private authoring work
+
+Use the [process setup](#selection) with both dev binaries. The
+[child driver](host_driver_tests.blood) selects one uncached Rune memory
+editor, rejects a pre-existing marker and requires a new
+scenario-specific marker immediately before signal 9. On Linux a missing
+or changed kernel OOM kill count invalidates the crash observation,
+even if the kill was unrelated. Require the exact failed test and
+signal, never a timeout, skipped test or generic nonzero exit.
+Restart the project service with the fixture’s project and open
+a new editor. Only the explicitly resumed tab may restore its private
+input. Compare project and source facts independently through the CLI.
+
+- [Scene and rail](mesh_reopen_tests.blood) isolates two drafts and
+  checks a competing placement during Redo.
+- [Seam](terrain_checkpoint_tests.blood) checks the private fork,
+  game ground and a placement rebound by a peer.
+- [Cel](sprite_checkpoint_tests.blood) checks the masked pixels.
+  [Coat](texture_checkpoint_tests.blood) requires a new plan after Resume.
+- [Dawn](cut_checkpoint_tests.blood) checks a shared cut at tick 192.
+  [Music](music_checkpoint_tests.blood) retains layer input without saving it.
+
+```sh
+BLOOD_NO_VERDICT_CACHE=1 blood test integration/host_driver_tests.blood integration/texture_checkpoint_tests.blood integration/mesh_reopen_tests.blood integration/music_checkpoint_tests.blood integration/cut_checkpoint_tests.blood integration/sprite_checkpoint_tests.blood integration/terrain_checkpoint_tests.blood --engine native --timeout 2100 --json --show-output
+```
+
+Synthetic protected storage and disposable transfer files test the
+hand-off across process loss. Run the [full kill and reopen checks](../docs/architecture/tooling/draft-recovery.md#kill-and-reopen)
+with real credentials, revocation, a second principal and native windows
+before qualifying recovery on a device.

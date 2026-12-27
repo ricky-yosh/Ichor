@@ -1,0 +1,100 @@
+namespace ichorchecks
+
+// The private stroke must not change the scene, the sources, publication
+// or the transaction cursor. terrain_read compares independent CLI and
+// socket grants, and terrain_product checks the resolved bytes and hash.
+priv struct FlatSeam {
+    scene: std.json.Value,
+    ridge: std.json.Value,
+    control: std.json.Value,
+    pin: std.json.Value,
+    product: std.json.Value,
+}
+
+priv fn FlatSeam.unchanged(before: FlatSeam, h: App)
+    needs { std.sys.Env, std.sys.Process, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, std.os.Errno } {
+    assert equivalent(before.scene, h.checked("session.snapshot", project_scene())?)
+    assert equivalent(before.ridge, terrain_read(h)?) && equivalent(before.control, terrain_read(h, "control")?)
+    assert equivalent(before.pin, h.by_socket("content.pin", project_params())?)
+    assert equivalent(before.product, terrain_product(h, before.pin, "ridge")?)
+    terrain_events(h, [])?
+}
+
+// The walker probes the seam and a second point under the private brush.
+// Both rays travel 2 m to the original flat surface, even at the centre.
+priv fn flat_walk(run: std.json.Value, pin: std.json.Value, tick: u64, x: f64) needs { std.test.Asserts } {
+    assert text(run, "content_generation") == text(pin, "content_generation")
+    let game = field(run, "authored.game")
+    assert number(game, "tick") == tick
+    let actor = by_id(field(game, "actors"), "game-walker")
+    assert real(actor, "position.0") == x && real(actor, "position.2") == x && real(actor, "position.1") == -0.5
+    assert column(field(game, "hits"), "actor") == ["root", "root"]
+    for i in 0..2 { assert (real(game, "hits.$i.distance") - 2.0).abs() < 1.0e-8 }
+}
+
+@tag("graphics")
+test "TERRAIN-003 GUI-LAYOUT-013 kill after a seam stroke, resume privately and reject a rebound placement" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        h.profile()?
+        h.private_marker = "ridge-private"
+        let first = h.media("run")?
+        defer std.sys.IoChild.abort(move first)
+        let project = terrain_walker(h, dir.join("source")?)?
+        let (_, g4) = terrain_seam(h)?
+        let before = FlatSeam {
+            scene: h.by_socket("session.snapshot", project_scene())?, ridge: terrain_read(h)?,
+            control: terrain_read(h, "control")?, pin: h.call("content.pin", project_params())?,
+            product: terrain_product(h, g4, "ridge")?,
+        }
+        let generation = text(g4, "content_generation")
+        assert generation.starts_with("cg-4-") && text(before.pin, "content_generation") == generation
+        assert number(before.ridge, "revision") == 10 && number(before.ridge, "source_revision") == 3
+        assert raw_array(before.product, "data").len() == 16 && field(before.ridge, "data.blocks").len() == 0
+        h.checkpoint_crash("terrain-checkpoint")?
+        let entry = dir.join("home/terrain-checkpoint")?
+        assert std.sys.stat_mode(std.os.lstat_bytes(entry)?) == 0o100600
+        before.unchanged(h)?
+        h.stop(mut first)?
+        assert !has_bytes(std.sys.Fs.read(h.project)?, h.private_marker)
+
+        let second = h.media("run")?
+        defer std.sys.IoChild.abort(move second)
+        before.unchanged(h)?
+        let build = media_build(h, project, g4, "release")?
+        let world = h.call("session.snapshot", play_world())?
+        let run = h.call("run.start_authored", authored_start(build, before.scene, world, "walk"))?
+        let approach = h.call("run.play", action(run, "approach", json(r#"{"actions":[0,1,1]}"#)))?
+        flat_walk(approach, g4, 3, -1.0)
+        h.memory_editor(h.root, "terrain-recover")?
+        before.unchanged(h)?
+        let centre = h.call("run.play", action(approach, "centre", json(r#"{"actions":[1,1]}"#)))?
+        flat_walk(centre, g4, 5, 0.0)
+
+        // Replay the isolated checkpoint against a peer's different asset
+        // in the same root slot. Only that peer may have an event at P11.
+        let commands = json(r#"[{"op":"source.fork","asset_id":"shoal","object_id":"root"},
+            {"op":"terrain.stroke","version":1,"brush":"raise","radius_mm":1000,"strength_bp":10,
+             "falloff_bp":0,"path":[{"x_mm":0,"z_mm":0}]}]"#)
+        let scope = put(terrain_scope(10, 3, generation), "scope", str_value("fork"))
+        let write = keyed(put(scope, "commands", commands), "peer-fork")
+        let receipt = h.checked("author.source.apply", write, "b")?
+        assert number(receipt, "revision") == 11
+        let changed = h.by_socket("session.snapshot", project_scene())?
+        let peer = terrain_read(h, "shoal")?
+        assert number(changed, "revision") == 11 && text(changed, "objects.0.asset_id") == "shoal"
+        assert terrain_height(field(peer, "data"), 0, 0) == 1 && text(peer, "placements.0.object_id") == "root"
+        h.memory_editor(h.root, "terrain-rebound")?
+        assert equivalent(changed, h.call("session.snapshot", project_scene())?) && equivalent(peer, terrain_read(h, "shoal")?)
+        assert equivalent(field(before.ridge, "data"), field(terrain_read(h)?, "data"))
+        assert equivalent(before.product, terrain_product(h, g4, "ridge")?)
+        assert text(h.call("content.pin", project_params())?, "content_generation") == generation
+        terrain_events(h, ["apply"], 0)?
+        let again = h.call("run.play", action(centre, "again", json(r#"{"actions":[-1,1]}"#)))?
+        flat_walk(again, g4, 7, 0.0)
+        h.stop(mut second)?
+        assert !has_bytes(std.sys.Fs.read(h.project)?, h.private_marker)
+    }
+}

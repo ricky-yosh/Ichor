@@ -6,7 +6,9 @@ priv fn host_site(out: str) -> str {
     for fixture in ["host_tests", "texture_host_tests", "mesh_host_tests", "terrain_host_tests",
         "sprite_host_tests", "music_host_tests", "cinema_input_tests", "inspector_host_tests",
         "review_host_tests", "trial_host_tests", "point_input_tests", "surface_tests",
-        "command_form_host_tests", "discovery_host_tests"] {
+        "command_form_host_tests", "discovery_host_tests",
+        "score_reopen_tests", "cut_reopen_tests", "mesh_reopen_tests", "terrain_reopen_tests",
+        "sprite_reopen_tests", "texture_reopen_tests"] {
         let parts = out.split("editor/$fixture.blood:")
         if parts.len() < 2 { continue }
         let tail = parts[1].split(")")
@@ -88,10 +90,77 @@ fn check_editor_scene(scene: std.json.Value, rev: u64, position: str) needs { st
 // A memory Rune scene still has to use the real worker and the same
 // authenticated service as its independent CLI peer. Keep a private
 // compiler store for the two hosts across restart.
+priv fn App.memory_env(h: App, scenario: str) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let cli = std.sys.Fs.resolve(tool("ichor"))?
+    ["ICHOR_EDITOR_CLI=$cli", "ICHOR_EDITOR_SMOKE=${h.root}", "ICHOR_EDITOR_CASE=$scenario"]
+}
+
 fn App.memory_editor(h: App, store: str, scenario: str)
     needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.test.Asserts }
     fails { std.sys.IoError, std.Malformed } {
-    let cli = std.sys.Fs.resolve(tool("ichor"))?
-    let env: Vec<str> = ["ICHOR_EDITOR_CLI=$cli", "ICHOR_EDITOR_SMOKE=${h.root}", "ICHOR_EDITOR_CASE=$scenario"]
-    let _ = host_smoke(store, "editor", env, "Ichor $scenario memory editor and IPC passed", 900)?
+    let _ = host_smoke(store, "editor", h.memory_env(scenario)?, "Ichor $scenario memory editor and IPC passed", 900)?
+}
+
+// SIGKILL alone is ambiguous on a memory-constrained Linux host. Reject
+// the entire interval on any observed OOM kill, even an unrelated one.
+// The kernel counter is independent of both the runner and the editor.
+priv fn oom_count(raw: str) -> Option<u64> {
+    let count: Option<u64> = .None
+    for line in raw.lines() {
+        if !line.starts_with("oom_kill ") { continue }
+        let parts = line.split(" ")
+        if parts.len() != 2 || count.is_some() { return .None }
+        count = .Some(std.num.parse_u64(parts[1]) ?? return .None)
+    }
+    count
+}
+
+priv fn kernel_kills() -> Option<u64> needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_text("/proc/vmstat") ?? return .None
+    oom_count(data)
+}
+
+priv fn quiet_interval(before: Option<u64>, after: Option<u64>) -> bool {
+    before.is_some() && before == after
+}
+
+test "Checkpoint crash refuses missing, ambiguous and changed kernel OOM witnesses" {
+    let start = oom_count("pgfree 32\noom_kill 12\nnuma_miss 17\n")
+    assert start == .Some(12) && quiet_interval(start, oom_count("oom_kill 12"))
+    assert !quiet_interval(start, oom_count("oom_kill 13"))
+    assert !quiet_interval(.None, .None) && !quiet_interval(start, oom_count("oom_kill bad"))
+    assert !quiet_interval(start, oom_count("oom_kill 12\noom_kill 12"))
+    assert oom_count("oom_kill_allocating_task 1").is_none()
+}
+
+// Require a signal from the selected native child. An assertion, a
+// compilation failure or a skipped host scenario is never a crash witness.
+fn App.checkpoint_crash(h: App, scenario: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.test.Asserts }
+    fails { std.sys.IoError, std.json.Bad } {
+    let marker = "${h.root}/home/armed-stop"
+    assert !std.sys.Fs.exists(marker)?
+    let child = host_command(h.root, "editor", h.memory_env(scenario)?, 900)?
+    child.args = ["test", "editor/host_tests.blood", "--engine", "native", "--json"]
+    let before: Option<u64> = .None
+    if std.os.linux() { before = kernel_kills() }
+    let out = checked_bytes(child)?
+    if std.os.linux() && !quiet_interval(before, kernel_kills()) {
+        std.test.fail_msg("Unqualified checkpoint exit. Linux OOM counter unavailable or changed.")
+    }
+    assert out.status is .Code { code: 1 }
+    let verdict = std.json.Value.parse_bytes(out.stdout)?
+    assert number(verdict, "picked") == 1 && number(verdict, "executed") == 1 && number(verdict, "failed") == 1
+    assert number(verdict, "refused") == 0 && number(verdict, "skipped") == 0 && number(verdict, "cached") == 0
+    let observation = field(verdict, "choices.0.observation")
+    // Preserve the assertion site, never the child payload or private
+    // checkpoint. An ordinary test failure must not count as the kill.
+    let detail = text(observation, "detail")
+    if text(observation, "stop") == "Failed" {
+        let site = host_site(detail)
+        std.test.fail_msg("Editor failed before checkpoint kill$site")
+    }
+    assert text(observation, "stop") == "Crash" && detail.starts_with("signal 9:")
+    assert (std.sys.Fs.read_text(marker) ?? "") == scenario
 }
