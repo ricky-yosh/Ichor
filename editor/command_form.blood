@@ -1,0 +1,148 @@
+namespace ichoreditor
+
+// A form control must still belong to the panel, window and grant that
+// drew it. Panel numbers alone can survive a catalog change or a detach.
+@derive(Eq)
+struct FormOrigin {
+    workspace: WorkspaceOrigin,
+    panel: u64,
+    method: str,
+    context: str,
+    digest: str = "",
+    page: u64 = 0,
+}
+
+// Use only a comparison token in callbacks. Never copy a grant path into
+// a control, label, error message or persisted layout.
+priv fn Editor.form_context(e: Editor, cat: Catalog) -> str {
+    let t = e.client.target
+    let scope: Vec<str> = [cat.session.clone(), cat.version.clone(), "${cat.revision}",
+        cat.writer.clone(), cat.workspace_scope.clone(), "${e.client.preview_epoch}",
+        e.layout.profile.clone(), t.endpoint.clone(), t.project.clone(), t.scene.clone()]
+    std.enc.hex_32(std.hash.blake3(std.json.encode(scope)))
+}
+
+fn Editor.form_origin(e: Editor, window: u64, panel: u64, method: str) -> Option<FormOrigin> {
+    let cat = e.client.catalog?
+    let pos = e.layout.locate(panel)?
+    let root = e.layout.roots[pos.root]
+    let tabs = root.groups[pos.group]
+    if root.id != window || tabs.active != panel || !e.visible(root, tabs) ||
+        tabs.panels[pos.tab].kind != "rpc/$method" || !e.client.allowed(method) { return .None }
+    .Some(FormOrigin {
+        workspace: e.origin(root), panel, method: method.clone(), context: e.form_context(cat),
+    })
+}
+
+enum FormInput { Fill(str), Prepare, Build, Recording { id: str, replay: bool } }
+
+fn Editor.form_input(mut e: Editor, source: FormOrigin, input: FormInput) {
+    let window = source.workspace.window
+    if !e.command_window(window, input is .Fill(_)) || e.keys.window != 0 || e.transient.window != 0 ||
+        e.form_origin(window, source.panel, source.method) != .Some(source.clone()) { return }
+    if source.method == "run.audio" {
+        if input is .Build && e.client.allowed("code.status") {
+            e.change(.Open { window, kind: "Build and play" })
+        }
+        return
+    }
+    match input {
+        .Build => (),
+        .Recording { id, replay } => {
+            let method = if replay { "game.replay" } else { "point.resolve" }
+            if !source.method.starts_with("game.") || !e.client.allowed(method) { return }
+            e.last_invocation += 1
+            e.recording(window, source.panel, id, replay)
+        },
+        .Fill(value) => {
+            e.panel_focus(source.panel)
+            e.client.forms.insert(source.panel, value.clone())
+        },
+        .Prepare => {
+            // A cancelled review followed by an identical one is still a
+            // new invocation. Do not accept a late button from the first.
+            e.last_invocation += 1
+            e.panel_focus(source.panel)
+            e.prepare(source.panel, source.method)
+        },
+    }
+}
+
+@derive(Copy)
+enum FormReview { Cancel, Submit, Trial, Page(u64) }
+
+fn FormReview.action(command: FormReview) -> Action {
+    match command {
+        .Cancel => .Cancel,
+        .Submit => .Submit,
+        .Trial => .Trial,
+        .Page(page) => .ReviewPage(page),
+    }
+}
+
+// A trial or replay review can originate in a different method's form.
+// Bind the review to its actual method and parameters, independently of
+// the panel's name. Other panels keep their own review and landing rules.
+fn Editor.form_review(e: Editor, item: Review) -> Option<FormOrigin> {
+    let cat = e.client.catalog?
+    let pos = e.layout.locate(item.owner)?
+    let root = e.layout.roots[pos.root]
+    if !root.groups[pos.group].panels[pos.tab].kind.starts_with("rpc/") { return .None }
+    .Some(FormOrigin {
+        workspace: e.origin(root), panel: item.owner, context: e.form_context(cat),
+        method: item.method.clone(), digest: ichor.scene.request_digest(item.method, item.params), page: item.page,
+    })
+}
+
+fn review_command(source: Option<FormOrigin>, command: FormReview) -> Action {
+    if source is .Some(origin) { return .FormReview { origin: origin.clone(), command } }
+    command.action()
+}
+
+fn Editor.review_delivery(e: Editor, move action: Action) -> Option<Action> {
+    if action is .FormReview { origin, command } {
+        let item = e.client.review?
+        let window = origin.workspace.window
+        let cat = e.client.catalog?
+        if e.closing || e.reload || e.transient.window != 0 || e.keys.window != 0 || e.layouts.window != 0 ||
+            e.layout.window(window).is_none() || e.keys.composing == window ||
+            (!(command is .Cancel) && !e.speech.commands_ready()) ||
+            (e.focused_window != window && (e.keys.observed_focus || e.focused_window != 0 || window != 1)) ||
+            cat.session != item.session || cat.version != item.catalog || !e.client.allowed(item.method) ||
+            e.form_review(item) != .Some(origin.clone()) { return .None }
+        return .Some(command.action())
+    }
+    // Late, unscoped controls from another panel cannot operate a form.
+    if !e.closing && (action is .Cancel || action is .Submit || action is .ReviewPage(_) || action is .Trial ||
+        action is .Fill { .. }) && e.client.review is .Some(item) && e.form_review(item).is_some() { return .None }
+    .Some(move action)
+}
+
+// Parameter buffers share a map with other editor fields. Retain text for
+// unchanged operations and leave unrelated panels and drafts alone. A
+// partial catalog, an unsolicited reply or an ordinary poll is not a change.
+fn Editor.refreshing_forms(e: Editor, answer: Answer) -> Vec<(u64, Tool)> {
+    if e.client.forms.is_empty() || !answer.reply.code.is_empty() { return [] }
+    let .Some(req) = e.client.pending else { return [] }
+    if req.work.id != answer.id || !(req.reason is .Discover || req.reason is .RefreshCatalog) { return [] }
+    let .Some(cat) = e.client.catalog else { return [] }
+    let forms: Vec<(u64, Tool)> = []
+    for id in e.client.forms.keys_view().to_vec() {
+        let .Some(pos) = e.layout.locate(id) else { continue }
+        let kind = e.layout.roots[pos.root].groups[pos.group].panels[pos.tab].kind
+        if kind.starts_with("rpc/") && cat.lookup(kind[4..kind.len()]) is .Some(tool) {
+            forms.push((id, tool))
+        }
+    }
+    forms
+}
+
+fn Editor.retire_changed_forms(mut e: Editor, forms: Vec<(u64, Tool)>) {
+    if forms.is_empty() || e.client.loading.is_some() { return }
+    let .Some(cat) = e.client.catalog else { return }
+    for (id, previous) in forms {
+        if !(cat.lookup(previous.name) is .Some(current) && previous == current) {
+            let _ = e.client.forms.remove(id)
+        }
+    }
+}

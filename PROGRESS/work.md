@@ -1118,6 +1118,29 @@ output or assistive technology.
   ```sh
   blood test editor/monitor_tests.blood editor/world_view_tests.blood editor/recovery_tests.blood editor/activity_tests.blood integration/authority_tests.blood integration/world_editor_tests.blood --engine native --timeout 2100 --json --show-output
   ```
+- **GUI-CMD-001–003, GUI-UX-004/009, SES-CATALOG-013**. At
+  `93058001`, 59 native editor checks and three process checks
+  passed (Linux, `14cfa4f9` dev binaries). On the `p-demo` owner
+  catalog `cat-1` v1.0 revision 1, [compare all pages](../editor/command_form_host_tests.blood)
+  with ordinary CLI discovery. Pointer and Enter each opened all
+  132 operations and nine aliases without submission (282 openings).
+  [Peer and owner](../integration/command_form_tests.blood) checked
+  selected submissions, stale edits, authorization and receipt scope.
+  [Refresh and focus](../editor/command_form_tests.blood) guard against
+  a delayed action, reused panel, changed grant or cancelled review.
+  Grant changes on the owner and simulated catalog removal are
+  separate cases. Native menus, microphone, plugin unload and physical
+  interaction still need observations.
+  On the combined editor `c617f4e1` and `9e0c74b9` dev binaries,
+  67/67 native and 5/5 process-suite checks passed. The latter
+  includes the child diagnostic control, catalog forms, discovery,
+  Point & Tell and [Signal Ridge](../integration/paired_editor_tests.blood)
+  after a change of collision inputs and lost build and restart replies.
+
+  ```sh
+  blood test editor/command_form_tests.blood editor/host_tests.blood editor/exit_tests.blood editor/client_tests.blood editor/shortcuts_tests.blood editor/discovery_tests.blood editor/navigation_tests.blood editor/point_tests.blood editor/trial_tests.blood editor/connect_host_tests.blood editor/creator_tests.blood editor/speech_tests.blood editor/surface_tests.blood editor/build_pair_tests.blood editor/build_issue_tests.blood --engine native --timeout 2100 --json --show-output
+  blood test integration/host_driver_tests.blood integration/command_form_tests.blood integration/discovery_editor_tests.blood integration/point_input_tests.blood integration/paired_editor_tests.blood --engine native --timeout 2100 --json --show-output
+  ```
 
 ## Merged-main debugging and catalog checks
 

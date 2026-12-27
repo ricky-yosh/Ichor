@@ -1,0 +1,231 @@
+namespace ichoreditor
+
+// cat-1 / 1.0, ordinary p-demo owner. Enumerate the CLI's raw pages
+// independently of the editor decoder and give every action a fresh view.
+priv fn catalog_forms(e: Editor, dir: str) needs { std.sys.Process, std.sys.Env, std.test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, NotFound } {
+    let .Some(cat) = e.client.catalog.clone() else { assert false; return }
+    assert cat.writer == "owner" && cat.revision == 1 && cat.tools.len() > 128
+    assert cat.lookup("server.stop").is_some() && cat.lookup("debug.fault.arm").is_none()
+    for (alias, method) in [("get", "state.get"), ("plan", "author.batch.plan"), ("edit", "author.batch.apply"),
+        ("undo", "edit.undo"), ("redo", "edit.redo"), ("snap", "session.snapshot"), ("log", "transaction.list"),
+        ("job", "job.get"), ("send", "job.submit")] {
+        assert cat.lookup(method) is .Some(tool) && tool.alias == alias
+    }
+    let index: u64 = 0
+    let cursor: Option<std.json.Value> = .None
+    let previous = ""
+    loop {
+        let page = editor_cli(dir, "control.discover", discovery_params(cursor), true)?
+        assert text_at(page, "catalog_id") == "cat-1" && text_at(page, "catalog_version") == "1.0"
+        assert text_at(page, "writer") == cat.writer && text_at(page, "session_incarnation") == cat.session
+        assert text_at(page, "digest") == cat.version && text_at(page, "workspace_scope") == cat.workspace_scope
+        assert page.get("revision")?.as_u64() == .Some(cat.revision)
+        let entries = page.get("entries")?
+        assert entries.is_array() && entries.len() > 0 && entries.len() <= cat.tools.len() - index
+        for i in 0..entries.len() {
+            let entry = entries.at(i)?
+            let tool = cat.tools[index]
+            let name = text_at(entry, "id")
+            let effect = text_at(entry, "effects")
+            let grants = std.json.decode<Vec<str>>(entry.get("requires")?.encode())?
+            let scope = if grants.is_empty() { "session access" } else { "may require ${std.text.join(grants, ", ")} by target" }
+            assert !tool.local && name > previous && name == tool.name && tool.target == text_at(entry, "target")
+            assert tool.disclosure == "$effect · ${tool.target} · $scope" && tool.schema == entry.get("params")?.encode()
+            assert tool.effect == "${tool.disclosure} · ${text_at(entry, "summary")}"
+            for query in [name.clone(), tool.alias.clone()] {
+                if query.is_empty() { continue }
+                for keyboard in [false, true] {
+                    let sample = e.clone()
+                    let scene = form_surface(mut sample)
+                    let panel = open_form(mut scene, mut sample, query, tool, keyboard)
+                    assert sample.layout.next == panel + 1 && sample.layout.roots[0].groups.len() == 1
+                    assert sample.layout.roots[0].groups[0].panels.len() == 1 && sample.client.results.is_empty()
+                    assert sample.client.catalog is .Some(same) && same.version == cat.version && same.writer == cat.writer
+                }
+            }
+            previous = name
+            index += 1
+        }
+        let next = page.get("next")?
+        if next == .Null { break }
+        assert next.as_str() is .Some(token) && !token.is_empty()
+        cursor = .Some(move next)
+    }
+    assert index == cat.tools.len()
+}
+
+// Observe the reply before the editor reduces it to a status. The worker,
+// request ID, ordinary CLI and service use the same current principal.
+priv fn form_reply(mut e: Editor, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>,
+    expected: str = "") -> std.json.Value needs { std.test.Asserts } {
+    let .Some(req) = e.client.pending.clone() else { assert false; return .Null }
+    assert inbox.try_send(req.work.clone()).is_ok()
+    let .Ok(answer) = outbox.recv_timeout(30_000_000_000) else { assert false; return .Null }
+    assert answer.id == req.work.id && answer.reply.code == expected
+    let data = answer.reply.data.clone()
+    e.answer(answer, 1)
+    if expected == "capability.denied" {
+        assert e.client.phase == .Lost && e.client.pending.is_none() && e.client.review.is_none()
+        assert e.client.catalog.is_none() && e.client.forms.is_empty() && e.client.results.is_empty()
+        assert e.client.projection.is_none() && data == .Null
+    } else {
+        assert e.client.pending is .Some(read) && read.work.method == "session.subscribe"
+        assert drain(mut e, inbox, outbox)
+    }
+    data
+}
+
+priv fn form_refusal(dir: str, writer: str, params: std.json.Value, expected: str)
+    -> std.json.Value needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let cli = std.sys.Env.var("ICHOR_EDITOR_CLI") ?? ""
+    assert !cli.is_empty()
+    let cmd = std.sys.command(cli)
+    cmd.args = ["--endpoint", "$dir/run/$writer.grant", "--json", "edit.apply", params.encode()]
+    std.sys.timeout(mut cmd, 30_000_000_000)
+    let out = std.sys.run_bytes(cmd, 1_048_576)?
+    let denied = expected == "capability.denied"
+    assert !out.timed_out && !out.truncated && out.status is .Code { code } && code == (if denied { 4 } else { 3 })
+    let body = std.json.Value.parse_bytes(out.stdout) ?? .Null
+    assert text_at(body, "operation") == "edit.apply" && body.get_view("result").is_none()
+    assert text_at(body, "status") == (if denied { "denied" } else { "conflict" })
+    let error = (body.get("error") ?? .Null).get("data") ?? .Null
+    assert text_at(error, "code") == expected
+    error.get("details") ?? .Null
+}
+
+priv fn limited_form(dir: str, owner: Catalog, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError, std.json.Bad, NotFound } {
+    let e = Editor.new(Target { endpoint: "$dir/run/a.grant" }, "limited-forms")
+    editor_reconnect(mut e, inbox, outbox)
+    let .Some(cat) = e.client.catalog.clone() else { assert false; return }
+    assert cat.writer == "a" && cat.session == owner.session && cat.version != owner.version
+    let .Some(tool) = cat.lookup("edit.apply") else { assert false; return }
+    assert tool.target == "project" && !tool.schema.contains("world_id") && !tool.disclosure.contains("world_edit")
+    let scene = form_surface(mut e)
+    let next = e.client.next
+    for query in ["server.stop", "job.submit", "send", "missing.operation", "debug.fault.arm"] {
+        form_search(mut scene, mut e, query, true)
+        assert keyboard_tree(scene).text.contains("No available tools match.")
+        assert scene.rect_of(ui.key("canvas").child("results").child("result-0")).is_none()
+        navigation_input(mut scene, mut e, .Key { key: .Enter })
+        navigation_input(mut scene, mut e, .Key { key: .Escape })
+        assert e.layout.roots[0].groups.is_empty() && e.client.next == next && !e.closing
+    }
+    let panel = open_form(mut scene, mut e, tool.name, tool, false)
+    let query = std.json.Value.parse(r#"{"target":"world","ids":["edit.apply"],"projection":["examples"]}"#)?
+    let page = editor_cli(dir, "control.discover", query, true)?
+    let params = page.get("entries")?.at(0)?.get("examples")?.at(0)?
+    assert text_at(params, "target") == "world"
+    prepare_form(mut scene, mut e, panel, tool, params, false)
+    let .Some(item) = e.client.review.clone() else { assert false; return }
+    let stale = review_command(e.form_review(item), .Submit)
+    form_submit(mut scene, mut e, false)
+    let denied = form_reply(mut e, inbox, outbox, "capability.denied")
+    assert denied == form_refusal(dir, "a", params, "capability.denied")?
+    let cmds = ui.Cmds.new<Action>()
+    update(mut e, stale.clone(), mut cmds)
+    let lost = memory_labels(mut scene, e)
+    assert !lost.contains("edit.apply") && !lost.contains("world_id") && !lost.contains("Named parameters")
+    assert e.client.pending.is_none() && e.client.next == next + 1
+
+    // Explicitly choose a new grant. The same numeric panel can exist on
+    // both connections. A control from the old one must never submit it.
+    let card = ui.key("canvas").child("welcome")
+    assert click(mut scene, mut e, card.child("choose"))
+    update(mut e, .Endpoint("$dir/run/b.grant"), mut cmds)
+    discover_profile(mut e, inbox, outbox)
+    assert !memory_labels(mut scene, e).contains("Named parameters")
+    assert click(mut scene, mut e, card.child("confirm"))
+    assert drain(mut e, inbox, outbox)
+    let .Some(fresh) = e.client.catalog.clone() else { assert false; return }
+    assert fresh.writer == "b" && fresh.version != cat.version && fresh.session == cat.session
+    let .Some(op) = fresh.lookup("edit.apply") else { assert false; return }
+    navigation_frame(mut scene, mut e)
+    let other = open_form(mut scene, mut e, op.name, op, true)
+    assert other == panel && e.client.forms.is_empty()
+    prepare_form(mut scene, mut e, other, op, params, true)
+    let sequence = e.client.next
+    update(mut e, move stale, mut cmds)
+    assert e.client.review.is_some() && e.client.pending.is_none() && e.client.next == sequence
+    navigation_input(mut scene, mut e, .Key { key: .Escape })
+    assert e.client.review.is_none() && e.client.next == sequence && e.client.pending.is_none()
+}
+
+priv fn form_edit(revision: u64) -> std.json.Value fails { std.json.Bad } {
+    let params = scope_params("p-demo", "scene-main")
+    params.push("target", string("project"))
+    params.push("content_generation", string("cg-1"))
+    params.push("expected_revision", std.json.Value.from_u64(revision))
+    params.push("idempotency_key", string("form-$revision"))
+    params.push("commands", std.json.Value.parse(r#"[{"op":"entity.rename","object":{"object_id":"root"},"name":"Command form"}]"#)?)
+    params.finish()
+}
+
+fn command_form_host(mut e: Editor, dir: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError, std.json.Bad, NotFound } {
+    let scope = scope_params("p-demo", "scene-main").finish()
+    let initial = editor_cli(dir, "session.snapshot", scope, true)?
+    let view = std.json.decode<Snapshot>(initial.encode())?
+    assert view.revision == 0 && e.client.projection is .Some(p) && p.snapshot == view
+    let .Some(cat) = e.client.catalog.clone() else { assert false; return }
+    catalog_forms(e, dir)?
+    limited_form(dir, cat, inbox, outbox)?
+    let scene = form_surface(mut e)
+    let .Some(read) = cat.lookup("state.get") else { assert false; return }
+    let panel = open_form(mut scene, mut e, read.alias, read, true)
+    let params = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","object_id":"root"}"#)?
+    prepare_form(mut scene, mut e, panel, read, params, true)
+    form_submit(mut scene, mut e, true)
+    let object = form_reply(mut e, inbox, outbox)
+    assert object == editor_cli(dir, read.name, params, true)? && e.client.results.get(panel)? == object
+    assert memory_labels(mut scene, e).contains("Root")
+
+    let .Some(job) = cat.lookup("job.submit") else { assert false; return }
+    let jobs = open_form(mut scene, mut e, job.alias, job, false)
+    let queue = std.json.Value.parse(r#"{"operation":"game.run","project_id":"p-demo","revision":0,
+        "content_generation":"cg-1","idempotency_key":"form-job","input":{"project_id":"p-demo",
+        "expected_revision":0,"content_generation":"cg-1","genre":"roguelike","seed":101,"ticks":16,
+        "capture":true,"inputs":[{"tick":1,"action":"right","pressed":true}]}}"#)?
+    prepare_form(mut scene, mut e, jobs, job, queue, false)
+    form_submit(mut scene, mut e, false)
+    let queued = form_reply(mut e, inbox, outbox)
+    assert text_at(queued, "status") == "queued" && e.client.results.get(jobs)? == queued
+    let lookup = std.json.object()
+    lookup.push("job_id", queued.get("job_id")?)
+    assert queued == editor_cli(dir, "job.get", lookup.finish(), true)?
+    assert queued == editor_cli(dir, job.name, queue, true)?
+    assert memory_labels(mut scene, e).contains(text_at(queued, "job_id"))
+
+    let .Some(edit) = cat.lookup("edit.apply") else { assert false; return }
+    let rename = open_form(mut scene, mut e, edit.name, edit, true)
+    let first = form_edit(0)?
+    prepare_form(mut scene, mut e, rename, edit, first, true)
+    let next = e.client.next
+    assert click(mut scene, mut e, ui.key("canvas").child("review").child("actions").child("cancel"))
+    assert e.client.next == next && e.client.pending.is_none() && e.client.review.is_none()
+    assert e.client.forms.get(rename)? == first.encode() && editor_cli(dir, "session.snapshot", scope, true)? == initial
+    prepare_form(mut scene, mut e, rename, edit, first, false)
+    competing_position(dir, 1, 8)?
+    let other = editor_cli(dir, "session.snapshot", scope, true)?
+    form_submit(mut scene, mut e, true)
+    let stale = form_reply(mut e, inbox, outbox, "conflict.stale_revision")
+    assert stale == form_refusal(dir, "owner", first, "conflict.stale_revision")?
+    assert stale.get("current")?.as_u64() == .Some(1) && stale.get("expected")?.as_u64() == .Some(0)
+    assert editor_cli(dir, "session.snapshot", scope, true)? == other
+    assert e.client.forms.get(rename)? == first.encode() && !e.client.results.contains(rename)
+    assert e.client.projection is .Some(current) && current.snapshot.revision == 1 && current.history.len() == 1
+    assert memory_labels(mut scene, e).contains("conflict.stale_revision")
+
+    let refreshed = form_edit(1)?
+    prepare_form(mut scene, mut e, rename, edit, refreshed, true)
+    form_submit(mut scene, mut e, false)
+    let accepted = form_reply(mut e, inbox, outbox)
+    let receipt = scope_params("p-demo", "scene-main")
+    receipt.push("idempotency_key", string("form-1"))
+    assert accepted == editor_cli(dir, "transaction.get", receipt.finish(), true)? && e.client.results.get(rename)? == accepted
+    let final = std.json.decode<Snapshot>(editor_cli(dir, "session.snapshot", scope, true)?.encode())?
+    assert final.revision == 2 && final.cursor.sequence == 2 && final.objects[0].name == "Command form"
+    assert e.client.projection is .Some(after) && after.snapshot == final && after.history.len() == 2 &&
+        after.history[1].event.writer == "owner" && after.history[1].event.transaction_id == text_at(accepted, "transaction_id")
+}
