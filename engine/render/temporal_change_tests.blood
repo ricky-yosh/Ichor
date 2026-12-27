@@ -1,0 +1,93 @@
+namespace ichor.render
+
+// Render with the same IDs and depth on both sides. A rejected graph
+// must not consume the previous frame. Swapping a history producer must
+// never blend its predecessor into the first image with the new pass.
+test "RENDER-AA-001 RENDER-GRAPH-001 replace a live history producer independently of UI and post" {
+    let r = Renderer.new(22)
+    let settings = Settings { width: 16, height: 16, aa: .Temporal }
+    let graph = pipeline(true)
+    let scene = Scene { triangles: [receiver(3, 2.0, 0xff0000ff)] }
+    assert render_once(mut r, scene, settings, graph)?.info.reset == .First
+
+    let bad = graph.clone()
+    bad.replace("shadow", .ShadowCasters)?
+    bad.passes[1].write.depth = .Reversed
+    settings.frame += 1
+    let refused = try r.submit(extract(scene)?, settings, bad)
+    assert refused.err() == .Some(Error { code: "incompatible-semantics", pass_name: "shadow", resource: "lit" })
+    assert r.in_flight().is_none()
+
+    graph.replace("post", .GainTable)?
+    graph.replace("sprites", .SpriteColumns)?
+    let ok = render_once(mut r, scene, settings, graph)?
+    assert ok.info.reset == .None && ok.info.reused > 0
+    assert ok.info.report.plan.passes[1].shader.kernel == .ShadowRays
+    settings.frame += 1
+    graph.replace("shadow", .ShadowCasters)?
+    scene.triangles[0].rgba = 0x0000ffff
+    let fresh = render_once(mut r, scene, settings, graph)?
+    let reference = Renderer.new(23)
+    let cold = render_once(mut reference, scene, settings, graph)?
+    assert fresh.info.reset == .Pipeline && fresh.info.reused == 0
+    assert fresh.rgba == cold.rgba && fresh.ids == cold.ids && fresh.rgba != ok.rgba
+    let saved = evidence(fresh, context())?
+    assert saved.pin.reset == .Pipeline && saved.pin.shaders[1] == "cpu/shadow-casters/v1"
+    settings.frame += 1
+    assert render_once(mut r, scene, settings, graph)?.info.reused > 0
+}
+
+test "RENDER-AA-001 changing between world and camera-local vertices severs history in both directions" {
+    let r = Renderer.new(7)
+    let scene = Scene { triangles: [receiver(2, 2.0, 0xff0000ff)] }
+    let settings = Settings { width: 16, height: 16, aa: .Temporal }
+    let graph = pipeline(true)
+    assert render_once(mut r, scene, settings, graph)?.info.reset == .First
+    for camera in [true, false] {
+        settings.frame += 1
+        scene.viewport = if camera { .Some(View { width: 16, height: 16, yaw: 0.5 }) } else { .None }
+        let switched = render_once(mut r, scene, settings, graph)?
+        assert switched.info.reset == .CameraCut && switched.info.reused == 0
+        settings.frame += 1
+        let steady = render_once(mut r, scene, settings, graph)?
+        assert steady.info.reset == .None && steady.info.reused > 0
+    }
+}
+
+test "RENDER-AA-001 RENDER-COORD-001 alternating views isolate movement, jitter and explicit breaks" {
+    let r = Renderer.new(70)
+    let peer = Renderer.new(71)
+    let scene = Scene { triangles: [receiver(4, 2.0, 0xcc2200ff)] }
+    let other = Scene { triangles: [receiver(4, 2.0, 0x0033aaff)] }
+    let graph = pipeline(true)
+    let a = Settings { width: 16, height: 16, view_id: 40, aa: .Temporal, jitter: Point { y: 0.25 } }
+    let b = Settings { width: 16, height: 16, view_id: 41, aa: .Temporal, jitter: Point { y: -0.25 } }
+    let start = render_once(mut r, scene, a, graph)?
+    let blue = render_once(mut peer, other, b, graph)?
+    assert start.info.reset == .First && start.rgba != blue.rgba
+    let reasons: Vec<Reset> = [.CameraCut, .Teleport, .SceneLoad, .Material, .Deformation, .Disocclusion,
+        .MissingEndpoint, .Spawn, .Correction]
+    for reason in reasons {
+        for cut in [true, false] {
+            a.frame += 1
+            b.frame += 1
+            scene.eye.x += 0.015625
+            scene.triangles[0].previous_offset.x = -0.03125
+            scene.reset = if cut { reason } else { .None }
+            let view = render_once(mut r, scene, a, graph)?
+            let saved = evidence(view, context())?
+            let pin = saved.pin
+            assert pin.settings == a && pin.eye == scene.eye && pin.jitter == a.jitter
+            assert pin.internal_width == a.width && pin.internal_height == a.height
+            assert pin.reset == scene.reset && pin.origin.reset == scene.reset
+            assert pin.coordinates == "upper-left pixels, +x right, +y down, +z forward"
+            assert pin.depth == "linear +z metres [0.01,+inf), less wins"
+            assert pin.motion == "current to previous, internal pixels, jitter included"
+            assert pin.color == "sRGB primaries and transfer, straight RGBA8"
+            assert (view.info.reused == 0) == cut && view.pick(8, 8) == .Some(4)
+            let live = render_once(mut peer, other, b, graph)?
+            assert live.info.reset == .None && live.info.reused > 0 && live.info.jitter == b.jitter
+            assert live.rgba == blue.rgba && live.ids == blue.ids
+        }
+    }
+}

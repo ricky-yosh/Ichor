@@ -933,6 +933,17 @@ output or assistive technology.
   blood test integration/capture_editor_tests.blood --engine native --timeout 2100 --json
   ```
 
+- **RENDER-AA-001, RENDER-COORD-001, RENDER-GRAPH-001**. Two of three
+  [moving-view cases](../engine/render/temporal_change_tests.blood)
+  failed on `1954e81a`. One reused temporal input from a replaced
+  shadow pass, another crossed a camera coordinate change. At
+  `0d9171ce`, `blood test engine/render/ --engine native --timeout 600 --json`
+  passed 49/49. The first image after a producer swap matches a cold
+  frame. A refused reversed-depth graph leaves no pending fence.
+  Sprite and post replacements preserve history. Check capture pins
+  against jitter, coordinates, depth, motion and explicit breaks while
+  a second view continues uninterrupted. These are CPU results only.
+
 ## Merged-main debugging and catalog checks
 
 26 December 2026 · Local Mac arm64, macOS 27.3.1, Blood 0.0.23
