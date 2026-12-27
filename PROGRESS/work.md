@@ -893,6 +893,30 @@ output or assistive technology.
   blood test engine/texture/ engine/author/texture_tests.blood engine/author/texture_terrain_tests.blood engine/author/domain_model_tests.blood editor/texture_tests.blood editor/texture_load_tests.blood engine/content/catalog_tests.blood --engine native --timeout 2100 --json --show-output
   ```
 
+- **AUTHOR-001/002, MESH-003, MESH-WORKSPACE-001**. With
+  [one encoding per proposed source](../engine/author/transaction.blood),
+  `897ebae7` passed 101/101 authoring checks including matching
+  [plan, receipt and product](../engine/author/plan_identity_tests.blood)
+  and rejection of another profile. A clean dev build passed.
+  On `449b1559` with those tools both near-limit mesh cases passed.
+  Over 20 fresh copies, planning took 1.917 s p95 (3.148 s maximum)
+  and Apply 1.912 s (2.412 s maximum). Both provisional p95 limits
+  held on this run. CPU contention varied across runs. The real
+  process group passed 33/33 including same-revision writers.
+  The first full editor suite passed 273 with three refusals.
+  Two theme checks and the fork Redo case read the removed mesh field.
+  After switching only these callers to the accessor at `14dd131f`,
+  editor passed 276/276 and player 9/9. No Mac or GUI qualification.
+
+  ```sh
+  blood test engine/author/ engine/mesh/ engine/sprite/ engine/terrain/ engine/texture/ engine/cinema/ --engine native --timeout 600 --json
+  sh tools/build.sh dev
+  blood test integration/mesh_limit_tests.blood --engine native --timeout 600 --show-output
+  blood test integration/author*.blood integration/mesh_tests.blood integration/point_tests.blood integration/ipc_tests.blood --engine native --timeout 600 --json
+  blood test editor/ --engine native --timeout 900 --json
+  blood test player/ --engine native --timeout 900 --json
+  ```
+
 ## Merged-main debugging and catalog checks
 
 26 December 2026 · Local Mac arm64, macOS 27.3.1, Blood 0.0.23

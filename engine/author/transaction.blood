@@ -105,31 +105,23 @@ priv fn reverse(state: State, scene: ichor.scene.State, content: ichor.content.S
     reject(conflict)
 }
 
-priv fn gesture_plan(q: Write, scene: ichor.scene.State, access: ichor.rpc.Access, gesture: Gesture, state: State,
-    after: ichor.scene.State, reply: ichor.rpc.Reply) -> Prepared {
-    let result = Plan {
-        project_id: scene.project_id.clone(), scene_id: q.scene_id.clone(), revision: scene.revision,
-        catalog: scene.catalog.clone(), content_generation: scene.content_generation.clone(),
-        asset_id: gesture.source.asset_id.clone(), source_revision: q.source_revision, source_digest: gesture.source.digest(),
-        scope: q.scope.clone(), schema: q.schema, commands: gesture.commands.clone(),
-        placements: placements(after, gesture.source.asset_id), bytes: std.json.encode(gesture.source).len(),
-        changed_paths: std.json.decode<Vec<str>>((reply.data.get("changed_paths") ?? .Null).encode()) ?? [],
-    }
+priv fn gesture_plan(q: Write, scene: ichor.scene.State, access: ichor.rpc.Access, state: State,
+    source: Source, strokes: Vec<std.json.Value>, move result: Plan) -> Prepared {
     if source_index(state, q.asset_id) is .Some(i) {
         let before = state.sources[i].data
-        result.diagnostics = match gesture.source.kind {
-            "sprite" => ichor.sprite.impact(before, gesture.source.data),
-            "terrain" => ichor.terrain.impact(before, gesture.source.data),
-            "cinema" => ichor.cinema.impact(before, gesture.source.data),
+        result.diagnostics = match source.kind {
+            "sprite" => ichor.sprite.impact(before, source.data),
+            "terrain" => ichor.terrain.impact(before, source.data),
+            "cinema" => ichor.cinema.impact(before, source.data),
             _ => [],
         }
     }
     // Net change first, followed by the ordered per-gesture read and
     // invalidation footprints, including strokes that cancel each other.
-    result.diagnostics.append_cloned(gesture.strokes)
-    if gesture.source.kind == "texture" {
+    result.diagnostics.append_cloned(strokes)
+    if source.kind == "texture" {
         let prior: std.json.Value = if source_index(state, q.asset_id) is .Some(i) { state.sources[i].data.clone() } else { .Null }
-        result.diagnostics = ichor.texture.impact(gesture.source.asset_id, prior, gesture.source.data, gesture.commands)
+        result.diagnostics = ichor.texture.impact(source.asset_id, prior, source.data, result.commands)
         if result.diagnostics.is_empty() { return reject("texture.source") }
     }
     let pins: Vec<str> = ["author.source/1", scene.project_lineage.clone(), access.writer.clone(),
@@ -163,15 +155,14 @@ pub fn prepare(state: State, scene: ichor.scene.State, content: ichor.content.St
         Invalid { code } => return reject(code)
     }
     let asset = gesture.source.asset_id.clone()
-    let before: Option<Source> = .None
+    let existing = source_index(state, asset)
     if gesture.fork.is_some() {
         let .Some(base) = source_index(state, q.asset_id) else { return reject("asset.missing") }
         let problem = issue(state, state.sources[base], blocks, content)
         if !problem.is_empty() { return reject(problem) }
     }
-    if source_index(state, asset) is .Some(i) {
+    if existing is .Some(i) {
         if !available(state.sources[i], blocks) { return reject("block.repair") }
-        before = .Some(state.sources[i].clone())
     } else if paint_companion(state, asset) || scene.scene_index(asset).is_some() || (try ichor.content.inspect(content, asset)).is_ok() ||
         !placements(scene, asset).is_empty() {
         return reject("asset.path_collision")
@@ -196,31 +187,50 @@ pub fn prepare(state: State, scene: ichor.scene.State, content: ichor.content.St
         if !reason.is_empty() { return reject(reason) }
     }
     gesture.source.revision = scene.revision + 1
-    if before.is_none() { gesture.source.created_revision = gesture.source.revision }
+    if existing.is_none() { gesture.source.created_revision = gesture.source.revision }
     let problem = issue(state, gesture.source, blocks, content)
     if !problem.is_empty() { return reject(problem) }
     if gesture.source.kind == "cinema" {
         let invalid = ichor.content.cinema_edit_error(gesture.source, content)
         if !invalid.is_empty() { return reject(invalid) }
     }
-    let items = products(gesture.source)
+    let items = validated_products(gesture.source)
     if items.is_empty() { return reject("asset.invalid") }
-    let updated = allocation(asset, .Some(gesture.source.clone()))
+    // The receipt and plan describe the same finalized source, including
+    // its revision and origin. The per-command limit above is data only.
+    let encoded = std.json.encode(gesture.source)
+    let updated = ichor.scene.SourceAllocation {
+        asset_id: asset.clone(), source_revision: gesture.source.revision, source_digest: ichor.content.digest(encoded),
+    }
     let prepared = ichor.scene.prepare_source(scene, access, method, q, binding, updated, gesture.bind, items[0].kind, gesture.source.kind == "sprite")
     let .Some(next_scene) = prepared.next else { return Prepared { reply: prepared.reply.clone() } }
     if gesture.source.kind == "cinema" && !ichor.cinema.bindings(next_scene, asset, gesture.source.data) {
         return reject("asset.binding")
     }
+    // Only the private proposal changes. Transfer its old source into
+    // history and use the proposed source itself for plan diagnostics.
     let next = state.clone()
+    let slot = existing ?? next.sources.len()
+    let before: Option<Source> = .None
+    if existing.is_some() {
+        before = .Some(std.mem.replace(mut next.sources[slot], move gesture.source))
+    } else { next.sources.push(move gesture.source) }
     next.history.push(Change {
         transaction_id: (prepared.reply.data.get("transaction_id") ?? .Null).as_str() ?? "",
-        asset_id: asset.clone(), inverse: before, placements: placements(next_scene, asset),
-        last_action: next_scene.revision, fork: gesture.fork.clone(),
+        asset_id: asset.clone(), inverse: move before, placements: placements(next_scene, asset),
+        last_action: next_scene.revision, fork: move gesture.fork,
     })
-    save(mut next, asset, .Some(gesture.source.clone()))
     let proposal = complete(move next, move next_scene, prepared.reply)
-    if (plan || q.digest.is_some()) && proposal.scene is .Some(after) {
-        let result = gesture_plan(q, scene, access, gesture, state, after, prepared.reply)
+    if (plan || q.digest.is_some()) && proposal.scene is .Some(after) && proposal.next is .Some(snapshot) {
+        let review = Plan {
+            project_id: scene.project_id.clone(), scene_id: q.scene_id.clone(), revision: scene.revision,
+            catalog: scene.catalog.clone(), content_generation: scene.content_generation.clone(),
+            asset_id: asset.clone(), source_revision: q.source_revision, source_digest: move updated.source_digest,
+            scope: q.scope.clone(), schema: q.schema, commands: move gesture.commands,
+            placements: placements(after, asset), bytes: encoded.len(),
+            changed_paths: std.json.decode<Vec<str>>((prepared.reply.data.get("changed_paths") ?? .Null).encode()) ?? [],
+        }
+        let result = gesture_plan(q, scene, access, state, snapshot.sources[slot], gesture.strokes, move review)
         if plan || !result.reply.code.is_empty() { return result }
     }
     proposal
