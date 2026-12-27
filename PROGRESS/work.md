@@ -976,6 +976,25 @@ output or assistive technology.
   ```sh
   blood test editor/pane_reveal_tests.blood editor/workspace_view_tests.blood editor/workspace_toolbar_tests.blood editor/zoom_tests.blood editor/appearance_host_tests.blood --engine native --timeout 600 --json
   ```
+- **MESH-001/002/003, CONTENT-018**. The [two rail launches](../integration/mesh_runtime_tests.blood)
+  that exposed the stale read above now pass. At `de722642`, check
+  and lint passed and the [cold mesh decoder](../engine/mesh/publication_tests.blood)
+  passed 3/3 including tangent axes and handedness. With rebuilt
+  `14cfa4f9` tools, 9/9 process cases passed. Compare the two live
+  placements, retained run and installed save through failure, update,
+  withdrawal and restart. A shared edit raises both rails. A fork raises
+  one. CLI and socket checks include the denied dependent read. The
+  independent installed launches compare CPU pixels and game state.
+  On 20 new near-limit copies plan and Apply p95 were 1.981 and
+  1.818 s, maxima 2.322 and 3.468 s. Keep the previous timing misses
+  and repeat on the declared host. No native viewport or pointer claim.
+
+  ```sh
+  sh tools/build.sh dev
+  export ICHOR_BIN_DIR="$PWD/build"
+  blood test engine/mesh/publication_tests.blood --engine native --timeout 600 --json
+  blood test integration/mesh_runtime_tests.blood integration/mesh_tests.blood integration/mesh_limit_tests.blood --engine native --timeout 2100 --json --show-output
+  ```
 
 ## Merged-main debugging and catalog checks
 
