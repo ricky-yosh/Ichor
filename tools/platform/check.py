@@ -121,6 +121,10 @@ def performance(out, env, results, metrics):
 
 
 def package_snapshot(directory):
+    return target_snapshot(directory, "ichor.mac.local.1", PLAN["package_target"])
+
+
+def target_snapshot(directory, package_format, target):
     names = set(PLAN["package_files"])
     entries = list(directory.iterdir())
     if names - {p.name for p in entries}:
@@ -129,7 +133,7 @@ def package_snapshot(directory):
         raise AssertionError("package must contain exactly the five declared regular files")
     manifest = json.loads((directory / "manifest.json").read_bytes())
     build = manifest["build"]
-    if (manifest["format"] != "ichor.mac.local.1" or build["target"] != PLAN["package_target"]
+    if (manifest["format"] != package_format or build["target"] != target
             or build["profile"] != PLAN["build"] or build["symbol_digest"]
             or build["content_generation"] != manifest["content_generation"]):
         raise AssertionError("wrong package or build profile")

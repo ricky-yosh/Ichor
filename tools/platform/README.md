@@ -1,7 +1,8 @@
 # Local platform observations
 
-The main collector runs on macOS arm64. Linux x86-64 has a separate
-[interruption and memory regression](#linux-headless-regression). The collector exercises the headless
+The main collector runs on macOS arm64. Linux x86-64 has separate checks
+for [release reproducibility](#linux-release-reproducibility) and
+[interruption and memory](#linux-headless-regression). The collector exercises the headless
 game packages and the engine's software adapters separately. It grants
 no shipping profile, performance budget, portability claim or publication
 approval. The owner definitions are
@@ -105,6 +106,48 @@ plan requires a fresh run.
   Debug rejection, a supported OS/driver matrix, physical device absence
   and package-driven optional fallback negotiation all need separate
   evidence. No real user installation is touched.
+
+## Linux release reproducibility
+
+Use a fresh private output directory on Linux x86-64 with the pinned
+Blood 0.0.23 installation and local socket access. Use binaries built
+from the checkout under test. Keep the output private because it contains
+local paths and the synthetic fixture's full CLI responses.
+
+```sh
+sh tools/build.sh release
+python3 tools/platform/repro.py --out build/repro-evidence
+python3 tools/platform/repro.py --check build/repro-evidence
+python3 tests/platform/test_repro.py build/repro-evidence
+```
+
+The [collector](repro.py) accepts `--build DIRECTORY` for the headless
+binaries. Run from a checkout of the exact procedure revision. Collection
+compares the procedure files with Git HEAD before and after execution,
+including new or missing integration modules. The executable identities
+are recorded separately. It records the compiler and binary hashes before
+running the [native release test](../../integration/export_release_tests.blood)
+with the verdict cache disabled. The test also compares the private stages
+when run directly without a collector.
+
+For [QUAL-08](../../docs/architecture/delivery/qualification-design.md)
+and [CONTENT-022](../../docs/architecture/delivery/content-design.md),
+`a` and `repeat` issue separate release builds against one project lineage,
+source digest, content pin and root set. Compare all five files before
+publication can reuse a prior package. No manifest field, byte or mode is
+ignored. The `reduced` export removes the paint root from that same build.
+The texture, notice and capability must disappear. The third compilation
+uses changed source and content for `b`. The installed game runs from
+A, B and rolled-back A after the source moves offline.
+
+Keep the registration, native verdict, command record, delivery log, four
+stage directories and summary together. Recheck on the same procedure
+revision with file modes intact and the registered Git commit available
+locally. The checker validates its actual procedure blobs without fetching
+objects or executing retained binaries. The [controls](../../tests/platform/test_repro.py)
+alter private copies. Exit 0 covers this local fixture, 1 signals a
+confirmed difference and 2 means missing, changed or incompatible evidence.
+No target qualification, build provenance or publication approval follows.
 
 ## Linux headless regression
 

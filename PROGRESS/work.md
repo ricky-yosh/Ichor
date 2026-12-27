@@ -1161,6 +1161,32 @@ output or assistive technology.
   blood test editor/terrain_tests.blood editor/host_tests.blood editor/draft_tests.blood editor/draft_music_tests.blood editor/texture_tests.blood editor/sprite_tests.blood editor/cinema_tests.blood --engine native --timeout 900 --json
   blood test integration/host_driver_tests.blood integration/texture_checkpoint_tests.blood --engine native --timeout 2100 --json --show-output
   ```
+- **CONTENT-006**. At `2cc1c5dd` with the `9e0c74b9` tools,
+  [fresh owners](../integration/content_clean_tests.blood) and separate
+  stores reproduced the same P6, material and scene publication with
+  file creation reversed. Compared source records, recipes, resolved
+  bytes, dependency pins, environment and the missing-input diagnostic.
+  Changing one pixel changed all three keys. One native process test
+  passed. This fixes the locale and checks one importer family.
+- **QUAL-08, CONTENT-022**. The first [collector](../tools/platform/repro.py)
+  run passed its byte controls but registered the jj parent `2df6baae`
+  while exercising `a8874ad4` procedures. Excluded from exact revision
+  credit. Collection now refuses unmatched procedure files and checks Git objects with replacement refs disabled. A missing
+  test module failed the preflight as intended.
+  On a clean procedure checkout at `de4b0119` (same engine and
+  release tool sources as `9e0c74b9`), the [Linux release fixture](../tools/platform/README.md#linux-release-reproducibility)
+  passed fresh 1/1, offline recheck and 17 evidence controls.
+  The A stages matched before publication in all five files, modes
+  and bytes. Removing paint removed the texture, notice and capability
+  without changing the game executable. Changing source and content
+  changed the package. Nine installed ticks covered A, B and rollback
+  with source offline. The ordinary run without a collector passed
+  2/2 including the clean import. No release, platform qualification
+  or build provenance inferred.
+
+  ```sh
+  blood test integration/content_clean_tests.blood integration/export_release_tests.blood --engine native --timeout 2100 --json --show-output
+  ```
 
 ## Merged-main debugging and catalog checks
 
