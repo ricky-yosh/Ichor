@@ -54,6 +54,7 @@ struct Review {
     game: Option<TrialGame> = .None,
     source: Option<SourceReview> = .None,
     point: Option<PointReview> = .None,
+    collision: Option<BuildInputs> = .None,
 }
 
 fn Review.project_edit(item: Review) -> bool {
@@ -97,6 +98,7 @@ enum Reason {
     RefreshCatalog,
     Plan { owner: u64, draft: Draft },
     TrialBuild(str),
+    BuildProbe(BuildProbe),
     Submit(Review),
     Recover(Review),
 }
@@ -196,7 +198,7 @@ fn Session.poll(mut c: Session) {
 fn Session.key(c: Session) -> str { "gui-${c.nonce}-${c.next}" }
 
 fn Session.prepare(mut c: Session, owner: u64, method: str, params: std.json.Value, description: str,
-    point: Option<PointReview> = .None) {
+    point: Option<PointReview> = .None, collision: Option<BuildInputs> = .None) {
     if method == "server.stop" { c.status = "Review End session first."; return }
     if !c.allowed(method) { c.status = "method.unavailable • Refresh tools"; return }
     if c.blocked(method) { c.status = "outcome.unknown • Check the previous request first"; return }
@@ -205,6 +207,7 @@ fn Session.prepare(mut c: Session, owner: u64, method: str, params: std.json.Val
     c.review = .Some(Review {
         owner, method: method.clone(), params: params.clone(), description: description.clone(),
         catalog: cat.version.clone(), session: cat.session.clone(), draft: c.drafts.lookup(owner), point: point.clone(),
+        collision: collision.clone(),
     })
     c.status = "Review the request before submitting."
 }
@@ -248,6 +251,7 @@ fn Session.submit(mut c: Session) {
         if !issue.is_empty() { c.review = .None; c.status = issue; return }
     }
     if !c.source_ready(item) { return }
+    if !c.build_ready(item) { return }
     if item.method == "content.publish" && !c.drafts.is_empty() { c.status = "Finish open drafts before publishing."; return }
     c.queue(item.method, item.params, .Submit(item.clone()))
     c.review = .None
@@ -265,6 +269,10 @@ fn Session.recover(mut c: Session) {
     }
     if item.build_write() {
         let method = "${item.method}.receipt"
+        if item.collision.is_some() && !c.can_check_pair(item) {
+            c.status = "outcome.unknown • Reconnect to the original authorized session."
+            return
+        }
         if !c.allowed(method) { c.status = "outcome.unknown • Reconnect to check"; return }
         c.queue(method, item.params, .Recover(item.clone()))
         return
@@ -349,6 +357,12 @@ priv fn Session.planned(mut c: Session, data: std.json.Value, owner: u64, draft:
 }
 
 priv fn Session.accepted(mut c: Session, item: Review, data: std.json.Value) {
+    if item.collision.is_some() {
+        // The Build panel reads the new snapshot and verification catalog.
+        // Keep the ordinary poll and generic result viewer out of this chain.
+        c.status = "Check Build and play."
+        return
+    }
     // Run WAVs never belong in general RPC results.
     if item.method == "run.audio" { c.status = "Use Build and play to listen to this private run."; return }
     if item.method == "server.stop" {
@@ -444,6 +458,11 @@ fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
             return
         }
         if code == "build.failed" && pending.reason is .Recover(item) && item.method == "code.build" {
+            if item.collision.is_some() && (!c.can_check_pair(item) || !c.allowed(pending.work.method) ||
+                item.build_failure(reply.reply).is_none()) {
+                c.status = "outcome.unknown • Mismatched failure receipt"
+                return
+            }
             c.unresolved = .None
             c.status = "build.failed • Original compile failed. Read source and build status."
             return
@@ -529,7 +548,7 @@ fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
         .Scenes(read) => c.scene_reply(read, data),
         .Source(request) => c.source_reply(request, data),
         .Poll => { c.transactions(data, now, follow); c.source_follow() },
-        .MusicRead { .. } | .RunSound(_) => (),
+        .MusicRead { .. } | .RunSound(_) | .BuildProbe(_) => (),
         .Game(request) => {
             if request.generation != c.game_generation { return }
             let .Some(frame) = game_result(request, data) else { c.status = "game.invalid_frame"; return }
@@ -545,7 +564,11 @@ fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
             if item.correction() { c.checked_point(item, data); return }
             if item.build_write() {
                 // Historical receipts must never become today's candidate or active build.
-                if !item.matches_build(data) { c.status = "outcome.unknown • Mismatched receipt"; return }
+                if (item.collision.is_some() && (!c.can_check_pair(item) || !c.allowed(pending.work.method))) ||
+                    !item.matches_build(data) {
+                    c.status = "outcome.unknown • Mismatched receipt"
+                    return
+                }
                 c.unresolved = .None
                 c.status = "${item.method} confirmed • Read source and build status for the current build."
             } else if item.content_edit() {

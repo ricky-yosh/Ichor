@@ -6,12 +6,15 @@ namespace ichoreditor
 struct ModuleRoots {
     roots: Vec<str>,
     game: Option<ichor.gamecode.GameSpec> = .None,
+    @std.Json(omit_empty: true) collision: Option<ichor.content.CollisionImporter> = .None,
 }
 
 @derive(std.Json, Eq)
 struct ModuleBuild {
     project_id: str, source_digest: str, build_digest: str,
     content_generation: str, profile: str, descriptor: ModuleRoots,
+    catalog_digest: str = "",
+    @std.Json(omit_empty: true) pair: Option<ichor.gamecode.Pair> = .None,
 }
 
 @derive(std.Json)
@@ -22,15 +25,32 @@ struct BuildState {
 
 fn Review.matches_build(item: Review, data: std.json.Value) -> bool {
     let .Ok(build) = try std.json.decode<ModuleBuild>(data.encode()) else { return false }
-    if build.build_digest.is_empty() || build.project_id != text_at(item.params, "project_id") ||
-        build.content_generation != text_at(item.params, "content_generation") { return false }
-    if item.method == "code.restart" { return build.build_digest == text_at(item.params, "build_digest") }
-    build.source_digest == text_at(item.params, "source_digest") && build.profile == text_at(item.params, "profile")
+    if !ichor.rpc.unique(data) || !build.valid_module(data, text_at(item.params, "project_id")) { return false }
+    let generation = text_at(item.params, "content_generation")
+    if item.method == "code.restart" {
+        if build.content_generation != generation || build.build_digest != text_at(item.params, "build_digest") { return false }
+        if build.pair.is_some() {
+            return build.catalog_digest == text_at(item.params, "catalog_digest") &&
+                item.collision is .Some(inputs) && inputs.expected == .Some(build.clone())
+        }
+        return item.collision.is_none() && item.params.get_view("catalog_digest").is_none()
+    }
+    if item.method != "code.build" || build.source_digest != text_at(item.params, "source_digest") ||
+        build.profile != text_at(item.params, "profile") { return false }
+    if build.pair is .Some(pin) {
+        let .Some(raw) = item.params.get_view("bootstrap") else { return false }
+        let .Ok(base) = try std.json.decode<ichor.gamecode.Bootstrap>(raw.encode()) else { return false }
+        return pin.base_generation == generation && pin.project_snapshot == base.project_snapshot &&
+            pin.scene_revision == base.scene_revision
+    }
+    item.collision.is_none() && item.params.get_view("bootstrap").is_none() && build.content_generation == generation
 }
 
 struct Studio {
     missing: bool = false,
     builds: Option<BuildState> = .None,
+    inputs_for_build: Option<BuildInputs> = .None,
+    verified_build: Option<VerifiedBuild> = .None,
     disk: str = "",
     status: str = "",
     run: Option<ProjectRun> = .None,
@@ -48,6 +68,21 @@ fn Studio.active(s: Studio, scene: Snapshot) -> Option<ModuleBuild> {
         build.content_generation != scene.content_generation || !build.descriptor.roots.contains(scene.scene_id) {
         return .None
     }
+    if build.pair.is_some() && !(s.verified_build is .Some(checked) && checked.matches(scene, build)) { return .None }
+    .Some(build.clone())
+}
+
+// An older active source is playable only after an explicit catalog read.
+// Packaging still calls active(), which requires the latest adopted source.
+fn Studio.playable(s: Studio, scene: Snapshot) -> Option<ModuleBuild> {
+    let state = s.builds?
+    let build = state.active?
+    if build.source_digest == state.source_digest { return s.active(scene) }
+    let verified = s.verified_build?
+    if !verified.matches(scene, build) || !build.descriptor.roots.contains(scene.scene_id) ||
+        verified.context.source != state.source_digest || verified.context.source_revision != state.project_revision {
+        return .None
+    }
     .Some(build.clone())
 }
 
@@ -55,6 +90,13 @@ fn Editor.build_project(mut e: Editor, panel: u64, method: str, profile: str) {
     if !e.client.allowed(method) || (e.layout.canonical("Build and play") != .Some(panel) &&
         e.layout.canonical("Package project") != .Some(panel)) { return }
     let .Some(p) = e.client.projection else { return }
+    if !p.stale.is_empty() || p.snapshot.project_id != e.client.target.project ||
+        p.snapshot.scene_id != e.client.target.scene || !e.client.allowed("code.status") { return }
+    if method == "content.pin" { e.inspect_collision(panel); return }
+    if method == "control.discover" && e.layout.canonical("Build and play") == .Some(panel) {
+        e.check_catalog(panel)
+        return
+    }
     let body = std.json.object()
     body.push("project_id", string(p.snapshot.project_id))
     if method == "code.status" || method == "source.inspect" {
@@ -69,7 +111,9 @@ fn Editor.build_project(mut e: Editor, panel: u64, method: str, profile: str) {
         return
     }
     let .Some(builds) = e.studio.builds else { return }
+    if builds.project_id != p.snapshot.project_id { return }
     body.push("expected_revision", std.json.Value.from_u64(builds.project_revision))
+    let collision: Option<BuildInputs> = .None
     let message = match method {
         "source.reconcile" => {
             if e.studio.disk.is_empty() || e.studio.disk == builds.source_digest { return }
@@ -77,33 +121,60 @@ fn Editor.build_project(mut e: Editor, panel: u64, method: str, profile: str) {
             "Adopt the observed source files in place of source r${builds.project_revision}. The active build stays unchanged."
         },
         "code.build" => {
+            if profile != "development" && profile != "release" { return }
             body.push("content_generation", string(p.snapshot.content_generation))
             body.push("source_digest", string(builds.source_digest))
             body.push("profile", string(profile))
-            "Compile trusted project code · $profile · source r${builds.project_revision}"
+            if e.studio.inputs_for_build is .Some(inputs) && inputs.panel == panel {
+                if !inputs.current(e) { e.studio.status = "Inspect collision inputs again."; return }
+                body.push("bootstrap", ichor.rpc.success(inputs.bootstrap()).data)
+                collision = .Some(inputs.clone())
+                "Compile $profile and stage collision privately · source r${builds.project_revision} · scene r${inputs.revision} · content r${inputs.content_revision}. The active build stays unchanged."
+            } else { "Compile trusted project code · $profile · source r${builds.project_revision}" }
         },
         "code.restart" => {
             let .Some(candidate) = builds.candidate else { return }
-            if candidate.content_generation != p.snapshot.content_generation || candidate.source_digest != builds.source_digest {
+            if candidate.source_digest != builds.source_digest || candidate.project_id != builds.project_id {
                 e.studio.status = "Build inputs changed. Rebuild before restarting."
                 return
             }
             body.push("content_generation", string(candidate.content_generation))
             body.push("build_digest", string(candidate.build_digest))
-            "Execute a startup probe and activate the trusted ${candidate.profile} build."
+            if candidate.pair.is_some() {
+                let .Some(inputs) = e.restart_inputs(panel, candidate) else {
+                    e.studio.status = "Inspect collision inputs. Rebuild if the scene or content changed."
+                    return
+                }
+                if !e.client.drafts.is_empty() {
+                    e.studio.status = "Finish open scene drafts before activating collision content."
+                    return
+                }
+                body.push("catalog_digest", string(candidate.catalog_digest))
+                collision = .Some(inputs)
+                "Probe and activate the trusted ${candidate.profile} build and publish its collision content together. Scene r${p.snapshot.revision} · ${p.snapshot.content_generation} → ${candidate.content_generation}"
+            } else {
+                if candidate.content_generation != p.snapshot.content_generation {
+                    e.studio.status = "Build inputs changed. Rebuild before restarting."
+                    return
+                }
+                "Execute a startup probe and activate the trusted ${candidate.profile} build."
+            }
         },
         _ => return,
     }
-    e.client.prepare(panel, method, body.finish(), message)
+    e.client.prepare(panel, method, body.finish(), message, .None, collision)
 }
 
 fn Studio.built(mut s: Studio, item: Review, data: std.json.Value, scene: Snapshot) -> bool {
-    if text_at(data, "project_id") != scene.project_id { return false }
+    if text_at(data, "project_id") != scene.project_id || !ichor.rpc.unique(data) { return false }
     match item.method {
         "project.create" | "code.status" | "source.reconcile" => {
             let .Ok(state) = try std.json.decode<BuildState>(data.encode()) else { return false }
             if state.source_digest.is_empty() || (item.method == "source.reconcile" &&
                 text_at(item.params, "disk_digest") != state.source_digest) { return false }
+            if !state.valid_modules(data) { return false }
+            s.inputs_for_build = .None
+            s.verified_build = .None
             s.missing = false
             s.disk = ""
             s.builds = .Some(move state)
@@ -118,13 +189,17 @@ fn Studio.built(mut s: Studio, item: Review, data: std.json.Value, scene: Snapsh
         "code.build" | "code.restart" => {
             let .Some(state) = s.builds.clone() else { return false }
             let .Ok(build) = try std.json.decode<ModuleBuild>(data.encode()) else { return false }
-            if build.build_digest.is_empty() || build.source_digest != state.source_digest ||
-                build.content_generation != scene.content_generation { return false }
+            if !item.matches_build(data) || build.source_digest != state.source_digest ||
+                (item.params.get("expected_revision") ?? .Null).as_u64() != .Some(state.project_revision) { return false }
+            if build.pair is .Some(pin) {
+                if pin.base_generation != scene.content_generation || pin.scene_revision != scene.revision { return false }
+            } else if build.content_generation != scene.content_generation { return false }
             if item.method == "code.build" {
-                if text_at(item.params, "profile") != build.profile { return false }
                 state.candidate = .Some(move build)
             } else {
                 if state.candidate != .Some(build.clone()) || text_at(item.params, "build_digest") != build.build_digest { return false }
+                s.verified_build = .None
+                s.inputs_for_build = .None
                 state.active = .Some(move build)
                 state.candidate = .None
             }
@@ -217,6 +292,10 @@ fn Editor.studio_reply(mut e: Editor, item: Review, result: ichor.rpc.Reply) {
         }
         return
     }
+    if !item.method.starts_with("run.") && !e.current_build_reply(item) {
+        e.studio.status = "Build context changed. Read source and build status again."
+        return
+    }
     if !result.code.is_empty() {
         if e.run_sound.active() { e.run_sound.stop("Run sound stopped. Check the latest request.") }
         e.studio.pause_clock("Request failed.")
@@ -226,7 +305,13 @@ fn Editor.studio_reply(mut e: Editor, item: Review, result: ichor.rpc.Reply) {
             run.image = .None
             e.studio.run = .Some(move run)
         }
-        e.studio.status = build_requirement(item.method, result) ?? e.compile_notice(item, result) ?? result.code.clone()
+        let hint = build_guidance(item, result.code) ?? result.code.clone()
+        e.studio.status = build_requirement(item.method, result) ?? e.compile_notice(item, result) ?? hint
+        if item.collision.is_some() && result.code != "build.failed" { e.studio.inputs_for_build = .None }
+        if item.method == "code.status" || item.method == "run.start_authored" || result.code == "build.stale" ||
+            result.code == "permission.denied" || result.code == "source.untrusted" || result.code.starts_with("conflict.") {
+            e.studio.verified_build = .None
+        }
         if item.method == "code.status" && result.code == "project.missing" {
             e.studio.missing = true
             e.studio.builds = .None
@@ -235,10 +320,16 @@ fn Editor.studio_reply(mut e: Editor, item: Review, result: ichor.rpc.Reply) {
     }
     let .Some(p) = e.client.projection else { return }
     let .Some(cat) = e.client.catalog else { return }
-    let ok = if item.method.starts_with("run.") {
+    let ok = if item.method == "run.start_authored" && e.launch_build(p.snapshot).is_none() { false }
+    else if item.method.starts_with("run.") {
         e.studio.played(item, result.data, p.snapshot, cat.session)
     } else { e.studio.built(item, result.data, p.snapshot) }
     if !ok {
+        if !item.method.starts_with("run.") {
+            e.studio.inputs_for_build = .None
+            e.studio.verified_build = .None
+            if item.method == "code.status" { e.studio.builds = .None }
+        }
         if e.run_sound.active() { e.run_sound.stop("Run sound stopped. The reply did not match this run.") }
         e.studio.pause_clock("The reply did not match this run.")
     } else { e.hear_turn(item) }
@@ -260,7 +351,7 @@ fn build_panel(mut v: ui.View<Action>, e: Editor, panel: Panel, scene: Snapshot)
     if e.client.allowed("export.prepare") && e.layout.locate(id) is .Some(pos) {
         e.appearance.button(mut v, "package", "Package project", .Normal, .Change(.Open { window: e.layout.roots[pos.root].id, kind: "Package project" }))
     }
-    if studio.active(scene) is .Some(build) && e.client.allowed("run.start_authored") {
+    if e.launch_build(scene) is .Some(build) {
         if build.descriptor.game is .Some(spec) {
             e.appearance.heading(mut v, "Choose the player · ${spec.dimension}D")
             e.appearance.label(mut v, "${spec.systems.len()} systems · ${spec.fixed_hz} Hz")
@@ -295,22 +386,45 @@ fn build_controls(mut v: ui.View<Action>, e: Editor, id: u64, scene: Snapshot, r
             }
         } else if !studio.disk.is_empty() { e.appearance.label(mut v, "Files match the adopted source.") }
     }
+    if !release_only && e.client.allowed("content.pin") && e.client.allowed("code.build") {
+        e.appearance.button(mut v, "collision", "Inspect collision inputs", .Normal,
+            .Build { panel: id, method: "content.pin", profile: "" })
+        if studio.inputs_for_build is .Some(inputs) && inputs.current(e) {
+            paragraph(mut v, "Code and collision · content r${inputs.content_revision} · ${inputs.snapshot}", e.appearance)
+            e.appearance.label(mut v, "Read status again to build code alone.")
+        }
+    }
     if e.client.allowed("code.build") {
         v.row("build", ui.Box { gap: e.appearance.gap() }) { mut v =>
             for profile in ["development", "release"] {
                 if release_only && profile != "release" { continue }
-                e.appearance.button(mut v, profile, "Build $profile…", .Normal, .Build { panel: id, method: "code.build", profile: profile.clone() })
+                let label = if !release_only && studio.inputs_for_build is .Some(inputs) && inputs.current(e) {
+                    "Build $profile with collision…"
+                } else { "Build $profile…" }
+                e.appearance.button(mut v, profile, label, .Normal, .Build { panel: id, method: "code.build", profile: profile.clone() })
             }
         }
     }
     if state.candidate is .Some(next) {
         paragraph(mut v, "Candidate · ${next.profile} · ${next.build_digest}", e.appearance)
-        if e.client.allowed("code.restart") && (!release_only || next.profile == "release") {
+        if next.pair.is_some() { collision_details(mut v, e, next) }
+        if next.pair.is_some() && e.restart_inputs(id, next).is_none() {
+            e.appearance.label(mut v, "Inspect collision inputs in Build and play before restarting.")
+        } else if e.client.allowed("code.restart") && (!release_only || next.profile == "release") {
             e.appearance.button(mut v, "restart", "Review restart with candidate", .Normal, .Build { panel: id, method: "code.restart", profile: "" })
         }
     }
     if state.active is .Some(active) {
         paragraph(mut v, "Active · ${active.profile} · ${active.build_digest}", e.appearance)
-        if studio.active(scene).is_none() { e.appearance.label(mut v, "Rebuild for this scene, source and content.") }
+        if active.pair.is_some() { collision_details(mut v, e, active) }
+        if !release_only && active.source_digest != state.source_digest &&
+            active.descriptor.roots.contains(scene.scene_id) && e.client.allowed("control.discover") &&
+            e.client.allowed("run.start_authored") && e.client.allowed("run.play") {
+            paragraph(mut v, "Previous active source · ${active.source_digest}", e.appearance)
+            if e.launch_build(scene).is_none() {
+                e.appearance.button(mut v, "previous-build", "Verify previous build for play", .Normal,
+                    .Build { panel: id, method: "control.discover", profile: "" })
+            } else { e.appearance.label(mut v, "Play uses the previous active source.") }
+        } else if studio.active(scene).is_none() { e.appearance.label(mut v, "Rebuild for this scene, source and content.") }
     }
 }

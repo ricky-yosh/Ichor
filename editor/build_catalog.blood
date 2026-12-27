@@ -1,0 +1,222 @@
+namespace ichoreditor
+
+@derive(std.Json)
+priv struct LaunchEntry {
+    kind: str,
+    id: str,
+    pins: ichor.catalog.VerificationPins,
+}
+
+@derive(std.Json)
+priv struct LaunchCatalog {
+    catalog: str,
+    catalog_id: str,
+    catalog_version: str,
+    writer: str,
+    session_incarnation: str,
+    digest: str,
+    revision: u64,
+    projection: Vec<str>,
+    entries: Vec<LaunchEntry>,
+    next: Option<str>,
+}
+
+fn VerifiedBuild.matches(checked: VerifiedBuild, scene: Snapshot, build: ModuleBuild) -> bool {
+    let pins = checked.pins
+    checked.context.expected == .Some(build.clone()) && build.project_id == scene.project_id &&
+        pins.project_id == scene.project_id && pins.project_revision == scene.revision &&
+        pins.content_generation == scene.content_generation && pins.content_generation == build.content_generation &&
+        pins.build_revision == build.build_digest && pins.source_digest == build.source_digest &&
+        pins.catalog_digest == build.catalog_digest && pins.world_id.is_empty() && pins.world_revision == 0 &&
+        !pins.engine_revision.is_empty() && !pins.backend_revision.is_empty()
+}
+
+fn Editor.current_build_reply(e: Editor, item: Review) -> bool {
+    let .Some(cat) = e.client.catalog else { return false }
+    let .Some(p) = e.client.projection else { return false }
+    if !e.client.allowed(item.method) || !e.client.allowed("code.status") || cat.session != item.session ||
+        cat.version != item.catalog || !p.stale.is_empty() || p.snapshot.scene_id != e.client.target.scene ||
+        p.snapshot.project_id != e.client.target.project || p.snapshot.project_id != text_at(item.params, "project_id") {
+        return false
+    }
+    if item.collision is .Some(i) { return i.current(e) && e.client.can_check_pair(item) }
+    true
+}
+
+fn Editor.check_catalog(mut e: Editor, panel: u64, refresh: bool = true) {
+    if e.client.pending.is_some() || e.client.review.is_some() { return }
+    e.studio.verified_build = .None
+    let .Some(i) = e.build_context(panel) else { return }
+    let .Some(state) = e.studio.builds else { return }
+    let .Some(active) = state.active else { return }
+    i.expected = .Some(active.clone())
+    // An activation by another client changes the generation without
+    // appending a scene edit. Refresh once, even if the cursor is unchanged.
+    if active.content_generation != i.generation {
+        if !refresh {
+            e.studio.status = "The active build uses different content. Inspect inputs and rebuild."
+            return
+        }
+        e.studio.status = "Reading the current scene for this launch…"
+        e.client.queue("session.snapshot", scope_params(i.project, i.scene).finish(), .BuildProbe(.Scene(i)))
+        return
+    }
+    if !e.client.allowed("run.start_authored") || !e.client.allowed("run.play") || !e.client.allowed("control.discover") {
+        e.studio.status = "Launch catalog unavailable. Check build access and refresh tools."
+        return
+    }
+    let body = std.json.Value.parse(r#"{"catalog":"verification","ids":["run.start_authored","run.play"],"projection":["pins"]}"#) ?? return
+    e.client.queue("control.discover", body, .BuildProbe(.Catalog(i)))
+    e.studio.status = "Checking the active launch catalog…"
+}
+
+priv fn Editor.verified_catalog(mut e: Editor, i: BuildInputs, data: std.json.Value) -> bool {
+    let .Ok(page) = try std.json.decode<LaunchCatalog>(data.encode()) else { return false }
+    let .Some(cat) = e.client.catalog else { return false }
+    let .Some(p) = e.client.projection else { return false }
+    let .Some(state) = e.studio.builds else { return false }
+    let .Some(active) = state.active else { return false }
+    if !i.on_scene(e.client) || !e.client.allowed("control.discover") || !e.client.allowed("run.start_authored") ||
+        !e.client.allowed("run.play") || page.catalog != "verification" || page.catalog_id != "verification" ||
+        page.catalog_version != ichor.catalog.VERIFICATION_VERSION || page.session_incarnation != i.session ||
+        !page.digest.starts_with("sha256:") || !ichor.gamecode.digest_ok(page.digest[7..]) ||
+        page.writer != i.writer || page.revision != cat.revision || page.projection != ["pins"] ||
+        page.next.is_some() || page.entries.len() != 2 || page.entries[0].pins != page.entries[1].pins ||
+        page.entries[0].id == page.entries[1].id { return false }
+    for entry in page.entries {
+        if entry.kind != "operation" || (entry.id != "run.start_authored" && entry.id != "run.play") { return false }
+    }
+    let checked = VerifiedBuild { context: i.clone(), pins: page.entries[0].pins.clone() }
+    if !checked.matches(p.snapshot, active) { return false }
+    e.studio.verified_build = .Some(checked)
+    e.studio.status = "Active build verified against the launch catalog."
+    true
+}
+
+// Re-read the scene and the current build after activation, including a
+// recovered acknowledgement. A receipt can describe an older publication.
+priv fn Editor.read_publication(mut e: Editor, i: BuildInputs) {
+    if !i.authorized(e.client) { return }
+    e.studio.inputs_for_build = .None
+    e.studio.verified_build = .None
+    e.studio.builds = .None
+    e.studio.status = "Reading the published scene and current build…"
+    e.client.queue("session.snapshot", scope_params(i.project, i.scene).finish(), .BuildProbe(.Scene(i.clone())))
+}
+
+priv fn Editor.finish_build_probe(mut e: Editor, probe: BuildProbe, reply: ichor.rpc.Reply) {
+    if e.client.phase != .Live { return }
+    if !reply.code.is_empty() || !ichor.rpc.unique(reply.data) {
+        e.studio.status = "Unable to verify build inputs. Refresh tools and read status again."
+        return
+    }
+    match probe {
+        .Inputs(i) => {
+            let context = i.clone()
+            if !e.inspected_collision(mut context, reply.data) {
+                e.studio.status = "Collision inputs changed. Refresh the scene and inspect them again."
+            }
+        },
+        .Catalog(i) => {
+            if !e.verified_catalog(i, reply.data) {
+                e.studio.status = "Launch catalog mismatch. Refresh the scene and read build status again."
+            }
+        },
+        .Scene(i) => {
+            if !i.authorized(e.client) || !e.client.allowed("session.snapshot") { return }
+            let .Ok(scene) = try std.json.decode<Snapshot>(reply.data.encode()) else {
+                e.client.lost("snapshot.invalid")
+                return
+            }
+            if e.client.projection is .Some(p) && p.snapshot.content_generation != scene.content_generation &&
+                !e.client.drafts.is_empty() {
+                e.studio.status = "Content changed. Finish open drafts and read build status again."
+                return
+            }
+            e.client.snapshot_received(move scene)
+            if e.client.phase != .Live { return }
+            if e.studio.builds.is_none() { e.build_project(i.panel, "code.status", "") }
+            else { e.check_catalog(i.panel, false) }
+        },
+    }
+}
+
+// Reuse Session's transport failure, authority and receipt semantics. Only
+// the Build panel follows a paired write with the extra verification reads.
+fn Editor.build_answer(mut e: Editor, answer: Answer, now: u64, follow: bool) {
+    let .Some(req) = e.client.pending else { return }
+    if req.work.id != answer.id { return }
+    match req.reason {
+        .BuildProbe(probe) => {
+            let saved = probe.clone()
+            e.client.answer(answer, now, follow)
+            e.finish_build_probe(saved, answer.reply)
+            return
+        },
+        .Submit(item) if item.collision.is_some() => {
+            let review = item.clone()
+            e.client.answer(answer, now, follow)
+            if !answer.reply.code.is_empty() { return }
+            let .Some(i) = review.collision else { return }
+            if !e.client.can_check_pair(review) || !review.matches_build(answer.reply.data) {
+                e.client.unresolved = .Some(review.clone())
+                e.client.lost("transport.bad_response")
+                return
+            }
+            if review.method == "code.restart" { e.read_publication(i) }
+            else { e.client.poll() }
+            return
+        },
+        .Recover(item) if item.collision.is_some() => {
+            let review = item.clone()
+            e.client.answer(answer, now, follow)
+            if e.client.phase != .Live || e.client.unresolved.is_some() { return }
+            if answer.reply.code == "build.failed" && e.current_build_reply(review) {
+                if review.build_failure(answer.reply) is .Some(message) { e.studio.status = message }
+            } else if answer.reply.code.is_empty() && review.collision is .Some(i) {
+                e.read_publication(i)
+            }
+            return
+        },
+        .Submit(item) if item.method == "code.status" && (e.layout.canonical("Build and play") == .Some(item.owner) ||
+            e.layout.canonical("Package project") == .Some(item.owner)) &&
+            answer.reply.code.is_empty() && e.current_build_reply(item) &&
+            e.studio.builds is .Some(state) && state.active is .Some(active) && active.pair.is_some() &&
+            active.source_digest == state.source_digest => {
+            // studio_reply has consumed this read. Follow with discovery
+            // before any generic poll can expose a new launch action.
+            let panel = item.owner
+            e.client.pending = .None
+            e.check_catalog(panel)
+            return
+        },
+        _ => (),
+    }
+    e.client.answer(answer, now, follow)
+}
+
+fn build_guidance(item: Review, code: str) -> Option<str> {
+    if item.method == "run.start_authored" && (code == "build.stale" || code == "build.incompatible") {
+        return .Some("Launch stopped · $code\nRefresh the scene and verify the active build again.")
+    }
+    if !item.build_write() { return .None }
+    let action = match code {
+        "build.cycle" => "Use the terrain source as the collision input. Its product cannot build itself.",
+        "build.cook" => "Check the staged terrain and scene. Inspect collision inputs and try again.",
+        "build.incompatible" if item.collision.is_some() => "Check the collision field and staged scene. For code alone, read build status again.",
+        "build.incompatible" => "Check the module. If it declares a collision importer, inspect collision inputs before building.",
+        "build.stale" | "conflict.stale_revision" => "Read source and build status. Inspect changed inputs and rebuild.",
+        "permission.denied" | "source.untrusted" => "Check trusted build access and refresh tools.",
+        _ => return .None,
+    }
+    .Some("Build stopped · $code\n$action")
+}
+
+fn collision_details(mut v: ui.View<Action>, e: Editor, build: ModuleBuild) {
+    let .Some(pair) = build.pair else { return }
+    let .Some(importer) = build.descriptor.collision else { return }
+    let a = e.appearance
+    paragraph(mut v, "Collision · ${importer.asset_id} · ${importer.component}.${importer.field} · scene r${pair.scene_revision}", a)
+    paragraph(mut v, "Generation · ${build.content_generation}\nCatalog · ${build.catalog_digest}\nProduct · ${pair.product_hash}", a)
+    paragraph(mut v, "Importer · ${pair.importer_digest}\nSchema · ${pair.schema_digest}\nRecipe · ${pair.product_key}", a)
+}

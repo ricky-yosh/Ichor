@@ -1,0 +1,200 @@
+namespace ichoreditor
+
+// The service owns the source tree and the private cook. The panel only
+// carries values returned by authorized reads. Scene and source revisions
+// are separate, and an asset reimport can change the snapshot within G1.
+struct BuildInputs {
+    panel: u64,
+    writer: str,
+    session: str,
+    catalog: str,
+    scope: str,
+    cursor_generation: str,
+    project: str,
+    scene: str,
+    revision: u64,
+    generation: str,
+    source_revision: u64,
+    source: str,
+    content_revision: u64 = 0,
+    snapshot: str = "",
+    expected: Option<ModuleBuild> = .None,
+}
+
+enum BuildProbe {
+    Inputs(BuildInputs),
+    Catalog(BuildInputs),
+    Scene(BuildInputs),
+}
+
+struct VerifiedBuild {
+    context: BuildInputs,
+    pins: ichor.catalog.VerificationPins,
+}
+
+fn ModuleBuild.valid_module(build: ModuleBuild, data: std.json.Value, project: str) -> bool {
+    if build.project_id != project || build.source_digest.is_empty() || build.build_digest.is_empty() ||
+        build.content_generation.is_empty() || (build.profile != "development" && build.profile != "release") { return false }
+    if build.pair.is_some() != build.descriptor.collision.is_some() { return false }
+    if build.pair.is_none() && build.catalog_digest.is_empty() { return true }
+    let .Some(raw) = data.get_view("descriptor") else { return false }
+    let .Ok(descriptor) = try std.json.decode<ichor.gamecode.Descriptor>(raw.encode()) else { return false }
+    if !descriptor.compatible() || ichor.gamecode.hash(std.json.encode(descriptor)) != build.catalog_digest { return false }
+    let .Some(pair) = build.pair else { return true }
+    if pair.base_generation.is_empty() || pair.base_generation == build.content_generation { return false }
+    ichor.gamecode.digest_ok(build.build_digest) && ichor.gamecode.digest_ok(build.source_digest) &&
+        ichor.gamecode.digest_ok(pair.project_snapshot) && ichor.gamecode.digest_ok(pair.importer_digest) &&
+        ichor.gamecode.digest_ok(pair.schema_digest) && ichor.gamecode.digest_ok(pair.product_key) &&
+        ichor.gamecode.digest_ok(pair.product_hash)
+}
+
+fn BuildState.valid_modules(state: BuildState, data: std.json.Value) -> bool {
+    if state.candidate is .Some(next) {
+        let .Some(raw) = data.get_view("candidate") else { return false }
+        if next.source_digest != state.source_digest || !next.valid_module(raw, state.project_id) { return false }
+    }
+    if state.active is .Some(active) {
+        let .Some(raw) = data.get_view("active") else { return false }
+        if !active.valid_module(raw, state.project_id) { return false }
+    }
+    true
+}
+
+fn BuildInputs.bootstrap(i: BuildInputs) -> ichor.gamecode.Bootstrap {
+    ichor.gamecode.Bootstrap { project_snapshot: i.snapshot.clone(), scene_revision: i.revision }
+}
+
+fn Editor.build_context(e: Editor, panel: u64) -> Option<BuildInputs> {
+    let cat = e.client.catalog?
+    let p = e.client.projection?
+    let state = e.studio.builds?
+    if !e.client.allowed("code.status") || !p.stale.is_empty() || state.project_id != e.client.target.project ||
+        p.snapshot.project_id != state.project_id || p.snapshot.scene_id != e.client.target.scene { return .None }
+    .Some(BuildInputs {
+        panel, writer: cat.writer.clone(), session: cat.session.clone(), catalog: cat.version.clone(),
+        scope: cat.workspace_scope.clone(), cursor_generation: p.snapshot.cursor.generation.clone(),
+        project: state.project_id.clone(), scene: p.snapshot.scene_id.clone(), revision: p.snapshot.revision,
+        generation: p.snapshot.content_generation.clone(), source_revision: state.project_revision, source: state.source_digest.clone(),
+    })
+}
+
+fn BuildInputs.authorized(i: BuildInputs, c: Session) -> bool {
+    let .Some(cat) = c.catalog else { return false }
+    cat.writer == i.writer && cat.session == i.session && cat.version == i.catalog && cat.workspace_scope == i.scope &&
+        c.allowed("code.status") && c.target.project == i.project && c.target.scene == i.scene
+}
+
+fn BuildInputs.on_scene(i: BuildInputs, c: Session) -> bool {
+    let .Some(p) = c.projection else { return false }
+    i.authorized(c) && p.stale.is_empty() && p.snapshot.project_id == i.project && p.snapshot.scene_id == i.scene &&
+        p.snapshot.revision == i.revision && p.snapshot.content_generation == i.generation &&
+        p.snapshot.cursor.generation == i.cursor_generation
+}
+
+fn BuildInputs.current(i: BuildInputs, e: Editor) -> bool {
+    let .Some(state) = e.studio.builds else { return false }
+    i.on_scene(e.client) && state.project_id == i.project && i.source_revision == state.project_revision &&
+        state.source_digest == i.source && e.client.allowed("content.pin") && e.layout.canonical("Build and play") == .Some(i.panel)
+}
+
+fn Editor.restart_inputs(e: Editor, panel: u64, candidate: ModuleBuild) -> Option<BuildInputs> {
+    let pair = candidate.pair?
+    let inputs = e.studio.inputs_for_build?
+    if !inputs.current(e) || inputs.panel != panel || inputs.source != candidate.source_digest ||
+        inputs.generation != pair.base_generation || inputs.snapshot != pair.project_snapshot ||
+        inputs.revision != pair.scene_revision { return .None }
+    let checked = inputs.clone()
+    checked.expected = .Some(candidate.clone())
+    .Some(checked)
+}
+
+fn Session.can_check_pair(c: Session, item: Review) -> bool {
+    let .Some(i) = item.collision else { return false }
+    if !i.authorized(c) || !c.allowed(item.method) || !c.allowed("content.pin") ||
+        item.owner != i.panel || item.session != i.session || item.catalog != i.catalog ||
+        i.project != text_at(item.params, "project_id") ||
+        (item.params.get("expected_revision") ?? .Null).as_u64() != .Some(i.source_revision) { return false }
+    if item.method == "code.build" {
+        return i.expected.is_none() && text_at(item.params, "source_digest") == i.source &&
+            text_at(item.params, "content_generation") == i.generation &&
+            item.params.get_view("bootstrap") == .Some(ichor.rpc.success(i.bootstrap()).data)
+    }
+    let .Some(build) = i.expected else { return false }
+    item.method == "code.restart" && text_at(item.params, "build_digest") == build.build_digest &&
+        text_at(item.params, "catalog_digest") == build.catalog_digest &&
+        text_at(item.params, "content_generation") == build.content_generation
+}
+
+fn Session.build_ready(mut c: Session, item: Review) -> bool {
+    let .Some(i) = item.collision else { return true }
+    if !c.can_check_pair(item) || !i.on_scene(c) {
+        c.review = .None
+        c.status = "Build inputs changed. Read status and inspect collision inputs again."
+        return false
+    }
+    if item.method == "code.restart" && !c.drafts.is_empty() {
+        c.status = "Finish open scene drafts before activating collision content."
+        return false
+    }
+    true
+}
+
+fn Editor.launch_build(e: Editor, scene: Snapshot) -> Option<ModuleBuild> {
+    if !e.client.allowed("code.status") || !e.client.allowed("run.start_authored") { return .None }
+    let state = e.studio.builds?
+    let active = e.studio.playable(scene)?
+    if active.pair.is_some() || active.source_digest != state.source_digest {
+        let verified = e.studio.verified_build?
+        if !verified.context.on_scene(e.client) || !e.client.allowed("control.discover") ||
+            !e.client.allowed("run.play") { return .None }
+    }
+    .Some(active)
+}
+
+fn Editor.guard_build(mut e: Editor) {
+    if e.client.review is .Some(review) && review.collision is .Some(i) && !i.current(e) {
+        e.client.review = .None
+        e.client.status = "Build inputs changed. Read status and inspect collision inputs again."
+    }
+    if e.studio.inputs_for_build is .Some(inputs) && !inputs.current(e) {
+        e.studio.inputs_for_build = .None
+    }
+    if e.studio.verified_build is .Some(verified) && (!verified.context.on_scene(e.client) ||
+        !e.client.allowed("control.discover") || !e.client.allowed("run.start_authored") || !e.client.allowed("run.play") ||
+        !(e.studio.builds is .Some(state) && state.active == verified.context.expected &&
+            state.source_digest == verified.context.source && state.project_revision == verified.context.source_revision)) {
+        e.studio.verified_build = .None
+    }
+    if e.client.review is .Some(review) && review.method == "run.start_authored" &&
+        e.layout.canonical("Build and play") == .Some(review.owner) && e.client.projection is .Some(p) &&
+        !(e.launch_build(p.snapshot) is .Some(build) && build.build_digest == text_at(review.params, "build_digest")) {
+        e.client.review = .None
+        e.client.status = "Active build changed. Read source and build status again."
+    }
+}
+
+fn Editor.inspect_collision(mut e: Editor, panel: u64) {
+    let .Some(context) = e.build_context(panel) else { return }
+    if !context.current(e) || e.client.pending.is_some() || e.client.review.is_some() { return }
+    e.studio.inputs_for_build = .None
+    let body = std.json.object()
+    body.push("project_id", string(context.project))
+    e.client.queue("content.pin", body.finish(), .BuildProbe(.Inputs(context)))
+    e.studio.status = "Reading collision inputs…"
+}
+
+fn Editor.inspected_collision(mut e: Editor, mut i: BuildInputs, data: std.json.Value) -> bool {
+    let .Ok(pin) = try std.json.decode<ichor.content.Status>(data.encode()) else { return false }
+    if !i.current(e) || !ichor.gamecode.digest_ok(pin.project_snapshot) || pin.content_generation != i.generation {
+        return false
+    }
+    i.snapshot = pin.project_snapshot.clone()
+    i.content_revision = pin.revision
+    e.studio.inputs_for_build = .Some(i.clone())
+    e.studio.status = "Review the collision build against these inputs."
+    if e.studio.builds is .Some(state) && state.candidate is .Some(next) && next.pair.is_some() &&
+        e.restart_inputs(i.panel, next).is_none() {
+        e.studio.status = "Collision inputs changed. Rebuild before restarting."
+    }
+    true
+}

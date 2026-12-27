@@ -1037,6 +1037,29 @@ output or assistive technology.
   ```sh
   blood test editor/draft_revoke_tests.blood editor/draft_music_tests.blood editor/draft_tests.blood editor/exit_tests.blood editor/music_tests.blood editor/music_layers_tests.blood editor/music_take_tests.blood --engine native --timeout 2100 --json
   ```
+- **E2E-CODE-001/002, MESH-WORKSPACE-001, MESH-003, E2E-UI-003**.
+  Linux x86-64, Blood 0.0.23, verdict cache off. Use dev tools built
+  at `14cfa4f9` with the ordinary service and CLI. At `18513534`
+  [paired candidate checks](../editor/build_pair_tests.blood) and
+  neighbors passed 27/27. Both [ordinary](../integration/build_editor_tests.blood)
+  and [Signal Ridge](../integration/paired_editor_tests.blood)
+  restart cases passed (2/2) in the memory frontend. After reimport
+  and lost build and restart replies, Rune, CLI and socket agreed on
+  one new revision, active collision product, catalog and movement.
+  Retain the executable and generation together on refusal.
+  Earlier runs with these tools passed 3/3 for [two drafts, process
+  loss and competing refork](../integration/mesh_reopen_tests.blood)
+  at `de722642`, 1/1 for [a stale recording](../integration/capture_editor_tests.blood)
+  at `47c1d626` and 6/6 activation cases at `90a18f9f`.
+  Check gestures and screenshots in a real window separately.
+
+  ```sh
+  blood test editor/build_pair_tests.blood editor/build_issue_tests.blood editor/client_tests.blood editor/authored_tests.blood editor/authored_clock_tests.blood editor/run_sound_tests.blood editor/run_recordings_tests.blood editor/package_project_tests.blood editor/physics_issue_tests.blood --engine native --timeout 2100 --json
+  blood test integration/paired_editor_tests.blood integration/build_editor_tests.blood --engine native --timeout 2100 --show-output --json
+  blood test integration/mesh_editor_tests.blood integration/mesh_reopen_tests.blood --engine native --timeout 2100 --json
+  blood test integration/capture_editor_tests.blood --engine native --timeout 2100 --json
+  blood test integration/activation_parity_tests.blood integration/paired_activation_tests.blood --engine native --timeout 2100 --show-output --json
+  ```
 
 ## Merged-main debugging and catalog checks
 

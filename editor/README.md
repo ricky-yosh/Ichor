@@ -138,7 +138,12 @@ running. The welcome prompt copies text only.
 - **Build and play** uses a source directory trusted by the local service.
   Use `ichor open DIRECTORY --trust-code` only for code you trust. Read
   source status, compare changes on disk, review adoption if needed,
-  build a candidate and review restarting with it. Choose a scene object
+  build a candidate and review restarting with it. For a module that
+  declares a terrain collision importer, use **Inspect collision inputs**
+  before building. Compare the source, component and terrain pins.
+  **Review restart with candidate** activates the code and collision
+  product together. If the source changes, refresh and review again.
+  Check an uncertain result before retrying. Choose a scene object
   and review a private run. **Step and focus controls** advances one tick
   with the game's idle action. If the game has no idle action, **Focus
   controls** only sets focus. The default bindings use arrows or WASD to

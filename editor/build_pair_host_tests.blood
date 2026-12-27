@@ -1,0 +1,174 @@
+namespace ichoreditor
+
+// Keep the approved write inside the real worker. Drop only its reply to
+// the editor and recover using the original, read-only receipt request.
+priv fn lost_collision(mut scene: ui.Scene<Action>, mut e: Editor, method: str,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) needs { std.test.Asserts } {
+    let .Some(sent) = e.client.pending.clone() else { assert false; return }
+    assert sent.work.method == method && inbox.try_send(sent.work.clone()).is_ok()
+    let .Ok(answer) = try outbox.recv() else { assert false; return }
+    assert answer.id == sent.work.id && answer.reply.code.is_empty()
+    e.answer(Answer { id: sent.work.id, reply: ichor.rpc.reject("transport.disconnected") }, 0)
+    assert e.client.phase == .Lost && e.client.unresolved.is_some() && e.client.pending.is_none()
+    mesh_render(mut scene, mut e)
+    let welcome = ui.key("canvas").child("welcome")
+    assert scene.slab.shown.find(welcome.child("reconnect")).is_some()
+    mesh_press(mut scene, mut e, welcome.child("reconnect"))
+    while e.client.pending.is_some() { assert exchange(mut e, inbox, outbox) }
+    assert e.client.phase == .Confirm
+    mesh_render(mut scene, mut e)
+    assert scene.slab.shown.find(welcome.child("confirm")).is_some()
+    mesh_press(mut scene, mut e, welcome.child("confirm"))
+    assert drain(mut e, inbox, outbox) && e.client.unresolved.is_some()
+    mesh_render(mut scene, mut e)
+    let check = ui.key("canvas").child("signals").child("uncertain").child("check")
+    assert scene.slab.shown.find(check).is_some()
+    mesh_press(mut scene, mut e, check)
+    assert e.client.pending is .Some(read) && read.work.method == "$method.receipt" &&
+        read.work.params == sent.work.params
+    assert exchange(mut e, inbox, outbox)
+    assert e.client.unresolved.is_none() && e.studio.builds.is_none()
+    assert e.client.pending is .Some(snapshot) && snapshot.work.method == "session.snapshot"
+    assert drain(mut e, inbox, outbox)
+    mesh_render(mut scene, mut e)
+}
+
+priv fn reimport_ridge(dir: str, revision: u64)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let query = std.json.Value.parse(r#"{"project_id":"p-demo","asset_id":"ridge"}"#)?
+    let original = editor_cli(dir, "asset.inspect", query, true)?
+    let source = std.json.decode<ichor.content.Source>((original.get("source") ?? .Null).encode())?
+    assert source.asset_id == "ridge" && source.kind == "terrain" && source.bytes.len() == 16 && source.bytes[10] == 0
+    source.bytes[10] = 100
+    let args = ichor.content.Import {
+        project_id: "p-demo", idempotency_key: "ridge-changed", expected_revision: revision, source,
+    }
+    let changed = editor_cli(dir, "asset.import", ichor.rpc.success(args).data, true)?
+    assert (changed.get("revision") ?? .Null).as_u64() == .Some(revision + 1)
+}
+
+priv fn verify_collision_play(mut scene: ui.Scene<Action>, mut e: Editor, dir: str, view: ui.Id,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let project = std.json.Value.parse(r#"{"project_id":"p-demo"}"#)?
+    let status = editor_cli(dir, "code.status", project, true)?
+    let state = std.json.decode<BuildState>(status.encode())?
+    let .Some(active) = state.active else { assert false; return }
+    let .Some(pair) = active.pair else { assert false; return }
+    let .Some(p) = e.client.projection.clone() else { assert false; return }
+    assert state.candidate.is_none() && e.studio.active(p.snapshot) == .Some(active.clone())
+    assert e.studio.verified_build is .Some(checked) && checked.matches(p.snapshot, active)
+    assert active.content_generation == p.snapshot.content_generation && active.content_generation != pair.base_generation
+    let labels = form_semantics(scene).text
+    assert labels.contains("Ground@2.lift_mm") && labels.contains(active.catalog_digest) && labels.contains(pair.product_hash)
+    assert !labels.contains(".grant") && !labels.contains("missing_height")
+    mesh_press(mut scene, mut e, view.child("choose-root"))
+    run_press(mut scene, mut e, view.child("play"), "run.start_authored", true, inbox, outbox)
+    for tick in 0..2 {
+        let .Some(run) = e.studio.run.clone() else { assert false; return }
+        assert run.digest == active.build_digest && run.frame.tick == tick && run.frame.content_generation == active.content_generation
+        run_press(mut scene, mut e, run_step_control(run, view, 0), "run.play", false, inbox, outbox)
+    }
+    let .Some(moved) = e.studio.run.clone() else { assert false; return }
+    let .Some(walker) = moved.scene.index("game-walker") else { assert false; return }
+    let pose = moved.scene.objects[walker].position
+    assert moved.frame.tick == 2 && pose[0] == -2.75 && pose[2] == -2.75 && (pose[1] + 0.85).abs() < 1.0e-8
+    run_press(mut scene, mut e, view.child("stop"), "run.close", true, inbox, outbox)
+    assert e.studio.run.is_none() && e.client.projection is .Some(after) && after.snapshot == p.snapshot
+}
+
+fn collision_host(mut e: Editor, dir: str, scenario: str,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let scene = ui.Scene.open<Action>(8192, 1440.0, 1720.0)
+    scene.prefer(.Instant)
+    e.change(.Open { window: 1, kind: "Build and play" })
+    let .Some(id) = e.layout.canonical("Build and play") else { assert false; return }
+    let .Some(pos) = e.layout.locate(id) else { assert false; return }
+    let view = mesh_view(id, pos.group)
+    let actions = ui.key("canvas").child("review").child("actions")
+    run_press(mut scene, mut e, view.child("status"), "code.status", false, inbox, outbox)
+    if scenario == "collision-reopen" { verify_collision_play(mut scene, mut e, dir, view, inbox, outbox)?; return }
+    let .Some(initial) = e.studio.builds.clone() else { assert false; return }
+    let .Some(previous) = initial.active else { assert false; return }
+    assert previous.pair.is_none() && initial.candidate.is_none()
+    run_press(mut scene, mut e, view.child("inspect"), "source.inspect", false, inbox, outbox)
+    if e.studio.disk != initial.source_digest {
+        run_press(mut scene, mut e, view.child("reconcile"), "source.reconcile", true, inbox, outbox)
+    }
+    let project = std.json.Value.parse(r#"{"project_id":"p-demo"}"#)?
+    let before = editor_cli(dir, "content.pin", project, true)?
+    run_press(mut scene, mut e, view.child("collision"), "content.pin", false, inbox, outbox)
+    let .Some(pin) = e.studio.inputs_for_build.clone() else { assert false; return }
+    assert pin.snapshot == text_at(before, "project_snapshot") && pin.generation == previous.content_generation
+    let build = view.child("build").child("release")
+    mesh_press(mut scene, mut e, build)
+    let .Some(review) = e.client.review.clone() else { assert false; return }
+    assert review.method == "code.build" && text_at(review.params, "content_generation") == pin.generation &&
+        review.params.get_view("bootstrap") == .Some(ichor.rpc.success(pin.bootstrap()).data)
+    assert form_semantics(scene).text.contains("stage collision privately")
+    mesh_press(mut scene, mut e, actions.child("cancel"))
+    assert e.client.review.is_none() && e.client.pending.is_none()
+    mesh_press(mut scene, mut e, build)
+    mesh_press(mut scene, mut e, actions.child("submit"))
+    if scenario != "collision-publish" {
+        assert drain(mut e, inbox, outbox)
+        mesh_render(mut scene, mut e)
+        let labels = form_semantics(scene).text
+        if scenario == "collision-invalid" {
+            assert labels.contains("build.failed") && labels.contains("blood.unbound_name") && labels.contains("src/game.blood:8:18")
+        } else { assert labels.contains("build.cook") && labels.contains("staged terrain") }
+        assert !labels.contains("missing_height") && !labels.contains(".grant")
+        assert e.studio.builds is .Some(current) && current.active == initial.active && current.candidate.is_none()
+        assert scene.slab.shown.find(view.child("restart")).is_none()
+        assert scene.slab.shown.find(view.child("choose-root")).is_none()
+        run_press(mut scene, mut e, view.child("previous-build"), "control.discover", false, inbox, outbox)
+        let .Some(p) = e.client.projection.clone() else { assert false; return }
+        assert e.studio.active(p.snapshot).is_none() && e.studio.playable(p.snapshot) == initial.active
+        mesh_press(mut scene, mut e, view.child("choose-root"))
+        mesh_press(mut scene, mut e, view.child("play"))
+        assert e.client.review is .Some(play) && play.method == "run.start_authored" &&
+            play.description.contains("previous active source") && play.description.contains(previous.source_digest) &&
+            text_at(play.params, "build_digest") == previous.build_digest
+        mesh_press(mut scene, mut e, actions.child("submit"))
+        assert drain(mut e, inbox, outbox)
+        assert e.studio.run is .Some(prior) && prior.digest == previous.build_digest &&
+            prior.frame.content_generation == previous.content_generation
+        run_press(mut scene, mut e, view.child("stop"), "run.close", true, inbox, outbox)
+        return
+    }
+    lost_collision(mut scene, mut e, "code.build", inbox, outbox)
+    let .Some(compiled) = e.studio.builds.clone() else { assert false; return }
+    let .Some(proposal) = compiled.candidate else { assert false; return }
+    assert compiled.active == initial.active && proposal.content_generation != previous.content_generation
+    assert proposal.pair is .Some(pair) && pair.base_generation == previous.content_generation && pair.project_snapshot == pin.snapshot
+    assert editor_cli(dir, "content.pin", project, true)? == before
+    run_press(mut scene, mut e, view.child("collision"), "content.pin", false, inbox, outbox)
+    assert scene.slab.shown.find(view.child("restart")).is_some()
+    mesh_press(mut scene, mut e, view.child("restart"))
+    assert e.client.review is .Some(restart) && text_at(restart.params, "catalog_digest") == proposal.catalog_digest &&
+        text_at(restart.params, "content_generation") == proposal.content_generation
+    reimport_ridge(dir, pin.content_revision)?
+    mesh_press(mut scene, mut e, actions.child("submit"))
+    assert drain(mut e, inbox, outbox)
+    mesh_render(mut scene, mut e)
+    assert form_semantics(scene).text.contains("build.stale") && e.studio.inputs_for_build.is_none()
+    assert e.studio.builds is .Some(stale) && stale.active == initial.active && stale.candidate == compiled.candidate
+    assert scene.slab.shown.find(view.child("restart")).is_none()
+    let after = editor_cli(dir, "content.pin", project, true)?
+    assert text_at(after, "content_generation") == pin.generation && text_at(after, "project_snapshot") != pin.snapshot
+    run_press(mut scene, mut e, view.child("collision"), "content.pin", false, inbox, outbox)
+    assert scene.slab.shown.find(view.child("restart")).is_none() && form_semantics(scene).text.contains("Rebuild before restarting")
+    run_press(mut scene, mut e, build, "code.build", true, inbox, outbox)
+    let .Some(staged) = e.studio.builds.clone() else { assert false; return }
+    let .Some(fresh) = staged.candidate else { assert false; return }
+    assert staged.active == initial.active && fresh.content_generation != proposal.content_generation
+    assert fresh.pair is .Some(pair) && pair.project_snapshot == text_at(after, "project_snapshot")
+    assert scene.slab.shown.find(view.child("restart")).is_some()
+    mesh_press(mut scene, mut e, view.child("restart"))
+    assert e.client.review is .Some(last) && text_at(last.params, "catalog_digest") == fresh.catalog_digest &&
+        text_at(last.params, "content_generation") == fresh.content_generation
+    mesh_press(mut scene, mut e, actions.child("submit"))
+    lost_collision(mut scene, mut e, "code.restart", inbox, outbox)
+    verify_collision_play(mut scene, mut e, dir, view, inbox, outbox)?
+}
