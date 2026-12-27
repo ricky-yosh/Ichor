@@ -38,6 +38,7 @@ test "GUI-LAYOUT-013 recovered score restores only sparse notes, tempo, cursor a
         let _ = e.private_tick()
         let .Some(record) = e.private_offer() else { assert false; return }
         assert record.editor == "Music" && e.music.base.is_none() && e.client.pending.is_none()
+        assert !record.value.contains("\"mix\"")
         let cmds = ui.Cmds.new<Action>()
         let resume = PrivateAction.Resume { epoch: e.drafts_private.saved.epoch.clone(), id: record.id.clone(), panel }
         assert open_private_cue(mut e) == .Some(panel)
@@ -222,5 +223,320 @@ test "GUI-EVENT-006 GUI-LAYOUT-013 an in-flight score receipt resolves only its 
         assert e.music.head == 2 && !e.music.score.dirty && e.music.score.source.tempo == tempo
         assert e.drafts_private.saved.outcome.is_none() && e.drafts_private.saved.records.is_empty()
         assert e.client.review.is_none() && e.client.unresolved.is_none() && scene.revision == 0
+    }
+}
+
+priv fn private_layers() -> ichor.audio.Source fails { ichor.audio.Error } {
+    let cue = private_cue()
+    let wav = ichor.audio.wav([0, 150, 230, 480, -10, -160, 0, 555, 10, -15, 120, 0])?
+    let take = ichor.audio.import_take("EXCLUDED-take", "EXCLUDED.wav", cue.rights, wav)?
+    take.provider = "EXCLUDED provider"
+    take.recipe = "EXCLUDED recipe"
+    cue.takes.push(move take)
+    cue.layers = [.{ id: "EXCLUDED-low", take: "EXCLUDED-take", gain_db: -4 },
+        .{ id: "EXCLUDED-high", take: "EXCLUDED-take", offset: 8 }]
+    cue
+}
+
+priv fn load_private_layers(mut e: Editor, cue: ichor.audio.Source) -> Option<u64> {
+    e.change(.Open { window: 1, kind: "Music" })
+    let panel = e.layout.canonical("Music")?
+    e.music.install(OpenCue { source: cue.clone(), head_revision: cue.revision,
+        published_revision: 0, generation: 0, product_hash: "" })
+    e.music.lookup = cue.id.clone()
+    .Some(panel)
+}
+
+priv fn excludes_media(data: str, cue: ichor.audio.Source) -> bool {
+    for secret in ["EXCLUDED", "wav_base64", "rights", "provider", "recipe", "artist.grant",
+        "expected_revision", "idempotency_key", cue.takes[0].wav_base64.clone(), cue.takes[0].digest.clone()] {
+        if data.contains(secret) { return false }
+    }
+    true
+}
+
+test "GUI-LAYOUT-013 SOUND-005 a score keeps sparse edits over authorized recordings without copying the media" {
+    for mode in ["unplaced", "notes", "mix", "mapped"] {
+        provide { std.sys.MemFs, DraftStore.Fixture } {
+            let cat = ichor.catalog.State.new()
+            let scene = ichor.scene.State.new()
+            let cue = private_layers()?
+            if mode == "unplaced" { cue.layers.clear() }
+            if mode == "mapped" {
+                cue.notes.clear()
+                cue.layers[0].surface = "EXCLUDED stone"
+                cue.layers[1].surface = "EXCLUDED wood"
+                cue.fallback = "EXCLUDED-low"
+            }
+            let e = private_editor(mut cat, mut scene, "first")
+            let .Some(panel) = load_private_layers(mut e, cue) else { assert false; return }
+            e.music.event = "EXCLUDED event"
+            e.music.fork.name = "EXCLUDED draft"
+            if mode == "mix" || mode == "mapped" {
+                e.music_action(panel, .Gain { cue: "credits", layer: "EXCLUDED-low", revision: 1, db: 0 })
+                for control in [LayerControl.TrimStart, .TrimEnd, .FadeIn, .FadeOut, .Offset, .Weight] {
+                    e.music_action(panel, .Layer(.{ cue: "credits", layer: "EXCLUDED-high", revision: 1, control, value: "2" }))
+                }
+                assert e.music.score.source.layers[0].gain_db == 0 && e.music.score.source.layers[1].weight == 2
+            } else {
+                e.music_action(panel, .Select(1))
+                e.music_action(panel, .Key(4))
+                e.music_action(panel, .Change("Faster"))
+                assert e.music.score.source.notes != cue.notes && e.music.score.source.tempo == 125
+            }
+            let _ = e.private_tick()
+            assert e.music.score.dirty && e.drafts_private.active.contains(panel)
+            if mode == "mix" {
+                let epoch = e.music.epoch
+                let version = e.drafts_private.saved.records[0].version
+                e.music_action(panel, .Select(1))
+                let _ = e.private_tick()
+                assert e.music.epoch == epoch && e.drafts_private.saved.records[0].version == version + 1
+            }
+            let bytes = std.sys.Fs.read_text(e.drafts_private.saved.scope)?
+            assert excludes_media(bytes, cue) && !bytes.contains("opening") && !bytes.contains("audio.edit")
+            e.request_exit(false)
+            assert e.closing && e.exit.keep
+            e.keep_private(e.exit.token)
+            let _ = e.private_tick()
+            assert e.drafts_private.quit
+            let fresh = private_editor(mut cat, mut scene, "second")
+            let _ = fresh.private_tick()
+            let .Some(r) = fresh.private_offer() else { assert false; return }
+            assert fresh.music.base.is_none() && fresh.client.pending.is_none()
+            assert load_private_layers(mut fresh, cue) == .Some(panel)
+            assert fresh.music.score.source == cue && !fresh.music.score.dirty
+            let cmds = ui.Cmds.new<Action>()
+            update(mut fresh, .Private(.Resume { epoch: fresh.drafts_private.saved.epoch.clone(),
+                id: r.id.clone(), panel }), mut cmds)
+            let _ = fresh.private_tick()
+            assert fresh.music.score.source == e.music.score.source && fresh.music.score.dirty
+            assert fresh.music.score.selected == e.music.score.selected && fresh.music.score.cursor == e.music.score.cursor
+            assert fresh.music.event.is_empty() && fresh.music.fork.name.is_empty() && fresh.music.previous.is_none()
+            assert fresh.client.pending.is_none() && fresh.client.review.is_none() && fresh.listen.is_none() && scene.revision == 0
+        }
+    }
+}
+
+test "GUI-LAYOUT-013 SOUND-005 a private mix requires the same authorized recording, layer order and base" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let cue = private_layers()?
+        let e = private_editor(mut cat, mut scene, "first")
+        let .Some(panel) = load_private_layers(mut e, cue) else { assert false; return }
+        e.music_action(panel, .Gain { cue: "credits", layer: "EXCLUDED-high", revision: 1, db: -7 })
+        let _ = e.private_tick()
+        let fresh = private_editor(mut cat, mut scene, "second")
+        let _ = fresh.private_tick()
+        let .Some(r) = fresh.private_offer() else { assert false; return }
+        let .Some(input) = r.score_input() else { assert false; return }
+        assert input.notes.is_empty() && input.removed.is_empty()
+        assert input.mix == [ScoreMix { slot: 1, gain_db: .Some(-7) }]
+        let epoch = fresh.drafts_private.saved.epoch.clone()
+        let resume = PrivateAction.Resume { epoch: epoch.clone(), id: r.id.clone(), panel }
+        let cmds = ui.Cmds.new<Action>()
+        for reason in ["wave", "provider", "rights", "revision", "order", "gain", "generation", "write", "take"] {
+            let trial = fresh.clone()
+            let base = cue.clone()
+            if reason == "wave" { base.takes[0].wav_base64 = "EXCLUDED changed" }
+            if reason == "provider" { base.takes[0].provider = "EXCLUDED other" }
+            if reason == "rights" { base.takes[0].rights.reviewer = "EXCLUDED other" }
+            if reason == "revision" { base.revision += 1 }
+            if reason == "order" { base.layers = [cue.layers[1].clone(), cue.layers[0].clone()] }
+            if reason == "gain" { base.layers[1].gain_db = -8 }
+            assert load_private_layers(mut trial, base) == .Some(panel)
+            if reason == "generation" { trial.music.generation += 1 }
+            if reason == "take" { trial.music.take.open = true }
+            if reason == "write" {
+                let .Some(access) = trial.client.catalog.clone() else { assert false; return }
+                access.tools.retain { tool => tool.name != "audio.edit" }
+                trial.client.catalog = .Some(access)
+            }
+            update(mut trial, .Private(resume.clone()), mut cmds)
+            let _ = trial.private_tick()
+            assert !trial.music.score.dirty && trial.music.score.source == base && trial.private_offer() == .Some(r.clone())
+            assert trial.drafts_private.saved.epoch == epoch && trial.client.review.is_none() && trial.client.pending.is_none()
+        }
+        assert load_private_layers(mut fresh, cue) == .Some(panel)
+        for changed in ["project", "scene", "catalog", "content"] {
+            let other = r.clone()
+            if changed == "project" { other.project = "other" }
+            if changed == "scene" { other.scene = "other" }
+            if changed == "catalog" { other.catalog = "other" }
+            if changed == "content" { other.content = "other" }
+            assert fresh.score_destination(other).is_none()
+        }
+        update(mut fresh, .Private(resume), mut cmds)
+        assert fresh.drafts_private.resume.is_some()
+        let .Some(access) = fresh.client.catalog.clone() else { assert false; return }
+        access.tools.retain { tool => tool.name != "audio.read" }
+        fresh.client.catalog = .Some(access)
+        fresh.guard_music("")
+        let _ = fresh.private_tick()
+        assert fresh.music.base.is_none() && fresh.private_offer().is_none()
+        let _ = fresh.private_tick()
+        assert fresh.drafts_private.saved.records.is_empty() && fresh.client.pending.is_none()
+        let after = private_editor(mut cat, mut scene, "third")
+        let _ = after.private_tick()
+        assert after.private_offer().is_none() && scene.revision == 0
+    }
+}
+
+test "GUI-LAYOUT-013 invalid or over-budget changes leave the last protected score intact and block Keep" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let cue = private_layers()?
+        let e = private_editor(mut cat, mut scene, "first")
+        let .Some(panel) = load_private_layers(mut e, cue) else { assert false; return }
+        e.music_action(panel, .Change("Faster"))
+        let _ = e.private_tick()
+        let bytes = std.sys.Fs.read_text(e.drafts_private.saved.scope)?
+        for reason in ["added", "removed", "relinked", "surface", "fallback", "semitones", "take", "rights", "fork", "quota"] {
+            let trial = e.clone()
+            if reason == "added" {
+                trial.music_action(panel, .Take(.Place { cue: "credits", revision: 1, id: "EXCLUDED-take",
+                    digest: cue.takes[0].digest.clone() }))
+            }
+            if reason == "removed" {
+                trial.music_action(panel, .Layer(.{ cue: "credits", revision: 1, layer: "EXCLUDED-high", control: .Remove }))
+            }
+            if reason == "relinked" { trial.music.score.source.layers[0].take = "EXCLUDED new" }
+            if reason == "surface" { trial.music.score.source.layers[0].surface = "EXCLUDED surface" }
+            if reason == "fallback" { trial.music.score.source.fallback = "EXCLUDED-high" }
+            if reason == "semitones" { trial.music.score.source.layers[1].semitones = 4 }
+            if reason == "take" { trial.music.score.source.takes[0].recipe = "EXCLUDED secret" }
+            if reason == "rights" { trial.music.score.source.rights.reviewer = "EXCLUDED changed" }
+            if reason == "fork" {
+                trial.music.fork.info = .Some(.{ draft_id: "EXCLUDED draft", draft_revision: 1, source_hash: score_hash(cue),
+                    id: "EXCLUDED fork", event: "EXCLUDED event", binding_revision: 1 })
+            }
+            if reason == "quota" { for _ in 0..44 { trial.music_action(panel, .Key(3)) } }
+            let _ = trial.private_tick()
+            trial.request_exit(false)
+            assert trial.closing && !trial.exit.keep && trial.music.score.dirty && !trial.drafts_private.issue.is_empty()
+            assert trial.drafts_private.active.contains(panel) && std.sys.Fs.read_text(trial.drafts_private.saved.scope)? == bytes
+        }
+        assert excludes_media(bytes, cue)
+    }
+}
+
+test "GUI-LAYOUT-013 score checkpoints reject noncanonical, invalid and out-of-bounds numeric changes" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let cue = private_layers()?
+        let e = private_editor(mut cat, mut scene, "first")
+        let .Some(panel) = load_private_layers(mut e, cue) else { assert false; return }
+        e.music_action(panel, .Change("Faster"))
+        let _ = e.private_tick()
+        let r = e.drafts_private.saved.records[0].clone()
+        let .Some(input) = r.score_input() else { assert false; return }
+        assert input.mix.is_empty() && !r.value.contains("\"mix\"")
+        let invalid: Vec<ScoreMix> = [.{ slot: 0 }, .{ slot: 64, gain_db: .Some(1) },
+            .{ slot: 0, gain_db: .Some(-121) }, .{ slot: 0, gain_db: .Some(13) },
+            .{ slot: 0, weight: .Some(0) }, .{ slot: 0, weight: .Some(1000001) },
+            .{ slot: 0, offset: .Some(60 * ichor.audio.RATE + 1) }, .{ slot: 0, trim_end: .Some(std.u64.MAX) }]
+        for edit in invalid {
+            input.mix = [edit.clone()]
+            r.value = std.json.encode(input)
+            assert !r.valid()
+        }
+        let gain = ScoreMix { slot: 0, gain_db: .Some(-12) }
+        input.mix = [gain.clone(), gain.clone()]
+        r.value = std.json.encode(input)
+        assert !r.valid()
+        input.mix = [.{ slot: 1, offset: .Some(0) }, gain.clone()]
+        r.value = std.json.encode(input)
+        assert !r.valid()
+        input.mix = [gain]
+        r.value = std.json.encode(input)
+        assert r.valid()
+        r.value = r.value.replace("\"slot\":0", "\"slot\":0,\"take\":\"EXCLUDED\"")
+        assert !r.valid()
+        let incompatible: Vec<ScoreMix> = [.{ slot: 2, gain_db: .Some(-10) }, .{ slot: 0, gain_db: .Some(-4) },
+            .{ slot: 0, trim_start: .Some(12) }, .{ slot: 0, fade_in: .Some(7), fade_out: .Some(6) },
+            .{ slot: 1, offset: .Some(60 * ichor.audio.RATE) }]
+        for edit in incompatible {
+            input.mix = [edit.clone()]
+            r.value = std.json.encode(input)
+            assert r.valid() && input.restore(cue).is_none()
+        }
+    }
+}
+
+test "GUI-EVENT-006 SOUND-005 an uncertain mix save keeps later gain and note edits through offline Keep and receipt lookup" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let audio = ichor.audio.State.new()
+        let jobs = ichor.jobs.State.new()
+        let access = ichor.rpc.Access { writer: "human", edit: true }
+        let cue = private_layers()?
+        let initial = ichor.audio.SaveParams { source: cue.clone(), expected_revision: 0,
+            expected_generation: 0, idempotency_key: "create" }
+        assert ichor.audio.handle(mut audio, mut jobs, access, "audio.save", ichor.rpc.success(initial).data).code.is_empty()
+        let e = private_editor(mut cat, mut scene, "first")
+        let .Some(panel) = load_private_layers(mut e, cue) else { assert false; return }
+        e.music_action(panel, .Gain { cue: "credits", layer: "EXCLUDED-low", revision: 1, db: -10 })
+        let _ = e.private_tick()
+        e.music_action(panel, .Command("audio.edit"))
+        e.client.submit()
+        let _ = e.private_tick()
+        let .Some(request) = e.client.pending.clone() else { assert false; return }
+        let .Some(marker) = e.drafts_private.saved.outcome.clone() else { assert false; return }
+        assert e.drafts_private.active.lookup(panel) == .Some(marker.id.clone())
+        request.sent = true
+        e.client.pending = .Some(request.clone())
+        let committed = ichor.audio.handle(mut audio, mut jobs, access, request.work.method, request.work.params)
+        assert committed.code.is_empty() && marker.score_matches(committed.data, false)
+        let saved = audio.clone()
+        // Withhold the actual acknowledgement and deliver an unrelated status.
+        let wrong = ichor.audio.Status { id: "credits", revision: 2, source_hash: score_hash(cue) }
+        e.answer(Answer { id: request.work.id, reply: ichor.rpc.success(wrong) }, 2)
+        let _ = e.private_tick()
+        assert e.private_unknown() && e.client.unresolved.is_some() && e.music.score.dirty && e.music.head == 1
+        e.music_action(panel, .Gain { cue: "credits", layer: "EXCLUDED-low", revision: 1, db: -14 })
+        e.music_action(panel, .Select(0))
+        e.music_action(panel, .Length(48))
+        let _ = e.private_tick()
+        assert e.music.score.source.layers[0].gain_db == -14 && e.music.score.source.notes[0].length == 48
+        let later = e.drafts_private.saved.records[0].clone()
+        assert later.id == marker.id && later.version > marker.version && e.drafts_private.saved.outcome == .Some(marker.clone())
+        e.music_action(panel, .Command("audio.edit"))
+        assert e.client.review.is_none() && e.client.pending.is_none()
+        e.client.recover()
+        let _ = e.private_tick()
+        let .Some(probe) = e.client.pending.clone() else { assert false; return }
+        assert probe.work.method == "audio.read" && probe.work.params == marker.lookup()
+        e.answer(Answer { id: probe.work.id, reply: ichor.rpc.reject("transport.disconnected") }, 3)
+        assert e.client.phase == .Lost && e.private_unknown()
+        e.request_exit(false)
+        assert e.closing && e.exit.keep
+        e.keep_private(e.exit.token)
+        let _ = e.private_tick()
+        assert e.drafts_private.quit && excludes_media(std.sys.Fs.read_text(e.drafts_private.saved.scope)?, cue)
+        let fresh = private_editor(mut cat, mut scene, "second")
+        let _ = fresh.private_tick()
+        assert fresh.private_offer() == .Some(later.clone()) && fresh.client.pending.is_none() && fresh.music.base.is_none()
+        assert load_private_layers(mut fresh, cue) == .Some(panel) && fresh.score_destination(later).is_none()
+        fresh.client.recover()
+        let _ = fresh.private_tick()
+        let .Some(check) = fresh.client.pending.clone() else { assert false; return }
+        assert check.work.method == "audio.read" && check.work.params == marker.lookup()
+        let reply = ichor.audio.handle(mut audio, mut jobs, access, check.work.method, check.work.params)
+        let committed_cue = std.json.decode<OpenCue>(reply.data.encode())?
+        fresh.answer(Answer { id: check.work.id, reply }, 4)
+        let _ = fresh.private_tick()
+        assert !fresh.private_unknown() && fresh.client.unresolved.is_none() && fresh.private_offer() == .Some(later.clone())
+        assert fresh.music.score.source == cue && !fresh.music.score.dirty
+        let .Some(input) = later.score_input() else { assert false; return }
+        let .Some(copy) = input.restore(cue) else { assert false; return }
+        assert copy.source == e.music.score.source && copy.selected == .Some(0)
+        fresh.music.install(committed_cue)
+        assert fresh.music.head == 2 && fresh.music.score.source.layers[0].gain_db == -10
+        assert fresh.score_destination(later).is_none() && fresh.client.pending.is_none() && fresh.client.review.is_none()
+        assert audio == saved && scene.revision == 0
     }
 }

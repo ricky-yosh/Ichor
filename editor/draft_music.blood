@@ -1,5 +1,51 @@
 namespace ichoreditor
 
+// Bind a numeric change to a position in the exact saved source. Layer
+// names, take references and free-form surface text stay on the service.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct ScoreMix {
+    slot: u64,
+    @std.Json(omit_empty: true) gain_db: Option<i64> = .None,
+    @std.Json(omit_empty: true) offset: Option<u64> = .None,
+    @std.Json(omit_empty: true) trim_start: Option<u64> = .None,
+    @std.Json(omit_empty: true) trim_end: Option<u64> = .None,
+    @std.Json(omit_empty: true) fade_in: Option<u64> = .None,
+    @std.Json(omit_empty: true) fade_out: Option<u64> = .None,
+    @std.Json(omit_empty: true) weight: Option<u64> = .None,
+}
+
+priv fn layer_mix_delta(slot: u64, before: ichor.audio.Layer, after: ichor.audio.Layer) -> ScoreMix {
+    let delta = ScoreMix { slot }
+    if before.gain_db != after.gain_db { delta.gain_db = .Some(after.gain_db) }
+    if before.offset != after.offset { delta.offset = .Some(after.offset) }
+    if before.trim_start != after.trim_start { delta.trim_start = .Some(after.trim_start) }
+    if before.trim_end != after.trim_end { delta.trim_end = .Some(after.trim_end) }
+    if before.fade_in != after.fade_in { delta.fade_in = .Some(after.fade_in) }
+    if before.fade_out != after.fade_out { delta.fade_out = .Some(after.fade_out) }
+    if before.weight != after.weight { delta.weight = .Some(after.weight) }
+    delta
+}
+
+priv fn ScoreMix.valid(d: ScoreMix) -> bool {
+    let frames = 60 * ichor.audio.RATE
+    if d.gain_db is .Some(gain) && (gain < -120 || gain > 12) { return false }
+    if d.weight is .Some(weight) && (weight == 0 || weight > 1000000) { return false }
+    d.slot < 64 && d != ScoreMix { slot: d.slot } && (d.offset ?? 0) <= frames &&
+        (d.trim_start ?? 0) <= frames && (d.trim_end ?? 0) <= frames &&
+        (d.fade_in ?? 0) <= frames && (d.fade_out ?? 0) <= frames
+}
+
+priv fn ScoreMix.apply(d: ScoreMix, mut layer: ichor.audio.Layer) {
+    if d.gain_db is .Some(gain) { layer.gain_db = gain }
+    if d.offset is .Some(offset) { layer.offset = offset }
+    if d.trim_start is .Some(start) { layer.trim_start = start }
+    if d.trim_end is .Some(end) { layer.trim_end = end }
+    if d.fade_in is .Some(first) { layer.fade_in = first }
+    if d.fade_out is .Some(last) { layer.fade_out = last }
+    if d.weight is .Some(weight) { layer.weight = weight }
+}
+
 // A score delta is local working input. It neither stores nor recreates
 // rights, takes, audio, recipes, event bindings, forks or backend drafts.
 @derive(std.Json, Eq)
@@ -16,6 +62,7 @@ struct ScoreInput {
     velocity: u64,
     wave: str,
     page: u64,
+    @std.Json(omit_empty: true) mix: Vec<ScoreMix> = [],
 }
 
 fn Music.unsaved_score(m: Music) -> bool { m.score.dirty && !m.fork.current }
@@ -25,7 +72,7 @@ fn Music.score_stamp(m: Music) -> str {
     let c = m.score
     // Losing transport clears preview state and advances its own epoch.
     // Offline Keep compares only the accepted working input.
-    if !c.source.takes.is_empty() || !c.source.layers.is_empty() { return "unavailable/${m.epoch}" }
+    if m.fork.info.is_some() || m.take_pending() { return "unavailable/${m.epoch}" }
     private_hash([score_hash(c.source), "${m.head}/${m.generation}/${c.cursor}/${c.page}/${c.octave}",
         std.json.encode(c.selected), "${c.length}/${c.velocity}", c.wave.clone()])
 }
@@ -54,6 +101,11 @@ fn Checkpoint.score_input(r: Checkpoint) -> Option<ScoreInput> {
     if s.base.len() != 64 || (try std.enc.hex_decode_vec(s.base)).is_err() || s.tempo < 20 || s.tempo > 300 ||
         s.cursor > 57600 || s.octave > 9 || s.length == 0 || s.length > 28800 || s.velocity == 0 ||
         s.velocity > 127 || !score_wave(s.wave) || s.page >= 128 || std.json.encode(s) != r.value { return .None }
+    let next_slot = 0u64
+    for d in s.mix {
+        if !d.valid() || d.slot < next_slot { return .None }
+        next_slot = d.slot + 1
+    }
     let ids = Set.new<str>()
     for id in s.removed { if !score_id(id) || !ids.insert(id.clone()) { return .None } }
     for n in s.notes {
@@ -64,21 +116,28 @@ fn Checkpoint.score_input(r: Checkpoint) -> Option<ScoreInput> {
 }
 
 fn ScoreInput.restore(s: ScoreInput, base: ichor.audio.Source) -> Option<Composition> {
-    if !base.takes.is_empty() || !base.layers.is_empty() || score_hash(base) != s.base { return .None }
+    if base.schema != 1 || base.takes.len() > 64 || base.layers.len() > 64 || score_hash(base) != s.base { return .None }
     let source = base.clone()
     source.tempo = s.tempo
+    for d in s.mix {
+        if d.slot >= source.layers.len() { return .None }
+        d.apply(mut source.layers[d.slot])
+        if layer_mix_delta(d.slot, base.layers[d.slot], source.layers[d.slot]) != d { return .None }
+    }
     for id in s.removed {
         let count = source.notes.len()
         source.notes.retain { item => item.id != id }
         if source.notes.len() + 1 != count { return .None }
     }
     for n in s.notes {
+        if layer_at(source, n.id).is_some() { return .None }
         let replaced = for note in mut source.notes {
             if note.id == n.id { note = n.clone(); break true }
         } else { false }
         if !replaced { source.notes.push(n.clone()) }
     }
-    if source.notes.len() > 1024 || source == base || (s.selected is .Some(i) && i >= source.notes.len()) { return .None }
+    if source.notes.len() > 1024 || source == base || (s.selected is .Some(i) && i >= source.notes.len()) ||
+        !layer_warning(source).is_empty() { return .None }
     .Some(Composition { source, dirty: true, cursor: s.cursor, selected: s.selected, octave: s.octave,
         length: s.length, velocity: s.velocity, wave: s.wave.clone(), page: s.page })
 }
@@ -89,17 +148,26 @@ fn Editor.score_record(e: Editor, p: Projection) -> Option<Checkpoint> {
     let panel = e.layout.any_editor("Music")?
     let base = m.base?
     let c = m.score
-    if !c.source.takes.is_empty() || !c.source.layers.is_empty() || !base.takes.is_empty() || !base.layers.is_empty() ||
-        base.revision != m.head || base.id != c.source.id { return .None }
+    if m.take_pending() || base.revision != m.head || base.id != c.source.id || base.takes != c.source.takes ||
+        base.layers.len() != c.source.layers.len() || base.layers.len() > 64 { return .None }
+    let mix: Vec<ScoreMix> = []
+    for i in 0..base.layers.len() {
+        let before = base.layers[i]
+        let after = c.source.layers[i]
+        if before.id != after.id || before.take != after.take { return .None }
+        if before != after { mix.push(layer_mix_delta(i, before, after)) }
+    }
     let delta = m.patch("")?
     let input = ScoreInput { base: score_hash(base), notes: delta.notes, removed: delta.remove, tempo: c.source.tempo,
         cursor: c.cursor, selected: c.selected, octave: c.octave, length: c.length, velocity: c.velocity,
-        wave: c.wave.clone(), page: c.page }
+        wave: c.wave.clone(), page: c.page, mix }
     let r = Checkpoint { id: "", version: 1, panel, editor: "Music", axis: "Score",
         object_id: base.id.clone(), generation: m.generation, revision: m.head,
         project: p.snapshot.project_id.clone(), scene: p.snapshot.scene_id.clone(),
         catalog: p.snapshot.catalog.clone(), content: p.snapshot.content_generation.clone(),
         old: "", value: std.json.encode(input), input_version: m.epoch, location: DraftLocation {} }
+    // Any edit outside the allowlist must block Keep, even when it
+    // accompanies a note or a numeric mix change that we can represent.
     if r.score_input()?.restore(base)?.source != c.source { return .None }
     .Some(r)
 }
@@ -110,9 +178,10 @@ fn Editor.score_destination(e: Editor, r: Checkpoint) -> Option<u64> {
     let base = m.base?
     if !e.showing("Music") || !e.client.allowed("audio.read") || !e.client.allowed("audio.edit") || e.client.unresolved.is_some() ||
         e.client.review.is_some() || e.listening || m.score.dirty || m.take_pending() || m.unavailable ||
-        m.incoming.is_some() || m.fork.info.is_some() || m.head != r.revision || m.generation != r.generation ||
-        p.snapshot.catalog != r.catalog || p.snapshot.content_generation != r.content || base.id != r.object_id ||
-        m.score.source != base || r.score_input()?.restore(base).is_none() { return .None }
+        m.incoming.is_some() || m.fork.info.is_some() || m.head != r.revision || base.revision != r.revision ||
+        m.generation != r.generation || base.id != r.object_id || m.score.source != base ||
+        p.snapshot.project_id != r.project || p.snapshot.scene_id != r.scene || p.snapshot.catalog != r.catalog ||
+        p.snapshot.content_generation != r.content || r.score_input()?.restore(base).is_none() { return .None }
     e.layout.any_editor("Music")
 }
 
@@ -124,7 +193,7 @@ fn Editor.resume_score(mut e: Editor, r: Checkpoint, panel: u64) -> bool {
     e.music.score = move score
     e.music.previous = .None
     e.music.invalidate()
-    e.music.status = "Private score resumed • Review the edited notes before saving."
+    e.music.status = "Private score resumed • Review the changes before saving."
     true
 }
 

@@ -1019,6 +1019,24 @@ output or assistive technology.
     blood test engine/playback/game_tests.blood -k "independent movement count" --engine "$engine" --seeds 20261227:64 --json
   done
   ```
+- **GUI-LAYOUT-012/013, GUI-EVENT-006/008, GUI-UX-011, SOUND-005**.
+  [Score checkpoints](../editor/draft_music_tests.blood) now reconstruct
+  notes and numeric mix changes over a matching authorized cue with
+  existing recordings. The checkpoint excludes recordings, rights,
+  take reviews and structural changes. The original dirty-score fixture
+  on `6a41fb22` lost the edit. The extended tests passed 35/35 on
+  `b46f216c`. Separately, removing read access before [queued actions](../editor/draft_revoke_tests.blood)
+  left a version available after Resume (`034f8068`), left both drafts
+  after Keep (`9159c449`) and switched to the lobby despite losing read
+  access to a parked cue (`3101ea8b`). On `a977f9ed` all 38 native
+  cases passed, plus check and lint. A fresh authorized model sees
+  only the Inspector draft after Keep or switch cancellation. No pending
+  submission. This uses the fixture store. Require process loss, real
+  Keychain, device output and window checks separately.
+
+  ```sh
+  blood test editor/draft_revoke_tests.blood editor/draft_music_tests.blood editor/draft_tests.blood editor/exit_tests.blood editor/music_tests.blood editor/music_layers_tests.blood editor/music_take_tests.blood --engine native --timeout 2100 --json
+  ```
 
 ## Merged-main debugging and catalog checks
 

@@ -219,9 +219,17 @@ running. The welcome prompt copies text only.
   See the [Player guide](../player/README.md) for details.
 - Closing the editor leaves the project service running. For unfinished
   work, review what the editor would discard and what stays on the
-  service. **Keep editing** returns to your work. Unsaved Inspector input
-  lives in memory. The [private crash recovery plan](../docs/architecture/tooling/draft-recovery.md)
-  is pending. Reconcile a lost Apply reply before closing.
+  service. **Keep editing** returns to your work. When protection is
+  available, **Keep drafts privately and close** saves eligible local
+  input. Reconnect with the same account and project to review it.
+  Choose **Resume** for the indicated editor or **Later**. For Music,
+  open the original saved cue first. A checkpoint can keep changed
+  notes, tempo and numeric settings on existing layers. Finish any take
+  review or structural layer edits before closing. Resume never applies
+  changes. Check the original receipt for an uncertain Apply.
+  [Recovery and host checks](../docs/architecture/tooling/draft-recovery.md)
+  include storage failure and access loss. Desktop protection still
+  requires qualification.
 - The service owner can choose **End session**. Finish any review,
   wait for pending submissions and resolve unknown outcomes first. Check
   the summary of locally visible drafts, trials, runs and jobs. Other
