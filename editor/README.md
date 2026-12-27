@@ -321,6 +321,11 @@ retract navigation and move a workspace to its own window.
 pane remains in its own host. Its editor keeps its identity and local
 draft while the project stays with the service.
 
+Pane titles stay visible. A passive pane’s **…** button reveals **Pane**
+on hover or keyboard entry, without shifting the tabs. If labels cannot
+fit, **Tabs** keeps the other editors reachable. Opening a passive menu
+does not make it the toolbar’s active pane. Escape returns to its button.
+
 **Maximize** (also **Zoom Panel** in search) uses the pane’s window area
 without changing the stored split tree. **Restore Layout** reveals the
 underlying bounds. Focus mode and native fullscreen are separate.

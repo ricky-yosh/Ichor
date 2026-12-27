@@ -961,6 +961,22 @@ output or assistive technology.
   blood test engine/content/ engine/mesh/ engine/render/ --engine native --timeout 600 --json
   ```
 
+- **GUI-LAYOUT-005, GUI-UX-005**. Compare [UI-095 and UX-062](../docs/design/catalog-panes.md)
+  against the [header case](../editor/pane_reveal_tests.blood). Keep
+  editor names visible as directed by the [owner](../docs/architecture/tooling/canvas-experience.md).
+  The secondary caption recedes. UI-096 has no distinct reference.
+  The passive affordance failed at `b284811f`. At `49c1ab7c` the
+  memory driver omitted the runner’s focus invalidation. With that
+  step and a direct click without prior hover, `111a9124` passed
+  15/15 plus check and lint. At 1440×720 and enlarged 448×720,
+  pointer and keyboard reached the same button without changing bounds,
+  active pane or project. Escape restored focus. Require real display
+  and VoiceOver checks before crediting desktop behavior.
+
+  ```sh
+  blood test editor/pane_reveal_tests.blood editor/workspace_view_tests.blood editor/workspace_toolbar_tests.blood editor/zoom_tests.blood editor/appearance_host_tests.blood --engine native --timeout 600 --json
+  ```
+
 ## Merged-main debugging and catalog checks
 
 26 December 2026 · Local Mac arm64, macOS 27.3.1, Blood 0.0.23
