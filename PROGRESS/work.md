@@ -1188,6 +1188,27 @@ output or assistive technology.
   blood test integration/content_clean_tests.blood integration/export_release_tests.blood --engine native --timeout 2100 --json --show-output
   ```
 
+- **GUI-EVENT-001–004, GUI-EVENT-008, GUI-EVENT-011, GUI-CMD-003**.
+  At `4edba9ee` on Linux x86-64 (Blood 0.0.23, verdict cache off),
+  [stream recovery](../editor/lifecycle_tests.blood), [delayed messages](../editor/epoch_host_tests.blood),
+  command forms and recovery passed 38/38 native. A catalog change
+  first retired too much state. Pending parameters now return only
+  after the same authorized descriptor and a fresh snapshot and poll.
+  Revocation retires the affected access. No review or result is restored.
+  The earlier nested build refusal in the export witness needed an
+  owned job ID. Editor check and lint passed.
+  The broader editor and integration run passed **161/166** with
+  the `9e0c74b9` service binaries. Five [window-host cases](../integration/editor_tests.blood)
+  reported native window host unavailable (shared edit, creator, monitor,
+  capture, music and texture). This host's header-free Rune path refuses
+  window creation even for that offscreen runner. Recheck all five on
+  a supported desktop. No visual, Keychain or platform credit.
+
+  ```sh
+  export BLOOD_NO_VERDICT_CACHE=1
+  blood test editor/command_form_tests.blood editor/epoch_host_tests.blood editor/lifecycle_tests.blood editor/recovery_tests.blood --engine native --timeout 2100 --json --show-output
+  ```
+
 ## Merged-main debugging and catalog checks
 
 26 December 2026 · Local Mac arm64, macOS 27.3.1, Blood 0.0.23

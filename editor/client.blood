@@ -112,6 +112,8 @@ struct Pending {
 struct Session {
     target: Target,
     phase: Phase = .Welcome,
+    lifecycle: Lifecycle = Lifecycle {},
+    authorization_epoch: u64 = 0,
     catalog: Option<Catalog> = .None,
     loading: Option<Catalog> = .None,
     described: str = "",
@@ -126,6 +128,7 @@ struct Session {
     unresolved: Option<Review> = .None,
     drafts: Map<u64, Draft> = Map.new(),
     forms: Map<u64, str> = Map.new(),
+    held_forms: Map<u64, HeldForm> = Map.new(),
     results: Map<u64, std.json.Value> = Map.new(),
     bindings: Map<u64, std.json.Value> = Map.new(),
     tape: Option<Tape> = .None,
@@ -141,6 +144,8 @@ struct Session {
 fn Session.allowed(c: Session, method: str) -> bool {
     if c.phase != .Live { return false }
     let .Some(cat) = c.catalog else { return false }
+    if method == "session.snapshot" || method == "session.subscribe" { return cat.scene_access() }
+    if method == "job.get" || method == "job.changes" { return cat.reads(method, "job") }
     cat.lookup(method).is_some()
 }
 
@@ -161,8 +166,14 @@ fn Session.queue(mut c: Session, method: str, params: std.json.Value, move reaso
     if method != "control.discover" {
         let .Some(cat) = c.catalog else { c.status = "catalog.missing • Reconnect"; return }
         if cat.lookup(method).is_none() { c.status = "method.unavailable • Refresh tools"; return }
+        if reason is .Watch(topic) && !cat.can_monitor(topic) { c.status = "method.unavailable • Refresh tools"; return }
+        if (reason is .Poll || reason is .Snapshot) && !cat.scene_access() {
+            c.status = "Scene access unavailable for this grant."
+            return
+        }
     }
     let work = Work {
+        delivery: c.delivery_stamp(method, c.next),
         id: c.next, endpoint: c.target.endpoint.clone(), method: method.clone(), params: params.clone(),
     }
     c.next += 1
@@ -181,8 +192,9 @@ fn Session.refresh(mut c: Session) {
         if !cat.scene_access() { c.status = "Scene access unavailable for this grant."; return }
         c.described = ""
     }
-    if c.phase == .Confirm && c.projection.is_some() { c.barrier(false) }
-    else { c.read_snapshot() }
+    if c.phase == .Confirm && c.projection.is_some() {
+        c.barrier(c.lifecycle.retired.is_some() || !c.lifecycle.issue.is_empty())
+    } else { c.read_snapshot() }
 }
 
 fn Session.poll(mut c: Session) {
@@ -294,7 +306,33 @@ fn Session.recover(mut c: Session) {
     c.queue("transaction.get", params.finish(), .Recover(item.clone()))
 }
 
-fn Session.revoke(mut c: Session) {
+// A paginated refresh can authenticate a changed grant before its full
+// read set is known. Suspend the old view immediately. Keep personal input
+// sealed until the final page authorizes it or requires a purge.
+priv fn Session.recheck_access(mut c: Session) {
+    if c.lifecycle.retired == .Some(.PermissionsChanged) { return }
+    c.lifecycle.retire(.PermissionsChanged)
+    c.preview_epoch += 1
+    c.scenes = SceneBrowser {}
+    c.review = .None
+    c.forms = Map.new()
+    c.results = Map.new()
+    c.bindings = Map.new()
+    c.tape = .None
+    c.world = WorldWatch {}
+    c.job = JobWatch {}
+    c.game = .None
+    c.recovery = .None
+    if std.mem.replace(mut c.projection, .None) is .Some(p) {
+        c.projection = .Some(Projection { snapshot: move p.snapshot, stale: "permission.changed" })
+        c.phase = .Lost
+    }
+    c.status = "catalog.changed • Review available tools"
+}
+
+fn Session.revoke(mut c: Session, reason: Retirement = .Denied) {
+    c.lifecycle.retire(reason)
+    c.held_forms = Map.new()
     c.forget_scenes()
     c.sources = Map.new()
     c.loading = .None
@@ -319,7 +357,14 @@ fn Session.revoke(mut c: Session) {
 }
 
 fn Session.lost(mut c: Session, code: str) {
+    c.held_forms = Map.new()
     if code == "capability.denied" { c.revoke(); return }
+    if std.mem.replace(mut c.pending, .None) is .Some(pending) && pending.sent &&
+        pending.reason is .Submit(item) && c.catalog is .Some(cat) &&
+        cat.lookup(item.method) is .Some(tool) && !tool.read { c.unresolved = .Some(item) }
+    if code.starts_with("transport.") { c.record(.Disconnected) }
+    else if code == "permission.changed" { c.record(.PermissionCheck) }
+    else { c.record(.Interrupted) }
     c.scenes.directory = .None
     c.scenes.candidate = .None
     c.loading = .None
@@ -329,9 +374,15 @@ fn Session.lost(mut c: Session, code: str) {
     c.review = .None
     c.world.image = .None
     c.job.capture = .None
-    c.status = "$code • Reconnect and check the current state"
+    let safe = match code {
+        "catalog.invalid" | "catalog.changed" | "snapshot.invalid" | "snapshot.identity" | "snapshot.stale" |
+        "snapshot.mismatch" | "permission.changed" | "transport.bad_response" | "world.gap" |
+        "world.identity" | "job.invalid" | "event.identity" | "event.duplicate_mismatch" => code.clone(),
+        _ => issue_code(code),
+    }
+    c.status = "$safe • Reconnect and check the current state"
     if std.mem.replace(mut c.projection, .None) is .Some(p) {
-        p.stale = code.clone()
+        p.stale = safe.clone()
         p.cue = .None
         c.projection = .Some(p)
     }
@@ -371,7 +422,7 @@ priv fn Session.accepted(mut c: Session, item: Review, data: std.json.Value) {
             c.lost("transport.bad_response")
             return
         }
-        c.revoke()
+        c.revoke(.Ended)
         c.status = "Session ended."
         return
     }
@@ -425,9 +476,8 @@ priv fn Session.accepted(mut c: Session, item: Review, data: std.json.Value) {
 }
 
 fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
+    if !c.accepts(reply) { return }
     let .Some(pending) = std.mem.replace(mut c.pending, .None) else { return }
-    if pending.work.id != reply.id { c.pending = .Some(pending); return }
-    c.pending = .None
     let code = reply.reply.code
     let data = reply.reply.data
     if !code.is_empty() {
@@ -476,7 +526,7 @@ fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
                 cat.lookup(item.method) is .Some(tool) && !tool.read { c.unresolved = .Some(item) }
             c.lost(code)
         } else if pending.reason is .Poll && (code == "cursor.expired" || code == "cursor.invalid") {
-            c.barrier(true)
+            c.barrier(true, .Expired)
         } else if pending.reason is .Discover || pending.reason is .Poll || pending.reason is .Snapshot ||
             pending.reason is .RefreshCatalog {
             c.lost(code)
@@ -488,9 +538,22 @@ fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
         }
         return
     }
+    if pending.work.method == "session.snapshot" && marked_private(data) { c.revoke(.Redacted); return }
     match pending.reason {
         .Discover | .RefreshCatalog => {
             let .Some((page, next)) = decode_catalog(data) else { c.lost("catalog.invalid"); return }
+            // A complete new catalog may take several pages. Once a
+            // verified page identifies a different principal or service,
+            // do not expose the old projection while fetching the rest.
+            if c.catalog is .Some(old) {
+                if old.writer != page.writer || old.workspace_scope != page.workspace_scope { c.revoke(); return }
+                if old.session != page.session {
+                    c.revoke(.SessionChanged)
+                    c.status = "session.changed • Confirm the new session"
+                    return
+                }
+                if old.version != page.version { c.recheck_access() }
+            }
             let cat = if std.mem.replace(mut c.loading, .None) is .Some(prior) {
                 if prior.writer != page.writer || prior.workspace_scope != page.workspace_scope ||
                     prior.session != page.session || prior.version != page.version || prior.revision != page.revision ||
@@ -504,48 +567,47 @@ fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
                 }
                 prior
             } else { page }
-            if next.is_some() {
+            if next is .Some(cursor) {
+                // Continuations are bound to the entire original query,
+                // including any page or byte limits.
+                let .Object { keys, values } = pending.work.params else { c.lost("catalog.invalid"); return }
+                let query = std.json.object()
+                for i in 0..keys.len() {
+                    if keys[i] != "cursor" { query.push(keys[i], values[i].clone()) }
+                }
+                query.push("cursor", cursor)
                 c.loading = .Some(cat)
-                c.queue("control.discover", discovery_params(next), pending.reason.clone())
+                c.queue("control.discover", query.finish(), pending.reason.clone())
                 return
             }
             c.loading = .None
+            let changed = false
             if c.catalog is .Some(old) {
-                if old.writer != cat.writer || old.workspace_scope != cat.workspace_scope { c.revoke(); return }
-                if old.session != cat.session {
-                    c.revoke()
-                    c.status = "session.changed • Confirm the new session"
-                    return
-                }
                 if old.scene_access() && !cat.scene_access() {
                     c.revoke()
                     return
                 }
-                if old.version != cat.version || old.tools != cat.tools {
+                if old.version != cat.version || old.tools != cat.tools || c.lifecycle.retired == .Some(.PermissionsChanged) {
+                    changed = c.projection.is_some()
+                    c.recheck_access()
                     c.source_permissions(cat)
-                    c.scenes = SceneBrowser {}
-                    c.review = .None
-                    c.results = Map.new()
-                    c.bindings = Map.new()
-                    c.tape = .None
-                    c.world = WorldWatch {}
-                    c.job = JobWatch {}
-                    c.game = .None
-                    c.status = "catalog.changed • Review available tools"
+                    if !cat.source_access() { c.sources = Map.new() }
+                    if c.unresolved is .Some(item) && ((item.method.starts_with("author.source.") && !cat.source_access()) ||
+                        (item.method == "audio.edit" && !cat.reads("audio.read", "project"))) { c.unresolved = .None }
                 }
             }
             c.catalog = .Some(cat)
             if pending.reason is .Discover {
                 c.phase = .Confirm
                 c.status = ""
-            }
+            } else if changed { c.barrier(true) }
         },
         .Snapshot => {
             let .Ok(snapshot) = try std.json.decode<Snapshot>(data.encode()) else { c.lost("snapshot.invalid"); return }
             c.snapshot_received(move snapshot)
             c.source_follow()
         },
-        .Scenes(read) => c.scene_reply(read, data),
+        .Scenes(read) => c.scene_reply(read, data, pending.work.id),
         .Source(request) => c.source_reply(request, data),
         .Poll => { c.transactions(data, now, follow); c.source_follow() },
         .MusicRead { .. } | .RunSound(_) | .BuildProbe(_) => (),

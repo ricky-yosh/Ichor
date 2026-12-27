@@ -9,7 +9,10 @@ struct Recovery {
     replaced: bool = false,
 }
 
-fn Session.barrier(mut c: Session, snapshot: bool) {
+fn Session.barrier(mut c: Session, snapshot: bool, reason: LifecycleChange = .SnapshotRequired) {
+    let .Some(cat) = c.catalog else { return }
+    if !cat.scene_access() { c.revoke(); return }
+    c.record(if snapshot { reason } else { .Restoring })
     let .Some(prior) = c.projection else { return }
     if c.recovery.is_none() {
         c.preview_epoch += 1
@@ -44,8 +47,12 @@ fn Session.read_snapshot(mut c: Session) {
     c.queue("session.snapshot", params, .Snapshot)
 }
 
-fn Session.install(mut c: Session, move p: Projection) {
+fn Session.install(mut c: Session, move p: Projection, resume: bool = false, origin: u64 = 0) {
+    let .Some(cat) = c.catalog else { return }
+    if !cat.scene_access() { c.revoke(); return }
+    let change: LifecycleChange = .Connected
     if c.projection is .Some(prior) {
+        change = if resume { .Restored } else { .Replaced }
         if prior.snapshot.project_id != p.snapshot.project_id || prior.snapshot.scene_id != p.snapshot.scene_id ||
             prior.snapshot.cursor.generation != p.snapshot.cursor.generation ||
             prior.snapshot.content_generation != p.snapshot.content_generation {
@@ -55,21 +62,47 @@ fn Session.install(mut c: Session, move p: Projection) {
             c.tape = .None
             c.game = .None
             c.drafts = Map.new()
+            c.held_forms = Map.new()
         }
+    }
+    if c.lifecycle.retired == .Some(.PermissionsChanged) {
+        change = .Reauthorized
+        c.resume_forms(cat)
+    }
+    if c.lifecycle.scope.is_none() || !c.lifecycle.issue.is_empty() {
+        // A new authorization starts only at the accepted snapshot. A
+        // same-grant replay repair renews the stream generation alone.
+        if c.lifecycle.scope.is_none() { c.authorization_epoch += 1 }
+        c.lifecycle.begin(cat, p.snapshot, c.authorization_epoch, c.nonce)
     }
     c.projection = .Some(move p)
     c.phase = .Live
     c.status = if c.unresolved.is_some() { "outcome.unknown • Check outcome" } else { "Connected" }
+    c.record(change, origin)
+}
+
+// Within a retained project generation each accepted transaction advances
+// both positions by one. Compare the advances, never the absolute numbers.
+// World operations, observations and jobs obey their own cursor rules.
+fn project_progress(prior: ichor.scene.Cursor, before: u64, next: ichor.scene.Cursor, after: u64) -> bool {
+    prior.generation == next.generation && next.sequence >= prior.sequence && after >= before &&
+        next.sequence - prior.sequence == after - before
 }
 
 fn Session.snapshot_received(mut c: Session, move snapshot: Snapshot) {
-    if snapshot.projection != "full" { c.revoke(); return }
+    if snapshot.projection != "full" { c.revoke(.Redacted); return }
+    if !(c.catalog is .Some(cat) && cat.scene_access()) { c.revoke(); return }
     if !snapshot.valid(c.target.project, c.target.scene) { c.lost("snapshot.identity"); return }
     let p = Projection { snapshot }
     if c.projection is .Some(prior) {
         let old = prior.snapshot
         if old.cursor.generation == p.snapshot.cursor.generation && (p.snapshot.revision < old.revision ||
             p.snapshot.cursor.sequence < old.cursor.sequence) { c.lost("snapshot.stale"); return }
+        if old.cursor.generation == p.snapshot.cursor.generation &&
+            !project_progress(old.cursor, old.revision, p.snapshot.cursor, p.snapshot.revision) {
+            c.lost("snapshot.mismatch")
+            return
+        }
         if old.cursor == p.snapshot.cursor && old.content_generation == p.snapshot.content_generation && old != p.snapshot {
             c.lost("snapshot.mismatch")
             return
@@ -96,23 +129,44 @@ fn Session.snapshot_received(mut c: Session, move snapshot: Snapshot) {
     } else { c.install(move p) }
 }
 
-// A retained transaction never grants permission to skip a covered range.
-priv fn exact_transactions(data: std.json.Value) -> bool {
-    let .Some(events) = data.get_view("events") else { return false }
-    if events.len() > 256 || data.get_view("delivery").is_some() || data.get_view("covered_range").is_some() { return false }
+fn marked_private(value: std.json.Value) -> bool {
+    (value.get("redacted") ?? .Null).as_bool() == .Some(true) ||
+        (value.get_view("projection").is_some() && text_at(value, "projection") != "full")
+}
+
+@derive(Copy, Eq)
+priv enum TransactionDelivery { Exact, Malformed, Redacted }
+
+// A malformed sibling must never hide a read downgrade. Scan the bounded
+// page once and give revocation precedence over snapshot recovery.
+priv fn transaction_delivery(data: std.json.Value) -> TransactionDelivery {
+    if marked_private(data) { return .Redacted }
+    let .Some(events) = data.get_view("events") else { return .Malformed }
+    if !events.is_array() || events.len() > 256 { return .Malformed }
+    let invalid = data.get_view("delivery").is_some() || data.get_view("covered_range").is_some()
     for i in 0..events.len() {
-        let item = events.at(i) ?? return false
-        // These wire fields have defaults in the shared storage type for
-        // old records. A live delivery must state its scope explicitly.
+        let item = events.at(i) ?? return .Malformed
+        if marked_private(item) { return .Redacted }
+        // The storage type has defaults for old entries. Live deliveries
+        // must state their target and projection and retain each fact.
         if item.get_view("target").is_none() || item.get_view("projection").is_none() || item.get_view("redacted").is_none() ||
-            item.get_view("delivery").is_some() || item.get_view("covered_range").is_some() { return false }
+            item.get_view("delivery").is_some() || item.get_view("covered_range").is_some() { invalid = true }
     }
-    true
+    if invalid { .Malformed } else { .Exact }
 }
 
 fn Session.transactions(mut c: Session, data: std.json.Value, now: u64, follow: bool) {
     let .Some(cat) = c.catalog else { return }
-    if !exact_transactions(data) { c.barrier(true); return }
+    if !cat.scene_access() { c.revoke(); return }
+    match transaction_delivery(data) {
+        // A full-scene subscription cannot authorize an occurrence row.
+        // The restricted projection has no scene read and an Event does
+        // not attest to a new principal or grant. Retain no boundary,
+        // count or value under the previous authorization.
+        .Redacted => { c.revoke(.Redacted); return },
+        .Malformed => { c.barrier(true); return },
+        .Exact => (),
+    }
     let .Ok(batch) = try std.json.decode<Transactions>(data.encode()) else { c.barrier(true); return }
     if std.mem.replace(mut c.recovery, .None) is .Some(r) {
         // Replayed commits rebuild activity, never a delayed focus cue.
@@ -131,14 +185,14 @@ fn Session.transactions(mut c: Session, data: std.json.Value, now: u64, follow: 
 }
 
 priv fn Session.gap(mut c: Session, issue: str) {
-    if issue == "capability.denied" { c.revoke() }
+    if issue == "capability.denied" { c.revoke(.Redacted) }
     else { c.barrier(true) }
 }
 
 priv fn Session.resume_world(mut c: Session) {
     let .Some(r) = c.recovery else { return }
     let .Some(cat) = c.catalog else { return }
-    if !r.world.id.is_empty() && cat.lookup("world.query").is_some() {
+    if !r.world.id.is_empty() && cat.reads("world.query", "world") {
         c.status = "Restoring world activity…"
         c.request_watch(r.world.next())
     } else { c.resume_jobs() }
@@ -147,8 +201,8 @@ priv fn Session.resume_world(mut c: Session) {
 fn Session.resume_jobs(mut c: Session) {
     let .Some(r) = c.recovery else { return }
     let .Some(cat) = c.catalog else { return }
-    let streamed = cat.lookup("job.changes").is_some()
-    if (!r.job.id.is_empty() || (streamed && !r.job.cursor.is_empty())) && cat.lookup("job.get").is_some() {
+    let streamed = cat.reads("job.changes", "job")
+    if (!r.job.id.is_empty() || (streamed && !r.job.cursor.is_empty())) && cat.reads("job.get", "job") {
         c.status = "Restoring job activity…"
         c.request_watch(if streamed { .Jobs } else { .Job })
     } else { c.finish_recovery() }
@@ -158,7 +212,6 @@ fn Session.finish_recovery(mut c: Session) {
     let .Some(r) = std.mem.replace(mut c.recovery, .None) else { return }
     c.world = move r.world
     c.job = move r.job
-    r.project.notice(if r.replaced { "Project snapshot replaced" } else { "Connection restored" })
-    c.install(move r.project)
+    c.install(move r.project, !r.replaced)
     c.request_world_frame()
 }

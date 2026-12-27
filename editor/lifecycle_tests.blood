@@ -1,0 +1,524 @@
+namespace ichoreditor
+
+priv fn session_changes(c: Session) -> Vec<LifecycleChange> {
+    let out: Vec<LifecycleChange> = []
+    for event in c.lifecycle.events { out.push(event.change) }
+    out
+}
+
+test "GUI-EVENT-001 GUI-EVENT-002 GUI-EVENT-004 lifecycle accepts exact replay only and requires a snapshot on conflicts or gaps" {
+    let scene = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut scene)
+    let start = e.client.lifecycle.clone()
+    assert start.state == .Live && start.sequence == 1 && session_changes(e.client) == [.Connected]
+    e.client.poll()
+    let .Some(req) = e.client.pending.clone() else { assert false; return }
+    e.answer(req.work.answer(ichor.rpc.reject("transport.disconnected")), 1)
+    let after = e.client.lifecycle.clone()
+    assert after.state == .Interrupted && after.sequence == 2 && after.events.len() == 2
+    let first = after.events[0].clone()
+    let second = after.events[1].clone()
+    assert second.source == .Transport && second.request == req.work.id && second.at == first.at
+    assert second.event_id.len() == 64 && second.event_id != first.event_id && second.authorization_epoch > 0
+    assert second.authorization_epoch == first.authorization_epoch && second.kind == "session.lifecycle"
+    assert second.at.project.sequence == 0 && second.at.revision == 0 && second.at.world.is_none() && second.at.jobs.is_none()
+    let replay = start.clone()
+    assert replay.receive(second.clone()) && replay.receive(second.clone()) && replay.receive(first.clone()) && replay == after
+    for fault in ["id", "kind", "domain", "key", "client", "schema", "stream", "generation",
+        "delivery", "policy", "scope", "projection", "session",
+        "epoch", "target", "scene", "order", "gap", "source", "revision", "sequence", "watermark"] {
+        let invalid = second.clone()
+        match fault {
+            "id" => invalid.event_id = "",
+            "kind" => invalid.kind = "state.changed",
+            "domain" => invalid.target = "world",
+            "key" => invalid.coalescing_key = .Some("preview"),
+            "client" => invalid.scope.client = "another client",
+            "schema" => invalid.schema = "future",
+            "stream" => invalid.stream = "observation",
+            "generation" => invalid.generation += 1,
+            "delivery" => invalid.delivery = "summary",
+            "policy" => invalid.loss_policy = "latest",
+            "scope" => invalid.scope.authorization = "a different digest",
+            "projection" => invalid.scope.projection = "occurrence",
+            "session" => invalid.scope.session = "previous",
+            "epoch" => invalid.authorization_epoch += 1,
+            "target" => invalid.scope.project = "another",
+            "scene" => invalid.scope.scene = "another",
+            "order" => invalid.request = first.request - 1,
+            "gap" => invalid.sequence += 1,
+            "source" => invalid.source = .Diagnostic,
+            "revision" => invalid.at.revision += 1,
+            "sequence" => invalid.at.project.sequence += 1,
+            _ => invalid.at.project.generation = "another",
+        }
+        let rejected = start.clone()
+        assert !rejected.receive(invalid.clone()) && rejected.state == .NeedsSnapshot
+        assert rejected.sequence == start.sequence && rejected.events == start.events && !rejected.issue.is_empty()
+        assert !rejected.receive(second.clone()) && rejected.events == start.events
+        if fault != "order" && fault != "source" {
+            let altered = after.clone()
+            assert !altered.receive(move invalid) && altered.issue == "event.duplicate_mismatch"
+            assert altered.sequence == after.sequence && altered.events == after.events && altered.state == .NeedsSnapshot
+        }
+    }
+    for different_id in [true, false] {
+        let altered = after.clone()
+        let conflict = second.clone()
+        if different_id { conflict.request += 10 } else { conflict.at.revision += 4 }
+        assert !altered.receive(move conflict) && altered.issue == "event.duplicate_mismatch"
+        assert altered.sequence == after.sequence && altered.events == after.events
+    }
+}
+
+test "GUI-EVENT-003 GUI-EVENT-011 project expiry publishes one fresh barrier and every post-snapshot edit once" {
+    let scene = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut scene)
+    let .Some(before) = e.client.projection.clone() else { assert false; return }
+    e.set_follow(true)
+    scene.generation = "new-project-generation"
+    assert move_x(mut scene, "writer", 2)?.code.is_empty()
+    e.client.poll()
+    assert serve(mut e, mut catalog, mut scene, 1)
+    assert e.client.phase == .Lost && session_changes(e.client) == [.Connected, .Expired]
+    assert e.client.lifecycle.state == .Restoring && e.client.pending is .Some(s) && s.work.method == "session.snapshot"
+    assert serve(mut e, mut catalog, mut scene, 2)
+    assert e.client.recovery is .Some(r) && r.project.snapshot.cursor.sequence == 1 && r.replaced
+    assert e.client.projection is .Some(p) && p.snapshot == before.snapshot
+    let .Some(catch_up) = e.client.pending.clone() else { assert false; return }
+    assert catch_up.work.method == "session.subscribe" && catch_up.work.params.get("after_sequence")?.as_u64() == .Some(1)
+    assert move_x(mut scene, "writer", 8)?.code.is_empty()
+    assert serve(mut e, mut catalog, mut scene, 3)
+    assert e.client.phase == .Live && e.client.pending.is_none() && e.client.recovery.is_none()
+    assert e.client.projection is .Some(p) && p.snapshot == initial(mut scene)?.snapshot &&
+        p.history.len() == 1 && p.history[0].event.sequence == 2 && p.cue.is_none()
+    let events = e.client.lifecycle.events.clone()
+    assert session_changes(e.client) == [.Connected, .Expired, .Replaced]
+    assert events[1].at == events[0].at && events[2].at.project == scene.cursor() && events[2].at.revision == 2
+    assert events[2].sequence == 3 && !e.follow() && e.client.lifecycle.state == .Live
+    let duplicate = ichor.scene.handle(mut scene, ichor.rpc.Access { writer: "human" }, catch_up.work.method, catch_up.work.params)
+    e.answer(catch_up.work.answer(move duplicate), 4)
+    assert e.client.lifecycle.events == events && e.client.projection is .Some(p) && p.history.len() == 1
+}
+
+test "GUI-EVENT-008 GUI-EVENT-011 a redacted tail dominates malformed history and purges every old authorization" {
+    let scene = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut scene)
+    e.change(.Preset("Split Lens"))
+    e.set_follow(true)
+    assert move_x(mut scene, "writer", 3)?.code.is_empty()
+    e.client.poll()
+    assert serve(mut e, mut catalog, mut scene, 1)
+    let .Some(p) = e.client.projection.clone() else { assert false; return }
+    assert p.history.len() == 1 && p.cue.is_some()
+    let .Some(draft) = draft_for(p.snapshot, "root", "Name") else { assert false; return }
+    e.client.drafts.insert(3, draft)
+    e.client.forms.insert(2, "private input")
+    e.client.results.insert(2, string("private result"))
+    e.select(3, "root", 0)
+    let .Some(scope) = e.client.lifecycle.scope.clone() else { assert false; return }
+    let epoch = e.client.lifecycle.authorization_epoch
+    assert move_x(mut scene, "writer", 5)?.code.is_empty()
+    assert move_x(mut scene, "writer", 6)?.code.is_empty()
+    let malformed = changes(mut scene, 1, false)?
+    malformed.events[0].target = "wrong"
+    let restricted = changes(mut scene, 1, true)?
+    malformed.events[1] = restricted.events[1].clone()
+    e.client.poll()
+    let .Some(req) = e.client.pending.clone() else { assert false; return }
+    e.answer(req.work.answer(ichor.rpc.success(malformed)), 2)
+    assert e.client.phase == .Lost && e.client.lifecycle.retired == .Some(.Redacted)
+    assert e.client.projection.is_none() && e.client.recovery.is_none() && e.client.catalog.is_none()
+    assert e.client.lifecycle.events.is_empty() && e.client.lifecycle.scope.is_none() && e.client.lifecycle.evicted_through == 0
+    assert e.client.drafts.is_empty() && e.client.forms.is_empty() && e.client.results.is_empty()
+    assert e.selected.is_empty() && e.history.is_empty() && e.replay.is_empty() && !e.following.enabled
+    e.client.discover()
+    while e.client.pending.is_some() { assert serve(mut e, mut catalog, mut scene, 3) }
+    assert e.client.phase == .Confirm && e.client.lifecycle.scope.is_none()
+    e.client.refresh()
+    assert serve(mut e, mut catalog, mut scene, 4)
+    assert e.client.lifecycle.scope is .Some(current) && e.client.lifecycle.authorization_epoch > epoch &&
+        current.authorization == scope.authorization
+    assert session_changes(e.client) == [.Connected] && e.client.projection is .Some(fresh) && fresh.history.is_empty() &&
+        fresh.cue.is_none() && fresh.snapshot.revision == 3
+}
+
+test "GUI-EVENT-003 GUI-EVENT-008 a delayed worker reply cannot reuse a numeric ID after resume or read loss" {
+    for revoke in [false, true] {
+        let scene = ichor.scene.State.new()
+        let catalog = ichor.catalog.State.new()
+        let e = connected(mut catalog, mut scene)
+        let retired = e.client.clone()
+        e.client.poll()
+        let .Some(lost) = e.client.pending.clone() else { assert false; return }
+        let code = if revoke { "capability.denied" } else { "transport.disconnected" }
+        e.answer(lost.work.answer(ichor.rpc.reject(code)), 1)
+        if revoke {
+            assert e.client.lifecycle.retired == .Some(.Denied) && e.client.projection.is_none()
+        } else {
+            assert session_changes(e.client) == [.Connected, .Disconnected]
+            assert e.client.projection is .Some(p) && p.stale == code
+        }
+        e.client.discover()
+        while e.client.pending.is_some() { assert serve(mut e, mut catalog, mut scene, 2) }
+        e.client.refresh()
+        assert serve(mut e, mut catalog, mut scene, 3)
+        assert e.client.phase == .Live
+        if !revoke { assert session_changes(e.client) == [.Connected, .Disconnected, .Restoring, .Restored] }
+        let before = e.client.lifecycle.clone()
+        assert move_x(mut scene, "writer", 9)?.code.is_empty()
+        e.client.poll()
+        let .Some(waiting) = e.client.pending.clone() else { assert false; return }
+        waiting.sent = true
+        e.client.pending = .Some(waiting.clone())
+        // Issue an identical read under the retired context. The decimal
+        // wire IDs and the entire JSON-RPC request are intentionally equal.
+        retired.next = waiting.work.id
+        retired.poll()
+        let .Some(old) = retired.pending else { assert false; return }
+        assert old.work.line() == waiting.work.line() && old.work.delivery != waiting.work.delivery
+        let page = ichor.scene.handle(mut scene, ichor.rpc.Access { writer: "human" }, old.work.method, old.work.params)
+        assert page.code.is_empty()
+        e.answer(old.work.answer(page.clone()), 4)
+        e.answer(old.work.answer(ichor.rpc.reject("capability.denied")), 5)
+        e.answer(Answer { id: waiting.work.id, reply: page.clone() }, 6)
+        e.client.answer(old.work.answer(page.clone()), 7, false)
+        assert e.client.pending is .Some(same) && same.work.delivery == waiting.work.delivery
+        assert e.client.lifecycle == before && e.client.phase == .Live && e.client.projection is .Some(p) &&
+            p.snapshot.revision == 0 && p.history.is_empty()
+        e.answer(waiting.work.answer(move page), 8)
+        assert e.client.pending.is_none() && e.client.lifecycle == before &&
+            e.client.projection is .Some(p) && p.snapshot.revision == 1 && p.history.len() == 1
+    }
+}
+
+test "GUI-EVENT-003 GUI-EVENT-008 a queued Apply interrupted locally stays uncertain until the exact receipt" {
+    let scene = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut scene)
+    let .Some(p) = e.client.projection.clone() else { assert false; return }
+    let .Some(draft) = draft_for(p.snapshot, "root", "Name") else { assert false; return }
+    draft.value = "Reviewed"
+    e.client.drafts.insert(2, draft)
+    e.client.plan(2)
+    assert serve(mut e, mut catalog, mut scene, 0)
+    e.client.submit()
+    let .Some(submit) = e.client.pending.clone() else { assert false; return }
+    submit.sent = true
+    e.client.pending = .Some(submit.clone())
+    let writer = ichor.rpc.Access { writer: "human", edit: true }
+    let receipt = ichor.scene.handle(mut scene, writer, submit.work.method, submit.work.params)
+    assert receipt.code.is_empty() && scene.revision == 1
+    e.client.lost("transport.disconnected")
+    assert e.client.pending.is_none() && e.client.unresolved.is_some() && e.client.drafts.contains(2)
+    e.answer(submit.work.answer(move receipt), 1)
+    assert e.client.phase == .Lost && e.client.unresolved.is_some()
+    e.client.discover()
+    while e.client.pending.is_some() { assert serve(mut e, mut catalog, mut scene, 2) }
+    e.client.refresh()
+    assert serve(mut e, mut catalog, mut scene, 3)
+    assert e.client.phase == .Live && e.client.unresolved.is_some() && e.client.pending.is_none()
+    e.client.recover()
+    assert e.client.pending is .Some(read) && read.work.method == "transaction.get"
+    assert serve(mut e, mut catalog, mut scene, 4)
+    assert scene.revision == 1 && e.client.unresolved.is_none() && e.client.drafts.is_empty()
+}
+
+test "GUI-EVENT-003 GUI-EVENT-011 independent world and observation watermarks survive the project barrier" {
+    let scene = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut scene)
+    let world = ichor.live.State.open("session-a")
+    open_stream(mut e, mut world, "w4")
+    let prior = e.client.world.clone()
+    e.client.lost("transport.disconnected")
+    assert move_x(mut scene, "writer", 4)?.code.is_empty()
+    for i in 1..=33 { assert world.advance(i * 16_666_667)? }
+    reconnect_project(mut e, mut catalog, mut scene)
+    reply_world(mut e, mut world, "session.subscribe")
+    reply_world(mut e, mut world, "world.observe")
+    assert session_changes(e.client) == [.Connected, .Disconnected, .Restoring, .ObservationExpired]
+    assert e.client.lifecycle.events[3].at == e.client.lifecycle.events[1].at
+    assert e.client.lifecycle.events[3].at.world == prior.cursor && e.client.lifecycle.events[3].at.revision == 0
+    assert e.client.phase == .Lost && e.client.projection is .Some(stale) && stale.snapshot.revision == 0
+    assert world_move(mut world, "during", 7.0)?.code.is_empty()
+    reply_world(mut e, mut world, "session.snapshot")
+    reply_world(mut e, mut world, "session.subscribe")
+    assert e.client.phase == .Live && e.client.world.ready()
+    let changes = e.client.lifecycle.events.clone()
+    let last = changes[changes.len() - 1]
+    assert last.change == .Restored && last.at.project.sequence == 1 && last.at.revision == 1
+    assert last.at.world == e.client.world.cursor && last.at.world is .Some(op) && op.sequence == 1
+    assert last.at.observation is .Some(observed) && observed.observation == world_view_now(world)?.observation
+    assert last.at.jobs.is_none() && e.client.world.events.len() == 1
+}
+
+test "GUI-EVENT-002 GUI-EVENT-008 a different principal or session invalidates state on the first authenticated page" {
+    for replacement in ["writer", "session", "profile"] {
+        let scene = ichor.scene.State.new()
+        let catalog = ichor.catalog.State.new()
+        catalog.project_lineage = "project"
+        let e = connected(mut catalog, mut scene)
+        e.change(.Preset("Split Lens"))
+        e.client.forms.insert(3, "private input")
+        e.set_follow(true)
+        let reader = ichor.rpc.Access { writer: "human", edit: true, cursor_key: "fixture" }
+        if replacement == "writer" { reader.writer = "other" }
+        if replacement == "profile" { reader.profile = "other" }
+        if replacement == "session" { catalog.session_incarnation = "other" }
+        let first = std.json.Value.parse(r#"{"projection":["summary","params"],"limit":1}"#)?
+        e.client.queue("control.discover", first, .RefreshCatalog)
+        let .Some(pending) = e.client.pending.clone() else { assert false; return }
+        let reply = ichor.catalog.handle(mut catalog, reader, pending.work.method, pending.work.params)
+        assert reply.code.is_empty() && decode_catalog(reply.data) is .Some((_, next)) && next.is_some()
+        e.answer(pending.work.answer(move reply), 1)
+        assert e.client.phase == .Lost && e.client.projection.is_none() && e.client.catalog.is_none()
+        assert e.client.loading.is_none() && e.client.pending.is_none() && e.client.lifecycle.events.is_empty()
+        assert !e.following.enabled && e.client.forms.is_empty() && e.layout.roots[0].groups.is_empty()
+        if replacement == "session" { assert e.client.lifecycle.retired == .Some(.SessionChanged) }
+        else { assert e.client.lifecycle.retired == .Some(.Denied) }
+    }
+}
+
+test "GUI-EVENT-008 a partial snapshot that declares redaction must purge even before value decoding" {
+    let scene = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut scene)
+    let .Some(scope) = e.preview_scope(2) else { assert false; return }
+    e.camera.offer(scope, Lens { x: 2.0 }, 1)
+    e.client.refresh()
+    let .Some(request) = e.client.pending.clone() else { assert false; return }
+    let data = std.json.Value.parse(r#"{"target":"project","projection":"occurrence","redacted":true}"#)?
+    e.answer(request.work.answer(ichor.rpc.Reply { code: "", data }), 1)
+    assert e.client.phase == .Lost && e.client.lifecycle.retired == .Some(.Redacted)
+    assert e.client.catalog.is_none() && e.client.projection.is_none() && e.client.recovery.is_none()
+    assert e.camera.applied.is_none() && e.camera.queued.is_none() && !e.camera.pending
+}
+
+test "GUI-EVENT-002 GUI-EVENT-008 read scope must cover the requested target even when a method name survives" {
+    for missing in ["project", "world", "observation", "job", "job stream"] {
+        let scene = ichor.scene.State.new()
+        let catalog = ichor.catalog.State.new()
+        let e = activity_editor(mut catalog, mut scene)
+        let .Some(cat) = e.client.catalog.clone() else { assert false; return }
+        assert cat.scene_access() && cat.can_monitor(.Changes) && cat.can_monitor(.Observations) &&
+            cat.can_monitor(.Jobs) && cat.can_monitor(.Result(2))
+        let method = match missing {
+            "project" | "world" => "session.subscribe",
+            "observation" => "world.observe",
+            "job" => "job.get",
+            _ => "job.changes",
+        }
+        let target = match missing {
+            "project" => "world",
+            "world" | "observation" => "project",
+            _ => "run",
+        }
+        for tool in mut cat.tools {
+            if tool.name == method { tool.target = target.clone() }
+        }
+        if missing == "project" { assert !cat.scene_access() }
+        if missing == "world" { assert cat.scene_access() && !cat.can_monitor(.Changes) }
+        if missing == "observation" { assert cat.scene_access() && !cat.can_monitor(.Observations) }
+        if missing == "job" || missing == "job stream" {
+            assert !cat.can_monitor(.Jobs) && !cat.can_monitor(.Result(2))
+        }
+    }
+}
+
+test "GUI-EVENT-008 the first changed catalog page suspends reads and queued previews until a fresh barrier" {
+    let scene = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut scene)
+    let .Some(scope) = e.preview_scope(2) else { assert false; return }
+    e.camera.offer(scope, Lens { x: 2.0 }, 1)
+    e.set_follow(true)
+    e.history.insert(2, "private transaction")
+    e.client.results.insert(2, string("private result"))
+    e.client.forms.insert(2, "private form")
+    e.assets.revision = .Some(1)
+    let ops: Vec<ichor.catalog.Operation> = []
+    for op in ichor.catalog.operations() {
+        if op.id != "content.pin" { ops.push(op.clone()) }
+    }
+    assert ichor.catalog.publish(mut catalog, ops) == ""
+    let actor = ichor.rpc.Access { writer: "human", edit: true, cursor_key: "fixture" }
+    let first = std.json.Value.parse(r#"{"projection":["summary","params"],"limit":8}"#)?
+    e.client.queue("control.discover", first, .RefreshCatalog)
+    let .Some(req) = e.client.pending.clone() else { assert false; return }
+    let page = ichor.catalog.handle(mut catalog, actor, req.work.method, req.work.params)
+    assert page.code.is_empty() && decode_catalog(page.data) is .Some((_, next)) && next.is_some()
+    e.answer(req.work.answer(move page), 1)
+    assert e.client.phase == .Lost && e.client.lifecycle.retired == .Some(.PermissionsChanged)
+    assert e.client.projection is .Some(frozen) && frozen.stale == "permission.changed" && frozen.history.is_empty()
+    assert e.client.loading.is_some() && e.client.lifecycle.events.is_empty() && e.client.results.is_empty()
+    assert e.history.is_empty() && e.client.forms.is_empty() && !e.following.enabled && !e.camera.pending
+    assert e.camera.queued.is_none() && e.camera.applied.is_none() && e.camera.view.x == 2.0
+    let count: u64 = 0
+    while e.client.loading.is_some() {
+        count += 1
+        assert count <= 256
+        let .Some(pending) = e.client.pending.clone() else { assert false; return }
+        assert pending.work.method == "control.discover"
+        let more = ichor.catalog.handle(mut catalog, actor, pending.work.method, pending.work.params)
+        assert more.code.is_empty()
+        e.answer(pending.work.answer(move more), 2)
+    }
+    assert e.client.phase == .Lost && e.client.pending is .Some(read) && read.work.method == "session.snapshot"
+    assert e.assets.revision.is_none() && e.client.recovery.is_some()
+    assert serve(mut e, mut catalog, mut scene, 3) && serve(mut e, mut catalog, mut scene, 4)
+    assert e.client.phase == .Live && !e.client.allowed("content.pin") && session_changes(e.client) == [.Reauthorized]
+}
+
+test "GUI-EVENT-001 GUI-EVENT-004 an altered worker diagnostic for the same operation requires a fresh snapshot" {
+    let scene = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut scene)
+    let .Some(p) = e.client.projection.clone() else { assert false; return }
+    let .Some(draft) = draft_for(p.snapshot, "root", "Name") else { assert false; return }
+    draft.value = "reviewed"
+    e.client.drafts.insert(2, draft)
+    e.client.plan(2)
+    assert serve(mut e, mut catalog, mut scene, 0)
+    e.client.submit()
+    let .Some(work) = e.client.pending.clone() else { assert false; return }
+    work.sent = true
+    e.client.pending = .Some(work.clone())
+    assert move_x(mut scene, "other", 8)?.code.is_empty()
+    let writer = ichor.rpc.Access { writer: "human", edit: true }
+    let reply = ichor.scene.handle(mut scene, writer, work.work.method, work.work.params)
+    assert reply.code == "conflict.stale_revision"
+    let delivered = work.work.answer(move reply)
+    // Exercise the actual diagnostic consumer while the accepted worker
+    // delivery still owns the slot, before the ordinary request retires.
+    e.activity_reply(delivered)
+    let exact = e.client.lifecycle.clone()
+    assert exact.events.len() == 2 && exact.events[1].change == .Conflict
+    assert exact.events[1].kind == "diagnostic.emitted" && exact.events[1].request == work.work.id
+    e.activity_reply(delivered)
+    assert e.client.lifecycle == exact
+    e.answer(work.work.answer(ichor.rpc.reject("outcome.unknown")), 1)
+    assert e.client.lifecycle.issue == "event.duplicate_mismatch" && e.client.lifecycle.state == .NeedsSnapshot
+    assert e.client.lifecycle.events == exact.events && e.client.lifecycle.sequence == exact.sequence
+    assert e.client.phase == .Lost && e.client.pending.is_none() && e.client.unresolved.is_some()
+    assert e.client.projection is .Some(frozen) && frozen.snapshot == p.snapshot && frozen.cue.is_none() &&
+        frozen.stale == "event.duplicate_mismatch"
+    e.client.discover()
+    while e.client.pending.is_some() { assert serve(mut e, mut catalog, mut scene, 2) }
+    e.client.refresh()
+    assert e.client.pending is .Some(first) && first.work.method == "session.snapshot"
+    assert serve(mut e, mut catalog, mut scene, 3) && e.client.phase == .Lost
+    assert e.client.pending is .Some(second) && second.work.method == "session.subscribe"
+    assert serve(mut e, mut catalog, mut scene, 4) && e.client.phase == .Live
+    assert e.client.lifecycle.generation > exact.generation && e.client.lifecycle.issue.is_empty()
+    assert e.client.lifecycle.authorization_epoch == exact.authorization_epoch && session_changes(e.client) == [.Replaced]
+    assert e.client.projection is .Some(fresh) && fresh.snapshot == initial(mut scene)?.snapshot && fresh.cue.is_none()
+    assert e.client.drafts.contains(2) && e.client.unresolved.is_some() && scene.revision == 1
+}
+
+test "GUI-EVENT-008 GUI-EVENT-011 a refused personal plan keeps only a safe notice after read authorization is confirmed" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let catalog = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let e = private_editor(mut catalog, mut scene, "owner")
+        private_edit(mut e, "private plan")
+        let _ = e.private_tick()
+        assert e.drafts_private.loaded && e.drafts_private.saved.records.len() == 1
+        e.client.plan(3)
+        let .Some(plan) = e.client.pending.clone() else { assert false; return }
+        let reader = ichor.rpc.Access { writer: "human" }
+        let denied = ichor.scene.handle(mut scene, reader, plan.work.method, plan.work.params)
+        assert denied.code == "capability.denied" && scene.revision == 0
+        e.answer(plan.work.answer(move denied), 1)
+        assert e.client.phase == .Lost && !e.client.allowed("session.snapshot") && e.client.private_scope().is_none()
+        assert e.client.pending is .Some(check) && check.work.method == "control.discover"
+        let lost = e.clone()
+        let viewer = ichor.rpc.Access { writer: "human", restricted: true }
+        let .Some(pending) = lost.client.pending.clone() else { assert false; return }
+        let limited = ichor.catalog.handle(mut catalog, viewer, pending.work.method, pending.work.params)
+        assert limited.code.is_empty()
+        lost.answer(pending.work.answer(move limited), 2)
+        assert lost.client.lifecycle.retired == .Some(.Denied) && lost.client.lifecycle.scope.is_none()
+        assert lost.client.lifecycle.events.is_empty() && lost.client.lifecycle.sequence == 0 && lost.client.projection.is_none()
+        while e.client.pending.is_some() { assert serve(mut e, mut catalog, mut scene, 2) }
+        e.client.refresh()
+        assert serve(mut e, mut catalog, mut scene, 3)
+        assert e.client.phase == .Live && e.client.drafts.contains(3) && e.client.review.is_none()
+        assert session_changes(e.client) == [.Connected, .PermissionCheck, .Restoring, .Restored]
+        assert e.client.lifecycle.events[1].summary() == "Request denied · Check permissions"
+        assert e.client.lifecycle.events[1].request == plan.work.id
+        e.change(.Open { window: 1, kind: "Agent Activity" })
+        let view = ui.Scene.open<Action>(4096, 1280.0, 960.0)
+        view.prefer(.Instant)
+        let labels = memory_labels(mut view, e)
+        assert labels.contains("Request denied · Check permissions")
+        assert e.client.projection is .Some(p) && p.history.is_empty() && p.cue.is_none()
+    }
+}
+
+test "GUI-EVENT-008 GUI-EVENT-011 a denied subscription or mismatched occurrence projection exposes no activity" {
+    let reference = ""
+    for count in 0..4 {
+        let catalog = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let e = connected(mut catalog, mut scene)
+        e.change(.Open { window: 1, kind: "Agent Activity" })
+        e.set_follow(true)
+        e.client.poll()
+        let .Some(pending) = e.client.pending.clone() else { assert false; return }
+        for i in 0..count { assert move_x(mut scene, "private writer", i + 1)?.code.is_empty() }
+        let denied = count < 2
+        let actor = ichor.rpc.Access { writer: "human", restricted: true, delegated: denied }
+        let result = ichor.scene.handle(mut scene, actor, pending.work.method, pending.work.params)
+        if denied { assert result.code == "capability.denied" && result.data.is_null() }
+        else {
+            assert result.code.is_empty()
+            let page = std.json.decode<Transactions>(result.data.encode())?
+            assert page.events.len() == count
+            for row in page.events {
+                assert row.projection == "occurrence" && row.redacted && row.writer.is_empty() && row.scene_id.is_empty()
+                assert row.objects.is_empty() && row.changed_paths.is_empty()
+            }
+        }
+        e.answer(pending.work.answer(move result), 1)
+        let expected: Retirement = if denied { .Denied } else { .Redacted }
+        assert e.client.lifecycle == Lifecycle { generation: 2, retired: .Some(expected) }
+        assert e.client.phase == .Lost && e.client.catalog.is_none() && e.client.projection.is_none()
+        assert e.client.pending.is_none() && e.client.recovery.is_none() && !e.following.enabled
+        let view = ui.Scene.open<Action>(4096, 1280.0, 960.0)
+        view.prefer(.Instant)
+        let visible = memory_labels(mut view, e)
+        assert !visible.contains("private writer") && !visible.contains("Session events") && !visible.contains("tx-")
+        let disclosure = std.json.encode([e.client.status.clone(), visible, e.layout_report()].to_vec())
+        if count == 0 { reference = disclosure } else { assert disclosure == reference }
+    }
+}
+
+test "GUI-EVENT-002 GUI-EVENT-003 an inconsistent snapshot cannot advance the reconnect floor" {
+    let catalog = ichor.catalog.State.new()
+    let scene = ichor.scene.State.new()
+    let start = connected(mut catalog, mut scene)
+    let .Some(floor) = start.client.projection.clone() else { assert false; return }
+    for extra_revision in [true, false] {
+        let e = start.clone()
+        e.client.refresh()
+        let .Some(pending) = e.client.pending.clone() else { assert false; return }
+        let bad = floor.snapshot.clone()
+        bad.cursor.sequence += 1
+        if extra_revision { bad.revision += 2 }
+        e.answer(pending.work.answer(ichor.rpc.success(bad)), 1)
+        assert e.client.phase == .Lost && e.client.lifecycle.issue.is_empty()
+        assert e.client.projection is .Some(frozen) && frozen.snapshot == floor.snapshot && frozen.stale == "snapshot.mismatch"
+        assert session_changes(e.client) == [.Connected, .Interrupted] && e.client.lifecycle.events[1].at.project == floor.snapshot.cursor
+        e.client.discover()
+        while e.client.pending.is_some() { assert serve(mut e, mut catalog, mut scene, 2) }
+        e.client.refresh()
+        assert e.client.pending is .Some(resume) && resume.work.method == "session.subscribe" &&
+            resume.work.params.get("after_sequence")?.as_u64() == .Some(floor.snapshot.cursor.sequence)
+        assert serve(mut e, mut catalog, mut scene, 3)
+        assert e.client.phase == .Live && e.client.projection is .Some(safe) && safe.snapshot == floor.snapshot
+    }
+}

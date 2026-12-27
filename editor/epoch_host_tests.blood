@@ -1,0 +1,271 @@
+namespace ichoreditor
+
+// Use the host's sent-work rule even for in-process service handlers.
+// A bare Answer is only legal for an unsent, synchronous request.
+priv fn dispatched(mut e: Editor) -> Option<Work> {
+    let pending = e.client.pending.clone()?
+    if pending.sent { return .None }
+    pending.sent = true
+    e.client.pending = .Some(pending.clone())
+    .Some(pending.work)
+}
+
+test "GUI-EVENT-003 GUI-EVENT-011 a delayed receipt after reconnect cannot retire a private checkpoint" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let writer = private_editor(mut cat, mut scene, "writer")
+        assert start_protected(mut writer, mut cat, mut scene)
+        let .Some(apply) = dispatched(mut writer) else { assert false; return }
+        assert via_wire(mut scene, apply).code.is_empty() && scene.revision == 1
+
+        // Reopen after the commit but before the original reply. The new
+        // editor owns a receipt lookup, never another copy of the Apply.
+        let e = private_editor(mut cat, mut scene, "reader")
+        let _ = e.private_tick()
+        let .Some(draft) = e.private_offer() else { assert false; return }
+        let before = e.drafts_private.saved.clone()
+        let old = e.clone()
+        e.client.poll()
+        let .Some(poll) = dispatched(mut e) else { assert false; return }
+        e.answer(poll.answer(ichor.rpc.reject("transport.disconnected")), 1)
+        assert !e.has_private_banner() && e.private_offer().is_none()
+        reconnect_project(mut e, mut cat, mut scene)
+        assert session_changes(e.client) == [.Connected, .Disconnected, .Restoring, .Restored]
+        let lifecycle = e.client.lifecycle.clone()
+        assert open_private_cue(mut e).is_some() && e.music.head > 0 && !e.music.unavailable
+        let cue_epoch = e.music.epoch
+        old.client.next = e.client.next
+        old.client.recover()
+        e.client.recover()
+        let _ = old.private_tick()
+        let _ = e.private_tick()
+        let .Some(late) = dispatched(mut old) else { assert false; return }
+        let .Some(live) = dispatched(mut e) else { assert false; return }
+        assert live.method == "transaction.get" && live.line() == late.line() && live.delivery != late.delivery
+        let receipt = via_wire(mut scene, late)
+        assert receipt.code.is_empty() && text_at(receipt.data, "transaction_id") == "tx-1"
+        let error = e.last_error.clone()
+        e.answer(late.answer(move receipt), 3)
+        assert e.drafts_private.resolved.is_none()
+        e.answer(late.answer(ichor.rpc.reject("transport.disconnected")), 4)
+        e.answer(late.answer(ichor.rpc.reject("capability.denied")), 5)
+        let _ = e.private_tick()
+        assert e.client.pending is .Some(p) && p.sent && p.work.delivery == live.delivery
+        assert !e.music.unavailable && e.music.epoch == cue_epoch
+        assert e.client.lifecycle == lifecycle && e.last_error == error && e.client.unresolved.is_some()
+        assert e.drafts_private.saved == before && e.private_offer() == .Some(draft)
+        assert decode_private(before.scope, std.sys.Fs.read_text(before.scope)?) == .Some(before)
+        e.answer(live.answer(via_wire(mut scene, live)), 6)
+        let _ = e.private_tick()
+        assert !e.private_unknown() && e.client.unresolved.is_none() && e.private_offer().is_none()
+        assert e.drafts_private.saved.records.is_empty() && scene.revision == 1
+    }
+}
+
+test "GUI-EVENT-008 GUI-CMD-002 a delayed plan denial cannot interrupt a new review after read access returns" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let e = private_editor(mut cat, mut scene, "owner")
+        private_edit(mut e, "revoked draft")
+        let _ = e.private_tick()
+        let before = e.drafts_private.saved.clone()
+        let old = e.clone()
+        e.client.poll()
+        let .Some(poll) = dispatched(mut e) else { assert false; return }
+        let viewer = ichor.rpc.Access { writer: "human", restricted: true, delegated: true }
+        let lost = ichor.scene.handle(mut scene, viewer, poll.method, poll.params)
+        assert lost.code == "capability.denied"
+        std.sys.write_text("locked", "1")?
+        std.sys.write_text("deny", "1")?
+        e.answer(poll.answer(move lost), 1)
+        assert e.private_tick() && e.drafts_private.purge && e.drafts_private.saved.records.is_empty()
+        assert e.client.lifecycle.retired == .Some(.Denied) && e.client.drafts.is_empty() && e.selected.is_empty()
+        assert e.private_offer().is_none() && !e.has_private_banner()
+        reconnect_project(mut e, mut cat, mut scene)
+        let _ = e.private_tick()
+        assert e.client.phase == .Live && e.drafts_private.purge && e.private_offer().is_none()
+        assert decode_private(before.scope, std.sys.Fs.read_text(before.scope)?) == .Some(before.clone())
+        std.sys.Fs.remove("locked")?
+        std.sys.Fs.remove("deny")?
+        e.now = e.drafts_private.retry_at
+        assert e.private_tick() && !e.drafts_private.purge
+        let _ = e.private_tick()
+        assert e.drafts_private.saved.epoch != before.epoch && e.drafts_private.saved.records.is_empty()
+        e.change(.Preset("Split Lens"))
+        private_edit(mut e, "new draft")
+        let _ = e.private_tick()
+        let saved = e.drafts_private.saved.clone()
+        assert saved.records.len() == 1 && saved.records[0].value == "new draft"
+        old.client.next = e.client.next
+        e.choose(1, matches(e.client, "get")[0])
+        let .Some(panel) = e.layout.canonical("rpc/state.get") else { assert false; return }
+        let .Some(form) = e.form_origin(1, panel, "state.get") else { assert false; return }
+        e.form_input(form, .Fill("current input"))
+        e.history.insert(panel, "current selection")
+        e.client.results.insert(panel, string("current result"))
+        e.set_follow(true)
+        old.client.plan(3)
+        e.client.plan(3)
+        let .Some(late) = dispatched(mut old) else { assert false; return }
+        let .Some(live) = dispatched(mut e) else { assert false; return }
+        assert late.id == live.id && late.method == live.method && late.delivery != live.delivery
+        let denied = ichor.scene.handle(mut scene, ichor.rpc.Access { writer: "human" }, late.method, late.params)
+        assert denied.code == "capability.denied"
+        let error = e.last_error.clone()
+        e.answer(late.answer(move denied), 3)
+        let stale_plan = via_wire(mut scene, late)
+        assert stale_plan.code.is_empty()
+        e.answer(late.answer(move stale_plan), 4)
+        let _ = e.private_tick()
+        assert e.client.phase == .Live && e.client.review.is_none() && e.last_error == error
+        assert e.client.pending is .Some(p) && p.sent && p.work.delivery == live.delivery
+        assert session_changes(e.client) == [.Connected] && e.drafts_private.saved == saved
+        assert e.client.forms.lookup(panel) == .Some("current input") && e.form_origin(1, panel, "state.get") == .Some(form)
+        assert e.history.lookup(panel) == .Some("current selection") &&
+            e.client.results.lookup(panel) == .Some(string("current result"))
+        assert e.follow()
+        assert decode_private(saved.scope, std.sys.Fs.read_text(saved.scope)?) == .Some(saved.clone())
+        e.answer(live.answer(via_wire(mut scene, live)), 5)
+        assert e.client.review is .Some(r) && r.draft is .Some(d) && d.value == "new draft"
+        assert e.client.pending.is_none() && scene.revision == 0
+    }
+}
+
+// A cursor key enables additional tools. Use the same cursor-capable
+// grant for initial discovery and refresh so paging alone changes nothing.
+priv fn paged_editor(mut catalog: ichor.catalog.State, mut scene: ichor.scene.State) -> Editor {
+    catalog.project_lineage = "fixture-lineage"
+    let e = activity_editor(mut catalog, mut scene)
+    e.change(.Preset("Split Lens"))
+    e
+}
+
+test "GUI-CMD-003 GUI-EVENT-008 GUI-EVENT-011 paged access loss fences a pinned review and retires only revoked drafts" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let e = paged_editor(mut cat, mut scene)
+        private_edit(mut e, "retained input")
+        let _ = e.private_tick()
+        let .Some(music) = open_private_cue(mut e) else { assert false; return }
+        e.music_action(music, .Select(1))
+        e.music_action(music, .Key(4))
+        let _ = e.private_tick()
+        let saved = e.drafts_private.saved.clone()
+        assert saved.records.len() == 2 && e.music.score.dirty
+        let prior = e.clone()
+        e.choose(1, matches(e.client, "get")[0])
+        let .Some(panel) = e.layout.canonical("rpc/state.get") else { assert false; return }
+        e.change(.Pin(panel))
+        let .Some(form) = e.form_origin(1, panel, "state.get") else { assert false; return }
+        let cmds = ui.Cmds.new<Action>()
+        update(mut e, .Form { source: form.clone(), input: .Fill(r#"{"object_id":"private input"}"#) }, mut cmds)
+        update(mut e, .Form { source: form.clone(), input: .Prepare }, mut cmds)
+        let .Some(review) = e.client.review.clone() else { assert false; return }
+        let .Some(button) = e.form_review(review) else { assert false; return }
+        let .Some(delayed) = e.form_origin(1, panel, "state.get") else { assert false; return }
+        let pinned = e.layout.clone()
+        let .Some(scope) = e.preview_scope(2) else { assert false; return }
+        e.camera.offer(scope, Lens { x: 3.0 }, 1)
+        e.set_follow(true)
+        e.history.insert(panel, "private history")
+        e.client.results.insert(panel, string("private result"))
+        assert e.client.forms.contains(panel) && e.follow() && e.camera.pending
+
+        let ops = ichor.catalog.operations().filter { op => op.id != "state.get" && op.id != "audio.read" }
+        assert ichor.catalog.publish(mut cat, ops) == ""
+        let actor = activity_access()
+        let query = std.json.Value.parse(r#"{"projection":["summary","params"],"limit":32}"#)?
+        e.client.queue("control.discover", query, .RefreshCatalog)
+        let pages = 0u64
+        loop {
+            let .Some(work) = dispatched(mut e) else { assert false; return }
+            assert work.method == "control.discover"
+            let page = ichor.catalog.handle(mut cat, actor, work.method, work.params)
+            assert page.code.is_empty()
+            e.answer(work.answer(move page), 1)
+            let _ = e.private_tick()
+            pages += 1
+            assert pages <= 128 && e.client.phase == .Lost && e.client.lifecycle.events.is_empty()
+            assert e.client.lifecycle.retired == .Some(.PermissionsChanged) && e.layout == pinned
+            assert !e.following.enabled && e.history.is_empty() && e.client.results.is_empty()
+            assert !e.camera.pending && e.camera.queued.is_none() && e.camera.applied.is_none()
+            assert e.private_offer().is_none() && !e.has_private_banner() && e.client.private_scope().is_none()
+            let next = e.client.next
+            update(mut e, .Form { source: delayed.clone(), input: .Fill("delayed input") }, mut cmds)
+            update(mut e, .Form { source: delayed.clone(), input: .Prepare }, mut cmds)
+            update(mut e, .FormReview { origin: button.clone(), command: .Submit }, mut cmds)
+            assert e.client.next == next && e.client.review.is_none() && !e.client.forms.contains(panel)
+            if e.client.loading.is_none() { break }
+            assert e.drafts_private.saved == saved
+            assert decode_private(saved.scope, std.sys.Fs.read_text(saved.scope)?) == .Some(saved.clone())
+        }
+        assert pages > 1 && e.client.pending is .Some(read) && read.work.method == "session.snapshot"
+        let filtered = e.drafts_private.saved.clone()
+        assert e.music.base.is_none() && filtered.epoch != saved.epoch && filtered.records.len() == 1
+        assert filtered.records[0].value == "retained input"
+        private_edit(mut prior, "delayed writer")
+        let _ = prior.private_tick()
+        assert !prior.drafts_private.issue.is_empty()
+        assert decode_private(saved.scope, std.sys.Fs.read_text(saved.scope)?) == .Some(filtered)
+        assert serve(mut e, mut cat, mut scene, 2) && e.client.phase == .Lost
+        assert e.client.pending is .Some(sync) && sync.work.method == "session.subscribe"
+        assert serve(mut e, mut cat, mut scene, 3) && session_changes(e.client) == [.Reauthorized]
+        assert e.client.phase == .Live && !e.client.allowed("state.get") && !e.client.allowed("audio.read")
+        assert e.layout == pinned && e.client.drafts.get_view(3) is .Some(d) && d.value == "retained input"
+        let view = ui.Scene.open<Action>(4096, 1440.0, 900.0)
+        view.prefer(.Instant)
+        let labels = memory_labels(mut view, e)
+        assert !labels.contains("private input") && !labels.contains("private result") && !labels.contains("Review state.get")
+        assert labels.contains("Refresh tools") && e.client.pending.is_none() && scene.revision == 0
+    }
+}
+
+test "GUI-EVENT-008 GUI-CMD-001 a grant narrowed between catalog pages cannot revive an old form or checkpoint" {
+    provide { std.sys.MemFs, DraftStore.Fixture } {
+        let cat = ichor.catalog.State.new()
+        let scene = ichor.scene.State.new()
+        let e = paged_editor(mut cat, mut scene)
+        private_edit(mut e, "old draft")
+        let _ = e.private_tick()
+        let saved = e.drafts_private.saved.clone()
+        assert saved.records.len() == 1 && saved.records[0].value == "old draft"
+        e.choose(1, matches(e.client, "get")[0])
+        let .Some(panel) = e.layout.canonical("rpc/state.get") else { assert false; return }
+        let .Some(source) = e.form_origin(1, panel, "state.get") else { assert false; return }
+        e.form_input(source, .Fill("old form"))
+        let query = std.json.Value.parse(r#"{"projection":["summary","params"],"limit":8}"#)?
+        let actor = activity_access()
+        let limited = actor.clone()
+        limited.restricted = true
+        e.client.queue("control.discover", query, .RefreshCatalog)
+        let .Some(first) = dispatched(mut e) else { assert false; return }
+        let page = ichor.catalog.handle(mut cat, actor, first.method, first.params)
+        assert page.code.is_empty()
+        e.answer(first.answer(move page), 1)
+        assert e.client.phase == .Live && e.client.loading.is_some() && e.client.forms.lookup(panel) == .Some("old form")
+        let .Some(next) = dispatched(mut e) else { assert false; return }
+        let late = ichor.catalog.handle(mut cat, actor, next.method, next.params)
+        let invalid = ichor.catalog.handle(mut cat, limited, next.method, next.params)
+        assert late.code.is_empty() && invalid.code == "catalog.cursor_invalid"
+        e.answer(next.answer(move invalid), 2)
+        let _ = e.private_tick()
+        assert e.client.phase == .Lost && e.client.loading.is_none() && e.client.pending.is_none()
+        assert e.private_offer().is_none() && !e.has_private_banner()
+        e.form_input(source, .Prepare)
+        assert e.client.review.is_none() && e.drafts_private.saved == saved
+        e.client.queue("control.discover", query, .Discover)
+        let .Some(check) = dispatched(mut e) else { assert false; return }
+        let reduced = ichor.catalog.handle(mut cat, limited, check.method, check.params)
+        assert reduced.code.is_empty()
+        e.answer(check.answer(move reduced), 3)
+        let _ = e.private_tick()
+        e.answer(next.answer(move late), 4)
+        assert e.client.lifecycle.retired == .Some(.Denied) && e.client.projection.is_none() && e.client.catalog.is_none()
+        assert e.client.forms.is_empty() && e.client.drafts.is_empty() && e.client.loading.is_none() && e.client.pending.is_none()
+        let .Some(empty) = decode_private(saved.scope, std.sys.Fs.read_text(saved.scope)?) else { assert false; return }
+        assert empty.records.is_empty() && empty.epoch != saved.epoch && scene.revision == 0
+    }
+}

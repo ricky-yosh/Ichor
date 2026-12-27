@@ -4,7 +4,7 @@ priv fn activity_access() -> ichor.rpc.Access {
     ichor.rpc.Access { writer: "human", edit: true, build: true, profile: "personal", cursor_key: "test-only" }
 }
 
-priv fn activity_editor(mut catalog: ichor.catalog.State, mut scene: ichor.scene.State) -> Editor {
+fn activity_editor(mut catalog: ichor.catalog.State, mut scene: ichor.scene.State) -> Editor {
     let e = Editor.new(Target { endpoint: "test/artist.grant" }, "activity")
     catalog.session_incarnation = "session-a"
     e.client.discover()
@@ -306,8 +306,13 @@ test "GUI-EVENT-003 GUI-EVENT-007 a disconnected result read resumes unselected 
     assert serve(mut e, mut catalog, mut state, 20)
     assert e.client.phase == .Lost && e.client.projection is .Some(p) && p.snapshot.revision == 0
     assert e.client.job.history.len() == 1 && e.client.pending is .Some(next) && next.work.method == "job.changes"
+    let waiting = e.client.lifecycle.events.clone()
+    assert waiting.len() == 3 && waiting[2].change == .Restoring && waiting[2].at.jobs == .Some(1) &&
+        waiting[2].at.project.sequence == 0
     read_jobs(mut e, mut jobs, monitor)
     assert e.client.phase == .Live && e.client.job.history.len() == 2 && e.client.job.id.is_empty()
+    assert e.client.lifecycle.events.len() == 4 && e.client.lifecycle.events[3].change == .Restored &&
+        e.client.lifecycle.events[3].at.jobs == .Some(2) && e.client.lifecycle.events[3].at.project.sequence == 1
     assert e.client.projection is .Some(p) && p.snapshot.revision == 1 && p.cue.is_none()
     assert !e.follow() && e.client.job.reviews.is_empty()
     let old = ichor.jobs.handle(mut jobs, activity_access(), "job.get", req.work.params)
@@ -348,6 +353,8 @@ test "GUI-EVENT-011 all-terminal retention bounds and gaps leave an explicit cur
     e.client.watch_job()
     let .Some(expired) = e.client.pending.clone() else { assert false; return }
     e.answer(Answer { id: expired.work.id, reply: ichor.rpc.reject("cursor.expired") }, 1)
+    assert e.client.lifecycle.events.len() == 2 && e.client.lifecycle.events[1].change == .JobsExpired &&
+        e.client.lifecycle.events[1].at.jobs == .Some(257) && e.client.lifecycle.events[1].at.project.sequence == 0
     for _ in 0..2 {
         e.client.watch_job()
         let .Some(retry) = e.client.pending.clone() else { assert false; return }
@@ -424,25 +431,33 @@ test "GUI-EVENT-011 session notices are bounded, sanitized, independent of commi
     let state = ichor.scene.State.new()
     let catalog = ichor.catalog.State.new()
     let e = connected(mut catalog, mut state)
+    let connected_at = e.client.lifecycle.sequence
     for i in 0..33 {
         e.client.queue("state.get", std.json.object().finish(), .Poll)
         let .Some(req) = e.client.pending.clone() else { assert false; return }
         let rejected = Answer { id: req.work.id, reply: ichor.rpc.reject("conflict.private-detail-$i") }
         e.activity_reply(rejected)
+        e.activity_reply(rejected)
         e.client.pending = .None
         e.activity_reply(rejected)
     }
     let .Some(p) = e.client.projection.clone() else { assert false; return }
-    assert p.notices.len() == 32 && p.notices_lost == 1 && p.history.is_empty()
-    for notice in p.notices {
+    let notices = e.client.lifecycle.clone()
+    assert notices.events.len() == 32 && notices.evicted_through == connected_at + 1 && p.history.is_empty()
+    assert notices.sequence == connected_at + 33 && notices.issue.is_empty()
+    for event in notices.events {
+        let notice = event.summary()
         assert notice.contains("Conflict") && !notice.contains("private-detail")
     }
     e.client.snapshot_received(p.snapshot.clone())
     assert e.client.projection is .Some(same) && same.notices == p.notices
+    assert e.client.lifecycle.events.slice(0, 31) == notices.events.slice(1, 32)
+    assert e.client.lifecycle.events[31].change == .Replaced
     e.client.poll()
     let .Some(current) = e.client.pending.clone() else { assert false; return }
     e.answer(Answer { id: current.work.id, reply: ichor.rpc.reject("capability.denied") }, 10)
     assert e.client.projection.is_none() && e.client.catalog.is_none()
+    assert e.client.lifecycle.events.is_empty() && e.client.lifecycle.scope.is_none()
 }
 
 test "GUI-UX-006 newer results keep unrelated job progress in quiet mode until that attempt ends" {
@@ -641,4 +656,33 @@ test "GUI-UX-002 hidden edits leave a quiet cue with no Scene or with X on anoth
             assert e.layout == layout && e.client.pending.is_none() && state.revision == 2
         }
     }
+}
+
+test "GUI-EVENT-001 GUI-EVENT-003 a job gap retains the last accepted watermark until a checked baseline and catch-up" {
+    let scene = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = activity_editor(mut catalog, mut scene)
+    let jobs = ichor.jobs.State.new()
+    let monitor = ichor.jobs.Monitor.new(activity_access())
+    outcome(mut jobs, mut monitor, 0)
+    e.client.watch_job()
+    read_jobs(mut e, mut jobs, monitor)
+    assert e.client.lifecycle.events.len() == 1 && e.client.job.sequence == 1
+    e.client.watch_job()
+    let .Some(pending) = e.client.pending.clone() else { assert false; return }
+    let gap = JobBatch { cursor: "untrusted", snapshot: false, sequence: 3, entries: [] }
+    e.answer(pending.work.answer(ichor.rpc.success(gap)), 1)
+    assert e.client.job.repairing && e.client.job.cursor.is_empty() && e.client.job.history.is_empty()
+    assert e.client.lifecycle.events.len() == 2 && e.client.lifecycle.events[1].change == .JobsGap &&
+        e.client.lifecycle.events[1].at.jobs == .Some(1)
+    let .Some(reset) = e.client.pending.clone() else { assert false; return }
+    let baseline = ichor.jobs.changes(monitor, jobs, activity_access(), reset.work.params)
+    assert baseline.code.is_empty()
+    e.answer(reset.work.answer(move baseline), 2)
+    assert e.client.job.repairing && e.client.job.syncing && e.client.lifecycle.events.len() == 2
+    outcome(mut jobs, mut monitor, 1)
+    read_jobs(mut e, mut jobs, monitor)
+    assert !e.client.job.repairing && !e.client.job.syncing && e.client.job.history.len() == 2
+    assert e.client.lifecycle.events.len() == 3 && e.client.lifecycle.events[2].change == .JobsRestored &&
+        e.client.lifecycle.events[2].at.jobs == .Some(2) && e.client.lifecycle.events[2].at.project.sequence == 0
 }

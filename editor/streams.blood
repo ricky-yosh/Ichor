@@ -343,6 +343,7 @@ struct JobWatch {
     results: Set<u64> = Set.new(),
     reviews: Map<u64, JobReview> = Map.new(),
     syncing: bool = false,
+    repairing: bool = false,
     verified: str = "",
     capture: Option<CaptureReview> = .None,
     // Expiry covers the bundle and all of its attachments. job.get still
@@ -477,6 +478,16 @@ fn Session.request_watch(mut c: Session, topic: Watch) {
     let body = std.json.object()
     let method = ""
     if topic == .Job || topic == .Jobs {
+        let .Some(cat) = c.catalog else { return }
+        if !cat.reads("job.get", "job") || (topic == .Jobs && !cat.reads("job.changes", "job")) {
+            c.job = JobWatch {}
+            if std.mem.replace(mut c.recovery, .None) is .Some(r) {
+                r.job = JobWatch {}
+                c.recovery = .Some(move r)
+                c.finish_recovery()
+            }
+            return
+        }
         let job = if c.recovery is .Some(r) { r.job } else { c.job }
         if topic == .Job {
             method = "job.get"
@@ -499,7 +510,7 @@ fn Session.request_watch(mut c: Session, topic: Watch) {
             body.push("after", ichor.rpc.success(frame.observation).data)
         }
         let .Some(cat) = c.catalog else { return }
-        if !cat.world_read(method) || !cat.world_read("world.query") {
+        if !cat.reads(method, "world") || !cat.reads("world.query", "world") {
             c.world = WorldWatch {}
             if std.mem.replace(mut c.recovery, .None) is .Some(r) {
                 r.world = WorldWatch {}
@@ -514,9 +525,13 @@ fn Session.request_watch(mut c: Session, topic: Watch) {
 
 priv fn expired(code: str) -> bool { code == "cursor.expired" || code == "cursor.invalid" }
 
-priv fn Catalog.world_read(cat: Catalog, method: str) -> bool {
+fn Catalog.reads(cat: Catalog, method: str, target: str) -> bool {
     let .Some(tool) = cat.lookup(method) else { return false }
-    tool.read && tool.target.split("|").contains("world")
+    tool.read && tool.target.split("|").contains(target)
+}
+
+fn Catalog.source_access(cat: Catalog) -> bool {
+    cat.reads("author.source.inspect", "project") && cat.reads("author.source.read", "project")
 }
 
 priv fn WorldWatch.resnapshot(mut w: WorldWatch) -> Option<Watch> {
@@ -579,7 +594,7 @@ priv fn WorldWatch.read(mut w: WorldWatch, topic: Watch, code: str, data: std.js
                 // Poll a running simulation once per ordinary watch. A
                 // snapshot catch-up never loops back into world.observe.
                 if (!catching_up || w.picture_issue == "conflict.stale_observation") &&
-                    cat.world_read("world.observe") && w.current is .Some(frame) && !frame.paused {
+                    cat.reads("world.observe", "world") && w.current is .Some(frame) && !frame.paused {
                     return .Some(.Observations)
                 }
                 return .None
@@ -629,6 +644,7 @@ priv fn JobWatch.read(mut w: JobWatch, topic: Watch, code: str, data: std.json.V
                 if w.issue == "job.invalid" { w.issue = "" }
                 w.syncing = baseline
                 if baseline { return .Some(.Jobs) }
+                w.repairing = false
                 if w.id.is_empty() || !w.issue.is_empty() { return .None }
                 if w.current is .Some(job) && job.current_revision == project.revision &&
                     job.current_content_generation == project.content_generation { return .None }
@@ -639,7 +655,10 @@ priv fn JobWatch.read(mut w: JobWatch, topic: Watch, code: str, data: std.json.V
         let floor = std.num.max(w.sequence, w.evicted_through)
         w = JobWatch { id: w.id.clone(), evicted: true, evicted_through: floor,
             expired_artifact: w.expired_artifact.clone(), results: std.mem.take(mut w.results) }
-        if !baseline && !blocked && (expired(code) || code.is_empty()) { return .Some(.Jobs) }
+        if !baseline && !blocked && (expired(code) || code.is_empty()) {
+            w.repairing = true
+            return .Some(.Jobs)
+        }
         w.issue = "job.invalid"
         return .None
     }
@@ -657,12 +676,36 @@ priv fn JobWatch.read(mut w: JobWatch, topic: Watch, code: str, data: std.json.V
     .None
 }
 
+fn Catalog.can_monitor(cat: Catalog, topic: Watch) -> bool {
+    match topic {
+        .Job => cat.reads("job.get", "job"),
+        .Jobs | .Result(_) => cat.reads("job.get", "job") && cat.reads("job.changes", "job"),
+        .Artifact(_) => cat.reads("job.get", "job") && cat.reads("job.changes", "job") && cat.reads("artifact.get", "job"),
+        _ => {
+            let method = match topic {
+                .Snapshot => "session.snapshot",
+                .Frame => "world.render",
+                .Observations => "world.observe",
+                _ => "session.subscribe",
+            }
+            cat.reads("world.query", "world") && cat.reads(method, "world")
+        },
+    }
+}
+
+priv fn Session.repairing(c: Session, jobs: bool) -> bool {
+    if c.recovery is .Some(r) { return if jobs { r.job.repairing } else { r.world.repairing } }
+    if jobs { c.job.repairing } else { c.world.repairing }
+}
+
 fn Session.watched(mut c: Session, topic: Watch, code: str, data: std.json.Value) {
     let .Some(cat) = c.catalog else { return }
+    if !cat.scene_access() || !cat.can_monitor(topic) { c.revoke(); return }
     if topic == .Frame { c.world.rendered(code, data); return }
     if topic is .Result(panel) { c.result_reply(panel, code, data); return }
     if topic is .Artifact(panel) { c.artifact_reply(panel, code, data); return }
     let jobs = topic == .Job || topic == .Jobs
+    let repairing = c.repairing(jobs)
     let next = if std.mem.replace(mut c.recovery, .None) is .Some(r) {
         let request = if jobs { r.job.read(topic, code, data, r.project.snapshot) }
             else { r.world.read(topic, code, data, r.project.snapshot, cat) }
@@ -682,6 +725,22 @@ fn Session.watched(mut c: Session, topic: Watch, code: str, data: std.json.Value
         let .Some(p) = c.projection else { return }
         if jobs { c.job.read(topic, code, data, p.snapshot) }
         else { c.world.read(topic, code, data, p.snapshot, cat) }
+    }
+    // A sparse job baseline or an ordinary frame read is not a repair.
+    // Only a validated cursor diagnostic opens a retention barrier.
+    // During full recovery the install event covers the atomic cutover.
+    if expired(code) && next == .Some(.Snapshot) {
+        c.record(if topic == .Observations { .ObservationExpired } else { .WorldExpired })
+    } else if expired(code) && next == .Some(.Jobs) {
+        c.record(.JobsExpired)
+    } else if code.is_empty() {
+        let active = c.repairing(jobs)
+        if !repairing && active {
+            c.record(if jobs { .JobsGap } else if topic == .Observations { .ObservationGap } else { .WorldGap })
+        } else if repairing && !active && c.recovery.is_none() {
+            if jobs && !c.job.syncing && c.job.issue.is_empty() { c.record(.JobsRestored) }
+            if !jobs && c.world.ready() { c.record(.WorldRestored) }
+        }
     }
     if next is .Some(request) { c.request_watch(request) }
     else if c.recovery.is_some() {
