@@ -4,7 +4,7 @@ namespace ichoreditor
 // retained world event may refer to a newer snapshot, so hide its details
 // until the corresponding safe point or a later one has been loaded.
 @derive(Copy, Eq)
-enum Watch { Snapshot, Changes, Frame, Job, Jobs, Result(u64), Artifact(u64) }
+enum Watch { Snapshot, Changes, VerifyGeneration, Observations, Frame, Job, Jobs, Result(u64), Artifact(u64) }
 
 @derive(std.Json, Eq)
 @std.Json(deny_unknown_fields)
@@ -69,6 +69,16 @@ struct LiveBatch {
     events: Vec<LiveEvent>,
 }
 
+// world.observe has its own retention and watermark. It carries marks,
+// never object values or session.subscribe operation cursors.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct WorldMark { revision: u64, observation: SafePoint }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct ObservationBatch { revision: u64, observation: SafePoint, items: Vec<WorldMark> }
+
 struct WorldWatch {
     id: str = "",
     cursor: Option<WorldCursor> = .None,
@@ -80,6 +90,12 @@ struct WorldWatch {
     picture_issue: str = "",
     handles_only: bool = false,
     events: Vec<LiveEvent> = [],
+    // The frame can race ahead of the last contiguous operation. Keep the
+    // safe point at that operation until the missing facts have arrived.
+    applied: Option<SafePoint> = .None,
+    observations: Vec<WorldMark> = [],
+    repairing: bool = false,
+    chasing: bool = false,
     issue: str = "",
     evicted: bool = false,
     evicted_through: u64 = 0,
@@ -90,40 +106,76 @@ struct WorldWatch {
 fn WorldCursor.follows(next: WorldCursor, prior: WorldCursor) -> bool {
     next.target == "world" && next.world_id == prior.world_id && next.generation == prior.generation &&
         next.sequence >= prior.sequence && next.revision >= prior.revision &&
-        (next.sequence != prior.sequence || next.revision == prior.revision)
+        next.revision - prior.revision <= next.sequence - prior.sequence
 }
 
 fn SafePoint.valid(s: SafePoint, session: str, world: str) -> bool {
-    s.session_incarnation == session && !world.is_empty() && s.world_incarnation == world && !s.epoch.is_empty() &&
-        !s.phase.is_empty() && !s.safe_point_id.is_empty()
+    !session.is_empty() && s.session_incarnation == session && !world.is_empty() && s.world_incarnation == world &&
+        !s.epoch.is_empty() && !s.phase.is_empty() && !s.safe_point_id.is_empty()
+}
+
+fn SafePoint.reaches(s: SafePoint, prior: SafePoint) -> bool {
+    s.session_incarnation == prior.session_incarnation && s.world_incarnation == prior.world_incarnation &&
+        s.epoch == prior.epoch && (s == prior || (s.sequence > prior.sequence && s.tick >= prior.tick))
+}
+
+// A frame may include a restore whose retained operation has not arrived
+// yet. It stays hidden until that operation validates the epoch transition.
+priv fn LiveFrame.covers(frame: LiveFrame, revision: u64, point: SafePoint) -> bool {
+    if frame.revision < revision { return false }
+    if frame.observation.epoch != point.epoch { return frame.revision > revision }
+    frame.observation.reaches(point) && (frame.revision == revision || frame.observation != point)
+}
+
+priv fn LiveFrame.matches(frame: LiveFrame, id: str, p: Snapshot, session: str) -> bool {
+    !id.is_empty() && frame.target == "world" && frame.world_id == id && frame.project_id == p.project_id &&
+        frame.scene_id == p.scene_id && !frame.content_generation.is_empty() &&
+        frame.cursor.target == "world" && frame.cursor.world_id == id && !frame.cursor.generation.is_empty() &&
+        frame.cursor.revision == frame.revision && frame.observation.valid(session, frame.observation.world_incarnation) &&
+        frame.tick == frame.observation.tick && frame.phase == frame.observation.phase
 }
 
 fn WorldWatch.snapshot(mut w: WorldWatch, move frame: LiveFrame, p: Snapshot, session: str) -> bool {
-    if frame.target != "world" || frame.world_id != w.id || frame.project_id != p.project_id ||
-        frame.scene_id != p.scene_id || frame.content_generation.is_empty() ||
-        frame.cursor.target != "world" || frame.cursor.world_id != w.id || frame.cursor.generation.is_empty() ||
-        frame.cursor.revision != frame.revision || !frame.observation.valid(session, frame.observation.world_incarnation) ||
-        frame.tick != frame.observation.tick || frame.phase != frame.observation.phase { return false }
-    if w.floor is .Some(floor) && floor.generation == frame.cursor.generation && !frame.cursor.follows(floor) { return false }
-    if w.cursor is .Some(prior) && !frame.cursor.follows(prior) { return false }
+    if !frame.matches(w.id, p, session) { return false }
+    // A different generation needs the service's explicit expiry diagnostic.
+    if w.floor is .Some(floor) && !frame.cursor.follows(floor) { return false }
+    let replace = w.floor.is_some()
+    if w.cursor is .Some(prior) && (!replace || prior.generation == frame.cursor.generation) {
+        if !frame.cursor.follows(prior) { return false }
+        if w.applied is .Some(point) && !frame.covers(prior.revision, point) { return false }
+        if w.current is .Some(old) {
+            if frame.observation.world_incarnation != old.observation.world_incarnation ||
+                frame.project_revision != old.project_revision || frame.content_generation != old.content_generation ||
+                frame.catalog != old.catalog || !frame.cursor.follows(old.cursor) ||
+                !frame.covers(old.revision, old.observation) ||
+                (old.observation == frame.observation && (old.paused != frame.paused || old.objects != frame.objects)) {
+                return false
+            }
+        }
+        if !w.observations.is_empty() {
+            let last = w.observations[w.observations.len() - 1]
+            if !frame.covers(last.revision, last.observation) { return false }
+        }
+    }
     let ids = Set.new<str>()
+    let sources = Set.new<str>()
     for obj in frame.objects {
         if obj.source_id.is_empty() || obj.object_id.is_empty() || obj.position.len() != 3 ||
-            !ids.insert(obj.object_id.clone()) { return false }
+            !ids.insert(obj.object_id.clone()) || !sources.insert(obj.source_id.clone()) { return false }
     }
-    if w.current is .Some(old) {
-        if frame.observation.world_incarnation != old.observation.world_incarnation ||
-            !frame.cursor.follows(old.cursor) || (old.cursor == frame.cursor && old != frame) { return false }
+    if replace {
+        w.events.clear()
+        w.evicted = true
+        w.evicted_through = frame.cursor.sequence
     }
-    if !w.events.is_empty() {
-        let event = w.events[w.events.len() - 1]
-        if event.cursor == frame.cursor && event.observation != frame.observation { return false }
-    }
-    if w.cursor.is_none() {
-        w.cursor = .Some(frame.cursor.clone())
-        if w.evicted { w.evicted_through = frame.cursor.sequence }
+    if replace || w.cursor.is_none() { w.cursor = .Some(frame.cursor.clone()) }
+    if w.cursor == .Some(frame.cursor.clone()) { w.applied = .Some(frame.observation.clone()) }
+    let mark = WorldMark { revision: frame.revision, observation: frame.observation.clone() }
+    if replace || w.observations.is_empty() || w.observations[w.observations.len() - 1] != mark {
+        w.observations = [move mark]
     }
     w.floor = .None
+    w.issue = ""
     w.image = .None
     w.picture_issue = ""
     w.current = .Some(move frame)
@@ -131,42 +183,114 @@ fn WorldWatch.snapshot(mut w: WorldWatch, move frame: LiveFrame, p: Snapshot, se
 }
 
 fn WorldWatch.receive(mut w: WorldWatch, batch: LiveBatch, session: str) -> bool {
-    let .Some(cursor) = w.cursor.clone() else { return false }
-    if batch.events.len() > 256 || !batch.cursor.follows(cursor) { return false }
-    if batch.events.is_empty() { return cursor == batch.cursor }
-    let .Some(previous) = w.current else { return false }
+    w.issue = w.operations(batch, session)
+    w.issue.is_empty()
+}
+
+priv fn WorldWatch.operations(mut w: WorldWatch, batch: LiveBatch, session: str) -> str {
+    let .Some(cursor) = w.cursor.clone() else { return "event.identity" }
+    let .Some(previous) = w.current else { return "event.identity" }
+    let .Some(point) = w.applied.clone() else { return "event.identity" }
+    if batch.events.len() > 256 || !point.valid(session, previous.observation.world_incarnation) { return "event.identity" }
+    // A snapshot already acquired from this generation is a lower bound.
+    // An empty/stale reply cannot send us around the same handoff again.
+    if previous.cursor.sequence > cursor.sequence && !batch.cursor.follows(previous.cursor) { return "event.gap" }
+    if batch.events.is_empty() { return if cursor == batch.cursor { "" } else { "event.gap" } }
     let history = w.events.clone()
     for event in batch.events {
-        if !event.observation.valid(session, previous.observation.world_incarnation) ||
-            event.writer.is_empty() || event.operation.is_empty() || event.trace_id.is_empty() { return false }
         if event.cursor.sequence <= cursor.sequence {
-            if !history.contains(event) { return false }
+            if !history.contains(event) { return "event.duplicate_mismatch" }
             continue
         }
-        if !event.cursor.follows(cursor) || event.cursor.sequence - cursor.sequence != 1 { return false }
-        if (event.cursor.revision == cursor.revision) != event.transaction_id.is_empty() { return false }
-        if event.cursor == previous.cursor && event.observation != previous.observation { return false }
         for prior in history {
             if prior.trace_id == event.trace_id ||
-                (!event.transaction_id.is_empty() && prior.transaction_id == event.transaction_id) { return false }
+                (!event.transaction_id.is_empty() && prior.transaction_id == event.transaction_id) {
+                return "event.duplicate_mismatch"
+            }
+        }
+        if !event.observation.valid(session, point.world_incarnation) ||
+            event.writer.is_empty() || event.operation.is_empty() || event.trace_id.is_empty() { return "event.identity" }
+        let changed = !event.transaction_id.is_empty()
+        if !event.cursor.follows(cursor) || event.cursor.sequence - cursor.sequence != 1 ||
+            (event.cursor.revision != cursor.revision) != changed { return "event.gap" }
+        if event.operation == "session.checkpoint" && changed { return "event.identity" }
+        if event.operation == "session.restore" {
+            if !changed || event.observation.epoch == point.epoch || event.observation.sequence != 0 { return "event.identity" }
+            for prior in history {
+                if prior.observation.epoch == event.observation.epoch { return "event.identity" }
+            }
+        } else if !event.observation.reaches(point) || (changed && event.observation == point) {
+            return "event.identity"
+        }
+        for mark in w.observations {
+            if mark.observation.epoch == event.observation.epoch && mark.observation.sequence == event.observation.sequence &&
+                (mark.revision != event.cursor.revision || mark.observation != event.observation) { return "event.identity" }
         }
         cursor = event.cursor.clone()
+        point = event.observation.clone()
+        if cursor.sequence == previous.cursor.sequence {
+            if cursor != previous.cursor || !previous.observation.reaches(point) { return "event.identity" }
+            point = previous.observation.clone()
+        }
         history.push(event.clone())
     }
-    if cursor != batch.cursor { return false }
+    if cursor != batch.cursor {
+        // A complete older page can be replayed after later deliveries.
+        // Each entry must already have matched the retained canonical fact.
+        if history.len() == w.events.len() && batch.cursor == batch.events[batch.events.len() - 1].cursor { return "" }
+        return "event.gap"
+    }
     w.cursor = .Some(cursor)
+    w.applied = .Some(point)
     if history.len() > 256 {
         w.evicted_through = history[history.len() - 257].cursor.sequence
         w.events = history.slice(history.len() - 256, history.len())
         w.evicted = true
     } else { w.events = move history }
-    true
+    ""
+}
+
+// Accept only exact retained marks. Check the whole page, including the
+// advertised high watermark, before publishing any observation progress.
+fn WorldWatch.observe(mut w: WorldWatch, page: ObservationBatch, session: str) -> str {
+    let .Some(frame) = w.current else { return "event.identity" }
+    if page.items.len() > 32 || w.observations.is_empty() ||
+        !page.observation.valid(session, frame.observation.world_incarnation) { return "event.identity" }
+    let marks = w.observations.clone()
+    for item in page.items {
+        let prior = marks[marks.len() - 1]
+        if item.observation.sequence <= prior.observation.sequence {
+            if !marks.contains(item) { return "event.duplicate_mismatch" }
+            continue
+        }
+        if !item.observation.valid(session, frame.observation.world_incarnation) ||
+            !item.observation.reaches(prior.observation) { return "event.identity" }
+        if item.observation.sequence - prior.observation.sequence != 1 ||
+            item.revision < prior.revision || item.revision - prior.revision > 1 { return "event.gap" }
+        marks.push(item.clone())
+    }
+    let last = marks[marks.len() - 1]
+    if last.revision != page.revision || last.observation != page.observation {
+        if marks.len() == w.observations.len() && !page.items.is_empty() {
+            let tail = page.items[page.items.len() - 1]
+            if tail.revision == page.revision && tail.observation == page.observation { return "" }
+        }
+        return "event.gap"
+    }
+    w.observations = if marks.len() > 33 { marks.slice(marks.len() - 33, marks.len()) } else { move marks }
+    ""
+}
+
+priv fn WorldWatch.observed(w: WorldWatch, frame: LiveFrame) -> bool {
+    if w.observations.is_empty() { return false }
+    let mark = w.observations[w.observations.len() - 1]
+    frame.revision == mark.revision && frame.observation == mark.observation
 }
 
 fn WorldWatch.ready(w: WorldWatch) -> bool {
     let .Some(current) = w.current else { return false }
     let .Some(required) = w.cursor else { return false }
-    w.issue.is_empty() && !w.syncing && current.cursor == required
+    w.issue.is_empty() && !w.syncing && current.cursor == required && w.observed(current)
 }
 
 @derive(std.Json, Eq)
@@ -343,7 +467,9 @@ fn Session.watch_job(mut c: Session) {
 }
 
 fn WorldWatch.next(w: WorldWatch) -> Watch {
-    if w.cursor is .Some(required) && w.current is .Some(frame) && frame.cursor.follows(required) { return .Changes }
+    if w.floor.is_some() { return .Snapshot }
+    if w.cursor is .Some(required) && w.current is .Some(frame) && frame.cursor.follows(required) &&
+        w.observed(frame) { return .Changes }
     .Snapshot
 }
 
@@ -364,10 +490,23 @@ fn Session.request_watch(mut c: Session, topic: Watch) {
         body.push("target", string("world"))
         body.push("world_id", string(world.id))
         method = "session.snapshot"
-        if topic == .Changes && world.cursor is .Some(cursor) {
+        if (topic == .Changes || topic == .VerifyGeneration) && world.cursor is .Some(cursor) {
             method = "session.subscribe"
             body.push("generation", string(cursor.generation))
             body.push("after_sequence", std.json.Value.from_u64(cursor.sequence))
+        } else if topic == .Observations && world.current is .Some(frame) {
+            method = "world.observe"
+            body.push("after", ichor.rpc.success(frame.observation).data)
+        }
+        let .Some(cat) = c.catalog else { return }
+        if !cat.world_read(method) || !cat.world_read("world.query") {
+            c.world = WorldWatch {}
+            if std.mem.replace(mut c.recovery, .None) is .Some(r) {
+                r.world = WorldWatch {}
+                c.recovery = .Some(move r)
+                c.resume_jobs()
+            }
+            return
         }
     }
     c.queue(method, body.finish(), .Watch(topic))
@@ -375,26 +514,108 @@ fn Session.request_watch(mut c: Session, topic: Watch) {
 
 priv fn expired(code: str) -> bool { code == "cursor.expired" || code == "cursor.invalid" }
 
+priv fn Catalog.world_read(cat: Catalog, method: str) -> bool {
+    let .Some(tool) = cat.lookup(method) else { return false }
+    tool.read && tool.target.split("|").contains("world")
+}
+
+priv fn WorldWatch.resnapshot(mut w: WorldWatch) -> Option<Watch> {
+    w.syncing = true
+    w.image = .None
+    if w.repairing {
+        // A second real expiry may race the handoff. Retain its new floor
+        // and resume with a fresh snapshot on the next ordinary poll.
+        if w.floor.is_some() { w.issue = "" }
+        else { w.issue = "world.gap" }
+        return .None
+    }
+    w.repairing = true
+    .Some(.Snapshot)
+}
+
 priv fn WorldWatch.read(mut w: WorldWatch, topic: Watch, code: str, data: std.json.Value,
-    project: Snapshot, session: str) -> Option<Watch> {
+    project: Snapshot, cat: Catalog) -> Option<Watch> {
     if w.id.is_empty() { return .None }
-    if topic == .Changes && (expired(code) || code.is_empty()) {
-        if code.is_empty() && (try std.json.decode<LiveBatch>(data.encode())) is .Ok(batch) {
-            if w.receive(batch, session) {
-                w.syncing = false
+    if topic == .Observations && (expired(code) || code.is_empty()) {
+        if expired(code) && (text_at(data, "target") != "world" || text_at(data, "world_id") != w.id ||
+            text_at(data, "retry") != "session.snapshot") { w.issue = "world.identity"; return .None }
+        w.issue = if code.is_empty() { "event.identity" } else { code.clone() }
+        if code.is_empty() && (try std.json.decode<ObservationBatch>(data.encode())) is .Ok(page) {
+            w.issue = w.observe(page, cat.session)
+            if w.issue.is_empty() {
                 if w.ready() { return .None }
-                return .Some(w.next())
+                w.syncing = true
+                return .Some(.Snapshot)
             }
         }
-        if w.evicted && w.syncing { w.issue = "world.gap"; return .None }
-        w = WorldWatch { id: w.id.clone(), pictures: w.pictures, evicted: true, floor: w.cursor.clone() }
-        return .Some(.Snapshot)
+        // Observation retention is independent. Keep every operation and
+        // its cursor, then resume them from the last accepted transaction.
+        return w.resnapshot()
+    }
+    if topic == .VerifyGeneration {
+        if !expired(code) {
+            w.issue = if code.is_empty() { "world.identity" } else { code.clone() }
+            return .None
+        }
+        // Operation retention is independent of a preceding observation
+        // expiry. One pinned snapshot may now follow this diagnostic.
+        w.repairing = false
+    }
+    if (topic == .Changes || topic == .VerifyGeneration) && (expired(code) || code.is_empty()) {
+        w.issue = if code.is_empty() { "event.identity" } else { code.clone() }
+        if code.is_empty() && (try std.json.decode<LiveBatch>(data.encode())) is .Ok(batch) {
+            if w.receive(batch, cat.session) {
+                let catching_up = w.syncing
+                w.syncing = false
+                if !w.ready() {
+                    // If both reads keep racing new edits, yield the input
+                    // slot to the ordinary poll instead of chasing forever.
+                    if w.chasing { w.chasing = false; return .None }
+                    w.chasing = true
+                    return .Some(w.next())
+                }
+                w.chasing = false
+                w.repairing = false
+                // Poll a running simulation once per ordinary watch. A
+                // snapshot catch-up never loops back into world.observe.
+                if (!catching_up || w.picture_issue == "conflict.stale_observation") &&
+                    cat.world_read("world.observe") && w.current is .Some(frame) && !frame.paused {
+                    return .Some(.Observations)
+                }
+                return .None
+            }
+        } else if expired(code) {
+            let .Ok(floor) = try std.json.decode<WorldCursor>(data.encode()) else { w.issue = "world.identity"; return .None }
+            if floor.target != "world" || floor.world_id != w.id || floor.generation.is_empty() ||
+                (w.cursor is .Some(old) && old.generation == floor.generation && !floor.follows(old)) {
+                w.issue = "world.identity"
+                return .None
+            }
+            w.floor = .Some(floor)
+        }
+        return w.resnapshot()
     }
     if !code.is_empty() { w.issue = code.clone(); return .None }
-    let baseline = w.cursor.is_none()
-    if (try std.json.decode<LiveFrame>(data.encode())) is .Ok(frame) && w.snapshot(move frame, project, session) {
+    let baseline = w.cursor.is_none() || w.syncing
+    if text_at(data, "schema") == "live-1" && !text_at(data, "build").is_empty() &&
+        data.get_view("redacted").is_none() && data.get_view("projection").is_none() &&
+        data.get_view("delivery").is_none() && data.get_view("covered_range").is_none() &&
+        (try std.json.decode<LiveFrame>(data.encode())) is .Ok(frame) && !frame.catalog.is_empty() {
+        // A new world can open between subscription and acquisition. Do
+        // not install that frame or trust it to pick a generation. Ask
+        // the service once about the last accepted operation cursor.
+        if w.floor.is_none() && w.cursor is .Some(prior) && frame.cursor.generation != prior.generation &&
+            w.current is .Some(old) && old.observation.world_incarnation != frame.observation.world_incarnation &&
+            frame.matches(w.id, project, cat.session) {
+            w.syncing = true
+            w.image = .None
+            return .Some(.VerifyGeneration)
+        }
+        if !w.snapshot(move frame, project, cat.session) { w.issue = "world.identity"; return .None }
         w.syncing = baseline
         if !w.ready() { return .Some(.Changes) }
+        w.chasing = false
+        w.repairing = false
     } else { w.issue = "world.identity" }
     .None
 }
@@ -444,11 +665,15 @@ fn Session.watched(mut c: Session, topic: Watch, code: str, data: std.json.Value
     let jobs = topic == .Job || topic == .Jobs
     let next = if std.mem.replace(mut c.recovery, .None) is .Some(r) {
         let request = if jobs { r.job.read(topic, code, data, r.project.snapshot) }
-            else { r.world.read(topic, code, data, r.project.snapshot, cat.session) }
+            else { r.world.read(topic, code, data, r.project.snapshot, cat) }
         // An invalid selected world can be corrected from the live panel.
         // A malformed or incomplete stream cannot pass the recovery barrier.
         if r.job.issue == "job.invalid" || r.world.issue == "world.gap" || r.world.issue == "world.identity" {
             c.lost(if jobs { r.job.issue } else { r.world.issue })
+            return
+        }
+        if !jobs && request.is_none() && r.world.issue.is_empty() && !r.world.id.is_empty() && !r.world.ready() {
+            c.lost("world.gap")
             return
         }
         c.recovery = .Some(move r)
@@ -456,7 +681,7 @@ fn Session.watched(mut c: Session, topic: Watch, code: str, data: std.json.Value
     } else {
         let .Some(p) = c.projection else { return }
         if jobs { c.job.read(topic, code, data, p.snapshot) }
-        else { c.world.read(topic, code, data, p.snapshot, cat.session) }
+        else { c.world.read(topic, code, data, p.snapshot, cat) }
     }
     if next is .Some(request) { c.request_watch(request) }
     else if c.recovery.is_some() {

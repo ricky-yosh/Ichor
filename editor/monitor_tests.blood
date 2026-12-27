@@ -285,3 +285,247 @@ test "GUI-EVENT-001 GUI-EVENT-004 world trace identity, observation and transact
     assert w.events.len() == 2 && w.cursor == .Some(second.cursor.clone())
     assert !w.snapshot(move frame, p.snapshot, "session")
 }
+
+fn world_view_now(service: ichor.live.State) -> LiveFrame fails { ichor.live.Error, std.json.Bad } {
+    std.json.decode<LiveFrame>(std.json.encode(service.snapshot()?))?
+}
+
+fn world_read(mut service: ichor.live.State, work: Work) -> Answer {
+    let read = ichor.rpc.Access { writer: "human" }
+    let reply = ichor.live.handle(mut service, read, work.method, work.params)
+    Answer { id: work.id, reply: decode_reply(work.id, ichor.rpc.respond(std.json.Value.from_u64(work.id), reply)) }
+}
+
+fn world_request(view: ichor.live.Snapshot, key: str) -> std.json.ObjectBuilder {
+    let args = std.json.object()
+    args.push("target", string(view.target))
+    args.push("world_id", string(view.world_id))
+    args.push("expected_revision", std.json.Value.from_u64(view.revision))
+    args.push("expected_observation", ichor.rpc.success(view.observation).data)
+    args.push("content_generation", string(view.content_generation))
+    args.push("idempotency_key", string(key))
+    args
+}
+
+fn world_move(mut service: ichor.live.State, key: str, x: f64) -> ichor.rpc.Reply fails { ichor.live.Error } {
+    let view = service.snapshot()?
+    let args = world_request(view, key)
+    args.push("command", ichor.rpc.success(ichor.live.Command {
+        op: "set", object_id: view.objects[0].object_id.clone(), path: "transform.position", value: [x, 0.0, 0.0],
+    }).data)
+    ichor.live.handle(mut service, ichor.rpc.Access { writer: "agent", world_edit: true }, "edit.apply", args.finish())
+}
+
+priv fn world_changes(mut service: ichor.live.State, cursor: WorldCursor) -> LiveBatch fails { std.json.Bad } {
+    let args = std.json.object()
+    args.push("target", string(cursor.target))
+    args.push("world_id", string(cursor.world_id))
+    args.push("generation", string(cursor.generation))
+    args.push("after_sequence", std.json.Value.from_u64(cursor.sequence))
+    let result = ichor.live.handle(mut service, ichor.rpc.Access { writer: "human" }, "session.subscribe", args.finish())
+    std.json.decode<LiveBatch>(result.data.encode())?
+}
+
+test "GUI-EVENT-001 GUI-EVENT-002 world operations reject changed or regressing safe points and revision jumps atomically" {
+    let scene = ichor.scene.State.new()
+    let project = initial(mut scene)?
+    let service = ichor.live.State.open("session")
+    let initial = world_view_now(service)?
+    let w = WorldWatch { id: initial.world_id.clone() }
+    assert w.snapshot(initial.clone(), project.snapshot, "session")
+    assert world_move(mut service, "one", 3.0)?.code.is_empty()
+    assert world_move(mut service, "two", 4.0)?.code.is_empty()
+    let batch = world_changes(mut service, initial.cursor)?
+    assert batch.events.len() == 2 && batch.cursor.revision == 2
+    for fault in ["revision", "epoch", "regress", "repeat", "tick", "session", "world", "stream", "generation", "order"] {
+        let bad = batch.clone()
+        match fault {
+            "revision" => { bad.events[1].cursor.revision += 1; bad.cursor.revision += 1 },
+            "epoch" => bad.events[1].observation.epoch = "other",
+            "regress" => bad.events[1].observation.sequence = 0,
+            "repeat" => bad.events[1].observation.sequence = 1,
+            "tick" => bad.events[1].observation.tick -= 1,
+            "session" => bad.events[1].observation.session_incarnation = "other",
+            "world" => bad.events[1].observation.world_incarnation = "other",
+            "stream" => bad.events[1].cursor.target = "project",
+            "generation" => bad.events[1].cursor.generation = "other",
+            _ => bad.events = [batch.events[1].clone(), batch.events[0].clone()],
+        }
+        if w.receive(bad, "session") { std.test.fail_msg(fault); return }
+        assert w.events.is_empty() && w.cursor == .Some(initial.cursor.clone()) && w.current == .Some(initial.clone())
+    }
+    assert w.receive(batch, "session") && !w.ready()
+    assert w.snapshot(world_view_now(service)?, project.snapshot, "session") && w.ready()
+    assert w.receive(batch, "session") && w.ready() && w.events == batch.events
+}
+
+test "GUI-EVENT-003 a running safe point advances without a transaction or a second user request" {
+    let scene = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut scene)
+    let service = ichor.live.State.open("session-a")
+    let frame = world_view_now(service)?
+    let .Some(project) = e.client.projection.clone() else { assert false; return }
+    e.change(.Open { window: 1, kind: "Scene" })
+    e.select(2, "root", 0)
+    e.change(.Open { window: 1, kind: "Live world" })
+    e.client.world = WorldWatch { id: frame.world_id.clone() }
+    assert e.client.world.snapshot(frame.clone(), project.snapshot, "session-a")
+    assert e.client.allowed("world.observe") && !frame.paused
+    assert service.advance(16_666_667)?
+    e.rotation = 1
+    e.poll()
+    // Move away while the request is in flight. Completing the read
+    // cannot reopen, focus or move the world or scene.
+    e.change(.Open { window: 1, kind: "Scene" })
+    let layout = e.layout.clone()
+    assert layout.roots[0].focus == 2
+    e.camera.view.x = 2.0
+    let camera = e.camera.view
+    for method in ["session.subscribe", "world.observe", "session.snapshot", "session.subscribe"] {
+        let .Some(pending) = e.client.pending.clone() else { std.test.fail_msg(method); return }
+        assert pending.work.method == method
+        if method == "world.observe" { assert pending.work.params.get("after")? == ichor.rpc.success(frame.observation).data }
+        if method == "session.snapshot" { assert !e.client.world.ready() }
+        e.answer(world_read(mut service, pending.work), 0)
+    }
+    assert e.client.pending.is_none() && e.client.world.ready() && e.client.world.events.is_empty()
+    assert e.client.world.current == .Some(world_view_now(service)?) && e.client.world.cursor == .Some(frame.cursor)
+    assert e.client.projection is .Some(p) && p.snapshot == project.snapshot && p.history == project.history
+    assert e.layout == layout && e.camera.view == camera && e.selected.lookup(2) is .Some(pick) && pick.object_id == "root"
+}
+
+priv fn observed_since(mut service: ichor.live.State, frame: LiveFrame) -> ObservationBatch fails { std.json.Bad } {
+    let args = std.json.object()
+    args.push("target", string(frame.target))
+    args.push("world_id", string(frame.world_id))
+    args.push("after", ichor.rpc.success(frame.observation).data)
+    let response = ichor.live.handle(mut service, ichor.rpc.Access { writer: "human" }, "world.observe", args.finish())
+    std.json.decode<ObservationBatch>(response.data.encode())?
+}
+
+test "GUI-EVENT-001 GUI-EVENT-002 GUI-EVENT-004 world.observe checks every retained mark before changing the watermark" {
+    let scene = ichor.scene.State.new()
+    let project = initial(mut scene)?
+    let service = ichor.live.State.open("session")
+    let start = world_view_now(service)?
+    let w = WorldWatch { id: start.world_id.clone() }
+    assert w.snapshot(start.clone(), project.snapshot, "session")
+    let prior = w.observations.clone()
+    assert service.advance(16_666_667)?
+    assert world_move(mut service, "one", 4.0)?.code.is_empty()
+    assert service.advance(33_333_334)?
+    let good = observed_since(mut service, start)?
+    assert good.items.len() == 3 && good.observation.sequence == 3 && good.revision == 1
+    for fault in ["gap", "order", "epoch", "session", "world", "tick", "phase", "id", "revision", "tail", "header"] {
+        let page = good.clone()
+        match fault {
+            "gap" => page.items = [good.items[0].clone(), good.items[2].clone()],
+            "order" => page.items = [good.items[1].clone(), good.items[0].clone(), good.items[2].clone()],
+            "epoch" => page.items[1].observation.epoch = "other",
+            "session" => page.items[1].observation.session_incarnation = "other",
+            "world" => page.items[1].observation.world_incarnation = "other",
+            "tick" => page.items[1].observation.tick -= 1,
+            "phase" => page.items[1].observation.phase = "",
+            "id" => page.items[1].observation.safe_point_id = "",
+            "revision" => page.items[1].revision = 3,
+            "tail" => page.items[2].revision = 0,
+            _ => page.revision += 1,
+        }
+        if w.observe(page, "session").is_empty() { std.test.fail_msg(fault); return }
+        assert w.observations == prior && w.events.is_empty() && w.current == .Some(start.clone())
+    }
+    assert w.observe(good, "session").is_empty()
+    let retained = w.observations.clone()
+    assert retained.len() == 4 && !w.ready()
+    assert w.observe(good, "session").is_empty() && w.observations == retained
+    let altered = good.clone()
+    altered.items[0].observation.safe_point_id = "substitute"
+    assert w.observe(altered, "session") == "event.duplicate_mismatch" && w.observations == retained
+    assert !w.snapshot(start.clone(), project.snapshot, "session")
+    assert w.snapshot(world_view_now(service)?, project.snapshot, "session") && !w.ready()
+    assert w.receive(world_changes(mut service, start.cursor)?, "session") && w.ready()
+    assert w.events.len() == 1 && w.observations == retained && w.current == .Some(world_view_now(service)?)
+}
+
+priv fn checkpoint_action(mut service: ichor.live.State, method: str) -> ichor.rpc.Reply fails { ichor.live.Error } {
+    let s = service.snapshot()?
+    let actor = ichor.rpc.Access { writer: "owner", world_edit: true, debug: true }
+    let pre = ichor.live.Preconditions {
+        target: s.target.clone(), world_id: s.world_id.clone(), expected_revision: s.revision,
+        expected_observation: s.observation.clone(), content_generation: s.content_generation.clone(),
+        idempotency_key: method.clone(),
+    }
+    // Exercise the live producer without linking development handlers into Rune.
+    if method == "debug.pause" || method == "debug.step" {
+        return service.submit(actor, method, pre, ichor.live.Change {}) { mut t =>
+            if method == "debug.pause" { t.clock.pause(); return t.sync() }
+            if (try t.clock.step()).is_err() { return "world.exhausted" }
+            t.finish_tick()
+        }
+    }
+    let args = world_request(s, method)
+    args.push("name", string("door"))
+    ichor.live.handle(mut service, actor, method, args.finish())
+}
+
+test "GUI-EVENT-001 GUI-EVENT-004 a checkpoint may repeat a safe point but only restore may rewind in a fresh epoch" {
+    let scene = ichor.scene.State.new()
+    let p = initial(mut scene)?
+    let service = ichor.live.State.open("session")
+    let start = world_view_now(service)?
+    let w = WorldWatch { id: start.world_id.clone() }
+    assert w.snapshot(start.clone(), p.snapshot, "session")
+    assert checkpoint_action(mut service, "debug.pause")?.code.is_empty()
+    let paused = world_view_now(service)?
+    let checkpoint = WorldWatch { id: paused.world_id.clone() }
+    assert checkpoint.snapshot(paused.clone(), p.snapshot, "session")
+    assert checkpoint_action(mut service, "session.checkpoint")?.code.is_empty()
+    assert checkpoint.receive(world_changes(mut service, paused.cursor)?, "session")
+    let saved = world_view_now(service)?
+    assert saved.observation == paused.observation && saved.cursor != paused.cursor
+    let swapped = saved.clone()
+    swapped.objects[0].position[0] = 42.0
+    assert !checkpoint.snapshot(move swapped, p.snapshot, "session") && checkpoint.current == .Some(paused)
+    assert checkpoint.snapshot(move saved, p.snapshot, "session") && checkpoint.ready()
+    assert checkpoint_action(mut service, "debug.step")?.code.is_empty()
+    assert checkpoint_action(mut service, "session.restore")?.code.is_empty()
+    let delivery = world_changes(mut service, start.cursor)?
+    assert delivery.events.len() == 4 && delivery.events[0].observation == delivery.events[1].observation
+    let step = delivery.events[2]
+    let restore = delivery.events[3]
+    assert restore.observation.tick < step.observation.tick && restore.observation.epoch != step.observation.epoch
+    for fault in ["same epoch", "no reset", "wrong operation", "false repeat"] {
+        let bad = delivery.clone()
+        match fault {
+            "same epoch" => bad.events[3].observation.epoch = step.observation.epoch.clone(),
+            "no reset" => bad.events[3].observation.sequence = 1,
+            "wrong operation" => bad.events[3].operation = "edit.apply",
+            _ => bad.events[1].observation.safe_point_id = "different",
+        }
+        assert !w.receive(bad, "session") && w.events.is_empty() && w.cursor == .Some(start.cursor.clone())
+    }
+    assert w.receive(delivery, "session")
+    assert w.snapshot(world_view_now(service)?, p.snapshot, "session") && w.ready()
+    assert w.receive(delivery, "session") && w.ready() && w.events == delivery.events
+    for fault in ["writer", "trace", "input", "world", "session", "epoch", "transaction"] {
+        let bad = delivery.clone()
+        match fault {
+            "writer" => bad.events[3].writer = "different",
+            "trace" => bad.events[3].trace_id = "other",
+            "input" => bad.events[3].input = .Null,
+            "world" => bad.events[3].cursor.world_id = "other",
+            "session" => bad.events[3].observation.session_incarnation = "old",
+            "epoch" => bad.events[3].observation.epoch = "old",
+            _ => bad.events[3].transaction_id = "other",
+        }
+        assert !w.receive(bad, "session") && w.issue == "event.duplicate_mismatch"
+        assert w.events == delivery.events && w.cursor == .Some(delivery.cursor.clone())
+    }
+    assert world_move(mut service, "after-restore", 7.0)?.code.is_empty()
+    let next = world_changes(mut service, delivery.cursor)?
+    let old = next.clone()
+    old.events[0].observation.epoch = step.observation.epoch.clone()
+    assert !w.receive(old, "session") && w.events == delivery.events
+    assert w.receive(next, "session") && w.snapshot(world_view_now(service)?, p.snapshot, "session") && w.ready()
+}

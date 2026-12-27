@@ -1103,6 +1103,21 @@ output or assistive technology.
   blood test engine/texture/ engine/author/texture_tests.blood engine/author/texture_terrain_tests.blood engine/author/domain_model_tests.blood editor/texture_tests.blood editor/texture_load_tests.blood engine/content/catalog_tests.blood engine/content/collision_tests.blood engine/gamecode/terrain_binding_tests.blood --engine native --timeout 2100 --json --show-output
   blood test integration/host_driver_tests.blood integration/texture_tests.blood integration/texture_terrain_tests.blood integration/texture_export_tests.blood integration/texture_editor_tests.blood --engine native --timeout 2100 --json
   ```
+- **GUI-EVENT-001–004, GUI-EVENT-008**. At `c4184117`, all 35
+  selected checks passed with the `9e0c74b9` dev binaries on Linux.
+  [World reduction](../editor/streams.blood) checks the entire retained
+  page before advancing. An operation may repeat the tick without
+  advancing the transaction revision. Running simulation can advance
+  observation without any operation. [Expiry tests](../editor/recovery_tests.blood)
+  interleave catch-up, authorization loss and replacement under the
+  same name in memory. [Owner and peer](../integration/world_editor_tests.blood)
+  checked three distinct safe points at tick 90, exact edit and
+  Resume/Pause identity, denied observation and the subsequent Step.
+  Repeat expiry races across processes and test lifecycle separately.
+
+  ```sh
+  blood test editor/monitor_tests.blood editor/world_view_tests.blood editor/recovery_tests.blood editor/activity_tests.blood integration/authority_tests.blood integration/world_editor_tests.blood --engine native --timeout 2100 --json --show-output
+  ```
 
 ## Merged-main debugging and catalog checks
 
