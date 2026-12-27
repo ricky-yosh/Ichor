@@ -5,8 +5,43 @@ struct PaintImage {
     model: ui.ImageId, uv: ui.ImageId, width: u64, height: u64,
 }
 
+// Prepare only when the visible canvas needs its paired CPU images.
+// A surface read, source change, camera change or channel change drops
+// the old projection. Changing the brush does not invalidate the images.
+fn Session.prepare_paint(mut c: Session, id: u64) {
+    let .Some(s) = c.sources.get_view(id) else { return }
+    if s.paint.drag != 0 || s.paint.model.is_none() { return }
+    if s.source is .Some(info) && s.paint.current(info, s.version) && s.paint.display.is_some() { return }
+    let .Some(state) = c.sources.remove(id) else { return }
+    defer c.sources.insert(id, move state)
+    state.paint.clear_display()
+    if c.phase != .Live || !c.source_readable() || !c.allowed("author.source.surface") ||
+        state.kind != "texture" || !state.commands.is_empty() { return }
+    let .Some(p) = c.projection else { return }
+    if !p.stale.is_empty() || state.stale(p.snapshot) { return }
+    let .Some(info) = state.source else { return }
+    let .Some(data) = info.data else { return }
+    let .Some(model) = state.paint.model else { return }
+    let .Some(camera) = state.paint.camera else { return }
+    let ready = ichor.texture.prepare_drag(data, model, camera, state.paint.settings.channel(), 216) ?? return
+    state.paint.pin = .Some(paint_pin(info, state.version))
+    state.paint.display = .Some(.Ready(move ready))
+}
+
+priv fn SourcePanel.paint_changed(state: SourcePanel) -> bool {
+    state.paint.pin.is_some() && !(state.source is .Some(info) && state.paint.current(info, state.version))
+}
+
 fn SourcePanel.paint_frames(state: SourcePanel) -> Option<ichor.texture.Views> {
+    if state.paint_changed() { return .None }
     if state.paint.live is .Some(drag) { return .Some(drag.frames().to_owned()) }
+    if state.source is .Some(info) && state.paint.current(info, state.version) && state.paint.display is .Some(display) {
+        match display {
+            .Ready(ready) if state.commands.is_empty() => return .Some(ready.frames().to_owned()),
+            .Released { frames, .. } if state.commands.len() == 1 => return .Some(frames.clone()),
+            _ => (),
+        }
+    }
     let camera = state.paint.camera?
     let painting = state.paint_preview()?
     (try painting.views(camera, state.paint.settings.channel(), 216)).ok()
@@ -16,21 +51,23 @@ fn SourcePanel.paint_frames(state: SourcePanel) -> Option<ichor.texture.Views> {
 // pointer capture. The completed gesture remains in its private source tab.
 fn synchronize_paint(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) needs { ui.WindowHost } {
     let wanted: Map<u64, u64> = Map.new()
-    if e.client.phase == .Live && e.client.source_readable() && e.client.allowed("author.source.surface") {
+    if e.client.phase == .Live && e.client.source_readable() && e.client.allowed("author.source.surface") &&
+        e.client.projection is .Some(p) && p.stale.is_empty() {
         for root in e.layout.roots {
             if root.suspended || !runner.is_open(root.id) { continue }
             for group in root.groups {
                 if !e.visible(root, group) { continue }
-                if e.client.sources.get_view(group.active) is .Some(s) && s.kind == "texture" && s.paint.model.is_some() {
+                if e.client.sources.get_view(group.active) is .Some(s) && s.kind == "texture" &&
+                    s.paint.model.is_some() && !s.stale(p.snapshot) {
                     wanted.insert(group.active, root.id)
                 }
             }
         }
     }
     for id in e.client.sources.keys_view().to_vec() {
-        if !(e.client.sources.get_view(id) is .Some(state) && state.paint.drag != 0) { continue }
-        if wanted.contains(id) && e.client.projection is .Some(p) && p.stale.is_empty() &&
-            e.client.sources.get_view(id) is .Some(form) && !form.stale(p.snapshot) { continue }
+        let .Some(state) = e.client.sources.get_view(id) else { continue }
+        if state.paint.drag == 0 && state.paint.display.is_none() { continue }
+        if wanted.contains(id) && !state.paint_changed() { continue }
         if e.client.sources.remove(id) is .Some(held) {
             held.paint.cancel()
             e.client.sources.insert(id, move held)
@@ -47,6 +84,7 @@ fn synchronize_paint(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) need
     }
     for id in wanted.keys_view() {
         if e.paint_images.contains(id) { continue }
+        e.client.prepare_paint(id)
         let .Some(s) = e.client.sources.get_view(id) else { continue }
         let .Some(window) = wanted.lookup(id) else { continue }
         let .Some(frames) = s.paint_frames() else { continue }
@@ -210,9 +248,17 @@ priv fn paint_palette(mut v: ui.View<Action>, e: Editor, panel: u64, state: Sour
 }
 
 priv fn paint_layers(mut v: ui.View<Action>, e: Editor, id: u64, state: SourcePanel, info: SourceInfo) {
+    if state.paint_changed() { return }
     if state.paint.live is .Some(drag) {
         // Reuse the decoded layers without listing the in-flight stroke.
         paint_stack(mut v, e.appearance, id, state, drag.press(), drag.press().next_id - 1)
+        return
+    }
+    if state.paint.current(info, state.version) && state.paint.display is .Some(display) {
+        match display {
+            .Ready(ready) => paint_stack(mut v, e.appearance, id, state, ready.press(), 0),
+            .Released { painting, .. } => paint_stack(mut v, e.appearance, id, state, painting, 0),
+        }
         return
     }
     let .Some(data) = info.data else { return }

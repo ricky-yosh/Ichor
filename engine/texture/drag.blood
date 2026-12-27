@@ -1,99 +1,228 @@
 namespace ichor.texture
 
-// Bucket by the *projected center*, not by the pixel where the texture
+// Bucket by the projected center, not by the pixel where the texture
 // happened to be displayed. One bucket can serve both panes across a seam.
 priv const BIN: u64 = 16
 
 @derive(Copy)
 struct DragTarget {
-    center: Sample, weight: f64, pixel: u32, texel: u32, basis: u32,
+    center: Sample, weight: f64 = 0.0, pixel: u32, texel: u32, basis: u32,
 }
 
-/// A disposable display cache. The editable mask is always recomputed
-/// from the complete path by preview on release and by the service.
+/// The paired display moves into the gesture. It owns exactly one decoded
+/// painting and one projection index. Neither is sent to the service.
 pub struct DragPreview {
-    press: Painting, camera: Camera, brush: Brush, channel: Channel,
-    bins: Vec<Vec<DragTarget>>, bases: Vec<Basis>, columns: u64,
-    previous: Sample, count: u64 = 1, frames: Views,
+    press: Painting, camera: Camera, channel: Channel, layout: Atlas, index: ProjectedIndex,
+    cache: LayerCache, bins: Vec<Vec<DragTarget>>, bases: Vec<Basis>, columns: u64, frames: Views, check_work: bool,
+    previous: Sample = Sample { x: 0.0, y: 0.0 }, count: u64 = 0, layer: u64 = 0,
 }
 
 pub fn DragPreview.frames(d: DragPreview) -> view Views { d.frames }
 pub fn DragPreview.press(d: DragPreview) -> view Painting { d.press }
 
-// Payload retained for display coverage, excluding output images, the
-// painting and allocator overhead. No second 2048² mask is retained.
+// Exclude owners and editable spans. Include projection bounds, patch bases,
+// both display targets, cached layer runs and the transient block lookup.
 pub fn DragPreview.target_bytes(d: DragPreview, reserved: bool = false) -> u64 {
     let bytes = (if reserved { d.bins.cap() } else { d.bins.len() }) * std.mem.size_of<Vec<DragTarget>>()
     for bin in d.bins { bytes += (if reserved { bin.cap() } else { bin.len() }) * std.mem.size_of<DragTarget>() }
+    bytes += (if reserved { d.index.blocks.cap() } else { d.index.blocks.len() }) * std.mem.size_of<ProjectedBlock>()
+    bytes += (if reserved { d.index.centers.cap() } else { d.index.centers.len() }) * std.mem.size_of<Sample>()
+    bytes += (if reserved { d.layout.patches.cap() } else { d.layout.patches.len() }) * std.mem.size_of<Patch>()
+    bytes += (d.layout.owners.len() + 63) / 64 * std.mem.size_of<u32>()
+    bytes += (if reserved { d.bases.cap() } else { d.bases.len() }) * std.mem.size_of<Basis>()
+    bytes += (if reserved { d.cache.runs.cap() } else { d.cache.runs.len() }) * std.mem.size_of<LayerRun>()
+    for run in d.cache.runs {
+        bytes += (if reserved { run.layers.cap() } else { run.layers.len() }) * std.mem.size_of<LayerMix>()
+    }
     bytes
+}
+
+/// Prepare the ordinary, unpainted model and UV images for the visible
+/// canvas. Geometry, occlusion and saved layers are independent of the
+/// brush, selected layer, ink and eventual press coordinates.
+pub fn prepare_drag(source: std.json.Value, model: Model, camera: Camera, channel: Channel,
+    side: u64) -> DragPreview fails { Error } {
+    if !camera.valid() || side == 0 || side > 1024 ||
+        camera.width * camera.height + side * side > 262144 { fail problem("texture.extent") }
+    let p = read(source)?
+    p.bind(model)?
+    let layout = p.layout()?
+    let screen = projection(layout, model, camera)
+    let targets = Vec.with_capacity<u32>(camera.width * camera.height + side * side)
+    for _ in 0..camera.width * camera.height { targets.push(0) }
+    let cache = LayerCache { capture: true }
+    let frames = p.render_views(camera, channel, side, layout, mut targets, mut cache)?
+    let strokes = 1u64
+    let saved = 0u64
+    for layer in p.layers {
+        strokes += layer.strokes.len()
+        for s in layer.strokes { saved += s.coverage.texels }
+    }
+    if targets.len() * (screen.surfaces.len() + strokes) > 268_435_456 { fail problem("texture.limit") }
+    let columns = (camera.width + BIN - 1) / BIN
+    let bins = Vec.filled<Vec<DragTarget>>(columns * ((camera.height + BIN - 1) / BIN), [])
+    let (index, owned) = screen.blocks(layout, camera)
+    let slots = Vec.filled<u32>((layout.owners.len() + 63) / 64, 0)
+    for i in 0..index.blocks.len() { slots[index.blocks[i].start / 64] = (i + 1).to_u32() }
+    for k in 0..targets.len() {
+        if targets[k] == 0 { continue }
+        let texel = targets[k].to_u64() - 1
+        let slot = slots[texel / 64]
+        if slot == 0 { continue }
+        let block = index.blocks[slot.to_u64() - 1]
+        let center = if block.offset == std.u64.MAX {
+            let .Some(point) = screen.texel(layout, texel) else { continue }
+            let p = Sample { x: point.x, y: point.y }
+            if !camera.contains(p) || !screen.visible(p, point.z) { continue }
+            p
+        } else {
+            if (block.visible & (1u64 << (texel - block.start))) == 0 { continue }
+            index.centers[block.offset + texel - block.start]
+        }
+        let bin = center.y.to_u64() / BIN * columns + center.x.to_u64() / BIN
+        bins[bin].push(DragTarget { center, pixel: k.to_u32(), texel: texel.to_u32(), basis: layout.owners[texel] - 1 })
+    }
+    let bases: Vec<Basis> = []
+    for patch in layout.patches { bases.push(patch.basis()?) }
+    // Even a full new mask cannot cover more than all owned centers.
+    // Use the exact composition check whenever that bound is inconclusive.
+    let check_work = saved + owned * (strokes + 1) > 268_435_456
+    DragPreview { press: move p, camera, channel, layout: move layout, index: move index, check_work,
+        cache: move cache, bins: move bins, bases: move bases, columns, frames: move frames }
 }
 
 pub fn drag_preview(source: std.json.Value, model: Model, operation: std.json.Value, channel: Channel,
     side: u64) -> DragPreview fails { Error } {
     if (operation.get("op") ?? .Null).as_str() != .Some("texture.paint") { fail problem("validation.failed") }
-    let p = preview(source, model, operation)?
-    let i = p.layer((operation.get("layer") ?? .Null).as_u64() ?? fail problem("texture.layer"))?
-    let stroke = p.layers[i].strokes[p.layers[i].strokes.len() - 1]
-    let brush = stroke.brush
-    let camera = stroke.camera
-    if stroke.path.len() != 1 || brush.spacing != 0.0 { fail problem("texture.brush") }
-    if side == 0 || side > 1024 || camera.width * camera.height + side * side > 262144 { fail problem("texture.extent") }
-    let layout = p.layout()?
-    let screen = projection(layout, model, camera)
-    let targets = Vec.filled<u32>(camera.width * camera.height, 0)
-    let frames = p.render_views(camera, channel, side, layout, mut targets)?
-    let strokes: u64 = 0
-    for layer in p.layers { strokes += layer.strokes.len() }
-    if targets.len() * (screen.surfaces.len() + strokes) > 268_435_456 { fail problem("texture.limit") }
-    let columns = (camera.width + BIN - 1) / BIN
-    let bins = Vec.filled<Vec<DragTarget>>(columns * ((camera.height + BIN - 1) / BIN), [])
-    for k in 0..targets.len() {
-        if targets[k] == 0 { continue }
-        let texel = targets[k].to_u64() - 1
-        let .Some(point) = screen.texel(layout, texel) else { continue }
-        let center = Sample { x: point.x, y: point.y }
-        if !camera.contains(center) || !screen.visible(center, point.z) { continue }
-        let bin = center.y.to_u64() / BIN * columns + center.x.to_u64() / BIN
-        bins[bin].push(DragTarget { center, weight: stroke.coverage.weight(texel), pixel: k.to_u32(),
-            texel: texel.to_u32(), basis: layout.owners[texel] - 1 })
-    }
-    let bases: Vec<Basis> = []
-    for patch in layout.patches { bases.push(patch.basis()?) }
-    let previous = stroke.path[0]
-    DragPreview { press: move p, camera, brush, channel, bins: move bins, bases: move bases,
-        columns, previous, frames: move frames }
+    let c = checked_command(operation, model)?
+    let camera = c.camera ?? fail problem("texture.brush")
+    if !camera.valid() { fail problem("texture.brush") }
+    let d = prepare_drag(source, model, camera, channel, side)?
+    d.start(c)?
+    d
 }
 
-// A continuous stroke contributes the maximum over its segments. Only a
-// new maximum needs to recompose this texel. Never blend a second time
-// over already quantized frame bytes. Spaced stamps use the full sweep.
+pub fn DragPreview.begin(move d: DragPreview, operation: std.json.Value) -> DragPreview fails { Error } {
+    let c = checked_command(operation, d.press.model)?
+    d.start(c)?
+    d
+}
+
+priv fn DragPreview.start(mut d: DragPreview, c: Command) fails { Error } {
+    if d.count != 0 || c.op != "texture.paint" { fail problem("validation.failed") }
+    let brush = c.brush ?? fail problem("texture.brush")
+    if c.camera != .Some(d.camera) || c.path.len() != 1 || brush.spacing != 0.0 { fail problem("texture.brush") }
+    d.layer = d.press.paint_layer(c.layer, c.ink, c.erase)?
+    d.press.paint_at(d.layer, d.camera, brush, c.path, c.ink, c.erase, d.layout, d.index)?
+    d.validate_composite(c.ink)?
+    d.previous = c.path[0]
+    d.segment_to(c.path[0])?
+}
+
+// Saved spans and bases were validated while rendering the idle canvas.
+// A new normal or layer mask can still cancel a normal outside either pane.
+priv fn DragPreview.validate_composite(d: DragPreview, ink: Ink) fails { Error } {
+    if d.check_work || ink.normal.is_some() || ink.mask.is_some() { let _ = compose(d.press, d.layout)? }
+}
+
+// Reuse one quantization while the saved span weights, basis and incoming
+// strength are all identical. The two output panes still use their own
+// tint. Never blend over quantized frame bytes.
+priv struct Run {
+    start: u64 = 0, end: u64 = 0, basis: u32 = 0, strength: f64 = 0.0,
+    one: Maps, model: u32 = 0, uv: u32 = 0,
+}
+
+// Adjacent screen pixels often point into the same row of the saved
+// mask. Reuse only the exact interval, including gaps between spans.
+@derive(Copy)
+priv struct Cursor { start: u64 = 0, end: u64 = 0, weight: f64 = 0.0 }
+
+priv fn Cursor.sample(mut cursor: Cursor, mask: Mask, texel: u64) -> f64 {
+    if texel < cursor.start || texel >= cursor.end {
+        let (weight, start, end) = mask.interval(texel)
+        cursor.start = start
+        cursor.end = end
+        cursor.weight = weight
+    }
+    cursor.weight
+}
+
+priv fn Run.update(mut run: Run, mut target: DragTarget, strength: f64, p: Painting, bases: Vec<Basis>,
+    cache: LayerCache, channel: Channel, mut frames: Views) fails { Error } {
+    let texel = target.texel.to_u64()
+    if texel < run.start || texel >= run.end || target.basis != run.basis || run.strength != strength {
+        let result = p.composite(texel, bases[target.basis.to_u64()], p.next_id - 1, strength, cache.find(texel))?
+        run.one.store(0, result, p.base)?
+        run.model = display(run.one, 0, channel, p.base.tint)
+        run.uv = display(run.one, 0, channel, 0xffffffff)
+        run.start = result.run.start
+        run.end = result.run.end
+        run.strength = strength
+        run.basis = target.basis
+    }
+    target.weight = strength
+    let pixel = target.pixel.to_u64()
+    let model_pixels = frames.model.width * frames.model.height
+    if pixel < model_pixels { frames.model.set(pixel, run.model) }
+    else { frames.uv.set(pixel - model_pixels, run.uv) }
+}
+
+// A continuous stroke contributes the maximum over its segments. Spaced
+// stamps and a first dab without a covered texel use the ordinary sweep.
 pub fn DragPreview.extend(mut d: DragPreview, point: Sample) fails { Error } {
-    if d.count >= PATH_LIMIT || !d.camera.contains(point) { fail problem("texture.path") }
-    let radius = d.brush.diameter * 0.5
+    if d.count == 0 || d.count >= PATH_LIMIT || !d.camera.contains(point) { fail problem("texture.path") }
+    d.segment_to(point)?
+}
+
+priv fn DragPreview.segment_to(mut d: DragPreview, point: Sample) fails { Error } {
+    let strokes = d.press.layers[d.layer].strokes
+    let stroke = strokes[strokes.len() - 1]
+    let brush = stroke.brush
+    let radius = brush.diameter * 0.5
     let x0 = (point.x.min(d.previous.x) - radius).max(0.0).to_u64() / BIN
     let y0 = (point.y.min(d.previous.y) - radius).max(0.0).to_u64() / BIN
     let x1 = std.num.min(d.columns, (point.x.max(d.previous.x) + radius).to_u64() / BIN + 1)
     let y1 = std.num.min(d.bins.len() / d.columns, (point.y.max(d.previous.y) + radius).to_u64() / BIN + 1)
-    let model_pixels = d.camera.width * d.camera.height
-    let one = maps(1, 1, d.press.base)
+    let run = Run { one: maps(1, 1, d.press.base) }
+    let cursor = Cursor {}
     for y in y0..y1 {
         for x in x0..x1 {
             for target in mut d.bins[y * d.columns + x] {
-                if target.weight == d.brush.opacity { continue }
-                let w = d.brush.weight(segment(target.center, d.previous, point)) * d.brush.opacity
+                if target.weight == brush.opacity { continue }
+                let w = if d.count == 0 { cursor.sample(stroke.coverage, target.texel.to_u64()) }
+                    else { brush.weight(segment(target.center, d.previous, point)) * brush.opacity }
                 if w <= target.weight { continue }
-                let result = d.press.composite(target.texel.to_u64(), d.bases[target.basis.to_u64()], d.press.next_id - 1, w)?
-                one.store(0, result, d.press.base)?
-                target.weight = w
-                let pixel = target.pixel.to_u64()
-                if pixel < model_pixels {
-                    d.frames.model.set(pixel, display(one, 0, d.channel, d.press.base.tint))
-                } else {
-                    d.frames.uv.set(pixel - model_pixels, display(one, 0, d.channel, 0xffffffff))
-                }
+                run.update(mut target, w, d.press, d.bases, d.cache, d.channel, mut d.frames)?
             }
         }
     }
     d.previous = point
     d.count += 1
+}
+
+/// Recompute the entire mask from the released command, including a new
+/// endpoint on Up. Reconcile both images with those exact weights before
+/// dropping the spatial index. A failure consumes the disposable gesture.
+pub fn DragPreview.finish(move d: DragPreview, operation: std.json.Value) -> (Painting, Views) fails { Error } {
+    if d.count == 0 { fail problem("texture.path") }
+    let c = checked_command(operation, d.press.model)?
+    let first = d.press.layers[d.layer].strokes.pop() ?? fail problem("texture.stroke")
+    d.press.next_id -= 1
+    if c.op != "texture.paint" || c.layer != d.press.layers[d.layer].id || c.camera != .Some(d.camera) ||
+        c.brush != .Some(first.brush) || c.ink != first.ink || c.erase != first.erase ||
+        c.path.is_empty() || c.path[0] != first.path[0] { fail problem("validation.failed") }
+    let i = d.press.paint_layer(c.layer, c.ink, c.erase)?
+    d.press.paint_at(i, d.camera, first.brush, c.path, c.ink, c.erase, d.layout, d.index)?
+    d.validate_composite(c.ink)?
+    let mask = d.press.layers[i].strokes[d.press.layers[i].strokes.len() - 1].coverage
+    let run = Run { one: maps(1, 1, d.press.base) }
+    let cursor = Cursor {}
+    for bin in mut d.bins {
+        for target in mut bin {
+            let w = cursor.sample(mask, target.texel.to_u64())
+            if w != target.weight { run.update(mut target, w, d.press, d.bases, d.cache, d.channel, mut d.frames)? }
+        }
+    }
+    (move d.press, move d.frames)
 }

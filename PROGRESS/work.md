@@ -1077,6 +1077,32 @@ output or assistive technology.
   blood test engine/content/ engine/gamecode/terrain_binding_tests.blood --engine native --timeout 600 --json
   blood test integration/activation_parity_tests.blood integration/paired_activation_tests.blood --engine native --timeout 2100 --show-output --json
   ```
+- **TEXTURE-001–003, CONTENT-019**. The [same hull](../editor/texture_load_tests.blood)
+  at `4f7bb552` matched command replay, both CPU images and all six
+  map digests. The earlier [drag](../engine/texture/drag.blood) prepared
+  a full projection at press. Preparation ahead of input reduced press
+  p95 from 2,099.62 to 8.95 ms. Move p95 was 2.33 ms. Over 25,600
+  samples p95 was 2.39 ms and the maximum was 373.83 ms. Estimated mask
+  work with reserve was 51,359,648 B. Release to queue and through both
+  previews (25.91 and 26.24 ms p95) still missed 16.67 ms. Preparation
+  itself cost 1,731.60 ms p95. These are Linux CPU measurements on the
+  worker revision with the earlier importer. Keep the long tail, setup,
+  commit, real pointer and GPU checks open.
+  With importer `1526e8a8` at `9e0c74b9`, 54/54 native checks, check,
+  lint, the five-target dev build and [upgrade](../integration/README.md#reopen-an-earlier-paired-publication)
+  from `8f3791dc` passed. The first four-file process run passed
+  8/9. The Rune child exited during the shared/forked test.
+  [Restricted child diagnostics](../integration/host_driver_tests.blood)
+  at `2b5e4ab0` located the failure at the first press, before choosing
+  Shared or Fork. Keep the image when declining an idle press. Cancel
+  an active gesture on scope loss. At `34c0c3d1` all 10 process-suite
+  cases passed, including the diagnostic control and the original nine.
+
+  ```sh
+  ICHOR_TEXTURE_LOAD=1 blood test editor/texture_load_tests.blood --engine native --timeout 2100 --show-output
+  blood test engine/texture/ engine/author/texture_tests.blood engine/author/texture_terrain_tests.blood engine/author/domain_model_tests.blood editor/texture_tests.blood editor/texture_load_tests.blood engine/content/catalog_tests.blood engine/content/collision_tests.blood engine/gamecode/terrain_binding_tests.blood --engine native --timeout 2100 --json --show-output
+  blood test integration/host_driver_tests.blood integration/texture_tests.blood integration/texture_terrain_tests.blood integration/texture_export_tests.blood integration/texture_editor_tests.blood --engine native --timeout 2100 --json
+  ```
 
 ## Merged-main debugging and catalog checks
 

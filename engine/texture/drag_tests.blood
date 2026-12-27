@@ -60,3 +60,103 @@ test "TEXTURE-003 a 257th distinct input cannot retain the prefix as a completed
         else { assert false; return }
     assert bounds.code == "texture.path" && p == before && read(source)? == before
 }
+
+test "TEXTURE-003 prepared views follow the exact press and a changed final endpoint in both panes" {
+    let p = hull_coat()?
+    p.base.tint = 0x52ffc0ff
+    let source = ichor.rpc.success(p).data
+    for channel in [Channel.Composite, Channel.Normal, Channel.Roughness] {
+        let ready = prepare_drag(source, p.model, hull_camera(), channel, 64)?
+        assert !ready.cache.runs.is_empty()
+        let uncached = ready.clone()
+        uncached.cache = LayerCache {}
+        let idle = p.views(hull_camera(), channel, 64)?
+        assert ready.press() == p && ready.frames().model.pixels == idle.model.pixels && ready.frames().uv.pixels == idle.uv.pixels
+        let first = drag_command([on_row(15.0)], 0.25, false)
+        let active = DragPreview.begin(move ready, first)?
+        let pressed = preview(source, p.model, first)?
+        let dab = pressed.views(hull_camera(), channel, 64)?
+        assert active.press() == pressed && active.frames().model.pixels == dab.model.pixels && active.frames().uv.pixels == dab.uv.pixels
+        active.extend(on_row(25.0))?
+        let release = drag_command([on_row(15.0), on_row(25.0), on_row(65.0)], 0.25, false)
+        let (actual, frames) = DragPreview.finish(move active, release)?
+        let direct = DragPreview.begin(move uncached, first)?
+        let (fallback, pair) = DragPreview.finish(move direct, release)?
+        let expected = preview(source, p.model, release)?
+        let full = expected.views(hull_camera(), channel, 64)?
+        assert actual == expected && frames.model.pixels == full.model.pixels && frames.uv.pixels == full.uv.pixels
+        assert fallback == expected && pair.model.pixels == full.model.pixels && pair.uv.pixels == full.uv.pixels
+        assert frames.uv.pixels != dab.uv.pixels
+    }
+    assert read(source)? == p
+}
+
+test "TEXTURE-003 prepared paint rejects stale geometry and changed commands and checks offscreen normals" {
+    let p = create(hull_model()?, 32, 8, 1, false, Base {})?
+    let source = ichor.rpc.success(p).data
+    let stale = p.model.clone()
+    stale.revision += 1
+    let .Err(mismatch) = try prepare_drag(source, stale, hull_camera(), .Composite, 64) else { assert false; return }
+    assert mismatch.code == "texture.stale_mesh"
+    let ready = prepare_drag(source, p.model, hull_camera(), .Composite, 64)?
+    let first = drag_command([on_row(15.0)], 1.0, false)
+    let camera = std.json.Value.parse(first.encode().replace(r#""scale":1"#, r#""scale":2"#))?
+    assert (try DragPreview.begin(ready.clone(), camera)).is_err()
+    assert (try DragPreview.begin(ready.clone(), drag_command([on_row(55.0)], 1.0, false))).is_err()
+    let active = DragPreview.begin(move ready, first)?
+    let forged = std.json.Value.parse(first.encode().replace(r#""op":"#, r#""coverage":[],"op":"#))?
+    assert (try DragPreview.finish(active.clone(), forged)).is_err()
+    let changed = drag_command(hull_path(), 1.0, true)
+    assert (try DragPreview.finish(move active, changed)).is_err()
+    let large = create(p.model, 256, 256, 1, false, Base {})?
+    let data = ichor.rpc.success(large).data
+    let small = prepare_drag(data, p.model, hull_camera(), .Composite, 1)?
+    // A 0.2px dab centered between display pixels can still cancel the
+    // base normal at an exact atlas center. No visible target is needed.
+    let raw = r#"{"op":"texture.paint","object_id":"boat","layer":1,
+        "camera":{"width":80,"height":40,"scale":1,"center":{"x":40,"y":20,"z":0}},
+        "brush":{"diameter":0.2,"hardness":1,"opacity":0.5},"path":[{"x":15.625,"y":15.15625}],
+        "ink":{"normal":{"x":0,"y":0,"z":-1}},"erase":false}"#
+    let op = std.json.Value.parse(raw)?
+    let .Err(bad) = try preview(data, p.model, op)?.views(hull_camera(), .Composite, 1) else { assert false; return }
+    let .Err(checked) = try DragPreview.begin(move small, op) else { assert false; return }
+    assert bad.code == "texture.normal" && checked.code == bad.code && read(data)? == large
+}
+
+test "TEXTURE-003 projected blocks preserve every atlas center for tilted views and soft rims" {
+    let model = hull_model()?
+    let layout = atlas(model, 258, 128, 1)?
+    let path: Vec<Sample> = [on_row(15.0), Sample { x: 37.25, y: 30.0 }, on_row(66.0)]
+    for yaw in [-0.32f64, 0.0, 0.42] {
+        let camera = hull_camera()
+        camera.yaw = yaw
+        camera.pitch = yaw / 2.0
+        let screen = projection(layout, model, camera)
+        let (index, owned) = screen.blocks(layout, camera)
+        assert !index.blocks.is_empty() && owned > 0
+        for block in index.blocks {
+            assert block.offset != std.u64.MAX
+            for pixel in block.start..block.end {
+                let cached = (block.visible & (1u64 << (pixel - block.start))) != 0
+                let actual = if screen.texel(layout, pixel) is .Some(point) {
+                    let p = Sample { x: point.x, y: point.y }
+                    camera.contains(p) && screen.visible(p, point.z)
+                } else { false }
+                assert cached == actual
+            }
+        }
+        // Force alternating blocks down the same fallback used once
+        // the retained-center budget is exhausted.
+        let partial = index.clone()
+        for i in 0..partial.blocks.len() {
+            if i % 2 == 0 { partial.blocks[i].offset = std.u64.MAX }
+        }
+        for h in [0.0f64, 0.5, 1.0] {
+            let brush = Brush { diameter: 12.5, hardness: h, opacity: 0.8 }
+            let expected = coverage(layout, model, camera, brush, path)?
+            assert coverage(layout, model, camera, brush, path, index)? == expected
+            assert coverage(layout, model, camera, brush, path, partial)? == expected
+            assert coverage(layout, model, camera, brush, [path[0]], index)? == coverage(layout, model, camera, brush, [path[0]])?
+        }
+    }
+}

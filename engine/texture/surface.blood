@@ -65,7 +65,8 @@ fn Mask.append(mut mask: Mask, index: u64, weight: f64) fails { Error } {
     mask.spans.push(Span { start: index, count: 1, weight })
 }
 
-fn Mask.weight(mask: Mask, pixel: u64) -> f64 {
+// A gap has a finite end too. A neighboring texel may start a new span.
+fn Mask.interval(mask: Mask, pixel: u64) -> (f64, u64, u64) {
     let lo: u64 = 0
     let hi = mask.spans.len()
     while lo < hi {
@@ -73,9 +74,16 @@ fn Mask.weight(mask: Mask, pixel: u64) -> f64 {
         let span = mask.spans[i]
         if pixel < span.start { hi = i }
         else if pixel >= span.start + span.count { lo = i + 1 }
-        else { return span.weight }
+        else { return (span.weight, span.start, span.start + span.count) }
     }
-    0.0
+    let start = if lo == 0 { 0 } else { mask.spans[lo - 1].start + mask.spans[lo - 1].count }
+    let end = if lo == mask.spans.len() { std.u64.MAX } else { mask.spans[lo].start }
+    (0.0, start, end)
+}
+
+fn Mask.weight(mask: Mask, pixel: u64) -> f64 {
+    let (weight, _, _) = mask.interval(pixel)
+    weight
 }
 
 fn orient(a: ichor.mesh.Point, b: ichor.mesh.Point, p: Sample) -> f64 {
@@ -227,23 +235,140 @@ fn Projection.visible(screen: Projection, p: Sample, depth: f64) -> bool {
     nearest.index < screen.target_count && depth <= nearest.depth + EPS
 }
 
-fn coverage(layout: Atlas, model: Model, view: Camera, brush: Brush, path: Vec<Sample>) -> Mask fails { Error } {
+// The editor retains conservative bounds in atlas order for one pinned view.
+// Build them from the very same projected centers, so skipping a block cannot
+// drop a rim hit or change the work charged for any candidate. A service
+// projection has no retained index and walks the entire atlas directly.
+@derive(Copy)
+struct ProjectedBlock {
+    start: u64, end: u64,
+    left: f64, top: f64, right: f64, bottom: f64,
+    offset: u64 = std.u64.MAX, visible: u64 = 0,
+}
+
+struct ProjectedIndex {
+    blocks: Vec<ProjectedBlock> = [], centers: Vec<Sample> = [],
+}
+
+// orient / area is monotone in each coordinate. Evaluate its extremes
+// on the block rectangle using the same operations as Triangle.weights.
+// This also bounds the third coordinate, 1 - a - b, conservatively.
+priv fn ProjectedBlock.limits(block: ProjectedBlock, a: ichor.mesh.Point, b: ichor.mesh.Point,
+    area: f64) -> (f64, f64) {
+    let lo = Sample { x: if b.y > a.y { block.right } else { block.left },
+        y: if b.x > a.x { block.top } else { block.bottom } }
+    let hi = Sample { x: if b.y > a.y { block.left } else { block.right },
+        y: if b.x > a.x { block.bottom } else { block.top } }
+    let first = orient(a, b, lo) / area
+    let last = orient(a, b, hi) / area
+    if area < 0.0 { (last, first) } else { (first, last) }
+}
+
+priv fn Projection.restrict(mut subset: Projection, screen: Projection, block: ProjectedBlock) {
+    subset.surfaces.clear()
+    subset.target_count = 0
+    for i in 0..screen.surfaces.len() {
+        let t = screen.surfaces[i]
+        let d = t.area()
+        if d.abs() <= 1.0e-12 { continue }
+        let (a, max_a) = block.limits(t.b, t.c, d)
+        if max_a < -EPS { continue }
+        let (b, max_b) = block.limits(t.c, t.a, d)
+        if max_b < -EPS || 1.0 - a - b < -EPS { continue }
+        // Preserve the input order, including ties and opaque blockers.
+        subset.surfaces.push(t.clone())
+        if i < screen.target_count { subset.target_count += 1 }
+    }
+}
+
+fn Projection.blocks(screen: Projection, layout: Atlas, view: Camera) -> (ProjectedIndex, u64) {
+    let result = ProjectedIndex {}
+    let subset = Projection { target_count: 0 }
+    let depth = Vec.filled<f64>(64, 0.0)
+    let owned = 0u64
+    let start = 0u64
+    while start < layout.owners.len() {
+        let end = std.num.min(start + 64, layout.owners.len())
+        let block = ProjectedBlock { start, end, left: std.f64.MAX, top: std.f64.MAX, right: -1.0, bottom: -1.0 }
+        // Store at most 16 MiB of exact centers. Uncached blocks keep
+        // their bounds and use ordinary per-texel tests on demand.
+        let size = result.centers.len() + end - start
+        let retain = size * std.mem.size_of<Sample>() <= 16_777_216 && size * screen.surfaces.len() <= 268_435_456
+        for pixel in start..end {
+            if layout.owners[pixel] == 0 { continue }
+            owned += 1
+            let .Some(point) = screen.texel(layout, pixel) else { continue }
+            let p = Sample { x: point.x, y: point.y }
+            if !view.contains(p) { continue }
+            if retain {
+                if block.offset == std.u64.MAX {
+                    block.offset = result.centers.len()
+                    for _ in start..end { result.centers.push(Sample { x: -1.0, y: -1.0 }) }
+                }
+                result.centers[block.offset + pixel - start] = p
+                depth[pixel - start] = point.z
+            }
+            block.left = block.left.min(point.x)
+            block.top = block.top.min(point.y)
+            block.right = block.right.max(point.x)
+            block.bottom = block.bottom.max(point.y)
+        }
+        if block.offset != std.u64.MAX {
+            subset.restrict(screen, block)
+            for k in 0..end - start {
+                let p = result.centers[block.offset + k]
+                if p.x >= 0.0 && subset.visible(p, depth[k]) { block.visible |= 1u64 << k }
+            }
+        }
+        if block.right >= 0.0 { result.blocks.push(block) }
+        start = end
+    }
+    (move result, owned)
+}
+
+fn coverage(layout: Atlas, model: Model, view: Camera, brush: Brush, path: Vec<Sample>,
+    index: ProjectedIndex = ProjectedIndex {}) -> Mask fails { Error } {
     let stroke = sweep(brush, path, view)?
     let screen = projection(layout, model, view)
     let hit = screen.nearest(path[0]) ?? fail problem("texture.miss")
     if hit.index >= screen.target_count || screen.surfaces[hit.index].area() >= -EPS { fail problem("texture.miss") }
     let mask = Mask {}
     let work: u64 = 0
-    for pixel in 0..layout.owners.len() {
-        let .Some(point) = screen.texel(layout, pixel) else { continue }
-        let p = Sample { x: point.x, y: point.y }
-        if !view.contains(p) || p.x < stroke.left || p.x > stroke.right || p.y < stroke.top || p.y > stroke.bottom { continue }
-        work += stroke.points.len() + screen.surfaces.len()
-        if work > 268_435_456 { fail problem("texture.limit") }
-        let amount = stroke.coverage(p)
-        if amount <= 0.0 { continue }
-        if !screen.visible(p, point.z) { continue }
-        mask.append(pixel, amount)?
+    let cost = stroke.points.len() + screen.surfaces.len()
+    let dab = stroke.points.len() == 1 && brush.spacing == 0.0
+    for i in 0..std.num.max(1, index.blocks.len()) {
+        let start = 0u64
+        let end = layout.owners.len()
+        let offset = std.u64.MAX
+        let visible = 0u64
+        if !index.blocks.is_empty() {
+            let b = index.blocks[i]
+            if b.left > stroke.right || b.right < stroke.left || b.top > stroke.bottom || b.bottom < stroke.top { continue }
+            start = b.start
+            end = b.end
+            offset = b.offset
+            visible = b.visible
+        }
+        for pixel in start..end {
+            let (p, z) = if offset == std.u64.MAX {
+                let .Some(point) = screen.texel(layout, pixel) else { continue }
+                let sample = Sample { x: point.x, y: point.y }
+                if !view.contains(sample) { continue }
+                (sample, point.z)
+            } else {
+                let sample = index.centers[offset + pixel - start]
+                if sample.x < 0.0 { continue }
+                (sample, 0.0f64)
+            }
+            if p.x < stroke.left || p.x > stroke.right || p.y < stroke.top || p.y > stroke.bottom { continue }
+            work += cost
+            if work > 268_435_456 { fail problem("texture.limit") }
+            if offset != std.u64.MAX && (visible & (1u64 << (pixel - start))) == 0 { continue }
+            let amount = if dab { brush.weight(squared(p, path[0])) * brush.opacity } else { stroke.coverage(p) }
+            if amount <= 0.0 { continue }
+            if offset == std.u64.MAX && !screen.visible(p, z) { continue }
+            mask.append(pixel, amount)?
+        }
     }
     if mask.texels == 0 { fail problem("texture.miss") }
     mask

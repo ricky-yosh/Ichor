@@ -75,23 +75,26 @@ priv fn PaintTool.settings_change(mut tool: PaintTool, action: PaintAction) {
     if tool.drag != 0 { return }
     match action {
         .Swatch(rgb) if rgb <= 0xffffff => tool.settings.color = rgb,
-        .Channel(name) => tool.settings.display = name.clone(),
+        .Channel(name) => { tool.clear_display(); tool.settings.display = name.clone() },
         .Write(name) => tool.settings.ink = name.clone(),
         .Erase => tool.settings.erase = !tool.settings.erase,
         .Layer(id) => tool.layer = id,
         .Fit => if tool.model is .Some(model) {
             tool.camera = (try ichor.texture.fit(model, PAINT_WIDTH, PAINT_HEIGHT)).ok()
+            tool.clear_display()
         },
         .Orbit(yaw, pitch) => if tool.camera is .Some(view) {
             let camera = view
             camera.yaw = (camera.yaw + yaw).clamp(-std.f64.TAU, std.f64.TAU)
             camera.pitch = (camera.pitch + pitch).clamp(-std.f64.PI * 0.5, std.f64.PI * 0.5)
             tool.camera = .Some(camera)
+            tool.clear_display()
         },
         .Zoom(scale) => if tool.camera is .Some(view) {
             let camera = view
             camera.scale = (camera.scale * scale).clamp(0.000001, 65536.0)
             tool.camera = .Some(camera)
+            tool.clear_display()
         },
         .Brush(field, text) if text.len() <= 24 => match field {
             "Size (px)" => tool.settings.diameter = text.clone(),
@@ -166,14 +169,23 @@ fn Editor.paint_action(mut e: Editor, panel: u64, action: PaintAction) {
     }
     let .Some(state) = e.client.sources.remove(panel) else { return }
     let command: Option<std.json.Value> = .None
+    let released: Option<ichor.texture.DragPreview> = .None
+    let display: Option<PaintDisplay> = .None
     let ready = state.paint_scope()
     if state.kind == "texture" && !state.stale(p.snapshot) && state.source is .Some(info) && info.data is .Some(data) {
         if action is .Channel(_) { state.paint.settings_change(action) }
         else if state.commands.is_empty() {
             if action is .Drag { serial, event } {
                 if can_edit && info.issue.is_empty() && ready {
-                    command = state.paint.capture(data, serial, event)
-                } else { state.paint.cancel() }
+                    let (gesture, active) = state.paint.capture(info, state.version, serial, event)
+                    command = move gesture
+                    released = move active
+                } else if state.paint.drag != 0 {
+                    // Losing scope cancels live work. A press before choosing
+                    // Shared or Fork has no gesture to discard. Preserve the
+                    // prepared image, serial and Rune capture node through Up.
+                    state.paint.cancel()
+                }
             } else if can_edit && (!state.fork || ready) &&
                 (action is .AddLayer || action is .Hide(_) || action is .Below(_) ||
                 action is .Remove(_) || action is .SetMask(_) || action is .SetOpacity(_) ||
@@ -183,10 +195,10 @@ fn Editor.paint_action(mut e: Editor, panel: u64, action: PaintAction) {
                 command = .Some(edit.clone())
             } else { state.paint.settings_change(action) }
         }
-        if command is .Some(cmd) && state.paint.model is .Some(model) {
-            if (try ichor.texture.preview(data, model, cmd)) is .Err(problem) {
-                state.paint.issue = problem.code.clone()
-                command = .None
+        if command is .Some(cmd) && state.paint.model.is_some() {
+            match try state.paint.validate(info, cmd, move released) {
+                .Ok(pair) => display = move pair,
+                .Err(problem) => { state.paint.issue = problem.code.clone(); command = .None },
             }
         }
     }
@@ -196,6 +208,15 @@ fn Editor.paint_action(mut e: Editor, panel: u64, action: PaintAction) {
     if command is .Some(op) {
         let label = text_at(op, "op")
         e.client.source_stage(panel, [op.clone()], "Review $label before saving the source.")
+        // Pin the released images only after the source panel actually
+        // accepts this exact operation. Any subsequent bump drops them.
+        if display.is_some() && e.client.sources.remove(panel) is .Some(staged) {
+            if staged.commands.len() == 1 && staged.commands[0] == op && staged.source is .Some(info) {
+                staged.paint.display = move display
+                staged.paint.pin = .Some(paint_pin(info, staged.version))
+            }
+            e.client.sources.insert(panel, move staged)
+        }
         if ready { e.client.source_plan(panel) }
     }
 }

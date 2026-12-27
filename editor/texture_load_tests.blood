@@ -13,6 +13,13 @@ priv const HULL_PREPARE_NS: u64 = 30_000_000_000
 
 priv struct HullTimings {
     points: Vec<u64> = [], press: Vec<u64> = [], queued: Vec<u64> = [], release: Vec<u64> = [],
+    moves: Vec<u64> = [], prepare: Vec<u64> = [], cold: Vec<u64> = [],
+    reference: Vec<u64> = [],
+    layout: Vec<u64> = [], dispatch_press: Vec<u64> = [], frames_press: Vec<u64> = [],
+    dispatch_move: Vec<u64> = [], frames_move: Vec<u64> = [], frames_up: Vec<u64> = [],
+    command: Vec<u64> = [], recompose: Vec<u64> = [],
+    press_allocation: u64 = 0,
+    allocation: u64 = 0, press_mask: u64 = 0,
     spans: u64 = 0, targets: u64 = 0, texels: u64 = 0, mask_capacity: u64 = 0, target_capacity: u64 = 0,
 }
 
@@ -40,7 +47,7 @@ priv fn load_hull() -> ichor.texture.Model fails { ichor.mesh.Error, std.json.Ba
 
 // Like the memory editor, only the two existing image handles stand in
 // for the window host. Every new sample traverses Rune capture and draw.
-priv fn hull_panel(mut e: Editor, painting: ichor.texture.Painting, n: u64) -> (ui.Scene<Action>, ui.Rect)
+priv fn hull_panel(mut e: Editor, painting: ichor.texture.Painting, n: u64) -> (ui.Scene<Action>, ui.Rect, u64, u64, u64)
     needs { std.test.Asserts } fails { NotFound } {
     let .Some(projection) = e.client.projection else { fail NotFound {} }
     let s = projection.snapshot
@@ -53,6 +60,8 @@ priv fn hull_panel(mut e: Editor, painting: ichor.texture.Painting, n: u64) -> (
         issue: "", bytes: raw.len(), placements: [SourcePlacement { scene_id: s.scene_id.clone(), object_id: "slot", generation: 1 }],
         blocks: [], dependencies: [], data: .Some(move data) }
     let state = SourcePanel { kind: "texture", asset: "coat", name: "Coat", source: .Some(move info) }
+    state.open_paint()
+    assert state.paint.issue.is_empty() && state.paint.target == painting.model.object_id
     assert state.paint.bind(painting.model.clone())
     e.client.sources.insert(7, move state)
     e.paint_action(7, .Write("Color + roughness"))
@@ -60,12 +69,23 @@ priv fn hull_panel(mut e: Editor, painting: ichor.texture.Painting, n: u64) -> (
     e.paint_action(7, .Brush("Value (0–255)", if n % 2 == 0 { "224" } else { "64" }))
     e.paint_action(7, .Brush("Opacity (%)", "50"))
     e.paint_action(7, .Brush("Size (px)", "42"))
+    // Include the real idle render and its projection index before the
+    // external image handles can expose a clickable canvas.
+    let before = std.perf.heap_bytes()
+    let start = std.perf.now_ns()
+    e.client.prepare_paint(7)
     let held = e.client.sources.get_view(7) ?? fail NotFound {}
+    let idle = held.paint_frames() ?? fail NotFound {}
+    let elapsed = std.perf.now_ns() - start
+    let allocation = std.perf.heap_bytes() - before
+    assert held.paint.display is .Some(.Ready(_)) && held.paint.live.is_none()
+    if painting.width == 2048 { hull_pixels(idle, if n == 0 { 255 } else { hull_color(n - 1) }) }
     let model = ui.ExternalSlot.new(1) ?? fail NotFound {}
     let uv = ui.ExternalSlot.new(2) ?? fail NotFound {}
     e.paint_images.insert(7, PaintImage { window: 1, surface: 1, serial: held.paint.serial, version: held.version,
         asset: held.asset.clone(), model: ui.ImageId.external(model), uv: ui.ImageId.external(uv),
         width: 216, height: 216 * painting.height / painting.width })
+    let layout = std.perf.now_ns()
     let scene = ui.Scene.open<Action>(4096, 1440.0, 1080.0)
     scene.prefer(.Instant)
     render_memory(mut scene, e)
@@ -75,7 +95,7 @@ priv fn hull_panel(mut e: Editor, painting: ichor.texture.Painting, n: u64) -> (
     let rect = scene.slab.shown.presented[node]
     assert rect.w == 512.0 && rect.h == 320.0
     assert scene.slab.shown.find(body.child("paint-palette").child("paint-uv")).is_some()
-    (move scene, rect)
+    (move scene, rect, elapsed, allocation, std.perf.now_ns() - layout)
 }
 
 // Integer oracle in 1/80 px units. The fit is 5.76 px per world unit.
@@ -158,7 +178,7 @@ priv fn hull_capacity(p: ichor.texture.Painting) -> u64 {
 
 priv fn hull_overflow(ready: Editor, p: ichor.texture.Painting) needs { std.test.Asserts, std.sys.Stdio } fails { NotFound } {
     let e = ready.clone()
-    let (scene, rect) = hull_panel(mut e, p, p.layers[0].strokes.len())?
+    let (scene, rect, _, _, _) = hull_panel(mut e, p, p.layers[0].strokes.len())?
     let before = e.client.sources.get_view(7) ?? fail NotFound {}
     let version = before.version
     let initial = before.paint_frames() ?? fail NotFound {}
@@ -191,8 +211,12 @@ priv fn hull_overflow(ready: Editor, p: ichor.texture.Painting) needs { std.test
 
 priv fn hull_stroke(ready: Editor, p: ichor.texture.Painting, n: u64, mut times: HullTimings)
     -> ichor.texture.Painting needs { std.test.Asserts } fails { NotFound, ichor.texture.Error } {
+    let cold = std.perf.now_ns()
     let e = ready.clone()
-    let (scene, rect) = hull_panel(mut e, p, n)?
+    let (scene, rect, prepared, allocation, layout) = hull_panel(mut e, p, n)?
+    times.layout.push(layout)
+    times.prepare.push(prepared)
+    times.allocation = std.num.max(times.allocation, allocation)
     let serial = (e.client.sources.get_view(7) ?? fail NotFound {}).paint.serial
     let y = 513 + n % 25
     let expected = hull_color(n)
@@ -200,19 +224,35 @@ priv fn hull_stroke(ready: Editor, p: ichor.texture.Painting, n: u64, mut times:
     for i in 0..256 {
         path.push(hull_point(i, y))
         let event = hull_input(rect, i, y)
+        let bytes = if i == 0 { std.perf.heap_bytes() } else { 0u64 }
         let start = std.perf.now_ns()
         scene.input_with(mut e, event, draw_main, route)
+        let dispatched = std.perf.now_ns()
         let state = e.client.sources.get_view(7) ?? fail NotFound {}
         let frames = state.paint_frames() ?? fail NotFound {}
-        let elapsed = std.perf.now_ns() - start
+        let finish = std.perf.now_ns()
+        let allocated = if i == 0 { std.perf.heap_bytes() - bytes } else { 0u64 }
+        let elapsed = finish - start
         times.points.push(elapsed)
         assert scene.is_dragging() && state.paint.live.is_some()
         if i == 0 {
             let .Some(live) = state.paint.live else { fail NotFound {} }
+            times.press_allocation = std.num.max(times.press_allocation, allocated)
+            times.dispatch_press.push(dispatched - start)
+            times.frames_press.push(finish - dispatched)
             times.press.push(elapsed)
+            times.cold.push(finish - cold)
+            assert state.paint.display.is_none() && live.press().layers[0].strokes.len() == n + 1
+            let first = live.press().layers[0].strokes[n].coverage
+            times.press_mask = std.num.max(times.press_mask, std.mem.size_of<ichor.texture.Mask>() +
+                first.spans.cap() * std.mem.size_of<ichor.texture.Span>())
             times.targets = std.num.max(times.targets, live.target_bytes())
             times.target_capacity = std.num.max(times.target_capacity, live.target_bytes(true))
             times.mask_capacity = std.num.max(times.mask_capacity, hull_capacity(live.press()))
+        } else {
+            times.dispatch_move.push(dispatched - start)
+            times.frames_move.push(finish - dispatched)
+            times.moves.push(elapsed)
         }
         assert state.paint.drag == serial && state.paint.path.len() == i + 1 && state.commands.is_empty()
         let tip = path[i].x.to_u64()
@@ -231,9 +271,12 @@ priv fn hull_stroke(ready: Editor, p: ichor.texture.Painting, n: u64, mut times:
     let released = std.perf.now_ns()
     scene.input_with(mut e, end, draw_main, route)
     let current = e.client.sources.get_view(7) ?? fail NotFound {}
-    times.queued.push(std.perf.now_ns() - released)
+    let queued = std.perf.now_ns()
     let staged = current.paint_frames() ?? fail NotFound {}
-    times.release.push(std.perf.now_ns() - released)
+    let displayed = std.perf.now_ns()
+    times.release.push(displayed - released)
+    times.frames_up.push(displayed - queued)
+    times.queued.push(queued - released)
     assert !scene.is_dragging() && staged.model.pixels == last.model.pixels && staged.uv.pixels == last.uv.pixels
     assert current.paint.live.is_none() && current.paint.path.is_empty() && current.commands.len() == 1
     let .Some(request) = e.client.pending else { fail NotFound {} }
@@ -246,9 +289,16 @@ priv fn hull_stroke(ready: Editor, p: ichor.texture.Painting, n: u64, mut times:
     assert command == current.commands[0] && !command.encode().contains("coverage")
     let .Some(info) = current.source else { fail NotFound {} }
     let .Some(data) = info.data else { fail NotFound {} }
+    let replay = std.perf.now_ns()
     let next = ichor.texture.preview(data, p.model, command)?
+    let replayed = std.perf.now_ns()
     let camera = current.paint.camera ?? fail NotFound {}
     let full = next.views(camera, .Composite, 216)?
+    let recomposed = std.perf.now_ns()
+    times.command.push(replayed - replay)
+    times.recompose.push(recomposed - replayed)
+    times.reference.push(recomposed - replay)
+    assert current.paint.display is .Some(.Released { painting, .. }) && painting == next
     assert last.model.pixels == full.model.pixels && last.uv.pixels == full.uv.pixels
     assert next.next_id == n + 3 && next.layers.len() == 1 && next.layers[0].strokes.len() == n + 1
     let stroke = next.layers[0].strokes[n]
@@ -390,36 +440,180 @@ test "TEXTURE-003 Rune rejects point 257 and profiles 100 full hull strokes with
             return
         }
         assert mode == "1"
+        let start = std.perf.now_ns()
         let p = ichor.texture.create(model, 2048, 2048, 2, true, base)?
+        let create = std.perf.now_ns() - start
         let times = HullTimings {}
         for n in 0..100 { p = hull_stroke(ready, p, n, mut times)? }
         assert times.points.len() == 25600 && times.press.len() == 100
+        assert times.moves.len() == 25500 && times.prepare.len() == 100 && times.cold.len() == 100
         assert times.queued.len() == 100 && times.release.len() == 100
+        assert times.reference.len() == 100
+        assert times.layout.len() == 100 && times.command.len() == 100 && times.recompose.len() == 100
+        assert times.dispatch_press.len() == 100 && times.frames_press.len() == 100 && times.frames_up.len() == 100
+        assert times.dispatch_move.len() == 25500 && times.frames_move.len() == 25500
         assert times.spans == 55992 && times.texels == 5460968
         hull_overflow(ready, p)?
+        let workload = std.perf.now_ns() - start
         let paint_peak = std.perf.peak_rss_bytes() ?? 0
         hull_cook(p)?
+        std.sys.Stdio.eprintln("TEXTURE-003 first cold_ns=${times.cold[0]} prepare_ns=${times.prepare[0]} press_ns=${times.press[0]} move_ns=${times.moves[0]} queue_ns=${times.queued[0]} release_views_ns=${times.release[0]}")
+        std.sys.Stdio.eprintln("TEXTURE-003 first layout_ns=${times.layout[0]} dispatch_ns=${times.dispatch_press[0]} copy_ns=${times.frames_press[0]} replay_command_ns=${times.command[0]} recompose_ns=${times.recompose[0]}")
+        times.cold.sort()
+        times.reference.sort()
+        times.layout.sort()
+        times.dispatch_press.sort()
+        times.frames_press.sort()
+        times.dispatch_move.sort()
+        times.frames_move.sort()
+        times.frames_up.sort()
+        times.command.sort()
+        times.recompose.sort()
+        times.prepare.sort()
+        times.moves.sort()
         times.points.sort()
         times.press.sort()
         times.queued.sort()
         times.release.sort()
         // Payload accounting is separate from process high-water RSS.
-        // Count allocated elements, excluding allocator slack. The owner
-        // grid coexists with row seeds at cook, coverage flags at compose
-        // or the pixel lookup and projection bins when a drag starts.
+        // Bound preparation and release conservatively together, even
+        // though the depth, compose flags and lookup are already gone at
+        // release. Compare with the independent cook row seed allocation.
         let masks = times.spans * std.mem.size_of<ichor.texture.Span>() + 100 * std.mem.size_of<ichor.texture.Mask>()
+        // Count the owner grid here. The temporary block lookup is in target_bytes.
         let owners = p.width * p.height * std.mem.size_of<u32>()
-        let lookup = (512 * 320 + 216 * 216) * std.mem.size_of<u32>()
-        let work = masks + owners + std.num.max(owners, lookup + std.num.max(times.targets, p.width * p.height))
+        let lookup = (512 * 320 + 216 * 216) * std.mem.size_of<u32>() + 512 * 320 * std.mem.size_of<f64>()
+        let work = masks + owners + std.num.max(owners, lookup + times.targets + p.width * p.height + times.press_mask)
         let reserved = times.mask_capacity + owners +
-            std.num.max(owners, lookup + std.num.max(times.target_capacity, p.width * p.height))
+            std.num.max(owners, lookup + times.target_capacity + p.width * p.height + times.press_mask)
         let rss = std.perf.peak_rss_bytes() ?? 0
+        std.sys.Stdio.eprintln("TEXTURE-003 layout_p95_ns=${times.layout[94]} press_dispatch_p95_ns=${times.dispatch_press[94]} press_copy_p95_ns=${times.frames_press[94]} press_max_allocated_bytes=${times.press_allocation}")
+        std.sys.Stdio.eprintln("TEXTURE-003 move_dispatch_p95_ns=${times.dispatch_move[24224]} move_copy_p95_ns=${times.frames_move[24224]} staged_copy_p95_ns=${times.frames_up[94]}")
+        std.sys.Stdio.eprintln("TEXTURE-003 independent_command_p95_ns=${times.command[94]} independent_recompose_p95_ns=${times.recompose[94]}")
+        std.sys.Stdio.eprintln("TEXTURE-003 create_ns=$create full_paint_workload_ns=$workload independent_replay_views_p95_ns=${times.reference[94]} independent_replay_views_max_ns=${times.reference[99]}")
+        std.sys.Stdio.eprintln("TEXTURE-003 cold_p95_ns=${times.cold[94]} cold_max_ns=${times.cold[99]} prepare_p95_ns=${times.prepare[94]} prepare_max_ns=${times.prepare[99]} prepare_max_allocated_bytes=${times.allocation}")
+        std.sys.Stdio.eprintln("TEXTURE-003 press_max_ns=${times.press[99]} move_samples=${times.moves.len()} move_p95_ns=${times.moves[24224]} move_max_ns=${times.moves[25499]} queue_max_ns=${times.queued[99]} release_views_max_ns=${times.release[99]} press_mask_capacity_bytes=${times.press_mask}")
         std.sys.Stdio.eprintln("TEXTURE-003 hull-paint-load-v1 samples=${times.points.len()} p95_ns=${times.points[24319]} max_ns=${times.points[25599]} press_p95_ns=${times.press[94]} queue_p95_ns=${times.queued[94]} release_views_p95_ns=${times.release[94]}")
         std.sys.Stdio.eprintln("TEXTURE-003 texels=${times.texels} spans=${times.spans} mask_bytes=$masks preview_target_bytes=${times.targets} peak_mask_work_bytes=$work paint_peak_rss_bytes=$paint_peak process_peak_rss_bytes=$rss")
         std.sys.Stdio.eprintln("TEXTURE-003 mask_capacity_bytes=${times.mask_capacity} preview_capacity_bytes=${times.target_capacity} mask_work_with_reserve_bytes=$reserved")
         assert times.points[24319] > 0 && times.points[24319] <= HULL_PREVIEW_NS
+        assert times.press[94] > 0 && times.press[94] <= HULL_PREVIEW_NS
+        assert times.moves[24224] > 0 && times.moves[24224] <= HULL_PREVIEW_NS
+        assert times.prepare[0] > 0 && times.cold[0] >= times.prepare[0] && times.allocation > 0 && times.press_mask > 0
         assert times.mask_capacity >= masks && times.mask_capacity <= HULL_SPAN_BYTES
         assert times.target_capacity >= times.targets && reserved >= work && reserved <= HULL_MASK_BYTES
         assert masks > 0 && masks <= HULL_SPAN_BYTES && times.targets > 0 && work <= HULL_MASK_BYTES && paint_peak > 0 && rss >= paint_peak
+    }
+}
+
+test "TEXTURE-003 Rune retains only matching prepared images and validates the final pointer position" {
+    provide { std.sys.Host } {
+        let p = ichor.texture.create(load_hull()?, 32, 8, 2, true, ichor.texture.Base { packed: 0x112060d3 })?
+        let catalog = ichor.catalog.State.new()
+        let project = ichor.scene.State.new()
+        let e = connected(mut catalog, mut project)
+        e.layout = Layout { profile: e.layout.profile.clone(), next: 7 }
+        assert e.layout.commit(.Open { window: 1, kind: "Texture" })
+        let (scene, rect, _, _, _) = hull_panel(mut e, p, 0)?
+        let original = e.client.sources.get(7)?
+        let .Some(info) = original.source else { fail NotFound {} }
+        assert original.paint.current(info, original.version)
+        let changed = info.clone()
+        changed.source_revision += 1
+        assert !original.paint.current(changed, original.version)
+        let interrupted = original.paint.clone()
+        let serial = interrupted.serial
+        let event = ui.DragEvent { kind: .Start, x: 112.0, y: 131.25, start_x: 112.0, start_y: 131.25,
+            dx: 0.0, dy: 0.0, rect: ui.Rect.new(0.0, 0.0, 512.0, 320.0) }
+        let _ = interrupted.capture(info, original.version, serial, event)
+        assert interrupted.live.is_some() && interrupted.display.is_none()
+        event.kind = .End
+        let (stale, abandoned) = interrupted.capture(changed, original.version, serial, event)
+        assert stale.is_none() && abandoned.is_none() && interrupted.live.is_none() && interrupted.drag == 0 &&
+            !interrupted.issue.is_empty() && interrupted.path.is_empty()
+        // Spaced stamps deliberately use the full sweep preview. Pin
+        // them too, including when there was no retained preparation.
+        let spaced = original.clone()
+        spaced.paint.clear_display()
+        spaced.paint.settings.spacing = "4"
+        event.kind = .Start
+        let _ = spaced.paint.capture(info, original.version, serial, event)
+        assert spaced.paint.live.is_none() && spaced.paint.drag == serial && spaced.paint.current(info, spaced.version)
+        spaced.source = .Some(changed.clone())
+        assert spaced.paint_frames().is_none()
+        event.kind = .End
+        let (cancelled, empty) = spaced.paint.capture(changed, original.version, serial, event)
+        assert cancelled.is_none() && empty.is_none() && spaced.paint.drag == 0 && spaced.paint.path.is_empty()
+        changed = info.clone()
+        changed.revision += 1
+        assert !original.paint.current(changed, original.version)
+        changed = info.clone()
+        changed.created_revision += 1
+        assert !original.paint.current(changed, original.version)
+        changed = info.clone()
+        changed.project_id = "different-project"
+        assert !original.paint.current(changed, original.version)
+        changed = info.clone()
+        changed.catalog = "different-catalog"
+        assert !original.paint.current(changed, original.version)
+        changed = info.clone()
+        changed.content_generation = "cg-other"
+        assert !original.paint.current(changed, original.version)
+        changed = info.clone()
+        changed.source_digest = "other"
+        assert !original.paint.current(changed, original.version)
+        changed = info.clone()
+        changed.asset_id = "other"
+        assert !original.paint.current(changed, original.version)
+        let other = e.clone()
+        other.paint_action(7, .Swatch(0x00ffff))
+        other.paint_action(7, .Brush("Size (px)", "80"))
+        assert other.client.sources.get_view(7) is .Some(brush) && brush.paint.display is .Some(.Ready(_))
+        other.paint_action(7, .Channel("Roughness"))
+        assert other.client.sources.get_view(7) is .Some(channel) && channel.paint.display.is_none()
+        other.client.prepare_paint(7)
+        let rough = (other.client.sources.get_view(7) ?? fail NotFound {}).paint_frames() ?? fail NotFound {}
+        assert std.bytes.load_u32_be(rough.model.pixels, (131 * 512 + 112) * 4) == 0x202020ff
+        for action in [PaintAction.Orbit(0.2, 0.1), PaintAction.Zoom(1.2), PaintAction.Fit] {
+            other.paint_action(7, action)
+            assert other.client.sources.get_view(7) is .Some(moved) && moved.paint.display.is_none()
+            other.client.prepare_paint(7)
+            let state = other.client.sources.get_view(7) ?? fail NotFound {}
+            let current = state.paint_frames() ?? fail NotFound {}
+            let full = p.views(state.paint.camera ?? fail NotFound {}, .Roughness, 216)?
+            assert current.model.pixels == full.model.pixels && current.uv.pixels == full.uv.pixels
+        }
+        other.source_action(7, .Shared)
+        other.client.prepare_paint(7)
+        let .Some(projection) = other.client.projection else { fail NotFound {} }
+        let late = SourceRequest { panel: 7, version: original.version, asset: "coat",
+            base: source_base(projection.snapshot, original.source), read: .Surface { object_id: "boat", offset: 0 } }
+        other.client.source_reply(late, .Null)
+        assert other.client.sources.get_view(7) is .Some(fresh) && fresh.version > original.version &&
+            fresh.paint.current(info, fresh.version) && fresh.paint.display.is_some() && fresh.issue.is_empty()
+        let .Some(limited) = other.client.catalog.clone() else { fail NotFound {} }
+        limited.tools.retain { t => t.name != "author.source.surface" }
+        other.client.source_permissions(limited)
+        assert other.client.sources.get_view(7) is .Some(revoked) && revoked.paint.display.is_none() &&
+            revoked.paint.model.is_none() && revoked.paint_frames().is_none()
+        scene.input_with(mut e, hull_input(rect, 0, 525), draw_main, route)
+        assert scene.is_dragging()
+        scene.input_with(mut e, hull_input(rect, 128, 525, true), draw_main, route)
+        let staged = e.client.sources.get_view(7) ?? fail NotFound {}
+        assert !scene.is_dragging() && staged.commands.len() == 1 && staged.paint.live.is_none() &&
+            staged.paint.display is .Some(.Released { .. }) && e.client.pending.is_some() && e.client.review.is_none()
+        let draft = staged.paint_preview() ?? fail NotFound {}
+        let stroke = draft.layers[0].strokes[0]
+        assert stroke.path == [hull_point(0, 525), hull_point(128, 525)] && stroke.coverage.texels == 5
+        let frames = staged.paint_frames() ?? fail NotFound {}
+        let expected = draft.views(staged.paint.camera ?? fail NotFound {}, .Composite, 216)?
+        assert frames.model.pixels == expected.model.pixels && frames.uv.pixels == expected.uv.pixels
+        e.discard_source(7)
+        e.client.prepare_paint(7)
+        let reset = e.client.sources.get_view(7) ?? fail NotFound {}
+        assert reset.commands.is_empty() && reset.paint.display is .Some(.Ready(_)) && reset.paint_preview() == .Some(p)
+        let clean = reset.paint_frames() ?? fail NotFound {}
+        let saved = original.paint_frames() ?? fail NotFound {}
+        assert clean.model.pixels == saved.model.pixels && clean.uv.pixels == saved.uv.pixels
     }
 }

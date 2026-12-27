@@ -44,47 +44,103 @@ fn VectorBlend.over(b: VectorBlend, base: ichor.mesh.Point, amount: f64) -> icho
     base.scale(1.0 - b.alpha * amount).add(b.value.scale(amount))
 }
 
+struct LayerMix {
+    mask: f64, rgb: VectorBlend = VectorBlend {}, normal: VectorBlend = VectorBlend {},
+    occlusion: Blend = Blend {}, roughness: Blend = Blend {}, metallic: Blend = Blend {},
+}
+
+fn LayerMix.add(mut mix: LayerMix, stroke: Stroke, w: f64) fails { Error } {
+    if w == 0.0 { return }
+    let v = stroke.ink
+    if v.mask is .Some(m) { mix.mask = mix.mask * (1.0 - w) + m * w }
+    if v.rgb is .Some(c) { mix.rgb.add(decode_rgb(c), w, stroke.erase) }
+    if v.occlusion is .Some(o) { mix.occlusion.add(o.to_f64(), w, stroke.erase) }
+    if v.roughness is .Some(r) { mix.roughness.add(r.to_f64(), w, stroke.erase) }
+    if v.metallic is .Some(m) { mix.metallic.add(m.to_f64(), w, stroke.erase) }
+    if v.normal is .Some(n) { mix.normal.add(stroke.basis.world(unit(n)?), w, stroke.erase) }
+}
+
+// A visible canvas can retain the unquantized, premultiplied inputs to
+// each layer. Between two adjacent span boundaries every saved weight is
+// constant, including the zero in a gap. Normals here are in world space.
+struct LayerRun { start: u64 = 0, end: u64 = std.u64.MAX, layers: Vec<LayerMix> = [] }
+
+struct LayerCache {
+    capture: bool = false, runs: Vec<LayerRun> = [],
+}
+
+fn LayerCache.record(cache: LayerCache, i: u64, layers: u64) -> bool {
+    if !cache.capture { return false }
+    let n = cache.runs.len()
+    if n != 0 && i < cache.runs[n - 1].end { return false }
+    let bytes = 2 * std.mem.size_of<LayerRun>() + layers * std.mem.size_of<LayerMix>()
+    (n + 1) * bytes <= 4_194_304
+}
+
+fn LayerCache.find(cache: LayerCache, index: u64) -> Option<view LayerRun> {
+    let lo = 0u64
+    let hi = cache.runs.len()
+    while lo < hi {
+        let i = (lo + hi) / 2
+        if index < cache.runs[i].start { hi = i }
+        else if index >= cache.runs[i].end { lo = i + 1 }
+        else { return cache.runs.get_view(i) }
+    }
+    .None
+}
+
 struct Composite {
     rgb: ichor.mesh.Point,
     occlusion: f64, roughness: f64, metallic: f64,
     normal: ichor.mesh.Point,
+    run: LayerRun = LayerRun {},
 }
 
-fn Composite.layer(mut out: Composite, layer: Layer, index: u64, drag: u64, strength: f64) fails { Error } {
-    if !layer.visible || layer.opacity == 0.0 { return }
-    let mask = layer.mask
-    let rgb = VectorBlend {}
-    let normal = VectorBlend {}
-    let occlusion = Blend {}
-    let roughness = Blend {}
-    let metallic = Blend {}
+fn Composite.mix(mut out: Composite, layer: Layer, index: u64, drag: u64, strength: f64) -> LayerMix fails { Error } {
+    let mix = LayerMix { mask: layer.mask }
+    if !layer.visible || layer.opacity == 0.0 { return mix }
     for stroke in layer.strokes {
         if !stroke.visible { continue }
-        let w = if drag != 0 && stroke.id == drag { strength } else { stroke.coverage.weight(index) }
-        if w == 0.0 { continue }
-        let v = stroke.ink
-        if v.mask is .Some(m) { mask = mask * (1.0 - w) + m * w }
-        if v.rgb is .Some(c) { rgb.add(decode_rgb(c), w, stroke.erase) }
-        if v.occlusion is .Some(o) { occlusion.add(o.to_f64(), w, stroke.erase) }
-        if v.roughness is .Some(r) { roughness.add(r.to_f64(), w, stroke.erase) }
-        if v.metallic is .Some(m) { metallic.add(m.to_f64(), w, stroke.erase) }
-        if v.normal is .Some(n) { normal.add(stroke.basis.world(unit(n)?), w, stroke.erase) }
+        if drag != 0 && stroke.id == drag { mix.add(stroke, strength)?; continue }
+        let (weight, start, end) = stroke.coverage.interval(index)
+        out.run.start = std.num.max(out.run.start, start)
+        out.run.end = std.num.min(out.run.end, end)
+        mix.add(stroke, weight)?
     }
-    let amount = mask * layer.opacity
-    out.rgb = rgb.over(out.rgb, amount)
-    out.occlusion = occlusion.over(out.occlusion, amount)
-    out.roughness = roughness.over(out.roughness, amount)
-    out.metallic = metallic.over(out.metallic, amount)
-    if normal.alpha > 0.0 { out.normal = unit(normal.over(out.normal, amount))? }
+    mix
 }
 
-fn Painting.composite(p: Painting, index: u64, basis: Basis, drag: u64 = 0, strength: f64 = 0.0) -> Composite fails { Error } {
+fn Composite.over(mut out: Composite, mix: LayerMix, layer: Layer) fails { Error } {
+    if !layer.visible || layer.opacity == 0.0 { return }
+    let amount = mix.mask * layer.opacity
+    out.rgb = mix.rgb.over(out.rgb, amount)
+    out.occlusion = mix.occlusion.over(out.occlusion, amount)
+    out.roughness = mix.roughness.over(out.roughness, amount)
+    out.metallic = mix.metallic.over(out.metallic, amount)
+    if mix.normal.alpha > 0.0 { out.normal = unit(mix.normal.over(out.normal, amount))? }
+}
+
+fn Painting.composite(p: Painting, index: u64, basis: Basis, drag: u64 = 0, strength: f64 = 0.0,
+    saved: Option<view LayerRun> = .None, record: bool = false) -> Composite fails { Error } {
     let packed = p.base.packed
     let out = Composite {
         rgb: decode_rgb(p.base.color >> 8), occlusion: (packed >> 24).to_f64(),
         roughness: ((packed >> 16) & 255).to_f64(), metallic: ((packed >> 8) & 255).to_f64(), normal: basis.normal,
     }
-    for layer in p.layers { out.layer(layer, index, drag, strength)? }
+    if record { out.run.layers = Vec.with_capacity<LayerMix>(p.layers.len()) }
+    for i in 0..p.layers.len() {
+        let layer = p.layers[i]
+        let mix = if saved is .Some(run) {
+            out.run.start = run.start
+            out.run.end = run.end
+            let ready = run.layers[i].clone()
+            let count = layer.strokes.len()
+            if count > 0 && layer.strokes[count - 1].id == drag { ready.add(layer.strokes[count - 1], strength)? }
+            ready
+        } else { out.mix(layer, index, drag, strength)? }
+        out.over(mix, layer)?
+        if record { out.run.layers.push(move mix) }
+    }
     out.normal = basis.local(out.normal)
     out
 }
@@ -107,6 +163,11 @@ fn Maps.store(mut out: Maps, i: u64, result: Composite, base: Base) fails { Erro
 }
 
 fn compose(p: Painting, a: Atlas) -> Maps fails { Error } {
+    let cache = LayerCache {}
+    compose_layers(p, a, mut cache)?
+}
+
+fn compose_layers(p: Painting, a: Atlas, mut cache: LayerCache) -> Maps fails { Error } {
     let out = maps(a.width, a.height, p.base)
     // Between span boundaries all input weights are constant. Preserve
     // both flags when another layer crosses an earlier boundary.
@@ -146,8 +207,10 @@ fn compose(p: Painting, a: Atlas) -> Maps fails { Error } {
             out.normal[i] = out.normal[i - 1]
             continue
         }
-        let result = p.composite(i, bases[a.owners[i].to_u64() - 1])?
+        let record = cache.record(i, p.layers.len())
+        let result = p.composite(i, bases[a.owners[i].to_u64() - 1], 0, 0.0, .None, record)?
         out.store(i, result, p.base)?
+        if record { cache.runs.push(move result.run) }
     }
     out
 }

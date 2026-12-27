@@ -19,20 +19,52 @@ struct PaintSettings {
     nx: str = "0", ny: str = "0", nz: str = "1",
 }
 
+// A single pair of images moves from the idle canvas to live capture and
+// finally to the validated draft. The draft has no spatial index.
+enum PaintDisplay {
+    Ready(ichor.texture.DragPreview),
+    Released { painting: ichor.texture.Painting, frames: ichor.texture.Views },
+}
+
+struct PaintPin {
+    version: u64, project: str, revision: u64, generation: str, catalog: str,
+    asset: str, source_revision: u64, created_revision: u64, digest: str,
+}
+
+fn paint_pin(info: SourceInfo, version: u64) -> PaintPin {
+    PaintPin { version, project: info.project_id.clone(), revision: info.revision,
+        generation: info.content_generation.clone(), catalog: info.catalog.clone(), asset: info.asset_id.clone(),
+        source_revision: info.source_revision, created_revision: info.created_revision, digest: info.source_digest.clone() }
+}
+
 struct PaintTool {
     settings: PaintSettings = PaintSettings {},
     layer: u64 = 1, serial: u64 = 1, drag: u64 = 0, target: str = "",
     model: Option<ichor.texture.Model> = .None, camera: Option<ichor.texture.Camera> = .None,
     path: Vec<ichor.texture.Sample> = [], cursor: Option<ichor.texture.Sample> = .None,
     loading: Vec<u8> = [], total: u64 = 0, issue: str = "",
+    display: Option<PaintDisplay> = .None, pin: Option<PaintPin> = .None,
     live: Option<ichor.texture.DragPreview> = .None,
 }
 
+fn PaintTool.current(tool: PaintTool, info: SourceInfo, version: u64) -> bool {
+    let .Some(pin) = tool.pin else { return false }
+    pin.version == version && pin.project == info.project_id && pin.revision == info.revision &&
+        pin.generation == info.content_generation && pin.catalog == info.catalog && pin.asset == info.asset_id &&
+        pin.source_revision == info.source_revision && pin.created_revision == info.created_revision && pin.digest == info.source_digest
+}
+
+fn PaintTool.clear_display(mut tool: PaintTool) {
+    tool.display = .None
+    tool.pin = .None
+}
+
 fn PaintTool.cancel(mut tool: PaintTool) {
-    if tool.drag != 0 || tool.cursor.is_some() { tool.serial += 1 }
+    if tool.drag != 0 || tool.cursor.is_some() || tool.display.is_some() { tool.serial += 1 }
     tool.drag = 0
     tool.cursor = .None
     tool.live = .None
+    tool.clear_display()
     tool.path = []
 }
 
@@ -163,22 +195,49 @@ fn PaintTool.pointer(mut tool: PaintTool, serial: u64, event: ui.DragEvent) -> O
     command
 }
 
-// The capture token, model, camera, channel and source are pinned for
-// the gesture. A release still submits only the path. A cache miss uses
-// the ordinary full projection (including spaced brushes and tiny dabs).
-fn PaintTool.capture(mut tool: PaintTool, data: std.json.Value, serial: u64, event: ui.DragEvent) -> Option<std.json.Value> {
+// Preserve the capture on stale events and hand it back for full path
+// validation only on a successful release. A miss, spaced brush or tiny
+// dab can still use the ordinary projection.
+fn PaintTool.capture(mut tool: PaintTool, info: SourceInfo, version: u64, serial: u64, event: ui.DragEvent)
+    -> (Option<std.json.Value>, Option<ichor.texture.DragPreview>) {
+    if tool.pin.is_some() && !tool.current(info, version) {
+        tool.cancel()
+        tool.issue = "Source changed. Inspect the current painting."
+        return (.None, .None)
+    }
     let length = tool.path.len()
+    let active = tool.live.take()
     let command = tool.pointer(serial, event)
-    if tool.drag == 0 || tool.path.len() == length { return command }
+    if tool.drag == 0 { return (move command, move active) }
+    tool.live = move active
+    if tool.path.len() == length { return (.None, .None) }
     if length == 0 {
+        if tool.pin.is_none() { tool.pin = .Some(paint_pin(info, version)) }
+        let display = tool.display.take()
         if tool.settings.brush() is .Some(brush) && brush.spacing == 0.0 &&
-            tool.model is .Some(model) && tool.stroke() is .Some(press) {
-            tool.live = (try ichor.texture.drag_preview(data, model, press, tool.settings.channel(), 216)).ok()
+            tool.model is .Some(model) && tool.stroke() is .Some(press) && info.data is .Some(data) {
+            if display is .Some(.Ready(ready)) {
+                tool.live = (try ichor.texture.DragPreview.begin(move ready, press)).ok()
+            } else {
+                tool.live = (try ichor.texture.drag_preview(data, model, press, tool.settings.channel(), 216)).ok()
+            }
         }
     } else if tool.live.take() is .Some(preview) {
         if (try preview.extend(tool.path[length])).is_ok() { tool.live = .Some(move preview) }
     }
-    command
+    (.None, .None)
+}
+
+fn PaintTool.validate(tool: PaintTool, info: SourceInfo, command: std.json.Value,
+    move released: Option<ichor.texture.DragPreview>) -> Option<PaintDisplay> fails { ichor.texture.Error } {
+    if released is .Some(drag) {
+        let (painting, frames) = ichor.texture.DragPreview.finish(move drag, command)?
+        return .Some(.Released { painting: move painting, frames: move frames })
+    }
+    let .Some(data) = info.data else { fail ichor.texture.Error { code: "texture.source" } }
+    let .Some(model) = tool.model else { fail ichor.texture.Error { code: "texture.binding" } }
+    let _ = ichor.texture.preview(data, model, command)?
+    .None
 }
 
 fn SourcePanel.paint_preview(state: SourcePanel) -> Option<ichor.texture.Painting> {
