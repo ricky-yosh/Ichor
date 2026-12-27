@@ -944,6 +944,23 @@ output or assistive technology.
   against jitter, coordinates, depth, motion and explicit breaks while
   a second view continues uninterrupted. These are CPU results only.
 
+- **E2E-ASSET-002, CONTENT-018, MESH-002, SVC-ANIM-001**.
+  Two shared and forked rail launches using `897ebae7` tools exposed
+  a stale read. Rendering refused revoked content but `content.resolve`
+  still returned the mesh. Checking the requested source alone left
+  both [dependency cases](../engine/content/resolve_rights_tests.blood)
+  failing at `3060f28c`. After checking the pinned dependency set,
+  `ce61de4d` passed 50/50 content tests plus check and lint. At
+  `0f6b9b32` 115/115 passed together. Fresh reads and refreshes
+  fail with `asset.rights` across old and current pins. Verify
+  [eviction](../engine/content/catalog_tests.blood), unchanged held
+  values and sibling reads separately. Retest the installed rails with
+  rebuilt binaries. An independent offline package has no live callback.
+
+  ```sh
+  blood test engine/content/ engine/mesh/ engine/render/ --engine native --timeout 600 --json
+  ```
+
 ## Merged-main debugging and catalog checks
 
 26 December 2026 · Local Mac arm64, macOS 27.3.1, Blood 0.0.23

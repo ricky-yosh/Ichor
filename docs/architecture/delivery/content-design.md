@@ -59,6 +59,14 @@ generation. A running world keeps its pin until a separate adoption.
 
 `AssetHandle<T>` exposes typed state, failure, residency, cancellation, and a product/content revision. A handle pins one product revision: after a successful reload, new resolutions use the replacement while existing handles continue to observe the old revision until released or explicitly refreshed. Eviction may move a handle to a documented unavailable state, but it must not silently change its value. Callers must not persist handles; they persist `asset_id` and resolve it through the active catalog/manifest, never through a host filesystem path.
 
+A new [resolution or explicit refresh](../../../engine/content/runtime.blood)
+checks current withdrawal against the source and its pinned dependencies,
+even for an older generation. Affected reads fail with `asset.rights`.
+A failed refresh preserves the earlier observation or its evicted state.
+[Unrelated products](../../../engine/content/resolve_rights_tests.blood)
+remain readable. This check uses the service catalog. It cannot recall
+an independent offline installation.
+
 `SerializedDocument`
 
 ```text
