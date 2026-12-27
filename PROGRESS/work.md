@@ -1060,6 +1060,23 @@ output or assistive technology.
   blood test integration/capture_editor_tests.blood --engine native --timeout 2100 --json
   blood test integration/activation_parity_tests.blood integration/paired_activation_tests.blood --engine native --timeout 2100 --show-output --json
   ```
+- **CONTENT-019, E2E-CODE-002, EXPORT-003**. At `31f1d148` the
+  [older collision pair](../engine/content/collision_tests.blood) failed
+  (4/5). Read an issued pair against its own recognized recipe. Reject
+  an unknown importer, mismatched key and old implementation on a new
+  publication. On `772b68ae` 56/56 content and binding checks and
+  7/7 activation cases passed with `8f3791dc` dev tools.
+  [Earlier producer](../integration/README.md#reopen-an-earlier-paired-publication):
+  at `4a54c118`, the same-tool control and a separate `14cfa4f9` producer
+  (`ba7c239c` pin) with `8f3791dc` reader (`11f6aa08` pin) each
+  passed 1/1. The reader reopened the original project, verified the
+  catalog and ground hit, then matched two ticks of installed play
+  with project and source offline. This checks one upgrade path on Linux.
+
+  ```sh
+  blood test engine/content/ engine/gamecode/terrain_binding_tests.blood --engine native --timeout 600 --json
+  blood test integration/activation_parity_tests.blood integration/paired_activation_tests.blood --engine native --timeout 2100 --show-output --json
+  ```
 
 ## Merged-main debugging and catalog checks
 

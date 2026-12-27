@@ -87,3 +87,26 @@ Require expired and then absent permissions to refuse fresh work. Exact
 retry and digest-bound lookup must recover the original receipt, with one
 edit event and an unchanged snapshot. Run the correction and explicit
 revocation cases in [point_tests.blood](point_tests.blood) separately.
+
+## Reopen an earlier paired publication
+
+Use two independently built, trusted local Ichor toolsets on the same
+platform with the pinned Blood compiler. Keep the producer unchanged.
+Point `ICHOR_BIN_DIR` at the **reader** tools first. Record both binary
+hashes and the producer’s
+[importer identity](../engine/content/implementation.blood) from its
+source revision. For the [upgrade case](paired_activation_tests.blood)
+set both values explicitly.
+
+```sh
+ICHOR_TEST_PRODUCER_DIR="$previous_tools" \
+ICHOR_TEST_PRODUCER_PIN="$previous_importer_digest" \
+blood test integration/paired_activation_tests.blood -k "reopen a paired publication" --engine native --timeout 2100 --show-output
+```
+
+Only the first project service uses the earlier executable. Require the
+old product key, catalog, first ground hit and two-tick state to survive
+restart and installed play with the author tree offline. With both
+variables absent this is a same-build control. A control alone cannot
+qualify a version change. [Candidate checks](../engine/content/collision_tests.blood)
+still require the current importer to publish.
