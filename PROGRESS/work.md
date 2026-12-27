@@ -917,6 +917,22 @@ output or assistive technology.
   blood test player/ --engine native --timeout 900 --json
   ```
 
+- **GUI-UX-008, E2E-UI-003**. At `d910d946` with `a5b27b54` tools the
+  [IPC case](../integration/capture_editor_tests.blood) passed 1/1.
+  The [memory editor](../editor/job_capture_tests.blood) uses command
+  search at 1600×1280 to switch through Quiet Canvas, Split Lens and
+  Orbit / Timeline. It checks the same toolbar bounds and exact
+  accessible heading by node ID as focus changes, then reopens the job
+  monitor each time. No freshness action or historical image is
+  offered before catch-up. The CLI and editor agree on the stale r0
+  job, its bytes, r1 scene and transaction, and unchanged graphics.
+  The replaced panel's upload never appears in the new panel. Check
+  real uploads and [S03](matrix.md#design-s03) on native windows.
+
+  ```sh
+  blood test integration/capture_editor_tests.blood --engine native --timeout 2100 --json
+  ```
+
 ## Merged-main debugging and catalog checks
 
 26 December 2026 · Local Mac arm64, macOS 27.3.1, Blood 0.0.23
