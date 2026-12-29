@@ -253,7 +253,16 @@ test "E2E-CODE-002 stale and unauthorized replies do not stage or confirm the or
     let .Some(scope) = late.client.catalog.clone() else { assert false; return }
     scope.tools.retain { t => t.name != "code.build" }
     late.client.catalog = .Some(scope)
+    let .Some(req) = late.client.pending.clone() else { assert false; return }
+    assert !req.sent
+    late.answer(Answer { id: req.work.id, delivery: "retired", reply: ichor.rpc.success(build) }, 0)
+    assert late.client.pending.is_some() && late.client.unresolved.is_none() && late.client.phase == .Live
+    let interrupted = late.clone()
+    interrupted.client.lost("permission.changed")
+    assert interrupted.client.pending.is_none() && interrupted.client.unresolved.is_none()
     answer_build(mut late, "code.build", ichor.rpc.success(build))
+    assert late.client.unresolved is .Some(original) && original.params == item.params
+    assert late.client.pending.is_none() && late.client.private_scope().is_none()
     assert late.studio.builds is .Some(unmodified) && unmodified.candidate.is_none()
     assert late.client.unresolved.is_some() && late.client.phase == .Lost
     answer_build(mut e, "code.build", ichor.rpc.reject("permission.denied"))
@@ -345,4 +354,68 @@ test "E2E-CODE-002 Package project rechecks a paired release and never packages 
     e.studio.builds = .Some(status)
     e.package_action(id, "export.prepare")
     assert e.studio.active(p.snapshot).is_none() && e.client.review.is_none() && e.client.pending.is_none()
+}
+
+priv fn connect_build_owner(mut e: Editor, mut catalog: ichor.catalog.State, mut scene: ichor.scene.State)
+    needs { std.test.Asserts } {
+    let owner = ichor.rpc.Access { writer: "human", profile: "desk", edit: true, build: true, cursor_key: "build-owner" }
+    e.client.discover()
+    while e.client.pending.clone() is .Some(request) {
+        assert request.work.method == "control.discover"
+        let page = ichor.catalog.handle(mut catalog, owner, request.work.method, request.work.params)
+        assert page.code.is_empty()
+        e.answer(request.work.answer(move page), 0)
+    }
+    assert e.client.phase == .Confirm
+    e.client.refresh()
+    while e.client.pending.clone() is .Some(request) {
+        assert request.work.method == "session.snapshot" || request.work.method == "session.subscribe"
+        let reply = ichor.scene.handle(mut scene, owner, request.work.method, request.work.params)
+        assert reply.code.is_empty()
+        e.answer(request.work.answer(move reply), 0)
+    }
+    assert e.client.phase == .Live
+}
+
+test "E2E-CODE-002 a retired paired compile recovers only through its original receipt after discovery" {
+    let catalog = ichor.catalog.State.new()
+    catalog.trusted_source = true
+    catalog.owner_writer = "human"
+    catalog.owner_profile = "desk"
+    catalog.session_incarnation = "session-a"
+    let scene = ichor.scene.State.new()
+    let e = Editor.new(Target { endpoint: "test/owner.grant" }, "fixture")
+    connect_build_owner(mut e, mut catalog, mut scene)
+    e.change(.Open { window: 1, kind: "Build and play" })
+    let build = collision_candidate()
+    e.studio.builds = .Some(BuildState { project_id: "p-demo", project_revision: 3,
+        source_digest: build.source_digest.clone(), active: .None, candidate: .None })
+    inspect_pair(mut e)
+    e.build_project(2, "code.build", "release")
+    e.client.submit()
+    let .Some(write) = e.client.pending.clone() else { assert false; return }
+    let key = text_at(write.work.params, "idempotency_key")
+    assert write.work.method == "code.build" && !key.is_empty() && write.work.params.get_view("bootstrap").is_some()
+    let .Some(scope) = e.client.catalog.clone() else { assert false; return }
+    scope.tools.retain { t => t.name != "code.build" }
+    e.client.catalog = .Some(scope)
+    let failure = r#"{"source_digest":"SOURCE","toolchain_digest":"COMPILER","diagnostics":[
+        {"severity":"error","code":"blood.compile","message":"private","location":{"uri":"src/game.blood","line":8,"column":18}}]}"#
+        .replace("SOURCE", build.source_digest).replace("COMPILER", build.toolchain_digest)
+    let report = ichor.rpc.Reply { code: "build.failed", data: std.json.Value.parse(failure)? }
+    e.answer(write.work.answer(report.clone()), 0)
+    assert e.client.phase == .Lost && e.client.unresolved is .Some(original) && original.params == write.work.params
+    assert !e.studio.status.contains("src/game.blood") && !e.studio.status.contains("private")
+    e.client.recover()
+    assert e.client.pending.is_none() && e.client.private_scope().is_none()
+    connect_build_owner(mut e, mut catalog, mut scene)
+    e.client.recover()
+    let .Some(read) = e.client.pending.clone() else { assert false; return }
+    assert read.work.method == "code.build.receipt" && read.work.params == write.work.params &&
+        text_at(read.work.params, "idempotency_key") == key && read.grant is .Some(tool) && tool.read
+    e.answer(read.work.answer(move report), 0)
+    assert e.client.unresolved.is_none() && e.client.pending.is_none() && e.client.review.is_none()
+    assert e.studio.status.contains("src/game.blood:8:18") && !e.studio.status.contains("private") &&
+        !e.client.status.contains("private")
+    assert e.studio.builds is .Some(state) && state.active.is_none() && state.candidate.is_none()
 }
