@@ -78,8 +78,10 @@ Each pair has its own progress.
 | Leave | Escape, Q, **Quit** or close the window |
 
 In the starter, move up twice and right six times to reach the green exit.
-For scene games, make a move or wait to start. The status panel above the
-picture shows the game's instructions and progress. Scroll for longer text.
+At tick zero, a scene can show just the starting scenery. Click an action
+below the picture or press its shortcut to start. If available, **Wait**
+advances one tick. The panel above the picture shows the game's instructions
+and progress. Scroll for longer text.
 
 Scene games start in manual mode. If the game defines an idle action,
 **Run continuously** uses its fixed tick rate. Each tick takes the next
