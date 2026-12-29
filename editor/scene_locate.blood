@@ -35,7 +35,7 @@ priv fn Editor.locate_frame(e: Editor, id: u64, p: Projection) -> Option<Stamp> 
 }
 
 fn Editor.locate_choice(e: Editor, source: u64, destination: u64) -> Option<LocateChoice> {
-    if source == destination || e.grab.is_some() || e.client.review.is_some() ||
+    if e.client.phase != .Live || source == destination || e.grab.is_some() || e.client.review.is_some() ||
         !e.client.allowed("session.snapshot") { return .None }
     let p = e.client.projection?
     let s = p.snapshot
@@ -78,8 +78,95 @@ fn Editor.locate_choice(e: Editor, source: u64, destination: u64) -> Option<Loca
 fn Editor.locate_choice_apply(mut e: Editor, choice: LocateChoice) {
     let target = choice.destination
     if e.locate_choice(choice.source.panel, target.panel) != .Some(choice.clone()) { return }
+    let .Some(pos) = e.layout.locate(target.panel) else { return }
+    let .Some(p) = e.client.projection else { return }
+    let .Some(view) = e.views.get_view(target.panel) else { return }
+    let surface = view.surface
     let delta = ichor.render.Point { x: choice.center.x - target.camera_x.to_f64(),
         y: choice.center.y - target.camera_y.to_f64(), z: choice.center.z }
     e.scene_offsets.insert(target.panel, SceneOffset { project: target.project.clone(), scene: target.scene.clone(),
         generation: target.generation.clone(), session: target.session.clone(), delta })
+    // Dismiss only the disclosure. close_details also edits personal scroll.
+    let _ = e.stage_open.remove(choice.source.panel)
+    if e.layout.locate(choice.source.panel) is .Some(origin) {
+        let saved = e.layout.roots[origin.root].groups[origin.group].panels[origin.tab].scroll
+        if saved != 0 { e.folded_scroll.insert(choice.source.panel, saved) }
+    }
+    let _ = e.pane_controls.remove(choice.source.panel)
+    let root = e.layout.roots[pos.root]
+    let expected = e.frame(root, root.groups[pos.group].panels[pos.tab], p)
+    e.locate_mark = .Some(LocateMark { source: choice.source.clone(), previous: target.clone(),
+        target: move expected, surface,
+        object: choice.object.clone(), generation: choice.generation, authorization: choice.authorization,
+        layout_revision: choice.layout_revision, catalog: choice.catalog.clone(), sequence: choice.sequence })
+}
+
+// Start the display clock on the matching upload, even when the service
+// takes several seconds. Never transfer the displayed cue to a new lease.
+struct LocateMark {
+    source: Stamp, previous: Stamp, target: Stamp, surface: u64, object: str, generation: u64,
+    authorization: u64, layout_revision: u64, catalog: str, sequence: u64,
+    deadline: u64 = 0, bounds: Option<ichor.render.Bounds> = .None,
+}
+
+priv fn Editor.locate_current(e: Editor, mark: LocateMark) -> bool {
+    let .Some(p) = e.client.projection else { return false }
+    let s = p.snapshot
+    if e.closing || e.grab.is_some() || (mark.bounds.is_some() && e.now >= mark.deadline) ||
+        e.client.phase != .Live || !p.stale.is_empty() ||
+        e.client.authorization_epoch != mark.authorization || !e.client.allowed("session.snapshot") ||
+        e.layout.revision != mark.layout_revision || s.catalog != mark.catalog || s.cursor.sequence != mark.sequence ||
+        e.client.target.project != s.project_id || e.client.target.scene != s.scene_id ||
+        e.client.review.is_some() || e.replay.contains(mark.target.panel) { return false }
+    if e.pictures.get_view(mark.target.panel) is .Some(result) &&
+        !result.issue.is_empty() && result.source.same_picture(mark.target) { return false }
+    if e.locate_frame(mark.source.panel, p) != .Some(mark.source.clone()) { return false }
+    let .Some(item) = e.selection(mark.source.panel, s) else { return false }
+    if item.object_id != mark.object || item.generation != mark.generation ||
+        (item.actor is .Some(actor) && !actor.visible) { return false }
+    let .Some(pos) = e.layout.locate(mark.target.panel) else { return false }
+    let root = e.layout.roots[pos.root]
+    let tabs = root.groups[pos.group]
+    if tabs.active != mark.target.panel || !e.visible(root, tabs) { return false }
+    let expected = e.frame(root, tabs.panels[pos.tab], p)
+    if mark.bounds.is_none() { expected.lease = mark.target.lease }
+    expected == mark.target
+}
+
+fn Editor.located_bounds(e: Editor, id: u64) -> Option<ichor.render.Bounds> {
+    let mark = e.locate_mark?
+    if mark.target.panel != id || mark.bounds.is_none() || !e.locate_current(mark) { return .None }
+    let view = e.views.get_view(id)?
+    if view.image.is_none() || view.surface != mark.surface || view.stamp != mark.target { return .None }
+    mark.bounds
+}
+
+// Called after viewport synchronization, including on idle session ticks.
+fn Editor.refresh_locate_mark(mut e: Editor) -> Option<u64> {
+    let mark = e.locate_mark?
+    let id = mark.target.panel
+    if mark.bounds.is_some() {
+        if e.located_bounds(id).is_some() { return .None }
+    } else if e.locate_current(mark) {
+        let view = e.views.get_view(id)?
+        // Synchronization may retain the original upload during a read.
+        // It is never eligible for ink unless already at the requested camera.
+        if view.surface == mark.surface && !view.image.is_none() &&
+            view.stamp == mark.previous && view.stamp != mark.target { return .None }
+        let target = mark.target.clone()
+        target.lease = view.stamp.lease
+        if view.surface == mark.surface && !view.image.is_none() && target.lease != 0 &&
+            view.stamp == target && view.frame.bounds(mark.object) is .Some(box) {
+            let window = target.window
+            let shown = mark.clone()
+            shown.target = move target
+            shown.bounds = .Some(box)
+            shown.deadline = e.now.saturating_add(2000)
+            e.locate_mark = .Some(move shown)
+            return .Some(window)
+        }
+    }
+    let window = mark.target.window
+    e.locate_mark = .None
+    .Some(window)
 }
