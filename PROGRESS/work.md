@@ -15,8 +15,10 @@ for code and test declarations even when no run is recorded.
 [official 0.0.26](../docs/research/blood-setup.md) at `5e39bf1d`,
 binary SHA-256 prefix `f6f1c44da629d35f`, native report `e4c47676`,
 lock `3fd56d4a1a7c7774`. All Blood test selections below used
-`BLOOD_NO_VERDICT_CACHE=1`. Private receipts under
-`continuation-20261229/runs` include commands, stderr and outcomes.
+`BLOOD_NO_VERDICT_CACHE=1`. Private run names in this section refer to
+the local archive `continuation-20261229/runs/` (commands, stderr and
+outcomes). Paths starting with `screens/` are in the sibling capture
+archive `continuation-20261229/screens/`. Neither is a repository path.
 [Development probes](blood-runs.md#blood-0026-on-linux) remain local.
 
 - **Migration, CONTENT-019, SES-DEBUG-015, SES-CATALOG-013.**
@@ -56,6 +58,76 @@ lock `3fd56d4a1a7c7774`. All Blood test selections below used
   VER-VIS-001 credit. The default CLI replay passed. VM ran the strict
   tape case and refused two host-effectful model cases. The matching
   [three native cases](../verification/README.md) passed.
+
+### Clean headless run
+
+**SES-ATOMIC-019, E2E-CODE-004, SES-CATALOG-013, AG-UX-004.**
+On `3b866d23`, a fresh checkout and output directory ran
+`python3 -B tools/ci/check.py --full --out "$OUT"` with a writable
+private mirror after a read-only cache prevented initial setup.
+The [CI recipe](../tools/ci/README.md) completed in 1,381 s with all five
+dev-build binaries. The native selections passed 707 headless, 37 tools,
+163 process, one strict LLDB and one agent smoke test. The Python child
+debugger check passed. These 909 uncached Blood selections include the
+two-client Point & Tell race. The [CLI pilot](../verification/README.md)
+compared the release server, detected the planted mismatch in
+`author.batch.apply` and replayed both witnesses (four checked actions
+reduced to one). See `fullhost/verify2` including `pilot.log`, test JSON,
+discovery lists and `ichor-qualify.RcTqeBPb`. This run excludes desktop
+and tagged device lanes. Hosted parity is open.
+
+**QUAL-08, CONTENT-022, PERF-04, QUAL-07.** On the same checkout the
+[Linux release fixture](../tools/platform/README.md#linux-release-reproducibility)
+produced identical packages twice (`a5989d1c295888fe`), distinct reduced
+and updated packages, and passed installation, rollback, recheck and
+17 Python controls. The [quiet regression](../tools/platform/README.md#linux-headless-regression)
+ran both release bench games through 90 interruption transitions each.
+Peak unloaded bytes were 2,785,280 for the room and 2,719,744 for the arena,
+below fixture limits 4,882,432 and 4,808,704. Six checker tests passed.
+Private summaries in `fullhost/{repro,steady}` record local observations.
+No device or publication qualification.
+
+### Linux window probes
+
+**GUI-FOUND-001, GUI-LAYOUT-006/014, MESH-WORKSPACE-001, TERRAIN-003,
+TEXTURE-003.** The first 0.0.26 editor capture used integration snapshot
+`3b940f86` and `blood build --release ichoreditor.main` (binary
+`e97e3bc2a30dd4ca`) with the above release service and CLI. Linux Xorg,
+96 DPI, xfwm4, Mesa lavapipe Vulkan, XTest input, disposable owner.
+See private `screens/sea-e/{skiff,headland}`, with window PNGs, silent
+interaction clips, action timestamps and independent CLI snapshot hashes.
+
+- **18 / S05, UI-060.** At 1672×941 the floating Inspector cleared the
+  skiff. Extruding face 49 by 0.08 m previewed 212 → 220 triangles.
+  Pointer Maximize and Restore showed the split again. The name draft
+  survived, but typing needed another click and one repeat open stayed
+  in Scene. Super triggered the advertised Ctrl chords. The saved scene
+  and source stayed at revision 1. Retest after the
+  [primary modifier fix](../editor/shortcuts_tests.blood), including
+  held keys, field selection, delayed reads and exact divider positions.
+- **11 / 20.** A ridge drag proposed 160 samples across four tiles.
+  The Texture view showed the sunset-panel model, UV image, channels
+  and local stroke, including at 960×660. Browse took retries, the
+  proposal stayed waiting and split controls overlapped the toolbar.
+  The project remained at revision 5. Repeat with authorized plan
+  completion, a hull seam, explicit Apply, Undo and restart. These
+  captures do not establish the 3D hull or Mac appearance.
+
+**MESH-003.** On `de809f67`, `blood test editor/mesh_limit_tests.blood
+--release --engine native --timeout 600 --show-output --json` passed 2/2
+on a quiet host. For 20 drags on 1,364 boxes, p95 pick, CPU preview
+and cancel were 0.004, 42.51 and 0.85 ms. Peak RSS was 264,081,408 bytes.
+The 1,365-box case refused without consuming IDs. See `perf26/limit-native`.
+These provisional controls exclude upload and presentation.
+
+**TEXTURE-003.** On the same quiet machine at `de809f67`,
+`ICHOR_TEXTURE_LOAD=1 blood test editor/texture_load_tests.blood
+--release --engine native --timeout 2100 --show-output --json`
+failed the 16.67 ms press limit at 22.23 ms p95. Motion alone was
+0.46 ms p95. Release with views, queue and preparation took 41.98,
+40.48 and 658.21 ms p95 respectively. See `perf26/hull-load`.
+The combined p95 of 0.48 ms hid the press failure. Keep the same
+fixture and separate thresholds for the rerun.
 
 ## Linux dev continuation
 
