@@ -143,7 +143,8 @@ priv fn Editor.card_at(e: Editor, id: u64, area: PaneRect) -> Option<CardSpace> 
     let local = boxes.visible_rect(tabs.id, e.zoom.lookup(root.id) ?? 0)?
     let pane = PaneRect { x: area.x + local.x, y: area.y + local.y, ..local }
     let image = scene_image_bounds(e, pane)
-    let stage = PaneRect { width: pane.width, ..image }
+    let stage = scene_card_bounds(e, pane)
+    stage.height = stage.height.saturating_sub(workspace_inset(e, area, pane))
     let gap = e.appearance.gap().to_u64() + 2
     let space = CardSpace { area: stage, gap, target: .None }
     let .Some(p) = e.client.projection else { return .None }
@@ -160,13 +161,19 @@ priv fn Editor.card_at(e: Editor, id: u64, area: PaneRect) -> Option<CardSpace> 
 
 // Size the controls in logical units with the current host font. Compact
 // retains the editing field and a named route to the remaining actions.
-priv fn inspector_size(mut v: ui.View<Action>, a: Appearance, id: u64, label: str, compact: bool) -> Card {
-    let font = ui.Font.sized(14.0 * a.scale(), ui.FACE_SEMIBOLD)
-    let row = if compact { "Move   More   Unpin" } else { "Move   More   Unpin   Hide" }
-    let controls = v.measure_text(row, font) + (if compact { 8.0 } else { 10.0 }) * a.pad()
-    let entry = v.measure_text("X    −1234.00    −    +", font) + a.pad() * 6.0
-    let width = std.num.max(controls, std.num.max(entry, v.measure_text(label, font) + a.pad() * 2.0))
-    let rows: f32 = if compact { 5.0 } else { 9.0 }
+priv fn inspector_size(mut v: ui.View<Action>, a: Appearance, id: u64, label: str, compact: bool, more: bool = false) -> Card {
+    let font = ui.Font.sized(a.metrics.body.to_f32() * a.scale(), ui.FACE_SEMIBOLD)
+    let title = ui.Font.sized(a.metrics.heading.to_f32() * a.scale(), ui.FACE_SEMIBOLD)
+    let controls = 4.0 * (a.target() + a.gap()) + v.measure_text(if compact { "Inspector" } else { "Inspector name" }, title)
+    let entry = std.num.max(2.0 * a.target() + a.metrics.body.to_f32() * a.scale(),
+        v.measure_text(if compact { "−123.0" } else { "−1234.00" }, font) + 2.0 * a.pad())
+    let axes = 3.0 * entry + 2.0 * a.gap()
+    // Unbounded object IDs cannot dictate the card's width. Truncated
+    // labels retain the full identity on the accessible node.
+    let identity = v.measure_text("Pinned to $label · generation 1", font)
+    let body = std.num.max(controls, std.num.max(axes, std.num.min(identity, 10.0 * a.target())))
+    let width = body + 2.0 * a.pad() + (if more && !compact { 2.0 * a.target() } else { 0.0 })
+    let rows: f32 = if compact { 4.0 } else if more { 12.0 } else { 8.0 }
     let height = a.target() * rows + a.gap() * (rows - 1.0) + 2.0 * a.pad()
     Card { rect: PaneRect { id, width: width.ceil().to_u64(), height: height.ceil().to_u64() }, compact }
 }
@@ -217,10 +224,25 @@ fn Editor.inspector_cards(e: Editor, mut v: ui.View<Action>, root: Root, area: P
                 space.previous = state.side
                 for rect in used { space.blocked.push(rect) }
                 let label = e.focus_id(id)
+                // Clear a clean follower along with its selection. A pin
+                // or an unfinished field remains a separate identity.
+                if label.is_empty() && state.pin.is_none() && !e.client.drafts.contains(id) { continue }
                 let card = if held { state.held } else {
                     let full = inspector_size(mut v, e.appearance, id, label, false)
                     let compact = inspector_size(mut v, e.appearance, id, label, true)
-                    space.choose(full, compact, state.manual)
+                    let best = space.choose(full, compact, state.manual)
+                    // Opening More can use extra room, never force a full
+                    // card into its smaller fallback or lose a manual anchor.
+                    if state.more && best is .Some(current) {
+                        let larger = inspector_size(mut v, e.appearance, id, label, false, true)
+                        larger.rect.height = std.num.min(larger.rect.height, space.area.height.saturating_sub(2 * space.gap))
+                        if larger.rect.height >= current.rect.height &&
+                            space.choose(larger, current, state.manual) is .Some(expanded) && !expanded.compact &&
+                            (state.manual.is_none() || (current.rect.x == expanded.rect.x && current.rect.y == expanded.rect.y)) {
+                            best = .Some(expanded)
+                        }
+                    }
+                    best
                 }
                 if card is .Some(chosen) { used.push(chosen.rect) }
                 cards.push(FloatingCard { id, space: move space, card })
@@ -282,10 +304,16 @@ fn Editor.preview_repair(mut e: Editor, id: u64) {
         let .Some(state) = e.inspectors.lookup(id) else { return }
         let .Some(p) = e.client.projection else { return }
         let alternative = current.space.nearest(card, card.side, true)
-        if alternative.is_none() && !card.compact {
+        // An explicit recovery of a stranded draft should leave enough
+        // room to see and reach the scene around the preview. Never shrink
+        // a still-visible editor during input.
+        let room = current.space.area.height.saturating_sub(2 * current.space.gap)
+        let stranded = state.held.is_some() && !current.space.contains(card.rect)
+        let tight = room < card.rect.height + 2 * workspace_row(e.appearance)
+        if !card.compact && (alternative.is_none() || (stranded && tight)) {
             let v = ui.View.new<Action>(32, current.space.area.width.to_f32(), current.space.area.height.to_f32())
             let compact = inspector_size(mut v, e.appearance, id, e.focus_id(id), true)
-            alternative = current.space.nearest(compact, card.side, false)
+            if current.space.nearest(compact, card.side, false) is .Some(safe) { alternative = .Some(safe) }
         }
         if alternative.is_some() {
             state.preview = .Some(CardMove { requested: card, alternative, layout: e.layout.revision, revision: p.snapshot.revision })

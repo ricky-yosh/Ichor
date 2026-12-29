@@ -1,0 +1,215 @@
+namespace ichoreditor
+
+// Saved source studies are available before a publication. Never use a
+// suspended tool's live stroke, selection, preview, or private recovery copy.
+// Picking changes with these silhouettes, so their pins belong to the lease.
+@derive(Eq)
+struct StageSource {
+    panel: u64, asset: str, kind: str, digest: str, revision: u64, created: u64,
+}
+
+priv fn stage_binding(info: SourceInfo, s: Snapshot, item: ichor.scene.Object) -> bool {
+    if info.asset_id != item.asset_id ||
+        (info.kind != item.asset_kind && !(info.kind == "sprite" && item.asset_kind == "texture")) { return false }
+    for place in info.placements {
+        if place.scene_id == s.scene_id && place.object_id == item.object_id && place.generation == item.generation { return true }
+    }
+    false
+}
+
+fn Editor.stage_sources(e: Editor, panel: u64, p: Projection) -> Vec<StageSource> {
+    let pins: Vec<StageSource> = []
+    let s = p.snapshot
+    if e.client.phase != .Live || !e.client.allowed("session.snapshot") || !e.client.source_readable() ||
+        !p.stale.is_empty() || e.client.target.project != s.project_id || e.client.target.scene != s.scene_id { return pins }
+    let seen = Set.new<str>()
+    let panels = e.client.sources.keys_view().to_vec()
+    panels.sort()
+    for id in panels {
+        let .Some(pos) = e.layout.locate(id) else { continue }
+        let tool = e.layout.roots[pos.root].groups[pos.group].panels[pos.tab].kind
+        if tool == "Scene" && id != panel { continue }
+        let .Some(state) = e.client.sources.get_view(id) else { continue }
+        if (tool != "Scene" && source_kind(tool) != state.kind) || state.stale(s) ||
+            state.loading.is_some() || !state.issue.is_empty() { continue }
+        let .Some(info) = state.source else { continue }
+        if !info.issue.is_empty() || info.data.is_none() || info.source_digest.is_empty() ||
+            info.source_revision > s.revision || info.created_revision == 0 || info.created_revision > info.source_revision ||
+            (info.kind != "mesh" && info.kind != "terrain" && info.kind != "sprite" && info.kind != "texture") { continue }
+        for target in info.placements {
+            if target.scene_id != s.scene_id { continue }
+            let .Some(index) = s.index(target.object_id) else { continue }
+            if !stage_binding(info, s, s.objects[index]) || !seen.insert(info.asset_id.clone()) { continue }
+            pins.push(StageSource { panel: id, asset: info.asset_id.clone(), kind: info.kind.clone(),
+                digest: info.source_digest.clone(), revision: info.source_revision, created: info.created_revision })
+            break
+        }
+    }
+    pins
+}
+
+// Only a study explicitly opened in this Scene can follow a newer revision.
+// Hide its pixels immediately. A fresh read must prove that the original
+// placement still names the same saved source before its pick lease returns.
+fn Editor.refresh_stage(mut e: Editor) {
+    if e.client.phase != .Live || e.client.pending.is_some() || e.client.review.is_some() ||
+        e.client.unresolved.is_some() || e.closing || e.grab.is_some() || e.mesh.opening.is_some() ||
+        e.terrain.opening.is_some() || !e.client.source_readable() || !e.client.allowed("session.snapshot") { return }
+    let .Some(p) = e.client.projection else { return }
+    let s = p.snapshot
+    if !p.stale.is_empty() || s.projection != "full" ||
+        s.project_id != e.client.target.project || s.scene_id != e.client.target.scene { return }
+    for root in e.layout.roots {
+        for tabs in root.groups {
+            let id = tabs.active
+            let .Some(state) = e.client.sources.get_view(id) else { continue }
+            let .Some(place) = state.study else { continue }
+            let .Some(info) = state.source else { continue }
+            if state.last_study_read >= s.revision || info.revision >= s.revision ||
+                info.project_id != s.project_id || info.catalog != s.catalog || info.content_generation != s.content_generation ||
+                state.kind != info.kind || state.asset != info.asset_id || state.incoming.is_some() || state.loading.is_some() ||
+                !state.issue.is_empty() || !info.issue.is_empty() || state.dirty() || place.scene_id != s.scene_id ||
+                e.replay.contains(id) || !e.visible(root, tabs) { continue }
+            let .Some(pos) = e.layout.locate(id) else { continue }
+            let .Some(index) = s.index(place.object_id) else { continue }
+            if tabs.panels[pos.tab].kind != "Scene" || s.objects[index].generation != place.generation ||
+                !stage_binding(info, s, s.objects[index]) { continue }
+            let asset = info.asset_id.clone()
+            let .Some(entry) = e.client.sources.remove(id) else { return }
+            entry.last_study_read = s.revision
+            e.client.sources.insert(id, move entry)
+            e.client.source_inspect(id, asset)
+            return
+        }
+    }
+}
+
+fn Editor.stage_kind(e: Editor, panel: u64) -> str {
+    if e.can_open_mesh(panel) { return "mesh" }
+    if e.can_open_terrain(panel) { return "terrain" }
+    if e.can_open_sprite(panel) { return "sprite" }
+    ""
+}
+
+fn Editor.load_stage(mut e: Editor, source: Stamp, object: str, generation: u64) {
+    let id = source.panel
+    let .Some(pos) = e.layout.locate(id) else { return }
+    let root = e.layout.roots[pos.root]
+    let tabs = root.groups[pos.group]
+    let panel = tabs.panels[pos.tab].clone()
+    let .Some(p) = e.client.projection else { return }
+    let .Some(item) = e.selection(id, p.snapshot) else { return }
+    if e.client.phase != .Live || e.client.review.is_some() || e.client.pending.is_some() ||
+        !e.client.allowed("session.snapshot") || !e.client.source_readable() || !p.stale.is_empty() ||
+        source.historical || !e.visible(root, tabs) || tabs.active != id || panel.kind != "Scene" ||
+        item.object_id != object || item.generation != generation || e.frame(root, panel, p) != source ||
+        e.grab.is_some() || e.client.source_busy(id) || e.mesh.opening.is_some() || e.terrain.opening.is_some() { return }
+    if e.client.sources.get_view(id) is .Some(old) && old.dirty() { return }
+    let kind = e.stage_kind(id)
+    if kind.is_empty() { return }
+    let asset = item.asset_id.clone()
+    let study = SourcePlacement { scene_id: p.snapshot.scene_id.clone(), object_id: object.clone(), generation }
+    e.client.sources.insert(id, SourcePanel { kind, study: .Some(move study), last_study_read: p.snapshot.revision })
+    e.client.source_inspect(id, asset)
+    if e.client.pending.is_some() { e.close_details(panel) }
+}
+
+// Turn only the model's actual visible faces into a cutout. The model
+// editor's floor and its selection highlights never enter the flat scene.
+priv fn model_texture(info: SourceInfo) -> Option<ichor.render.Texture> {
+    let data = info.data?
+    let inspected = ichor.mesh.inspect(data) ?? return .None
+    let mesh = inspected.source()
+    let eye = MeshInput {}
+    let frame = ichor.mesh.frame(mesh, ichor.mesh.Camera { yaw: eye.yaw, pitch: eye.pitch, zoom: 1.0 },
+        ichor.mesh.Selection {}) ?? return .None
+    let width = ichor.mesh.WIDTH
+    let height = ichor.mesh.HEIGHT
+    let pixels = Vec.filled<u32>(width * height, 0)
+    for y in 0..height {
+        for x in 0..width {
+            if frame.pick(mesh, "face", x.to_f64(), y.to_f64()).is_none() { continue }
+            let i = y * width + x
+            pixels[i] = std.bytes.load_u32_be(frame.pixels, i * 4)
+        }
+    }
+    .Some(ichor.render.Texture { id: 1, generation: info.source_revision, width, height, pixels })
+}
+
+priv fn stage_texture(state: SourcePanel, info: SourceInfo, s: Snapshot) -> Option<ichor.render.Texture> {
+    if info.kind == "mesh" { return model_texture(info) }
+    if info.kind == "terrain" {
+        let target = TerrainTarget { project: s.project_id.clone(), scene: s.scene_id.clone(),
+            object_id: "", generation: 0, asset: info.asset_id.clone() }
+        let doc = terrain_document(target, 0, state, s)?
+        let frame = doc.render() ?? return .None
+        let colors = frame.pixels(.None, 0, 0)
+        let pixels = Vec.filled<u32>(frame.width * frame.height, 0)
+        for y in 0..frame.height {
+            for x in 0..frame.width {
+                if frame.pick(x, y).is_none() { continue }
+                let i = y * frame.width + x
+                pixels[i] = std.bytes.load_u32_be(colors, i * 4)
+            }
+        }
+        return .Some(ichor.render.Texture { id: 1, generation: info.source_revision,
+            width: frame.width, height: frame.height, pixels })
+    }
+    let data = info.data?
+    if info.kind == "sprite" {
+        let sheet = ichor.sprite.read(data) ?? return .None
+        let pixels = sheet.composite(0) ?? return .None
+        return .Some(ichor.render.Texture { id: 1, generation: info.source_revision,
+            width: sheet.width, height: sheet.height, pixels })
+    }
+    if info.kind == "texture" {
+        let painting = ichor.texture.read(data) ?? return .None
+        let maps = painting.preview() ?? return .None
+        return .Some(ichor.render.Texture { id: 1, generation: info.source_revision,
+            width: maps.width, height: maps.height, pixels: maps.color })
+    }
+    .None
+}
+
+fn Editor.extract_stage(e: Editor, s: Snapshot, source: Stamp) -> Viewport fails { ichor.render.Error } {
+    if source.studies.is_empty() { return extract(s, source)? }
+    let .Some(p) = e.client.projection else { fail ichor.render.Error { code: "content.stale" } }
+    let .Some(pos) = e.layout.locate(source.panel) else { fail ichor.render.Error { code: "content.stale" } }
+    let root = e.layout.roots[pos.root]
+    let panel = root.groups[pos.group].panels[pos.tab]
+    let expected = e.frame(root, panel, p)
+    expected.lease = source.lease
+    if p.snapshot != s || source != expected {
+        fail ichor.render.Error { code: "content.stale" }
+    }
+    let scene = ichor.render.from_objects(s.objects, s.revision, 0, source.camera())?
+    scene.clear = 0
+    for pin in source.studies {
+        let .Some(state) = e.client.sources.get_view(pin.panel) else { continue }
+        let .Some(info) = state.source else { continue }
+        let .Some(texture) = stage_texture(state, info, s) else { continue }
+        // Empty cels and degenerate geometry still need a pickable handle.
+        let visible = false
+        for ink in texture.pixels { if ink & 255 != 0 { visible = true; break } }
+        if !visible { continue }
+        texture.id = scene.textures.len() + 1
+        // Keep the orthographic study centred on its flat transform and
+        // preserve the aspect of the source view.
+        let long = if info.kind == "sprite" { 48.0 } else { 144.0 }
+        let scale = long * source.magnification.to_f64() / (1000.0 * std.num.max(texture.width, texture.height).to_f64())
+        for i in 0..scene.sprites.len() {
+            let mark = scene.sprites[i]
+            if !stage_binding(info, s, s.objects[mark.id - 1]) { continue }
+            // Leave ordinary handles reachable above the enlarged cutout.
+            scene.sprites[i].layer = -1
+            scene.sprites[i].texture = texture.id
+            scene.sprites[i].width = texture.width.to_f64() * scale
+            scene.sprites[i].height = texture.height.to_f64() * scale
+            scene.sprites[i].rgba = 0xffffffff
+        }
+        scene.textures.push(move texture)
+    }
+    let view = capture_stage(s, source, scene)?
+    view.art = move scene.textures
+    view
+}
