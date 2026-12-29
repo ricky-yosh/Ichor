@@ -55,7 +55,24 @@ fn Session.review_result(mut c: Session, panel: u64, sequence: u64, id: str) {
     let body = std.json.object()
     body.push("job_id", string(job.job_id))
     c.queue("job.get", body.finish(), .Watch(.Result(panel)))
-    c.job.reviews.insert(panel, JobReview { sequence })
+    if c.pending.is_some() { c.job.reviews.insert(panel, JobReview { sequence }) }
+}
+
+// A second window can learn that a pinned attempt is historical or
+// expired before the first window refreshes. Only downgrade existing
+// reviews of that exact terminal fact, never open or retarget a panel.
+priv fn JobWatch.update_review(mut w: JobWatch, panel: u64, review: JobReview) {
+    if !(review.state is .Unavailable) && (!review.fresh || review.state is .Expired) {
+        for id in w.reviews.keys_view().to_vec() {
+            if id == panel { continue }
+            let .Some(other) = w.reviews.lookup(id) else { continue }
+            if other.sequence != review.sequence { continue }
+            other.fresh = other.fresh && review.fresh
+            if review.state is .Expired && other.state is .Available { other.state = .Expired }
+            w.reviews.insert(id, move other)
+        }
+    }
+    w.reviews.insert(panel, review)
 }
 
 fn Session.result_reply(mut c: Session, panel: u64, code: str, data: std.json.Value) {
@@ -67,7 +84,7 @@ fn Session.result_reply(mut c: Session, panel: u64, code: str, data: std.json.Va
         job.valid(c.target.project) && job.matches(expected) {
         review.fresh = job.freshness == "current"
         if job.artifact is .Some(a) {
-            if c.allowed("artifact.get") {
+            if c.catalog is .Some(cat) && cat.can_monitor(.Artifact(panel)) {
                 // Recheck publication and access by exact ID and hash. The
                 // service verifies the bytes, even for a one-byte range.
                 let params = std.json.object()
@@ -76,11 +93,11 @@ fn Session.result_reply(mut c: Session, panel: u64, code: str, data: std.json.Va
                 params.push("offset", std.json.Value.from_u64(0))
                 params.push("length", std.json.Value.from_u64(1))
                 c.queue("artifact.get", params.finish(), .Watch(.Artifact(panel)))
-                review.state = .Checking
+                if c.pending.is_some() { review.state = .Checking }
             } else { review.state = .Restricted }
         } else { review.state = .NoArtifact }
     }
-    c.job.reviews.insert(panel, move review)
+    c.job.update_review(panel, review)
 }
 
 fn Session.artifact_reply(mut c: Session, panel: u64, code: str, data: std.json.Value) {
@@ -88,16 +105,18 @@ fn Session.artifact_reply(mut c: Session, panel: u64, code: str, data: std.json.
     let .Some(job) = c.job.result(review.sequence) else { return }
     let .Some(a) = job.artifact else { return }
     if !c.allowed("job.get") || !c.allowed("job.changes") || !c.allowed("artifact.get") { return }
-    if code.is_empty() { review.fresh = review.fresh && text_at(data, "freshness") == "current" }
+    let freshness = text_at(data, "freshness")
     review.state = if code == "artifact.expired" { .Expired } else if code.is_empty() &&
-        text_at(data, "status") == "succeeded" && text_at(data, "job_id") == job.job_id && text_at(data, "artifact_id") == a.id && text_at(data, "hash") == a.hash &&
+        (freshness == "current" || freshness == "stale") && text_at(data, "status") == "succeeded" &&
+        text_at(data, "job_id") == job.job_id && text_at(data, "artifact_id") == a.id && text_at(data, "hash") == a.hash &&
         text_at(data, "media_type") == a.media_type && text_at(data, "manifest_ref") == job.manifest_ref &&
         text_at(data, "manifest_hash") == job.manifest_hash && text_at(data, "content_generation") == job.content_generation &&
         (data.get("input_revision") ?? .Null).as_u64() == .Some(job.input_revision) &&
         (data.get("bytes") ?? .Null).as_u64() == .Some(a.bytes) && (data.get("offset") ?? .Null).as_u64() == .Some(0) {
         .Available
     } else { .Unavailable }
-    c.job.reviews.insert(panel, move review)
+    if review.state is .Available { review.fresh = review.fresh && freshness == "current" }
+    c.job.update_review(panel, review)
 }
 
 priv fn show_result(mut v: ui.View<Action>, look: Appearance, job: JobStatus, review: JobReview, snapshot: Snapshot) {

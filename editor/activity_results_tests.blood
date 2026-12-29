@@ -1,0 +1,114 @@
+namespace ichoreditor
+
+priv fn answer_review(mut e: Editor, mut jobs: ichor.jobs.State, access: ichor.rpc.Access, method: str) needs { std.test.Asserts } {
+    let .Some(request) = e.client.pending.clone() else { assert false; return }
+    assert request.work.method == method
+    let reply = ichor.jobs.handle(mut jobs, access, method, request.work.params)
+    e.answer(Answer { id: request.work.id, reply }, e.now)
+}
+
+test "GUI-EVENT-010 GUI-EVENT-011 GUI-UX-002 GUI-UX-008 historical and expired reviews reach a hidden pane without disturbing composition" {
+    for scenario in ["off", "paused", "denied", "current"] {
+        let paused = scenario == "paused"
+        let catalog = ichor.catalog.State.new()
+        let state = ichor.scene.State.new()
+        let e = activity_editor(mut catalog, mut state)
+        let access = ichor.rpc.Access { writer: "human", edit: true, build: true, profile: "personal", cursor_key: "test-only" }
+        let jobs = ichor.jobs.State.new()
+        let monitor = ichor.jobs.Monitor.new(access)
+        let request = ichor.jobs.Request {
+            operation: "preview.capture", project_id: "p-demo", revision: 0, content_generation: "cg-1",
+            idempotency_key: "hidden", input: .Str("frame"),
+        }
+        let start = ichor.jobs.submit(mut jobs, access, request)
+        assert start.created && ichor.jobs.start(mut jobs, access, start.job_id).code.is_empty()
+        assert ichor.jobs.publish(mut jobs, access, start.job_id, "text/plain", "frame").code.is_empty()
+        ichor.jobs.observe(mut monitor, jobs)
+        e.client.watch_job()
+        for _ in 0..2 {
+            let .Some(first) = e.client.pending.clone() else { assert false; return }
+            assert first.work.method == "job.changes"
+            let batch = ichor.jobs.changes(monitor, jobs, access, first.work.params)
+            e.answer(Answer { id: first.work.id, reply: batch }, 0)
+        }
+        e.change(.Open { window: 1, kind: "Agent Activity" })
+        e.change(.Pin(2))
+        e.activity_command(2, .Results)
+        e.activity_command(2, .Review { sequence: 1, id: start.job_id.clone() })
+        answer_review(mut e, mut jobs, access, "job.get")
+        answer_review(mut e, mut jobs, access, "artifact.get")
+        assert e.client.job.reviews.lookup(2) is .Some(r) && r.state is .Available && r.fresh
+        e.change(.CreateWorkspace("Review"))
+        let workspace = e.layout.workspaces[1].id
+        e.change(.MoveWorkspace(workspace))
+        let window = e.layout.roots[1].id
+        e.change(.Open { window, kind: "Agent Activity" })
+        e.activity_command(4, .Results)
+        e.activity_command(4, .Review { sequence: 1, id: start.job_id.clone() })
+        e.change(.Open { window: 1, kind: "Inspector" })
+        e.zoom_panel(1, false)
+        e.select(5, "root", 0)
+        let .Some(base) = e.client.projection.clone() else { assert false; return }
+        let .Some(original) = draft_for(base.snapshot, "root", "Position") else { assert false; return }
+        e.client.drafts.insert(5, move original)
+        e.component(5, 0, "14.")
+        let draft = e.client.drafts.get(5)?
+        let field = draft.start_field(0, "14.")
+        field.state.select(3, 1)
+        field.state.preedit("十", 0, 0)
+        let location = field.location()
+        e.drafts_private.fields.insert(5, move field)
+        if paused { e.set_follow(true); e.set_follow(false) }
+        e.landing = .None
+        let layout = e.layout.clone()
+        assert layout.roots[0].focus == 5 && !e.visible(layout.roots[0], layout.roots[0].groups[0])
+        if scenario == "denied" || scenario == "current" {
+            answer_review(mut e, mut jobs, access, "job.get")
+            let .Some(range) = e.client.pending.clone() else { assert false; return }
+            assert range.work.method == "artifact.get"
+            let valid = ichor.jobs.handle(mut jobs, access, range.work.method, range.work.params)
+            assert valid.code.is_empty()
+            if scenario == "denied" {
+                e.answer(Answer { id: range.work.id, reply: ichor.rpc.reject("capability.denied") }, 1)
+                e.answer(Answer { id: range.work.id, reply: valid }, 2)
+                assert e.client.catalog.is_none() && e.client.pending.is_none()
+                assert e.client.job.reviews.is_empty() && e.client.job.results.is_empty() && e.client.job.history.is_empty()
+            } else {
+                e.answer(Answer { id: range.work.id, reply: valid }, 1)
+                assert e.layout == layout && e.landing.is_none()
+                e.zoom_panel(1, true)
+                assert e.visible(e.layout.roots[0], e.layout.roots[0].groups[0])
+                assert e.client.job.reviews.lookup(2) is .Some(r) && r.sequence == 1 && r.state is .Available && r.fresh
+                assert e.client.pending.is_none() && e.layout == layout && e.landing.is_none()
+            }
+            continue
+        }
+        ichor.jobs.sync(mut jobs, "p-demo", 1, "cg-1")
+        answer_review(mut e, mut jobs, access, "job.get")
+        assert e.client.job.reviews.lookup(2) is .Some(r) && r.state is .Available && !r.fresh
+        let expiry = ichor.jobs.ExpireParams { job_id: start.job_id.clone(), kind: "artifact", idempotency_key: "expire" }
+        assert ichor.jobs.handle(mut jobs, access, "job.expire", ichor.rpc.success(expiry).data).code.is_empty()
+        answer_review(mut e, mut jobs, access, "artifact.get")
+        let failed = ichor.jobs.submit(mut jobs, access, ichor.jobs.Request {
+            operation: "preview.capture", project_id: "p-demo", revision: 1, content_generation: "cg-1",
+            idempotency_key: "linked", input: .Str("frame"), transaction_id: "tx-1",
+        })
+        assert failed.created && ichor.jobs.start(mut jobs, access, failed.job_id).code.is_empty()
+        assert ichor.jobs.fail_job(mut jobs, access, failed.job_id, "preview.failed").code.is_empty()
+        ichor.jobs.observe(mut monitor, jobs)
+        e.client.watch_job()
+        let .Some(poll) = e.client.pending.clone() else { assert false; return }
+        let delta = ichor.jobs.changes(monitor, jobs, access, poll.work.params)
+        e.answer(Answer { id: poll.work.id, reply: delta }, 1)
+        assert e.client.job.history.len() == 2 && e.client.job.history[1].job.code == "preview.failed"
+        assert e.client.job.history[1].job.transaction_id == "tx-1"
+        let reviewed_panels: Vec<u64> = [2, 4]
+        for panel in reviewed_panels {
+            assert e.client.job.reviews.lookup(panel) is .Some(r) && r.sequence == 1 && r.state is .Expired && !r.fresh
+        }
+        assert e.layout == layout && e.landing.is_none() && !e.follow() && e.following.paused == paused
+        assert e.client.pending.is_none() && e.client.drafts.get(5)? == draft
+        let after = e.drafts_private.fields.get(5)?
+        assert after.location() == location && !after.state.marked_line.is_empty()
+    }
+}
