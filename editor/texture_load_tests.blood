@@ -18,6 +18,7 @@ priv struct HullTimings {
     layout: Vec<u64> = [], dispatch_press: Vec<u64> = [], frames_press: Vec<u64> = [],
     dispatch_move: Vec<u64> = [], frames_move: Vec<u64> = [], frames_up: Vec<u64> = [],
     command: Vec<u64> = [], recompose: Vec<u64> = [],
+    borrow_press: Vec<u64> = [], borrow_move: Vec<u64> = [],
     press_allocation: u64 = 0,
     allocation: u64 = 0, press_mask: u64 = 0,
     spans: u64 = 0, targets: u64 = 0, texels: u64 = 0, mask_capacity: u64 = 0, target_capacity: u64 = 0,
@@ -233,6 +234,17 @@ priv fn hull_stroke(ready: Editor, p: ichor.texture.Painting, n: u64, mut times:
         let frames = state.paint_frames() ?? fail NotFound {}
         let finish = std.perf.now_ns()
         let allocated = if i == 0 { std.perf.heap_bytes() - bytes } else { 0u64 }
+        // Sample the cached pair separately, after the owned control has stopped.
+        let probe_bytes = std.perf.heap_bytes()
+        let probe = std.perf.now_ns()
+        let matches = false
+        let cached = state.visit_paint_frames { pair =>
+            matches = pair.model.pixels[0] == frames.model.pixels[0] && pair.uv.pixels[0] == frames.uv.pixels[0]
+        }
+        let sample = std.perf.now_ns() - probe
+        let borrowed = std.perf.heap_bytes() - probe_bytes
+        assert cached && matches && borrowed == 0
+        if i == 0 { times.borrow_press.push(sample) } else { times.borrow_move.push(sample) }
         let elapsed = finish - start
         times.points.push(elapsed)
         assert scene.is_dragging() && state.paint.live.is_some()
@@ -465,6 +477,9 @@ test "TEXTURE-003 Rune rejects point 257 and profiles 100 full hull strokes with
         times.layout.sort()
         times.dispatch_press.sort()
         times.frames_press.sort()
+        times.borrow_press.sort()
+        times.borrow_move.sort()
+        std.sys.Stdio.eprintln("TEXTURE-003 press_borrow_probe_p95_ns=${times.borrow_press[94]} move_borrow_probe_p95_ns=${times.borrow_move[24224]}")
         times.dispatch_move.sort()
         times.frames_move.sort()
         times.frames_up.sort()
@@ -507,6 +522,27 @@ test "TEXTURE-003 Rune rejects point 257 and profiles 100 full hull strokes with
     }
 }
 
+priv fn no_frame_view(state: SourcePanel) -> bool {
+    let visited = state.visit_paint_frames { pair => let _ = pair.model.width }
+    !visited
+}
+
+priv fn check_frame_view(state: SourcePanel) needs { std.test.Asserts } fails { NotFound } {
+    let start = std.perf.heap_bytes()
+    let owned = state.paint_frames() ?? fail NotFound {}
+    let copied = std.perf.heap_bytes() - start
+    let equal = false
+    let before = std.perf.heap_bytes()
+    let cached = state.visit_paint_frames { pair =>
+        equal = pair.model.width == owned.model.width && pair.model.height == owned.model.height &&
+            pair.uv.width == owned.uv.width && pair.uv.height == owned.uv.height &&
+            pair.model.pixels == owned.model.pixels && pair.uv.pixels == owned.uv.pixels
+    }
+    let borrowed = std.perf.heap_bytes() - before
+    assert cached && equal
+    assert borrowed == 0 && copied >= owned.model.pixels.len() + owned.uv.pixels.len()
+}
+
 test "TEXTURE-003 Rune retains only matching prepared images and validates the final pointer position" {
     provide { std.sys.Host } {
         let p = ichor.texture.create(load_hull()?, 32, 8, 2, true, ichor.texture.Base { packed: 0x112060d3 })?
@@ -519,6 +555,10 @@ test "TEXTURE-003 Rune retains only matching prepared images and validates the f
         let original = e.client.sources.get(7)?
         let .Some(info) = original.source else { fail NotFound {} }
         assert original.paint.current(info, original.version)
+        check_frame_view(original)?
+        let expired = original.clone()
+        expired.version += 1
+        assert no_frame_view(expired) && expired.paint_frames().is_none()
         let changed = info.clone()
         changed.source_revision += 1
         assert !original.paint.current(changed, original.version)
@@ -540,8 +580,13 @@ test "TEXTURE-003 Rune retains only matching prepared images and validates the f
         event.kind = .Start
         let _ = spaced.paint.capture(info, original.version, serial, event)
         assert spaced.paint.live.is_none() && spaced.paint.drag == serial && spaced.paint.current(info, spaced.version)
+        assert no_frame_view(spaced)
+        let sweep = spaced.paint_frames() ?? fail NotFound {}
+        let preview = spaced.paint_preview() ?? fail NotFound {}
+        let reference = preview.views(spaced.paint.camera ?? fail NotFound {}, .Composite, 216)?
+        assert sweep.model.pixels == reference.model.pixels && sweep.uv.pixels == reference.uv.pixels
         spaced.source = .Some(changed.clone())
-        assert spaced.paint_frames().is_none()
+        assert no_frame_view(spaced) && spaced.paint_frames().is_none()
         event.kind = .End
         let (cancelled, empty) = spaced.paint.capture(changed, original.version, serial, event)
         assert cancelled.is_none() && empty.is_none() && spaced.paint.drag == 0 && spaced.paint.path.is_empty()
@@ -577,7 +622,8 @@ test "TEXTURE-003 Rune retains only matching prepared images and validates the f
         assert std.bytes.load_u32_be(rough.model.pixels, (131 * 512 + 112) * 4) == 0x202020ff
         for action in [PaintAction.Orbit(0.2, 0.1), PaintAction.Zoom(1.2), PaintAction.Fit] {
             other.paint_action(7, action)
-            assert other.client.sources.get_view(7) is .Some(moved) && moved.paint.display.is_none()
+            assert other.client.sources.get_view(7) is .Some(moved) && moved.paint.display.is_none() &&
+                no_frame_view(moved)
             other.client.prepare_paint(7)
             let state = other.client.sources.get_view(7) ?? fail NotFound {}
             let current = state.paint_frames() ?? fail NotFound {}
@@ -596,13 +642,20 @@ test "TEXTURE-003 Rune retains only matching prepared images and validates the f
         limited.tools.retain { t => t.name != "author.source.surface" }
         other.client.source_permissions(limited)
         assert other.client.sources.get_view(7) is .Some(revoked) && revoked.paint.display.is_none() &&
-            revoked.paint.model.is_none() && revoked.paint_frames().is_none()
+            revoked.paint.model.is_none() && no_frame_view(revoked) && revoked.paint_frames().is_none()
         scene.input_with(mut e, hull_input(rect, 0, 525), draw_main, route)
         assert scene.is_dragging()
+        let live = e.client.sources.get_view(7) ?? fail NotFound {}
+        assert live.paint.live.is_some()
+        check_frame_view(live)?
         scene.input_with(mut e, hull_input(rect, 128, 525, true), draw_main, route)
         let staged = e.client.sources.get_view(7) ?? fail NotFound {}
         assert !scene.is_dragging() && staged.commands.len() == 1 && staged.paint.live.is_none() &&
             staged.paint.display is .Some(.Released { .. }) && e.client.pending.is_some() && e.client.review.is_none()
+        check_frame_view(staged)?
+        let cleared = staged.to_owned()
+        cleared.commands = []
+        assert no_frame_view(cleared)
         let draft = staged.paint_preview() ?? fail NotFound {}
         let stroke = draft.layers[0].strokes[0]
         assert stroke.path == [hull_point(0, 525), hull_point(128, 525)] && stroke.coverage.texels == 5

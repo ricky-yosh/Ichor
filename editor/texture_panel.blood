@@ -32,19 +32,56 @@ priv fn SourcePanel.paint_changed(state: SourcePanel) -> bool {
     state.paint.pin.is_some() && !(state.source is .Some(info) && state.paint.current(info, state.version))
 }
 
-fn SourcePanel.paint_frames(state: SourcePanel) -> Option<ichor.texture.Views> {
-    if state.paint_changed() { return .None }
-    if state.paint.live is .Some(drag) { return .Some(drag.frames().to_owned()) }
+// A hit consumes the pair synchronously, within the lifetime of its cache entry.
+// The result describes availability, independently of either image upload.
+fn SourcePanel.visit_paint_frames(state: SourcePanel, visit: |ichor.texture.Views| -> ()) -> bool {
+    if state.paint_changed() { return false }
+    if state.paint.live is .Some(drag) {
+        visit(drag.frames())
+        return true
+    }
     if state.source is .Some(info) && state.paint.current(info, state.version) && state.paint.display is .Some(display) {
         match display {
-            .Ready(ready) if state.commands.is_empty() => return .Some(ready.frames().to_owned()),
-            .Released { frames, .. } if state.commands.len() == 1 => return .Some(frames.clone()),
-            _ => (),
+            .Ready(ready) if state.commands.is_empty() => visit(ready.frames()),
+            .Released { frames, .. } if state.commands.len() == 1 => visit(frames),
+            _ => return false,
         }
+        return true
     }
+    false
+}
+
+priv fn SourcePanel.render_paint_frames(state: SourcePanel) -> Option<ichor.texture.Views> {
+    if state.paint_changed() { return .None }
     let camera = state.paint.camera?
     let painting = state.paint_preview()?
     (try painting.views(camera, state.paint.settings.channel(), 216)).ok()
+}
+
+fn SourcePanel.paint_frames(state: SourcePanel) -> Option<ichor.texture.Views> {
+    let copy: Option<ichor.texture.Views> = .None
+    let cached = state.visit_paint_frames { pair => copy = .Some(pair.clone()) }
+    if cached { return move copy }
+    state.render_paint_frames()
+}
+
+// Both uploads finish while the panel or the fallback render owns the pixels.
+priv fn upload_paint(mut runner: ui.app.Runner<u64, Action>, window: u64, s: SourcePanel,
+    frames: ichor.texture.Views) -> Option<PaintImage> needs { ui.WindowHost } {
+    let model = ui.ImageId.none()
+    let uv = ui.ImageId.none()
+    let _ = runner.with_window(window) { mut host =>
+        model = host.upload_image(frames.model.pixels, frames.model.width, frames.model.height)
+        uv = host.upload_image(frames.uv.pixels, frames.uv.width, frames.uv.height)
+    }
+    let surface = runner.window_handle(window)
+    if model.is_none() || uv.is_none() {
+        release(mut runner, window, surface, model)
+        release(mut runner, window, surface, uv)
+        return .None
+    }
+    .Some(PaintImage { window, surface, serial: s.paint.serial, version: s.version,
+        asset: s.asset.clone(), model, uv, width: frames.uv.width, height: frames.uv.height })
 }
 
 // A hidden or detached surface loses only its GPU images and in-progress
@@ -87,21 +124,14 @@ fn synchronize_paint(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) need
         e.client.prepare_paint(id)
         let .Some(s) = e.client.sources.get_view(id) else { continue }
         let .Some(window) = wanted.lookup(id) else { continue }
-        let .Some(frames) = s.paint_frames() else { continue }
-        let model = ui.ImageId.none()
-        let uv = ui.ImageId.none()
-        let _ = runner.with_window(window) { mut host =>
-            model = host.upload_image(frames.model.pixels, frames.model.width, frames.model.height)
-            uv = host.upload_image(frames.uv.pixels, frames.uv.width, frames.uv.height)
+        let uploaded: Option<PaintImage> = .None
+        let cached = s.visit_paint_frames { pair => uploaded = upload_paint(mut runner, window, s, pair) }
+        if !cached {
+            let .Some(rendered) = s.render_paint_frames() else { continue }
+            uploaded = upload_paint(mut runner, window, s, rendered)
         }
-        let surface = runner.window_handle(window)
-        if model.is_none() || uv.is_none() {
-            release(mut runner, window, surface, model)
-            release(mut runner, window, surface, uv)
-            continue
-        }
-        e.paint_images.insert(id, PaintImage { window, surface, serial: s.paint.serial, version: s.version,
-            asset: s.asset.clone(), model, uv, width: frames.uv.width, height: frames.uv.height })
+        let .Some(image) = uploaded else { continue }
+        e.paint_images.insert(id, move image)
         runner.invalidate(window)
         runner.wake_now()
     }
