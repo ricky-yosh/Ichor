@@ -7,6 +7,7 @@ struct Browser {
     entries: Vec<std.sys.DirEntry> = [],
     offset: u64 = 0,
     list: bool = false,
+    listed: bool = false,
     submit: bool = false,
 }
 
@@ -29,6 +30,8 @@ struct AssetForm {
     revision: Option<u64> = .None,
     attempt: Option<u64> = .None,
     published: Vec<AssetRef> = [],
+    read_hint: str = "",
+    pinned: bool = false,
 }
 
 enum AssetAction {
@@ -43,8 +46,14 @@ fn AssetForm.observed(mut a: AssetForm, method: str, data: std.json.Value) {
     }
     if method == "content.publish" || method == "content.cancel" { a.attempt = .None }
     if (data.get("revision") ?? .Null).as_u64() is .Some(n) { a.revision = .Some(n) }
+    if method == "content.pin" || method == "content.publish" {
+        a.pinned = false
+        a.published = []
+    }
     if data.get_view("products") is .Some(items) {
-        a.published = std.json.decode<Vec<AssetRef>>(items.encode()) ?? []
+        let .Ok(products) = try std.json.decode<Vec<AssetRef>>(items.encode()) else { return }
+        a.published = move products
+        a.pinned = true
     }
 }
 
@@ -89,13 +98,25 @@ priv fn AssetForm.detect_animation(mut a: AssetForm, path: str) {
 
 fn Editor.asset_action(mut e: Editor, panel: u64, move action: AssetAction) {
     if e.layout.canonical("Assets") != .Some(panel) || !e.client.allowed("content.pin") { return }
+    if action is .Read {
+        if e.client.pending.is_some() {
+            e.assets.read_hint = "Another request is in progress. Try reading assets again when it finishes."
+            return
+        }
+        e.assets.read_hint = ""
+    }
+    if !(action is .Read || action is .Assign(_) || action is .Prepare || action is .Publish || action is .Cancel) &&
+        !e.client.allowed("asset.import") { return }
     e.client.review = .None
     let body = std.json.object()
     body.push("project_id", string(e.client.target.project))
     match action {
         .Read => e.client.read(panel, "content.pin", body.finish()),
         .Browse => e.assets.browser.list = true,
-        .Folder(path) => e.assets.browser = Browser { path: path.clone(), list: true },
+        .Folder(path) => {
+            e.assets.browser = Browser { path: path.clone(), list: true }
+            e.assets.distribute = false
+        },
         .Page(offset) => e.assets.browser.offset = offset,
         .File(path) => {
             e.assets.browser = Browser { path: path.clone() }
@@ -108,6 +129,7 @@ fn Editor.asset_action(mut e: Editor, panel: u64, move action: AssetAction) {
         .Flip => e.assets.flip = !e.assets.flip,
         .Distribute => e.assets.distribute = !e.assets.distribute,
         .Field { key, value } => {
+            if key == "license" || key == "notice" { e.assets.distribute = false }
             match key {
                 "local" => {
                     e.assets.browser = Browser { path: value.clone() }
@@ -170,7 +192,7 @@ priv fn AssetForm.source(a: AssetForm, bytes: Vec<u8>) -> std.json.Value {
 }
 
 fn Editor.local_files(mut e: Editor) needs { std.sys.Fs } {
-    if !e.showing("Assets") || !e.client.allowed("content.pin") {
+    if !e.showing("Assets") || !e.client.allowed("content.pin") || !e.client.allowed("asset.import") {
         e.assets.browser.list = false
         e.assets.browser.submit = false
         return
@@ -178,12 +200,14 @@ fn Editor.local_files(mut e: Editor) needs { std.sys.Fs } {
     let .Some(panel) = e.layout.canonical("Assets") else { return }
     if e.assets.browser.list {
         e.assets.browser.list = false
+        e.assets.browser.listed = false
         e.assets.browser.offset = 0
         e.assets.browser.entries.clear()
         let .Ok(files) = try std.sys.Fs.list(e.assets.browser.path) else {
             e.client.status = "Enter a readable folder or paste the full source path."
             return
         }
+        e.assets.browser.listed = true
         for item in files {
             if item.hidden || item.name.starts_with(".") || (item.kind != .Dir && item.kind != .File) { continue }
             e.assets.browser.entries.push(item.clone())
@@ -222,7 +246,7 @@ fn Editor.local_files(mut e: Editor) needs { std.sys.Fs } {
 }
 
 priv fn asset_field(mut v: ui.View<Action>, look: Appearance, id: u64, key: str, label: str, value: str) {
-    look.label(mut v, label)
+    if !value.is_empty() { v.label_styled(label, look.style(mut v, .Muted)) }
     look.field(mut v, key, label, value) { move text =>
         .Asset { panel: id, action: .Field { key: key.clone(), value: move text } }
     }
@@ -231,30 +255,57 @@ priv fn asset_field(mut v: ui.View<Action>, look: Appearance, id: u64, key: str,
 fn asset_panel(mut v: ui.View<Action>, e: Editor, id: u64) {
     let look = e.appearance
     if !e.client.allowed("content.pin") { look.label(mut v, "Content unavailable."); return }
+    let width = pane_content_size(e, id, v.width(), v.height()).w
+    let importable = e.client.allowed("asset.import")
+    library_columns(mut v, look, width, importable) { mut v, card =>
+        let box = library_card(mut v, look, card)
+        let inner = (card - 2.0 * look.pad()).max(1.0)
+        v.col("published", box) { mut v =>
+            published_assets(mut v, e, id, inner)
+        }
+        if importable {
+            v.col("import-source", box) { mut v => asset_import(mut v, e, id, inner) }
+        }
+    }
+}
+
+priv fn published_assets(mut v: ui.View<Action>, e: Editor, id: u64, width: f32) {
+    let look = e.appearance
     let a = e.assets
-    let reading = e.client.pending is .Some(req) && req.work.method == "content.pin"
-    look.button(mut v, "read", "Read content and published assets", if reading { .Pending } else { .Normal }, .Asset { panel: id, action: .Read })
+    look.heading(mut v, "Published assets")
+    let reading = e.client.pending is .Some(req) && req.work.method == "content.pin" &&
+        req.reason is .Submit(item) && item.owner == id
+    look.button(mut v, "read", "Read assets", if reading { .Pending } else { .Normal }, .Asset { panel: id, action: .Read })
+    if !a.read_hint.is_empty() { paragraph(mut v, a.read_hint, look) }
     if a.revision is .Some(n) { look.label(mut v, "Content revision $n") }
     if a.attempt is .Some(ticket) {
         look.label(mut v, "Prepared generation · attempt $ticket")
-        look.button(mut v, "publish", "Review publication", .Normal, .Asset { panel: id, action: .Publish })
-        look.button(mut v, "cancel", "Review cancellation", .Normal, .Asset { panel: id, action: .Cancel })
+        if e.client.allowed("content.publish") { look.button(mut v, "publish", "Review publication", .Normal, .Asset { panel: id, action: .Publish }) }
+        if e.client.allowed("content.cancel") { look.button(mut v, "cancel", "Review cancellation", .Normal, .Asset { panel: id, action: .Cancel }) }
     } else if a.revision.is_some() && e.client.allowed("content.prepare") {
         look.button(mut v, "prepare", "Review build", .Normal, .Asset { panel: id, action: .Prepare })
     }
+    if !a.pinned { paragraph(mut v, "Read the project library to see what you can assign.", look) }
+    else if a.published.is_empty() { paragraph(mut v, "No published assets in this library.", look) }
+    else { paragraph(mut v, "Select an object in Inspector to review an assignment.", look) }
     for asset in a.published {
-        look.button(mut v, "asset-${asset.asset_id}", "Assign ${asset.kind} · ${asset.asset_id}", .Normal,
+        look.nav_symbol(mut v, "asset-${asset.asset_id}", "Assign ${asset.kind} · ${asset.asset_id}", library_icon(asset.kind), .Normal, .Fixed(width),
             .Asset { panel: id, action: .Assign(asset.clone()) })
     }
-    if !e.client.allowed("asset.import") { return }
+}
+
+priv fn asset_import(mut v: ui.View<Action>, e: Editor, id: u64, width: f32) {
+    let look = e.appearance
+    let a = e.assets
     look.heading(mut v, "Import a source")
     asset_field(mut v, look, id, "local", "Local folder or file", a.browser.path)
-    v.row("browse", ui.Box { gap: look.gap() }) { mut v =>
+    look.command_group(mut v, "browse", width, ["Browse folder", "Parent"]) { mut v =>
         look.button(mut v, "open", "Browse folder", .Normal, .Asset { panel: id, action: .Browse })
         if (try std.path.parent(a.browser.path)) is .Ok(parent) {
             look.button(mut v, "up", "Parent", .Normal, .Asset { panel: id, action: .Folder(parent) })
         }
     }
+    if a.browser.listed && a.browser.entries.is_empty() { look.label(mut v, "No visible files or folders.") }
     let first = a.browser.offset
     let end = std.num.min<u64>(first + 8, a.browser.entries.len())
     if first > 0 { look.button(mut v, "prev", "Previous files", .Normal, .Asset { panel: id, action: .Page(first.saturating_sub(8)) }) }
@@ -266,16 +317,16 @@ fn asset_panel(mut v: ui.View<Action>, e: Editor, id: u64) {
         look.button(mut v, "file-$i", label, .Normal, .Asset { panel: id, action })
     }
     if end < a.browser.entries.len() { look.button(mut v, "next", "More files", .Normal, .Asset { panel: id, action: .Page(end) }) }
-    look.label(mut v, "Source type · ${a.kind}")
+    look.heading(mut v, "Source type")
     if a.kind == "mesh" { paragraph(mut v, "OBJ · triangle or convex quad faces. Import materials separately.", look) }
     if a.kind == "texture" { look.label(mut v, "PNG or PPM · up to 1,048,576 pixels") }
-    v.row("kinds", ui.Box { gap: look.gap() }) { mut v =>
+    look.command_group(mut v, "kinds", width, ["texture", "mesh", "material"]) { mut v =>
         for kind in ["texture", "mesh", "material"] {
             let state: Control = if kind == a.kind { .Selected } else { .Normal }
             look.button(mut v, kind, kind, state, .Asset { panel: id, action: .Field { key: "kind", value: kind.clone() } })
         }
     }
-    v.row("kinds-json", ui.Box { gap: look.gap() }) { mut v =>
+    look.command_group(mut v, "kinds-json", width, ["scene", "cue", "animation"]) { mut v =>
         for kind in ["scene", "cue", "animation"] {
             let state: Control = if kind == a.kind { .Selected } else { .Normal }
             look.button(mut v, kind, kind, state, .Asset { panel: id, action: .Field { key: "kind", value: kind.clone() } })
@@ -290,6 +341,7 @@ fn asset_panel(mut v: ui.View<Action>, e: Editor, id: u64) {
     }
     asset_field(mut v, look, id, "id", "Asset ID", a.id)
     asset_field(mut v, look, id, "path", "Relative project path", a.path)
+    look.heading(mut v, "Distribution rights")
     asset_field(mut v, look, id, "license", "License", a.license)
     asset_field(mut v, look, id, "notice", "Attribution notice", a.notice)
     asset_field(mut v, look, id, "generator", "Generator, if used", a.generator)
@@ -299,10 +351,10 @@ fn asset_panel(mut v: ui.View<Action>, e: Editor, id: u64) {
         asset_field(mut v, look, id, "inputs", "Generator inputs, comma separated", a.inputs)
         paragraph(mut v, "Use a label such as palette for an external input. For a project source enter asset:ID@SHA256 using its current source hash.", look)
     }
-    look.button(mut v, "rights", if a.distribute { "Distribution authorized" } else { "Confirm distribution rights" }, .Normal,
+    look.button(mut v, "rights", if a.distribute { "Distribution authorized" } else { "Confirm distribution rights" }, if a.distribute { .Selected } else { .Normal },
         .Asset { panel: id, action: .Distribute })
     v.describe_switch(a.distribute)
     let state: Control = if a.browser.submit { .Pending } else if a.revision.is_none() { .Disabled } else { .Primary }
-    if a.revision.is_none() { look.label(mut v, "Read the content revision before importing.") }
+    if a.revision.is_none() { look.label(mut v, "Choose Read assets before importing.") }
     look.button(mut v, "import", "Review source import", state, .Asset { panel: id, action: .Import })
 }

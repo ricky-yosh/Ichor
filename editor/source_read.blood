@@ -7,10 +7,26 @@ const SOURCE_LIMIT: u64 = 4194304
 struct SourcePage { bytes: u64, offset: u64, hex: str }
 
 priv fn Session.source_read(mut c: Session, panel: u64, asset: str, move read: SourceRead) {
-    if c.pending.is_some() || !c.allowed("author.source.inspect") { return }
+    // A directory grants summaries only. The source editor itself still
+    // requires inspect and read, and loading bytes checks its own grant.
+    if !(read is .List(_)) && !c.allowed("author.source.inspect") { return }
     let .Some(p) = c.projection else { return }
-    let .Some(state) = c.sources.get_view(panel) else { return }
-    if !p.stale.is_empty() { return }
+    let .Some(state) = c.sources.remove(panel) else { return }
+    defer c.sources.insert(panel, move state)
+    if !p.stale.is_empty() {
+        state.read_hint = "Refresh the project before reading sources."
+        return
+    }
+    if c.pending is .Some(req) {
+        if req.reason is .Source(other) && other.panel == panel && other.version == state.version &&
+            other.asset == asset && ((other.read is .Inspect && read is .Inspect) ||
+                (other.read is .Pin && read is .Pin) ||
+                (other.read is .List(i) && read is .List(j) && i == j)) { return }
+        let retry = match read { .List(0) => "Browse", .List(_) => "the page", .Pin => "Read publication", _ => "Inspect" }
+        state.read_hint = "Another request is in progress. Try $retry again when it finishes."
+        return
+    }
+    state.read_hint = ""
     let request = SourceRequest {
         panel, version: state.version, asset: asset.clone(), base: source_base(p.snapshot, .None), read: move read,
     }
@@ -34,7 +50,12 @@ priv fn Session.source_read(mut c: Session, panel: u64, asset: str, move read: S
         .Pin => "content.pin",
         _ => return,
     }
-    if c.allowed(method) { c.queue(method, body.finish(), .Source(move request)) }
+    if !c.allowed(method) {
+        state.read_hint = "Access unavailable. Refresh tools or inspect a known source ID."
+        return
+    }
+    c.queue(method, body.finish(), .Source(move request))
+    if c.pending.is_none() { state.read_hint = c.status.clone() }
 }
 
 fn Session.source_inspect(mut c: Session, panel: u64, asset: str) {
@@ -117,6 +138,7 @@ priv fn Session.receive_source(mut c: Session, request: SourceRequest, mut state
                 (page.next is .Some(next) && (page.items.len() != 12 || next <= offset || next - offset != 12)) {
                 return false
             }
+            state.directory_offset = offset
             state.directory = .Some(move page)
             true
         },
@@ -167,11 +189,20 @@ fn Session.source_reply(mut c: Session, request: SourceRequest, data: std.json.V
     let .Some(state) = c.sources.remove(request.panel) else { return }
     let surface = false
     if request.version == state.version {
-        let valid = request.base.current(p.snapshot) && p.stale.is_empty() && c.allowed("author.source.inspect") &&
+        let access = match request.read {
+            .List(_) => c.allowed("author.source.list"),
+            .Page(_) => c.source_readable(),
+            .Pin => c.allowed("author.source.inspect") && c.allowed("content.pin"),
+            _ => c.allowed("author.source.inspect"),
+        }
+        let valid = request.base.current(p.snapshot) && p.stale.is_empty() && access &&
             c.receive_source(request, mut state, data, p.snapshot)
         surface = valid && (request.read is .Inspect || request.read is .Page(_)) &&
             state.kind == "texture" && state.loading.is_none() && state.incoming.is_none()
-        if !valid {
+        if !valid && request.read is .List(_) {
+            state.directory = .None
+            state.read_hint = "Source list unavailable. Refresh tools and browse again."
+        } else if !valid {
             state.paint.loading = []
             state.paint.total = 0
             state.plan = .None

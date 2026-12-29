@@ -1,0 +1,126 @@
+namespace ichoreditor
+
+priv fn browser_mesh() -> Editor needs { std.test.Asserts } {
+    let e = source_fixture()
+    e.layout = Layout { profile: "author", next: 5 }
+    assert e.layout.commit(.Open { window: 1, kind: "Mesh" })
+    e
+}
+
+test "AUTHOR-001 Browse reports a blocked read and explicit retry keeps the source ID and current request" {
+    let e = browser_mesh()
+    e.source_action(5, .Field { key: "asset", value: "rail" })
+    e.client.sources.insert(9, SourcePanel { kind: "mesh" })
+    e.client.source_list(9, 0)
+    let first = e.client.pending.clone() ?? fail NotFound {}
+    e.source_action(5, .List(0))
+    assert e.client.pending is .Some(req) && req.work.id == first.work.id
+    let page = SourceList { revision: 7, items: [], next: .None }
+    source_answer(mut e, ichor.rpc.success(page))
+    assert e.client.pending.is_none() && source_labels(e).contains("Try Browse again")
+    let held = e.client.sources.get(5)?
+    assert held.asset == "rail" && held.directory.is_none() && held.version == 1
+    e.source_action(5, .List(0))
+    let pending = e.client.pending.clone() ?? fail NotFound {}
+    assert pending.work.method == "author.source.list"
+    assert source_labels(e).contains("Reading project sources")
+    e.source_action(5, .List(0))
+    assert e.client.pending is .Some(req) && req.work.id == pending.work.id
+    source_answer(mut e, ichor.rpc.success(page))
+    assert source_labels(e).contains("No mesh sources") && e.client.sources.get(5)?.read_hint.is_empty()
+    assert e.client.sources.get(5)?.asset == "rail" && e.client.review.is_none()
+}
+
+test "AUTHOR-001 source browser pages across kinds and rejects late results after typing" {
+    let e = browser_mesh()
+    let page = SourceList { revision: 7, items: [], next: .Some(12) }
+    for i in 0..12 {
+        page.items.push(SourceItem { name: "Sprite $i", kind: "sprite", asset_id: "s-$i", source_revision: 1 })
+    }
+    e.source_action(5, .List(0))
+    source_answer(mut e, ichor.rpc.success(page))
+    let first = source_labels(e)
+    assert first.contains("No mesh sources") && first.contains("More sources") && !first.contains("Sprite 0")
+    let tail = SourceList { revision: 7, items: [
+        SourceItem { name: "Rail", kind: "mesh", asset_id: "rail", source_revision: 4 },
+    ], next: .None }
+    e.source_action(5, .List(12))
+    source_answer(mut e, ichor.rpc.success(tail))
+    let last = source_labels(e)
+    assert last.contains("Rail · rail · r4") && last.contains("Previous sources") && !last.contains("More sources")
+    e.source_action(5, .List(0))
+    e.source_action(5, .Field { key: "name", value: "Keep me" })
+    source_answer(mut e, ichor.rpc.success(page))
+    let state = e.client.sources.get(5)?
+    assert state.name == "Keep me" && state.dirty() && state.directory_offset == 12
+    assert !source_labels(e).contains("Rail · rail") && e.client.pending.is_none() && e.client.review.is_none()
+}
+
+test "GUI-FOUND-001 project and new source cards stack at compact width and cap wide inputs" {
+    let e = browser_mesh()
+    for width in [400.0f32, 1440.0f32] {
+        let sh = ui.FakeShell {}
+        let scene = ui.Scene.open<Action>(1024, width, 1200.0)
+        scene.prefer(.Instant)
+        let _ = scene.step_with(e, mut sh, ui.OutlineText {}, source_view)
+        let root = ui.key("test-source").child("library")
+        let lookup = scene.rect_of(root.child("project").child("source-asset")) ?? fail NotFound {}
+        let name = scene.rect_of(root.child("new").child("source-name")) ?? fail NotFound {}
+        assert lookup.w > 100.0 && name.w == lookup.w && lookup.w <= 480.0
+        if width < 500.0 { assert name.y > lookup.bottom() && name.x == lookup.x }
+        else { assert name.x > lookup.right() }
+    }
+}
+
+// A changed grant retires the worker request before dispatch. Exercise the
+// source handler separately so its own access check also sees the late data.
+priv fn revoked_source_answer(mut e: Editor, catalog: Catalog, reply: ichor.rpc.Reply) needs { std.test.Asserts } {
+    let .Some(req) = e.client.pending.clone() else { assert false; return }
+    let .Source(request) = req.reason else { assert false; return }
+    let denied = e.clone()
+    denied.answer(req.work.answer(ichor.rpc.reject("capability.denied")), 1)
+    assert denied.client.phase == .Lost && denied.client.catalog.is_none() && denied.client.sources.is_empty()
+    assert denied.client.pending.is_none() && denied.client.review.is_none()
+
+    e.client.catalog = .Some(catalog.clone())
+    let retired = e.clone()
+    retired.answer(req.work.answer(reply.clone()), 1)
+    assert retired.client.phase == .Lost && retired.client.status.starts_with("permission.changed")
+    assert retired.client.pending.is_none() && retired.client.review.is_none()
+    assert !source_labels(retired).contains("Rail")
+
+    e.client.pending = .None
+    e.client.source_reply(request, reply.data)
+}
+
+test "AUTHOR-001 source directory and inspect use separate grants and reject revoked responses" {
+    let e = browser_mesh()
+    let full = e.client.catalog.clone() ?? fail NotFound {}
+    let list = full.clone()
+    list.tools.retain { t => t.name == "author.source.list" }
+    let inspect = full.clone()
+    inspect.tools.retain { t => t.name != "author.source.list" }
+    let page = SourceList { revision: 7, items: [
+        SourceItem { name: "Rail", kind: "mesh", asset_id: "rail", source_revision: 4 },
+    ], next: .None }
+    e.client.catalog = .Some(list.clone())
+    e.client.source_inspect(5, "rail")
+    assert e.client.pending.is_none() && panel_capability(e.client, "Mesh") == "unavailable"
+    e.client.source_list(5, 0)
+    assert e.client.pending is .Some(req) && req.work.method == "author.source.list"
+    source_answer(mut e, ichor.rpc.success(page))
+    assert e.client.sources.get(5)?.directory.is_some() && e.client.sources.get(5)?.source.is_none()
+    e.client.source_list(5, 0)
+    revoked_source_answer(mut e, inspect, ichor.rpc.success(page))
+    assert e.client.sources.get(5)?.directory.is_none()
+    let labels = source_labels(e)
+    assert !labels.contains("Browse") && !labels.contains("Rail · rail") && labels.contains("Source ID")
+    e.source_action(5, .List(0))
+    assert e.client.pending.is_none()
+    e.source_action(5, .Inspect("rail"))
+    assert e.client.pending is .Some(req) && req.work.method == "author.source.inspect"
+    let info = source_info(e)
+    revoked_source_answer(mut e, list, ichor.rpc.success(info))
+    assert e.client.sources.get(5)?.source.is_none() && !source_labels(e).contains("Rail")
+    assert e.client.pending.is_none() && e.client.review.is_none()
+}
