@@ -1,0 +1,283 @@
+namespace ichor.render
+
+// Two 4-byte planes take at most 15,360,000 base64 bytes. The complete
+// compact stamp, field names and hash still leave more than the full
+// 1 MiB request (including its ID) for the 16 MiB JSON-RPC envelope.
+priv const SCENE_PIXELS: u64 = 1_440_000
+priv const SCENE_METADATA: u64 = 327_680
+priv const SCENE_OBJECTS: u64 = 65_536
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct SceneView {
+    pub target: str = "project"
+    pub project_id: str
+    pub scene_id: str
+    pub expected_revision: u64
+    pub content_generation: str
+    pub view: View
+}
+
+// This single offscreen preview has no comparison baseline or preset trial.
+// Bind the actual native plan without accepting executable shaders from RPC.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct PreviewPlan {
+    frame: u64
+    active: AA
+    adapter: str
+    pipeline: str
+    shaders: Vec<str>
+    color: str
+    temporal_history: str
+    comparison: str
+}
+
+priv fn preview_plan(info: FrameInfo) -> PreviewPlan {
+    let report = info.report
+    PreviewPlan { frame: report.requested.frame, active: report.active, adapter: report.adapter.clone(),
+        pipeline: report.pipeline.clone(), shaders: shader_artifacts(report.plan), color: info.color.clone(),
+        temporal_history: "disabled", comparison: "none" }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct FrameStamp {
+    target: str
+    project_id: str
+    scene_id: str
+    revision: u64
+    content_generation: str
+    cursor: ichor.scene.Cursor
+    catalog: str
+    width: u64
+    height: u64
+    origin: Origin
+    preview: PreviewPlan
+    object_ids: Vec<str>
+}
+
+priv fn bounded_view(camera: View) -> bool {
+    extent(camera.width, camera.height) && camera.width * camera.height <= SCENE_PIXELS
+}
+
+priv fn bounded_id(id: str) -> bool {
+    !id.is_empty() && id.len() <= 1024
+}
+
+priv fn object_table(objects: [ichor.scene.Object]) -> Option<Vec<str>> {
+    if objects.len > SCENE_OBJECTS { return .None }
+    let seen: Set<str> = []
+    let ids: Vec<str> = []
+    let size: u64 = 0
+    for object in objects {
+        let id = object.object_id
+        if !bounded_id(id) || !seen.insert(id.clone()) { return .None }
+        size += id.len() + 3
+        if size > SCENE_METADATA { return .None }
+        ids.push(id.clone())
+    }
+    .Some(ids)
+}
+
+// Hash the compact typed stamp in declaration order followed by unencoded
+// RGBA8 and big-endian u32 IDs. Both planes are in upper-left row-major order.
+priv fn scene_digest(metadata: str, rgba: [u8], ids: [u8]) -> str {
+    let hash = std.crypto.Sha256.new()
+    hash.update(metadata)
+    hash.update(rgba)
+    hash.update(ids)
+    std.enc.hex_32(hash.finish())
+}
+
+priv fn scene_packet(frame: Capture, stamp: FrameStamp) -> std.json.Value fails { Error } {
+    let metadata = std.json.encode(stamp)
+    if metadata.len() > SCENE_METADATA { fail Error { code: "read.limit_exceeded" } }
+    let .Object { keys, values } = std.json.Value.parse(metadata) ?? .Null else {
+        fail Error { code: "render.failed" }
+    }
+    // Keep numeric picks local to this exact snapshot. A renderer change
+    // must never silently relabel an ID as a different authored object.
+    let mapped = Vec.filled<bool>(stamp.object_ids.len() + 1, false)
+    mapped[0] = true
+    for id in frame.names.keys_view() {
+        let .Some(name) = frame.names.get_view(id) else { fail Error { code: "render.failed" } }
+        if id == 0 || id >= mapped.len() || stamp.object_ids[id - 1] != name {
+            fail Error { code: "render.failed" }
+        }
+        mapped[id] = true
+    }
+    let ids = std.bytes.Bytes.with_capacity(frame.ids.len() * 4)
+    for id in frame.ids {
+        if id >= mapped.len() || !mapped[id] { fail Error { code: "render.failed" } }
+        ids.push_u32_be(id.to_u32())
+    }
+    let result = std.json.object()
+    for i in 0..keys.len() { result.push(keys[i], values[i]) }
+    result.push("rgba_base64", .Str(std.enc.base64_str(frame.rgba, .Standard)))
+    result.push("ids_base64", .Str(std.enc.base64_str(ids, .Standard)))
+    result.push("sha256", .Str(scene_digest(metadata, frame.rgba, ids)))
+    result.finish()
+}
+
+/// Validate the view before the service allocates a snapshot or pixels.
+pub fn SceneView.check(q: SceneView) fails { Error } {
+    if !bounded_view(q.view) || !bounded_id(q.project_id) || !bounded_id(q.scene_id) ||
+        !bounded_id(q.content_generation) { fail Error { code: "read.limit_exceeded" } }
+    if q.view.roll.is_some() || (try check_camera(q.view)).is_err() { fail Error { code: "validation.failed" } }
+}
+
+/// The caller supplies the same authorized project it just read. Always
+/// resolve its current published closure, including current dependency rights.
+pub fn scene_picture(project: ichor.scene.State, content: ichor.content.State, q: SceneView)
+    -> std.json.Value fails { Error } {
+    q.check()?
+    if q.target != "project" || q.project_id != project.project_id { fail Error { code: "scope.invalid" } }
+    if q.expected_revision != project.revision { fail Error { code: "conflict.stale_revision" } }
+    if q.content_generation != project.content_generation { fail Error { code: "conflict.stale_generation" } }
+    if !bounded_id(project.catalog) || !bounded_id(project.generation) {
+        fail Error { code: "read.limit_exceeded" }
+    }
+    let index = project.scene_index(q.scene_id) ?? fail Error { code: "scene.missing" }
+    let .Some(names) = object_table(project.scenes[index].objects) else {
+        fail Error { code: "read.limit_exceeded" }
+    }
+    let scene = authored(project, content, q.scene_id, 0, q.view) catch {
+        Error { code, .. } => {
+            if code == "asset.rights" || code == "content.stale" || code == "content.generation" {
+                fail Error { code }
+            }
+            fail Error { code: "render.failed" }
+        }
+    }
+    let frame = capture(scene, q.view.width, q.view.height) ?? fail Error { code: "render.failed" }
+    let stamp = FrameStamp { target: q.target.clone(), project_id: q.project_id.clone(), scene_id: q.scene_id.clone(),
+        revision: project.revision, content_generation: project.content_generation.clone(), cursor: project.cursor(),
+        catalog: project.catalog.clone(), width: frame.width, height: frame.height, origin: frame.origin.clone(),
+        preview: preview_plan(frame.info), object_ids: names }
+    scene_packet(frame, stamp)?
+}
+
+priv fn scene_hash(value: str) -> bool {
+    value.len() == 64 && std.enc.is_lower_hex(value)
+}
+
+// Products are allocated in visual publication order. Every authored
+// root must be represented, including dependencies that are not pickable.
+priv fn scene_publication(origin: Origin, q: SceneView, objects: [ichor.scene.Object]) -> bool {
+    let kinds: Map<str, str> = []
+    let textures: u64 = 0
+    if origin.publication is .Some(pin) {
+        if pin.project_id != q.project_id || pin.scene_id != q.scene_id ||
+            pin.content_generation != q.content_generation || !scene_hash(pin.project_snapshot) { return false }
+        for asset in pin.assets {
+            if !visual(asset.kind) || !bounded_id(asset.asset_id) || kinds.contains(asset.asset_id) ||
+                !scene_hash(asset.key) || !scene_hash(asset.product_hash) { return false }
+            kinds.insert(asset.asset_id.clone(), asset.kind.clone())
+            if asset.kind != "texture" { continue }
+            let .Some(product) = origin.products.get_view(textures) else { return false }
+            textures += 1
+            if product.id != textures || product.generation != std.num.max(1, std.hash.xxh64(asset.key, 0)) ||
+                !extent(product.width, product.height) { return false }
+        }
+    }
+    let published = false
+    for obj in objects {
+        if !visual(obj.asset_kind) { continue }
+        published = true
+        let .Some(kind) = kinds.get_view(obj.asset_id) else { return false }
+        if kind != obj.asset_kind { return false }
+    }
+    published == origin.publication.is_some() && textures == origin.products.len()
+}
+
+// Some shared provenance types have defaults for old saved recordings.
+// For this wire version require every member of the typed encoding, even
+// nested ones, while preserving JSON object key order independence.
+priv fn same_fields(value: std.json.Value, typed: std.json.Value) -> bool {
+    if typed is .Object { keys, values } {
+        if !value.is_object() || value.len() != keys.len() { return false }
+        for i in 0..keys.len() {
+            let .Some(field) = value.get_view(keys[i]) else { return false }
+            if !same_fields(field, values[i]) { return false }
+        }
+        return true
+    }
+    if typed is .List { items } {
+        if !value.is_array() || value.len() != items.len() { return false }
+        for i in 0..items.len() {
+            let .Some(item) = value.at_view(i) else { return false }
+            if !same_fields(item, items[i]) { return false }
+        }
+        return true
+    }
+    value.kind() == typed.kind()
+}
+
+priv fn scene_stamp(data: std.json.Value, q: SceneView, cursor: ichor.scene.Cursor, catalog: str,
+    objects: [ichor.scene.Object]) -> Option<FrameStamp> {
+    if q.target != "project" || (try q.check()).is_err() || !bounded_id(cursor.generation) ||
+        !bounded_id(catalog) || objects.len > SCENE_OBJECTS { return .None }
+    let .Object { keys, values } = data else { return .None }
+    if keys.len() != values.len() || keys.len() != 15 ||
+        data.get_view("object_ids")?.len() != objects.len { return .None }
+    let fields = std.json.object()
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if key == "rgba_base64" || key == "ids_base64" || key == "sha256" { continue }
+        fields.push(key, values[i])
+    }
+    let metadata = fields.finish()
+    if metadata.len() + 3 != data.len() { return .None }
+    let encoded = metadata.encode()
+    if encoded.len() > SCENE_METADATA { return .None }
+    let stamp = std.json.decode<FrameStamp>(encoded) ?? return .None
+    let typed = std.json.Value.parse(std.json.encode(stamp)) ?? return .None
+    if !same_fields(metadata, typed) { return .None }
+    if stamp.target != q.target || stamp.project_id != q.project_id || stamp.scene_id != q.scene_id ||
+        stamp.revision != q.expected_revision || stamp.content_generation != q.content_generation ||
+        stamp.cursor != cursor || stamp.catalog != catalog || stamp.width != q.view.width || stamp.height != q.view.height ||
+        stamp.object_ids != object_table(objects)? { return .None }
+    let origin = stamp.origin
+    if origin.revision != q.expected_revision || origin.world_revision != 0 || origin.tick != 0 ||
+        !origin.held || origin.reset != .None || origin.interval != (Interval { start: 0, end: 0, factor: 0.0 }) ||
+        origin.viewport != .Some(q.view.clone()) || !scene_publication(origin, q, objects) { return .None }
+    .Some(stamp)
+}
+
+priv fn scene_plane(data: std.json.Value, name: str, size: u64) -> Option<Vec<u8>> {
+    let encoded = data.get_view(name)?.as_str_view()?
+    if encoded.len() != ((size + 2) / 3) * 4 { return .None }
+    let bytes = std.enc.base64_decode_vec(encoded, .Standard) ?? return .None
+    if bytes.len() != size { return .None }
+    .Some(bytes)
+}
+
+/// Accept a frame only against the exact displayed full snapshot and
+/// requested view. Rebuild the fixed native offscreen report locally.
+/// Never take a shader, a new object identity or executable code from RPC.
+pub fn decode_scene_frame(data: std.json.Value, request: SceneView, cursor: ichor.scene.Cursor,
+    catalog: str, objects: [ichor.scene.Object]) -> Capture fails { Error } {
+    let invalid = Error { code: "render.invalid" }
+    let .Some(stamp) = scene_stamp(data, request, cursor, catalog, objects) else { fail invalid }
+    let .Some(hash) = data.get_view("sha256") else { fail invalid }
+    if hash.len() != 64 { fail invalid }
+    let count = stamp.width * stamp.height
+    let .Some(rgba) = scene_plane(data, "rgba_base64", count * 4) else { fail invalid }
+    let .Some(buffer) = scene_plane(data, "ids_base64", count * 4) else { fail invalid }
+    if hash.as_str() != .Some(scene_digest(std.json.encode(stamp), rgba, buffer)) { fail invalid }
+    let names: Map<u64, str> = []
+    for i in 0..stamp.object_ids.len() { names.insert(i + 1, stamp.object_ids[i].clone()) }
+    let ids = Vec.with_capacity<u64>(count)
+    for i in 0..count {
+        let id = std.bytes.load_u32_be(buffer, 4 * i).to_u64()
+        if id > stamp.object_ids.len() { fail invalid }
+        ids.push(id)
+    }
+    let camera = request.view
+    let eye = if stamp.origin.publication.is_some() { Point { x: camera.x, y: camera.y, z: camera.z } } else { Point {} }
+    let report = inspect(Settings { width: stamp.width, height: stamp.height }, Capabilities {}, pipeline(false)) ?? fail invalid
+    let info = frame_info(move report, 1, .None, eye, camera.zoom / 16.0)
+    if stamp.preview != preview_plan(info) { fail invalid }
+    Capture { width: stamp.width, height: stamp.height, rgba, ids, names, origin: stamp.origin, info }
+}
