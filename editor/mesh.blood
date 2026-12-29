@@ -30,7 +30,56 @@ fn MeshTarget.valid(t: MeshTarget, s: Snapshot) -> bool {
     obj.generation == t.generation && obj.asset_id == t.asset && obj.asset_kind == "mesh"
 }
 
+// A floating Inspector is parked behind Scene, so the workspace's active
+// tab cannot identify its interrupted field. Keep only a one-trip identity.
+// DraftText remains the sole owner of text, selection and undo history.
+@derive(Copy, Eq)
+struct MeshReturn {
+    owner: u64,
+    field: ui.Id,
+    revision: u64,
+    text_revision: u64,
+    location: DraftLocation,
+}
+
+fn Editor.mesh_return(e: Editor, id: u64) -> Option<MeshReturn> {
+    let pos = e.layout.locate(id)?
+    let root = e.layout.roots[pos.root]
+    let inspector = e.inspectors.get_view(id)?
+    if root.id != 1 || root.detached || inspector.mode != .Floating || inspector.preview.is_some() ||
+        !e.client.allowed("author.batch.apply") || !e.can_open_mesh(id) || e.client.review.is_some() ||
+        e.keys.composing != 0 || e.keys.window != 0 || e.layouts.window != 0 ||
+        (e.focused_window != 1 && (e.focused_window != 0 || e.keys.observed_focus)) { return .None }
+    let p = e.client.projection?
+    let d = e.client.drafts.get_view(id)?
+    let f = e.drafts_private.fields.get_view(id)?
+    let selected = e.selection(id, p.snapshot)?
+    if d.revision != p.snapshot.revision || d.object_id != selected.object_id || d.generation != selected.generation ||
+        !f.matches(d) || !f.state.marked_line.is_empty() || p.field_change(d).is_none() { return .None }
+    let field = e.inspector_focus(id)?
+    .Some(MeshReturn { owner: id, field, revision: d.revision, text_revision: f.state.rev, location: f.location() })
+}
+
+// Only a user-initiated Scene/Inspector open can wait behind a background
+// read. Bind it to the same editor, grant, selected placement and text.
+@derive(Eq)
+struct MeshOrigin {
+    workspace: WorkspaceOrigin,
+    scope: str,
+    inspect: Tool,
+    read: Tool,
+    base: SourceBase,
+    generation: str,
+    draft: Option<Draft>,
+    mode: InspectorMode,
+}
+
 struct MeshOpening {
+    origin: Option<MeshOrigin> = .None,
+    waiting: u64 = 0,
+    focus: ui.Id = ui.Id.none(),
+    serial: u64 = 0,
+    interrupted: Option<MeshReturn> = .None,
     from: u64,
     scene_workspace: u64,
     target: MeshTarget,
@@ -88,6 +137,7 @@ struct MeshImage {
 }
 
 struct MeshWorkspace {
+    interrupted: Option<(u64, MeshReturn)> = .None,
     opening: Option<MeshOpening> = .None,
     views: Map<u64, MeshDocument> = Map.new(),
     images: Map<u64, MeshImage> = Map.new(),
@@ -119,18 +169,93 @@ fn Editor.can_open_mesh(e: Editor, panel: u64) -> bool {
     p.stale.is_empty() && !item.asset_id.is_empty() && item.asset_kind == "mesh"
 }
 
+priv fn Editor.mesh_origin(e: Editor, panel: u64) -> Option<MeshOrigin> {
+    let pos = e.layout.locate(panel)?
+    let root = e.layout.roots[pos.root]
+    let tabs = root.groups[pos.group]
+    let kind = tabs.panels[pos.tab].kind
+    let mode = if e.inspectors.get_view(panel) is .Some(state) { state.mode } else { InspectorMode.Docked }
+    if (kind != "Inspector" && kind != "Scene") || mode == .Hidden ||
+        (tabs.active != panel && mode != .Floating) || !e.visible(root, tabs) ||
+        !e.can_open_mesh(panel) || !e.command_window(root.id) || e.transient.window != 0 ||
+        e.keys.window != 0 || e.client.unresolved.is_some() || e.replay.contains(panel) { return .None }
+    let cat = e.client.catalog?
+    let s = e.client.projection?.snapshot
+    .Some(MeshOrigin { workspace: e.origin(root), scope: e.client.delivery_stamp("author.source.inspect", 0),
+        inspect: cat.lookup("author.source.inspect")?, read: cat.lookup("author.source.read")?,
+        base: source_base(s, .None), generation: s.cursor.generation.clone(), draft: e.client.drafts.lookup(panel), mode })
+}
+
+priv fn Editor.mesh_current(e: Editor, opening: MeshOpening) -> bool {
+    let id = opening.from
+    let .Some(p) = e.client.projection else { return false }
+    let .Some(item) = e.selection(id, p.snapshot) else { return false }
+    if !opening.target.valid(p.snapshot) || item.object_id != opening.target.object_id ||
+        e.layout.roots[0].workspace != opening.scene_workspace || e.mesh_origin(id) != opening.origin ||
+        e.mesh_return(id) != opening.interrupted { return false }
+    // Rune can report the activating button's focus on the next frame.
+    // A different destination, or leaving and returning, supersedes it.
+    let floating = ui.key("canvas").child("inspector-$id").child("card").child("view-$id").child("content").child("mesh")
+    if opening.interrupted is .Some(back) && !e.keys.control.is_none() &&
+        e.keys.control != back.field && e.keys.control != floating { return false }
+    if e.keys.serial == opening.serial { return e.keys.control == opening.focus }
+    let .Some(pos) = e.layout.locate(id) else { return false }
+    let view = ui.key("canvas").child("groups").child("group-${pos.group}").child("view-$id")
+    e.keys.serial == opening.serial + 1 && (e.keys.control == floating ||
+        e.keys.control == view.child("mesh") || e.keys.control == view.child("model"))
+}
+
+priv fn Editor.inspect_mesh(mut e: Editor, move opening: MeshOpening) {
+    // As for recovery and resume, use the scratch slot. A Scene can own
+    // an independent saved-source study, even for this same placement.
+    if e.client.pending.is_some() || e.client.sources.contains(0) {
+        e.client.status = "Request in progress. Try Edit model again when it finishes."
+        return
+    }
+    e.client.sources.insert(0, SourcePanel { kind: "mesh" })
+    e.client.source_inspect(0, opening.target.asset)
+    if e.client.pending.is_some() { e.mesh.opening = .Some(move opening) }
+    else { let _ = e.client.sources.remove(0) }
+}
+
 fn Editor.open_mesh(mut e: Editor, panel: u64) {
-    if !e.can_open_mesh(panel) || e.client.pending.is_some() || e.mesh.opening.is_some() { return }
+    if e.mesh.opening.is_some() {
+        e.client.status = "Opening a model. Wait for the current read to finish."
+        return
+    }
+    let .Some(origin) = e.mesh_origin(panel) else {
+        e.client.status = "Cannot open this model. Check the active selection and access."
+        return
+    }
     let .Some(p) = e.client.projection else { return }
     let .Some(item) = e.selection(panel, p.snapshot) else { return }
     let target = MeshTarget { project: p.snapshot.project_id.clone(), scene: p.snapshot.scene_id.clone(),
         object_id: item.object_id.clone(), generation: item.generation, asset: item.asset_id.clone() }
-    let workspace = e.layout.roots[0].workspace
-    e.client.sources.insert(panel, SourcePanel { kind: "mesh" })
-    e.client.source_inspect(panel, target.asset)
-    if e.client.pending.is_some() {
-        e.mesh.opening = .Some(MeshOpening { from: panel, scene_workspace: workspace, target })
-    } else { let _ = e.client.sources.remove(panel) }
+    let opening = MeshOpening { from: panel, scene_workspace: e.layout.roots[0].workspace, target,
+        origin: .Some(move origin), focus: e.keys.control, serial: e.keys.serial, interrupted: e.mesh_return(panel) }
+    if e.client.pending is .Some(req) {
+        if !(req.reason is .Published(_) || req.reason is .Poll) {
+            e.client.status = "Request in progress. Try Edit model again when it finishes."
+            return
+        }
+        opening.waiting = req.work.id
+        e.mesh.opening = .Some(move opening)
+        return
+    }
+    e.inspect_mesh(move opening)
+}
+
+fn Editor.cancel_mesh_open(mut e: Editor, event: Action) {
+    let .Some(opening) = e.mesh.opening else { return }
+    if opening.origin.is_none() { return }
+    match event {
+        .Tick | .Focus { .. } | .PanelFocus(_) | .AfterDraw(_) | .Land(_) => return,
+        .Window { id, info } => if info.focused || !(opening.origin is .Some(o) && o.workspace.window == id) { return },
+        .Mesh { panel, action } => if action is .Open && opening.from == panel { return },
+        _ => (),
+    }
+    if opening.waiting == 0 { let _ = e.client.sources.remove(0) }
+    e.mesh.opening = .None
 }
 
 // Validate the entire destination on a copy. A refused read, unavailable
@@ -181,16 +306,12 @@ fn mesh_from_info(target: MeshTarget, workspace: u64, info: SourceInfo, s: Snaps
 }
 
 fn Editor.finish_mesh_open(mut e: Editor, opening: MeshOpening, s: Snapshot) {
-    let .Some(state) = e.client.sources.remove(opening.from) else { return }
+    let .Some(state) = e.client.sources.remove(0) else { return }
     let .Some(fresh) = mesh_document(opening.target, opening.scene_workspace, state, s) else {
         e.client.status = "Cannot open this mesh • Inspect the source and its placement again."
         return
     }
-    if opening.recover.is_none() && opening.resume == 0 {
-        let .Some(selected) = e.selection(opening.from, s) else { return }
-        if selected.object_id != opening.target.object_id || selected.generation != opening.target.generation ||
-            e.layout.roots[0].workspace != opening.scene_workspace { return }
-    }
+    if opening.origin.is_some() && !e.mesh_current(opening) { return }
     let layout = e.layout.clone()
     let destination: Option<u64> = if opening.resume == 0 { mesh_destination(mut layout) } else { .Some(opening.resume) }
     let .Some(panel) = destination else {
@@ -216,6 +337,11 @@ fn Editor.finish_mesh_open(mut e: Editor, opening: MeshOpening, s: Snapshot) {
         return
     }
     if !e.inspector_allows_layout(layout) || !e.mesh_switch() { return }
+    e.mesh.interrupted = .None
+    if opening.interrupted is .Some(back) &&
+        layout.roots[0].workspace != opening.scene_workspace && layout.roots[0].focus == panel {
+        e.mesh.interrupted = .Some((panel, back))
+    }
     let same = false
     if e.mesh.views.remove(panel) is .Some(old) {
         fresh.serial = old.serial + 1
@@ -259,9 +385,10 @@ fn Editor.finish_mesh_open(mut e: Editor, opening: MeshOpening, s: Snapshot) {
     if opening.recover is .Some(saved) { e.recovered_tool(saved.id, panel) }
 }
 
-fn Editor.guard_mesh(mut e: Editor) {
+fn Editor.guard_mesh(mut e: Editor, delivered: u64 = 0) {
     if e.client.catalog.is_none() || (e.client.phase == .Live &&
         (!e.client.allowed("author.source.inspect") || !e.client.allowed("author.source.read"))) {
+        e.mesh.interrupted = .None
         e.mesh.opening = .None
         e.mesh.views = Map.new()
         for panel in e.client.sources.keys_view().to_vec() {
@@ -272,8 +399,9 @@ fn Editor.guard_mesh(mut e: Editor) {
         return
     }
     if e.client.phase != .Live || e.client.projection.is_none() {
+        e.mesh.interrupted = .None
         if std.mem.replace(mut e.mesh.opening, .None) is .Some(opening) {
-            let _ = e.client.sources.remove(opening.from)
+            if opening.waiting == 0 { let _ = e.client.sources.remove(0) }
         }
         for id in e.mesh.views.keys_view().to_vec() {
             if e.mesh.views.get_view(id) is .Some(existing) && existing.offline { continue }
@@ -285,11 +413,21 @@ fn Editor.guard_mesh(mut e: Editor) {
         }
         return
     }
+    // Only the accepted reply that blocked this click may release it.
+    // A chained request owns the slot and never inherits the intent.
+    if e.mesh.opening is .Some(held) && held.waiting != 0 &&
+        !(e.client.pending is .Some(req) && req.work.id == held.waiting) {
+        let .Some(opening) = std.mem.replace(mut e.mesh.opening, .None) else { return }
+        if opening.waiting == delivered && e.mesh_current(opening) {
+            opening.waiting = 0
+            e.inspect_mesh(move opening)
+        }
+    }
     if e.mesh.opening.is_some() && e.client.pending.is_none() {
         let .Some(opening) = std.mem.replace(mut e.mesh.opening, .None) else { return }
         let .Some(p) = e.client.projection.clone() else { return }
         if p.stale.is_empty() { e.finish_mesh_open(opening, p.snapshot) }
-        else { let _ = e.client.sources.remove(opening.from) }
+        else { let _ = e.client.sources.remove(0) }
     }
     let .Some(p) = e.client.projection else { return }
     for panel in e.client.sources.keys_view() {
