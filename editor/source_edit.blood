@@ -70,9 +70,76 @@ priv fn SourcePanel.write(state: SourcePanel, scene: Snapshot) -> Option<SourceW
     })
 }
 
+// A single continuation belongs to the exact read. Dropping or replacing
+// that request also retires the intent. Never carry it across a write.
+struct HeldPreview { request: SourceRequest, kind: str, fingerprint: str }
+
+fn Session.preview_slot(c: Session) -> bool {
+    if c.unresolved.is_some() || c.review.is_some() { return false }
+    let .Some(req) = c.pending else { return true }
+    if req.reason is .RefreshCatalog { return true }
+    if !(req.grant is .Some(tool) && tool.read) { return false }
+    req.reason is .Poll || req.reason is .Published(_) || req.reason is .Watch(_) ||
+        (req.reason is .MusicRead { listen, .. } && listen.is_none())
+}
+
+priv fn SourceRequest.for_draft(req: SourceRequest, panel: u64, state: SourcePanel) -> bool {
+    req.read is .Plan && req.panel == panel && req.version == state.version && req.asset == state.asset
+}
+
+fn Session.previewing(c: Session, panel: u64, state: SourcePanel) -> bool {
+    let .Some(req) = c.pending else { return false }
+    (req.reason is .Source(read) && read.for_draft(panel, state)) ||
+        (req.preview is .Some(held) && held.request.for_draft(panel, state))
+}
+
+priv fn Editor.preview_visible(e: Editor, held: HeldPreview) -> bool {
+    let id = held.request.panel
+    let .Some(pos) = e.layout.locate(id) else { return false }
+    let root = e.layout.roots[pos.root]
+    let group = root.groups[pos.group]
+    group.active == id && e.visible(root, group) && source_kind(group.panels[pos.tab].kind) == held.kind
+}
+
+fn Editor.cancel_hidden_preview(mut e: Editor) {
+    if !(e.client.pending is .Some(req) && req.preview is .Some(held) && !e.preview_visible(held)) { return }
+    let .Some(req) = std.mem.replace(mut e.client.pending, .None) else { return }
+    let preview = std.mem.replace(mut req.preview, .None)
+    e.client.pending = .Some(move req)
+    e.resume_preview(preview, false)
+}
+
+fn Editor.resume_preview(mut e: Editor, preview: Option<HeldPreview>, success: bool) {
+    let .Some(held) = preview else { return }
+    let id = held.request.panel
+    let .Some(state) = e.client.sources.get_view(id) else { return }
+    if !held.request.for_draft(id, state) || state.kind != held.kind || state.plan.is_some() ||
+        !state.issue.is_empty() { return }
+    // A periodic catalog poll can span multiple pages. Only the next
+    // page of that same refresh may inherit the held read.
+    let paging = e.client.loading.is_some() && e.client.pending is .Some(next) && next.reason is .RefreshCatalog
+    if success && (e.client.pending.is_none() || paging) && e.client.preview_slot() && e.preview_visible(held) &&
+        e.client.source_readable() && e.client.allowed("author.source.apply") &&
+        e.client.catalog is .Some(cat) && cat.reads("author.source.plan", "project") &&
+        (state.kind != "texture" || e.client.allowed("author.source.surface")) &&
+        !e.unstaged_mesh(id) && !e.unstaged_terrain(id) && e.client.projection is .Some(p) &&
+        p.stale.is_empty() && held.request.base == source_base(p.snapshot, state.source) &&
+        state.write(p.snapshot) is .Some(write) && ichor.content.digest(ichor.rpc.success(write).data.encode()) == held.fingerprint {
+        e.client.source_plan(id)
+        return
+    }
+    let .Some(draft) = e.client.sources.remove(id) else { return }
+    draft.issue = "Preview paused. Check the source and choose Preview changes again."
+    e.client.sources.insert(id, move draft)
+}
+
 fn Session.source_plan(mut c: Session, panel: u64) {
-    if c.pending.is_some() || c.unresolved.is_some() || c.review.is_some() ||
-        !c.allowed("author.source.plan") || !c.allowed("author.source.apply") { return }
+    if !c.allowed("author.source.plan") || !c.allowed("author.source.apply") { return }
+    if c.sources.get_view(panel) is .Some(current) && c.previewing(panel, current) { return }
+    if !c.preview_slot() || (c.pending is .Some(req) && req.preview is .Some(held) && held.request.panel != panel) {
+        c.status = "Finish the current request or review, then choose Preview changes."
+        return
+    }
     let .Some(p) = c.projection else { return }
     let .Some(state) = c.sources.remove(panel) else { return }
     state.plan = .None
@@ -89,11 +156,16 @@ fn Session.source_plan(mut c: Session, panel: u64) {
     let base = source_base(p.snapshot, state.source)
     let request = SourceRequest { panel, version: state.version, asset: state.asset.clone(), base, read: .Plan }
     let params = ichor.rpc.success(write).data
-    if params.encode().len() > 1048000 || !ichor.rpc.unique(params) || !p.stale.is_empty() {
+    let encoded = params.encode()
+    if encoded.len() > 1048000 || !ichor.rpc.unique(params) || !p.stale.is_empty() {
         state.issue = "Refresh the project and check the size and values of this edit."
     } else {
         state.issue = ""
-        c.queue("author.source.plan", params, .Source(move request))
+        if std.mem.replace(mut c.pending, .None) is .Some(req) {
+            req.preview = .Some(HeldPreview { request: move request, kind: state.kind.clone(),
+                fingerprint: ichor.content.digest(encoded) })
+            c.pending = .Some(move req)
+        } else { c.queue("author.source.plan", params, .Source(move request)) }
     }
     c.sources.insert(panel, move state)
 }
@@ -128,7 +200,9 @@ fn SourcePanel.preview(mut state: SourcePanel, data: std.json.Value, scene: Snap
 
 fn Session.source_review(mut c: Session, panel: u64, method: str, params: std.json.Value, description: str,
     move stamp: SourceReview) {
-    if c.pending.is_some() || c.review.is_some() || c.unresolved.is_some() { return }
+    // Opening a review is local. Submit still requires an idle slot and
+    // rechecks the plan against the current revision and grant.
+    if !c.preview_slot() || (c.pending.is_some() && method != "author.source.apply") { return }
     c.prepare(panel, method, params, description)
     let .Some(item) = std.mem.replace(mut c.review, .None) else { return }
     item.source = .Some(move stamp)
