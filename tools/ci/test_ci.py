@@ -4,15 +4,46 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import DEFAULT, patch
+from unittest.mock import DEFAULT, Mock, patch
 
 import check
+from qualification import run as qualification
 
 
 class Policy(unittest.TestCase):
+    def test_debug_probe(self):
+        run = Mock(cwd=Path("."), env={"PATH": "/usr/bin"})
+        binary = Path("boot-image")
+        identity = {}
+        stopped = ("stop reason = breakpoint 1.1\nboot.grid.cells(rows = 26) at grid.blood:6:5\n"
+                   "boot.main\n(lldb) frame variable\n(u64) rows = 26\n(lldb) continue\n")
+        complete = stopped + "Process 12 exited with status = 0 (0x00000000)\n"
+        setting = "settings set target.disable-aslr false"
+        with patch.object(qualification, "binding", return_value=identity), patch.object(qualification.shutil, "which"):
+            for host in ("linux", "darwin"):
+                with self.subTest(host=host), patch.object(sys, "platform", host):
+                    run.cmd.return_value = subprocess.CompletedProcess([], 0, complete, "")
+                    self.assertEqual(qualification.debug(run, binary, identity), "inspected")
+                    args = run.cmd.call_args.args
+                    self.assertEqual(setting in args, host == "linux")
+                    if host == "linux":
+                        self.assertLess(args.index(setting), args.index("run 26"))
+            for code, stdout, stderr, expected in (
+                (1, "", "error: Cannot launch 'boot': personality set failed", "launch-failed"),
+                (1, complete, "", "lldb-failed"),
+                (0, stopped, "", "incomplete"),
+                (0, complete.replace("(u64) rows = 26", ""), "", "stack-or-locals-unavailable"),
+                (0, "grid.blood:6:5", "", "bound-only"),
+                (0, "", "", "unresolved"),
+            ):
+                with self.subTest(expected=expected):
+                    run.cmd.return_value = subprocess.CompletedProcess([], code, stdout, stderr)
+                    self.assertEqual(qualification.debug(run, binary, identity), expected)
+
     def test_lint_schema(self):
         clean = dict(schema_version=1, count=0, errors=0, warnings=0, advice=0, findings=[])
         check.require_clean_lint(clean)

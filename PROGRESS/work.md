@@ -6,8 +6,56 @@ was exercised, what failed and what remains. For editor work include the
 [UI comparison](evidence.md#ui-acceptance). Use [implementation.md](implementation.md)
 for code and test declarations even when no run is recorded.
 
-[Sea Glass](#sea-glass-reconciliation) · [Editor audit](#editor-audit) · [Blood 0.0.23](#blood-0023-migration) · [Continuous builds](#continuous-builds) · [Beta handoff](#coverage-at-the-beta-handoff) ·
+[Blood 0.0.26 on Linux](#blood-0026-on-linux) · [Sea Glass](#sea-glass-reconciliation) · [Editor audit](#editor-audit) · [Blood 0.0.23](#blood-0023-migration) · [Continuous builds](#continuous-builds) · [Beta handoff](#coverage-at-the-beta-handoff) ·
 [Scene edit pilot](#scene-edit-pilot) · [Open qualification](#open-qualification)
+
+## Blood 0.0.26 on Linux
+
+29 December 2026 • Debian 13 x86-64, Clang/LLD 19.1.7,
+[official 0.0.26](../docs/research/blood-setup.md) at `5e39bf1d`,
+binary SHA-256 prefix `f6f1c44da629d35f`, native report `e4c47676`,
+lock `3fd56d4a1a7c7774`. All Blood test selections below used
+`BLOOD_NO_VERDICT_CACHE=1`. Private receipts under
+`continuation-20261229/runs` include commands, stderr and outcomes.
+[Development probes](blood-runs.md#blood-0026-on-linux) remain local.
+
+- **Migration, CONTENT-019, SES-DEBUG-015, SES-CATALOG-013.**
+  Starting from `f3f8312e`, updated dependencies first. The 0.0.26 CLI
+  rejected a 0.0.24 target below its minimum pin. Previewed and applied the
+  combined 0.0.23→0.0.26 rules once. Fifteen dependencies verified.
+  The first [headless selection](../tools/ci/check.py) passed 696/698.
+  Recomputed the importer digest from the ordered sources and image pin,
+  and encoded the same clock and CLI replay draws using canonical zero runs.
+  On `ea91aec8` the native rerun passed 698/698 (733 cases, no cache,
+  skips or refusals, `up26/current-headless` digest `858561d5ef16bab6`).
+  Workspace lint and all 37 native tooling checks passed.
+- **E2E-CODE-004, SES-RETRY-006, SES-CONFLICT-005.** On the pre-digest
+  migration tree `e43985a9`, `sh tools/build.sh dev` built five tools.
+  With `ICHOR_REQUIRE_SOURCE_DEBUG=1`, LLDB 19.1.7 passed
+  `python3 -B tests/source_debug/check.py -v` and the seven native
+  [controls](../dev/source_debug/control_tests.blood),
+  [project](../engine/gamecode/project_tests.blood) and
+  [child checks](../integration/source_debug_tests.blood). IPC plus
+  Point & Tell passed 12/12 including the two-client race. VM transaction
+  checks passed 6/6. This does not establish hosted or Mac parity.
+- **GUI-LAYOUT-010, GUI-EVENT-008, SES-PREVIEW-023.** On 0.0.23,
+  `blood test editor/ --engine native --timeout 900` passed 330/333.
+  The pre-digest migration's editor and player run passed 339/342.
+  Both failed Copy release, template import and obsolete preview replies.
+  `53cad492` keeps the exact submitted grant and exercises repair after
+  removing the Assets read separately from revoking the session stream.
+- **RENDER-SNAP-002, SES-REDACT-022.** On the combined sources at
+  `3b866d23`, `authB/editor-blood` passed 49/49 native cases across
+  lifecycle, profiles, release, preferences, session, catalog and project
+  rendering. Rebuilt all five tools. `blood test integration/project_scene_tests.blood
+  integration/ipc_tests.blood integration/point_tests.blood --engine native
+  --timeout 600 --json` passed 13/13 (`authB/wire`, digest `3be6d18d1ddc3e01`).
+  Two authorized profiles agreed at the same revision. Restricted profiles
+  saw indistinguishable denials. A revoked grant could no longer read.
+  1600×900 passed, 1600×901 was refused. This is a preview, with no
+  VER-VIS-001 credit. The default CLI replay passed. VM ran the strict
+  tape case and refused two host-effectful model cases. The matching
+  [three native cases](../verification/README.md) passed.
 
 ## Linux dev continuation
 

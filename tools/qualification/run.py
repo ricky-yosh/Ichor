@@ -95,7 +95,7 @@ class Run:
             (self.cwd / "workspace.blood").write_text(workspace)
             (self.out / (label + ".workspace.blood")).write_text(workspace)
 
-    def cmd(self, *args, code=0, stdin="", cwd=None, timeout=300, disconnect=False):
+    def cmd(self, *args, code=0, stdin="", cwd=None, timeout=300, disconnect=False, return_result=False):
         self.index += 1
         log = self.logs / f"{self.index:03}-{self.gate}.json"
         command = [str(a) for a in args]
@@ -131,6 +131,8 @@ class Run:
             require(result.returncode in (1, -signal.SIGPIPE), "unexpected exit on closed response pipe")
         require(code is None or result.returncode == code,
                 f"{log.name} expected exit {code}, got {result.returncode}: {result.stderr or result.stdout}")
+        if return_result:
+            return result
         return result.stdout if code is not None else (result.stdout or "") + result.stderr
 
     def test(self, names, *args, engine="native", cases=1, fail=False):
@@ -240,16 +242,26 @@ def debug(run, binary, identity):
         return "stale"
     if not shutil.which("lldb", path=run.env["PATH"]):
         return "missing-lldb"
-    output = run.cmd("lldb", "--no-lldbinit", "--batch",
+    # Match the game debugger. Linux sandboxes may deny personality(2) changes.
+    settings = ("-o", "settings set target.disable-aslr false") if sys.platform == "linux" else ()
+    result = run.cmd("lldb", "--no-lldbinit", "--batch", *settings,
                      "-o", "breakpoint set --file grid.blood --line 6", "-o", "run 26",
                      "-o", "thread backtrace", "-o", "frame variable", "-o", "continue",
-                     "--", binary, code=None, timeout=60)
+                     "--", binary, code=None, timeout=60, return_result=True)
+    output = result.stdout
+    if "Cannot launch" in result.stderr or "Cannot launch" in output:
+        return "launch-failed"
+    if result.returncode or "error:" in result.stderr or "error:" in output:
+        return "lldb-failed"
     if "grid.blood:6:" not in output:
         return "unresolved"
     if "stop reason = breakpoint" not in output or "boot.grid.cells" not in output:
         return "bound-only"
-    if "boot.main" not in output or "rows = 26" not in output:
+    locals_output = output.partition("(lldb) frame variable")[2].partition("(lldb) continue")[0]
+    if "boot.main" not in output or not any(line.strip().endswith("rows = 26") for line in locals_output.splitlines()):
         return "stack-or-locals-unavailable"
+    if "exited with status = 0 " not in output:
+        return "incomplete"
     return "inspected"
 
 

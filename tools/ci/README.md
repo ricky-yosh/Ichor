@@ -234,9 +234,14 @@ failed both builds under an earlier release. In 0.0.26,
 [Rune's Linux shell](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/ui/linux/ui_linux.h#L87-L95)
 uses a data section for ELF dependencies, avoiding the previous inline
 assembly conflict. Keep the [compiler's external package restrictions](https://github.com/anomalyco/blood/blob/v0.0.26/compiler/emit/native/compile.blood#L16).
-Linux desktop distribution remains blocked pending reproduction with the
-desktop headers and native launch checks for both apps. A build using
-the headless stub cannot qualify a Linux desktop artifact.
+
+In a local Debian scratch build with Blood 0.0.26, the release editor and
+player both linked and returned successfully from `--help`. The editor
+opened on a private X11 display. The player GUI remains untested in this run.
+
+Linux desktop distribution remains blocked pending hosted reproduction
+and native qualification of both apps. A build using the headless stub
+cannot qualify a Linux desktop artifact.
 
 ## Create a release
 

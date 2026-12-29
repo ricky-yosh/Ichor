@@ -8,7 +8,7 @@ declared mechanism. No platform, milestone or engine contract is promoted here.
 
 Follow [Blood setup](../docs/research/blood-setup.md). Return from
 `$work/hello` to the [Ichor workspace root](../docs/getting-started.md#build)
-in the same shell. Keep `$work` and its v0.0.23 source checkout.
+in the same shell. Keep `$work` and its v0.0.26 source checkout.
 Use Python 3, Git, Clang and the host linker.
 On Linux include LLD and binutils on PATH. On macOS select Xcode or its
 command-line tools. Run as a regular user so file permissions apply.
@@ -38,10 +38,29 @@ local paths and machine details in authorized storage. The runner exits
 nonzero on fixture failures. A successful exit cannot establish evidence
 retention, independent CI execution or target qualification.
 
+## Blood 0.0.26 on Linux
+
+On 29 December 2026, the command above passed setup and B-01 through B-08
+on Debian 13 x86-64 with Clang, LLD and LLDB 19.1.7. See the
+[migration record](work.md#blood-0026-on-linux) for build and test scope.
+The probe used `ea91aec8` plus the Linux debugger change `nxumttyt`,
+[the pinned inputs](../tools/qualification/manifest.json) and a clean copy
+of the matching test-only verification package.
+
+- In B-01 the planted grid failure at seed 0 shrank from 535 to 1 in
+  14 probes. The VM reproduced both witnesses. Native taped replay
+  refused the original as required by the [runner check](../tools/qualification/run.py).
+- LLDB originally failed to launch under the host's personality restriction.
+  Keeping ASLR enabled let the original and rebuilt binaries stop on line 6
+  and exit successfully. Neither dev run exposed `rows` in `frame variable`.
+  Both optimized runs were `bound-only`. Local inspection remains open.
+- The private summary digest starts `eb681232b5cd79af`. Retention is
+  unverified and qualification incomplete. No hosted or Mac result follows.
+
 ## Blood 0.0.23 on Linux
 
 At `dd64d8c` on Debian 13 x86-64, setup and B-01 through B-08 passed
-using the [pinned source and archive](../tools/qualification/manifest.json),
+using the [then-current pins](https://github.com/ricky-yosh/Ichor/blob/dd64d8c3c71117c5ba899ba40e4e3e0e04ed5d11/tools/qualification/manifest.json),
 Clang and LLD 19.1.7. The installed compiler reported `#304e45c1`,
 store `#ce5d0f30`. Its executable SHA-256 was
 `94a976eface5c6d2aa6e47ecc67791e0efbd041c6cc01b56c430428855e3d654`.
