@@ -213,7 +213,126 @@ and live appearance check failed in the editor child. Its sanitized
 summary did not identify the failing lines. With reporting change
 `dd9b5afe`, the `wire26/sites` rerun passed three privacy guards and
 located the appearance, shared Mesh and terrain-seam failures at
-`mesh_input_tests.blood:38` (keyboard focus). Keep all six cases open.
+`mesh_input_tests.blood:38` (keyboard focus). See the
+[service follow-up](#linux-service-and-window-follow-up).
+
+### Linux service and window follow-up
+
+Use the [same Xorg host](#linux-window-probes) and
+[CLI pair](#linux-input-and-authoring) for captures. The integration
+suites use a memory frontend and real processes with the dev tools
+from `wire26/build`. Keep [native qualification](native-parity.md#pairs-still-required)
+separate.
+
+- **GUI-FOUND-001, GUI-UX-005/006, MESH-WORKSPACE-001, MESH-003,
+  TERRAIN-003, TEXTURE-003, SPRITE-003, CINEMA-003.** Repeat the ten
+  cases above. After revealing clipped controls, `wire26/ready` still
+  failed appearance. The enlarged Mesh row lost reachable controls.
+  The [composition regression](../editor/theme_tests.blood) failed in
+  `wire26/combined-body` (76/77), then passed with related cases in
+  `wire26/combined-body3` (79/79). On `787b4bc5`, `wire26/body787`
+  passed **10/10** in 727 s including both draft owners, token changes,
+  picking and play output. All six failed memory-host cases passed
+  in this rerun. Repeat in physical windows.
+- **E2E-UI-004, GUI-UX-002, GUI-CMD-002, GUI-EVENT-006/009.** Select
+  `integration/{inspector_editor,review_editor,surface_editor}_tests.blood`
+  in Bash with the same native flags. `wire26/lens-check` and
+  `stage26/reach-lens` each passed only the surface case. The other two
+  reached a clipped item, then failed on pending text and an unavailable
+  control. Restore a displaced draft explicitly, pump keyboard frames
+  before reading selection and finish private cleanup. On editor snapshot
+  `104beb92` (same editor as `1d88dc60`), `stage26/lens-all` passed
+  117/117 and `stage26/lens-104b` passed **3/3** in 448 s. Includes
+  lost reply, 30 competing edits and layout round trip. No skips,
+  refusals or cached results.
+- **GUI-LAYOUT-013, GUI-UX-011, TERRAIN-003, TEXTURE-003, SPRITE-003, CINEMA-003.**
+  At `1d88dc60`, select the five `integration/*_checkpoint_tests.blood`
+  fixtures for Terrain, Music, Cut, Texture and Sprite with the same
+  flags. `wire26/restore108` passed 5/5 in 552 s with unchanged Linux
+  OOM-kill count. These deliberately kill the editor and exercise the
+  private fixture store and authorized reopen. No macOS Keychain claim.
+- **GUI-EVENT-001/004, VER-RUN-001, SVC-INPUT-001.** At `f80be9d8`,
+  `blood test integration/ --tag rune --engine native --timeout 2100
+  --show-output --json` passed 12/12 in 957 s (`wire26/rune104`).
+  Five template projects, five editor scenarios and two installed
+  players are separate from the graphics tag. `gui26/new-caption`
+  passed ten player tests and `python3 -B tests/player/smoke.py`
+  for both `starter` and `shooter`. In `screens/player26/games-caption`,
+  release player `4089527603fa` showed the initial action and a changed
+  binding. Compare `lantern-button.mp4` and `ridge-binding.mp4`.
+  Two fresh projects in `gui26/both-clean` differed in lineage.
+  That comparison failed and cannot establish reproducibility for
+  the same project.
+
+#### Inspector and Activity in Linux windows
+
+**GUI-UX-002, GUI-LAYOUT-006/008/013, GUI-EVENT-006/011, GUI-CMD-002.**
+In `p-demo`, select Root with the skiff in `scene-main`. Keep Position X
+draft 14 against 12. Have CLI writer b save 16. Require explicit
+resolution and preserve unfinished input across windows.
+
+- **UI-105, UX-073/091.** Editor `ca348e92` (`f196a30cc07e`),
+  `screens/sea-next/axes`. Compare `actual-sixteen.png`, a further
+  edit in `superseded-edit.mp4` and `retain-saved.mp4`. It took three
+  final Apply attempts to go from r7 to r8. Undo and Redo produced r9
+  and r10. Taking saved on the pin retained r12, snapshot prefix
+  `e31a5675dac7`. On `6a058560` (`ee42d5036758`),
+  `screens/sea-apply/single/one-approval.mp4` shows one final Apply
+  committing r3 → r4. Opening that review still needed a second
+  **Apply mine** request during polling. The full review obscured the
+  Scene. Repeat both transitions, cancellation and revocation.
+- **S01, UI-065/067, UX-046/065.** In the first run, filter the pinned
+  properties, clear, dock, hide and reveal. Type 32.5 in Rotation Y.
+  Detach to a distinct 1120×780 window. Switch to Coast, remove the 5,
+  press Alt+F4, then choose Scene. The field retained `32.`. A second
+  detach and explicit **Dock** placed the tab on the left.
+  See `switch-focus-with-draft.mp4`, `return-to-hidden-origin.mp4`,
+  `scene-again.png` and `dock-by-command.mp4`. All kept r15 and
+  `6e6b055ee930`. The obsolete hidden message remained after return.
+  The owner-scoped correction in `28263061` passed 55/55 on
+  `5398b481` (`wire26/show-hint`). Repeat the rendered check and
+  [missing-display cases](../docs/architecture/tooling/workspace-witnesses.md).
+- **47, S07, UI-092, UX-071/074.** In the first run, explicitly enable
+  Follow for b, pause, resume and stop. Compare `paused-edited.png`
+  with `after-follow.png`. Inspecting a row replaced the whole canvas.
+  In the second run, `open-event.mp4`, `no-pass-through.mp4`,
+  `detail-enlarged.mp4` and `review-only.mp4` show the working view,
+  keyboard focus, enlarged controls and Escape back to the event.
+  A click on the shielded workspace and cancelling Undo retained r4,
+  `a11b63c9e6`. Independent visual review found the actions legible.
+  Recheck simultaneous cameras and native assistive input.
+
+#### Large source measurements
+
+**MESH-003, TEXTURE-002/003.** CPU wall times without a concurrent
+build. Run `blood test` on [mesh limits](../editor/mesh_limit_tests.blood)
+or [hull load](../editor/texture_load_tests.blood) with
+`--release --engine native --show-output --json`. Set
+`ICHOR_TEXTURE_LOAD=1` for the latter.
+
+- `787b4bc5`, `perf26/quiet787/limit-native`, 2/2. On 20 samples with
+  1,364 boxes the p95 values were 0.005 ms pick, 63.44 ms proposal
+  and 1.55 ms Cancel. Separate this from
+  [service persistence](../integration/mesh_limit_tests.blood) and
+  real input-to-display delay.
+- `perf26/quiet787/hull-load` and `perf26/quietborrow/hull-load`, 2/2
+  each on `787b4bc5` and `31bd4154`. The second editor change landed
+  in `56ddf9c3`. On the same 100 strokes (25,500 moves), both passed
+  the provisional 16.67 ms p95 press and move thresholds. The new
+  borrowing probe reads two pixels without uploading. The timed
+  input path still takes an owned copy. These runs cannot attribute
+  a speedup to the borrow or qualify GPU uploads.
+
+| ms | Prepare p95 | Press p95 | Move p95 | Queue p95 | Release views p95 | Worst press |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | 716.43 | 15.91 | 0.57 | 76.83 | 89.92 | 378.83 |
+| Second | 1,474.94 | 11.40 | 0.77 | 23.02 | 23.12 | 116.63 |
+
+Check stalls separately from stroke feedback. In the earlier
+`screens/sea-surface/hull` window run (`84a9c9ca`, `55d43c71e9ad`),
+`keep-angle.mp4` and `reopen-painted.mp4` show the shaded view,
+Apply and re-open. The r4 project hash prefix remained `1491b43a384f`.
+Repeat with the current upload path.
 
 ## Linux dev continuation
 

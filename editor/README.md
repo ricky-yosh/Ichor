@@ -68,8 +68,12 @@ running. The welcome prompt copies text only.
   field controls to change one value later. [Try the Treasure game](../docs/examples/components.md)
   to read these fields from a Blood system.
 - Select an object in the inspector, edit its name or position and review
-  the request. A position uses three numbers such as `[8,0,0]`. Submit the
-  reviewed change or choose a private trial. **Review doorway trial**
+  the request. For a Position conflict, compare the saved axis with your
+  input. **Use saved** withdraws the draft. **Apply mine** asks for a
+  new review. Inspect the three values and **Show exact request** before
+  applying if you need the payload. While Ichor checks the saved state,
+  you can cancel the pending approval. A competing edit needs a fresh
+  review. You can also choose a private trial. **Review doorway trial**
   tests movement through scene geometry. **Check game build** reads the
   active build for a trusted project owner with edit and build access.
   Activate an unmodified Empty 2D, Empty 3D, 2D dungeon or 3D arena template
@@ -262,7 +266,8 @@ running. The welcome prompt copies text only.
 - Search for **Agent Activity** and type to filter by writer. If that panel
   is in another window, switch to the indicated window. Rune can direct
   keyboard focus within it but cannot bring a desktop window to the front.
-  Select a transaction for a temporary detail strip. Review Undo or Redo
+  Select a transaction for a temporary detail strip over the workspace.
+  Scroll the changes without moving the actions. Review Undo or Redo
   against the original writer, transaction and changed paths. The service
   checks permissions and later edits before applying a reversal.
   Escape, focus moving outside the strip, disconnect, closing the view or
