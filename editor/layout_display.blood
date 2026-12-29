@@ -38,7 +38,7 @@ struct DisplayFit {
     height: u64,
 }
 
-priv fn WorkArea.placement(area: WorkArea, x: i64, y: i64) -> WindowPlacement {
+fn WorkArea.placement(area: WorkArea, x: i64, y: i64) -> WindowPlacement {
     WindowPlacement {
         display: area.id.clone(), role: area.role.clone(), x: x - area.x, y: y - area.y,
         global_x: x, global_y: y, scale_milli: area.scale_milli,
@@ -53,7 +53,10 @@ priv fn overlap(a: i64, width: u64, b: i64, span: u64) -> u64 {
 // Stable identity, then role, then greatest positive intersection, then
 // primary. In a tie do not depend on the host's enumeration or event order.
 fn Root.fit_display(root: Root, areas: Vec<WorkArea>) -> Option<DisplayFit> {
-    let .Some(p) = root.placement else { return .None }
+    root.fit_placement(root.placement?, areas)
+}
+
+priv fn Root.fit_placement(root: Root, p: WindowPlacement, areas: Vec<WorkArea>) -> Option<DisplayFit> {
     if !p.valid() || root.width > 16384 || root.height > 16384 { return .None }
     let best: Option<u64> = .None
     let priority: u64 = 0
@@ -120,10 +123,49 @@ priv fn current_placement(host: ui.Window) -> Option<WindowPlacement> needs { ui
     if position.valid() { .Some(position) } else { .None }
 }
 
-// Recover once per native handle. During ordinary movement observe the
-// actual position without dragging a window back to the previous display.
-// Never persist an attempted move before reading back the host's position.
-fn sync_displays(mut e: Editor, mut runner: ui.app.Runner<u64, Action>, mut observed: Map<u64, u64>)
+// Visible bounds can shrink without a frame, scale or handle change.
+@derive(Copy)
+struct ObservedDisplay { handle: u64, width: u64, height: u64, resizing: bool = false }
+
+fn WorkArea.observation(area: WorkArea, handle: u64) -> ObservedDisplay {
+    ObservedDisplay { handle, width: area.width, height: area.height }
+}
+
+// Restore saved intent on recreation. For live drags follow the destination
+// even when the old display is still visible to another window.
+fn Root.host_fit(root: Root, current: WindowPlacement, previous: Option<ObservedDisplay>,
+    areas: Vec<WorkArea>) -> Option<DisplayFit> {
+    if root.placement is .Some(saved) {
+        let .Some(old) = previous else { return root.fit_display(areas) }
+        if old.width == 0 { return root.fit_display(areas) }
+        let same = saved.display == current.display
+        let moved = saved.global_x != current.global_x || saved.global_y != current.global_y
+        let dragging = same && saved.scale_milli == current.scale_milli && saved.role == current.role &&
+            saved.global_x - saved.x == current.global_x - current.x &&
+            saved.global_y - saved.y == current.global_y - current.y
+        if !same && moved {
+            for area in areas {
+                if area.id == saved.display { dragging = true; break }
+            }
+        }
+        if dragging {
+            for area in areas {
+                if area.id != current.display { continue }
+                if (!same || (old.width == area.width && old.height == area.height)) &&
+                    root.width <= area.width && root.height <= area.height &&
+                    overlap(current.global_x, root.width, area.x, area.width) > 0 &&
+                    overlap(current.global_y, root.height, area.y, area.height) > 0 {
+                    return .Some(DisplayFit { placement: current.clone(), width: root.width, height: root.height })
+                }
+                break
+            }
+        }
+        if !moved { return root.fit_display(areas) }
+    }
+    root.fit_placement(current, areas)
+}
+
+fn sync_displays(mut e: Editor, mut runner: ui.app.Runner<u64, Action>, mut observed: Map<u64, ObservedDisplay>)
     needs { ui.WindowHost } {
     if e.reload { observed.clear(); return }
     let areas: Vec<WorkArea> = []
@@ -134,36 +176,48 @@ fn sync_displays(mut e: Editor, mut runner: ui.app.Runner<u64, Action>, mut obse
             if root.id == 1 && host.display_at_pointer() is .Some(m) && work_area(m) is .Some(area) { areas.push(area) }
         }
     }
-    if areas.is_empty() { return }
+    if areas.is_empty() { observed.clear(); return }
     for i in 0..e.layout.roots.len() {
         let root = e.layout.roots[i]
         let id = root.id
         let handle = runner.window_handle(id)
         if root.suspended || handle == 0 { let _ = observed.remove(id); continue }
-        let first = observed.lookup(id) != .Some(handle)
+        let previous = observed.lookup(id)
+        if previous is .Some(old) && old.handle != handle { previous = .None }
         let position: Option<WindowPlacement> = .None
-        let repaired = false
+        let repaired = previous is .Some(prior) && prior.resizing
         let _ = runner.with_window(id) { mut host =>
             if current_placement(host) is .Some(current) {
-                if first && root.placement.is_some() {
-                    if root.fit_display(areas) is .Some(fit) {
-                        let x = fit.placement.global_x
-                        let y = fit.placement.global_y
-                        if (x == current.global_x && y == current.global_y) || host.set_panel_origin(x.to_f32(), y.to_f32()) {
-                            if fit.width != root.width || fit.height != root.height {
-                                host.set_logical_size(fit.width.to_u32(), fit.height.to_u32())
-                            }
-                            position = current_placement(host)
-                            repaired = root.placement != position
+                if root.host_fit(current, previous, areas) is .Some(fit) {
+                    let x = fit.placement.global_x
+                    let y = fit.placement.global_y
+                    let moved = x != current.global_x || y != current.global_y
+                    let resized = fit.width != root.width || fit.height != root.height
+                    if !moved || host.set_panel_origin(x.to_f32(), y.to_f32()) {
+                        // The size setter is asynchronous and has no success result.
+                        // Wait for on_change to confirm the logical size before saving.
+                        if resized {
+                            host.set_logical_size(fit.width.to_u32(), fit.height.to_u32())
+                            let pending = previous ?? ObservedDisplay { handle, width: 0, height: 0 }
+                            pending.resizing = true
+                            observed.insert(id, pending)
+                        } else if !moved { position = .Some(current) }
+                        else if current_placement(host) is .Some(actual) && actual.global_x == x && actual.global_y == y {
+                            position = .Some(actual)
                         }
+                        repaired = repaired || moved || (root.placement is .Some(old) && old.display != fit.placement.display &&
+                            (previous.is_none() || (old.global_x == x && old.global_y == y)))
                     }
-                } else { position = .Some(current) }
-            }
+                }
+            } else { let _ = observed.remove(id) }
         }
         let .Some(value) = position else { continue }
         if runner.window_handle(id) != handle { continue }
-        observed.insert(id, handle)
-        if root.placement != .Some(value.clone()) && e.layout.commit(.Position { window: id, placement: value }) && repaired {
+        if root.placement != .Some(value.clone()) && !e.layout.commit(.Position { window: id, placement: value.clone() }) { continue }
+        for area in areas {
+            if area.id == value.display { observed.insert(id, area.observation(handle)); break }
+        }
+        if repaired {
             e.notice = "layout.repaired • Window returned to an available display"
             runner.invalidate(id)
         }
