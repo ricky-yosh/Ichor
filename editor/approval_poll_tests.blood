@@ -1,0 +1,171 @@
+namespace ichoreditor
+
+priv fn position_poll(mut state: ichor.scene.State, sent: bool, inspect: bool = false) -> Editor needs { std.test.Asserts } {
+    let catalog = ichor.catalog.State.new()
+    state.scenes[0].objects[0].position[0] = 12.0
+    let e = connected(mut catalog, mut state)
+    if inspect && !e.client.allowed("author.source.inspect") {
+        let .Some(cat) = std.mem.replace(mut e.client.catalog, .None) else { assert false; return e }
+        cat.tools.push(Tool { name: "author.source.inspect", effect: "project", read: true })
+        e.client.catalog = .Some(move cat)
+    }
+    e.change(.Preset("Split Lens"))
+    e.select(2, "root", 0)
+    e.edit(3, "Position")
+    e.component(3, 0, "14")
+    e.client.plan(3)
+    assert serve(mut e, mut catalog, mut state, 1) && e.client.review.is_some()
+    e.client.poll()
+    let .Some(req) = std.mem.replace(mut e.client.pending, .None) else { assert false; return e }
+    assert req.reason is .Poll
+    req.sent = sent
+    e.client.pending = .Some(move req)
+    e
+}
+
+priv fn scene_poll_answer(mut state: ichor.scene.State, work: Work) -> Answer {
+    work.answer(ichor.scene.handle(mut state, ichor.rpc.Access { writer: "human", edit: true }, work.method, work.params))
+}
+
+test "GUI-UX-002 GUI-CMD-002 Position approval yields only an unsent poll or waits for its exact worker reply once" {
+    for sent in [true, false] {
+        let state = ichor.scene.State.new()
+        let e = position_poll(mut state, sent)
+        let .Some(item) = e.client.review.clone() else { assert false; return }
+        let .Some(request) = e.client.pending.clone() else { assert false; return }
+        let poll = request.work
+        let answer = scene_poll_answer(mut state, poll)
+        e.client.submit()
+        e.client.submit()
+        if sent {
+            assert e.client.review is .Some(waiting) && waiting.waiting_for_poll()
+            assert e.client.pending is .Some(read) && read.sent && read.work.id == poll.id
+            let wrong = answer.clone()
+            wrong.delivery = "retired"
+            e.answer(wrong, 2)
+            assert e.client.review is .Some(still) && still.waiting_for_poll()
+            e.answer(answer, 3)
+        }
+        e.answer(answer, 4)
+        assert e.client.review.is_none() && state.revision == 0
+        let .Some(write) = e.client.pending.clone() else { assert false; return }
+        assert write.work.id == poll.id + 1 && write.work.params.encode() == item.params.encode()
+        assert write.reason is .Submit(r) && r.owner == item.owner && r.draft == item.draft && !r.waiting_for_poll()
+        let catalog = ichor.catalog.State.new()
+        assert serve(mut e, mut catalog, mut state, 5)
+        assert state.revision == 1 && state.scenes[0].objects[0].position[0] == 14.0
+        assert e.client.pending is .Some(next) && next.reason is .Poll
+        assert serve(mut e, mut catalog, mut state, 6)
+        assert e.client.pending.is_none() && e.client.projection is .Some(p) && p.snapshot.revision == 1
+    }
+}
+
+test "GUI-UX-002 SES-ATOMIC-019 peer Position wins before poll delivery or between poll and guarded submit" {
+    for before in [true, false] {
+        let state = ichor.scene.State.new()
+        let e = position_poll(mut state, true)
+        let original = e.client.drafts.get(3)?
+        let .Some(read) = e.client.pending.clone() else { assert false; return }
+        e.client.submit()
+        if before { assert move_x(mut state, "Sol", 16)?.code.is_empty() }
+        let reply = scene_poll_answer(mut state, read.work)
+        if !before { assert move_x(mut state, "Sol", 16)?.code.is_empty() }
+        e.answer(reply, 2)
+        if !before {
+            let catalog = ichor.catalog.State.new()
+            assert e.client.pending is .Some(write) && write.reason is .Submit(_)
+            assert serve(mut e, mut catalog, mut state, 3) && e.client.status.starts_with("conflict.")
+            assert serve(mut e, mut catalog, mut state, 4)
+        }
+        assert e.client.pending.is_none() && e.client.review.is_none()
+        assert e.client.drafts.get(3)? == original && state.revision == 1
+        assert e.client.projection is .Some(p) && p.snapshot.objects[0].position[0] == 16.0
+        assert state.scenes[0].objects[0].position[0] == 16.0
+    }
+}
+
+test "GUI-CMD-002 Position approval cannot survive cancel, replacement, revision fence, grant or delivery loss" {
+    for cause in ["cancel", "replace", "refresh", "read", "input", "owner", "access", "grant", "session",
+        "unknown", "loss", "denied", "expired", "lifecycle"] {
+        let state = ichor.scene.State.new()
+        let e = position_poll(mut state, true)
+        let .Some(read) = e.client.pending.clone() else { assert false; return }
+        let reply = scene_poll_answer(mut state, read.work)
+        e.client.submit()
+        let .Some(item) = e.client.review.clone() else { assert false; return }
+        assert item.waiting_for_poll()
+        match cause {
+            "cancel" => e.client.review = .None,
+            "replace" => e.client.prepare(3, item.method, item.params, "command form"),
+            "refresh" => e.client.refresh(),
+            "read" => e.client.read_snapshot(),
+            "input" => {
+                let d = e.client.drafts.get(3)?
+                d.input_version += 1
+                e.client.drafts.insert(3, move d)
+            },
+            "owner" => {
+                let d = e.client.drafts.get(3)?
+                e.client.drafts.insert(4, move d)
+                item.owner = 4
+                e.client.review = .Some(move item)
+            },
+            "lifecycle" => e.client.lifecycle.retire(.PermissionsChanged),
+            "access" | "session" | "grant" => {
+                let .Some(cat) = std.mem.replace(mut e.client.catalog, .None) else { assert false; return }
+                if cause == "session" { cat.session = "another" }
+                else if cause == "grant" {
+                    for index in 0..cat.tools.len() {
+                        if cat.tools[index].name == "author.batch.apply" { cat.tools[index].contract = "changed" }
+                    }
+                }
+                else { cat.tools.retain { tool => tool.name != "author.batch.apply" } }
+                e.client.catalog = .Some(move cat)
+            },
+            "unknown" => e.client.unresolved = .Some(item.clone()),
+            "loss" => e.client.lost("transport.disconnected"),
+            "denied" => e.answer(read.work.answer(ichor.rpc.reject("capability.denied")), 2),
+            "expired" => e.answer(read.work.answer(ichor.rpc.reject("cursor.expired")), 2),
+            _ => { assert false },
+        }
+        e.answer(reply, 3)
+        e.answer(reply, 4)
+        assert !(e.client.review is .Some(current) && current.waiting_for_poll())
+        assert !(e.client.pending is .Some(next) && next.reason is .Submit(_))
+        assert state.revision == 0
+        if cause == "denied" {
+            assert e.client.phase == .Lost && e.client.review.is_none() && e.client.drafts.is_empty()
+            assert e.landing is .Some(safe) && safe.window == 1 && safe.control(e) == .Some(command_input())
+        }
+        if cause == "replace" {
+            e.client.poll()
+            e.client.submit()
+            assert e.client.pending is .Some(poll) && poll.reason is .Poll
+            assert e.client.review is .Some(form) && !form.waiting_for_poll()
+        }
+    }
+}
+
+test "GUI-CMD-002 source follow-up consumes Position approval and keeps Cancel as the review landing" {
+    let state = ichor.scene.State.new()
+    assert move_x(mut state, "Sol", 12)?.code.is_empty()
+    let e = position_poll(mut state, true, true)
+    let .Some(read) = e.client.pending.clone() else { assert false; return }
+    let history = SourceHistory { transaction: "tx-1", scene: "scene-main", asset: "rail",
+        revision: 1, digest: "saved", scope: "shared", redo: false }
+    e.client.sources.insert(5, SourcePanel { kind: "mesh", asset: "rail", reload: true, history: .Some(move history) })
+    e.client.submit()
+    assert e.client.review is .Some(item) && item.waiting_for_poll()
+    let reply = scene_poll_answer(mut state, read.work)
+    e.answer(reply, 2)
+    let .Some(follow) = e.client.pending.clone() else { assert false; return }
+    assert follow.work.method == "author.source.inspect" && follow.reason is .Source(_)
+    assert e.client.review is .Some(active) && !active.waiting_for_poll()
+    let cancel = ui.key("canvas").child("review").child("actions").child("cancel")
+    assert e.landing is .Some(target) && target.control(e) == .Some(cancel)
+    e.answer(follow.work.answer(ichor.rpc.reject("asset.missing")), 3)
+    e.answer(reply, 4)
+    assert e.client.pending.is_none() && e.client.drafts.contains(3) && state.revision == 1
+    assert e.client.review is .Some(still) && !still.waiting_for_poll()
+    assert e.landing is .Some(last) && last.control(e) == .Some(cancel)
+}

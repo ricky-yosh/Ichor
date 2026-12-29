@@ -10,7 +10,7 @@ struct Target {
     profiles: str = "",
 }
 
-@derive(Eq)
+@derive(std.Json, Eq)
 struct Tool {
     name: str,
     alias: str = "",
@@ -50,6 +50,8 @@ struct Review {
     catalog: str,
     session: str,
     draft: Option<Draft> = .None,
+    position_plan: str = "",
+    approval_poll: str = "",
     page: u64 = 0,
     exact_open: bool = false,
     game: Option<TrialGame> = .None,
@@ -162,6 +164,7 @@ priv fn Session.blocked(c: Session, method: str) -> bool {
 }
 
 fn Session.queue(mut c: Session, method: str, params: std.json.Value, move reason: Reason, confirmed_end: bool = false) {
+    c.cancel_poll_approval()
     if method == "server.stop" && !confirmed_end { c.status = "Review End session first."; return }
     if c.pending.is_some() { c.status = "Request in progress. Try again when it finishes."; return }
     if c.target.endpoint.trim().is_empty() || c.target.project.is_empty() || c.target.scene.is_empty() {
@@ -193,6 +196,7 @@ fn Session.discover(mut c: Session) {
 }
 
 fn Session.refresh(mut c: Session) {
+    c.cancel_poll_approval()
     if c.pending.is_some() { return }
     if c.phase == .Confirm {
         let .Some(cat) = c.catalog else { return }
@@ -217,7 +221,7 @@ fn Session.poll(mut c: Session) {
 fn Session.key(c: Session) -> str { "gui-${c.nonce}-${c.next}" }
 
 fn Session.prepare(mut c: Session, owner: u64, method: str, params: std.json.Value, description: str,
-    point: Option<PointReview> = .None, collision: Option<BuildInputs> = .None) {
+    point: Option<PointReview> = .None, collision: Option<BuildInputs> = .None, position_plan: str = "") {
     if method == "server.stop" { c.status = "Review End session first."; return }
     if !c.allowed(method) { c.status = "method.unavailable • Refresh tools"; return }
     if c.blocked(method) { c.status = "outcome.unknown • Check the previous request first"; return }
@@ -226,7 +230,7 @@ fn Session.prepare(mut c: Session, owner: u64, method: str, params: std.json.Val
     c.review = .Some(Review {
         owner, method: method.clone(), params: params.clone(), description: description.clone(),
         catalog: cat.version.clone(), session: cat.session.clone(), draft: c.drafts.lookup(owner), point: point.clone(),
-        collision: collision.clone(),
+        collision: collision.clone(), position_plan: position_plan.clone(),
     })
     c.status = "Review the request before submitting."
 }
@@ -251,7 +255,11 @@ fn Session.plan(mut c: Session, owner: u64) {
 fn Session.submit(mut c: Session) {
     let .Some(item) = c.review.clone() else { return }
     let .Some(cat) = c.catalog else { return }
-    if c.pending.is_some() { c.status = "Wait for the current read to finish, then submit."; return }
+    if item.waiting_for_poll() { return }
+    if c.pending.is_some() && !c.own_position_poll(item) {
+        c.status = "Wait for the current read to finish, then submit."
+        return
+    }
     if c.blocked(item.method) { c.status = "outcome.unknown • Check the previous request first"; return }
     if !c.allowed(item.method) || item.catalog != cat.version || item.session != cat.session {
         c.review = .None
@@ -266,12 +274,28 @@ fn Session.submit(mut c: Session) {
         return
     }
     if item.method == "author.batch.apply" && item.draft is .Some(d) {
+        if !item.position_plan.is_empty() && item.position_plan != c.position_stamp(item.owner, d, item.params) {
+            c.review = .None
+            c.status = "Position or access changed • Review again."
+            return
+        }
         let issue = c.inspector_issue(item.owner, d)
         if !issue.is_empty() { c.review = .None; c.status = issue; return }
     }
     if !c.source_ready(item) { return }
     if !c.build_ready(item) { return }
     if item.method == "content.publish" && !c.drafts.is_empty() { c.status = "Finish open drafts before publishing."; return }
+    if c.pending is .Some(poll) {
+        if poll.sent {
+            item.approval_poll = poll.work.delivery.clone()
+            c.review = .Some(move item)
+            c.status = "Checking for scene changes before applying…"
+            return
+        }
+        // Only an undispatched scene read can yield its slot. The next
+        // poll still starts at the same cursor, including after rejection.
+        c.pending = .None
+    }
     c.queue(item.method, item.params, .Submit(item.clone()))
     c.review = .None
     c.status = "Submitted • Awaiting acknowledgement"
@@ -414,8 +438,10 @@ priv fn Session.planned(mut c: Session, data: std.json.Value, owner: u64, draft:
         return
     }
     let .Some(params) = draft.params(p.snapshot, c.key(), digest) else { return }
+    let stamp = if draft.axis == "Position" { c.position_stamp(owner, draft, params) } else { "" }
     c.prepare(owner, "author.batch.apply", params,
-        "${draft.object_id} · ${draft.axis} · revision ${draft.revision} · ${draft.old} → ${draft.review_value()}")
+        "${draft.object_id} · ${draft.axis} · revision ${draft.revision} · ${draft.old} → ${draft.review_value()}",
+        .None, .None, stamp)
 }
 
 priv fn Session.accepted(mut c: Session, item: Review, data: std.json.Value) {
@@ -488,7 +514,11 @@ priv fn Session.accepted(mut c: Session, item: Review, data: std.json.Value) {
 }
 
 fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
-    if !c.accepts(reply) { return }
+    if !c.accepts(reply) {
+        if c.correlated(reply) { c.cancel_poll_approval() }
+        return
+    }
+    let approved = c.take_poll_approval()
     let .Some(pending) = std.mem.replace(mut c.pending, .None) else { return }
     let code = reply.reply.code
     let data = reply.reply.data
@@ -624,7 +654,16 @@ fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
         },
         .Scenes(read) => c.scene_reply(read, data, pending.work.id),
         .Source(request) => c.source_reply(request, data),
-        .Poll => { c.transactions(data, now, follow); c.source_follow() },
+        .Poll => {
+            c.transactions(data, now, follow)
+            c.source_follow()
+            // Leave an invalidated review for sync_inspectors to return
+            // focus to the draft. Its one-shot approval is already gone.
+            if approved && c.review is .Some(item) {
+                if c.pending.is_none() && c.disclose_request(item) { c.submit() }
+                else { c.status = "Apply cancelled • Review the draft again." }
+            }
+        },
         .MusicRead { .. } | .RunSound(_) | .BuildProbe(_) | .Published(_) => (),
         .Game(request) => {
             if request.generation != c.game_generation { return }
