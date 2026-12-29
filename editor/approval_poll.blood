@@ -23,11 +23,15 @@ fn Session.position_stamp(c: Session, owner: u64, d: Draft, params: std.json.Val
 fn Review.waiting_for_poll(item: Review) -> bool { !item.approval_poll.is_empty() }
 
 fn Session.own_position_poll(c: Session, item: Review) -> bool {
+    item.method == "author.batch.apply" && !item.position_plan.is_empty() &&
+        c.disclose_request(item) && c.current_subscription()
+}
+
+fn Session.current_subscription(c: Session) -> bool {
     let .Some(req) = c.pending else { return false }
     let .Some(p) = c.projection else { return false }
     let .Some(cat) = c.catalog else { return false }
-    item.method == "author.batch.apply" && !item.position_plan.is_empty() &&
-        c.disclose_request(item) && req.reason is .Poll &&
+    req.reason is .Poll &&
         req.preview.is_none() && req.work.method == "session.subscribe" &&
         req.work.delivery == c.delivery_stamp(req.work.method, req.work.id) &&
         req.work.endpoint == c.target.endpoint && req.work.params.encode() == subscription(p.snapshot).encode() &&
@@ -35,6 +39,7 @@ fn Session.own_position_poll(c: Session, item: Review) -> bool {
 }
 
 fn Session.cancel_poll_approval(mut c: Session) {
+    c.cancel_position_plan()
     if c.review is .Some(item) && item.waiting_for_poll() {
         c.review = .None
         c.status = "Apply cancelled • Review the draft again."
@@ -53,5 +58,108 @@ fn Session.take_poll_approval(mut c: Session) -> bool {
     }
     review.approval_poll = ""
     c.review = .Some(move review)
+    true
+}
+
+// A sent subscription owns this one-shot request for a read-only plan.
+// Keep the original draft intact until the exact reply has been reduced.
+struct PositionPlan {
+    owner: u64,
+    rebase: bool,
+    delivery: str,
+    stamp: str,
+}
+
+priv fn Session.choice_stamp(c: Session, owner: u64, shown: Draft, next: Draft) -> Option<str> {
+    let p = c.projection?
+    if c.unresolved.is_some() || c.review.is_some() || c.open_trial(owner).is_some() ||
+        !c.allowed("session.snapshot") || !c.allowed("author.batch.plan") || !c.allowed("author.batch.apply") ||
+        !p.stale.is_empty() || next.revision != p.snapshot.revision ||
+        !(next.current(p.snapshot) is .Some(saved) && saved.old == next.old) { return .None }
+    let stamp = c.position_stamp(owner, shown, next.params(p.snapshot, "", "")?)
+    if stamp.is_empty() { return .None }
+    .Some("$stamp/${shown.revision}/${next.old}")
+}
+
+fn Session.admit_position_plan(mut c: Session, owner: u64, shown: Draft, next: Draft, rebase: bool) -> bool {
+    if !c.current_subscription() {
+        c.status = "Request in progress • Review again when it finishes."
+        return false
+    }
+    let .Some(stamp) = c.choice_stamp(owner, shown, next) else {
+        c.status = "Position or access changed • Review again."
+        return false
+    }
+    let .Some(req) = std.mem.replace(mut c.pending, .None) else { return false }
+    if !req.sent { return true }
+    req.position = .Some(PositionPlan { owner, rebase, stamp, delivery: req.work.delivery.clone() })
+    c.pending = .Some(move req)
+    c.status = "Checking saved values before review…"
+    false
+}
+
+fn Session.cancel_position_plan(mut c: Session, owner: Option<u64> = .None) {
+    if !(c.pending is .Some(req) && req.position is .Some(choice) &&
+        (owner.is_none() || owner == .Some(choice.owner))) { return }
+    let .Some(read) = std.mem.replace(mut c.pending, .None) else { return }
+    read.position = .None
+    c.pending = .Some(move read)
+    c.status = "Review cancelled."
+}
+
+fn Session.take_position_plan(c: Session) -> Option<PositionPlan> {
+    let req = c.pending?
+    let choice = req.position?
+    if !req.sent || req.work.delivery != choice.delivery || !c.current_subscription() { return .None }
+    .Some(choice.clone())
+}
+
+fn Session.finish_position_plan(mut c: Session, choice: PositionPlan) {
+    if c.pending.is_some() || c.phase != .Live || c.recovery.is_some() { return }
+    let .Some(p) = c.projection else { return }
+    let .Some(shown) = c.drafts.lookup(choice.owner) else { return }
+    c.status = "Comparison changed • Check both values again."
+    let next = if choice.rebase {
+        let .Some(change) = p.field_change(shown) else { return }
+        change.rebase(shown)
+    } else { shown.clone() }
+    if c.choice_stamp(choice.owner, shown, next) != .Some(choice.stamp.clone()) { return }
+    if choice.rebase { c.drafts.insert(choice.owner, move next) }
+    c.plan(choice.owner)
+    // Only the new read needs a visibility check. The choice itself is consumed.
+    if std.mem.replace(mut c.pending, .None) is .Some(plan) {
+        plan.position_followup = true
+        c.pending = .Some(move plan)
+    }
+}
+
+// A hidden Inspector may retain its draft and a Bring back control.
+// A floating one instead mounts the draft over an inactive tab.
+fn Editor.position_owner_visible(e: Editor, owner: u64) -> bool {
+    if e.inspector_focus(owner).is_none() { return false }
+    if e.inspectors.get_view(owner) is .Some(state) {
+        if state.mode == .Hidden || state.preview.is_some() { return false }
+        if state.mode == .Floating {
+            return e.move_space(owner) is .Some(space) && space.card is .Some(card) && space.space.contains(card.rect)
+        }
+    }
+    true
+}
+
+// Handle Escape before its originating window is lost to a generic Cancel.
+// Keep sent reads alive for normal subscription and permission processing.
+fn Editor.cancel_position_check(mut e: Editor, window: u64) -> bool {
+    if e.client.review.is_some() || e.preset.is_some() || e.client.scenes.candidate.is_some() ||
+        e.speech.panel != 0 || e.client.phase != .Live { return false }
+    let .Some(req) = e.client.pending else { return false }
+    let owner = if req.reason is .Poll && req.position is .Some(choice) { choice.owner }
+        else if req.position_followup && req.reason is .Plan { owner: panel, draft } && draft.axis == "Position" { panel }
+        else { return false }
+    // Do not redispatch an Escape from a different window as an unscoped Cancel.
+    if !(e.layout.locate(owner) is .Some(pos) && e.layout.roots[pos.root].id == window) { return true }
+    if req.position_followup {
+        e.cancelled_position = req.work.delivery.clone()
+        e.client.status = "Review cancelled."
+    } else { e.client.cancel_position_plan(.Some(owner)) }
     true
 }
