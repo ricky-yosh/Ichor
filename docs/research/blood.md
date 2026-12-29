@@ -1,9 +1,9 @@
 # What do we know about Blood?
 
 The [project README](../../README.md) names Blood as the intended language
-for Ichor and its games. The [pinned toolchain](blood-setup.md) built and
-ran the starter on Linux x86-64. The previous macOS results belong to
-a different compiler. Both platforms need their own qualification evidence.
+for Ichor and its games. Use [Blood 0.0.26](blood-setup.md) for the current
+checkout. Earlier Linux and macOS runs describe their recorded compilers.
+Both platforms need their own qualification evidence for the current pin.
 
 | Evidence to collect | Decision it would inform |
 | --- | --- |
@@ -14,14 +14,15 @@ a different compiler. Both platforms need their own qualification evidence.
 | Tasks, threads, and synchronization primitives | Which scheduler and audio callback designs are viable |
 | Type metadata, code generation, and module support | How components and plugins publish schemas and register operations |
 
-Compare [local B-01–B-08 observations](../../PROGRESS/blood-runs.md#blood-0023-on-linux)
+Compare [Blood 0.0.23 Linux observations](../../PROGRESS/blood-runs.md#blood-0023-on-linux)
 and [CI history](../../PROGRESS/work.md#continuous-builds) with the target
 under review. Record the source, version and limits of new observations.
 See the [platform question](../open-questions/tooling/platform-access.md).
 
-[Testing and verification in Blood 0.0.23](blood-verification.md) records
-the released runner, model checks, replay and native process experiments.
-These results guide development tests and leave all target probes open.
+[Testing and verification in Blood 0.0.26](blood-verification.md) covers
+the current runner, model checks and replay. Use the [current probe
+instructions](../../tools/ci/README.md#reproduce-locally) for B-01 through B-08.
+Development probes alone cannot qualify a target.
 
 ## Proposed qualification probes
 

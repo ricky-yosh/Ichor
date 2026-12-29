@@ -19,7 +19,7 @@ below is separate from that hands-on beta check.
 
 ## Run
 
-Use [Blood 0.0.23](../../docs/research/blood-setup.md) and an ordinary
+Use [Blood 0.0.26](../../docs/research/blood-setup.md) and an ordinary
 account that can create local UNIX sockets. The only service connections
 are to temporary test authorities. Start with a fresh evidence directory.
 Keep it private because the logs include local paths and device details.
@@ -110,7 +110,7 @@ plan requires a fresh run.
 ## Linux release reproducibility
 
 Use a fresh private output directory on Linux x86-64 with the pinned
-Blood 0.0.23 installation and local socket access. Use binaries built
+Blood 0.0.26 installation and local socket access. Use binaries built
 from the checkout under test. Keep the output private because it contains
 local paths and the synthetic fixture's full CLI responses.
 
@@ -151,7 +151,7 @@ No target qualification, build provenance or publication approval follows.
 
 ## Linux headless regression
 
-Use Blood 0.0.23, a fresh private evidence directory and a host that
+Use Blood 0.0.26, a fresh private evidence directory and a host that
 allows signals to a direct child and reads of its `/proc/PID/smaps_rollup`.
 Build from the checkout under test. Keep the binary with the run.
 

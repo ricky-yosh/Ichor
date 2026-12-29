@@ -3,8 +3,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 case "$(blood --version)" in
-    "blood 0.0.23 "*) ;;
-    *) echo "Ichor requires Blood 0.0.23" >&2; exit 1 ;;
+    "blood 0.0.26 "*) ;;
+    *) echo "Ichor requires Blood 0.0.26" >&2; exit 1 ;;
 esac
 case "${1:-release}" in
     release|desktop|dev) ;;

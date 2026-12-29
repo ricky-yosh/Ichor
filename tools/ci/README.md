@@ -64,7 +64,7 @@ game="$(mktemp -d)/Lantern"
 ```
 
 Ichor itself is already compiled. Building a game's Blood source still needs
-[Blood 0.0.23 and native tools](../../docs/research/blood-setup.md).
+[Blood 0.0.26 and native tools](../../docs/research/blood-setup.md).
 Finder can locate the standard `~/.blood/bin/blood` install. For Linux use Clang and LLD.
 Follow [the starter](../../docs/getting-started.md#start-a-project) with `./ichor`
 in place of `build/ichor`. Only grant code execution to trusted projects.
@@ -93,7 +93,7 @@ Use `both`, `linux` or `macos` for each mode. Manual runs never publish releases
 
 All three modes run `plan` (version, whitespace, contract definitions, matrix, queue and
 progress tests) and `policy` (actionlint, CI and packaging harness tests, advisory checks).
-Blood 0.0.23 has no formatter. Keep the existing `check (ubuntu-24.04)` and
+Blood 0.0.26 has no formatter. Keep the existing `check (ubuntu-24.04)` and
 `check (macos-15)` contexts. If a ruleset requires the retired `contract-projection`,
 replace it with `plan` for consistency checks. Add `policy` to require the advisory gate.
 The workflow does not change repository settings.
@@ -106,7 +106,10 @@ Compare `driver-inventory.json` with `tooling.json` and `smoke.json` or `process
 - Build the production binaries once per target. Scan the file set and development markers
   with positive controls. Full CI reuses the scanned server for the pilot, checks source
   and binary hashes, and builds the planted fault separately. Native verdicts must
-  cover every discovered case exactly once without skips or cached results.
+  cover every discovered name exactly once without skips or cached results.
+  Blood 0.0.26 lists names before resolving case counts. Register seeded
+  workspace tests in [SEEDED](check.py) for all eight default seeds. Other
+  workspace tests must run one case each.
   The [debugger integration](../../tests/source_debug/README.md) requires both
   launches on the same breakpoint to stop, step and exit.
 - Stage only the permitted binaries, app metadata, resources, signatures and notices.
@@ -196,7 +199,7 @@ with PyYAML and
 
 ## Integrity and advisory coverage
 
-- [Pinned inputs](../qualification/manifest.json) cover Blood 0.0.23, its source
+- [Pinned inputs](../qualification/manifest.json) cover Blood 0.0.26, its source
   commit and host archive SHA-256. The installer checks the Git objects, commit,
   upstream archive verification and receipt on cache hits too. Resolve manifests
   without the lock, compare canonical bytes, verify versions, sources, BLAKE3
@@ -227,13 +230,13 @@ checksum-pinned wgpu-native v29.0.1.1. It attempts **both** release builds
 and exits nonzero if either fails.
 
 The [Ubuntu 24.04 reproduction](https://github.com/ricky-yosh/Ichor/actions/runs/51280170917/job/158405648234)
-failed both builds under an earlier release. The same conflict remains
-visible in 0.0.23 source. [Rune's Linux shell](https://github.com/anomalyco/blood/blob/v0.0.23/pkg/ui/linux/shell_linux.c#L12-L19)
-uses [inline assembly for ELF dependencies](https://github.com/anomalyco/blood/blob/v0.0.23/pkg/ui/linux/ui_linux.h#L73-L77).
-The [compiler](https://github.com/anomalyco/blood/blob/v0.0.23/compiler/emit/native/compile.blood#L16)
-disables it for external packages. Keep that protection. A build using
-the headless stub cannot qualify a Linux desktop artifact. Repeat with
-the desktop headers and check native launch before changing the gate.
+failed both builds under an earlier release. In 0.0.26,
+[Rune's Linux shell](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/ui/linux/ui_linux.h#L87-L95)
+uses a data section for ELF dependencies, avoiding the previous inline
+assembly conflict. Keep the [compiler's external package restrictions](https://github.com/anomalyco/blood/blob/v0.0.26/compiler/emit/native/compile.blood#L16).
+Linux desktop distribution remains blocked pending reproduction with the
+desktop headers and native launch checks for both apps. A build using
+the headless stub cannot qualify a Linux desktop artifact.
 
 ## Create a release
 

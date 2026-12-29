@@ -133,7 +133,7 @@ def evaluate(records, fixture):
 def register(bench, out):
     version = subprocess.check_output(["blood", "--version"], text=True).strip()
     if version.split()[:2] != ["blood", PROFILE["compiler"]] or PROFILE["compiler"] != PLAN["compiler"]:
-        raise ValueError("requires pinned Blood 0.0.23")
+        raise ValueError(f"requires pinned Blood {PLAN['compiler']}")
     fixtures = {item["id"]: item for item in PLAN["fixtures"]}
     plans = {
         key: dict(request=dict(fixtures[key]["request"], capture=True), split_tick=spec["split_tick"],

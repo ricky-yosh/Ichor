@@ -1,6 +1,6 @@
 # Ichor editor
 
-The desktop adapter uses Rune, Blood’s native UI. Blood 0.0.23 exposes
+The desktop adapter uses Rune, Blood’s native UI. Blood 0.0.26 exposes
 the toolkit as `ui` and `ui.app` in `pkg/ui`. It connects to an existing
 local Ichor service over the same protected JSON-RPC transport as the CLI.
 The editor never reads a project database directly.
@@ -389,7 +389,7 @@ while editing. Larger text scales type, spacing and control height to
 viewport zoom, authored swatches and game output alone.
 
 [Sea Glass controls](theme.blood) use stable Rune keys for identity.
-Blood 0.0.23 accepts Light or Dark on the window. Ichor starts with
+Blood 0.0.26 accepts Light or Dark on the window. Ichor starts with
 Light and resolves semantic roles into Rune's per-frame style palette.
 Edit [local tokens](palette.blood) once for the shared controls.
 The [sprite overlay and cinematic timeline](authoring_colors_tests.blood)

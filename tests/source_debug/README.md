@@ -36,7 +36,7 @@ launches. Reject line 5 of the starter (a comment) and retain the line 4 binding
 Keep startup files, symbol-file scripts and inherited child environment disabled.
 
 LLDB 18 can resolve a source line without returning a DWARF function. In
-that case the debugger reads the name from the matching Blood 0.0.23 game
+that case the debugger reads the name from the matching Blood 0.0.26 game
 code symbol. The binding still requires the exact image, file and line.
 If LLDB moves a breakpoint from a comment to the next statement, Ichor
 returns `debug.unbound` and keeps the previous binding.

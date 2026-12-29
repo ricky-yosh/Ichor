@@ -23,6 +23,28 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def require_clean_lint(report):
+    # The v1 lint schema is distinct from the check command's diagnostics.
+    require(isinstance(report, dict) and type(report.get("schema_version")) is int
+            and report["schema_version"] == 1 and report.get("findings") == []
+            and all(type(report.get(k)) is int and report[k] == 0
+                    for k in ("count", "errors", "warnings", "advice")), "invalid lint report or lint findings")
+
+
+def listed_names(report):
+    """Blood 0.0.26 lists names only. Neither case counts nor observations are execution evidence here."""
+    choices = report["choices"]
+    require(report["ok"] and report["listing"] and report["exit_code"] == 0
+            and isinstance(choices, list) and report["listed"] == report["picked"] == len(choices) > 0
+            and report["refusals"] == []
+            and all(report[k] == 0 for k in ("executed", "passed", "failed", "cached", "skipped", "refused", "omitted"))
+            and all(item["cases"] == 0 and item["observation"] is None and not item["cached"]
+                    and not item["refusal"] and item["name"] for item in choices), "invalid test discovery")
+    names = {item["name"] for item in choices}
+    require(len(names) == len(choices), "duplicate test names")
+    return names
+
+
 def digest(path):
     return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -43,7 +65,7 @@ class Run:
         self.gate = "setup"
         self.metrics = {}
         self.index = 0
-        tools = ["blood", "clang"] + ([] if MAC else ["ld.lld"])
+        tools = ["blood", "clang", "git"] + ([] if MAC else ["ld.lld"])
         path = [str(Path(shutil.which(t)).parent) for t in tools if shutil.which(t)]
         self.env = {"LC_ALL": "C", "TZ": "UTC", "BLOOD_NO_VERDICT_CACHE": "1",
                     "PATH": os.pathsep.join(path + ["/usr/bin", "/bin", "/usr/sbin", "/sbin"])}
@@ -127,7 +149,7 @@ class Run:
         check = json.loads(self.cmd("blood", "check", *paths, "--json"))
         require(check["ok"] and not check["diagnostics"], "check diagnostics")
         lint = json.loads(self.cmd("blood", "lint", *paths, "--json"))
-        require(lint["count"] == 0 and not lint["diagnostics"], "lint findings")
+        require_clean_lint(lint)
 
     def build(self, entry, output, *flags):
         path = self.out / output
@@ -180,15 +202,20 @@ def diagnostics(run):
     grid.write_text(original.replace("(rows + width - 1)", "rows"))
     shutil.copyfile(grid, run.out / "bad-rounding.blood")
     case = ["boot.grid.fit"]
-    refused = json.loads(run.cmd("blood", "test", "-k", "fit", "--engine", "native", "--json", code=2))
-    require(refused["refused"] == 1 and refused["executed"] == 0
-            and "require VM" in refused["choices"][0]["refusal"], "native unexpectedly accepted tape test")
     plan = PLAN["controls"]
+    native = run.test(case, "-k", "fit", "--seed", plan["seed"], fail=True)
+    failure = native["choices"][0]["observation"]
+    require(failure["seed"] == plan["seed"] and "525 < 535" in failure["detail"], "native failure drift")
     failed = run.test(case, "-k", "fit", "--seed", plan["seed"], engine="vm", fail=True)
     obs = failed["choices"][0]["observation"]
     witnesses = [(obs["original"], "525 < 535"), (obs["reduced"], "0 < 1")]
     require(obs["probes"] > 0 and obs["original"].endswith("_535") and obs["reduced"].endswith("_1"),
             "unexpected seed or reduction")
+    # A plain tape can now run natively, but replaying its witness still requires the VM.
+    refused = json.loads(run.cmd("blood", "test", "--replay", obs["original"], "--engine", "native", "--json", code=2))
+    require(refused["refused"] == 1 and refused["executed"] == 0
+            and refused["choices"][0]["refusal"] == "taped replay tests require VM execution",
+            "native unexpectedly accepted taped replay")
     for broken in (True, False):
         if not broken:
             grid.write_text(original)
@@ -245,8 +272,9 @@ def toolchain(run):
     for label in ("first", "clean"):
         run.reset(label, "boot")
         listed = json.loads(run.cmd("blood", "test", "--list", "--json"))
-        require({t["name"] for t in listed["choices"]} == {"boot.grid.boundary", "boot.grid.fit"}, "missing test")
+        require(listed_names(listed) == {"boot.grid.boundary", "boot.grid.fit"}, "missing test")
         run.test(["boot.grid.boundary"], "-k", "boundary")
+        run.test(["boot.grid.fit"], "-k", "fit", cases=8)
         if label == "first":
             diagnostics(run)
         run.finish()

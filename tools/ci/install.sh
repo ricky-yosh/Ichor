@@ -6,15 +6,15 @@ if [ "$#" -ne 1 ] && [ "$#" -ne 3 ]; then
     echo "usage: sh tools/ci/install.sh NEW_DIR [BLOOD_GIT_DIR ARCHIVE]" >&2
     exit 2
 fi
-version=0.0.23
-commit=f3fc22cb0beab5bef698feaf274a7d472deb61af
+version=0.0.26
+commit=5e39bf1df33b6f948a10ad29dc8060682bf0233d
 case "$(uname -sm)" in
     'Linux x86_64')
         target=linux-x86_64
-        sha=22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a ;;
+        sha=48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6 ;;
     'Darwin arm64')
         target=macos-arm64
-        sha=f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355 ;;
+        sha=d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028 ;;
     *) echo "Unsupported CI host: $(uname -sm)" >&2; exit 1 ;;
 esac
 mkdir -- "$1"

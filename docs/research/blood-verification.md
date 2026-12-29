@@ -1,7 +1,7 @@
 # What Blood can verify
 
-Use [Blood 0.0.23](blood-setup.md) with the matching, test-only
-[`pkg/verify`](https://github.com/anomalyco/blood/tree/v0.0.23/pkg/verify).
+Use [Blood 0.0.26](blood-setup.md) with the matching, test-only
+[`pkg/verify`](https://github.com/anomalyco/blood/tree/v0.0.26/pkg/verify).
 The [scene pilot](../../verification/README.md) and [integration checks](../../integration/README.md)
 exercise the actual service. See the [runner decision](#does-tear-add-a-required-observation)
 for the earlier Tear comparison.
@@ -10,13 +10,13 @@ for the earlier Tear comparison.
 
 | Question | Released mechanism | Limit that changes the test |
 | --- | --- | --- |
-| Can generated input break an invariant or disagree with a reference? | Seeded `std.Tape` tests, [property checks](https://github.com/anomalyco/blood/blob/v0.0.23/pkg/verify/pbt.blood) and [differential comparison](https://github.com/anomalyco/blood/blob/v0.0.23/pkg/verify/compare.blood) shrink failures. | Sampling needs accepted trials and the required cases. [Reachability checks](https://github.com/anomalyco/blood/blob/v0.0.23/pkg/verify/reach.blood) can expose a never-exercised branch. |
-| Which sequences fail? | [Campaigns and walks](https://github.com/anomalyco/blood/blob/v0.0.23/pkg/verify/model_judge.blood) sample transitions. [Breadth-first exploration](https://github.com/anomalyco/blood/blob/v0.0.23/pkg/verify/space.blood) finds shortest prefixes in a finite graph. [Liveness](https://github.com/anomalyco/blood/blob/v0.0.23/pkg/verify/liveness.blood) checks temporal properties under stated fairness. | Specify invariants, offered actions, initial states, deadlock policy and bounds. A walk treats a refused generated step as a fault. Model an expected typed refusal as a checked outcome or test it separately. |
-| Does code implement the model? | [Conformance](https://github.com/anomalyco/blood/blob/v0.0.23/pkg/verify/conform.blood#L797-L825) resets and replays one shortest prefix per source state plus each offered edge, including explicit illegal actions. `refine_out` checks outputs on accepted transitions with a restorable implementation. | [Sut](https://github.com/anomalyco/blood/blob/v0.0.23/pkg/verify/conform.blood#L3-L29) has no process effect. `Refused` alone cannot distinguish error payloads. A single prefix can miss hidden state reached by another history. |
-| Is an observed concurrent history consistent? | [Linearizability](https://github.com/anomalyco/blood/blob/v0.0.23/pkg/verify/linear.blood#L3-L30) searches serial orders respecting real time and client order, including indeterminate calls. | Include responses and preserve coupled state such as a shared project revision. A possible ordering cannot establish durability or resolve a lost acknowledgement. |
-| Can an interleaving break a protocol? | Model each enabled actor as one action. [Exact exploration](https://github.com/anomalyco/blood/blob/v0.0.23/pkg/verify/space.blood) keeps the shortest violating prefix. | Include actor order in the state when the order matters. Replay relevant traces on the real pool. Model coverage depends on what the actions expose. |
+| Can generated input break an invariant or disagree with a reference? | Seeded `std.Tape` tests, [property checks](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/verify/pbt.blood) and [differential comparison](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/verify/compare.blood) shrink failures. | Sampling needs accepted trials and the required cases. [Reachability checks](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/verify/reach.blood) can expose a never-exercised branch. |
+| Which sequences fail? | [Campaigns and walks](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/verify/model_judge.blood) sample transitions. [Breadth-first exploration](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/verify/space.blood) finds shortest prefixes in a finite graph. [Liveness](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/verify/liveness.blood) checks temporal properties under stated fairness. | Specify invariants, offered actions, initial states, deadlock policy and bounds. A walk treats a refused generated step as a fault. Model an expected typed refusal as a checked outcome or test it separately. |
+| Does code implement the model? | [Conformance](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/verify/conform.blood#L788-L815) resets and replays one shortest prefix per source state plus each offered edge, including explicit illegal actions. `refine_out` checks outputs on accepted transitions with a restorable implementation. | [Sut](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/verify/conform.blood#L3-L29) has no process effect. `Refused` alone cannot distinguish error payloads. A single prefix can miss hidden state reached by another history. |
+| Is an observed concurrent history consistent? | [Linearizability](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/verify/linear.blood#L3-L30) searches serial orders respecting real time and client order, including indeterminate calls. | Include responses and preserve coupled state such as a shared project revision. A possible ordering cannot establish durability or resolve a lost acknowledgement. |
+| Can an interleaving break a protocol? | Model each enabled actor as one action. [Exact exploration](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/verify/space.blood) keeps the shortest violating prefix. | Include actor order in the state when the order matters. Replay relevant traces on the real pool. Model coverage depends on what the actions expose. |
 
-[Verdicts](https://github.com/anomalyco/blood/blob/v0.0.23/pkg/verify/model.blood#L654-L681)
+[Verdicts](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/verify/model.blood#L672-L682)
 separate proof from bounds, sampling, violations and uncertainty.
 [EXE-CONCUR-001](../../engine/schedule/publication_tests.blood) requires an
 exhausted graph of seven states and six edges. It checks the shortest
@@ -26,8 +26,22 @@ checks the independent thread, barrier and cancellation controls.
 
 ## Reproduce the checks
 
-Use [the B-01 through B-08 runner](../../PROGRESS/blood-runs.md#reproduce)
-for the seeded VM failure, both replays, the corrected case and real workers.
+Blood 0.0.26 separates discovery from execution. Run `blood test --list --json`
+without `--engine`. Each listed choice has zero cases and no observation.
+[CI](../../tools/ci/check.py) checks the names against a separate native run
+and requires all eight default seeds (0–7) for each registered seeded test
+and one case for each ordinary test.
+
+A [seeded test](https://github.com/anomalyco/blood/blob/v0.0.26/docs/guide/testing.md#tests-and-assertions)
+with a trailing `mut t: std.Tape` and no other inputs besides the seed can
+run natively. Use the VM to shrink and replay taped failures. The
+[B-01 probe](../../tools/qualification/run.py) checks the clean native run,
+the planted failure on seed zero and the refusal of native taped replay.
+It replays both original and reduced witnesses in the VM before and after
+the fix. Follow [CI reproduction](../../tools/ci/README.md#reproduce-locally)
+for B-01 through B-08. Keep the [0.0.23 results](../../PROGRESS/blood-runs.md#blood-0023-on-linux)
+separate from runs on this pin.
+
 Run the following from Ichor after fetching the locked packages.
 
 ```sh
@@ -37,7 +51,7 @@ blood test dev/live/model_tests.blood --engine native
 ```
 
 The [clock regression](../../dev/live/model_tests.blood) keeps campaign seed
-15015 and asserts the separate [trial seed](https://github.com/anomalyco/blood/blob/v0.0.23/pkg/verify/pbt.blood#L219-L230)
+15015 and asserts the separate [trial seed](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/verify/pbt.blood#L255-L268)
 carried by each token. Replay the original and minimized cases against the
 planted fault and clean control. Retain the recorded queue-before-Step case
 even when the generated sequence changes.
@@ -45,7 +59,7 @@ even when the generated sequence changes.
 ## Crossing a process boundary
 
 The [native harness](../../verification/pilot_tests.blood) feeds each proposal from
-[`std.tape.ShrinkCursor`](https://github.com/anomalyco/blood/blob/v0.0.23/std/tape/shrink.blood#L94-L148)
+[`std.tape.ShrinkCursor`](https://github.com/anomalyco/blood/blob/v0.0.26/std/tape/shrink.blood#L94-L148)
 to fresh clients and a fresh project. It accepts only the same first divergence.
 Reproduce with [the pilot](../../verification/README.md#replay) and keep
 [separate witnesses](../../PROGRESS/evidence.md#reproduce-a-failure).
