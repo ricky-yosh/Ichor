@@ -1,0 +1,119 @@
+namespace ichoreditor
+
+test "GUI-CMD-002 Read assets waits once for a subscription and respects edits, ownership and authority" {
+    let catalog = ichor.catalog.State.new()
+    let scene = ichor.scene.State.new()
+    let e = connected(mut catalog, mut scene)
+    e.change(.Open { window: 1, kind: "Assets" })
+    let id = e.layout.canonical("Assets") ?? fail NotFound {}
+    let busy = e.clone()
+    busy.client.refresh()
+    busy.asset_action(id, .Read)
+    assert busy.assets.waiting.is_none() && busy.assets.read_hint.contains("Try reading assets")
+    e.client.poll()
+    let req = e.client.pending.clone() ?? fail NotFound {}
+    e.asset_action(id, .Read)
+    e.asset_action(id, .Read)
+    assert e.assets.waiting.is_some() && e.assets.read_hint.is_empty()
+    let p = e.client.projection.clone() ?? fail NotFound {}
+    let reply = req.work.answer(ichor.rpc.success(Transactions { cursor: p.snapshot.cursor.clone(), events: [] }))
+    for cause in ["hide", "close", "edit", "grant", "review", "stale", "error", "ok"] {
+        let other = e.clone()
+        match cause {
+            "hide" => {
+                other.change(.Open { window: 1, kind: "Scene" })
+                // The second editor opens beside Assets. Move it into the same tab group.
+                let scene_id = other.layout.canonical("Scene") ?? fail NotFound {}
+                let pos = other.layout.locate(id) ?? fail NotFound {}
+                let pane = other.layout.roots[pos.root].groups[pos.group].id
+                assert other.showing("Assets") && other.assets.waiting.is_some()
+                other.change(.Tab { id: scene_id, pane, index: 0 })
+                assert other.showing("Scene") && !other.showing("Assets")
+                assert other.assets.waiting.is_none()
+                other.change(.Show(id))
+                assert other.layout.canonical("Assets") == .Some(id) && other.showing("Assets")
+                assert !other.showing("Scene") && other.assets.waiting.is_none()
+            },
+            "close" => other.change(.Close(id)),
+            "edit" => other.asset_action(id, .Field { key: "license", value: "CC0" }),
+            "grant" => {
+                let cat = std.mem.replace(mut other.client.catalog, .None) ?? fail NotFound {}
+                cat.tools.retain { tool => tool.name != "content.pin" }
+                cat.tools.push(Tool { name: "content.pin", read: true, effect: "Changed" })
+                other.client.catalog = .Some(move cat)
+            },
+            "review" => other.client.prepare(id, "asset.import", std.json.object().finish(), "Keep this review"),
+            "stale" => {
+                let concurrent = ichor.scene.State.new()
+                assert move_x(mut concurrent, "agent", 5)?.code.is_empty()
+                assert serve(mut other, mut catalog, mut concurrent, 1)
+            },
+            "error" => other.answer(req.work.answer(ichor.rpc.reject("capability.denied")), 1),
+            _ => (),
+        }
+        other.answer(reply, 2)
+        assert other.assets.waiting.is_none()
+        let reading = other.client.pending is .Some(next) && next.work.method == "content.pin"
+        if reading != (cause == "ok") { std.test.fail_msg("Unexpected Read assets dispatch for $cause"); return }
+        if cause == "edit" { assert other.assets.license == "CC0" }
+        if cause == "review" { assert other.client.review.is_some() }
+        if cause == "ok" {
+            let next = other.client.pending.clone() ?? fail NotFound {}
+            assert next.work.id == req.work.id + 1 && text_at(next.work.params, "project_id") == e.client.target.project
+            other.asset_action(id, .Read)
+            assert other.assets.read_hint.is_empty()
+            assert other.assets.waiting.is_none() && !other.assets.pinned
+            let content = ichor.content.State.new()
+            let access = ichor.rpc.Access { writer: "human", edit: true }
+            let pin = ichor.content.handle(mut content, access, next.work.method, next.work.params)
+            assert pin.code.is_empty()
+            other.answer(next.work.answer(pin), 3)
+            assert other.assets.pinned && other.assets.revision == .Some(content.revision)
+            // Accepted reads queue a subscription. Its reply must not dispatch another pin.
+            let poll = other.client.pending.clone() ?? fail NotFound {}
+            assert poll.reason is .Poll && poll.work.method == "session.subscribe" && poll.work.id == next.work.id + 1
+            assert other.assets.waiting.is_none()
+            assert serve(mut other, mut catalog, mut scene, 4)
+            assert other.assets.pinned && other.client.pending.is_none()
+        }
+    }
+}
+
+test "GUI-CMD-002 Read assets follows a Scene render and names only the Inspector selection" {
+    let catalog = ichor.catalog.State.new()
+    let scene = ichor.scene.State.new()
+    let content = ichor.content.State.new()
+    let source = ichor.content.Source { asset_id: "banner", path: "banner.ppm", kind: "texture",
+        bytes: std.bytes.of_str("P3 2 1 255 255 0 0 0 255 0"),
+        origin: ichor.content.Origin { license: "CC0", notice: "Studio", distribute: true } }
+    let _ = ichor.content.adopt(mut content, 0, "studio", source)?
+    let revision = content.revision
+    let ticket = ichor.content.prepare(mut content, revision, "studio", false)?
+    scene.content_generation = ichor.content.publish(mut content, "studio", ticket.attempt, true)?
+    scene.scenes[0].objects[0].asset_id = "banner"
+    scene.scenes[0].objects[0].asset_kind = "texture"
+    let item = scene.scenes[0].objects[0].clone()
+    let e = connected(mut catalog, mut scene)
+    e.change(.Open { window: 1, kind: "Inspector" })
+    e.change(.Open { window: 1, kind: "Scene" })
+    let id = e.layout.canonical("Scene") ?? fail NotFound {}
+    e.select(id, item.object_id, item.generation)
+    assert e.assignment_hint().contains(item.name)
+    let p = e.client.projection.clone() ?? fail NotFound {}
+    let pos = e.layout.locate(id) ?? fail NotFound {}
+    let root = e.layout.roots[pos.root].clone()
+    let frame = e.frame(root, root.groups[pos.group].panels[pos.tab], p)
+    assert e.picture_read([frame.clone()])
+    let req = e.client.pending.clone() ?? fail NotFound {}
+    e.change(.Open { window: 1, kind: "Assets" })
+    let panel = e.layout.canonical("Assets") ?? fail NotFound {}
+    e.asset_action(panel, .Read)
+    assert e.assets.waiting.is_some()
+    let query = std.json.decode<ichor.render.SceneView>(req.work.params.encode())?
+    let data = ichor.render.scene_picture(scene, content, query)?
+    e.answer(req.work.answer(ichor.rpc.Reply { code: "", data }), 1)
+    assert e.client.pending is .Some(next) && next.work.method == "content.pin"
+    let inspector = e.layout.canonical("Inspector") ?? fail NotFound {}
+    let _ = e.selected.remove(inspector)
+    assert e.assignment_hint().starts_with("Select an object")
+}
