@@ -129,6 +129,92 @@ failed the 16.67 ms press limit at 22.23 ms p95. Motion alone was
 The combined p95 of 0.48 ms hid the press failure. Keep the same
 fixture and separate thresholds for the rerun.
 
+### Linux input and authoring
+
+Same [Linux graphics host](#linux-window-probes), 1672×941 at 96 DPI
+unless noted. Release editor snapshots with the `3b866d23` service and
+CLI (SHA-256 prefixes `20b8805ef36b`, `1f222caa612f`). Capture folders
+include PNGs, clips, timestamped actions and ordinary CLI reads on
+disposable projects. Repeat on the final tree and macOS.
+
+- **GUI-LAYOUT-005/008/014, MESH-WORKSPACE-001.** `7e323477`, editor
+  `c00008701b7f`, `screens/sea-o/s05`. The displayed extrusion in
+  `proposal.png` is face 49 (0.08 m, 212 → 220 triangles). The fixture
+  also dry-runs other faces. `scene-to-mesh.mp4`, `s05-caret.mp4` and
+  `s05-resume.png` show both drafts. End then A and End then T appended
+  on successive returns without a caret click. Ctrl+K opened search,
+  Super+K did not. On the asymmetric split, Ctrl+Shift+Return twice
+  gave identical before and restored PNGs (`d7c8e40db57e`).
+  `detach-native.mp4`, `native-switch.mp4` and `native-return.mp4` show
+  a separate 1120×780 window, reclaimed space, workspace switching and
+  Alt+F4 returning the draft. Snapshot `8dd7a25060fa` and skiff
+  `2f4c7c67fd6f` stayed at r1. The harness terminated the dirty main
+  window. No crash or protected-storage credit. Retest the navigation
+  hint, split view and 960×640 large-text reachability.
+- **TEXTURE-003, TERRAIN-003, VER-RUN-001.** `2e782b72`, editor
+  `eb3d5107fe89`, `screens/sea-r/tide`. On a flat sunset panel Discard
+  kept r5, Apply produced r6, Undo and Redo reached r7 and r8. Reopening
+  the editor on the running service showed the paint. Undo and inspection
+  needed retries. Windward ridge proposals at 35% and 63% crossed four
+  tiles. Only explicit approvals reached r9 and r10. The review displaced
+  the canvas. Repeat after the [brush card change](../editor/terrain_panel.blood).
+  Playing the 2D room and 3D arena and returning via command search left
+  r10 unchanged (`e2461f03180f`). Play showed two Wait buttons and dungeon
+  labels in the arena. Reference 49 remains proposed.
+- **TEXTURE-003.** `57d9a344`, editor `c3c3af1ad062`,
+  `screens/sea-w/hull`. On a separate skiff with 117 UV islands,
+  the rotated brush crossed 965 texels. Review kept the r3 source
+  `5143f0a28f`. Explicit Apply advanced once. After cleanly closing the
+  editor and service, reopening the project and reselecting the source
+  gave the same r4 snapshot `1491b43a384f` and source `eecd02b99d07`.
+  The stroke reappeared on repeating the orbit. Apply had reset the
+  camera, and the flat silhouette obscured depth. Inspect apparent gaps
+  against per-texel visibility and seams on the specified hull before
+  claiming design 20.
+
+**CINEMA-003, SPRITE-003, SES-PREVIEW-023.** The editor, player and
+focused engine selection on `d366724b` passed 421/423. The wide Cinema
+shot and short Sprite timeline failed. After corrections,
+`stage26/w/target` on `57d9a344` passed 435/435 uncached with no skips
+or refusals. Run `blood test editor/ player/ engine/mesh/viewport_wide_tests.blood
+engine/render/terrain_surface_tests.blood engine/texture/dab_tests.blood
+engine/texture/drag_tests.blood --engine native --timeout 900 --json`.
+These include the [preview refusal](../editor/graphics_feedback_tests.blood)
+that drops stale pixels. The separate `wire26/graphics` preset process
+selection passed 2/2 on `d366724b`. Memory Rune and real IPC do not
+establish native window fidelity.
+
+**TEXTURE-003 performance.** Repeating the earlier load command on
+`66832e00` after the typed dab change still missed the first-press
+limit (20.99 ms p95, `perf26/b/hull-load`). Movement was 0.41 ms.
+Retain the limit and check host scheduling separately from paint work.
+
+**GUI-EVENT-001, GUI-EVENT-004, VER-RUN-001.** The first five
+`wire26/rune` process checks passed the shared Scene and Music paths.
+Creator trials, capture and monitoring failed. After correcting focused
+commands and visible pane expectations, `wire26/three2` passed Creator,
+capture and two reporting guards on `230ae2a1`. Monitoring still failed.
+On `fc84de54`, `stage26/watch` passed the monitor and both guards.
+Changing pane focus advances the local revision. Maximize hides a sibling
+without altering that layout. The monitor still checks job identity,
+staleness, world pixels and tick. These runs used a memory editor, real
+worker, service and CLI. Private `commands.tsv` files identify selections.
+
+**MESH-WORKSPACE-001, GUI-FOUND-001, GUI-UX-005/006, TERRAIN-003,
+TEXTURE-003, SPRITE-003, CINEMA-003.** On `230ae2a1`, run `blood test`
+on [appearance](../integration/appearance_tests.blood), Mesh
+[editor](../integration/mesh_editor_tests.blood) and
+[reopen](../integration/mesh_reopen_tests.blood), plus each of
+`integration/{terrain,texture,sprite,cinema}_editor_tests.blood` with
+`--engine native --timeout 2100 --show-output --json`.
+`wire26/sources` took 872 s. Four of ten passed, covering hull paint,
+both Sprite cases and Cinema. The three Mesh paths, two Terrain paths
+and live appearance check failed in the editor child. Its sanitized
+summary did not identify the failing lines. With reporting change
+`dd9b5afe`, the `wire26/sites` rerun passed three privacy guards and
+located the appearance, shared Mesh and terrain-seam failures at
+`mesh_input_tests.blood:38` (keyboard focus). Keep all six cases open.
+
 ## Linux dev continuation
 
 26–27 December 2026 · Debian 13 x86-64, Blood 0.0.23 (`304e45c1`, source
@@ -2086,8 +2172,9 @@ have [Linux source and service observations](#linux-dev-continuation) and
 [editor memory checks](#live-authoring-checks). Track
 [AUTHOR-001](matrix.md#author-001), [AUTHOR-002](matrix.md#author-002)
 and each tool through the [queue](queue.md#cross-stage-journeys). [GUI-FOUND-001](matrix.md#gui-found-001)
-and the [S05 round trip](matrix.md#mesh-workspace-001) still need
-running-app evidence. Related beta tests do not cover those checks.
+and the [S05 round trip](matrix.md#mesh-workspace-001) have partial
+[Linux window observations](#linux-input-and-authoring). Complete the
+matched native comparisons, failure paths and device checks separately.
 
 macOS arm64 is a development host. No shipping profile, performance
 budget or release approval has been granted. LLDB launch and stepping
