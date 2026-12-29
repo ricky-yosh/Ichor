@@ -1,0 +1,100 @@
+namespace ichoreditor
+
+test "SES-PREVIEW-023 GUI-UX-008 refusal replaces the frame locally and keeps the saved preference for retry" {
+    let catalog = ichor.catalog.State.new()
+    let state = ichor.scene.State.new()
+    let e = activity_editor(mut catalog, mut state)
+    e.change(.Open { window: 1, kind: "Workspace graphics" })
+    let .Some(panel) = e.layout.canonical("Workspace graphics") else { assert false; return }
+    let scene = ui.Scene.open<Action>(4096, 520.0, 880.0)
+    scene.prefer(.Instant)
+    let previous = std.json.Value.parse(r#"{"workspace_id":"p-demo","preference_revision":7,"saved":{"preset":"fast_preview"},"requested":{"preset":"balanced"},"source":"invocation","active":{"rgba_base64":"old pixels"}}"#)?
+    e.client.results.insert(panel, previous.clone())
+    e.graphics(panel, .Trial("final"))
+    let .Some(req) = e.client.pending.clone() else { assert false; return }
+    assert req.work.method == "presentation.preview" && text_at(req.work.params, "preset") == "final"
+    let details = std.json.Value.parse(r#"{"field":"target_id","reason":"unknown_target","remedy":"private/path","source":"private/profile"}"#)?
+    let refused = ichor.rpc.problem("presentation.unsupported", details)
+    e.answer(Answer { id: req.work.id + 1, reply: refused.clone() }, 0)
+    assert e.client.results.lookup(panel) == .Some(previous.clone()) && e.client.graphics_issue.is_none()
+    e.answer(req.work.answer(move refused), 0)
+    assert e.client.pending.is_none() && e.client.review.is_none() && !e.client.status.contains("private/")
+    let .Some(kept) = e.client.results.lookup(panel) else { assert false; return }
+    assert kept.get_view("active").is_none() && kept.get_view("requested").is_none()
+    assert kept.get("saved")? == previous.get("saved")?
+    assert kept.get("preference_revision")?.as_u64() == .Some(7)
+    e.client.status = "Other activity"
+    let labels = memory_labels(mut scene, e)
+    assert labels.contains("Unknown Final target") && labels.contains("Enter ichor-cpu-v1") &&
+        labels.contains("Saved Fast Preview") && !labels.contains("private/") && !labels.contains("Requested Balanced")
+    e.graphics(panel, .Trial("fast_preview"))
+    let .Some(fast) = e.client.pending.clone() else { assert false; return }
+    let missing = std.json.Value.parse(r#"{"code":"content.missing","resource":"private/path","pass_name":"private/pass"}"#)?
+    e.answer(fast.work.answer(ichor.rpc.problem("presentation.unsupported", missing)), 0)
+    assert e.client.pending.is_none() && !e.client.status.contains("private/")
+    let blocked = memory_labels(mut scene, e)
+    assert blocked.contains("Review publication") && !blocked.contains("Unknown Final target") && !blocked.contains("private/")
+    e.graphics(panel, .Trial("balanced"))
+    let .Some(retry) = e.client.pending.clone() else { assert false; return }
+    e.answer(retry.work.answer(ichor.rpc.success(previous)), 0)
+    assert e.client.graphics_issue.is_none() && !memory_labels(mut scene, e).contains("Review publication")
+    assert e.client.pending is .Some(poll) && poll.reason is .Poll
+    assert serve(mut e, mut catalog, mut state, 1) && state.revision == 0
+    e.graphics(panel, .Trial("final"))
+    let .Some(last) = e.client.pending.clone() else { assert false; return }
+    e.answer(last.work.answer(ichor.rpc.reject("capability.denied")), 1)
+    assert e.client.results.is_empty() && e.client.graphics_issue.is_none() && e.client.catalog.is_none()
+}
+
+test "SES-PREVIEW-023 unknown graphics diagnostics and resource identifiers stay private" {
+    let data = std.json.Value.parse(r#"{"code":"private/code","reason":"private/reason","resource":"private/path","remedy":"private/message"}"#)?
+    assert graphics_hint(ichor.rpc.problem("presentation.unsupported", data)) ==
+        "Unsupported preview. Check the scene assets and rendering target."
+    assert graphics_hint(ichor.rpc.problem("private/error", data)) == "Preview failed. Check the scene and try again."
+    let denied = std.json.Value.parse(r#"{"code":"asset.rights","resource":"private/license"}"#)?
+    assert graphics_hint(ichor.rpc.problem("presentation.unsupported", denied)) ==
+        "Asset rights block this scene. Check licenses and permissions."
+}
+
+test "SES-PREVIEW-023 GUI-UX-008 a missing scene publication retires the uploaded preview on the next draw" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let tmp = std.r#test.TempDir.with_prefix("graphics-refusal")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let prefs = ichor.presets.State.at(tmp.path())
+        let access = ichor.rpc.Access { writer: "human", profile: "personal" }
+        let catalog = ichor.catalog.State.new()
+        let state = ichor.scene.State.new()
+        let e = activity_editor(mut catalog, mut state)
+        let runner = ui.app.Runner.open_headless<u64, Action>(.Scale1x)
+        defer runner.close()
+        assert runner.next(mut e, shell, draw, update)
+        send(mut runner, mut e, .Change(.Open { window: 1, kind: "Workspace graphics" }))
+        let .Some(panel) = e.layout.canonical("Workspace graphics") else { assert false; return }
+        send(mut runner, mut e, .Graphics { panel, request: .Trial("fast_preview") })
+        let .Some(first) = e.client.pending.clone() else { assert false; return }
+        let frame = ichor.presets.handle_scene(mut prefs, state, access, first.work.method, first.work.params)
+        assert frame.code.is_empty()
+        e.answer(first.work.answer(move frame), 0)
+        assert e.client.pending is .Some(poll) && poll.reason is .Poll
+        assert serve(mut e, mut catalog, mut state, 1) && draw_host(mut e, mut runner)
+        assert e.picture is .Some(pic) && pic.panel == panel && !pic.image.is_none()
+
+        // The service now sees a referenced product without a publication.
+        // Keep the editor snapshot unchanged so compatibility alone cannot retire the image.
+        let unpublished = ichor.scene.State.new()
+        unpublished.scenes[0].objects.push(ichor.scene.Object {
+            object_id: "ridge", name: "Ridge", parent_id: "root", position: [0.0, 0.0, 0.0],
+            asset_kind: "terrain", asset_id: "ridge-source",
+        })
+        send(mut runner, mut e, .Graphics { panel, request: .Trial("final") })
+        let .Some(next) = e.client.pending.clone() else { assert false; return }
+        let refusal = ichor.presets.handle_scene(mut prefs, unpublished, access, next.work.method, next.work.params)
+        assert refusal.code == "presentation.unsupported" && text_at(refusal.data, "code") == "content.generation"
+        e.answer(next.work.answer(move refusal), 2)
+        assert e.client.status.contains("Read publication") && e.client.pending.is_none()
+        assert draw_host(mut e, mut runner) && e.picture.is_none()
+        assert runner.is_open(1) && e.showing("Workspace graphics") && e.client.phase == .Live
+        assert e.client.projection is .Some(p) && p.snapshot.revision == 0 && p.snapshot.content_generation == "cg-1"
+        assert draw_host(mut e, mut runner) && e.picture.is_none() && e.client.pending.is_none()
+    }
+}
