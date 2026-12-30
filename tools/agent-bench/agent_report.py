@@ -85,17 +85,102 @@ def cost(method, params, doc, required):
                 useful_tokens=useful(visible, method, required), inline_artifacts=inline)
 
 
+def mapping(value):
+    return value if isinstance(value, dict) else {}
+
+
+def uint(value):
+    return type(value) is int and 0 <= value < 2**64
+
+
+def stale_project(details):
+    return (uint(details.get("expected")) and details["expected"] == 0
+            and uint(details.get("current")) and details["current"] == 1
+            and details.get("changed_paths") == ["scene-main/root/name"])
+
+
+def stale_world(details):
+    before = mapping(details.get("expected_observation"))
+    after = mapping(details.get("current_observation"))
+    for observation in (before, after):
+        if not (uint(observation.get("sequence")) and uint(observation.get("tick")) and observation["tick"] == 90):
+            return False
+    return (before["sequence"] < after["sequence"] and uint(details.get("expected_revision"))
+            and uint(details.get("current_revision")) and details["expected_revision"] <= details["current_revision"])
+
+
+def expired(details):
+    return details.get("world_id") == "w4" and details.get("retry") == "session.snapshot"
+
+
+def invalid_edit(details):
+    errors = details.get("diagnostics")
+    if not isinstance(errors, list) or len(errors) != 1:
+        return False
+    error = mapping(errors[0])
+    index = error.get("index")
+    return (uint(index) and index == 1 and error.get("path") == "commands[1].value"
+            and error.get("code") == "type.invalid")
+
+
+def unsupported(details):
+    return (details.get("fixture_id") == "3d-drop-stack-v1" and details.get("path") == "required"
+            and details.get("profile") == details.get("expected") == "si-3d-v1"
+            and details.get("adapter") == details.get("lane") == details.get("current") == "ichor.xpbd"
+            and details.get("requirement") == "hinge-z"
+            and details.get("retry") == "physics.inspect")
+
+
+def missing_generation(details):
+    return details.get("code") == "content.generation" and details.get("detail") == "cg-2-" + "0" * 64
+
+
+def quality_miss(details):
+    # The physics adapter serializes both measurements as decimal strings.
+    values = [details.get(k) for k in ("expected", "current")]
+    if not all(isinstance(v, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", v) for v in values):
+        return False
+    limit, observed = map(float, values)
+    return (details.get("fixture_id") == "3d-drop-stack-v1" and details.get("lane") == "ichor.reference"
+            and details.get("path") == "max_penetration" and limit == 0 < observed < math.inf
+            and details.get("job_id") == "job-1" and details.get("requirement") == "maximum penetration in metres"
+            and details.get("retry") == "physics.observe")
+
+
+# CLI recovery is static. Match complete authorized advice, never a substring of untrusted prose.
+SNAPSHOT = ("Read session.snapshot",
+            "Read session.snapshot and review changed paths, revision, generation and observation before replanning.")
+DIAGNOSES = {
+    ("edit.apply", "conflict.stale_revision"): ("project", stale_project, SNAPSHOT),
+    ("debug.step", "conflict.stale_observation"): ("world", stale_world, SNAPSHOT),
+    ("world.observe", "cursor.expired"): ("world", expired, (
+        "Discard partial pages and request a fresh snapshot or first page without the old cursor.",)),
+    ("edit.apply", "validation.failed"): ("project", invalid_edit, (
+        "Use --endpoint PATH help METHOD to check required parameters and target.",)),
+    ("physics.benchmark", "capability.unsupported"): ("project", unsupported, (
+        "Use physics.inspect to check the selected backend and required features against the fixture profile.",)),
+    ("content.resolve", "content.generation"): ("project", missing_generation, (
+        "Compare the requested generation with content.pin. Replay requires the original generation. "
+        "Report it unavailable if missing.",)),
+    ("physics.benchmark", "quality.failed"): ("project", quality_miss, (
+        "Use physics.observe for the reported job and compare the observed metric with its threshold and retained evidence.",)),
+}
+
+
 def diagnose(method, doc, expected):
-    data = doc["error"]["data"]
-    details = data["details"]
-    project = method == "edit.apply"
-    target = "project" if project else "world"
-    # Score only the response. The harness knowing the intended target earns no credit.
-    return dict(code=data["code"] == expected, operation=doc["operation"] == method,
-                target=details.get("target") == target, next_action="session.snapshot" in doc.get("next_action", ""),
-                context=(details.get("expected") == 0 and details.get("current") == 1
-                         and details.get("changed_paths") == ["scene-main/root/name"]) if project else
-                        bool(details.get("current_observation") and details.get("expected_observation")))
+    """Score only the received fields. Never return raw diagnostic values."""
+    doc = mapping(doc)
+    data = mapping(mapping(doc.get("error")).get("data"))
+    details = mapping(data.get("details"))
+    if not isinstance(method, str) or not isinstance(expected, str) or (method, expected) not in DIAGNOSES:
+        return dict(code=False, operation=False, target=False, next_action=False, context=False)
+    target, context, advice = DIAGNOSES[method, expected]
+    operation = doc.get("operation") == method
+    if method == "physics.benchmark" or "operation" in details:
+        operation = operation and details.get("operation") == method
+    code = data.get("code") == expected
+    return dict(code=code, operation=operation, target=details.get("target") == target,
+                next_action=doc.get("next_action") in advice, context=code and operation and context(details))
 
 
 def totals(calls):
@@ -152,11 +237,26 @@ def summarize(runs, required_artifacts=()):
             for k in required_artifacts)
         for n, r in enumerate(runs, 1)
     ])
-    errors = [(c["diagnosis"], r) for r in runs for c in r["calls"] if "diagnosis" in c]
-    rates["diagnosis"] = rate([all(d[k] for k in ("operation", "code", "target", "next_action")) for d, _ in errors])
-    rates["detail"] = rate([d["context"] for d, _ in errors])
-    rates["diagnosed_recovered"] = rate([all(d.values()) and r["status"] == "succeeded" for d, r in errors])
+    diagnoses, details, recoveries = [], [], []
+    for run in runs:
+        for call in run["calls"]:
+            if "diagnosis" not in call and "diagnostic" not in call:
+                continue
+            score = mapping(call.get("diagnosis"))
+            diagnosed = all(score.get(k) is True for k in ("operation", "code", "target", "next_action"))
+            detail = score.get("context") is True
+            diagnoses.append(diagnosed)
+            details.append(detail)
+            # Only the two stale workflows verify recovery after an injected failure.
+            if (call.get("method"), call.get("diagnostic")) in (
+                    ("edit.apply", "conflict.stale_revision"), ("debug.step", "conflict.stale_observation")):
+                recoveries.append(diagnosed and detail and run["status"] == "succeeded")
+    rates.update(diagnosis=rate(diagnoses), detail=rate(details), diagnosed_recovered=rate(recoveries))
     return dict(distributions=distributions, rates=rates)
+
+
+def measured(value):
+    return type(value) is int or (type(value) is float and math.isfinite(value))
 
 
 def targets(report):
@@ -164,12 +264,34 @@ def targets(report):
     distributions, rates = report["distributions"], report["rates"]
     observations = {}
 
+    task = report["task"]
+    if task not in ("project-read-v1", "project-stale-v1", "live-stale-v1", "game-2d-room-v1", "game-3d-arena-v1"):
+        raise ValueError("unknown benchmark task")
+    if report.get("thresholds", THRESHOLDS) != THRESHOLDS:
+        raise ValueError("incompatible threshold registration")
+
+    def record(metric, lane, side, limit, observed, **counts):
+        # Retain missing measurements as unavailable. A short sample is a separate evidence gap.
+        if not measured(observed) or observed < 0 or (side == "min" and observed > 1):
+            observed = None
+        row = observations[metric] = {side: limit, "observed": observed, **counts}
+        if observed is not None and (observed < limit if side == "min" else observed > limit):
+            row["diagnostic"] = dict(
+                code="benchmark.threshold_missed", operation="benchmark.evaluate", target=task,
+                metric=metric, lane=lane, threshold_revision=THRESHOLDS["revision"],
+                status=THRESHOLDS["status"], next_action="Review the trial metrics and retained evidence for this lane.",
+                **row)
+
     def percentile(metric, p, limit, side="max"):
-        observations[f"{metric}_{p}"] = {side: limit, "observed": distributions.get(metric, {}).get(p)}
+        record(f"{metric}_{p}", "distributions", side, limit, distributions.get(metric, {}).get(p))
 
     def minimum(metric, fraction):
-        observations[metric] = dict(min=fraction, observed=rates[metric]["rate"], count=rates[metric]["count"],
-                                    required=math.ceil(report["requested"] * fraction))
+        sample = rates[metric]
+        count = sample["count"]
+        if type(count) is not int or count < 0:
+            raise ValueError("invalid rate count")
+        record(metric, "rates", "min", fraction, sample["rate"], count=count,
+               required=math.ceil(report["requested"] * fraction))
 
     for p in ("p05", "p50"):
         percentile("useful_ratio", p, THRESHOLDS["useful_ratio"][p + "_min"], "min")

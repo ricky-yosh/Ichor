@@ -13,10 +13,44 @@ struct CinemaPanel {
     section: str = "Shots", kind: str = "animation", focus: str = "",
     media: Option<CinemaMedia> = .None,
     follow: bool = false, sample_due: bool = false,
+    timed: Option<TimedCapture> = .None, next_still: u64 = 0, still_pending: bool = false,
     input: Map<str, str> = Map.new(),
     drag: Option<CinemaDrag> = .None,
     issue: str = "",
     voice: CinemaVoice = CinemaVoice {}, audio_status: str = "", mix: Option<CinemaMix> = .None,
+}
+
+// An opt-in silent playback read has a shorter lifetime than an exact seek.
+// Keep its unwrapped pass even if a delayed repaint lands on the same tick.
+struct TimedCapture {
+    at: u64, pass: u64, tick: u64, request: u64,
+}
+
+fn SourcePanel.can_follow_clock(state: SourcePanel) -> bool {
+    let c = state.cinema
+    c.clock.is_some() && c.follow && c.voice.owner.is_none() && c.mix.is_none() && c.drag.is_none() &&
+        c.version == .Some(state.version) && !state.dirty() && state.issue.is_empty() &&
+        state.source is .Some(info) && info.issue.is_empty()
+}
+
+fn CinemaPanel.position(c: CinemaPanel, elapsed: u64) -> u64 {
+    c.origin + elapsed / 1000 * ichor.cinema.HZ + elapsed % 1000 * ichor.cinema.HZ / 1000
+}
+
+fn CinemaPanel.same_shot(c: CinemaPanel, now: u64) -> bool {
+    let .Some(still) = c.timed else { return false }
+    let .Some(start) = c.clock else { return false }
+    let .Some(s) = c.sequence else { return false }
+    if now < still.at || now - still.at >= 1000 || still.at < start || c.tick < still.tick { return false }
+    let .Some(i) = s.shot_at(still.tick) else { return false }
+    let position = c.position(now - start)
+    position / s.duration == still.pass && position % s.duration == c.tick && c.tick < s.shots[i].end
+}
+
+fn CinemaPanel.withdraw_still(mut c: CinemaPanel) {
+    // An audition can already have replaced this seek in Preview.
+    if c.timed.is_some() && c.voice.owner.is_none() { c.preview.clear() }
+    c.timed = .None
 }
 
 struct CinemaDrag {
@@ -68,6 +102,12 @@ fn CinemaPanel.receive(mut c: CinemaPanel, query: ichor.cinema.Query, data: std.
     // A scrub, pause or tab change can withdraw a pending request in flight.
     let project = cinema_pin(scene)
     if !c.preview.current(project, query) { return true }
+    if c.timed is .Some(still) {
+        let .Some(s) = c.sequence else { return false }
+        let .Some(i) = s.shot_at(c.tick) else { return false }
+        if query.request_id != still.request || query.tick != still.tick || still.tick < s.shots[i].start ||
+            result.frame.shot != s.shots[i].id || result.frame.camera != s.shots[i].camera { return false }
+    }
     // Preview pins the product. Also require the same evaluated camera and poses.
     if c.mix is .Some(levels) && levels.frame != .Some(result.frame.clone()) {
         c.mix = .None
@@ -84,6 +124,7 @@ fn CinemaPanel.seek(mut c: CinemaPanel, tick: u64) {
     let _ = c.input.remove("seek")
     c.sample_due = c.follow
     c.clock = .None
+    c.timed = .None
     c.preview.clear()
 }
 
@@ -93,8 +134,7 @@ fn CinemaPanel.advance(mut c: CinemaPanel, now: u64) -> bool {
     if now < start { c.clock = .None; return true }
     // Derive every position from the original anchor. Fractional frame
     // times are never rounded per repaint or accumulated across loops.
-    let elapsed = now - start
-    let next = c.origin + elapsed / 1000 * ichor.cinema.HZ + elapsed % 1000 * ichor.cinema.HZ / 1000
+    let next = c.position(now - start)
     if c.voice.owner is .Some(owner) && owner.audio_ticks is .Some(ticks) && next >= owner.tick + ticks {
         c.tick = std.num.min(s.duration, owner.tick + ticks) - 1
         c.clock = .None
@@ -133,6 +173,7 @@ fn SourcePanel.refresh_cinema(mut state: SourcePanel) {
     state.cinema.media = .None
     state.cinema.sample_due = false
     state.cinema.follow = false
+    state.cinema.timed = .None
     state.cinema.preview.clear()
     state.cinema.issue = ""
     state.cinema.sequence = .None
@@ -157,6 +198,10 @@ fn Editor.cinema_visible(e: Editor, id: u64) -> bool {
 
 fn Editor.cinema_tick(mut e: Editor) -> bool {
     let changed = false
+    let silent = e.cinema_listener().is_none()
+    let candidate: Option<u64> = .None
+    let oldest = std.u64.MAX
+    let cooldown: u64 = 0
     for id in e.client.sources.keys_view().to_vec() {
         if !(e.client.sources.get_view(id) is .Some(s) && s.kind == "cinema") { continue }
         let .Some(state) = e.client.sources.remove(id) else { continue }
@@ -185,6 +230,24 @@ fn Editor.cinema_tick(mut e: Editor) -> bool {
             state.cinema.follow = false
             state.cinema.sample_due = false
         }
+        let moving = silent && visible && current && !revoked && state.can_follow_clock()
+        if state.cinema.timed.is_some() && (!moving || !state.cinema.same_shot(e.now)) {
+            state.cinema.withdraw_still()
+            changed = true
+        }
+        // Give polling and user reads a turn after completion, even if
+        // a slow answer arrived after the next scheduled capture.
+        if state.cinema.still_pending && !(e.client.pending is .Some(req) && req.reason is .Source(read) &&
+            read.panel == id && read.read is .Cinema(q) && q.capture == .Some(true)) {
+            state.cinema.still_pending = false
+            state.cinema.next_still = std.num.max(state.cinema.next_still, e.now.saturating_add(300))
+        }
+        cooldown = std.num.max(cooldown, state.cinema.next_still)
+        if moving && state.cinema.next_still < oldest && state.cinema.clock is .Some(start) &&
+            e.now > start && state.cinema.tick != state.cinema.origin {
+            candidate = .Some(id)
+            oldest = state.cinema.next_still
+        }
         let sample = visible && current && state.cinema.sample_due && state.cinema.voice.owner.is_none() &&
             state.cinema.drag.is_none() && e.client.pending.is_none() && !e.client.source_busy(id) &&
             state.cinema.clock.is_none()
@@ -194,6 +257,13 @@ fn Editor.cinema_tick(mut e: Editor) -> bool {
             e.client.cinema_sample(id)
             changed = true
         }
+    }
+    // Exact destinations and audio have priority over optional stills.
+    if candidate is .Some(id) && e.now >= cooldown && !e.closing && e.client.phase == .Live &&
+        e.client.pending.is_none() && e.client.preview_slot() && e.client.recovery.is_none() &&
+        !e.client.target.endpoint.trim().is_empty() && !e.client.target.project.is_empty() && !e.client.target.scene.is_empty() {
+        e.client.cinema_sample(id, .Some(e.now))
+        changed = true
     }
     changed
 }

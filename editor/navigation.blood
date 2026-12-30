@@ -6,6 +6,9 @@ struct Landing {
     window: u64,
     panel: u64,
     review: bool = false,
+    cancelled: Option<(ui.Id, Draft)> = .None,
+    after_draw: bool = false,
+    switched_workspace: u64 = 0,
     transaction: str = "",
     trial: Option<TrialReturn> = .None,
     interrupted: Option<(u64, MeshReturn)> = .None,
@@ -50,6 +53,59 @@ fn Editor.land_returned_draft(mut e: Editor, id: u64) {
     if id == 0 || e.inspector_focus(id).is_none() { return }
     let .Some(pos) = e.layout.locate(id) else { return }
     e.landing = .Some(Landing { window: e.layout.roots[pos.root].id, panel: id })
+}
+
+// A floating Inspector is parked behind Scene. Its editor, not the
+// underlying active tab, owns the interrupted field and undo history.
+fn Editor.defer_draft_return(mut e: Editor, panel: u64) {
+    let .Some(pos) = e.layout.locate(panel) else { return }
+    let .Some(layer) = e.inspectors.get_view(panel) else { return }
+    if layer.mode != .Floating || !e.client.allowed("author.batch.apply") { return }
+    let .Some(d) = e.client.drafts.get_view(panel) else { return }
+    let .Some(f) = e.drafts_private.fields.remove(panel) else { return }
+    if f.matches(d) && f.state.marked_line.is_empty() { f.return_workspace = e.layout.roots[pos.root].workspace }
+    e.drafts_private.fields.insert(panel, move f)
+}
+
+fn Editor.consume_draft_return(mut e: Editor, workspace: u64, switching: bool) {
+    let owner: u64 = 0
+    let competing = false
+    for panel in e.drafts_private.fields.keys_view().to_vec() {
+        if !(e.drafts_private.fields.get_view(panel) is .Some(old) && old.return_workspace == workspace) { continue }
+        let .Some(f) = e.drafts_private.fields.remove(panel) else { continue }
+        f.return_workspace = 0
+        e.drafts_private.fields.insert(panel, move f)
+        if owner != 0 { competing = true }
+        owner = panel
+    }
+    if !switching || competing || owner == 0 { return }
+    let .Some(d) = e.client.drafts.lookup(owner) else { return }
+    let next = Landing { window: 1, panel: owner, switched_workspace: workspace }
+    let .Some(field) = next.control(e) else { return }
+    next.cancelled = .Some((field, move d))
+    e.landing = .Some(move next)
+}
+
+priv fn Landing.return_control(target: Landing, e: Editor) -> Option<ui.Id> {
+    let panel = target.panel
+    let pos = e.layout.locate(panel)?
+    let root = e.layout.roots[pos.root]
+    let layer = e.inspectors.get_view(panel)?
+    if root.id != 1 || root.workspace != target.switched_workspace || layer.mode != .Floating || layer.preview.is_some() ||
+        e.client.phase != .Live || !e.client.allowed("author.batch.apply") || e.client.review.is_some() ||
+        e.keys.composing != 0 || (e.focused_window != 1 && (e.focused_window != 0 || e.keys.observed_focus)) ||
+        (root.focus != panel && e.client.drafts.contains(root.focus)) { return .None }
+    let p = e.client.projection?
+    let d = e.client.drafts.get_view(panel)?
+    let f = e.drafts_private.fields.get_view(panel)?
+    let selected = e.selected.get_view(panel)?
+    if !f.matches(d) || !f.state.marked_line.is_empty() || d.revision != p.snapshot.revision ||
+        selected.object_id != d.object_id || selected.generation != d.generation || p.field_change(d).is_none() { return .None }
+    let field = e.inspector_focus(panel)?
+    if field == command_input() || field == ui.key("canvas").child("recover-$panel").child("actions").child("bring-back") {
+        return .None
+    }
+    .Some(field)
 }
 
 fn Editor.land_change(mut e: Editor, change: Change, closing_window: u64) {
@@ -101,6 +157,7 @@ fn Editor.interrupt_review(mut e: Editor) -> bool {
 
 fn Landing.control(target: Landing, e: Editor) -> Option<ui.Id> {
     if e.layout.window(target.window).is_none() || e.closing || e.transient.window != 0 { return .None }
+    if target.switched_workspace != 0 { return target.return_control(e) }
     if target.interrupted is .Some((serial, back)) {
         if serial != e.keys.serial || e.mesh_return(target.panel) != .Some(back) { return .None }
         return .Some(back.field)
@@ -231,6 +288,7 @@ priv fn Editor.remember_draft_selection(mut e: Editor, window: u64, scene: ui.Sc
 // Sample only a committed Rune frame. A remount or a change in viewport
 // height may clamp the shown offset but must not replace the saved one.
 fn Editor.sync_pane_controls(mut e: Editor, window: u64, mut scene: ui.Scene<Action>) -> bool {
+    defer { e.cancelled_field = .None }
     if e.client.phase != .Live || e.closing || e.reload || e.client.review.is_some() ||
         e.keys.window != 0 || e.layouts.window != 0 || e.chrome.window != 0 || e.transient.window != 0 ||
         e.grab.is_some() { return false }
@@ -239,7 +297,10 @@ fn Editor.sync_pane_controls(mut e: Editor, window: u64, mut scene: ui.Scene<Act
     let changed = e.point_input_changed(r, editing)
     if scene.eph.preedit.is_some() { return changed }
     if e.remember_draft_selection(window, scene) { changed = true }
+    if e.reveal_cancelled_field(window, mut scene) { changed = true }
+    let scrolling = scene.scroll_moved
     e.remember_inspector_sides(window, mut scene)
+    if !scrolling && scene.scroll_moved { changed = true }
     for id in e.pane_controls.keys_view().to_vec() {
         if e.pane_controls.get_view(id) is .Some(old) && old.window == window && scene.rect_of(old.view).is_none() {
             let _ = e.pane_controls.remove(id)

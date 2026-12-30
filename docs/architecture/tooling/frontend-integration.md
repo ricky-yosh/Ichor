@@ -86,9 +86,9 @@ as a side effect of repaint. This is the concrete integration point for
 ## Editor UI foundation
 
 The [native editor](../../decisions-made/native-storage-and-ui.md#editor)
-will use semantic design tokens and customizable, reusable Rune primitives.
-Keep their design, values, APIs and implementation for the separate UI run.
-The editor owns them locally. A theme cannot change an authored color,
+uses local Sea Glass tokens and shared Rune controls. Follow the
+[editor UI foundation](../../../editor/README.md#ui-foundation) when
+choosing or adapting Blood controls. A theme cannot change an authored color,
 viewport picking, permissions or game output.
 
 - `GUI-FOUND-001` — At M6 exercise the same primitives in two authoring

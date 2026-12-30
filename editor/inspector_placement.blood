@@ -202,6 +202,133 @@ struct InspectorSizes {
     expanded: Card,
 }
 
+// Rune includes a clipped button in Tab order only while some of its
+// hit area is shown. Keep the active row whole and expose its neighbours
+// before Tab or Shift+Tab. An unfinished number can lose both steppers
+// during typing, so the value must already have a path to the next row.
+priv fn stacked_vector_focus(mut scene: ui.Scene<Action>, scroll: ui.Id, view: ui.Rect, current: ui.Rect) {
+    let content = scroll.child("content")
+    let focus = scene.focused()
+    let x = content.child("X")
+    let y = content.child("Y")
+    let z = content.child("Z")
+    let .Some(first) = scene.rect_of(x.child("value")) else { return }
+    let .Some(middle) = scene.rect_of(y.child("value")) else { return }
+    let .Some(last) = scene.rect_of(z.child("value")) else { return }
+    let gap = std.num.max(0.0, middle.y - first.bottom())
+    let review = content.child("review")
+    let discard = content.child("discard")
+    let top = if focus == x.child("value") || focus == x.child("less") || focus == x.child("more") ||
+        focus == y.child("value") || focus == y.child("less") {
+        // Stop at the row gap so a clipped units line does not peek in.
+        first.y - gap
+    } else if focus == y.child("more") {
+        last.bottom() + gap - view.h
+    } else if focus == z.child("value") || focus == z.child("less") || focus == z.child("more") {
+        // The saved-value caption can wrap. Split the remaining room
+        // between Y and Review, even when three whole rows cannot fit.
+        let .Some(action) = scene.rect_of(review) else { return }
+        (middle.bottom() + action.y - view.h) * 0.5
+    } else if focus == review {
+        let .Some(action) = scene.rect_of(discard) else { return }
+        (last.bottom() + action.y - view.h) * 0.5
+    } else if focus == discard {
+        current.bottom() + gap - view.h
+    } else { return }
+    let room = std.num.max(0.0, view.h - current.h)
+    let inset = std.num.min(gap, room * 0.5)
+    let start = top.clamp(current.y - room + inset, current.y - inset)
+    let _ = scroll_vector_by(mut scene, scroll, start - view.y)
+}
+
+// Sample committed focus and geometry only. Typing and wheel travel do
+// not move the card contents back under the user's pointer.
+priv fn inspect_vector_focus(mut scene: ui.Scene<Action>, scroll: ui.Id, previous: ui.Id, resized: bool) {
+    let content = scroll.child("content")
+    let focus = scene.focused()
+    let .Some(view) = scene.rect_of(scroll) else { return }
+    let .Some(current) = scene.rect_of(focus) else { return }
+    if scene.rect_of(content.child("X").child("steps")).is_none() {
+        stacked_vector_focus(mut scene, scroll, view, current)
+        return
+    }
+    if resized {
+        for label in ["X", "Y", "Z"] {
+            if focus == content.child(label).child("value") {
+                let _ = reveal_vector_controls(mut scene, scroll, view, current, current)
+                return
+            }
+        }
+        if focus == previous { return }
+    }
+    let column = content.child("Z")
+    let steps = column.child("steps")
+    let value = column.child("value")
+    let more = steps.child("more")
+    let last = if scene.rect_of(more).is_some() { more } else { value }
+    let review = content.child("review")
+    let discard = content.child("discard")
+    let next = if focus == last {
+        review
+    } else if focus == review {
+        if previous == discard { last } else { discard }
+    } else if focus == steps.child("less") {
+        value
+    } else { return }
+    let .Some(target) = scene.rect_of(next) else { return }
+    let _ = reveal_vector_controls(mut scene, scroll, view, current, target)
+}
+
+priv fn reveal_vector_controls(mut scene: ui.Scene<Action>, scroll: ui.Id, view: ui.Rect, current: ui.Rect, target: ui.Rect) -> bool {
+    let top = std.num.min(current.y, target.y)
+    let bottom = std.num.max(current.y + current.h, target.y + target.h)
+    let delta = if top < view.y { top - view.y } else { std.num.max(0.0, bottom - (view.y + view.h)) }
+    scroll_vector_by(mut scene, scroll, delta)
+}
+
+priv fn scroll_vector_by(mut scene: ui.Scene<Action>, scroll: ui.Id, delta: f32) -> bool {
+    if delta == 0.0 { return false }
+    let .Some(range) = scene.scroll_range_of(scroll) else { return false }
+    if !scene.eph.scroll_by(scroll, delta, range.most, scene.now_ns) { return false }
+    scene.scroll_moved = true
+    true
+}
+
+// Cancel remounts the card at its retained Review offset. Rune drops a
+// focus request whose field is clipped on that frame. Retry once against
+// the mounted field so Rune restores its declared selection on redraw.
+fn Editor.reveal_cancelled_field(mut e: Editor, window: u64, mut scene: ui.Scene<Action>) -> bool {
+    let .Some(next) = std.mem.replace(mut e.cancelled_field, .None) else { return false }
+    // Runner.next can stage a card while rect_of still reads Review or
+    // the outgoing workspace. Deliver once through the owner's next draw.
+    // Land rechecks the draft and leaves newer focus alone.
+    let id = next.panel
+    let scroll = ui.key("canvas").child("inspector-$id").child("card").child("view-$id")
+    if !next.after_draw && next.window == window && e.landing.is_none() &&
+        (scene.rect_of(ui.key("canvas").child("review").child("actions").child("cancel")).is_some() ||
+         (next.switched_workspace != 0 && scene.rect_of(scroll).is_none())) {
+        e.landing = .Some(move next)
+        return false
+    }
+    let .Some((field, draft)) = std.mem.replace(mut next.cancelled, .None) else { return false }
+    if e.reload || e.grab.is_some() || scene.eph.preedit.is_some() || e.keys.window != 0 ||
+        e.layouts.window != 0 || e.chrome.window != 0 || next.window != window || e.landing.is_some() || next.control(e) != .Some(field) ||
+        (!scene.focused().is_none() && scene.focused() != field) || scene.pending_focus.is_some() { return false }
+    let .Some(current) = e.client.drafts.get_view(next.panel) else { return false }
+    if current != draft { return false }
+    let .Some(view) = scene.rect_of(scroll) else { return false }
+    let .Some(rect) = scene.rect_of(field) else { return false }
+    let moved = reveal_vector_controls(mut scene, scroll, view, rect, rect)
+    if !scene.focused().is_none() || (!moved && !next.after_draw) { return moved }
+    ui.dispatch_with(mut scene, mut e, .Land(move next),
+        |model: Editor, mut v: ui.View<Action>| { draw(window, model, mut v) },
+        |mut model: Editor, move action: Action, move cmds: ui.Cmds<Action>| {
+            update(mut model, move action, mut cmds)
+            cmds
+        })
+    true
+}
+
 // Sample a committed clean card. A preview, a stale frame or a held
 // field cannot become the tie-breaker for the next selection.
 fn Editor.remember_inspector_sides(mut e: Editor, window: u64, mut scene: ui.Scene<Action>) {
@@ -214,8 +341,27 @@ fn Editor.remember_inspector_sides(mut e: Editor, window: u64, mut scene: ui.Sce
         for panel in group.panels {
             let id = panel.id
             let .Some(state) = e.inspectors.lookup(id) else { continue }
-            if state.mode != .Floating || state.preview.is_some() || e.client.drafts.contains(id) { continue }
+            if state.mode != .Floating || state.preview.is_some() { continue }
             let key = ui.key("canvas").child("inspector-$id").child("card")
+            if e.client.drafts.get_view(id) is .Some(draft) {
+                if !draft.vector() { continue }
+                let scroll = key.child("view-$id")
+                // Sample the presented field, since a shortcut can precede
+                // its first resized frame. A wheel scroll changes only the
+                // origin and must not pull the field back into view.
+                let content = scroll.child("content")
+                let .Some(axis) = scene.rect_of(content.child("X").child("value")) else { continue }
+                let size = ui.Size { w: axis.w, h: axis.h }
+                let resized = state.axis_size != .Some(size)
+                if resized {
+                    state.axis_size = .Some(size)
+                    e.inspectors.insert(id, move state)
+                }
+                if resized || (scene.focus_visible() && scene.focused() != e.keys.control) {
+                    inspect_vector_focus(mut scene, scroll, e.keys.control, resized)
+                }
+                continue
+            }
             let .Some(rect) = scene.rect_of(key) else { continue }
             let .Some(space) = e.card_space(id, area) else { continue }
             let shown = PaneRect { id, x: rect.x.to_u64(), y: rect.y.to_u64(), width: rect.w.to_u64(), height: rect.h.to_u64() }

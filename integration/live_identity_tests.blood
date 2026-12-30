@@ -1,0 +1,110 @@
+namespace ichorchecks
+
+priv fn door_inspection(snapshot: std.json.Value) -> std.json.Value needs { std.test.Asserts } {
+    merge(door_target(), obj([
+        ("at", pick(snapshot, ["revision", "observation"])),
+        ("objects", array([field(snapshot, "door.object_id")])),
+        ("paths", json(r#"["transform.position","physics.pose"]"#)),
+    ]))
+}
+
+priv fn door_rows(h: App, snapshot: std.json.Value) -> Vec<std.json.Value>
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let selection = h.call("world.query", put(door_target(), "query", json("{}")))?
+    assert equivalent(field(selection, "observation"), field(snapshot, "observation"))
+    let rows = items(field(selection, "entities"))
+    assert rows.len() == 2
+    rows
+}
+
+// Compare semantic rows independently of the live handles. The wire methods
+// that resolve an object take the opaque ID returned by state.inspect.
+priv fn check_recreated_door(h: App, old: std.json.Value, rows: Vec<std.json.Value>,
+    page: std.json.Value, current: std.json.Value)
+    needs { std.sys.Env, std.sys.Process, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno } {
+    let fresh = door_rows(h, current)?
+    for i in 0..rows.len() {
+        assert equivalent(field(rows[i], "object"), field(fresh[i], "object"))
+        assert !equivalent(field(rows[i], "handle"), field(fresh[i], "handle"))
+    }
+    let retained = field(page, "items.0.object_id")
+    assert retained == field(old, "door.object_id") && retained != field(current, "door.object_id")
+    let _ = both_reads(h, "state.inspect", door_inspection(old), "owner", "read.snapshot_expired")?
+    let lookup = put(door_target(), "object_id", retained)
+    let _ = both_reads(h, "state.get", lookup, "owner", "identity.stale_handle")?
+    let query = door_inspection(current)
+    let stale = put(query, "objects", array([field(current, "player.object_id"), retained.clone()]))
+    let _ = both_reads(h, "state.inspect", stale, "owner", "identity.stale_handle")?
+    let result = h.call("state.inspect", query)?
+    assert equivalent(field(result, "items.0.fields"), field(page, "items.0.fields"))
+    assert field(result, "items.0.object_id") == field(current, "door.object_id")
+
+    let request = at_door(current, "retained")
+    let command = put(field(request, "command"), "object_id", retained)
+    let _ = both_reads(h, "edit.apply", put(request, "command", command), "owner", "identity.stale_handle")?
+    assert equivalent(h.call("session.snapshot", door_target())?, current)
+    assert field(h.call("session.subscribe", door_feed(current))?, "events").len() == 0
+    let moved = h.call("edit.apply", at_door(current, "fresh"))?
+    assert number(moved, "revision") == number(current, "revision") + 1
+    assert equivalent(field(moved, "door.position"), json("[8,0,0]"))
+}
+
+test "ECS-WORLD-001 service restart rejects retained reads and edits at the same revision" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let first = h.start("original")?
+        defer std.sys.IoChild.abort(move first)
+        let project = h.call("session.snapshot", scope_params())?
+        let old = door_open(h)?
+        let rows = door_rows(h, old)?
+        let page = h.call("state.inspect", door_inspection(old))?
+        h.kill(mut first)?
+        let second = h.start("replacement")?
+        defer std.sys.IoChild.abort(move second)
+        let current = door_open(h)?
+        assert number(current, "revision") == number(old, "revision")
+        assert number(current, "tick") == number(old, "tick")
+        assert field(current, "observation.session_incarnation") != field(old, "observation.session_incarnation")
+        let _ = both_reads(h, "edit.apply", at_door(old, "late"), "owner", "session.restarted")?
+        check_recreated_door(h, old, rows, page, current)?
+        assert equivalent(h.call("session.snapshot", scope_params())?, project)
+        h.stop(mut second)?
+    }
+}
+
+test "ECS-SNAP-001 ECS-OBS-001 checkpoint restores semantic rows and poses without restoring edit authority" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let child = h.start("checkpoint", [], true)?
+        defer std.sys.IoChild.abort(move child)
+        let project = h.call("session.snapshot", scope_params())?
+        let paused = h.debug("debug.pause", action(door_open(h)?, "pause"))?
+        let name = json(r#"{"name":"before-move"}"#)
+        let saved = h.call("session.checkpoint", action(paused, "save", name))?
+        let rows = door_rows(h, saved)?
+        let page = h.call("state.inspect", door_inspection(saved))?
+        let moved = h.call("edit.apply", at_door(saved, "move"))?
+        let stepped = h.debug("debug.step", action(moved, "step"))?
+        assert real(stepped, "door.physics.position.x") == 8.0
+        assert equivalent(page, h.call("state.inspect", door_inspection(saved))?)
+        let _ = h.call("session.restore", action(stepped, "restore", name))?
+        let current = h.call("session.snapshot", door_target())?
+        assert number(current, "tick") == number(saved, "tick") && flag(current, "paused")
+        assert real(current, "door.physics.position.x") == 2.0
+        assert field(current, "observation.epoch") != field(saved, "observation.epoch")
+        let late = put(at_door(current, "late"), "expected_observation", field(saved, "observation"))
+        let refusal = both_reads(h, "edit.apply", late, "owner", "conflict.stale_observation")?
+        assert equivalent(field(refusal, "details.current_observation"), field(current, "observation"))
+        check_recreated_door(h, saved, rows, page, current)?
+        let edited = h.call("session.snapshot", door_target())?
+        let replay = h.debug("debug.step", action(edited, "step-again"))?
+        assert equivalent(field(replay, "door.physics"), field(stepped, "door.physics"))
+        assert equivalent(h.call("session.snapshot", scope_params())?, project)
+        h.stop(mut child)?
+    }
+}
