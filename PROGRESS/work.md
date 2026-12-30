@@ -299,6 +299,33 @@ Linux X11 at 1× with synthetic keyboard and pointer events.
   cut dropped automatic stills. Discard restored the 240 boundary.
   Project and source stayed at revision 2 throughout.
 
+### Editor and CLI over the project service
+
+**GUI-UX-002/005/006/009/011, GUI-CMD-002, GUI-EVENT-006/009,
+GUI-LAYOUT-013, AG-EDIT-006, CINEMA-003, E2E-CODE-002.** Same Linux
+tree and toolchain as [the window checks](#native-return-score-and-retry).
+Set `ICHOR_BIN_DIR` to the [dev build](../integration/README.md)
+and `BLOOD_NO_VERDICT_CACHE=1`. An initial request reused a retired
+compiler cache and stopped with `DiskFault.Corrupt` before any case
+ran (`north/last-owners`). Use an empty `BLOOD_CACHE_DIR`.
+
+```sh
+BLOOD_NO_VERDICT_CACHE=1 BLOOD_CACHE_DIR="$(mktemp -d)" \
+blood test integration/music_editor_tests.blood integration/music_checkpoint_tests.blood \
+  integration/cinema_editor_tests.blood integration/cut_checkpoint_tests.blood \
+  integration/inspector_editor_tests.blood integration/navigation_editor_tests.blood \
+  integration/point_input_tests.blood integration/paired_editor_tests.blood \
+  --engine native --timeout 600 --json
+```
+
+The fresh run passed 8/8 (`north/fresh-owners`). These use memory
+Rune with real processes. Compare score revisions and gameplay samples,
+recover private music and cut drafts after process loss, and compare
+Dawn across edits, restart and both cuts. The other cases exercise a
+competing save, thirty keyboard cancellation paths, corrected targets
+and Signal Ridge reimport with lost replies. Keep audible playback,
+protected OS storage and native window evidence separate.
+
 ## Native CI on Apple Silicon
 
 29 December 2026 • macOS 27.3.1 arm64, Blood 0.0.26, Apple clang 21.
