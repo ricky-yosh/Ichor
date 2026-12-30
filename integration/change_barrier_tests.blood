@@ -1,0 +1,94 @@
+namespace ichorchecks
+
+test "ECS-MUT-001 ECS-MUT-002 ECS-CHANGE-001 two project writers retain only committed Transform fields across restart" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = h.start()?
+        defer std.sys.IoChild.abort(move server)
+        let edit = "edit.apply"
+        let snap = "session.snapshot"
+        let seed = h.call(edit, keyed(family_request(0), "family"), "a")?
+        let id = text(seed, "allocated.child")
+        let base = h.call(snap, scope_params(), "a")?
+        assert equivalent(base, h.by_socket(snap, scope_params(), "b")?)
+        assert number(base, "revision") == 1 && text(base, "objects.2.object_id") == id
+        let poll = merge(scope_params(), obj([("generation", field(base, "cursor.generation")),
+            ("after_sequence", field(base, "cursor.sequence"))]))
+        let history = merge(scope_params(), obj([("object_id", str_value(id)), ("after_revision", field(base, "revision"))]))
+        let target = obj([("object_id", str_value(id))])
+        let shift = put(json(r#"{"op":"component.set","type":"Transform","field":"position","value":[7,8,9]}"#), "object", target)
+        let scale = put(json(r#"{"op":"component.set","type":"Transform","field":"scale","value":[2,3,1]}"#), "object", target)
+        let link = put(json(r#"{"op":"component.add","type":"Reference","value":{"target":{"object_id":"absent"}}}"#), "object", target)
+        let shared = revision(scene_target(), number(base, "revision"))
+
+        // The same valid first command will commit alone. Neither rejected
+        // suffix can publish that prefix or reserve its event sequence.
+        for (last, code) in [(put(scale, "value", json("[2,0,1]")), "type.range"), (link, "selector.missing")] {
+            let bad = keyed(put(shared, "commands", array([shift.clone(), last.clone()])), code)
+            let refused = both_reads(h, edit, bad, "a", "validation.failed")?
+            let errors = field(refused, "details.diagnostics")
+            assert errors.len() == 1 && number(errors, "0.index") == 1
+            assert text(errors, "0.path") == "commands[1].value" && text(errors, "0.code") == code
+            assert equivalent(base, h.by_socket(snap, scope_params(), "b")?)
+            assert field(h.by_socket("history.inspect", history, "b")?, "items").len() == 0
+            let empty = h.by_socket("session.subscribe", poll, "b")?
+            assert field(empty, "events").len() == 0 && equivalent(field(empty, "cursor"), field(base, "cursor"))
+        }
+
+        let first = keyed(put(shared, "commands", array([shift])), "shift")
+        let second = keyed(put(shared, "commands", array([scale])), "scale")
+        let moved = h.call(edit, first, "a")?
+        let checkpoint = h.by_socket(snap, scope_params(), "a")?
+        let prior = h.by_socket("transaction.list", poll, "a")?
+        let stale = both_reads(h, edit, second, "b", "conflict.stale_revision")?
+        assert number(stale, "details.expected") == 1 && number(stale, "details.current") == 2
+        assert equivalent(field(stale, "details.changed_paths"), field(moved, "changed_paths"))
+        let current = h.call(snap, scope_params(), "b")?
+        assert equivalent(current, checkpoint) && number(current, "revision") == 2
+        let shifted = merge(field(base, "objects.2"), json(r#"{"position":[7,8,9],"position_revision":2,"revision":2}"#))
+        assert equivalent(field(current, "objects.2"), shifted)
+        assert equivalent(prior, h.by_socket("session.subscribe", poll, "b")?)
+        assert field(h.by_socket("history.inspect", history, "b")?, "items").len() == 1
+        let fresh = keyed(revision(second, number(current, "revision")), "fresh-scale")
+        let scaled = h.by_socket(edit, fresh, "b")?
+        let final_view = h.call(snap, scope_params(), "a")?
+        let expected = merge(shifted, json(r#"{"scale":[2,3,1],"scale_revision":3,"revision":3}"#))
+        assert number(final_view, "revision") == 3
+        assert equivalent(field(final_view, "objects"), array([field(base, "objects.0"), field(base, "objects.1"), expected]))
+        let log = h.call("transaction.list", poll, "b")?
+        assert equivalent(field(log, "cursor"), field(final_view, "cursor"))
+        h.stop(mut server)?
+
+        let reopened = h.start("resume")?
+        defer std.sys.IoChild.abort(move reopened)
+        assert equivalent(final_view, both_reads(h, snap, scope_params(), "b")?)
+        let feed = both_reads(h, "session.subscribe", poll, "a")?
+        assert equivalent(feed, log)
+        let events = items(field(feed, "events"))
+        let changes = items(field(both_reads(h, "history.inspect", history, "a")?, "items"))
+        assert events.len() == 2 && changes.len() == 2
+        let receipts = [moved, scaled]
+        let fields = ["Transform.position", "Transform.scale"]
+        let writers = ["a", "b"]
+        let views = [current, final_view]
+        for i in 0..events.len() {
+            let event = events[i]
+            let path = fields[i]
+            let paths = array([str_value("scene-main/$id/$path")])
+            assert text(event, "target") == "project" && text(event, "scene_id") == "scene-main"
+            assert text(event, "project_id") == text(base, "project_id") && text(event, "operation") == edit
+            assert text(event, "generation") == text(base, "cursor.generation")
+            assert number(event, "sequence") == number(base, "cursor.sequence") + i + 1
+            assert number(event, "revision") == i + 2 && text(event, "writer") == writers[i]
+            assert equivalent(field(event, "objects"), array([field(views[i], "objects.2")]))
+            assert equivalent(field(event, "changed_paths"), paths) && equivalent(field(receipts[i], "changed_paths"), paths)
+            assert equivalent(field(receipts[i], "cursor"), field(views[i], "cursor"))
+            assert text(changes[i], "object_id") == id && text(changes[i], "field") == path
+            assert text(changes[i], "transaction_id") == text(event, "transaction_id")
+            assert text(event, "transaction_id") == text(receipts[i], "transaction_id")
+        }
+        h.stop(mut reopened)?
+    }
+}
