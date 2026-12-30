@@ -1,0 +1,307 @@
+namespace ichor.author
+
+// Authoring, the catalog and a running consumer have independent lifetimes.
+// Keep the actual handles and exact requests away from the finite oracle.
+priv struct Saved {
+    query: Write,
+    reply: ichor.rpc.Reply,
+}
+
+priv struct Trial {
+    f: Fixture,
+    stamps: Vec<ichor.content.SceneStamp>,
+    world: ichor.content.World,
+    baseline: str,
+    published: str = "",
+    draft: Option<Write> = .None,
+    saved: Vec<Saved> = [],
+}
+
+priv fn candidate(mut f: Fixture, mut stamps: Vec<ichor.content.SceneStamp>) -> Option<ichor.content.Ticket> {
+    let key = "stage-${f.scene.revision}-${f.content.revision}"
+    if !stage(mut f, mut stamps, key).code.is_empty() { return .None }
+    let revision = f.content.revision
+    .Some(ichor.content.prepare(mut f.content, revision, "owner", true) ?? return .None)
+}
+
+priv fn initial_trial(move f: Fixture, c: Case) -> Option<Trial> {
+    let stamps: Vec<ichor.content.SceneStamp> = []
+    let job = candidate(mut f, mut stamps)?
+    let pin = ichor.content.publish(mut f.content, "owner", job.attempt, true) ?? return .None
+    f.scene.content_generation = pin.clone()
+    let world = ichor.content.World { pin: pin.clone(), bindings: [ichor.content.Link { asset_id: c.id.clone(), kind: c.kind.clone() }] }
+    .Some(Trial { f: move f, stamps, world, baseline: pin })
+}
+
+priv fn case_write(c: Case, revision: u64, generation: str, body: str, key: str = "") -> Write {
+    let q = request(c.base + revision - 1, body, key)
+    q.asset_id = c.id.clone()
+    q.content_generation = generation.clone()
+    q
+}
+
+priv fn inspect_source(f: Fixture, c: Case, access: ichor.rpc.Access) -> ichor.rpc.Reply needs { std.os.Libc } {
+    let q = std.json.object()
+    q.push("project_id", .Str("p-demo"))
+    q.push("asset_id", .Str(c.id.clone()))
+    read(f.state, f.scene, f.content, f.blocks, access, "author.source.inspect", q.finish())
+}
+
+priv fn Trial.submit(mut t: Trial, writer: str, op: str, q: Write) -> str needs { std.os.Libc, std.sys.Clock } {
+    let reply = call(mut t.f, writer, op, q)
+    if !reply.code.is_empty() { return reply.code.clone() }
+    let rev = q.expected_revision + 1
+    if (reply.data.get("revision") ?? .Null).as_u64() != .Some(rev) ||
+        (reply.data.get("transaction_id") ?? .Null).as_str() != .Some("tx-$rev") { return "receipt" }
+    t.saved.push(Saved { query: q.clone(), reply })
+    ""
+}
+
+priv fn Trial.perform(mut t: Trial, c: Case, s: Expected, a: Action) -> str needs { std.os.Libc, std.sys.Clock } {
+    match a {
+        .Inspect => {
+            let mine = inspect_source(t.f, c, t.f.a)
+            if mine != inspect_source(t.f, c, t.f.b) { return "peer read" }
+            return mine.code
+        },
+        .Draft => t.draft = .Some(case_write(c, 1, t.baseline, c.proposal)),
+        .Cancel => t.draft = .None,
+        .Plan => {
+            let q = t.draft.clone() ?? return "missing draft"
+            let result = call(mut t.f, "a", "plan", q)
+            if !result.code.is_empty() { return result.code.clone() }
+            let plan = std.json.decode<Plan>(result.data.encode()) ?? return "plan data"
+            if plan.digest.len() != 64 || plan.revision != c.base || plan.source_revision != c.base ||
+                plan.asset_id != c.id || plan.content_generation != t.baseline || !impact_matches(c.workflow, plan.diagnostics) { return "plan" }
+            q.digest = .Some(plan.digest.clone())
+            q.idempotency_key = .Some("reviewed")
+            t.draft = .Some(q)
+        },
+        .Commit => {
+            let q = t.draft.clone() ?? return "missing plan"
+            let code = t.submit("a", "apply", q)
+            if !code.is_empty() { return code }
+            t.draft = .None
+        },
+        .Retry => {
+            let saved = t.saved.get_cloned(0) ?? return "missing receipt"
+            let retry = call(mut t.f, "a", "apply", saved.query)
+            if retry.code.is_empty() && retry != saved.reply { return "different receipt" }
+            return retry.code
+        },
+        .Compete => {
+            let q = case_write(c, 1, t.baseline, c.competing, "rival")
+            return t.submit("b", "apply", q)
+        },
+        .Undo | .Redo => {
+            let op = if a == .Undo { "undo" } else { "redo" }
+            let q = case_write(c, s.revision, t.f.scene.content_generation, "", op)
+            q.transaction_id = .Some("tx-${c.base + 1}")
+            return t.submit("a", op, q)
+        },
+        .Revoke => t.f.a.edit = false,
+        .CancelCook | .Publish => {
+            let job = candidate(mut t.f, mut t.stamps) ?? return "prepare"
+            let record = ichor.content.inspect(t.f.content, c.id) ?? return "staged source"
+            if record.source.origin.settings != "revision=${c.base + s.revision - 1}" { return "provenance" }
+            if a == .CancelCook {
+                ichor.content.cancel(mut t.f.content, "owner", job.attempt) ?? return "cancel"
+                if (try ichor.content.publish(mut t.f.content, "owner", job.attempt, true)).err() is
+                    .Some(ichor.content.Error { code: "content.attempt", .. }) { return "" }
+                return "cancelled publication"
+            }
+            t.published = ichor.content.publish(mut t.f.content, "owner", job.attempt, true) ?? return "publish"
+            t.f.scene.content_generation = t.published.clone()
+        },
+        .Adopt => {
+            let old = t.world.pin.clone()
+            ichor.content.adopt_world(mut t.world, t.f.content, 0, old, t.published, true, .Preserve) ?? return "adopt"
+        },
+        .Restart => {
+            // The service state is round-tripped. The caller retains its draft and retry keys.
+            t.f.scene = std.json.decode<ichor.scene.State>(std.json.encode(t.f.scene)) ?? return "reopen scene"
+            t.f.state = std.json.decode<State>(std.json.encode(t.f.state)) ?? return "reopen source"
+            t.f.content = std.json.decode<ichor.content.State>(std.json.encode(t.f.content)) ?? return "reopen catalog"
+            t.stamps = std.json.decode<Vec<ichor.content.SceneStamp>>(std.json.encode(t.stamps)) ?? return "reopen stamps"
+            let reopened = ichor.live.State.start("restarted", t.f.scene) ?? return "restart world"
+            let snapshot = reopened.snapshot() ?? return "restart snapshot"
+            t.world.pin = snapshot.content_generation.clone()
+        },
+    }
+    ""
+}
+
+priv fn version(s: Expected, revision: u64) -> Version {
+    if revision <= 1 || revision == 3 { .Original } else if s.other { .Rival } else { .Reviewed }
+}
+
+priv fn events_match(f: Fixture, c: Case, s: Expected) -> bool {
+    let q = std.json.object()
+    q.push("project_id", .Str("p-demo"))
+    q.push("scene_id", .Str("scene-main"))
+    q.push("after_sequence", std.json.Value.from_u64(c.base))
+    let reply = ichor.scene.prepare(f.scene, f.b, "transaction.list", q.finish()).reply
+    let events = std.json.decode<Vec<ichor.scene.Event>>((reply.data.get("events") ?? .Null).encode()) ?? return false
+    if !reply.code.is_empty() || events.len() != s.revision - 1 { return false }
+    let ops: Vec<str> = ["author.source.apply", "author.source.undo", "author.source.redo"]
+    for i in 0..events.len() {
+        let e = events[i]
+        if e.sequence != c.base + i + 1 || e.revision != e.sequence || e.operation != ops[i] ||
+            e.writer != (if s.other { "b" } else { "a" }) || !e.changed_paths.contains("source/${c.id}") ||
+            e.original != (if i == 0 { "" } else { "tx-${c.base + 1}" }) { return false }
+    }
+    true
+}
+
+priv fn Trial.compare(t: Trial, c: Case, s: Expected) -> str needs { std.os.Libc } {
+    let f = t.f
+    let revision = c.base + s.revision - 1
+    if f.scene.revision != revision || f.scene.sequence != revision || f.a.edit == s.revoked ||
+        !f.b.edit || t.saved.len() != s.revision - 1 || t.draft.is_some() != s.drafted { return "state" }
+    if t.draft is .Some(q) {
+        let wanted = case_write(c, 1, t.baseline, c.proposal)
+        if s.planned {
+            let digest = q.digest.clone() ?? return "draft"
+            if digest.len() != 64 || !std.enc.is_lower_hex(digest) { return "draft" }
+            wanted.digest = .Some(move digest)
+            wanted.idempotency_key = .Some("reviewed")
+        }
+        if std.json.encode(wanted) != std.json.encode(q) { return "draft" }
+    }
+    let pin = if s.published == 0 { t.baseline.clone() } else { t.published.clone() }
+    if (pin == t.baseline) != (s.published == 0) || ichor.content.generation(f.content) != pin ||
+        f.scene.content_generation != pin { return "generation" }
+    let inspect = inspect_source(f, c, f.b)
+    let src = std.json.decode<Inspection>(inspect.data.encode()) ?? return "inspect"
+    let count: u64 = match c.workflow { .Sprite => 0, .Texture => 2, _ => 1 }
+    if !inspect.code.is_empty() || !src.issue.is_empty() || src.asset_id != c.id || src.created_revision != c.base ||
+        src.placements.len() != count || src.license != "CC0" || src.content_generation != pin ||
+        src.revision != revision || src.source_revision != revision { return "source pins" }
+    if !source_matches(c.workflow, src.data ?? .Null, version(s, s.revision)) { return "source value" }
+    if !events_match(f, c, s) { return "events" }
+    let access = if s.other { f.b.clone() } else { f.a.clone() }
+    for saved in t.saved {
+        let query = std.json.object()
+        query.push("project_id", .Str("p-demo"))
+        query.push("scene_id", .Str("scene-main"))
+        query.push("idempotency_key", .Str(saved.query.idempotency_key.clone() ?? ""))
+        let receipt = ichor.scene.prepare(f.scene, access, "transaction.get", query.finish()).reply
+        if !s.other && s.revoked {
+            if receipt.code != "capability.denied" { return "revoked receipt" }
+        } else if receipt != saved.reply { return "recovery" }
+    }
+    if !product_matches(c, f, pin, version(s, s.published)) { return "published product" }
+    if t.world.pin != (if s.adopted { pin.clone() } else { t.baseline.clone() }) { return "world pin" }
+    if t.world.pin != pin && !product_matches(c, f, t.world.pin, .Original) { return "running product" }
+    ""
+}
+
+priv fn Trial.advance(mut t: Trial, c: Case, model: Editing, s: Expected, a: Action, trace: Vec<Action>) -> Expected
+    needs { std.os.Libc, std.sys.Clock, std.test.Asserts } {
+    let .Some(next) = verify.Model.step(model, s, a) else { assert false; return s }
+    let before = t.f.scene.clone()
+    let source = t.f.state.clone()
+    let content = t.f.content.clone()
+    let stamps = t.stamps.clone()
+    let draft = std.json.encode(t.draft)
+    let code = t.perform(c, s, a)
+    let expected = outcome(s, a)
+    if code != expected { std.test.fail_msg("${c.id} ${std.json.encode(trace)} expected '$expected' got '$code'") }
+    if s.drafted && next.drafted && s.planned == next.planned && draft != std.json.encode(t.draft) {
+        std.test.fail_msg("${c.id} ${std.json.encode(trace)} rewrote retained draft")
+    }
+    // Only the two explicit stage operations may alter the catalog or its
+    // source bindings. In particular, an edit cannot silently publish.
+    if a != .CancelCook && a != .Publish && (content != t.f.content || stamps != t.stamps) {
+        std.test.fail_msg("${c.id} ${std.json.encode(trace)} unexpected content change")
+    }
+    if a == .Publish { before.content_generation = t.published.clone() }
+    if next.revision == s.revision && (t.f.scene != before || t.f.state != source) {
+        std.test.fail_msg("${c.id} ${std.json.encode(trace)} mutated without a transaction")
+    }
+    let problem = t.compare(c, next)
+    if !problem.is_empty() { std.test.fail_msg("${c.id} ${std.json.encode(trace)} $problem") }
+    next
+}
+
+priv fn explore_domain(workflow: Workflow) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("domain")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let .Some(f) = fixture(dir.path()) else { assert false; return }
+    let .Some(c) = setup_case(mut f, workflow) else { assert false; return }
+    let .Some(initial) = initial_trial(move f, c) else { assert false; return }
+    let initial_issue = initial.compare(c, Expected {})
+    if !initial_issue.is_empty() { std.test.fail_msg("${c.id} initial $initial_issue") }
+    let model = Editing { separate_draft: true }
+    let graph = verify.spec<Editing, Expected, Action>(model).try_explore(.{ name: "author.${c.id}", deadlock: true })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 54
+    let edges: u64 = 0
+    let depth: u64 = 0
+    for i in 0..graph.space.states_len() {
+        let .Some(state) = graph.space.get_cloned(i) else { assert false; return }
+        let prefix = graph.space.trace(std.arena.Ordinal.of(i))
+        depth = std.num.max(depth, prefix.len())
+        let trial = initial.clone()
+        let current = Expected {}
+        let trace: Vec<Action> = []
+        for a in prefix {
+            trace.push(a)
+            current = trial.advance(c, model, current, a, trace)
+        }
+        assert current == state
+        let actions: Vec<Action> = []
+        verify.Model.actions(model, state, mut actions)
+        for a in actions {
+            let branch = trial.clone()
+            let path = prefix.clone()
+            path.push(a)
+            let _ = branch.advance(c, model, state, a, path)
+            edges += 1
+        }
+    }
+    assert edges == 263 && edges == graph.space.generated_edges()
+    // Cook cancellation is a self-loop in the oracle. Replay its continuation
+    // and a retained retry explicitly, beyond each edge's shortest prefix.
+    let trial = initial.clone()
+    let state = Expected {}
+    let trace: Vec<Action> = []
+    let witness: Vec<Action> = [.Inspect, .Draft, .Plan, .Cancel, .Draft, .Plan, .Commit, .Restart, .Retry,
+        .CancelCook, .Publish, .Undo, .Adopt, .Redo, .Restart, .Retry, .Revoke, .Retry]
+    for action in witness {
+        trace.push(action)
+        state = trial.advance(c, model, state, action, trace)
+        if action == .Plan {
+            let changed = trial.clone()
+            let .Some(q) = changed.draft.clone() else { assert false; return }
+            q.source_revision += 1
+            changed.draft = .Some(move q)
+            assert changed.compare(c, state) == "draft"
+        }
+        if action == .Publish {
+            let early = trial.clone()
+            early.world.pin = early.published.clone()
+            assert early.compare(c, state) == "world pin"
+            assert !product_matches(c, trial.f, trial.published, .Original)
+        }
+    }
+
+    std.sys.Stdio.eprintln("author.${c.id} states=${graph.space.states_len()} native edges=$edges depth=$depth witness=${std.json.encode(witness)}")
+}
+
+test "TERRAIN-001 TERRAIN-002 seam edits, generation pins and collision on every finite service edge" {
+    provide { std.sys.Host, std.os.Libc } { explore_domain(.Terrain)? }
+}
+
+test "SPRITE-001 SPRITE-002 layered frames, timed atlas and competing edits on every finite service edge" {
+    provide { std.sys.Host, std.os.Libc } { explore_domain(.Sprite)? }
+}
+
+test "TEXTURE-001 TEXTURE-002 hull masks and adopted material samples on every finite service edge" {
+    provide { std.sys.Host, std.os.Libc } { explore_domain(.Texture)? }
+}
+
+test "CINEMA-001 CINEMA-002 cuts, visual poses and dry cue offsets on every finite service edge" {
+    provide { std.sys.Host, std.os.Libc } { explore_domain(.Cinema)? }
+}

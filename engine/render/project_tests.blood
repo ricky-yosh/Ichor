@@ -1,0 +1,219 @@
+namespace ichor.render
+
+priv fn project_view(project: ichor.scene.State, camera: View) -> SceneView {
+    SceneView { project_id: project.project_id.clone(), scene_id: project.scenes[0].scene_id.clone(),
+        expected_revision: project.revision, content_generation: project.content_generation.clone(), view: camera.clone() }
+}
+
+priv fn project_read(project: ichor.scene.State, content: ichor.content.State, q: SceneView) -> ichor.rpc.Reply {
+    let data = scene_picture(project, content, q) catch {
+        Error { code, .. } => return ichor.rpc.reject(code)
+    }
+    ichor.rpc.Reply { code: "", data }
+}
+
+priv fn project_frame(data: std.json.Value, project: ichor.scene.State, q: SceneView) -> Capture fails { Error } {
+    decode_scene_frame(data, q, project.cursor(), project.catalog, project.scenes[0].objects)?
+}
+
+test "RENDER-SNAP-001 E2E-UI-001 authored RGBA and picks share one native frame and source order" {
+    let project = ichor.scene.State.new()
+    let content = ichor.content.State.new()
+    project.content_generation = publish_visual(mut content)?
+    project.scenes[0].objects[0].position = [1.0, 0.0, 0.0]
+    project.scenes[0].objects[0].rotation = [0.0, 0.0, 90.0]
+    project.scenes[0].objects[0].scale = [2.0, 1.0, 1.0]
+    project.scenes[0].objects.push(ichor.scene.Object { object_id: "child", name: "Sign",
+        parent_id: "root", position: [0.5, 0.0, 0.0], asset_kind: "material", asset_id: "paint" })
+    let view = View { width: 768, height: 480, zoom: 8.0, x: 0.25, y: -0.5 }
+    let q = project_view(project, view)
+    let before = std.json.encode(project)
+    let reply = project_read(project, content, q)
+    assert reply.code.is_empty() && std.json.encode(project) == before
+    assert ichor.catalog.accepts(ichor.catalog.scene_frame_result(), reply.data)
+    let line = ichor.rpc.respond(.Str("read"), reply)
+    assert line.len() < 16_777_216 && !line.contains("art/albedo.raw") && !line.contains("artist-albedo")
+    let wire = std.json.Value.parse(line)?.get("result")?
+    let received = project_frame(wire, project, q)?
+    let original = capture(authored(project, content, "scene-main", 0, view)?, view.width, view.height)?
+    assert received.origin == original.origin && received.rgba == original.rgba && received.ids == original.ids
+    assert received.info.eye == original.info.eye && received.info.units == original.info.units
+    assert received.info.report.requested == original.info.report.requested
+    assert received.info.report.active == .Native && received.info.generation == original.info.generation
+    assert received.bounds("child") == .Some(Bounds { x: 386, y: 236, width: 8, height: 32 })
+    assert received.pick_object(390, 242) == .Some("child") && received.pick_object(390, 260) == .Some("child")
+    assert received.rgba[(242 * 768 + 390) * 4] == 128 && received.rgba[(260 * 768 + 390) * 4 + 1] == 255
+    assert received.pick_object(394, 242).is_none() && received.bounds("root").is_none()
+    assert received.pick(768, 1).is_none() && received.pick(0, 480).is_none()
+}
+
+test "RENDER-SNAP-002 E2E-UI-003 keep published pixels, reject stale replacements and recheck revoked dependencies" {
+    let project = ichor.scene.State.new()
+    let content = ichor.content.State.new()
+    project.content_generation = publish_visual(mut content)?
+    project.scenes[0].objects[0].asset_kind = "material"
+    project.scenes[0].objects[0].asset_id = "paint"
+    let view = View { width: 64, height: 48 }
+    let q = project_view(project, view)
+    let old = project_read(project, content, q)
+    let original = project_frame(old.data, project, q)?
+    assert original.pick_object(20, 24) == .Some("root")
+    import_visual(mut content, "albedo", "texture", "P3 1 1 255 0 0 255")?
+    assert project_read(project, content, q) == old
+    let version = content.revision
+    let ticket = ichor.content.prepare(mut content, version, "artist", false)?
+    let generation = ichor.content.publish(mut content, "artist", ticket.attempt, true)?
+    assert project_read(project, content, q).code == "content.stale"
+    project.content_generation = generation
+    assert project_read(project, content, q).code == "conflict.stale_generation"
+    let current = project_view(project, view)
+    assert (try project_frame(old.data, project, current)).is_err()
+    let now = project_frame(project_read(project, content, current).data, project, current)?
+    assert original.rgba != now.rgba && now.origin.publication != original.origin.publication
+    assert now.pick_object(20, 24).is_none() && original.pick_object(20, 24) == .Some("root")
+    assert now.rgba[(24 * 64 + 32) * 4 + 2] == 255
+    let revision = content.revision
+    ichor.content.revoke(mut content, revision, "artist", "albedo")?
+    assert project_read(project, content, current) == ichor.rpc.reject("asset.rights")
+    assert original.rgba[(24 * 64 + 20) * 4] == 128
+    project.revision += 1
+    assert project_read(project, content, current) == ichor.rpc.reject("conflict.stale_revision")
+}
+
+priv fn changed_frame(data: std.json.Value, field: str, value: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = data else { return .Null }
+    let result = std.json.object()
+    result.push(field, value)
+    for i in 0..keys.len() {
+        if keys[i] != field { result.push(keys[i], values[i]) }
+    }
+    result.finish()
+}
+
+test "RENDER-SNAP-002 scene decoder binds request, cursor, catalog, product pins, pixels and ordered identities" {
+    let project = ichor.scene.State.new()
+    let content = ichor.content.State.new()
+    project.content_generation = publish_visual(mut content)?
+    project.scenes[0].objects[0].asset_kind = "texture"
+    project.scenes[0].objects[0].asset_id = "albedo"
+    project.scenes[0].objects.push(ichor.scene.Object { object_id: "other", name: "Other" })
+    let q = project_view(project, View { width: 7, height: 5 })
+    let data = scene_picture(project, content, q)?
+    let frame = project_frame(data, project, q)?
+    let reordered = changed_frame(data, "sha256", data.get("sha256")?)
+    assert project_frame(reordered, project, q)?.rgba == frame.rgba
+    let forged = q.clone()
+    forged.view.yaw = 0.125
+    assert (try project_frame(data, project, forged)).is_err()
+    forged = q.clone()
+    forged.scene_id = "another-scene"
+    assert (try project_frame(data, project, forged)).is_err()
+    forged = q.clone()
+    forged.expected_revision += 1
+    assert (try project_frame(data, project, forged)).is_err()
+    let other = project.clone()
+    other.catalog = "different"
+    assert (try project_frame(data, other, q)).is_err()
+    other = project.clone()
+    other.sequence += 1
+    assert (try project_frame(data, other, q)).is_err()
+    other = project.clone()
+    other.generation = "reopened"
+    assert (try project_frame(data, other, q)).is_err()
+    other = project.clone()
+    other.scenes[0].objects[0].object_id = "replacement"
+    assert (try project_frame(data, other, q)).is_err()
+    let zeroes = std.enc.base64_str(std.bytes.Bytes.zeroed(7 * 5 * 4), .Standard)
+    for field in ["rgba_base64", "ids_base64"] {
+        for bytes in [zeroes.clone(), "!", zeroes.replace("A", "-"), "$zeroes===="] {
+            let altered = changed_frame(data, field, .Str(bytes.clone()))
+            assert (try project_frame(altered, project, q)).err() == .Some(Error { code: "render.invalid" })
+        }
+    }
+    let raw = data.encode()
+    for malformed in [raw.replace(r#""held":true"#, r#""held":false"#),
+        raw.replace(r#""world_revision":0"#, r#""world_revision":0,"debug":true"#),
+        raw.replace(r#""catalog":"cat-1""#, r#""catalog":"cat-1","catalog":"cat-1""#),
+        raw.replace(r#""assets":["#, r#""extra":0,"assets":["#),
+        raw.replace(r#""object_ids":["root","other"]"#, r#""object_ids":["other","root"]"#)] {
+        assert malformed != raw
+        assert (try project_frame(std.json.Value.parse(malformed)?, project, q)).is_err()
+    }
+    // Even recomputed checksums do not permit an out-of-range pick or a
+    // different texture generation, interval or publication in this frame.
+    let .Some(stamp) = scene_stamp(data, q, project.cursor(), project.catalog, project.scenes[0].objects) else {
+        assert false
+        return
+    }
+    let bad_ids = std.bytes.Bytes.with_capacity(frame.ids.len() * 4)
+    for i in 0..frame.ids.len() { bad_ids.push_u32_be(3) }
+    let ids = changed_frame(data, "ids_base64", .Str(std.enc.base64_str(bad_ids, .Standard)))
+    let resigned = changed_frame(ids, "sha256", .Str(scene_digest(std.json.encode(stamp), frame.rgba, bad_ids)))
+    assert (try project_frame(resigned, project, q)).is_err()
+    let invalid = stamp.clone()
+    assert stamp.preview.color == "sRGB primaries and transfer, straight RGBA8"
+    assert stamp.preview.temporal_history == "disabled" && stamp.preview.comparison == "none"
+    assert stamp.preview.shaders == shader_artifacts(frame.info.report.plan)
+    invalid.preview.color = "linear"
+    assert (try project_frame(scene_packet(frame, invalid)?, project, q)).is_err()
+    invalid = stamp.clone()
+    invalid.preview.temporal_history = "reused"
+    assert (try project_frame(scene_packet(frame, invalid)?, project, q)).is_err()
+    invalid = stamp.clone()
+    invalid.preview.shaders[0] = "unrecognized"
+    assert (try project_frame(scene_packet(frame, invalid)?, project, q)).is_err()
+    invalid = stamp.clone()
+    invalid.origin.products[0].generation = 0
+    assert (try project_frame(scene_packet(frame, invalid)?, project, q)).is_err()
+    invalid = stamp.clone()
+    invalid.origin.interval.end = 1
+    assert (try project_frame(scene_packet(frame, invalid)?, project, q)).is_err()
+    invalid = stamp.clone()
+    invalid.origin.publication = .None
+    assert (try project_frame(scene_packet(frame, invalid)?, project, q)).is_err()
+    invalid = stamp.clone()
+    invalid.object_ids[0] = "mislabelled"
+    assert (try scene_packet(frame, invalid)).err() == .Some(Error { code: "render.failed" })
+}
+
+test "Scene frame metadata and both native planes fit even beside a maximum request ID" {
+    let project = ichor.scene.State.new()
+    let content = ichor.content.State.new()
+    let q = project_view(project, View { width: 1600, height: 900 })
+    let reply = project_read(project, content, q)
+    assert reply.code.is_empty() && reply.data.get("rgba_base64")?.len() == 7_680_000
+    assert reply.data.get("ids_base64")?.len() == 7_680_000
+    assert ichor.rpc.respond(.Str("read"), reply).len() + 1_048_576 < 16_777_216
+    let small = project_view(project, View { width: 1, height: 1 })
+    let long = ""
+    for i in 0..1024 { long.push("x") }
+    project.scenes[0].objects[0].object_id = "${long}x"
+    assert project_read(project, content, small).code == "read.limit_exceeded"
+    project.scenes[0].objects[0].object_id = "root"
+    for i in 0..330 {
+        project.scenes[0].objects.push(ichor.scene.Object { object_id: "$i-${long[0..1000]}", name: "Extra" })
+    }
+    assert project_read(project, content, small).code == "read.limit_exceeded"
+}
+
+test "RENDER-SNAP-001 project picks track visible mesh surfaces through depth and camera changes" {
+    let content = ichor.content.State.new()
+    let project = ichor.scene.State.new()
+    let quad = "v -1 -1 0\nv 1 -1 0\nv 1 1 0\nv -1 1 0\nf 1 2 3 4"
+    import_visual(mut content, "panel", "mesh", quad)?
+    project.content_generation = publish_visual(mut content)?
+    project.scenes[0].objects[0].asset_kind = "mesh"
+    project.scenes[0].objects[0].asset_id = "panel"
+    project.scenes[0].objects.push(ichor.scene.Object { object_id: "near", name: "Panel",
+        position: [0.0, 0.0, -1.0], asset_kind: "mesh", asset_id: "panel" })
+    let q = project_view(project, View { width: 120, height: 100 })
+    let picture = scene_picture(project, content, q)?
+    let first = project_frame(picture, project, q)?
+    assert first.pick_object(60, 50) == .Some("near") && first.bounds("root").is_none()
+    assert first.pick_object(0, 0).is_none() && first.bounds("near").is_some()
+    q.view.z = -0.5
+    assert (try project_frame(picture, project, q)).is_err()
+    let second = project_frame(scene_picture(project, content, q)?, project, q)?
+    assert second.pick_object(60, 50) == .Some("root") && second.bounds("near").is_none()
+    assert first.pick_object(60, 50) == .Some("near")
+}

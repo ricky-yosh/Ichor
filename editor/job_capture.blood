@@ -1,0 +1,139 @@
+namespace ichoreditor
+
+// A job's verified bundle identifies a second, immutable attachment.
+// Request that image only after review. Never recapture the current scene
+// to fill a missing or expired frame.
+struct CaptureReview {
+    attachment: JobArtifact,
+    description: ichor.playback.Capture,
+    recording: std.json.Value,
+    checkpoint: std.json.Value,
+    historical: bool,
+    pixels: Vec<u8> = [],
+}
+
+fn JobStatus.owns(job: JobStatus, response: std.json.Value) -> bool {
+    let freshness = text_at(response, "freshness")
+    text_at(response, "status") == "succeeded" && text_at(response, "job_id") == job.job_id &&
+        text_at(response, "manifest_ref") == job.manifest_ref && text_at(response, "manifest_hash") == job.manifest_hash &&
+        text_at(response, "content_generation") == job.content_generation &&
+        (response.get("input_revision") ?? .Null).as_u64() == .Some(job.input_revision) &&
+        (freshness == "current" || freshness == "stale")
+}
+
+fn JobStatus.recorded_capture(job: JobStatus, bytes: Vec<u8>, old: bool) -> Option<CaptureReview> {
+    if job.status != "succeeded" || (job.operation != "game.run" && job.operation != "game.resume" &&
+        job.operation != "game.replay" && job.operation != "job.replay") { return .None }
+    let bundle = std.json.Value.parse_bytes(bytes) ?? return .None
+    if !ichor.rpc.unique(bundle) || bundle.get_view("schema")?.as_u64() != .Some(1) ||
+        text_at(bundle, "manifest_hash") != job.manifest_hash || text_at(bundle, "capture_status") != "succeeded" { return .None }
+    let record = bundle.get_view("recording")?
+    let manifest = record.get_view("manifest")?
+    if text_at(manifest, "project_id") != job.project_id || text_at(manifest, "content_generation") != job.content_generation ||
+        manifest.get_view("revision")?.as_u64() != .Some(job.input_revision) || record.get_view("capture_required")?.as_bool() != .Some(true) {
+        return .None
+    }
+    let attachment = std.json.decode<JobArtifact>(bundle.get_view("capture")?.encode()) ?? return .None
+    let frame = std.json.decode<ichor.playback.Capture>(record.get_view("capture")?.encode()) ?? return .None
+    if attachment.id != "capture-${job.job_id}" || attachment.manifest_ref != job.manifest_ref ||
+        attachment.media_type != "image/x-portable-pixmap" || attachment.hash != frame.hash ||
+        frame.content_generation != job.content_generation || frame.width != 128 || frame.height != 80 { return .None }
+    let checkpoint = bundle.get_view("summary")?.get_view("checkpoint")?.to_owned()
+    .Some(CaptureReview { attachment: move attachment, description: move frame, recording: record.to_owned(),
+        checkpoint: move checkpoint, historical: old || job.freshness == "stale" })
+}
+
+priv fn CaptureReview.checked_pixels(frame: CaptureReview, job: JobStatus, data: std.json.Value) -> Option<Vec<u8>> {
+    if !job.owns(data) { return .None }
+    let bytes = frame.attachment.verified(data)?
+    let result = std.json.object()
+    result.push("status", string("succeeded"))
+    result.push("checkpoint", frame.checkpoint)
+    result.push("recording", frame.recording)
+    result.push("ppm_base64", data.get_view("data_base64")?.to_owned())
+    // Reuse the renderer's checks for manifest, final state, tick, camera,
+    // history, shader, target, color format and image bytes.
+    let evidence = ichor.render.game_result(result.finish()) ?? return .None
+    if evidence.image_hash != frame.attachment.hash { return .None }
+    ppm_pixels(bytes, frame.description.width, frame.description.height)
+}
+
+fn JobWatch.forget_artifact(mut w: JobWatch) {
+    w.verified = ""
+    w.capture = .None
+}
+
+// A failed request invalidates the displayed bytes. Preserve an expiry
+// only for a request pinned to this bundle or its verified attachment.
+fn JobWatch.reject_artifact(mut w: JobWatch, params: std.json.Value, code: str) -> bool {
+    let .Some(job) = w.current else { return false }
+    let .Some(primary) = job.artifact else { return false }
+    let id = text_at(params, "artifact_id")
+    let hash = text_at(params, "expected_hash")
+    let matches = if id == primary.id { hash == primary.hash }
+        else if w.capture is .Some(frame) && id == frame.attachment.id { hash == frame.attachment.hash }
+        else { return false }
+    let expired = matches && code == "artifact.expired"
+    if expired { w.expired_artifact = .Some(primary.clone()) }
+    w.forget_artifact()
+    expired
+}
+
+fn JobWatch.accept_artifact(mut w: JobWatch, params: std.json.Value, data: std.json.Value) -> bool {
+    if params.get_view("offset").is_some() || params.get_view("length").is_some() { return true }
+    let .Some(job) = w.current else { return true }
+    let .Some(primary) = job.artifact else { return true }
+    let id = text_at(params, "artifact_id")
+    let expected = text_at(params, "expected_hash")
+    if id == primary.id {
+        w.forget_artifact()
+        if expected != primary.hash || !job.owns(data) { return false }
+        let .Some(bytes) = primary.verified(data) else { return false }
+        w.verified = primary.hash.clone()
+        w.capture = job.recorded_capture(bytes, text_at(data, "freshness") == "stale")
+    } else if w.capture is .Some(prior) && id == prior.attachment.id {
+        let frame = prior.clone()
+        if w.verified != primary.hash || expected != frame.attachment.hash { w.forget_artifact(); return false }
+        let .Some(pixels) = frame.checked_pixels(job, data) else { w.forget_artifact(); return false }
+        frame.historical = frame.historical || text_at(data, "freshness") == "stale"
+        frame.pixels = move pixels
+        w.capture = .Some(move frame)
+    }
+    true
+}
+
+fn synchronize_capture(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) needs { ui.WindowHost } {
+    let next: Option<Picture> = .None
+    let w = e.client.job
+    if e.client.allowed("job.get") && e.client.allowed("artifact.get") && e.showing("Job monitor") &&
+        !w.syncing && w.issue.is_empty() && w.capture is .Some(frame) && !frame.pixels.is_empty() &&
+        e.layout.canonical("Job monitor") is .Some(panel) && e.layout.locate(panel) is .Some(pos) {
+        let window = e.layout.roots[pos.root].id
+        if runner.is_open(window) {
+            next = .Some(Picture { panel, window, surface: runner.window_handle(window), digest: frame.attachment.hash.clone() })
+        }
+    }
+    if w.capture is .Some(active) {
+        synchronize_picture(mut e.capture_image, mut runner, next, active.pixels, active.description.width, active.description.height)
+    } else { synchronize_picture(mut e.capture_image, mut runner, .None, [], 0, 0) }
+}
+
+fn show_capture(mut v: ui.View<Action>, e: Editor, panel: u64, job: JobStatus) {
+    let .Some(frame) = e.client.job.capture else { return }
+    let shot = frame.description
+    let kind = if frame.historical || job.freshness == "stale" { "Historical capture" } else { "Pinned capture" }
+    let title = "$kind · r${job.input_revision} · ${job.content_generation} · tick ${shot.tick}"
+    e.appearance.heading(mut v, title)
+    if frame.pixels.is_empty() {
+        e.appearance.button(mut v, "capture", "Review captured frame", .Normal,
+            .Job { panel, id: job.job_id.clone(), command: .Image })
+        return
+    }
+    e.appearance.label(mut v, "Camera ${shot.camera} · ${std.json.encode(shot.eye)} · History ${shot.history}")
+    e.appearance.label(mut v, "${shot.width} × ${shot.height} · ${shot.format} · ${shot.comparison}")
+    paragraph(mut v, shot.hash, e.appearance)
+    if e.capture_image is .Some(upload) && upload.panel == panel && upload.digest == shot.hash &&
+        e.layout.locate(panel) is .Some(pos) && upload.window == e.layout.roots[pos.root].id {
+        observer_image(mut v, "capture-frame", ui.Size { w: 256.0, h: 160.0 }, upload.image, "$title · ${shot.camera}")
+    } else { e.appearance.label(mut v, "Preparing the recorded frame…") }
+}

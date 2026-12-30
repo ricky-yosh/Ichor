@@ -17,7 +17,17 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
-PLAN = json.loads((ROOT / "tools/qualification/manifest.json").read_text())
+sys.path.insert(0, str(ROOT / "tools"))
+from qualification.run import PLAN, listed_names, require_clean_lint
+
+# --list does not resolve test signatures. Each seeded fixture must run seeds 0 through 7.
+SEEDED = {
+    "ichor.animation.catch-up matches analytic root motion, marker count and exact tape replay",
+    "ichor.audio.offline fixture SVC-AUDIO-002 varied callback sizes repeat on exact draw replay",
+    "ichor.ecs.ECS-MUT-001 ECS-OBS-001 seeded live histories preserve oracle state and strict replay",
+    "ichor.input.SVC-INPUT-001 generated device and focus histories follow the button model",
+    "ichor.playback.E2E-RUN-001 independent movement count and strict tape reproduction",
+}
 SMOKE = (
     "engine/scene/types_tests.blood", "engine/scene/transaction_tests.blood",
     "engine/input/session_tests.blood", "storage/src/database_tests.blood",
@@ -133,6 +143,8 @@ def require_native(result, selected):
     require(len(result["choices"]) == len(selected)
             and selected == {item["name"]: item["cases"] for item in result["choices"]}, "test selection drift")
     for item in result["choices"]:
+        if item["name"] in SEEDED:
+            require(item["first"] == 0 and item["widths"] == [], f"seed range drift for {item['name']}")
         obs = item["observation"]
         require(obs["engine"] == "native" and obs["stop"] == "Complete" and not obs["budget_reached"]
                 and obs["ran"] == item["cases"] > 0 and not item["cached"],
@@ -141,11 +153,7 @@ def require_native(result, selected):
 
 def discover(out, label, targets):
     listing = command(out / f"{label}.json", "blood", "test", *targets, "--list", "--json")
-    selected = {item["name"]: item["cases"] for item in listing["choices"]}
-    require(listing["ok"] and listing["listed"] == len(listing["choices"]) == len(selected) > 0
-            and not listing["refusals"] and all(count > 0 for count in selected.values()),
-            f"{label} discovery failed")
-    return selected
+    return {name: 8 if name in SEEDED else 1 for name in listed_names(listing)}
 
 
 def parse_coverage(text):
@@ -191,12 +199,14 @@ def native_tests(out, editor, full):
     check = command(out / "check.json", "blood", "check", *SCOPES, "--json")
     require(check["ok"] and not check["diagnostics"], "Blood check diagnostics")
     lint = command(out / "lint.json", "blood", "lint", *SCOPES, "--json")
-    require(lint["count"] == 0 and not lint["diagnostics"], "Blood lint findings")
+    require_clean_lint(lint)
     targets = list(HEADLESS_SCOPES if full else SMOKE)
     if full and editor:
         targets.extend(("editor/", "player/"))
     args = ["blood", "test", *targets, "--engine", "native", "--timeout", "600" if full else "30", "--json"]
     selected = discover(out, "discovery", targets)
+    if full:
+        require(SEEDED <= selected.keys(), f"missing seeded fixtures: {sorted(SEEDED - selected.keys())}")
     result = command(out / "tests.json", *args)
     require_native(result, selected)
     print(f"{len(selected)} fresh native tests passed", flush=True)

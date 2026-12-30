@@ -5,6 +5,9 @@ pub struct Authored {
     pub object_id: str
     pub build_digest: str
     pub frame: ichor.gamecode.Frame
+    @std.Json(omit_empty: true) pub cinema: Option<ichor.cinema.Presentation> = .None
+    @std.Json(omit_empty: true) pub cinema_generation: str = ""
+    @std.Json(omit_empty: true) pub cinema_lease: Option<ichor.cinema.Cursor> = .None
     @std.Json(omit_empty: true) pub game: Option<ichor.gamecode.PlayState> = .None
 }
 
@@ -19,6 +22,10 @@ priv struct Program {
     ticks: Vec<ReplayTick> = []
     sound_history: Vec<ichor.audio.History> = []
     sound: SoundBatch = SoundBatch {}
+    cinema: Option<ichor.cinema.Presentation> = .None
+    cursor: Option<ichor.cinema.Cursor> = .None
+    cinema_disabled: bool = false
+    cinema_adoptions: Vec<CinemaAdoption> = []
 }
 
 priv fn attach_program(mut t: Timeline, scene: ichor.scene.Scene,
@@ -26,6 +33,8 @@ priv fn attach_program(mut t: Timeline, scene: ichor.scene.Scene,
     if build.project_id != t.scope.project_id || build.build_digest != digest ||
         build.content_generation != t.scope.content_generation { return "build.stale" }
     if !build.descriptor.roots.contains(t.scope.scene_id) { return "build.incompatible" }
+    if build.descriptor.collision is .Some(d) && d.scene_id == scene.scene_id &&
+        !ichor.gamecode.has_terrain(scene) { return "build.stale" }
     for i in 0..t.ids.len() {
         if t.ids[i] != t.scope.controlled { continue }
         let object = entity(t, i) catch { ichor.ecs.Error { code, .. } => return code }
@@ -52,34 +61,42 @@ priv fn attach_program(mut t: Timeline, scene: ichor.scene.Scene,
 /// Waiting for many slow ticks must not monopolize the project service.
 priv fn play_deadline() -> u64 { std.perf.now_ns().saturating_add(25_000_000_000) }
 
-/// Resolve animation only from the original run's scene and publication.
-/// A batch shares one set of graphs. The next request checks rights again.
-priv fn motion_roots(build: ichor.gamecode.Build, scene: ichor.scene.Scene, content: ichor.content.State)
-    -> Result<Vec<ichor.gamecode.RootBinding>, str> {
-    let .Some(spec) = build.descriptor.game else { return .Ok([]) }
-    if !ichor.gamecode.writes_motion(spec) { return .Ok([]) }
-    if build.project_id != content.project_id { return .Err("scope.invalid") }
+/// Resolve motion and terrain from the captured scene and publication.
+/// A batch shares the decoded assets. The next request checks rights again.
+priv fn scene_bindings(build: ichor.gamecode.Build, scene: ichor.scene.Scene, content: ichor.content.State)
+    -> Result<ichor.gamecode.SceneBindings, str> {
+    let bindings = ichor.gamecode.SceneBindings {}
+    let .Some(spec) = build.descriptor.game else { return .Ok(bindings) }
+    let motion = ichor.gamecode.writes_motion(spec)
+    if (motion || ichor.gamecode.has_terrain(scene)) && build.project_id != content.project_id {
+        return .Err("scope.invalid")
+    }
     let roots: Vec<str> = []
     for controller in scene.objects {
-        if controller.asset_kind == "animation" && !roots.contains(controller.asset_id) {
+        if ((controller.asset_kind == "animation" && motion) || controller.asset_kind == "terrain") &&
+            !roots.contains(controller.asset_id) {
             roots.push(controller.asset_id.clone())
         }
     }
-    if roots.is_empty() { return .Ok([]) }
+    if roots.is_empty() { return .Ok(bindings) }
     let bundle = ichor.content.published_bundle(content, build.content_generation, roots) catch {
         ichor.content.Error { code, .. } => return .Err(code)
     }
-    ichor.gamecode.root_bindings(scene, bundle)
+    if build.descriptor.collision is .Some(d) && d.scene_id == scene.scene_id &&
+        !ichor.gamecode.pair_in_bundle(build, bundle, [scene.clone()]) { return .Err("build.stale") }
+    if motion { bindings.roots = ichor.gamecode.root_bindings(scene, bundle)? }
+    bindings.terrain = ichor.gamecode.terrain_set(spec, scene, bundle)?
+    .Ok(bindings)
 }
 
 /// The module advances displacement from the authored origin. Every frame
 /// runs on this staged timeline, including delivery and barrier validation.
 priv fn play_frames(mut t: Timeline, source: ichor.gamecode.State, actions: Vec<i64>, deadline: u64,
-    roots: Vec<ichor.gamecode.RootBinding>, bank: Result<ichor.audio.SceneBank, ichor.audio.Error>) -> str
+    mut bindings: ichor.gamecode.SceneBindings, mut screen: ichor.cinema.Screen, bank: Result<ichor.audio.SceneBank, ichor.audio.Error>) -> str
     needs { std.sys.Fs, std.sys.Process } {
     let .Some(program) = std.mem.replace(mut t.program, .None) else { return "run.mode" }
     if program.build.descriptor.game is .Some(spec) {
-        let code = play_game(mut t, source, spec, mut program, actions, deadline, roots, bank)
+        let code = play_game(mut t, source, spec, mut program, actions, deadline, mut bindings, mut screen, bank)
         if code.is_empty() { t.program = .Some(move program) }
         return code
     }
@@ -118,9 +135,26 @@ priv fn play_run(mut run: State, source: ichor.gamecode.State, content: ichor.co
     }
     let staged = run.current.clone()
     let .Some(scene) = run.scene else { return ichor.rpc.reject("run.mode") }
-    let code = match motion_roots(program.build, scene, content) {
-        .Ok(roots) => play_frames(mut staged, source, actions, play_deadline(), roots, sound_bank(program, content)),
-        .Err(error) => error,
+    let screen = run_screen(program, scene, content, true) catch {
+        ichor.cinema.Error { code, id, .. } => {
+            if code != "asset.rights" && code != "content.missing" && code != "content.generation" {
+                return finish_attempt(mut run, access, "run.play", request, change, move binding, move staged, code)
+            }
+            ichor.cinema.Screen.withdrawn(program.cursor, ichor.cinema.Error { code, id })
+        }
+    }
+    let code = match scene_bindings(program.build, scene, content) {
+        .Ok(bindings) => {
+            bindings.terrain.resume(mut run.terrain)
+            let result = play_frames(mut staged, source, actions, play_deadline(), mut bindings, mut screen,
+                sound_bank(program, content))
+            run.terrain = bindings.terrain.take_pages()
+            result
+        },
+        .Err(error) => {
+            run.terrain = ichor.gamecode.TerrainPages.empty()
+            error
+        },
     }
     finish_attempt(mut run, access, "run.play", request, change, move binding, move staged, code)
 }
@@ -131,7 +165,8 @@ pub fn handle_runtime(mut state: State, project: ichor.scene.State, content: ich
     access: ichor.rpc.Access, method: str, params: std.json.Value) -> ichor.rpc.Reply
     needs { std.sys.Fs, std.sys.Process } {
     let checkpoint = method == "run.checkpoint" || method == "run.rewind"
-    if method != "run.start_authored" && method != "run.play" && !checkpoint {
+    let adoption = method == "run.adopt_cinema"
+    if method != "run.start_authored" && method != "run.play" && !checkpoint && !adoption {
         return handle_project(mut state, project, access, method, params)
     }
     if !access.build || access.writer.is_empty() || access.restricted || access.delegated {
@@ -140,13 +175,16 @@ pub fn handle_runtime(mut state: State, project: ichor.scene.State, content: ich
     if source.pinned_root().is_none() { return ichor.rpc.reject("source.untrusted") }
     if method == "run.start_authored" {
         if params.len() != 9 { return invalid() }
-        return launch(mut state, project, access, params, ichor.gamecode.active_build(source))
+        return launch(mut state, project, access, params, ichor.gamecode.active_build(source), content)
     }
     let .Ok(request) = try std.json.decode<Preconditions>(params.encode()) else { return invalid() }
     if params.len() != 7 || request.target != "run" { return invalid() }
     let name = ""
     let actions: Vec<i64> = []
-    if checkpoint {
+    if adoption {
+        name = (params.get("cinema_generation") ?? .Null).as_str() ?? return invalid()
+        if name.is_empty() || name.len() > 128 { return invalid() }
+    } else if checkpoint {
         name = (params.get("name") ?? .Null).as_str() ?? return invalid()
     } else {
         let .Ok(input) = try params.get("actions") else { return invalid() }
@@ -158,6 +196,9 @@ pub fn handle_runtime(mut state: State, project: ichor.scene.State, content: ich
     }
     for run in mut state.runs {
         if owns(run.state.current.runner, access) && run.state.current.scope.world_id == request.world_id {
+            if adoption {
+                return adopt_cinema(mut run.state, project, content, source, access, request, name)
+            }
             if checkpoint {
                 return game_checkpoint(mut run.state, source, access, method, request, name)
             }

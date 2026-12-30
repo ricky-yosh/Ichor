@@ -1,0 +1,107 @@
+namespace ichorchecks
+
+priv fn begin_upload(h: App, bytes: Vec<u8>, writer: str) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let params = merge(project_params(), obj([("size", value(bytes.len())), ("digest", str_value(sha(bytes)))]))
+    let stage = h.checked("author.block.begin", params, writer)?
+    assert exact_keys(stage, ["token"])
+    merge(project_params(), stage)
+}
+
+priv fn chunk(stage: std.json.Value, offset: u64, bytes: [u8]) -> std.json.Value needs { std.test.Asserts } {
+    merge(stage, obj([("offset", value(offset)), ("hex", str_value(std.enc.hex_str(bytes)))]))
+}
+
+// The token and chunk contents go over stdin, including on rejection.
+fn stage_block(h: App, bytes: Vec<u8>, writer: str = "owner") -> str
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let stage = begin_upload(h, bytes, writer)?
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = std.num.min(at + 262_144, bytes.len())
+        let result = h.checked("author.block.append", chunk(stage, at, bytes[at..end]), writer)?
+        assert number(result, "received") == end
+        at = end
+    }
+    let block = h.checked("author.block.finish", stage, writer)?
+    assert number(block, "size") == bytes.len() && text(block, "digest") == sha(bytes)
+    text(stage, "token")
+}
+
+test "AUTHOR-002 source-recovery-v1 rejects invalid CLI and RPC chunks without publication" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = h.start("blocks")?
+        defer std.sys.IoChild.abort(move server)
+        let begin = "author.block.begin"
+        let append = "author.block.append"
+        let finish = "author.block.finish"
+        let cancel = "author.block.cancel"
+        let ids: Vec<str> = [begin, append.clone(), finish.clone(), cancel.clone()]
+        h.catalog(ids, "a")?
+        let before = h.call("session.snapshot", scope_params())?
+        let saved = sha(std.sys.Fs.read(h.project)?)
+        let bytes: Vec<u8> = [0, 1, 2]
+        let stage = begin_upload(h, bytes, "a")?
+        for denied in ["viewer", "agent"] {
+            let query = obj([("ids", value(ids))])
+            let allowed = h.checked("control.discover", query, denied)?
+            assert field(allowed, "entries").len() == 0
+            assert text(h.wire(denied, finish, stage)?, "error.data.code") == "capability.denied"
+            let _ = h.checked(cancel, stage, denied, "capability.denied")?
+        }
+        let _ = h.checked(append, put(chunk(stage, 0, bytes), "path", str_value("../wrong")), "a", "validation.failed")?
+        let _ = h.checked(finish, put(stage, "project_id", str_value("other")), "a", "project.unknown")?
+        let _ = h.checked(finish, stage, "b", "block.token")?
+        assert text(h.wire("b", append, chunk(stage, 0, bytes))?, "error.data.code") == "block.token"
+        let empty = chunk(stage, 0, b"")
+        let huge = put(empty, "hex", str_value("0".repeat(1_048_576 - empty.encode().len())))
+        assert huge.encode().len() == 1_048_576
+        let _ = h.checked(append, huge, "a", "cli.invalid_params")?
+        let _ = h.checked(append, chunk(stage, 1, b"x"), "a", "block.offset")?
+        let first = chunk(stage, 0, bytes[0..2])
+        assert number(h.checked(append, first, "a")?, "received") == 2
+        assert number(h.by_socket(append, first, "a")?, "received") == 2
+        let _ = h.checked(append, chunk(stage, 0, b"x"), "a", "block.offset")?
+        let _ = h.checked(finish, stage, "a", "block.incomplete")?
+        let _ = h.checked(append, chunk(stage, 2, b"x"), "a")?
+        assert text(h.wire("a", finish, stage)?, "error.data.code") == "block.digest"
+        let _ = h.checked(finish, stage, "a", "block.digest")?
+        let _ = h.checked(cancel, stage, "a")?
+        let _ = h.checked(finish, stage, "a", "block.token")?
+        assert !std.sys.Fs.exists("${h.project}.blocks")?
+        assert h.call("session.snapshot", scope_params())? == before
+        assert sha(std.sys.Fs.read(h.project)?) == saved
+        h.stop(mut server)?
+    }
+}
+
+test "AUTHOR-002 source-recovery-v1 kills the authority after install and reopens with the old root" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let first = h.start("install")?
+        defer std.sys.IoChild.abort(move first)
+        let before = h.call("session.snapshot", scope_params())?
+        let saved = sha(std.sys.Fs.read(h.project)?)
+        let bytes = Vec.filled<u8>(655_360, 1)
+        let token = stage_block(h, bytes, "a")?
+        h.kill(mut first)?
+        let path = "${h.project}.blocks/${sha(bytes)}"
+        assert std.sys.stat_mode(std.os.lstat_bytes(path)?) == 0o100600
+        assert std.sys.Fs.read(path)? == bytes && std.sys.Fs.read("$path.backup")? == bytes
+        assert sha(std.sys.Fs.read(h.project)?) == saved
+        let next = h.start("restart")?
+        defer std.sys.IoChild.abort(move next)
+        let request = put(project_params(), "token", str_value(token))
+        let _ = h.checked("author.block.finish", request, "a", "block.token")?
+        let after = h.call("session.snapshot", scope_params())?
+        assert number(after, "revision") == number(before, "revision")
+        assert text(after, "content_generation") == text(before, "content_generation")
+        assert sha(std.sys.Fs.read(h.project)?) == saved
+        h.stop(mut next)?
+    }
+}

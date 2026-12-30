@@ -99,8 +99,9 @@ class Checker(unittest.TestCase):
         self.assertEqual(check.make_report(self.out)["outcomes"]["PERF-01"], "incomplete")
 
     def test_obsolete_physics_adapter_is_incompatible(self):
+        obsolete = f"ichor.reference/1/blood-{check.PLAN['compiler']}"
         self.edit("game-3d-arena-v1-native.json",
-                  lambda rows: rows[2]["manifest"].update(backend_revision="ichor.reference/1/blood-0.0.23"))
+                  lambda rows: rows[2]["manifest"].update(backend_revision=obsolete))
         self.assertIn("drift", check.make_report(self.out)["errors"]["performance"])
 
     def test_changed_seed_is_incompatible(self):

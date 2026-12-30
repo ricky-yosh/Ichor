@@ -1,0 +1,438 @@
+namespace ichorchecks
+
+priv fn terrain_scope(rev: u64, source: u64, generation: str = "cg-1") -> std.json.Value needs { std.test.Asserts } {
+    let base = merge(scene_target(), json(r#"{"catalog":"cat-1","asset_id":"ridge","schema":1,"scope":"shared"}"#))
+    merge(base, obj([("expected_revision", value(rev)), ("source_revision", value(source)),
+        ("content_generation", str_value(generation))]))
+}
+
+priv fn terrain_create(h: App, rev: u64, control: bool = false, large: bool = false) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let commands = json(r#"[{"op":"source.create","kind":"terrain","name":"Ground","license":"CC0","notice":"Ichor ground","placements":["root"]},
+        {"op":"terrain.create","version":1,"tiles":2,"span":8,"spacing_mm":1000,"base_mm":0}]"#)
+    if large {
+        let grid = merge(field(commands, "1"), json(r#"{"tiles":256,"span":64}"#))
+        commands = array([field(commands, "0"), grid])
+    }
+    let args = put(terrain_scope(rev, 0), "commands", commands)
+    if control { args = merge(args, json(r#"{"scene_id":"scene-other","asset_id":"control"}"#)) }
+    h.checked("author.source.apply", keyed(args, if control { "control" } else { "ridge" }), "a")?
+}
+
+priv fn terrain_read(h: App, id: str = "ridge") -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, std.os.Errno } {
+    let query = put(project_params(), "asset_id", str_value(id))
+    let info = h.by_socket("author.source.inspect", query, "b")?
+    assert equivalent(h.checked("author.source.inspect", query, "a")?, info)
+    assert text(info, "kind") == "terrain" && text(info, "issue").is_empty()
+    info
+}
+
+priv fn terrain_stroke() -> std.json.Value needs { std.test.Asserts } {
+    json(r#"{"op":"terrain.stroke","version":1,"brush":"raise","radius_mm":3000,"strength_bp":3500,
+        "falloff_bp":6000,"path":[{"x_mm":-2000,"z_mm":0},{"x_mm":2000,"z_mm":0}]}"#)
+}
+
+priv fn terrain_height(data: std.json.Value, x: i64, z: i64) -> i64 needs { std.test.Asserts } {
+    let span = number(data, "span").to_i64()
+    let tx: i64 = if x < 0 { -1 } else { 0 }
+    let tz: i64 = if z < 0 { -1 } else { 0 }
+    for block in items(field(data, "blocks")) {
+        if real(block, "tile.x").to_i64() != tx || real(block, "tile.z").to_i64() != tz { continue }
+        for s in items(field(block, "samples")) {
+            if number(s, "index").to_i64() == (z - tz * span) * (span + 1) + x - tx * span { return real(s, "y_mm").to_i64() }
+        }
+    }
+    real(data, "base_mm").to_i64()
+}
+
+priv fn terrain_ridge(data: std.json.Value) needs { std.test.Asserts } {
+    let total: i64 = 0
+    let count: u64 = 0
+    let blocks = items(field(data, "blocks"))
+    assert blocks.len() == 4
+    for block in blocks {
+        assert lower_hex(text(block, "digest"), 64)
+        for sample in items(field(block, "samples")) {
+            total += real(sample, "y_mm").to_i64()
+            count += 1
+        }
+    }
+    assert count == 45 && total == 10834
+    assert terrain_height(data, 0, 0) == 350 && terrain_height(data, 0, 1) == 350
+    assert terrain_height(data, 0, 2) == 194 && terrain_height(data, 0, 3) == 0
+}
+
+priv fn terrain_stage(h: App, rev: u64, content: u64) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let stage = merge(project_params(), json(r#"{"license":"CC0","notice":"Terrain seam fixture"}"#))
+    let args = put(revision(stage, rev), "expected_content_revision", value(content))
+    let result = h.checked("project.stage", keyed(args, "stage-$rev"))?
+    assert items(field(result, "roots")).contains(str_value("ridge"))
+    result
+}
+
+priv fn terrain_product(h: App, pin: std.json.Value, id: str, large: bool = false) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let args = merge(project_params(), obj([("asset_id", str_value(id)), ("kind", str_value("terrain")),
+        ("content_generation", field(pin, "content_generation"))]))
+    let product = h.checked("content.resolve", args)?
+    let bytes = raw_array(product, "data")
+    assert bytes.len() >= 16 && std.bytes.eq(bytes[0..4], b"TRN1")
+    assert sha(bytes) == text(product, "product_hash")
+    assert text(product, "recipe.source_hash") == text(product, "product_hash")
+    if large {
+        assert std.bytes.load_u16_le(bytes, 4) == 256 && std.bytes.load_u16_le(bytes, 6) == 64
+    } else {
+        assert std.bytes.load_u16_le(bytes, 4) == 2 && std.bytes.load_u16_le(bytes, 6) == 8
+    }
+    assert std.bytes.load_u16_le(bytes, 8) == 1000 && std.bytes.load_u32_le(bytes, 10) == 2147483648
+    product
+}
+
+priv fn terrain_run(h: App, pin: std.json.Value, rev: u64, key: str = "") -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let session = h.call("session.info", json("{}"))?
+    let args = merge(scope_params(), pick(session, ["session_incarnation"]))
+    let start = put(merge(revision(args, rev), pick(pin, ["content_generation"])), "target", str_value("run"))
+    h.checked("run.start", keyed(start, if key.is_empty() { "view-$rev" } else { key.clone() }))?
+}
+
+priv fn terrain_image(h: App, run: std.json.Value, product: std.json.Value) -> str
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let args = json(r#"{"view":{"width":65,"height":49,"x":0,"y":-7,"z":-7,"pitch":0.7853981633974483},
+        "pick":{"x":32,"y":24}}"#)
+    let picture = h.checked("run.render", merge(at_snapshot(run), args))?
+    assert text(picture, "pick.source_id") == "root"
+    assert text(picture, "origin.publication.content_generation") == text(run, "content_generation")
+    assert column(field(picture, "origin.publication.assets"), "product_hash").contains(text(product, "product_hash"))
+    let ppm = base64(picture, "ppm_base64")
+    assert sha(ppm) == text(picture, "sha256")
+    sha(ppm)
+}
+
+// Both the editor worker and CLI witnesses start at the same P10/G4
+// boundary, with an independent scene using an identical flat surface.
+fn terrain_seam(h: App, large: bool = false) -> (u64, std.json.Value)
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let second = merge(scene_target(), json(r#"{"expected_revision":0,"idempotency_key":"second","scene_id":"scene-other",
+        "commands":[{"op":"scene.create","name":"Control scene"}]}"#))
+    let _ = h.checked("author.scene.create", second)?
+    let _ = terrain_create(h, 1, true, large)?
+    let _ = terrain_create(h, 2, false, large)?
+    for i in 3..10 {
+        let marker = json(r#"{"op":"entity.create","parent":{"object_id":"root"},"temp_id":"mark"}"#)
+        let cmd = put(marker, "name", str_value("Marker $i"))
+        let args = put(revision(scene_target(), i), "commands", array([cmd]))
+        let _ = h.checked("edit.apply", keyed(args, "marker-$i"))?
+    }
+    let staged = terrain_stage(h, 10, 0)?
+    let head = number(staged, "content_revision")
+    let _ = publish_content(h, head)?
+    let _ = publish_content(h, head)?
+    let g4 = publish_content(h, head)?
+    (head, g4)
+}
+
+test "TERRAIN-001 TERRAIN-002 terrain-seam-v1 CLI and RPC P10 G4 to P13 G5 with recovery and pinned picks" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = h.media("terrain")?
+        defer std.sys.IoChild.abort(move server)
+        let discovery = h.checked("control.discover",
+            json(r#"{"ids":["author.source.plan"],"projection":["params"],"max_depth":16}"#), "a")?
+        assert discovery.encode().contains("terrain.create") && discovery.encode().contains("terrain.stroke")
+        let (head, g4) = terrain_seam(h)?
+        let pin = text(g4, "content_generation")
+        assert pin.starts_with("cg-4-")
+        let flat = terrain_read(h)?
+        let control = terrain_read(h, "control")?
+        assert number(flat, "revision") == 10 && number(flat, "source_revision") == 3
+        assert equivalent(field(flat, "data"), field(control, "data"))
+        let marker = field(h.checked("session.snapshot", scope_params())?, "objects.1")
+        let root = terrain_scope(10, 3, pin)
+        let edit = put(root, "commands", array([terrain_stroke()]))
+        let plan = h.checked("author.source.plan", edit, "a")?
+        assert equivalent(plan, h.by_socket("author.source.plan", edit, "a")?)
+        let diagnostic = field(plan, "diagnostics.0")
+        assert number(diagnostic, "changed") == 45 && number(diagnostic, "sum_delta_mm") == 10834
+        assert field(diagnostic, "written").len() == 4 && field(diagnostic, "rebuild").len() == 4
+        let path = json(r#"[{"x_mm":-2000,"z_mm":0},{"x_mm":0,"z_mm":0},{"x_mm":0,"z_mm":0},
+            {"x_mm":2000,"z_mm":0},{"x_mm":-2000,"z_mm":0}]"#)
+        let retraced = put(root, "commands", array([put(terrain_stroke(), "path", path)]))
+        let alt = h.checked("author.source.plan", retraced, "a")?
+        assert text(plan, "source_digest") == text(alt, "source_digest")
+        assert text(plan, "digest") != text(alt, "digest")
+        let changed = keyed(put(retraced, "digest", field(plan, "digest")), "different-path")
+        let _ = h.checked("author.source.apply", changed, "a", "conflict.plan_digest")?
+        let save = keyed(put(edit, "digest", field(plan, "digest")), "seam")
+        let _ = h.checked("author.source.apply", save, "agent", "capability.denied")?
+        assert equivalent(flat, terrain_read(h)?)
+        let _ = h.by_socket("author.source.apply", save, "a", true)?
+        let lookup = keyed(scope_params(), "seam")
+        let receipt = h.checked("transaction.get", lookup, "a")?
+        assert number(receipt, "revision") == 11
+        let stale = keyed(edit, "race")
+        let _ = h.checked("author.source.apply", stale, "agent", "capability.denied")?
+        let details = json(r#"{"code":"conflict.stale_revision","details":{"current":11,"expected":10,"changed_paths":["source/ridge"]}}"#)
+        assert equivalent(field(plan, "changed_paths"), field(details, "details.changed_paths"))
+        h.scoped_error("author.source.apply", stale, "b", details)?
+        let raised = terrain_read(h)?
+        terrain_ridge(field(raised, "data"))
+        h.kill(mut server)?
+        let resumed = h.media("recovered")?
+        defer std.sys.IoChild.abort(move resumed)
+        assert equivalent(receipt, h.by_socket("transaction.get", lookup, "a")?)
+        assert equivalent(receipt, h.checked("author.source.apply", save, "a")?)
+        assert equivalent(raised, terrain_read(h)?)
+        let events = put(scope_params(), "after_sequence", value<u64>(10))
+        assert field(h.by_socket("transaction.list", events, "b")?, "events").len() == 1
+        let flat_product = terrain_product(h, g4, "ridge")?
+        let old = terrain_run(h, g4, 11)?
+        let old_hash = terrain_image(h, old, flat_product)?
+        let pending = number(terrain_stage(h, 11, head)?, "content_revision")
+        let candidate = h.checked("content.prepare", revision(project_params(), pending))?
+        let _ = h.by_socket("content.cancel", publish_params(candidate))?
+        let reason = json(r#"{"code":"content.attempt","asset_id":""}"#)
+        let detail = put(reason, "detail", str_value(field(candidate, "attempt").encode()))
+        let expected = put(json(r#"{"code":"content.attempt"}"#), "details", detail)
+        h.scoped_error("content.publish", publish_params(candidate), "owner", expected)?
+        let tx = field(receipt, "transaction_id")
+        let undo = keyed(put(terrain_scope(11, 11, pin), "transaction_id", tx), "undo-seam")
+        assert number(h.checked("author.source.undo", undo, "a")?, "revision") == 12
+        assert equivalent(field(terrain_read(h)?, "data"), field(flat, "data"))
+        let redo = keyed(put(terrain_scope(12, 12, pin), "transaction_id", tx), "redo-seam")
+        assert number(h.by_socket("author.source.redo", redo, "a")?, "revision") == 13
+        assert equivalent(field(terrain_read(h)?, "data"), field(raised, "data"))
+        let last = number(terrain_stage(h, 13, pending)?, "content_revision")
+        let g5 = publish_content(h, last, true)?
+        assert text(g5, "content_generation").starts_with("cg-5-")
+        let product = terrain_product(h, g5, "ridge")?
+        assert raw_array(product, "data").len() == 16 + 4 * 4 + 45 * 6
+        assert text(product, "product_hash") != text(flat_product, "product_hash")
+        assert equivalent(flat_product, terrain_product(h, g4, "ridge")?)
+        assert equivalent(terrain_product(h, g4, "control")?, terrain_product(h, g5, "control")?)
+        assert equivalent(field(control, "data"), field(terrain_read(h, "control")?, "data"))
+        assert equivalent(marker, field(h.checked("session.snapshot", scope_params())?, "objects.1"))
+        let fresh = terrain_run(h, g5, 13)?
+        assert terrain_image(h, old, flat_product)? == old_hash
+        assert terrain_image(h, fresh, product)? != old_hash
+        h.stop(mut resumed)?
+    }
+}
+
+// A real project game consumes host-owned terrain through the public
+// motion and query contracts. The package must not depend on a source file.
+priv fn terrain_game() -> str {
+    r#"namespace game
+
+pub fn register() -> Vec<System> {
+    [.{ id: "walk", update: walk }]
+}
+
+priv fn walk(input: GameInput, prior: GameOutput, mut out: Changes) {
+    let x: f64 = -2.0
+    if input.world.tick == 0 {
+        out.put.push(.{ id: "game-walker", shape: "box", solid: true, layer: 2, position: [-2.0, -1.0, -2.0] })
+    } else {
+        let .Some(walker) = actor(input, prior, "game-walker") else { return }
+        let step: f64 = if input.action == "right" { 0.5 } else { -0.5 }
+        x = walker.position[0] + step
+    }
+    out.motion.push(.{ actor: "game-walker", op: "ground", vector: [x, 0.0, x] })
+    out.queries = [
+        .{ id: "center", kind: "ray", start: [0.0, -2.0, 0.0], delta: [0.0, 3.0, 0.0] },
+        .{ id: "seam", kind: "ray", start: [2.5, -2.0, 0.5], delta: [0.0, 3.0, 0.0] },
+    ]
+}
+"#
+}
+
+priv fn terrain_walk(game: std.json.Value, tick: u64, x: f64, height: f64) needs { std.test.Asserts } {
+    assert number(game, "tick") == tick
+    let actor = by_id(field(game, "actors"), "game-walker")
+    assert real(actor, "position.0") == x && real(actor, "position.2") == x
+    assert (real(actor, "position.1") + 0.5 + height).abs() < 1.0e-8
+    let held = json(r#"[{"a":"root","b":"game-walker","kind":"stay"}]"#)
+    assert equivalent(field(game, "dynamics.contacts"), held)
+    assert field(game, "hits").len() == 2 && column(field(game, "hits"), "actor") == ["root", "root"]
+    assert (real(game, "hits.0.distance") - 1.65).abs() < 1.0e-8
+    assert (real(game, "hits.1.distance") - 1.671).abs() < 1.0e-8
+}
+
+test "TERRAIN-002 terrain-seam-v1 3D traversal replay and installed cold continuation" {
+    provide { std.sys.Host, std.os.Libc } { terrain_install_case(false)? }
+}
+
+test "TERRAIN-002 256 by 256 installed terrain traverses both sides across cold process continuations" {
+    provide { std.sys.Host, std.os.Libc } { terrain_install_case(true)? }
+}
+
+fn terrain_walker(h: App, source: str) -> std.json.Value
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let _ = h.call("project.create", create_game("3d"))?
+    overwrite("$source/src/game.blood", std.bytes.of_str(terrain_game()))?
+    let module = json(std.sys.Fs.read_text("$source/module.json")?)
+    let systems = json(r#"[{"id":"walk","reads":["actors","motion"],"writes":["actors","motion","queries"]}]"#)
+    let descriptor = put(module, "game", put(field(module, "game"), "systems", systems))
+    overwrite("$source/module.json", descriptor.encode())?
+    h.reconcile("adopt-game")?
+}
+
+priv fn terrain_install_case(large: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let dir = temporary()?
+    defer Workspace.close(move dir)
+    let h = App.new(dir.path())
+    let server = h.media("terrain-game")?
+    defer std.sys.IoChild.abort(move server)
+    let source = dir.join("source")?
+    let project = terrain_walker(h, source)?
+    let _ = terrain_create(h, 0, false, large)?
+    let generation = "cg-1"
+    let old: u64 = 0
+    if large {
+        old = number(terrain_stage(h, 1, 0)?, "content_revision")
+        let _ = publish_content(h, old)?
+        let _ = publish_content(h, old)?
+        let g4 = publish_content(h, old)?
+        generation = text(g4, "content_generation")
+        assert generation.starts_with("cg-4-")
+        assert raw_array(terrain_product(h, g4, "ridge", true)?, "data").len() == 16
+    }
+    let args = put(terrain_scope(1, 1, generation), "commands", array([terrain_stroke()]))
+    let _ = h.checked("author.source.apply", keyed(args, "ridge-stroke"), "a")?
+    let staged = terrain_stage(h, 2, old)?
+    let pin = publish_content(h, number(staged, "content_revision"))?
+    if large {
+        assert text(pin, "content_generation").starts_with("cg-5-")
+        terrain_ridge(field(terrain_read(h)?, "data"))
+        let product = terrain_product(h, pin, "ridge", true)?
+        assert raw_array(product, "data").len() == 16 + 4 * 4 + 45 * 6
+    }
+    let build = media_build(h, project, pin, "release", "build", "start")?
+    let scene = h.call("session.snapshot", project_scene())?
+    let world = h.call("session.snapshot", play_world())?
+    let run = h.call("run.start_authored", authored_start(build, scene, world, "open"))?
+    let first = h.call("run.play", action(run, "forward", json(r#"{"actions":[0,1,1,1,1]}"#)))?
+    terrain_walk(field(first, "authored.game"), 5, 0.0, 0.35)
+    let back = json(r#"{"actions":[1,1,1,1,-1,-1,-1,-1,-1,-1,-1,-1]}"#)
+    let played = h.call("run.play", action(first, "back", back))?
+    let game = field(played, "authored.game")
+    terrain_walk(game, 17, -2.0, 0.272)
+    let trace = h.call("run.recording", at_snapshot(played))?
+    let replay = h.call("run.replay", action(played, "verify", pick(trace, ["sha256"])))?
+    assert number(replay, "verified_ticks") == 17
+    assert text(replay, "final_digest") == text(trace, "ticks.16.digest")
+    let pins = merge(pick(pin, ["content_generation", "project_snapshot"]), pick(build, ["build_digest"]))
+    let scope = merge(merge(project_params(), pick(scene, ["revision"])), pick(staged, ["roots"]))
+    let prepare = keyed(put(merge(scope, pins), "current_only", value(true)), "export")
+    let job = h.call("export.prepare", prepare)?
+    let package = text(h.call("export.publish", pick(job, ["job_id"]))?, "package_hash")
+    h.stop(mut server)?
+    std.sys.Fs.rename(source, dir.join("offline")?)?
+    let installed = dir.join("installed")?
+    let path = manifest_path(dir.join("packages")?, package)
+    let copy = installer(["install", installed.clone(), path.clone(), package.clone()])?
+    assert text(copy, "package_hash") == package
+    std.sys.Fs.rename(path, dir.join("detached")?)?
+    let middle = installer(["play", installed.clone(), package.clone(), "--actions", "[0,1,1,1,1]"])?
+    assert equivalent(field(middle, "game"), field(first, "authored.game"))
+    let tail = "[1,1,1,1,-1,-1,-1,-1,-1,-1,-1,-1]"
+    if large {
+        let right = installer(["play", installed.clone(), package.clone(), "--actions", "[1,1,1,1]"])?
+        terrain_walk(field(right, "game"), 9, 2.0, 0.272)
+        let again = installer(["play", installed.clone(), package.clone(), "--actions", "[-1,-1,-1,-1]"])?
+        terrain_walk(field(again, "game"), 13, 0.0, 0.35)
+        assert equivalent(field(again, "game.hits"), field(middle, "game.hits"))
+        tail = "[-1,-1,-1,-1]"
+    }
+    let finished = installer(["play", installed, package, "--actions", tail])?
+    assert equivalent(field(finished, "game"), game)
+}
+
+test "TERRAIN-001 real service rejects invalid and interrupted batches, restores all brushes and guards reversal" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let first = h.start("terrain-interrupt", [], true)?
+        defer std.sys.IoChild.abort(move first)
+        let _ = terrain_create(h, 0)?
+        let before = terrain_read(h)?
+        let args = put(terrain_scope(1, 1), "commands", array([terrain_stroke()]))
+        let save = keyed(args, "interrupt")
+        let arm = h.fault_for("author.source.apply", text(save, "idempotency_key"))?
+        let _ = h.call("debug.fault.arm", arm, "debug", "", 0, true)?
+        let _ = h.call("author.source.apply", save, "a", "fault.precommit", 1)?
+        assert flag(h.call("debug.fault.inspect", json("{}"), "debug", "", 0, true)?, "consumed")
+        h.kill(mut first)?
+        let server = h.start("terrain-resume", [], true)?
+        defer std.sys.IoChild.abort(move server)
+        assert equivalent(terrain_read(h)?, before)
+        let _ = h.checked("transaction.get", keyed(scope_params(), "interrupt"), "a", "outcome.unknown")?
+        let wrong = put(terrain_stroke(), "path", json(r#"[{"x_mm":8001,"z_mm":0}]"#))
+        let invalid = put(args, "commands", array([terrain_stroke(), wrong]))
+        let _ = h.checked("author.source.apply", keyed(invalid, "bad-hit"), "a", "terrain.hit")?
+        for setting in [r#"{"radius_mm":0}"#, r#"{"falloff_bp":10001}"#, r#"{"strength_bp":-1}"#,
+            r#"{"version":2}"#, r#"{"path":[]}"#] {
+            let stroke = merge(terrain_stroke(), json(setting))
+            let malformed = put(args, "commands", array([stroke]))
+            let failure = h.wire("a", "author.source.apply", keyed(malformed, "malformed"))?
+            assert text(failure, "error.data.code") == "validation.failed"
+        }
+        let stale = put(args, "source_revision", value<u64>(0))
+        let _ = h.checked("author.source.apply", keyed(stale, "stale"), "b", "conflict.stale_source")?
+        assert equivalent(terrain_read(h)?, before)
+        let cursor = put(scope_params(), "after_sequence", value<u64>(1))
+        assert field(h.by_socket("transaction.list", cursor, "b")?, "events").len() == 0
+        let raised = h.checked("author.source.apply", save, "a")?
+        assert number(raised, "revision") == 2
+        let ridge = field(terrain_read(h)?, "data")
+        terrain_ridge(ridge)
+        let revision: u64 = 2
+        for brush in ["lower", "flatten", "smooth", "raise"] {
+            let command = put(terrain_stroke(), "brush", str_value(brush))
+            if brush == "flatten" {
+                command = merge(command, json(r#"{"path":[{"x_mm":0,"z_mm":2000},{"x_mm":0,"z_mm":0}],"strength_bp":10000}"#))
+            }
+            if brush == "smooth" {
+                command = merge(command, json(r#"{"path":[{"x_mm":0,"z_mm":1000}],
+                    "radius_mm":2000,"strength_bp":10000,"falloff_bp":0}"#))
+            }
+            if brush == "raise" { command = put(command, "strength_bp", value<u64>(6300)) }
+            let change = put(terrain_scope(revision, revision), "commands", array([command]))
+            let plan = h.checked("author.source.plan", change, "b")?
+            assert equivalent(plan, h.by_socket("author.source.plan", change, "b")?)
+            assert equivalent(field(terrain_read(h)?, "data"), ridge)
+            let query = keyed(put(change, "digest", field(plan, "digest")), "pass-$brush")
+            let receipt = h.by_socket("author.source.apply", query, "b")?
+            revision += 1
+            assert number(receipt, "revision") == revision
+            let result = field(terrain_read(h)?, "data")
+            if brush == "lower" { assert equivalent(result, field(before, "data")) }
+            if brush == "flatten" { assert terrain_height(result, 0, 0) == 194 }
+            if brush == "smooth" { assert terrain_height(result, 0, 1) == 298 && terrain_height(result, 0, 2) == 181 }
+            if brush == "raise" { assert terrain_height(result, 0, 0) == 980 }
+            let scope = terrain_scope(revision, revision)
+            let wrong_undo = keyed(put(scope, "transaction_id", field(raised, "transaction_id")), "wrong-$brush")
+            let _ = h.checked("author.source.undo", wrong_undo, "a", "conflict.undo")?
+            assert equivalent(field(terrain_read(h)?, "data"), result)
+            let undo = keyed(put(scope, "transaction_id", field(receipt, "transaction_id")), "undo-$brush")
+            revision += 1
+            assert number(h.checked("author.source.undo", undo, "b")?, "revision") == revision
+            assert equivalent(field(terrain_read(h)?, "data"), ridge)
+        }
+        let packet = h.packet("a")?
+        defer packet.zeroize()
+        let next = put(terrain_scope(revision, revision), "commands", array([terrain_stroke()]))
+        std.sys.Fs.remove(h.grant("a"))?
+        reject_frame(h, mut server, packet, frame("author.source.apply", keyed(next, "expired")))?
+        let observed = h.by_socket("author.source.inspect", put(project_params(), "asset_id", str_value("ridge")), "b")?
+        assert number(observed, "revision") == revision && equivalent(field(observed, "data"), ridge)
+        h.stop(mut server)?
+    }
+}

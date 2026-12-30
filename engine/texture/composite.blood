@@ -1,0 +1,218 @@
+namespace ichor.texture
+
+fn decode_rgb(rgb: u32) -> ichor.mesh.Point {
+    ichor.mesh.xyz(ichor.content.paint_linear(rgb >> 16), ichor.content.paint_linear((rgb >> 8) & 255), ichor.content.paint_linear(rgb & 255))
+}
+
+fn encode_rgb(rgb: ichor.mesh.Point, alpha: u32) -> u32 {
+    (ichor.content.paint_srgb(rgb.x) << 24) | (ichor.content.paint_srgb(rgb.y) << 16) | (ichor.content.paint_srgb(rgb.z) << 8) | alpha
+}
+
+// Values stay premultiplied until the complete layer is masked. This makes
+// an eraser reveal the layer below without destroying earlier strokes.
+@derive(Copy)
+struct Blend { value: f64 = 0.0, alpha: f64 = 0.0 }
+
+fn Blend.add(mut b: Blend, v: f64, strength: f64, erase: bool) {
+    b.value *= 1.0 - strength
+    b.alpha *= 1.0 - strength
+    if !erase {
+        b.value += v * strength
+        b.alpha += strength
+    }
+}
+
+fn Blend.over(b: Blend, base: f64, amount: f64) -> f64 {
+    base * (1.0 - b.alpha * amount) + b.value * amount
+}
+
+@derive(Copy)
+struct VectorBlend {
+    value: ichor.mesh.Point = ichor.mesh.xyz(0.0, 0.0, 0.0), alpha: f64 = 0.0,
+}
+
+fn VectorBlend.add(mut b: VectorBlend, v: ichor.mesh.Point, strength: f64, erase: bool) {
+    b.value = b.value.scale(1.0 - strength)
+    b.alpha *= 1.0 - strength
+    if !erase {
+        b.value = b.value.add(v.scale(strength))
+        b.alpha += strength
+    }
+}
+
+fn VectorBlend.over(b: VectorBlend, base: ichor.mesh.Point, amount: f64) -> ichor.mesh.Point {
+    base.scale(1.0 - b.alpha * amount).add(b.value.scale(amount))
+}
+
+struct LayerMix {
+    mask: f64, rgb: VectorBlend = VectorBlend {}, normal: VectorBlend = VectorBlend {},
+    occlusion: Blend = Blend {}, roughness: Blend = Blend {}, metallic: Blend = Blend {},
+}
+
+fn LayerMix.add(mut mix: LayerMix, stroke: Stroke, w: f64) fails { Error } {
+    if w == 0.0 { return }
+    let v = stroke.ink
+    if v.mask is .Some(m) { mix.mask = mix.mask * (1.0 - w) + m * w }
+    if v.rgb is .Some(c) { mix.rgb.add(decode_rgb(c), w, stroke.erase) }
+    if v.occlusion is .Some(o) { mix.occlusion.add(o.to_f64(), w, stroke.erase) }
+    if v.roughness is .Some(r) { mix.roughness.add(r.to_f64(), w, stroke.erase) }
+    if v.metallic is .Some(m) { mix.metallic.add(m.to_f64(), w, stroke.erase) }
+    if v.normal is .Some(n) { mix.normal.add(stroke.basis.world(unit(n)?), w, stroke.erase) }
+}
+
+// A visible canvas can retain the unquantized, premultiplied inputs to
+// each layer. Between two adjacent span boundaries every saved weight is
+// constant, including the zero in a gap. Normals here are in world space.
+struct LayerRun { start: u64 = 0, end: u64 = std.u64.MAX, layers: Vec<LayerMix> = [] }
+
+struct LayerCache {
+    capture: bool = false, runs: Vec<LayerRun> = [],
+}
+
+fn LayerCache.record(cache: LayerCache, i: u64, layers: u64) -> bool {
+    if !cache.capture { return false }
+    let n = cache.runs.len()
+    if n != 0 && i < cache.runs[n - 1].end { return false }
+    let bytes = 2 * std.mem.size_of<LayerRun>() + layers * std.mem.size_of<LayerMix>()
+    (n + 1) * bytes <= 4_194_304
+}
+
+fn LayerCache.find(cache: LayerCache, index: u64) -> Option<view LayerRun> {
+    let lo = 0u64
+    let hi = cache.runs.len()
+    while lo < hi {
+        let i = (lo + hi) / 2
+        if index < cache.runs[i].start { hi = i }
+        else if index >= cache.runs[i].end { lo = i + 1 }
+        else { return cache.runs.get_view(i) }
+    }
+    .None
+}
+
+struct Composite {
+    rgb: ichor.mesh.Point,
+    occlusion: f64, roughness: f64, metallic: f64,
+    normal: ichor.mesh.Point,
+    run: LayerRun = LayerRun {},
+}
+
+fn Composite.mix(mut out: Composite, layer: Layer, index: u64, drag: u64, strength: f64) -> LayerMix fails { Error } {
+    let mix = LayerMix { mask: layer.mask }
+    if !layer.visible || layer.opacity == 0.0 { return mix }
+    for stroke in layer.strokes {
+        if !stroke.visible { continue }
+        if drag != 0 && stroke.id == drag { mix.add(stroke, strength)?; continue }
+        let (weight, start, end) = stroke.coverage.interval(index)
+        out.run.start = std.num.max(out.run.start, start)
+        out.run.end = std.num.min(out.run.end, end)
+        mix.add(stroke, weight)?
+    }
+    mix
+}
+
+fn Composite.over(mut out: Composite, mix: LayerMix, layer: Layer) fails { Error } {
+    if !layer.visible || layer.opacity == 0.0 { return }
+    let amount = mix.mask * layer.opacity
+    out.rgb = mix.rgb.over(out.rgb, amount)
+    out.occlusion = mix.occlusion.over(out.occlusion, amount)
+    out.roughness = mix.roughness.over(out.roughness, amount)
+    out.metallic = mix.metallic.over(out.metallic, amount)
+    if mix.normal.alpha > 0.0 { out.normal = unit(mix.normal.over(out.normal, amount))? }
+}
+
+fn Painting.composite(p: Painting, index: u64, basis: Basis, drag: u64 = 0, strength: f64 = 0.0,
+    saved: Option<view LayerRun> = .None, record: bool = false) -> Composite fails { Error } {
+    let packed = p.base.packed
+    let out = Composite {
+        rgb: decode_rgb(p.base.color >> 8), occlusion: (packed >> 24).to_f64(),
+        roughness: ((packed >> 16) & 255).to_f64(), metallic: ((packed >> 8) & 255).to_f64(), normal: basis.normal,
+    }
+    if record { out.run.layers = Vec.with_capacity<LayerMix>(p.layers.len()) }
+    for i in 0..p.layers.len() {
+        let layer = p.layers[i]
+        let mix = if saved is .Some(run) {
+            out.run.start = run.start
+            out.run.end = run.end
+            let ready = run.layers[i].clone()
+            let count = layer.strokes.len()
+            if count > 0 && layer.strokes[count - 1].id == drag { ready.add(layer.strokes[count - 1], strength)? }
+            ready
+        } else { out.mix(layer, index, drag, strength)? }
+        out.over(mix, layer)?
+        if record { out.run.layers.push(move mix) }
+    }
+    out.normal = basis.local(out.normal)
+    out
+}
+
+pub struct Maps {
+    pub width: u64, pub height: u64,
+    pub color: Vec<u32>, pub packed: Vec<u32>, pub normal: Vec<u32>,
+}
+
+fn maps(w: u64, h: u64, base: Base) -> Maps {
+    Maps { width: w, height: h, color: Vec.filled<u32>(w * h, base.color),
+        packed: Vec.filled<u32>(w * h, base.packed), normal: Vec.filled<u32>(w * h, 0x8080ffff) }
+}
+
+fn Maps.store(mut out: Maps, i: u64, result: Composite, base: Base) fails { Error } {
+    out.color[i] = encode_rgb(result.rgb, base.color & 255)
+    out.packed[i] = (result.occlusion.round().to_u32() << 24) | (result.roughness.round().to_u32() << 16) |
+        (result.metallic.round().to_u32() << 8) | (base.packed & 255)
+    out.normal[i] = encode_normal(result.normal)?
+}
+
+fn compose(p: Painting, a: Atlas) -> Maps fails { Error } {
+    let cache = LayerCache {}
+    compose_layers(p, a, mut cache)?
+}
+
+fn compose_layers(p: Painting, a: Atlas, mut cache: LayerCache) -> Maps fails { Error } {
+    let out = maps(a.width, a.height, p.base)
+    // Between span boundaries all input weights are constant. Preserve
+    // both flags when another layer crosses an earlier boundary.
+    let covered = Vec.filled<u8>(a.owners.len(), 0)
+    let strokes: u64 = 0
+    let work: u64 = 0
+    for layer in p.layers {
+        for s in layer.strokes {
+            if layer.visible { strokes += 1 }
+            for span in s.coverage.spans {
+                if span.start >= covered.len() || span.count > covered.len() - span.start { fail problem("texture.mask") }
+                work += span.count
+                if work > 268_435_456 { fail problem("texture.limit") }
+                let end = span.start + span.count
+                if layer.visible && s.visible {
+                    covered[span.start] |= 2
+                    if end < covered.len() { covered[end] |= 2 }
+                }
+                for i in span.start..end {
+                    if a.owners[i] == 0 { fail problem("texture.mask") }
+                    if layer.visible && s.visible { covered[i] |= 1 }
+                }
+            }
+        }
+    }
+    let bases: Vec<Basis> = []
+    for patch in a.patches { bases.push(patch.basis()?) }
+    for i in 0..covered.len() {
+        if (covered[i] & 1) == 0 { continue }
+        work += strokes
+        if work > 268_435_456 { fail problem("texture.limit") }
+        // Base samples are uniform. A different patch can have a
+        // different tangent frame even inside one continuous span.
+        if covered[i] == 1 && i > 0 && a.owners[i] == a.owners[i - 1] {
+            out.color[i] = out.color[i - 1]
+            out.packed[i] = out.packed[i - 1]
+            out.normal[i] = out.normal[i - 1]
+            continue
+        }
+        let record = cache.record(i, p.layers.len())
+        let result = p.composite(i, bases[a.owners[i].to_u64() - 1], 0, 0.0, .None, record)?
+        out.store(i, result, p.base)?
+        if record { cache.runs.push(move result.run) }
+    }
+    out
+}
+
+pub fn Painting.preview(p: Painting) -> Maps fails { Error } { compose(p, p.layout()?)? }

@@ -1,0 +1,95 @@
+namespace ichordev.server
+
+// Private, bounded traces live only in the owner of a disposable database.
+// Do not evict a receipt and accidentally make its arm request reusable.
+priv const TTL_NS: u64 = 60_000_000_000
+priv const TRACE_LIMIT: u64 = 64
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Arm {
+    run_id: str, project_id: str, writer: str, phase: str, operation: str, attempt: str,
+}
+
+@derive(std.Json)
+priv struct Fault {
+    run_id: str, project_id: str,
+    armed: bool = false, consumed: bool = false, phase: str = "", writer: str = "",
+    operation: str = "", attempt: str = "", reference: str = "", outcome: str = "idle",
+    armed_ns: u64 = 0, ended_ns: u64 = 0,
+}
+
+priv struct Faults { records: Vec<Fault> = [] }
+
+priv fn Fault.end(mut record: Fault, outcome: str, now: u64) {
+    record.armed = false
+    record.ended_ns = now
+    record.consumed = outcome == "consumed"
+    record.outcome = outcome.clone()
+}
+
+priv fn Faults.expire(mut faults: Faults, now: u64) {
+    if faults.records.is_empty() { return }
+    let i = faults.records.len() - 1
+    let start = faults.records[i].armed_ns
+    if faults.records[i].armed && (now < start || now - start >= TTL_NS) {
+        faults.records[i].end("expired", now)
+    }
+}
+
+priv fn Faults.arm(mut faults: Faults, q: Arm, run: str, project: str, now: u64) -> ichor.rpc.Reply {
+    if q.phase != "precommit" || (q.writer != "a" && q.writer != "b") ||
+        (q.operation != "author.batch.apply" && q.operation != "author.source.apply") ||
+        q.attempt.is_empty() || q.attempt.trim() != q.attempt || q.attempt.len() > 128 || q.attempt.contains("\0") {
+        return ichor.rpc.reject("validation.failed")
+    }
+    if q.run_id != run || q.project_id != project { return ichor.rpc.reject("fault.wrong_target") }
+    for record in faults.records {
+        if record.writer == q.writer && record.attempt == q.attempt {
+            if record.operation != q.operation { return ichor.rpc.reject("fault.mismatch") }
+            return ichor.rpc.success(record)
+        }
+        if record.armed { return ichor.rpc.reject("fault.already_armed") }
+    }
+    if faults.records.len() >= TRACE_LIMIT { return ichor.rpc.reject("fault.capacity") }
+    let reference = "precommit-$run-${faults.records.len() + 1}"
+    let record = Fault { run_id: run.clone(), project_id: project.clone(), writer: q.writer.clone(),
+        operation: q.operation.clone(), attempt: q.attempt.clone(), phase: q.phase.clone(),
+        reference, armed: true, outcome: "armed", armed_ns: now }
+    faults.records.push(record.clone())
+    ichor.rpc.success(record)
+}
+
+priv fn control_fault(mut faults: Faults, run: str, project: str, method: str, params: std.json.Value,
+    now: u64) -> ichor.rpc.Reply {
+    faults.expire(now)
+    if method == "debug.fault.arm" {
+        let .Ok(q) = try std.json.decode<Arm>(params.encode()) else { return ichor.rpc.reject("validation.failed") }
+        return faults.arm(q, run, project, now)
+    }
+    if method == "debug.fault.inspect" && params.is_object() && params.len() == 0 {
+        if faults.records.is_empty() { return ichor.rpc.success(Fault { run_id: run.clone(), project_id: project.clone() }) }
+        return ichor.rpc.success(faults.records[faults.records.len() - 1])
+    }
+    if method != "debug.fault.inspect" && method != "debug.fault.cancel" { return ichor.rpc.reject("method.unknown") }
+    let reference = (params.get("reference") ?? .Null).as_str() ?? ""
+    if params.len() != 1 || reference.is_empty() { return ichor.rpc.reject("validation.failed") }
+    for record in mut faults.records {
+        if record.reference == reference {
+            if method == "debug.fault.cancel" && record.armed { record.end("cancelled", now) }
+            return ichor.rpc.success(record)
+        }
+    }
+    ichor.rpc.reject("fault.missing")
+}
+
+priv fn check_fault(mut faults: Faults, writer: str, method: str, params: std.json.Value, now: u64) -> str {
+    if faults.records.is_empty() { return "" }
+    faults.expire(now)
+    let i = faults.records.len() - 1
+    if !faults.records[i].armed || writer != faults.records[i].writer || method != faults.records[i].operation ||
+        (params.get("project_id") ?? .Null).as_str() != .Some(faults.records[i].project_id.clone()) ||
+        (params.get("idempotency_key") ?? .Null).as_str() != .Some(faults.records[i].attempt.clone()) { return "" }
+    faults.records[i].end("consumed", now)
+    "fault.precommit"
+}

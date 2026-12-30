@@ -20,6 +20,53 @@ pub fn grants() -> Vec<ichor.rpc.Access> {
     ]
 }
 
+// Use the same full-snapshot gate as every other project read. Only
+// the host selects the publication and no request can broaden its grant.
+priv fn scene_render(points: ichor.point.State, project: ichor.scene.State, content: ichor.content.State,
+    access: ichor.rpc.Access, params: std.json.Value) -> ichor.rpc.Reply needs { std.sys.Clock } {
+    if access.writer.trim().is_empty() || access.restricted || access.delegated ||
+        params.get_view("task_id").is_some() || params.get_view("binding_version").is_some() {
+        return ichor.rpc.reject("capability.denied")
+    }
+    let invalid = ichor.rpc.reject("validation.failed")
+    if params.get_view("target").is_none() || !ichor.rpc.unique(params) { return invalid }
+    let .Ok(q) = try std.json.decode<ichor.render.SceneView>(params.encode()) else { return invalid }
+    if (params.get("view") ?? .Null).get_view("roll").is_some() { return invalid }
+    q.check() catch { ichor.render.Error { code, .. } => return ichor.rpc.reject(code) }
+    let scope = std.json.object()
+    scope.push("target", .Str(q.target.clone()))
+    scope.push("project_id", .Str(q.project_id.clone()))
+    scope.push("scene_id", .Str(q.scene_id.clone()))
+    let guard = ichor.point.prepare(points, project, access, "session.snapshot", scope.finish()).reply
+    if !guard.code.is_empty() { return ichor.rpc.reject(guard.code) }
+    if (guard.data.get("projection") ?? .Null).as_str() != .Some("full") {
+        return ichor.rpc.reject("capability.denied")
+    }
+    let data = ichor.render.scene_picture(project, content, q) catch {
+        ichor.render.Error { code, .. } => return ichor.rpc.reject(code)
+    }
+    ichor.rpc.Reply { code: "", data }
+}
+
+priv fn extension_request<H: Extension>(mut host: H, mut world: ichor.live.State, source: ichor.gamecode.State,
+    project_id: str, access: ichor.rpc.Access, call: ichor.rpc.Request) -> ichor.rpc.Reply
+    needs { SourceTools, std.sys.Clock } {
+    let audit_ns = if access.debug { std.time.wall_ns() } else { 0 }
+    if access.debug {
+        let tool = SourceTools.request(source, project_id, access, call, audit_ns)
+        if tool.code != "method.unknown" { return tool }
+    }
+    host.request(mut world, access, call, audit_ns)
+}
+
+// Only the derived buffer is writable. Keep the method fixed so repair
+// and any future author operations cannot enter the immutable read path.
+priv fn source_page(mut pages: ichor.author.Pages, project: Project, blocks: ichor.author.Blocks,
+    access: ichor.rpc.Access, params: std.json.Value) -> ichor.rpc.Reply needs { std.os.Libc } {
+    ichor.author.read_paged(mut pages, project.author, project.scene, project.content,
+        blocks, access, "author.source.read", params)
+}
+
 priv fn dispatch<H: Extension>(mut host: H, mut session: Session, workspace: ichor.content.Workspace, engine: str,
     owner: bool, access: ichor.rpc.Access, call: ichor.rpc.Request) -> ichor.rpc.Reply
     needs { SourceTools, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random } {
@@ -30,13 +77,42 @@ priv fn dispatch<H: Extension>(mut host: H, mut session: Session, workspace: ich
         if params.len() != 0 { return ichor.rpc.reject("validation.failed") }
         return ichor.rpc.success(true)
     }
-    let audit_ns = if access.debug { std.time.wall_ns() } else { 0 }
-    if access.debug {
-        let tool = SourceTools.request(session.source, session.project.scene.project_id, access, call, audit_ns)
-        if tool.code != "method.unknown" { return tool }
-    }
-    let extension = host.request(mut session.world, access, call, audit_ns)
+    let extension = extension_request(mut host, mut session.world, session.source,
+        session.project.scene.project_id, access, call)
     if extension.code != "method.unknown" { return extension }
+    if method.starts_with("author.block.") {
+        session.pages = ichor.author.Pages.new()
+        return session.blocks.handle(session.project.author, access, method, params)
+    }
+    if method == "cinema.sample" {
+        return ichor.cinema.handle(session.project.scene, session.project.content, access, method, params)
+    }
+    if method.starts_with("author.source.") {
+        if method == "author.source.list" || method == "author.source.inspect" ||
+            method == "author.source.surface" ||
+            method == "author.source.sheet" || method == "author.source.repair" {
+            if method == "author.source.repair" { session.pages = ichor.author.Pages.new() }
+            return ichor.author.read(session.project.author, session.project.scene, session.project.content,
+                session.blocks, access, method, params)
+        }
+        let prepared = ichor.author.prepare(session.project.author, session.project.scene, session.project.content,
+            session.blocks, access, method, params)
+        if prepared.next is .Some(next) && prepared.scene is .Some(scene) {
+            let refusal = host.before_commit(access, call)
+            if !refusal.is_empty() { return ichor.rpc.reject(refusal) }
+            session.pages = ichor.author.Pages.new()
+            session.project.author = move next
+            session.project.scene = move scene
+        }
+        return prepared.reply
+    }
+    let staging = method == "project.stage"
+    let cooking = method == "content.prepare" || method == "content.publish"
+    if (staging || cooking) && !ichor.content.recorded(session.project.content, access, params) {
+        let problem = ichor.content.source_status(session.project.content, session.project.authored,
+            session.project.author, session.blocks, staging)
+        if !problem.is_empty() { return ichor.rpc.reject(problem) }
+    }
     if method.starts_with("player.") {
         return ichor.input.handle_content(mut session.players, session.project.scene,
             session.project.content, access, method, params)
@@ -48,7 +124,7 @@ priv fn dispatch<H: Extension>(mut host: H, mut session: Session, workspace: ich
         return ichor.live.visual(session.world, session.project.content, engine, access, params)
     }
     if method == "run.render" || method == "world.render" {
-        return ichor.live.render(session.world, session.project.content, access, method, params)
+        return ichor.live.render_resident(mut session.world, session.project.content, access, method, params)
     }
     if method == "animation.sample" {
         return ichor.animation.handle(session.project.scene, session.project.content, access, method, params)
@@ -91,19 +167,22 @@ priv fn dispatch<H: Extension>(mut host: H, mut session: Session, workspace: ich
     if method.starts_with("job.") || method.starts_with("artifact.") {
         session.source.content_generation = session.project.scene.content_generation.clone()
         return ichor.jobs.dispatch(mut session.project.jobs, mut session.project.content, session.project.audio, mut session.source,
-            !session.roots.source.is_empty(), access, method, params)
+            !session.roots.source.is_empty(), access, method, params, session.project.scene)
     }
     if method == "project.stage" {
         if session.source.pinned_root().is_none() { return ichor.rpc.reject("source.untrusted") }
-        return ichor.content.stage_project(mut session.project.content, mut session.project.authored,
-            session.project.scene, session.project.audio, access, params)
+        return ichor.content.stage_sources(mut session.project.content, mut session.project.authored,
+            session.project.scene, session.project.audio, session.project.author, access, params)
     }
     if method.starts_with("project.") || method.starts_with("code.") || method.starts_with("source.") {
         if (params.get("project_id") ?? .Null).as_str() != .Some(session.project.scene.project_id.clone()) {
             return ichor.rpc.reject("scope.invalid")
         }
         session.source.content_generation = session.project.scene.content_generation.clone()
-        return ichor.gamecode.handle(mut session.source, access, method, params)
+        if method == "code.restart" && params.get_view("catalog_digest").is_some() {
+            return restart_pair(mut session, access, params)
+        }
+        return ichor.gamecode.handle(mut session.source, access, method, params, session.project.content, session.project.scene)
     }
     if method == "asset.rescan" {
         return ichor.content.workspace_handle(mut session.project.content, workspace, access, method, params)
@@ -128,8 +207,12 @@ priv fn dispatch<H: Extension>(mut host: H, mut session: Session, workspace: ich
     }
     if method.starts_with("point.") {
         session.source.content_generation = session.project.scene.content_generation.clone()
-        return ichor.point.dispatch_verified(mut session.points, session.project.scene, session.world,
+        let result = ichor.point.dispatch_verified(mut session.points, session.project.scene, session.world,
             session.project.recordings, session.project.content, session.source, engine, access, method, params)
+        if method == "point.revoke" && result.code.is_empty() {
+            session.project.scene.withdraw_task((params.get("task_id") ?? .Null).as_str() ?? "")
+        }
+        return result
     }
     if method.starts_with("preview.") {
         // Only the host identifies the active game. Never invoke a project
@@ -150,6 +233,11 @@ priv fn dispatch<H: Extension>(mut host: H, mut session: Session, workspace: ich
         let info = std.sys.Fs.stat(session.roots.exports) ?? return ichor.rpc.reject("export.unavailable")
         if info.kind != .Dir || session.export_identity.is_none() || info.file_id() != session.export_identity {
             return ichor.rpc.reject("export.unavailable")
+        }
+        if checks_export_source(session.project.jobs, access, method, params) {
+            let problem = ichor.content.source_status(session.project.content, session.project.authored,
+                session.project.author, session.blocks, false)
+            if !problem.is_empty() { return ichor.rpc.reject(problem) }
         }
         return ichor.delivery.handle(mut session.project.jobs, session.project.content, session.project.scene, session.project.audio,
             source, session.roots.exports, access, method, params)
@@ -211,6 +299,7 @@ pub fn serve<H: Extension>(mut host: H, config: Config, writers: Vec<ichor.rpc.A
         }
         let denial = ichor.catalog.authorize(catalog, access, call.method, call.params)
         if !denial.is_empty() {
+            if call.method == "author.source.read" { session.pages = ichor.author.Pages.new() }
             // Keep the source service's distinct permission and host diagnostics.
             if denial == "capability.denied" && (call.method.starts_with("project.") ||
                 call.method.starts_with("code.") || call.method.starts_with("source.")) {
@@ -224,9 +313,36 @@ pub fn serve<H: Extension>(mut host: H, config: Config, writers: Vec<ichor.rpc.A
             ichor.ipc.send(fd, ichor.rpc.respond(call.id, info)) ?? ()
             continue
         }
+        if call.method == "scene.render" {
+            // A viewport observes one authorized publication. It neither
+            // invokes project code nor publishes, syncs jobs or advances time.
+            let picture = scene_render(session.points, session.project.scene,
+                session.project.content, access, call.params)
+            ichor.ipc.send(fd, ichor.rpc.respond(call.id, picture)) ?? ()
+            continue
+        }
         let number = if access.writer == "owner" {
             ichor.support.begin(mut session.diagnostics, access, call.method)
         } else { 0 }
+        if call.method == "author.source.read" {
+            // Open and every successful publication already synchronized and
+            // observed jobs. Neither hook can write the project or its jobs.
+            let ready = !session.reopen && session.committed.is_some()
+            let result = if ready {
+                let extension = extension_request(mut host, mut session.world, session.source,
+                    session.project.scene.project_id, access, call)
+                if extension.code == "method.unknown" {
+                    source_page(mut session.pages, session.project, session.blocks, access, call.params)
+                } else {
+                    if !extension.code.is_empty() { session.pages = ichor.author.Pages.new() }
+                    extension
+                }
+            } else { ichor.rpc.reject("outcome.unknown") }
+            ichor.support.finish(mut session.diagnostics, access, number, result.code)
+            ichor.ipc.send(fd, ichor.rpc.respond(call.id, result)) ?? ()
+            if !ready { return 8 }
+            continue
+        }
         let prior = session.project.content.revision
         let owner = access.writer == catalog.owner_writer && access.profile == catalog.owner_profile
         let result = dispatch(mut host, mut session, workspace, engine, owner, access, call)
@@ -238,7 +354,7 @@ pub fn serve<H: Extension>(mut host: H, config: Config, writers: Vec<ichor.rpc.A
         // serve another request until the store has been reopened.
         ichor.jobs.sync(mut session.project.jobs, session.project.scene.project_id,
             session.project.scene.revision, session.project.scene.content_generation)
-        let saved = session.publish()
+        let saved = !session.reopen && session.publish()
         if saved { ichor.jobs.observe(mut session.job_monitor, session.project.jobs) }
         else { result = ichor.rpc.reject("outcome.unknown") }
         ichor.support.finish(mut session.diagnostics, access, number, result.code)

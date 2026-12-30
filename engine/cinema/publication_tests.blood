@@ -1,0 +1,314 @@
+namespace ichor.cinema
+
+priv fn source(id: str, kind: str, text: str) -> ichor.content.Source {
+    ichor.content.Source { asset_id: id.clone(), kind: kind.clone(), path: "film/$id.$kind",
+        origin: ichor.content.Origin { license: "CC0", notice: "Dawn $id", distribute: true },
+        bytes: std.bytes.of_str(text) }
+}
+
+priv fn publish(mut content: ichor.content.State, sequence: Sequence, cue: str = "hit") -> str fails { ichor.content.Error } {
+    let row = ichor.content.inspect(content, "row")?
+    let hit = ichor.content.inspect(content, cue)?
+    let pins: Vec<ichor.author.Dependency> = [
+        ichor.author.Dependency { asset_id: "row", source_revision: row.revision, digest: row.source_hash.clone() },
+        ichor.author.Dependency { asset_id: cue.clone(), source_revision: hit.revision, digest: hit.source_hash.clone() },
+    ]
+    let origin = ichor.content.Origin { license: "CC0", notice: "Dawn timeline", distribute: true }
+    let items = products("dawn", ichor.rpc.success(sequence).data, origin, pins)
+    let before = content.revision
+    let _ = ichor.content.adopt(mut content, before, "owner", items[0])?
+    let ticket = ichor.content.prepare(mut content, before + 1, "owner", false)?
+    ichor.content.publish(mut content, "owner", ticket.attempt, true)?
+}
+
+test "CINEMA-001 CINEMA-002 cold load enforces input identity, cut adoption, closure and rights" {
+    let content = ichor.content.State.new()
+    let row = source("row", "animation", std.json.encode(row_asset()))
+    let hit = source("hit", "cue", std.json.encode(test_cue("hit")?))
+    let _ = ichor.content.adopt(mut content, 0, "owner", row)?
+    let _ = ichor.content.adopt(mut content, 1, "owner", hit)?
+    let s = reviewed()?
+    s.tracks.retain { track => track.kind != "music" }
+    let pin = publish(mut content, s)?
+    let bundle = ichor.content.published_bundle(content, pin, ["dawn"])?
+    assert bundle.products.len() == 3 && bundle.notices.contains("CC0 — Dawn hit")
+    let scene = dawn_scene()
+    let old = bind(content, pin, scene, "dawn")?
+    let installed = open(bundle, scene, "dawn")?
+    assert installed.sample(240)? == old.sample(240)? && installed.mix(192000, 800)?[137] == 4096
+    assert old.sample(438)?.shot == "C" && old.generation() == pin
+    let project = ichor.scene.State.new()
+    project.content_generation = pin.clone()
+    project.scenes[0] = scene.clone()
+    let preview = Preview.new()
+    let before = preview.seek(project, scene.scene_id, "dawn", 438)?
+    assert preview.accept(project, old.scrub(before)?)
+    let missing = bundle.clone()
+    missing.products.retain { item => item.asset_id != "hit" }
+    assert (try open(missing, scene, "dawn")).is_err()
+    let changed = bundle.clone()
+    changed.products[2].recipe.dependencies[0].key = "unrelated"
+    assert (try open(changed, scene, "dawn")).is_err()
+    apply(mut s, r#"{"op":"cinema.shot.roll","shot":"B","tick":450}"#)?
+    let next = publish(mut content, s)?
+    let fresh = bind(content, next, scene, "dawn")?
+    assert next != pin && old.sample(438)?.shot == "C"
+    assert fresh.sample(438)?.shot == "B" && fresh.sample(450)?.shot == "C"
+    project.content_generation = next.clone()
+    let after = preview.seek(project, scene.scene_id, "dawn", 438)?
+    assert old.product_hash != fresh.product_hash && !preview.accept(project, old.scrub(before)?)
+    assert preview.accept(project, fresh.scrub(after)?) && preview.visible() is .Some(shown) && shown.frame.shot == "B"
+    old.check_rights(content)?
+    let rev = content.revision
+    let _ = ichor.content.adopt(mut content, rev, "owner", row)?
+    let stale = try ichor.content.prepare(mut content, rev + 1, "owner", false)
+    assert stale.err() is .Some(ichor.content.Error { code: "asset.dependency", .. })
+    assert ichor.content.generation(content) == next
+    ichor.content.revoke(mut content, rev + 1, "owner", "hit")?
+    assert (try old.check_rights(content)).is_err() && (try fresh.check_rights(content)).is_err()
+    assert (try bind(content, pin, scene, "dawn")).is_err()
+    assert (try ichor.content.published_bundle(content, next, ["dawn"])).is_err()
+}
+
+test "CINEMA-001 false source length or joint cannot replace the last complete publication" {
+    let content = ichor.content.State.new()
+    let _ = ichor.content.adopt(mut content, 0, "owner", source("row", "animation", std.json.encode(row_asset())))?
+    let _ = ichor.content.adopt(mut content, 1, "owner", source("hit", "cue", std.json.encode(test_cue("hit")?)))?
+    let sequence = reviewed()?
+    sequence.tracks.retain { track => track.kind != "music" }
+    let active = publish(mut content, sequence)?
+    let bad = sequence.clone()
+    bad.tracks[0].clips[0].length += 1
+    assert (try publish(mut content, bad)).is_err() && ichor.content.generation(content) == active
+    bad = sequence.clone()
+    bad.tracks[0].joint = "rudder"
+    assert (try publish(mut content, bad)).is_err() && ichor.content.generation(content) == active
+    let prior = bind(content, active, dawn_scene(), "dawn")?
+    assert prior.sample(240)?.poses[0].value[0] == 9.0
+}
+
+test "CINEMA-003 private preview drops late replies and mismatched project revisions" {
+    let project = ichor.scene.State.new()
+    project.scenes[0] = dawn_scene()
+    let preview = Preview.new()
+    let request = preview.seek(project, "scene-main", "dawn", 191)?
+    let destination = preview.seek(project, "scene-main", "dawn", 240)?
+    let late = Observation { query: request, product_hash: "old",
+        frame: Frame { tick: 191, shot: "A", camera: "lighthouse", cut: true } }
+    let right = Observation { query: destination, product_hash: "active",
+        frame: Frame { tick: 240, shot: "B", camera: "boat", cut: true } }
+    let continuous = right.clone()
+    continuous.frame.cut = false
+    let unpinned = right.clone()
+    unpinned.product_hash = ""
+    assert !preview.accept(project, continuous) && !preview.accept(project, unpinned)
+    assert preview.visible().is_none()
+    assert preview.accept(project, right) && !preview.accept(project, late)
+    assert preview.visible() == .Some(right.clone())
+    let _ = preview.seek(project, "scene-main", "dawn", 240)?
+    assert !preview.accept(project, right)
+    let current = right.clone()
+    current.query = preview.seek(project, "scene-main", "dawn", 240)?
+    project.revision += 1
+    assert !preview.accept(project, current)
+    preview.clear()
+    assert preview.visible().is_none()
+}
+
+test "CINEMA-001 source review verifies real clip lengths and joints without publication" {
+    let content = ichor.content.State.new()
+    let row = source("row", "animation", std.json.encode(row_asset()))
+    let hit = source("hit", "cue", std.json.encode(test_cue("hit")?))
+    let row_hash = ichor.content.adopt(mut content, 0, "owner", row)?
+    let hit_hash = ichor.content.adopt(mut content, 1, "owner", hit)?
+    let sequence = reviewed()?
+    sequence.tracks.retain { track => track.kind != "music" }
+    let before = ichor.content.snapshot(content)
+    let saved = ichor.author.Source { asset_id: "dawn", kind: "cinema", name: "Dawn", revision: 1,
+        origin: row.origin.clone(), data: ichor.rpc.success(sequence).data.clone(), dependencies: [
+            ichor.author.Dependency { asset_id: "row", source_revision: 1, digest: row_hash },
+            ichor.author.Dependency { asset_id: "hit", source_revision: 2, digest: hit_hash },
+        ] }
+    assert ichor.content.cinema_edit_error(saved, content).is_empty()
+    sequence.tracks[1].clips[0].length += 1
+    saved.data = ichor.rpc.success(sequence).data
+    assert ichor.content.cinema_edit_error(saved, content) == "cinema.range"
+    sequence.tracks[1].clips[0].length -= 1
+    sequence.tracks[0].joint = "missing"
+    saved.data = ichor.rpc.success(sequence).data
+    assert ichor.content.cinema_edit_error(saved, content) == "cinema.binding"
+    assert ichor.content.snapshot(content) == before && ichor.content.generation(content) == "cg-1"
+}
+
+test "CINEMA-002 E2E-RUN-005 adoption at 240 retains leased cuts, then acquires the new closure at handoff" {
+    let content = ichor.content.State.new()
+    let row = source("row", "animation", std.json.encode(row_asset()))
+    let hit = source("hit", "cue", std.json.encode(test_cue("hit")?))
+    let _ = ichor.content.adopt(mut content, 0, "owner", row)?
+    let _ = ichor.content.adopt(mut content, 1, "owner", hit)?
+    let sequence = reviewed()?
+    sequence.tracks.retain { track => track.kind != "music" }
+    let first = publish(mut content, sequence)?
+    let build = ichor.gamecode.preview_test_build("3d")
+    build.content_generation = first.clone()
+    let scene = dawn_scene()
+    let actors: Vec<ichor.gamecode.Actor> = []
+    for object in scene.objects {
+        if !object.position.is_empty() { actors.push(.{ id: object.object_id.clone(), position: object.position.clone() }) }
+    }
+    let game = ichor.gamecode.PlayState { schema: "Arrival@1", scene_id: scene.scene_id.clone(),
+        player_id: "oar", actors, seed: 37, tick: 0 }
+    let screen = Screen.live(scene, content, build, .None, 0)?
+    let sound = Sound {}
+    for t in 0..=240 {
+        game.tick += 1
+        if t == 0 { game.events = [.{ name: "arrival" }] }
+        let _ = screen.advance(game, mut sound)?
+        game.events.clear()
+    }
+    let lease = screen.cursor() ?? fail error("test", "lease")
+    assert lease.tick == 240 && lease.instance == 1 && lease.generation == first
+    assert sound.generations == [first.clone()] && sound.pcm[192137] == 4096
+    apply(mut sequence, r#"{"op":"cinema.shot.roll","shot":"B","tick":450}"#)?
+    apply(mut sequence, r#"{"op":"cinema.clip.move","track":"Foley","id":"splash","start":137}"#)?
+    let second = publish(mut content, sequence)?
+    assert first != second
+    let retained = Screen.live(scene, content, build, .Some(lease.clone()), game.tick)?
+    assert retained.cursor() == screen.cursor()
+    screen = Screen.adopted(scene, content, build, second, retained.cursor(), game.tick)?
+    assert screen.cursor() == retained.cursor() && screen.director.pinned() == 1
+    let altered = lease.clone()
+    altered.product_hash = "foreign"
+    assert (try Screen.adopted(scene, content, build, second, .Some(altered), game.tick)).is_err()
+    let batch = Sound {}
+    for t in 241..=600 {
+        game.tick += 1
+        if t == 600 { game.events = [.{ name: "arrival" }] }
+        let current = screen.advance(game, mut batch)? ?? fail error("test", "advance")
+        let frame = current.step.frame ?? fail error("test", "frame")
+        if t < 600 {
+            assert current.step.instance == 1 && current.step.tick == t
+            assert frame.shot == (if t < 438 { "B" } else { "C" }) && frame.cut == (t == 438)
+        } else {
+            assert current.step.instance == 601 && current.step.tick == 0 && frame.cut
+        }
+    }
+    let fresh = screen.cursor() ?? fail error("test", "fresh")
+    assert fresh.generation == second && fresh.product_hash != lease.product_hash && screen.director.pinned() == 1
+    assert (try screen.director.mix(lease.instance, 0, 1)).err() is .Some(Error { code: "cinema.missing", .. })
+    assert batch.generations == [first.clone(), second.clone()] && batch.starts.len() == 1
+    assert batch.pcm[359 * STRIDE + 137] == 4096 && batch.starts[0].instance == fresh.instance
+    assert (try Screen.live(scene, content, build, .Some(fresh.clone()), game.tick)).is_err()
+    screen = Screen.adopted(scene, content, build, second, .Some(fresh), game.tick)?
+    game.events.clear()
+    for t in 1..=450 {
+        game.tick += 1
+        let current = screen.advance(game, mut batch)? ?? fail error("test", "advance")
+        let frame = current.step.frame ?? fail error("test", "frame")
+        if t >= 438 { assert frame.shot == (if t < 450 { "B" } else { "C" }) && frame.cut == (t == 450) }
+    }
+    assert batch.error.is_empty() && batch.starts.len() == 1
+}
+
+test "CINEMA-002 withdrawal checks both sides of a handoff without cancelling unrelated leases" {
+    let content = ichor.content.State.new()
+    let row = source("row", "animation", std.json.encode(row_asset()))
+    let cue = test_cue("hit")?
+    let _ = ichor.content.adopt(mut content, 0, "owner", row)?
+    let _ = ichor.content.adopt(mut content, 1, "owner", source("hit", "cue", std.json.encode(cue)))?
+    let sequence = reviewed()?
+    sequence.tracks.retain { track => track.kind != "music" }
+    let first = publish(mut content, sequence)?
+    cue.id = "other"
+    let _ = ichor.content.adopt(mut content, 3, "owner", source("other", "cue", std.json.encode(cue)))?
+    sequence.tracks[1].clips[0].asset_id = "other"
+    let second = publish(mut content, sequence, "other")?
+    let build = ichor.gamecode.preview_test_build("3d")
+    build.content_generation = first.clone()
+    let scene = dawn_scene()
+    let actors: Vec<ichor.gamecode.Actor> = []
+    for object in scene.objects {
+        if !object.position.is_empty() { actors.push(.{ id: object.object_id.clone(), position: object.position.clone() }) }
+    }
+    let game = ichor.gamecode.PlayState { schema: "Arrival@1", scene_id: scene.scene_id.clone(),
+        player_id: "oar", actors, seed: 37, tick: 1, events: [.{ name: "arrival" }] }
+    let screen = Screen.live(scene, content, build, .None, 0)?
+    let intro = Sound {}
+    let _ = screen.advance(game, mut intro)?
+    let pin = screen.cursor()
+    for withdrawn in ["other", "hit"] {
+        let changed = content.clone()
+        ichor.content.revoke(mut changed, 5, "owner", withdrawn)?
+        assert (try Screen.adopted(scene, changed, build, second, pin, 1)).err() is .Some(Error { code: "asset.rights", .. })
+        let play = Screen.adopted(scene, changed, build, second, pin, 1, true)?
+        let batch = Sound {}
+        game.tick = 2
+        game.events.clear()
+        let wrong = game.clone()
+        wrong.scene_id = "another"
+        assert (try play.advance(wrong, mut batch)).err() is .Some(Error { code: "cinema.tick", .. })
+        assert play.cursor() == pin && batch.pcm.is_empty() && batch.starts.is_empty()
+        let at = play.advance(game, mut batch)? ?? fail error("test", "old")
+        if withdrawn == "other" {
+            assert at.step.tick == 1 && at.step.frame.is_some() && batch.generations == [first.clone()]
+            game.tick += 1
+            game.events = [.{ name: "cinema.skip" }]
+            let stop = play.advance(game, mut batch)? ?? fail error("test", "skip")
+            assert stop.step.cancel_previous && play.director.pinned() == 0
+            game.tick += 1
+            game.events = [.{ name: "arrival" }]
+            assert play.advance(game, mut batch)?.is_none() && play.cursor().is_none()
+        } else {
+            assert at.step.lost == .Some(Error { code: "asset.rights", id: "hit", tick: 1 })
+            assert at.step.cancel_previous && batch.pcm.is_empty() && play.cursor().is_none()
+            game.tick += 1
+            game.events = [.{ name: "arrival" }]
+            let fresh = play.advance(game, mut batch)? ?? fail error("test", "fresh")
+            assert fresh.step.tick == 0 && fresh.step.instance == 3 && batch.generations == [second.clone()]
+        }
+    }
+}
+
+test "CINEMA-003 seeks and clears preserve the product of the current publication" {
+    let content = runtime_publication()?
+    let project = ichor.scene.State.new()
+    project.content_generation = ichor.content.generation(content)
+    project.scenes[0] = dawn_scene()
+    let preview = Preview.new()
+    let first = preview.seek(project, "scene-main", "dawn", 191)?
+    let initial = observe(project, content, first)?
+    let pinned = ichor.content.resolve(content, project.content_generation, "dawn", "cinema")?
+    assert initial.product_hash == pinned.product_hash && preview.accept(project, initial)
+    for clear in [false, true] {
+        if clear { preview.clear(); project.revision += 1 }
+        let request = preview.seek(project, "scene-main", "dawn", 240)?
+        let current = observe(project, content, request)?
+        let wrong = current.clone()
+        wrong.product_hash = ichor.content.resolve(content, project.content_generation, "row", "animation")?.product_hash
+        assert wrong.product_hash != pinned.product_hash && !wrong.product_hash.is_empty()
+        assert !preview.accept(project, wrong) && preview.visible().is_none()
+        assert preview.accept(project, current) && preview.visible() == .Some(current.clone())
+    }
+
+    // Each scope component can change independently, even when local IDs
+    // coincide. An invalid first reply for a new scope cannot bind it.
+    for change in ["project", "scene", "asset", "generation"] {
+        let next = preview.clone()
+        let state = project.clone()
+        if change == "project" { state.project_id = "another" }
+        if change == "generation" { state.content_generation = "next" }
+        let scene = if change == "scene" { "another" } else { "scene-main" }
+        let asset = if change == "asset" { "another" } else { "dawn" }
+        let update = initial.clone()
+        update.query = next.seek(state, scene, asset, 191)?
+        update.product_hash = "changed"
+        let invalid = update.clone()
+        invalid.product_hash = "invalid"
+        invalid.frame.cut = false
+        assert !next.accept(state, invalid) && next.accept(state, update)
+        update.query = next.seek(state, scene, asset, 191)?
+        let prior = update.clone()
+        prior.product_hash = pinned.product_hash.clone()
+        assert !next.accept(state, prior) && next.accept(state, update)
+    }
+}

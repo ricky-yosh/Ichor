@@ -1,0 +1,138 @@
+namespace ichoreditor
+
+// The process test owns the service and the independent CLI. Use real
+// rendered controls for every review and the worker for every read.
+priv fn run_press(mut scene: ui.Scene<Action>, mut e: Editor, control: ui.Id, method: str, review: bool,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) needs { std.test.Asserts } {
+    mesh_render(mut scene, mut e)
+    if scene.slab.shown.find(control).is_none() { std.test.fail_msg("Missing control for $method"); return }
+    mesh_press(mut scene, mut e, control)
+    if review {
+        if !(e.client.review is .Some(item) && e.layout.canonical("Build and play") == .Some(item.owner) && item.method == method) {
+            std.test.fail_msg("Missing $method review")
+            return
+        }
+        assert e.client.pending.is_none()
+        mesh_press(mut scene, mut e, ui.key("canvas").child("review").child("actions").child("submit"))
+    }
+    if !(e.client.pending is .Some(pending) && pending.work.method == method) {
+        std.test.fail_msg("Missing $method request")
+        return
+    }
+    assert drain(mut e, inbox, outbox)
+    mesh_render(mut scene, mut e)
+}
+
+priv fn run_step_control(current: ProjectRun, view: ui.Id, code: i64) -> ui.Id needs { std.test.Asserts } {
+    let choices = current.controls()
+    for i in 0..choices.len() {
+        if choices[i].code == code { return view.child("move-${i / 3}").child("move-$code") }
+    }
+    std.test.fail_msg("No control for game input $code")
+    ui.Id.none()
+}
+
+fn recording_host(mut e: Editor, dir: str, scenario: str,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts, std.os.Libc } fails { std.sys.IoError, std.json.Bad } {
+    let reopen = scenario.starts_with("reopen-")
+    let shooter = scenario.ends_with("-shooter")
+    let scene = ui.Scene.open<Action>(8192, 1280.0, 1720.0)
+    scene.prefer(.Instant)
+    e.choose(1, matches(e.client, "Build and play")[0])
+    assert e.layout.canonical("Build and play") == .Some(2)
+    let view = mesh_view(2)
+    run_press(mut scene, mut e, view.child("status"), "code.status", false, inbox, outbox)
+    let .Some(p) = e.client.projection.clone() else { assert false; return }
+    let .Some(build) = e.studio.active(p.snapshot) else { assert false; return }
+    let project = std.json.Value.parse(r#"{"project_id":"p-demo"}"#)?
+    let expected = if shooter { "blocked" } else { "pickup" }
+    let inputs: Vec<i64> = if shooter { [4, 0] } else { [1, 1, 1] }
+    let tick = inputs.len()
+    if !reopen {
+        mesh_press(mut scene, mut e, view.child("choose-root"))
+        run_press(mut scene, mut e, view.child("play"), "run.start_authored", true, inbox, outbox)
+        for i in 0..tick {
+            let .Some(current) = e.studio.run.clone() else { assert false; return }
+            assert current.frame.tick == i && current.game.is_some()
+            let key = run_step_control(current, view, inputs[i])
+            run_press(mut scene, mut e, key, "run.play", false, inbox, outbox)
+        }
+        run_press(mut scene, mut e, view.child("render"), "run.render", false, inbox, outbox)
+        let .Some(played) = e.studio.run.clone() else { assert false; return }
+        assert played.frame.tick == tick && played.image is .Some(frame) && !frame.pixels.is_empty()
+        assert played.game is .Some(game) && game.spec.dimension == (if shooter { 3 } else { 2 })
+        let before = played.frame.observation
+        let size = e.layout.roots[0].clone()
+        e.change(.Resize { window: 1, width: 1160, height: 900, scale: 1 })
+        run_press(mut scene, mut e, view.child("render"), "run.render", false, inbox, outbox)
+        run_press(mut scene, mut e, view.child("query"), "run.snapshot", false, inbox, outbox)
+        assert e.studio.run is .Some(still) && still.frame.tick == tick && still.frame.observation == before
+        e.change(.Resize { window: 1, width: size.width, height: size.height, scale: size.scale })
+        run_press(mut scene, mut e, view.child("history").child("save"), "run.checkpoint", true, inbox, outbox)
+        run_press(mut scene, mut e, view.child("keyboard"), "run.play", false, inbox, outbox)
+        assert e.studio.run is .Some(later) && later.frame.tick == tick + 1
+        run_press(mut scene, mut e, view.child("history").child("load"), "run.rewind", true, inbox, outbox)
+        let .Some(restored) = e.studio.run.clone() else { assert false; return }
+        assert restored.frame.tick == tick && restored.frame.observation.epoch != before.epoch
+        assert restored.scene.objects == played.scene.objects
+        run_press(mut scene, mut e, view.child("render"), "run.render", false, inbox, outbox)
+        assert e.studio.run is .Some(now) && now.image is .Some(frame) &&
+            played.image is .Some(original) && frame.hash == original.hash && frame.pixels == original.pixels
+        run_press(mut scene, mut e, view.child("inspect-recording"), "run.recording", false, inbox, outbox)
+        assert e.studio.history.trace is .Some(trace) && trace.record.ticks.len() == tick && trace.id.is_empty()
+        mesh_type(mut scene, mut e, view.child("recording-name"), "After rewind")
+        assert editor_cli(dir, "run.recordings", project, true)?.len() == 0
+        run_press(mut scene, mut e, view.child("save-recording"), "run.record", true, inbox, outbox)
+        assert e.studio.history.items.len() == 1
+        run_press(mut scene, mut e, view.child("stop"), "run.close", true, inbox, outbox)
+    }
+    assert e.studio.run.is_none()
+    run_press(mut scene, mut e, view.child("recordings"), "run.recordings", false, inbox, outbox)
+    let rows = e.studio.history.items.clone()
+    assert rows.len() == 1 && rows[0].name == "After rewind" && rows[0].ticks == tick
+    let id = rows[0].recording_id.clone()
+    run_press(mut scene, mut e, view.child("saved-0"), "run.read_recording", false, inbox, outbox)
+    let .Some(loaded) = e.studio.history.trace.clone() else { assert false; return }
+    assert loaded.id == id && loaded.record.valid_digest() && loaded.record.ticks.len() == tick && loaded.events.is_none()
+    assert loaded.record.build_digest == build.build_digest && loaded.record.source_digest == build.source_digest
+    for i in 0..tick { assert loaded.record.ticks[i].code == inputs[i] }
+    let control = view.child("tick-${tick - 1}")
+    run_press(mut scene, mut e, control, "run.replay_recording", true, inbox, outbox)
+    let .Some(verified) = e.studio.history.trace.clone() else { assert false; return }
+    assert verified.id == id && verified.record == loaded.record && verified.verdict.contains("Verified $tick ticks")
+    let .Some(tape) = verified.events else { assert false; return }
+    assert tape.run_id == "authored-v2:${verified.record.sha256}" && !tape.events.is_empty()
+    let found = false
+    for event in tape.events {
+        assert event.tick == tick
+        if event.name == expected { found = true }
+    }
+    assert found && memory_labels(mut scene, e).contains(verified.verdict)
+    let args = std.json.object()
+    args.push("project_id", string("p-demo"))
+    args.push("recording_id", string(id))
+    args.push("event_tick", std.json.Value.from_u64(tick))
+    let result = editor_cli(dir, "run.replay_recording", args.finish(), true)?
+    let event = result.get("moment") ?? .Null
+    let events = event.get("events") ?? .Null
+    let last = verified.record.ticks[tick - 1]
+    assert text_at(result, "sha256") == loaded.record.sha256 && text_at(result, "final_digest") == last.digest
+    assert ichor.gamecode.hash(events.encode()) == last.events_digest && events.len() == tape.events.len()
+    assert e.client.projection is .Some(after) && after.snapshot == p.snapshot && after.history.is_empty()
+    if !reopen { return }
+    mesh_press(mut scene, mut e, view.child("point-events"))
+    assert e.client.tape is .Some(bound) && bound.recording_id == id
+    e.change(.Show(2))
+    assert e.showing("Build and play") && e.client.tape.is_some()
+    let discard = std.json.object()
+    discard.push("project_id", string("p-demo"))
+    discard.push("recording_id", string(id))
+    discard.push("idempotency_key", string("cli-delete"))
+    assert (editor_cli(dir, "run.discard_recording", discard.finish(), true)?.get("discarded") ?? .Null).as_bool() == .Some(true)
+    run_press(mut scene, mut e, control, "run.replay_recording", true, inbox, outbox)
+    assert e.studio.history.trace.is_none() && e.client.tape.is_none()
+    assert e.studio.history.message.contains("Recording no longer available") && e.client.status.contains("recording.missing")
+    run_press(mut scene, mut e, view.child("recordings"), "run.recordings", false, inbox, outbox)
+    assert e.studio.history.items.is_empty() && !memory_labels(mut scene, e).contains(id)
+}

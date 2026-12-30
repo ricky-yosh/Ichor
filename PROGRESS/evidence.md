@@ -192,7 +192,11 @@ raw evidence to authorized storage and redact shared reports.
 | Engine run | Follow the [tick and checkpoint contract](../docs/architecture/tooling/verification-design.md#replay-and-determinism-contract). Model choices alone cannot reconstruct a game. |
 
 Check the suite and build explicitly. The shared `bt1_` prefix identifies
-a format. Each driver has its own replay command or API. Reject missing,
+a format. Use the original compiler for historical tokens. Blood 0.0.26
+[compresses consecutive zeros](https://github.com/anomalyco/blood/blob/v0.0.26/std/tape.blood#L479-L542).
+When updating a regression, preserve its suite, seed, decoded actions and
+failure identity, and record the old and new token separately.
+Each driver has its own replay command or API. Reject missing,
 incompatible, unconsumed or drifted inputs. Reproduce on the original
 build before checking the fix. Keep a failing run even when
 a later attempt passes. Re-run the relevant qualified tests on every

@@ -1,0 +1,132 @@
+namespace ichoreditor
+
+// No replay body is retained. A retry key by itself is insufficient to
+// associate a receipt with the version that was actually submitted.
+fn Review.private_apply(r: Review) -> bool {
+    source_mutation(r.method) || r.draft is .Some(d) && d.recoverable_field() && (r.method == "author.batch.apply" || r.method == "preview.accept")
+}
+
+fn Session.marker(c: Session, r: Review, checkpoint: Checkpoint) -> Option<Outcome> {
+    let cat = c.catalog?
+    let p = c.projection?
+    let d = r.draft?
+    if c.drafts.lookup(r.owner) != r.draft || r.session != cat.session || r.catalog != cat.version ||
+        d.project != c.target.project || d.scene != c.target.scene || d.revision != p.snapshot.revision ||
+        d.object_id != checkpoint.object_id || d.value != checkpoint.value || d.generation != checkpoint.generation ||
+        d.input_version != checkpoint.input_version || !c.allowed(r.method) || !c.allowed("transaction.get") { return .None }
+    let key = text_at(r.params, "idempotency_key")
+    let trial = if r.method == "preview.accept" { d.trial_id.clone() } else { "" }
+    let digest = text_at(r.params, "digest")
+    if !key.starts_with("gui-${c.nonce}-") || digest.is_empty() { return .None }
+    let params = d.params(p.snapshot, key, digest)?
+    if r.method == "preview.accept" {
+        if trial.is_empty() || trial != text_at(r.params, "trial_id") || digest != d.trial_digest { return .None }
+    } else if ichor.scene.canonical(r.params).encode() != ichor.scene.canonical(params).encode() { return .None }
+    .Some(Outcome { id: checkpoint.id.clone(), version: checkpoint.version, method: r.method.clone(), key,
+        digest: ichor.scene.request_digest(r.method, params, trial), writer: cat.writer.clone(),
+        project: d.project.clone(), scene: d.scene.clone(), object_id: d.object_id.clone(),
+        generation: d.generation, revision: d.revision, content: d.content.clone() })
+}
+
+fn Outcome.lookup(m: Outcome) -> std.json.Value {
+    if m.method == "audio.edit" { return m.score_lookup() }
+    if source_mutation(m.method) { return m.source_lookup() }
+    let query = scope_params(m.project, m.scene)
+    query.push("idempotency_key", string(m.key))
+    query.push("request_digest", string(m.digest))
+    query.finish()
+}
+
+fn Outcome.for_request(m: Outcome, r: Review) -> bool {
+    r.method == m.method && text_at(r.params, "idempotency_key") == m.key
+}
+
+fn Outcome.matches(m: Outcome, data: std.json.Value, lookup: bool) -> bool {
+    if m.method == "audio.edit" { return m.score_matches(data, lookup) }
+    if source_mutation(m.method) { return m.source_matches(data) }
+    let revision = m.revision + 1
+    text_at(data, "project_id") == m.project && text_at(data, "scene_id") == m.scene &&
+        text_at(data, "content_generation") == m.content && text_at(data, "target") == "project" &&
+        text_at(data, "transaction_id") == "tx-$revision" && (data.get("revision") ?? .Null).as_u64() == .Some(revision)
+}
+
+fn Editor.bind_outcome(mut e: Editor) {
+    let .Some(m) = e.drafts_private.saved.outcome else { return }
+    let .Some(cat) = e.client.catalog else { return }
+    if source_mutation(m.method) && !e.client.source_readable() { return }
+    if m.method == "audio.edit" && !e.client.allowed("audio.read") { return }
+    if m.writer != cat.writer || m.project != e.client.target.project || e.drafts_private.resolved.is_some() { return }
+    if e.client.pending is .Some(pending) && pending.reason is .Submit(item) && m.for_request(item) { return }
+    if e.client.unresolved.is_none() || (m.method == "audio.edit" && e.client.unresolved is .Some(r) &&
+        m.for_request(r) && text_at(r.params, "request_digest").is_empty()) {
+        e.client.unresolved = .Some(Review { owner: 0, method: m.method.clone(), params: m.lookup(),
+            description: "Check the protected submission • Never resubmit it.", catalog: cat.version.clone(),
+            session: cat.session.clone() })
+        e.client.status = "outcome.unknown • Check the protected submission"
+    }
+    if std.mem.replace(mut e.client.pending, .None) is .Some(pending) {
+        if !pending.sent && pending.reason is .Recover(item) && m.for_request(item) {
+            pending.work.params = m.lookup()
+        }
+        e.client.pending = .Some(move pending)
+    }
+}
+
+// Called before ordinary response handling. Never let an unrelated success
+// retire a recovered draft, even if the key or current visible value agrees.
+fn Editor.private_reply(mut e: Editor, answer: Answer) -> bool {
+    let .Some(pending) = e.client.pending else { return true }
+    if pending.work.id != answer.id { return true }
+    if answer.reply.code == "capability.denied" && e.drafts_private.loaded &&
+        (pending.work.method == "author.batch.plan" || pending.work.method == "author.source.plan") {
+        // A refused plan need not mean scene read was revoked. Seal the
+        // working copy until discovery establishes the current identity.
+        e.client.pending = .None
+        e.client.lost("permission.changed")
+        e.client.discover()
+        return false
+    }
+    if answer.reply.code.is_empty() {
+        if pending.work.method == "server.stop" && answer.reply.data.as_bool() == .Some(true) { e.drafts_private.seal = true }
+        if pending.work.method == "control.discover" && e.client.catalog is .Some(prior) &&
+            decode_catalog(answer.reply.data) is .Some((page, _)) && page.session != prior.session &&
+            page.writer == prior.writer && page.workspace_scope == prior.workspace_scope { e.drafts_private.seal = true }
+    }
+    let .Some(m) = e.drafts_private.saved.outcome else { return true }
+    let review = match pending.reason { .Submit(r) | .Recover(r) => r.clone(), _ => return true }
+    if !m.for_request(review) { return true }
+    let code = answer.reply.code
+    let lookup = pending.reason is .Recover(_)
+    if code == "capability.denied" {
+        // Loss of receipt/write permission does not prove loss of read.
+        // Seal now and reauthenticate. Only a fresh projection may unseal.
+        e.client.pending = .None
+        if !lookup { e.drafts_private.resolved = .Some(false) }
+        e.client.lost("permission.changed")
+        e.client.discover()
+        return false
+    }
+    let method = if m.method == "audio.edit" { "audio.read" } else { "transaction.get" }
+    if (code.is_empty() && (!m.matches(answer.reply.data, lookup) ||
+        !(e.client.catalog is .Some(cat) && cat.writer == m.writer) ||
+        (lookup && (pending.work.method != method || pending.work.params.encode() != m.lookup().encode())))) ||
+        code == "idempotency.reused" || (lookup && code == "outcome.unknown") ||
+        (code == "preview.closed" && text_at(answer.reply.data, "outcome") == "accepted") {
+        e.client.pending = .None
+        e.client.unresolved = .Some(review)
+        e.client.status = "outcome.unknown • Check the original transaction"
+        return false
+    }
+    if code.is_empty() {
+        e.drafts_private.resolved = .Some(true)
+        if lookup && m.method == "audio.edit" {
+            e.client.pending = .None
+            e.client.unresolved = .None
+            e.client.status = "Music edit confirmed • Read the current cue before continuing."
+            return false
+        }
+    } else if !lookup && !code.starts_with("transport.") && code != "outcome.unknown" && code != "capability.denied" {
+        e.drafts_private.resolved = .Some(false)
+    }
+    true
+}

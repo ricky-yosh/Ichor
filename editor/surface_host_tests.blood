@@ -1,0 +1,377 @@
+namespace ichoreditor
+
+// Each memory window has its own Rune scene, input and focus. Only the
+// host and upload slots are synthetic. Use the normal editor draw, update,
+// software capture and IPC paths.
+priv fn paint_window(mut scene: ui.Scene<Action>, window: u64, e: Editor) {
+    let host = ui.FakeShell {}
+    scene.invalidate()
+    let _ = scene.step_with(e, mut host, ui.OutlineText {}) { model, mut v => draw(window, model, mut v) }
+}
+
+priv fn window_input(mut scene: ui.Scene<Action>, window: u64, mut e: Editor, event: ui.Input) {
+    scene.input_with(mut e, event, |model: Editor, mut v: ui.View<Action>| { draw(window, model, mut v) }, route)
+    paint_window(mut scene, window, e)
+}
+
+priv fn surface_pick(mut scene: ui.Scene<Action>, window: u64, mut e: Editor, panel: u64)
+    needs { std.test.Asserts } fails { std.NotFound } {
+    let .Some(pos) = e.layout.locate(panel) else { assert false; return }
+    let projection = ui.key("canvas").child("groups").child("projection-${pos.group}")
+    let rect = presented(scene, projection.child("frame"))?
+    let .Some(view) = e.views.get_view(panel) else { assert false; return }
+    let .Some(box) = view.frame.bounds("root") else { assert false; return }
+    let x = rect.x + (box.x + box.width / 2).to_f32() * rect.w / FRAME_W.to_f32()
+    let y = rect.y + (box.y + box.height / 2).to_f32() * rect.h / FRAME_H.to_f32()
+    window_input(mut scene, window, mut e, .Down { x, y })
+    window_input(mut scene, window, mut e, .Up { x, y })
+    assert e.grab.is_none() && e.selected.get(panel)?.object_id == "root"
+    assert e.point_reference(panel).is_some()
+}
+
+// Compare actual presented rectangles, including heights and covered
+// dividers, to the pre-zoom arrangement. Only the foreground group has
+// input controls when maximized.
+priv fn surface_bounds(scene: ui.Scene<Action>, e: Editor, root: Root, area: PaneRect, zoom: bool) -> Vec<ui.Rect>
+    needs { std.test.Asserts } fails { std.NotFound } {
+    let .Some(geometry) = root.geometry(area.width, area.height) else { assert false; return [] }
+    let groups = ui.key("canvas").child("groups")
+    let positions: Vec<ui.Rect> = []
+    for pane in geometry.panes {
+        let bounds = presented(scene, groups.child("surface-${pane.id}").child("bounds"))?
+        assert bounds.x == (area.x + pane.x).to_f32() && bounds.y == (area.y + pane.y).to_f32()
+        assert bounds.w == pane.width.to_f32() && bounds.h == pane.height.to_f32()
+        positions.push(bounds)
+    }
+    for rule in geometry.dividers {
+        let bounds = presented(scene, groups.child("rule-${rule.id}").child("handle"))?
+        assert bounds.x == (area.x + rule.x).to_f32() && bounds.y == (area.y + rule.y).to_f32()
+        assert bounds.w == rule.width.to_f32() && bounds.h == rule.height.to_f32()
+        positions.push(bounds)
+    }
+    for i in 0..root.groups.len() {
+        let shown = !zoom || root.groups[i].active == root.focus
+        assert scene.slab.shown.find(pane_header(i)).is_some() == shown
+        let image = groups.child("projection-$i").child("frame")
+        assert scene.slab.shown.find(image).is_some() == shown
+        if !shown { continue }
+        let overlay = if zoom { root.active_pane() } else { 0 }
+        let .Some(visible) = geometry.visible_rect(root.groups[i].id, overlay) else { assert false; return [] }
+        let header = presented(scene, pane_header(i))?
+        assert header.x == (area.x + visible.x).to_f32() && header.y == (area.y + visible.y).to_f32()
+        assert header.w == visible.width.to_f32() && header.h == workspace_row(e.appearance).to_f32()
+        let frame = presented(scene, image)?
+        let expected = scene_image_bounds(e, visible)
+        assert frame.x == (area.x + expected.x).to_f32() && frame.y == (area.y + expected.y).to_f32()
+        assert frame.w == expected.width.to_f32() && frame.h == expected.height.to_f32()
+    }
+    let cover = groups.child("cover").child("bounds")
+    if zoom {
+        let rect = presented(scene, cover)?
+        assert rect.x == area.x.to_f32() && rect.y == area.y.to_f32()
+        assert rect.w == area.width.to_f32() && rect.h == area.height.to_f32()
+    } else { assert scene.slab.shown.find(cover).is_none() }
+    positions.push(presented(scene, toolbar_id())?)
+    positions
+}
+
+priv fn surface_move(dir: str, s: Snapshot, id: str)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let params = scope_params(s.project_id, s.scene_id)
+    params.push("target", string("project"))
+    params.push("expected_revision", std.json.Value.from_u64(s.revision))
+    params.push("content_generation", string(s.content_generation))
+    params.push("idempotency_key", string("move-distant"))
+    let object = std.json.encode(id)
+    let command = "[{\"op\":\"component.set\",\"object\":{\"object_id\":$object},\"type\":\"Transform\",\"field\":\"position\",\"value\":[54,0,0]}]"
+    params.push("commands", std.json.Value.parse(command)?)
+    let receipt = editor_cli(dir, "edit.apply", params.finish())?
+    assert (receipt.get("revision") ?? .Null).as_u64() == .Some(s.revision + 1)
+}
+
+priv fn partial_draft(mut scene: ui.Scene<Action>, mut e: Editor)
+    needs { std.test.Asserts } fails { std.NotFound } {
+    let inspector = ui.key("canvas").child("groups").child("group-1").child("view-3")
+    assert click(mut scene, mut e, inspector.child("edit").child("move"))
+    let field = inspector.child("X").child("value")
+    assert click(mut scene, mut e, field)
+    for event in [ui.Input.Key { key: .Home }, .Key { key: .End, mods: .{ shift: true } },
+                  .Commit { text: "14." }, .Key { key: .Left, mods: .{ shift: true } }] {
+        window_input(mut scene, 1, mut e, event)
+        if e.sync_pane_controls(1, mut scene) { paint_window(mut scene, 1, e) }
+    }
+    assert scene.focused() == field && e.client.drafts.get(3)?.fields()[0] == "14."
+    assert e.drafts_private.fields.get(3)?.location() == DraftLocation { field: 0, anchor: 3, caret: 2 }
+}
+
+priv fn return_inspector(mut scene: ui.Scene<Action>, mut e: Editor)
+    needs { std.test.Asserts } fails { std.NotFound } {
+    e.change(.CreateWorkspace("Modeling"))
+    let other = e.layout.workspaces[1].id
+    let original = e.layout.roots[0].clone()
+    let field = e.inspector_focus(3)
+    let draft = e.client.drafts.get(3)?
+    let caret = e.drafts_private.fields.get(3)?.location()
+    paint_window(mut scene, 1, e)
+    assert click(mut scene, mut e, pane_header(1).child("manage"))
+    let actions = ui.key("canvas").child("popover").child("menu").child("actions")
+    assert click(mut scene, mut e, actions.child("detach"))
+    assert e.layout.roots.len() == 3 && e.layout.roots[0].groups.len() == 1
+    let detached = e.layout.roots[2].id
+    assert e.layout.roots[2].focus == 3 && e.layout.roots[2].active_pane() == original.active_pane()
+    let child = ui.Scene.open<Action>(4096, 1120.0, 780.0)
+    child.prefer(.Instant)
+    e.change(.SwitchWorkspace(other))
+    e.change(.Open { window: 1, kind: "Scene" })
+    let previous = e.layout.roots[0].clone()
+    paint_window(mut child, detached, e)
+    assert child.rect_of(ui.key("canvas").child("groups").child("group-0").child("view-3").child("X").child("value")).is_some()
+    let cmds = ui.Cmds.new<Action>()
+    update(mut e, .Close(detached), mut cmds)
+    assert e.layout.window(detached).is_none() && e.layout.roots[0] == previous
+    assert e.inspector_focus(3).is_none()
+    e.change(.SwitchWorkspace(1))
+    assert e.layout.roots[0] == original && e.inspector_focus(3) == field
+    assert e.client.drafts.get(3)? == draft && e.drafts_private.fields.get(3)?.location() == caret
+    // A changed branch cannot consume this draft. An explicit left split
+    // can reclaim it, preserving the editor, its tab and the partial text.
+    e.change(.Detach(3))
+    let window = e.layout.roots[2].id
+    e.change(.Duplicate(2))
+    let changed = e.layout.clone()
+    update(mut e, .Close(window), mut cmds)
+    assert e.layout == changed && e.client.status.contains("Window retained")
+    let left = e.layout.roots[0].groups[0].id
+    e.change(.Divide { id: 3, pane: left, vertical: false, before: true })
+    assert e.layout.window(window).is_none() && e.layout.valid()
+    let restored = e.layout.roots[0]
+    assert restored.geometry(1440, 720) is .Some(boxes) && boxes.panes[0].id == original.active_pane()
+    let .Some(pos) = e.layout.locate(3) else { assert false; return }
+    assert restored.groups[pos.group].panels[pos.tab] == original.groups[1].panels[0]
+    assert e.client.drafts.get(3)? == draft && e.drafts_private.fields.get(3)?.location() == caret
+}
+
+fn surface_host(mut e: Editor, dir: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.test.Asserts }
+    fails { std.sys.IoError, std.NotFound, std.json.Bad, ichor.render.Error } {
+    let .Some(p) = e.client.projection.clone() else { assert false; return }
+    assert e.client.catalog is .Some(cat) && cat.writer == "owner"
+    assert p.snapshot.revision == 1 && p.snapshot.objects.len() == 2 && p.snapshot.objects[1].name == "Mira"
+    let mira = p.snapshot.objects[1].object_id.clone()
+    assert e.client.allowed("session.subscribe") && e.client.allowed("author.batch.apply") && !e.follow()
+    let requests = e.client.next
+    let main = ui.Scene.open<Action>(4096, 1440.0, 900.0)
+    main.prefer(.Instant)
+    e.change(.Resize { window: 1, width: 1440, height: 900, scale: 1 })
+    e.change(.Preset("Split Lens"))
+    let divider = e.layout.roots[0].splits[0].divider
+    e.change(.Adjust { divider, ratio: 5800 })
+    memory_upload(mut e, 2, 41)?
+    paint_window(mut main, 1, e)
+    surface_pick(mut main, 1, mut e, 2)?
+    partial_draft(mut main, mut e)?
+    let draft = e.client.drafts.get(3)?
+    let caret = e.drafts_private.fields.get(3)?.location()
+    return_inspector(mut main, mut e)?
+
+    // Keep the draft on an inactive tab, then nest asymmetric splits on
+    // both axes. A separate detached Scene has its own two-pane tree.
+    let host = e.layout.roots[0].groups[0].id
+    e.change(.Park { id: 3, pane: host })
+    let side = e.layout.roots[0].groups[1].active
+    e.change(.DuplicateSplit { id: 2, vertical: true, before: false })
+    let lower = e.layout.roots[0].focus
+    e.change(.DuplicateSplit { id: side, vertical: true, before: false })
+    let right = e.layout.roots[0].focus
+    for (i, ratio) in [(0u64, 5700u64), (1, 4400), (2, 6200)] {
+        let rule = e.layout.roots[0].splits[i].divider
+        e.change(.Adjust { divider: rule, ratio })
+    }
+    e.change(.Duplicate(2))
+    let copy = e.layout.roots[0].focus
+    e.change(.Detach(copy))
+    let window = e.layout.roots[2].id
+    e.change(.DuplicateSplit { id: copy, vertical: false, before: false })
+    let second = e.layout.roots[2].focus
+    e.change(.Pan { id: second, dx: -4, dy: 1 })
+    e.change(.Magnify { id: second, value: 1250 })
+    e.change(.Pan { id: lower, dx: 1, dy: -1 })
+    e.change(.Pan { id: right, dx: 3, dy: 2 })
+    e.change(.Magnify { id: right, value: 1500 })
+    e.change(.Show(right))
+    e.change(.Follow(true))
+    assert e.follow() && e.layout.roots[0].groups.len() == 4 && e.layout.roots[2].groups.len() == 2
+    assert e.layout.roots[0].groups[0].active == 2 && e.inspector_focus(3).is_none()
+    for id in [2u64, side, lower, right, copy, second] {
+        memory_upload(mut e, id, if id == copy || id == second { 42 } else { 41 })?
+        assert e.views.get_view(id) is .Some(view) && view.frame.bounds(mira).is_none()
+    }
+    let remote = ui.Scene.open<Action>(4096, 1120.0, 780.0)
+    remote.prefer(.Instant)
+    paint_window(mut remote, window, e)
+    surface_pick(mut remote, window, mut e, second)?
+    paint_window(mut main, 1, e)
+    surface_pick(mut main, 1, mut e, right)?
+    let primary = e.layout.roots[0].clone()
+    let detached = e.layout.roots[2].clone()
+    let area = workspace_area(e, 1, primary.width, primary.height)
+    let area2 = workspace_area(e, window, detached.width, detached.height)
+    let before = surface_bounds(main, e, primary, area, false)?
+    let other = surface_bounds(remote, e, detached, area2, false)?
+    let saved = e.layout.clone()
+    e.client.target.profiles = "$dir/profiles"
+    e.profile_path = "$dir/profiles/${e.layout.profile}.json"
+    e.saves()
+    let bytes = std.sys.Fs.read(e.profile_path)?
+    assert e.saved_revision == saved.revision && restore(e.profile_path, saved.profile).layout == saved.saved()
+    assert e.client.next == requests && e.client.pending.is_none()
+    // Sample both Rune clocks. No covered pane or divider moves, including
+    // when a second toggle interrupts the first transition.
+    let .Some(key) = e.keys.effective("Zoom Panel") else { assert false; return }
+    let toggle = ui.Input.Key { key: key.input(), mods: key.mods() }
+    let cmds = ui.Cmds.new<Action>()
+    update(mut e, .Window { id: window, info: .{ w: 1120.0, h: 780.0, scale: 1.0, focused: true } }, mut cmds)
+    paint_window(mut remote, window, e)
+    for instant in [false, true] {
+        remote.prefer(e.appearance.motion(instant))
+        for zoom in [true, false] {
+            window_input(mut remote, window, mut e, toggle)
+            assert e.zoom.contains(window) == zoom && !e.zoom.contains(1)
+            for delta in [0u64, 8_000_000, 16_000_000] {
+                let _ = remote.step_motion(delta)
+                paint_window(mut remote, window, e)
+                assert surface_bounds(remote, e, detached, area2, zoom)? == other
+            }
+        }
+    }
+    window_input(mut remote, window, mut e, toggle)
+    assert e.zoom.lookup(window) == .Some(detached.active_pane()) && !e.zoom.contains(1)
+    assert surface_bounds(remote, e, detached, area2, true)? == other
+    update(mut e, .Window { id: 1, info: .{ w: 1440.0, h: 900.0, scale: 1.0, focused: true } }, mut cmds)
+    paint_window(mut main, 1, e)
+    main.prefer(e.appearance.motion(false))
+    let tab = pane_header(3).child("tab-$right")
+    window_input(mut main, 1, mut e, .Focus { id: tab })
+    assert main.focused() == tab
+    assert click(mut main, mut e, command_input())
+    window_input(mut main, 1, mut e, .Commit { text: "zoom" })
+    window_input(mut main, 1, mut e, .Key { key: .Enter })
+    assert e.zoom.lookup(1) == .Some(primary.active_pane()) && e.zoom.len() == 2
+    for delta in [0u64, 8_000_000, 16_000_000, 50_000_000, 150_000_000] {
+        let _ = main.step_motion(delta)
+        paint_window(mut main, 1, e)
+        assert surface_bounds(main, e, primary, area, true)? == before
+    }
+    assert main.focused() == tab && e.layout == saved
+    e.saves()
+    assert std.sys.Fs.read(e.profile_path)? == bytes && e.client.next == requests
+
+    let stale = e.views.get(right)?.stamp
+    surface_move(dir, p.snapshot, mira)?
+    e.client.poll()
+    assert drain(mut e, inbox, outbox)
+    let .Some(now) = e.client.projection.clone() else { assert false; return }
+    assert now.snapshot.revision == 2 && now.history.len() == 1 && now.history[0].event.writer == "b"
+    assert now.cue is .Some(cue) && cue.after.object_id == mira && cue.after.position[0] == 54.0
+    assert e.client.next == requests + 1 && e.client.pending.is_none()
+    for id in [right, second] {
+        memory_upload(mut e, id, if id == right { 41 } else { 42 })?
+        assert e.views.get_view(id) is .Some(view) && view.stamp.revision == 2 &&
+            view.destination.is_none() && view.frame.bounds(mira).is_none()
+        assert e.focus_id(id) == "root" && e.point_reference(id).is_none()
+    }
+    update(mut e, .Pick { source: stale, x: 0, y: 0 }, mut cmds)
+    assert e.client.status.starts_with("frame.stale") && e.focus_id(right) == "root"
+    assert memory_labels(mut main, e).contains("Activity · r2")
+    paint_window(mut remote, window, e)
+    assert main.focused() == tab && e.layout == saved && e.zoom.len() == 2
+    assert surface_bounds(main, e, primary, area, true)? == before
+    assert surface_bounds(remote, e, detached, area2, true)? == other
+    window_input(mut main, 1, mut e, toggle)
+    assert !e.zoom.contains(1) && e.zoom.lookup(window) == .Some(detached.active_pane())
+    for id in [2u64, side, lower] { memory_upload(mut e, id, 41)? }
+    assert !e.visible(detached, detached.groups[0])
+    for delta in [0u64, 8_000_000, 16_000_000, 50_000_000, 150_000_000] {
+        let _ = main.step_motion(delta)
+        paint_window(mut main, 1, e)
+        assert surface_bounds(main, e, primary, area, false)? == before && main.focused() == tab
+    }
+    update(mut e, .Window { id: window, info: .{ w: 1120.0, h: 780.0, scale: 1.0, focused: true } }, mut cmds)
+    paint_window(mut remote, window, e)
+    window_input(mut remote, window, mut e, toggle)
+    memory_upload(mut e, copy, 42)?
+    paint_window(mut remote, window, e)
+    assert e.zoom.is_empty() && surface_bounds(remote, e, detached, area2, false)? == other
+    e.saves()
+    assert e.layout == saved && e.saved_revision == saved.revision && std.sys.Fs.read(e.profile_path)? == bytes
+    assert e.client.drafts.get(3)? == draft && e.drafts_private.fields.get(3)?.location() == caret
+    assert e.client.next == requests + 1 && e.client.pending.is_none() && e.client.review.is_none()
+}
+
+// The optional native host owns real, independent offscreen uploads.
+// Closing and reopening the second workspace forces Rune to destroy and
+// recreate its host. This exercises host replacement without unplugging a monitor.
+fn native_surfaces(mut e: Editor, mut runner: ui.app.Runner<u64, Action>, dir: str) -> bool needs { ui.WindowHost } {
+    let handle = runner.window_handle(1)
+    let other = runner.window_handle(5)
+    let draft = e.client.drafts.lookup(3)
+    if handle == 0 || other == 0 || handle == other || draft.is_none() { return false }
+    let .Some(view) = e.views.get_view(4) else { return false }
+    if view.surface != other || view.image.is_none() || view.image.is_external() || view.stamp.window != 5 { return false }
+    let old = view.stamp.clone()
+    if !runner.send(mut e, 5, .Pick { source: old, x: 224, y: 120 }, update) || e.point_reference(4).is_none() { return false }
+    if !runner.send(mut e, 5, .Change(.Pan { id: 4, dx: 2, dy: 0 }), update) || !draw_host(mut e, mut runner) { return false }
+    let .Some(moved) = e.views.get_view(4) else { return false }
+    if moved.image.is_none() || moved.frame.pick_object(192, 120) != .Some("root") || e.grab.is_some() { return false }
+    let captured = false
+    let _ = runner.with_window(5) { mut host => captured = host.screenshot("$dir/detached.png") }
+    if !captured || !runner.send(mut e, 5, .Close(5), update) || !draw_host(mut e, mut runner) { return false }
+    if runner.is_open(5) || runner.window_handle(5) != 0 || runner.window_handle(1) != handle { return false }
+    let .Some(returned) = e.views.get_view(4) else { return false }
+    if returned.surface != handle || returned.stamp.window != 1 || returned.stamp.camera_x != 2 || returned.image.is_none() { return false }
+    if !runner.send(mut e, 1, .Change(.Show(3)), update) || !draw_host(mut e, mut runner) { return false }
+    if e.views.contains(4) || e.client.drafts.lookup(3) != draft { return false }
+
+    if !runner.send(mut e, 1, .Change(.CreateWorkspace("Modeling")), update) { return false }
+    let workspace = e.layout.workspaces[1].id
+    let before = e.layout.roots[0].clone()
+    if !runner.send(mut e, 1, .Change(.Detach(3)), update) || !draw_host(mut e, mut runner) { return false }
+    let .Some(pos) = e.layout.locate(3) else { return false }
+    let inspector = e.layout.roots[pos.root].id
+    let child = runner.window_handle(inspector)
+    if child == 0 || child == handle || e.inspector_focus(3).is_none() { return false }
+    if !runner.send(mut e, 1, .Change(.SwitchWorkspace(workspace)), update) { return false }
+    if !runner.send(mut e, 1, .Change(.Open { window: 1, kind: "Scene" }), update) || !draw_host(mut e, mut runner) { return false }
+    let panel = e.layout.roots[0].focus
+    if runner.window_handle(inspector) != child || e.inspector_focus(3).is_none() { return false }
+    if !runner.send(mut e, inspector, .Close(inspector), update) || !draw_host(mut e, mut runner) { return false }
+    if runner.is_open(inspector) || e.layout.roots[0].workspace != workspace || e.inspector_focus(3).is_some() ||
+        e.layout.roots[0].focus != panel || e.client.drafts.lookup(3) != draft { return false }
+    if !runner.send(mut e, 1, .Change(.MoveWorkspace(workspace)), update) || !draw_host(mut e, mut runner) { return false }
+    if e.layout.roots[0].groups != before.groups || e.layout.roots[0].splits != before.splits ||
+        e.layout.roots[0].focus != 3 || e.inspector_focus(3).is_none() { return false }
+    let .Some(first) = e.views.get_view(panel) else { return false }
+    let source = first.stamp.clone()
+    let window = source.window
+    if window == 1 || first.surface == handle || first.image.is_none() || first.surface != runner.window_handle(window) { return false }
+    if !runner.send(mut e, window, .Pick { source: source.clone(), x: 224, y: 120 }, update) { return false }
+    if e.point_reference(panel).is_none() || !runner.send(mut e, window, .Close(window), update) { return false }
+    if !draw_host(mut e, mut runner) || runner.is_open(window) || e.views.contains(panel) || e.grab.is_some() { return false }
+    if !runner.send(mut e, 1, .Change(.Pan { id: 2, dx: 1, dy: 0 }), update) || !draw_host(mut e, mut runner) { return false }
+    if !(e.views.get_view(2) is .Some(live) && live.surface == handle && !live.image.is_none() &&
+        live.frame.pick_object(208, 120) == .Some("root")) { return false }
+    if !runner.send(mut e, 1, .Change(.MoveWorkspace(workspace)), update) { return false }
+    if !runner.send(mut e, 1, .Change(.Resize { window, width: 960, height: 640, scale: 1 }), update) { return false }
+    if !draw_host(mut e, mut runner) || runner.window_handle(window) == 0 || runner.window_handle(window) == handle { return false }
+    let .Some(size) = runner.window(window) else { return false }
+    let .Some(reborn) = e.views.get_view(panel) else { return false }
+    if size.w != 960.0 || size.h != 640.0 || reborn.surface != runner.window_handle(window) || reborn.image.is_none() ||
+        reborn.stamp.lease == source.lease || e.point_reference(panel).is_some() { return false }
+    let fresh = reborn.stamp.clone()
+    if !runner.send(mut e, window, .Pick { source, x: 0, y: 0 }, update) { return false }
+    if !e.client.status.starts_with("frame.stale") || e.focus_id(panel) != "root" { return false }
+    if !runner.send(mut e, window, .Pick { source: fresh, x: 224, y: 120 }, update) || e.point_reference(panel).is_none() { return false }
+    if !runner.send(mut e, window, .Close(window), update) || !draw_host(mut e, mut runner) { return false }
+    runner.open_count() == 1 && runner.window_handle(1) == handle && !e.views.contains(panel) &&
+        e.client.drafts.lookup(3) == draft && e.client.pending.is_none()
+}

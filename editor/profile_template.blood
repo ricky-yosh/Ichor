@@ -1,0 +1,113 @@
+namespace ichoreditor
+
+const LAYOUT_TEMPLATE_LIMIT: u64 = 65536
+const LAYOUT_REDACTIONS: str = "Structure only. No targets, editor state, permissions, commands or preferences."
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct LayoutTemplate {
+    schema: u64,
+    author: str,
+    label: str,
+    scope: str,
+    redactions: str,
+    shape: LayoutShape,
+}
+
+// The scope is opaque and changes on project, content or stream replacement.
+// Neither the principal nor a discovered session or grant enters the file.
+fn Editor.layout_scope(e: Editor) -> Option<str> {
+    let cat = e.client.catalog?
+    let p = e.client.projection?
+    let t = e.client.target
+    if !e.client.allowed("session.snapshot") || !p.stale.is_empty() || !p.snapshot.valid(t.project, t.scene) ||
+        cat.workspace_scope.is_empty() || e.layout.profile != profile_key(cat.writer, t.device, cat.workspace_scope) ||
+        t.profiles.is_empty() || e.profile_path != std.path.join(t.profiles, "${e.layout.profile}.json") { return .None }
+    .Some(std.enc.hex_32(std.crypto.sha256(std.json.encode<Vec<str>>([
+        "ichor.layout-template.v1", cat.workspace_scope.clone(), p.snapshot.cursor.generation.clone(),
+        p.snapshot.content_generation.clone(),
+    ]))))
+}
+
+priv fn public_label(name: str) -> bool {
+    if !layout_label(name) { return false }
+    for ch in name.chars() {
+        if !((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
+            ch == ' ' || ch == '-' || ch == '_') { return false }
+    }
+    true
+}
+
+fn LayoutShape.unavailable(shape: LayoutShape, client: Session) -> u64 {
+    let count: u64 = 0
+    for pane in shape.panes {
+        for slot in pane.tabs {
+            if panel_capability(client, slot.kind) != "available" { count += 1 }
+        }
+    }
+    count
+}
+
+fn NamedLayout.share(item: NamedLayout, client: Session, author: str, label: str) -> Option<LayoutTemplate> {
+    if !client.allowed("session.snapshot") || !public_label(author) || !public_label(label) { return .None }
+    for pane in item.shape.panes {
+        for slot in pane.tabs {
+            if slot.kind != "Unavailable" && panel_capability(client, slot.kind) != "available" { return .None }
+        }
+    }
+    let file = LayoutTemplate {
+        schema: 1, author: author.clone(), label: label.clone(), redactions: LAYOUT_REDACTIONS,
+        scope: item.scope.clone(), shape: item.shape.clone(),
+    }
+    parse_template(std.json.encode(file), client)
+}
+
+fn parse_template(bytes: str, client: Session) -> Option<LayoutTemplate> {
+    if bytes.len() > LAYOUT_TEMPLATE_LIMIT || bytes.is_empty() { return .None }
+    // This version has no escaped text. Bound container depth and node
+    // count before asking the typed decoder to allocate any vectors.
+    let depth: u64 = 0
+    let nodes: u64 = 0
+    let quoted = false
+    for i in 0..bytes.len() {
+        let ch = bytes.byte(i)
+        if ch == 92 { return .None }
+        if ch == 34 { quoted = !quoted; continue }
+        if quoted { continue }
+        if ch == '{' || ch == '[' {
+            depth += 1
+            nodes += 1
+            if depth > 6 || nodes > 4 + MAX_PANES * 35 { return .None }
+        } else if ch == '}' || ch == ']' {
+            if depth == 0 { return .None }
+            depth -= 1
+        }
+    }
+    if quoted || depth != 0 { return .None }
+    let file = std.json.decode<LayoutTemplate>(bytes) ?? return .None
+    if file.schema != 1 || file.scope.len() != 64 || file.redactions != LAYOUT_REDACTIONS ||
+        !public_label(file.author) || !public_label(file.label) || std.json.encode(file) != bytes { return .None }
+    for ch in file.scope.chars() {
+        if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')) { return .None }
+    }
+    // Validate all references as a single bounded tree without touching a
+    // live workspace. Check actual host bounds again on explicit Apply.
+    let entry = NamedLayout { id: 1, revision: 1, name: file.label.clone(), scope: file.scope.clone(), shape: file.shape.clone() }
+    let blank = Layout { profile: "preview", roots: [Root { id: 1, width: 16384, height: 16384 }] }
+    if entry.arrange(blank, 0, client).is_none() { return .None }
+    .Some(file)
+}
+
+fn layout_file_path(path: str) -> bool {
+    path.starts_with("/") && path.ends_with(".ichor-layout.json") && path.len() <= 4096 && !path.contains("\0")
+}
+
+// A new file for every delivery. Never overwrite a previous export, follow
+// its final symlink or route a filename through a project or shell command.
+fn export_template(path: str, file: LayoutTemplate) -> bool needs { std.sys.Fs } {
+    if !layout_file_path(path) { return false }
+    let out = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600) ?? return false
+    let complete = (try std.sys.Fs.write_all(out, std.json.encode(file))).is_ok() &&
+        (try std.sys.Fs.sync(out, .Stable)).is_ok()
+    (try std.sys.Fs.close(move out)).is_ok() && complete
+}

@@ -8,6 +8,7 @@ pub struct Resume {
     pub player_id: str,
     pub frame: ichor.gamecode.Frame,
     @std.Json(omit_empty: true) pub game: Option<ichor.gamecode.PlayState> = .None,
+    @std.Json(omit_empty: true) pub cinema: Option<ichor.cinema.Cursor> = .None,
     @std.Json(omit_empty: true) pub history: Vec<ichor.audio.History> = [],
 }
 
@@ -31,6 +32,9 @@ pub struct Played {
     pub cues: Vec<str>,
     pub intents: Vec<ichor.audio.Intent> = [],
     pub audio_error: str = "",
+    pub cinema: Option<ichor.cinema.Presentation> = .None,
+    pub cinema_sound: ichor.cinema.Sound = ichor.cinema.Sound {},
+    pub cinema_audio: bool = false,
     pub negotiation: Negotiation,
 }
 
@@ -62,7 +66,8 @@ priv fn resume(mut save: Save, scene_id: str, player_id: str) -> u64 {
     save.runs.len() - 1
 }
 
-priv fn draw(release: Release, index: u64, actor: u64, player: Resume, starter: bool)
+priv fn draw(release: Release, index: u64, actor: u64, player: Resume, starter: bool,
+    cinema: Option<ichor.cinema.Presentation>)
     -> (ichor.render.Capture, Vec<f64>) fails { Error } {
     let project = ichor.scene.State.new()
     project.project_id = release.manifest.build.project_id.clone()
@@ -72,13 +77,22 @@ priv fn draw(release: Release, index: u64, actor: u64, player: Resume, starter: 
     let dx = frame.x.to_f64()
     let dy = frame.y.to_f64()
     let origin = ichor.render.Point {}
-    let view = if player.game is .Some(world) && release.manifest.build.descriptor.game is .Some(spec) {
+    let visual = player.game.clone()
+    let position: Vec<f64> = []
+    let view = if std.mem.replace(mut visual, .None) is .Some(world) && release.manifest.build.descriptor.game is .Some(spec) {
         project.scenes = [ichor.render.game_projection(release.scenes[index], world)]
-        ichor.render.game_camera(spec, world, FRAME_WIDTH, FRAME_HEIGHT)
+        position = project.scenes[0].objects[actor].position.clone()
+        let camera = ichor.render.game_view(mut project.scenes[0], mut world, spec, cinema,
+            ichor.render.View { width: FRAME_WIDTH, height: FRAME_HEIGHT }, true) catch {
+            ichor.render.Error { code, .. } => fail issue(code, "cinema", project.revision)
+        }
+        visual = .Some(move world)
+        camera
     } else {
         project.scenes = [release.scenes[index].clone()]
         project.scenes[0].objects[actor].position[0] += dx
         project.scenes[0].objects[actor].position[1] += dy
+        position = project.scenes[0].objects[actor].position.clone()
         origin = ichor.render.flat_origin(project.scenes[0], player.player_id) catch {
             ichor.render.Error { code, .. } => fail issue(code, "player", project.revision)
         }
@@ -88,12 +102,12 @@ priv fn draw(release: Release, index: u64, actor: u64, player: Resume, starter: 
         }
     }
     let objects = project.scenes[0].objects
-    let position = objects[actor].position.clone()
     let scene = ichor.render.from_game_bundle(project, release.bundle, project.scenes[0].scene_id,
         frame.tick, view, player.game) catch {
         ichor.render.Error { code, .. } => fail issue(code, "scene", project.revision)
     }
-    if player.game is .Some(world) && release.manifest.build.descriptor.game is .Some(spec) {
+    if visual is .Some(world) && release.manifest.build.descriptor.game is .Some(spec) {
+        if cinema is .Some(current) && current.cut() { scene.reset = .CameraCut }
         ichor.render.game_draw(mut scene, spec, world, view) catch {
             ichor.render.Error { code, .. } => fail issue(code, "game", project.revision)
         }
@@ -159,7 +173,7 @@ priv fn advance_install(controls: Controls, actions: Vec<i64>, pending: Option<R
     }
     let player = next.runs[slot].clone()
     let starter = ichor.gamecode.starter(manifest.build)
-    let (picture, position) = draw(release, i, actor, player, starter)?
+    let (picture, position) = draw(release, i, actor, player, starter, audio.presentation)?
     let save_hash = if !(mode is .Window) && (pending.is_some() || !actions.is_empty()) {
         select(controls.root, state, state.active, next)?
     } else { current.save_hash }
@@ -167,7 +181,8 @@ priv fn advance_install(controls: Controls, actions: Vec<i64>, pending: Option<R
     let cues = if current.negotiation.selected.contains("audio.afplay") { names } else { [] }
     Played {
         player, position, save_hash, frames, picture, goal_id, cues, negotiation: current.negotiation,
-        intents: audio.intents, audio_error: audio.error,
+        intents: audio.intents, audio_error: audio.error, cinema: audio.presentation, cinema_sound: audio.cinema,
+        cinema_audio: cinema_audio(manifest) && current.negotiation.selected.contains("audio.afplay"),
         game_spec: manifest.build.descriptor.game.clone(), build_digest: manifest.build.build_digest.clone(),
     }
 }
@@ -200,6 +215,7 @@ pub struct LocalPlay {
     priv controls: Controls,
     priv pending: Option<Resume> = .None,
     priv sounds: Vec<ichor.audio.Intent> = [],
+    priv cinema: ichor.cinema.Sound = ichor.cinema.Sound {},
 }
 
 pub fn LocalPlay.open(controls: Controls) -> (LocalPlay, Played)
@@ -215,15 +231,20 @@ pub fn LocalPlay.open(controls: Controls) -> (LocalPlay, Played)
 pub fn LocalPlay.advance(mut session: LocalPlay, actions: Vec<i64>) -> Played
     needs { std.sys.Fs, std.sys.Process } fails { Error } {
     session.sounds.clear()
+    session.cinema = ichor.cinema.Sound {}
     let result = run_batch(session.controls, actions, session.pending, .Window)?
     session.pending = .Some(result.player.clone())
-    session.sounds = result.intents.clone()
+    if result.audio_error.is_empty() {
+        session.sounds = result.intents.clone()
+        session.cinema = result.cinema_sound.clone()
+    }
     result
 }
 
 pub fn LocalPlay.save(mut session: LocalPlay) -> Played
     needs { std.sys.Fs, std.sys.Process } fails { Error } {
     session.sounds.clear()
+    session.cinema = ichor.cinema.Sound {}
     let result = run_batch(session.controls, [], session.pending, .Save)?
     session.controls.expected_save = result.save_hash.clone()
     session.pending = .None
@@ -234,13 +255,14 @@ pub fn LocalPlay.save(mut session: LocalPlay) -> Played
 /// branch and its products before mixing. Callers cannot supply intents.
 pub fn LocalPlay.take_scene_wav(mut session: LocalPlay) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
     let sounds = std.mem.take(mut session.sounds)
-    if sounds.is_empty() { return [] }
+    let cinema = std.mem.replace(mut session.cinema, ichor.cinema.Sound {})
+    if sounds.is_empty() && cinema.pcm.is_empty() { return [] }
     let controls = session.controls
     std.sys.Fs.with_lock("${controls.root}/install.lock", .Exclusive) {
         let (current, release) = selected(controls, state_at(controls.root)?, true)?
         if !current.negotiation.selected.contains("audio.afplay") { fail issue("install.capability", "audio.afplay", 0) }
         let bank = ichor.audio.scene_bank(release.bundle, player_cues(release.manifest, true))?
-        ichor.audio.scene_wav(bank, sounds)?
+        ichor.audio.scene_wav_with_bed(bank, sounds, cinema.first, cinema.pcm)?
     } catch {
         std.sys.IoError { .. } => fail issue("export.io", "install.lock", 0),
         ichor.audio.Error { code } => fail issue(code, "cue", 0),

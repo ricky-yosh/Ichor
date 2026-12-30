@@ -1,0 +1,155 @@
+namespace ichor.cinema
+
+/// Resolve each dependency once per instance. Prepared audio is immutable
+/// mono PCM16 at the engine mix rate. No source parsing on the render side.
+pub struct Media {
+    priv animation: Map<str, ichor.animation.Graph> = [],
+    priv audio: Map<str, ichor.audio.Capture> = [],
+}
+
+priv fn product(products: Vec<ichor.content.Product>, id: str) -> view ichor.content.Product fails { Error } {
+    for i in 0..products.len() {
+        if products[i].asset_id == id { return products[i] }
+    }
+    fail error("content.missing", id)
+}
+
+// A graph is one animation input. Use its longest clip's authored span,
+// including the final key on a non-looping clip, without repeating a loop
+// to satisfy an invalid source trim.
+priv fn duration(graph: ichor.animation.Graph) -> u64 {
+    let source = graph.inspect()
+    let length: u64 = 0
+    for clip in source.clips {
+        let ticks = clip.keys[clip.keys.len() - 1].tick
+        length = std.num.max(length, if clip.looping { ticks } else { ticks + 1 })
+    }
+    length
+}
+
+pub fn media(sequence: Sequence, products: Vec<ichor.content.Product>) -> Media fails { Error } {
+    sequence.validate()?
+    let media = Media {}
+    let lengths: Map<str, u64> = []
+    let remaining: u64 = ichor.audio.RATE * 180
+    for track in sequence.tracks {
+        for clip in track.clips {
+            let id = clip.asset_id
+            if !lengths.contains(id) {
+                if lengths.len() >= 32 { fail error("cinema.limit", id) }
+                let item = product(products, id)?
+                if track.ticks() {
+                    let graph = ichor.content.read_animation(item) ?? fail error("cinema.binding", id)
+                    lengths.insert(id.clone(), duration(graph))
+                    media.animation.insert(id.clone(), move graph)
+                } else {
+                    let cue = ichor.content.cinema_audio(item) ?? fail error("cinema.binding", id)
+                    if cue.dry.len() > remaining { fail error("cinema.limit", id) }
+                    remaining -= cue.dry.len()
+                    lengths.insert(id.clone(), cue.dry.len())
+                    media.audio.insert(id.clone(), move cue)
+                }
+            }
+            if lengths.lookup(id) != .Some(clip.length) { fail error("cinema.range", clip.id) }
+            if track.ticks() {
+                let graph = media.animation.get_view(id) ?? fail error("cinema.binding", id)
+                if graph.joint_index(track.joint).is_none() { fail error("cinema.binding", track.id) }
+            } else if !media.audio.contains(id) { fail error("cinema.binding", track.id) }
+        }
+    }
+    media
+}
+
+@derive(Copy)
+struct Binding {
+    generation: u64, transform: bool,
+}
+
+pub struct Film {
+    priv project_id: str,
+    priv scene_id: str,
+    priv asset_id: str,
+    priv generation: str,
+    priv product_hash: str,
+    priv sequence: Sequence,
+    priv media: Media,
+    priv leases: Vec<str>,
+    priv placement: str,
+    priv bindings: Map<str, Binding>,
+}
+
+pub fn Film.generation(film: Film) -> str { film.generation.clone() }
+pub fn Film.duration(film: Film) -> u64 { film.sequence.duration }
+pub fn Film.trigger(film: Film) -> str { film.sequence.trigger.clone() }
+
+priv fn film_at(bundle: ichor.content.Bundle, scene: ichor.scene.Scene, id: str, project_id: str) -> Film fails { Error } {
+    let item = product(bundle.products, id)?
+    let sequence = ichor.content.read_cinema(item) catch {
+        ichor.content.Error { code, .. } => fail error(code, id)
+    }
+    let .Some(placement) = sequence.placement(scene, id)? else { fail error("asset.binding", id) }
+    let targets: Set<str> = []
+    for shot in sequence.shots { let _ = targets.insert(shot.camera.clone()) }
+    for track in sequence.tracks { if track.ticks() { let _ = targets.insert(track.actor.clone()) } }
+    let bindings: Map<str, Binding> = []
+    for object in scene.objects {
+        let transform = targets.contains(object.object_id)
+        if transform || object.object_id == placement {
+            bindings.insert(object.object_id.clone(), Binding { generation: object.generation, transform })
+        }
+    }
+    let leases: Vec<str> = []
+    for input in bundle.products { leases.push(input.recipe.source_hash.clone()) }
+    let inputs = media(sequence, bundle.products)?
+    Film { project_id: project_id.clone(), scene_id: scene.scene_id.clone(), asset_id: id.clone(),
+        generation: bundle.content_generation.clone(), product_hash: item.product_hash.clone(),
+        sequence, media: inputs, leases, placement, bindings }
+}
+
+/// Bind only an explicitly published generation. A new publication never
+/// changes the data, shot boundaries or leases of an in-flight instance.
+pub fn bind(content: ichor.content.State, generation: str, scene: ichor.scene.Scene, asset_id: str) -> Film fails { Error } {
+    let bundle = ichor.content.published_bundle(content, generation, [asset_id.clone()]) catch {
+        ichor.content.Error { code, asset_id: missing, .. } => fail error(code, missing)
+    }
+    film_at(bundle, scene, asset_id, content.project_id)?
+}
+
+pub fn open(bundle: ichor.content.Bundle, scene: ichor.scene.Scene, asset_id: str) -> Film fails { Error } {
+    ichor.content.cold_load(bundle, ichor.content.TARGET) catch {
+        ichor.content.Error { code, asset_id: missing, .. } => fail error(code, missing)
+    }
+    film_at(bundle, scene, asset_id, "")?
+}
+
+pub fn Film.check_rights(film: Film, content: ichor.content.State) fails { Error } {
+    if film.project_id != content.project_id || film.project_id.is_empty() { fail error("scope.invalid", "") }
+    for hash in film.leases {
+        if ichor.content.revoked(content, hash) { fail error("asset.rights", film.asset_id) }
+    }
+}
+
+fn lost(film: Film, scene: ichor.scene.Scene) -> Option<str> {
+    if scene.scene_id != film.scene_id { return .Some(film.scene_id.clone()) }
+    // The validated scene has unique object IDs. Check generations and
+    // transform presence in one pass, independent of the number of shots.
+    let found: u64 = 0
+    for object in scene.objects {
+        let owner = object.object_id == film.placement
+        if (object.asset_id == film.asset_id) != owner || (owner && object.asset_kind != "cinema") {
+            return .Some(film.placement.clone())
+        }
+        let .Some(binding) = film.bindings.get_view(object.object_id) else { continue }
+        if binding.generation != object.generation || (binding.transform && object.position.len() != 3) {
+            return .Some(object.object_id.clone())
+        }
+        found += 1
+    }
+    if found != film.bindings.len() {
+        for id in film.bindings.keys_view() {
+            if scene.object_index(id).is_none() { return .Some(id.clone()) }
+        }
+        return .Some(film.placement.clone())
+    }
+    .None
+}

@@ -1,0 +1,278 @@
+namespace ichoreditor
+
+// Each run starts a fresh editor. Exercise both recovery input paths at
+// three viewport sizes with standard and enlarged text in the Rune host.
+priv fn status_scene(mut e: Editor, run: u64) -> ui.Scene<Action> {
+    let sizes: Vec<(u64, u64)> = [(1120, 780), (1280, 960), (1600, 1180)]
+    let (width, height) = sizes[run % sizes.len()]
+    e.appearance.enlarged = run % 5 >= 3
+    e.change(.Resize { window: 1, width, height, scale: 1 })
+    let scene = ui.Scene.open<Action>(4096, width.to_f32(), height.to_f32())
+    scene.prefer(.Instant)
+    render_memory(mut scene, e)
+    scene
+}
+
+priv fn recovery_action(mut scene: ui.Scene<Action>, mut e: Editor, run: u64, code: str, label: str, button: ui.Id)
+    needs { std.test.Asserts } {
+    let text = memory_labels(mut scene, e)
+    if !text.contains(code) || !text.contains(label) {
+        std.test.fail_msg("Run $run missing $code or $label")
+        return
+    }
+    assert !text.contains(e.client.target.endpoint) && !text.contains("gui-${e.client.nonce}-")
+    let .Some(rect) = scene.rect_of(button) else { std.test.fail_msg("Missing control for $label"); return }
+    let root = e.layout.roots[0]
+    assert rect.w > 0.0 && rect.h > 0.0 && rect.x >= 0.0 && rect.y >= 0.0
+    assert rect.x + rect.w <= root.width.to_f32() && rect.y + rect.h <= root.height.to_f32()
+    if run % 2 == 0 { assert click(mut scene, mut e, button) }
+    else { mesh_press(mut scene, mut e, button) }
+}
+
+priv fn reviewed_move(mut e: Editor, mut catalog: ichor.catalog.State, mut state: ichor.scene.State,
+    mut scene: ui.Scene<Action>) needs { std.test.Asserts } {
+    let view = mesh_view(2)
+    mesh_press(mut scene, mut e, view.child("object-root"))
+    mesh_press(mut scene, mut e, view.child("edit").child("move"))
+    mesh_type(mut scene, mut e, view.child("X").child("value"), "14")
+    mesh_press(mut scene, mut e, view.child("review"))
+    assert e.client.pending is .Some(plan) && plan.work.method == "author.batch.plan"
+    assert serve(mut e, mut catalog, mut state, 1)
+    assert e.client.review is .Some(r) && r.method == "author.batch.apply" && r.draft is .Some(d) &&
+        d.revision == 0 && d.fields()[0] == "14"
+    mesh_render(mut scene, mut e)
+    mesh_press(mut scene, mut e, ui.key("canvas").child("review").child("actions").child("submit"))
+    assert e.client.pending is .Some(req) && req.work.method == "author.batch.apply" && state.revision == 0
+}
+
+test "GUI-UX-003 stale revision keeps the draft and offers Use saved in 30 Rune runs" {
+    for run in 0..30 {
+        let catalog = ichor.catalog.State.new()
+        let state = ichor.scene.State.new()
+        let e = connected(mut catalog, mut state)
+        e.change(.Open { window: 1, kind: "Inspector" })
+        let scene = status_scene(mut e, run)
+        reviewed_move(mut e, mut catalog, mut state, mut scene)
+        let draft = e.client.drafts.get(2)?
+        assert move_x(mut state, "Sol", 16)?.code.is_empty()
+        let committed = state.clone()
+        assert serve(mut e, mut catalog, mut state, 2)
+        assert e.client.status.starts_with("conflict.stale_revision")
+        assert e.client.pending is .Some(read) && read.work.method == "session.subscribe"
+        assert serve(mut e, mut catalog, mut state, 3)
+        assert e.client.pending.is_none() && e.client.review.is_none() && e.client.drafts.get(2)? == draft
+        assert memory_labels(mut scene, e).contains("Position X changed by Sol")
+        recovery_action(mut scene, mut e, run, "conflict.stale_revision", "Use saved", mesh_view(2).child("use-saved"))
+        assert e.client.drafts.is_empty() && e.client.pending.is_none() && e.client.review.is_none()
+        assert e.client.projection is .Some(p) && p.snapshot.revision == 1 && p.snapshot.objects[0].position[0] == 16.0
+        assert state == committed
+    }
+}
+
+test "GUI-UX-003 lost acknowledgement offers reconnect and checks the original receipt in 30 Rune runs" {
+    for run in 0..30 {
+        let catalog = ichor.catalog.State.new()
+        let state = ichor.scene.State.new()
+        let e = connected(mut catalog, mut state)
+        e.change(.Open { window: 1, kind: "Inspector" })
+        let scene = status_scene(mut e, run)
+        reviewed_move(mut e, mut catalog, mut state, mut scene)
+        let .Some(req) = e.client.pending.clone() else { assert false; return }
+        let access = ichor.rpc.Access { writer: "human", edit: true }
+        let accepted = ichor.scene.handle(mut state, access, req.work.method, req.work.params)
+        assert accepted.code.is_empty() && state.revision == 1
+        let committed = state.clone()
+        let key = text_at(req.work.params, "idempotency_key")
+        assert !key.is_empty()
+        e.answer(Answer { id: req.work.id, reply: ichor.rpc.reject("transport.disconnected") }, 2)
+        assert e.client.phase == .Lost && e.client.unresolved.is_some() && e.client.pending.is_none()
+        let welcome = ui.key("canvas").child("welcome")
+        recovery_action(mut scene, mut e, run, "transport.disconnected", "Reconnect to this session", welcome.child("reconnect"))
+        while e.client.pending is .Some(p) {
+            assert p.work.method == "control.discover"
+            assert serve(mut e, mut catalog, mut state, 3)
+        }
+        assert e.client.phase == .Confirm
+        recovery_action(mut scene, mut e, run, "Confirm session", "Open this scene", welcome.child("confirm"))
+        assert e.client.pending is .Some(p) && p.work.method == "session.subscribe"
+        assert serve(mut e, mut catalog, mut state, 4)
+        assert e.client.phase == .Live && e.client.unresolved.is_some() && e.client.pending.is_none()
+        assert e.client.drafts.contains(2) && !e.client.results.contains(2)
+        let check = ui.key("canvas").child("signals").child("uncertain").child("check")
+        recovery_action(mut scene, mut e, run, "outcome.unknown", "Check outcome", check)
+        assert e.client.pending is .Some(p) && p.work.method == "transaction.get" &&
+            text_at(p.work.params, "idempotency_key") == key
+        assert serve(mut e, mut catalog, mut state, 5)
+        assert e.client.pending is .Some(p) && p.work.method == "session.subscribe"
+        assert serve(mut e, mut catalog, mut state, 6)
+        assert e.client.unresolved.is_none() && e.client.pending.is_none() && e.client.drafts.is_empty()
+        assert e.client.results.get(2)? == accepted.data && state == committed
+        assert e.client.projection is .Some(p) && p.snapshot.revision == 1 && p.history.len() == 1
+    }
+}
+
+// Vary only artifact.get in the registered catalog, leaving the job
+// stream and individual job.get reads available.
+priv fn status_access() -> ichor.rpc.Access {
+    ichor.rpc.Access { writer: "human", edit: true, build: true, profile: "personal", cursor_key: "test-only" }
+}
+
+priv fn status_discovery(mut e: Editor, mut catalog: ichor.catalog.State) needs { std.test.Asserts } {
+    assert e.client.pending.is_some()
+    while e.client.pending.clone() is .Some(req) {
+        assert req.work.method == "control.discover"
+        let page = ichor.catalog.handle(mut catalog, status_access(), req.work.method, req.work.params)
+        assert page.code.is_empty()
+        e.answer(Answer { id: req.work.id, reply: page }, 0)
+    }
+}
+
+priv fn status_job_editor(mut catalog: ichor.catalog.State, mut state: ichor.scene.State) -> Editor
+    needs { std.test.Asserts } {
+    let e = Editor.new(Target { endpoint: "test/artist.grant" }, "status")
+    catalog.session_incarnation = "session-a"
+    e.client.discover()
+    status_discovery(mut e, mut catalog)
+    assert e.client.phase == .Confirm
+    e.client.refresh()
+    assert serve(mut e, mut catalog, mut state, 0)
+    assert e.client.phase == .Live && e.client.allowed("job.get") && e.client.allowed("job.changes")
+    e.change(.Open { window: 1, kind: "Job monitor" })
+    e
+}
+
+priv fn status_job_read(mut e: Editor, catalog: ichor.catalog.State, mut jobs: ichor.jobs.State,
+    method: str, id: str, expected: str = "") needs { std.test.Asserts } {
+    let .Some(req) = e.client.pending.clone() else { assert false; return }
+    let .Some(query) = ichor.rpc.parse(req.work.line()) else { assert false; return }
+    assert query.method == method && (method == "job.get" || method == "artifact.get")
+    assert text_at(query.params, if method == "job.get" { "job_id" } else { "artifact_id" }) == id
+    assert ichor.catalog.authorize(catalog, status_access(), method, query.params).is_empty()
+    let reply = ichor.jobs.handle(mut jobs, status_access(), method, query.params)
+    assert reply.code == expected
+    let result = decode_reply(req.work.id, ichor.rpc.respond(query.id, reply))
+    e.answer(Answer { id: req.work.id, reply: result }, 1)
+}
+
+priv fn status_watch(mut scene: ui.Scene<Action>, mut e: Editor, catalog: ichor.catalog.State,
+    mut jobs: ichor.jobs.State, id: str) needs { std.test.Asserts } {
+    let view = mesh_view(2)
+    mesh_type(mut scene, mut e, view.child("job"), id)
+    mesh_press(mut scene, mut e, view.child("watch"))
+    let monitor = ichor.jobs.Monitor.new(status_access())
+    ichor.jobs.observe(mut monitor, jobs)
+    let baseline = e.client.job.cursor.is_empty()
+    let reads: u64 = if baseline { 2 } else { 1 }
+    for _ in 0..reads {
+        let .Some(req) = e.client.pending.clone() else { assert false; return }
+        assert req.work.method == "job.changes"
+        let page = ichor.jobs.changes(monitor, jobs, status_access(), req.work.params)
+        assert page.code.is_empty()
+        e.answer(Answer { id: req.work.id, reply: page }, 1)
+    }
+    if !baseline { status_job_read(mut e, catalog, mut jobs, "job.get", id) }
+    assert e.client.job.current is .Some(job) && job.job_id == id && job.artifact.is_some()
+    assert e.client.pending.is_none()
+    mesh_render(mut scene, mut e)
+}
+
+test "GUI-UX-003 missing artifact access offers discovery without fetching bytes in 30 Rune runs" {
+    let tools: Vec<ichor.catalog.Operation> = []
+    for op in ichor.catalog.operations() {
+        if op.id != "artifact.get" { tools.push(op.clone()) }
+    }
+    for run in 0..30 {
+        let catalog = ichor.catalog.State.from_operations(tools)
+        let state = ichor.scene.State.new()
+        let e = status_job_editor(mut catalog, mut state)
+        assert !e.client.allowed("artifact.get")
+        let jobs = ichor.jobs.State.new()
+        let start = ichor.jobs.submit(mut jobs, status_access(), ichor.jobs.Request {
+            operation: "content.prepare", project_id: "p-demo", revision: 0, content_generation: "cg-1",
+            idempotency_key: "prepare", input: std.json.object().finish(),
+        })
+        assert start.created && ichor.jobs.start(mut jobs, status_access(), start.job_id).code.is_empty()
+        let ready = ichor.jobs.publish(mut jobs, status_access(), start.job_id, "text/plain", "private-output")
+        assert ready.code.is_empty()
+        let before = jobs.clone()
+        let scene = status_scene(mut e, run)
+        status_watch(mut scene, mut e, catalog, mut jobs, start.job_id)
+        assert !memory_labels(mut scene, e).contains("Review artifact request")
+        recovery_action(mut scene, mut e, run, "method.unavailable", "Refresh tools", mesh_view(2).child("refresh"))
+        status_discovery(mut e, mut catalog)
+        assert !e.client.allowed("artifact.get") && e.client.pending.is_none() && e.client.review.is_none()
+        assert memory_labels(mut scene, e).contains("Artifact access unavailable")
+        assert jobs == before && state.revision == 0 && e.client.results.is_empty()
+    }
+}
+
+priv fn status_capture(mut jobs: ichor.jobs.State, revision: u64, genre: str, seed: u64)
+    needs { std.test.Asserts } fails { ichor.playback.Error } {
+    let run = ichor.playback.Run { project_id: "p-demo", expected_revision: revision, content_generation: "cg-1",
+        genre: genre.clone(), seed, ticks: 1, capture: true }
+    let start = ichor.jobs.submit(mut jobs, status_access(), ichor.jobs.Request {
+        operation: "game.run", project_id: "p-demo", revision, content_generation: "cg-1",
+        idempotency_key: "run-$revision", input: ichor.rpc.success(run).data,
+    })
+    assert start.created && ichor.jobs.start(mut jobs, status_access(), start.job_id).code.is_empty()
+    let result = ichor.playback.run(run)?
+    let summary = std.json.object()
+    summary.push("checkpoint", ichor.rpc.success(result.checkpoint).data)
+    let bundle = ichor.jobs.Run { recording: ichor.rpc.success(result.recording).data, capture_required: true,
+        summary: summary.finish() }
+    let published = ichor.jobs.publish_run(mut jobs, status_access(), start.job_id, bundle, result.ppm, result.wav)
+    assert published.code.is_empty() && text_at(published.data, "status") == "succeeded"
+}
+
+priv fn status_get_artifact(mut scene: ui.Scene<Action>, mut e: Editor, button: str, id: str)
+    needs { std.test.Asserts } {
+    mesh_press(mut scene, mut e, mesh_view(2).child(button))
+    assert e.client.review is .Some(item) && item.method == "artifact.get" && text_at(item.params, "artifact_id") == id &&
+        !text_at(item.params, "expected_hash").is_empty() && e.client.pending.is_none()
+    mesh_press(mut scene, mut e, ui.key("canvas").child("review").child("actions").child("submit"))
+}
+
+test "GUI-UX-003 expired historical capture keeps its attempt and only refreshes status in 30 Rune runs" {
+    for run in 0..30 {
+        let catalog = ichor.catalog.State.new()
+        let state = ichor.scene.State.new()
+        let jobs = ichor.jobs.State.new()
+        status_capture(mut jobs, 0, "roguelike", run + 1)?
+        assert move_x(mut state, "Sol", 16)?.code.is_empty()
+        ichor.jobs.sync(mut jobs, "p-demo", 1, "cg-1")
+        status_capture(mut jobs, 1, "shooter", run + 1)?
+        let e = status_job_editor(mut catalog, mut state)
+        let scene = status_scene(mut e, run)
+        status_watch(mut scene, mut e, catalog, mut jobs, "job-1")
+        status_get_artifact(mut scene, mut e, "artifact", "art-job-1")
+        status_job_read(mut e, catalog, mut jobs, "artifact.get", "art-job-1")
+        assert e.client.pending is .Some(req) && req.work.method == "session.subscribe"
+        assert serve(mut e, mut catalog, mut state, 2)
+        assert e.client.job.capture is .Some(offer) && offer.historical && offer.pixels.is_empty()
+        assert memory_labels(mut scene, e).contains("Historical capture · r0")
+        status_get_artifact(mut scene, mut e, "capture", "capture-job-1")
+        let expiry = ichor.jobs.ExpireParams { job_id: "job-1", kind: "artifact", idempotency_key: "expire" }
+        assert ichor.jobs.handle(mut jobs, status_access(), "job.expire", ichor.rpc.success(expiry).data).code.is_empty()
+        let before = jobs.clone()
+        status_job_read(mut e, catalog, mut jobs, "artifact.get", "capture-job-1", "artifact.expired")
+        assert e.client.pending.is_none() && e.client.unresolved.is_none() && e.client.review.is_none()
+        let visible = memory_labels(mut scene, e)
+        assert visible.contains("artifact.expired") && !visible.contains("Historical capture")
+        assert !visible.contains("Review artifact request") && !visible.contains("Review captured frame")
+        assert e.client.job.capture.is_none() && e.client.job.verified.is_empty() && !e.client.results.contains(2)
+        recovery_action(mut scene, mut e, run, "artifact.expired", "Refresh job status", mesh_view(2).child("watch"))
+        status_job_read(mut e, catalog, mut jobs, "job.get", "job-1")
+        assert e.client.pending.is_none() && e.client.job.current is .Some(old) && old.input_revision == 0 && old.freshness == "stale"
+        let retained = memory_labels(mut scene, e)
+        assert retained.contains("artifact.expired") && !retained.contains("Review artifact request")
+        e.job_action(2, "job-1", .Fetch)
+        assert e.client.review.is_none() && e.client.pending.is_none()
+        // A different, current capture exists. Only selecting that job
+        // explicitly may offer its own review, never fill in the lost frame.
+        status_watch(mut scene, mut e, catalog, mut jobs, "job-2")
+        let current = memory_labels(mut scene, e)
+        assert current.contains("Review artifact request") && current.contains("Freshness · current") && !current.contains("artifact.expired")
+        assert e.client.job.capture.is_none() && e.client.job.verified.is_empty()
+        assert state.revision == 1 && jobs == before
+    }
+}

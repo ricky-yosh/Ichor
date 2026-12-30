@@ -1,0 +1,125 @@
+namespace ichor.content
+
+// A declarative importer can translate a TRN1 using one typed field on
+// its scene placement. No project executable, path or worker is selectable.
+// The only bootstrap edge is to source bytes, never the cooked surface.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct CollisionImporter {
+    pub asset_id: str,
+    pub bootstrap: str,
+    pub scene_id: str,
+    pub object_id: str,
+    pub component: str,
+    pub field: str,
+}
+
+pub fn CollisionImporter.valid(d: CollisionImporter) -> bool {
+    identifier(d.asset_id) && d.bootstrap == "source:${d.asset_id}" && identifier(d.scene_id) &&
+        identifier(d.object_id) && ichor.ecs.custom_id(d.component) && ichor.ecs.field_id(d.field)
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Collision {
+    pub importer: CollisionImporter,
+    pub schema_digest: str,
+    pub offset_mm: i64,
+}
+
+priv fn collision_identity(c: Collision, implementation: str) -> str {
+    digest("$implementation/${hash(c.importer)}")
+}
+
+pub fn Collision.implementation(c: Collision) -> str {
+    collision_identity(c, IMPORTER_DIGEST)
+}
+
+// An issued pair authenticates the importer that produced its terrain.
+// Recooking with the current implementation must never rebind an old pin.
+pub fn Product.collision_implementation(item: Product) -> Option<str> {
+    let .Some(c) = item.recipe.collision else { return .None }
+    if !readable(item) || c.importer.asset_id != item.asset_id || hash(item.recipe) != item.key { return .None }
+    .Some(collision_identity(c, item.recipe.environment.implementation))
+}
+
+pub fn Collision.matches(c: Collision, scene: ichor.scene.Scene) -> bool {
+    collision_field(c.importer, scene) == .Some(c.clone())
+}
+
+priv fn collision_field(d: CollisionImporter, scene: ichor.scene.Scene) -> Option<Collision> {
+    if !d.valid() || d.scene_id != scene.scene_id || !ichor.scene.validate_components(scene).is_empty() { return .None }
+    for object in scene.objects {
+        if object.object_id != d.object_id || object.asset_kind != "terrain" || object.asset_id != d.asset_id { continue }
+        for item in object.components {
+            if item.kind != d.component { continue }
+            let component = ichor.ecs.authored_component(item) ?? return .None
+            for property in component.fields {
+                if property.id != d.field { continue }
+                let .Integer(offset) = property.value else { return .None }
+                if offset < -2147483648 || offset > 2147483647 { return .None }
+                return .Some(Collision { importer: d.clone(), schema_digest: hash(item.fields), offset_mm: offset })
+            }
+        }
+    }
+    .None
+}
+
+// The scene itself depends on the finished terrain. Read the staged source
+// only and verify it against the live scene before starting a clean cook.
+pub fn collision_binding(state: State, scenes: Vec<ichor.scene.Scene>, d: CollisionImporter) -> Option<Collision> {
+    let record = inspect(state, d.scene_id) ?? return .None
+    for scene in scenes {
+        if scene.scene_id != d.scene_id { continue }
+        let stage = Stage { project_id: state.project_id.clone(), expected_revision: 0, expected_content_revision: 0,
+            license: record.source.origin.license.clone(), notice: record.source.origin.notice.clone(), idempotency_key: "" }
+        if scene_source(scene, stage) != record.source { return .None }
+        return collision_field(d, scene)
+    }
+    .None
+}
+
+priv fn translated(bytes: Vec<u8>, collision: Collision, reverse: bool) -> Vec<u8> fails { Error } {
+    let id = collision.importer.asset_id
+    if !collision.importer.valid() || collision.offset_mm < -2147483648 || collision.offset_mm > 2147483647 ||
+        collision.schema_digest.len() != 64 || !std.enc.is_lower_hex(collision.schema_digest) {
+        fail problem("content.terrain", id, "collision recipe")
+    }
+    let grid = ichor.terrain.decode(bytes) ?? fail problem("content.terrain", id, "invalid terrain source")
+    let delta = if reverse { -collision.offset_mm } else { collision.offset_mm }
+    grid.base_mm += delta
+    for block in mut grid.blocks {
+        for sample in mut block.samples { sample.y_mm += delta }
+        block.digest = ichor.terrain.checksum(block.tile, block.samples)
+    }
+    ichor.terrain.encode(grid) ?? fail problem("content.terrain", id, "height outside TRN1 range")
+}
+
+priv fn terrain_origin(item: Product) -> bool {
+    let .Some(c) = item.recipe.collision else { return item.recipe.source_hash == item.product_hash }
+    if c.importer.asset_id != item.asset_id { return false }
+    let original = translated(item.data, c, true) ?? return false
+    digest(original) == item.recipe.source_hash
+}
+
+priv fn selected(policy: Option<Collision>, id: str) -> Option<Collision> {
+    if policy is .Some(c) && c.importer.asset_id == id { return policy.clone() }
+    .None
+}
+
+/// The caller owns a private copy. Execute the same isolated clean worker
+/// and publication guards as a normal cook, without exposing a ticket.
+pub fn cook_collision(mut state: State, collision: Collision, writer: str) -> Product
+    needs { std.sys.Env, std.sys.Process } fails { Error } {
+    let rev = state.revision
+    let ticket = begin_prepare(mut state, rev, writer)?
+    state.collision = .Some(collision.clone())
+    let task = Task { project_id: state.project_id.clone(), records: state.records.clone(), collision: state.collision.clone() }
+    let report = run_isolated(task)?
+    if !report.reused.is_empty() { fail problem("worker.malformed", "", "clean cook") }
+    state.candidate = .Some(Candidate { ticket: ticket.clone(), products: report.products })
+    let id = publish(mut state, writer, ticket.attempt, true)?
+    resolve(state, id, collision.importer.asset_id, "terrain")?
+}
+
+pub fn paired(state: State) -> bool { state.collision.is_some() }

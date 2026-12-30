@@ -1,0 +1,535 @@
+namespace ichoreditor
+
+priv fn paint_drag(x: f32, y: f32) -> ui.DragEvent {
+    ui.DragEvent { kind: .Start, x, y, start_x: x, start_y: y, dx: 0.0, dy: 0.0,
+        rect: ui.Rect.new(0.0, 0.0, 512.0, 320.0) }
+}
+
+test "TEXTURE-003 Rune paint preview and service agree on a drag and preserve explicit Apply" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("paint-rune")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let .Some(blocks) = ichor.author.Blocks.open(std.path.join(dir.path(), "source.db"), "p-demo") else { assert false; return }
+        let service = SourceService { blocks }
+        service.scene.scenes[0].objects[0].reference_id = "slot"
+        service.scene.scenes[0].objects.push(ichor.scene.Object { object_id: "slot", name: "Paint" })
+        let catalog = ichor.catalog.State.new()
+        let e = connected(mut catalog, mut service.scene)
+        e.client.sources.insert(5, SourcePanel { kind: "mesh", asset: "hull", name: "Hull",
+            license: "CC0", notice: "Test", placement: "root" })
+        let quad = std.json.Value.parse(r#"{"op":"mesh.create","positions":[[0,0,0],[0,4,0],[8,4,0],[8,0,0]],
+            "polygons":[[{"vertex":1,"u":0.125,"v":0.25},{"vertex":2,"u":0.125,"v":0.75},
+            {"vertex":3,"u":0.875,"v":0.75},{"vertex":4,"u":0.875,"v":0.25}]]}"#)?
+        e.client.source_stage(5, [quad], "Create hull")
+        e.client.source_plan(5)
+        assert service.step(mut e, false) == "author.source.plan"
+        e.client.source_apply(5)
+        e.client.submit()
+        assert service.step(mut e, false) == "author.source.apply"
+        assert service.step(mut e, false) == "session.subscribe"
+        assert service.step(mut e, false) == "author.source.inspect"
+        e.layout = Layout { profile: e.layout.profile.clone(), next: 7 }
+        assert e.layout.commit(.Open { window: 1, kind: "Texture" })
+        e.client.sources.insert(7, SourcePanel { kind: "texture", asset: "coat", name: "Coat",
+            license: "CC0", notice: "Test", placement: "slot" })
+        let paint = std.json.Value.parse(r#"{"op":"texture.create","object_id":"root","width":32,"height":8,"gutter":1,"mip":false,"base":{}}"#)?
+        e.client.source_stage(7, [paint], "Create paint")
+        e.client.source_plan(7)
+        assert service.step(mut e, false) == "author.source.plan"
+        e.client.source_apply(7)
+        e.client.submit()
+        assert service.step(mut e, false) == "author.source.apply"
+        assert service.step(mut e, false) == "session.subscribe"
+        assert service.step(mut e, false) == "author.source.inspect"
+        assert service.step(mut e, false) == "author.source.surface"
+        let form = e.client.sources.get(7)?
+        assert form.paint.model.is_some() && form.paint.camera.is_some()
+        let labels = paint_labels(e)
+        for label in ["Base color", "Teal", "Add layer", "Size (px)", "Opacity (%)", "Normal", "Erase"] {
+            assert labels.contains(label)
+        }
+        check_paint_inspector(e)?
+        let start = paint_drag(128.0, 128.0)
+        e.paint_action(7, .Swatch(0x00ffff))
+        e.paint_action(7, .Brush("Size (px)", "80"))
+        e.paint_action(7, .Brush("Opacity (%)", "50"))
+        for interrupt in ["escape", "lost", "resize", ""] {
+            let copy = e.clone()
+            check_paint_pointer(mut copy, interrupt)
+        }
+        let old = e.client.sources.get(7)?.paint.serial
+        e.paint_action(7, .Drag { serial: old, event: start })
+        assert e.client.sources.get(7)?.paint.drag == old
+        assert e.paint_escape(1)
+        assert e.client.sources.get(7)?.paint.path.is_empty() && e.client.sources.get(7)?.paint.drag == 0
+        e.paint_action(7, .Drag { serial: old, event: start })
+        assert e.client.sources.get(7)?.paint.drag == 0
+        assert e.layout.commit(.CreateWorkspace("Modeling"))
+        let modeling = e.layout.workspaces[1].id
+        let attempt = e.client.sources.get(7)?.paint.serial
+        e.paint_action(7, .Drag { serial: attempt, event: start })
+        e.change(.SwitchWorkspace(modeling))
+        assert e.client.sources.get(7)?.paint.path.is_empty() && !e.client.sources.get(7)?.dirty()
+        e.change(.SwitchWorkspace(1))
+        let serial = e.client.sources.get(7)?.paint.serial
+        e.paint_action(7, .Drag { serial, event: start })
+        let drag = start
+        drag.kind = .Move
+        drag.x = 384.0
+        e.paint_action(7, .Drag { serial, event: drag })
+        let .Some(local) = e.client.sources.get(7)?.paint_preview() else { assert false; return }
+        let mask = local.layers[0].strokes[0].coverage.digest()
+        assert local.preview()?.color[3 * 32 + 12] == 0x00bcbcff
+        drag.kind = .End
+        e.paint_action(7, .Drag { serial, event: drag })
+        assert e.client.sources.get(7)?.commands.len() == 1
+        let drafts = e.client.source_drafts()
+        assert drafts.len() == 1 && drafts[0].valid()
+        e.change(.SwitchWorkspace(modeling))
+        assert e.client.source_drafts() == drafts
+        e.change(.SwitchWorkspace(1))
+        let long = form.paint.clone()
+        let path_serial = long.serial
+        for i in 0..ichor.texture.PATH_LIMIT {
+            let event = paint_drag(i.to_f32() + 112.25, 188.75)
+            if i > 0 { event.kind = .Move }
+            let _ = long.pointer(path_serial, event)
+        }
+        let full = drafts[0].clone()
+        let .Some(long_stroke) = long.stroke() else { assert false; return }
+        let full_path: Vec<std.json.Value> = [long_stroke]
+        full.gesture = std.json.encode(full_path)
+        assert full.valid()
+        let overflow = paint_drag(416.0, 188.75)
+        overflow.kind = .End
+        assert long.pointer(path_serial, overflow).is_none() && !long.issue.is_empty() && long.path.is_empty()
+        let rejected = drafts[0].clone()
+        rejected.gesture = rejected.gesture.replace(r#""path":"#, r#""path":"/tmp/input","token":"#)
+        assert !rejected.valid()
+        assert service.step(mut e, false) == "author.source.plan"
+        let verified = e.client.sources.get(7)?
+        let .Some(plan) = verified.plan else { assert false; return }
+        assert text_at(plan.diagnostics[0], "mask_digest") == mask
+        check_paint_review(e, mask)?
+        let bad = plan.clone()
+        bad.diagnostics[0] = std.json.Value.parse(plan.diagnostics[0].encode().replace(mask, "fake"))?
+        assert !verified.paint_matches(bad)
+        let recovered = e.clone()
+        let _ = recovered.client.sources.remove(7)
+        assert recovered.resume_source(drafts[0], 7)
+        assert service.step(mut recovered, false) == "author.source.inspect"
+        recovered.source_action(7, .Rebase)
+        assert service.step(mut recovered, false) == "author.source.surface"
+        let restored = recovered.client.sources.get(7)?
+        assert restored.plan.is_none() && recovered.client.review.is_none()
+        let .Some(preview) = restored.paint_preview() else { assert false; return }
+        assert preview.layers[0].strokes[0].coverage.digest() == mask
+        recovered.client.source_plan(7)
+        assert service.step(mut recovered, false) == "author.source.plan"
+        let .Some(replanned) = recovered.client.sources.get(7)?.plan else { assert false; return }
+        assert replanned.digest == plan.digest
+        let stale = recovered.clone()
+        stale.client.source_apply(7)
+        let .Some(snapshot) = std.mem.replace(mut stale.client.projection, .None) else { assert false; return }
+        snapshot.snapshot.revision += 1
+        stale.client.projection = .Some(move snapshot)
+        stale.client.submit()
+        assert stale.client.pending.is_none() && stale.client.review.is_none() && stale.layout.roots[0].focus == 7
+        assert stale.client.sources.get(7)?.commands == verified.commands
+        let .Some(limited) = stale.client.catalog.clone() else { assert false; return }
+        limited.tools.retain { t => t.name != "author.source.surface" }
+        stale.client.source_permissions(limited)
+        assert stale.client.sources.get(7)?.paint.model.is_none()
+        limited.tools.retain { t => t.name != "author.source.inspect" }
+        stale.client.source_permissions(limited)
+        assert stale.client.sources.is_empty()
+        assert service.scene.revision == 2 && e.client.review.is_none()
+        e.client.source_apply(7)
+        assert service.scene.revision == 2 && e.client.review.is_some()
+        e.client.submit()
+        assert service.step(mut e, true) == "author.source.apply"
+        assert e.client.unresolved.is_some() && service.scene.revision == 3
+        e.client.discover()
+        while e.client.pending.is_some() { assert serve(mut e, mut catalog, mut service.scene, 2) }
+        assert e.client.phase == .Confirm
+        e.client.refresh()
+        while e.client.pending.is_some() { assert serve(mut e, mut catalog, mut service.scene, 3) }
+        assert e.client.phase == .Live && e.client.unresolved.is_some()
+        e.client.recover()
+        assert service.step(mut e, false) == "transaction.get"
+        assert e.client.unresolved.is_none()
+        assert service.step(mut e, false) == "session.subscribe"
+        assert service.step(mut e, false) == "author.source.inspect"
+        assert service.step(mut e, false) == "author.source.surface"
+        assert service.scene.revision == 3 && !e.client.sources.get(7)?.dirty()
+        let loaded = ichor.texture.read(service.authored.sources[1].data)?
+        assert loaded.layers[0].strokes[0].coverage.digest() == mask
+        for redo in [false, true] {
+            e.client.source_reverse(7, redo)
+            e.client.submit()
+            assert service.step(mut e, false) == (if redo { "author.source.redo" } else { "author.source.undo" })
+            assert service.step(mut e, false) == "session.subscribe"
+            assert service.step(mut e, false) == "author.source.inspect"
+            assert service.step(mut e, false) == "author.source.surface"
+            let p = ichor.texture.read(service.authored.sources[1].data)?
+            assert p.layers[0].strokes.is_empty() != redo
+        }
+    }
+}
+
+priv fn paint_test_view(e: Editor, mut v: ui.View<Action>) {
+    let .Some(p) = e.client.projection else { return }
+    let .Some(pos) = e.layout.locate(7) else { return }
+    let panel = e.layout.roots[pos.root].groups[pos.group].panels[pos.tab]
+    v.col("texture-workspace", ui.Box { gap: 4.0 }) { mut v => texture_panel(mut v, e, panel, p) }
+}
+
+priv fn paint_labels(e: Editor) -> str {
+    let host = ui.FakeShell {}
+    let scene = ui.Scene.open<Action>(2048, 1280.0, 2600.0)
+    scene.prefer(.Instant)
+    let _ = scene.step_with(e, mut host, ui.OutlineText {}, paint_test_view)
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let removed: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = scene.a11y.pack_full(mut nodes, mut removed, mut bytes)
+    std.text.from_utf8(bytes) ?? ""
+}
+
+priv fn check_paint_pointer(mut e: Editor, interrupt: str) needs { std.test.Asserts } {
+    e.client.prepare_paint(7)
+    let .Ok(s) = try e.client.sources.get(7) else { assert false; return }
+    assert s.paint.display is .Some(.Ready(_))
+    let .Some(face) = ui.ExternalSlot.new(1) else { assert false; return }
+    let .Some(uv) = ui.ExternalSlot.new(2) else { assert false; return }
+    e.paint_images.insert(7, PaintImage { window: 1, surface: 1, serial: s.paint.serial,
+        version: s.version, asset: s.asset.clone(), model: ui.ImageId.external(face),
+        uv: ui.ImageId.external(uv), width: 216, height: 54 })
+    let scene = ui.Scene.open<Action>(4096, 1440.0, 1080.0)
+    scene.prefer(.Instant)
+    render_memory(mut scene, e)
+    let view = ui.key("canvas").child("groups").child("group-0").child("view-7")
+    let paint_scene = view.child("paint-body").child("paint-scene")
+    // Exercise the visible layer list during capture, not a collapsed section.
+    assert click(mut scene, mut e, view.child("paint-body").child("paint-palette").child("layers"))
+    assert scene.slab.shown.find(view.child("layer-1")).is_some()
+    let surface = paint_scene.child("paint-canvas")
+    let .Some(node) = scene.slab.shown.find(surface) else { std.test.fail_msg("Paint surface missing"); return }
+    let rect = scene.slab.shown.presented[node]
+    // This pane presents each 512 × 320 camera pixel at exactly 2×.
+    assert rect.w == 1024.0 && rect.h == 640.0
+    let x = rect.x + 256.0
+    let y = rect.y + 256.0
+    for i in 0..12u64 {
+        scene.input_with(mut e, .Move { x: x - 22.0 + 2.0 * i.to_f32(), y }, draw_main, route)
+        scene.invalidate()
+        render_memory(mut scene, e)
+        assert scene.slab.shown.find(surface.child("ring")).is_some()
+        assert e.client.sources.get_view(7) is .Some(hover) && hover.paint.serial == s.paint.serial &&
+            hover.paint.cursor is .Some(tip) && tip.x == 117.0 + i.to_f64() && tip.y == 128.0
+    }
+    let .Some(ring) = scene.slab.v.decl.find(surface.child("ring")) else { assert false; return }
+    let exact = false
+    for paint in scene.slab.v.decl.paints {
+        if paint.node == ring && paint.mark.at == ui.Rect.new(176.0, 176.0, 160.0, 160.0) { exact = true }
+    }
+    assert exact
+    scene.input_with(mut e, .Down { x, y }, draw_main, route)
+    assert scene.is_dragging()
+    scene.input_with(mut e, .Move { x: x + 512.0, y }, draw_main, route)
+    scene.invalidate()
+    render_memory(mut scene, e)
+    assert scene.is_dragging() && e.client.sources.get_view(7) is .Some(drawing) &&
+        drawing.paint.drag != 0 && drawing.paint.path.len() == 2 && drawing.paint.live.is_some() && drawing.commands.is_empty()
+    assert scene.slab.shown.find(view.child("stroke-2")).is_none()
+    if interrupt == "escape" { scene.input_with(mut e, .Key { key: .Escape }, draw_main, route) }
+    if interrupt == "lost" { scene.input_with(mut e, .Cancel, draw_main, route) }
+    if interrupt == "resize" {
+        scene.input_with(mut e, .Resize { width: 1200.0, height: 900.0 }, draw_main, route)
+        render_memory(mut scene, e)
+        assert scene.slab.shown.presented[scene.slab.shown.find(surface) ?? 0].w != rect.w
+    }
+    scene.input_with(mut e, .Up { x: x + 512.0, y }, draw_main, route)
+    let .Some(end) = e.client.sources.get_view(7) else { assert false; return }
+    assert end.paint.drag == 0 && end.paint.path.is_empty() && end.paint.live.is_none() && e.client.review.is_none()
+    if interrupt.is_empty() {
+        assert end.commands.len() == 1 && e.client.pending.is_some() && end.paint_preview() is .Some(painted) &&
+            painted.layers[0].strokes.len() == 1 && painted.layers[0].strokes[0].coverage.texels > 0
+    } else {
+        assert end.commands.is_empty() && e.client.pending.is_none()
+        let .Some(before) = s.paint_frames() else { assert false; return }
+        let .Some(after) = end.paint_frames() else { assert false; return }
+        assert before.model.pixels == after.model.pixels && before.uv.pixels == after.uv.pixels
+    }
+}
+
+priv fn check_paint_inspector(base: Editor) needs { std.test.Asserts } fails { NotFound } {
+    let e = base.clone()
+    e.client.prepare_paint(7)
+    let state = e.client.sources.get(7)?
+    let camera = state.paint.camera
+    let face = ui.ExternalSlot.new(1) ?? fail NotFound {}
+    let uv = ui.ExternalSlot.new(2) ?? fail NotFound {}
+    e.paint_images.insert(7, PaintImage { window: 1, surface: 1, serial: state.paint.serial,
+        version: state.version, asset: state.asset.clone(), model: ui.ImageId.external(face),
+        uv: ui.ImageId.external(uv), width: 216, height: 54 })
+    let view = ui.key("canvas").child("groups").child("group-0").child("view-7")
+    let body = view.child("paint-body")
+    let surface = body.child("paint-scene").child("paint-canvas")
+    let palette = body.child("paint-palette")
+    check_paint_split(e, view)?
+    check_paint_compact(e, body)?
+    for wide in [false, true] {
+        e.appearance = Appearance { enlarged: !wide, contrast: !wide }
+        let scene = ui.Scene.open<Action>(4096, if wide { 1672.0 } else { 480.0 }, 941.0)
+        scene.prefer(.Instant)
+        render_memory(mut scene, e)
+        let model = scene.slab.shown.presented[scene.slab.shown.find(surface) ?? fail NotFound {}]
+        let card = scene.slab.shown.presented[scene.slab.shown.find(palette) ?? fail NotFound {}]
+        let preview = scene.slab.shown.presented[scene.slab.shown.find(palette.child("paint-uv")) ?? fail NotFound {}]
+        assert (model.w * 320.0 - model.h * 512.0).abs() < 0.125
+        assert preview.w == 4.0 * preview.h && preview.w > 216.0 && preview.x >= card.x && preview.right() <= card.right()
+        if wide { assert model.w > 1000.0 && model.right() < card.x && card.right() < 1672.0 }
+        else { assert card.y > model.bottom() && card.right() < 480.0; continue }
+        let neutral = palette.child("swatches").child("pigment-4")
+        assert scene.slab.shown.find(neutral).is_none()
+        assert click(mut scene, mut e, palette.child("write").child("colors"))
+        assert click(mut scene, mut e, neutral)
+        assert e.client.sources.get(7)?.paint.settings.color == 0xffffff
+        assert click(mut scene, mut e, palette.child("write").child("colors"))
+        assert click(mut scene, mut e, palette.child("swatches").child("pigment-1"))
+        assert e.client.sources.get(7)?.paint.settings.color == 0xf37960
+        let teal = palette.child("swatches").child("pigment-0")
+        scene.input_with(mut e, .Focus { id: teal }, draw_main, route)
+        assert scene.focused() == teal
+        scene.input_with(mut e, .Key { key: .Enter }, draw_main, route)
+        assert e.client.sources.get(7)?.paint.settings.color == 0x206c66
+        let size = palette.child("slider-Size")
+        let track = scene.slab.shown.presented[scene.slab.shown.find(size) ?? fail NotFound {}]
+        let y = track.y + track.h * 0.5
+        let x = track.x + 8.0 + (track.w - 16.0) * 79.0 / 127.0
+        scene.input_with(mut e, .Down { x: track.x + 30.0, y }, draw_main, route)
+        scene.input_with(mut e, .Move { x, y }, draw_main, route)
+        scene.input_with(mut e, .Up { x, y }, draw_main, route)
+        assert e.client.sources.get(7)?.paint.settings.diameter == "80"
+        let opacity = palette.child("slider-Opacity")
+        scene.input_with(mut e, .Focus { id: opacity }, draw_main, route)
+        scene.input_with(mut e, .Key { key: .Left }, draw_main, route)
+        assert e.client.sources.get(7)?.paint.settings.opacity == "85"
+        scene.invalidate()
+        render_memory(mut scene, e)
+        assert click(mut scene, mut e, palette.child("write").child("channels"))
+        assert click(mut scene, mut e, palette.child("color").child("paint-Color + roughness"))
+        let after = e.client.sources.get(7)?
+        assert after.paint.settings.ink == "Color + roughness" && after.paint.settings.display == "Composite"
+        assert after.paint.settings.color == 0x206c66 && after.paint.camera == camera
+        assert after.commands.is_empty() && !after.dirty() && e.client.pending.is_none()
+        assert scene.slab.shown.find(surface).is_some() && scene.slab.shown.find(palette.child("paint-uv")).is_some()
+        let pair = e.paint_images.get(7)?
+        assert pair.serial == after.paint.serial && pair.serial != state.paint.serial
+        assert pair.model == ui.ImageId.external(face) && pair.uv == ui.ImageId.external(uv)
+        e.paint_action(7, .Drag { serial: state.paint.serial, event: paint_drag(128.0, 128.0) })
+        assert e.client.sources.get(7)?.paint.drag == 0
+        let .Some(read_only) = std.mem.replace(mut e.client.catalog, .None) else { fail NotFound {} }
+        read_only.tools.retain { tool => tool.name != "author.source.apply" }
+        e.client.catalog = .Some(move read_only)
+        assert memory_labels(mut scene, e).contains("Read only")
+        assert scene.slab.shown.find(surface).is_some() && scene.slab.shown.find(size).is_none()
+        let cx = model.x + model.w * 0.5
+        let cy = model.y + model.h * 0.5
+        scene.input_with(mut e, .Down { x: cx, y: cy }, draw_main, route)
+        assert !scene.is_dragging() && e.client.sources.get(7)?.paint.drag == 0
+        scene.input_with(mut e, .Up { x: cx, y: cy }, draw_main, route)
+        assert !e.client.sources.get(7)?.dirty() && e.client.pending.is_none()
+    }
+}
+
+priv fn check_paint_review(base: Editor, mask: str) needs { std.test.Asserts } fails { NotFound } {
+    let e = base.clone()
+    let current = e.client.sources.get(7)?
+    let face = ui.ExternalSlot.new(1) ?? fail NotFound {}
+    let uv = ui.ExternalSlot.new(2) ?? fail NotFound {}
+    e.paint_images.insert(7, PaintImage { window: 1, surface: 1, serial: current.paint.serial,
+        version: current.version, asset: current.asset.clone(), model: ui.ImageId.external(face),
+        uv: ui.ImageId.external(uv), width: 216, height: 54 })
+    let scene = ui.Scene.open<Action>(4096, 1672.0, 941.0)
+    scene.prefer(.Instant)
+    let body = ui.key("canvas").child("groups").child("group-0").child("view-7").child("paint-body")
+    let palette = body.child("paint-palette")
+    check_compact_draft(e, body)?
+    let labels = memory_labels(mut scene, e)
+    for caption in ["Brush stroke · Draft", "50% opacity", "Layer 1 · Stroke 2", "Review Apply", "Discard draft"] {
+        assert labels.contains(caption)
+    }
+    assert scene.slab.shown.find(palette.child("slider-Size")).is_none()
+    assert click(mut scene, mut e, palette.child("source"))
+    assert memory_labels(mut scene, e).contains(mask)
+    assert e.client.sources.get(7)?.commands == current.commands && e.client.review.is_none() && e.client.pending.is_none()
+    assert click(mut scene, mut e, palette.child("review"))
+    assert e.client.review is .Some(review) && review.owner == 7 && review.method == "author.source.apply"
+    assert e.client.pending.is_none() && e.client.sources.get(7)?.commands == current.commands
+}
+
+priv fn check_paint_split(base: Editor, view: ui.Id) needs { std.test.Asserts } fails { NotFound } {
+    let e = base.clone()
+    assert e.layout.commit(.Open { window: 1, kind: "Inspector" })
+    assert e.layout.commit(.Show(7))
+    let scene = ui.Scene.open<Action>(4096, 1120.0, 780.0)
+    scene.prefer(.Instant)
+    render_memory(mut scene, e)
+    let body = view.child("paint-body")
+    let stage = body.child("paint-scene")
+    let surface = stage.child("paint-canvas")
+    let card = body.child("paint-palette")
+    let tools = card.child("tools")
+    let parameters = tools.child("parameters")
+    let left = tools.child("brush-settings")
+    let model = scene.slab.shown.presented[scene.slab.shown.find(surface) ?? fail NotFound {}]
+    let palette = scene.slab.shown.presented[scene.slab.shown.find(card) ?? fail NotFound {}]
+    assert model.w > 320.0 && model.bottom() < palette.y
+    assert palette.right() < 560.0 && palette.bottom() <= 780.0 - workspace_tool_clearance(e.appearance).to_f32()
+    for key in [left.child("layers"), left.child("brush").child("paint-Erase"), parameters.child("slider-Size"),
+        parameters.child("slider-Opacity"), parameters.child("swatches").child("pigment-0"), card.child("title").child("paint-uv")] {
+        let rect = scene.slab.shown.presented[scene.slab.shown.find(key) ?? fail NotFound {}]
+        assert rect.w > 0.0 && rect.h > 0.0 && rect.x >= palette.x && rect.right() <= palette.right()
+        assert rect.y >= palette.y && rect.bottom() <= palette.bottom()
+    }
+    let before = e.client.sources.get(7)?
+    let channel = stage.child("view").child("channel")
+    assert click(mut scene, mut e, channel)
+    assert scene.slab.shown.find(stage.child("paint-display").child("paint-Roughness")).is_some()
+    assert click(mut scene, mut e, channel)
+    assert scene.slab.shown.presented[scene.slab.shown.find(surface) ?? fail NotFound {}] == model
+    let x = model.x + model.w * 0.25
+    let y = model.y + model.h * 0.4
+    scene.input_with(mut e, .Down { x, y }, draw_main, route)
+    let pressed = e.client.sources.get(7)?
+    assert pressed.paint.drag == before.paint.serial && pressed.paint.path.len() == 1
+    assert pressed.paint.path[0].x == 128.0 && pressed.paint.path[0].y == 128.0
+    scene.input_with(mut e, .Cancel, draw_main, route)
+    let after = e.client.sources.get(7)?
+    assert after.paint.drag == 0 && after.paint.path.is_empty() && after.paint.camera == before.paint.camera
+    assert after.paint.layer == before.paint.layer && after.paint.settings.color == before.paint.settings.color
+    assert !after.dirty() && e.client.pending.is_none()
+}
+
+// A single pane crosses the compact breakpoints at 526 and 896 logical
+// points with the default metrics. Exercise both edges and the interior.
+priv fn check_paint_compact(base: Editor, body: ui.Id) needs { std.test.Asserts } fails { NotFound } {
+    let e = base.clone()
+    let state = e.client.sources.get(7)?
+    let camera = state.paint.camera ?? fail NotFound {}
+    let surface = body.child("paint-scene").child("paint-canvas")
+    let card = body.child("paint-palette")
+    let title = card.child("title")
+    let left = card.child("tools").child("brush-settings")
+    let right = card.child("tools").child("parameters")
+    let swatches = right.child("swatches")
+    let target = e.appearance.target()
+    for width in [525.0f32, 526.0, 895.0, 896.0, 720.0] {
+        let area = pane_content_size(e, 7, width, 941.0)
+        let stage = paint_stage(e.appearance, area, camera)
+        assert stage.side == (width >= 896.0)
+        assert stage.compact == (width >= 526.0 && width < 896.0)
+        if !stage.compact { continue }
+        let scene = ui.Scene.open<Action>(4096, width, 941.0)
+        scene.prefer(.Instant)
+        render_memory(mut scene, e)
+        let model = scene.slab.shown.presented[scene.slab.shown.find(surface) ?? fail NotFound {}]
+        let palette = scene.slab.shown.presented[scene.slab.shown.find(card) ?? fail NotFound {}]
+        let first = scene.slab.shown.presented[scene.slab.shown.find(left) ?? fail NotFound {}]
+        let second = scene.slab.shown.presented[scene.slab.shown.find(right) ?? fail NotFound {}]
+        assert model.bottom() < palette.y && palette.x >= 0.0 && palette.right() <= width
+        assert palette.bottom() <= 941.0 - workspace_tool_clearance(e.appearance).to_f32()
+        assert first.x >= palette.x && first.right() < second.x && second.right() <= palette.right()
+        let previous: Vec<ui.Rect> = []
+        for key in [title.child("source"), left.child("write").child("channels"),
+            left.child("write").child("colors").child("toggle"), left.child("brush").child("options"),
+            left.child("brush").child("paint-Erase"), left.child("layers"),
+            right.child("row-Size (px)").child("paint-Size (px)"), right.child("slider-Size"),
+            right.child("row-Opacity (%)").child("paint-Opacity (%)"), right.child("slider-Opacity"),
+            swatches.child("pigment-6"), swatches.child("pigment-7"), swatches.child("pigment-8"),
+            swatches.child("pigment-2"), swatches.child("pigment-1"), swatches.child("pigment-0")] {
+            let box = scene.slab.shown.presented[scene.slab.shown.find(key) ?? fail NotFound {}]
+            assert box.w >= target && box.h >= target
+            assert box.x >= palette.x && box.right() <= palette.right() && box.y >= palette.y && box.bottom() <= palette.bottom()
+            for other in previous {
+                assert box.x >= other.right() || other.x >= box.right() || box.y >= other.bottom() || other.y >= box.bottom()
+            }
+            previous.push(box)
+        }
+        if width != 720.0 { continue }
+        let uv = title.child("paint-uv")
+        let preview = scene.slab.shown.presented[scene.slab.shown.find(uv) ?? fail NotFound {}]
+        assert preview.w == 4.0 * preview.h && preview.right() <= previous[0].x
+        assert click(mut scene, mut e, uv)
+        assert e.client.sources.get(7)?.paint.serial == state.paint.serial && e.client.pending.is_none()
+        let coral = swatches.child("pigment-1")
+        scene.input_with(mut e, .Focus { id: coral }, draw_main, route)
+        assert scene.focused() == coral
+        scene.input_with(mut e, .Key { key: .Enter }, draw_main, route)
+        assert e.client.sources.get(7)?.paint.settings.color == 0xf37960
+        assert click(mut scene, mut e, left.child("brush").child("paint-Erase"))
+        assert e.client.sources.get(7)?.paint.settings.erase
+        assert click(mut scene, mut e, left.child("brush").child("paint-Erase"))
+        assert !e.client.sources.get(7)?.paint.settings.erase
+        let before = state.paint_frames() ?? fail NotFound {}
+        let x = model.x + model.w * 0.25
+        let y = model.y + model.h * 0.4
+        let end = model.x + model.w * 0.75
+        scene.input_with(mut e, .Down { x, y }, draw_main, route)
+        scene.input_with(mut e, .Move { x: end, y }, draw_main, route)
+        let live = e.client.sources.get(7)?
+        assert live.paint.path.len() == 2 && live.paint.path[0].x == 128.0 && live.paint.path[1].x == 384.0
+        assert live.paint.path[1].y == 128.0 && live.commands.is_empty() && e.client.pending.is_none()
+        let frames = live.paint_frames() ?? fail NotFound {}
+        // Model pixel (188, 131) and UV pixel (84, 23) both sample texel (12, 3).
+        let at = 4u64 * (131 * frames.model.width + 188)
+        let texel = 4u64 * (23 * frames.uv.width + 84)
+        let painted = std.bytes.load_u32_be(frames.model.pixels, at)
+        assert painted != std.bytes.load_u32_be(before.model.pixels, at)
+        assert painted == std.bytes.load_u32_be(frames.uv.pixels, texel)
+        assert painted != std.bytes.load_u32_be(before.uv.pixels, texel)
+        scene.input_with(mut e, .Up { x: end, y }, draw_main, route)
+        let draft = e.client.sources.get(7)?
+        assert draft.commands.len() == 1 && text_at(draft.commands[0], "op") == "texture.paint"
+        assert draft.paint.camera == state.paint.camera && e.client.pending.is_some() && e.client.review.is_none()
+        let released = draft.paint_frames() ?? fail NotFound {}
+        assert released.model.pixels == frames.model.pixels && released.uv.pixels == frames.uv.pixels
+    }
+}
+
+priv fn check_compact_draft(base: Editor, body: ui.Id) needs { std.test.Asserts } fails { NotFound } {
+    let draft = base.client.sources.get(7)?
+    let card = body.child("paint-palette")
+    let review = card.child("review")
+    for writable in [false, true] {
+        let e = base.clone()
+        if !writable {
+            let .Some(catalog) = std.mem.replace(mut e.client.catalog, .None) else { fail NotFound {} }
+            catalog.tools.retain { tool => tool.name != "author.source.apply" }
+            e.client.catalog = .Some(move catalog)
+        }
+        let scene = ui.Scene.open<Action>(4096, 720.0, 941.0)
+        scene.prefer(.Instant)
+        let labels = memory_labels(mut scene, e)
+        assert labels.contains("Brush stroke · Draft") && labels.contains("Discard draft")
+        assert scene.slab.shown.find(card.child("title").child("paint-uv")).is_some()
+        assert scene.slab.shown.find(card.child("tools")).is_none() && scene.slab.shown.find(review).is_some() == writable
+        let surface = body.child("paint-scene").child("paint-canvas")
+        let rect = scene.slab.shown.presented[scene.slab.shown.find(surface) ?? fail NotFound {}]
+        let x = rect.x + rect.w * 0.5
+        let y = rect.y + rect.h * 0.5
+        scene.input_with(mut e, .Down { x, y }, draw_main, route)
+        assert !scene.is_dragging()
+        scene.input_with(mut e, .Up { x, y }, draw_main, route)
+        assert e.client.review.is_none() && e.client.sources.get(7)?.paint.drag == 0
+        if writable {
+            scene.input_with(mut e, .Focus { id: review }, draw_main, route)
+            assert scene.focused() == review
+            scene.input_with(mut e, .Key { key: .Enter }, draw_main, route)
+            assert e.client.review is .Some(item) && item.owner == 7 && item.method == "author.source.apply"
+        } else { assert labels.contains("Read only") }
+        assert e.client.pending.is_none() && e.client.sources.get(7)?.commands == draft.commands
+    }
+}

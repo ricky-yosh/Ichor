@@ -1,0 +1,290 @@
+namespace ichoreditor
+
+// A docked or detached panel owns its clock, request token and selection.
+// Only source commands go into a recovery draft. An audition cursor or a
+// published observation must never become an edit to the active scene.
+struct CinemaPanel {
+    version: Option<u64> = .None,
+    sequence: Option<ichor.cinema.Sequence> = .None,
+    preview: ichor.cinema.Preview = ichor.cinema.Preview.new(),
+    clock: Option<u64> = .None, origin: u64 = 0, tick: u64 = 0,
+    repeat: bool = false, rate: str = "24", timecode: str = "00:00:04:00",
+    shot: str = "", track: str = "", clip: str = "", zoom: u64 = 0,
+    section: str = "Shots", kind: str = "animation", focus: str = "",
+    media: Option<CinemaMedia> = .None,
+    follow: bool = false, sample_due: bool = false,
+    input: Map<str, str> = Map.new(),
+    drag: Option<CinemaDrag> = .None,
+    issue: str = "",
+    voice: CinemaVoice = CinemaVoice {}, audio_status: str = "", mix: Option<CinemaMix> = .None,
+}
+
+struct CinemaDrag {
+    version: u64, before: u64, target: str, id: str,
+}
+
+enum CinemaAction {
+    Field { name: str, text: str }, Command(str), Select(str),
+    Seek(u64), SeekField, Step(i64), Timecode, Rate, Play, Stop, Repeat, Sample, Follow, Listen, Measure,
+    Section(str), Kind(str), Media, Focus(str), Zoom(u64),
+    Drag { version: u64, target: str, event: ui.DragEvent },
+    Replan, Cancel,
+}
+
+priv fn cinema_pin(scene: Snapshot) -> ichor.scene.State {
+    let state = ichor.scene.State.new()
+    state.project_id = scene.project_id.clone()
+    state.revision = scene.revision
+    state.content_generation = scene.content_generation.clone()
+    state
+}
+
+fn CinemaPanel.receive(mut c: CinemaPanel, query: ichor.cinema.Query, data: std.json.Value, scene: Snapshot) -> bool {
+    let result = std.json.decode<ichor.cinema.Observation>(data.encode()) ?? return false
+    if result.query != query || result.frame.tick != query.tick || !result.frame.cut || result.product_hash.is_empty() { return false }
+    // Rune always requests a capture for a visible seek. A silent renewal
+    // still belongs to audio when its voice was canceled in flight.
+    if query.audio_ticks.is_some() || query.capture != .Some(true) {
+        if c.voice.pending != .Some(query.clone()) || c.voice.owner.is_none() { return true }
+        // Keep a verified wave private until the preview agrees that this
+        // request still belongs to the same published product.
+        let voice = c.voice.clone()
+        if !voice.accept(query, result) || !c.preview.confirm_audio(cinema_pin(scene), query, result.product_hash) {
+            return false
+        }
+        c.voice = move voice
+        if c.voice.measuring && c.voice.wave is .Some(wave) {
+            let mix = cinema_envelope(query.tick * ichor.cinema.STRIDE, wave)
+            c.silence("")
+            let .Some(levels) = mix else { return false }
+            levels.frame = .Some(result.frame.clone())
+            c.mix = .Some(move levels)
+            // One silent capture through the normal pending slot, even without Follow.
+            c.sample_due = true
+            return true
+        }
+        return true
+    }
+    // A scrub, pause or tab change can withdraw a pending request in flight.
+    let project = cinema_pin(scene)
+    if !c.preview.current(project, query) { return true }
+    // Preview pins the product. Also require the same evaluated camera and poses.
+    if c.mix is .Some(levels) && levels.frame != .Some(result.frame.clone()) {
+        c.mix = .None
+        return false
+    }
+    if !c.preview.accept(project, result) { c.mix = .None; return false }
+    true
+}
+
+fn CinemaPanel.seek(mut c: CinemaPanel, tick: u64) {
+    let .Some(s) = c.sequence else { return }
+    c.silence("")
+    c.tick = std.num.min(tick, s.duration - 1)
+    let _ = c.input.remove("seek")
+    c.sample_due = c.follow
+    c.clock = .None
+    c.preview.clear()
+}
+
+fn CinemaPanel.advance(mut c: CinemaPanel, now: u64) -> bool {
+    let .Some(s) = c.sequence else { return false }
+    let .Some(start) = c.clock else { return false }
+    if now < start { c.clock = .None; return true }
+    // Derive every position from the original anchor. Fractional frame
+    // times are never rounded per repaint or accumulated across loops.
+    let elapsed = now - start
+    let next = c.origin + elapsed / 1000 * ichor.cinema.HZ + elapsed % 1000 * ichor.cinema.HZ / 1000
+    if c.voice.owner is .Some(owner) && owner.audio_ticks is .Some(ticks) && next >= owner.tick + ticks {
+        c.tick = std.num.min(s.duration, owner.tick + ticks) - 1
+        c.clock = .None
+        return true
+    }
+    if next >= s.duration && !c.repeat {
+        c.tick = s.duration - 1
+        c.clock = .None
+        return true
+    }
+    let previous = c.tick
+    c.tick = next % s.duration
+    previous != c.tick
+}
+
+fn SourcePanel.cinema_data(state: SourcePanel) -> std.json.Value {
+    if state.source is .Some(info) && info.data is .Some(data) { return data.clone() }
+    .Null
+}
+
+fn replay_cinema(move data: std.json.Value, commands: Vec<std.json.Value>) -> ichor.cinema.Sequence fails { ichor.cinema.Error } {
+    for command in commands {
+        if text_at(command, "op") == "source.dependencies" { continue }
+        let draft = ichor.cinema.preview(data, command)?
+        data = ichor.rpc.success(draft).data
+    }
+    ichor.cinema.read(data)?
+}
+
+fn SourcePanel.refresh_cinema(mut state: SourcePanel) {
+    if state.cinema.version == .Some(state.version) { return }
+    state.cinema.silence("")
+    state.cinema.version = .Some(state.version)
+    state.cinema.clock = .None
+    state.cinema.drag = .None
+    state.cinema.media = .None
+    state.cinema.sample_due = false
+    state.cinema.follow = false
+    state.cinema.preview.clear()
+    state.cinema.issue = ""
+    state.cinema.sequence = .None
+    if state.source.is_none() && state.commands.is_empty() { return }
+    match try replay_cinema(state.cinema_data(), state.commands) {
+        .Ok(s) => {
+            state.cinema.tick = std.num.min(state.cinema.tick, s.duration - 1)
+            state.cinema.sequence = .Some(move s)
+            state.cinema.reconcile()
+        },
+        .Err(problem) => state.cinema.issue = "${problem.code} · ${problem.id}",
+    }
+}
+
+fn Editor.cinema_visible(e: Editor, id: u64) -> bool {
+    if !e.client.source_readable() { return false }
+    let .Some(pos) = e.layout.locate(id) else { return false }
+    let root = e.layout.roots[pos.root]
+    let group = root.groups[pos.group]
+    !root.suspended && group.active == id && group.panels[pos.tab].kind == "Cinematics" && e.visible(root, group)
+}
+
+fn Editor.cinema_tick(mut e: Editor) -> bool {
+    let changed = false
+    for id in e.client.sources.keys_view().to_vec() {
+        if !(e.client.sources.get_view(id) is .Some(s) && s.kind == "cinema") { continue }
+        let .Some(state) = e.client.sources.remove(id) else { continue }
+        if state.cinema.version != .Some(state.version) { state.refresh_cinema(); changed = true }
+        let visible = e.cinema_visible(id)
+        let current = e.client.projection is .Some(p) && p.stale.is_empty() && !state.stale(p.snapshot)
+        let revoked = !e.client.allowed("cinema.sample") || !e.client.source_readable()
+        if !visible || !current || (revoked && state.cinema.voice.owner.is_some()) {
+            if state.cinema.clock.is_some() || state.cinema.voice.owner.is_some() { changed = true }
+            state.cinema.clock = .None
+            state.cinema.silence("")
+            if !visible && std.mem.replace(mut state.cinema.drag, .None) is .Some(drag) {
+                state.cinema.seek(drag.before)
+                changed = true
+            }
+        } else if state.cinema.advance(e.now) {
+            changed = true
+            state.cinema.sample_due = state.cinema.follow
+        }
+        if state.cinema.mix.is_some() && (!e.client.allowed("audio.read") || !e.client.allowed("cinema.sample")) {
+            state.cinema.mix = .None
+            changed = true
+        }
+        if !current || revoked {
+            state.cinema.preview.clear(revoked)
+            state.cinema.follow = false
+            state.cinema.sample_due = false
+        }
+        let sample = visible && current && state.cinema.sample_due && state.cinema.voice.owner.is_none() &&
+            state.cinema.drag.is_none() && e.client.pending.is_none() && !e.client.source_busy(id) &&
+            state.cinema.clock.is_none()
+        if sample { state.cinema.sample_due = false }
+        e.client.sources.insert(id, move state)
+        if sample {
+            e.client.cinema_sample(id)
+            changed = true
+        }
+    }
+    changed
+}
+
+fn Editor.cinema_escape(mut e: Editor, window: u64) -> bool {
+    if e.client.review.is_some() || e.transient.window != 0 { return false }
+    let .Some(i) = e.layout.window(window) else { return false }
+    let panel = e.layout.roots[i].focus
+    let .Some(state) = e.client.sources.get_view(panel) else { return false }
+    if state.kind != "cinema" || !e.cinema_visible(panel) || e.client.source_busy(panel) { return false }
+    if state.cinema.drag.is_none() && state.cinema.clock.is_none() && state.cinema.voice.owner.is_none() && state.commands.is_empty() { return false }
+    e.cinema_action(panel, .Cancel)
+    true
+}
+
+fn Editor.cinema_running(e: Editor) -> bool {
+    for id in e.client.sources.keys_view() {
+        if e.client.sources.get_view(id) is .Some(s) && s.kind == "cinema" && (s.cinema.clock.is_some() || s.cinema.voice.owner.is_some()) { return true }
+    }
+    false
+}
+
+// A receipt invalidates every in-flight preview, including a playback
+// lease. Keep only private navigation for IDs still present after inspect.
+fn CinemaPanel.receipt(c: CinemaPanel) -> CinemaPanel {
+    CinemaPanel { tick: c.tick, shot: c.shot.clone(), track: c.track.clone(), clip: c.clip.clone(),
+        section: c.section.clone(), rate: c.rate.clone(), repeat: c.repeat, zoom: c.zoom }
+}
+
+fn CinemaPanel.reconcile(mut c: CinemaPanel) {
+    let .Some(s) = c.sequence else { return }
+    let shot = s.shot_at(c.tick) ?? 0
+    for i in 0..s.shots.len() {
+        if s.shots[i].id == c.shot { shot = i; break }
+    }
+    c.shot = s.shots[shot].id.clone()
+    if !c.input.contains("shot") { c.input.insert("shot", "") }
+    if !c.input.contains("camera") { c.input.insert("camera", s.shots[shot].camera.clone()) }
+    if !c.input.contains("cut") { c.input.insert("cut", "${s.shots[shot].end}") }
+    if !c.input.contains("trigger") { c.input.insert("trigger", s.trigger.clone()) }
+    for track in s.tracks {
+        if track.id != c.track { continue }
+        if track.ticks() && !c.input.contains("actor") { c.choose_track(track) }
+        for clip in track.clips {
+            if clip.id != c.clip { continue }
+            if !c.input.contains("start") { c.clip_fields(clip) }
+            return
+        }
+        c.clip = ""
+        return
+    }
+    c.track = ""
+    c.clip = ""
+}
+
+fn CinemaPanel.changed(mut c: CinemaPanel, op: str, s: ichor.cinema.Sequence) {
+    c.focus = ""
+    if op == "track.add" { c.track = c.value("new-track"); c.clip = ""; c.section = "Tracks" }
+    if op == "clip.add" { c.clip = c.value("new-clip"); c.section = "Clips" }
+    if op == "clip.split" { c.clip = c.value("right") }
+    if op == "shot.split" { c.shot = c.value("shot") }
+    if op == "shot.remove" { c.shot = c.value("replacement") }
+    if op == "track.remove" { c.track = ""; c.clip = ""; c.section = "Tracks" }
+    if op == "clip.remove" { c.clip = ""; c.section = "Clips" }
+    if op == "track.add" || op == "track.remove" || op == "clip.add" {
+        for key in ["new-track", "media", "new-clip", "from", "to", "length", "source-in"] {
+            let _ = c.input.remove(key)
+        }
+    }
+    if op == "track.add" { c.input.insert("from", "${c.tick * s.tracks[s.tracks.len() - 1].units()}") }
+    if op.starts_with("shot.") || op == "create" {
+        let _ = c.input.remove("cut")
+        let _ = c.input.remove("camera")
+    }
+    if op.starts_with("clip.") || op == "shot.ripple" { let _ = c.input.remove("start") }
+    if op == "shot.split" || op == "create" { c.input.insert("shot", "") }
+    c.tick = std.num.min(c.tick, s.duration - 1)
+}
+
+fn Editor.cinema_control(e: Editor, id: u64, view: ui.Id) -> Option<ui.Id> {
+    if !e.cinema_visible(id) { return .None }
+    let state = e.client.sources.get_view(id)?
+    let c = state.cinema
+    let edit = e.client.allowed("author.source.plan") && e.client.allowed("author.source.apply") &&
+        e.client.projection is .Some(p) && p.stale.is_empty() && !e.client.source_busy(id)
+    if c.sequence.is_none() {
+        if edit && state.source.is_none() && state.commands.is_empty() { return .Some(view.child("cinema-trigger")) }
+        return .None
+    }
+    if !c.focus.is_empty() && edit {
+        return .Some(view.child("cinema-${c.focus}"))
+    }
+    .Some(view.child("row-0").child("lane-0"))
+}

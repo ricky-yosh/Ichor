@@ -1,0 +1,179 @@
+namespace ichoreditor
+
+test "AUTHOR-001 TEXTURE-001 one Rune Browse and one row click each survive a background poll" {
+    let catalog = ichor.catalog.State.new()
+    let scene = ichor.scene.State.new()
+    let e = connected(mut catalog, mut scene)
+    e.choose(1, matches(e.client, "paint")[0])
+    assert e.layout.canonical("Texture") == .Some(2)
+    let ui_scene = ui.Scene.open<Action>(8192, 1440.0, 2100.0)
+    ui_scene.prefer(.Instant)
+    // Deliver the initial tab landing before the first click, as the
+    // window runner does. Otherwise that landing steals Browse's focus.
+    let info = ui.WindowInfo { w: 1440.0, h: 2100.0, focused: true }
+    ui.dispatch_with(mut ui_scene, mut e, .Window { id: 1, info }, draw_main, route)
+    navigation_frame(mut ui_scene, mut e)
+    assert e.landing.is_none() && e.focused_window == 1
+    let card = paint_view().child("library").child("project")
+    e.client.poll()
+    let .Some(poll) = e.client.pending.clone() else { std.test.fail_msg("Missing Browse blocker"); return }
+    assert click(mut ui_scene, mut e, card.child("source-picker").child("source-Browse"))
+    navigation_frame(mut ui_scene, mut e)
+    assert e.client.pending is .Some(req) && req.work.id == poll.work.id && req.preview.is_some()
+    assert serve(mut e, mut catalog, mut scene, 1)
+    let .Some(browse) = e.client.pending.clone() else { std.test.fail_msg("Browse did not resume after poll"); return }
+    assert browse.work.method == "author.source.list" && browse.work.id == poll.work.id + 1
+    let page = SourceList { revision: scene.revision, next: .None, items: [
+        SourceItem { name: "Evening tide", asset_id: "tide", source_revision: 1, kind: "texture" },
+    ] }
+    e.answer(browse.work.answer(ichor.rpc.success(page)), 2)
+    paint_redraw(mut ui_scene, mut e)
+    e.client.poll()
+    let .Some(blocker) = e.client.pending.clone() else { std.test.fail_msg("Missing row blocker"); return }
+    assert click(mut ui_scene, mut e, card.child("source-item-tide"))
+    navigation_frame(mut ui_scene, mut e)
+    assert e.client.pending is .Some(row) && row.preview is .Some(intent) && intent.request.asset == "tide"
+    assert e.client.pending is .Some(req) && req.work.id == blocker.work.id && req.preview.is_some()
+    assert serve(mut e, mut catalog, mut scene, 3)
+    e.answer(blocker.work.answer(ichor.rpc.reject("capability.denied")), 4)
+    let .Some(inspect) = e.client.pending.clone() else { std.test.fail_msg("Row did not resume after poll"); return }
+    assert inspect.work.method == "author.source.inspect" && inspect.work.id == blocker.work.id + 1
+    assert text_at(inspect.work.params, "asset_id") == "tide" && e.client.review.is_none()
+    assert e.client.sources.get_view(2) is .Some(form) && form.read_hint.is_empty()
+}
+
+test "AUTHOR-001 held Inspect expires on interruption, changed inputs, changed grants and stale replies" {
+    let catalog = ichor.catalog.State.new()
+    let scene = ichor.scene.State.new()
+    let e = connected(mut catalog, mut scene)
+    e.layout = Layout { profile: e.layout.profile.clone(), next: 5 }
+    assert e.layout.commit(.Open { window: 1, kind: "Terrain" })
+    assert e.layout.commit(.CreateWorkspace("Other"))
+    let away = e.layout.workspaces[1].id
+    e.source_action(5, .Field { key: "asset", value: "ridge" })
+    e.client.poll()
+    e.source_action(5, .Inspect("ridge"))
+    let req = e.client.pending.clone() ?? fail NotFound {}
+    assert req.preview.is_some()
+    let p = e.client.projection.clone() ?? fail NotFound {}
+    let answer = req.work.answer(ichor.rpc.success(Transactions { cursor: p.snapshot.cursor.clone(), events: [] }))
+    for cause in ["escape", "focus", "switch", "edit", "grant", "denial", "lost", "stale", "review", "ok"] {
+        let other = e.clone()
+        let cmds = ui.Cmds.new<Action>()
+        match cause {
+            "escape" => update(mut other, .Escape(1), mut cmds),
+            "focus" => { let _ = other.keys.observe_focus(0, ui.key("other-field")) },
+            "switch" => {
+                other.change(.SwitchWorkspace(away))
+                assert other.layout.roots[0].workspace == away
+                assert other.client.pending is .Some(hidden) && hidden.preview.is_none()
+                other.change(.SwitchWorkspace(e.layout.roots[0].workspace))
+                assert other.layout.roots[0].workspace == e.layout.roots[0].workspace
+            },
+            "edit" => other.source_action(5, .Field { key: "name", value: "My draft" }),
+            "grant" => {
+                let cat = std.mem.replace(mut other.client.catalog, .None) ?? fail NotFound {}
+                cat.tools.retain { tool => tool.name != "author.source.inspect" }
+                cat.tools.push(Tool { name: "author.source.inspect", target: "project", read: true, effect: "Changed" })
+                other.client.catalog = .Some(move cat)
+            },
+            "lost" => other.client.authorization_epoch += 1,
+            "denial" => other.answer(req.work.answer(ichor.rpc.reject("capability.denied")), 2),
+            "stale" => {
+                let concurrent = ichor.scene.State.new()
+                assert move_x(mut concurrent, "agent", 5)?.code.is_empty()
+                assert serve(mut other, mut catalog, mut concurrent, 2)
+            },
+            "review" => other.client.prepare(5, "author.source.apply", std.json.object().finish(), "Keep this review"),
+            _ => (),
+        }
+        other.answer(answer, 3)
+        let inspecting = other.client.pending is .Some(next) && next.work.method == "author.source.inspect"
+        if inspecting != (cause == "ok") { std.test.fail_msg("Unexpected Inspect dispatch for $cause"); return }
+        assert other.client.review.is_some() == (cause == "review")
+        if cause == "denial" { assert other.client.sources.is_empty() && other.client.phase == .Lost }
+        else { assert other.client.sources.get(5)?.asset == "ridge" }
+        if cause == "lost" {
+            assert other.client.phase == .Lost && other.client.pending.is_none()
+            assert other.client.sources.get(5)?.read_hint.is_empty()
+        }
+        if cause == "edit" { assert other.client.sources.get(5)?.name == "My draft" }
+        if cause == "stale" { assert other.client.projection is .Some(changed) && changed.snapshot.revision == 1 }
+        if cause == "stale" || cause == "escape" || cause == "focus" || cause == "switch" || cause == "grant" || cause == "review" {
+            if !other.client.sources.get(5)?.read_hint.contains("Try Inspect") {
+                std.test.fail_msg("Missing paused Inspect feedback for $cause")
+                return
+            }
+        }
+    }
+}
+
+test "AUTHOR-001 Browse follows only its catalog refresh and never replaces publication or submit work" {
+    let catalog = ichor.catalog.State.new()
+    let scene = ichor.scene.State.new()
+    let e = connected(mut catalog, mut scene)
+    for kind in ["Mesh", "Sprite", "Cinematics"] {
+        let other = e.clone()
+        other.layout = Layout { profile: e.layout.profile.clone(), next: 5 }
+        assert other.layout.commit(.Open { window: 1, kind: kind.clone() })
+        other.client.polls = 31
+        other.client.poll()
+        other.source_action(5, .List(12))
+        while other.client.pending is .Some(page) && page.reason is .RefreshCatalog {
+            assert page.preview.is_some()
+            assert serve(mut other, mut catalog, mut scene, 1)
+        }
+        let browse = other.client.pending.clone() ?? fail NotFound {}
+        assert browse.work.method == "author.source.list" && browse.work.params.get("offset")?.as_u64() == .Some(12)
+        other.answer(browse.work.answer(ichor.rpc.success(SourceList { revision: scene.revision, items: [], next: .None })), 2)
+        assert other.client.sources.get(5)?.directory_offset == 12
+        other.source_action(5, .Pin)
+        other.source_action(5, .List(0))
+        assert other.client.pending is .Some(pin) && pin.work.method == "content.pin" && pin.preview.is_none()
+        assert other.client.sources.get(5)?.read_hint.contains("Try Browse")
+        let _ = std.mem.replace(mut other.client.pending, .None)
+        other.client.prepare(9, "author.source.apply", std.json.object().finish(), "Other editor")
+        other.client.submit()
+        other.source_action(5, .Inspect("rail"))
+        assert other.client.pending is .Some(write) && write.reason is .Submit(_) && write.preview.is_none()
+        assert other.client.sources.get(5)?.read_hint.contains("Try Inspect")
+    }
+}
+
+test "AUTHOR-001 TERRAIN-001 the latest Rune picker choice wins without replacing the poll envelope" {
+    let catalog = ichor.catalog.State.new()
+    let scene = ichor.scene.State.new()
+    let e = connected(mut catalog, mut scene)
+    e.choose(1, matches(e.client, "sculpt")[0])
+    assert e.layout.canonical("Terrain") == .Some(2)
+    let ui_scene = ui.Scene.open<Action>(8192, 1440.0, 2100.0)
+    ui_scene.prefer(.Instant)
+    paint_redraw(mut ui_scene, mut e)
+    let card = paint_view().child("library").child("project")
+    let browse = card.child("source-picker").child("source-Browse")
+    assert click(mut ui_scene, mut e, browse)
+    let list = e.client.pending.clone() ?? fail NotFound {}
+    let page = SourceList { revision: scene.revision, next: .None, items: [
+        SourceItem { name: "North ridge", asset_id: "north", source_revision: 1, kind: "terrain" },
+        SourceItem { name: "South ridge", asset_id: "south", source_revision: 1, kind: "terrain" },
+    ] }
+    e.answer(list.work.answer(ichor.rpc.success(page)), 1)
+    paint_redraw(mut ui_scene, mut e)
+    e.client.poll()
+    let poll = e.client.pending.clone() ?? fail NotFound {}
+    for key in [browse, card.child("source-item-north"), card.child("source-item-south"), card.child("source-item-south")] {
+        assert click(mut ui_scene, mut e, key)
+        let _ = e.keys.observe_focus(0, ui_scene.focused())
+        assert e.client.pending is .Some(req) && req.work.delivery == poll.work.delivery &&
+            req.work.id == poll.work.id && req.reason is .Poll && req.preview.is_some()
+    }
+    e.source_action(999, .Inspect("retired"))
+    assert e.client.pending is .Some(req) && req.preview is .Some(held) && held.request.asset == "south"
+    assert serve(mut e, mut catalog, mut scene, 2)
+    let p = e.client.projection.clone() ?? fail NotFound {}
+    e.answer(poll.work.answer(ichor.rpc.success(Transactions { cursor: p.snapshot.cursor.clone(), events: [] })), 3)
+    let inspect = e.client.pending.clone() ?? fail NotFound {}
+    assert inspect.work.id == poll.work.id + 1 && inspect.work.method == "author.source.inspect"
+    assert text_at(inspect.work.params, "asset_id") == "south" && inspect.preview.is_none()
+    assert e.client.review.is_none() && e.client.sources.get(2)?.read_hint.is_empty()
+}

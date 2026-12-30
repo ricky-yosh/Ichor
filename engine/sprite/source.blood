@@ -1,0 +1,173 @@
+namespace ichor.sprite
+
+@derive(std.Json, Eq)
+pub struct Error { pub code: str }
+
+fn error(code: str) -> Error { Error { code: code.clone() } }
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Layer {
+    pub id: u64,
+    pub name: str,
+    pub visible: bool = true,
+    pub locked: bool = false,
+    pub opacity: u32 = 255,
+}
+
+// The pair (frame ID, layer ID) identifies a cel. A frame owns its bytes.
+// A clear cel costs no raster storage, including in the retained inverses.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Frame {
+    pub id: u64,
+    pub ticks: u64,
+    pub cels: Vec<str>,
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Sprite {
+    pub width: u64,
+    pub height: u64,
+    pub mode: str,
+    pub palette: Vec<u32>,
+    pub layers: Vec<Layer>,
+    pub frames: Vec<Frame>,
+    pub next_layer: u64,
+    pub next_frame: u64,
+}
+
+const MAX_PIXELS: u64 = 1_048_576
+
+fn extent(w: u64, h: u64, n: u64, layers: u64) fails { Error } {
+    if w == 0 || h == 0 || n == 0 || layers == 0 || w > 8192 || h > 8192 ||
+        n > 256 || layers > 64 || w * n > 8192 || w * n * h > MAX_PIXELS ||
+        w * n * h * layers > 4 * MAX_PIXELS { fail error("sprite.limit") }
+}
+
+fn layer_name(text: str) -> bool {
+    !text.trim().is_empty() && text.len() <= 128 && !text.contains("\0")
+}
+
+fn check_palette(mode: str, palette: Vec<u32>) fails { Error } {
+    if mode != "rgba" && mode != "indexed" { fail error("sprite.mode") }
+    if palette.is_empty() || palette.len() > 256 || palette[0] != 0 { fail error("sprite.palette") }
+    if mode == "indexed" {
+        for i in 1..palette.len() {
+            if (palette[i] & 255) != 255 { fail error("sprite.palette") }
+        }
+    }
+}
+
+pub fn Sprite.layer_index(s: Sprite, id: u64) -> u64 fails { Error } {
+    for i in 0..s.layers.len() { if s.layers[i].id == id { return i } }
+    fail error("sprite.layer")
+}
+
+pub fn Sprite.frame_index(s: Sprite, id: u64) -> u64 fails { Error } {
+    for i in 0..s.frames.len() { if s.frames[i].id == id { return i } }
+    fail error("sprite.frame")
+}
+
+pub fn Sprite.duration(s: Sprite) -> u64 {
+    let total: u64 = 0
+    for f in s.frames { total += f.ticks }
+    total
+}
+
+pub fn Sprite.at_tick(s: Sprite, tick: u64) -> u64 {
+    let t = tick % s.duration()
+    for i in 0..s.frames.len() {
+        if t < s.frames[i].ticks { return i }
+        t -= s.frames[i].ticks
+    }
+    0
+}
+
+fn pack(pixels: Vec<u32>, indexed: bool) -> str {
+    let bytes = std.bytes.Bytes.with_capacity(pixels.len() * (if indexed { 1 } else { 4 }))
+    let painted = false
+    for p in pixels {
+        if p != 0 { painted = true }
+        if indexed { bytes.push_byte(p.to_u8()) } else { bytes.push_u32_be(p) }
+    }
+    if !painted { return "" }
+    std.enc.base64_str(std.compress.deflate.deflate_zlib(bytes.view_of()), .Standard)
+}
+
+// Read by position after resolving both IDs. Always cap inflation before
+// decoding, including invisible cels and untrusted checkpoint input.
+pub fn Sprite.cel(s: Sprite, frame: u64, plane: u64) -> Vec<u32> fails { Error } {
+    if frame >= s.frames.len() || plane >= s.frames[frame].cels.len() { fail error("sprite.cel") }
+    let encoded = s.frames[frame].cels[plane]
+    let count = s.width * s.height
+    if encoded.is_empty() { return Vec.filled(count, 0) }
+    let indexed = s.mode == "indexed"
+    let size = count * (if indexed { 1 } else { 4 })
+    let compressed = std.enc.base64_decode_vec(encoded, .Standard) ?? fail error("sprite.cel")
+    let bytes = std.compress.deflate.inflate_into_exact(compressed, size, 65536) ?? fail error("sprite.cel")
+    let pixels: Vec<u32> = Vec.with_capacity(count)
+    for i in 0..count {
+        let p = if indexed { bytes[i].to_u32() } else { std.bytes.load_u32_be(bytes, 4 * i) }
+        if indexed && p.to_u64() >= s.palette.len() { fail error("sprite.palette") }
+        pixels.push(p)
+    }
+    pixels
+}
+
+fn validate(s: Sprite) fails { Error } {
+    extent(s.width, s.height, s.frames.len(), s.layers.len())?
+    check_palette(s.mode, s.palette)?
+    for i in 0..s.layers.len() {
+        let l = s.layers[i]
+        if l.id == 0 || l.id >= s.next_layer || s.layer_index(l.id)? != i ||
+            l.opacity > 255 || !layer_name(l.name) { fail error("sprite.layer") }
+    }
+    let total: u64 = 0
+    for i in 0..s.frames.len() {
+        let f = s.frames[i]
+        if f.id == 0 || f.id >= s.next_frame || s.frame_index(f.id)? != i ||
+            f.cels.len() != s.layers.len() { fail error("sprite.frame") }
+        if f.ticks == 0 || f.ticks > 1_000_000_000 - total { fail error("sprite.duration") }
+        total += f.ticks
+        for j in 0..f.cels.len() {
+            if !f.cels[j].is_empty() { let _ = s.cel(i, j)? }
+        }
+    }
+}
+
+pub fn read(source: std.json.Value) -> Sprite fails { Error } {
+    let s = std.json.decode<Sprite>(source.encode()) ?? fail error("sprite.source")
+    validate(s)?
+    s
+}
+
+/// A reversal restores the original cels and never reissues a retired ID.
+pub fn reserve(prior: std.json.Value, current: std.json.Value) -> std.json.Value {
+    let before = read(prior) ?? return .Null
+    let after = read(current) ?? return .Null
+    before.next_layer = std.num.max(before.next_layer, after.next_layer)
+    before.next_frame = std.num.max(before.next_frame, after.next_frame)
+    ichor.rpc.success(before).data
+}
+
+pub fn Sprite.color(s: Sprite, raw: u32) -> u32 {
+    if s.mode == "indexed" { s.palette[raw.to_u64()] } else { raw }
+}
+
+pub fn Sprite.composite(s: Sprite, frame: u64) -> Vec<u32> fails { Error } {
+    if frame >= s.frames.len() { fail error("sprite.frame") }
+    let pixels: Vec<u32> = Vec.filled(s.width * s.height, 0)
+    for j in 0..s.layers.len() {
+        let l = s.layers[j]
+        if !l.visible || l.opacity == 0 || s.frames[frame].cels[j].is_empty() { continue }
+        let cel = s.cel(frame, j)?
+        for i in 0..cel.len() {
+            let c = s.color(cel[i])
+            let alpha = ((c & 255) * l.opacity + 127) / 255
+            pixels[i] = ichor.render.over((c & 0xffffff00) | alpha, pixels[i])
+        }
+    }
+    pixels
+}

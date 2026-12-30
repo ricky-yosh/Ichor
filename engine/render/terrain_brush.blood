@@ -1,0 +1,188 @@
+namespace ichor.render
+
+@derive(Copy)
+priv struct TerrainPixel {
+    x: i32 = 0
+    z: i32 = 0
+    rgba: u32
+    scale: f32 = 0.0
+}
+
+/// Private, camera-local cache. A brush follows the visible heightfield,
+/// including the silhouette and self-occlusion of the actual edited mesh.
+pub struct TerrainFrame {
+    pub width: u64
+    pub height: u64
+    // Extra columns beyond the centred camera, beneath the brush inspector.
+    pub right: u64
+    samples: Vec<TerrainPixel>
+    lease: TerrainLease
+    asset: str
+    revision: u64
+    pages: Option<ichor.terrain.Residency>
+}
+
+pub fn terrain_frame(grid: ichor.terrain.Grid, camera: View, asset: str, revision: u64,
+    preview: bool = false, right: u64 = 0) -> TerrainFrame fails { Error } {
+    let pages = grid.residency() catch { ichor.terrain.Error { code } => fail Error { code } }
+    brush_frame(grid, camera, asset, revision, move pages, preview, right)?
+}
+
+/// Reuse verified pages on camera changes only. Uncommitted stroke
+/// previews have no source revision and never seed a later frame.
+pub fn TerrainFrame.redraw(move prior: TerrainFrame, grid: ichor.terrain.Grid, camera: View, asset: str,
+    revision: u64, right: u64 = 0) -> TerrainFrame fails { Error } {
+    if prior.asset == asset && prior.revision == revision && prior.pages is .Some(pages) {
+        return brush_frame(grid, camera, asset, revision, move pages, false, right)?
+    }
+    terrain_frame(grid, camera, asset, revision, false, right)?
+}
+
+// Perspective datum outside the editable patch. These pixels keep zero
+// depth, including when the datum passes under a raised or lowered edge.
+priv fn datum(camera: View, rotation: Transform, ray: Point, base: f64, step: f64, tint: u32) -> u32 {
+    let dy = dot(rotation.y, ray)
+    if dy <= 0.0001 { return tint }
+    let depth = (base - camera.y) / dy
+    if depth < NEAR || !depth.is_finite() { return tint }
+    let per_pixel = (32.0 * depth) / (camera.height.to_f64() * camera.zoom)
+    if step < 6.0 * per_pixel { return tint }
+    let x = (camera.x + dot(rotation.x, ray) * depth) / step
+    let z = (camera.z + dot(rotation.z, ray) * depth) / step
+    let distance = (x - x.round()).abs().min((z - z.round()).abs()) * step
+    let opacity = (1.0 - distance / per_pixel).clamp(0.0, 1.0) * (step / per_pixel / 18.0).min(1.0)
+    over(0xd0fff600 + (50.0 * opacity).to_u32(), tint)
+}
+
+// A shaded relief map for the private editor only. Use the same triangles,
+// smooth normals and sunlight as the saved surface. Slope and height come
+// from this hit, so changing the camera cannot move a contour on the grid.
+priv fn relief(light: u32, rise: f64, steepness: f64, x: f64, z: f64, scale: f64, step: f64) -> u32 {
+    let elevation = rise / (rise.abs() + step)
+    let sun = (channel(light, 24).to_f64() - 83.0) / 172.0
+    let grass = (0.03 + sun * 0.77 + elevation * 0.24).clamp(0.0, 1.0)
+    let color = over(0xd4d86400 + (255.0 * grass).to_u32(), 0x22594eff)
+    let rock = over(0xffe4b400 + (255.0 * sun).to_u32(), 0x36484dff)
+    color = over((rock & 0xffffff00) + (215.0 * steepness).to_u32(), color)
+    let cells = step / scale
+    if cells > 6.0 {
+        let u = x / step
+        let v = z / step
+        let border = (u - u.round()).abs().min((v - v.round()).abs()) * cells
+        let fade = ((cells - 6.0) / 10.0).min(1.0)
+        let line = (1.0 - border).clamp(0.0, 1.0)
+        color = over(0xffffdc00 + (30.0 * fade * line).to_u32(), color)
+        let level = rise / step
+        let edge = (level - level.round()).abs() * cells
+        let contour = (1.0 - edge).clamp(0.0, 1.0) * (steepness * 5.0).min(1.0)
+        color = over(0x203f2f00 + (38.0 * fade * contour).to_u32(), color)
+    }
+    color
+}
+
+priv fn brush_frame(grid: ichor.terrain.Grid, camera: View, asset: str, revision: u64,
+    move pages: ichor.terrain.Residency, preview: bool, right: u64) -> TerrainFrame fails { Error } {
+    if camera.width > 1024 || camera.height > 768 || right >= camera.width { fail Error { code: "invalid-view" } }
+    let scene = preview_pages(grid, mut pages, camera, asset, revision, Point {})?
+    let rotation = orientation(camera)
+    let slopes = Vec.with_capacity<f64>(scene.triangles.len())
+    for face in mut scene.triangles {
+        // White isolates the interpolated light from the runtime material.
+        face.rgba = 0xffffffff
+        let n = cross(sub(face.b, face.a), sub(face.c, face.a))
+        let vertical = dot(n, rotation.y).abs() / dot(n, n).sqrt().max(1.0e-18)
+        slopes.push(((1.0 - vertical) * 2.4).clamp(0.0, 1.0))
+    }
+    let raster = blank(camera.width, camera.height, 0)
+    raster.zoom = camera.zoom / 16.0
+    // project(), coverage() and ray() share the same off-axis origin.
+    // Adding room at the right leaves all prior rays and the patch fixed.
+    raster.jitter.x = right.to_f64() * 0.5
+    draw_mesh(mut raster, scene, std.u64.MAX, false)
+    let base = -grid.base_mm.to_f64() / 1000.0
+    let step = grid.spacing_mm.to_f64()
+    let samples = Vec.with_capacity<TerrainPixel>(raster.pixels.len())
+    for y in 0..camera.height {
+        let tint = over(0x95d3bc00 + (165 * y / camera.height).to_u32(), 0x418d91ff)
+        for x in 0..camera.width {
+            let pixel = raster.pixels[y * camera.width + x]
+            let r = ray(raster, x, y)
+            if pixel.depth < NEAR {
+                let rgba = datum(camera, rotation, r, base, step / 1000.0, tint)
+                samples.push(TerrainPixel { rgba })
+                continue
+            }
+            let p = terrain_unproject(camera, rotation, Point {}, r, pixel.depth)?
+            let scale = (2000.0 * pixel.depth / (camera.height.to_f64() * raster.zoom)).clamp(0.5, 1.0e8)
+            let rise = (base - camera.y - dot(rotation.y, r) * pixel.depth) * 1000.0
+            let color = relief(pixel.rgba, rise, slopes[pixel.surface], p.x_mm.to_f64(), p.z_mm.to_f64(), scale, step)
+            samples.push(TerrainPixel { x: p.x_mm.to_i32(), z: p.z_mm.to_i32(), rgba: color, scale: scale.to_f32() })
+        }
+    }
+    let lease = scene.terrain.pop() ?? fail Error { code: "content.terrain" }
+    let retained: Option<ichor.terrain.Residency> = if preview { .None } else { .Some(move pages) }
+    TerrainFrame { width: camera.width, height: camera.height, right, samples, lease,
+        asset: asset.clone(), revision, pages: move retained }
+}
+
+pub fn TerrainFrame.pick(frame: TerrainFrame, x: u64, y: u64) -> Option<ichor.terrain.Point> {
+    if x >= frame.width || y >= frame.height { return .None }
+    let pixel = frame.samples[y * frame.width + x]
+    if pixel.scale == 0.0 { return .None }
+    if frame.lease.patch.surface(pixel.x.to_f64(), pixel.z.to_f64()).is_none() { return .None }
+    .Some(ichor.terrain.Point { x_mm: pixel.x.to_i64(), z_mm: pixel.z.to_i64() })
+}
+
+// Estimate the projected radial derivative from neighbouring visible hits.
+// Bound it at silhouettes, where adjacent samples may be far apart.
+priv fn radial_delta(pixel: TerrainPixel, next: TerrainPixel, x: f64, z: f64) -> f64 {
+    if next.scale == 0.0 { return 0.0 }
+    (next.x.to_f64() - pixel.x.to_f64()) * x + (next.z.to_f64() - pixel.z.to_f64()) * z
+}
+
+priv fn ring(frame: TerrainFrame, i: u64, hover: ichor.terrain.Point, outer: f64, inner: f64) -> u32 {
+    let pixel = frame.samples[i]
+    let scale = pixel.scale.to_f64()
+    if scale == 0.0 { return pixel.rgba }
+    let x = pixel.x.to_f64() - hover.x_mm.to_f64()
+    let z = pixel.z.to_f64() - hover.z_mm.to_f64()
+    let distance = (x * x + z * z).sqrt()
+    if distance > outer + 9.0 * scale { return pixel.rgba }
+    if distance < 1.5 * scale { return 0xffffffff }
+    let color = pixel.rgba
+    if distance < outer {
+        let factor = if distance <= inner { 1.0 } else { (outer - distance) / (outer - inner) }
+        color = over(0xbeffe000 + (10.0 + factor * 26.0).to_u32(), color)
+    }
+    let rim = (distance - outer).abs()
+    let core = (distance - inner).abs()
+    if rim.min(core) > 9.0 * scale { return color }
+    let dx = if i % frame.width + 1 < frame.width { radial_delta(pixel, frame.samples[i + 1], x, z) } else { 0.0 }
+    let dz = if i + frame.width < frame.samples.len() { radial_delta(pixel, frame.samples[i + frame.width], x, z) } else { 0.0 }
+    let width = ((dx * dx + dz * dz).sqrt() / distance).clamp(scale * 0.7, scale * 4.0)
+    let line = rim / width
+    if line < 2.25 {
+        let halo = (2.25 - line).min(1.0)
+        color = over(0x12333300 + (116.0 * halo).to_u32(), color)
+        return over(0xffffff00 + (255.0 * (1.4 - line).clamp(0.0, 1.0)).to_u32(), color)
+    }
+    if inner > scale * 3.0 && core < width * 1.5 {
+        let angle = std.f64.atan2(z, x) + std.f64.PI
+        if (angle * 40.0 / std.f64.TAU).floor().to_i64() % 2 == 0 {
+            return over(0xffffff00 + (255.0 * (1.5 - core / width).min(1.0)).to_u32(), color)
+        }
+    }
+    color
+}
+
+pub fn TerrainFrame.pixels(frame: TerrainFrame, hover: Option<ichor.terrain.Point>, radius_mm: i64,
+    falloff_bp: i64) -> Vec<u8> {
+    let outer = radius_mm.to_f64()
+    let inner = outer * (1.0 - falloff_bp.to_f64() / 10000.0)
+    let bytes = std.bytes.Bytes.with_capacity(frame.samples.len() * 4)
+    for i in 0..frame.samples.len() {
+        let color = if hover is .Some(p) { ring(frame, i, p, outer, inner) } else { frame.samples[i].rgba }
+        bytes.push_u32_be(color)
+    }
+    std.bytes.Bytes.into_vec(move bytes)
+}

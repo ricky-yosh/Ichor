@@ -13,22 +13,36 @@ pub struct Bundle {
 
 // Products are in topological order. Selecting roots in one backwards pass
 // includes each shared dependency exactly once, never an unused product.
-priv fn closure(products: Vec<Product>, roots: Vec<str>) -> Vec<Product> fails { Error } {
+priv fn closure_ids(products: Vec<Product>, roots: Vec<str>) -> Set<str> fails { Error } {
     if roots.is_empty() { fail problem("content.roots", "", "no roots") }
     let required: Set<str> = Set.new()
     for root in roots {
         if !required.insert(root.clone()) { fail problem("content.duplicate", root, "root") }
         let _ = product(products, root)?
     }
+    // Generated channel maps share the rights and identity of their owning
+    // material. Expand explicit channel roots before the topological walk.
+    for root in roots {
+        let item = product(products, root)?
+        if !item.recipe.paint_source.is_empty() { let _ = required.insert(paint_owner(item)?) }
+    }
     let i = products.len()
     while i > 0 {
         i -= 1
         if required.contains(products[i].asset_id) {
+            if !products[i].recipe.sprite_source.is_empty() {
+                let _ = required.insert(sprite_peer(products[i])?)
+            }
             for dep in products[i].recipe.dependencies {
                 let _ = required.insert(dep.asset_id.clone())
             }
         }
     }
+    required
+}
+
+priv fn closure(products: Vec<Product>, roots: Vec<str>) -> Vec<Product> fails { Error } {
+    let required = closure_ids(products, roots)?
     let selected: Vec<Product> = []
     for item in products {
         if required.contains(item.asset_id) { selected.push(item.clone()) }
@@ -43,8 +57,16 @@ priv const MAX_DOCUMENT: u64 = 2 * MAX_INPUT
 // Check untrusted bundle payloads before hashing, copying or decoding them.
 priv fn bound_product(item: Product) fails { Error } {
     let limit: u64 = match item.kind {
+        "texture" if !item.recipe.paint_source.is_empty() => 8 + 4 * 2048 * 2048,
         "texture" => 8 + 4 * MAX_PIXELS,
-        "mesh" => 4 + 120 * MAX_TRIANGLES,
+        "terrain" => ichor.terrain.MAX_BYTES,
+        "cinema" => MAX_INPUT,
+        "mesh" => {
+            let authored = item.data.len() >= 4 && item.data[0..4].eq(b"MSH2") &&
+                authored_format(item.recipe.environment)
+            let stride: u64 = if authored { 72 } else { 40 }
+            4 + 3 * stride * MAX_TRIANGLES
+        },
         "cue" => 16 * 1024 * 1024,
         "animation" => 1024 * 1024,
         "material" | "scene" => MAX_DOCUMENT,
@@ -121,7 +143,8 @@ priv fn package_generation(state: State, g: Generation, roots: Vec<str>, current
     for item in products {
         if revoked(state, item.recipe.source_hash) { fail problem("asset.rights", item.asset_id, "revoked") }
         let importer = item.recipe.environment.implementation
-        if importer != IMPORTER_DIGEST && importer != PINNED_INPUTS_IMPORTER {
+        if !authored_format(item.recipe.environment) &&
+            importer != OBJ_IMPORTER && importer != PINNED_INPUTS_IMPORTER {
             check_legacy_inputs(state.records, item)?
             check_legacy_inputs(state.archive, item)?
         }
@@ -151,6 +174,8 @@ priv fn validate_data(item: Product) fails { Error } {
         let _ = dimensions(item)?
     } else if item.kind == "mesh" {
         let _ = read_mesh(item)?
+    } else if item.kind == "terrain" {
+        let _ = read_terrain(item)?
     } else {
         let _ = read_document(item)?
     }
@@ -201,7 +226,10 @@ priv fn validate_products(products: Vec<Product>) fails { Error } {
             let child = product(products, dep.asset_id)?
             if child.key != dep.key || child.kind != dep.kind { fail problem("content.dependency", item.asset_id, dep.asset_id) }
         }
-        validate_data(item)?
+        if !item.recipe.sprite_source.is_empty() { check_sprite(products, item)? }
+        check_paint(products, item)?
+        if item.kind == "cinema" { check_cinema(products, item)? }
+        else { validate_data(item)? }
     }
 }
 
@@ -219,6 +247,39 @@ pub fn resolve(state: State, content_generation: str, asset_id: str, kind: str) 
     let g = published(state, content_generation)?
     let item = product(g.products, asset_id)?
     if item.kind != kind { fail problem("asset.kind", asset_id, item.kind) }
+    if revoked(state, item.recipe.source_hash) { fail problem("asset.rights", asset_id, "revoked") }
+    if item.kind == "cinema" {
+        let _ = published_bundle(state, content_generation, [asset_id.clone()])?
+    }
+    if item.kind == "terrain" { let _ = read_terrain(item)? }
+    if !item.recipe.sprite_source.is_empty() {
+        check_sprite(g.products, item)?
+        let peer = product(g.products, sprite_peer(item)?)?
+        if revoked(state, peer.recipe.source_hash) { fail problem("asset.rights", asset_id, "revoked") }
+    }
+    if !item.recipe.paint_source.is_empty() {
+        let owner = product(g.products, paint_owner(item)?)?
+        check_paint(g.products, owner)?
+        if revoked(state, owner.recipe.source_hash) { fail problem("asset.rights", asset_id, "revoked") }
+        for dep in owner.recipe.dependencies {
+            if revoked(state, product(g.products, dep.asset_id)?.recipe.source_hash) {
+                fail problem("asset.rights", asset_id, "revoked")
+            }
+        }
+    }
+    // Neither an old generation nor an intermediate material should release
+    // a product that the corresponding dependency walk now denies. Avoid
+    // copying payloads or scanning unrelated assets for the common case.
+    if !state.revoked.is_empty() && !item.recipe.dependencies.is_empty() && item.kind != "cinema" {
+        let required = closure_ids(g.products, [asset_id.clone()])?
+        let seen: u64 = 0
+        for input in g.products {
+            if !required.contains(input.asset_id) { continue }
+            if revoked(state, input.recipe.source_hash) { fail problem("asset.rights", input.asset_id, "revoked") }
+            seen += 1
+        }
+        if seen != required.len() { fail problem("content.closure", "", "incomplete") }
+    }
     item.to_owned()
 }
 

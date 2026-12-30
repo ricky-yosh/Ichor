@@ -1,0 +1,164 @@
+namespace ichorchecks
+
+priv fn direct_boat(h: App) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let edits = json(r#"[
+        {"op":"cinema.shot.roll","shot":"A","tick":192},
+        {"op":"cinema.clip.trim","track":"Oar","id":"swing","start":186,"end":300},
+        {"op":"cinema.clip.move","track":"Foley","id":"splash","start":192137},
+        {"op":"cinema.key.add","shot":"B","key":{"id":"x0","tick":192,"channel":"position","value":[0,0,0],"interpolation":"linear"}},
+        {"op":"cinema.key.add","shot":"B","key":{"id":"x1","tick":288,"channel":"position","value":[4,0,0],"interpolation":"linear"}},
+        {"op":"cinema.key.add","shot":"B","key":{"id":"q0","tick":192,"channel":"orientation","value":[0,0,0,1],"interpolation":"linear"}},
+        {"op":"cinema.key.add","shot":"B","key":{"id":"q1","tick":288,"channel":"orientation","value":[0,-0.25881904510252074,0,-0.9659258262890683],"interpolation":"linear"}},
+        {"op":"cinema.key.add","shot":"B","key":{"id":"f0","tick":192,"channel":"fov","value":[60],"interpolation":"linear"}},
+        {"op":"cinema.key.add","shot":"B","key":{"id":"f1","tick":288,"channel":"fov","value":[40],"interpolation":"linear"}},
+        {"op":"cinema.clip.trim","track":"Music","id":"theme","start":153600,"end":480000},
+        {"op":"cinema.clip.mix","track":"Music","id":"theme","gain_db":-6,"fade_in":2400,"fade_out":0}]"#)
+    let proposal = put(dawn_request(2, 2, "cg-1"), "commands", edits)
+    let review = h.call("author.source.plan", proposal, "a")?
+    let _ = h.call("author.source.apply", keyed(put(proposal, "digest", field(review, "digest")), "direct"), "a")?
+    let saved = dawn_read(h)?
+    assert number(saved, "data.tracks.1.clips.0.source_in") == 153600
+    let duplicate = json(r#"[{"op":"cinema.key.add","shot":"B","key":{"id":"extra","tick":192,"channel":"position",
+        "value":[1,0,0],"interpolation":"hold"}}]"#)
+    let refused = keyed(put(dawn_request(3, 3, "cg-1"), "commands", duplicate), "twice")
+    let _ = h.call("author.source.apply", refused, "a", "cinema.duplicate_key")?
+    assert equivalent(dawn_read(h)?, saved)
+    publish_content(h, dawn_stage(h, 3, 3, "direct-stage")?)?
+}
+
+priv fn keyed_boat(frame: std.json.Value) needs { std.test.Asserts } {
+    assert text(frame, "shot") == "B" && real(frame, "position.0") == 2.0 && real(frame, "fov") == 50.0
+    assert (real(frame, "orientation.1") - (std.f64.PI / 24.0).sin()).abs() < 1.0e-9
+    assert (real(frame, "orientation.3") - (std.f64.PI / 24.0).cos()).abs() < 1.0e-9
+}
+
+priv fn boat_audition(h: App, revision: u64, pin: std.json.Value, tick: u64) -> Vec<i64>
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let generation = text(pin, "content_generation")
+    let sample = h.call("cinema.sample", dawn_query(revision, generation, tick))?
+    keyed_boat(field(sample, "frame"))
+    assert number(sample, "frame.poses.0.source_tick") == tick - 168
+    let query = put(dawn_query(revision, generation, tick - 1), "audio_ticks", json("3"))
+    let both: Vec<i64> = []
+    for pass in 1..3 {
+        let request = put(query, "request_id", value(tick + pass))
+        let result = h.call("cinema.sample", request)?
+        assert equivalent(field(result, "query"), request)
+        let pcm = samples(base64(result, "audio.wav_base64"))
+        assert pcm.len() == 2400 && pcm[937] == 4232
+        both.append_cloned(pcm)
+    }
+    assert both.slice(0, 2400) == both.slice(2400, 4800) && both[3337] == 4232
+    both
+}
+
+priv fn ripple_boat(h: App, pin: std.json.Value) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let before = dawn_read(h)?
+    let first = boat_audition(h, 3, pin, 240)?
+    let generation = text(pin, "content_generation")
+    let keys = json(r#"[
+        {"op":"cinema.key.retime","shot":"B","id":"x1","tick":240},
+        {"op":"cinema.key.retime","shot":"B","id":"q1","tick":240},
+        {"op":"cinema.key.retime","shot":"B","id":"f1","tick":240}]"#)
+    let request = put(dawn_request(3, 3, generation), "commands", keys)
+    let retime = h.call("author.source.apply", keyed(request, "retime"), "a")?
+    let shortened = publish_content(h, dawn_stage(h, 4, number(pin, "revision"), "retime-stage")?)?
+    let current = text(shortened, "content_generation")
+    let last = h.call("cinema.sample", dawn_query(4, current, 240))?
+    assert real(last, "frame.position.0") == 4.0 && real(last, "frame.fov") == 40.0
+    assert (real(last, "frame.orientation.1").abs() - (std.f64.PI / 12.0).sin()).abs() < 1.0e-9
+    let restore = merge(dawn_request(4, 4, current), pick(retime, ["transaction_id"]))
+    let _ = h.call("author.source.undo", keyed(restore, "retime-back"), "a")?
+    let restored = dawn_read(h)?
+    assert equivalent(field(restored, "data"), field(before, "data"))
+    let ripple = json(r#"[{"op":"cinema.shot.ripple","shot":"A","delta":6,
+        "linked":["x0","x1","q0","q1","f0","f1","theme","splash"]}]"#)
+    let proposal = put(dawn_request(5, 5, current), "commands", ripple)
+    let plan = h.call("author.source.plan", proposal, "a")?
+    let changes = column(field(plan, "diagnostics"), "id")
+    assert changes.len() == 12 && !changes.contains("swing")
+    for id in ["A", "B", "C", "shots", "x0", "x1", "q0", "q1", "f0", "f1", "theme", "splash"] {
+        assert changes.contains(id)
+    }
+    let apply = keyed(put(proposal, "digest", field(plan, "digest")), "ripple")
+    let _ = h.call("author.source.apply", apply, "agent", "capability.denied")?
+    assert equivalent(restored, dawn_read(h)?)
+    let receipt = h.call("author.source.apply", apply, "a")?
+    let shifted = dawn_read(h)?
+    assert number(shifted, "data.duration") == 606 && number(shifted, "data.tracks.0.clips.0.start") == 186
+    assert number(shifted, "data.tracks.1.clips.0.start") == 158400 && number(shifted, "data.tracks.2.clips.0.start") == 196937
+    let moved = publish_content(h, dawn_stage(h, 6, number(shortened, "revision"), "ripple-stage")?)?
+    assert boat_audition(h, 6, moved, 246)? == first
+    let undo = merge(dawn_request(6, 6, text(moved, "content_generation")), pick(receipt, ["transaction_id"]))
+    let _ = h.call("author.source.undo", keyed(undo, "ripple-back"), "a")?
+    assert equivalent(field(dawn_read(h)?, "data"), field(before, "data"))
+    let final = publish_content(h, dawn_stage(h, 7, number(moved, "revision"), "restore-stage")?)?
+    assert boat_audition(h, 7, final, 240)? == first
+    final
+}
+
+test "CINEMA-001 CINEMA-002 linked boat shot survives undo, publication, offline mix and a cold installation" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = h.media("direction")?
+        defer std.sys.IoChild.abort(move server)
+        let source = dir.join("source")?
+        let _ = h.call("project.create", create_game("3d"))?
+        overwrite("$source/src/game.blood", std.bytes.of_str(arrival_game()))?
+        let project = h.reconcile("game")?
+        let _ = dawn_create(h)?
+        let first = direct_boat(h)?
+        let pin = ripple_boat(h, first)?
+        let build = media_build(h, project, pin, "release")?
+        let scene = h.call("session.snapshot", project_scene())?
+        let shared = h.call("session.snapshot", play_world())?
+        let run = h.call("run.start_authored", authored_start(build, scene, shared, "open"))?
+        let lead = h.call("run.play", put(action(run, "lead"), "actions", film_ticks(192)))?
+        let fade = h.call("run.play", put(action(lead, "fade"), "actions", film_ticks(4)))?
+        let music = h.call("run.audio", at_snapshot(fade))?
+        let pcm = samples(base64(music, "wav_base64"))
+        assert number(music, "cinema_starts.0.source_in") == 153600 && number(music, "cinema_starts.0.fade_in") == 2400
+        assert pcm.len() == 3200 && pcm[0] == 0 && pcm[1200] == 96 && pcm[2399] == -184 && pcm[2400] == -192
+        let near = h.call("run.play", put(action(fade, "near"), "actions", film_ticks(43)))?
+        let boat = h.call("run.play", put(action(near, "boat"), "actions", film_ticks(2)))?
+        keyed_boat(field(boat, "authored.cinema.step.frame"))
+        let view = json(r#"{"view":{"width":400,"height":240}}"#)
+        let picture = h.call("run.render", merge(at_snapshot(boat), view))?
+        assert real(picture, "origin.viewport.x") == 2.0
+        assert (real(picture, "origin.viewport.yaw") - std.f64.PI / 12.0).abs() < 1.0e-9
+        let splash = h.call("run.audio", at_snapshot(boat))?
+        assert column(field(splash, "cinema_starts"), "clip") == ["splash"]
+        assert number(splash, "cinema_starts.0.sample") == 192137 && samples(base64(splash, "wav_base64"))[937] == 4232
+        assert equivalent(shared, h.call("session.snapshot", play_world())?)
+        let pins = merge(pick(pin, ["content_generation", "project_snapshot"]), pick(build, ["build_digest"]))
+        let scope = merge(merge(project_params(), pick(scene, ["revision"])), pins)
+        let request = keyed(merge(scope, json(r#"{"roots":["scene-main","dawn"],"current_only":true}"#)), "export")
+        let job = h.call("export.prepare", request)?
+        let package = text(h.call("export.publish", pick(job, ["job_id"]))?, "package_hash")
+        let path = manifest_path(dir.join("packages")?, package)
+        let notices = std.sys.Fs.read_text("$path/NOTICE.txt")?
+        for name in ["Dawn sequence", "Dawn row", "Dawn tone", "Dawn hit"] { assert notices.contains(name) }
+        let change = put(revision(project_params(), number(pin, "revision")), "asset_id", str_value("hit"))
+        let _ = h.call("asset.revoke", keyed(change, "withdraw"))?
+        let _ = h.call("export.prepare", keyed(request, "revoked"), "owner", "asset.rights")?
+        assert sha(std.sys.Fs.read("$path/manifest.json")?) == package
+        h.stop(mut server)?
+        std.sys.Fs.rename(source, dir.join("offline")?)?
+        let installed = dir.join("installed")?
+        let copy = installer(["install", installed.clone(), path.clone(), package.clone()])?
+        assert text(copy, "package_hash") == package
+        std.sys.Fs.rename(path, dir.join("detached")?)?
+        let _ = installer(["play", installed.clone(), package.clone(), "--actions", film_ticks(192).encode()])?
+        let opening = installer(["play", installed.clone(), package.clone(), "--actions", film_ticks(4).encode()])?
+        assert text(opening, "cinema_wav_sha256") == text(music, "sha256")
+        let _ = installer(["play", installed.clone(), package.clone(), "--actions", film_ticks(43).encode()])?
+        let final = installer(["play", installed, package, "--actions", film_ticks(2).encode()])?
+        assert equivalent(field(final, "cinema"), field(boat, "authored.cinema"))
+        assert text(final, "cinema_wav_sha256") == text(splash, "sha256")
+        assert text(final, "ppm_base64") == text(picture, "ppm_base64")
+    }
+}

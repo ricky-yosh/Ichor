@@ -1,0 +1,127 @@
+namespace ichorchecks
+
+// Two silent frames, then a 25 ms take with a distinct attack and tail.
+// The fixture uses the public PCM16 format and no engine decoder.
+priv fn step_wav(level: u16) -> Vec<u8> {
+    let data = std.bytes.Bytes.new()
+    data.push_bytes(b"RIFF")
+    data.push_u32_le(36 + 1202 * 2)
+    data.push_bytes(b"WAVEfmt ")
+    data.push_u32_le(16)
+    data.push_u16_le(1)
+    data.push_u16_le(1)
+    data.push_u32_le(48000)
+    data.push_u32_le(96000)
+    data.push_u16_le(2)
+    data.push_u16_le(16)
+    data.push_bytes(b"data")
+    data.push_u32_le(1202 * 2)
+    data.push_u32_le(0)
+    for frame in 0..1200 { data.push_u16_le(if frame < 240 { level } else { level / 2 }) }
+    std.bytes.Bytes.into_vec(move data)
+}
+
+priv fn prepare_steps(h: App) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let id = "walk.step"
+    create_cue(h, id)?
+    let takes: Vec<str> = ["stone-a", "stone-b", "wood-a", "wood-b"]
+    let layers: Vec<std.json.Value> = []
+    for i in 0..takes.len() {
+        let take = takes[i]
+        let bytes = step_wav((7000 + 1000 * i).to_u16())
+        let credit = put(rights(), "attribution", str_value("recordist $take"))
+        let source = obj([("take_id", str_value(take)), ("origin", str_value("steps/$take.wav")),
+            ("wav_base64", str_value(std.enc.base64_str(bytes, .Standard))), ("rights", credit)])
+        let prepared = h.call("audio.prepare", merge(cue_pin(id, i + 1, 0, "prepare-$take"), source))?
+        assert number(prepared, "frames") == 1202 && text(prepared, "digest") == std.enc.hex_32(std.hash.blake3(bytes))
+        let approval = merge(cue_pin(id, i + 1, 0, "adopt-$take"), pick(prepared, ["candidate_id", "digest"]))
+        assert number(h.call("audio.adopt", approval)?, "revision") == i + 2
+        layers.push(obj([("id", str_value(take)), ("take", str_value(take)),
+            ("surface", str_value(take.split("-")[0])), ("weight", value(1u64))]))
+    }
+    for i in 0..layers.len() {
+        let edit = put(cue_pin(id, 5 + i, 0, "add-${takes[i]}"), "layers", array([layers[i].clone()]))
+        if i == 0 { edit = put(edit, "fallback", str_value("stone-a")) }
+        assert number(h.call("audio.edit", edit)?, "revision") == 6 + i
+        layers[i] = put(layers[i], "trim_start", value(2u64))
+    }
+    for (revision, group) in [(9u64, layers.slice(0, 2)), (10, layers.slice(2, 3)), (11, layers.slice(3, 4))] {
+        let edit = put(cue_pin(id, revision, 0, "trim-$revision"), "layers", array(group))
+        assert number(h.call("audio.edit", edit)?, "revision") == revision + 1
+    }
+    let hash = cook(h, id, 12)?
+    let saved = h.call("audio.read", cue_id(id), "b")?
+    assert number(saved, "head_revision") == 12 && text(saved, "product_hash") == hash
+    assert text(saved, "source.fallback") == "stone-a" && column(field(saved, "source.layers"), "id") == takes
+    for i in 0..takes.len() {
+        let take = by_id(field(saved, "source.takes"), takes[i])
+        assert text(take, "rights.attribution") == "recordist ${takes[i]}" && text(take, "adopted_by") == "owner"
+        assert base64(take, "wav_base64") == step_wav((7000 + 1000 * i).to_u16())
+    }
+    saved
+}
+
+priv fn step_capture(h: App, rev: u64, hash: str) -> Vec<i64>
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let trace = steps("walk.step", ["wood"], 41, false)
+    let played = listen(h, "walk.step", rev, "wood-$rev", trace)?
+    assert text(played.report, "profile") == "ichor.mono-pcm16-48000.v1"
+    let intent = field(played.report, "intents.0")
+    assert text(intent, "selected") == "wood-b" && !flag(intent, "fallback") && text(intent, "product_hash") == hash
+    assert number(intent, "revision") == rev && number(intent, "generation") == rev && number(intent, "start") == 0
+    assert number(intent, "frames") == played.pcm.len()
+    played.pcm
+}
+
+@tag("graphics")
+test "SOUND-005 Rune and a second CLI writer resolve wood B at r12 to r14 with Follow off and on" {
+    provide { std.sys.Host, std.os.Libc } {
+        let store = temporary()?
+        defer Workspace.close(move store)
+        for scenario in ["gain-off", "gain-on"] {
+            let dir = temporary()?
+            defer Workspace.close(move dir)
+            let h = App.new(dir.path())
+            h.profile()?
+            let owner = h.media("run")?
+            defer std.sys.IoChild.abort(move owner)
+            let old = prepare_steps(h)?
+            let original = text(old, "product_hash")
+            let dry = step_capture(h, 12, original)?
+            assert dry.len() == 1200
+            for i in 0..dry.len() { assert dry[i] == if i < 240 { 10000 } else { 5000 } }
+            h.memory_editor(store.path(), scenario)?
+
+            let cue = cue_id("walk.step")
+            let source = field(old, "source")
+            let layers = items(field(source, "layers"))
+            let stale = put(cue_pin("walk.step", 12, 12, "stale-drag"), "layers", array([layers[3].clone()]))
+            let _ = h.call("audio.edit", stale, "b", "audio.stale")?
+            let final = h.call("audio.read", cue, "b")?
+            assert number(final, "head_revision") == 14 && number(final, "published_revision") == 12
+            assert number(final, "generation") == 12 && text(final, "product_hash") == original
+            for rev in 12..=14 {
+                if rev == 13 { layers[3] = put(layers[3], "gain_db", json("-2")) }
+                if rev == 14 { layers[3] = put(layers[3], "trim_end", value(960u64)) }
+                let expected = put(put(source, "revision", value(rev)), "layers", array(layers))
+                let copy = h.call("audio.read", put(cue, "revision", value(rev)), "b")?
+                assert equivalent(field(copy, "source"), expected)
+                if rev == 14 { assert equivalent(copy, final) }
+            }
+            let product = cook(h, "walk.step", 14, 12)?
+            assert product != original
+            let trim = step_capture(h, 14, product)?
+            assert trim.len() == 240
+            for sample in trim { assert sample == 7943 }
+            h.stop(mut owner)?
+
+            let reopened = h.media("run")?
+            defer std.sys.IoChild.abort(move reopened)
+            let after = h.call("audio.read", cue, "b")?
+            assert number(after, "head_revision") == 14 && equivalent(field(after, "source"), field(final, "source"))
+            assert text(after, "product_hash") == product && number(after, "generation") == 14
+            h.stop(mut reopened)?
+        }
+    }
+}

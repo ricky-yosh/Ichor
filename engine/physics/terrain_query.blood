@@ -1,0 +1,266 @@
+namespace ichor.physics
+
+/// Shared by a fixed tick's terrain probes and movement requests. Refuse
+/// excessive work as a unit rather than turning an untested cell into air.
+@derive(Copy)
+pub struct TerrainBudget {
+    pub remaining: u64 = 65536
+    // A single isolated quad can touch four distinct source pages.
+    pub fetches: u64 = 262144
+}
+
+@derive(Eq)
+pub struct TerrainHit {
+    pub position: Vector
+    pub normal: Vector
+    pub fraction: f64
+    pub tile: ichor.terrain.Tile
+}
+
+priv struct TerrainCells {
+    count: u64 = 0
+    tiles: Vec<ichor.terrain.Tile> = []
+    seen: Set<i64> = []
+}
+
+// Include the far side of every quad, including vertices owned by the
+// next tile. Charge cells exactly once, independent of where a ray hits.
+priv fn include_cells(w: World, g: ichor.terrain.Grid, mut plan: TerrainCells, budget: TerrainBudget,
+    left: i64, top: i64, width: i64, depth: i64) fails { Error } {
+    let n = (width * depth).to_u64()
+    if n > budget.remaining - plan.count { fail issue(w, "query.limit", "terrain cells") }
+    plan.count += n
+    let first = g.owner(left, top)
+    let last = g.owner(left + width, top + depth)
+    for row in 0..=(last.z - first.z).to_u64() {
+        for col in 0..=(last.x - first.x).to_u64() {
+            let t = ichor.terrain.Tile { x: first.x + col.to_i64(), z: first.z + row.to_i64() }
+            if plan.seen.insert(t.z * g.tiles + t.x) { plan.tiles.push(t) }
+        }
+    }
+}
+
+priv fn reserve_cells(w: World, g: ichor.terrain.Grid, mut pages: ichor.terrain.Residency,
+    plan: TerrainCells, mut budget: TerrainBudget) fails { Error } {
+    let fetched = pages.reserve(g, plan.tiles, budget.fetches) catch {
+        ichor.terrain.Error { code: "asset.limit" } => fail issue(w, "query.limit", "terrain blocks"),
+        ichor.terrain.Error { .. } => fail issue(w, "query.invalid", "terrain source"),
+    }
+    budget.remaining -= plan.count
+    budget.fetches -= fetched
+}
+
+priv fn reserve_footprint(w: World, g: ichor.terrain.Grid, mut pages: ichor.terrain.Residency,
+    left: i64, top: i64, width: i64, depth: i64, mut budget: TerrainBudget) fails { Error } {
+    let plan = TerrainCells {}
+    include_cells(w, g, mut plan, budget, left, top, width, depth)?
+    reserve_cells(w, g, mut pages, plan, mut budget)?
+}
+
+priv fn terrain_input(w: World, grid: ichor.terrain.Grid, origin: Vector, start: Vector, delta: Vector, feature: str)
+    fails { Error } {
+    require_feature(w, feature)?
+    if !(w.config.dimension is .D3) { fail issue(w, "capability.unsupported", "3D height field") }
+    if !grid.valid_layout() { fail issue(w, "query.invalid", "terrain dimensions") }
+    for p in [origin, start, delta] {
+        if !(p.x.abs() <= 1.0e9 && p.y.abs() <= 1.0e9 && p.z.abs() <= 1.0e9) {
+            fail issue(w, "query.invalid", "terrain coordinates")
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Segment {
+    enter: f64 = 0.0
+    leave: f64 = 1.0
+}
+
+priv fn clip_axis(mut interval: Segment, start: f64, delta: f64, extent: f64) -> bool {
+    if delta == 0.0 { return start.abs() <= extent }
+    let a = (-extent - start) / delta
+    let b = (extent - start) / delta
+    interval.enter = interval.enter.max(a.min(b))
+    interval.leave = interval.leave.min(a.max(b))
+    interval.enter <= interval.leave
+}
+
+// Work in cell coordinates on XZ and millimetres on Y. A line through
+// one cell has at most two affine pieces, separated by its A-D diagonal.
+priv fn local_point(start: Vector, delta: Vector, i: i64, j: i64, t: f64) -> Vector {
+    let p = start.add(delta.scale(t))
+    v((p.x - i.to_f64()).clamp(0.0, 1.0), p.y, (p.z - j.to_f64()).clamp(0.0, 1.0))
+}
+
+priv fn crossing(cell: ichor.terrain.Cell, a: Vector, b: Vector) -> Option<f64> {
+    let first = a.y - cell.surface(a.x, a.z)
+    if first <= 0.0 { return .Some(0.0) }
+    let last = b.y - cell.surface(b.x, b.z)
+    if last > 0.0 { return .None }
+    .Some(first / (first - last))
+}
+
+priv fn terrain_fraction(cell: ichor.terrain.Cell, a: Vector, b: Vector) -> Option<f64> {
+    let first = a.x - a.z
+    let last = b.x - b.z
+    if (first >= 0.0 && last >= 0.0) || (first <= 0.0 && last <= 0.0) { return crossing(cell, a, b) }
+    let split = first / (first - last)
+    let middle = a.add(b.sub(a).scale(split))
+    if crossing(cell, a, middle) is .Some(part) { return .Some(split * part) }
+    .Some(split + (1.0 - split) * crossing(cell, middle, b)?)
+}
+
+priv fn next_edge(index: i64, start: f64, delta: f64) -> f64 {
+    if delta > 0.0 { return ((index + 1).to_f64() - start) / delta }
+    if delta < 0.0 { return (index.to_f64() - start) / delta }
+    2.0
+}
+
+priv fn terrain_index(value: f64, h: i64) -> i64 {
+    value.floor().clamp(-h.to_f64(), (h - 1).to_f64()).to_i64()
+}
+
+/// Reserve a moving footprint row by row. Clipping the path against each
+/// expanded row avoids loading the empty corners of a long diagonal move.
+pub fn World.reserve_ground(w: World, grid: ichor.terrain.Grid, mut pages: ichor.terrain.Residency,
+    origin: Vector, start: Vector, end: Vector, half: Vector, mut budget: TerrainBudget) fails { Error } {
+    terrain_input(w, grid, origin, start, half, "overlap")?
+    terrain_input(w, grid, origin, end, half, "overlap")?
+    let radius = grid.radius_mm().to_f64() / 1000.0
+    let a = start.sub(origin)
+    let b = end.sub(origin)
+    if half.x < 0.0 || half.y < 0.0 || half.z < 0.0 ||
+        a.x.abs().max(b.x.abs()) + half.x > radius || a.z.abs().max(b.z.abs()) + half.z > radius {
+        fail issue(w, "query.invalid", "terrain footprint")
+    }
+    if a.x == b.x && a.z == b.z { return }
+    let h = grid.extent()
+    let units = 1000.0 / grid.spacing_mm.to_f64()
+    let top = terrain_index((a.z.min(b.z) - half.z) * units, h)
+    let bottom = terrain_index((a.z.max(b.z) + half.z) * units, h)
+    let d = b.sub(a)
+    let plan = TerrainCells {}
+    for row in 0..=(bottom - top).to_u64() {
+        let j = top + row.to_i64()
+        let segment = Segment {}
+        if !clip_axis(mut segment, a.z * units - j.to_f64() - 0.5, d.z * units, 0.5 + half.z * units) {
+            continue
+        }
+        let x0 = a.x + d.x * segment.enter
+        let x1 = a.x + d.x * segment.leave
+        let left = terrain_index((x0.min(x1) - half.x) * units, h)
+        let right = terrain_index((x0.max(x1) + half.x) * units, h)
+        include_cells(w, grid, mut plan, budget, left, j, right - left + 1, 1)?
+    }
+    reserve_cells(w, grid, mut pages, plan, mut budget)?
+}
+
+@derive(Copy)
+priv struct RayCell { i: i64, j: i64, first: f64, last: f64 }
+
+/// Closest hit on an authenticated height field. A point on or below
+/// the ground is inside. Traverse only crossed cells, advancing both axes
+/// at a corner, and return one witness irrespective of tile ownership.
+pub fn World.terrain_ray(w: World, grid: ichor.terrain.Grid, origin: Vector, start: Vector, delta: Vector,
+    mut budget: TerrainBudget) -> Option<TerrainHit> fails { Error } {
+    let pages = grid.residency() ?? fail issue(w, "query.invalid", "terrain source")
+    w.resident_ray(grid, mut pages, origin, start, delta, mut budget)?
+}
+
+pub fn World.resident_ray(w: World, grid: ichor.terrain.Grid, mut pages: ichor.terrain.Residency,
+    origin: Vector, start: Vector, delta: Vector, mut budget: TerrainBudget) -> Option<TerrainHit> fails { Error } {
+    terrain_input(w, grid, origin, start, delta, "ray")?
+    if delta == zero() { fail issue(w, "query.invalid", "segment") }
+    let h = grid.extent()
+    let units = 1000.0 / grid.spacing_mm.to_f64()
+    let relative = start.sub(origin)
+    let p = v(relative.x * units, relative.y * 1000.0, relative.z * units)
+    let d = v(delta.x * units, delta.y * 1000.0, delta.z * units)
+    let segment = Segment {}
+    if !clip_axis(mut segment, p.x, d.x, h.to_f64()) || !clip_axis(mut segment, p.z, d.z, h.to_f64()) {
+        return .None
+    }
+    let i = terrain_index(p.x + d.x * segment.enter, h)
+    let j = terrain_index(p.z + d.z * segment.enter, h)
+    let plan = TerrainCells {}
+    let crossed: Vec<RayCell> = []
+    loop {
+        include_cells(w, grid, mut plan, budget, i, j, 1, 1)?
+        let tx = next_edge(i, p.x, d.x)
+        let tz = next_edge(j, p.z, d.z)
+        let first = segment.enter
+        let last = tx.min(tz).min(segment.leave).max(first)
+        crossed.push(RayCell { i, j, first, last })
+        if last >= segment.leave { break }
+        if tx <= tz { i += if d.x > 0.0 { 1 } else { -1 } }
+        if tz <= tx { j += if d.z > 0.0 { 1 } else { -1 } }
+        if i < -h || i >= h || j < -h || j >= h { break }
+        segment.enter = last
+    }
+    reserve_cells(w, grid, mut pages, plan, mut budget)?
+    for part in crossed {
+        let i = part.i
+        let j = part.j
+        let first = part.first
+        let last = part.last
+        let cell = pages.cell(i, j) ?? fail issue(w, "query.invalid", "terrain sample")
+        let a = local_point(p, d, i, j, first)
+        let b = local_point(p, d, i, j, last)
+        if terrain_fraction(cell, a, b) is .Some(t) {
+            let fraction = first + (last - first) * t
+            let q = a.add(b.sub(a).scale(t))
+            let (dx, dz) = cell.gradient(q.x >= q.z)
+            let n = v(-dx, grid.spacing_mm.to_f64(), -dz)
+            return .Some(TerrainHit { position: start.add(delta.scale(fraction)),
+                normal: n.scale(1.0 / n.length()), fraction, tile: grid.owner(i, j) })
+        }
+    }
+    .None
+}
+
+// A clipped triangle's maximum is attained on a corner of the clipping
+// rectangle or at one of the two intersections with the shared diagonal.
+priv fn terrain_peak(cell: ichor.terrain.Cell, x0: f64, z0: f64, x1: f64, z1: f64) -> f64 {
+    let top = cell.surface(x0, z0).max(cell.surface(x1, z0)).max(cell.surface(x0, z1)).max(cell.surface(x1, z1))
+    let lo = x0.max(z0)
+    let hi = x1.min(z1)
+    if lo <= hi { top = top.max(cell.surface(lo, lo)).max(cell.surface(hi, hi)) }
+    top
+}
+
+/// Exact supporting height for an axis-aligned footprint. The same
+/// calculation supplies overlap tests and kinematic ground following.
+pub fn World.terrain_support(w: World, grid: ichor.terrain.Grid, origin: Vector, center: Vector, half: Vector,
+    mut budget: TerrainBudget) -> Option<f64> fails { Error } {
+    let pages = grid.residency() ?? fail issue(w, "query.invalid", "terrain source")
+    w.resident_support(grid, mut pages, origin, center, half, mut budget)?
+}
+
+pub fn World.resident_support(w: World, grid: ichor.terrain.Grid, mut pages: ichor.terrain.Residency,
+    origin: Vector, center: Vector, half: Vector, mut budget: TerrainBudget) -> Option<f64> fails { Error } {
+    terrain_input(w, grid, origin, center, half, "overlap")?
+    if half.x < 0.0 || half.y < 0.0 || half.z < 0.0 { fail issue(w, "query.invalid", "terrain footprint") }
+    let h = grid.extent()
+    let units = 1000.0 / grid.spacing_mm.to_f64()
+    let p = center.sub(origin)
+    let x0 = ((p.x - half.x) * units).max(-h.to_f64())
+    let x1 = ((p.x + half.x) * units).min(h.to_f64())
+    let z0 = ((p.z - half.z) * units).max(-h.to_f64())
+    let z1 = ((p.z + half.z) * units).min(h.to_f64())
+    if x0 > x1 || z0 > z1 { return .None }
+    let left = terrain_index(x0, h)
+    let top = terrain_index(z0, h)
+    let width = terrain_index(x1, h) - left + 1
+    let depth = terrain_index(z1, h) - top + 1
+    reserve_footprint(w, grid, mut pages, left, top, width, depth, mut budget)?
+    let peak: f64 = -2147483648.0
+    for row in 0..depth.to_u64() {
+        let j = top + row.to_i64()
+        for col in 0..width.to_u64() {
+            let i = left + col.to_i64()
+            let cell = pages.cell(i, j) ?? fail issue(w, "query.invalid", "terrain sample")
+            peak = peak.max(terrain_peak(cell, (x0 - i.to_f64()).max(0.0), (z0 - j.to_f64()).max(0.0),
+                (x1 - i.to_f64()).min(1.0), (z1 - j.to_f64()).min(1.0)))
+        }
+    }
+    .Some(origin.y + peak / 1000.0)
+}

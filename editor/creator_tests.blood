@@ -26,8 +26,8 @@ priv fn snapshot_revision(dir: str) -> Option<u64> needs { std.os.Libc } {
     (reply.data.get("revision") ?? .Null).as_u64()
 }
 
-priv fn inspect_task(e: Editor, dir: str, emitter: str, version: u64) -> bool needs { std.os.Libc } {
-    let .Some(binding) = e.client.bindings.get_view(5) else { return false }
+priv fn inspect_task(e: Editor, panel: u64, dir: str, emitter: str, version: u64) -> bool needs { std.os.Libc } {
+    let .Some(binding) = e.client.bindings.get_view(panel) else { return false }
     let query = std.json.object()
     query.push("task_id", binding.get("task_id") ?? .Null)
     let lookup = peer(dir, "agent", "point.inspect", query.finish())
@@ -47,56 +47,88 @@ fn draw_host(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) -> bool need
     runner.next(mut e, shell, draw, update)
 }
 
+// Headless windows have no desktop focus manager. Deliver the same focus
+// change as the shell before dispatching window-scoped controls.
+priv fn focus_creator(mut e: Editor, mut runner: ui.app.Runner<u64, Action>)
+    needs { ui.WindowHost, std.test.Asserts } {
+    let root = e.layout.roots[0]
+    let info = ui.WindowInfo { w: root.width.to_f32(), h: root.height.to_f32(), scale: root.scale.to_f32(), focused: true }
+    send(mut runner, mut e, .Window { id: 1, info })
+    assert e.focused_window == 1
+}
+
 priv fn review_playback(mut e: Editor, mut runner: ui.app.Runner<u64, Action>, dir: str,
     inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) needs { ui.WindowHost, std.os.Libc, std.test.Asserts } {
     let q = r#"{"project_id":"p-demo","expected_revision":0,"content_generation":"cg-1","genre":"roguelike","seed":101,"ticks":60,"inputs":[{"tick":1,"action":"right","pressed":true},{"tick":60,"action":"interact","pressed":true}]}"#
-    let list = matches(e.client, "game.run")
-    assert !list.is_empty()
-    send(mut runner, mut e, .Choose { window: 1, tool: list[0].clone() })
-    send(mut runner, mut e, .Fill { panel: 4, value: q })
-    send(mut runner, mut e, .Prepare { panel: 4, method: "game.run" })
-    send(mut runner, mut e, .Submit)
+    focus_creator(mut e, mut runner)
+    assert e.command_window(1)
+    send(mut runner, mut e, .Search(1))
+    send(mut runner, mut e, .Query { window: 1, value: "game.run" })
+    assert e.search.window == 1 && e.search.text == "game.run"
+    let list = matches(e.client, e.search.text)
+    assert !list.is_empty() && list[0].command_id() == "rpc/game.run"
+    let choice = e.search_choice(1, list[0])
+    send(mut runner, mut e, move choice)
+    let .Some(run) = e.layout.canonical("rpc/game.run") else { std.test.fail_msg(e.client.status); return }
+    assert e.layout.roots[0].focus == run && e.transient.window == 0
+    let .Some(source) = e.form_origin(1, run, "game.run") else { assert false; return }
+    send(mut runner, mut e, .Form { source: source.clone(), input: .Fill(q.clone()) })
+    assert e.client.forms.lookup(run) == .Some(q.clone())
+    send(mut runner, mut e, .Form { source, input: .Prepare })
+    let .Some(item) = e.client.review.clone() else { assert false; return }
+    assert item.owner == run && item.method == "game.run" && item.params == (std.json.Value.parse(q) ?? .Null)
+    let item_action = review_command(e.form_review(item), .Submit)
+    send(mut runner, mut e, move item_action)
     assert drain(mut e, inbox, outbox)
-    let .Some(result) = e.client.results.get_view(4) else { std.test.fail_msg(e.client.status); return }
+    let .Some(result) = e.client.results.get_view(run) else { std.test.fail_msg(e.client.status); return }
     let run_id = text_at(result, "run_id")
     assert !run_id.is_empty()
-    send(mut runner, mut e, .Recording { window: 1, panel: 4, id: run_id.clone(), replay: true })
+    let .Some(replay_source) = e.form_origin(1, run, "game.run") else { assert false; return }
+    send(mut runner, mut e, .Form { source: replay_source, input: .Recording { id: run_id.clone(), replay: true } })
     assert e.client.review is .Some(item) && item.method == "game.replay"
-    send(mut runner, mut e, .ReviewPage(1))
+    let .Some(replay) = e.client.review.clone() else { assert false; return }
+    let replay_action = review_command(e.form_review(replay), .Page(1))
+    send(mut runner, mut e, move replay_action)
     assert e.client.review is .Some(next) && next.page == 1
     assert draw_host(mut e, mut runner)
-    send(mut runner, mut e, .Submit)
+    focus_creator(mut e, mut runner)
+    let .Some(shown) = e.client.review.clone() else { assert false; return }
+    let shown_action = review_command(e.form_review(shown), .Submit)
+    send(mut runner, mut e, move shown_action)
     assert drain(mut e, inbox, outbox)
     assert e.client.status.starts_with("game.replay")
-    send(mut runner, mut e, .Recording { window: 1, panel: 4, id: run_id.clone(), replay: false })
+    let .Some(events_source) = e.form_origin(1, run, "game.run") else { assert false; return }
+    send(mut runner, mut e, .Form { source: events_source, input: .Recording { id: run_id.clone(), replay: false } })
+    let .Some(events) = e.layout.canonical("Recorded events") else { assert false; return }
     let .Some(tape) = e.client.tape else { std.test.fail_msg(e.client.status); return }
     let n = tape.events.len()
     assert n >= 2 && tape.events[n - 2].tick == 60 && tape.events[n - 1].tick == 60
     send(mut runner, mut e, .Moment { id: run_id.clone(), index: n - 2, page: true })
     send(mut runner, mut e, .Moment { id: run_id.clone(), index: n - 2, page: false })
-    send(mut runner, mut e, .Fill { panel: 5, value: "Change this cue." })
-    send(mut runner, mut e, .Writer { panel: 5, writer: "agent" })
-    send(mut runner, mut e, .Point { panel: 5, method: "point.grant" })
+    send(mut runner, mut e, .Fill { panel: events, value: "Change this cue." })
+    assert e.client.forms.lookup(events) == .Some("Change this cue.")
+    send(mut runner, mut e, .Writer { panel: events, writer: "agent" })
+    send(mut runner, mut e, .Point { panel: events, method: "point.grant" })
     assert e.client.pending.is_none() && e.client.bindings.is_empty()
     send(mut runner, mut e, .Submit)
     assert drain(mut e, inbox, outbox)
-    assert inspect_task(e, dir, "player", 1)
+    assert inspect_task(e, events, dir, "player", 1)
     send(mut runner, mut e, .Moment { id: run_id, index: n - 1, page: false })
     for action in ["point.resolve", "point.correct"] {
-        send(mut runner, mut e, .Point { panel: 5, method: action.clone() })
+        send(mut runner, mut e, .Point { panel: events, method: action.clone() })
         send(mut runner, mut e, .Submit)
         assert drain(mut e, inbox, outbox)
     }
-    assert inspect_task(e, dir, "door", 2)
+    assert inspect_task(e, events, dir, "door", 2)
     assert snapshot_revision(dir) == .Some(0)
     assert draw_host(mut e, mut runner)
 }
 
-priv fn try_capacity(mut e: Editor, mut runner: ui.app.Runner<u64, Action>, dir: str,
+priv fn try_capacity(mut e: Editor, panel: u64, mut runner: ui.app.Runner<u64, Action>, dir: str,
     inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) needs { ui.WindowHost, std.os.Libc, std.test.Asserts } {
     let .Some(proposal) = e.client.review.clone() else { std.test.fail_msg(e.client.status); return }
     let .Some(p) = e.client.projection else { assert false; return }
-    let .Some(draft) = e.client.drafts.lookup(3) else { assert false; return }
+    let .Some(draft) = e.client.drafts.lookup(panel) else { assert false; return }
     let .Some(plan) = draft.params(p.snapshot, "", "") else { assert false; return }
     let prepared = peer(dir, "b", "author.batch.plan", plan)
     let digest = text_at(prepared.data, "digest")
@@ -176,18 +208,29 @@ fn workspace_frames(mut e: Editor, inbox: std.sync.Channel<Work>, outbox: std.sy
     for first in [true, false] {
         if !first { e.turn(panel, "Right") }
         e.preview_tick()
+        assert e.client.pending is .Some(request) && request.work.method == "presentation.preview" &&
+            request.work.params.get_view("preset").is_none() && request.work.params.get_view("target_id").is_none() &&
+            request.work.params.get_view("camera").is_some() == !first
         assert drain(mut e, inbox, outbox)
         let .Some(view) = e.client.results.lookup(panel) else { assert false; return }
         let frame = view.get("active") ?? .Null
         assert text_at(view, "source") == "workspace"
         assert text_at(view.get("requested") ?? .Null, "preset") == "fast_preview"
+        assert text_at(view.get("saved") ?? .Null, "preset") == "fast_preview"
+        assert (view.get("preference_revision") ?? .Null).as_u64() == .Some(1)
         assert text_at(frame, "aa") == "native" && preview_pixels(frame).is_some()
         if first {
             e.graphics(panel, .Trial("final"))
+            assert e.client.pending is .Some(request) && text_at(request.work.params, "preset") == "final" &&
+                text_at(request.work.params, "target_id") == "ichor-cpu-v1"
             assert drain(mut e, inbox, outbox)
             let .Some(trial) = e.client.results.lookup(panel) else { assert false; return }
             let final = trial.get("active") ?? .Null
             assert text_at(trial, "source") == "invocation"
+            assert text_at(trial.get("saved") ?? .Null, "preset") == "fast_preview"
+            assert (trial.get("preference_revision") ?? .Null).as_u64() == .Some(1)
+            assert text_at(final, "aa_source") == "recipe" && text_at(final, "mode") == "offscreen"
+            assert (final.get("recipe_revision") ?? .Null).as_u64() == .Some(1)
             assert !text_at(final, "recipe_digest").is_empty() && preview_pixels(final).is_some()
         }
     }
@@ -201,29 +244,33 @@ fn creator(mut e: Editor, dir: str, inbox: std.sync.Channel<Work>, outbox: std.s
     send(mut runner, mut e, .Change(.Preset("Split Lens")))
     assert draw_host(mut e, mut runner)
     review_playback(mut e, mut runner, dir, inbox, outbox)
-    send(mut runner, mut e, .Change(.Show(3)))
-    send(mut runner, mut e, .Select { panel: 3, id: "root", generation: 0 })
-    send(mut runner, mut e, .Edit { panel: 3, axis: "Position" })
-    send(mut runner, mut e, .Type { panel: 3, value: "[0,2,0]" })
+    let .Some(panel) = e.layout.canonical("Inspector") else { assert false; return }
+    send(mut runner, mut e, .Change(.Show(panel)))
+    send(mut runner, mut e, .Select { panel, id: "root", generation: 0 })
+    send(mut runner, mut e, .Edit { panel, axis: "Position" })
+    send(mut runner, mut e, .Type { panel, value: "[0,2,0]" })
     let before = e.layout.clone()
-    let draft = e.client.drafts.lookup(3)
+    let draft = e.client.drafts.lookup(panel)
+    assert draft is .Some(edit) && edit.axis == "Position" && edit.value == "[0,2,0]"
     for branch in ["refuse", "discard", "accept"] {
-        send(mut runner, mut e, .Plan(3))
+        send(mut runner, mut e, .Plan(panel))
         assert drain(mut e, inbox, outbox)
-        send(mut runner, mut e, .Trial)
+        let .Some(position) = e.client.review.clone() else { assert false; return }
+        assert e.client.current_position_review(position)
+        send(mut runner, mut e, position.sheet_action(.None, .Trial))
         assert e.client.review is .Some(item) && item.method == "preview.start"
         if branch == "refuse" {
-            try_capacity(mut e, mut runner, dir, inbox, outbox)
-            assert e.layout == before && e.client.drafts.lookup(3) == draft
+            try_capacity(mut e, panel, mut runner, dir, inbox, outbox)
+            assert e.layout == before && e.client.drafts.lookup(panel) == draft
             continue
         }
         send(mut runner, mut e, .Submit)
         assert drain(mut e, inbox, outbox)
         for input in ["forward", "forward", "forward", "forward"] {
-            send(mut runner, mut e, .TrialAction { panel: 3, method: "preview.step", input: input.clone() })
+            send(mut runner, mut e, .TrialAction { panel, method: "preview.step", input: input.clone() })
             assert drain(mut e, inbox, outbox)
         }
-        let .Some(trial) = e.client.results.get_view(3) else { std.test.fail_msg(e.client.status); return }
+        let .Some(trial) = e.client.results.get_view(panel) else { std.test.fail_msg(e.client.status); return }
         assert trial_world(trial, "base") is .Some(base) && base.blocked && !base.pickup && base.player == -1
         assert trial_world(trial, "candidate") is .Some(next) && !next.blocked && next.pickup && next.player == 2
         assert draw_host(mut e, mut runner)
@@ -231,19 +278,19 @@ fn creator(mut e: Editor, dir: str, inbox: std.sync.Channel<Work>, outbox: std.s
         let _ = runner.with_window(1) { mut host => captured = host.screenshot("$dir/editor.png") }
         assert captured
         for input in ["save", "external", "load"] {
-            send(mut runner, mut e, .TrialAction { panel: 3, method: "preview.step", input: input.clone() })
+            send(mut runner, mut e, .TrialAction { panel, method: "preview.step", input: input.clone() })
             assert drain(mut e, inbox, outbox)
         }
         assert snapshot_revision(dir) == .Some(0)
-        send(mut runner, mut e, .TrialAction { panel: 3, method: "preview.$branch", input: "" })
+        send(mut runner, mut e, .TrialAction { panel, method: "preview.$branch", input: "" })
         if branch == "accept" {
             assert e.client.pending.is_none() && e.client.review.is_some()
             send(mut runner, mut e, .Submit)
         }
         assert drain(mut e, inbox, outbox)
-        assert e.layout == before && e.selected.lookup(3) is .Some(selected) && selected.object_id == "root"
+        assert e.layout == before && e.selected.lookup(panel) is .Some(selected) && selected.object_id == "root"
         if branch == "discard" {
-            assert e.client.drafts.lookup(3) == draft && snapshot_revision(dir) == .Some(0)
+            assert e.client.drafts.lookup(panel) == draft && snapshot_revision(dir) == .Some(0)
         }
     }
     assert e.client.drafts.is_empty() && snapshot_revision(dir) == .Some(1)

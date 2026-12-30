@@ -39,7 +39,7 @@ class SourceDebug(unittest.TestCase):
                                 stdin=subprocess.DEVNULL, capture_output=True)
         secret = grant.read_bytes()[-32:]
         for private in (secret, secret.hex().encode(), bytes(local.root), b"lldb.debugger",
-                        b"lldb.SBDebugger", b"ICHOR_DEBUG_RESULT"):
+                        b"lldb.SBDebugger", b"ICHOR_DEBUG_RESULT", b"blood$game_"):
             self.assertFalse(private in result.stdout + result.stderr, "private debug data exposed")
         doc = json.loads(result.stdout)
         if "error" in doc:
@@ -78,6 +78,9 @@ class SourceDebug(unittest.TestCase):
             self.local.stop()
             return self.unavailable(bound)
         self.assertEqual(bound["breakpoint"]["function"], "game.advance")
+        self.assertEqual(self.debug("debug.source.breakpoint", dict(point, line=5),
+                                    errors=["debug.unbound"]), "debug.unbound")
+        self.assertEqual(self.debug("debug.source.status", game.PROJECT)["breakpoint"], bound["breakpoint"])
         launch = dict(pin, frame=game.FRAME, actions=["inspect", "step", "continue"])
         self.assertEqual(self.debug("debug.source.run", dict(launch, command="unsafe"),
                                     errors=["validation.failed"]), "validation.failed")

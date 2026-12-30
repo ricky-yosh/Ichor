@@ -1,0 +1,136 @@
+namespace ichorchecks
+
+priv fn score_play(published: std.json.Value, ticks: u64) -> std.json.Value needs { std.test.Asserts } {
+    let project = merge(project_params(), pick(published, ["content_generation"]))
+    let controls = json(r#"{"genre":"roguelike","seed":101,"audio":true,
+        "inputs":[{"tick":1,"action":"right","pressed":true},{"tick":60,"action":"right","pressed":false},
+        {"tick":60,"action":"interact","pressed":true}]}"#)
+    put(merge(revision(project, 0), controls), "ticks", value(ticks))
+}
+
+// Pin the audition and the game to the same publication. At 120 BPM the
+// three eighth notes occupy 36,000 samples. The last starts at sample 24,000.
+priv fn score_game(h: App, published: std.json.Value, cue: str, rev: u64, product: str) -> Vec<i64>
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let project = merge(project_params(), pick(published, ["content_generation"]))
+    let scope = put(project, "project_revision", value(0u64))
+    let params = merge(scope, keyed(revision(cue_id(cue), rev), "audition-$cue"))
+    let request = put(put(params, "event", audio_event(cue, 1)), "generation", value(rev))
+    let report = h.call("audio.audition", request)?
+    assert text(report, "profile") == "ichor.mono-pcm16-48000.v1" && text(report, "intent.product_hash") == product
+    let dry = audio_samples(h, report)?
+    assert dry.len() == 36000 && peak(dry) > 0
+    let linked = resolve_audio(h, published, cue, "cue")?
+    assert text(linked, "product_hash") == product && text(linked, "profile") == text(report, "profile")
+    assert text(linked, "id") == cue && number(linked, "revision") == rev && number(linked, "generation") == rev
+    assert samples(base64(linked, "variants.0.wav_base64")) == dry
+    let credits = column(field(linked, "notices"), "attribution")
+    assert credits.len() == 2 && credits.contains("Ichor test melody") && credits.contains("Ichor test sweep")
+    exclude_fields(linked, ["takes", "origin", "reviewer", "adopted_by", "recipe", "provider", "draft_id"])
+    let timing = field(linked, "timing")
+    assert timing.len() == 4
+    for i in 0..3 {
+        let note = by_id(timing, "note-${i + 1}")
+        assert number(note, "start") == i * 12000 && number(note, "frames") == 12000
+    }
+    let layer = by_id(timing, "layer-1")
+    assert number(layer, "start") == 9 && number(layer, "frames") == 1200 && field(layer, "gain_db") == json("-12")
+    let run = h.call("game.run", score_play(published, 108))?
+    let record = field(run, "recording")
+    let intents = field(record, "intents")
+    let count: u64 = 0
+    for intent in items(intents) {
+        if text(intent, "event.name") != "level.one.complete" { continue }
+        count += 1
+        assert text(intent, "cue") == cue && text(intent, "product_hash") == product
+        assert number(intent, "revision") == rev && number(intent, "generation") == rev
+        assert number(intent, "start") == 60 * 800 && number(intent, "frames") == dry.len()
+    }
+    assert count == 1
+    let bytes = base64(run, "wav_base64")
+    assert hash(bytes) == text(record, "audio_hash")
+    let mix = samples(bytes)
+    assert mix.len() >= 60 * 800 + dry.len()
+    for i in 0..dry.len() { assert mix[60 * 800 + i] == dry[i] }
+    let replay = h.call("game.replay", put(put(revision(project, 0), "recording", record), "audio", value(true)))?
+    assert text(replay, "wav_base64") == text(run, "wav_base64")
+    dry
+}
+
+@tag("graphics")
+test "GUI-UX-011 Rune and CLI compose, adopt and revise a score across restart and match both auditions to gameplay" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        h.profile()?
+        let first = h.media("run")?
+        defer std.sys.IoChild.abort(move first)
+        h.memory_editor(dir.path(), "score")?
+        let cue = cue_id("credits")
+        let before = h.call("audio.read", cue)?
+        assert number(before, "head_revision") == 5 && number(before, "published_revision") == 5
+        let source = field(before, "source")
+        assert number(source, "tempo") == 120 && number(source, "notes.0.pitch") == 60 && number(source, "notes.1.pitch") == 64
+        assert number(source, "notes.2.pitch") == 67 && number(source, "notes.2.start") == 96
+        assert text(source, "takes.0.provider") == "ichor.sweep.v1" && text(source, "takes.0.adopted_by") == "owner"
+        assert field(source, "layers.0.gain_db") == json("-12") && number(source, "layers.0.offset") == 9
+        let earlier = h.call("audio.read", put(cue, "revision", value(3u64)))?
+        assert number(earlier, "source.layers.0.offset") == 0 && number(earlier, "source.layers.0.gain_db") == 0
+        assert equivalent(field(earlier, "source.takes"), field(source, "takes"))
+        let stale = put(cue_pin("credits", 3, 3, "late-trim"), "remove", json(r#"["layer-1"]"#))
+        let _ = h.call("audio.edit", stale, "b", "audio.stale")?
+        assert equivalent(h.call("audio.read", cue)?, before)
+        let product = text(before, "product_hash")
+        let other = "level.two.complete"
+        let sibling = bind_cue(h, "credits", 5, other)?
+        activate(h, other)?
+        let link = h.call("audio.link", link_args(other, 2, "other-level"))?
+        let original = publish_content(h, number(link, "content_revision"))?
+        let opening = score_game(h, original, "credits", 5, product)?
+        // Stop an independent run on the winning tick, with the first cue in flight.
+        let start = score_play(original, 60)
+        let paused = h.call("game.run", start)?
+        let checkpoint = field(paused, "checkpoint")
+        let held = by_id(field(checkpoint, "snapshot.mixer.intents"), "level.one.complete", "event.name")
+        assert text(held, "product_hash") == product && number(held, "start") == 60 * 800
+        let resume = put(pick(start, ["project_id", "expected_revision", "content_generation", "audio"]), "checkpoint", checkpoint)
+        resume = put(resume, "ticks", value(44u64))
+        h.stop(mut first)?
+
+        let second = h.media("run")?
+        defer std.sys.IoChild.abort(move second)
+        assert equivalent(h.call("audio.read", cue)?, before)
+        h.memory_editor(dir.path(), "score-reopen")?
+        assert equivalent(h.call("audio.read", cue)?, before)
+        let edited = h.call("audio.read", cue_id("credits-b"))?
+        assert number(edited, "head_revision") == 2 && number(edited, "published_revision") == 2
+        let notes = items(field(source, "notes"))
+        notes[2] = put(notes[2], "pitch", value(64u64))
+        let expected = put(put(merge(source, cue_id("credits-b")), "revision", value(2u64)), "notes", array(notes))
+        assert equivalent(field(edited, "source"), expected) && text(edited, "product_hash") != product
+        let route = h.call("audio.binding", json(r#"{"event":"level.one.complete"}"#))?
+        assert number(route, "active_revision") == 4 && equivalent(field(route, "saved"), field(route, "active"))
+        assert text(route, "active.product_hash") == text(edited, "product_hash")
+        let stable = h.call("audio.binding", obj([("event", str_value(other))]))?
+        assert equivalent(field(stable, "active"), sibling) && equivalent(field(stable, "saved"), sibling)
+        let staged = h.call("content.pin", project_params())?
+        assert text(staged, "content_generation") == text(original, "content_generation")
+        // Activation alone must not replace a previously pinned voice. The
+        // checkpoint resumes at tick 61, one 800-sample block into the cue.
+        let continued = h.call("game.resume", resume)?
+        let tail = samples(base64(continued, "wav_base64"))
+        assert tail == opening.slice(800, opening.len())
+        assert !column(field(continued, "recording.intents"), "event.name").contains("level.one.complete")
+        let final = publish_content(h, number(staged, "revision"))?
+        assert text(final, "content_generation") != text(original, "content_generation")
+        let _ = h.call("game.resume", resume, "owner", "conflict.stale_generation")?
+        h.stop(mut second)?
+
+        let third = h.media("run")?
+        defer std.sys.IoChild.abort(move third)
+        let revised = score_game(h, final, "credits-b", 2, text(edited, "product_hash"))?
+        changed_ending(opening, revised, 24000)
+        h.stop(mut third)?
+    }
+}

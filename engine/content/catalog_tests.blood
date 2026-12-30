@@ -220,6 +220,10 @@ test "CONTENT-019 pin importer implementation independently of its semantic vers
         let prefix = if std.sys.Fs.exists("engine/content/source.blood")? { "engine/" } else { "" }
         for part in [
             "content/source", "content/catalog", "content/custody", "content/worker", "content/visual", "content/mesh",
+            "content/sprite", "sprite/publication", "sprite/sheet", "sprite/source",
+            "content/texture", "texture/publication", "texture/cook", "texture/composite", "texture/normal",
+            "content/terrain", "content/collision", "terrain/product", "terrain/grid",
+            "content/cinema", "cinema/sequence", "cinema/publication", "cinema/film", "cinema/time",
             "audio/source", "audio/wav", "audio/dsp", "audio/cook",
             "animation/asset", "animation/graph", "animation/pose",
         ] {
@@ -282,4 +286,86 @@ test "E2E-ASSET-002 cold loading rejects paired notice and product rights substi
     b.products[0].notice = "unrelated author"
     b.notices[0] = "replaced — unrelated author"
     assert (try cold_load(b, TARGET)).err() is .Some(Error { code: "asset.rights", .. })
+}
+
+test "CONTENT-019 MESH-002 preserve OBJ1 generations and refuse a new-format stream under an old pin" {
+    let state = State.new()
+    let _ = adopt(mut state, 0, "artist", fixture("rail", "mesh", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3"))?
+    let reused: Vec<str> = []
+    let legacy = cook(state.records, [], Environment { implementation: OBJ_IMPORTER }, mut reused)?
+    let s = snapshot(state)
+    let id = generation_id(2, s, legacy)
+    state.generations.push(Generation { id: id.clone(), snapshot: s.clone(), products: legacy.clone() })
+    let old = published_bundle(state, id, ["rail"])?
+    assert read_mesh(old.products[0])?.vertices.len() == 3
+    assert (try validate_candidate(state, legacy)).err() is .Some(Error { code: "content.incompatible", .. })
+    let wrong = old.products[0].clone()
+    wrong.data = authored_mesh([
+        Vertex { x: 0.0, y: 0.0, z: 0.0, nz: 1.0, face: 42 },
+        Vertex { x: 1.0, y: 0.0, z: 0.0, u: 1.0, nz: 1.0, face: 42 },
+        Vertex { x: 0.0, y: 1.0, z: 0.0, v: 1.0, nz: 1.0, face: 42 },
+    ])?
+    assert (try read_mesh(wrong)).is_err()
+    wrong.recipe.environment = Environment { implementation: GEOMETRY_IMPORTER }
+    assert read_mesh(wrong)?.vertices[0].face == 42
+    wrong.recipe.environment = Environment { implementation: AUTHORED_IMPORTER }
+    assert read_mesh(wrong)?.vertices[0].face == 42
+    wrong.recipe.environment = Environment {}
+    assert read_mesh(wrong)?.vertices[0].handedness == 1.0
+    wrong.data.put_u64_le(60, 0)
+    assert (try read_mesh(wrong)).is_err()
+}
+
+test "MESH-002 revoked meshes refuse direct reads and refresh across published revisions" {
+    let state = State.new()
+    let rail = fixture("rail", "mesh", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3")
+    let control = fixture("keel", "mesh", "v 0 0 0\nv 2 0 0\nv 0 1 0\nf 1 2 3")
+    let _ = adopt(mut state, 0, "artist", rail)?
+    let _ = adopt(mut state, 1, "artist", control)?
+    let first = commit_generation(mut state)?
+    let held = acquire(state, .{ asset_id: "rail", kind: "mesh", content_generation: first.clone() })?
+    rail.bytes = authored_mesh([
+        Vertex { x: 0.0, y: 0.0, z: 0.0, nz: 1.0, face: 1 },
+        Vertex { x: 1.0, y: 0.0, z: 0.0, u: 1.0, nz: 1.0, face: 1 },
+        Vertex { x: 0.0, y: 1.08, z: 0.0, v: 1.0, nz: 1.0, face: 1 },
+    ])?
+    let _ = adopt(mut state, 2, "artist", rail)?
+    let second = commit_generation(mut state)?
+    let keel = resolve(state, second, "keel", "mesh")?
+    assert resolve(state, first, "rail", "mesh")? == held.read()?
+    assert resolve(state, second, "rail", "mesh")?.data == rail.bytes
+    held.evict()
+    revoke(mut state, 3, "artist", "rail")?
+    let before = state.clone()
+    for pin in [first.clone(), second.clone()] {
+        let denied = problem("asset.rights", "rail", "revoked")
+        assert (try resolve(state, pin, "rail", "mesh")).err() == .Some(denied.clone())
+        assert (try held.refresh(state, pin)).err() == .Some(denied.clone())
+        assert held.reference.content_generation == first && (try held.read()).is_err()
+        assert resolve(state, pin, "keel", "mesh")? == keel
+    }
+    assert state == before
+}
+
+test "MESH-002 cold bundle bounds preserve the full authored triangle limit and the smaller OBJ1 limit" {
+    let vertices: Vec<Vertex> = Vec.with_capacity(3 * MAX_TRIANGLES)
+    for i in 0..MAX_TRIANGLES {
+        let x = i.to_f64() * 2.0
+        vertices.push(Vertex { x, y: 0.0, z: 0.0, face: i + 1, nz: 1.0 })
+        vertices.push(Vertex { x: x + 1.0, y: 0.0, z: 0.0, face: i + 1, nz: 1.0, u: 1.0 })
+        vertices.push(Vertex { x, y: 1.0, z: 0.0, face: i + 1, nz: 1.0, v: 1.0 })
+    }
+    let source = fixture("fleet", "mesh", "")
+    source.bytes = authored_mesh(vertices)?
+    let state = State.new()
+    let _ = adopt(mut state, 0, "artist", source)?
+    let generation = commit_generation(mut state)?
+    let package = bundle(state, generation, snapshot(state), ["fleet"], true)?
+    cold_load(package, TARGET)?
+    assert read_mesh(package.products[0])?.vertices.len() == 3 * MAX_TRIANGLES
+    package.products[0].data[0] = 79
+    assert (try bound_product(package.products[0])).err() is .Some(Error { code: "asset.limit", .. })
+    package.products[0].data[0] = 77
+    package.products[0].data.push(0)
+    assert (try bound_product(package.products[0])).is_err()
 }

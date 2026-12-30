@@ -1,0 +1,401 @@
+namespace ichoreditor
+
+enum TerrainAction {
+    Open, Scene, Create, Review, Refine, Discard, Resume, Replan, Cancel, Source(bool),
+    ReviewApply { version: u64, digest: str },
+    Tool(str), Radius(i64), Strength(i64), Falloff(i64), Step(i64),
+    Orbit(f64, f64), Zoom(f64), Pan(i64, i64), Fit,
+    Hover { serial: u64, x: f64, y: f64 },
+    Drag { serial: u64, event: ui.DragEvent },
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct TerrainTarget {
+    project: str,
+    scene: str,
+    object_id: str,
+    generation: u64,
+    asset: str,
+}
+
+fn TerrainTarget.valid(t: TerrainTarget, s: Snapshot) -> bool {
+    if t.project != s.project_id || t.scene != s.scene_id { return false }
+    if t.object_id.is_empty() { return true }
+    let .Some(index) = s.index(t.object_id) else { return false }
+    let obj = s.objects[index]
+    obj.generation == t.generation && obj.asset_id == t.asset && obj.asset_kind == "terrain"
+}
+
+struct TerrainOpening {
+    from: u64,
+    scene_workspace: u64,
+    target: TerrainTarget,
+    recover: Option<Checkpoint> = .None,
+    resume: u64 = 0,
+}
+
+struct TerrainDrag {
+    serial: u64,
+    window: u64,
+    surface: u64,
+    rect: ui.Rect,
+    frame: ichor.render.TerrainFrame,
+    points: Vec<ichor.terrain.Point> = [],
+}
+
+@derive(std.Json, Copy, Eq)
+@std.Json(deny_unknown_fields)
+struct TerrainCamera {
+    yaw: f64 = 0.0,
+    pitch: f64 = 0.75,
+    zoom: f64 = 1.0,
+    x: i64 = 0,
+    z: i64 = 0,
+}
+
+struct TerrainDocument {
+    target: TerrainTarget,
+    scene_workspace: u64,
+    revision: u64,
+    generation: str,
+    catalog: str,
+    source_revision: u64,
+    created_revision: u64,
+    digest: str,
+    source: ichor.terrain.Grid,
+    preview: Option<ichor.terrain.Edit> = .None,
+    stroke: ichor.terrain.Stroke = ichor.terrain.Stroke {},
+    camera: TerrainCamera = TerrainCamera {},
+    serial: u64 = 1,
+    version: u64 = 1,
+    drag: Option<TerrainDrag> = .None,
+    hover: Option<ichor.terrain.Point> = .None,
+    issue: str = "",
+    stale: bool = false,
+    offline: bool = false,
+    staged: bool = false,
+    awaiting_source: bool = false,
+    source_open: Option<bool> = .None,
+}
+
+struct TerrainImage {
+    window: u64,
+    surface: u64,
+    serial: u64,
+    image: ui.ImageId,
+    frame: ichor.render.TerrainFrame,
+    hover: Option<ichor.terrain.Point> = .None,
+    radius: i64 = 0,
+    falloff: i64 = 0,
+}
+
+// Rune resolves the handler from the current tree on every drag event.
+// Preview pixels may lag the document by several moves. Keep the press
+// identity only while those pixels still belong to this capture.
+fn TerrainImage.input_serial(image: TerrainImage, doc: TerrainDocument) -> Option<u64> {
+    if image.image.is_none() || image.serial > doc.serial { return .None }
+    if doc.drag is .Some(active) {
+        if image.window != active.window || image.surface != active.surface || image.serial < active.serial {
+            return .None
+        }
+        return .Some(active.serial)
+    }
+    if image.serial == doc.serial { return .Some(image.serial) }
+    .None
+}
+
+struct TerrainWorkspace {
+    opening: Option<TerrainOpening> = .None,
+    views: Map<u64, TerrainDocument> = Map.new(),
+    images: Map<u64, TerrainImage> = Map.new(),
+}
+
+fn Editor.can_open_terrain(e: Editor, panel: u64) -> bool {
+    if e.client.phase != .Live || !e.client.allowed("author.source.inspect") || !e.client.allowed("author.source.read") { return false }
+    let .Some(pos) = e.layout.locate(panel) else { return false }
+    if e.layout.roots[pos.root].suspended { return false }
+    let .Some(p) = e.client.projection else { return false }
+    let .Some(item) = e.selection(panel, p.snapshot) else { return false }
+    p.stale.is_empty() && !item.asset_id.is_empty() && item.asset_kind == "terrain"
+}
+
+fn Editor.open_terrain(mut e: Editor, panel: u64) {
+    if !e.can_open_terrain(panel) || e.client.pending.is_some() || e.terrain.opening.is_some() { return }
+    let .Some(p) = e.client.projection else { return }
+    let .Some(item) = e.selection(panel, p.snapshot) else { return }
+    let target = TerrainTarget { project: p.snapshot.project_id.clone(), scene: p.snapshot.scene_id.clone(),
+        object_id: item.object_id.clone(), generation: item.generation, asset: item.asset_id.clone() }
+    let workspace = e.layout.roots[0].workspace
+    e.client.sources.insert(panel, SourcePanel { kind: "terrain" })
+    e.client.source_inspect(panel, target.asset)
+    if e.client.pending.is_some() {
+        e.terrain.opening = .Some(TerrainOpening { from: panel, scene_workspace: workspace, target })
+    } else { let _ = e.client.sources.remove(panel) }
+}
+
+// Validate the entire destination on a copy. A refused read, unavailable
+// workspace or conflicting suspended editor leaves the Scene tree untouched.
+fn terrain_destination(mut layout: Layout) -> Option<u64> {
+    if layout.any_editor("Terrain") is .Some(existing) {
+        let at = layout.locate(existing)?
+        let root = layout.roots[at.root]
+        if root.suspended && !layout.commit(.SwitchWorkspace(root.workspace)) { return .None }
+        if !layout.commit(.Show(existing)) { return .None }
+        return .Some(existing)
+    }
+    let workspace: u64 = 0
+    for w in layout.workspaces { if w.name == "Sculpting" { workspace = w.id; break } }
+    if workspace == 0 {
+        if !layout.commit(.CreateWorkspace("Sculpting")) { return .None }
+        workspace = layout.workspaces[layout.workspaces.len() - 1].id
+    }
+    if !layout.commit(.SwitchWorkspace(workspace)) || !layout.commit(.Open { window: 1, kind: "Terrain" }) { return .None }
+    layout.editor_in(workspace, "Terrain")
+}
+
+fn terrain_document(target: TerrainTarget, workspace: u64, state: SourcePanel, s: Snapshot) -> Option<TerrainDocument> {
+    let .Some(info) = state.source else { return .None }
+    if !info.issue.is_empty() || info.asset_id != target.asset || info.kind != "terrain" || !target.valid(s) || info.project_id != target.project ||
+        info.revision != s.revision || info.content_generation != s.content_generation || info.catalog != s.catalog {
+        return .None
+    }
+    if !target.object_id.is_empty() {
+        let found = false
+        for p in info.placements {
+            if p.object_id == target.object_id && p.scene_id == target.scene && p.generation == target.generation { found = true }
+        }
+        if !found { return .None }
+    }
+    let .Some(data) = info.data else { return .None }
+    let source = (try ichor.terrain.read(data)).ok()?
+    .Some(TerrainDocument { target: target.clone(), scene_workspace: workspace, revision: s.revision,
+        generation: s.content_generation.clone(), catalog: s.catalog.clone(), source_revision: info.source_revision,
+        created_revision: info.created_revision, digest: info.source_digest.clone(), source })
+}
+
+fn Editor.finish_terrain_open(mut e: Editor, opening: TerrainOpening, s: Snapshot) {
+    let .Some(state) = e.client.sources.remove(opening.from) else { return }
+    let .Some(fresh) = terrain_document(opening.target, opening.scene_workspace, state, s) else {
+        e.client.status = "Cannot open this terrain • Inspect the source and its placement again."
+        return
+    }
+    if opening.recover.is_none() && opening.resume == 0 {
+        let .Some(selected) = e.selection(opening.from, s) else { return }
+        if selected.object_id != opening.target.object_id || selected.generation != opening.target.generation ||
+            e.layout.roots[0].workspace != opening.scene_workspace { return }
+    }
+    let layout = e.layout.clone()
+    let destination: Option<u64> = if opening.resume == 0 { terrain_destination(mut layout) } else { .Some(opening.resume) }
+    let .Some(panel) = destination else {
+        e.client.status = "Terrain workspace unavailable • Scene stayed open."
+        return
+    }
+    if opening.resume != 0 && (!layout.locate(panel).is_some() ||
+        !(e.terrain.views.get_view(panel) is .Some(view) && view.target == opening.target)) { return }
+    state.placement = opening.target.object_id.clone()
+    if opening.recover is .Some(record) && (!fresh.restore_input(record) || !restore_terrain_form(mut state, record, s)) {
+        e.client.status = "The saved terrain changed • Recovery needs its original source."
+        return
+    }
+    let pending = e.client.sources.get_view(panel) is .Some(form) && form.dirty()
+    if pending && !(e.terrain.views.get_view(panel) is .Some(prior) && prior.target == opening.target &&
+        opening.recover.is_none()) {
+        e.client.status = "Finish the current source draft before opening another terrain asset."
+        return
+    }
+    if e.terrain.views.get_view(panel) is .Some(current) && (current.dirty() || current.staged) &&
+        (current.target != opening.target || opening.recover.is_some()) {
+        e.client.status = "Finish the suspended terrain edit before opening another object."
+        return
+    }
+    if !e.inspector_allows_layout(layout) || !e.mesh_switch() { return }
+    e.terrain_switch()
+    let same = false
+    if e.terrain.views.remove(panel) is .Some(old) {
+        fresh.serial = old.serial + 1
+        if opening.recover.is_none() && old.target == opening.target {
+            old.offline = false
+            old.serial = fresh.serial
+            old.scene_workspace = opening.scene_workspace
+            old.stale = old.awaiting_source || old.revision != s.revision || old.source_revision != fresh.source_revision ||
+                old.digest != fresh.digest || old.generation != s.content_generation ||
+                old.created_revision != fresh.created_revision || old.catalog != s.catalog
+            same = !old.stale
+            if pending || old.dirty() || old.staged || same { fresh = move old }
+            else { fresh.keep_view(old) }
+        }
+    }
+    if pending || fresh.staged {
+        if fresh.stale && e.client.sources.remove(panel) is .Some(prior) {
+            prior.bump()
+            prior.incoming = move state.source
+            e.client.sources.insert(panel, move prior)
+        }
+    } else {
+        if e.client.sources.get_view(panel) is .Some(prior) && prior.asset == state.asset {
+            state.history = prior.history.clone()
+            // Shared scope and publication input are local even when the
+            // stroke has not been staged. Keep them only on a matching read.
+            if same && !prior.stale(s) && prior.source is .Some(before) && state.source is .Some(now) &&
+                before.placements == now.placements {
+                state.scope_chosen = prior.scope_chosen
+                state.placement = prior.placement.clone()
+                state.details = prior.details
+                state.delivery = prior.delivery.clone()
+            }
+        }
+        e.client.sources.insert(panel, move state)
+    }
+    e.terrain.views.insert(panel, move fresh)
+    e.layout = move layout
+    e.check_activity()
+    e.sync_inspectors()
+    e.check_scope()
+    if e.layout.locate(panel) is .Some(pos) { e.land_window(e.layout.roots[pos.root].id) }
+    if opening.recover is .Some(saved) { e.recovered_tool(saved.id, panel) }
+}
+
+fn Editor.guard_terrain(mut e: Editor) {
+    if e.client.catalog.is_none() || (e.client.phase == .Live &&
+        (!e.client.allowed("author.source.inspect") || !e.client.allowed("author.source.read"))) {
+        e.terrain.opening = .None
+        e.terrain.views = Map.new()
+        for panel in e.client.sources.keys_view().to_vec() {
+            if e.client.sources.get_view(panel) is .Some(state) && state.kind == "terrain" {
+                let _ = e.client.sources.remove(panel)
+            }
+        }
+        return
+    }
+    if e.client.phase != .Live || e.client.projection.is_none() {
+        if std.mem.replace(mut e.terrain.opening, .None) is .Some(opening) {
+            let _ = e.client.sources.remove(opening.from)
+        }
+        for id in e.terrain.views.keys_view().to_vec() {
+            if e.terrain.views.get_view(id) is .Some(existing) && existing.offline { continue }
+            if e.terrain.views.remove(id) is .Some(doc) {
+                doc.offline = true
+                doc.cancel_drag()
+                doc.serial += 1
+                e.terrain.views.insert(id, move doc)
+            }
+        }
+        return
+    }
+    if e.terrain.opening.is_some() && e.client.pending.is_none() {
+        let .Some(opening) = std.mem.replace(mut e.terrain.opening, .None) else { return }
+        let .Some(p) = e.client.projection.clone() else { return }
+        if p.stale.is_empty() { e.finish_terrain_open(opening, p.snapshot) }
+        else { let _ = e.client.sources.remove(opening.from) }
+    }
+    let .Some(p) = e.client.projection else { return }
+    for panel in e.client.sources.keys_view() {
+        let .Some(pos) = e.layout.locate(panel) else { continue }
+        if e.layout.roots[pos.root].groups[pos.group].panels[pos.tab].kind != "Terrain" { continue }
+        let .Some(state) = e.client.sources.get_view(panel) else { continue }
+        let .Some(info) = state.source else {
+            // After Apply or reversal the receipt is acknowledged before
+            // subscription catch-up and a complete read of the allocation.
+            if !state.dirty() && !e.unstaged_terrain(panel) {
+                if state.history.is_none() { let _ = e.terrain.views.remove(panel) }
+                else if e.terrain.views.get_view(panel) is .Some(old) && !old.awaiting_source &&
+                    e.terrain.views.remove(panel) is .Some(saved) {
+                    // Follow the reviewed placement only after its receipt.
+                    // The old surface is no longer the editable source.
+                    if state.history is .Some(h) && (h.revision > 0 || h.restored()) && h.focus is .Some(focus) &&
+                        focus.scene_id == saved.target.scene {
+                        saved.target.asset = h.display_asset()
+                        saved.target.object_id = focus.object_id.clone()
+                        saved.target.generation = focus.generation
+                    }
+                    saved.discard()
+                    saved.awaiting_source = true
+                    saved.stale = true
+                    e.terrain.views.insert(panel, move saved)
+                }
+            }
+            continue
+        }
+        if info.kind != "terrain" || info.data.is_none() { continue }
+        if e.terrain.views.get_view(panel) is .Some(current) {
+            // Only a completed submission can finish from a later authorized read.
+            // An offline draft still needs an explicit refresh.
+            if (current.offline && !current.awaiting_source) || current.drag.is_some() || !p.stale.is_empty() { continue }
+            if !current.awaiting_source && current.target.asset == info.asset_id && current.created_revision == info.created_revision &&
+                current.source_revision == info.source_revision &&
+                current.digest == info.source_digest && current.revision == info.revision &&
+                current.catalog == info.catalog && current.generation == info.content_generation { continue }
+            if current.dirty() && (!current.staged || !state.commands.is_empty() ||
+                !(state.history is .Some(h) && h.asset == info.asset_id && h.revision <= info.revision)) { continue }
+        }
+        let target = TerrainTarget { project: p.snapshot.project_id.clone(), scene: p.snapshot.scene_id.clone(),
+            object_id: "", generation: 0, asset: info.asset_id.clone() }
+        let workspace: u64 = 1
+        let serial: u64 = 1
+        if e.terrain.views.get_view(panel) is .Some(old) {
+            workspace = old.scene_workspace
+            serial = old.serial + 1
+            if old.target.asset == info.asset_id || old.staged {
+                target = old.target.clone()
+                target.asset = info.asset_id.clone()
+            }
+        }
+        if terrain_document(target, workspace, state, p.snapshot) is .Some(next) {
+            if e.terrain.views.get_view(panel) is .Some(prior) && (prior.target == target || prior.staged) {
+                next.keep_view(prior)
+            }
+            next.serial = serial
+            e.terrain.views.insert(panel, move next)
+        }
+    }
+    for id in e.terrain.views.keys_view().to_vec() {
+        let .Some(doc) = e.terrain.views.get_view(id) else { continue }
+        if e.layout.locate(id).is_none() || !e.client.sources.contains(id) {
+            let _ = e.terrain.views.remove(id)
+            continue
+        }
+        let .Some(pos) = e.layout.locate(id) else { continue }
+        let root = e.layout.roots[pos.root]
+        let hidden = doc.drag.is_some() && (!e.client.allowed("author.source.plan") ||
+            !e.client.allowed("author.source.apply") || root.suspended || root.groups[pos.group].active != id ||
+            !e.visible(root, root.groups[pos.group]) || !(e.terrain.images.get_view(id) is .Some(image) &&
+                image.window == root.id && image.input_serial(doc).is_some()))
+        let changed = !doc.stale && (!doc.target.valid(p.snapshot) || p.snapshot.revision != doc.revision ||
+            doc.generation != p.snapshot.content_generation || doc.catalog != p.snapshot.catalog || !p.stale.is_empty() ||
+            (e.client.sources.get_view(id) is .Some(state) && state.source is .Some(info) &&
+                (info.asset_id != doc.target.asset || info.source_revision != doc.source_revision ||
+                info.created_revision != doc.created_revision || info.source_digest != doc.digest)))
+        if changed || hidden {
+            if e.terrain.views.remove(id) is .Some(stale) {
+                if changed { stale.stale = true }
+                stale.cancel_drag()
+                stale.serial += 1
+                e.terrain.views.insert(id, move stale)
+            }
+        }
+    }
+}
+
+fn Editor.terrain_switch(mut e: Editor) {
+    for id in e.terrain.views.keys_view().to_vec() {
+        if e.terrain.views.get_view(id) is .Some(doc) && doc.drag.is_some() {
+            if e.terrain.views.remove(id) is .Some(next) {
+                next.cancel_drag()
+                e.terrain.views.insert(id, move next)
+            }
+        }
+    }
+}
+
+fn TerrainDocument.dirty(doc: TerrainDocument) -> bool { !doc.stroke.path.is_empty() }
+
+fn TerrainDocument.keep_view(mut doc: TerrainDocument, prior: TerrainDocument) {
+    doc.source_open = prior.source_open
+    doc.camera = prior.camera
+    let extent = doc.source.extent()
+    doc.camera.x = std.num.min(std.num.max(-extent, doc.camera.x), extent)
+    doc.camera.z = std.num.min(std.num.max(-extent, doc.camera.z), extent)
+    doc.stroke = prior.stroke.clone()
+    doc.stroke.path = []
+}

@@ -1,0 +1,304 @@
+namespace ichoreditor
+
+// Bound layout and pointer arithmetic alike, including on ultrawide displays.
+const CINEMA_MAX_WIDTH: u64 = 4096
+
+@derive(Copy)
+struct CinemaSpace { width: u64, label: u64, rail: u64, height: u64, wide: bool, preview: u64 = 0 }
+
+fn cinema_space(e: Editor, id: u64, width: u64, height: u64) -> Option<CinemaSpace> {
+    let pos = e.layout.locate(id)?
+    let root = e.layout.roots[pos.root]
+    let area = workspace_area(e, root.id, width, height)
+    let pane = if root.geometry(area.width, area.height) is .Some(boxes) &&
+        boxes.visible_rect(root.groups[pos.group].id, e.zoom.lookup(root.id) ?? 0) is .Some(bounds) { bounds } else { area }
+    let a = e.appearance
+    let available = std.num.clamp<u64>(pane.width.saturating_sub(2 * a.pad().to_u64() + 8), 128, CINEMA_MAX_WIDTH)
+    let label = std.num.min<u64>((124.0 * a.scale()).to_u64(), available / 3)
+    // Keep the shot and track rows in reach beneath a centred 16:9 frame.
+    let preview = std.num.min(available, pane.height * 7 / 10)
+    if available >= 1500 && !a.enlarged {
+        // Spend spare height on the picture while retaining the transport,
+        // ruler, four tracks and selectors at the bottom of the pane.
+        let room = pane.height.saturating_sub(13 * (a.target() + a.gap()).to_u64())
+        preview = std.num.max(preview, std.num.min(available, room * 16 / 9))
+    }
+    .Some(CinemaSpace { width: available, preview, label, rail: available - label - a.gap().to_u64(),
+        height: a.target().to_u64(), wide: available >= (660.0 * a.scale()).to_u64() })
+}
+
+// While dragging, freeze the viewport at its starting tick. Re-centering
+// on every move changes the mapping beneath the pointer.
+fn CinemaPanel.viewport(c: CinemaPanel, duration: u64) -> (u64, u64) {
+    if c.zoom == 0 || c.zoom >= duration { return (0, duration) }
+    let anchor = if c.drag is .Some(active) { active.before } else { c.tick }
+    (std.num.min(duration - c.zoom, anchor.saturating_sub(c.zoom / 2)), c.zoom)
+}
+
+// A short cue can fit entirely under the playhead. Draw a small cap
+// across its stem without stretching the time interval. Pointer selection
+// uses the same footprint, after checking the exact source interval.
+fn cinema_cap_width(height: u64) -> u64 { std.num.clamp<u64>(height * 3 / 8, 12, 24) }
+
+fn cinema_cue_cap(rail: u64, width: u64, start: u64, end: u64, first: u64, length: u64) -> Option<u64> {
+    if rail < width || start < first || start >= first + length || (end - start) * rail > 3 * length {
+        return .None
+    }
+    let x = (start - first) * rail / length
+    .Some(std.num.min(rail - width, (x + 1).saturating_sub(width / 2)))
+}
+
+// Every visible row shares the same time origin, endpoint and cursor. A
+// subpixel cue still has a mark, and an exact sample field for placement.
+priv fn cinema_bar(mut v: ui.View<Action>, a: Appearance, space: CinemaSpace, start: u64, end: u64,
+    first: u64, length: u64, ink: Ink, selected: bool, label: str, cue: bool = false) {
+    if end <= first || start >= first + length { return }
+    let left = std.num.min(space.rail - 2, start.saturating_sub(first) * space.rail / length)
+    let right = std.num.min(space.rail, std.num.max(left + 2, end.saturating_sub(first) * space.rail / length))
+    let w = (right - left).to_f32()
+    let x = left.to_f32()
+    let h = space.height.to_f32()
+    let edge = if selected { 2.0 * a.stroke() } else { a.stroke() }
+    let y = if selected { 1.0 } else { h * 0.12 }
+    let radius = (a.gap() * 0.75).min(w * 0.5)
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h - 2.0 * y), fill: a.color(ink), radius })
+    let cap_width = cinema_cap_width(space.height)
+    if cue && cinema_cue_cap(space.rail, cap_width, start, end, first, length) is .Some(cap) {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(cap.to_f32(), y, cap_width.to_f32(),
+            cap_width.to_f32() * (if selected { 0.75 } else { 0.5 })),
+            fill: a.color(ink), radius: 2.0 })
+    }
+    if w <= 2.0 * edge + 3.0 { return }
+    let inset = y + edge
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + edge, inset, w - 2.0 * edge, h - 2.0 * inset),
+        fill: a.color(if selected { .Selected } else { .Paper }), radius: (radius - edge).max(0.0) })
+    // A continuous lower edge denotes duration, including in silent
+    // passages. Only the separate measured mix draws sample amplitudes.
+    if cue && w >= a.target() {
+        let band = (h * 0.16).floor()
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + edge, h - inset - band, w - 2.0 * edge, band),
+            fill: a.color(ink), radius: 0.0 })
+    }
+    let font = ui.Font.aligned(a.metrics.body.to_f32() * a.scale(), ui.FACE_SEMIBOLD, .Center)
+    if w >= a.target() && v.measure_text(label, font) + 2.0 * a.gap() <= w {
+        let _ = v.paint_text(label, ui.PaintText { at: ui.Rect.new(x, 0.0, w, if cue { h * 0.86 } else { h }),
+            color: a.color(if selected { .Text } else { ink }), font, trim_cap: true })
+    }
+}
+
+// A captured drag can travel beyond its frozen interval. Leave the
+// playhead offscreen then. A paper keyline keeps it legible across any
+// lane, including a selected cut painted in the same accent.
+priv fn cinema_cursor(mut v: ui.View<Action>, a: Appearance, space: CinemaSpace, tick: u64,
+    first: u64, length: u64, ruler: bool) {
+    if tick < first || tick >= first + length { return }
+    let width = a.stroke() + 1.0
+    let rail = space.rail.to_f32()
+    let x = std.num.min(rail - width, ((tick - first) * space.rail / length).to_f32())
+    let height = space.height.to_f32()
+    // Keep the ruler's time labels clear at every cursor position.
+    let top = if ruler { height - 9.0 } else { 0.0 }
+    for (offset, ink) in [(1.0f32, Ink.Paper), (0.0f32, Ink.Accent)] {
+        let left = (x - offset).max(0.0)
+        let right = (x + width + offset).min(rail)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, top, right - left, height - top), fill: a.color(ink), radius: 0.0 })
+    }
+    if ruler {
+        let mark = 4.0 * width
+        let left = (x - 1.5 * width).clamp(0.0, rail - mark)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, height - width * 2.0, mark, width * 2.0),
+            fill: a.color(.Accent), radius: width })
+    }
+}
+
+priv fn cinema_ruler(mut v: ui.View<Action>, a: Appearance, space: CinemaSpace, first: u64, length: u64, samples: bool, cursor: u64) {
+    let unit = if samples { 112.0 } else { 80.0 }
+    let capacity = (space.rail.to_f32() / (unit * a.scale())).to_u64()
+    // Only subdivide at exact boundaries. A short or rippled cut must
+    // never show the same tick twice, or put a label between ticks.
+    let span = if samples { ichor.cinema.STRIDE } else { length }
+    let count: u64 = 1
+    let seconds = !samples && first % ichor.cinema.HZ == 0 && length % ichor.cinema.HZ == 0
+    let divisions = if seconds { span / ichor.cinema.HZ } else { span }
+    for n in [5u64, 6, 4, 3, 2] {
+        if capacity > n && divisions % n == 0 { count = n; break }
+    }
+    // Rune attaches paint to the latest node. Draw on the rail before
+    // declaring label children so the final label cannot clip the marks.
+    for i in 0..=count * 4 {
+        let x = std.num.min(space.rail - 1, i * space.rail / (count * 4))
+        let h: u64 = if i % 4 == 0 { 8 } else { 4 }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x.to_f32(), (space.height - h).to_f32(), 1.0, h.to_f32()),
+            fill: a.color(.Muted) })
+    }
+    cinema_cursor(mut v, a, space, cursor, first, length, true)
+    for i in 0..=count {
+        let tick = if samples { first * ichor.cinema.STRIDE + i * ichor.cinema.STRIDE / count } else { first + length * i / count }
+        let label = if seconds { "${tick / ichor.cinema.HZ}s" } else { "$tick" }
+        let font = ui.Font.sized(a.metrics.body.to_f32() * a.scale(), ui.FACE_REGULAR)
+        let width = v.measure_text(label, font).ceil().to_u64() + 4
+        if width > space.rail || (capacity < 2 && i != 0) { continue }
+        let center = i * space.rail / count
+        let left = std.num.min(center.saturating_sub(width / 2), space.rail.saturating_sub(width))
+        let rect = PaneRect { id: 0, x: left, y: 0, width, height: space.height }
+        v.col("mark-$i", place(rect)) { mut v => a.label(mut v, label) }
+    }
+}
+
+priv fn cinema_lane(mut v: ui.View<Action>, a: Appearance, panel: u64, c: CinemaPanel, s: ichor.cinema.Sequence,
+    space: CinemaSpace, index: u64, target: str, label: str, move activate: CinemaAction, media: CinemaStrip = CinemaStrip {}) {
+    let version = c.version ?? 0
+    let (first, length) = c.viewport(s.duration)
+    let name = "lane-$index"
+    let base = a.button_style(mut v, .Normal, name)
+    let style = v.style(ui.Style { pad: ui.Insets.zero(), clip_children: true,
+        bg: .Some(a.color(.Canvas)), border: .Some(a.color(.Rule)), pressed_bg: .Some(a.color(.Hover)), ..v.lookup_style(base) })
+    v.stack(name, ui.Box { w: .Fixed(space.rail.to_f32()), h: .Fixed(space.height.to_f32()), style }) { mut v =>
+        if index == 0 {
+            cinema_ruler(mut v, a, space, first, length, c.zoom == 1, c.tick)
+        } else if index == 1 {
+            let start = s.shot_at(first) ?? 0
+            for i in start..s.shots.len() {
+                let shot = s.shots[i]
+                if shot.start >= first + length { break }
+                let selected = shot.id == c.shot
+                cinema_bar(mut v, a, space, shot.start, shot.end, first, length, if selected { .Accent } else { .Muted }, selected,
+                    "${shot.id} · ${shot.camera}")
+            }
+        } else {
+            let track = s.tracks[index - 2]
+            let ink = match track.kind { "music" => Ink.Accent, "foley" => Ink.Foley, _ => Ink.Animation }
+            let from = first * track.units()
+            let span = length * track.units()
+            for i in track.first(from)..track.clips.len() {
+                let clip = track.clips[i]
+                if clip.start >= from + span { break }
+                cinema_bar(mut v, a, space, clip.start, clip.end, from, span, ink, clip.id == c.clip, clip.id, !track.ticks())
+            }
+        }
+        if index != 0 { cinema_cursor(mut v, a, space, c.tick, first, length, false) }
+        if index == 1 { cinema_stills(mut v, a, space, s, media, first, length, c.tick) }
+    }
+    v.on_click(.Cinema { panel, action: move activate })
+    v.describe(0, "$label · Tick ${c.tick} of ${s.duration} · Left and right step by one tick")
+    v.on_drag { event => .Some(.Cinema { panel, action: .Drag { version, target: target.clone(), event } }) }
+    v.on_input { move input =>
+        if input.kind is .Focus { .Send(.Cinema { panel, action: .Focus("") }) } else { .Pass }
+    }
+    v.on_key(.Right, ui.Mods {}, .Cinema { panel, action: .Step(1) })
+    v.on_key(.Left, ui.Mods {}, .Cinema { panel, action: .Step(-1) })
+    v.on_key(.Home, ui.Mods {}, .Cinema { panel, action: .Seek(0) })
+    v.on_key(.End, ui.Mods {}, .Cinema { panel, action: .Seek(s.duration - 1) })
+}
+
+fn cinema_lanes(mut v: ui.View<Action>, a: Appearance, id: u64, c: CinemaPanel, s: ichor.cinema.Sequence,
+    space: CinemaSpace, edit: bool, media: CinemaStrip = CinemaStrip {}) {
+    let j = s.shot_at(c.tick) ?? return
+    let width = ui.Sizing.Fixed(space.label.to_f32())
+    let strip = a.strip()
+    let row = ui.Box { gap: a.gap(), align: .Center }
+    v.row("row-0", row) { mut v =>
+        strip.nav(mut v, "time", if c.zoom == 1 { "Samples" } else { "Time" }, .Normal, width, .Cinema { panel: id, action: .Section("Timing") })
+        cinema_lane(mut v, a, id, c, s, space, 0, "seek", "Scrub timeline", .Play)
+    }
+    v.row("row-1", row) { mut v =>
+        strip.nav_symbol(mut v, "shots", "Shots", .Camera, if c.section == "Shots" { .Selected } else { .Normal },
+            width, .Cinema { panel: id, action: .Section("Shots") })
+        let roll = (edit || (c.drag is .Some(drag) && drag.target == "roll")) &&
+            !c.shot.is_empty() && c.shot != s.shots[s.shots.len() - 1].id
+        let label = if roll { "Shots · Roll cut after ${c.shot}" } else { "Shots" }
+        cinema_lane(mut v, a, id, c, s, space, 1, if roll { "roll" } else { "shots" }, label, .Select(s.shots[j].id.clone()), media)
+    }
+    for i in 0..s.tracks.len() {
+        let track = s.tracks[i]
+        let kind = match track.kind { "music" => "Music", "foley" => "Foley", _ => "Animation" }
+        let units = if track.ticks() { "ticks" } else { "samples" }
+        v.row("row-${i + 2}", row) { mut v =>
+            let symbol = match track.kind { "music" => GlassIcon.Music, "foley" => GlassIcon.Layers, _ => GlassIcon.Activity }
+            let state = if track.id == c.track { Control.Selected } else { Control.Normal }
+            let action = Action.Cinema { panel: id, action: .Select(track.id.clone()) }
+            if space.label.to_f32() < 90.0 * a.scale() {
+                strip.icon(mut v, "track", kind, symbol, state, move action, space.label.to_f32())
+            } else if space.label.to_f32() < 120.0 * a.scale() {
+                strip.nav(mut v, "track", kind, state, width, move action)
+            } else {
+                strip.nav_symbol(mut v, "track", kind, symbol, state, width, move action)
+            }
+            let captured = c.drag is .Some(drag) && (drag.target == "move" || drag.target == "trim")
+            let target = if (edit || captured) && c.track == track.id && !c.clip.is_empty() {
+                if track.ticks() { "trim" } else { "move" }
+            } else { "track/${track.id}" }
+            cinema_lane(mut v, a, id, c, s, space, i + 2, target, "$kind · ${track.id} · $units",
+                .Select(track.id.clone()))
+        }
+    }
+    if media.measured && c.zoom == 1 && c.mix is .Some(mix) &&
+        mix.first == c.tick * ichor.cinema.STRIDE && !mix.detail.is_empty() {
+        v.row("measured-tick", row) { mut v =>
+            v.col("label", ui.Box { w: width, style: v.style(ui.Style { clip_children: true }) }) { mut v => a.label(mut v, "Mix") }
+            cinema_mix_tick(mut v, a, mix, space)
+        }
+    }
+    let start = j.saturating_sub(if space.wide { 2 } else { 1 })
+    let shots: Vec<str> = []
+    for i in start..std.num.min(start + (if space.wide { 5 } else { 3 }), s.shots.len()) {
+        let shot = s.shots[i]
+        shots.push(if space.wide { "${shot.id} · ${shot.start}–${shot.end}" } else { shot.id.clone() })
+    }
+    strip.command_group(mut v, "shots", space.width.to_f32(), shots) { mut v =>
+        for i in start..start + shots.len() {
+            let shot = s.shots[i]
+            let label = shots[i - start]
+            strip.nav(mut v, "shot-${shot.id}", label, if c.shot == shot.id { .Selected } else { .Normal }, .Hug,
+                .Cinema { panel: id, action: .Select(shot.id.clone()) })
+        }
+    }
+    for track in s.tracks {
+        if track.id != c.track { continue }
+        let first = track.first(c.tick * track.units()).saturating_sub(1)
+        let clips: Vec<str> = [track.id.clone()]
+        for k in first..std.num.min(first + 3, track.clips.len()) {
+            let clip = track.clips[k]
+            clips.push(if space.wide { "${clip.id} · ${clip.start}–${clip.end}" } else { clip.id.clone() })
+        }
+        strip.command_group(mut v, "clips", space.width.to_f32(), clips) { mut v =>
+            a.label(mut v, track.id)
+            for k in first..first + clips.len() - 1 {
+                let clip = track.clips[k]
+                let label = clips[k - first + 1]
+                strip.nav(mut v, "clip-${clip.id}", label, if c.clip == clip.id { .Selected } else { .Normal }, .Hug,
+                    .Cinema { panel: id, action: .Select(clip.id.clone()) })
+            }
+        }
+    }
+}
+
+// Place a visited frame beside the centered cut label. The playhead and
+// label have priority over a still, even at high contrast or high zoom.
+priv fn cinema_stills(mut v: ui.View<Action>, a: Appearance, space: CinemaSpace, s: ichor.cinema.Sequence,
+    strip: CinemaStrip, first: u64, length: u64, tick: u64) {
+    let font = ui.Font.aligned(a.metrics.body.to_f32() * a.scale(), ui.FACE_SEMIBOLD, .Center)
+    let inset = (space.height.to_f32() * 0.12 + a.stroke() + 1.0).ceil().to_u64()
+    let height = space.height.saturating_sub(inset * 2)
+    let width = height * 16 / 9
+    if width < 16 { return }
+    let cursor = tick.saturating_sub(first) * space.rail / length
+    for still in strip.stills {
+        let .Some(i) = s.shot_at(still.tick) else { continue }
+        let shot = s.shots[i]
+        if shot.id != still.shot || shot.camera != still.camera || still.image.is_none() ||
+            shot.start >= first + length || shot.end <= first { continue }
+        let left = shot.start.saturating_sub(first) * space.rail / length
+        let right = std.num.min(space.rail, shot.end.saturating_sub(first) * space.rail / length)
+        let label = v.measure_text("${shot.id} · ${shot.camera}", font).ceil().to_u64()
+        if right - left < label + 2 * (width + inset + a.gap().to_u64()) { continue }
+        for x in [left + inset, right - inset - width] {
+            if cursor + 5 >= x && cursor <= x + width + 2 { continue }
+            v.col("still-$i", place(PaneRect { id: 0, x, y: inset, width, height })) { mut v =>
+                v.image("frame", ui.Size { w: width.to_f32(), h: height.to_f32() }, still.image)
+                v.describe(0, "Published shot ${shot.id} · ${shot.camera} · Tick ${still.tick}")
+            }
+            break
+        }
+    }
+}

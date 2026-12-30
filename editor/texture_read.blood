@@ -1,0 +1,115 @@
+namespace ichoreditor
+
+fn Session.paint_default(mut c: Session, panel: u64) {
+    let .Some(p) = c.projection else { return }
+    let .Some(state) = c.sources.get_view(panel) else { return }
+    if state.kind != "texture" || state.stale(p.snapshot) { return }
+    let .Some(info) = state.source else { return }
+    if !info.issue.is_empty() && info.issue != "texture.stale_mesh" { return }
+    let target = ""
+    for item in p.snapshot.objects {
+        if item.asset_kind != "mesh" { continue }
+        let .Some(index) = p.snapshot.index(item.reference_id) else { continue }
+        let slot = p.snapshot.objects[index]
+        if slot.asset_kind != "material" || slot.asset_id != info.asset_id { continue }
+        if item.object_id == state.paint.target { target = item.object_id.clone(); break }
+        if target.is_empty() && state.commands.is_empty() { target = item.object_id.clone() }
+    }
+    if !target.is_empty() { c.paint_surface(panel, target) }
+}
+
+fn Session.paint_surface(mut c: Session, panel: u64, object_id: str) {
+    if !c.source_readable() || !c.allowed("author.source.surface") || c.pending.is_some() { return }
+    let .Some(p) = c.projection else { return }
+    let .Some(state) = c.sources.remove(panel) else { return }
+    defer c.sources.insert(panel, move state)
+    if state.kind != "texture" || !p.stale.is_empty() || state.stale(p.snapshot) ||
+        (!state.commands.is_empty() && state.paint.target != object_id) || state.paint.drag != 0 { return }
+    let .Some(info) = state.source else { return }
+    let base = source_base(p.snapshot, state.source)
+    let request = SourceRequest { panel, version: state.version + 1, asset: info.asset_id.clone(), base,
+        read: .Surface { object_id: object_id.clone(), offset: 0 } }
+    state.bump()
+    let next = state.paint.receipt()
+    next.layer = state.paint.layer
+    next.target = object_id.clone()
+    state.paint = move next
+    c.paint_page(request)
+}
+
+fn Session.paint_page(mut c: Session, request: SourceRequest) {
+    let .Surface { object_id, offset } = request.read else { return }
+    let q = std.json.object()
+    q.push("project_id", string(request.base.project))
+    q.push("scene_id", string(request.base.scene))
+    q.push("expected_revision", std.json.Value.from_u64(request.base.revision))
+    q.push("content_generation", string(request.base.content))
+    q.push("catalog", string(request.base.catalog))
+    q.push("asset_id", string(request.asset))
+    q.push("source_revision", std.json.Value.from_u64(request.base.source_revision))
+    q.push("object_id", string(object_id))
+    q.push("offset", std.json.Value.from_u64(offset))
+    q.push("length", std.json.Value.from_u64(SOURCE_PAGE))
+    c.queue("author.source.surface", q.finish(), .Source(request.clone()))
+}
+
+fn Session.paint_received(mut c: Session, request: SourceRequest, mut state: SourcePanel, data: std.json.Value,
+    scene: Snapshot) -> bool {
+    if !c.allowed("author.source.surface") || !c.source_readable() || state.kind != "texture" ||
+        request.base != source_base(scene, state.source) || state.stale(scene) { return false }
+    let .Surface { object_id, offset } = request.read else { return false }
+    let page = std.json.decode<SourcePage>(data.encode()) ?? return false
+    if offset != page.offset || offset != state.paint.loading.len() || page.bytes > SOURCE_LIMIT || offset >= page.bytes ||
+        (offset != 0 && page.bytes != state.paint.total) || page.hex.len() != 2 * std.num.min(SOURCE_PAGE, page.bytes - offset) {
+        return false
+    }
+    let bytes = std.enc.hex_decode_vec(page.hex) ?? return false
+    state.paint.total = page.bytes
+    state.paint.loading.push_bytes(bytes)
+    let read = state.paint.loading.len()
+    if read < page.bytes {
+        let next = request.clone()
+        next.read = .Surface { object_id: object_id.clone(), offset: read }
+        c.paint_page(next)
+        return true
+    }
+    let raw = std.text.from_utf8(state.paint.loading) ?? return false
+    state.paint.loading = []
+    state.paint.total = 0
+    let model = std.json.decode<ichor.texture.Model>(raw) ?? return false
+    let .Some(info) = state.source else { return false }
+    let .Some(i) = scene.index(object_id) else { return false }
+    let .Some(j) = scene.index(model.slot_id) else { return false }
+    let mesh = scene.objects[i]
+    let slot = scene.objects[j]
+    if model.scene_id != scene.scene_id || model.object_id != object_id || model.generation != mesh.generation ||
+        mesh.asset_kind != "mesh" || mesh.asset_id != model.asset_id || mesh.reference_id != slot.object_id ||
+        model.slot_generation != slot.generation || slot.asset_kind != "material" || slot.asset_id != info.asset_id ||
+        info.dependencies.len() != 1 || info.dependencies[0].asset_id != model.asset_id ||
+        (info.issue.is_empty() && (info.dependencies[0].source_revision != model.revision ||
+            info.dependencies[0].digest != model.digest)) { return false }
+    let surface = PaintSurface {
+        project: info.project_id.clone(), texture: info.asset_id.clone(), created: info.created_revision,
+        scene: model.scene_id.clone(), object: model.object_id.clone(), generation: model.generation,
+        slot: model.slot_id.clone(), slot_generation: model.slot_generation, transform: model.transform.clone(),
+        mesh: model.asset_id.clone(), incarnation: model.incarnation, revision: model.revision, digest: model.digest.clone(),
+    }
+    if !state.paint.bind(move model) { return false }
+    if state.commands.is_empty() && state.paint.surface is .Some(old) && old == surface &&
+        state.paint.return_camera is .Some(view) && view.valid() && view.width == PAINT_WIDTH && view.height == PAINT_HEIGHT {
+        state.paint.camera = .Some(view)
+    }
+    state.paint.surface = .Some(move surface)
+    state.paint.return_camera = .None
+    if !state.commands.is_empty() && text_at(state.commands[0], "op") == "texture.paint" {
+        let camera = std.json.decode<ichor.texture.Camera>((state.commands[0].get("camera") ?? .Null).encode()) ?? return false
+        if !camera.valid() { return false }
+        state.paint.camera = .Some(camera)
+    }
+    true
+}
+
+fn SourcePanel.reprojecting(state: SourcePanel) -> bool {
+    state.kind == "texture" && state.source is .Some(info) && info.issue == "texture.stale_mesh" &&
+        state.commands.len() == 1 && text_at(state.commands[0], "op") == "texture.reproject"
+}

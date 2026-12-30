@@ -1,0 +1,189 @@
+namespace ichoreditor
+
+// Keep the real worker's reply in the harness until the other writer has
+// saved. No response or artifact is synthesized by the editor test.
+priv fn hold_sound(e: Editor, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>,
+    method: str) -> Answer needs { std.test.Asserts } {
+    let .Some(request) = e.client.pending else {
+        std.test.fail_msg("Missing $method request")
+        return Answer { id: 0, reply: ichor.rpc.reject("missing") }
+    }
+    assert request.work.method == method && inbox.try_send(request.work.clone()).is_ok()
+    let reply = outbox.recv() ?? { assert false; return Answer { id: 0, reply: ichor.rpc.reject("missing") } }
+    assert reply.id == request.work.id && reply.reply.code.is_empty()
+    reply
+}
+
+priv fn expired_sound(mut e: Editor, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.test.Asserts } {
+    let draft = e.music.score.source.clone()
+    let layout = e.layout.clone()
+    e.music_action(2, .Command("Use saved"))
+    assert e.music.confirm_saved && e.music.score.source == draft
+    let .Some(p) = e.client.projection else { assert false; return }
+    let expired = p.snapshot.clone()
+    expired.cursor.generation = "expired"
+    e.client.queue("session.subscribe", subscription(expired), .Poll)
+    assert exchange(mut e, inbox, outbox)
+    assert e.last_error == "cursor.expired" && e.music.unavailable && !e.follow()
+    assert e.client.phase == .Lost && e.client.pending is .Some(snapshot) && snapshot.work.method == "session.snapshot"
+    assert exchange(mut e, inbox, outbox)
+    assert e.client.pending is .Some(resume) && resume.work.method == "session.subscribe" &&
+        e.client.recovery is .Some(r) && r.replaced && resume.work.params == subscription(r.project.snapshot)
+    assert drain(mut e, inbox, outbox)
+    assert !e.follow() && e.music.unavailable && !e.music.confirm_saved
+    // A delayed resolution or Listen from before the gap cannot install
+    // the cached copy. The project snapshot alone does not cover audio.
+    for command in ["Reapply", "Use saved", "Listen draft"] { e.music_action(2, .Command(command.clone())) }
+    assert e.music.head == 12 && !e.music.confirm_saved && e.listen.is_none() && e.client.pending.is_none()
+    e.music_action(2, .Command("Refresh"))
+    assert drain(mut e, inbox, outbox)
+    assert e.music.incoming is .Some(cue) && cue.head_revision == 13 && !e.music.unavailable
+    assert e.layout == layout && e.music.score.source == draft && e.music.gains.is_none()
+    assert !e.follow() && e.listen.is_none() && e.client.review.is_none()
+}
+
+priv fn saved_step(mut e: Editor) needs { std.test.Asserts } fails { ichor.audio.Error } {
+    let pending = e.music.score.source.clone()
+    let play = LayerAction { cue: "walk.step", layer: "wood-b", revision: 12, control: .SavedSolo }
+    e.music_action(2, .Layer(play.clone()))
+    assert e.listen.is_none()
+    play.revision = 13
+    e.music_action(2, .Layer(play))
+    assert e.listen is .Some(.Draft { source, .. }) && source.revision == 13 &&
+        source.layers.len() == 1 && source.layers[0].take == "wood-b"
+    let wave = score_preview(mut e, .Local)
+    let pcm = ichor.audio.decode_wav(wave.bytes)?
+    assert pcm.len() == 1200 && e.music.score.source == pending
+    for i in 0..pcm.len() { assert pcm[i] == if i < 240 { 7943 } else { 3972 } }
+    assert e.listen.is_none() && e.client.pending.is_none() && e.client.review.is_none()
+}
+
+priv fn gain_drag(mut scene: ui.Scene<Action>, mut e: Editor) -> ui.Rect needs { std.test.Asserts } {
+    let id = cinema_view(2).child("gain-wood-b").child("action")
+    let box = cinema_bounds(scene, id)
+    let x = box.x + box.w / 2.0
+    let y = box.y + box.h / 2.0
+    scene.input_with(mut e, .Focus { id }, draw_main, route)
+    scene.input_with(mut e, .Down { x, y }, draw_main, route)
+    cinema_render(mut scene, mut e)
+    assert scene.is_dragging() && scene.focused() == id
+    assert e.music.score.dirty && e.music.score.source.layers[3].gain_db == -54
+    box
+}
+
+fn sound_host(mut e: Editor, dir: str, follow: bool, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, ichor.audio.Error } {
+    assert !e.follow()
+    e.change(.Open { window: 1, kind: "Music" })
+    if follow { e.change(.Follow(true)) }
+    assert e.follow() == follow && e.layout.canonical("Music") == .Some(2)
+    let scene = ui.Scene.open<Action>(8192, 1280.0, 2400.0)
+    scene.prefer(.Instant)
+    let view = cinema_view(2)
+    cinema_render(mut scene, mut e)
+    cinema_type(mut scene, mut e, view.child("id"), "walk.step")
+    score_request(mut scene, mut e, inbox, outbox, "Open", "audio.read")
+    let old = score_read(dir, e.music)?
+    assert e.music.ready() && old.head_revision == 12 && old.generation == 12
+    assert old.source.layers.len() == 4 && old.source.layers[3].id == "wood-b" && old.source.layers[3].gain_db == 0
+    cinema_press(mut scene, mut e, view.child("Review published audition"))
+    cinema_press(mut scene, mut e, ui.key("canvas").child("review").child("actions").child("submit"))
+    let render = hold_sound(e, inbox, outbox, "audio.audition")
+    e.answer(render, 0)
+    assert drain(mut e, inbox, outbox)
+    score_request(mut scene, mut e, inbox, outbox, "Fetch and verify WAV", "artifact.get")
+    assert !e.music.wav.is_empty() && e.music.last_render == 12
+    e.music_action(2, .Command("Listen"))
+    assert exchange(mut e, inbox, outbox) && exchange(mut e, inbox, outbox)
+    assert e.listen.is_none() && e.client.pending is .Some(final_read) && final_read.work.method == "audio.read" &&
+        e.music.verified_read == .Some(final_read.work.id)
+    assert memory_labels(mut scene, e).contains("Stop listening")
+    cinema_press(mut scene, mut e, view.child("Stop listening"))
+    assert std.mem.replace(mut e.listen, .None) is .Some(.Stop)
+    assert e.music.verified_read.is_none() && !memory_labels(mut scene, e).contains("Stop listening")
+    assert drain(mut e, inbox, outbox) && e.listen.is_none() && !e.listening
+    let verified = e.music.wav.clone()
+    e.music_action(2, .Command("Listen"))
+    assert drain(mut e, inbox, outbox) && e.music.verified_read.is_none()
+    assert score_preview(mut e, .Published).bytes == verified
+    e.music_action(2, .Command("Listen"))
+    assert exchange(mut e, inbox, outbox)
+    let late = hold_sound(e, inbox, outbox, "artifact.get")
+    let epoch = e.music.epoch
+    let clean = e.clone()
+    let box = gain_drag(mut scene, mut e)
+    let focus = scene.focused()
+    let layout = e.layout.clone()
+    let draft = e.music.score.source.clone()
+    // Also cover the ordering in which the user already reviewed and
+    // submitted the drag, but the owner has not received it yet.
+    let submitted = e.clone()
+    submitted.answer(late, 1)
+    submitted.music_action(2, .Command("audio.edit"))
+    assert submitted.client.review is .Some(review) && review.method == "audio.edit"
+    submitted.client.submit()
+    assert submitted.client.pending is .Some(change) && change.work.method == "audio.edit"
+    let before = score_read(dir, e.music)?
+    let wood = before.source.layers[3].clone()
+    wood.gain_db -= 2
+    let edit = ichor.audio.EditParams { id: before.source.id.clone(), expected_revision: before.head_revision,
+        expected_generation: before.generation, layers: [wood.clone()], idempotency_key: "wood-cut" }
+    let params = ichor.rpc.success(edit).data
+    let receipt = editor_cli(dir, "audio.edit", params)?
+    assert (receipt.get("revision") ?? .Null).as_u64() == .Some(13)
+    assert exchange(mut submitted, inbox, outbox)
+    assert submitted.music.status == "audio.stale" && submitted.music.unavailable && submitted.music.score.source == draft
+    assert submitted.client.pending.is_none() && submitted.listen.is_none()
+
+    // The same delayed response is unsafe even without a local edit.
+    // Only a fresh read after the download can observe the competing save.
+    clean.answer(late, 1)
+    assert clean.listen.is_none() && clean.client.pending is .Some(check) && check.work.method == "audio.read"
+    assert drain(mut clean, inbox, outbox)
+    assert clean.music.head == 13 && clean.music.score.source.layers[3] == wood && !clean.audible(epoch, .Published)
+    assert clean.listen.is_none() && clean.music.job.is_none() && clean.music.wav.is_empty()
+    e.answer(late, 1)
+    assert e.client.pending.is_none() && e.music.job.is_none() && e.music.wav.is_empty() && e.listen.is_none()
+    e.rotation = 0
+    e.poll()
+    assert drain(mut e, inbox, outbox)
+    let .Some(current) = e.music.incoming else { assert false; return }
+    assert current.head_revision == 13 && current.source == clean.music.score.source && current.source.layers[3] == wood
+    assert e.music.head == 12 && e.music.score.source == draft && e.music.base == .Some(old.source.clone())
+    assert e.follow() == follow && e.layout == layout && !e.listening && e.listen.is_none()
+    let labels = memory_labels(mut scene, e)
+    let gain = if follow { "0 → -2" } else { "-2" }
+    assert labels.contains("Saved r13 · $gain dB   Draft -54 dB") && labels.contains("Historical audition · r12")
+    assert labels.contains("Gain for wood-b · review the saved version first")
+    assert scene.focused() == focus
+    scene.input_with(mut e, .Move { x: box.x, y: box.y }, draw_main, route)
+    scene.input_with(mut e, .Up { x: box.x, y: box.y }, draw_main, route)
+    scene.input_with(mut e, .Key { key: .Left }, draw_main, route)
+    e.music_action(2, .Gain { cue: "walk.step", layer: "wood-b", revision: 12, db: -120 })
+    e.music_action(2, .Command("audio.edit"))
+    assert e.music.score.source == draft && e.client.review.is_none() && e.client.pending.is_none()
+    let .Some(project) = e.client.projection else { assert false; return }
+    assert project.notices.len() == 1 && project.notices[0].contains("Saved layer gain changed")
+    assert !e.music.observed("audio.audition", render.reply.data, project.snapshot) && !e.audible(epoch, .Published)
+    assert e.music.job.is_none() && e.music.wav.is_empty() && e.listen.is_none()
+    saved_step(mut e)?
+    expired_sound(mut e, inbox, outbox)
+
+    cinema_render(mut scene, mut e)
+    cinema_press(mut scene, mut e, view.child("Use saved version"))
+    assert e.music.confirm_saved && e.music.score.source == draft
+    cinema_press(mut scene, mut e, view.child("Discard draft and use saved"))
+    e.music_action(2, .Gain { cue: "walk.step", layer: "wood-b", revision: 12, db: -120 })
+    assert e.music.head == 13 && e.music.score.source.layers[3] == wood && !e.music.score.dirty
+    cinema_press(mut scene, mut e, view.child("wood-b-Edit layer"))
+    cinema_type(mut scene, mut e, view.child("wood-b-Trim end").child("value"), "960")
+    wood.trim_end = 20 * ichor.audio.RATE / 1000
+    assert e.music.score.source.layers[3] == wood && e.music.score.dirty
+    score_request(mut scene, mut e, inbox, outbox, "Review editing walk.step", "audio.edit")
+    let saved = score_read(dir, e.music)?
+    assert saved.head_revision == 14 && saved.source.layers[3] == wood && saved.source.takes == old.source.takes
+    assert !e.music.score.dirty && !e.music.ready() && e.music.wav.is_empty() && e.listen.is_none()
+    assert editor_cli(dir, "audio.edit", params)? == receipt && score_read(dir, e.music)?.head_revision == 14
+}

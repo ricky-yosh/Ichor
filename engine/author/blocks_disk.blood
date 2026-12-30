@@ -1,0 +1,212 @@
+namespace ichor.author
+
+// Files are immutable under the project's existing exclusive lock. A block
+// directory is created only when the first complete upload is installed.
+priv struct BlockStore {
+    parent: str,
+    identity: std.sys.FileId,
+    name: str,
+}
+
+@derive(Copy)
+priv enum BlockError { Storage, Limit }
+
+priv fn block_parent(path: str) -> std.os.DirFd needs { std.os.Libc } fails { BlockError } {
+    let dir = std.os.DirFd.open_dir_nofollow(if path.starts_with("/") { "/" } else { "." }) ?? fail .Storage
+    errdefer dir.close_quiet()
+    for part in path.split("/") {
+        if part.is_empty() || part == "." { continue }
+        let next = dir.open_dir_at_nofollow(part) ?? fail .Storage
+        dir.close_quiet()
+        dir = next
+    }
+    let st = dir.borrow().fstat() ?? fail .Storage
+    if std.os.current_euid() != .Some(std.sys.stat_uid(st)) || (std.sys.stat_mode(st) & 0o022) != 0 {
+        fail .Storage
+    }
+    dir
+}
+
+priv fn open_blocks(path: str) -> BlockStore needs { std.os.Libc } fails { BlockError } {
+    if path.contains("\0") || path.ends_with("/") { fail .Storage }
+    let parent = std.path.parent(path) ?? ""
+    let leaf = std.path.file_name(path) ?? fail .Storage
+    let dir = block_parent(parent)?
+    defer dir.close_quiet()
+    let identity = std.sys.stat_meta(dir.borrow().fstat() ?? fail .Storage).file_id() ?? fail .Storage
+    BlockStore { parent, identity, name: "$leaf.blocks" }
+}
+
+priv fn BlockStore.directory(store: BlockStore, create: bool) -> std.os.DirFd
+    needs { std.os.Libc } fails { BlockError } {
+    let parent = block_parent(store.parent)?
+    defer parent.close_quiet()
+    let stat = parent.borrow().fstat() ?? fail .Storage
+    if std.sys.stat_meta(stat).file_id() != .Some(store.identity) { fail .Storage }
+    if create {
+        parent.mkdir_at_bytes(store.name, 0o700) catch {
+            std.os.Errno { code } => if code != std.os.EEXIST { fail .Storage }
+        }
+        parent.sync() ?? fail .Storage
+    }
+    let dir = parent.open_dir_at_nofollow(store.name) ?? fail .Storage
+    errdefer dir.close_quiet()
+    let st = dir.borrow().fstat() ?? fail .Storage
+    if std.sys.stat_mode(st) != 0o40700 || std.os.current_euid() != .Some(std.sys.stat_uid(st)) ||
+        std.sys.stat_dev(st) != std.sys.stat_dev(stat) { fail .Storage }
+    dir
+}
+
+priv fn private_file(st: std.sys.CStat) -> bool needs { std.os.Libc } {
+    std.sys.stat_mode(st) == 0o100600 && std.sys.stat_nlink(st) == 1 &&
+        std.os.current_euid() == .Some(std.sys.stat_uid(st))
+}
+
+priv fn block_file(dir: std.os.DirFd, name: str) -> Option<std.sys.Stat>
+    needs { std.os.Libc } fails { BlockError } {
+    let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        std.os.Errno { code } => if code == std.os.ENOENT { return .None } else { fail .Storage }
+    }
+    if !private_file(st) { fail .Storage }
+    .Some(std.sys.stat_meta(st))
+}
+
+priv fn read_block(dir: std.os.DirFd, name: str, block: Block) -> Vec<u8>
+    needs { std.os.Libc } fails { BlockError } {
+    let stat = block_file(dir, name)? ?? fail .Storage
+    if stat.len != block.size { fail .Storage }
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow()
+    let fd = dir.open_at_bytes(name, flags, 0) ?? fail .Storage
+    defer std.os.close_quiet(move fd)
+    let opened = fd.fstat() ?? fail .Storage
+    if !private_file(opened) || std.sys.stat_meta(opened) != stat { fail .Storage }
+    let bytes: Vec<u8> = []
+    while bytes.len() < block.size {
+        let left = block.size - bytes.len()
+        if (bytes.read_from_fd_upto(fd, left) ?? fail .Storage) == 0 { fail .Storage }
+    }
+    if block_file(dir, name)? != .Some(stat) || ichor.content.digest(bytes) != block.digest { fail .Storage }
+    bytes
+}
+
+// The fixed scratch file belongs to this locked owner. A crash before rename
+// can leave just this one bounded file. Never promote it during recovery.
+priv fn write_block(dir: std.os.DirFd, name: str, block: Block, bytes: Vec<u8>, repair: bool)
+    needs { std.os.Libc } fails { BlockError } {
+    let previous = block_file(dir, name)?
+    if previous.is_some() {
+        if (try read_block(dir, name, block)).is_ok() { return }
+        if !repair { fail .Storage }
+    }
+    let temp = ".install"
+    if block_file(dir, temp)?.is_some() { dir.unlink_at(temp, 0) ?? fail .Storage }
+    let fd = dir.open_at_bytes(temp, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL, 0o600) ?? fail .Storage
+    defer { let _ = try dir.unlink_at(temp, 0) }
+    let wrote = try { std.os.write_all(fd, bytes.view_of())?; std.os.sync(fd)? }
+    std.os.close(move fd) ?? fail .Storage
+    if wrote.is_err() { fail .Storage }
+    let _ = read_block(dir, temp, block)?
+    if block_file(dir, name)? != previous { fail .Storage }
+    dir.rename_at_bytes(temp, dir, name) ?? fail .Storage
+    dir.sync() ?? fail .Storage
+}
+
+// A read returns owned bytes before the next request. Jobs and worlds keep
+// detached products. Only a live staging token or a source in the published
+// snapshot (including a retained inverse) can still need these private files.
+priv fn retained_blocks(state: State, uploads: Vec<Upload>, now: u64) -> Set<str> {
+    let retained: Set<str> = Set.new()
+    for source in state.sources {
+        for block in source.blocks { let _ = retained.insert(block.digest.clone()) }
+    }
+    for change in state.history {
+        if change.inverse is .Some(source) {
+            for block in source.blocks { let _ = retained.insert(block.digest.clone()) }
+        }
+    }
+    for upload in uploads {
+        if live(upload, now) { let _ = retained.insert(upload.block.digest.clone()) }
+    }
+    retained
+}
+
+// Only a verified, private primary and its matching copy are collectible.
+// A lone backup is reserved for explicit repair. Removing the backup first
+// leaves a verifiable orphan if interrupted between the two unlinks.
+priv fn retire_block(dir: std.os.DirFd, digest: str) -> bool needs { std.os.Libc } fails { BlockError } {
+    let .Some(primary) = block_file(dir, digest)? else { return false }
+    let block = Block { digest: digest.clone(), size: primary.len }
+    if !block.valid() { return false }
+    let backup = "$digest.backup"
+    let copy = block_file(dir, backup)?
+    let _ = read_block(dir, digest, block)?
+    if copy.is_some() { let _ = read_block(dir, backup, block)? }
+    if block_file(dir, digest)? != .Some(primary) || block_file(dir, backup)? != copy { fail .Storage }
+    if copy.is_some() { dir.unlink_at(backup, 0) ?? fail .Storage }
+    dir.unlink_at(digest, 0) ?? fail .Storage
+    dir.sync() ?? fail .Storage
+    true
+}
+
+priv fn reserve_block(dir: std.os.DirFd, digest: str, state: State, uploads: Vec<Upload>, now: u64)
+    needs { std.os.Libc } fails { BlockError } {
+    // Count a damaged pair as one full slot so repair always has room.
+    let slots: Set<str> = Set.new()
+    for file in dir.list_dir() ?? fail .Storage {
+        if file.name == ".install" { continue }
+        let id = if file.name.len() == 71 && file.name.ends_with(".backup") {
+            file.name[0..64].clone()
+        } else { file.name.clone() }
+        let _ = slots.insert(move id)
+    }
+    if slots.contains(digest) || slots.len() < 128 { return }
+    let retained = retained_blocks(state, uploads, now)
+    let count = slots.len()
+    for id in slots.items_view() {
+        if id.len() != 64 || !std.enc.is_lower_hex(id) || retained.contains(id) { continue }
+        if retire_block(dir, id)? { count -= 1 }
+        if count < 128 { return }
+    }
+    fail .Limit
+}
+
+priv fn install_block(blocks: Blocks, state: State, upload: Upload, now: u64)
+    needs { std.os.Libc } fails { BlockError } {
+    let dir = blocks.store.directory(true)?
+    defer dir.close_quiet()
+    let block = upload.block
+    let backup = "${block.digest}.backup"
+    // The primary is always installed first. A lone backup indicates a
+    // missing primary. Only explicit, authorized repair may restore it.
+    if block_file(dir, backup)?.is_some() && block_file(dir, block.digest)?.is_none() { fail .Storage }
+    reserve_block(dir, block.digest, state, blocks.uploads, now)?
+    write_block(dir, block.digest, block, upload.bytes, false)?
+    write_block(dir, backup, block, upload.bytes, false)?
+    // Also retry the flush when the last attempt lost its result after rename.
+    dir.sync() ?? fail .Storage
+}
+
+priv fn load_block(store: BlockStore, block: Block, require_backup: bool) -> Vec<u8>
+    needs { std.os.Libc } fails { BlockError } {
+    if !block.valid() { fail .Storage }
+    let dir = store.directory(false)?
+    defer dir.close_quiet()
+    if require_backup { let _ = read_block(dir, "${block.digest}.backup", block)? }
+    read_block(dir, block.digest, block)?
+}
+
+/// Call only for a reference reached through an authorized source manifest.
+pub fn Blocks.read(blocks: Blocks, block: Block) -> Option<Vec<u8>> needs { std.os.Libc } {
+    (try load_block(blocks.store, block, false)).ok()
+}
+
+/// Explicit repair never changes the manifest, revision, history or receipt.
+pub fn Blocks.repair(blocks: Blocks, block: Block) -> bool needs { std.os.Libc } {
+    if !block.valid() { return false }
+    let dir = blocks.store.directory(false) ?? return false
+    defer dir.close_quiet()
+    let bytes = read_block(dir, "${block.digest}.backup", block) ?? return false
+    write_block(dir, block.digest, block, bytes, true) ?? return false
+    dir.sync() ?? return false
+    (try read_block(dir, block.digest, block)).is_ok()
+}

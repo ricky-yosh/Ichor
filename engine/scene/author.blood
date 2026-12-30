@@ -1,0 +1,109 @@
+namespace ichor.scene
+
+/// Source edits share the project stream, allocation result and durable key
+/// space. Expired keys stay reserved even after the original result expires.
+@derive(std.Json)
+pub struct SourceAllocation {
+    pub asset_id: str,
+    pub source_revision: u64,
+    pub source_digest: str,
+}
+
+priv fn expired(state: State, receipt: Receipt) -> bool {
+    receipt.source_revision is .Some(revision) && state.revision >= revision &&
+        state.revision - revision >= 2 * RETAINED_EVENTS
+}
+
+priv fn retry(state: State, access: ichor.rpc.Access, key: str, binding: str) -> Option<ichor.rpc.Reply> {
+    for receipt in state.receipts {
+        if receipt.writer != access.writer || receipt.key != key { continue }
+        if receipt.withdrawn || access.restricted || (receipt.requires_reverse && !access.reverse_others) {
+            return .Some(ichor.rpc.reject("capability.denied"))
+        }
+        if expired(state, receipt) { return .Some(ichor.rpc.reject("outcome.unknown")) }
+        if receipt.binding != binding { return .Some(ichor.rpc.reject("idempotency.reused")) }
+        return .Some(ichor.rpc.success(receipt.result))
+    }
+    .None
+}
+
+pub fn source_guard(state: State, access: ichor.rpc.Access, q: ichor.author.Write, binding: str) -> Option<ichor.rpc.Reply> {
+    if access.writer.trim().is_empty() || !access.edit || access.delegated || access.restricted {
+        return .Some(ichor.rpc.reject("capability.denied"))
+    }
+    if q.target != "project" || q.project_id != state.project_id { return .Some(ichor.rpc.reject("scope.invalid")) }
+    if q.idempotency_key is .Some(key) {
+        if retry(state, access, key, binding) is .Some(reply) { return .Some(reply) }
+    }
+    if q.expected_revision != state.revision { return .Some(stale_revision(state, access, q.expected_revision)) }
+    if q.content_generation != state.content_generation { return .Some(ichor.rpc.reject("conflict.stale_generation")) }
+    if q.catalog != state.catalog { return .Some(ichor.rpc.reject("conflict.stale_catalog")) }
+    if state.revision == std.u64.MAX || state.sequence == std.u64.MAX {
+        return .Some(ichor.rpc.reject("revision.exhausted"))
+    }
+    if state.scene_index(q.scene_id).is_none() { return .Some(ichor.rpc.reject("scene.missing")) }
+    .None
+}
+
+/// Only the source owner can construct this draft. The placement edit is
+/// part of the source transaction, so an ordinary edit.undo cannot split it.
+pub fn prepare_source(state: State, access: ichor.rpc.Access, method: str, q: ichor.author.Write,
+    binding: str, allocation: SourceAllocation, placements: Vec<str>, kind: str, sprite: bool = false) -> Prepared {
+    if source_guard(state, access, q, binding) is .Some(reply) { return Prepared { reply } }
+    let .Some(i) = state.scene_index(q.scene_id) else { return rejected("scene.missing") }
+    let draft = Draft { scene: state.scenes[i].clone(), revision: state.revision + 1 }
+    let path = "source/${allocation.asset_id}"
+    let original = q.transaction_id ?? ""
+    if !original.is_empty() {
+        let redo = method == "author.source.redo"
+        let conflict = if redo { "conflict.redo" } else { "conflict.undo" }
+        let found = for record in state.records {
+            if record.event.transaction_id != original { continue }
+            if record.event.operation != "author.source.apply" || record.event.scene_id != q.scene_id ||
+                !record.event.changed_paths.contains(path) || record.active == redo ||
+                (redo && record.undone_by != access.writer) || state.revision - record.last_action >= RETAINED_EVENTS {
+                return rejected(conflict)
+            }
+            if record.event.writer != access.writer && !access.reverse_others { return rejected("capability.denied") }
+            let root = record.clone()
+            // A cook can advance the published generation. Reversal checks
+            // editable source identity and never restores the old generation.
+            root.event.content_generation = state.content_generation.clone()
+            if collision(state, root, access.writer) { return rejected(conflict) }
+            root.event.changed_paths.retain { changed => changed != path }
+            let .Some(reversed) = reverse_draft(state, root, redo) else { return rejected(conflict) }
+            draft = move reversed
+            break true
+        } else { false }
+        if !found { return rejected(conflict) }
+    } else {
+        let prior = if q.scope == "fork" { q.asset_id.clone() } else { "" }
+        for id in placements {
+            let .Some(j) = draft.scene.object_index(id) else { return rejected("object.missing") }
+            if draft.scene.objects[j].asset_id != prior { return rejected("asset.binding") }
+            if sprite {
+                let linked = false
+                for obj in mut draft.scene.objects {
+                    if obj.reference_id != id || obj.asset_kind != "animation" { continue }
+                    if linked || obj.asset_id != "$prior.clip" { return rejected("asset.binding") }
+                    linked = true
+                    obj.asset_id = "${allocation.asset_id}.clip"
+                    obj.asset_revision = draft.revision
+                    obj.revision = draft.revision
+                    draft.touched.push(obj.object_id.clone())
+                    draft.changed_paths.push("${q.scene_id}/${obj.object_id}/asset")
+                }
+                if !linked { return rejected("asset.binding") }
+            }
+            draft.scene.objects[j].asset_id = allocation.asset_id.clone()
+            draft.scene.objects[j].asset_kind = kind.clone()
+            draft.scene.objects[j].asset_revision = draft.revision
+            draft.scene.objects[j].revision = draft.revision
+            draft.touched.push(id.clone())
+            draft.changed_paths.push("${q.scene_id}/$id/asset")
+        }
+    }
+    draft.changed_paths.push(path)
+    draft.source = .Some(allocation.clone())
+    publish_edit(state, access, method, draft, q.idempotency_key ?? "", binding, original)
+}

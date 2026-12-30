@@ -1,0 +1,200 @@
+namespace ichorchecks
+
+// Use the 3D template's ordinary movement system and event capability.
+// The game knows no timeline ID, media product, or cinematic clock.
+priv fn arrival_game() -> str {
+    r#"namespace game
+
+pub fn register() -> Vec<System> {
+    [.{ id: "movement", update: movement }]
+}
+
+priv fn movement(input: GameInput, prior: GameOutput, mut out: Changes) {
+    if input.world.tick == 0 || input.code == 5 { out.events.push(.{ name: "arrival" }) }
+    if input.code == 4 { out.events.push(.{ name: "cinema.skip" }) }
+    for actor in input.world.actors {
+        if actor.id == input.world.player_id || !actor.shape.is_empty() { continue }
+        let obj = actor.clone()
+        obj.shape = "box"
+        out.put.push(move obj)
+    }
+}
+"#
+}
+
+priv fn film_ticks(count: u64) -> std.json.Value needs { std.test.Asserts } {
+    value(Vec.filled<i64>(count, 0))
+}
+
+priv fn film_audio(h: App, state: std.json.Value, first: u64, frames: u64, cue: str) -> str
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError } {
+    let mix = h.call("run.audio", at_snapshot(state))?
+    assert number(mix, "cinema_span.first") == first + 800 && number(mix, "cinema_span.frames") == frames
+    if cue.is_empty() { assert !key_names(mix).contains("cinema_starts") }
+    else { assert column(field(mix, "cinema_starts"), "clip") == [cue.clone()] }
+    let wav = base64(mix, "wav_base64")
+    let pcm = samples(wav)
+    assert pcm.len() == frames && sha(wav) == text(mix, "sha256")
+    let mismatch: u64 = 0
+    for i in 0..frames {
+        let at = first + i
+        let phase = (at % 96).to_i64() - 48
+        let value = 16 * (24 - (if phase < 0 { -phase } else { phase }))
+        let impulse: i64 = if at == 192137 { 4096 } else { 0 }
+        if pcm[i] != value + impulse { mismatch += 1 }
+    }
+    assert mismatch == 0
+    sha(wav)
+}
+
+priv struct FilmRun {
+    staged: std.json.Value, pin: std.json.Value, scene: std.json.Value, build: std.json.Value, run: std.json.Value,
+}
+
+priv fn start_dawn(h: App, source: str) -> FilmRun
+    needs { std.sys.Env, std.sys.Process, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno } {
+    let _ = h.call("project.create", create_game("3d"))?
+    overwrite("$source/src/game.blood", std.bytes.of_str(arrival_game()))?
+    let project = h.reconcile("adopt-game")?
+    let _ = dawn_create(h)?
+    let edits = json(r#"[
+        {"op":"cinema.shot.roll","shot":"A","tick":192},
+        {"op":"cinema.clip.trim","track":"Oar","id":"swing","start":186,"end":300},
+        {"op":"cinema.clip.move","track":"Foley","id":"splash","start":192137}]"#)
+    let _ = h.call("author.source.apply", keyed(put(dawn_request(2, 2, "cg-1"), "commands", edits), "cut"), "a")?
+    let stage = merge(project_params(), json(r#"{"expected_revision":3,"expected_content_revision":3,
+        "license":"CC0","notice":"Dawn scene","idempotency_key":"stage-runtime"}"#))
+    let staged = h.call("project.stage", stage)?
+    let pin = publish_content(h, number(staged, "content_revision"))?
+    let build = media_build(h, project, pin, "release", "build", "start")?
+    let scene = h.call("session.snapshot", project_scene())?
+    let world = h.call("session.snapshot", play_world())?
+    let run = h.call("run.start_authored", authored_start(build, scene, world, "open"))?
+    FilmRun { staged, pin, scene, build, run }
+}
+
+test "CINEMA-002 cinema-dawn-v1 live event, failed step, rewind, replay and installed camera with dry mix" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = h.media("cinema-game")?
+        defer std.sys.IoChild.abort(move server)
+        let source = dir.join("source")?
+        let film = start_dawn(h, source)?
+        let run = film.run
+        let before = h.call("run.play", put(action(run, "lead"), "actions", film_ticks(192)))?
+        assert number(before, "authored.cinema.step.tick") == 191 && text(before, "authored.cinema.step.frame.shot") == "A"
+        let lead = film_audio(h, before, 0, 153600, "theme")?
+        let cut = h.call("run.play", action(before, "cut-b", json(r#"{"actions":[0]}"#)))?
+        let view = json(r#"{"view":{"width":400,"height":240}}"#)
+        let start_b = film_audio(h, cut, 153600, 800, "")?
+        let camera = h.call("run.render", merge(at_snapshot(cut), view))?
+        assert flag(cut, "authored.cinema.step.frame.cut") && number(camera, "origin.tick") == 193
+        assert text(cut, "authored.cinema.step.frame.shot") == "B" && real(camera, "origin.viewport.x") == 4.0
+        let middle = h.call("run.play", put(action(cut, "middle"), "actions", film_ticks(47)))?
+        assert number(middle, "authored.cinema.step.tick") == 239 && flag(middle, "paused")
+        let row = film_audio(h, middle, 154400, 37600, "")?
+        let name = json(r#"{"name":"boat"}"#)
+        let saved = h.call("run.checkpoint", action(middle, "save", name))?
+        let bad = action(saved, "fail", json(r#"{"actions":[0,1001]}"#))
+        let _ = h.call("run.play", bad, "owner", "game.unknown_action")?
+        let stayed = h.call("run.snapshot", pick(saved, ["target", "world_id"]))?
+        assert equivalent(at_snapshot(stayed), at_snapshot(saved)) && number(stayed, "authored.cinema.step.tick") == 239
+        let single = json(r#"{"actions":[0]}"#)
+        let request = action(saved, "step", single)
+        let played = h.call("run.play", request)?
+        assert equivalent(h.call("run.play", request)?, played)
+        assert number(played, "authored.cinema.step.frame.poses.0.source_tick") == 72
+        assert real(played, "authored.cinema.step.frame.poses.0.value.0") == 9.0
+        let impulse = film_audio(h, played, 192000, 800, "splash")?
+        let picture = h.call("run.render", merge(at_snapshot(played), view))?
+        let trace = h.call("run.recording", at_snapshot(played))?
+        let boat = h.call("run.play", put(action(played, "boat"), "actions", film_ticks(197)))?
+        assert text(boat, "authored.cinema.step.frame.shot") == "B" && number(boat, "authored.cinema.step.tick") == 437
+        let end_b = film_audio(h, boat, 192800, 157600, "")?
+        let lantern = h.call("run.play", action(boat, "lantern", single))?
+        assert text(lantern, "authored.cinema.step.frame.shot") == "C" && flag(lantern, "authored.cinema.step.frame.cut")
+        let start_c = film_audio(h, lantern, 350400, 800, "")?
+        let tail = h.call("run.play", put(action(lantern, "tail"), "actions", film_ticks(161)))?
+        assert text(tail, "authored.cinema.step.frame.shot") == "C" && number(tail, "authored.cinema.step.tick") == 599
+        let end_c = film_audio(h, tail, 351200, 128800, "")?
+        let done = h.call("run.play", action(tail, "done", single))?
+        assert flag(done, "authored.cinema.step.cancel_previous") && number(done, "authored.cinema.step.tick") == 600
+        let normal = h.call("run.render", merge(at_snapshot(done), view))?
+        assert text(h.call("run.audio", at_snapshot(done))?, "wav_base64").is_empty()
+        let complete = h.call("run.recording", at_snapshot(done))?
+        let verify = put(action(done, "verify", pick(complete, ["sha256"])), "event_tick", json("241"))
+        let replay = h.call("run.replay", verify)?
+        assert number(replay, "verified_ticks") == 601
+        assert equivalent(field(replay, "moment.cinema"), field(played, "authored.cinema"))
+        let back = h.call("run.rewind", action(done, "back", name))?
+        assert text(h.call("run.audio", at_snapshot(back))?, "wav_base64").is_empty()
+        let repeated = h.call("run.play", action(back, "again", single))?
+        assert equivalent(h.call("run.recording", at_snapshot(repeated))?, trace)
+        assert film_audio(h, repeated, 192000, 800, "splash")? == impulse
+        let skipped = h.call("run.play", action(repeated, "skip", json(r#"{"actions":[4]}"#)))?
+        assert flag(skipped, "authored.cinema.step.cancel_previous")
+        assert text(h.call("run.audio", at_snapshot(skipped))?, "wav_base64").is_empty()
+        let fresh = h.call("run.play", action(skipped, "again-film", json(r#"{"actions":[5]}"#)))?
+        assert number(fresh, "authored.cinema.step.instance") == 243 && number(fresh, "authored.cinema.step.tick") == 0
+        let pins = merge(pick(film.pin, ["content_generation", "project_snapshot"]), pick(film.build, ["build_digest"]))
+        let scope = merge(merge(project_params(), pick(film.scene, ["revision"])), pick(film.staged, ["roots"]))
+        let prepare = keyed(put(merge(scope, pins), "current_only", value(true)), "export")
+        let job = h.call("export.prepare", prepare)?
+        let package = text(h.call("export.publish", pick(job, ["job_id"]))?, "package_hash")
+        h.stop(mut server)?
+        std.sys.Fs.rename(source, dir.join("offline")?)?
+        let installed = dir.join("installed")?
+        let path = manifest_path(dir.join("packages")?, package)
+        let copy = installer(["install", installed.clone(), path.clone(), package.clone()])?
+        assert text(copy, "package_hash") == package
+        std.sys.Fs.rename(path, dir.join("detached")?)?
+        let batches: Vec<(u64, str)> = [(192, lead), (1, start_b), (47, row), (1, impulse),
+            (197, end_b), (1, start_c), (161, end_c)]
+        let tick: u64 = 0
+        for (count, expected) in batches {
+            tick += count
+            let next = installer(["play", installed.clone(), package.clone(), "--actions", film_ticks(count).encode()])?
+            assert text(next, "cinema_wav_sha256") == expected
+            assert number(next, "cinema.step.tick") == tick - 1
+            if tick == 240 { assert !key_names(next).contains("cinema_starts") }
+            if tick == 241 {
+                assert equivalent(field(next, "cinema"), field(played, "authored.cinema"))
+                assert equivalent(field(next, "game"), field(played, "authored.game"))
+                assert text(next, "ppm_base64") == text(picture, "ppm_base64")
+            }
+        }
+        let end = installer(["play", installed, package, "--actions", "[0]"])?
+        assert equivalent(field(end, "cinema"), field(done, "authored.cinema"))
+        assert text(end, "ppm_base64") == text(normal, "ppm_base64")
+        assert !key_names(end).contains("cinema_wav_sha256")
+    }
+}
+
+test "CINEMA-002 live rights withdrawal refuses stale reads and returns the camera to gameplay" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = h.media("cinema-withdraw")?
+        defer std.sys.IoChild.abort(move server)
+        let film = start_dawn(h, dir.join("source")?)?
+        let single = json(r#"{"actions":[0]}"#)
+        let view = json(r#"{"view":{"width":400,"height":240}}"#)
+        let fresh = h.call("run.play", action(film.run, "launch", single))?
+        assert number(fresh, "authored.cinema.step.tick") == 0
+        let _ = film_audio(h, fresh, 0, 800, "theme")?
+        let rev = number(h.call("content.pin", project_params())?, "revision")
+        let _ = h.call("asset.revoke", keyed(put(revision(project_params(), rev), "asset_id", str_value("hit")), "deny"))?
+        let _ = h.call("run.audio", at_snapshot(fresh), "owner", "asset.rights")?
+        let _ = h.call("run.render", merge(at_snapshot(fresh), view), "owner", "asset.rights")?
+        let lost = h.call("run.play", action(fresh, "withdrawn", single))?
+        assert text(lost, "authored.cinema.step.lost.code") == "asset.rights"
+        assert number(lost, "authored.cinema.step.lost.tick") == 1
+        assert text(h.call("run.audio", at_snapshot(lost))?, "wav_base64").is_empty()
+        let _ = h.call("run.render", merge(at_snapshot(lost), view))?
+        h.stop(mut server)?
+    }
+}

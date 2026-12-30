@@ -1,0 +1,339 @@
+namespace ichoreditor
+
+// Width in the current draw can lead the last host resize notification.
+priv fn inspector_width(mut v: ui.View<Action>, e: Editor, id: u64, floating: Option<Card>) -> f32 {
+    let inset = 2.0 * e.appearance.pad()
+    if floating is .Some(card) { return card.rect.width.to_f32() - inset }
+    let .Some(pos) = e.layout.locate(id) else { return 0.0 }
+    let root = e.layout.roots[pos.root]
+    let area = workspace_area(e, root.id, v.width().to_u64(), v.height().to_u64())
+    let pane = root.groups[pos.group].id
+    if root.geometry(area.width, area.height) is .Some(boxes) &&
+        boxes.visible_rect(pane, e.zoom.lookup(root.id) ?? 0) is .Some(rect) { return rect.width.to_f32() - inset }
+    area.width.to_f32() - inset
+}
+
+priv fn inspector_rule(mut v: ui.View<Action>, a: Appearance, key: str) {
+    let style = v.style(ui.Style { bg: .Some(a.color(.Rule)) })
+    v.spacer_styled(key, .Fill, .Fixed(a.stroke()), style)
+}
+
+// A long object name must not push Pin or Hide outside the hit rectangle.
+// Keep the entire name on the accessible heading and in the name editor.
+priv fn inspector_ellipsis(mut v: ui.View<Action>, title: str, room: f32, style: ui.StyleId) -> str {
+    let font = v.lookup_style(style).font
+    let label = title.clone()
+    if v.measure_text(title, font) > room {
+        let low: u64 = 0
+        let high = title.len()
+        while low < high {
+            let mid = low + (high - low + 1) / 2
+            let part = title[0..title.floor_char_boundary(mid)]
+            if v.measure_text("$part…", font) <= room { low = mid }
+            else { high = mid - 1 }
+        }
+        label = "${title[0..title.floor_char_boundary(low)]}…"
+    }
+    label
+}
+
+priv fn inspector_title(mut v: ui.View<Action>, a: Appearance, title: str, room: f32) {
+    let style = a.caption_style(mut v, .Heading)
+    let label = inspector_ellipsis(mut v, title, room, style)
+    v.text_box("title", label, .Fill, .Fixed(a.target()), style)
+    v.describe_heading()
+    if label != title { v.describe(0, title) }
+}
+
+priv fn inspector_pin(mut v: ui.View<Action>, a: Appearance, id: u64, pinned: bool) {
+    a.icon(mut v, "pin", if pinned { "Unpin" } else { "Pin" }, if pinned { .Unpin } else { .Pin },
+        if pinned { .Selected } else { .Normal }, .Inspector { panel: id, command: .Pin })
+    v.describe(if pinned { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE },
+        if pinned { "Unpin object" } else { "Pin object" })
+}
+
+priv fn docked_title(mut v: ui.View<Action>, e: Editor, id: u64, title: str, width: f32) {
+    let a = e.appearance
+    let room = width - 2.0 * (a.gap() + a.target())
+    if room < a.target() {
+        inspector_title(mut v, a, title, width)
+        return
+    }
+    v.row("identity", ui.Box.row(a.gap())) { mut v =>
+        inspector_title(mut v, a, title, room)
+        inspector_pin(mut v, a, id, e.object_pinned(id))
+        a.icon(mut v, "hide", "Hide Inspector", .Close, .Normal, .Inspector { panel: id, command: .Hide })
+    }
+}
+
+priv fn inspector_caption(mut v: ui.View<Action>, a: Appearance, key: str, text: str, width: f32) {
+    let style = v.style(ui.Style {
+        font: ui.Font.sized(a.metrics.body.to_f32() * a.scale(), ui.FACE_SEMIBOLD),
+        color: .Some(a.color(.Accent)),
+    })
+    let label = inspector_ellipsis(mut v, text, width, style)
+    v.text_box(key, label, .Fill, .Hug, style)
+    if label != text { v.describe(0, text) }
+}
+
+priv fn property_search(mut v: ui.View<Action>, a: Appearance, id: u64, query: str) {
+    v.row("properties", ui.Box.row(a.gap())) { mut v =>
+        let style = a.search_style(mut v, "filter")
+        v.field("filter", "Search properties", query, ui.FieldSpec { style, h: .Fixed(a.target()) }) { move value =>
+            .Inspector { panel: id, command: .Filter(move value) }
+        }
+        a.search_mark(mut v, a.target())
+        if !query.is_empty() {
+            a.icon(mut v, "clear", "Clear property search", .Close, .Normal, .Inspector { panel: id, command: .Filter("") })
+        }
+    }
+}
+
+priv fn inspector_matches(query: str, section: str) -> bool {
+    query.is_empty() || std.text.lower(section).contains(query)
+}
+
+priv fn custom_match(query: str, target: ichor.scene.Object) -> bool {
+    if inspector_matches(query, "Custom components") { return true }
+    for component in target.components {
+        if !ichor.ecs.custom_id(component.kind) { continue }
+        if inspector_matches(query, component.kind) { return true }
+        for field in component.fields {
+            if inspector_matches(query, field.id) { return true }
+        }
+    }
+    false
+}
+
+priv fn inspector_section(mut v: ui.View<Action>, a: Appearance, key: str, title: str) {
+    inspector_rule(mut v, a, key)
+    a.heading(mut v, title)
+}
+
+// Use the same value as draft_for, including the implicit unit scale and
+// zero rotation. Rounded display values could misrepresent a saved edit.
+priv fn axis_value(item: ichor.scene.Object, name: str, index: u64) -> str {
+    if name == "Rotation" { return "${std.json.encode(item.rotation_degrees(index))}°" }
+    if name == "Scale" { return std.json.encode(item.scale_factor(index)) }
+    std.json.encode(item.position[index])
+}
+
+priv fn axis_chip(mut v: ui.View<Action>, a: Appearance, key: str, label: str, detail: str, move action: Option<Action>, height: f32, inset: f32) {
+    if action is .Some(press) {
+        let base = a.button_style(mut v, .Normal, key)
+        let style = v.style(ui.Style {
+            bg: .Some(a.color(.Canvas)), pad: ui.Insets.xy(inset, 0.0), ..v.lookup_style(base)
+        })
+        v.button_box(key, label, .Fill, .Fixed(height), style, move press)
+        v.describe(0, "Edit $detail")
+    } else {
+        let style = v.style(ui.Style {
+            font: ui.Font.aligned(a.metrics.body.to_f32() * a.scale(), ui.FACE_MEDIUM, .Center),
+            bg: .Some(a.color(.Canvas)), color: .Some(a.color(.Text)), text_trim: .Cap,
+            radius: a.metrics.radius.to_f32() * a.scale(),
+        })
+        v.text_box(key, label, .Fill, .Fixed(height), style)
+        v.describe(ui.READ_ONLY, detail)
+    }
+}
+
+priv fn inspector_line(mut v: ui.View<Action>, key: str, fits: bool, a: Appearance, body: |mut ui.View<Action>| -> ()) {
+    if fits { v.row(key, ui.Box.row(a.gap()), body) }
+    else { v.col(key, ui.Box.col(a.gap()), body) }
+}
+
+priv fn transform_controls(mut v: ui.View<Action>, a: Appearance, id: u64, item: ichor.scene.Object,
+    revision: u64, floating: Option<Card>, writable: bool, width: f32, name: str, quick: bool) {
+    let font = ui.Font.sized(a.metrics.body.to_f32() * a.scale(), ui.FACE_SEMIBOLD)
+    let narrow = !quick && floating is .Some(card) && card.compact
+    let inset = if narrow { a.gap() * 0.5 } else { a.gap() }
+    let title = if narrow { v.measure_text(name, font).ceil() } else { v.measure_text("Rotation", font).ceil() + a.gap() }
+    let labels = ["X", "Y", "Z"]
+    let keys = ["move", "move-y", "move-z"]
+    let texts: Vec<str> = []
+    let widest: f32 = 0.0
+    for i in 0..3 {
+        let value = axis_value(item, name, i)
+        let text = "${labels[i]} $value"
+        widest = std.num.max(widest, v.measure_text(text, font).ceil())
+        texts.push(move text)
+    }
+    // The compact viewport has one row left after placement and search.
+    // Share spare width across the six chip edges before wrapping the
+    // caption. Keep the full values, minimum targets and inter-chip gaps.
+    if narrow {
+        let spare = width - title - 3.0 * (widest + a.gap())
+        if spare >= 0.0 { inset = std.num.min(inset, (spare / 6.0).floor()) }
+    }
+    let required = 3.0 * std.num.max(a.target(), widest + 2.0 * inset) + 2.0 * a.gap()
+    let position = name == "Position"
+    let own_row = (quick && position) || required + title + a.gap() > width
+    let key = if position { if quick { "edit" } else { "position" } } else if name == "Rotation" { "rotate" } else { "scale" }
+    if own_row {
+        v.row("caption-$key", ui.Box.row(a.gap())) { mut v =>
+            let style = a.caption_style(mut v, .Body)
+            v.text_box("label", name, .Fill, .Fixed(a.target()), style)
+            if quick && position {
+                let hint = a.caption_style(mut v, .Muted)
+                v.text_box("reference", "Local · r$revision", .Hug, .Fixed(a.target()), hint)
+            }
+        }
+    }
+    inspector_line(mut v, key, required <= width, a) { mut row =>
+        if writable && !position {
+            // Keep the whole-property keyboard target for trial return.
+            row.on_click(.Inspector { panel: id, command: .Axis {
+                name: name.clone(), index: 0, object: item.object_id.clone(), generation: item.generation, revision, card: floating,
+            } })
+            row.describe_label(name)
+            row.describe(0, "Edit ${std.text.lower(name)}")
+        }
+        if !own_row {
+            let style = a.caption_style(mut row, .Body)
+            row.text_box("label", name, .Fixed(title), .Fixed(a.target()), style)
+        }
+        for i in 0..3 {
+            let value = axis_value(item, name, i)
+            let detail = "$name ${labels[i]} · $value"
+            let action: Option<Action> = if !writable { .None }
+                else if quick && position && floating is .Some(card) {
+                    .Some(.Inspector { panel: id, command: .Position {
+                        index: i, object: item.object_id.clone(), generation: item.generation, revision, card,
+                    } })
+                } else {
+                    .Some(.Inspector { panel: id, command: .Axis {
+                        name: name.clone(), index: i, object: item.object_id.clone(), generation: item.generation, revision, card: floating,
+                    } })
+                }
+            let height = if quick && floating is .Some(card) && !card.compact { a.target() + a.pad() } else { a.target() }
+            axis_chip(mut row, a, keys[i], texts[i], detail, move action, height, inset)
+        }
+    }
+}
+
+priv fn asset_control(mut v: ui.View<Action>, e: Editor, id: u64) {
+    let a = e.appearance
+    if e.can_open_terrain(id) {
+        a.nav_symbol(mut v, "terrain", "Edit terrain", .Terrain, .Normal, .Fill, .Terrain { panel: id, action: .Open })
+    }
+    if e.can_open_mesh(id) {
+        a.nav_symbol(mut v, "mesh", "Edit model", .Model, .Normal, .Fill, .Mesh { panel: id, action: .Open })
+    }
+}
+
+priv fn quick_properties(mut v: ui.View<Action>, e: Editor, id: u64, item: ichor.scene.Object, p: Projection, card: Card) {
+    let revision = p.snapshot.revision
+    let a = e.appearance
+    let width = card.rect.width.to_f32() - 2.0 * a.pad()
+    let writable = e.client.allowed("author.batch.apply")
+    transform_controls(mut v, a, id, item, revision, .Some(card), writable, width, "Position", true)
+    if e.inspector_delta(id, p) is .Some(delta) { delta_label(mut v, a, delta) }
+    if !card.compact && (writable || e.can_open_terrain(id) || e.can_open_mesh(id)) {
+        inspector_rule(mut v, a, "links-rule")
+    }
+    if writable {
+        // A trial accepted in either presentation returns to edit/rename.
+        v.scope("edit", |move action: Action| -> Action { move action }) { mut v =>
+            object_control(mut v, a, id, "rename", "Edit name", "Name", .Pencil)
+        }
+    }
+    asset_control(mut v, e, id)
+}
+
+priv fn object_control(mut v: ui.View<Action>, a: Appearance, id: u64, key: str, label: str, name: str, symbol: GlassIcon) {
+    a.nav_symbol(mut v, key, label, symbol, .Normal, .Fill, .Edit { panel: id, axis: name.clone() })
+}
+
+priv fn transform_summary(mut v: ui.View<Action>, a: Appearance, item: ichor.scene.Object, revision: u64, width: f32, title: ui.StyleId) {
+    inspector_rule(mut v, a, "transform-rule")
+    let project = "Project · r$revision · ${std.json.encode(item.position)}"
+    let style = a.caption_style(mut v, .Muted)
+    let required = v.measure_text("Local transform", v.lookup_style(title).font) + a.gap() +
+        v.measure_text(project, v.lookup_style(style).font)
+    if required.ceil() <= width {
+        v.row("transform", ui.Box.row(a.gap())) { mut v =>
+            v.text_box("title", "Local transform", .Fill, .Fixed(a.target()), title)
+            v.describe_heading()
+            v.text_box("project", project, .Hug, .Fixed(a.target()), style)
+        }
+    } else {
+        a.heading(mut v, "Local transform")
+        let muted = a.style(mut v, .Muted)
+        v.text_box("project", project, .Fill, .Hug, muted)
+    }
+}
+
+priv fn inspector_details(mut v: ui.View<Action>, e: Editor, id: u64, p: Projection, item: ichor.scene.Object,
+    floating: Option<Card>, width: f32) {
+    let a = e.appearance
+    let writable = e.client.allowed("author.batch.apply")
+    let properties = if e.inspectors.get_view(id) is .Some(state) { state.properties.clone() } else { "" }
+    property_search(mut v, a, id, properties)
+    let query = std.text.lower(properties.trim())
+    let spatial = item.position.len() == 3
+    let position = (spatial || writable) && inspector_matches(query, "Transform Position")
+    let rotation = spatial && inspector_matches(query, "Transform Rotation")
+    let scale = spatial && inspector_matches(query, "Transform Scale")
+    let name = writable && inspector_matches(query, "Object name")
+    let hierarchy = (writable && inspector_matches(query, "Object New child Copy")) ||
+        (!item.parent_id.is_empty() && inspector_matches(query, if writable { "Object Parent Delete" } else { "Object Parent" }))
+    let asset = !item.asset_id.is_empty() && inspector_matches(query, "Asset ${item.asset_kind} ${item.asset_id}")
+    let actor = if item.actor.is_some() { inspector_matches(query, "Actor Shape Solid Collision layer Health Value Visible Color") }
+        else { e.client.review.is_none() && e.client.unresolved.is_none() && e.client.actor_allowed("Actor add") &&
+            inspector_matches(query, "Add Actor") }
+    let custom = (!item.components.is_empty() || e.client.data_ready("Data add")) && custom_match(query, item)
+    let revision = p.snapshot.revision
+    let title = a.caption_style(mut v, .Heading)
+    let room = width - (if floating.is_some() { 4.0 } else { 2.0 }) * (a.target() + a.gap())
+    if (query.is_empty() || name) && v.measure_text(item.name, v.lookup_style(title).font) > room {
+        paragraph(mut v, item.name, a)
+    }
+    if position || rotation || scale {
+        // Rune tabs through displayed controls. In four-row cards keep
+        // the first matching axis row directly next to the search field.
+        let compact = floating is .Some(card) && card.compact
+        if !compact { transform_summary(mut v, a, item, revision, width, title) }
+        if position && spatial { transform_controls(mut v, a, id, item, revision, floating, writable, width, "Position", false) }
+        if rotation { transform_controls(mut v, a, id, item, revision, floating, writable, width, "Rotation", false) }
+        if scale { transform_controls(mut v, a, id, item, revision, floating, writable, width, "Scale", false) }
+        if compact { transform_summary(mut v, a, item, revision, width, title) }
+    }
+    if writable && (name || position) {
+        let move_label = if spatial { "Edit position" } else { "Add position" }
+        let font = ui.Font.sized(a.metrics.body.to_f32() * a.scale(), ui.FACE_SEMIBOLD)
+        let pair = 2.0 * (a.target() + 2.0 * a.pad() + v.measure_text(move_label, font)) + a.gap()
+        inspector_line(mut v, "edit", pair <= width, a) { mut v =>
+            if name { object_control(mut v, a, id, "rename", "Edit name", "Name", .Pencil) }
+            if position { object_control(mut v, a, id, "move", move_label, "Position", .Move) }
+        }
+    }
+    if e.inspector_delta(id, p) is .Some(delta) { delta_label(mut v, a, delta) }
+    if asset {
+        inspector_section(mut v, a, "asset-rule", "Asset")
+        paragraph(mut v, "${item.asset_kind} · ${item.asset_id}", a)
+        asset_control(mut v, e, id)
+    }
+    if hierarchy {
+        inspector_section(mut v, a, "object-rule", "Hierarchy")
+        if !item.parent_id.is_empty() { paragraph(mut v, "Parent · ${item.parent_id}", a) }
+        if writable {
+            object_control(mut v, a, id, "child", "New child", "New child", .Plus)
+            object_control(mut v, a, id, "copy", "Copy object", "Duplicate", .Layers)
+            if !item.parent_id.is_empty() {
+                object_control(mut v, a, id, "parent", "Change parent", "Parent", .Scenes)
+                object_control(mut v, a, id, "delete", "Delete…", "Delete", .Minus)
+            }
+        }
+    }
+    if actor || custom {
+        inspector_rule(mut v, a, "components-rule")
+        if actor { actor_inspector(mut v, e.client, id, item, a) }
+        if custom { component_data(mut v, a, e.client, id, item) }
+    }
+    if query.is_empty() && !e.object_pinned(id) {
+        inspector_section(mut v, a, "scene-rule", "Scene objects")
+        objects(mut v, a, id, p)
+    } else if !name && !position && !rotation && !scale && !hierarchy && !asset && !actor && !custom {
+        a.label(mut v, "No matching properties")
+    }
+}

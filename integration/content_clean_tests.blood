@@ -1,0 +1,133 @@
+namespace ichorchecks
+
+// Compare consumer-visible data, including the complete byte vectors and
+// both sides of every recipe edge. No application state is shared by runs.
+@derive(Eq)
+priv struct CleanImport {
+    sources: Vec<str>,
+    publication: str,
+    products: Vec<str>,
+    keys: Vec<str>,
+    environment: str,
+    issue: str,
+}
+
+priv fn source_file(name: str, pixel: str) -> str {
+    if name == "paint.ppm" { return "P6 1 2 255 rgb$pixel" }
+    if name == "stone.json" {
+        return r#"{"format":"material","version":2,"objects":[{"object_id":"wall","assets":[{"asset_id":"paint","kind":"texture"}]}]}"#
+    }
+    r#"{"format":"scene","version":2,"objects":[{"object_id":"arch","assets":[{"asset_id":"stone","kind":"material"}]}]}"#
+}
+
+priv fn clean_products(h: App, pin: std.json.Value) -> Vec<std.json.Value>
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let products: Vec<std.json.Value> = []
+    let previous = ""
+    let key = ""
+    for (id, kind) in [("paint", "texture"), ("stone", "material"), ("level", "scene")] {
+        let query = merge(project_params(), obj([("asset_id", str_value(id)), ("kind", str_value(kind))]))
+        let product = h.call("content.resolve", merge(query, pick(pin, ["content_generation"])))?
+        let data = raw_array(product, "data")
+        assert !data.is_empty() && sha(data) == text(product, "product_hash")
+        assert text(product, "asset_id") == id && text(product, "kind") == kind
+        assert lower_hex(text(product, "key"), 64) && lower_hex(text(product, "recipe.source_hash"), 64)
+        let edges = items(field(product, "recipe.dependencies"))
+        if previous.is_empty() {
+            assert edges.is_empty() && flag(product, "recipe.flip_y")
+        } else {
+            assert edges.len() == 1 && text(edges[0], "asset_id") == previous && text(edges[0], "key") == key
+            assert field(product, "recipe.environment") == field(products[0], "recipe.environment")
+        }
+        key = text(product, "key")
+        previous = id.clone()
+        products.push(move product)
+    }
+    products
+}
+
+priv fn clean_import(reverse: bool, pixel: str) -> CleanImport
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let dir = temporary()?
+    defer Workspace.close(move dir)
+    let art = dir.join("source")?
+    std.sys.Fs.create_dir(art)?
+    // The fixture fixes canonical enumeration even if the directory's
+    // insertion order is reversed. Neither path nor mtime enters a request.
+    let order = ["level.json", "paint.ppm", "stone.json"]
+    for i in 0..order.len() {
+        let name = order[if reverse { order.len() - i - 1 } else { i }]
+        std.sys.write_text("$art/$name", source_file(name, pixel))?
+    }
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(art)? { names.push(entry.name.clone()) }
+    names.sort()
+    assert names == order
+    let h = App.new(dir.path())
+    h.env = .Some(env_with(["LC_ALL=C", "LANG=C", "TZ=UTC"]))
+    let service = h.start()?
+    defer std.sys.IoChild.abort(move service)
+    let sources: Vec<str> = []
+    for name in names {
+        let id = name.split(".")[0]
+        let kind = if id == "paint" { "texture" } else if id == "stone" { "material" } else { "scene" }
+        let bytes = std.sys.Fs.read("$art/$name")?
+        let source = imported(id, kind, name, bytes, "Workshop")
+        if kind == "texture" { source = put(source, "flip_y", value(true)) }
+        let request = put(revision(project_params(), sources.len()), "source", source)
+        let receipt = h.call("asset.import", request)?
+        assert number(receipt, "revision") == sources.len() + 1
+        let record = h.call("asset.inspect", put(project_params(), "asset_id", str_value(id)))?
+        assert text(record, "source_hash") == sha(bytes)
+        sources.push(record.encode())
+    }
+    let prepare = put(revision(project_params(), 3), "clean", value(true))
+    let ticket = h.call("content.prepare", prepare)?
+    assert items(field(ticket, "reused")).is_empty()
+    let pin = h.call("content.publish", publish_params(ticket))?
+    assert pin == h.call("content.pin", project_params())?
+    assert text(pin, "project_snapshot") == text(ticket, "project_snapshot")
+    assert field(pin, "products").len() == 3
+    let products = clean_products(h, pin)?
+    let image = raw_array(products[0], "data")
+    assert image.len() == 16 && std.bytes.ends_with(image, b"rgb\xff")
+    assert std.bytes.eq(image[8..11], pixel) && image[11] == 255
+    let profile = field(products[0], "recipe.environment")
+    let target = if std.os.linux() { "linux-x86_64-dev" } else { "macos-arm64-dev" }
+    assert text(profile, "target") == target && text(profile, "paths") == "ascii-folded/byte-order"
+    let versions = read_json("tools/qualification/manifest.json")?
+    let host = if std.os.linux() { "Linux x86_64" } else { "Darwin arm64" }
+    let version = text(versions, "compiler")
+    let archive = text(versions, "archives.$host")
+    assert text(profile, "toolchain") == "blood-$version-sha256:$archive" && number(profile, "importer_version") == 1
+    let importer = text(profile, "implementation")
+    assert lower_hex(importer, 64) && std.sys.Fs.read_text("engine/content/implementation.blood")?.contains(importer)
+    let _ = h.call("asset.remove", put(revision(project_params(), 3), "asset_id", str_value("paint")))?
+    let issue = h.call("content.prepare", revision(project_params(), 4), "owner", "scan.missing")?
+    assert text(issue, "details.asset_id") == "stone" && text(issue, "details.detail") == "paint"
+    let head = h.call("content.pin", project_params())?
+    assert text(head, "content_generation") == text(pin, "content_generation") && items(field(head, "products")).is_empty()
+    h.stop(mut service)?
+    let keys: Vec<str> = []
+    let records: Vec<str> = []
+    for item in products {
+        records.push(item.encode())
+        keys.push(text(item, "key"))
+    }
+    CleanImport { sources, products: records, keys, publication: pin.encode(), environment: profile.encode(), issue: issue.encode() }
+}
+
+test "CONTENT-006 clean owners agree on recipes, bytes, publication and diagnostics under reversed creation order" {
+    provide { std.sys.Host, std.os.Libc } {
+        let first = clean_import(false, "red")?
+        let second = clean_import(true, "red")?
+        assert first.environment == second.environment && first.sources == second.sources
+        assert first.publication == second.publication && first.products == second.products && first.issue == second.issue
+        assert first == second
+        let changed = clean_import(false, "ink")?
+        assert changed.environment == first.environment && changed.publication != first.publication
+        assert changed.sources[0] == first.sources[0] && changed.sources[1] != first.sources[1] && changed.sources[2] == first.sources[2]
+        for i in 0..3 { assert changed.keys[i] != first.keys[i] && changed.products[i] != first.products[i] }
+    }
+}

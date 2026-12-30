@@ -1,0 +1,154 @@
+namespace ichoreditor
+
+// Surface handles belong to a particular window. A detached, suspended,
+// revoked or superseded preview must never draw from the old surface.
+struct CinemaImage {
+    window: u64, surface: u64, image: ui.ImageId,
+    query: ichor.cinema.Query, hash: str,
+    version: u64 = 0, product: str = "", shot: str = "", camera: str = "",
+    previous: Vec<CinemaStill> = [],
+}
+
+struct CinemaStill {
+    shot: str, camera: str, tick: u64, image: ui.ImageId,
+}
+
+struct CinemaStrip {
+    stills: Vec<CinemaStill> = [],
+    measured: bool = false,
+}
+
+fn CinemaImage.current(entry: CinemaImage, state: SourcePanel, scene: Snapshot) -> bool {
+    let q = entry.query
+    entry.version == state.version && q.asset_id == state.asset && q.expected_revision == scene.revision &&
+        q.scene_id == scene.scene_id && q.project_id == scene.project_id && q.content_generation == scene.content_generation
+}
+
+fn CinemaImage.still(entry: CinemaImage) -> CinemaStill {
+    CinemaStill { shot: entry.shot.clone(), camera: entry.camera.clone(), tick: entry.query.tick, image: entry.image }
+}
+
+// Published stills identify visited shots. They never supply a monitor
+// frame or enter the renderer as temporal history, even on a return seek.
+fn cinema_strip(e: Editor, id: u64, state: SourcePanel, p: Projection, sample: bool) -> CinemaStrip {
+    if !sample || state.dirty() { return CinemaStrip {} }
+    let strip = CinemaStrip { measured: e.client.allowed("audio.read") && state.cinema.voice.owner.is_none() }
+    if e.cinema_images.get_view(id) is .Some(entry) && entry.current(state, p.snapshot) &&
+        e.layout.locate(id) is .Some(pos) && e.layout.roots[pos.root].id == entry.window {
+        strip.stills = entry.previous.clone()
+        strip.stills.push(entry.still())
+    }
+    strip
+}
+
+// A newer destination may be waiting behind the previous capture in
+// the shared RPC slot. Even a return to the same tick withdraws that read.
+priv fn cinema_frame_hint(client: Session, panel: u64, c: CinemaPanel) -> str {
+    if c.voice.owner.is_some() { return "Published audio only." }
+    if c.clock.is_some() {
+        if c.follow { return "Timeline only · Pause for a frame." }
+        return "Playing the timeline without video."
+    }
+    if c.follow && c.drag.is_some() { return "Release to see the published frame." }
+    if c.sample_due { return "Published frame queued…" }
+    if client.pending is .Some(req) && req.reason is .Source(read) && read.panel == panel &&
+        read.read is .Cinema(q) && q.capture == .Some(true) && q.tick == c.tick &&
+        client.projection is .Some(p) && c.preview.current(cinema_pin(p.snapshot), q) {
+        return "Loading published frame…"
+    }
+    if c.preview.visible().is_some() { return "Waiting for camera display…" }
+    if c.follow { return "Frame unavailable · Sample again." }
+    "Sample published to see this frame."
+}
+
+fn cinema_picture_width(c: CinemaPanel, a: Appearance, space: CinemaSpace) -> f32 {
+    // Clip editing needs the source range and Start field on screen when
+    // focus moves between hosts. Keep a smaller monitor for that section,
+    // independent of loading, selection, and the field's current focus.
+    if c.section == "Clips" { space.preview.to_f32().min(8.0 * a.target()) }
+        else { space.preview.to_f32() }
+}
+
+// A seek clears the old sample immediately. Reserve the same space while
+// the next capture is in flight so the ruler cannot jump under a drag.
+fn cinema_image(mut v: ui.View<Action>, e: Editor, panel: u64, c: CinemaPanel, space: CinemaSpace) {
+    let a = e.appearance
+    let width = cinema_picture_width(c, a, space)
+    let height = width * 9.0 / 16.0
+    v.col("camera-well", ui.Box { w: .Fixed(space.width.to_f32()), h: .Fixed(height),
+        style: a.style(mut v, .Canvas), align: .Center, justify: .Center }) { mut v =>
+        if e.cinema_images.get_view(panel) is .Some(entry) && c.preview.visible() is .Some(result) &&
+            result.query.tick == c.tick && result.query == entry.query && result.image is .Some(image) &&
+            image.image_hash == entry.hash && !entry.image.is_none() {
+            v.image("cinema-preview", ui.Size { w: width, h: height }, entry.image)
+        } else {
+            v.label_styled("Published camera · Tick ${c.tick}", a.caption_style(mut v, .Muted))
+            if height >= 2.0 * a.target() && space.width.to_f32() >= 320.0 * a.scale() {
+                let hint = cinema_frame_hint(e.client, panel, c)
+                a.label(mut v, hint)
+            }
+        }
+    }
+}
+
+fn synchronize_cinema(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) needs { ui.WindowHost } {
+    let wanted: Map<u64, u64> = []
+    if e.client.source_readable() && e.client.allowed("cinema.sample") && e.client.projection is .Some(p) && p.stale.is_empty() {
+        for root in e.layout.roots {
+            if root.suspended || !runner.is_open(root.id) { continue }
+            for group in root.groups {
+                let id = group.active
+                if !e.visible(root, group) { continue }
+                let .Some(state) = e.client.sources.get_view(id) else { continue }
+                if state.kind != "cinema" || state.stale(p.snapshot) || state.cinema.version != .Some(state.version) { continue }
+                if state.source.is_none() { continue }
+                wanted.insert(id, root.id)
+            }
+        }
+    }
+    for id in e.cinema_images.keys_view().to_vec() {
+        if e.cinema_images.get_view(id) is .Some(entry) && wanted.lookup(id) == .Some(entry.window) &&
+            entry.surface == runner.window_handle(entry.window) && e.client.sources.get_view(id) is .Some(state) &&
+            e.client.projection is .Some(p) && entry.current(state, p.snapshot) { continue }
+        if e.cinema_images.remove(id) is .Some(old) {
+            release(mut runner, old.window, old.surface, old.image)
+            for still in old.previous { release(mut runner, old.window, old.surface, still.image) }
+        }
+    }
+    for id in wanted.keys_view() {
+        let .Some(window) = wanted.lookup(id) else { continue }
+        let .Some(state) = e.client.sources.get_view(id) else { continue }
+        let .Some(result) = state.cinema.preview.visible() else { continue }
+        let .Some(capture) = result.image else { continue }
+        let .Some(p) = e.client.projection else { continue }
+        let q = result.query
+        if q.asset_id != state.asset || q.tick != state.cinema.tick || q.expected_revision != p.snapshot.revision ||
+            q.scene_id != p.snapshot.scene_id || q.project_id != p.snapshot.project_id ||
+            q.content_generation != p.snapshot.content_generation { continue }
+        if e.cinema_images.get_view(id) is .Some(entry) && result.query == entry.query &&
+            capture.image_hash == entry.hash { continue }
+        let pixels = capture.pixels() ?? continue
+        let image = ui.ImageId.none()
+        let _ = runner.with_window(window) { mut host => image = host.upload_image(pixels, capture.width, capture.height) }
+        if image.is_none() { continue }
+        let next = CinemaImage { window, surface: runner.window_handle(window), image,
+            query: result.query.clone(), hash: capture.image_hash.clone(), version: state.version,
+            product: result.product_hash.clone(), shot: result.frame.shot.clone(), camera: result.frame.camera.clone() }
+        // At most three recent distinct shots per visible panel. Reuse
+        // uploaded textures without decoding or requesting another frame.
+        if e.cinema_images.remove(id) is .Some(old) {
+            let visited: Vec<CinemaStill> = [old.still()]
+            for still in old.previous { visited.push(still.clone()) }
+            for still in visited {
+                if old.product == next.product && still.shot != next.shot && next.previous.len() < 2 {
+                    next.previous.push(still.clone())
+                } else {
+                    release(mut runner, old.window, old.surface, still.image)
+                }
+            }
+        }
+        e.cinema_images.insert(id, move next)
+        runner.invalidate(window)
+        runner.wake_now()
+    }
+}

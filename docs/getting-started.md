@@ -12,9 +12,9 @@ from Finder. Compiling game source still needs the Blood toolchain.
 
 For a source build on Apple silicon, follow the steps below. On Linux x86-64,
 use `sh tools/build.sh release` in place of the desktop command.
-[Linux desktop builds are blocked](../tools/ci/README.md#linux-desktop-blocker).
+[Linux desktop distribution remains blocked](../tools/ci/README.md#linux-desktop-blocker).
 
-Install [Blood 0.0.23](research/blood-setup.md) and put `blood` on your
+Install [Blood 0.0.26](research/blood-setup.md) and put `blood` on your
 path. Run these commands from the workspace root. The lockfile pins the
 official packages to the release source commit and content hashes.
 
@@ -351,6 +351,18 @@ copy. The current adapter limits the complete image to 128 MiB. If a reply
 is lost, query the receipt or retry the identical command with the same
 writer and key. After an abrupt stop use a new session directory.
 
+When recovering a direct scene edit, include the optional `request_digest`
+in `transaction.get`. Compute it with `ichor.scene.request_digest` from the
+original method and submitted parameters before sending the edit. For
+`preview.accept`, the service binds the reviewed edit and trial ID. The
+acceptance message alone cannot reproduce that digest. A
+different request under the same key returns `outcome.unknown`. Keep the
+local draft until you can confirm which version committed. A receipt
+lookup never submits an edit. A task correction or expiry stops new work
+under the old binding. The same authorized writer can still recover an
+exact committed result. Revocation withdraws that access, including
+after a service restart.
+
 ## Inspect development behavior
 
 Build the development tools explicitly. Use a separate disposable project.
@@ -375,6 +387,34 @@ database from the other build mode. The [source debugger](../tests/source_debug/
 can launch a frame of an explicitly trusted development build under LLDB.
 Its stack, breakpoint and step reports distinguish unavailable locals.
 Use `debug.step` to advance the simulation clock independently.
+
+### Bind a precommit fault
+
+Use only a fresh disposable server. Under its Debug grant, read
+`debug.fault.inspect {}` for the server's `run_id` and `project_id`.
+Plan one valid ordinary authoring request. For example, to interrupt
+writer A's next reviewed batch with idempotency key `trial-3`, substitute
+the returned identities in this `debug.fault.arm` payload.
+
+```json
+{"run_id":"<current run>","project_id":"<scratch project>","operation":"author.batch.apply","writer":"a","attempt":"trial-3","phase":"precommit"}
+```
+
+Use that exact key with the **ordinary** CLI. Only a successful prepare
+can hit the intervention. The other eligible operation is
+`author.source.apply`. Keep the returned reference in the private
+test trace. Pass `{"reference":"<reference>"}` to `debug.fault.inspect`
+or `debug.fault.cancel`. Check the outcome, both monotonic timestamps,
+supplied operation and writer. Require unchanged project state on refusal
+and a successful unarmed control.
+
+The development owner allows one outstanding intervention, valid for
+60 seconds. Repeating the setup returns its current outcome, including
+after cancellation, expiry or consumption. The owner retains at most
+64 records and refuses more before evicting a retry guard. Stop the
+server and discard the scratch target at teardown. Restart changes
+the run identity. [Release rejection](architecture/tooling/session-design.md#release-rejection)
+also requires testing the distributed backend on each applicable target.
 
 ## Check changes
 

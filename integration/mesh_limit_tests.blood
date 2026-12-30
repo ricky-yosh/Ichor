@@ -1,0 +1,208 @@
+namespace ichorchecks
+
+// A second description of the split-top box, independent of the engine
+// constructor. Corner IDs are one-based. The two top triangles share an
+// edge but carry distinct UVs. A full create exceeds the IPC envelope.
+@derive(std.Json, Copy)
+priv struct RailUV { vertex: u64, u: u64, v: u64 }
+
+@derive(std.Json)
+priv struct Rails {
+    op: str = "mesh.create",
+    positions: Vec<Vec<f64>> = [],
+    polygons: Vec<Vec<RailUV>> = [],
+}
+
+priv fn rail_input(count: u64) -> Vec<u8> {
+    let rails = Rails {}
+    for i in 0..count {
+        let x = (i % 39).to_f64() * 1.25
+        let z = (i / 39).to_f64() * 1.25
+        let a = i * 8 + 1
+        for y in [1.0f64, 0.0] {
+            rails.positions.push([x, y, z])
+            rails.positions.push([x, y, z + 1.0])
+            rails.positions.push([x + 1.0, y, z + 1.0])
+            rails.positions.push([x + 1.0, y, z])
+        }
+        for j in 0..4 {
+            let u = a + j
+            let v = a + (j + 1) % 4
+            rails.polygons.push([RailUV { vertex: v, u: 0, v: 0 }, RailUV { vertex: u, u: 1, v: 0 },
+                RailUV { vertex: u + 4, u: 1, v: 1 }, RailUV { vertex: v + 4, u: 0, v: 1 }])
+        }
+        rails.polygons.push([RailUV { vertex: a + 4, u: 0, v: 0 }, RailUV { vertex: a + 7, u: 1, v: 0 },
+            RailUV { vertex: a + 6, u: 1, v: 1 }, RailUV { vertex: a + 5, u: 0, v: 1 }])
+        rails.polygons.push([RailUV { vertex: a, u: 0, v: 0 }, RailUV { vertex: a + 1, u: 0, v: 1 },
+            RailUV { vertex: a + 2, u: 1, v: 1 }])
+        rails.polygons.push([RailUV { vertex: a, u: 1, v: 1 }, RailUV { vertex: a + 2, u: 0, v: 0 },
+            RailUV { vertex: a + 3, u: 0, v: 1 }])
+    }
+    std.bytes.of_str(std.json.encode(rails))
+}
+
+priv fn seed_rails(h: App, count: u64) -> std.json.Value
+    needs { std.sys.Process, std.sys.Env, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno } {
+    let bytes = rail_input(count)
+    assert bytes.len() > 1_048_576 && bytes.len() < 2_097_152
+    let first: Vec<u8> = []
+    let last: Vec<u8> = []
+    first.push_bytes(bytes[0..1_048_576])
+    last.push_bytes(bytes[1_048_576..bytes.len()])
+    let left = stage_block(h, first)?
+    let right = stage_block(h, last)?
+    let create = json(r#"{"op":"source.create","kind":"mesh","name":"Rails","license":"CC0","notice":"Ichor synthetic rails","placements":["root"]}"#)
+    let load = json(r#"{"op":"mesh.import","format":"mesh.create/1"}"#)
+    let parts: Vec<std.json.Value> = [create, block_command(0, left), block_command(1, right), load]
+    let scope = mesh_scope(0, 0, "rails", false)
+    let args = put(scope, "commands", array(parts))
+    let _ = h.checked("author.source.plan", args, "a", "block.token")?
+    let substituted = parts.clone()
+    substituted.push(block_command(0, right))
+    let _ = h.checked("author.source.apply", keyed(put(scope, "commands", array(substituted)), "replace"), "owner", "mesh.exists")?
+    let plan = h.by_socket("author.source.plan", args)?
+    assert !plan.encode().contains(left) && !plan.encode().contains(right)
+    let save = keyed(put(args, "digest", field(plan, "digest")), "seed")
+    let accepted = h.checked("author.source.apply", save)?
+    assert number(accepted, "revision") == 1
+    let info = mesh_read(h, "rails")?
+    assert text(info, "source_digest") == text(plan, "source_digest")
+    assert field(info, "blocks").len() == 2 && text(info, "blocks.0.digest") == sha(first)
+    assert text(info, "blocks.1.digest") == sha(last) && text(info, "issue").is_empty()
+    assert number(info, "bytes") <= 4_194_304 && (info.get("data") ?? .Null) == .Null
+    info
+}
+
+priv fn paged_rails(h: App, info: std.json.Value) -> std.json.Value
+    needs { std.os.Libc, std.test.Asserts } fails { std.os.Errno, std.json.Bad } {
+    let query = merge(project_params(), pick(info, ["asset_id", "source_revision"]))
+    let bytes: Vec<u8> = []
+    let length = number(info, "bytes")
+    while bytes.len() < length {
+        let args = merge(query, obj([("offset", value(bytes.len())), ("length", value(131072u64))]))
+        let page = h.by_socket("author.source.read", args)?
+        assert number(page, "offset") == bytes.len() && number(page, "bytes") == length
+        let chunk = std.enc.hex_decode_vec(text(page, "hex")) ?? []
+        assert chunk.len() == std.num.min(131072, length - bytes.len())
+        bytes.append_cloned(chunk)
+    }
+    std.json.Value.parse_bytes(bytes)?
+}
+
+priv fn last_lift(count: u64)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.os.Libc, std.test.Asserts, std.sys.Stdio }
+    fails { std.sys.IoError, std.os.Errno, std.json.Bad } {
+    let dir = temporary()?
+    defer Workspace.close(move dir)
+    let h = App.new(dir.path())
+    let server = h.start("rails")?
+    defer std.sys.IoChild.abort(move server)
+    let original = seed_rails(h, count)?
+    let top = json(r#"[{"op":"mesh.extrude","faces":[6,7],"distance_m":0.08}]"#)
+    let edit = put(mesh_scope(1, 1, "rails", false), "commands", top)
+    if count == 1365 {
+        let _ = h.checked("author.source.plan", edit, "owner", "mesh.limit")?
+        let _ = h.checked("author.source.apply", keyed(edit, "too-many"), "owner", "mesh.limit")?
+        assert equivalent(original, mesh_read(h, "rails")?)
+        h.stop(mut server)?
+        return
+    }
+    let t0 = std.perf.now_ns()
+    let plan = h.by_socket("author.source.plan", edit)?
+    let t1 = std.perf.now_ns()
+    let save = keyed(put(edit, "digest", field(plan, "digest")), "raise")
+    let result = h.checked("author.source.apply", save)?
+    let t2 = std.perf.now_ns()
+    assert number(result, "revision") == 2
+    std.sys.Stdio.write_out("MESH-003 boxes=$count plan_ns=${t1 - t0} apply_ns=${t2 - t1}\n")?
+    let raised = mesh_read(h, "rails")?
+    assert text(raised, "source_digest") == text(plan, "source_digest")
+    assert text(raised, "issue").is_empty() && number(raised, "bytes") <= 4_194_304
+    assert equivalent(field(raised, "blocks"), field(original, "blocks"))
+    let data = paged_rails(h, raised)?
+    assert field(data, "vertices").len() == count * 8 + 4 && field(data, "faces").len() == count * 7 + 4
+    assert equivalent(field(data, "change.retired_faces"), json("[6,7]"))
+    assert equivalent(field(data, "change.selected.ids"), array([value(count * 7 + 1), value(count * 7 + 2)]))
+    h.stop(mut server)?
+    let fresh = h.start("reopen")?
+    defer std.sys.IoChild.abort(move fresh)
+    assert equivalent(raised, mesh_read(h, "rails")?)
+    assert equivalent(result, h.checked("author.source.apply", save)?)
+    let tx = field(result, "transaction_id")
+    let undo = keyed(put(mesh_scope(2, 2, "rails", false), "transaction_id", tx), "undo-raise")
+    assert number(h.checked("author.source.undo", undo)?, "revision") == 3
+    let reverted = paged_rails(h, mesh_read(h, "rails")?)?
+    assert field(reverted, "vertices").len() == count * 8 && field(reverted, "faces").len() == count * 7
+    assert number(reverted, "next_face") == number(data, "next_face")
+    let redo = keyed(put(mesh_scope(3, 3, "rails", false), "transaction_id", tx), "redo-raise")
+    assert number(h.by_socket("author.source.redo", redo)?, "revision") == 4
+    assert equivalent(data, paged_rails(h, mesh_read(h, "rails")?)?)
+    h.stop(mut fresh)?
+}
+
+test "MESH-001 MESH-003 import and edit the last fitting set of split rails through both real clients" {
+    provide { std.sys.Host, std.os.Libc } {
+        last_lift(1365)?
+        last_lift(1364)?
+    }
+}
+
+// Restore a closed, seeded project per observation. Every Apply must
+// commit a new transaction. Reusing a live receipt measures a retry.
+priv fn timed_lift(baseline: str, digest: str) -> (u64, u64)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno } {
+    let dir = temporary()?
+    defer Workspace.close(move dir)
+    let h = App.new(dir.path())
+    for suffix in ["", ".blocks"] {
+        let cmd = std.sys.command("/bin/cp")
+        cmd.args = ["-pR", "$baseline$suffix", "${h.project}$suffix"]
+        std.sys.timeout(mut cmd, 30 * SECOND)
+        let _ = execute(cmd)?
+    }
+    let server = h.start("measure")?
+    defer std.sys.IoChild.abort(move server)
+    let initial = mesh_read(h, "rails")?
+    assert text(initial, "source_digest") == digest && number(initial, "revision") == 1
+    let top = json(r#"[{"op":"mesh.extrude","faces":[6,7],"distance_m":0.08}]"#)
+    let edit = put(mesh_scope(1, 1, "rails", false), "commands", top)
+    let start = std.perf.now_ns()
+    let plan = h.by_socket("author.source.plan", edit)?
+    let middle = std.perf.now_ns()
+    let save = keyed(put(edit, "digest", field(plan, "digest")), "raise")
+    let result = h.checked("author.source.apply", save)?
+    let end = std.perf.now_ns()
+    let final = mesh_read(h, "rails")?
+    assert number(result, "revision") == 2 && number(final, "source_revision") == 2
+    assert text(final, "source_digest") == text(plan, "source_digest") && text(final, "source_digest") != digest
+    h.stop(mut server)?
+    (middle - start, end - middle)
+}
+
+@tag("timed")
+test "MESH-003 measure plan and Apply on twenty independent copies at the extrusion limit" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = h.start("seed")?
+        defer std.sys.IoChild.abort(move server)
+        let original = seed_rails(h, 1364)?
+        h.stop(mut server)?
+        let plans: Vec<u64> = []
+        let commits: Vec<u64> = []
+        for _ in 0..20 {
+            let (plan, commit) = timed_lift(h.project, text(original, "source_digest"))?
+            plans.push(plan)
+            commits.push(commit)
+        }
+        plans.sort()
+        commits.sort()
+        let observed = plans[18] < 2_000_000_000 && commits[18] < 5_000_000_000
+        let p95 = "p95_ns plan=${plans[18]} apply=${commits[18]}"
+        let max = "maximum_ns plan=${plans[19]} apply=${commits[19]}"
+        std.sys.Stdio.write_out("MESH-003 n=20 $p95 $max within_provisional_limits=$observed\n")?
+    }
+}

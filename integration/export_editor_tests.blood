@@ -1,0 +1,167 @@
+namespace ichorchecks
+
+// The editor has exited. Read the owner's jobs independently with the
+// ordinary client, including the failed job and the still valid archive.
+priv fn editor_exports(d: Delivery) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.test.Asserts }
+    fails { std.sys.IoError, std.Malformed } {
+    let entries = items(field(d.rpc("job.changes", json("{}"))?, "entries"))
+    assert entries.len() == 3 && std.sys.Fs.list(d.packages)?.len() == 2
+    let old = ""
+    let current = std.json.Value.Null
+    let failed = false
+    for entry in entries {
+        let job = field(entry, "job")
+        let key = pick(job, ["job_id"])
+        let status = text(job, "status")
+        let revision = number(job, "input_revision")
+        assert text(job, "operation") == "export.prepare" && number(job, "current_revision") == 2
+        let receipt = d.rpc("export.get", key, if status == "failed" { 1 } else { 0 })?
+        for name in ["job_id", "status", "freshness", "code", "artifact"] {
+            assert equivalent(field(job, name), field(receipt, name))
+        }
+        if status == "failed" {
+            assert !failed && revision == 1 && text(receipt, "code") == "stale_preview" && text(receipt, "freshness") == "stale"
+            assert text(receipt, "package_hash").is_empty() && field(receipt, "manifest") == .Null && field(receipt, "artifact") == .Null
+            failed = true
+            continue
+        }
+        assert status == "succeeded" && text(receipt, "code").is_empty()
+        let digest = text(receipt, "package_hash")
+        let path = manifest_path(d.packages, digest)
+        package_entries(path)?
+        let bytes = std.sys.Fs.read("$path/manifest.json")?
+        let manifest = field(receipt, "manifest")
+        assert sha(bytes) == digest && bytes.to_str()? == manifest.encode() && text(receipt, "artifact.hash") == hash(bytes)
+        let downloaded = d.rpc("artifact.get", artifact_params(field(receipt, "artifact")))?
+        assert base64(downloaded, "data_base64") == bytes && equivalent(d.run(["verify", path.clone(), digest.clone()])?, manifest)
+        assert number(manifest, "revision") == revision && text(manifest, "content_generation") == text(job, "content_generation")
+        assert text(manifest, "build.profile") == "release" && text(manifest, "build.project_id") == "p-demo"
+        let products = column(field(manifest, "products"), "asset_id")
+        let notice = std.sys.Fs.read_text("$path/NOTICE.txt")?
+        let scenes = std.sys.Fs.read_text("$path/scenes.json")?
+        assert products.contains("scene-main") && notice.contains("Release fixture")
+        assert products.contains("paint") == (revision == 1) && notice.contains("Swatch") == (revision == 1)
+        assert scenes.contains("Mural") == (revision == 1) && products.len() == (if revision == 1 { 2 } else { 1 })
+        if revision == 1 {
+            assert text(receipt, "freshness") == "stale"
+            old = digest
+        } else {
+            assert revision == 2 && text(receipt, "freshness") == "current"
+            current = receipt
+        }
+    }
+    assert failed && !old.is_empty() && text(current, "package_hash") != old
+    current
+}
+
+// A fresh workspace starts from the same Balanced choice in every case.
+// Keep the preview pending during the export and inspect the stage before
+// any byte-identical package can be reused.
+priv fn editor_preview_exports(d: Delivery, inputs: std.json.Value, digest: str)
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+    let baseline = manifest_path(d.packages, digest)
+    for choice in ["baseline", "saved", "invocation", "session"] {
+        let workspace = obj([("workspace_id", str_value("release-$choice"))])
+        let balanced = keyed(put(revision(workspace, 0), "preset", str_value("balanced")), "balance-$choice")
+        assert text(d.rpc("presentation.workspace.set", balanced)?, "saved.preset") == "balanced"
+        if choice == "saved" {
+            let saved = keyed(put(revision(workspace, 1), "preset", str_value("fast_preview")), "fast-$choice")
+            assert text(d.rpc("presentation.workspace.set", saved)?, "saved.preset") == "fast_preview"
+        }
+        let preview = put(workspace, "pending", value(true))
+        if choice == "invocation" { preview = merge(preview, json(r#"{"preset":"final","target_id":"ichor-cpu-v1"}"#)) }
+        if choice == "session" { preview = put(preview, "session_aa", str_value("native")) }
+        let active = d.rpc("presentation.preview", preview)?
+        assert field(active, "active") == .Null && !text(active, "pending").is_empty()
+        let running = d.prepare(keyed(inputs, "export-$choice"))?
+        let stages: Vec<str> = []
+        for entry in std.sys.Fs.list(d.packages)? {
+            if entry.name.starts_with(".stage-") { stages.push("${d.packages}/${entry.name}") }
+        }
+        assert stages.len() == 1
+        let stage = stages[0]
+        package_entries(stage)?
+        for entry in std.sys.Fs.list(stage)? {
+            let from = "$baseline/${entry.name}"
+            let to = "$stage/${entry.name}"
+            assert std.sys.Fs.lstat(from)?.mode == std.sys.Fs.lstat(to)?.mode
+            assert std.sys.Fs.read(from)? == std.sys.Fs.read(to)?
+        }
+        assert d.publish(running)? == digest && !std.sys.Fs.exists(stage)?
+        let complete = put(workspace, "run_id", field(active, "pending"))
+        let frame = field(d.rpc("presentation.present", complete)?, "active")
+        let aa = match choice { "baseline" => "spatial", "invocation" => "supersample", _ => "native" }
+        assert text(frame, "aa") == aa && number(frame, "revision") == number(inputs, "revision")
+        if choice == "session" { assert text(frame, "aa_source") == "session" }
+    }
+}
+
+priv fn editor_history(d: Delivery, inputs: std.json.Value, committed: std.json.Value)
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+    let historical = put(inputs, "current_only", value(false))
+    let first = d.prepare(keyed(historical, "historical"))?
+    let second = d.prepare(keyed(historical, "withdraw"))?
+    let scope = revision(merge(project_scene(), pick(inputs, ["content_generation"])), 2)
+    let rename = json(r#"{"idempotency_key":"next","commands":[{"op":"entity.rename","object":{"object_id":"root"},"name":"Changed"}]}"#)
+    assert number(d.rpc("edit.apply", merge(scope, rename), 0, "", "b")?, "revision") == 3
+    let archive = d.rpc("export.publish", first)?
+    let digest = text(committed, "package_hash")
+    assert text(archive, "status") == "succeeded" && text(archive, "freshness") == "stale"
+    assert text(archive, "package_hash") == digest && equivalent(field(archive, "manifest"), field(committed, "manifest"))
+    let pin = d.rpc("content.pin", project_params())?
+    let change = put(revision(project_params(), number(pin, "revision")), "asset_id", str_value("scene-main"))
+    let _ = d.rpc("asset.revoke", keyed(change, "revoke"))?
+    let problem = d.rpc("export.publish", second, 1, "asset.rights")?
+    assert text(problem, "details.input") == "scene-main" && number(problem, "details.revision") == 2
+    let failed = d.rpc("export.get", second, 1)?
+    assert text(failed, "status") == "failed" && text(failed, "code") == "asset.rights" && field(failed, "artifact") == .Null
+    assert std.sys.Fs.list(d.packages)?.len() == 2
+    let path = manifest_path(d.packages, digest)
+    assert equivalent(d.run(["verify", path, digest.clone()])?, field(committed, "manifest"))
+}
+
+@tag("graphics")
+test "EXPORT-002..006 Rune publishes, rejects an intervening CLI edit and rebuilds without a removed dependency" {
+    provide { std.sys.Host, std.os.Libc } {
+        let store = std.r#test.TempDir.with_prefix("export-host")?
+        defer std.r#test.TempDir.close_quiet(move store)
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        h.profile()?
+        let d = delivery(h)?
+        let server = d.app.media("run")?
+        defer std.sys.IoChild.abort(move server)
+        let _ = d.rpc("project.create", create_game())?
+        d.import_asset(0, paint_fixture())?
+        let pin = publish_content(d.app, 1)?
+        let scope = revision(merge(project_scene(), pick(pin, ["content_generation"])), 0)
+        let mural = json(r#"{"idempotency_key":"add-mural","commands":[
+            {"op":"entity.create","parent":{"object_id":"root"},"temp_id":"mural","name":"Mural"},
+            {"op":"asset.reference","object":{"temp_id":"mural"},"type":"texture","asset_id":"paint"}]}"#)
+        assert number(d.rpc("edit.apply", merge(scope, mural))?, "revision") == 1
+        d.app.memory_editor(store.path(), "export-release")?
+        let committed = editor_exports(d)?
+        let key = pick(committed, ["job_id"])
+        for method in ["export.get", "export.publish"] {
+            let _ = d.rpc(method, key, 4, "capability.denied", "a")?
+        }
+        d.app.kill(mut server)?
+        let next = d.app.media("reopen")?
+        defer std.sys.IoChild.abort(move next)
+        assert equivalent(editor_exports(d)?, committed)
+        let active = d.rpc("code.status", project_params())?
+        let manifest = field(committed, "manifest")
+        assert equivalent(field(active, "active"), field(manifest, "build"))
+        let scene = d.rpc("session.snapshot", project_scene())?
+        assert number(scene, "revision") == 2 && text(scene, "content_generation") == text(manifest, "content_generation")
+        let inputs = merge(merge(project_params(), pick(manifest, ["revision", "content_generation", "project_snapshot", "roots"])),
+            pick(field(manifest, "build"), ["build_digest"]))
+        let repeat = keyed(put(inputs, "current_only", value(true)), "same-release")
+        let _ = d.rpc("export.prepare", repeat, 4, "capability.denied", "a")?
+        editor_preview_exports(d, repeat, text(committed, "package_hash"))?
+        editor_history(d, inputs, committed)?
+        d.shutdown(mut next)?
+    }
+}

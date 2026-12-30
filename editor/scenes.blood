@@ -19,6 +19,7 @@ struct SceneBrowser {
     offset: u64 = 0,
     directory: Option<SceneDirectory> = .None,
     candidate: Option<Snapshot> = .None,
+    candidate_request: u64 = 0,
     id: str = "",
     name: str = "",
     missing: bool = false,
@@ -57,6 +58,7 @@ priv fn Session.list_scenes(mut c: Session, move reason: SceneRead) {
 }
 
 fn Session.scene_missing(mut c: Session) {
+    c.record(.Interrupted)
     c.recovery = .None
     c.review = .None
     c.phase = .Confirm
@@ -108,21 +110,21 @@ priv fn Session.create_scene(mut c: Session) {
 priv fn Session.compatible_scene(c: Session, s: Snapshot, id: str) -> bool {
     let .Some(d) = c.scenes.directory else { return false }
     if !s.valid(c.target.project, id) || !d.contains(id) || s.catalog != d.catalog ||
-        s.content_generation != d.content_generation || s.cursor.generation != d.cursor.generation ||
-        s.revision < d.revision || s.cursor.sequence < d.cursor.sequence { return false }
+        s.content_generation != d.content_generation || !project_progress(d.cursor, d.revision, s.cursor, s.revision) { return false }
     if c.projection is .Some(p) {
         if !c.scenes.missing && (p.snapshot.cursor.generation != s.cursor.generation ||
             p.snapshot.content_generation != s.content_generation || p.snapshot.catalog != s.catalog) { return false }
         if p.snapshot.cursor.generation == s.cursor.generation &&
-            (p.snapshot.revision > s.revision || p.snapshot.cursor.sequence > s.cursor.sequence) { return false }
+            !project_progress(p.snapshot.cursor, p.snapshot.revision, s.cursor, s.revision) { return false }
     }
     true
 }
 
-fn Session.scene_reply(mut c: Session, read: SceneRead, data: std.json.Value) {
+fn Session.scene_reply(mut c: Session, read: SceneRead, data: std.json.Value, request: u64) {
     if read is .Open(id) {
         if (try std.json.decode<Snapshot>(data.encode())) is .Ok(s) && c.compatible_scene(s, id) {
             c.scenes.candidate = .Some(move s)
+            c.scenes.candidate_request = request
             c.status = "Review the switch to $id."
         } else { c.status = "Scene changed • Refresh the list and choose again." }
         return
@@ -159,22 +161,38 @@ priv fn Editor.activate_scene(mut e: Editor, id: str) {
         e.client.status = "Finish or cancel the take in Music before switching scenes."
         return
     }
+    if e.private_unknown() || e.drafts_private.purge || e.drafts_private.redacting {
+        e.client.status = "Finish the receipt check or private cleanup before switching scenes."
+        return
+    }
     let .Some(snapshot) = std.mem.replace(mut e.client.scenes.candidate, .None) else { return }
     if !e.client.compatible_scene(snapshot, id) {
         e.client.status = "Scene changed • Choose it again."
         return
     }
+    if !e.drafts_private.active.is_empty() {
+        e.client.scenes.candidate = .Some(snapshot)
+        e.drafts_private.switching = .Some((id.clone(), e.exit_prompt(false, 0).fingerprint))
+        return
+    }
     let target = e.client.target.clone()
     target.scene = id.clone()
     target.explicit_scene = false
+    // Ordinary polls may have finished while the user reviewed the candidate.
+    let request = e.client.scenes.candidate_request
     let scenes = SceneBrowser { pin_checked: true, pin: e.client.scenes.pin.clone() }
     e.client = Session {
-        target, scenes, phase: .Live, catalog: e.client.catalog.clone(), nonce: e.client.nonce.clone(),
+        target, scenes, catalog: e.client.catalog.clone(), nonce: e.client.nonce.clone(),
         next: e.client.next, preview_epoch: e.client.preview_epoch + 1, game_generation: e.client.game_generation + 1,
-        projection: .Some(Projection { snapshot }), status: "Opened $id",
+        authorization_epoch: e.client.authorization_epoch, lifecycle: Lifecycle { generation: e.client.lifecycle.generation },
     }
+    e.client.install(Projection { snapshot }, false, request)
+    if e.client.phase == .Live { e.client.status = "Opened $id" }
     e.dismiss()
     e.grab = .None
+    e.locate_mark = .None
+    e.folded_scroll = Map.new()
+    e.scene_offsets = Map.new()
     e.selected = Map.new()
     e.history = Map.new()
     e.replay = Map.new()
@@ -190,9 +208,21 @@ priv fn Editor.activate_scene(mut e: Editor, id: str) {
     e.inputs.clear()
     e.next_step = 0
     e.clipboard = .None
-    e.copy_report = false
+    e.copy_report = .None
     e.last_error = ""
     e.notice = ""
+}
+
+// The native host handles protected I/O after the action. Recheck the
+// candidate and the work the user agreed to discard at that boundary.
+fn Editor.scene_discard_current(e: Editor, id: str, stamp: str) -> bool {
+    let .Some(cat) = e.client.catalog else { return false }
+    let .Some(candidate) = e.client.scenes.candidate else { return false }
+    (e.client.phase == .Live || (e.client.phase == .Confirm && e.client.scenes.missing)) &&
+        cat.lookup("scene.list").is_some() && cat.lookup("session.snapshot").is_some() &&
+        e.client.compatible_scene(candidate, id) && e.client.pending.is_none() && e.client.review.is_none() &&
+        e.client.unresolved.is_none() && !e.private_unknown() && !e.drafts_private.redacting &&
+        !e.closing && !e.music.take.open && e.exit_prompt(false, 0).fingerprint == stamp
 }
 
 fn Editor.scene_action(mut e: Editor, action: SceneAction) {
@@ -209,8 +239,15 @@ fn Editor.scene_action(mut e: Editor, action: SceneAction) {
         review.method == "author.scene.create" && review.owner == e.client.scenes.panel { e.client.review = .None }
     match action {
         .Open(window) => {
-            e.change(.Open { window, kind: "Scene" })
-            let .Some(id) = e.layout.canonical("Scene") else { return }
+            let .Some(r) = e.layout.window(window) else { return }
+            // Reopening by kind can focus the first copy in another pane.
+            // Keep an active Scene, including one in a secondary window.
+            let workspace = e.layout.roots[r].workspace
+            let id = e.layout.roots[r].focus
+            if !(e.layout.locate(id) is .Some(pos) && e.layout.roots[r].groups[pos.group].panels[pos.tab].kind == "Scene") {
+                e.change(.Open { window, kind: "Scene" })
+                id = e.layout.editor_in(workspace, "Scene") ?? return
+            }
             e.client.scenes.panel = id
             e.client.list_scenes(.List)
         },
@@ -292,55 +329,55 @@ fn Editor.scene_pins(mut e: Editor) needs { std.sys.Fs } {
     if !t.explicit_scene && t.scene == "scene-main" { e.client.list_scenes(.Restore) }
 }
 
-priv fn scene_rows(mut v: ui.View<Action>, c: Session) {
+priv fn scene_rows(mut v: ui.View<Action>, look: Appearance, c: Session) {
     if c.scenes.candidate is .Some(s) {
-        title(mut v, "Open ${s.scene_id}?")
-        paragraph(mut v, "This discards unsaved local edits, clears private previews and stops listening. Server jobs continue.")
-        v.button("stay", "Keep local work", .Scenes(.Cancel))
-        v.button("switch", "Discard local work and open ${s.scene_id}", .Scenes(.Activate(s.scene_id.clone())))
+        look.heading(mut v, "Open ${s.scene_id}?")
+        paragraph(mut v, "This discards unsaved local edits, clears private previews and stops listening. Server jobs continue.", look)
+        look.button(mut v, "stay", "Keep local work", .Normal, .Scenes(.Cancel))
+        look.button(mut v, "switch", "Discard local work and open ${s.scene_id}", .Normal, .Scenes(.Activate(s.scene_id.clone())))
         return
     }
-    v.button("refresh-scenes", "Refresh scene list", .Scenes(.Refresh))
+    look.button(mut v, "refresh-scenes", "Refresh scene list", .Normal, .Scenes(.Refresh))
     let .Some(d) = c.scenes.directory else { return }
     let start = std.num.min<u64>(c.scenes.offset, d.scenes.len().saturating_sub(1))
     let end = std.num.min<u64>(start + 5, d.scenes.len())
     for i in start..end {
         let row = d.scenes[i]
         let label = "${row.name} · ${row.scene_id} · ${row.object_count} objects"
-        if !c.scenes.missing && row.scene_id == c.target.scene { v.label("Current · $label") }
-        else { v.button("scene-$i", label, .Scenes(.Choose(row.scene_id.clone()))) }
+        if !c.scenes.missing && row.scene_id == c.target.scene { look.label(mut v, "Current · $label") }
+        else { look.button(mut v, "scene-$i", label, .Normal, .Scenes(.Choose(row.scene_id.clone()))) }
     }
-    if start > 0 { v.button("prev-scenes", "Previous scenes", .Scenes(.Page(start.saturating_sub(5)))) }
-    if end < d.scenes.len() { v.button("next-scenes", "More scenes", .Scenes(.Page(end))) }
+    if start > 0 { look.button(mut v, "prev-scenes", "Previous scenes", .Normal, .Scenes(.Page(start.saturating_sub(5)))) }
+    if end < d.scenes.len() { look.button(mut v, "next-scenes", "More scenes", .Normal, .Scenes(.Page(end))) }
 }
 
 fn missing_scene(mut v: ui.View<Action>, e: Editor) {
-    title(mut v, "Choose another scene")
+    e.appearance.heading(mut v, "Choose another scene")
     if e.client.unresolved is .Some(item) {
-        v.label("Unconfirmed · ${item.method}")
-        v.button("dismiss-unknown", "Dismiss unknown outcome", .DismissUnknown)
+        e.appearance.label(mut v, "Unconfirmed · ${item.method}")
+        if !e.private_unknown() { e.appearance.button(mut v, "dismiss-unknown", "Dismiss unknown outcome", .Normal, .DismissUnknown) }
     }
-    scene_rows(mut v, e.client)
-    v.button("cancel", "Cancel", .Cancel)
+    scene_rows(mut v, e.appearance, e.client)
+    e.appearance.button(mut v, "cancel", "Cancel", .Normal, .Cancel)
 }
 
 fn scene_menu(mut v: ui.View<Action>, e: Editor, window: u64, id: u64) {
     let c = e.client
     if c.scenes.panel != id {
-        v.button("scene-list", "Browse project scenes", .Scenes(.Open(window)))
+        e.appearance.button(mut v, "scene-list", "Browse project scenes", .Normal, .Scenes(.Open(window)))
         return
     }
-    v.button("hide-scenes", "Back to viewport", .Scenes(.Hide))
-    scene_rows(mut v, c)
+    e.appearance.button(mut v, "hide-scenes", "Back to viewport", .Normal, .Scenes(.Hide))
+    scene_rows(mut v, e.appearance, c)
     if c.scenes.candidate.is_some() { return }
     if !c.target.profiles.is_empty() {
         let label = if c.scenes.pin == c.target.scene { "Remove scene pin" } else { "Reopen this scene on this device" }
-        v.button("pin-scene", label, .Scenes(.Pin))
+        e.appearance.button(mut v, "pin-scene", label, .Normal, .Scenes(.Pin))
     }
     if c.allowed("author.scene.create") && c.scenes.directory.is_some() {
-        v.label("New scene")
-        v.field("scene-id", "Unique scene ID", c.scenes.id, ui.FieldSpec {}) { move value => .Scenes(.Id(move value)) }
-        v.field("scene-name", "Scene name", c.scenes.name, ui.FieldSpec {}) { move value => .Scenes(.Name(move value)) }
-        v.button("create-scene", "Review new scene", .Scenes(.Create))
+        e.appearance.label(mut v, "New scene")
+        e.appearance.field(mut v, "scene-id", "Unique scene ID", c.scenes.id) { move value => .Scenes(.Id(move value)) }
+        e.appearance.field(mut v, "scene-name", "Scene name", c.scenes.name) { move value => .Scenes(.Name(move value)) }
+        e.appearance.button(mut v, "create-scene", "Review new scene", .Normal, .Scenes(.Create))
     }
 }

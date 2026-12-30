@@ -1,0 +1,171 @@
+namespace ichoreditor
+
+// Review belongs to the invoking Activity panel. The job monitor keeps
+// its own selected attempt and independent execute/cancel controls.
+@derive(Copy)
+enum ResultState { Checking, NoArtifact, Available, Expired, Unavailable, Restricted }
+
+@derive(Copy)
+struct JobReview {
+    sequence: u64,
+    state: ResultState = .Checking,
+    fresh: bool = false,
+}
+
+// A terminal fact supersedes only that job. Walk the bounded delivery
+// window from newest to oldest and expose no job IDs or parameters.
+priv fn job_signal(watch: JobWatch) -> str {
+    if watch.syncing || !watch.issue.is_empty() { return "" }
+    let seen = Set.new<str>()
+    let i = watch.history.len()
+    while i > 0 {
+        i -= 1
+        let job = watch.history[i].job
+        if !seen.insert(job.job_id.clone()) || !job.active() { continue }
+        if watch.current is .Some(newer) && newer.same_attempt(job) && !newer.active() { continue }
+        let status = if job.status == "queued" { "Queued" } else { "Running" }
+        if job.progress is .Some(step) { return "$status · ${step.completed} / ${step.total} ${step.unit}" }
+        return status
+    }
+    ""
+}
+
+fn JobWatch.summary(w: JobWatch) -> str {
+    if w.syncing { return "Jobs · updating" }
+    if w.history.is_empty() { return "" }
+    let count: u64 = 0
+    for entry in w.history { if !entry.job.active() { count += 1 } }
+    if count == 0 { return "Jobs · active" }
+    let label = if count == 1 { "1 result" } else { "$count results" }
+    if count == w.history.len() || job_signal(w).is_empty() { "Jobs · $label" } else { "Jobs · active · $label" }
+}
+
+priv fn JobWatch.result(w: JobWatch, sequence: u64) -> Option<JobStatus> {
+    for entry in w.history {
+        if entry.sequence == sequence && entry.kind == "job.terminal" { return .Some(entry.job.clone()) }
+    }
+    .None
+}
+
+fn Session.review_result(mut c: Session, panel: u64, sequence: u64, id: str) {
+    if c.job.syncing || !c.allowed("job.get") || !c.allowed("job.changes") || !c.job.results.contains(panel) { return }
+    let .Some(job) = c.job.result(sequence) else { c.status = "Result expired. Check Job monitor by ID."; return }
+    if job.job_id != id { return }
+    if c.pending.is_some() { c.status = "Wait for the current read, then review the result."; return }
+    let body = std.json.object()
+    body.push("job_id", string(job.job_id))
+    c.queue("job.get", body.finish(), .Watch(.Result(panel)))
+    if c.pending.is_some() { c.job.reviews.insert(panel, JobReview { sequence }) }
+}
+
+// A second window can learn that a pinned attempt is historical or
+// expired before the first window refreshes. Only downgrade existing
+// reviews of that exact terminal fact, never open or retarget a panel.
+priv fn JobWatch.update_review(mut w: JobWatch, panel: u64, review: JobReview) {
+    if !(review.state is .Unavailable) && (!review.fresh || review.state is .Expired) {
+        for id in w.reviews.keys_view().to_vec() {
+            if id == panel { continue }
+            let .Some(other) = w.reviews.lookup(id) else { continue }
+            if other.sequence != review.sequence { continue }
+            other.fresh = other.fresh && review.fresh
+            if review.state is .Expired && other.state is .Available { other.state = .Expired }
+            w.reviews.insert(id, move other)
+        }
+    }
+    w.reviews.insert(panel, review)
+}
+
+fn Session.result_reply(mut c: Session, panel: u64, code: str, data: std.json.Value) {
+    let .Some(review) = c.job.reviews.lookup(panel) else { return }
+    let .Some(expected) = c.job.result(review.sequence) else { return }
+    if !c.allowed("job.get") || !c.allowed("job.changes") { return }
+    review.state = .Unavailable
+    if code.is_empty() && (try std.json.decode<JobStatus>(data.encode())) is .Ok(job) &&
+        job.valid(c.target.project) && job.matches(expected) {
+        review.fresh = job.freshness == "current"
+        if job.artifact is .Some(a) {
+            if c.catalog is .Some(cat) && cat.can_monitor(.Artifact(panel)) {
+                // Recheck publication and access by exact ID and hash. The
+                // service verifies the bytes, even for a one-byte range.
+                let params = std.json.object()
+                params.push("artifact_id", string(a.id))
+                params.push("expected_hash", string(a.hash))
+                params.push("offset", std.json.Value.from_u64(0))
+                params.push("length", std.json.Value.from_u64(1))
+                c.queue("artifact.get", params.finish(), .Watch(.Artifact(panel)))
+                if c.pending.is_some() { review.state = .Checking }
+            } else { review.state = .Restricted }
+        } else { review.state = .NoArtifact }
+    }
+    c.job.update_review(panel, review)
+}
+
+fn Session.artifact_reply(mut c: Session, panel: u64, code: str, data: std.json.Value) {
+    let .Some(review) = c.job.reviews.lookup(panel) else { return }
+    let .Some(job) = c.job.result(review.sequence) else { return }
+    let .Some(a) = job.artifact else { return }
+    if !c.allowed("job.get") || !c.allowed("job.changes") || !c.allowed("artifact.get") { return }
+    let freshness = text_at(data, "freshness")
+    review.state = if code == "artifact.expired" { .Expired } else if code.is_empty() &&
+        (freshness == "current" || freshness == "stale") && text_at(data, "status") == "succeeded" &&
+        text_at(data, "job_id") == job.job_id && text_at(data, "artifact_id") == a.id && text_at(data, "hash") == a.hash &&
+        text_at(data, "media_type") == a.media_type && text_at(data, "manifest_ref") == job.manifest_ref &&
+        text_at(data, "manifest_hash") == job.manifest_hash && text_at(data, "content_generation") == job.content_generation &&
+        (data.get("input_revision") ?? .Null).as_u64() == .Some(job.input_revision) &&
+        (data.get("bytes") ?? .Null).as_u64() == .Some(a.bytes) && (data.get("offset") ?? .Null).as_u64() == .Some(0) {
+        .Available
+    } else { .Unavailable }
+    if review.state is .Available { review.fresh = review.fresh && freshness == "current" }
+    c.job.update_review(panel, review)
+}
+
+priv fn show_result(mut v: ui.View<Action>, look: Appearance, job: JobStatus, review: JobReview, snapshot: Snapshot) {
+    if review.state is .Checking { paragraph(mut v, "Checking this attempt…", look); return }
+    if review.state is .Unavailable { paragraph(mut v, "Result unavailable. Check Job monitor by ID.", look); return }
+    let fresh = review.fresh && job.input_revision == snapshot.revision && job.content_generation == snapshot.content_generation
+    look.heading(mut v, "${job.operation} · ${job.status}")
+    paragraph(mut v, "Attempt ${job.job_id} · ${if fresh { "Current" } else { "Historical" }} input r${job.input_revision}", look)
+    paragraph(mut v, "Content ${job.content_generation} · ${job.manifest_ref} · ${job.manifest_hash}", look)
+    if !job.transaction_id.is_empty() { paragraph(mut v, "Linked edit · ${job.transaction_id}", look) }
+    if !job.code.is_empty() { paragraph(mut v, job.code, look) }
+    if review.state is .Restricted { paragraph(mut v, "Artifact access unavailable.", look); return }
+    if job.artifact is .Some(a) {
+        let status = if review.state is .Expired { "Expired" } else if job.status == "succeeded" { "Published" } else { "Diagnostic" }
+        paragraph(mut v, "$status · ${a.id} · ${a.media_type} · ${a.bytes} bytes · ${a.hash}", look)
+    } else { paragraph(mut v, "No artifact.", look) }
+}
+
+fn job_results(mut v: ui.View<Action>, look: Appearance, w: JobWatch, panel: u64, snapshot: Snapshot, width: f32) {
+    let expanded = w.results.contains(panel)
+    activity_row(mut v, look, panel, width, "results", if expanded { "Hide job results" } else { "Job results" },
+        if expanded { "Hide results" } else { "Results" }, if expanded { .Down } else { .Right },
+        if expanded { .Primary } else { .Normal }, .Activity { panel, command: .Results })
+    if !expanded { return }
+    if w.evicted { paragraph(mut v, "Job history through #${w.evicted_through} is incomplete. Look up earlier IDs in Job monitor.", look) }
+    if w.syncing { paragraph(mut v, "Catching up on job activity…", look); return }
+    if w.issue == "job.invalid" { paragraph(mut v, "Job stream unavailable. Refresh the connection.", look); return }
+    if w.history.is_empty() { paragraph(mut v, "No recent results.", look); return }
+    let review = w.reviews.lookup(panel)
+    if review is .Some(r) && w.result(r.sequence).is_none() { paragraph(mut v, "The reviewed result expired from Activity.", look) }
+    // Append completed attempts in order, keeping existing controls in place.
+    for fact in w.history {
+        let job = fact.job
+        if job.active() { continue }
+        let key = "result-${fact.sequence}"
+        if review is .Some(r) && r.sequence == fact.sequence {
+            activity_row(mut v, look, panel, width, key, "Close result · ${job.job_id} · ${job.status}",
+                "Close result", .Down, .Primary, .Activity { panel, command: .Dismiss })
+            show_result(mut v, look, job, r, snapshot)
+        } else {
+            activity_row(mut v, look, panel, width, key, "Review result · ${job.job_id} · ${job.status}",
+                "Review result", .Right, .Normal, .Activity { panel, command: .Review { sequence: fact.sequence, id: job.job_id.clone() } })
+        }
+    }
+    let shown = Set.new<str>()
+    for i in 0..w.history.len() {
+        let job = w.history[w.history.len() - 1 - i].job
+        if shown.insert(job.job_id.clone()) && job.active() {
+            paragraph(mut v, "${job.job_id} · ${job.operation} · ${job.status}", look)
+        }
+    }
+}

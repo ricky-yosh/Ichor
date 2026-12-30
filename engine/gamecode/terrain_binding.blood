@@ -1,0 +1,212 @@
+namespace ichor.gamecode
+
+priv struct TerrainSources {
+    prototypes: Map<str, u64> = []
+    grids: Vec<ichor.terrain.Grid> = []
+}
+
+@derive(Eq)
+priv struct TerrainPin { asset: str, key: str }
+
+/// Ephemeral owner pages live outside snapshots, checkpoints and saves.
+/// They can resume only after the host authenticates the same products.
+pub struct TerrainPages {
+    priv generation: str = ""
+    priv pins: Vec<TerrainPin> = []
+    priv pages: Vec<ichor.terrain.Residency> = []
+}
+
+/// Host-only geometry. Store each shared asset once. Neither the game
+/// binary nor the save file can supply a height field or a product key.
+pub struct TerrainSet {
+    priv sources: TerrainSources = TerrainSources {}
+    priv cache: TerrainPages = TerrainPages {}
+}
+
+pub fn TerrainPages.empty() -> TerrainPages { TerrainPages {} }
+
+pub fn TerrainSet.resume(mut t: TerrainSet, mut prior: TerrainPages) {
+    if t.cache.generation == prior.generation && t.cache.pins == prior.pins {
+        t.cache = std.mem.replace(mut prior, TerrainPages {})
+    } else { prior = TerrainPages {} }
+}
+
+pub fn TerrainSet.take_pages(mut t: TerrainSet) -> TerrainPages {
+    std.mem.replace(mut t.cache, TerrainPages {})
+}
+
+pub fn TerrainPages.resident(t: TerrainPages, asset: str) -> Vec<ichor.terrain.Tile> {
+    for i in 0..t.pins.len() {
+        if t.pins[i].asset == asset { return t.pages[i].resident() }
+    }
+    []
+}
+
+pub struct SceneBindings {
+    pub roots: Vec<RootBinding> = []
+    pub terrain: TerrainSet = TerrainSet {}
+}
+
+pub fn has_terrain(scene: ichor.scene.Scene) -> bool {
+    for object in scene.objects { if object.asset_kind == "terrain" { return true } }
+    false
+}
+
+/// The host authenticates the scene and generation before resolving.
+pub fn terrain_set(spec: GameSpec, scene: ichor.scene.Scene, bundle: ichor.content.Bundle) -> Result<TerrainSet, str> {
+    let result = TerrainSet {}
+    if !has_terrain(scene) { return .Ok(result) }
+    if spec.dimension != 3 || !physics_ok(spec) { return .Err("game.physics_unavailable") }
+    if !ichor.content.terrain_scene(scene, bundle) { return .Err("asset.binding") }
+    ichor.content.cold_load(bundle, ichor.content.TARGET) catch {
+        ichor.content.Error { code, .. } => return .Err(code)
+    }
+    let products: Map<str, u64> = []
+    for i in 0..bundle.products.len() { products.insert(bundle.products[i].asset_id.clone(), i) }
+    result.cache.generation = bundle.content_generation.clone()
+    let slots: Map<str, u64> = []
+    let bytes: u64 = 0
+    for object in scene.objects {
+        if object.asset_kind != "terrain" { continue }
+        if result.sources.prototypes.len() >= 256 { return .Err("game.limit") }
+        if slots.lookup(object.asset_id) is .Some(slot) {
+            result.sources.prototypes.insert(object.object_id.clone(), slot)
+            continue
+        }
+        let index = products.get(object.asset_id) ?? return .Err("asset.binding")
+        let product = bundle.products[index]
+        bytes += product.data.len()
+        if bytes > 4194304 { return .Err("game.limit") }
+        let grid = ichor.content.read_terrain(product) catch {
+            ichor.content.Error { code, .. } => return .Err(code)
+        }
+        let pages = grid.residency() ?? return .Err("content.terrain")
+        let slot = result.sources.grids.len()
+        slots.insert(object.asset_id.clone(), slot)
+        result.sources.prototypes.insert(object.object_id.clone(), slot)
+        result.cache.pins.push(TerrainPin { asset: object.asset_id.clone(), key: product.key.clone() })
+        result.cache.pages.push(move pages)
+        result.sources.grids.push(move grid)
+    }
+    .Ok(result)
+}
+
+@derive(Copy)
+priv struct Ground {
+    actor: u64
+    slot: u64
+    origin: ichor.physics.Vector
+}
+
+// The authored transform and each subsequent game projection must obey
+// the same axis convention. A driven parent would move after this pass.
+priv fn placements(terrain: TerrainSources, cache: TerrainPages, state: PlayState, driven: Set<str>) -> Result<Vec<Ground>, str> {
+    let result: Vec<Ground> = []
+    if terrain.grids.len() != cache.pages.len() { return .Err("game.physics_unavailable") }
+    if terrain.prototypes.is_empty() {
+        for actor in state.actors { if actor.shape == "terrain" { return .Err("game.physics_unavailable") } }
+        return .Ok(result)
+    }
+    let .Ok(placed) = try ichor.render.game_world_actors(state, 3) else { return .Err("game.invalid_actor") }
+    let index: Map<str, u64> = []
+    for i in 0..state.actors.len() { index.insert(state.actors[i].id.clone(), i) }
+    for i in 0..state.actors.len() {
+        let actor = state.actors[i]
+        let .Some(slot) = terrain.prototypes.lookup(actor.id) else {
+            if actor.shape == "terrain" { return .Err("game.invalid_actor") }
+            continue
+        }
+        if !actor.solid || actor.shape != "terrain" || actor.layer == 0 { return .Err("game.invalid_actor") }
+        let n = i
+        loop {
+            let node = state.actors[n]
+            if !ichor.content.terrain_transform(node.position, node.rotation, node.scale) || driven.contains(node.id) {
+                return .Err("game.invalid_actor")
+            }
+            if node.parent_id.is_empty() { break }
+            n = index.get(node.parent_id) ?? return .Err("game.invalid_actor")
+        }
+        if slot >= terrain.grids.len() { return .Err("game.physics_unavailable") }
+        result.push(Ground { actor: i, slot, origin: motion_input(placed[i].position) })
+    }
+    if result.len() != terrain.prototypes.len() { return .Err("game.physics_unavailable") }
+    .Ok(result)
+}
+
+priv fn terrain_error(code: str) -> str {
+    if code == "query.limit" { "game.limit" } else { "game.query_invalid" }
+}
+
+priv fn probe_terrain(layout: ichor.physics.World, world: PlayState, fields: TerrainSources, mut cache: TerrainPages,
+    grounds: Vec<Ground>,
+    probe: Probe, mut hit: Hit, mut budget: ichor.physics.TerrainBudget) -> Result<(), str> {
+    let position = motion_input(probe.start)
+    let delta = motion_input(probe.delta)
+    let selected = game_actor_at(world.actors, hit.actor) ?? world.actors.len()
+    for field in grounds {
+        let actor = world.actors[field.actor]
+        if (actor.layer & probe.mask) == 0 || actor.id == probe.ignore { continue }
+        let grid = fields.grids[field.slot]
+        let distance = 0.0
+        if probe.kind == "ray" {
+            let contact = layout.resident_ray(grid, mut cache.pages[field.slot], field.origin, position, delta, mut budget) catch {
+                ichor.physics.Error { code, .. } => return .Err(terrain_error(code))
+            }
+            let .Some(value) = contact else { continue }
+            distance = value.fraction * delta.length()
+        } else {
+            let half = query_vector(probe.delta)
+            let highest = layout.resident_support(grid, mut cache.pages[field.slot], field.origin, position, half, mut budget) catch {
+                ichor.physics.Error { code, .. } => return .Err(terrain_error(code))
+            }
+            let .Some(y) = highest else { continue }
+            if position.y - half.y > y + layout.settings().tolerance { continue }
+        }
+        if !hit.actor.is_empty() && (distance > hit.distance || (distance == hit.distance && field.actor >= selected)) {
+            continue
+        }
+        hit.actor = actor.id.clone()
+        hit.distance = distance
+        selected = field.actor
+    }
+    .Ok(())
+}
+
+/// An explicit ground request uses [world X, clearance, world Z] in
+/// metres. Resolve the shape's whole footprint, then submit one ordinary
+/// kinematic target to the selected adapter. A move must remain inside
+/// one continuous field. It cannot jump from one island over missing data.
+priv fn follow_ground(spec: GameSpec, state: PlayState, fields: TerrainSources, mut cache: TerrainPages,
+    grounds: Vec<Ground>,
+    mut commands: Vec<Motion>, mut budget: ichor.physics.TerrainBudget) -> Result<(), str> {
+    for request in mut commands {
+        if request.op != "ground" { continue }
+        if spec.dimension != 3 || !game_position(request.vector, 3) || request.vector[1] < 0.0 ||
+            !request.velocity.is_empty() || !request.sweep.is_empty() { return .Err("game.motion_invalid") }
+        let i = game_actor_at(state.actors, request.actor) ?? return .Err("game.motion_invalid")
+        let actor = state.actors[i]
+        if !actor.solid || !actor.parent_id.is_empty() { return .Err("game.motion_invalid") }
+        let body = motion_collider(actor, 3)?
+        let half = ground_half(body.shape)
+        let destination = motion_input(request.vector)
+        let layout = query_world(spec)?
+        for field in grounds {
+            let grid = fields.grids[field.slot]
+            let radius = grid.radius_mm().to_f64() / 1000.0
+            let a = body.position.sub(field.origin)
+            let b = destination.sub(field.origin)
+            if a.x.abs().max(b.x.abs()) + half.x <= radius && a.z.abs().max(b.z.abs()) + half.z <= radius {
+                layout.reserve_ground(grid, mut cache.pages[field.slot], field.origin, body.position, destination,
+                    half, mut budget) catch {
+                    ichor.physics.Error { code, .. } => return .Err(ground_error(code))
+                }
+                break
+            }
+        } else { return .Err("game.motion_invalid") }
+        body.position = destination
+        let hit = support_at(layout, fields, mut cache, grounds, body, destination, mut budget)? ?? return .Err("game.motion_invalid")
+        request.op = "kinematic"
+        request.vector[1] = -(hit.point.y + request.vector[1])
+    }
+    .Ok(())
+}

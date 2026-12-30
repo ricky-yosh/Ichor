@@ -1,0 +1,217 @@
+namespace ichoreditor
+
+// A review pins the selected occurrence and the recipient's actual task.
+// Editable fields are a separate draft. Correct never changes either field
+// on the grant, even if the creator has started another instruction.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct PointTask {
+    task_id: str,
+    binding_version: u64,
+    project_id: str,
+    scene_id: str,
+    expected_revision: u64,
+    content_generation: str,
+    reference: ichor.point.Reference,
+    owner: str,
+    writer: str,
+    instruction: str,
+    trial: bool,
+    commit: bool,
+    operations: Vec<str>,
+    expires_at_ns: u64,
+    revoked: bool,
+}
+
+struct PointReview {
+    scope: str,
+    reference: ichor.point.Reference,
+    task: Option<PointTask> = .None,
+}
+
+fn Session.point_task(c: Session, panel: u64) -> Option<PointTask> {
+    let value = c.bindings.get_view(panel)?
+    (try std.json.decode<PointTask>(value.encode())).ok()
+}
+
+fn Editor.point_reference(e: Editor, id: u64) -> Option<ichor.point.Reference> {
+    let .Some(p) = e.client.projection else { return .None }
+    if !e.client.allowed("point.resolve") || !p.stale.is_empty() || p.snapshot.project_id != e.client.target.project ||
+        p.snapshot.scene_id != e.client.target.scene { return .None }
+    let pos = e.layout.locate(id)?
+    let root = e.layout.roots[pos.root]
+    let tabs = root.groups[pos.group]
+    if tabs.active != id || !e.visible(root, tabs) { return .None }
+    let panel = tabs.panels[pos.tab]
+    if panel.kind == "Recorded events" {
+        let .Some(tape) = e.client.tape else { return .None }
+        if !tape.current(p.snapshot) { return .None }
+        let ref = tape.reference()?
+        return (try std.json.decode<ichor.point.Reference>(ref.encode())).ok()
+    }
+    if panel.kind != "Scene" { return .None }
+    let view = e.views.get_view(id)?
+    let item = e.selection(id, p.snapshot)?
+    let picked = e.selected.get_view(id)?
+    if !picked.on_frame(view) || view.stamp != e.frame(root, panel, p) ||
+        view.frame.bounds(item.object_id).is_none() { return .None }
+    let frame = ichor.point.Frame {
+        view_id: "view-$id", camera_x: view.stamp.camera().x, camera_y: view.stamp.camera().y,
+        revision: view.stamp.revision,
+    }
+    .Some(ichor.point.Reference {
+        object_id: item.object_id.clone(), attachment: "surface", reach: "instance", frame: .Some(frame),
+        placement_id: if item.parent_id.is_empty() { item.object_id.clone() } else { item.parent_id.clone() },
+    })
+}
+
+fn point_label(ref: ichor.point.Reference, s: Snapshot) -> str {
+    if ref.occurrence is .Some(event) {
+        return "Event · ${event.emitter} · tick ${event.tick} · #${event.ordinal} · ${event.phase} · ${event.domain} · This take · ${event.run_id}"
+    }
+    let name = if s.index(ref.object_id) is .Some(i) { "${s.objects[i].name} · " } else { "" }
+    "${name}${ref.object_id} · Surface · Placement ${ref.placement_id} · This instance"
+}
+
+priv fn Editor.point_stale(mut e: Editor, id: u64) {
+    e.client.status = if e.layout.canonical("Recorded events") == .Some(id) {
+        "reference.stale • Select the event again in a current recording."
+    } else { "frame.stale • Select the visible occurrence again." }
+}
+
+fn Editor.point(mut e: Editor, panel: u64, method: str) {
+    if e.client.review.is_some() || !e.client.allowed(method) { return }
+    let .Some(p) = e.client.projection else { return }
+    let .Some(cat) = e.client.catalog else { return }
+    let .Some(ref) = e.point_reference(panel) else { e.point_stale(panel); return }
+    let s = p.snapshot
+    let body = scope_params(s.project_id, s.scene_id)
+    body.push("expected_revision", std.json.Value.from_u64(s.revision))
+    body.push("content_generation", string(s.content_generation))
+    body.push("reference", ichor.rpc.success(ref).data)
+    let target = point_label(ref, s)
+    if method == "point.resolve" {
+        e.client.prepare(panel, method, body.finish(), "$target · Check this reference without sharing an instruction.",
+            .Some(PointReview { scope: cat.workspace_scope.clone(), reference: ref }))
+        return
+    }
+    let task = if method == "point.correct" {
+        let .Some(previous) = e.client.point_task(panel) else { return }
+        body.push("task_id", string(previous.task_id))
+        body.push("binding_version", std.json.Value.from_u64(previous.binding_version))
+        previous.binding_version += 1
+        previous.reference = ref.clone()
+        previous.expected_revision = s.revision
+        previous.content_generation = s.content_generation.clone()
+        previous
+    } else if method == "point.grant" {
+        let writer = e.recipients.lookup(panel) ?? ""
+        let instruction = e.client.forms.lookup(panel) ?? ""
+        if writer.trim().is_empty() || writer == cat.writer || instruction.trim().is_empty() || instruction.len() > 4096 {
+            e.client.status = "Enter an instruction up to 4,096 bytes and a different recipient writer."
+            return
+        }
+        body.push("instruction", string(instruction))
+        body.push("writer", string(writer))
+        let operations: Vec<str> = ["entity.rename", "entity.create", "component.set"]
+        body.push("operations", ichor.rpc.success(operations).data)
+        body.push("trial", ichor.rpc.success(false).data)
+        body.push("commit", ichor.rpc.success(false).data)
+        PointTask { task_id: "", binding_version: 1, owner: cat.writer.clone(), writer, instruction,
+            project_id: s.project_id.clone(), scene_id: s.scene_id.clone(), expected_revision: s.revision,
+            content_generation: s.content_generation.clone(), reference: ref.clone(), trial: false, commit: false,
+            operations, expires_at_ns: 0, revoked: false }
+    } else { return }
+    body.push("idempotency_key", string(e.client.key()))
+    let message = if method == "point.correct" { "Keep the instruction for" } else { "Send to" }
+    let detail = "$target\n$message ${task.writer} · Planning access only · No project edit\n${task.instruction}"
+    e.client.prepare(panel, method, body.finish(), detail, .Some(PointReview { scope: cat.workspace_scope.clone(), reference: ref, task: .Some(task) }))
+}
+
+// Recheck at the point of submission. A window move, camera change or
+// delivery while the review is open can retire the previously shown frame.
+fn Editor.point_ready(mut e: Editor) -> bool {
+    let .Some(item) = e.client.review else { return true }
+    let .Some(pin) = item.point else { return true }
+    let current = e.point_reference(item.owner)
+    if current == .Some(pin.reference.clone()) && e.client.projection is .Some(p) &&
+        e.client.catalog is .Some(cat) && cat.workspace_scope == pin.scope &&
+        text_at(item.params, "project_id") == p.snapshot.project_id && text_at(item.params, "scene_id") == p.snapshot.scene_id &&
+        text_at(item.params, "content_generation") == p.snapshot.content_generation &&
+        (item.params.get("expected_revision") ?? .Null).as_u64() == .Some(p.snapshot.revision) {
+        if pin.task is .Some(task) {
+            if item.method == "point.grant" && e.recipients.lookup(item.owner) == .Some(task.writer.clone()) &&
+                e.client.forms.lookup(item.owner) == .Some(task.instruction.clone()) { return true }
+            if item.method == "point.correct" && e.client.point_task(item.owner) is .Some(previous) &&
+                previous.task_id == task.task_id && previous.binding_version + 1 == task.binding_version { return true }
+        } else if item.method == "point.resolve" { return true }
+    }
+    let owner = item.owner
+    e.client.review = .None
+    e.point_stale(owner)
+    false
+}
+
+priv fn Review.point_matches(item: Review, data: std.json.Value) -> bool {
+    let .Some(pin) = item.point else { return true }
+    if pin.task.clone() is .Some(expected) {
+        if (try std.json.decode<PointTask>(data.encode())) is .Ok(reply) {
+            if item.method == "point.grant" {
+                if reply.task_id.trim().is_empty() || reply.expires_at_ns == 0 { return false }
+                expected.task_id = reply.task_id.clone()
+                expected.expires_at_ns = reply.expires_at_ns
+            }
+            if expected == reply && !reply.revoked && !reply.commit && !reply.trial { return true }
+        }
+    } else if data == item.params { return true }
+    false
+}
+
+fn Session.point_reply(mut c: Session, item: Review, data: std.json.Value) -> bool {
+    if item.point_matches(data) { return true }
+    if item.method != "point.resolve" { c.unresolved = .Some(item.clone()) }
+    c.lost("transport.bad_response")
+    false
+}
+
+// A correction can be checked without sharing anything again. The current
+// binding is evidence of the recipient's view, not a write receipt. Never
+// send the mutation here or replace it with a newer, competing selection.
+fn Review.correction(item: Review) -> bool {
+    item.method == "point.correct" && item.point is .Some(pin) && pin.task.is_some()
+}
+
+priv fn Session.can_check_point(c: Session, item: Review) -> bool {
+    let .Some(cat) = c.catalog else { return false }
+    let .Some(p) = c.projection else { return false }
+    let .Some(pin) = item.point else { return false }
+    let .Some(task) = pin.task else { return false }
+    let .Some(prior) = c.point_task(item.owner) else { return false }
+    p.stale.is_empty() && c.allowed("point.inspect") && c.allowed("point.correct") && cat.version == item.catalog &&
+        cat.session == item.session && cat.workspace_scope == pin.scope && cat.writer == task.owner &&
+        c.target.project == task.project_id && c.target.scene == task.scene_id &&
+        p.snapshot.project_id == task.project_id && p.snapshot.scene_id == task.scene_id &&
+        p.snapshot.content_generation == task.content_generation && p.snapshot.revision == task.expected_revision &&
+        prior.task_id == task.task_id && prior.binding_version + 1 == task.binding_version
+}
+
+fn Session.check_point(mut c: Session, item: Review) {
+    if !c.can_check_point(item) {
+        c.status = "outcome.unknown • The task or access changed. No correction retried."
+        return
+    }
+    let params = std.json.object()
+    params.push("task_id", string(text_at(item.params, "task_id")))
+    c.queue("point.inspect", params.finish(), .Recover(item.clone()))
+}
+
+fn Session.checked_point(mut c: Session, item: Review, data: std.json.Value) {
+    if !c.can_check_point(item) || !item.point_matches(data) {
+        c.status = "outcome.unknown • The current binding differs from the requested correction. Nothing retried."
+        return
+    }
+    c.bindings.insert(item.owner, data.clone())
+    c.results.insert(item.owner, data.clone())
+    c.unresolved = .None
+    c.status = "Current binding matches the requested correction. Nothing retried."
+}

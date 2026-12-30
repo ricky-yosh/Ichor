@@ -1,0 +1,335 @@
+namespace ichoreditor
+
+// Bind both the strip and More to the target that was shown. A selection,
+// source or grant can change without a layout revision.
+@derive(Eq)
+struct ToolContext {
+    kind: str, project: str, scene: str, session: str, catalog: str, writer: str, available: bool,
+    generation: str = "", content: str = "", object: str = "", incarnation: u64 = 0,
+    asset: str = "", created: u64 = 0, source_revision: u64 = 0, version: u64 = 0,
+    current: bool = false, on_frame: bool = false,
+}
+
+fn Editor.tool_context(e: Editor, origin: WorkspaceOrigin) -> Option<ToolContext> {
+    let pos = e.layout.locate(origin.focus)?
+    let root = e.layout.roots[pos.root]
+    let tabs = root.groups[pos.group]
+    if root.id != origin.window || tabs.active != origin.focus || !e.visible(root, tabs) || e.layout.quiet { return .None }
+    let panel = tabs.panels[pos.tab]
+    let cat = e.client.catalog?
+    let context = ToolContext {
+        kind: panel.kind.clone(), project: e.client.target.project.clone(), scene: e.client.target.scene.clone(),
+        session: cat.session.clone(), catalog: cat.version.clone(), writer: cat.writer.clone(),
+        available: panel_capability(e.client, panel.kind) != "unavailable",
+    }
+    if !context.available { return .Some(move context) }
+    if e.client.projection is .Some(p) {
+        context.generation = p.snapshot.cursor.generation.clone()
+        context.content = p.snapshot.content_generation.clone()
+        context.current = p.stale.is_empty()
+        if e.selected.get_view(panel.id) is .Some(pick) && p.snapshot.index(pick.object_id) is .Some(i) &&
+            p.snapshot.objects[i].generation == pick.generation {
+            context.object = pick.object_id.clone()
+            context.incarnation = pick.generation
+            if panel.kind == "Scene" && e.views.get_view(panel.id) is .Some(view) {
+                context.on_frame = pick.on_frame(view) && view.stamp == e.frame(root, panel, p) &&
+                    view.frame.bounds(pick.object_id).is_some()
+            }
+        }
+    }
+    if e.mesh.views.get_view(panel.id) is .Some(mesh) {
+        context.object = mesh.target.object_id.clone()
+        context.incarnation = mesh.target.generation
+        context.asset = mesh.target.asset.clone()
+        context.created = mesh.created_revision
+        context.source_revision = mesh.source_revision
+        context.version = mesh.version
+        context.current = context.current && e.client.projection is .Some(p) &&
+            mesh.target.valid(p.snapshot) && mesh.revision == p.snapshot.revision
+    } else if e.terrain.views.get_view(panel.id) is .Some(terrain) {
+        context.object = terrain.target.object_id.clone()
+        context.incarnation = terrain.target.generation
+        context.asset = terrain.target.asset.clone()
+        context.created = terrain.created_revision
+        context.source_revision = terrain.source_revision
+        context.version = terrain.version
+        context.current = context.current && e.client.projection is .Some(p) &&
+            terrain.target.valid(p.snapshot) && terrain.revision == p.snapshot.revision
+    } else if e.client.sources.get_view(panel.id) is .Some(form) {
+        context.asset = form.asset.clone()
+        context.version = form.version
+        if form.source is .Some(source) {
+            context.created = source.created_revision
+            context.source_revision = source.source_revision
+        }
+        context.current = context.current && e.client.projection is .Some(p) && !form.stale(p.snapshot)
+    }
+    .Some(move context)
+}
+
+@derive(Eq)
+enum ToolAction {
+    Inspect, Scenes, Pan(i64), PinObject(bool), Float, Hide, BringBack, PinPane,
+    Mesh(str), Sprite(str), Terrain(str), FitTerrain, Zoom, More, Pane,
+}
+
+@derive(Eq)
+struct ToolIntent { origin: WorkspaceOrigin, context: ToolContext, action: ToolAction }
+
+struct ToolButton {
+    key: str, label: str, action: ToolAction, selected: bool = false, reason: str = "",
+}
+
+priv fn float_reason(e: Editor, id: u64) -> str {
+    let .Some(pos) = e.layout.locate(id) else { return "Inspector unavailable" }
+    let root = e.layout.roots[pos.root]
+    if root.detached { return "Dock this Inspector first" }
+    for group in root.groups {
+        if !e.visible(root, group) { continue }
+        for panel in group.panels {
+            if panel.id == group.active && panel.kind == "Scene" { return "" }
+        }
+    }
+    "Show a Scene beside this pane"
+}
+
+// Disabled tools stay named in More. Recompute this same list on delivery,
+// so an old hit cannot bypass a changed capability or an unfinished edit.
+fn Editor.context_tools(e: Editor, id: u64, context: ToolContext) -> Vec<ToolButton> {
+    let tools: Vec<ToolButton> = []
+    if !context.available { return tools }
+    let choose = if !context.current { "Refresh the scene" }
+        else if context.object.is_empty() { "Select an object first" } else { "" }
+    match context.kind {
+        "Scene" => {
+            let inspect = if choose.is_empty() && !context.on_frame { "Select in the current view" } else { choose.clone() }
+            tools.push(ToolButton { key: "inspect", label: "Inspect", action: .Inspect, reason: move inspect })
+            if e.client.allowed("scene.list") { tools.push(ToolButton { key: "scenes", label: "Scenes", action: .Scenes }) }
+            tools.push(ToolButton { key: "left", label: "Pan left", action: .Pan(-2) })
+            tools.push(ToolButton { key: "right", label: "Pan right", action: .Pan(2) })
+        },
+        "Inspector" => {
+            let pinned = e.object_pinned(id)
+            tools.push(ToolButton { key: "pin-target", label: if pinned { "Unpin object" } else { "Pin object" },
+                action: .PinObject(pinned), reason: if pinned { "" } else { choose.clone() } })
+            tools.push(ToolButton { key: "float", label: "Float", action: .Float, reason: float_reason(e, id) })
+            if e.inspectors.get_view(id) is .Some(state) && state.mode == .Hidden {
+                tools.push(ToolButton { key: "bring-back", label: "Show Inspector", action: .BringBack })
+            } else { tools.push(ToolButton { key: "hide", label: "Hide", action: .Hide }) }
+        },
+        "Mesh" => if e.mesh.views.get_view(id) is .Some(doc) {
+            let reason = if !context.current || doc.offline || doc.stale { "Refresh the mesh" }
+                else if doc.staged || doc.input.dirty || doc.drag.is_some() || e.client.source_busy(id) { "Finish the edit first" }
+                else { "" }
+            for tool in ["Move", "Rotate", "Scale", "Extrude"] {
+                if tool == "Extrude" && doc.input.mode != "face" { continue }
+                tools.push(ToolButton { key: "mesh-$tool", label: tool.clone(), action: .Mesh(tool.clone()),
+                    selected: doc.input.tool == tool, reason: reason.clone() })
+            }
+        },
+        "Terrain" => if e.terrain.views.get_view(id) is .Some(doc) {
+            let reason = if !context.current || doc.offline || doc.stale { "Refresh the terrain" }
+                else if e.client.source_busy(id) { "Saving terrain…" }
+                else if doc.drag.is_some() { "Release to preview" }
+                else if doc.staged { "Review or adjust stroke" }
+                else { "" }
+            let brush = if e.client.allowed("author.source.plan") && e.client.allowed("author.source.apply") {
+                reason.clone()
+            } else { "Edit access required" }
+            tools.push(ToolButton { key: "terrain-Raise", label: "Raise", action: .Terrain("raise"),
+                selected: doc.stroke.brush == "raise", reason: brush.clone() })
+            tools.push(ToolButton { key: "terrain-Lower", label: "Lower", action: .Terrain("lower"),
+                selected: doc.stroke.brush == "lower", reason: move brush })
+            tools.push(ToolButton { key: "terrain-Fit", label: "Fit", action: .FitTerrain, reason: reason.clone() })
+        },
+        "Sprite" => if e.client.sources.get_view(id) is .Some(form) && form.sprite.model.is_some() {
+            let write = e.client.allowed("author.source.plan") && e.client.allowed("author.source.apply")
+            let reason = if !context.current || form.sprite.offline { "Refresh the sprite" }
+                else if form.sprite.playing { "Pause playback first" }
+                else if form.sprite.drag.is_some() || e.client.source_busy(id) || !form.commands.is_empty() ||
+                    form.sprite.input.editing() { "Finish the draft first" } else { "" }
+            for tool in ["Pencil", "Eraser", "Pick", "Fill", "Select", "Hand"] {
+                if !write && (tool == "Pencil" || tool == "Eraser" || tool == "Fill") { continue }
+                tools.push(ToolButton { key: "sprite-$tool", label: tool.clone(), action: .Sprite(tool.clone()),
+                    selected: form.sprite.input.tool == tool, reason: reason.clone() })
+            }
+        },
+        _ => if e.layout.locate(id) is .Some(pos) {
+            let panel = e.layout.roots[pos.root].groups[pos.group].panels[pos.tab]
+            tools.push(ToolButton { key: "pin", label: if panel.pinned { "Unpin pane" } else { "Pin pane" }, action: .PinPane })
+        },
+    }
+    tools
+}
+
+fn toolbar_id() -> ui.Id { ui.key("canvas").child("tools").child("toolbar") }
+
+priv fn toolbar_button(mut v: ui.View<Action>, a: Appearance, origin: WorkspaceOrigin, context: ToolContext,
+                       item: ToolButton, width: ui.Sizing) {
+    let state = if !item.reason.is_empty() { Control.Disabled } else if item.selected { Control.Selected } else { Control.Normal }
+    let label = if item.reason.is_empty() { item.label.clone() } else { "${item.label} · ${item.reason}" }
+    let intent = ToolIntent { origin, context: context.clone(), action: item.action.clone() }
+    if width is .Fixed(w) {
+        a.icon(mut v, item.key, label, tool_symbol(item), state, .Workspace(.Tool(intent.clone())), w)
+    } else { a.nav(mut v, item.key, label, state, width, .Workspace(.Tool(intent.clone()))) }
+    // Rune reuses the named button when two copies show the same tools.
+    // Require both ends of the press to belong to the same editor.
+    v.on_drag { event =>
+        if event.kind == .Move { .None }
+        else { .Some(.Workspace(.PressTool { intent: intent.clone(), event })) }
+    }
+}
+
+// Keep the strip's footprint stable as the context changes. Glyphs share
+// one named control with the matching command in the overflow.
+priv fn tool_symbol(item: ToolButton) -> GlassIcon {
+    match item.key {
+        "more" => .More,
+        "zoom" => if item.label.starts_with("Restore") { .Restore } else { .Maximize },
+        "inspect" => .Inspect,
+        "scenes" => .Scenes,
+        "left" => .Left,
+        "right" => .Right,
+        "pin-target" | "pin" => if item.label.starts_with("Unpin") { .Unpin } else { .Pin },
+        "float" => .Float,
+        "hide" => .Hide,
+        "bring-back" => .Show,
+        "mesh-Move" => .Move,
+        "mesh-Rotate" => .Rotate,
+        "mesh-Scale" => .Scale,
+        "mesh-Extrude" => .Extrude,
+        "terrain-Raise" => .Raise,
+        "terrain-Lower" => .Lower,
+        "terrain-Fit" => .Fit,
+        "sprite-Pencil" => .Pencil,
+        "sprite-Eraser" => .Eraser,
+        "sprite-Pick" => .Pick,
+        "sprite-Fill" => .Fill,
+        "sprite-Select" => .Select,
+        "sprite-Hand" => .Hand,
+        _ => .Menu,
+    }
+}
+
+priv fn zoom_tool(origin: WorkspaceOrigin) -> ToolButton {
+    ToolButton { key: "zoom", label: if origin.zoom != 0 { "Restore" } else { "Maximize" }, action: .Zoom }
+}
+
+fn toolbar_width(a: Appearance, client: f32) -> f32 {
+    let margin = std.num.min(a.gap(), std.num.max(0.0, (client - a.target()) * 0.5))
+    std.num.max(0.0, std.num.min(456.0 * a.scale(), client - 2.0 * margin))
+}
+
+// Camera names are presentation only. Keep the editor kind in the
+// intent so permission and stale-action checks use the original context.
+priv fn toolbar_title(e: Editor, origin: WorkspaceOrigin, context: ToolContext) -> str {
+    if context.available && context.kind == "Scene" && e.spatial_camera(origin.focus) &&
+        e.layout.locate(origin.focus) is .Some(pos) {
+        let root = e.layout.roots[pos.root]
+        return scene_tab(e, root, root.groups[pos.group].panels[pos.tab])
+    }
+    context.kind.clone()
+}
+
+fn contextual_toolbar(mut v: ui.View<Action>, e: Editor, root: Root, area: PaneRect) {
+    let origin = e.origin(root)
+    let .Some(context) = e.tool_context(origin) else { return }
+    let a = e.appearance.strip()
+    let style = a.style(mut v, .Toolbar)
+    let top = (area.y + area.height).saturating_sub(workspace_tool_clearance(a) - 4).to_f32()
+    // The rail and the dock are part of the client. Neither the visible
+    // pane nor its controls may change the strip's midpoint or bounds.
+    let width = toolbar_width(a, v.width())
+    let more = ToolButton { key: "more", label: "More tools", action: .More }
+    let zoom = zoom_tool(origin)
+    let more_width = std.num.min(a.target(), width)
+    let zoom_width = a.target()
+    let heading = a.caption_style(mut v, .Heading)
+    let font = v.lookup_style(heading).font
+    let name = if context.available { toolbar_title(e, origin, context) } else { "${context.kind} · Unavailable" }
+    let title = v.measure_text(name, font) + a.pad()
+    let budget = std.num.max(0.0, width - 2.0 * a.pad() - 2.0 * a.gap() - more_width)
+    let compact = budget < title || width < 188.0 * a.scale()
+    let with_zoom = budget >= zoom_width + a.gap() + title
+    let label: f32 = 0.0
+    let inset = a.pad()
+    let visible: Vec<(ToolButton, f32)> = []
+    let notice = ""
+    let caption = a.caption_style(mut v, .Muted)
+    if compact {
+        // Keep the one named entry and its focus ID even when the title
+        // has to move into the overflow. Do not squeeze partial tools in.
+        inset = (width - more_width) * 0.5
+    } else {
+        if with_zoom { budget -= zoom_width + a.gap() }
+        label = std.num.min(budget, std.num.max(124.0 * a.scale(), title))
+        budget -= label
+        let items = e.context_tools(root.focus, context)
+        for item in move items {
+            if !item.reason.is_empty() {
+                // Explain a suspended tool set without adding a dead stop
+                // to arrow navigation. More still lists every reason.
+                if item.selected || notice.is_empty() {
+                    let detail = "${item.label} · ${item.reason}"
+                    let face = v.lookup_style(caption).font
+                    if item.selected && v.measure_text(detail, face) + a.gap() <= budget { notice = move detail }
+                    else if v.measure_text(item.reason, face) + a.gap() <= budget { notice = item.reason.clone() }
+                }
+                continue
+            }
+            if v.width() < 600.0 * a.scale() && visible.len() >= 2 { break }
+            let w = a.target()
+            if w + a.gap() > budget { break }
+            visible.push((move item, w))
+            budget -= w + a.gap()
+        }
+        if !visible.is_empty() { notice = "" }
+        if with_zoom { visible.push((move zoom, zoom_width)) }
+    }
+    visible.push((move more, more_width))
+    v.col("tools", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { top } }) { mut v =>
+        v.row("toolbar", ui.Box { style, w: .Fixed(width), h: .Fixed(a.target() + 16.0),
+            align: .Center, pad: ui.Insets.xy(inset, 6.0), gap: a.gap() }) { mut v =>
+            if !compact {
+                let badge = v.style(ui.Style {
+                    bg: .Some(a.color(.Selected)), radius: a.metrics.radius.to_f32() * a.scale(),
+                    text_align: .Some(.Center), ..v.lookup_style(heading)
+                })
+                v.text_box("editor", name, .Fixed(label), .Fixed(a.target()), badge)
+                v.describe_heading()
+                if !notice.is_empty() {
+                    v.text_box("notice", notice, .Hug, .Fixed(a.target()), caption)
+                }
+            }
+            let n = visible.len()
+            for i in 0..n {
+                let (item, w) = visible[i]
+                if !compact && (item.action == .Zoom || (!with_zoom && item.action == .More)) { v.space() }
+                toolbar_button(mut v, a, origin, context, item, .Fixed(w))
+                if compact { v.describe(0, "More tools for $name. Up returns to the editor.") }
+                else if item.action == .More { v.describe(0, "Left and right move between tools. Up returns to the editor.") }
+                let prev = toolbar_id().child(visible[(i + n - 1) % n].0.key)
+                let next = toolbar_id().child(visible[(i + 1) % n].0.key)
+                v.on_key(.Left, ui.Mods {}, .Workspace(.ToolFocus { origin, control: prev }))
+                v.on_key(.Right, ui.Mods {}, .Workspace(.ToolFocus { origin, control: next }))
+                v.on_key(.Up, ui.Mods {}, .Workspace(.ToolFocus { origin, control: ui.Id.none() }))
+            }
+        }
+    }
+}
+
+fn toolbar_menu(mut v: ui.View<Action>, e: Editor, origin: WorkspaceOrigin, context: ToolContext) {
+    let a = e.appearance
+    a.button_box(mut v, "close", "Back to toolbar", .Normal, .Fill, .Escape(origin.window))
+    let heading = a.style(mut v, .Heading)
+    let name = toolbar_title(e, origin, context)
+    v.text_box("title", "$name tools", .Fill, .Hug, heading)
+    v.describe_heading()
+    if !context.available { a.label(mut v, "Editor unavailable for this session") }
+    for item in e.context_tools(origin.focus, context) { toolbar_button(mut v, a, origin, context, item, .Fill) }
+    let zoom = zoom_tool(origin)
+    let hint = e.binding("Zoom Panel")
+    if !hint.is_empty() { zoom.label.push("  $hint") }
+    toolbar_button(mut v, a, origin, context, zoom, .Fill)
+    toolbar_button(mut v, a, origin, context, ToolButton { key: "pane", label: "Pane controls", action: .Pane }, .Fill)
+}

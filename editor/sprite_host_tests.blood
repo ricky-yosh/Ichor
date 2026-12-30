@@ -1,0 +1,421 @@
+namespace ichoreditor
+
+// The graphics driver starts a private service with both products bound.
+// Use the same worker, review controls and independent CLI peer as Dawn.
+priv fn shore_saved(dir: str) -> SourceInfo
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let params = std.json.Value.parse(r#"{"project_id":"p-demo","asset_id":"crab"}"#)?
+    std.json.decode<SourceInfo>(editor_cli(dir, "author.source.inspect", params)?.encode())?
+}
+
+priv fn shore_scene(e: Editor) -> ui.Scene<Action> {
+    let scene = ui.Scene.open<Action>(8192, 1280.0, 1400.0)
+    scene.prefer(.Instant)
+    render_memory(mut scene, e)
+    scene
+}
+
+priv fn shore_board() -> ui.Id { cinema_view(2).child("sprite").child("board") }
+
+priv fn shore_point(scene: ui.Scene<Action>, e: Editor, x: u64, y: u64) -> (f32, f32) needs { std.test.Asserts } {
+    let box = cinema_bounds(scene, shore_board().child("pixels"))
+    let .Some(state) = e.client.sources.get_view(2) else { assert false; return (0.0, 0.0) }
+    let ed = state.sprite
+    let .Some(s) = ed.model else { assert false; return (0.0, 0.0) }
+    let g = ed.input.grid(s, box.w.to_u64(), box.h.to_u64())
+    let px = box.x + g.left.to_f32() + (x.to_f32() + 0.5) * g.zoom.to_f32()
+    let py = box.y + g.top.to_f32() + (y.to_f32() + 0.5) * g.zoom.to_f32()
+    assert px >= box.x && px < box.right() && py >= box.y && py < box.bottom()
+    (px, py)
+}
+
+priv fn shore_dab(mut scene: ui.Scene<Action>, mut e: Editor, col: u64, row: u64) needs { std.test.Asserts } {
+    let (x, y) = shore_point(scene, e, col, row)
+    scene.input_with(mut e, .Down { x, y }, draw_main, route)
+    assert scene.is_dragging()
+    scene.input_with(mut e, .Up { x, y }, draw_main, route)
+    assert !scene.is_dragging()
+    render_memory(mut scene, e)
+}
+
+// Design 19 on the simpler fixture. Check the actual presented controls
+// and paint marks, independently of the source and clean atlas comparison.
+priv fn shore_board_marks(scene: ui.Scene<Action>, ed: SpriteEditor) needs { std.test.Asserts } {
+    let board = shore_board()
+    let pixels = board.child("pixels")
+    let cards = cinema_view(2).child("sprite").child("cards")
+    let layer = cards.child("layers").child("layer-3")
+    let slot = cards.child("palette").child("swatches-0").child("slot-1")
+    let frame = board.child("frames").child("frame-3")
+    let bounds = cinema_bounds(scene, pixels)
+    assert cinema_bounds(scene, slot).x >= bounds.right() && cinema_bounds(scene, layer).x >= bounds.right()
+    assert cinema_bounds(scene, frame).y >= bounds.bottom()
+    let semantics = form_semantics(scene)
+    for id in [layer, slot, frame] {
+        let selected = for node in semantics.nodes {
+            if node.id == id.bits { break (node.flags & ui.SELECTED) != 0 }
+        } else { false }
+        assert selected
+    }
+    let .Some(canvas) = scene.slab.v.decl.find(pixels) else { assert false; return }
+    let .Some(s) = ed.model else { assert false; return }
+    let grid = ed.input.grid(s, bounds.w.to_u64(), bounds.h.to_u64())
+    let step = grid.zoom.to_f32()
+    let left = grid.left.to_f32()
+    let top = grid.top.to_f32()
+    for (x, color) in [(2u64, 0xc03a5260u32), (5, 0x227c9e60)] {
+        let found = for paint in scene.slab.v.decl.paints {
+            if paint.node == canvas && paint.mark.fill == sprite_color(color) &&
+                paint.mark.at == ui.Rect.new(left + x.to_f32() * step, top + 5.0 * step, step, step) { break true }
+        } else { false }
+        assert found
+    }
+}
+
+priv fn shore_play(mut e: Editor, dir: str, saved: SourceInfo, erased: bool)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, ichor.sprite.Error, std.NotFound } {
+    let request = ichor.content.Resolve { project_id: "p-demo", asset_id: "crab", kind: "texture",
+        content_generation: saved.content_generation.clone() }
+    let result = editor_cli(dir, "content.resolve", ichor.rpc.success(request).data)?
+    let product = std.json.decode<ichor.content.Product>(result.encode())?
+    assert product.recipe.sprite_source == "source:crab@${saved.source_digest}" && product.data.len() == 8 + 32 * 8 * 4
+    let atlas = [std.bytes.load_u32_be(product.data, 8 + 4 * i) for i in 0..256]
+    let scene = shore_scene(e)
+    let board = shore_board()
+    let cards = cinema_view(2).child("sprite").child("cards")
+    let swatches = cards.child("palette").child("swatches-0")
+    for (slot, ink) in [(0u64, 0u32), (1, 0x00ff00ff)] {
+        assert click(mut scene, mut e, swatches.child("slot-$slot"))
+        let selected = e.client.sources.get(2)?.sprite.input
+        assert selected.slot == slot && selected.ink == ink && selected.focus == "slot"
+    }
+    let layers = cards.child("layers")
+    assert click(mut scene, mut e, layers.child("layer-1"))
+    assert e.client.sources.get(2)?.sprite.input.layer == 1
+    assert click(mut scene, mut e, layers.child("layer-3"))
+    assert click(mut scene, mut e, board.child("transport").child("sprite-Play"))
+    let started = e.now
+    let frames: Vec<u64> = [1, 1, 2, 2, 2, 3, 4, 4, 1]
+    for tick in 0..frames.len() {
+        e.now = started + (tick * 1000 + 59) / 60
+        e.tick_sprites()
+        let ed = e.client.sources.get(2)?.sprite
+        let .Some(s) = ed.model else { assert false; return }
+        let frame = s.at_tick(ed.tick)
+        assert ed.playing && ed.tick == tick % 8 && s.frames[frame].id == frames[tick]
+        assert s.composite(frame)?[35] == (if erased && tick == 5 { 0x00ff00ff } else { 0x007f80ff })
+        for scale in [1u64, 4] { check_sprite_capture(s, frame, scale, atlas)? }
+    }
+    assert click(mut scene, mut e, board.child("transport").child("sprite-Pause"))
+    e.now += 100
+    e.tick_sprites()
+    assert !e.sprite_playing() && e.client.sources.get(2)?.sprite.tick == 0
+    let bar = cinema_bounds(scene, board.child("scrub"))
+    let x = bar.x + bar.w * 5.5 / 8.0
+    let y = bar.y + bar.h / 2.0
+    scene.input_with(mut e, .Down { x, y }, draw_main, route)
+    scene.input_with(mut e, .Up { x, y }, draw_main, route)
+    render_memory(mut scene, e)
+    assert click(mut scene, mut e, board.child("ghost").child("sprite-Previous ghost"))
+    assert click(mut scene, mut e, board.child("ghost").child("sprite-Next ghost"))
+    let ed = e.client.sources.get(2)?.sprite
+    assert ed.tick == 5 && ed.input.layer == 3 && ed.input.frame == 3 && ed.input.previous && ed.input.next
+    let .Some(s) = ed.model else { assert false; return }
+    shore_board_marks(scene, ed)
+    let ghosts = sprite_pixels(s, 2, ed.input)?
+    assert ghosts[42] == 0xc03a5260 && ghosts[45] == 0x227c9e60
+    for (col, row) in [(2u64, 5u64), (3, 4)] {
+        assert click(mut scene, mut e, toolbar_id().child("sprite-Pick"))
+        shore_dab(mut scene, mut e, col, row)
+        let picked = e.client.sources.get(2)?.sprite.input
+        assert picked.tool == "Pencil" && picked.ink == (if col == 2 || erased { 0 } else { 0x0000ff80 })
+    }
+    assert e.client.pending.is_none() && e.client.source_dirty() == 0 && shore_saved(dir)?.revision == saved.revision
+}
+
+priv fn shore_plan(mut scene: ui.Scene<Action>, mut e: Editor, inbox: std.sync.Channel<Work>,
+    outbox: std.sync.Channel<Answer>) needs { std.test.Asserts } {
+    let row = cinema_view(2).child("review")
+    assert click(mut scene, mut e, row.child("plan"))
+    assert e.client.pending is .Some(req) && req.work.method == "author.source.plan"
+    assert drain(mut e, inbox, outbox)
+    assert e.client.sources.get_view(2) is .Some(state) && state.plan.is_some()
+    scene.invalidate()
+    render_memory(mut scene, e)
+    assert click(mut scene, mut e, row.child("apply"))
+    assert e.client.review is .Some(r) && r.method == "author.source.apply" && r.owner == 2
+    assert e.client.pending.is_none()
+}
+
+priv fn shore_submit(mut scene: ui.Scene<Action>, mut e: Editor, inbox: std.sync.Channel<Work>,
+    outbox: std.sync.Channel<Answer>) needs { std.test.Asserts } {
+    let row = ui.key("canvas").child("review").child("actions")
+    assert scene.slab.shown.find(row.child("cancel")).is_some()
+    assert click(mut scene, mut e, row.child("submit"))
+    assert e.client.review.is_none() && e.client.pending is .Some(req) && req.work.method == "author.source.apply"
+    assert drain(mut e, inbox, outbox)
+    scene.invalidate()
+    render_memory(mut scene, e)
+}
+
+priv fn shore_lock_and_retime(mut e: Editor, dir: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError, std.json.Bad, std.NotFound, ichor.sprite.Error } {
+    let scene = shore_scene(e)
+    let layers = cinema_view(2).child("sprite").child("cards").child("layers")
+    assert click(mut scene, mut e, layers.child("layer-state").child("sprite-Lock"))
+    shore_plan(mut scene, mut e, inbox, outbox)
+    assert shore_saved(dir)?.revision == 2
+    shore_submit(mut scene, mut e, inbox, outbox)
+    let locked = shore_saved(dir)?
+    assert locked.revision == 3 && ichor.sprite.read(locked.data ?? .Null)?.layers[2].locked
+    assert click(mut scene, mut e, toolbar_id().child("sprite-Eraser"))
+    shore_dab(mut scene, mut e, 3, 4)
+    assert e.client.sources.get(2)?.sprite.issue == "sprite.locked" && e.client.source_dirty() == 0
+    assert e.client.pending.is_none() && shore_saved(dir)?.source_digest == locked.source_digest
+    cinema_submit(mut e, inbox, outbox, .Undo)
+    assert shore_saved(dir)?.revision == 4
+    scene.invalidate()
+    render_memory(mut scene, e)
+    assert click(mut scene, mut e, shore_board().child("frames").child("frame-4"))
+    assert click(mut scene, mut e, shore_board().child("timing").child("sprite-Ticks"))
+    cinema_type(mut scene, mut e, cinema_view(2).child("sprite-input"), "4")
+    assert click(mut scene, mut e, cinema_view(2).child("edit").child("sprite-Preview value"))
+    shore_plan(mut scene, mut e, inbox, outbox)
+    shore_submit(mut scene, mut e, inbox, outbox)
+    let saved = shore_saved(dir)?
+    assert saved.revision == 5 && ichor.sprite.read(saved.data ?? .Null)?.frames[3].ticks == 4
+}
+
+priv fn shore_retime(dir: str, before: SourceInfo, ticks: u64)
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let op = std.json.Value.parse("{\"op\":\"sprite.retime\",\"frame\":4,\"ticks\":$ticks}")?
+    let write = SourceWrite { project_id: "p-demo", scene_id: "scene-main", asset_id: "crab",
+        content_generation: before.content_generation.clone(), catalog: before.catalog.clone(), scope: "shared",
+        expected_revision: before.revision, source_revision: before.source_revision,
+        commands: .Some([op]), idempotency_key: .Some("rival-$ticks") }
+    let receipt = editor_cli(dir, "author.source.apply", ichor.rpc.success(write).data)?
+    assert (receipt.get("revision") ?? .Null).as_u64() == .Some(before.revision + 1)
+}
+
+priv fn shore_race(mut e: Editor, dir: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, ichor.sprite.Error, std.NotFound } {
+    let scene = shore_scene(e)
+    assert click(mut scene, mut e, shore_board().child("frames").child("frame-3"))
+    assert click(mut scene, mut e, toolbar_id().child("sprite-Eraser"))
+    let (x, y) = shore_point(scene, e, 3, 4)
+    let before = shore_saved(dir)?
+    let original = ichor.sprite.read(before.data ?? .Null)?
+    for escape in [true, false] {
+        let (sx, sy) = shore_point(scene, e, 3, 3)
+        scene.input_with(mut e, .Down { x: sx, y: sy }, draw_main, route)
+        scene.input_with(mut e, .Move { x, y }, draw_main, route)
+        assert e.client.sources.get(2)?.sprite.drag.is_some()
+        if escape { scene.input_with(mut e, .Key { key: .Escape }, draw_main, route) }
+        else { scene.input_with(mut e, .Cancel, draw_main, route) }
+        scene.input_with(mut e, .Up { x, y }, draw_main, route)
+        render_memory(mut scene, e)
+        assert e.client.sources.get(2)?.sprite.model == .Some(original.clone()) && e.client.source_dirty() == 0
+        assert e.client.pending.is_none() && shore_saved(dir)?.revision == before.revision
+    }
+    scene.input_with(mut e, .Down { x, y }, draw_main, route)
+    assert scene.is_dragging() && e.client.sources.get(2)?.sprite.drag.is_some()
+    let cursor = e.client.sources.get(2)?.sprite.input
+    assert cursor.layer == 3 && cursor.frame == 3 && cursor.x == 3 && cursor.y == 4
+    shore_retime(dir, before, 3)?
+    e.client.poll()
+    assert drain(mut e, inbox, outbox)
+    scene.invalidate()
+    render_memory(mut scene, e)
+    scene.input_with(mut e, .Up { x, y }, draw_main, route)
+    let frozen = e.client.sources.get(2)?
+    assert frozen.base is .Some(base) && base.revision == 5 && frozen.sprite.drag.is_none()
+    assert frozen.commands.len() == 1 && text_at(frozen.commands[0], "op") == "sprite.erase"
+    assert (frozen.commands[0].get("samples") ?? .Null).encode() == "[[3,4]]"
+    assert frozen.sprite.model is .Some(local) && local.composite(2)?[35] == 0x00ff00ff
+    e.source_action(2, .Preview)
+    assert e.client.pending.is_none() && e.client.review.is_none()
+    e.change(.CreateWorkspace("Timing"))
+    e.change(.SwitchWorkspace(e.layout.workspaces[1].id))
+    assert e.layout.canonical("Sprite").is_none()
+    e.sprite_action(2, .Cancel)
+    e.change(.SwitchWorkspace(1))
+    assert e.layout.canonical("Sprite") == .Some(2) && e.layout.roots[0].focus == 2
+    // A second competing edit lands after review. Both stale inputs need
+    // an explicit reread, local replay and a fresh service plan.
+    for rev in [6u64, 7] {
+        scene.invalidate()
+        render_memory(mut scene, e)
+        let blocked = e.client.sources.get(2)?
+        assert blocked.commands == frozen.commands && blocked.sprite.input == cursor && blocked.plan.is_none()
+        assert scene.slab.shown.find(cinema_view(2).child("review").child("apply")).is_none()
+        assert click(mut scene, mut e, cinema_view(2).child("sprite-Inspect current"))
+        assert drain(mut e, inbox, outbox)
+        let current = shore_saved(dir)?
+        assert current.revision == rev && e.client.sources.get(2)?.incoming is .Some(head) &&
+            head.source_digest == current.source_digest && head.data == current.data
+        scene.invalidate()
+        render_memory(mut scene, e)
+        assert click(mut scene, mut e, cinema_view(2).child("sprite-Replan on saved sprite"))
+        let ready = e.client.sources.get(2)?
+        assert ready.commands == frozen.commands && ready.sprite.input == cursor && ready.incoming.is_none()
+        assert ready.sprite.model is .Some(s) && s.frames[3].ticks == 9 - rev && s.composite(2)?[35] == 0x00ff00ff
+        assert ready.plan.is_none() && e.client.pending.is_none()
+        shore_plan(mut scene, mut e, inbox, outbox)
+        let .Some(plan) = e.client.sources.get(2)?.plan else { assert false; return }
+        assert plan.revision == rev && plan.commands == frozen.commands && plan.diagnostics.len() == 1
+        let mark = std.json.decode<SpriteImpact>(plan.diagnostics[0].encode())?
+        assert mark.code == "sprite.pixels" && mark.layer == 3 && mark.frame == 3 && mark.changed == 1
+        assert mark.x == 3 && mark.y == 4 && mark.width == 1 && mark.height == 1
+        assert shore_saved(dir)?.source_digest == current.source_digest
+        if rev == 6 { shore_retime(dir, current, 2)? }
+        shore_submit(mut scene, mut e, inbox, outbox)
+        if rev == 6 {
+            assert e.client.sources.get(2)?.issue.starts_with("conflict.stale_revision")
+            let rejected = shore_saved(dir)?
+            assert rejected.revision == 7 && ichor.sprite.read(rejected.data ?? .Null)?.composite(2)?[35] == 0x007f80ff
+        }
+    }
+    for revision in 8..11 {
+        if revision != 8 { cinema_submit(mut e, inbox, outbox, if revision == 9 { .Undo } else { .Redo }) }
+        let saved = shore_saved(dir)?
+        let s = ichor.sprite.read(saved.data ?? .Null)?
+        let state = e.client.sources.get(2)?
+        assert saved.revision == revision && saved.source_revision == revision && state.sprite.model == .Some(s.clone())
+        assert !state.dirty() && state.sprite.input == cursor && s.frames[3].ticks == 2
+        assert s.composite(2)?[35] == (if revision == 9 { 0x007f80ff } else { 0x00ff00ff })
+    }
+}
+
+priv fn shore_load(mut e: Editor, dir: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Clock, std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.NotFound } {
+    let scene = shore_scene(e)
+    let previews: Vec<u64> = []
+    let commits: Vec<u64> = []
+    let sent = 0u64
+    let review = cinema_view(2).child("review")
+    let submit = ui.key("canvas").child("review").child("actions").child("submit")
+    for n in 0..100 {
+        e.sprite_action(2, .Frame(n % 16 + 1))
+        e.sprite_action(2, .Layer(n % 3 + 1))
+        scene.invalidate()
+        render_memory(mut scene, e)
+        // Finish with a nondefault swatch. The outer CLI checks the saved
+        // Body cel at (35,1) in frame 4 against every other red stroke.
+        if n == 99 {
+            let before = e.client.sources.get(2)?.sprite.input
+            assert before.slot == 1 && before.ink == 0xff0000ff
+            let palette = cinema_view(2).child("sprite").child("cards").child("palette")
+            assert click(mut scene, mut e, palette.child("swatches-0").child("slot-2"))
+            let chosen = e.client.sources.get(2)?.sprite.input
+            assert chosen.slot == 2 && chosen.ink == 0x00ff00ff && chosen.focus == "slot"
+        }
+        let start = std.sys.Clock.now()
+        shore_dab(mut scene, mut e, n % 64, n / 64)
+        let draft = e.client.sources.get(2)?
+        assert draft.commands.len() == 1 && text_at(draft.commands[0], "op") == "sprite.pencil"
+        assert (draft.commands[0].get("samples") ?? .Null).encode() == "[[${n % 64},${n / 64}]]"
+        assert click(mut scene, mut e, review.child("plan"))
+        let .Some(plan) = e.client.pending else { assert false; return }
+        assert plan.work.method == "author.source.plan" && plan.work.line().len() < 1048000 && !plan.work.line().contains("cels")
+        sent += plan.work.line().len()
+        assert exchange(mut e, inbox, outbox)
+        previews.push(std.sys.Clock.now() - start)
+        assert e.client.sources.get(2)?.plan is .Some(p) && p.revision == n + 1 && p.diagnostics.len() == 1
+        scene.invalidate()
+        render_memory(mut scene, e)
+        assert click(mut scene, mut e, review.child("apply"))
+        assert e.client.review is .Some(r) && r.owner == 2 && r.method == "author.source.apply"
+        let accepted = std.sys.Clock.now()
+        assert click(mut scene, mut e, submit)
+        assert e.client.pending is .Some(req) && req.work.method == "author.source.apply"
+        while e.client.pending is .Some(work) {
+            let line = work.work.line()
+            assert line.len() < 1048000 && !line.contains("cels")
+            sent += line.len()
+            let discovering = work.work.method == "control.discover"
+            assert exchange(mut e, inbox, outbox)
+            // Every 32nd poll refreshes discovery instead of subscribing.
+            if discovering && e.client.pending.is_none() { e.client.poll() }
+        }
+        commits.push(std.sys.Clock.now() - accepted)
+        let current = e.client.sources.get(2)?
+        assert !current.dirty() && current.source is .Some(head) && head.source_revision == n + 2
+        assert current.sprite.model == draft.sprite.model && current.sprite.input == draft.sprite.input
+    }
+    previews.sort()
+    commits.sort()
+    // Process high-water mark includes the Rune test and the editor worker.
+    // The independent service and compiler processes are outside this value.
+    let peak = if std.perf.peak_rss_bytes() is .Some(n) { "$n" } else { "unavailable" }
+    let p95 = "preview_ns=${previews[94]} commit_reopen_ns=${commits[94]}"
+    let .Some(head) = e.client.sources.get(2)?.source else { assert false; return }
+    let report = "SPRITE-003 IPC p95 $p95 request_bytes=$sent editor_host_peak_rss_bytes=$peak"
+    std.sys.write_text("$dir/sprite-load.txt", "$report source_digest=${head.source_digest}")?
+}
+
+// A restricted writer cannot use a valid reviewed edit. Changing the
+// connection to that writer must also purge the prior owner's private work.
+priv fn shore_restrict(mut e: Editor, dir: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Env, std.sys.Process, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let scene = shore_scene(e)
+    let swatches = cinema_view(2).child("sprite").child("cards").child("palette").child("swatches-0")
+    assert click(mut scene, mut e, swatches.child("slot-1"))
+    shore_dab(mut scene, mut e, 0, 0)
+    shore_plan(mut scene, mut e, inbox, outbox)
+    let .Some(review) = e.client.review else { assert false; return }
+    assert peer(dir, "viewer", review.method, review.params).code == "capability.denied"
+    assert shore_saved(dir)?.revision == 10 && e.client.source_dirty() == 1
+    let row = ui.key("canvas").child("review").child("actions")
+    assert click(mut scene, mut e, row.child("cancel"))
+    assert e.client.review.is_none() && e.client.source_dirty() == 1
+    let cmds = ui.Cmds.new<Action>()
+    update(mut e, .Connect, mut cmds)
+    update(mut e, .Endpoint("$dir/run/viewer.grant"), mut cmds)
+    update(mut e, .Discover, mut cmds)
+    assert e.client.pending is .Some(next) && next.work.method == "control.discover"
+    while e.client.pending.is_some() { assert exchange(mut e, inbox, outbox) }
+    assert e.client.phase == .Lost && e.client.status.starts_with("capability.denied")
+    assert e.client.sources.is_empty() && e.client.source_drafts().is_empty() && e.client.projection.is_none()
+    assert e.client.review.is_none() && shore_saved(dir)?.revision == 10
+}
+
+fn sprite_host(mut e: Editor, dir: str, scenario: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, ichor.sprite.Error, std.NotFound } {
+    e.choose(1, matches(e.client, "pixel")[0])
+    assert e.layout.canonical("Sprite") == .Some(2)
+    e.source_action(2, .Inspect("crab"))
+    assert drain(mut e, inbox, outbox)
+    let saved = shore_saved(dir)?
+    let loaded = e.client.sources.get(2)?
+    assert loaded.sprite.model == .Some(ichor.sprite.read(saved.data ?? .Null)?) && !loaded.dirty()
+    if scenario == "sprite-load" {
+        shore_load(mut e, dir, inbox, outbox)?
+        return
+    }
+    assert saved.placements.len() == 1 && saved.placements[0].object_id == "root"
+    if scenario == "sprite" {
+        assert saved.revision == 2 && saved.source_revision == 1
+        shore_play(mut e, dir, saved, false)?
+        shore_lock_and_retime(mut e, dir, inbox, outbox)?
+        shore_race(mut e, dir, inbox, outbox)?
+        return
+    }
+    assert scenario == "sprite-reopen" && saved.revision == 10 && saved.source_revision == 10
+    e.source_action(2, .Pin)
+    assert drain(mut e, inbox, outbox)
+    e.source_action(2, .Field { key: "scene-license", value: "CC0" })
+    e.source_action(2, .Field { key: "scene-notice", value: "Ichor scene fixture" })
+    cinema_submit(mut e, inbox, outbox, .Stage)
+    cinema_submit(mut e, inbox, outbox, .Prepare)
+    cinema_submit(mut e, inbox, outbox, .Publish)
+    e.source_action(2, .Inspect("crab"))
+    assert drain(mut e, inbox, outbox)
+    let published = shore_saved(dir)?
+    assert published.content_generation != saved.content_generation && published.data == saved.data
+    assert e.client.sources.get(2)?.sprite.model == loaded.sprite.model
+    shore_play(mut e, dir, published, true)?
+    shore_restrict(mut e, dir, inbox, outbox)?
+}

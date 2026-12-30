@@ -1,0 +1,172 @@
+namespace ichoreditor
+
+// The transform pivot is derived from unique selected vertices. Probe it
+// on a copy, so the pending extrusion is never replaced by this scale.
+priv fn rail_pivot(doc: MeshDocument) -> bool {
+    let input = doc.input.clone()
+    input.set_tool("Scale")
+    input.axis = "X"
+    input.value = "0.5"
+    let .Some(command) = input.command() else { return false }
+    let .Ok(scaled) = try doc.basis.preview(command) else { return false }
+    let left = false
+    let right = false
+    for v in scaled.vertices {
+        if v.id == 1 { left = v.position.x == -0.5 && v.position.y == 1.0 }
+        if v.id == 3 { right = v.position.x == 0.5 && v.position.y == 1.0 }
+    }
+    left && right
+}
+
+test "MESH-WORKSPACE-001 S05 Edit model waits once for the published Scene and keeps both drafts" {
+    let e = mesh_editor()?
+    let cat = mesh_catalog(.Edit)
+    cat.tools.push(Tool { name: "scene.render", effect: "Read", read: true, target: "project" })
+    e.client.catalog = .Some(move cat)
+    let .Some(p) = e.client.projection.clone() else { assert false; return }
+    p.snapshot.content_generation = "published-rail"
+    e.client.projection = .Some(p.clone())
+    let owner = e.layout.canonical("Inspector") ?? 0
+    e.change(.Open { window: 1, kind: "Scene" })
+    let scene = e.layout.canonical("Scene") ?? 0
+    e.select(scene, "root", p.snapshot.objects[0].generation)
+    e.change(.Pan { id: scene, dx: 17, dy: -9 })
+    e.change(.Magnify { id: scene, value: 1250 })
+    let draft = e.client.drafts.get(owner)?
+    e.mesh_action(scene, .Open)
+    assert reply_mesh(mut e, "rail")
+    let panel = e.layout.canonical("Mesh") ?? 0
+    e.mesh_action(panel, .Orbit(0.2, 0.1))
+    e.mesh_action(panel, .Zoom(1.25))
+    e.mesh_action(panel, .Combination("Add"))
+    e.source_action(panel, .Fork)
+    e.source_action(panel, .Field { key: "fork", value: "port" })
+    e.mesh_action(panel, .Input("0.08"))
+    let before = e.mesh.views.get(panel)?
+    assert before.input.yaw != -0.66 && before.input.pitch != 0.39 && before.input.zoom == 1.25
+    assert before.input.mode == "face" && before.input.ids == [6, 7] && before.input.combination == "Add"
+    assert before.input.tool == "Extrude" && before.input.focus == "value" && before.input.dirty
+    assert before.preview is .Some(m) && rail_cap(m, 1.08) && rail_pivot(before)
+    e.mesh_action(panel, .Scene)
+    assert e.layout.roots[0].focus == scene && e.client.drafts.get(owner)? == draft
+    assert e.selected.get(scene)?.object_id == "root" && e.selected.get(owner)?.object_id == "root"
+    let .Some(pos) = e.layout.locate(scene) else { assert false; return }
+    let root = e.layout.roots[pos.root]
+    let frame = e.frame(root, root.groups[pos.group].panels[pos.tab], p)
+    assert frame.camera_x == 17 && frame.camera_y == -9 && frame.magnification == 1250
+    assert e.picture_read([frame.clone()])
+    let .Some(pending) = e.client.pending.clone() else { assert false; return }
+    let work = pending.work.clone()
+    assert work.method == "scene.render"
+    e.mesh_action(scene, .Open)
+    e.mesh_action(scene, .Open)
+    e.guard_mesh()
+    assert e.client.pending is .Some(req) && req.work.id == work.id && !e.client.sources.contains(0)
+    // A stale raster can no longer paint the pane, but its worker reply
+    // still ends the exact read that was blocking the user's click.
+    e.stage_handles.insert(scene)
+    let answer = work.answer(ichor.rpc.Reply { code: "", data: .Null })
+    e.answer(answer, 3)
+    e.answer(answer, 4)
+    e.guard_mesh()
+    assert e.client.pending is .Some(read) && read.work.method == "author.source.inspect" && read.work.id == work.id + 1
+    assert reply_mesh(mut e, "rail")
+    assert e.layout.canonical("Mesh") == .Some(panel) && e.mesh.views.get(panel)?.input == before.input
+    assert e.mesh.views.get(panel)?.preview == before.preview && e.client.drafts.get(owner)?.value == "Rowbo"
+    let resumed = e.mesh.views.get(panel)?
+    assert resumed.target == before.target && resumed.target.object_id == "root" && rail_pivot(resumed)
+    assert e.client.sources.get(panel)?.fork && e.client.sources.get(panel)?.fork_id == "port"
+    assert e.layout.roots[0].focus == panel && e.landing is .Some(landing) &&
+        landing.panel == panel && landing.control(e) == .Some(mesh_card(panel).child("mesh-value"))
+    assert e.client.drafts.get(owner)? == draft && e.selected.get(scene)?.object_id == resumed.target.object_id &&
+        e.selected.get(scene)?.generation == resumed.target.generation
+    let .Some(saved) = e.layout.locate(scene) else { assert false; return }
+    let lens = e.layout.roots[saved.root].groups[saved.group].panels[saved.tab]
+    assert lens.x == frame.camera_x && lens.y == frame.camera_y && lens.magnification == frame.magnification
+    assert e.mesh.opening.is_none() && e.client.pending.is_none() && e.client.review.is_none()
+}
+
+test "MESH-WORKSPACE-001 delayed opens retire on changed scope, draft, selection, mount, focus or Escape" {
+    let e = mesh_editor()?
+    let owner = e.layout.canonical("Inspector") ?? 0
+    e.client.poll()
+    let .Some(pending) = e.client.pending.clone() else { assert false; return }
+    let work = pending.work.clone()
+    let .Some(p) = e.client.projection.clone() else { assert false; return }
+    let answer = work.answer(ichor.rpc.success(Transactions { cursor: p.snapshot.cursor.clone(), events: [] }))
+    e.mesh_action(owner, .Open)
+    assert e.mesh.opening is .Some(held) && held.waiting == work.id
+    for change in ["selection", "scope", "draft", "focus", "detach", "escape", "grant", "author.source.inspect", "author.source.read", "asset", "stale"] {
+        let other = e.clone()
+        let cmds = ui.Cmds.new<Action>()
+        match change {
+            "selection" => { let _ = other.selected.remove(owner) },
+            "scope" => other.client.authorization_epoch += 1,
+            "draft" => {
+                let d = other.client.drafts.get(owner)?
+                d.value = "Rowboa"
+                other.client.drafts.insert(owner, move d)
+            },
+            "focus" => { let _ = other.keys.observe_focus(0, command_input()) },
+            "detach" => { assert other.layout.commit(.Detach(owner)) },
+            "escape" => update(mut other, .Escape(1), mut cmds),
+            "grant" => other.client.catalog = .Some(mesh_catalog(.Denied)),
+            "author.source.inspect" | "author.source.read" => {
+                let cat = mesh_catalog(.Edit)
+                cat.tools.retain { tool => tool.name != change }
+                other.client.catalog = .Some(move cat)
+                assert other.client.allowed("author.source.inspect") != other.client.allowed("author.source.read")
+            },
+            "asset" => {
+                let next = p.clone()
+                next.snapshot.objects[0].asset_id = "other"
+                other.client.projection = .Some(move next)
+            },
+            _ => {
+                let next = p.clone()
+                next.snapshot.revision += 1
+                other.client.projection = .Some(move next)
+            },
+        }
+        other.answer(answer, 2)
+        other.guard_mesh()
+        assert other.mesh.opening.is_none() && other.mesh.views.is_empty() && !other.client.sources.contains(0)
+        assert other.client.pending.is_none() && other.client.next == work.id + 1
+    }
+    let occupied = e.clone()
+    occupied.client.sources.insert(0, SourcePanel { kind: "terrain", name: "Keep this study", version: 17 })
+    occupied.answer(answer, 2)
+    occupied.guard_mesh()
+    assert occupied.client.pending.is_none() && occupied.client.next == work.id + 1 && occupied.mesh.opening.is_none()
+    assert occupied.layout == e.layout && occupied.mesh.views.is_empty() && occupied.client.status.contains("Try Edit model again")
+    assert occupied.client.sources.get_view(0) is .Some(kept) && kept.kind == "terrain" &&
+        kept.name == "Keep this study" && kept.version == 17
+    e.answer(answer, 2)
+    assert e.client.pending is .Some(req) && req.work.method == "author.source.inspect"
+    let cmds = ui.Cmds.new<Action>()
+    update(mut e, .Escape(1), mut cmds)
+    assert reply_mesh(mut e, "rail")
+    assert e.layout.roots[0].workspace == 1 && e.mesh.views.is_empty() && !e.client.sources.contains(0)
+    assert e.mesh.opening.is_none() && e.client.drafts.get(owner)?.value == "Rowbo"
+    e.mesh_action(owner, .Open)
+    assert e.client.pending is .Some(fresh) && fresh.work.method == "author.source.inspect" && fresh.work.id == work.id + 2
+    assert reply_mesh(mut e, "rail")
+    assert e.layout.canonical("Mesh").is_some() && e.client.drafts.get(owner)?.value == "Rowbo"
+    assert e.client.pending.is_none() && e.client.review.is_none() && !e.client.sources.contains(0)
+}
+
+test "MESH-WORKSPACE-001 Edit model never displaces a submission or runs after it" {
+    let e = mesh_editor()?
+    let owner = e.layout.canonical("Inspector") ?? 0
+    let item = Review { owner, method: "author.source.apply", params: .Null, description: "Rail",
+        catalog: "v1", session: "run" }
+    e.client.queue(item.method, item.params, .Submit(item.clone()))
+    let .Some(pending) = e.client.pending.clone() else { assert false; return }
+    let work = pending.work.clone()
+    e.mesh_action(owner, .Open)
+    assert e.client.status.contains("Try Edit model again") && e.mesh.opening.is_none()
+    assert e.client.pending is .Some(req) && req.work.id == work.id && req.reason is .Submit(_)
+    e.client.pending = .None
+    e.guard_mesh()
+    assert e.client.pending.is_none() && e.client.drafts.get(owner)?.value == "Rowbo" && e.mesh.views.is_empty()
+}

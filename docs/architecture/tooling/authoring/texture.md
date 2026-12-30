@@ -4,7 +4,9 @@
 
 **Approved capability** · Paint a model texture for use in a game.
 
-**Proposed design and checks** · No fixture, runtime result or UI comparison yet.
+**Proposed design and checks.** Follow the [CLI fixture](../../../../integration/texture_tests.blood)
+and [Linux observations](../../../../PROGRESS/work.md#linux-dev-continuation).
+The running editor comparison is open.
 
 Paint a stripe across two planks. Change its finish, give a second boat
 different trim and revise both after reopening the project. This edits
@@ -44,6 +46,15 @@ candidate texel centers from each UV triangle through the pinned camera
 using barycentric weights. Check the nearest opaque hit across the whole
 view at each projected center. Skip hidden and back-facing surfaces even
 inside the footprint. [Blender separates occlusion from culling](https://github.com/blender/blender/blob/v4.5.0/source/blender/makesrna/intern/rna_sculpt_paint.cc#L998-L1007).
+
+The [service projection](../../../../engine/author/texture_scene.blood)
+uses editable geometry when present and otherwise the pinned publication.
+[Terrain](../../../../engine/author/texture_terrain.blood) follows translated
+parents, vertex heights and the collision diagonal. Omitted flat tiles
+can share one rectangle. Exceeding the projection limit refuses the
+whole stroke. Standalone screen quads, nested worlds and animated poses
+still need a matching projection. A [refusal](../../../../engine/author/texture_terrain_tests.blood)
+prevents painting through them.
 
 Cover visible islands independently across a seam. Never connect distant
 atlas coordinates with a painted line. Count shared triangle edges once.

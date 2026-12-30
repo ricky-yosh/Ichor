@@ -1,7 +1,75 @@
 namespace ichorchecks
 
+// QUAL-08 and CONTENT-022. Keep each private stage before publication
+// can discard it in favour of an existing package. The ordinary test uses
+// its temporary fixture. An optional collector retains the same snapshots.
+priv fn release_stage(d: Delivery, inputs: std.json.Value) -> (std.json.Value, str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let key = text(inputs, "idempotency_key")
+    let job = d.prepare(inputs)?
+    let stages: Vec<str> = []
+    for entry in std.sys.Fs.list(d.packages)? {
+        if entry.name.starts_with(".stage-") { stages.push(entry.name.clone()) }
+    }
+    assert stages.len() == 1
+    let stage = "${d.packages}/${stages[0]}"
+    let stage_id = stages[0][7..stages[0].len()].clone()
+    assert lower_hex(stage_id, 64) && std.sys.Fs.lstat(stage)?.kind is .Dir
+    let root = if d.out.is_empty() { d.base.clone() } else { d.out.clone() }
+    let copy = "$root/$key"
+    copy_package(stage, copy)?
+    let digest = sha(std.sys.Fs.read("$stage/manifest.json")?)
+    let lineage = text(d.app.call("session.info", json("{}"))?, "project_lineage")
+    let source = d.app.call("source.inspect", project_params())?
+    assert text(source, "source_digest") == text(source, "disk_digest")
+    let files = std.json.object()
+    for entry in std.sys.Fs.list(stage)? {
+        let name = entry.name
+        let file = "$stage/$name"
+        let data = std.sys.Fs.read(file)?
+        let mode = std.sys.Fs.lstat(file)?.mode & 0o7777
+        assert data == std.sys.Fs.read("$copy/$name")?
+        files.push(name, obj([("hash", str_value(sha(data))), ("bytes", value(data.len())), ("mode", value(mode))]))
+    }
+    let receipt = obj([("key", str_value(key)), ("stage_id", str_value(stage_id)),
+        ("project_lineage", str_value(lineage)), ("source", source.clone()),
+        ("package_hash", str_value(digest)), ("files", files.finish())])
+    d.record("stage", merge(job, receipt))?
+    if key == "repeat" {
+        for entry in std.sys.Fs.list(stage)? {
+            let first = "$root/a/${entry.name}"
+            let next = "$stage/${entry.name}"
+            assert (std.sys.Fs.lstat(first)?.mode & 0o7777) == (std.sys.Fs.lstat(next)?.mode & 0o7777)
+            assert std.sys.Fs.read(first)? == std.sys.Fs.read(next)?
+        }
+    }
+
+    // Verify the staged package itself, including recipe and product closure.
+    let manifest = installer(["verify", stage, digest.clone()])?
+    assert lower_hex(lineage, 64) && text(manifest, "project_lineage") == lineage
+    assert text(manifest, "build.source_digest") == text(source, "source_digest")
+    assert text(manifest, "build.build_digest") == text(inputs, "build_digest")
+    assert text(manifest, "build.profile") == "release" && text(manifest, "build.symbol_digest").is_empty()
+    let pins: Vec<str> = ["revision", "project_snapshot", "content_generation"]
+    assert pick(manifest, pins) == pick(inputs, pins)
+    let roots = strings(field(inputs, "roots"))
+    roots.sort()
+    assert strings(field(manifest, "roots")) == roots
+    if key != "b" {
+        let bundle = json(std.sys.Fs.read_text("$copy/content.json")?)
+        assert column(field(manifest, "products"), "asset_id") == roots
+        assert column(field(bundle, "products"), "asset_id") == roots
+        let swatch = key != "reduced"
+        assert std.sys.Fs.read_text("$copy/NOTICE.txt")?.contains("Swatch") == swatch
+        assert items(field(manifest, "requirements.required")).contains(str_value("content.texture")) == swatch
+    }
+    if key == "a" { let _ = d.rpc("export.publish", job, 4, "capability.denied", "a")? }
+    assert d.publish(job)? == digest
+    (job, digest)
+}
+
 test "export test_release_update_and_rollback" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys } {
         let dir = temporary()?
         defer Workspace.close(move dir)
         let h = App.new(dir.path())
@@ -11,19 +79,20 @@ test "export test_release_update_and_rollback" {
         let project = d.rpc("project.create", create_game())?
         d.import_asset(0, paint_fixture())?
         let request = d.build(project, "key", "a")?
-        let first = d.prepare(request)?
-        let _ = d.rpc("export.publish", first, 4, "capability.denied", "a")?
-        let a = d.publish(first)?
+        let (first, a) = release_stage(d, request)?
         // A later build must not flush a publication that was only in memory.
         d.app.kill(mut first_server)?
         let recovered = d.app.media("recover-first")?
         defer std.sys.IoChild.abort(move recovered)
         assert text(d.rpc("export.get", first)?, "package_hash") == a
         assert text(d.rpc("export.prepare", request)?, "package_hash") == a
-        // Always rebuild independently. The optional collector retains both
-        // stages for direct byte and mode comparison before deduplication.
         let digest = d.compile(project, request, "repeat")?
-        assert d.release(keyed(merge(request, digest), "repeat"))? == a
+        let (again, repeated) = release_stage(d, keyed(merge(request, digest), "repeat"))?
+        assert again != first && repeated == a
+        // Drop one export root while holding the source, build and content pin fixed.
+        let reduced = put(keyed(request, "reduced"), "roots", json(r#"["scene-main"]"#))
+        let (_, smaller) = release_stage(d, reduced)?
+        assert smaller != a
         d.app.kill(mut recovered)?
         let second_server = d.app.media("restart")?
         defer std.sys.IoChild.abort(move second_server)
@@ -45,11 +114,13 @@ test "export test_release_update_and_rollback" {
         let changed = d.upgrade(project, true)?
         d.link_victory()?
         let update = d.build(changed, "vault-key", "b")?
-        let b = d.release(put(update, "roots", json(r#"["scene-main","paint","binding.victory"]"#)))?
-        assert a != b
+        let (_, b) = release_stage(d, put(update, "roots", json(r#"["scene-main","paint","binding.victory"]"#)))?
+        assert a != b && text(changed, "source_digest") != text(project, "source_digest")
+        assert text(update, "build_digest") != text(request, "build_digest")
         d.shutdown(mut second_server)?
         std.sys.Fs.rename(d.source, dir.join("offline")?)?
         d.requirements(a)?
+        d.interrupted_upgrade(a, b)?
         d.exercise(a, b)?
     }
 }

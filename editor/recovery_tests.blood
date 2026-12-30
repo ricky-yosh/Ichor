@@ -81,3 +81,290 @@ test "GUI-EVENT-003 expired world cursor reinstalls only its own authorized snap
     assert e.client.pending.is_none() && e.client.world.ready() && e.client.world.evicted
     assert e.client.projection is .Some(p) && p.snapshot == prior.snapshot && p.history == prior.history
 }
+
+fn reply_world(mut e: Editor, mut service: ichor.live.State, method: str) needs { std.test.Asserts } {
+    let .Some(request) = e.client.pending.clone() else { std.test.fail_msg(method); return }
+    assert request.work.method == method
+    e.answer(world_read(mut service, request.work), 0)
+}
+
+fn open_stream(mut e: Editor, mut service: ichor.live.State, id: str) needs { std.test.Asserts } {
+    e.client.world = WorldWatch { id: id.clone() }
+    e.client.watch_world()
+    reply_world(mut e, mut service, "session.snapshot")
+    assert !e.client.world.ready()
+    reply_world(mut e, mut service, "session.subscribe")
+    assert e.client.world.ready() && e.client.pending.is_none()
+}
+
+fn reconnect_project(mut e: Editor, mut catalog: ichor.catalog.State, mut scene: ichor.scene.State)
+    needs { std.test.Asserts } {
+    e.client.discover()
+    while e.client.pending.is_some() { assert serve(mut e, mut catalog, mut scene, 1) }
+    assert e.client.phase == .Confirm
+    e.client.refresh()
+    assert serve(mut e, mut catalog, mut scene, 2)
+}
+
+test "GUI-EVENT-003 GUI-EVENT-008 observation expiry preserves operations and stages project changes until reauthorized catch-up" {
+    let scene = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut scene)
+    let service = ichor.live.State.open("session-a")
+    open_stream(mut e, mut service, "w4")
+    assert world_move(mut service, "before", 4.0)?.code.is_empty()
+    e.client.watch_world()
+    reply_world(mut e, mut service, "session.subscribe")
+    reply_world(mut e, mut service, "session.snapshot")
+    let before = e.client.world.clone()
+    assert before.ready() && before.events.len() == 1
+    let layout = e.layout.clone()
+    e.client.lost("transport.disconnected")
+    assert move_x(mut scene, "agent", 1)?.code.is_empty()
+    for i in 1..=33 { assert service.advance(i * 16_666_667)? }
+    reconnect_project(mut e, mut catalog, mut scene)
+    reply_world(mut e, mut service, "session.subscribe")
+    reply_world(mut e, mut service, "world.observe")
+    assert e.client.phase == .Lost && e.client.projection is .Some(old) && old.snapshot.revision == 0
+    assert e.client.recovery is .Some(staged) && staged.project.snapshot.revision == 1 &&
+        !staged.world.ready() && staged.world.issue == "cursor.expired" && staged.world.events == before.events
+    let .Some(req) = e.client.pending.clone() else { assert false; return }
+    assert req.work.method == "session.snapshot"
+    let answer = world_read(mut service, req.work)
+
+    // The same in-flight snapshot must never revive the discarded recovery
+    // after a denial, even with a new authorized request already in flight.
+    let denied = e.clone()
+    let restricted = ichor.rpc.Access { writer: "human", restricted: true }
+    let refusal = ichor.live.handle(mut service, restricted, req.work.method, req.work.params)
+    assert refusal.code == "capability.denied"
+    denied.answer(Answer { id: req.work.id, reply: refusal }, 3)
+    assert denied.client.catalog.is_none() && denied.client.projection.is_none() && denied.client.recovery.is_none()
+    assert denied.client.world.current.is_none() && denied.client.world.observations.is_empty() &&
+        denied.client.world.events.is_empty() && denied.client.world.image.is_none() && denied.client.world.cursor.is_none()
+    denied.answer(answer, 4)
+    assert denied.client.phase == .Lost && denied.client.world.current.is_none() && denied.client.pending.is_none()
+    reconnect_project(mut denied, mut catalog, mut scene)
+    assert denied.client.phase == .Live && denied.client.world.current.is_none()
+    denied.client.world = WorldWatch { id: "w4" }
+    denied.client.watch_world()
+    let .Some(newer) = denied.client.pending.clone() else { assert false; return }
+    assert newer.work.id > req.work.id && newer.work.method == req.work.method
+    denied.answer(answer, 5)
+    assert denied.client.pending is .Some(waiting) && waiting.work.id == newer.work.id &&
+        denied.client.world.current.is_none() && denied.client.world.observations.is_empty()
+
+    // Commit between acquisition and installation. The resumed subscription
+    // must start at the last operation, independent of all 33 simulation ticks.
+    assert world_move(mut service, "during", 9.0)?.code.is_empty()
+    e.answer(answer, 6)
+    assert e.client.pending is .Some(catch_up) && catch_up.work.params.get("after_sequence")?.as_u64() == .Some(1)
+    assert e.client.world.current == before.current && e.client.phase == .Lost
+    reply_world(mut e, mut service, "session.subscribe")
+    assert e.client.phase == .Lost && e.client.world.events == before.events
+    reply_world(mut e, mut service, "session.snapshot")
+    assert e.client.phase == .Live && e.client.pending.is_none() && e.client.world.ready()
+    assert e.client.world.events.len() == 2 && e.client.world.events[0] == before.events[0] && !e.client.world.evicted
+    assert e.client.world.current == .Some(world_view_now(service)?) && e.layout == layout
+    assert e.client.projection is .Some(p) && p.history.len() == 1 && p.snapshot.revision == 1 && p.cue.is_none()
+    reply_world(mut denied, mut service, "session.snapshot")
+    reply_world(mut denied, mut service, "session.subscribe")
+    assert denied.client.world.ready() && denied.client.world.events.is_empty() &&
+        denied.client.world.current == e.client.world.current
+}
+
+test "GUI-EVENT-003 live catch-up yields to input under continued edits and resumes every operation once" {
+    let scene = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut scene)
+    let service = ichor.live.State.open("session-a")
+    open_stream(mut e, mut service, "w4")
+    e.client.watch_world()
+    for (method, key) in [("session.subscribe", "first"), ("session.snapshot", "second"), ("session.subscribe", "third")] {
+        assert world_move(mut service, key, 8.0)?.code.is_empty()
+        reply_world(mut e, mut service, method)
+        assert !e.client.world.ready()
+    }
+    assert e.client.pending.is_none() && e.client.world.issue.is_empty()
+    e.client.watch_world()
+    reply_world(mut e, mut service, "session.snapshot")
+    assert e.client.pending.is_none() && e.client.world.ready() && e.client.world.events.len() == 3
+    assert e.client.world.current == .Some(world_view_now(service)?)
+    e.client.watch_world()
+    reply_world(mut e, mut service, "session.subscribe")
+    reply_world(mut e, mut service, "world.observe")
+    assert e.client.pending.is_none() && e.client.world.ready() && e.client.world.events.len() == 3
+}
+
+priv fn reopen_stream(mut service: ichor.live.State, scene: ichor.scene.State)
+    -> ichor.live.Snapshot needs { std.test.Asserts } fails { ichor.live.Error } {
+    let prior = service.snapshot()?
+    let args = world_request(prior, "reload")
+    args.push("project_id", string(scene.project_id))
+    args.push("scene_id", string(prior.scene_id))
+    args.push("expected_project_revision", std.json.Value.from_u64(scene.revision))
+    args.push("project_content_generation", string(scene.content_generation))
+    let owner = ichor.rpc.Access { writer: "owner", world_edit: true }
+    assert ichor.live.handle_project(mut service, scene, owner, "world.open", args.finish()).code.is_empty()
+    service.snapshot()?
+}
+
+test "GUI-EVENT-002 GUI-EVENT-003 an open during observation or snapshot acquisition requires operation expiry before cutover" {
+    let scene = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut scene)
+    let service = ichor.live.State.start("session-a", scene)?
+    open_stream(mut e, mut service, "play")
+    let quiet = e.clone()
+    quiet.client.watch_world()
+    reply_world(mut quiet, mut service, "session.subscribe")
+    assert quiet.client.pending is .Some(obs) && obs.work.method == "world.observe"
+    assert world_move(mut service, "race-open", 7.0)?.code.is_empty()
+    e.client.watch_world()
+    reply_world(mut e, mut service, "session.subscribe")
+    assert e.client.pending is .Some(fetch) && fetch.work.method == "session.snapshot"
+    let replacement = reopen_stream(mut service, scene)?
+    reply_world(mut quiet, mut service, "world.observe")
+    assert quiet.client.world.issue == "cursor.expired" && quiet.client.world.floor.is_none()
+    for after_edit in [false, true] {
+        let retry = if after_edit { e.clone() } else { quiet.clone() }
+        let before = retry.client.world.clone()
+        let .Some(old) = before.cursor.clone() else { assert false; return }
+        reply_world(mut retry, mut service, "session.snapshot")
+        assert !retry.client.world.ready() && retry.client.world.current == before.current &&
+            retry.client.world.events == before.events && retry.client.world.cursor == before.cursor
+        let .Some(probe) = retry.client.pending.clone() else { std.test.fail_msg("missing operation expiry check"); return }
+        assert probe.work.method == "session.subscribe" && text_at(probe.work.params, "generation") == old.generation &&
+            probe.work.params.get("after_sequence")?.as_u64() == .Some(old.sequence)
+        // A successful old-generation page contradicts the proposed
+        // replacement. Neither version may be presented as confirmed.
+        let forged = retry.clone()
+        let prior = LiveBatch { cursor: old, events: [] }
+        forged.answer(Answer { id: probe.work.id, reply: ichor.rpc.success(prior) }, 1)
+        assert forged.client.pending.is_none() && forged.client.world.issue == "world.identity" &&
+            !forged.client.world.ready() && forged.client.world.current == before.current && forged.client.world.events == before.events
+        reply_world(mut retry, mut service, "session.subscribe")
+        assert retry.client.world.floor is .Some(floor) && floor.generation == replacement.cursor.generation
+        reply_world(mut retry, mut service, "session.snapshot")
+        assert !retry.client.world.ready()
+        reply_world(mut retry, mut service, "session.subscribe")
+        assert retry.client.pending.is_none() && retry.client.world.ready() && retry.client.world.events.is_empty() &&
+            retry.client.world.current == .Some(world_view_now(service)?) && retry.client.world.evicted
+    }
+}
+
+test "GUI-EVENT-002 GUI-EVENT-003 world replacement pins the expiry generation and rejects a late prior incarnation" {
+    let scene = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut scene)
+    let service = ichor.live.State.start("session-a", scene)?
+    open_stream(mut e, mut service, "play")
+    let prior = service.snapshot()?
+    let replacement = reopen_stream(mut service, scene)?
+    assert prior.cursor.generation != replacement.cursor.generation &&
+        prior.observation.world_incarnation != replacement.observation.world_incarnation
+    e.client.watch_world()
+    reply_world(mut e, mut service, "session.subscribe")
+    assert !e.client.world.ready() && e.client.world.floor is .Some(floor) && floor.generation == replacement.cursor.generation
+    let .Some(req) = e.client.pending.clone() else { assert false; return }
+    assert req.work.method == "session.snapshot"
+    for fault in ["prior", "schema", "session", "target", "regressed"] {
+        let wrong = e.clone()
+        let view = replacement.clone()
+        match fault {
+            "prior" => view = prior.clone(),
+            "schema" => view.schema = "different",
+            "session" => view.observation.session_incarnation = "old",
+            "target" => view.cursor.target = "run",
+            _ => view.cursor.sequence = 0,
+        }
+        wrong.answer(Answer { id: req.work.id, reply: ichor.rpc.success(view) }, 1)
+        assert wrong.client.pending.is_none() && !wrong.client.world.ready() && wrong.client.world.issue == "world.identity"
+        assert wrong.client.world.current == e.client.world.current && wrong.client.world.cursor == e.client.world.cursor
+    }
+    reply_world(mut e, mut service, "session.snapshot")
+    assert !e.client.world.ready() && e.client.world.evicted && e.client.world.evicted_through == replacement.cursor.sequence
+    assert world_move(mut service, "new-world", 5.0)?.code.is_empty()
+    reply_world(mut e, mut service, "session.subscribe")
+    reply_world(mut e, mut service, "session.snapshot")
+    assert e.client.world.ready() && e.client.world.events.len() == 1 && e.client.world.current == .Some(world_view_now(service)?)
+    assert e.client.world.events[0].cursor.sequence == replacement.cursor.sequence + 1
+}
+
+test "GUI-EVENT-008 removed observation access cancels the old view and rejects a late authorized page" {
+    let scene = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut scene)
+    let service = ichor.live.State.open("session-a")
+    open_stream(mut e, mut service, "w4")
+    e.client.watch_world()
+    reply_world(mut e, mut service, "session.subscribe")
+    let .Some(work) = e.client.pending.clone() else { assert false; return }
+    assert work.work.method == "world.observe" && service.advance(16_666_667)?
+    let delayed = world_read(mut service, work.work)
+    assert delayed.reply.code.is_empty()
+    e.answer(Answer { id: work.work.id, reply: ichor.rpc.reject("transport.disconnected") }, 0)
+    let ops: Vec<ichor.catalog.Operation> = []
+    for op in ichor.catalog.operations() {
+        if op.id != "world.observe" { ops.push(op.clone()) }
+    }
+    assert ichor.catalog.publish(mut catalog, ops) == ""
+    reconnect_project(mut e, mut catalog, mut scene)
+    assert e.client.phase == .Lost && e.client.pending is .Some(catch_up) && catch_up.work.method == "session.subscribe"
+    assert serve(mut e, mut catalog, mut scene, 3)
+    assert e.client.phase == .Live && !e.client.allowed("world.observe") && e.client.allowed("world.query")
+    assert e.client.world.current.is_none() && e.client.world.observations.is_empty()
+    open_stream(mut e, mut service, "w4")
+    let now = e.client.world.clone()
+    e.client.watch_world()
+    e.answer(delayed, 1)
+    assert e.client.pending is .Some(current) && current.work.method == "session.subscribe" && current.work.id > delayed.id
+    reply_world(mut e, mut service, "session.subscribe")
+    assert e.client.pending.is_none() && e.client.world.ready() && e.client.world.current == now.current &&
+        e.client.world.observations == now.observations && e.client.world.events == now.events
+}
+
+test "GUI-EVENT-002 GUI-EVENT-004 malformed or cross-stream pages cannot publish partial operations during cutover" {
+    let scene = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    let e = connected(mut catalog, mut scene)
+    let service = ichor.live.State.open("session-a")
+    open_stream(mut e, mut service, "w4")
+    let .Some(start) = e.client.world.current.clone() else { assert false; return }
+    assert world_move(mut service, "one", 4.0)?.code.is_empty() && world_move(mut service, "two", 5.0)?.code.is_empty()
+    e.client.watch_world()
+    let .Some(pending) = e.client.pending.clone() else { assert false; return }
+    let actual = world_read(mut service, pending.work)
+    let page = std.json.decode<LiveBatch>(actual.reply.data.encode())?
+    assert page.events.len() == 2
+    for fault in ["conflict", "summary", "missing", "wrong stream"] {
+        let retry = e.clone()
+        let bad = page.clone()
+        bad.events[1].trace_id = page.events[0].trace_id.clone()
+        let data = match fault {
+            "conflict" => ichor.rpc.success(bad).data,
+            "summary" => std.json.Value.parse(actual.reply.data.encode().replace("\"events\":", "\"delivery\":{},\"events\":"))?,
+            "missing" => std.json.Value.parse(actual.reply.data.encode().replace("\"trace_id\":", "\"other\":"))?,
+            _ => {
+                let query = std.json.object()
+                query.push("target", string("world"))
+                query.push("world_id", string(start.world_id))
+                query.push("after", ichor.rpc.success(start.observation).data)
+                let read = ichor.rpc.Access { writer: "human" }
+                ichor.live.handle(mut service, read, "world.observe", query.finish()).data
+            },
+        }
+        retry.answer(Answer { id: pending.work.id, reply: ichor.rpc.Reply { code: "", data } }, 1)
+        if fault == "conflict" { assert retry.client.world.issue == "event.duplicate_mismatch" }
+        assert retry.client.lifecycle.events.len() == 2 && retry.client.lifecycle.events[1].change == .WorldGap &&
+            retry.client.lifecycle.events[1].at.world == .Some(start.cursor.clone())
+        assert !retry.client.world.ready() && retry.client.world.current == .Some(start.clone()) &&
+            retry.client.world.cursor == .Some(start.cursor.clone()) && retry.client.world.events.is_empty()
+        reply_world(mut retry, mut service, "session.snapshot")
+        assert !retry.client.world.ready() && retry.client.world.events.is_empty()
+        reply_world(mut retry, mut service, "session.subscribe")
+        assert retry.client.world.ready() && retry.client.pending.is_none() && retry.client.world.events == page.events
+        assert retry.client.lifecycle.events.len() == 3 && retry.client.lifecycle.events[2].change == .WorldRestored &&
+            retry.client.lifecycle.events[2].at.world == .Some(page.cursor.clone())
+    }
+}

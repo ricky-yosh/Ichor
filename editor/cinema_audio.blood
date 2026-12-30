@@ -1,0 +1,246 @@
+namespace ichoreditor
+
+// Cinema owns its own output. A cancelled service reply cannot take over a
+// later pass or a different panel. A busy Music or game player takes priority.
+struct CinemaVoice {
+    owner: Option<ichor.cinema.Query> = .None, measuring: bool = false,
+    pending: Option<ichor.cinema.Query> = .None,
+    product: str = "", version: u64 = 0,
+    wave: Option<Wave> = .None, playing: bool = false, verified: bool = false,
+    renew: u64 = 0, deadline: u64 = 0,
+}
+
+struct CinemaOutput { panel: u64, owner: ichor.cinema.Query, player: Output }
+
+fn stop_cinema_sound(move previous: Option<CinemaOutput>) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    match move previous {
+        .Some(output) => {
+            let CinemaOutput { player, .. } = move output
+            stop_sound(.Some(move player))
+        },
+        .None => (),
+    }
+}
+
+fn CinemaPanel.silence(mut c: CinemaPanel, status: str) {
+    if c.voice.owner.is_some() { c.clock = .None }
+    c.voice = CinemaVoice {}
+    c.mix = .None
+    c.audio_status = status.clone()
+}
+
+fn CinemaVoice.accept(mut voice: CinemaVoice, q: ichor.cinema.Query, result: ichor.cinema.Observation) -> bool {
+    if voice.pending != .Some(q.clone()) { return true }
+    let .Some(owner) = voice.owner else { return true }
+    if result.query != q || result.frame.tick != q.tick || !result.frame.cut || result.product_hash.is_empty() ||
+        result.image.is_some() || (!voice.product.is_empty() && result.product_hash != voice.product) { return false }
+    if q.audio_ticks is .Some(ticks) {
+        if owner != q || voice.playing || voice.wave.is_some() { return false }
+        let .Some(sound) = result.audio else { return false }
+        let bytes = sound.wave(q.tick, ticks) ?? return false
+        voice.wave = .Some(Wave { epoch: q.request_id, bytes })
+        voice.product = result.product_hash.clone()
+    } else if result.audio.is_some() || !voice.playing { return false }
+    voice.pending = .None
+    voice.verified = true
+    true
+}
+
+fn Editor.cinema_listener(e: Editor) -> Option<u64> {
+    for id in e.client.sources.keys_view() {
+        if e.client.sources.get_view(id) is .Some(s) && s.kind == "cinema" && s.cinema.voice.owner.is_some() {
+            return .Some(id)
+        }
+    }
+    .None
+}
+
+fn Editor.cinema_audio_allowed(e: Editor, panel: u64) -> bool {
+    e.cinema_visible(panel) && e.client.allowed("cinema.sample") && e.client.allowed("audio.read") &&
+        !e.closing && !e.run_sound.active() && !e.soundtrack.playing && !e.soundtrack.requested &&
+        !e.listening && e.listen.is_none() && !e.client.source_busy(panel)
+}
+
+fn Editor.cinema_listen(mut e: Editor, panel: u64, measuring: bool = false) {
+    if !e.cinema_audio_allowed(panel) || e.cinema_listener().is_some() {
+        e.client.status = "Finish the current audition and check audio access."
+        return
+    }
+    let .Some(p) = e.client.projection else { return }
+    let .Some(state) = e.client.sources.remove(panel) else { return }
+    defer e.client.sources.insert(panel, move state)
+    state.refresh_cinema()
+    if state.kind != "cinema" || state.source.is_none() || state.stale(p.snapshot) || !p.stale.is_empty() { return }
+    let .Some(s) = state.cinema.sequence else { return }
+    let tick = state.cinema.tick
+    if tick >= s.duration { return }
+    let span = state.cinema.number("span") ?? 0
+    if span == 0 || span > ichor.cinema.AUDITION_TICKS {
+        state.cinema.issue = "Enter a listening span from 1 to 720 ticks."
+        return
+    }
+    let query = state.cinema.preview.seek(cinema_pin(p.snapshot), p.snapshot.scene_id, state.asset, tick) ?? return
+    query.audio_ticks = .Some(std.num.min(span, s.duration - tick))
+    state.cinema.issue = ""
+    state.cinema.mix = .None
+    if !measuring { state.cinema.follow = false }
+    state.cinema.sample_due = false
+    state.cinema.clock = .None
+    state.cinema.voice = CinemaVoice { owner: .Some(query), measuring, version: state.version, deadline: e.now.saturating_add(7000) }
+    state.cinema.audio_status = "Checking published audio…"
+    state.issue = ""
+}
+
+priv fn CinemaVoice.current(voice: CinemaVoice, state: SourcePanel, scene: Snapshot, now: u64) -> bool {
+    let .Some(owner) = voice.owner else { return false }
+    state.version == voice.version && !state.stale(scene) && state.issue.is_empty() && state.source.is_some() &&
+        owner.project_id == scene.project_id && owner.scene_id == scene.scene_id && owner.asset_id == state.asset &&
+        owner.content_generation == scene.content_generation && owner.expected_revision == scene.revision &&
+        now < voice.deadline
+}
+
+// A short authorization lease bounds playback after a content revocation.
+// The service resolves the same immutable closure on a silent probe. Failure,
+// timeout or changed ownership prevents both playback and automatic looping.
+fn Editor.cinema_audio_request(mut e: Editor, panel: u64) -> bool {
+    let allowed = e.cinema_audio_allowed(panel)
+    let .Some(state) = e.client.sources.remove(panel) else { return false }
+    defer e.client.sources.insert(panel, move state)
+    if !allowed || !(e.client.projection is .Some(p) && p.stale.is_empty() &&
+        state.cinema.voice.current(state, p.snapshot, e.now)) {
+        state.cinema.silence("Published audition stopped.")
+        return false
+    }
+    let .Some(p) = e.client.projection else { return false }
+    if std.mem.replace(mut state.cinema.voice.verified, false) {
+        state.cinema.voice.renew = e.now.saturating_add(1500)
+        state.cinema.voice.deadline = e.now.saturating_add(5000)
+    }
+    if state.cinema.voice.pending.is_some() || state.cinema.voice.wave.is_some() ||
+        e.client.pending.is_some() || e.now < state.cinema.voice.renew { return true }
+    let .Some(owner) = state.cinema.voice.owner else { return false }
+    let query = owner.clone()
+    if state.cinema.voice.playing {
+        let check = state.cinema.preview.seek(cinema_pin(p.snapshot), owner.scene_id, owner.asset_id,
+            owner.tick) ?? return false
+        query = check
+    }
+    state.cinema.voice.pending = .Some(query.clone())
+    let request = SourceRequest { panel, version: state.version, asset: state.asset.clone(),
+        base: source_base(p.snapshot, .None), read: .Cinema(query.clone()) }
+    e.client.queue("cinema.sample", ichor.rpc.success(query).data, .Source(move request))
+    true
+}
+
+priv fn Editor.cinema_finished(mut e: Editor, panel: u64, complete: bool) {
+    let .Some(state) = e.client.sources.remove(panel) else { return }
+    let .Some(owner) = state.cinema.voice.owner else { e.client.sources.insert(panel, move state); return }
+    let again = complete && state.cinema.repeat
+    if again { state.cinema.tick = owner.tick }
+    state.cinema.silence(if complete { "Published audition complete." } else { "Audio output unavailable." })
+    e.client.sources.insert(panel, move state)
+    if again { e.cinema_listen(panel) }
+}
+
+fn cinema_audio_tick(move prior: Option<CinemaOutput>, mut e: Editor) -> Option<CinemaOutput>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc } {
+    let .Some(panel) = e.cinema_listener() else { stop_cinema_sound(move prior); return .None }
+    if !e.cinema_audio_request(panel) { stop_cinema_sound(move prior); return .None }
+    match move prior {
+        .Some(output) => {
+            if output.panel != panel || !(e.client.sources.get_view(panel) is .Some(state) &&
+                state.cinema.voice.playing && state.cinema.voice.owner == .Some(output.owner.clone())) {
+                stop_cinema_sound(.Some(move output))
+                return .None
+            }
+            match try output.player.child.try_wait() {
+                .Ok(.None) if e.now < output.player.started.saturating_add(15000) => return .Some(move output),
+                .Ok(.Some(exit)) if (exit == .Code { code: 0 }) => e.cinema_finished(panel, true),
+                _ => e.cinema_finished(panel, false),
+            }
+            stop_cinema_sound(.Some(move output))
+        },
+        .None => {
+            let .Some(state) = e.client.sources.remove(panel) else { return .None }
+            defer e.client.sources.insert(panel, move state)
+            let .Some(wave) = std.mem.replace(mut state.cinema.voice.wave, .None) else { return .None }
+            let .Some(owner) = state.cinema.voice.owner else { return .None }
+            if wave.epoch != owner.request_id { state.cinema.silence("Audition expired."); return .None }
+            let .Some(player) = start_sound(wave, e.now) else {
+                state.cinema.silence("Audio output unavailable.")
+                return .None
+            }
+            state.cinema.voice.playing = true
+            state.cinema.audio_status = "Playing published mix."
+            state.cinema.clock = .Some(e.now)
+            state.cinema.origin = owner.tick
+            return .Some(CinemaOutput { panel, owner: owner.clone(), player })
+        },
+    }
+    .None
+}
+
+// Silent inspection reduces a verified read to a small display envelope.
+// It owns no playback device, and never enters a source or a draft.
+struct CinemaMix {
+    frame: Option<ichor.cinema.Frame> = .None,
+    first: u64, frames: u64, peak: i64, sample: u64, bars: Vec<u64>, detail: Vec<u64> = [],
+}
+
+fn cinema_envelope(first: u64, wave: Wave) -> Option<CinemaMix> {
+    let pcm = ichor.audio.decode_wav(wave.bytes) ?? return .None
+    if pcm.is_empty() { return .None }
+    let bars: Vec<u64> = Vec.filled(128, 0)
+    let detail: Vec<u64> = []
+    let peak: u64 = 0
+    let at: u64 = 0
+    for i in 0..pcm.len() {
+        let amplitude = pcm[i].to_i64()
+        let value = (if amplitude < 0 { -amplitude } else { amplitude }).to_u64()
+        if i < ichor.cinema.STRIDE { detail.push(value) }
+        let index = i * bars.len() / pcm.len()
+        bars[index] = std.num.max(bars[index], value)
+        if value > peak { peak = value; at = i }
+    }
+    .Some(CinemaMix { first, frames: pcm.len(), peak: pcm[at].to_i64(), sample: first + at, bars, detail })
+}
+
+fn cinema_waveform(mut v: ui.View<Action>, a: Appearance, mix: CinemaMix, width: u64) {
+    let peak = mix.peak
+    a.label(mut v, "Published mix · ${mix.frames} frames from ${mix.first} · peak $peak at ${mix.sample}")
+    let scale = std.num.max<u64>(1, (if peak < 0 { -peak } else { peak }).to_u64())
+    let size = width.to_f32() / mix.bars.len().to_f32()
+    let height = a.target()
+    v.stack("mix-levels", ui.Box { w: .Fixed(width.to_f32()), h: .Fixed(height) }) { mut v =>
+        for i in 0..mix.bars.len() {
+            let h = std.num.max<f32>(1.0, height * mix.bars[i].to_f32() / scale.to_f32())
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(i.to_f32() * size, (height - h) / 2.0,
+                std.num.max<f32>(1.0, size - 1.0), h), fill: a.color(.Accent), radius: 0.0 })
+        }
+    }
+}
+
+// Only the published sum is available. Keep a single tick of absolute
+// PCM amplitudes, so narrow impulses survive every display scale.
+fn cinema_mix_tick(mut v: ui.View<Action>, a: Appearance, mix: CinemaMix, space: CinemaSpace) {
+    let width = space.rail.to_f32()
+    let height = space.height.to_f32()
+    let scale = std.num.max<f32>(1.0, mix.peak.to_f32().abs())
+    let count = std.num.clamp<u64>(space.rail / 3, 1, ichor.cinema.STRIDE)
+    v.stack("levels", ui.Box { w: .Fixed(width), h: .Fixed(height) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, height * 0.5, width, a.stroke()), fill: a.color(.Rule), radius: 0.0 })
+        for i in 0..count {
+            let start = i * ichor.cinema.STRIDE / count
+            let end = (i + 1) * ichor.cinema.STRIDE / count
+            let value: u64 = 0
+            for j in start..std.num.min(end, mix.detail.len()) { value = std.num.max(value, mix.detail[j]) }
+            if value == 0 { continue }
+            let h = (height * value.to_f32() / scale).max(a.stroke())
+            let x = start.to_f32() * width / ichor.cinema.STRIDE.to_f32()
+            let w = (end - start).to_f32() * width / ichor.cinema.STRIDE.to_f32()
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, (height - h) * 0.5, (w - 1.0).max(1.0), h),
+                fill: a.color(.Accent), radius: 0.0 })
+        }
+    }
+    v.describe(0, "Published mix · Samples ${mix.first}–${mix.first + mix.detail.len() - 1}")
+}

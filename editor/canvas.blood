@@ -2,30 +2,59 @@ namespace ichoreditor
 
 fn shell(e: Editor, mut sh: ui.app.Shell<u64, Action>) {
     for root in e.layout.roots {
+        if root.suspended { continue }
         let id = root.id
         sh.window_with(id, if id == 1 { "Ichor" } else { "Ichor · Window $id" }, ui.app.WindowSpec {
             kind: .Standard {
-                initial_size: ui.app.Size.new(root.width.to_f32(), root.height.to_f32()),
-                min: .Some(ui.app.Size.new(960.0, 560.0)), close: .Ask,
+                initial_origin: root.initial_origin(),
+                initial_size: ui.Size.new(root.width.to_f32(), root.height.to_f32()),
+                min: .Some(ui.Size.new(960.0, 560.0)), close: .Ask,
             },
-            motion: if e.layout.reduced || e.layout.quiet { .Instant } else { .Reduced },
-            capacity: 1024,
+            theme: .Light, motion: e.appearance.motion(e.layout.reduced || e.layout.quiet),
+            capacity: 4096,
         })
         sh.on_close(.Close(id))
         sh.on_change { info => .Window { id, info } }
     }
-    if e.studio.pacer.running() { sh.every("read", std.time.millis(16), .Tick) }
+    if e.studio.pacer.running() || e.cinema_running() || e.sprite_playing() { sh.every("read", std.time.millis(16), .Tick) }
     else if e.launch.busy() || e.client.pending.is_some() || e.listening || e.running || !e.inputs.is_empty() { sh.every("read", std.time.millis(32), .Tick) }
-    else if e.client.phase == .Live || e.transient.window != 0 { sh.every("session", std.time.millis(125), .Tick) }
+    else if e.client.phase == .Live || e.transient.window != 0 || e.drafts_private.purge { sh.every("session", std.time.millis(125), .Tick) }
 }
 
-fn title(mut v: ui.View<Action>, label: str) {
-    v.label_styled(label, v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD) }))
+// Attach the paper to the root itself. There is no camera, hit target or
+// extra scope between the keyboard routes and the launcher's controls.
+priv fn launch_paper(mut v: ui.View<Action>, e: Editor) {
+    if v.is_probe || v.node_count() == 0 || e.appearance.contrast { return }
+    let w = v.width()
+    let h = v.height()
+    let node = (v.node_count() - 1).to_u32()
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, w, h), 0)
+    let tl = ui.canvas.Pt.new(0.0, 0.0)
+    let tr = ui.canvas.Pt.new(w, 0.0)
+    let bl = ui.canvas.Pt.new(0.0, h)
+    let br = ui.canvas.Pt.new(w, h)
+    let sky = ui.Color.from_rgb(0xdfede5, 1.0)
+    c.tri(tl, tr, bl, e.appearance.color(.Canvas), sky, sky, 0)
+    c.tri(bl, tr, br, sky, sky, ui.Color.from_rgb(0xc3ded6, 1.0), 0)
+    if !e.layout.quiet {
+        let step = 28.0 * e.appearance.scale()
+        let line = ui.canvas.StrokeStyle { ink: ui.Color.from_rgb(0x467d72, 0.10), width: 0.85 }
+        for i in 1..(w / step).ceil().to_u64() {
+            let x = i.to_f32() * step
+            c.line(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x, h), line)
+        }
+        for i in 1..(h / step).ceil().to_u64() {
+            let y = i.to_f32() * step
+            c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(w, y), line)
+        }
+    }
+    let from = v.decl.strokes.len().to_u32()
+    ui.canvas_finish(mut v.decl, node, from, c)
 }
 
-fn paragraph(mut v: ui.View<Action>, value: str) {
-    let clipped = if value.len() > 4096 { "${value[0..value.floor_char_boundary(4096)]}…" } else { value.clone() }
-    v.text_box("text-${v.last_id().bits}", clipped, .Fill, .Hug, ui.StyleId.none())
+priv fn launch_summary(e: Editor, width: f32) -> bool {
+    width >= 640.0 * e.appearance.scale() && e.client.pending.is_none() &&
+        e.client.status.is_empty() && e.notice.is_empty() && e.last_error.is_empty()
 }
 
 priv fn search_bar(mut v: ui.View<Action>, e: Editor, window: u64) {
@@ -33,186 +62,593 @@ priv fn search_bar(mut v: ui.View<Action>, e: Editor, window: u64) {
     let query = if active { e.search.text.clone() } else { "" }
     let results: Vec<Tool> = if active { matches(e.client, query) } else { [] }
     let index = if results.is_empty() { 0 } else { e.search.offset % results.len() }
-    v.key(.Char { ch: 107 }, ui.Mods { cmd: true }, .Search(window))
-    v.key(.Char { ch: 107 }, ui.Mods { ctrl: true }, .Search(window))
-    v.key(.Char { ch: 122 }, ui.Mods { cmd: true, shift: true, opt: true }, .Zoom(window))
-    v.key(.Escape, ui.Mods {}, .Escape(window))
-    v.field("search", "Search commands and panels", query, ui.FieldSpec {}) { move value =>
-        .Query { window, value: move value }
+    let a = e.appearance
+    let token = e.transient.invocation
+    let row = workspace_row(a).to_f32()
+    let width = search_width(a, v.width())
+    let top = (workspace_header(a).to_f32() - row) * 0.5
+    let live = e.client.phase == .Live
+    let summary = !live && launch_summary(e, v.width())
+    let group = if live {
+        v.open_col("command", ui.Box { h: .Fixed(row + top), align: .Center, pad: ui.Insets { top } })
+    } else {
+        let bar = v.style(ui.Style { bg: .Some(a.color(.Paper)), shadow_alpha: 0.12, shadow_blur: a.pad(), shadow_dy: 2.0 })
+        v.open_row("command", ui.Box { h: .Fixed(workspace_header(a).to_f32()), align: .Center,
+            justify: .Center, style: bar, pad: ui.Insets.xy(a.gap(), 0.0) })
     }
+    if summary {
+        let title = a.caption_style(mut v, .Heading)
+        v.text_box("project", "No project", .Fill, .Fixed(row), title)
+    }
+    let style = a.search_style(mut v, "search")
+    let hint = e.binding("Search commands")
+    v.field("search", "Search commands  $hint", query, ui.FieldSpec {
+        style, w: .Fixed(width), h: .Fixed(row),
+    }) { move value => .Query { window, value: move value } }
+    a.search_mark(mut v)
     if active {
-        let token = e.transient.invocation
         scope_control(mut v, token, 1)
         v.on_key(.Down, ui.Mods {}, .Advance(true))
         v.on_key(.Up, ui.Mods {}, .Advance(false))
-        if !results.is_empty() { v.on_key(.Enter, ui.Mods {}, .Choose { window, tool: results[index].clone() }) }
-        v.col("results", ui.Box { gap: 4.0 }) { mut v =>
-            if results.is_empty() { v.label("No available tools match.") }
-            let start = index / 5 * 5
-            for i in start..std.num.min<u64>(start + 5, results.len()) {
+        if !results.is_empty() { v.on_key(.Enter, ui.Mods {}, e.search_choice(window, results[index])) }
+    } else if live {
+        // A field only sends its value after an edit. Open the empty query
+        // on the first press, leaving caret and selection to the active field.
+        v.on_input { move input =>
+            match input.kind {
+                .Down { button: .Left, .. } => .Send(.Search(window)),
+                _ => .Pass,
+            }
+        }
+    }
+    if summary {
+        let muted = a.caption_style(mut v, .Muted)
+        let right = v.style(ui.Style { text_align: .Some(.Right), ..v.lookup_style(muted) })
+        v.text_box("offline", "Disconnected", .Fill, .Fixed(row), right)
+    }
+    v.end(move group)
+    if active {
+        let overlay = v.style(ui.Style { overlay: true, blocks_input: false })
+        let gap = a.gap()
+        let inset = a.pad()
+        let y = workspace_header(a).to_f32() + gap
+        let pitch = a.target() + gap
+        let slots = ((v.height() - y - 2.0 * inset).max(0.0) / pitch).to_u64()
+        let page = std.num.clamp(slots.saturating_sub(1), 1, 5)
+        let start = index / page * page
+        let end = std.num.min(start + page, results.len())
+        // Keep service disclosures as wide as the previous command list.
+        let ideal: f32 = 480.0
+        for i in start..end {
+            if !results[i].local { ideal = 720.0; break }
+        }
+        let margin = std.num.max(gap, (v.width() - ideal * a.scale()) * 0.5)
+        let card = std.num.max(0.0, v.width() - 2.0 * margin)
+        let room = card - 4.0 * inset
+        let font = ui.Font.sized(a.metrics.body.to_f32() * a.scale(), ui.FACE_SEMIBOLD)
+        let base = a.style(mut v, .Menu)
+        // Only the paper blocks clicks through the spaces between rows.
+        let sheet = v.style(ui.Style { overlay: true, blocks_input: true, ..v.lookup_style(base) })
+        let spec = ui.Box { style: sheet, w: .Fixed(card), gap, pad: ui.Insets.all(inset) }
+        if live {
+            // The canvas is a stack. Keep the paper behind the existing
+            // result IDs so selection, focus and pointer routes stay stable.
+            let height = (std.num.max<u64>(1, end - start) + 1).to_f32() * pitch - gap + 2.0 * inset
+            v.col("search-paper", ui.Box { style: overlay, align: .Center, pad: ui.Insets { top: y } }) { mut v =>
+                v.rect("sheet", ui.Box { style: sheet, w: .Fixed(card), h: .Fixed(height) })
+            }
+            spec = ui.Box { style: overlay, gap, pad: ui.Insets { top: y + inset, left: margin + inset, right: margin + inset } }
+        }
+        v.col("results", spec) { mut v =>
+            if results.is_empty() {
+                let muted = a.caption_style(mut v, .Muted)
+                v.text_box("empty", "No available tools match.", .Fill, .Fixed(a.target()), muted)
+            }
+            for i in start..end {
                 let tool = results[i]
-                let mark = if index == i { "› " } else { "" }
-                v.button("result-$i", "$mark${tool.name} · ${tool.effect}", .Choose { window, tool: tool.clone() })
+                let hint = e.binding(tool.command_id())
+                let title = if hint.is_empty() { tool.name.clone() } else { "${tool.name}  $hint" }
+                let label = if tool.local && i != index { title.clone() } else { "$title · ${tool.effect}" }
+                // Leave the full explanation in the form. On narrow rows,
+                // make room for the grant and effect before selection.
+                if !tool.disclosure.is_empty() && v.measure_text("✓ $label", font) > room {
+                    label = "$title · ${tool.disclosure}"
+                    if v.measure_text("✓ $label", font) > room { label = "${tool.name} · ${tool.disclosure}" }
+                }
+                menu_row(mut v, a, "result-$i", label, index == i, e.search_choice(window, tool))
                 scope_control(mut v, token, i + 2)
             }
-            v.button("close", "Close search", .Escape(window))
+            a.nav_symbol(mut v, "close", "Close search", .Close, .Normal, .Hug, .Escape(window))
             scope_control(mut v, token, 7 + results.len())
         }
     }
 }
 
-priv fn start(mut v: ui.View<Action>, e: Editor, window: u64) {
+priv fn start(mut v: ui.View<Action>, e: Editor, window: u64, width: f32) {
     let c = e.client
-    let style = v.style(ui.Style { bg: .Some(ui.Theme.dark().surface) })
-    v.col("welcome", ui.Box { style, gap: 16.0, max_w: 720.0, pad: ui.Insets.all(18.0) }) { mut v =>
+    let a = e.appearance
+    let live = c.phase == .Live
+    let style = a.style(mut v, if live { .Surface } else { .Menu })
+    let pad = 2.0 * a.pad()
+    let home = c.phase == .Welcome && e.launch.phase == .Welcome
+    let limit = (if home { 424.0 } else if live || e.launch.create { 720.0 } else { 536.0 }) * a.scale()
+    let available = std.num.max(0.0, std.num.min(limit, width) - 2.0 * pad)
+    let status = if live || launch_summary(e, v.width()) { 0.0 } else { workspace_row(a).to_f32() + a.gap() }
+    let room = v.height() - workspace_header(a).to_f32() - status - 2.0 * a.pad() - 3.0 * a.gap()
+    if !live { v.space() }
+    v.scroll("welcome", ui.Box { style, h: if live { .Fill } else { .Hug },
+        max_h: if live { 0.0 } else { std.num.max(a.target(), room) },
+        gap: if home { a.gap() } else { 2.0 * a.gap() }, max_w: std.num.min(width, limit), pad: ui.Insets.all(pad) }) { mut v =>
         match c.phase {
-            .Welcome => welcome(mut v, e),
+            .Welcome => welcome(mut v, e, available),
             .Choose => {
-                title(mut v, "Choose an existing session")
-                v.label("Local grant file")
-                v.field("endpoint", "Local grant file", c.target.endpoint, ui.FieldSpec {}) { move value => .Endpoint(move value) }
-                v.label("Project")
-                v.field("project", "Project ID", c.target.project, ui.FieldSpec {}) { move value => .Project(move value) }
-                v.label("Scene")
-                v.field("scene", "Scene ID", c.target.scene, ui.FieldSpec {}) { move value => .Scene(move value) }
-                v.button("discover", "Check session", .Discover)
-                v.button("cancel", "Cancel", .Cancel)
+                launch_title(mut v, a, "Choose an existing session")
+                if c.pending.is_some() {
+                    a.button_box(mut v, "checking", "Checking session", .Pending, .Fill, .Discover)
+                } else {
+                    let offered = e.session_choice()
+                    if offered is .Some(option) {
+                        a.button_box(mut v, "supplied", "Select ${option.project} / ${option.scene}", .Primary, .Fill, .SelectSession)
+                        a.label(mut v, "Or enter the session details")
+                    }
+                    a.label(mut v, "Local grant file")
+                    a.field(mut v, "endpoint", "Local grant file", c.target.endpoint) { move value => .Endpoint(move value) }
+                    a.label(mut v, "Project")
+                    a.field(mut v, "project", "Project ID", c.target.project) { move value => .Project(move value) }
+                    a.label(mut v, "Scene")
+                    a.field(mut v, "scene", "Scene ID", c.target.scene) { move value => .Scene(move value) }
+                    a.button_box(mut v, "discover", "Check session", if offered.is_some() { .Normal } else { .Primary }, .Fill, .Discover)
+                    a.nav(mut v, "cancel", "Cancel", .Normal, .Fill, .Cancel)
+                }
             },
             .Confirm => {
                 if c.scenes.missing { missing_scene(mut v, e) }
                 else if c.catalog is .Some(cat) {
-                    title(mut v, "Confirm session")
-                    v.label("${c.target.project} / ${c.target.scene}")
-                    v.label("${cat.writer} · ${cat.session}")
-                    if e.launch.phase == .Ready { paragraph(mut v, e.launch.directory) }
-                    if cat.lookup("code.status").is_some() {
-                        paragraph(mut v, "This session can build and run native code. Connect only if you trust the project.")
-                        v.button("confirm", "Connect with code access", .Confirm)
-                    } else { v.button("confirm", "Open this scene", .Confirm) }
-                    v.button("cancel", "Cancel", .Cancel)
+                    launch_title(mut v, a, "Confirm session")
+                    e.appearance.label(mut v, "${c.target.project} / ${c.target.scene}")
+                    e.appearance.label(mut v, "${cat.writer} · ${cat.session}")
+                    if e.launch.phase == .Ready { paragraph(mut v, e.launch.directory, e.appearance) }
+                    if !cat.scene_access() {
+                        paragraph(mut v, "Scene access unavailable for this grant. You can still inspect available operations.", a)
+                    } else if cat.lookup("code.status").is_some() {
+                        paragraph(mut v, "This session can build and run native code. Connect only if you trust the project.", e.appearance)
+                        e.appearance.button(mut v, "confirm", "Connect with code access", .Primary, .Confirm)
+                    } else { e.appearance.button(mut v, "confirm", "Open this scene", .Primary, .Confirm) }
+                    e.appearance.button(mut v, "cancel", "Cancel", .Normal, .Cancel)
+                    discovery_details(mut v, e, window, cat)
                 }
             },
             .Lost => {
-                title(mut v, "Disconnected · Data may be stale")
-                v.button("reconnect", "Reconnect to this session", .Discover)
-                if c.catalog.is_none() { v.button("choose", "Choose another session", .Connect) }
+                e.appearance.heading(mut v, "Disconnected · Data may be stale")
+                e.appearance.button(mut v, "reconnect", "Reconnect to this session", .Normal, .Discover)
+                if c.catalog.is_none() { e.appearance.button(mut v, "choose", "Choose another session", .Normal, .Connect) }
             },
             .Live => {
-                title(mut v, "Nothing selected")
-                v.label("Open the scene to edit objects. Use ⌘K or Ctrl K for all available tools.")
-                v.button("find", "Search commands", .Search(window))
-                v.row("entry", ui.Box { gap: 8.0 }) { mut v =>
-                    if window == 1 && e.layout.roots.len() == 1 {
-                        v.button("scene", "Open scene", .Change(.Preset("Split Lens")))
-                    } else { v.button("scene", "Open scene", .Change(.Open { window, kind: "Scene" })) }
-                    if e.client.allowed("code.status") { v.button("build", "Build and play", .Change(.Open { window, kind: "Build and play" })) }
-                    if e.client.allowed("audio.read") { v.button("music", "Music", .Change(.Open { window, kind: "Music" })) }
-                    if e.client.allowed("content.pin") { v.button("assets", "Assets", .Change(.Open { window, kind: "Assets" })) }
-                    if e.client.allowed("game.run") { v.button("play", "Play", .Change(.Open { window, kind: "Play" })) }
+                e.appearance.heading(mut v, "Nothing selected")
+                e.appearance.label(mut v, "Open a scene or search for a tool.")
+                e.appearance.button(mut v, "find", "Search commands", .Normal, .Search(window))
+                a.command_group(mut v, "entry", available, ["Open scene", "Build and play", "Music", "Assets", "Play", "End session…"]) { mut v =>
+                    if window == 1 && e.layout.workspaces.len() == 1 && e.layout.roots.len() == 1 {
+                        e.appearance.button(mut v, "scene", "Open scene", .Normal, .Change(.Preset("Split Lens")))
+                    } else { e.appearance.button(mut v, "scene", "Open scene", .Normal, .Change(.Open { window, kind: "Scene" })) }
+                    if e.client.allowed("code.status") { e.appearance.button(mut v, "build", "Build and play", .Primary, .Change(.Open { window, kind: "Build and play" })) }
+                    if e.client.allowed("audio.read") { e.appearance.button(mut v, "music", "Music", .Normal, .Change(.Open { window, kind: "Music" })) }
+                    if e.client.allowed("content.pin") { e.appearance.button(mut v, "assets", "Assets", .Normal, .Change(.Open { window, kind: "Assets" })) }
+                    if e.client.allowed("game.run") { e.appearance.button(mut v, "play", "Play", .Primary, .Change(.Open { window, kind: "Play" })) }
                     if e.client.allowed("server.stop") {
-                        v.button("end", "End session…", .Choose { window, tool: Tool { name: "End session", local: true, effect: "" } })
+                        e.appearance.button(mut v, "end", "End session…", .Normal, .Choose { window, tool: Tool { name: "End session", local: true, effect: "" } })
                     }
                 }
             },
         }
         if (c.phase == .Welcome && e.launch.phase == .Welcome && c.pending.is_none()) || (c.phase == .Live && !e.layout.quiet) {
-            paragraph(mut v, PROMPT)
-            v.button("copy", "Copy agent onboarding", .Copy(window))
-            if c.phase == .Live { v.button("brief", "Prepare an agent brief", .Change(.Open { window, kind: "Agent brief" })) }
-        }
-    }
-}
-
-priv fn status(mut v: ui.View<Action>, e: Editor, root: Root) {
-    let c = e.client
-    v.row("identity", ui.Box { gap: 14.0, align: .Center }) { mut v =>
-        if c.phase == .Live && c.projection is .Some(p) && c.catalog is .Some(cat) {
-            v.label("${p.snapshot.project_id} / ${p.snapshot.scene_id} · r${p.snapshot.revision}")
-            v.label("${cat.writer} · ${cat.session}")
-            if c.allowed("scene.list") { v.button("scenes", "Scenes", .Scenes(.Open(root.id))) }
-            if e.zoom.contains(root.id) { v.button("restore", "Restore Layout", .Zoom(root.id)) }
-            if e.feedback(0, p) is .Some(change) && !feedback_visible(e, p) {
-                v.button("cue", "Activity · r${change.revision}", .Change(.Open { window: root.id, kind: "Agent Activity" }))
+            if home {
+                let muted = a.style(mut v, .Muted)
+                v.col("onboarding", ui.Box { pad: ui.Insets { top: a.pad() } }) { mut v =>
+                    v.text_box("preview", PROMPT, .Fill, .Hug, muted)
+                }
+                a.nav_symbol(mut v, "copy", "Copy agent onboarding", .Code, .Normal, .Hug, .Copy(window))
+            } else {
+                paragraph(mut v, PROMPT, e.appearance)
+                a.button_box(mut v, "copy", "Copy agent onboarding", .Normal, .Fill, .Copy(window))
             }
-
-        } else { v.label("Disconnected") }
-        if c.pending is .Some(req) && !(req.reason is .Poll || req.reason is .Watch(_) || req.reason is .RefreshCatalog) {
-            v.label("Pending · ${req.work.method}")
+            if c.phase == .Live { e.appearance.button(mut v, "brief", "Prepare an agent brief", .Normal, .Change(.Open { window, kind: "Agent brief" })) }
         }
     }
-    if c.phase == .Live && c.unresolved is .Some(request) {
-        v.row("uncertain", ui.Box { gap: 6.0 }) { mut v =>
-            v.label("Unconfirmed · ${request.method}")
-            if request.recoverable() { v.button("check", "Check outcome", .Check) }
-            v.button("dismiss", "Dismiss unknown outcome", .DismissUnknown)
-        }
-    }
-    v.text_box("status", c.status, .Fill, .Hug, ui.StyleId.none())
-    if !e.notice.is_empty() { v.label(e.notice) }
+    if !live { v.space() }
 }
 
 const REVIEW_PAGE: u64 = 2048
 
-priv fn review(mut v: ui.View<Action>, e: Editor, item: Review) {
-    v.col("review", ui.Box { gap: 8.0, pad: ui.Insets.all(10.0) }) { mut v =>
-        title(mut v, "Review ${item.method}")
-        paragraph(mut v, item.description)
-        let payload = item.params.encode()
-        let start = payload.floor_char_boundary(item.page * REVIEW_PAGE)
-        let end = payload.floor_char_boundary(std.num.min<u64>(payload.len(), (item.page + 1) * REVIEW_PAGE))
-        if payload.len() > REVIEW_PAGE {
-            v.row("paging", ui.Box { gap: 8.0 }) { mut v =>
-                if start > 0 { v.button("previous", "Previous", .ReviewPage(item.page - 1)) }
-                v.label("Request bytes ${start + 1}–$end of ${payload.len()}")
-                if end < payload.len() { v.button("next", "Next", .ReviewPage(item.page + 1)) }
+priv fn review(mut v: ui.View<Action>, e: Editor, item: Review, area: PaneRect, source: Option<FormOrigin>,
+    disclose: bool, anchor: Option<PaneRect> = .None, accepting: bool = false) {
+    let a = e.appearance
+    let show = !disclose || item.exact_open
+    let payload = if show { item.params.encode() } else { "" }
+    let waiting = item.waiting_for_poll()
+    let game = !waiting && e.client.can_try_game(item)
+    let (sheet, available) = review_sheet(mut v, area, a, game || payload.len() > REVIEW_PAGE || (disclose && show), !show, anchor)
+    v.scroll("review", sheet) { mut v =>
+        review_summary(mut v, a, item, disclose, accepting)
+        let muted = a.style(mut v, .Muted)
+        if disclose {
+            let label = if show { "Hide exact request" } else { "Show exact request" }
+            a.nav(mut v, "request", label, .Normal, .Hug, .ReviewExact {
+                owner: item.owner, digest: text_at(item.params, "digest"), plan: item.disclosure_stamp(), open: !show,
+            })
+            v.describe(if show { ui.EXPANDED } else { 0u8 }, "Exact request · ${item.method}")
+        } else {
+            let title = if item.music_retry is .Waiting(_) { "Exact request · Waiting for the read to finish" }
+                else if item.music_retry is .Ready(deadline) && e.now < deadline && e.client.pending.is_none() {
+                    "Exact request · Read finished. Submit again to save."
+                } else { "Exact request · ${item.method}" }
+            v.text_box("request", title, .Fill, .Hug, muted)
+        }
+        if show {
+            let start = payload.floor_char_boundary(item.page * REVIEW_PAGE)
+            let end = payload.floor_char_boundary(std.num.min<u64>(payload.len(), (item.page + 1) * REVIEW_PAGE))
+            if payload.len() > REVIEW_PAGE {
+                a.command_group(mut v, "paging", available, ["Previous", "Request bytes ${start + 1}–$end of ${payload.len()}", "Next"]) { mut v =>
+                    if start > 0 { a.button(mut v, "previous", "Previous", .Normal, item.sheet_action(source, .Page(item.page - 1))) }
+                    a.label(mut v, "Request bytes ${start + 1}–$end of ${payload.len()}")
+                    if end < payload.len() { a.button(mut v, "next", "Next", .Normal, item.sheet_action(source, .Page(item.page + 1))) }
+                }
+            }
+            let well = a.style(mut v, .Canvas)
+            let height = std.num.min(104.0 * a.scale(), std.num.max(a.target() * 2.0, area.height.to_f32() * 0.18))
+            v.scroll("payload-${item.page}", ui.Box { h: .Fixed(height), style: well, pad: ui.Insets.all(a.gap()) }) { mut v =>
+                v.text_box("text-${v.last_id().bits}", payload[start..end], .Fill, .Hug, muted)
             }
         }
-        v.scroll("payload-${item.page}", ui.Box { h: .Fixed(110.0) }) { mut v =>
-            paragraph(mut v, payload[start..end])
+        if waiting {
+            paragraph(mut v, POSITION_CHECK, a)
+            a.command_group(mut v, "actions", available, ["Cancel"]) { mut v =>
+                a.button(mut v, "cancel", "Cancel", .Normal, item.sheet_action(source, .Cancel))
+                v.describe(0u8, "Cancel pending Apply. Your Position draft will be kept.")
+            }
+            return
         }
-        if e.client.can_try_game(item) { game_trial_choice(mut v, item) }
-        v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
-            v.button("cancel", "Cancel", .Cancel)
-            if item.method == "author.batch.apply" && e.client.allowed("preview.start") {
-                v.button("preview", "Review doorway trial", .Trial)
+        if game { game_trial_choice(mut v, a, item, available) }
+        let trial = item.method == "author.batch.apply" && e.client.allowed("preview.start")
+        // Music owns a retry prompt. Only a matching Position subscription
+        // can accept approval while the service is still reading.
+        let busy = item.method != "audio.edit" && e.client.pending is .Some(read) &&
+            (!item.position_plan.is_empty() || read.work.method == "control.discover" ||
+                (read.grant is .Some(tool) && tool.read)) &&
+            !e.client.own_position_poll(item)
+        // Keep a keyboard target across recurring background polls. A
+        // blocked activation still goes through Session.submit, never a queue.
+        let recurring = busy && item.position_plan.is_empty() && e.client.pending is .Some(req) &&
+            (req.reason is .Poll || req.reason is .Watch(_) || req.reason is .MusicRead { .. })
+        let disabled = busy && !recurring
+        let action = review_submit(item)
+        let submit = if disabled {
+            if item.method == "author.batch.apply" || item.method == "preview.accept" || item.source_apply_sheet() {
+                "Apply · Reading…"
+            } else if item.method == "preview.start" || item.method == "preview.start_game" { "Start trial · Reading…" }
+            else { "Submit · Reading…" }
+        } else { action.clone() }
+        let labels: Vec<str> = if trial { ["Cancel", "Review doorway trial", submit.clone()] } else { ["Cancel", submit.clone()] }
+        a.command_group(mut v, "actions", available, labels) { mut v =>
+            a.button(mut v, "cancel", "Cancel", .Normal, item.sheet_action(source, .Cancel))
+            if trial { a.button(mut v, "preview", "Review doorway trial", .Normal, item.sheet_action(source, .Trial)) }
+            if disabled {
+                let style = a.button_style(mut v, .Disabled, "reading")
+                v.text_box("reading", submit, .Hug, .Fixed(a.target()), style)
+                let name = if item.position_plan.is_empty() { action.clone() } else { "Apply" }
+                v.describe(ui.DISABLED, "$name is unavailable until the read finishes.")
+            } else {
+                a.button(mut v, "submit", submit, .Primary, item.sheet_action(source, .Submit))
             }
-            let submit = match item.method {
-                "author.batch.apply" => "Apply edit now",
-                "preview.start" => "Start doorway trial",
-                "preview.start_game" => "Start game trial",
-                "preview.accept" => "Apply edit only",
-                _ => "Submit ${item.method}",
+        }
+        if recurring { paragraph(mut v, "Reading… Wait for the read to finish before choosing $action.", a) }
+    }
+}
+
+// Shared by the shell, menu focus recovery and command routing. Keep a
+// single field identity while the two sides of the header compact.
+fn command_input() -> ui.Id { ui.key("canvas").child("command").child("search") }
+
+// Inspect the committed ancestry while controls still exist. The active
+// toolbar and the navigation strip can contain different buttons per frame.
+fn quiet_hides(decl: ui.engine.Decl, control: ui.Id) -> bool {
+    if control.is_none() { return false }
+    let canvas = ui.key("canvas")
+    let header = canvas.child("identity")
+    if control == header.child("restore") || control == header.child("focus") { return false }
+    let blank = canvas.child("blank").child("welcome")
+    if control == blank.child("copy") || control == blank.child("brief") ||
+        control == canvas.child("popover").child("menu").child("focus") { return true }
+    let .Some(start) = decl.find(control) else { return false }
+    let node = start.to_u64()
+    while node > 0 {
+        let parent = decl.parent[node].to_u64()
+        if parent >= node { break }
+        if decl.id[parent] == canvas {
+            let id = decl.id[node]
+            return id == header || id == canvas.child("workspace-tabs") || id == canvas.child("side") ||
+                id == canvas.child("tools") || id == canvas.child("results")
+        }
+        node = parent
+    }
+    false
+}
+
+priv fn search_width(a: Appearance, width: f32) -> f32 {
+    let side = 3.0 * a.target() + 4.0 * a.gap()
+    std.num.min(308.0 * a.scale(), std.num.max(std.num.min(width * 0.32, width - 2.0 * a.gap()), width - 2.0 * side))
+}
+
+fn workspace_symbol(name: str) -> GlassIcon {
+    let text = std.text.lower(name)
+    if text.contains("model") || text.contains("mesh") { return .Model }
+    if text.contains("terrain") { return .Terrain }
+    if text.contains("sprite") || text.contains("texture") { return .Image }
+    if text.contains("music") || text.contains("sound") { return .Music }
+    if text.contains("shot") || text.contains("film") { return .Camera }
+    if text.contains("review") || text.contains("agent") { return .Activity }
+    if text.contains("code") || text.contains("debug") { return .Code }
+    .Scene
+}
+
+priv fn workspace_tabs(mut v: ui.View<Action>, e: Editor, root: Root, available: f32) {
+    let a = e.appearance
+    let font = ui.Font.sized(a.metrics.body.to_f32() * a.scale(), ui.FACE_SEMIBOLD)
+    let total: f32 = 0.0
+    for item in e.layout.workspaces { total += (v.measure_text(item.name, font) + 2.0 * a.pad() + a.gap() + a.target()).ceil() }
+    let compact = total > available
+    for item in e.layout.workspaces {
+        let active = item.id == root.workspace
+        if compact && !active { continue }
+        a.nav_symbol(mut v, "workspace-${item.id}", item.name, workspace_symbol(item.name),
+            if active { .Selected } else { .Normal },
+            if compact { .Fixed(std.num.max<f32>(0.0, available)) } else { .Hug }, .Change(.SwitchWorkspace(item.id)))
+    }
+}
+
+priv fn header(mut v: ui.View<Action>, e: Editor, root: Root, area: PaneRect, width: u64) {
+    let a = e.appearance
+    let row = workspace_row(a)
+    let title_height = workspace_header(a)
+    let edge = e.layout.navigation
+    let zoom = e.zoom.contains(root.id)
+    let search = search_width(a, width.to_f32())
+    let side = (width.to_f32() - search) * 0.5 - 3.0 * a.gap()
+    let integrated = !e.layout.quiet && root.id == 1 && edge == "header"
+    // The project label and current workspace stay distinct even when
+    // there is only room for the selected tab and the chooser.
+    let title = ui.Font.sized(a.metrics.heading.to_f32() * a.scale(), ui.FACE_SEMIBOLD)
+    let preferred = v.measure_text(e.client.target.project, title).ceil() + a.gap()
+    let pad = ui.Insets.xy(2.0 * a.gap(), 0.0)
+    let room = if integrated { std.num.min(side * 0.5, side - a.gap() - a.target()) } else { side }
+    if !separate_status(a, width) {
+        if rail_hint(e, root.id, "left") {
+            pad.left += a.target() + a.gap()
+            room -= a.target() + a.gap()
+        }
+        if rail_hint(e, root.id, "right") { pad.right += a.target() + a.gap() }
+    }
+    let project_width = std.num.min(preferred, std.num.min(132.0 * a.scale(), std.num.max(0.0, room)))
+    let play = e.client.allowed("game.run") && !e.layout.quiet && width >= 900
+    let side_buttons = if zoom { 3.0 * a.target() + 2.0 * a.gap() } else { 2.0 * a.target() + a.gap() }
+    let show_focus = e.layout.quiet || !zoom || side >= side_buttons
+    let focus = if e.layout.quiet { "Exit Focus" } else { "Focus" }
+    v.row("identity", ui.Box { h: .Fixed(title_height.to_f32()), gap: a.gap(), align: .Center, pad }) { mut v =>
+        if project_width > 0.0 {
+            let style = a.caption_style(mut v, .Heading)
+            v.text_box("project", e.client.target.project, .Fixed(project_width), .Fixed(a.target()), style)
+        }
+        if integrated {
+            let budget = side - project_width - a.gap()
+            if budget >= a.target() { workspace_tabs(mut v, e, root, budget) }
+        }
+        v.space()
+        if zoom { a.icon(mut v, "restore", "Restore Layout", .Restore, .Selected, .Zoom(root.id)) }
+        if !e.layout.quiet {
+            let anchor = v.scope_id().child("choose")
+            a.icon(mut v, "choose", "Workspaces", .Layout, .Normal,
+                .Workspace(.Menu { origin: e.origin(root), panel: 0, menu: .Chooser, anchor }))
+        }
+        if show_focus {
+            a.icon(mut v, "focus", focus, .Focus, if e.layout.quiet { .Selected } else { .Normal }, .Change(.Quiet))
+        }
+        if play {
+            a.icon(mut v, "play", "Open Play", .Play, .Selected, .Change(.Open { window: root.id, kind: "Play" }))
+        }
+    }
+    if root.id != 1 || e.layout.quiet || edge == "header" { return }
+    if edge == "left" || edge == "right" {
+        workspace_rail(mut v, e, root, area, width)
+    } else {
+        let y = if edge == "bottom" { area.y + area.height } else { area.y - row }
+        v.row("workspace-tabs", ui.Box { h: .Fixed((y + row).to_f32()), pad: ui.Insets { top: y.to_f32(), left: a.gap() },
+            align: .Center, gap: a.gap(), justify: if edge == "strip" { .Start } else { .Center } }) { mut v =>
+            workspace_tabs(mut v, e, root, width.to_f32() - a.pad() * 2.0)
+        }
+    }
+}
+
+// A single top line owns search, workspace tabs and the compact status
+// strip. On narrower clients move status to its own row once. Incoming
+// jobs, replies or coauthor edits never change the pane geometry.
+fn separate_status(a: Appearance, width: u64) -> bool { width.to_f32() < 952.0 * a.scale() }
+
+priv fn signals(mut v: ui.View<Action>, e: Editor, root: Root, integrated: bool = false) {
+    let c = e.client
+    let a = e.appearance
+    let row = workspace_row(a).to_f32()
+    let shown = integrated && !separate_status(a, v.width().to_u64())
+    let gap = a.gap()
+    let pad = ui.Insets.xy(gap, 0.0)
+    if shown {
+        pad.left = (v.width() + search_width(a, v.width())) * 0.5 + gap
+        let count: f32 = if e.layout.quiet { 1.0 } else if c.allowed("game.run") { 3.0 } else { 2.0 }
+        if e.zoom.contains(root.id) { count += 1.0 }
+        pad.right = (a.target() + gap) * count + 2.0 * gap
+    }
+    if integrated {
+        if !shown && rail_hint(e, root.id, "left") { pad.left += a.target() + gap }
+        if rail_hint(e, root.id, "right") { pad.right += a.target() + gap }
+    }
+    let h = if shown { workspace_header(a).to_f32() } else { row }
+    let room = std.num.max(0.0, v.width() - pad.left - pad.right)
+    let pending = ""
+    if c.pending is .Some(req) && !(req.reason is .Poll || req.reason is .Watch(_) || req.reason is .RefreshCatalog) {
+        pending = "Pending · ${req.work.method}"
+    }
+    let status = if e.notice.is_empty() { e.navigation_status() } else { "${c.status} · ${e.notice}" }
+    v.row("state", ui.Box { gap, h: .Fixed(h), pad, align: .Center }) { mut v =>
+        let style = a.caption_style(mut v, if e.last_error.is_empty() { .Muted } else { .Error })
+        if c.phase == .Live && c.projection is .Some(p) && c.catalog is .Some(cat) {
+            let cue = e.activity_window(root.id) && e.feedback(0, p).is_some() && !feedback_visible(mut v, root.id, e, p)
+            let jobs = c.allowed("job.get") && c.allowed("job.changes") && !c.job.summary().is_empty()
+            if c.allowed("scene.list") && (!shown || room >= 220.0 * a.scale()) {
+                a.icon(mut v, "scenes", "Scenes", .Scenes, .Normal, .Scenes(.Open(root.id)))
             }
-            v.button("submit", submit, .Submit)
+            let muted = a.caption_style(mut v, .Muted)
+            let identity = "${p.snapshot.scene_id} · r${p.snapshot.revision}"
+            if shown {
+                let line = (h - gap) * 0.5
+                let ink = a.caption_style(mut v, .Body)
+                v.col("summary", ui.Box { w: .Fill, h: .Fixed(line * 2.0) }) { mut v =>
+                    v.text_box("scene", identity, .Fill, .Fixed(line), ink)
+                    if pending.is_empty() { v.text_box("status", status, .Fill, .Fixed(line), style) }
+                    else {
+                        v.row("delivery", ui.Box { h: .Fixed(line), gap }) { mut v =>
+                            v.text_box("pending", pending, .Fill, .Fixed(line), ink)
+                            v.text_box("status", status, .Fill, .Fixed(line), style)
+                        }
+                    }
+                }
+            } else { a.label(mut v, identity) }
+            if cue && e.feedback(0, p) is .Some(change) {
+                a.icon(mut v, "cue", "Activity · r${change.revision}", .Activity, .Selected,
+                    .Change(.Open { window: root.id, kind: "Agent Activity" }))
+            }
+            if jobs {
+                a.icon(mut v, "jobs", c.job.summary(), .Layers, .Selected, .Change(.Open { window: root.id, kind: "Agent Activity" }))
+                let progress = job_signal(c.job)
+                if !progress.is_empty() { v.describe(0, progress) }
+            }
+            let size = if cue || jobs { 0.20 } else { 0.32 }
+            let session = if shown { ui.Sizing.Fixed(std.num.min(118.0 * a.scale(), room * size)) } else { ui.Sizing.Fill }
+            if shown && root.id == 1 && e.private_inline(v.width().to_u64()) {
+                let line = (h - gap) * 0.5
+                v.col("drafts", ui.Box { w: .Fixed(140.0 * a.scale()), h: .Fixed(line * 2.0) }) { mut v =>
+                    v.text_box("session", "${cat.writer} · ${cat.session}", .Fill, .Fixed(line), muted)
+                    v.describe(0, "Content ${p.snapshot.content_generation}. Workspaces shows full session details.")
+                    checkpoint_signal(mut v, e, line)
+                }
+            } else {
+                v.text_box("session", "${cat.writer} · ${cat.session}", session, .Fixed(a.target()), muted)
+                v.describe(0, "Content ${p.snapshot.content_generation}. Workspaces shows full session details.")
+            }
+        } else { a.label(mut v, "Disconnected") }
+        if !shown {
+            if !pending.is_empty() { a.label(mut v, pending) }
+            v.text_box("status", status, .Fill, .Fixed(a.target()), style)
+        }
+    }
+    if c.phase == .Live && c.unresolved is .Some(request) {
+        v.row("uncertain", ui.Box { h: .Fixed(row), gap: a.gap(), align: .Center }) { mut v =>
+            a.label(mut v, "Unconfirmed · ${request.method}")
+            if request.recoverable() { a.button(mut v, "check", "Check outcome", .Primary, .Check) }
+            if !e.private_unknown() { a.button(mut v, "dismiss", "Dismiss unknown outcome", .Normal, .DismissUnknown) }
         }
     }
 }
 
 fn draw(window: u64, e: Editor, mut v: ui.View<Action>) {
+    defer shortcut_focus(mut v, e, window)
     let .Some(i) = e.layout.window(window) else { return }
     let root = e.layout.roots[i]
-    let ground = v.style(ui.Style { bg: .Some(ui.Theme.dark().bg) })
-    v.col("canvas", ui.Box { gap: 10.0, w: .Fill, h: .Fill, pad: ui.Insets.all(16.0), style: ground }) { mut v =>
-        if e.closing {
-            exit_dialog(mut v, e.exit)
-        } else {
-            search_bar(mut v, e, window)
-            status(mut v, e, root)
-            if e.client.review is .Some(item) { review(mut v, e, item) }
-            let t = e.transient
-            if t.window == window && t.panel != 0 {
-                v.col("detail-${t.invocation}", ui.Box { gap: 6.0 }) { mut v =>
-                    detail(mut v, e, window, t.panel, t.transaction, t.invocation)
-                }
-            }
-            if e.client.phase != .Live || root.groups.is_empty() { start(mut v, e, window) }
+    let a = e.appearance
+    let ground = a.style(mut v, .Canvas)
+    if !e.closing && e.layouts.window == window && e.layout_context().is_none() {
+        // Retire both the workspace and all cached library details together.
+        v.rect("canvas", ui.Box { h: .Fill, style: ground })
+        return
+    }
+    let named = e.layouts.window == window && e.client.review.is_none()
+    if e.closing || e.keys.window == window || e.client.phase != .Live {
+        let launching = !e.closing && e.keys.window != window
+        let inset = if launching { ui.Insets.zero() } else { ui.Insets.all(a.pad()) }
+        v.col("canvas", ui.Box { h: .Fill, gap: a.gap(), align: .Center, pad: inset, style: ground }) { mut v =>
+            if launching { launch_paper(mut v, e) }
+            shortcuts(mut v, e, window)
+            if e.closing { exit_dialog(mut v, e.appearance, e.exit) }
+            else if e.keys.window == window { signals(mut v, e, root); shortcut_menu(mut v, e, window) }
             else {
-                v.row("groups", ui.Box { gap: 12.0, h: .Fill }) { mut v =>
-                    for g in 0..root.groups.len() {
-                        if e.visible(root, root.groups[g]) { group(mut v, e, root, g) }
-                    }
-                }
+                search_bar(mut v, e, window)
+                if !launch_summary(e, v.width()) { signals(mut v, e, root) }
+                start(mut v, e, window, v.width() - 2.0 * a.pad())
             }
         }
+        return
+    }
+    let width = v.width().to_u64()
+    let height = v.height().to_u64()
+    let area = workspace_area(e, window, width, height)
+    let top = if separate_status(a, width) { workspace_header(a).to_f32() } else { 0.0 }
+    v.stack("canvas", ui.Box { h: .Fill, style: ground }) { mut v =>
+        if e.client.review is .Some(item) && !item.position_plan.is_empty() && e.form_review(item).is_none() {
+            // Do not mount search, workspace commands, popups or even an
+            // Escape binding in a second window while this plan is open.
+            if window == e.position_window(item) {
+                shortcuts(mut v, e, window)
+                // Validate before choosing how much to show. A retired
+                // catalog must never fall back to the full request.
+                if !e.reload && e.client.current_position_review(item) {
+                    let disclose = e.client.disclose_request(item)
+                    let anchor: Option<PaneRect> = if disclose { position_context(mut v, e, root, area, item) } else { .None }
+                    review(mut v, e, item, area, .None, disclose, anchor)
+                } else {
+                    v.col("review", place(area)) { mut v =>
+                        a.label(mut v, "Position or access changed. Review again.")
+                        v.row("actions", ui.Box {}) { mut v =>
+                            a.button(mut v, "cancel", "Cancel", .Normal, item.sheet_action(.None, .Cancel))
+                        }
+                    }
+                }
+            } else {
+                v.col("other-review", place(area)) { mut v =>
+                    a.label(mut v, "Finish the Position review in its original window.")
+                }
+            }
+            return
+        }
+        if !named { shortcuts(mut v, e, window) }
+        search_bar(mut v, e, window)
+        header(mut v, e, root, area, width)
+        v.col("signals", ui.Box { pad: ui.Insets { top } }) { mut v =>
+            signals(mut v, e, root, true)
+            if window == 1 && e.has_private_banner() && !e.private_inline(width) && e.transient.window == 0 && e.client.review.is_none() {
+                private_banner(mut v, e)
+            }
+        }
+        let t = e.transient
+        if e.client.review is .Some(item) {
+            let source = e.form_review(item)
+            if source is .Some(origin) && origin.workspace.window != window {
+                v.col("other-review", place(area)) { mut v =>
+                    a.label(mut v, "Finish the command review in its original window.")
+                }
+            } else if (e.position_trial_summary(item) || e.position_trial_accept(item)) &&
+                item.draft is .Some(d) && e.client.projection is .Some(p) &&
+                !root.suspended && e.layout.locate(item.owner) is .Some(pos) && e.layout.roots[pos.root].id == window {
+                let anchor = position_scene(mut v, e, root, area, d, p, root.groups[pos.group].id)
+                let accepting = item.method == "preview.accept"
+                review(mut v, e, item, area, source, !accepting, anchor, accepting)
+            } else { review(mut v, e, item, area, source, e.client.disclose_request(item)) }
+        } else if root.groups.is_empty() {
+            v.col("blank", place(area)) { mut v => start(mut v, e, window, area.width.to_f32()) }
+        } else {
+            workspace_panes(mut v, e, root, area)
+            floating_inspectors(mut v, e, root, area)
+            if !e.layout.quiet { contextual_toolbar(mut v, e, root, area) }
+            if t.window == window && t.panel != 0 { transaction_strip(mut v, e, area) }
+        }
+        if named { layout_dialog(mut v, e) }
+        else { workspace_popup(mut v, e, root, area) }
     }
 }

@@ -1,6 +1,8 @@
 # Local platform observations
 
-This development fixture runs on macOS arm64. It exercises the headless
+The main collector runs on macOS arm64. Linux x86-64 has separate checks
+for [release reproducibility](#linux-release-reproducibility) and
+[interruption and memory](#linux-headless-regression). The collector exercises the headless
 game packages and the engine's software adapters separately. It grants
 no shipping profile, performance budget, portability claim or publication
 approval. The owner definitions are
@@ -17,7 +19,7 @@ below is separate from that hands-on beta check.
 
 ## Run
 
-Use [Blood 0.0.23](../../docs/research/blood-setup.md) and an ordinary
+Use [Blood 0.0.26](../../docs/research/blood-setup.md) and an ordinary
 account that can create local UNIX sockets. The only service connections
 are to temporary test authorities. Start with a fresh evidence directory.
 Keep it private because the logs include local paths and device details.
@@ -104,3 +106,83 @@ plan requires a fresh run.
   Debug rejection, a supported OS/driver matrix, physical device absence
   and package-driven optional fallback negotiation all need separate
   evidence. No real user installation is touched.
+
+## Linux release reproducibility
+
+Use a fresh private output directory on Linux x86-64 with the pinned
+Blood 0.0.26 installation and local socket access. Use binaries built
+from the checkout under test. Keep the output private because it contains
+local paths and the synthetic fixture's full CLI responses.
+
+```sh
+sh tools/build.sh release
+python3 tools/platform/repro.py --out build/repro-evidence
+python3 tools/platform/repro.py --check build/repro-evidence
+python3 tests/platform/test_repro.py build/repro-evidence
+```
+
+The [collector](repro.py) accepts `--build DIRECTORY` for the headless
+binaries. Run from a checkout of the exact procedure revision. Collection
+compares the procedure files with Git HEAD before and after execution,
+including new or missing integration modules. The executable identities
+are recorded separately. It records the compiler and binary hashes before
+running the [native release test](../../integration/export_release_tests.blood)
+with the verdict cache disabled. The test also compares the private stages
+when run directly without a collector.
+
+For [QUAL-08](../../docs/architecture/delivery/qualification-design.md)
+and [CONTENT-022](../../docs/architecture/delivery/content-design.md),
+`a` and `repeat` issue separate release builds against one project lineage,
+source digest, content pin and root set. Compare all five files before
+publication can reuse a prior package. No manifest field, byte or mode is
+ignored. The `reduced` export removes the paint root from that same build.
+The texture, notice and capability must disappear. The third compilation
+uses changed source and content for `b`. The installed game runs from
+A, B and rolled-back A after the source moves offline.
+
+Keep the registration, native verdict, command record, delivery log, four
+stage directories and summary together. Recheck on the same procedure
+revision with file modes intact and the registered Git commit available
+locally. The checker validates its actual procedure blobs without fetching
+objects or executing retained binaries. The [controls](../../tests/platform/test_repro.py)
+alter private copies. Exit 0 covers this local fixture, 1 signals a
+confirmed difference and 2 means missing, changed or incompatible evidence.
+No target qualification, build provenance or publication approval follows.
+
+## Linux headless regression
+
+Use Blood 0.0.26, a fresh private evidence directory and a host that
+allows signals to a direct child and reads of its `/proc/PID/smaps_rollup`.
+Build from the checkout under test. Keep the binary with the run.
+
+```sh
+export BLOOD_NO_VERDICT_CACHE=1
+mkdir -p build
+blood test tools/platform/bench --engine native
+blood build --release ichorbench.main -o build/ichor-bench
+python3 tools/platform/steady.py --out build/steady-evidence
+python3 tests/platform/test_steady.py build/steady-evidence
+```
+
+The [driver](steady.py) records the [local plan](steady.json), scripts,
+environment and hashes before starting one disposable child per game.
+Each cycle loads a checkpoint, queues a frame and audio, loses and rebuilds
+the software adapters, resumes gameplay and unloads the resources.
+At all five barriers the driver confirms the child's stop and continuation
+with `waitid`. The benchmark checks stale handles, queued samples and
+closed callbacks. It compares resumed ticks, final pixels and audio against
+an uninterrupted playthrough.
+
+PERF-04 uses current resident bytes after cycle resources leave scope.
+The driver retains all rows outside the child. After two warmups, every
+one of 16 unloads must stay within 2 MiB of the second unload's RSS.
+This local allowance covers runtime and allocator variation. Bodies,
+pending fences and pinned voices must return to zero on every unload,
+including warmups. The bound cannot establish leak freedom.
+
+The driver exits 0 for this regression passing, 1 for a contradiction
+and 2 for missing evidence or unsupported access. Preserve the registration,
+raw traces, stderr and summary for each attempt. The QUAL-07 observations
+cover Linux process interruption at software boundaries. Physical device
+loss, application suspension, OS sleep, other platforms and device budgets
+remain open. The macOS collector and its qualification gates are unchanged.

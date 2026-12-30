@@ -1,0 +1,259 @@
+namespace ichoreditor
+
+// The service exposes authenticated request/reply pairs, not a lifecycle
+// subscription. Reduce those pairs on the UI thread. Only loss of transport
+// is observed locally. The correlation stamp never crosses JSON-RPC.
+fn Session.delivery_stamp(c: Session, method: str, id: u64) -> str {
+    let parts: Vec<str> = [c.nonce.clone(), "${c.authorization_epoch}", "${c.preview_epoch}", "$id", method.clone(),
+        c.target.endpoint.clone(), c.target.project.clone(), c.target.scene.clone()]
+    if c.catalog is .Some(cat) {
+        parts.push(cat.session.clone())
+        parts.push(cat.writer.clone())
+        parts.push(cat.workspace_scope.clone())
+        parts.push(cat.version.clone())
+    }
+    std.enc.hex_32(std.hash.blake3(std.json.encode(parts)))
+}
+
+// Matching the envelope and accepting its contents are separate. A reply
+// can finish an outstanding request whose original scope has since expired.
+fn Session.correlated(c: Session, answer: Answer) -> bool {
+    let .Some(req) = c.pending else { return false }
+    if req.work.id != answer.id { return false }
+    // A synchronous in-process reply can complete unsent work directly.
+    // A worker reply must always echo the exact original delivery stamp.
+    if answer.delivery.is_empty() { return !req.sent }
+    answer.delivery == req.work.delivery
+}
+
+fn Session.accepts(c: Session, answer: Answer) -> bool {
+    let .Some(req) = c.pending else { return false }
+    if !c.correlated(answer) || req.work.delivery != c.delivery_stamp(req.work.method, req.work.id) { return false }
+    // A method can disappear or change even without a version bump.
+    if req.grant.is_none() { return true }
+    let .Some(cat) = c.catalog else { return false }
+    cat.lookup(req.work.method) == req.grant
+}
+
+@derive(Copy, Eq)
+enum LifecycleChange {
+    Connected, Disconnected, Interrupted, PermissionCheck, Restoring,
+    Expired, SnapshotRequired, Replaced, Restored, Reauthorized,
+    WorldExpired, ObservationExpired, JobsExpired, WorldGap, ObservationGap, JobsGap, WorldRestored, JobsRestored,
+    Conflict, Unknown, ArtifactExpired,
+}
+
+// Different stages of the same request are distinct facts. The source ID
+// stays fixed even if a replay changes the supplied kind or watermarks.
+@derive(Copy, Eq)
+enum LifecycleSource { Transport, Interruption, Diagnostic, Barrier, Install, Monitor }
+
+@derive(Copy, Eq)
+enum LifecycleState { NeedsSnapshot, Live, Interrupted, Restoring }
+
+@derive(Copy, Eq)
+enum Retirement { Denied, Redacted, SessionChanged, Ended, PermissionsChanged }
+
+@derive(Eq)
+struct LifecycleScope {
+    session: str,
+    authorization: str,
+    client: str,
+    project: str,
+    scene: str,
+    projection: str,
+}
+
+@derive(Eq)
+struct Watermarks {
+    project: ichor.scene.Cursor,
+    revision: u64,
+    world: Option<WorldCursor>,
+    observation: Option<WorldMark>,
+    jobs: Option<u64>,
+}
+
+@derive(Eq)
+struct LifecycleEvent {
+    event_id: str,
+    schema: str = "ichor.event/1",
+    kind: str,
+    target: str = "project",
+    authorization_epoch: u64,
+    stream: str = "lifecycle",
+    delivery: str = "exact",
+    loss_policy: str = "retain",
+    coalescing_key: Option<str> = .None,
+    scope: LifecycleScope,
+    generation: u64,
+    sequence: u64,
+    request: u64,
+    source: LifecycleSource,
+    change: LifecycleChange,
+    at: Watermarks,
+}
+
+@derive(Eq)
+struct Lifecycle {
+    scope: Option<LifecycleScope> = .None,
+    authorization_epoch: u64 = 0,
+    generation: u64 = 0,
+    sequence: u64 = 0,
+    events: Vec<LifecycleEvent> = [],
+    evicted_through: u64 = 0,
+    state: LifecycleState = .NeedsSnapshot,
+    issue: str = "",
+    retired: Option<Retirement> = .None,
+}
+
+fn Lifecycle.retire(mut l: Lifecycle, reason: Retirement) {
+    // On read loss even counts and target IDs are private. Keep only the
+    // local reason and a generation fence against delayed deliveries.
+    l = Lifecycle { generation: l.generation + 1, retired: .Some(reason) }
+}
+
+fn Lifecycle.begin(mut l: Lifecycle, catalog: Catalog, snapshot: Snapshot, epoch: u64, nonce: str) {
+    l = Lifecycle {
+        scope: .Some(LifecycleScope { session: catalog.session.clone(), authorization: catalog.version.clone(),
+            client: std.enc.hex_32(std.hash.blake3(nonce)), project: snapshot.project_id.clone(), scene: snapshot.scene_id.clone(),
+            projection: snapshot.projection.clone() }),
+        authorization_epoch: epoch, generation: l.generation + 1,
+    }
+}
+
+priv fn LifecycleChange.source(change: LifecycleChange) -> LifecycleSource {
+    match change {
+        .Connected | .Restored | .Replaced | .Reauthorized => .Install,
+        .Disconnected => .Transport,
+        .Expired | .Restoring | .SnapshotRequired => .Barrier,
+        .WorldExpired | .ObservationExpired | .JobsExpired | .WorldGap | .ObservationGap | .JobsGap |
+        .WorldRestored | .JobsRestored => .Monitor,
+        .Interrupted | .PermissionCheck => .Interruption,
+        .ArtifactExpired | .Unknown | .Conflict => .Diagnostic,
+    }
+}
+
+priv fn LifecycleSource.kind(source: LifecycleSource) -> str {
+    if source == .Diagnostic { "diagnostic.emitted" } else { "session.lifecycle" }
+}
+
+// A local event identifies one stage of an authenticated exchange. Derive
+// its identity independently of sequence, outcome and payload so altered
+// replays keep the same ID. Never put a worker stamp or nonce in Activity.
+priv fn LifecycleScope.event_id(scope: LifecycleScope, epoch: u64, generation: u64, request: u64, source: LifecycleSource) -> str {
+    let stage: str = match source {
+        .Transport => "transport", .Interruption => "interruption", .Diagnostic => "diagnostic",
+        .Barrier => "barrier", .Install => "install", .Monitor => "monitor",
+    }
+    let parts: Vec<str> = ["ichor.event/1", "lifecycle", scope.client.clone(), scope.session.clone(),
+        scope.authorization.clone(), "$epoch", scope.project.clone(), scope.scene.clone(), scope.projection.clone(),
+        "$generation", "$request", stage]
+    std.enc.hex_32(std.hash.blake3(std.json.encode(parts)))
+}
+
+priv fn Lifecycle.validate(l: Lifecycle, event: LifecycleEvent) -> str {
+    let .Some(scope) = l.scope else { return "event.identity" }
+    if event.schema != "ichor.event/1" || event.stream != "lifecycle" ||
+        event.kind != event.source.kind() || event.target != "project" || event.coalescing_key.is_some() ||
+        event.delivery != "exact" || event.loss_policy != "retain" ||
+        event.authorization_epoch != l.authorization_epoch || l.authorization_epoch == 0 ||
+        event.event_id != scope.event_id(l.authorization_epoch, l.generation, event.request, event.source) ||
+        event.generation != l.generation || event.generation == 0 || event.scope != scope ||
+        event.source != event.change.source() || scope.client.is_empty() || scope.session.is_empty() ||
+        scope.authorization.is_empty() || scope.project.is_empty() ||
+        scope.scene.is_empty() || scope.projection != "full" || event.request == 0 ||
+        event.at.project.generation.is_empty() { return "event.identity" }
+    if event.at.world is .Some(world) {
+        if world.target != "world" || world.world_id.is_empty() || world.generation.is_empty() { return "event.identity" }
+    }
+    if event.at.observation is .Some(mark) && (event.at.world.is_none() ||
+        !mark.observation.valid(scope.session, mark.observation.world_incarnation)) { return "event.identity" }
+    if l.sequence == std.u64.MAX || event.sequence != l.sequence + 1 { return "event.gap" }
+    if event.change == .Restored && l.state != .Restoring { return "event.gap" }
+    if (event.change == .Connected || event.change == .Reauthorized) && l.sequence != 0 { return "event.identity" }
+    if !l.events.is_empty() {
+        let prior = l.events[l.events.len() - 1]
+        if event.request < prior.request { return "event.gap" }
+        if event.at.project.generation == prior.at.project.generation {
+            if !project_progress(prior.at.project, prior.at.revision, event.at.project, event.at.revision) {
+                return "event.gap"
+            }
+        } else if event.change != .Replaced { return "event.identity" }
+        if prior.at.jobs is .Some(before) && event.at.jobs is .Some(after) && after < before { return "event.gap" }
+        if prior.at.world is .Some(old) && event.at.world is .Some(world) &&
+            old.world_id == world.world_id && old.generation == world.generation {
+            if !world.follows(old) { return "event.gap" }
+            if prior.at.observation is .Some(previous) && event.at.observation is .Some(mark) {
+                if !mark.observation.valid(scope.session, previous.observation.world_incarnation) { return "event.identity" }
+                if mark.revision < previous.revision || (previous.observation.epoch == mark.observation.epoch &&
+                    !mark.observation.reaches(previous.observation)) { return "event.gap" }
+            }
+        }
+    }
+    ""
+}
+
+// The retained fact is the complete typed canonical payload. No free-form
+// RPC data, grant, world values or opaque job resume token enters it.
+fn Lifecycle.receive(mut l: Lifecycle, move event: LifecycleEvent) -> bool {
+    if !l.issue.is_empty() { return false }
+    for prior in l.events {
+        if prior.event_id == event.event_id || prior.sequence == event.sequence ||
+            (prior.request == event.request && prior.source == event.source) {
+            if prior == event { return true }
+            l.issue = "event.duplicate_mismatch"
+            l.state = .NeedsSnapshot
+            return false
+        }
+    }
+    l.issue = l.validate(event)
+    if !l.issue.is_empty() { l.state = .NeedsSnapshot; return false }
+    if l.events.len() == 32 {
+        let first = l.events.remove(0) ?? return false
+        l.evicted_through = first.sequence
+    }
+    l.sequence = event.sequence
+    l.state = match event.change {
+        .Disconnected | .PermissionCheck | .Interrupted => .Interrupted,
+        .Expired | .Restoring | .SnapshotRequired => .Restoring,
+        .Connected | .Restored | .Replaced | .Reauthorized => .Live,
+        _ => l.state,
+    }
+    l.events.push(move event)
+    true
+}
+
+priv fn Session.positions(c: Session, snapshot: Snapshot) -> Watermarks {
+    let marks = c.world.observations
+    Watermarks {
+        project: snapshot.cursor.clone(), revision: snapshot.revision, world: c.world.cursor.clone(),
+        observation: if marks.is_empty() { .None } else { .Some(marks[marks.len() - 1].clone()) },
+        jobs: if !c.job.cursor.is_empty() { .Some(c.job.sequence) }
+            else if c.job.evicted { .Some(c.job.evicted_through) } else { .None },
+    }
+}
+
+// Use only installed watermarks. A failed handoff cannot publish the
+// replacement projection or promote any staged cursor through Activity.
+fn Session.record(mut c: Session, change: LifecycleChange, origin: u64 = 0) {
+    let source = change.source()
+    let .Some(cat) = c.catalog else { return }
+    let .Some(p) = c.projection else { return }
+    if !cat.scene_access() || c.next < 2 || !c.lifecycle.issue.is_empty() { return }
+    let .Some(scope) = c.lifecycle.scope else { return }
+    let request = if origin == 0 { c.next - 1 } else { origin }
+    let event_id = scope.event_id(c.authorization_epoch, c.lifecycle.generation, request, source)
+    let sequence = c.lifecycle.sequence.saturating_add(1)
+    for prior in c.lifecycle.events {
+        if prior.event_id == event_id { sequence = prior.sequence; break }
+    }
+    let event = LifecycleEvent {
+        event_id, kind: source.kind(), authorization_epoch: c.authorization_epoch,
+        scope: LifecycleScope { session: cat.session.clone(), authorization: cat.version.clone(),
+            client: scope.client.clone(), project: p.snapshot.project_id.clone(), scene: p.snapshot.scene_id.clone(),
+            projection: p.snapshot.projection.clone() },
+        generation: c.lifecycle.generation, sequence, request, source, change,
+        at: c.positions(p.snapshot),
+    }
+    if !c.lifecycle.receive(move event) { let issue = c.lifecycle.issue.clone(); c.lost(issue) }
+}

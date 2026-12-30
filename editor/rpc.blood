@@ -3,6 +3,8 @@ namespace ichoreditor
 // Every request goes through the same protected local service as the CLI.
 // Only the UI thread changes presentation state. The worker owns no window.
 struct Work {
+    // Local worker correlation only. Never sent to the service.
+    delivery: str = "",
     endpoint: str,
     id: u64,
     method: str,
@@ -11,7 +13,12 @@ struct Work {
 
 struct Answer {
     id: u64,
+    delivery: str = "",
     reply: ichor.rpc.Reply,
+}
+
+fn Work.answer(w: Work, move reply: ichor.rpc.Reply) -> Answer {
+    Answer { id: w.id, delivery: w.delivery.clone(), reply: move reply }
 }
 
 fn decode_reply(id: u64, line: str) -> ichor.rpc.Reply {
@@ -38,10 +45,20 @@ fn Work.line(w: Work) -> str {
 fn worker(inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) needs { std.os.Libc } {
     loop {
         let w = inbox.recv() ?? return
-        let reply = if (try ichor.ipc.call(w.endpoint, w.line(), w.method)) is .Ok(line) {
-            decode_reply(w.id, line)
-        } else { ichor.rpc.reject("transport.disconnected") }
-        if outbox.try_send(Answer { id: w.id, reply }).is_err() { return }
+        let reply = match try ichor.ipc.call(w.endpoint, w.line(), w.method) {
+            .Ok(line) => decode_reply(w.id, line),
+            .Err(error) => {
+                // Losing this grant while the session still exists is different
+                // from losing the whole service. Keep reconnectable work sealed
+                // on transport failure, purge a revoked projection immediately.
+                let dir = std.path.parent(w.endpoint) ?? ""
+                let removed = error.kind == .NotFound && !dir.is_empty() &&
+                    (std.os.exists("$dir/rpc.sock") ?? false) && !(std.os.exists(w.endpoint) ?? true)
+                if error.kind == .Denied || removed { ichor.rpc.reject("capability.denied") }
+                else { ichor.rpc.reject("transport.disconnected") }
+            },
+        }
+        if outbox.try_send(w.answer(move reply)).is_err() { return }
     }
 }
 
@@ -67,6 +84,9 @@ fn subscription(s: Snapshot) -> std.json.Value {
 
 @derive(Eq)
 struct Draft {
+    input_version: u64 = 0,
+    project: str = "",
+    scene: str = "",
     object_id: str,
     generation: u64,
     old: str,
@@ -102,6 +122,7 @@ fn draft_for(s: Snapshot, object_id: str, axis: str) -> Option<Draft> {
         _ => actor_text(item, axis)?,
     }
     .Some(Draft {
+        project: s.project_id.clone(), scene: s.scene_id.clone(),
         object_id: item.object_id.clone(), generation: item.generation, axis: axis.clone(),
         revision: s.revision, content: s.content_generation.clone(), catalog: s.catalog.clone(),
         old: match axis {
@@ -116,6 +137,7 @@ fn draft_for(s: Snapshot, object_id: str, axis: str) -> Option<Draft> {
 }
 
 fn Draft.params(d: Draft, s: Snapshot, key: str, digest: str) -> Option<std.json.Value> {
+    if (!d.project.is_empty() && d.project != s.project_id) || (!d.scene.is_empty() && d.scene != s.scene_id) { return .None }
     let item = s.objects[s.index(d.object_id)?]
     if item.generation != d.generation || d.content != s.content_generation || d.catalog != s.catalog { return .None }
     let params = scope_params(s.project_id, s.scene_id)

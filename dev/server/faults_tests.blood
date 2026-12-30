@@ -1,0 +1,62 @@
+namespace ichordev.server
+
+priv fn arm_params(key: str) -> std.json.Value {
+    ichor.rpc.success(Arm { run_id: "session1", project_id: "scratch", phase: "precommit",
+        writer: "a", operation: "author.batch.apply", attempt: key.clone() }).data
+}
+
+test "AG-DEBUG-001 one prepared attempt, one private trace and no rearm" {
+    let faults = Faults {}
+    let arm = "debug.fault.arm"
+    let apply = "author.batch.apply"
+    let form = arm_params("lift")
+    let params = std.json.Value.parse(r#"{"project_id":"scratch","idempotency_key":"lift"}"#)?
+    let first = control_fault(mut faults, "session1", "scratch", arm, form, 12)
+    assert first.code.is_empty() && first == control_fault(mut faults, "session1", "scratch", arm, form, 14)
+    assert control_fault(mut faults, "session1", "scratch", arm, arm_params("next"), 18).code == "fault.already_armed"
+    assert check_fault(mut faults, "b", apply, params, 19).is_empty()
+    assert check_fault(mut faults, "a", "author.source.apply", params, 20).is_empty()
+    assert check_fault(mut faults, "a", apply, std.json.Value.parse(r#"{"project_id":"other","idempotency_key":"lift"}"#)?, 21).is_empty()
+    assert check_fault(mut faults, "a", apply, std.json.Value.parse(r#"{"project_id":"scratch","idempotency_key":"later"}"#)?, 22).is_empty()
+    assert faults.records.len() == 1 && faults.records[0].armed
+    assert check_fault(mut faults, "a", apply, params, 23) == "fault.precommit"
+    let retry = control_fault(mut faults, "session1", "scratch", arm, form, 24)
+    assert retry.data == ichor.rpc.success(faults.records[0]).data
+    assert faults.records[0].armed_ns == 12 && faults.records[0].ended_ns == 23 && faults.records[0].consumed
+    assert check_fault(mut faults, "a", apply, params, 25).is_empty()
+    assert control_fault(mut faults, "session1", "scratch", arm, arm_params("next"), 26).code.is_empty()
+    assert control_fault(mut faults, "session1", "scratch", arm, form, 27) == retry
+    assert faults.records.len() == 2 && faults.records[1].armed
+}
+
+test "AG-DEBUG-001 cancel, monotonic expiry at the commit hook and a fresh session all fail closed" {
+    let faults = Faults {}
+    let arm = "debug.fault.arm"
+    let cancel = "debug.fault.cancel"
+    let apply = "author.batch.apply"
+    let form = arm_params("lift")
+    let params = std.json.Value.parse(r#"{"project_id":"scratch","idempotency_key":"lift"}"#)?
+    assert control_fault(mut faults, "session1", "other", arm, form, 10).code == "fault.wrong_target"
+    assert control_fault(mut faults, "session2", "scratch", arm, form, 10).code == "fault.wrong_target"
+    assert faults.records.is_empty()
+    let receipt = control_fault(mut faults, "session1", "scratch", arm, form, 10)
+    let lookup = std.json.object()
+    lookup.push("reference", receipt.data.get("reference")?)
+    let q = lookup.finish()
+    assert control_fault(mut faults, "session1", "scratch", cancel, q, 11).code.is_empty()
+    assert !faults.records[0].armed && !faults.records[0].consumed && faults.records[0].outcome == "cancelled"
+    assert control_fault(mut faults, "session1", "scratch", cancel, q, 12).data == ichor.rpc.success(faults.records[0]).data
+    assert check_fault(mut faults, "a", apply, params, 13).is_empty()
+    let expiring = Faults {}
+    assert control_fault(mut expiring, "session1", "scratch", arm, form, 10).code.is_empty()
+    assert check_fault(mut expiring, "other", apply, params, TTL_NS + 9).is_empty()
+    assert expiring.records[0].armed
+    assert check_fault(mut expiring, "a", apply, params, TTL_NS + 10).is_empty()
+    assert expiring.records[0].outcome == "expired" && !expiring.records[0].consumed
+    assert control_fault(mut expiring, "session1", "scratch", arm, form, TTL_NS + 11).data == ichor.rpc.success(expiring.records[0]).data
+    for i in 1..TRACE_LIMIT {
+        assert control_fault(mut expiring, "session1", "scratch", arm, arm_params("t-$i"), 4 * TTL_NS * i).code.is_empty()
+    }
+    assert control_fault(mut expiring, "session1", "scratch", arm, arm_params("overflow"), 4 * TTL_NS * TRACE_LIMIT).code == "fault.capacity"
+    assert expiring.records.len() == TRACE_LIMIT && expiring.records[0].outcome == "expired"
+}

@@ -1,0 +1,177 @@
+namespace ichor.author
+
+// Only this content identity can enter an authored manifest. The service
+// never serializes the uploader, grant, token, host path or partial bytes.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Block {
+    pub digest: str,
+    pub size: u64,
+}
+
+pub fn Block.valid(block: Block) -> bool {
+    block.size > 0 && block.size <= 1_048_576 &&
+        block.digest.len() == 64 && std.enc.is_lower_hex(block.digest)
+}
+
+pub struct Blocks {
+    priv project: str,
+    priv store: BlockStore,
+    priv uploads: Vec<Upload> = [],
+}
+
+priv struct Upload {
+    token: str,
+    writer: str,
+    profile: str,
+    grant: str,
+    start: u64,
+    block: Block,
+    bytes: Vec<u8> = [],
+    installed: bool = false,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BeginBlock {
+    project_id: str,
+    size: u64,
+    digest: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BlockToken {
+    project_id: str,
+    token: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct AppendBlock {
+    project_id: str,
+    token: str,
+    offset: u64,
+    hex: str,
+}
+
+@derive(std.Json)
+priv struct Begun { token: str }
+
+@derive(std.Json, Copy)
+priv struct Progress { received: u64 }
+
+/// The caller holds the database lock. Restart discards all upload tokens.
+pub fn Blocks.open(path: str, project: str) -> Option<Blocks> needs { std.os.Libc } {
+    let store = open_blocks(path) ?? return .None
+    .Some(Blocks { project: project.clone(), store })
+}
+
+priv fn can_upload(access: ichor.rpc.Access) -> bool {
+    access.edit && !access.restricted && !access.delegated && !access.writer.trim().is_empty() && !access.cursor_key.is_empty()
+}
+
+priv fn live(upload: Upload, now: u64) -> bool {
+    now >= upload.start && now - upload.start < 900_000_000_000
+}
+
+priv fn upload_index(blocks: Blocks, access: ichor.rpc.Access, token: str, now: u64) -> Option<u64> {
+    for i in 0..blocks.uploads.len() {
+        let upload = blocks.uploads[i]
+        if upload.token == token && upload.writer == access.writer && upload.profile == access.profile &&
+            upload.grant == ichor.content.digest(access.cursor_key) && live(upload, now) { return .Some(i) }
+    }
+    .None
+}
+
+/// Resolve a completed upload only for its current, authorized writer. A
+/// supplied digest alone never confers permission to adopt an installed file.
+pub fn Blocks.resolve(blocks: Blocks, access: ichor.rpc.Access, token: str) -> Option<Block>
+    needs { std.sys.Clock, std.os.Libc } {
+    if !can_upload(access) { return .None }
+    let i = upload_index(blocks, access, token, std.sys.Clock.now()) ?? return .None
+    let upload = blocks.uploads[i]
+    if !upload.installed || (try load_block(blocks.store, upload.block, true)).is_err() { return .None }
+    .Some(upload.block.clone())
+}
+
+priv fn begin_block(mut blocks: Blocks, access: ichor.rpc.Access, request: BeginBlock, now: u64)
+    -> ichor.rpc.Reply needs { std.sys.Random } {
+    let block = Block { size: request.size, digest: request.digest.clone() }
+    if !block.valid() { return ichor.rpc.reject("validation.failed") }
+    blocks.uploads.retain { upload => live(upload, now) }
+    let count: u64 = 0
+    for upload in blocks.uploads {
+        if upload.writer == access.writer { count += 1 }
+    }
+    if count >= 8 || blocks.uploads.len() >= 32 { return ichor.rpc.reject("block.limit") }
+    let random = std.sys.Random.bytes(32) ?? return ichor.rpc.reject("block.storage")
+    let token = std.enc.hex_str(random)
+    blocks.uploads.push(Upload {
+        token: token.clone(), writer: access.writer.clone(), profile: access.profile.clone(),
+        grant: ichor.content.digest(access.cursor_key), start: now, block,
+    })
+    ichor.rpc.success(Begun { token })
+}
+
+priv fn append_block(mut upload: Upload, request: AppendBlock) -> ichor.rpc.Reply {
+    if upload.installed { return ichor.rpc.reject("block.token") }
+    if request.hex.is_empty() || request.hex.len() > 524_288 { return ichor.rpc.reject("block.limit") }
+    let bytes = std.enc.hex_decode_vec(request.hex) ?? return ichor.rpc.reject("validation.failed")
+    let received = upload.bytes.len()
+    if request.offset > received || bytes.len() > upload.block.size - request.offset {
+        return ichor.rpc.reject("block.offset")
+    }
+    if request.offset == received {
+        upload.bytes.append_cloned(bytes)
+    } else {
+        let end = request.offset + bytes.len()
+        if end > received || !std.bytes.eq(upload.bytes[request.offset..end], bytes) {
+            return ichor.rpc.reject("block.offset")
+        }
+    }
+    ichor.rpc.success(Progress { received: upload.bytes.len() })
+}
+
+priv fn finish_block(mut blocks: Blocks, state: State, index: u64, now: u64) -> ichor.rpc.Reply needs { std.os.Libc } {
+    let upload = blocks.uploads[index]
+    if !upload.installed {
+        if upload.bytes.len() != upload.block.size { return ichor.rpc.reject("block.incomplete") }
+        if ichor.content.digest(upload.bytes) != upload.block.digest { return ichor.rpc.reject("block.digest") }
+        install_block(blocks, state, upload, now) catch {
+            BlockError.Limit => return ichor.rpc.reject("block.limit")
+            BlockError.Storage => return ichor.rpc.reject("block.storage")
+        }
+        blocks.uploads[index].installed = true
+        blocks.uploads[index].bytes = []
+    } else if (try load_block(blocks.store, upload.block, true)).is_err() { return ichor.rpc.reject("block.storage") }
+    ichor.rpc.success(blocks.uploads[index].block)
+}
+
+/// Pass the last committed snapshot under the project lock. An uncertain
+/// publication must be reconciled by reopening the service first.
+pub fn Blocks.handle(mut blocks: Blocks, state: State, access: ichor.rpc.Access, method: str, params: std.json.Value)
+    -> ichor.rpc.Reply needs { std.sys.Clock, std.sys.Random, std.os.Libc } {
+    if !can_upload(access) { return ichor.rpc.reject("capability.denied") }
+    if (params.get("project_id") ?? .Null).as_str() != .Some(blocks.project.clone()) {
+        return ichor.rpc.reject("project.unknown")
+    }
+    let now = std.sys.Clock.now()
+    if method == "author.block.begin" {
+        let request = std.json.decode<BeginBlock>(params.encode()) ?? return ichor.rpc.reject("validation.failed")
+        return begin_block(mut blocks, access, request, now)
+    }
+    if method == "author.block.append" {
+        let request = std.json.decode<AppendBlock>(params.encode()) ?? return ichor.rpc.reject("validation.failed")
+        let i = upload_index(blocks, access, request.token, now) ?? return ichor.rpc.reject("block.token")
+        return append_block(mut blocks.uploads[i], request)
+    }
+    if method != "author.block.finish" && method != "author.block.cancel" { return ichor.rpc.reject("method.unknown") }
+    let request = std.json.decode<BlockToken>(params.encode()) ?? return ichor.rpc.reject("validation.failed")
+    let i = upload_index(blocks, access, request.token, now) ?? return ichor.rpc.reject("block.token")
+    if method == "author.block.cancel" {
+        let _ = blocks.uploads.swap_remove(i) ?? return ichor.rpc.reject("block.token")
+        return ichor.rpc.success(true)
+    }
+    finish_block(mut blocks, state, i, now)
+}

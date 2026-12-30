@@ -1,0 +1,176 @@
+namespace ichoreditor
+
+// Retain the selected media's identity, never the bytes returned by inspect.
+// The source service verifies the clip extent, rights and binding at both
+// plan and apply, including when the media changed after the read.
+struct CinemaMedia { track: str, pin: SourceDependency }
+
+fn Session.cinema_media(mut client: Session, panel: u64) {
+    if !client.source_readable() || !client.allowed("asset.inspect") || client.pending.is_some() { return }
+    let .Some(p) = client.projection else { return }
+    let .Some(state) = client.sources.remove(panel) else { return }
+    defer client.sources.insert(panel, move state)
+    let asset = state.cinema.value("media")
+    let track = state.cinema.track.clone()
+    state.cinema.media = .None
+    if !p.stale.is_empty() || state.stale(p.snapshot) || track.is_empty() || !ichor.content.author_id(asset) ||
+        asset == state.output() {
+        state.cinema.issue = "Check the track, media ID and current project."
+        return
+    }
+    let body = std.json.object()
+    body.push("project_id", string(p.snapshot.project_id))
+    body.push("asset_id", string(asset))
+    let request = SourceRequest { panel, version: state.version, asset: state.asset.clone(),
+        base: source_base(p.snapshot, .None), read: .CinemaMedia { track, asset } }
+    state.cinema.issue = ""
+    client.queue("asset.inspect", body.finish(), .Source(move request))
+}
+
+priv fn cinema_pin_valid(pin: SourceDependency) -> bool {
+    pin.source_revision > 0 && pin.digest.len() == 64 && std.enc.is_lower_hex(pin.digest) &&
+        ichor.content.author_id(pin.asset_id)
+}
+
+fn CinemaPanel.media_reply(mut c: CinemaPanel, track: str, asset: str, data: std.json.Value) -> bool {
+    if c.track != track || c.value("media") != asset { return true }
+    let .Some(s) = c.sequence else { return false }
+    let .Some(source) = data.get_view("source") else { return false }
+    let .Some(origin) = source.get_view("origin") else { return false }
+    let pin = SourceDependency { asset_id: text_at(source, "asset_id"),
+        source_revision: (data.get("revision") ?? .Null).as_u64() ?? 0, digest: text_at(data, "source_hash") }
+    if !cinema_pin_valid(pin) || pin.asset_id != asset { return false }
+    for item in s.tracks {
+        if item.id != track { continue }
+        let kind = if item.ticks() { "animation" } else { "cue" }
+        if text_at(source, "kind") != kind {
+            c.issue = "Choose a $kind asset for this track."
+        } else if (origin.get("distribute") ?? .Null).as_bool() != .Some(true) ||
+            text_at(origin, "license").trim().is_empty() || text_at(origin, "notice").trim().is_empty() {
+            c.issue = "Check the distribution rights for $asset."
+        } else {
+            c.media = .Some(CinemaMedia { track: track.clone(), pin })
+            c.issue = ""
+        }
+        return true
+    }
+    false
+}
+
+fn cinema_pins_valid(command: std.json.Value, asset: str) -> bool {
+    if !ichor.rpc.unique(command) || text_at(command, "op") != "source.dependencies" { return false }
+    let .Some(data) = command.get_view("dependencies") else { return false }
+    let pins = std.json.decode<Vec<SourceDependency>>(data.encode()) ?? return false
+    let ids: Set<str> = []
+    for pin in pins {
+        if !cinema_pin_valid(pin) || !source_label(pin.asset_id) || pin.asset_id == asset ||
+            !ids.insert(pin.asset_id.clone()) { return false }
+    }
+    pins.len() <= 32
+}
+
+fn SourcePanel.cinema_pins(state: SourcePanel) -> Vec<SourceDependency> {
+    for command in state.commands {
+        if text_at(command, "op") == "source.dependencies" && command.get_view("dependencies") is .Some(data) {
+            return std.json.decode<Vec<SourceDependency>>(data.encode()) ?? []
+        }
+    }
+    if state.source is .Some(info) { return info.dependencies.clone() }
+    []
+}
+
+// Keep a single final dependency command, pruning an input only when its
+// last clip is removed. A different revision cannot retarget existing clips.
+fn SourcePanel.cinema_commands(state: SourcePanel, s: ichor.cinema.Sequence,
+    move command: std.json.Value) -> Option<Vec<std.json.Value>> {
+    let op = text_at(command, "op")
+    let commands: Vec<std.json.Value> = []
+    let changed = op == "cinema.clip.add" || op == "cinema.clip.remove" || op == "cinema.track.remove"
+    for item in state.commands {
+        if text_at(item, "op") == "source.dependencies" { changed = true }
+        else { commands.push(item.clone()) }
+    }
+    commands.push(move command)
+    if !changed { return .Some(move commands) }
+    let needed: Set<str> = []
+    for track in s.tracks { for clip in track.clips { let _ = needed.insert(clip.asset_id.clone()) } }
+    if needed.len() > 32 || needed.contains(state.output()) { return .None }
+    let pins = state.cinema_pins()
+    pins.retain { pin => needed.contains(pin.asset_id) }
+    if op == "cinema.clip.add" {
+        let media = state.cinema.media?
+        if media.track != state.cinema.track || media.pin.asset_id != state.cinema.value("media") { return .None }
+        let fresh = true
+        for pin in pins {
+            if pin.asset_id != media.pin.asset_id { continue }
+            if pin.source_revision != media.pin.source_revision || pin.digest != media.pin.digest { return .None }
+            fresh = false
+        }
+        if fresh { pins.push(media.pin.clone()) }
+    }
+    if pins.len() != needed.len() { return .None }
+    let original: Vec<SourceDependency> = if state.source is .Some(info) { info.dependencies.clone() } else { [] }
+    if std.json.encode(pins) != std.json.encode(original) {
+        let update = std.json.object()
+        update.push("op", string("source.dependencies"))
+        update.push("dependencies", ichor.rpc.success(pins).data)
+        commands.push(update.finish())
+    }
+    .Some(move commands)
+}
+
+fn SourcePanel.restore_cinema(mut state: SourcePanel, info: SourceInfo) -> bool {
+    if state.kind != "cinema" || state.source.is_some() || !info.issue.is_empty() ||
+        info.kind != state.kind || info.asset_id != state.asset { return false }
+    let .Some(base) = state.base else { return false }
+    if info.project_id != base.project || info.revision != base.revision || info.catalog != base.catalog ||
+        info.content_generation != base.content || info.source_digest != base.digest ||
+        info.source_revision != base.source_revision || info.created_revision != base.created_revision { return false }
+    let .Some(data) = info.data else { return false }
+    if !cinema_recovery_matches(data, info.dependencies, state.commands) { return false }
+    state.source = .Some(info.clone())
+    state.issue = ""
+    true
+}
+
+// A protected record contains commands, never its former inspection.
+// Reconstruct the references from a fresh, identity-matched source before
+// allowing the recovered commands to reach the normal plan/review path.
+fn cinema_recovery_matches(data: std.json.Value, saved: Vec<SourceDependency>, commands: Vec<std.json.Value>) -> bool {
+    if commands.is_empty() { return true }
+    let sequence = replay_cinema(data.clone(), commands) ?? return false
+    let pins = saved.clone()
+    let media_change = false
+    for command in commands {
+        match text_at(command, "op") {
+            "cinema.clip.add" | "cinema.clip.remove" | "cinema.track.remove" => media_change = true,
+            "source.dependencies" => {
+                if !media_change { return false }
+                let .Some(list) = command.get_view("dependencies") else { return false }
+                pins = std.json.decode<Vec<SourceDependency>>(list.encode()) ?? return false
+            },
+            _ => (),
+        }
+    }
+    let needed: Set<str> = []
+    for track in sequence.tracks { for clip in track.clips { let _ = needed.insert(clip.asset_id.clone()) } }
+    if needed.len() != pins.len() { return false }
+    for pin in pins {
+        if !needed.contains(pin.asset_id) { return false }
+        for prior in saved {
+            if prior.asset_id == pin.asset_id &&
+                (prior.source_revision != pin.source_revision || prior.digest != pin.digest) { return false }
+        }
+    }
+    true
+}
+
+fn Session.cinema_access(client: Session, commands: Vec<std.json.Value>) -> bool {
+    if !client.source_readable() || !client.allowed("author.source.plan") || !client.allowed("author.source.apply") {
+        return false
+    }
+    for command in commands {
+        if text_at(command, "op") == "cinema.clip.add" && !client.allowed("asset.inspect") { return false }
+    }
+    true
+}

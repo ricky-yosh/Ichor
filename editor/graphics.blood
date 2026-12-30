@@ -89,13 +89,66 @@ struct Camera {
 }
 
 fn Editor.preview_scope(e: Editor, panel: u64) -> Option<PreviewScope> {
-    let cat = e.client.catalog?
-    let snap = e.client.projection?.snapshot
+    e.client.graphics_scope(panel)
+}
+
+fn Session.graphics_scope(c: Session, panel: u64) -> Option<PreviewScope> {
+    let cat = c.catalog?
+    let snap = c.projection?.snapshot
     .Some(PreviewScope {
         panel, writer: cat.writer.clone(), session: cat.session.clone(), catalog: cat.version.clone(),
-        epoch: e.client.preview_epoch, project: snap.project_id.clone(), scene: snap.scene_id.clone(),
+        epoch: c.preview_epoch, project: snap.project_id.clone(), scene: snap.scene_id.clone(),
         generation: snap.cursor.generation.clone(), content: snap.content_generation.clone(), revision: snap.revision,
     })
+}
+
+// Never display diagnostic resources, paths, server remedies or unknown codes.
+fn graphics_hint(reply: ichor.rpc.Reply) -> str {
+    match reply.code {
+        "presentation.override_conflict" => "Final requires its own settings. Clear preview overrides.",
+        "presentation.busy" => "A preview is running. Wait for it to finish and try again.",
+        "validation.failed" => "Check the scene, camera and target, then try again.",
+        "presentation.unsupported" => {
+            match text_at(reply.data, "reason") {
+                "unknown_target" => return "Unknown Final target. Enter ichor-cpu-v1 and try Final again.",
+                "recipe_mismatch" => return "Render settings differ from the target. Check the renderer version.",
+                "ray_shadows" => return "Ray shadows have no map size. Clear the shadow size override.",
+                "unsupported_aa" => return "Unsupported anti-aliasing. Clear the override.",
+                _ => {},
+            }
+            match text_at(reply.data, "code") {
+                "content.stale" => "Scene content is out of date. Refresh the project and check publication.",
+                "content.generation" =>
+                    "Scene publication unavailable. Open a saved source and choose Read publication. Review staging, cooking and publication.",
+                "content.missing" | "missing-product" | "content.closure" =>
+                    "Published assets are missing. Check source bindings and Review publication.",
+                "asset.rights" => "Asset rights block this scene. Check licenses and permissions.",
+                "invalid-transform" => "Invalid object transform. Check positions, rotations and scales.",
+                "scene-limit" => "Scene exceeds preview limits. Reduce visible geometry.",
+                "asset.binding" | "texture.binding" | "ambiguous-binding" =>
+                    "Invalid asset binding. Check scene and material references.",
+                _ => "Unsupported preview. Check the scene assets and rendering target.",
+            }
+        },
+        _ => "Preview failed. Check the scene and try again.",
+    }
+}
+
+fn Session.reject_graphics(mut c: Session, item: Review, reply: ichor.rpc.Reply) {
+    // Keep the inspected preference for review, never the previous invocation or its pixels.
+    if c.results.get_view(item.owner) is .Some(previous) && text_at(previous, "workspace_id") == c.target.project {
+        let saved = std.json.object()
+        for key in ["workspace_id", "preference_revision", "saved"] {
+            saved.push(key, previous.get(key) ?? .Null)
+        }
+        c.results.insert(item.owner, saved.finish())
+    }
+    let preset = text_at(item.params, "preset")
+    let label = if preset.is_empty() { "Workspace preview" } else { preset_label(preset) }
+    c.status = "$label · ${graphics_hint(reply)}"
+    if c.graphics_scope(item.owner) is .Some(scope) {
+        c.graphics_issue = .Some((scope, c.status.clone()))
+    }
 }
 
 fn Camera.offer(mut camera: Camera, scope: PreviewScope, view: Lens, tick: u64) {
@@ -183,18 +236,54 @@ fn Editor.preview_tick(mut e: Editor) {
     e.graphics(id, .Workspace)
 }
 
-fn camera_controls(mut v: ui.View<Action>, panel: u64, lens: Lens) {
-    v.row("timeline", ui.Box { gap: 6.0 }) { mut v =>
-        for label in ["First frame", "−12", "−1", "+1", "+12"] {
-            v.button(label, label, .Camera { panel, action: label.clone() })
+fn camera_controls(mut v: ui.View<Action>, look: Appearance, panel: u64, lens: Lens, width: f32) {
+    let timeline: Vec<str> = ["First frame", "−12", "−1", "+1", "+12"]
+    look.command_group(mut v, "timeline", width, timeline) { mut v =>
+        for label in timeline {
+            look.button(mut v, label, label, .Normal, .Camera { panel, action: label.clone() })
         }
     }
-    v.label("Camera · ${lens.x}, ${lens.y}, ${lens.z} · ${lens.zoom} px/unit")
-    v.label("Yaw ${(lens.yaw * 57.295779513).round()}° · Pitch ${(lens.pitch * 57.295779513).round()}°")
-    for controls in [["Left", "Right", "Up", "Down"], ["Forward", "Back", "Zoom in", "Zoom out"], ["Yaw −", "Yaw +", "Pitch −", "Pitch +"]] {
-        v.row(controls[0], ui.Box { gap: 6.0 }) { mut v =>
-            for label in controls { v.button(label, label, .Camera { panel, action: label.clone() }) }
+    paragraph(mut v, "Camera · ${lens.x}, ${lens.y}, ${lens.z} · ${lens.zoom} px/unit", look)
+    look.label(mut v, "Yaw ${(lens.yaw * 57.295779513).round()}° · Pitch ${(lens.pitch * 57.295779513).round()}°")
+    let groups: Vec<Vec<str>> = [
+        ["Left", "Right", "Up", "Down"],
+        ["Forward", "Back", "Zoom in", "Zoom out"],
+        ["Yaw −", "Yaw +", "Pitch −", "Pitch +"],
+    ]
+    for controls in groups {
+        look.command_group(mut v, controls[0], width, controls) { mut v =>
+            for label in controls { look.button(mut v, label, label, .Normal, .Camera { panel, action: label.clone() }) }
         }
     }
-    v.button("reset", "Reset camera", .Camera { panel, action: "Reset camera" })
+    look.button(mut v, "reset", "Reset camera", .Normal, .Camera { panel, action: "Reset camera" })
+}
+
+// Rune images are spacers. A passive image has no semantic role of its
+// own, so describe the group without installing a dummy input handler.
+fn observer_image(mut v: ui.View<Action>, key: str, size: ui.Size, image: ui.ImageId, caption: str) {
+    v.col(key, ui.Box {}) { mut v => v.image("frame", size, image) }
+    v.describe(0, caption)
+}
+
+// Both the live monitor and game player use the exact validated pixels.
+// A detached or re-created host needs its own upload even at equal hashes.
+fn synchronize_picture(mut active: Option<Picture>, mut runner: ui.app.Runner<u64, Action>,
+    next: Option<Picture>, rgba: Vec<u8>, width: u64, height: u64) needs { ui.WindowHost } {
+    if active is .Some(old) {
+        if next is .Some(current) {
+            if old.window == current.window && old.surface == current.surface &&
+                old.panel == current.panel && old.digest == current.digest { return }
+        }
+        release(mut runner, old.window, old.surface, old.image)
+        active = .None
+    }
+    let .Some(pic) = next.clone() else { return }
+    let _ = runner.with_window(pic.window) { mut host =>
+        pic.image = host.upload_image(rgba, width, height)
+    }
+    if !pic.image.is_none() {
+        runner.invalidate(pic.window)
+        runner.wake_now()
+        active = .Some(move pic)
+    }
 }

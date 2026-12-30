@@ -1,5 +1,117 @@
 namespace ichoreditor
 
+// Keep this only for the handoff between the matching IPC reply and
+// the next mounted frame. Never redirect a later draft or another editor.
+struct TrialReturn {
+    origin: ui.Id, view: ui.Id, draft: Draft, accepted: bool, catalog: str, session: str,
+}
+
+priv fn Editor.trial_view(e: Editor, id: u64) -> Option<ui.Id> {
+    let pos = e.layout.locate(id)?
+    let root = e.layout.roots[pos.root]
+    let tabs = root.groups[pos.group]
+    if tabs.panels[pos.tab].kind != "Inspector" || !e.visible(root, tabs) { return .None }
+    let canvas = ui.key("canvas")
+    if e.inspectors.get_view(id) is .Some(state) {
+        if state.preview.is_some() || state.mode == .Hidden { return .None }
+        if state.mode == .Floating {
+            let placement = e.move_space(id)?
+            let card = placement.card?
+            if !placement.space.contains(card.rect) { return .None }
+            return .Some(canvas.child("inspector-$id").child("card").child("view-$id").child("content"))
+        }
+    }
+    if tabs.active != id { return .None }
+    .Some(canvas.child("groups").child("group-${pos.group}").child("view-$id"))
+}
+
+fn Editor.trial_return(e: Editor, answer: Answer) -> Option<Landing> {
+    let pending = e.client.pending?
+    if pending.work.id != answer.id || e.landing.is_some() { return .None }
+    let .Submit(item) = pending.reason else { return .None }
+    let start = item.method == "preview.start" || item.method == "preview.start_game"
+    let accept = item.method == "preview.accept"
+    if !answer.reply.code.is_empty() || !(start || accept || item.method == "preview.discard") { return .None }
+    let draft = item.draft.clone()?
+    if item.draft != e.client.drafts.lookup(item.owner) { return .None }
+    let pos = e.layout.locate(item.owner)?
+    let view = e.trial_view(item.owner)?
+    let submit = ui.key("canvas").child("review").child("actions").child("submit")
+    let origin = if start { e.inspector_focus(item.owner) ?? submit }
+        else if accept { submit } else { view.child("finish").child("discard") }
+    if start {
+        draft.trial_id = text_at(answer.reply.data, "trial_id")
+        draft.trial_digest = text_at(item.params, "digest")
+        draft.trial_game = item.game.clone()
+        if draft.trial_id.is_empty() { return .None }
+    } else { draft.end_trial() }
+    let returning = TrialReturn {
+        origin, view, draft, accepted: accept, catalog: item.catalog.clone(), session: item.session.clone(),
+    }
+    .Some(Landing { window: e.layout.roots[pos.root].id, panel: item.owner, trial: .Some(move returning) })
+}
+
+fn Landing.trial_control(target: Landing, e: Editor, t: TrialReturn) -> Option<ui.Id> {
+    let id = target.panel
+    let pos = e.layout.locate(id)?
+    let root = e.layout.roots[pos.root]
+    if root.id != target.window || e.focused_window != target.window || e.keys.window != 0 || e.keys.composing != 0 ||
+        e.layouts.window != 0 || e.chrome.window != 0 || e.transient.window != 0 || e.client.phase != .Live ||
+        e.client.review.is_some() || e.client.unresolved.is_some() || e.closing || e.reload ||
+        !e.client.allowed("session.snapshot") { return .None }
+    if e.keys.control.is_none() {
+        let floating = e.inspectors.get_view(id) is .Some(state) && state.mode == .Floating
+        if root.focus != id && !(floating && root.focus == root.groups[pos.group].active) { return .None }
+    } else if e.keys.control != t.origin { return .None }
+    let catalog = e.client.catalog?
+    let p = e.client.projection?
+    if t.session != catalog.session || t.catalog != catalog.version || !p.stale.is_empty() ||
+        e.trial_view(id) != .Some(t.view) { return .None }
+    if !t.draft.trial_id.is_empty() {
+        let pin = e.trial_pin(id)?
+        if !e.client.allowed("preview.step") || pin.tick != 0 || pin.trial_id != t.draft.trial_id ||
+            !(e.client.drafts.get_view(id) is .Some(current) && current == t.draft) { return .None }
+        // Moving focus must not step either copy. Keyboard input starts
+        // only after the controls for this exact pair have mounted.
+        if pin.game.is_some() { return .Some(t.view.child("focus-trial")) }
+        return .Some(t.view.child("play").child("wait"))
+    }
+    if e.client.open_trial(id).is_some() { return .None }
+    if !t.accepted {
+        if e.client.drafts.get_view(id) is .Some(current) && current == t.draft { return e.inspector_focus(id) }
+        return .None
+    }
+    // Acceptance consumes the proposed field. Restore its action instead
+    // of fabricating a new draft over a possibly newer selection.
+    if e.client.drafts.contains(id) || !e.client.allowed("author.batch.apply") { return .None }
+    let selected = e.selection(id, p.snapshot)?
+    if selected.object_id != t.draft.object_id || selected.generation != t.draft.generation { return .None }
+    let expanded = !(e.inspectors.get_view(id) is .Some(s) && s.mode == .Floating && !s.more)
+    let action = match t.draft.axis {
+        "Name" => t.view.child("edit").child("rename"),
+        "Position" => t.view.child("edit").child("move"),
+        "Rotation" if expanded && selected.position.len() == 3 => t.view.child("rotate"),
+        "Scale" if expanded && selected.position.len() == 3 => t.view.child("scale"),
+        "New child" if expanded => t.view.child("child"),
+        "Duplicate" if expanded => t.view.child("copy"),
+        "Parent" if expanded && !selected.parent_id.is_empty() => t.view.child("parent"),
+        _ if e.inspectors.get_view(id) is .Some(s) && s.mode == .Floating =>
+            ui.key("canvas").child("inspector-$id").child("card").child("bar").child("more"),
+        _ => ui.key("canvas").child("groups").child("group-${pos.group}").child("tabs").child("tab-$id"),
+    }
+    .Some(action)
+}
+
+// A real docking change can remount an open trial outside the active
+// tab. Focus its keyboard entry, never advance it as a side effect.
+fn Editor.trial_entry(e: Editor, id: u64) -> Option<ui.Id> {
+    if !e.client.allowed("preview.step") { return .None }
+    let view = e.trial_view(id)?
+    let pin = e.trial_pin(id)?
+    if pin.game.is_some() { return .Some(view.child("focus-trial")) }
+    .Some(view.child("play").child("wait"))
+}
+
 // Never replace the trial observation with a render reply. Both images
 // must belong to that same observed step before either can be displayed.
 @derive(Eq)
@@ -18,11 +130,125 @@ struct TrialRead { id: u64, pin: TrialPin, side: str }
 struct TrialPixels { pin: TrialPin, sides: Vec<Vec<u8>> = [], failed: bool = false }
 struct TrialView { pin: TrialPin, surface: u64, images: Vec<ui.ImageId> = [] }
 
+// A focused step or discard may coincide with the automatic editor poll.
+// Bind one input to that envelope and the exact mounted input control.
+@derive(Eq)
+struct TrialOwner {
+    pin: TrialPin, profile: str, revision: u64, serial: u64, control: ui.Id,
+    action: Tool, get: Tool, generation: u64,
+}
+
+@derive(Copy, Eq)
+enum TrialPoll { Scene, Jobs, Catalog }
+
+@derive(Eq)
+struct TrialBlocker { kind: TrialPoll, delivery: str }
+
+struct PollTrialInput { owner: TrialOwner, blocker: TrialBlocker, input: str }
+
 struct TrialImages {
+    after_poll: Option<PollTrialInput> = .None,
     request: Option<TrialRead> = .None,
     after_read: Option<TrialInput> = .None,
     frames: Map<u64, TrialPixels> = Map.new(),
     views: Map<u64, TrialView> = Map.new(),
+}
+
+priv fn Editor.trial_owner(e: Editor, panel: u64, method: str, input: str) -> Option<TrialOwner> {
+    let pin = e.trial_pin(panel)?
+    let control = if method == "preview.discard" {
+        if input != pin.trial_id { return .None }
+        e.trial_view(panel)?.child("finish").child("discard")
+    } else if method == "preview.step" { e.trial_entry(panel)? }
+    else { return .None }
+    // The arrow handler belongs to Wait. A pointer press or Enter on a
+    // direction belongs to that exact button, never a sibling or options.
+    if method == "preview.step" && e.keys.control != control && pin.game.is_none() &&
+        (input == "back" || input == "forward" || input == "up" || input == "down") {
+        control = e.trial_view(panel)?.child("directions").child(input)
+    }
+    let cat = e.client.catalog?
+    let projection = e.client.projection?
+    if e.focused_window != pin.window || e.keys.control != control || e.keys.composing != 0 ||
+        e.keys.window != 0 || e.layouts.window != 0 || e.chrome.window != 0 || e.transient.window != 0 ||
+        e.landing.is_some() || e.reload || e.grab.is_some() || e.waiting_watch.is_some() ||
+        e.client.review.is_some() || e.client.unresolved.is_some() ||
+        e.client.recovery.is_some() || !projection.stale.is_empty() || !cat.scene_access() { return .None }
+    .Some(TrialOwner {
+        pin, profile: e.layout.profile.clone(), revision: e.layout.revision, serial: e.keys.serial,
+        control, action: cat.lookup(method)?, get: cat.lookup("preview.get")?,
+        generation: e.client.lifecycle.generation,
+    })
+}
+
+// Editor.poll rotates through the job stream even with no monitor open.
+// Session.poll also substitutes discovery for every 32nd subscription.
+priv fn Editor.trial_poll(e: Editor) -> Option<TrialBlocker> {
+    let c = e.client
+    let req = c.pending?
+    let cat = c.catalog?
+    if req.position.is_some() || req.position_followup || req.preview.is_some() ||
+        req.work.endpoint != c.target.endpoint || req.work.delivery != c.delivery_stamp(req.work.method, req.work.id) {
+        return .None
+    }
+    let kind = if req.reason is .RefreshCatalog {
+        if req.work.method != "control.discover" || req.grant.is_some() { return .None }
+        let cursor: Option<std.json.Value> = .None
+        if c.loading.is_some() {
+            let token = text_at(req.work.params, "cursor")
+            if token.is_empty() { return .None }
+            cursor = .Some(string(token))
+        }
+        if req.work.params.encode() != discovery_params(cursor).encode() { return .None }
+        if c.loading is .Some(page) && (page.writer != cat.writer || page.session != cat.session ||
+            page.workspace_scope != cat.workspace_scope || page.version != cat.version) { return .None }
+        TrialPoll.Catalog
+    } else if c.loading.is_some() { return .None }
+    else if c.current_subscription() { TrialPoll.Scene }
+    else if req.reason is .Watch(topic) && topic == .Jobs {
+        if req.work.method != "job.changes" || !cat.can_monitor(topic) || req.grant != cat.lookup(req.work.method) ||
+            c.job.repairing || !c.job.issue.is_empty() { return .None }
+        let query = std.json.object()
+        if !c.job.cursor.is_empty() { query.push("cursor", string(c.job.cursor)) }
+        if req.work.params.encode() != query.finish().encode() { return .None }
+        TrialPoll.Jobs
+    } else { return .None }
+    .Some(TrialBlocker { kind, delivery: req.work.delivery.clone() })
+}
+
+fn Editor.hold_trial_input(mut e: Editor, panel: u64, method: str, input: str) -> bool {
+    let .Some(blocker) = e.trial_poll() else { return false }
+    let .Some(owner) = e.trial_owner(panel, method, input) else { return false }
+    if e.trials.after_poll is .Some(old) && old.blocker == blocker {
+        e.client.status = "A trial input is already queued."
+        return true
+    }
+    e.trials.after_poll = .Some(PollTrialInput { owner, blocker, input: input.clone() })
+    true
+}
+
+fn Editor.take_trial_step(mut e: Editor) -> Option<PollTrialInput> {
+    let step = std.mem.replace(mut e.trials.after_poll, .None)?
+    if e.trial_poll()? != step.blocker || e.trial_owner(step.owner.pin.scope.panel, step.owner.action.name, step.input)? != step.owner { return .None }
+    .Some(move step)
+}
+
+fn Editor.resume_trial_step(mut e: Editor, queued: Option<PollTrialInput>) {
+    let .Some(step) = queued else { return }
+    let panel = step.owner.pin.scope.panel
+    if e.trial_owner(panel, step.owner.action.name, step.input) != .Some(step.owner.clone()) { return }
+    if step.blocker.kind == .Jobs && (e.client.job.repairing || !e.client.job.issue.is_empty()) { return }
+    // Only a validated job baseline or another page of the same catalog
+    // may extend the wait. No input has been sent to the trial yet.
+    if e.client.pending.is_some() {
+        let .Some(next) = e.trial_poll() else { return }
+        if next.kind != step.blocker.kind || next.delivery == step.blocker.delivery { return }
+        if (next.kind == .Jobs && e.client.job.syncing) || (next.kind == .Catalog && e.client.loading.is_some()) {
+            e.trials.after_poll = .Some(PollTrialInput { owner: step.owner.clone(), blocker: next, input: step.input.clone() })
+        }
+        return
+    }
+    if e.client.loading.is_none() { e.trial_action(panel, step.owner.action.name, step.input) }
 }
 
 // Fit both players and the proposed move in one camera. A change in
@@ -100,9 +326,7 @@ fn Editor.trial_pin(e: Editor, panel: u64) -> Option<TrialPin> {
     let scope = e.preview_scope(panel)?
     let pos = e.layout.locate(panel)?
     let root = e.layout.roots[pos.root]
-    let tabs = root.groups[pos.group]
-    if tabs.active != panel || !e.visible(root, tabs) || tabs.panels[pos.tab].kind != "Inspector" ||
-        scope.project != e.client.target.project || scope.scene != e.client.target.scene { return .None }
+    if e.trial_view(panel).is_none() || scope.project != e.client.target.project || scope.scene != e.client.target.scene { return .None }
     let draft = e.client.drafts.get_view(panel)?
     let data = e.client.results.get_view(panel)?
     let .Some(p) = e.client.projection else { return .None }
@@ -176,6 +400,8 @@ fn Editor.trial_reply(mut e: Editor, answer: Answer) -> bool {
 }
 
 fn Editor.request_trials(mut e: Editor) {
+    if e.trials.after_poll is .Some(step) && (e.trial_poll() != .Some(step.blocker.clone()) ||
+        e.trial_owner(step.owner.pin.scope.panel, step.owner.action.name, step.input) != .Some(step.owner.clone())) { e.trials.after_poll = .None }
     let authorized = e.client.allowed("preview.render")
     if e.trials.request is .Some(r) && !(e.client.pending is .Some(p) && p.work.id == r.id) {
         e.trials.request = .None

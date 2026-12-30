@@ -1,0 +1,104 @@
+namespace ichor.render
+
+// Scene transforms store local XYZ degrees. Camera keys and animation
+// channels store unit quaternions in XYZW order. At a pole choose X = 0
+// and preserve the remaining rotation around Z.
+priv fn local_degrees(q: Vec<f64>) -> Vec<f64> fails { Error } {
+    let invalid = Error { code: "invalid-transform" }
+    if q.len() != 4 { fail invalid }
+    let x = q[0]
+    let y = q[1]
+    let z = q[2]
+    let w = q[3]
+    let norm = x*x + y*y + z*z + w*w
+    if !norm.is_finite() || (norm - 1.0).abs() > 1.0e-5 { fail invalid }
+    let k = 2.0 / norm
+    let xx = 1.0 - k * (y*y + z*z)
+    let yx = k * (x*y + z*w)
+    let sine = k * (y*w - x*z)
+    let cosine = (xx*xx + yx*yx).sqrt()
+    let degrees = 180.0 / std.f64.PI
+    let ry = std.f64.atan2(sine, cosine)
+    if cosine < 1.0e-10 {
+        return [0.0, ry * degrees, std.f64.atan2(k * (z*w - x*y), 1.0 - k * (x*x + z*z)) * degrees]
+    }
+    [std.f64.atan2(k * (y*z + x*w), 1.0 - k * (x*x + y*y)) * degrees, ry * degrees,
+        std.f64.atan2(yx, xx) * degrees]
+}
+
+priv fn cinema_pose(mut actor: ichor.scene.Object, channel: str, value: Vec<f64>) fails { Error } {
+    match channel {
+        "position" if value.len() == 3 => actor.position = value.clone(),
+        "orientation" => actor.rotation = local_degrees(value)?,
+        "scale" if value.len() == 1 => actor.scale = [value[0], value[0], value[0]],
+        _ => fail Error { code: "invalid-transform", resource: actor.object_id.clone() },
+    }
+}
+
+// A sheared parent can stretch or skew the camera basis. Preserve the
+// optical axis, then project its right axis onto the perpendicular plane.
+priv fn optical_view(m: Transform, fov: f64, width: u64, height: u64) -> View fails { Error } {
+    let forward = m.z
+    let horizontal = (forward.x * forward.x + forward.z * forward.z).sqrt()
+    let invalid = Error { code: "invalid-view", resource: "camera" }
+    if !horizontal.is_finite() || (horizontal == 0.0 && forward.y == 0.0) { fail invalid }
+    let yaw = if horizontal == 0.0 { 0.0 } else { std.f64.atan2(forward.x, forward.z) }
+    let pitch = std.f64.atan2(forward.y, horizontal)
+    let camera = View { width, height, x: m.origin.x, y: m.origin.y, z: m.origin.z, yaw, pitch }
+    let right = vector(orientation(camera), m.x)
+    if right.x == 0.0 && right.y == 0.0 { fail invalid }
+    let roll = std.f64.atan2(right.y, right.x)
+    if roll.abs() > 1.0e-12 { camera.roll = .Some(roll) }
+    if fov != 0.0 {
+        if !(fov > 0.0 && fov < 180.0) { fail invalid }
+        camera.zoom = 16.0 / (fov * std.f64.PI / 360.0).tan()
+    }
+    check_camera(camera)?
+    camera
+}
+
+/// Build a private projection. All edits occur on a disposable copy of
+/// the scene. Late sampling never touches gameplay transforms or events.
+pub fn cinema_view(mut scene: ichor.scene.Scene, frame: ichor.cinema.Frame, width: u64, height: u64)
+    -> View fails { Error } {
+    for pose in frame.poses {
+        let i = scene.object_index(pose.actor) ?? fail Error { code: "missing-object", resource: pose.actor.clone() }
+        cinema_pose(mut scene.objects[i], pose.channel, pose.value)?
+    }
+    let i = scene.object_index(frame.camera) ?? fail Error { code: "missing-object", resource: frame.camera.clone() }
+    if !frame.position.is_empty() { cinema_pose(mut scene.objects[i], "position", frame.position)? }
+    if !frame.orientation.is_empty() { cinema_pose(mut scene.objects[i], "orientation", frame.orientation)? }
+    let worlds = transforms(scene.objects, Motion {})?
+    optical_view(worlds[i].spatial, frame.fov, width, height)?
+}
+
+pub fn cinema_frame(project: ichor.scene.State, content: ichor.content.State, scene_id: str, frame: ichor.cinema.Frame,
+    width: u64, height: u64) -> Scene fails { Error } {
+    let i = scene_index(project, scene_id)?
+    let projection = project.clone()
+    let camera = cinema_view(mut projection.scenes[i], frame, width, height)?
+    let scene = pinned(projection, content, scene_id, frame.tick, camera)?
+    if frame.cut { scene.reset = .CameraCut }
+    scene
+}
+
+/// Both package and service extraction use the same committed simulation
+/// tick. Apply animation only to the detached projection, including the
+/// procedural actor geometry drawn by game_draw. An explicit inspection
+/// camera stays independent of the game view.
+pub fn game_view(mut projection: ichor.scene.Scene, mut visual: ichor.gamecode.PlayState,
+    spec: ichor.gamecode.GameSpec, cinema: Option<ichor.cinema.Presentation>, view: View, automatic: bool)
+    -> View fails { Error } {
+    if cinema is .Some(current) && current.step.frame is .Some(frame) {
+        let camera = cinema_view(mut projection, frame, view.width, view.height)?
+        for actor in mut visual.actors {
+            let i = projection.object_index(actor.id) ?? fail Error { code: "missing-object", resource: actor.id.clone() }
+            let object = projection.objects[i]
+            actor.position = object.position.clone()
+            actor.rotation = object.rotation.clone()
+            actor.scale = object.scale.clone()
+        }
+        if automatic { return camera }
+    } else if automatic { return game_camera(spec, visual, view.width, view.height) }
+    view.clone()
+}

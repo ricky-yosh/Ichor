@@ -1,0 +1,111 @@
+namespace ichoreditor
+
+priv fn preset_editor() -> Editor {
+    let state = ichor.scene.State.new()
+    let catalog = ichor.catalog.State.new()
+    catalog.project_lineage = "test-lineage"
+    catalog.session_incarnation = "session-a"
+    let e = Editor.new(Target { endpoint: "test/artist.grant" }, "preset")
+    let actor = ichor.rpc.Access { writer: "human", profile: "personal" }
+    e.client.discover()
+    while e.client.pending.clone() is .Some(req) {
+        let reply = ichor.catalog.handle(mut catalog, actor, req.work.method, req.work.params)
+        e.answer(Answer { id: req.work.id, reply }, 0)
+    }
+    e.client.refresh()
+    let _ = serve(mut e, mut catalog, mut state, 0)
+    e
+}
+
+priv fn preference_data() -> std.json.Value {
+    std.json.Value.parse(r#"{"workspace_id":"p-demo","preference_revision":1,"source":"workspace","saved":{"preset":"fast_preview","target_id":""},"requested":{"preset":"fast_preview","target_id":""}}"#) ?? .Null
+}
+
+test "SES-PREVIEW-023 cancelled and obsolete preference reads never open a review or write" {
+    let active = preset_editor()
+    let .Some(tool) = active.client.command("Balanced") else { assert false; return }
+    assert matches(active.client, "balanced")[0] == tool
+    assert active.client.command("Fast Preview").is_some()
+    for changed in ["cancel", "layout", "search", "workspace", "profile", "deny", "session"] {
+        let e = active.clone()
+        let cmds = ui.Cmds.new<Action>()
+        e.choose(1, tool)
+        let .Some(req) = e.client.pending.clone() else { assert false; return }
+        assert req.work.method == "presentation.inspect" && e.client.review.is_none()
+        let .Some(cat) = e.client.catalog.clone() else { assert false; return }
+        let value = preference_data()
+        match changed {
+            "cancel" => update(mut e, .Cancel, mut cmds),
+            "layout" => {
+                e.change(.Open { window: 1, kind: "Scene" })
+                assert e.layout.canonical("Scene").is_some() && e.layout.revision == active.layout.revision + 1
+            },
+            "search" => e.search_for(1, "scene"),
+            "workspace" => e.client.target.project = "other",
+            "profile" => cat.workspace_scope = "other",
+            "deny" => cat.tools = cat.tools.filter { t => t.name != "presentation.workspace.set" },
+            "session" => cat.session = "other",
+            _ => (),
+        }
+        e.client.catalog = .Some(cat)
+        e.answer(Answer { id: req.work.id, reply: ichor.rpc.success(value) }, 0)
+        assert e.client.review.is_none() && e.client.pending.is_none() && e.preset.is_none()
+        update(mut e, .Submit, mut cmds)
+        assert e.client.pending.is_none() && e.client.results.is_empty()
+    }
+}
+
+test "GUI-UX-008 preference search loses visibility and submit authority when access changes" {
+    let active = preset_editor()
+    let .Some(tool) = active.client.command("Balanced") else { assert false; return }
+    for lost in ["presentation.inspect", "presentation.workspace.set", "profile"] {
+        let e = active.clone()
+        let cmds = ui.Cmds.new<Action>()
+        e.choose(1, tool)
+        let .Some(req) = e.client.pending.clone() else { assert false; return }
+        e.answer(Answer { id: req.work.id, reply: ichor.rpc.success(preference_data()) }, 0)
+        assert e.client.review is .Some(item) && item.method == "presentation.workspace.set"
+        let .Some(cat) = e.client.catalog.clone() else { assert false; return }
+        if lost == "profile" { cat.workspace_scope = "" }
+        else { cat.tools = cat.tools.filter { t => t.name != lost } }
+        e.client.catalog = .Some(cat)
+        assert matches(e.client, "balanced").is_empty() && e.client.command("Fast Preview").is_none()
+        update(mut e, .Submit, mut cmds)
+        assert e.client.pending.is_none() && e.client.review.is_none()
+        update(mut e, .Choose { window: 1, tool: tool.clone() }, mut cmds)
+        assert e.client.pending.is_none() && e.client.review.is_none()
+    }
+}
+
+test "SES-PREVIEW-023 a reviewed search save refreshes the open graphics panel without changing its camera or target" {
+    let e = preset_editor()
+    e.change(.Open { window: 1, kind: "Workspace graphics" })
+    let .Some(panel) = e.layout.canonical("Workspace graphics") else { assert false; return }
+    let first = preference_data()
+    e.client.results.insert(panel, first.clone())
+    e.client.forms.insert(panel, "custom-target")
+    e.camera.view.x = 2.0
+    let layout = e.layout.clone()
+    let scene = ui.Scene.open<Action>(2048, 1120.0, 780.0)
+    scene.prefer(.Instant)
+    let labels = memory_labels(mut scene, e)
+    assert labels.contains("Saved Fast Preview") && labels.contains("Preference revision 1")
+    assert labels.contains("Requested Fast Preview") && labels.contains("Workspace")
+    let .Some(tool) = e.client.command("Balanced") else { assert false; return }
+    e.choose(1, tool)
+    let .Some(read) = e.client.pending.clone() else { assert false; return }
+    e.answer(Answer { id: read.work.id, reply: ichor.rpc.success(first) }, 0)
+    assert e.client.review.is_some() && e.client.pending.is_none()
+    let cmds = ui.Cmds.new<Action>()
+    update(mut e, .Submit, mut cmds)
+    let .Some(write) = e.client.pending.clone() else { assert false; return }
+    assert write.work.method == "presentation.workspace.set" && text_at(write.work.params, "preset") == "balanced"
+    assert write.work.params.get_view("target_id").is_none() && e.client.results.lookup(panel) == .Some(first)
+    let balanced = std.json.Value.parse(r#"{"workspace_id":"p-demo","preference_revision":2,"source":"workspace","saved":{"preset":"balanced","target_id":""},"requested":{"preset":"balanced","target_id":""}}"#)?
+    e.answer(Answer { id: write.work.id, reply: ichor.rpc.success(balanced) }, 0)
+    assert e.client.results.lookup(panel) == .Some(balanced)
+    assert e.client.forms.lookup(panel) == .Some("custom-target") && e.camera.view.x == 2.0 && e.layout == layout
+    let updated = memory_labels(mut scene, e)
+    assert updated.contains("Saved Balanced") && updated.contains("Requested Balanced") && updated.contains("Preference revision 2")
+    assert !updated.contains("Saved Fast Preview") && e.client.pending.is_none()
+}

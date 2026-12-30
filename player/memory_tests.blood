@@ -1,0 +1,144 @@
+namespace ichorplayer
+
+// Drive the production draw/update pair. Check both sides of the worker
+// boundary so the right final position alone cannot mask a lost key.
+priv fn play_keys(mut scene: ui.Scene<Action>, mut p: Player, requests: std.sync.Channel<Request>,
+    replies: std.sync.Channel<Reply>, keys: Vec<ui.KeyIn>, actions: Vec<i64>) needs { std.test.Asserts } {
+    let host = ui.FakeShell {}
+    scene.invalidate()
+    let _ = scene.step_with(p, mut host, ui.OutlineText {}, view)
+    let tick = p.frame.tick
+    for key in keys { scene.input_with(mut p, .Key { key }, view, route) }
+    assert p.queued == actions && !p.busy && p.frame.tick == tick
+    let .Some(request) = p.take_request() else { assert false; return }
+    assert p.busy && p.queued.is_empty() && requests.try_send(move request).is_ok()
+    let .Ok(reply) = try replies.recv() else { assert false; return }
+    let .Moved(turn) = reply else { assert false; return }
+    assert turn.build_digest == p.build && turn.frames.len() == actions.len()
+    for i in 0..actions.len() {
+        assert turn.frames[i].tick == tick + i + 1 && turn.frames[i].action == actions[i]
+    }
+    assert turn.player.frame == turn.frames[actions.len() - 1]
+    assert turn.player.scene_id == "scene-main" && turn.player.player_id == "root"
+    p.accept(move reply)
+    assert !p.busy && p.dirty && p.frame.tick == tick + actions.len()
+    if p.scene { assert p.hud.len() >= 2 }
+}
+
+fn memory_player(controls: ichor.delivery.Controls, template: str, build: str, phase: str)
+    needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, std.test.Asserts }
+    fails { std.sys.IoError, ichor.delivery.Error } {
+    let root = controls.root
+    let pointer = std.sys.Fs.read("$root/installed.json")?
+    let prior = ichor.delivery.installed(root)?
+    assert prior.package_hash == controls.package_hash
+    let wrong = ichor.delivery.Controls { root: root.clone(), package_hash: "0".repeat(64) }
+    let .Err(refused) = try ichor.delivery.LocalPlay.open(wrong) else { assert false; return }
+    assert refused.code == "install.stale" && std.sys.Fs.read("$root/installed.json")? == pointer
+
+    let (game, first) = ichor.delivery.LocalPlay.open(controls)?
+    assert first.save_hash == prior.save_hash && first.build_digest == build
+    assert first.player.scene_id == "scene-main" && first.player.player_id == "root"
+    let selected = first.negotiation.selected
+    assert first.negotiation.missing.is_empty() && selected.contains("render.offscreen")
+    if template == "starter" { assert selected.contains("play.batch") }
+    else {
+        let physics = if template == "roguelike" { "physics.2d" } else { "physics.3d" }
+        assert selected.contains("play.scene") && selected.contains(physics)
+    }
+    let resume = phase == "resume"
+    if resume {
+        assert prior.save.runs.len() == 1 && first.player == prior.save.runs[0]
+    } else {
+        assert phase == "start" && prior.save.runs.is_empty() && first.player.frame.tick == 0
+    }
+    let opening = ichor.content.digest(first.picture.rgba)
+    let p = Player.new(move first)
+    assert p.build == build && p.width == 400 && p.height == 240 && !p.enabled && !p.dirty
+    assert p.starter == (template == "starter") && p.scene != p.starter
+    if resume && p.scene { assert p.hud.len() >= 2 }
+    // The competing window stages its own branch before the first Save.
+    let (competing, _) = ichor.delivery.LocalPlay.open(controls)?
+    let _ = competing.advance([-1])?
+    let scene = ui.Scene.open<Action>(256, 840.0, 710.0)
+    let requests = std.sync.Channel.new<Request>(1)
+    let replies = std.sync.Channel.new<Reply>(1)
+    defer std.sync.Channel.release(move requests)
+    defer std.sync.Channel.release(move replies)
+    scope {
+        let task = fork { worker(game.clone(), requests, replies) }
+        defer {
+            requests.close()
+            replies.close()
+            std.tasks.Task.join_ok(move task)
+        }
+        let d = ui.KeyIn.Char { ch: 'd' }
+        let w = ui.KeyIn.Char { ch: 'w' }
+        let fire = ui.KeyIn.Char { ch: 'f' }
+        let wait = ui.KeyIn.Char { ch: '.' }
+        if template == "starter" {
+            if resume {
+                assert p.frame.tick == 1 && p.frame.x == 1
+                play_keys(mut scene, mut p, requests, replies, [d, .Up, w, d, d, d, d], [1, -3, -3, 1, 1, 1, 1])
+                assert p.finished() && p.frame.tick == 8
+            } else {
+                play_keys(mut scene, mut p, requests, replies, [.Right], [1])
+                let at: u64 = (120 * 400 + 216) * 4
+                assert p.pixels[at] == 8 && p.pixels[at + 1] == 75 && p.pixels[at + 2] == 32
+            }
+        } else if template == "roguelike" {
+            if resume {
+                assert p.frame.tick == 3 && p.hud[0].contains("Keys 1") && !p.hud[0].contains("v2")
+                let use = ui.KeyIn.Char { ch: 'e' }
+                play_keys(mut scene, mut p, requests, replies, [d, d, d, d, d, use], [1, 1, 1, 1, 1, 5])
+                assert p.frame.tick == 9 && p.hud[1].contains("Gate open.")
+                play_keys(mut scene, mut p, requests, replies, [wait], [0])
+                assert p.hud[0].contains("LANTERN VAULT v2") && p.hud[0].contains("Floor 2/3")
+            } else {
+                play_keys(mut scene, mut p, requests, replies, [.Right, d, d], [1, 1, 1])
+                assert p.hud[0].contains("LANTERN VAULT") && p.hud[0].contains("Keys 1")
+            }
+        } else {
+            assert template == "shooter"
+            if resume {
+                assert p.frame.tick == 9 && p.hud[0].contains("Ammo 3/5") && !p.hud[0].contains("v2")
+                play_keys(mut scene, mut p, requests, replies, [.Space], [0])
+                assert p.hud[0].contains("SIGNAL RIDGE v2") && p.hud[1].contains("Ridge secured!")
+            } else {
+                play_keys(mut scene, mut p, requests, replies, [fire, wait], [4, 0])
+                assert p.hud[0].contains("SIGNAL RIDGE") && p.hud[1].contains("Cover stopped your shot.")
+                let aim = ui.KeyIn.Char { ch: 't' }
+                play_keys(mut scene, mut p, requests, replies, [.Up, w, w, d, d, aim, fire], [-3, -3, -3, 1, 1, 9, 4])
+                assert p.hud[0].contains("Ammo 3/5")
+            }
+        }
+        assert p.pixels.len() == 400 * 240 * 4 && ichor.content.digest(p.pixels) != opening
+        assert std.sys.Fs.read("$root/installed.json")? == pointer && ichor.delivery.installed(root)?.save == prior.save
+        let host = ui.FakeShell {}
+        scene.invalidate()
+        let _ = scene.step_with(p, mut host, ui.OutlineText {}, view)
+        if resume {
+            scene.input_with(mut p, .Key { key: .Escape }, view, route)
+            assert p.closing && !p.saving && p.take_request().is_none()
+            let _ = scene.step_with(p, mut host, ui.OutlineText {}, view)
+            scene.input_with(mut p, .Activate { id: ui.key("play").child("leave").child("save-quit") }, view, route)
+        } else {
+            scene.input_with(mut p, .Key { key: .Char { ch: 's' }, mods: .{ ctrl: true } }, view, route)
+        }
+        assert p.saving && p.dirty && p.queued.is_empty()
+        let .Some(save) = p.take_request() else { assert false; return }
+        assert save is .Save && requests.try_send(move save).is_ok()
+        let .Ok(saved) = try replies.recv() else { assert false; return }
+        p.accept(move saved)
+        assert !p.saving && !p.dirty && p.done == resume
+    }
+    let (_, reopened) = ichor.delivery.LocalPlay.open(controls)?
+    assert reopened.build_digest == build && reopened.save_hash != prior.save_hash
+    assert reopened.player.frame == p.frame && reopened.picture.rgba == p.pixels
+    if reopened.player.game is .Some(world) { assert world.tick == p.frame.tick && world.hud == p.hud }
+    let saved = std.sys.Fs.read("$root/installed.json")?
+    let .Err(stale) = try game.advance([1]) else { assert false; return }
+    let .Err(conflict) = try competing.save() else { assert false; return }
+    assert stale.code == "install.stale" && conflict.code == "install.stale"
+    assert std.sys.Fs.read("$root/installed.json")? == saved && ichor.delivery.installed(root)?.save_hash == reopened.save_hash
+}

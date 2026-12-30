@@ -1,0 +1,159 @@
+namespace ichoreditor
+
+// Tile the actual split-top rail without spending an entire benchmark
+// constructing it through a quadratic series of independent edits.
+// Validate the complete source with the editor's canonical reader.
+priv fn tiled_rail(count: u64) -> ichor.mesh.Inspected fails { ichor.mesh.Error, std.json.Bad } {
+    let box = std.json.Value.parse(r#"{"op":"mesh.box","min":[0,0,0],"max":[1,1,1]}"#)?
+    let unit = ichor.mesh.preview(.Null, box)?
+    let mesh = ichor.mesh.Mesh {}
+    for i in 0..count {
+        let dv = mesh.next_vertex - 1
+        let de = mesh.next_edge - 1
+        let df = mesh.next_face - 1
+        let shift = ichor.mesh.xyz((i % 39).to_f64() * 1.25, 0.0, (i / 39).to_f64() * 1.25)
+        for v in unit.vertices {
+            mesh.vertices.push(ichor.mesh.Vertex { id: v.id + dv, position: v.position.add(shift) })
+        }
+        for edge in unit.edges {
+            mesh.edges.push(ichor.mesh.Edge { id: edge.id + de, a: edge.a + dv, b: edge.b + dv,
+                sharp: edge.sharp, seam: edge.seam })
+        }
+        for face in unit.faces {
+            let corners = face.corners.clone()
+            for j in 0..corners.len() { corners[j].vertex += dv }
+            mesh.faces.push(ichor.mesh.Face { id: face.id + df, corners: move corners })
+        }
+        mesh.next_vertex += unit.vertices.len()
+        mesh.next_edge += unit.edges.len()
+        mesh.next_face += unit.faces.len()
+    }
+    ichor.mesh.inspect(ichor.rpc.success(mesh).data)?
+}
+
+priv fn limit_drag(kind: ui.DragKind, x: f32, y: f32, dy: f32) -> ui.DragEvent {
+    ui.DragEvent { kind, x, y: y + dy, start_x: x, start_y: y, dx: 0.0, dy,
+        rect: ui.Rect.new(0.0, 0.0, ichor.mesh.WIDTH.to_f32(), ichor.mesh.HEIGHT.to_f32()) }
+}
+
+priv fn exercise_limit(count: u64, samples: u64)
+    needs { std.test.Asserts, std.sys.Stdio }
+    fails { std.json.Bad, ichor.mesh.Error, std.sys.IoError } {
+    let basis = tiled_rail(count)?
+    let target = MeshTarget { project: "p-demo", scene: "scene-main", object_id: "root", generation: 1, asset: "rails" }
+    let size = std.json.encode(basis.source()).len()
+    let input = MeshInput { ids: [6, 7], value: "0.04", yaw: 0.0, pitch: std.f64.TAU * 0.25 }
+    let doc = MeshDocument { target, scene_workspace: 1, revision: 1, generation: "cg-1", catalog: "catalog",
+        source_revision: 1, created_revision: 1, digest: "measured", basis: move basis, input: input.clone() }
+    let image = MeshImage { window: 1, surface: 1, serial: doc.serial, image: ui.ImageId.none(), frame: doc.render()? }
+    let pixel = 0u64
+    let pixels = ichor.mesh.WIDTH * ichor.mesh.HEIGHT
+    while pixel < pixels {
+        let px = (pixel % ichor.mesh.WIDTH).to_f64() + 0.5
+        let py = (pixel / ichor.mesh.WIDTH).to_f64() + 0.5
+        if image.frame.pick(doc.source(), "face", px, py) == .Some(6) { break }
+        pixel += 1
+    }
+    assert pixel < pixels
+    let x = (pixel % ichor.mesh.WIDTH).to_f32() + 0.5
+    let y = (pixel / ichor.mesh.WIDTH).to_f32() + 0.5
+    let snapshot = doc.basis.clone()
+    let saved = snapshot.source()
+    let overflow = count * 12 + 8 > ichor.mesh.LIMIT
+    let picks: Vec<u64> = []
+    let previews: Vec<u64> = []
+    let cancels: Vec<u64> = []
+    while picks.len() < samples {
+        let serial = doc.serial
+        image.serial = serial
+        let at = std.perf.now_ns()
+        doc.pointer(image, serial, limit_drag(.Start, x, y, 0.0))
+        picks.push(std.perf.now_ns() - at)
+        assert doc.drag is .Some(held) && !held.box && doc.input.ids == [6, 7]
+        let begin = std.perf.now_ns()
+        doc.pointer(image, serial, limit_drag(.Move, x, y, -40.0))
+        if overflow {
+            previews.push(std.perf.now_ns() - begin)
+            assert doc.issue == "mesh.limit" && doc.preview.is_none()
+        } else {
+            let rendered = doc.render()?
+            previews.push(std.perf.now_ns() - begin)
+            let .Some(next) = doc.preview else { std.test.fail_msg(doc.issue); return }
+            assert next.triangles() == count * 12 + 8 && next.change.retired_faces == [6, 7]
+            assert next.change.selected.ids == [saved.next_face, saved.next_face + 1]
+            assert next.vertices[saved.vertices.len()].position.y == 1.08
+            assert rendered.pick(next, "face", x.to_f64(), y.to_f64()) == .Some(saved.next_face)
+        }
+        let stop = std.perf.now_ns()
+        doc.pointer(image, serial, limit_drag(.Cancel, x, y, -40.0))
+        cancels.push(std.perf.now_ns() - stop)
+        assert doc.drag.is_none() && doc.preview.is_none() && doc.issue.is_empty()
+        assert doc.input == input && doc.source() == saved
+    }
+    let original = ichor.rpc.success(saved).data
+    let lift = std.json.Value.parse(r#"{"op":"mesh.extrude","faces":[6,7],"distance_m":0.08}"#)?
+    let applied = ichor.mesh.edit(original, lift)
+    if overflow {
+        assert applied.code == "mesh.limit"
+    } else {
+        assert applied.code.is_empty() && applied.data.encode().len() <= SOURCE_LIMIT
+        let accepted = ichor.mesh.read(applied.data)?
+        assert accepted == doc.basis.preview(lift)?
+        let inverse = ichor.mesh.reserve(original, applied.data)
+        assert !inverse.is_null() && inverse.encode().len() <= SOURCE_LIMIT
+        let undone = ichor.mesh.read(inverse)?
+        assert undone.next_face == accepted.next_face && undone.faces == saved.faces
+        assert undone.vertices == saved.vertices && undone.edges == saved.edges
+    }
+    picks.sort()
+    previews.sort()
+    cancels.sort()
+    let p = (samples * 95 + 99) / 100 - 1
+    let memory = std.perf.peak_rss_bytes()
+    let peak = if memory is .Some(rss) { "$rss" } else { "unavailable" }
+    // Developer comparisons only. Retain misses independently of the
+    // functional verdict. This includes CPU raster, excluding upload.
+    let observed = picks[p] < 16_000_000 && previews[p] < 150_000_000 && cancels[p] < 16_000_000 &&
+        (memory ?? std.u64.MAX) < 1_073_741_824
+    let times = "p95_ns pick=${picks[p]} preview=${previews[p]} cancel=${cancels[p]}"
+    std.sys.Stdio.write_out("MESH-003 boxes=$count bytes=$size samples=$samples $times peak_rss_bytes=$peak within_provisional_limits=$observed\n")?
+}
+
+test "MESH-001 MESH-003 the last connected extrusion fits or refuses without consuming IDs" {
+    provide { std.sys.Host } {
+        exercise_limit(1365, 20)?
+        exercise_limit(1364, 20)?
+    }
+}
+
+test "MESH-001 MESH-003 a disconnected obstruction rejects the fast drag with the same face as Apply" {
+    let rail = std.json.Value.parse(r#"{"op":"mesh.box","min":[-1,0,-0.5],"max":[1,1,0.5]}"#)?
+    let other = std.json.Value.parse(r#"{"op":"mesh.box","min":[-0.2,1.04,-0.2],"max":[0.2,1.12,0.2]}"#)?
+    let base = ichor.mesh.edit(.Null, rail)
+    let blocked = ichor.mesh.edit(base.data, other)
+    assert base.code.is_empty() && blocked.code.is_empty()
+    let held = ichor.mesh.inspect(blocked.data)?
+    let original = ichor.mesh.read(blocked.data)?
+    let lift = std.json.Value.parse(r#"{"op":"mesh.extrude","faces":[6,7],"distance_m":0.08}"#)?
+    let apply = ichor.mesh.edit(blocked.data, lift)
+    let .Err(hit) = try held.preview(lift) else { assert false; return }
+    assert apply.code == "mesh.intersection" && hit.code == apply.code && hit.id != 0
+    assert apply.data == ichor.rpc.success(hit).data && held.source() == original
+
+    let input = MeshInput { ids: [6, 7], value: "0.04", yaw: 0.0, pitch: std.f64.TAU * 0.25 }
+    let target = MeshTarget { project: "p-demo", scene: "scene-main", object_id: "root", generation: 1, asset: "rail" }
+    let doc = MeshDocument { target, scene_workspace: 1, revision: 1, generation: "cg-1", catalog: "catalog",
+        source_revision: 1, created_revision: 1, digest: "blocked", basis: move held, input: input.clone() }
+    let image = MeshImage { window: 1, surface: 1, serial: doc.serial, image: ui.ImageId.none(), frame: doc.render()? }
+    // A visible part of the rail, away from the floating obstacle.
+    let x = 212.5f32
+    let y = 304.5f32
+    assert image.frame.pick(doc.source(), "face", x.to_f64(), y.to_f64()) == .Some(6)
+    doc.pointer(image, image.serial, limit_drag(.Start, x, y, 0.0))
+    doc.pointer(image, image.serial, limit_drag(.Move, x, y, -40.0))
+    assert doc.issue == "mesh.intersection · #${hit.id}" && doc.preview.is_none() && doc.source() == original
+    doc.pointer(image, image.serial, limit_drag(.Cancel, x, y, -40.0))
+    assert doc.input == input && doc.drag.is_none() && doc.issue.is_empty() && doc.source() == original
+    let safe = std.json.Value.parse(r#"{"op":"mesh.extrude","faces":[6,7],"distance_m":0.03}"#)?
+    assert doc.basis.preview(safe)? == ichor.mesh.preview(blocked.data, safe)?
+}

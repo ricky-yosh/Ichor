@@ -1,0 +1,113 @@
+namespace ichor.physics
+
+/// Y of the supporting body centre and the outward normal of the surface
+/// seen by that body. A ball's centre follows a rounded envelope of the
+/// triangles, including contacts against an exposed edge or corner.
+@derive(Copy, Eq)
+pub struct TerrainSupport {
+    pub y: f64
+    pub normal: Vector
+}
+
+priv fn support_point(mut best: TerrainSupport, radius: f64, q: Vector) {
+    let slack = radius * radius - q.x * q.x - q.z * q.z
+    if slack < 0.0 { return }
+    let up = slack.sqrt()
+    if q.y + up <= best.y { return }
+    best.y = q.y + up
+    best.normal = v(-q.x, up, -q.z).scale(1.0 / radius)
+}
+
+// Parameterize an edge by horizontal distance. At its optimum the ball
+// radius in the edge's vertical plane points perpendicular to the edge.
+// Clamping to the endpoints also tests both vertices.
+priv fn support_edge(mut best: TerrainSupport, radius: f64, a: Vector, b: Vector) {
+    let line = b.sub(a)
+    let length = (line.x * line.x + line.z * line.z).sqrt()
+    let along = -(a.x * line.x + a.z * line.z) / length
+    let across = (a.x * line.z - a.z * line.x) / length
+    let slack = radius * radius - across * across
+    if slack < 0.0 { return }
+    let t = (along + slack.sqrt() * line.y / line.length()).clamp(0.0, length)
+    support_point(mut best, radius, a.add(line.scale(t / length)))
+}
+
+// Coordinates are relative to the sphere centre in XZ and relative to
+// the field origin in Y. Maximize terrain_y + sqrt(r² - x² - z²). An
+// interior maximum touches the plane along its normal. Otherwise it is
+// on one of the five edges of the two A-D triangles.
+priv fn support_cell(mut best: TerrainSupport, cell: ichor.terrain.Cell, radius: f64, x: f64, z: f64, step: f64) {
+    let a = v(x, cell.a.to_f64() / 1000.0, z)
+    let b = v(x + step, cell.b.to_f64() / 1000.0, z)
+    let c = v(x, cell.c.to_f64() / 1000.0, z + step)
+    let d = v(x + step, cell.d.to_f64() / 1000.0, z + step)
+    for lower in [true, false] {
+        let (dx, dz) = cell.gradient(lower)
+        let n = v(-dx, step * 1000.0, -dz)
+        let surface = n.scale(-radius / n.length())
+        let u = (surface.x - x) / step
+        let w = (surface.z - z) / step
+        if u < 0.0 || u > 1.0 || w < 0.0 || w > 1.0 || (u >= w) != lower { continue }
+        support_point(mut best, radius, v(surface.x, cell.surface(u, w) / 1000.0, surface.z))
+    }
+    support_edge(mut best, radius, a, b)
+    support_edge(mut best, radius, a, c)
+    support_edge(mut best, radius, a, d)
+    support_edge(mut best, radius, b, d)
+    support_edge(mut best, radius, c, d)
+}
+
+priv fn sphere_support(w: World, grid: ichor.terrain.Grid, mut pages: ichor.terrain.Residency,
+    origin: Vector, center: Vector, radius: f64, mut budget: TerrainBudget) -> Option<TerrainSupport> fails { Error } {
+    terrain_input(w, grid, origin, center, v(radius, radius, radius), "overlap")?
+    let h = grid.extent()
+    let step = grid.spacing_mm.to_f64() / 1000.0
+    let p = center.sub(origin)
+    let edge = step * h.to_f64()
+    if p.x.abs() > edge + radius || p.z.abs() > edge + radius { return .None }
+    let left = terrain_index((p.x - radius) / step, h)
+    let top = terrain_index((p.z - radius) / step, h)
+    let width = terrain_index((p.x + radius) / step, h) - left + 1
+    let depth = terrain_index((p.z + radius) / step, h) - top + 1
+    reserve_footprint(w, grid, mut pages, left, top, width, depth, mut budget)?
+    let best = TerrainSupport { y: std.f64.NEG_INFINITY, normal: zero() }
+    for row in 0..depth.to_u64() {
+        let j = top + row.to_i64()
+        for col in 0..width.to_u64() {
+            let i = left + col.to_i64()
+            let cell = pages.cell(i, j) ?? fail issue(w, "query.invalid", "terrain sample")
+            support_cell(mut best, cell, radius, i.to_f64() * step - p.x, j.to_f64() * step - p.z, step)
+        }
+    }
+    if !best.y.is_finite() { return .None }
+    best.y += origin.y
+    .Some(best)
+}
+
+/// Exact contact threshold of an axis-aligned shape under a vertical
+/// displacement. The box solver keeps its faces horizontal. An upright
+/// capsule is supported on its lower ball.
+pub fn World.terrain_contact(w: World, grid: ichor.terrain.Grid, origin: Vector, body: Body,
+    mut budget: TerrainBudget) -> Option<TerrainSupport> fails { Error } {
+    let pages = grid.residency() ?? fail issue(w, "query.invalid", "terrain source")
+    w.resident_contact(grid, mut pages, origin, body, mut budget)?
+}
+
+pub fn World.resident_contact(w: World, grid: ichor.terrain.Grid, mut pages: ichor.terrain.Residency,
+    origin: Vector, body: Body, mut budget: TerrainBudget) -> Option<TerrainSupport> fails { Error } {
+    if body.angle != 0.0 || !body.parts.is_empty() { fail issue(w, "capability.unsupported", "terrain shape") }
+    validate_body(w, body)?
+    require_body(w, body)?
+    if body.shape is .Box(h) {
+        let .Some(y) = w.resident_support(grid, mut pages, origin, body.position, h, mut budget)? else { return .None }
+        return .Some(TerrainSupport { y: y + h.y, normal: v(0.0, 1.0, 0.0) })
+    }
+    let (rise, radius) = match body.shape {
+        .Ball(r) => (0.0f64, r),
+        .Capsule(h, r) => (h, r),
+        _ => fail issue(w, "capability.unsupported", "terrain shape"),
+    }
+    let .Some(point) = sphere_support(w, grid, mut pages, origin, body.position, radius, mut budget)? else { return .None }
+    point.y += rise
+    .Some(point)
+}

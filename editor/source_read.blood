@@ -1,0 +1,378 @@
+namespace ichoreditor
+
+const SOURCE_PAGE: u64 = 131072
+const SOURCE_LIMIT: u64 = 4194304
+
+@derive(std.Json)
+struct SourcePage { bytes: u64, offset: u64, hex: str }
+
+priv fn Session.source_read(mut c: Session, panel: u64, asset: str, move read: SourceRead) {
+    // A directory grants summaries only. The source editor itself still
+    // requires inspect and read, and loading bytes checks its own grant.
+    if !(read is .List(_)) && !c.allowed("author.source.inspect") { return }
+    let .Some(p) = c.projection else { return }
+    let .Some(state) = c.sources.remove(panel) else { return }
+    defer c.sources.insert(panel, move state)
+    if !p.stale.is_empty() {
+        state.read_hint = "Refresh the project before reading sources."
+        return
+    }
+    if c.pending is .Some(req) {
+        if req.reason is .Source(other) && other.panel == panel && other.version == state.version &&
+            other.asset == asset && ((other.read is .Inspect && read is .Inspect) ||
+                (other.read is .Pin && read is .Pin) ||
+                (other.read is .List(i) && read is .List(j) && i == j)) { return }
+        let retry = match read { .List(0) => "Browse", .List(_) => "the page", .Pin => "Read publication", _ => "Inspect" }
+        state.read_hint = "Another request is in progress. Try $retry again when it finishes."
+        return
+    }
+    state.read_hint = ""
+    let request = SourceRequest {
+        panel, version: state.version, asset: asset.clone(), base: source_base(p.snapshot, .None), read: move read,
+    }
+    let body = std.json.object()
+    body.push("project_id", string(c.target.project))
+    let method = match request.read {
+        .List(offset) => {
+            body.push("expected_revision", std.json.Value.from_u64(p.snapshot.revision))
+            body.push("offset", std.json.Value.from_u64(offset))
+            body.push("limit", std.json.Value.from_u64(12))
+            "author.source.list"
+        },
+        .Inspect => {
+            if asset.trim().is_empty() || (state.dirty() && state.asset != asset) {
+                c.status = "Finish this draft before opening a different source."
+                return
+            }
+            body.push("asset_id", string(asset))
+            "author.source.inspect"
+        },
+        .Pin => "content.pin",
+        _ => return,
+    }
+    if !c.allowed(method) {
+        state.read_hint = "Access unavailable. Refresh tools or inspect a known source ID."
+        return
+    }
+    c.queue(method, body.finish(), .Source(move request))
+    if c.pending.is_none() { state.read_hint = c.status.clone() }
+}
+
+fn Session.source_inspect(mut c: Session, panel: u64, asset: str) {
+    c.source_read(panel, asset, .Inspect)
+}
+
+fn Session.source_list(mut c: Session, panel: u64, offset: u64) {
+    c.source_read(panel, "", .List(offset))
+}
+
+fn Session.source_pin(mut c: Session, panel: u64) {
+    c.source_read(panel, "", .Pin)
+}
+
+priv fn Session.source_page(mut c: Session, request: SourceRequest, mut state: SourcePanel) {
+    let .Some(info) = state.loading else { return }
+    if !c.allowed("author.source.read") {
+        state.loading = .None
+        state.bytes = []
+        state.issue = "Source pages unavailable. Refresh access."
+        return
+    }
+    let offset = state.bytes.len()
+    let body = std.json.object()
+    body.push("project_id", string(info.project_id))
+    body.push("asset_id", string(info.asset_id))
+    body.push("source_revision", std.json.Value.from_u64(info.source_revision))
+    body.push("offset", std.json.Value.from_u64(offset))
+    body.push("length", std.json.Value.from_u64(std.num.min(SOURCE_PAGE, info.bytes - offset)))
+    let next = request.clone()
+    next.read = .Page(offset)
+    c.queue("author.source.read", body.finish(), .Source(move next))
+}
+
+priv fn SourcePanel.page(mut state: SourcePanel, offset: u64, data: std.json.Value) -> bool {
+    let .Some(info) = state.loading else { return false }
+    if offset != state.bytes.len() || offset >= info.bytes || info.bytes > SOURCE_LIMIT { return false }
+    // Three slots and three distinct required keys exclude duplicates and extras.
+    // Borrow the hex payload directly from the parsed RPC reply.
+    let .Object { keys, values } = data else { return false }
+    if keys.len() != 3 || values.len() != 3 { return false }
+    let .Some(total) = data.get_view("bytes") else { return false }
+    let .Some(start) = data.get_view("offset") else { return false }
+    let .Some(payload) = data.get_view("hex") else { return false }
+    if total.as_u64() != .Some(info.bytes) || start.as_u64() != .Some(offset) { return false }
+    let .Some(hex) = payload.as_str_view() else { return false }
+    if hex.len() != 2 * std.num.min(SOURCE_PAGE, info.bytes - offset) { return false }
+    let bytes = std.enc.hex_decode_vec(hex) ?? return false
+    if offset == 0 { state.bytes.reserve(info.bytes) }
+    state.bytes.push_bytes(bytes)
+    true
+}
+
+priv fn SourcePanel.loaded(mut state: SourcePanel, move info: SourceInfo) -> bool {
+    let .Some(doc) = info.data else { return false }
+    if !doc.is_object() || !ichor.rpc.unique(doc) || doc.encode().len() != info.bytes { return false }
+    state.bump()
+    if state.dirty() {
+        if state.kind == "sprite" && info.issue.is_empty() { state.sprite.offline = false }
+        if state.restore_sprite(info) || state.restore_cinema(info) { return true }
+        state.incoming = .Some(move info)
+        state.issue = "Compare the saved source with your draft."
+        return true
+    }
+    if state.history is .Some(h) && h.display_asset() != info.asset_id { state.history = .None }
+    let fresh = state.asset != info.asset_id || (state.source is .Some(old) && old.created_revision != info.created_revision) ||
+        (state.source.is_none() && state.history.is_none())
+    if fresh && state.kind == "cinema" { state.cinema = CinemaPanel {} }
+    state.name = info.name.clone()
+    state.asset = info.asset_id.clone()
+    state.issue = info.issue.clone()
+    state.base = .None
+    state.source = .Some(move info)
+    state.load_sprite(fresh)
+    state.incoming = .None
+    state.placement = ""
+    state.scope_chosen = false
+    state.directory = .None
+    state.open_paint()
+    true
+}
+
+priv fn Session.receive_source(mut c: Session, request: SourceRequest, mut state: SourcePanel,
+    data: std.json.Value, scene: Snapshot) -> bool {
+    match request.read {
+        .List(offset) => {
+            let page = std.json.decode<SourceList>(data.encode()) ?? return false
+            if page.revision != scene.revision || page.items.len() > 12 ||
+                (page.next is .Some(next) && (page.items.len() != 12 || next <= offset || next - offset != 12)) {
+                return false
+            }
+            state.directory_offset = offset
+            state.directory = .Some(move page)
+            true
+        },
+        .Inspect => {
+            let info = std.json.decode<SourceInfo>(data.encode()) ?? return false
+            if info.project_id != scene.project_id || info.revision != scene.revision ||
+                info.content_generation != scene.content_generation || info.catalog != scene.catalog ||
+                info.asset_id != request.asset || info.kind != state.kind || info.schema != 1 ||
+                info.created_revision == 0 || info.created_revision > info.source_revision ||
+                info.source_revision > info.revision || info.source_digest.is_empty() ||
+                info.bytes == 0 || info.bytes > SOURCE_LIMIT { return false }
+            if state.study is .Some(place) {
+                let bound = false
+                for target in info.placements { if target == place { bound = true; break } }
+                if !bound || (state.source is .Some(prior) && info.created_revision != prior.created_revision) { return false }
+            }
+            if info.data.is_some() { return info.bytes <= SOURCE_PAGE && state.loaded(move info) }
+            state.loading = .Some(move info)
+            state.bytes = []
+            c.source_page(request, mut state)
+            true
+        },
+        .Page(offset) => {
+            if !state.page(offset, data) { return false }
+            let .Some(info) = std.mem.replace(mut state.loading, .None) else { return false }
+            if state.bytes.len() < info.bytes {
+                state.loading = .Some(move info)
+                c.source_page(request, mut state)
+                return true
+            }
+            info.data = .Some(std.json.Value.parse_bytes(state.bytes) ?? return false)
+            state.loaded(move info)
+        },
+        .Cinema(query) => state.kind == "cinema" && state.asset == request.asset && c.source_readable() &&
+            c.allowed("cinema.sample") && (query.audio_ticks.is_none() || c.allowed("audio.read")) &&
+            state.cinema.receive(query, data, scene),
+        .CinemaMedia { track, asset } => state.kind == "cinema" && state.asset == request.asset &&
+            c.source_readable() && c.allowed("asset.inspect") && state.cinema.media_reply(track, asset, data),
+        .Surface { .. } => c.paint_received(request, mut state, data, scene),
+        .Plan => state.preview(data, scene),
+        .Pin => state.delivery.received("content.pin", data, scene),
+    }
+}
+
+fn Session.source_reply(mut c: Session, request: SourceRequest, data: std.json.Value) {
+    let .Some(p) = c.projection else { return }
+    let .Some(state) = c.sources.remove(request.panel) else { return }
+    let surface = false
+    if request.version == state.version {
+        let access = match request.read {
+            .List(_) => c.allowed("author.source.list"),
+            .Page(_) => c.source_readable(),
+            .Pin => c.allowed("author.source.inspect") && c.allowed("content.pin"),
+            _ => c.allowed("author.source.inspect"),
+        }
+        let valid = request.base.current(p.snapshot) && p.stale.is_empty() && access &&
+            c.receive_source(request, mut state, data, p.snapshot)
+        surface = valid && (request.read is .Inspect || request.read is .Page(_)) &&
+            state.kind == "texture" && state.loading.is_none() && state.incoming.is_none()
+        if !valid && request.read is .List(_) {
+            state.directory = .None
+            state.read_hint = "Source list unavailable. Refresh tools and browse again."
+        } else if !valid {
+            state.paint.loading = []
+            state.paint.total = 0
+            state.plan = .None
+            state.loading = .None
+            state.bytes = []
+            state.issue = "Source response changed or incomplete. Refresh the project and inspect again."
+        }
+    }
+    c.sources.insert(request.panel, move state)
+    if surface { c.paint_default(request.panel) }
+}
+
+fn Session.source_error(mut c: Session, pending: Pending, code: str) {
+    let panel = match pending.reason {
+        .Source(request) => {
+            if !(c.sources.get_view(request.panel) is .Some(s) && s.version == request.version) { return }
+            request.panel
+        },
+        .Submit(item) | .Recover(item) if item.source.is_some() => item.owner,
+        _ => return,
+    }
+    let .Some(state) = c.sources.remove(panel) else { return }
+    state.plan = .None
+    state.loading = .None
+    state.bytes = []
+    state.paint.loading = []
+    state.paint.total = 0
+    state.issue = if code.starts_with("conflict.") { "$code · Inspect the current source. Your draft is unchanged." }
+        else if code == "block.repair" { "A source block needs repair. Restore a verified backup." }
+        else { "$code · Check the source before continuing." }
+    c.sources.insert(panel, move state)
+}
+
+// Only an explicit source picker action may wait behind a background read.
+// Receipt, recovery and scratch reads still require an immediately free slot.
+struct PickerOrigin {
+    workspace: WorkspaceOrigin, serial: u64, control: ui.Id, scope: str,
+    inspect: Tool, bytes: Tool, list: Option<Tool>,
+}
+
+priv fn SourcePanel.picker_inputs(s: SourcePanel) -> str {
+    let fields: Vec<str> = [s.asset.clone(), s.name.clone(), s.license.clone(), s.notice.clone(),
+        s.placement.clone(), s.fork_id.clone(), "${s.fork}", "${s.scope_chosen}", "${s.directory_offset}",
+        "${s.paint.serial}", std.json.encode(s.sprite.input)]
+    for key in s.cinema.input.keys_view() {
+        fields.push(key.clone())
+        fields.push(s.cinema.input.lookup(key) ?? "")
+    }
+    ichor.content.digest(std.json.encode(fields))
+}
+
+priv fn Editor.picker_origin(e: Editor, id: u64, list: bool, replacing: bool = false) -> Option<PickerOrigin> {
+    let pos = e.layout.locate(id)?
+    let root = e.layout.roots[pos.root]
+    let group = root.groups[pos.group]
+    let s = e.client.sources.get_view(id)?
+    let .Some(cat) = e.client.catalog else { return .None }
+    if root.focus != id || group.active != id || !e.visible(root, group) ||
+        source_kind(group.panels[pos.tab].kind) != s.kind || e.keys.composing != 0 ||
+        (e.focused_window != root.id && (e.focused_window != 0 || e.keys.observed_focus)) ||
+        e.closing || e.reload || e.transient.window != 0 || e.keys.window != 0 || e.layouts.window != 0 ||
+        e.mesh.opening.is_some() || e.unstaged_mesh(id) || e.unstaged_terrain(id) ||
+        s.reload || s.loading.is_some() || s.plan.is_some() || s.paint.drag != 0 ||
+        s.sprite.drag.is_some() || s.cinema.drag.is_some() || !e.client.preview_slot(replacing) ||
+        !cat.source_access() || (list && !cat.reads("author.source.list", "project")) { return .None }
+    .Some(PickerOrigin { workspace: e.origin(root), serial: e.keys.serial, control: e.keys.control,
+        scope: e.client.delivery_stamp("author.source.inspect", 0),
+        inspect: cat.lookup("author.source.inspect")?, bytes: cat.lookup("author.source.read")?,
+        list: if list { cat.lookup("author.source.list") } else { .None } })
+}
+
+fn Editor.hold_picker(mut e: Editor, panel: u64, action: SourceAction) -> bool {
+    let .Some(blocker) = e.client.pending else { return false }
+    // A second deliberate choice can supersede a picker, never a plan.
+    // Keep the original until the replacement has passed every access,
+    // visibility and draft check. A late hidden click cannot evict it.
+    if blocker.preview is .Some(held) && held.picker.is_none() { return false }
+    let .Some(origin) = e.picker_origin(panel, action is .List(_), true) else { return false }
+    let .Some(p) = e.client.projection else { return false }
+    if !p.stale.is_empty() { return false }
+    let .Some(s) = e.client.sources.remove(panel) else { return false }
+    defer e.client.sources.insert(panel, move s)
+    let read: SourceRead = match action {
+        .List(offset) if !s.dirty() => .List(offset),
+        .Inspect(id) if !id.trim().is_empty() && (!s.dirty() || s.asset == id) => .Inspect,
+        _ => return false,
+    }
+    let asset = if action is .Inspect(id) { id.clone() } else { "" }
+    let request = SourceRequest { panel, version: s.version, asset, base: source_base(p.snapshot, .None), read }
+    let fingerprint = s.picker_inputs()
+    if blocker.preview is .Some(previous) && previous.request.panel == panel &&
+        previous.request.version == request.version && previous.request.base == request.base &&
+        previous.kind == s.kind && previous.fingerprint == fingerprint && previous.picker is .Some(old) &&
+        old.workspace == origin.workspace && old.scope == origin.scope && old.inspect == origin.inspect &&
+        old.bytes == origin.bytes && old.list == origin.list &&
+        ((request.read is .List(i) && previous.request.read is .List(j) && i == j) ||
+        (request.read is .Inspect && previous.request.read is .Inspect && previous.request.asset == request.asset)) {
+        return true
+    }
+    let .Some(req) = std.mem.replace(mut e.client.pending, .None) else { return false }
+    req.preview = .Some(HeldPreview { request, kind: s.kind.clone(), fingerprint, picker: .Some(origin) })
+    e.client.pending = .Some(move req)
+    s.read_hint = ""
+    true
+}
+
+fn Editor.interrupt_picker(mut e: Editor, event: Action) {
+    let .Some(blocker) = e.client.pending else { return }
+    let .Some(held) = blocker.preview else { return }
+    let .Some(origin) = held.picker else { return }
+    match event {
+        .Tick | .Focus { .. } | .AfterDraw(_) | .Land(_) => return,
+        .PanelFocus(id) => if id == held.request.panel { return },
+        .Window { id, info } => if info.focused == (id == origin.workspace.window) { return },
+        // hold_picker coalesces an exact repeat or replaces the intent
+        // after source_action checks the originating panel and grant.
+        .Source { action, .. } => if action is .List(_) || action is .Inspect(_) { return },
+        _ => (),
+    }
+    let .Some(req) = std.mem.replace(mut e.client.pending, .None) else { return }
+    let preview = std.mem.replace(mut req.preview, .None)
+    e.client.pending = .Some(move req)
+    e.resume_preview(preview, false)
+}
+
+// Rune can report focus on the activating button one frame after the click.
+priv fn Editor.picker_current(e: Editor, held: HeldPreview, old: PickerOrigin, s: SourcePanel) -> bool {
+    let id = held.request.panel
+    let .Some(now) = e.picker_origin(id, held.request.read is .List(_)) else { return false }
+    if now.workspace != old.workspace || now.scope != old.scope || now.inspect != old.inspect ||
+        now.bytes != old.bytes || now.list != old.list || s.picker_inputs() != held.fingerprint { return false }
+    if now.serial == old.serial { return now.control == old.control }
+    if now.serial != old.serial + 1 { return false }
+    let .Some(pos) = e.layout.locate(id) else { return false }
+    let view = ui.key("canvas").child("groups").child("group-${pos.group}").child("view-$id")
+    let card = if s.source.is_none() && s.history.is_none() { view.child("library").child("project") } else { view }
+    let picker = card.child("source-picker")
+    match held.request.read {
+        .Inspect => now.control == picker.child("source-Inspect") || now.control == card.child("source-item-${held.request.asset}"),
+        .List(offset) => (offset == 0 && now.control == picker.child("source-Browse")) ||
+            now.control == card.child(if offset < s.directory_offset { "source-Previous sources" } else { "source-More sources" }),
+        _ => false,
+    }
+}
+
+fn Editor.resume_picker(mut e: Editor, held: HeldPreview, origin: PickerOrigin, success: bool) {
+    let id = held.request.panel
+    let .Some(s) = e.client.sources.get_view(id) else { return }
+    if s.kind != held.kind || held.request.version != s.version { return }
+    let paging = e.client.loading.is_some() && e.client.pending is .Some(next) && next.reason is .RefreshCatalog
+    if success && (e.client.pending.is_none() || paging) && e.client.projection is .Some(p) &&
+        p.stale.is_empty() && held.request.base.current(p.snapshot) && e.picker_current(held, origin, s) {
+        if paging {
+            let .Some(req) = std.mem.replace(mut e.client.pending, .None) else { return }
+            req.preview = .Some(held.clone())
+            e.client.pending = .Some(move req)
+        } else if held.request.read is .List(offset) { e.client.source_list(id, offset) }
+        else if held.request.read is .Inspect { e.client.source_inspect(id, held.request.asset) }
+        return
+    }
+    let .Some(state) = e.client.sources.remove(id) else { return }
+    let retry = if held.request.read is .Inspect { "Inspect" } else { "Browse" }
+    state.read_hint = "Source read paused. Try $retry again."
+    e.client.sources.insert(id, move state)
+}

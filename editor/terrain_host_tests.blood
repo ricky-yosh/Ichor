@@ -1,0 +1,415 @@
+namespace ichoreditor
+
+// Use the same worker as the native editor. Only the window and image
+// slot are in memory. The hit buffer comes from the real terrain renderer.
+priv fn ridge_canvas(panel: u64) -> ui.Id { mesh_view(panel).child("terrain-body").child("terrain-canvas") }
+priv fn ridge_card(panel: u64) -> ui.Id { mesh_view(panel).child("terrain-body").child("tools").child("terrain-editor") }
+
+priv fn ridge_render(mut scene: ui.Scene<Action>, mut e: Editor) needs { std.test.Asserts } {
+    e.guard_terrain()
+    if e.layout.canonical("Terrain") is .Some(panel) && e.terrain.views.get_view(panel) is .Some(doc) &&
+        !doc.offline && !doc.awaiting_source &&
+        !(e.terrain.images.get_view(panel) is .Some(pic) && pic.serial == doc.serial) {
+        assert terrain_test_image(mut e, panel)
+    }
+    scene.invalidate()
+    render_memory(mut scene, e)
+}
+
+priv fn ridge_rect(scene: ui.Scene<Action>, key: ui.Id) -> ui.Rect needs { std.test.Asserts } {
+    let .Some(index) = scene.slab.shown.find(key) else {
+        std.test.fail_msg("Missing terrain input")
+        return ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    }
+    let r = scene.slab.shown.presented[index]
+    assert r.w > 0.0 && r.h > 0.0
+    r
+}
+
+priv fn ridge_open(mut scene: ui.Scene<Action>, mut e: Editor,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) -> u64 needs { std.test.Asserts } {
+    mesh_press(mut scene, mut e, mesh_view(3, 1).child("terrain"))
+    assert e.client.pending is .Some(q) && q.work.method == "author.source.inspect"
+    assert drain(mut e, inbox, outbox)
+    ridge_render(mut scene, mut e)
+    let panel = e.layout.canonical("Terrain") ?? 0
+    assert panel != 0 && e.layout.roots[0].focus == panel
+    assert e.terrain.views.get_view(panel) is .Some(doc) && doc.target.object_id == "root" &&
+        doc.target.asset == "ridge" && !doc.offline && !doc.stale
+    panel
+}
+
+priv fn ridge_draft(doc: TerrainDocument, prior: TerrainDocument) -> bool {
+    doc.target == prior.target && doc.camera == prior.camera && doc.stroke == prior.stroke &&
+        doc.revision == prior.revision && doc.source_revision == prior.source_revision && doc.digest == prior.digest &&
+        doc.preview is .Some(now) && prior.preview is .Some(old) && now.grid == old.grid && now.impact == old.impact
+}
+
+priv fn ridge_saved(dir: str) -> SourceInfo
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let query = std.json.Value.parse(r#"{"project_id":"p-demo","asset_id":"ridge"}"#)?
+    std.json.decode<SourceInfo>(editor_cli(dir, "author.source.inspect", query)?.encode())?
+}
+
+// Independent centre strip, Z = −4 through +3 m. The first sweep is flat.
+// At pitch 0.75 the streamed grid's middle ray hits Z = −h / tan(0.75)
+// and the endpoints hit ±5 × (141200 − h / sin(0.75)) / 353 in mm.
+// The 350 mm plateau gives Z = −376. The two-pass shoulder rises from
+// 676 to 980 mm between Z = −2 and −1 m, giving h = 968 and Z = −1039.
+//
+// The later brushes use 63% and 60% falloff on that two-pass surface.
+// At the centre Lower removes 630 mm, Flatten moves 63% toward 968,
+// and Smooth moves 63% toward (980 + 980 + 918) / 3. The separate 100%
+// Flatten (194) and Smooth (298, 181) examples use a single-pass source.
+priv fn ridge_section(grid: ichor.terrain.Grid, stroke: ichor.terrain.Stroke) needs { std.test.Asserts } {
+    let first = stroke.brush == "raise" && stroke.strength_bp == 3500
+    assert (first || stroke.strength_bp == 6300) && stroke.radius_mm == 3000 && stroke.falloff_bp == 6000
+    let x: i64 = if first { 2000 } else if stroke.brush == "raise" { 1993 } else { 1980 }
+    let z: i64 = if first { 0 } else if stroke.brush == "raise" { -376 } else { -1039 }
+    assert stroke.path == [ichor.terrain.Point { x_mm: -x, z_mm: z },
+        .{ x_mm: 0, z_mm: z }, .{ x_mm: x, z_mm: z }]
+    let heights: Vec<i64> = match stroke.brush {
+        "raise" if first => [0, 0, 194, 350, 350, 350, 194, 0],
+        "raise" => [0, 132, 676, 980, 980, 918, 412, 0],
+        "lower" => [-14, -232, 46, 350, 350, 582, 412, 0],
+        "flatten" => [13, 436, 860, 972, 972, 935, 412, 0],
+        "smooth" => [1, 182, 626, 916, 967, 868, 412, 0],
+        _ => { assert false; return },
+    }
+    for column in [-1i64, 0i64, 1i64] {
+        for i in 0..heights.len() { assert grid.height(column, i.to_i64() - 4) == .Some(heights[i]) }
+    }
+    assert grid.height(-5, 0) == .Some(0) && grid.height(5, 0) == .Some(0)
+}
+
+// With this 545 × 353 camera, two metres on the flat grid span 40 px
+// (5 px on the streaming grid). Hold the original pick frame throughout.
+priv fn ridge_pass(mut scene: ui.Scene<Action>, mut e: Editor, panel: u64, cancel: bool = false)
+    needs { std.test.Asserts } {
+    let .Some(doc) = e.terrain.views.get_view(panel) else { assert false; return }
+    let large = doc.source.tiles == 256
+    let flat = doc.source.blocks.is_empty()
+    let serial = doc.serial
+    let surface = ridge_canvas(panel).child("terrain-surface")
+    let r = ridge_rect(scene, surface)
+    assert r.w == 545.0 && r.h == 353.0
+    let x = r.x + r.w * 0.5
+    let y = r.y + r.h * 0.5
+    let dx: f32 = if large { 5.0 } else { 40.0 }
+    scene.input_with(mut e, .Move { x, y }, draw_main, route)
+    ridge_render(mut scene, mut e)
+    let .Some(ready) = e.terrain.views.get_view(panel) else { assert false; return }
+    let .Some(pic) = e.terrain.images.get_view(panel) else { assert false; return }
+    assert ready.hover.is_some() && ready.hover == pic.frame.pick(272, 176) && pic.serial == serial
+    assert ready.stroke.radius_mm == 3000 && ready.stroke.falloff_bp == 6000
+    let pixels = pic.frame.pixels(ready.hover, ready.stroke.radius_mm, ready.stroke.falloff_bp)
+    let bare = pic.frame.pixels(.None, 3000, 6000)
+    assert pixels.len() == 545 * 353 * 4 && pixels != bare
+    if flat && !large {
+        // The solid outer and dashed inner rings cross this ray at 3 m
+        // and 1.2 m. Neither should be white in the unmarked image.
+        for (offset, mm) in [(60u64, 3000i64), (24u64, 1200i64)] {
+            assert pic.frame.pick(272 + offset, 176) == .Some(ichor.terrain.Point { x_mm: mm, z_mm: 0 })
+            let at = (176 * 545 + 272 + offset) * 4
+            assert std.bytes.load_u32_le(pixels, at) == 0xffffffff && std.bytes.load_u32_le(bare, at) != 0xffffffff
+        }
+    }
+    scene.input_with(mut e, .Down { x: x - dx, y }, draw_main, route)
+    assert scene.is_dragging()
+    ridge_render(mut scene, mut e)
+    assert ridge_rect(scene, surface) == r
+    assert e.terrain.views.get_view(panel) is .Some(pressed) && pressed.drag.is_some() && !pressed.dirty() &&
+        pressed.serial > serial && pressed.preview.is_some()
+    scene.input_with(mut e, .Move { x, y }, draw_main, route)
+    ridge_render(mut scene, mut e)
+    let .Some(half) = e.terrain.views.get_view(panel) else { assert false; return }
+    assert half.drag is .Some(drag) && drag.serial == serial && drag.points.len() == 2 && !half.dirty()
+    assert e.terrain.images.get_view(panel) is .Some(now) && now.serial == half.serial &&
+        now.frame.pixels(.None, 3000, 6000) != bare
+    if cancel { scene.input_with(mut e, .Key { key: .Escape }, draw_main, route) }
+    scene.input_with(mut e, .Up { x: x + dx, y }, draw_main, route)
+    ridge_render(mut scene, mut e)
+    let .Some(done) = e.terrain.views.get_view(panel) else { assert false; return }
+    assert done.drag.is_none() && e.client.pending.is_none() && e.client.review.is_none()
+    if cancel {
+        assert !done.dirty() && done.preview.is_none() && !e.unstaged_terrain(panel)
+        assert e.terrain.images.get_view(panel) is .Some(back) && back.frame.pixels(.None, 3000, 6000) == bare
+        return
+    }
+    let .Some(edit) = done.preview else { assert false; return }
+    assert done.dirty() && done.stroke.path.len() == 3 && e.unstaged_terrain(panel)
+    assert edit.impact.changed > 0 && edit.grid != done.source
+    assert edit.impact.read.len() == 4 && edit.impact.written.len() == 4 && edit.impact.rebuild.len() == 4
+    assert done.stroke.strength_bp == (if flat { 3500 } else { 6300 })
+    ridge_section(edit.grid, done.stroke)
+    if flat { assert edit.impact.changed == 45 && edit.impact.sum_delta_mm == 10834 }
+}
+
+priv fn ridge_strength(mut scene: ui.Scene<Action>, mut e: Editor, panel: u64) needs { std.test.Asserts } {
+    let id = ridge_card(panel).child("terrain-Strength").child("action")
+    let r = ridge_rect(scene, id)
+    let y = r.y + r.h * 0.5
+    // The Rune slider reserves half the 16 pt thumb on each side.
+    let x = r.x + 8.0 + (r.w - 16.0) * 0.63
+    scene.input_with(mut e, .Down { x: r.x + 8.0 + (r.w - 16.0) * 0.35, y }, draw_main, route)
+    scene.input_with(mut e, .Move { x, y }, draw_main, route)
+    scene.input_with(mut e, .Up { x, y }, draw_main, route)
+    ridge_render(mut scene, mut e)
+    assert e.terrain.views.get_view(panel) is .Some(changed) && changed.stroke.strength_bp == 6300
+    scene.input_with(mut e, .Focus { id }, draw_main, route)
+    scene.input_with(mut e, .Key { key: .Down }, draw_main, route)
+    ridge_render(mut scene, mut e)
+    assert e.terrain.views.get_view(panel) is .Some(down) && down.stroke.strength_bp == 6200
+    scene.input_with(mut e, .Key { key: .Up }, draw_main, route)
+    ridge_render(mut scene, mut e)
+    assert e.terrain.views.get_view(panel) is .Some(up) && up.stroke.strength_bp == 6300 && !up.dirty()
+}
+
+// Only private storage is shared with a fresh editor. Resume must read
+// the current source through the worker before restoring either draft.
+priv fn ridge_recover(e: Editor, panel: u64, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.test.Asserts, std.sys.Fs, DraftStore } fails { std.sys.IoError, std.Malformed } {
+    let saved = e.clone()
+    assert saved.private_tick() && saved.drafts_private.saved.records.len() == 2
+    let .Some(scope) = saved.client.private_scope() else { assert false; return }
+    let bytes = std.sys.Fs.read_text(scope)?
+    assert bytes.contains("Shore") && !bytes.contains("idempotency_key") && !bytes.contains(".grant") &&
+        !bytes.contains("samples") && !bytes.contains("author.source")
+    let next = Editor.new(e.client.target, "ridge-recovery")
+    editor_reconnect(mut next, inbox, outbox)
+    next.change(.Preset("Split Lens"))
+    let _ = next.private_tick()
+    assert next.client.drafts.is_empty() && next.terrain.views.is_empty() && next.client.pending.is_none()
+    let scene = ui.Scene.open<Action>(8192, 1440.0, 1800.0)
+    scene.prefer(.Instant)
+    ridge_render(mut scene, mut next)
+    let banner = ui.key("canvas").child("signals").child("private")
+    if next.private_offer() is .Some(first) && first.editor != "Terrain" {
+        mesh_press(mut scene, mut next, banner.child("next"))
+    }
+    assert next.private_offer() is .Some(r) && r.editor == "Terrain" && r.revision == 10
+    mesh_press(mut scene, mut next, banner.child("resume"))
+    let _ = next.private_tick()
+    assert next.client.pending is .Some(q) && q.work.method == "author.source.inspect" && next.terrain.views.is_empty()
+    assert drain(mut next, inbox, outbox)
+    let _ = next.private_tick()
+    ridge_render(mut scene, mut next)
+    let .Some(resumed) = next.layout.canonical("Terrain") else { assert false; return }
+    let .Some(old) = e.terrain.views.get_view(panel) else { assert false; return }
+    assert next.terrain.views.get_view(resumed) is .Some(doc) && ridge_draft(doc, old) && !doc.staged
+    assert next.client.sources.get_view(resumed) is .Some(form) && form.scope_chosen && form.placement.is_empty()
+    assert next.client.drafts.is_empty() && next.private_offer() is .Some(left) && left.value == "Shore"
+    mesh_press(mut scene, mut next, ridge_canvas(resumed).child("view-tools").child("pan").child("terrain-Back to Scene"))
+    mesh_press(mut scene, mut next, banner.child("resume"))
+    let _ = next.private_tick()
+    assert next.private_offer().is_none() && next.client.drafts.lookup(3) == e.client.drafts.lookup(3)
+    assert next.terrain.views.get_view(resumed) is .Some(kept) && kept.stroke == old.stroke && kept.camera == old.camera
+    assert next.client.pending.is_none() && next.client.review.is_none()
+}
+
+priv fn ridge_review(mut scene: ui.Scene<Action>, mut e: Editor, dir: str, panel: u64,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.test.Asserts, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.json.Bad } {
+    let .Some(before) = e.terrain.views.get_view(panel) else { assert false; return }
+    let revision = before.revision
+    let stroke = before.stroke.clone()
+    let digest = before.digest.clone()
+    let .Some(preview) = before.preview else { assert false; return }
+    let impact = preview.impact.clone()
+    mesh_press(mut scene, mut e, ridge_card(panel).child("terrain-review"))
+    let .Some(req) = e.client.pending.clone() else { assert false; return }
+    assert req.work.method == "author.source.plan"
+    let peer_plan = editor_cli(dir, req.work.method, req.work.params)?
+    assert drain(mut e, inbox, outbox)
+    ridge_render(mut scene, mut e)
+    let .Some(form) = e.client.sources.get_view(panel) else { assert false; return }
+    let .Some(plan) = form.plan else { std.test.fail_msg("Terrain review did not yield a plan"); return }
+    assert plan.revision == revision && plan.scope == "shared" && plan.asset_id == "ridge"
+    // The authority binds the review digest to the writer and profile.
+    // All other fields, including the proposed source digest, must match.
+    let other = std.json.decode<SourcePlan>(peer_plan.encode())?
+    assert !other.digest.is_empty() && other.digest != plan.digest
+    other.digest = plan.digest.clone()
+    assert ichor.scene.canonical(ichor.rpc.success(other).data) == ichor.scene.canonical(ichor.rpc.success(plan).data)
+    assert plan.commands.len() == 1 && std.json.decode<ichor.terrain.Stroke>(plan.commands[0].encode())? == stroke
+    assert plan.diagnostics.len() == 2 &&
+        std.json.decode<ichor.terrain.Impact>((plan.diagnostics[1].get("impact") ?? .Null).encode())? == impact
+    let saved = ridge_saved(dir)?
+    assert saved.revision == revision && saved.source_digest == digest
+    assert scene.slab.shown.find(mesh_view(panel).child("source-Review Apply")).is_none()
+    mesh_press(mut scene, mut e, ridge_card(panel).child("terrain-apply"))
+    assert e.client.pending.is_none() && e.client.review is .Some(r) && r.owner == panel && r.method == "author.source.apply"
+    let controls = ui.key("canvas").child("review").child("actions")
+    assert scene.slab.shown.find(controls.child("cancel")).is_some()
+    mesh_press(mut scene, mut e, controls.child("submit"))
+    assert e.client.review.is_none() && e.client.pending is .Some(p) && p.work.method == "author.source.apply"
+}
+
+// Queue the reviewed edit, then let another writer alter one sample
+// outside this brush. A stale submission may not erase either edit.
+priv fn ridge_conflict(mut scene: ui.Scene<Action>, mut e: Editor, dir: str, panel: u64,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.test.Asserts, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.json.Bad } {
+    let .Some(prior) = e.terrain.views.lookup(panel) else { assert false; return }
+    let bump = ichor.terrain.Stroke { radius_mm: 1000, strength_bp: 10, falloff_bp: 0,
+        path: [.{ x_mm: 8000, z_mm: 8000 }] }
+    let write = SourceWrite { project_id: prior.target.project.clone(), scene_id: prior.target.scene.clone(),
+        content_generation: prior.generation.clone(), catalog: prior.catalog.clone(), scope: "shared",
+        expected_revision: prior.revision, source_revision: prior.source_revision, asset_id: prior.target.asset.clone(),
+        idempotency_key: .Some("other-sculptor"), commands: .Some([ichor.rpc.success(bump).data]) }
+    let other = editor_cli(dir, "author.source.apply", ichor.rpc.success(write).data)?
+    assert (other.get("revision") ?? .Null).as_u64() == .Some(12)
+    assert drain(mut e, inbox, outbox)
+    ridge_render(mut scene, mut e)
+    assert e.client.sources.get_view(panel) is .Some(stale) && stale.issue.contains("conflict.stale_revision") &&
+        stale.plan.is_none() && stale.dirty()
+    assert e.terrain.views.get_view(panel) is .Some(conflict) && conflict.stale && ridge_draft(conflict, prior) &&
+        conflict.source == prior.source
+    assert e.layout.roots[0].focus == panel && e.selected.get_view(2) is .Some(chosen) && chosen.object_id == "root"
+    let card = ridge_card(panel)
+    mesh_press(mut scene, mut e, card.child("terrain-Inspect current"))
+    assert drain(mut e, inbox, outbox)
+    ridge_render(mut scene, mut e)
+    let current = ridge_saved(dir)?
+    assert current.revision == 12 && e.client.sources.get_view(panel) is .Some(form) &&
+        form.incoming is .Some(updated) && updated.source_digest == current.source_digest
+    assert e.terrain.views.get_view(panel) is .Some(old) && old.stale && old.source.height(8, 8) == .Some(0)
+    mesh_press(mut scene, mut e, card.child("terrain-Replan on current"))
+    ridge_render(mut scene, mut e)
+    assert e.client.pending.is_none() && e.client.review.is_none()
+    assert e.terrain.views.get_view(panel) is .Some(next) && !next.staged && !next.stale &&
+        next.stroke == prior.stroke && next.camera == prior.camera && next.digest == current.source_digest &&
+        next.source.height(8, 8) == .Some(1) && next.source.height(0, 0) == .Some(350) &&
+        next.preview is .Some(edit) && edit.grid.height(8, 8) == .Some(1) && edit.grid.height(0, 0) == .Some(980)
+    ridge_review(mut scene, mut e, dir, panel, inbox, outbox)?
+}
+
+priv fn ridge_finish(mut scene: ui.Scene<Action>, mut e: Editor, dir: str, panel: u64, revision: u64,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>, restore: bool = false)
+    needs { std.test.Asserts, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.json.Bad, ichor.terrain.Error } {
+    let .Some(initial) = e.terrain.views.lookup(panel) else { assert false; return }
+    let .Some(preview) = initial.preview else { assert false; return }
+    let .Some(form) = e.client.sources.get_view(panel) else { assert false; return }
+    let .Some(plan) = form.plan else { assert false; return }
+    let planned = plan.source_digest.clone()
+    let actions: Vec<str> = ["Apply", "Undo", "Redo"]
+    if restore { actions.push("Undo") }
+    for step in 0..actions.len() {
+        let action = actions[step]
+        if step != 0 { rail_submit(mut scene, mut e, panel, action, "author.source.${std.text.lower(action)}") }
+        assert drain(mut e, inbox, outbox)
+        ridge_render(mut scene, mut e)
+        let saved = ridge_saved(dir)?
+        let grid = ichor.terrain.read(saved.data ?? .Null)?
+        assert saved.revision == revision + step && saved.source_revision == saved.revision
+        if step == 0 { assert saved.source_digest == planned }
+        if step % 2 == 0 { ridge_section(grid, initial.stroke) }
+        // The peer has already written its isolated point for every
+        // streamed reversal, including Undo back to the first pass.
+        assert grid.height(8, 8) == .Some(if revision == 11 { 0 } else { 1 })
+        assert grid == (if step % 2 == 1 { initial.source } else { preview.grid })
+        assert e.terrain.views.get_view(panel) is .Some(doc) && !doc.stale && !doc.dirty() && !doc.staged &&
+            doc.source == grid && doc.digest == saved.source_digest && doc.source_revision == saved.revision &&
+            doc.generation == saved.content_generation && doc.target == initial.target && doc.camera == initial.camera
+    }
+}
+
+priv fn ridge_publish(mut scene: ui.Scene<Action>, mut e: Editor, panel: u64,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) needs { std.test.Asserts } {
+    let view = mesh_view(panel)
+    mesh_press(mut scene, mut e, view.child("source-Read publication"))
+    assert drain(mut e, inbox, outbox)
+    ridge_render(mut scene, mut e)
+    mesh_type(mut scene, mut e, view.child("source-scene-license"), "CC0")
+    mesh_type(mut scene, mut e, view.child("source-scene-notice"), "Terrain seam fixture")
+    let .Some(before) = e.terrain.views.get_view(panel) else { assert false; return }
+    let generation = before.generation.clone()
+    let .Some(image) = e.terrain.images.get_view(panel) else { assert false; return }
+    let pixels = image.frame.pixels(.None, 3000, 6000)
+    for (button, method) in [("staging all scenes", "project.stage"), ("cook", "content.prepare"),
+        ("cancellation", "content.cancel"), ("cook", "content.prepare"), ("publication", "content.publish")] {
+        rail_submit(mut scene, mut e, panel, button, method)
+        assert drain(mut e, inbox, outbox)
+        ridge_render(mut scene, mut e)
+        assert e.client.projection is .Some(p) && p.snapshot.revision == 13 &&
+            (p.snapshot.content_generation == generation) == (method != "content.publish")
+    }
+    mesh_press(mut scene, mut e, ridge_card(panel).child("terrain-Inspect current"))
+    assert drain(mut e, inbox, outbox)
+    ridge_render(mut scene, mut e)
+    assert e.terrain.views.get_view(panel) is .Some(doc) && !doc.stale && doc.generation.starts_with("cg-5-") &&
+        doc.source.height(0, 0) == .Some(350) && doc.source_revision == 13
+    assert e.terrain.images.get_view(panel) is .Some(published) && published.frame.pixels(.None, 3000, 6000) == pixels
+}
+
+fn terrain_host(mut e: Editor, dir: str, scenario: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.test.Asserts, std.sys.Process, std.sys.Env, std.sys.Fs, DraftStore }
+    fails { std.sys.IoError, std.json.Bad, std.Malformed, ichor.terrain.Error } {
+    let scene = ui.Scene.open<Action>(8192, 1440.0, 1800.0)
+    scene.prefer(.Instant)
+    e.change(.Preset("Split Lens"))
+    ridge_render(mut scene, mut e)
+    split_select_root(mut scene, mut e, true)
+    if scenario == "terrain" {
+        split_name(mut scene, mut e, "Shore")
+    }
+    let original = e.layout.roots[0].clone()
+    let panel = ridge_open(mut scene, mut e, inbox, outbox)
+    let saved = ridge_saved(dir)?
+    assert saved.content_generation.starts_with("cg-4-") && e.terrain.views.get_view(panel) is .Some(first) &&
+        first.digest == saved.source_digest && first.source == ichor.terrain.read(saved.data ?? .Null)?
+    if scenario == "terrain-reopen" {
+        assert saved.revision == 13 && saved.source_revision == 13
+        ridge_publish(mut scene, mut e, panel, inbox, outbox)
+        return
+    }
+    assert saved.revision == 10 && saved.source_revision == 3
+    mesh_press(mut scene, mut e, mesh_view(panel).child("source-scope").child("shared"))
+    ridge_pass(mut scene, mut e, panel, true)
+    ridge_pass(mut scene, mut e, panel)
+    if scenario == "terrain" {
+        mesh_press(mut scene, mut e, ridge_canvas(panel).child("view-tools").child("orbit").child("terrain-Left"))
+        ridge_render(mut scene, mut e)
+        let .Some(half) = e.terrain.views.lookup(panel) else { assert false; return }
+        assert half.camera.yaw != 0.0
+        mesh_press(mut scene, mut e, ridge_canvas(panel).child("view-tools").child("pan").child("terrain-Back to Scene"))
+        assert e.layout.roots[0] == original && e.client.drafts.get_view(3) is .Some(d) && d.value == "Shore"
+        assert ridge_open(mut scene, mut e, inbox, outbox) == panel
+        assert e.terrain.views.get_view(panel) is .Some(kept) && ridge_draft(kept, half)
+        assert e.client.sources.get_view(panel) is .Some(same) && same.scope_chosen && same.placement.is_empty()
+        ridge_recover(e, panel, inbox, outbox)?
+        ridge_review(mut scene, mut e, dir, panel, inbox, outbox)?
+        ridge_finish(mut scene, mut e, dir, panel, 11, inbox, outbox)?
+        assert e.client.drafts.get_view(3) is .Some(draft) && draft.value == "Shore" && draft.revision == 10
+        return
+    }
+    ridge_review(mut scene, mut e, dir, panel, inbox, outbox)?
+    assert drain(mut e, inbox, outbox)
+    ridge_render(mut scene, mut e)
+    let raised = ridge_saved(dir)?
+    let initial = ichor.terrain.read(raised.data ?? .Null)?
+    assert raised.revision == 11 && initial.height(0, 0) == .Some(350) && initial.height(8, 8) == .Some(0)
+    ridge_strength(mut scene, mut e, panel)
+    ridge_pass(mut scene, mut e, panel)
+    mesh_press(mut scene, mut e, ridge_canvas(panel).child("view-tools").child("orbit").child("terrain-Right"))
+    ridge_render(mut scene, mut e)
+    ridge_review(mut scene, mut e, dir, panel, inbox, outbox)?
+    ridge_conflict(mut scene, mut e, dir, panel, inbox, outbox)?
+    ridge_finish(mut scene, mut e, dir, panel, 13, inbox, outbox)?
+
+    // Start each remaining tool on the same two-pass surface. Undo
+    // again after Redo so the outer peer can inspect both writers' work.
+    mesh_press(mut scene, mut e, ridge_canvas(panel).child("view-tools").child("orbit").child("terrain-Fit"))
+    ridge_render(mut scene, mut e)
+    let revision: u64 = 16
+    for (row, label) in [("sculpt", "Lower"), ("level", "Flatten"), ("level", "Smooth")] {
+        assert click(mut scene, mut e, ridge_card(panel).child(row).child("terrain-$label"))
+        ridge_render(mut scene, mut e)
+        assert e.terrain.views.get_view(panel) is .Some(brush) && brush.stroke.brush == std.text.lower(label) &&
+            brush.source.height(0, 0) == .Some(980) && brush.source.height(8, 8) == .Some(1)
+        ridge_pass(mut scene, mut e, panel)
+        ridge_review(mut scene, mut e, dir, panel, inbox, outbox)?
+        ridge_finish(mut scene, mut e, dir, panel, revision, inbox, outbox, true)?
+        revision += 4
+    }
+}

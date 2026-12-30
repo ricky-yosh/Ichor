@@ -1,0 +1,203 @@
+namespace ichor.cinema
+
+priv const COPIES: u64 = 120
+priv const FIRST_SEEK: u64 = 191
+priv const LAST_SEEK: u64 = (COPIES - 1) * 600 + 240
+
+// Concatenate placements on the three original tracks. Each clip returns
+// to its original source position, regardless of its new timeline time.
+priv fn long_cut() -> Sequence fails { Error } {
+    let unit = directed()?
+    let cut = unit.clone()
+    cut.duration *= COPIES
+    cut.shots.clear()
+    for track in mut cut.tracks { track.clips.clear() }
+    for n in 0..COPIES {
+        let shift = n * unit.duration
+        for original in unit.shots {
+            let shot = original.clone()
+            shot.id = "${original.id}-$n"
+            shot.start += shift
+            shot.end += shift
+            for key in mut shot.keys {
+                key.id.push("-$n")
+                key.tick += shift
+            }
+            cut.shots.push(move shot)
+        }
+        for i in 0..unit.tracks.len() {
+            let offset = shift * unit.tracks[i].units()
+            for original in unit.tracks[i].clips {
+                let clip = original.clone()
+                clip.id = "${original.id}-$n"
+                clip.start += offset
+                clip.end += offset
+                cut.tracks[i].clips.push(move clip)
+            }
+        }
+    }
+    cut.validate()?
+    cut
+}
+
+// The immutable sorted placements form the lookup index. Count allocated
+// vector slots, including spare capacity, for one pinned film. All fixture
+// strings fit Blood 0.0.26's inline representation. Excludes allocator
+// metadata, scene bindings, decoded media, mixer scratch and test oracles.
+priv fn index_bytes(cut: Sequence) -> u64 {
+    let bytes = std.mem.size_of<Sequence>() + cut.shots.cap() * std.mem.size_of<Shot>() +
+        cut.tracks.cap() * std.mem.size_of<Track>() + cut.retired.cap() * std.mem.size_of<str>()
+    for shot in cut.shots {
+        bytes += shot.keys.cap() * std.mem.size_of<Key>()
+        for key in shot.keys { bytes += key.value.cap() * std.mem.size_of<f64>() }
+    }
+    for track in cut.tracks { bytes += track.clips.cap() * std.mem.size_of<Clip>() }
+    bytes
+}
+
+// Independent of the mixer and the placement lookup. The reviewed source
+// starts at the same sample as its timeline trim. Apply the declared fade
+// and the single Foley impulse before rounding the sum.
+priv fn directed_mix(tick: u64) -> Vec<i16> {
+    let expected = Vec.filled<i16>(STRIDE, 0)
+    if tick < 192 { return expected }
+    let gain = std.f64.pow(10.0, -0.3)
+    for i in 0..STRIDE {
+        let sample = tick * STRIDE + i
+        let fade = std.num.min(1.0, (sample - 153600).to_f64() / 2400.0)
+        let splash = if sample == 192137 { 4096.0 } else { 0.0 }
+        expected[i] = (tone(sample).to_f64() * gain * fade + splash).round().to_i16()
+    }
+    expected
+}
+
+priv struct Destination {
+    frame: Frame, dry: Vec<i16>, projection: ichor.scene.Scene, view: ichor.render.View,
+}
+
+priv fn destination(scene: ichor.scene.Scene, frame: Frame, dry: Vec<i16>) -> Destination fails { ichor.render.Error } {
+    let projection = scene.clone()
+    let view = ichor.render.cinema_view(mut projection, frame, IMAGE_WIDTH, IMAGE_HEIGHT)?
+    Destination { frame: frame.clone(), dry: dry.clone(), projection, view }
+}
+
+test "CINEMA-002 cinema-dawn-v1 120 directed copies and 100 alternating seeks match linear playback" {
+    provide { std.sys.Host } {
+        let cut = long_cut()?
+        assert cut.duration == 72000 && cut.shots.len() == 360 && cut.tracks.len() == 3
+        for track in cut.tracks { assert track.clips.len() == COPIES }
+        let content = publish_dawn(cut)?
+        let project = ichor.scene.State.new()
+        project.content_generation = ichor.content.generation(content)
+        project.scenes[0] = dawn_scene()
+        let before = project.clone()
+        let scene = project.scenes[0]
+        let film = bind(content, project.content_generation, scene, "dawn")?
+        assert film.sequence == cut && film.media.animation.len() == 1 && film.media.audio.len() == 2
+        let bytes = index_bytes(film.sequence)
+        let game = Director.new()
+        let id = game.trigger(film.clone(), scene, "main", "arrival")?
+        let reference: Vec<Destination> = []
+        let first: Vec<Vec<i16>> = []
+        let depth: u64 = 0
+        for tick in 0..film.duration() {
+            let n = tick / 600
+            let t = tick % 600
+            let step = game.advance(id, scene)?
+            let frame = step.frame ?? fail error("test", "linear")
+            assert step.tick == tick && frame.tick == tick && !step.cancel_previous && step.lost.is_none()
+            assert frame.cut == (t == 0 || t == 192 || t == 438)
+            let shot = if t < 192 { "A" } else if t < 438 { "B" } else { "C" }
+            assert frame.shot == "$shot-$n"
+            let starts = game.drain(id)?
+            depth = std.num.max(depth, starts.len())
+            assert starts == step.starts
+            if t == 192 {
+                assert starts.len() == 1 && starts[0].clip == "theme-$n"
+                assert starts[0].sample == tick * STRIDE && starts[0].source_in == 153600
+            } else if t == 240 {
+                assert starts.len() == 1 && starts[0].clip == "splash-$n"
+                assert starts[0].sample == tick * STRIDE + 137 && starts[0].source_in == 0
+            } else { assert starts.is_empty() }
+            let dry = game.mix(id, tick * STRIDE, STRIDE)?
+            if tick == FIRST_SEEK || tick == LAST_SEEK {
+                assert !frame.cut && frame.poses.len() == 1 && frame.poses[0].clip == "swing-$n"
+                let pose = frame.poses[0]
+                if t == 191 {
+                    assert frame.camera == "lighthouse" && pose.source_tick == 23 && pose.value[0] == 2.875
+                    assert dry == Vec.filled<i16>(STRIDE, 0)
+                } else {
+                    assert frame.camera == "boat" && frame.position[0] == 2.0 && frame.fov == 50.0
+                    assert (frame.orientation[1] - (std.f64.PI / 24.0).sin()).abs() < 1.0e-10
+                    assert pose.source_tick == 72 && pose.value[0] == 9.0 && dry[137] == 4232
+                }
+                reference.push(destination(scene, frame, dry)?)
+            }
+            if n == 0 {
+                assert dry == directed_mix(t)
+                first.push(move dry)
+            } else { assert dry == first[t] }
+        }
+        assert reference.len() == 2 && depth == 1 && game.cursor(id)? == 72000
+        let preview = Preview.new()
+        let times: Vec<u64> = []
+        let missed: u64 = 0
+        for i in 0..100 {
+            let linear = reference[i % 2]
+            let tick = linear.frame.tick
+            let start = std.sys.Clock.now()
+            let query = preview.seek(project, scene.scene_id, "dawn", tick)?
+            let result = film.scrub(query)?
+            let accepted = preview.accept(project, result)
+            let dry = film.mix(tick * STRIDE, STRIDE)?
+            let elapsed = std.sys.Clock.now() - start
+            if elapsed > 1_000_000_000 / HZ { missed += 1 }
+            times.push(elapsed)
+            assert accepted && preview.visible() == .Some(result.clone()) && result.audio.is_none()
+            let expected = linear.frame.clone()
+            expected.cut = true
+            assert result.frame == expected && dry == linear.dry
+            let actual = destination(scene, result.frame, dry)?
+            assert actual.projection == linear.projection && actual.view == linear.view
+            assert game.cursor(id)? == 72000 && game.drain(id)?.is_empty()
+            if i < 2 {
+                // Check the two destinations through the complete read path
+                // as well. Reopening media and rendering are outside timing.
+                assert observe(project, content, query)? == result
+                let rendered = ichor.render.cinema_frame(project, content, scene.scene_id, result.frame, IMAGE_WIDTH, IMAGE_HEIGHT)?
+                assert rendered.reset is .CameraCut && rendered.viewport == .Some(linear.view.clone())
+            }
+        }
+        assert project == before && index_bytes(film.sequence) == bytes
+        let end = game.advance(id, scene)?
+        assert end.tick == 72000 && end.cancel_previous && end.frame.is_none()
+        game.release(id, .Both)?
+        assert game.pinned() == 0
+
+        // Explicit playback from the last seek starts the active Music at
+        // source sample 192000 and Foley 137 samples into this tick. Leave
+        // both queued across the loop to exercise cancellation and stop.
+        let listen = Director.new()
+        let pass = listen.audition(move film, scene, "private", LAST_SEEK, LAST_SEEK + 1, true)?
+        for n in 1..=2 {
+            let step = listen.advance(pass, scene)?
+            assert step.pass == n && step.cancel_previous == (n == 2) && step.frame is .Some(frame) && frame.cut
+            assert step.starts.len() == 2 && step.starts[0].clip == "theme-119" && step.starts[1].clip == "splash-119"
+            assert step.starts[0].source_in == 192000 && step.starts[0].offset == 38400
+            assert step.starts[1].sample == LAST_SEEK * STRIDE + 137
+            assert listen.mix(pass, LAST_SEEK * STRIDE, STRIDE)? == reference[1].dry
+            assert listen.players[0].queue == step.starts
+            depth = std.num.max(depth, listen.players[0].queue.len())
+        }
+        assert listen.stop(pass)?.cancel_previous && listen.drain(pass)?.is_empty()
+        listen.release(pass, .Both)?
+        assert listen.pinned() == 0 && depth == 2 && bytes <= 262144 && times.len() == 100
+        // Keep the original order for an independent check of the percentile.
+        // Report timing against this Linux software profile outside CI gates.
+        std.sys.Stdio.eprintln("CINEMA-002 seek_ns=${std.json.encode(times)}")
+        times.sort()
+        let within = times[94] <= 1_000_000 && missed == 0
+        let timing = "p95_ns=${times[94]} max_ns=${times[99]} missed_60hz=$missed within_timing_budget=$within"
+        std.sys.Stdio.eprintln("CINEMA-002 pinned seeks=100 $timing peak_index_bytes=$bytes peak_queue=$depth")
+    }
+}

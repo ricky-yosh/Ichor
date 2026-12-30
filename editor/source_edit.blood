@@ -1,0 +1,287 @@
+namespace ichoreditor
+
+@derive(std.Json)
+struct SourceWrite {
+    project_id: str, scene_id: str, expected_revision: u64, content_generation: str, catalog: str,
+    asset_id: str, source_revision: u64, scope: str, schema: u64 = 1,
+    @std.Json(omit_empty: true) commands: Option<Vec<std.json.Value>> = .None,
+    @std.Json(omit_empty: true) idempotency_key: Option<str> = .None,
+    @std.Json(omit_empty: true) digest: Option<str> = .None,
+    @std.Json(omit_empty: true) transaction_id: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct SourceCreate {
+    op: str = "source.create", kind: str, name: str, license: str, notice: str, placements: Vec<str>,
+}
+
+@derive(std.Json)
+priv struct SourceFork { op: str = "source.fork", object_id: str, asset_id: str }
+
+@derive(std.Json)
+priv struct SourceRename { op: str = "source.rename", name: str }
+
+priv fn SourcePanel.gesture(state: SourcePanel, scene: Snapshot) -> Option<Vec<std.json.Value>> {
+    if !state.sprite_ready() { return .None }
+    if state.stale(scene) || state.asset.trim().is_empty() || state.name.trim().is_empty() { return .None }
+    let commands: Vec<std.json.Value> = []
+    if state.source is .Some(info) {
+        if (!info.issue.is_empty() && !state.reprojecting()) || info.data.is_none() ||
+            (info.placements.len() > 1 && !state.fork && !state.scope_chosen) { return .None }
+        if state.fork {
+            let index = scene.index(state.placement)?
+            let item = scene.objects[index]
+            if state.fork_id.trim().is_empty() || state.fork_id == state.asset ||
+                item.asset_id != state.asset || !info.placements.contains(SourcePlacement {
+                    scene_id: scene.scene_id.clone(), object_id: item.object_id.clone(), generation: item.generation,
+                }) { return .None }
+            commands.push(ichor.rpc.success(SourceFork {
+                asset_id: state.fork_id.clone(), object_id: state.placement.clone(),
+            }).data.clone())
+        }
+        if info.name != state.name { commands.push(ichor.rpc.success(SourceRename { name: state.name.clone() }).data.clone()) }
+    } else {
+        if state.fork || state.license.trim().is_empty() || state.notice.trim().is_empty() ||
+            (state.base is .Some(base) && base.source_revision != 0) ||
+            (state.history is .Some(h) && h.asset == state.asset && h.revision != 0) { return .None }
+        let uses: Vec<str> = []
+        if !state.placement.is_empty() {
+            let i = scene.index(state.placement)?
+            if !scene.objects[i].asset_id.is_empty() { return .None }
+            uses.push(state.placement.clone())
+        }
+        commands.push(ichor.rpc.success(SourceCreate {
+            kind: state.kind.clone(), name: state.name.clone(), license: state.license.clone(),
+            notice: state.notice.clone(), placements: move uses,
+        }).data.clone())
+    }
+    for command in state.commands { commands.push(command.clone()) }
+    if commands.is_empty() || commands.len() > 64 { return .None }
+    .Some(move commands)
+}
+
+priv fn SourcePanel.write(state: SourcePanel, scene: Snapshot) -> Option<SourceWrite> {
+    let base = source_base(scene, state.source)
+    if state.base is .Some(pin) && pin != base { return .None }
+    .Some(SourceWrite {
+        project_id: base.project.clone(), scene_id: base.scene.clone(), expected_revision: base.revision,
+        content_generation: base.content.clone(), catalog: base.catalog.clone(), asset_id: state.asset.clone(),
+        source_revision: base.source_revision, scope: state.scope(), commands: .Some(state.gesture(scene)?),
+    })
+}
+
+// A single continuation belongs to the exact read. Dropping or replacing
+// that request also retires the intent. Never carry it across a write.
+struct HeldPreview {
+    request: SourceRequest, kind: str, fingerprint: str,
+    picker: Option<PickerOrigin> = .None,
+}
+
+fn Session.preview_slot(c: Session, replacing_picker: bool = false) -> bool {
+    if c.unresolved.is_some() || c.review.is_some() { return false }
+    let .Some(req) = c.pending else { return true }
+    if !replacing_picker && req.preview is .Some(held) && held.picker.is_some() { return false }
+    if req.reason is .RefreshCatalog { return true }
+    if !(req.grant is .Some(tool) && tool.read) { return false }
+    req.reason is .Poll || req.reason is .Published(_) || req.reason is .Watch(_) ||
+        (req.reason is .MusicRead { listen, .. } && listen.is_none())
+}
+
+priv fn SourceRequest.for_draft(req: SourceRequest, panel: u64, state: SourcePanel) -> bool {
+    req.read is .Plan && req.panel == panel && req.version == state.version && req.asset == state.asset
+}
+
+fn Session.previewing(c: Session, panel: u64, state: SourcePanel) -> bool {
+    let .Some(req) = c.pending else { return false }
+    (req.reason is .Source(read) && read.for_draft(panel, state)) ||
+        (req.preview is .Some(held) && held.request.for_draft(panel, state))
+}
+
+priv fn Editor.preview_visible(e: Editor, held: HeldPreview) -> bool {
+    let id = held.request.panel
+    let .Some(pos) = e.layout.locate(id) else { return false }
+    let root = e.layout.roots[pos.root]
+    let group = root.groups[pos.group]
+    group.active == id && e.visible(root, group) && source_kind(group.panels[pos.tab].kind) == held.kind
+}
+
+fn Editor.cancel_hidden_preview(mut e: Editor) {
+    if !(e.client.pending is .Some(req) && req.preview is .Some(held) && !e.preview_visible(held)) { return }
+    let .Some(req) = std.mem.replace(mut e.client.pending, .None) else { return }
+    let preview = std.mem.replace(mut req.preview, .None)
+    e.client.pending = .Some(move req)
+    e.resume_preview(preview, false)
+}
+
+fn Editor.resume_preview(mut e: Editor, preview: Option<HeldPreview>, success: bool) {
+    let .Some(held) = preview else { return }
+    if held.picker is .Some(origin) { e.resume_picker(held, origin, success); return }
+    let id = held.request.panel
+    let .Some(state) = e.client.sources.get_view(id) else { return }
+    if !held.request.for_draft(id, state) || state.kind != held.kind || state.plan.is_some() ||
+        !state.issue.is_empty() { return }
+    // A periodic catalog poll can span multiple pages. Only the next
+    // page of that same refresh may inherit the held read.
+    let paging = e.client.loading.is_some() && e.client.pending is .Some(next) && next.reason is .RefreshCatalog
+    if success && (e.client.pending.is_none() || paging) && e.client.preview_slot() && e.preview_visible(held) &&
+        e.client.source_readable() && e.client.allowed("author.source.apply") &&
+        e.client.catalog is .Some(cat) && cat.reads("author.source.plan", "project") &&
+        (state.kind != "texture" || e.client.allowed("author.source.surface")) &&
+        !e.unstaged_mesh(id) && !e.unstaged_terrain(id) && e.client.projection is .Some(p) &&
+        p.stale.is_empty() && held.request.base == source_base(p.snapshot, state.source) &&
+        state.write(p.snapshot) is .Some(write) && ichor.content.digest(ichor.rpc.success(write).data.encode()) == held.fingerprint {
+        e.client.source_plan(id)
+        return
+    }
+    let .Some(draft) = e.client.sources.remove(id) else { return }
+    draft.issue = "Preview paused. Check the source and choose Preview changes again."
+    e.client.sources.insert(id, move draft)
+}
+
+fn Session.source_plan(mut c: Session, panel: u64) {
+    if !c.allowed("author.source.plan") || !c.allowed("author.source.apply") { return }
+    if c.sources.get_view(panel) is .Some(current) && c.previewing(panel, current) { return }
+    if !c.preview_slot() || (c.pending is .Some(req) && req.preview is .Some(held) && held.request.panel != panel) {
+        c.status = "Finish the current request or review, then choose Preview changes."
+        return
+    }
+    let .Some(p) = c.projection else { return }
+    let .Some(state) = c.sources.remove(panel) else { return }
+    state.plan = .None
+    if state.kind == "cinema" && !c.cinema_access(state.commands) {
+        state.issue = "Check source and media access before previewing."
+        c.sources.insert(panel, move state)
+        return
+    }
+    let .Some(write) = state.write(p.snapshot) else {
+        state.issue = "Check your draft, placement, license and source revision."
+        c.sources.insert(panel, move state)
+        return
+    }
+    let base = source_base(p.snapshot, state.source)
+    let request = SourceRequest { panel, version: state.version, asset: state.asset.clone(), base, read: .Plan }
+    let params = ichor.rpc.success(write).data
+    let encoded = params.encode()
+    if encoded.len() > 1048000 || !ichor.rpc.unique(params) || !p.stale.is_empty() {
+        state.issue = "Refresh the project and check the size and values of this edit."
+    } else {
+        state.issue = ""
+        if std.mem.replace(mut c.pending, .None) is .Some(req) {
+            req.preview = .Some(HeldPreview { request: move request, kind: state.kind.clone(),
+                fingerprint: ichor.content.digest(encoded) })
+            c.pending = .Some(move req)
+        } else { c.queue("author.source.plan", params, .Source(move request)) }
+    }
+    c.sources.insert(panel, move state)
+}
+
+fn SourcePanel.preview(mut state: SourcePanel, data: std.json.Value, scene: Snapshot) -> bool {
+    let plan = std.json.decode<SourcePlan>(data.encode()) ?? return false
+    let .Some(write) = state.write(scene) else { return false }
+    if plan.project_id != write.project_id || plan.scene_id != write.scene_id || plan.revision != write.expected_revision ||
+        plan.content_generation != write.content_generation || plan.catalog != write.catalog ||
+        plan.asset_id != state.output() || plan.scope != write.scope || plan.source_revision != write.source_revision ||
+        plan.schema != write.schema || plan.digest.is_empty() || plan.source_digest.is_empty() ||
+        !plan.changed_paths.contains("source/${plan.asset_id}") ||
+        ichor.scene.canonical(ichor.rpc.success(plan.commands).data) != ichor.scene.canonical(ichor.rpc.success(write.commands).data) {
+        return false
+    }
+    if !state.fork && state.source is .Some(old) {
+        if plan.placements != old.placements { return false }
+    } else if state.placement.is_empty() {
+        if !plan.placements.is_empty() { return false }
+    } else {
+        let .Some(i) = scene.index(state.placement) else { return false }
+        if plan.placements.len() != 1 || plan.placements[0].scene_id != scene.scene_id ||
+            plan.placements[0].object_id != state.placement || plan.placements[0].generation != scene.objects[i].generation {
+            return false
+        }
+    }
+    if state.kind == "terrain" && !state.terrain_plan(plan) { return false }
+    if !state.paint_matches(plan) { return false }
+    state.plan = .Some(move plan)
+    true
+}
+
+fn Session.source_review(mut c: Session, panel: u64, method: str, params: std.json.Value, description: str,
+    move stamp: SourceReview) {
+    // Opening a review is local. Submit still requires an idle slot and
+    // rechecks the plan against the current revision and grant.
+    let history = method == "author.source.undo" || method == "author.source.redo"
+    if !c.preview_slot() || (c.pending.is_some() && method != "author.source.apply" && !history) {
+        if history { c.status = "Finish the current request or review, then review this change again." }
+        return
+    }
+    c.prepare(panel, method, params, description)
+    let .Some(item) = std.mem.replace(mut c.review, .None) else { return }
+    item.source = .Some(move stamp)
+    c.review = .Some(move item)
+}
+
+fn Session.source_apply(mut c: Session, panel: u64) {
+    let .Some(p) = c.projection else { return }
+    let .Some(state) = c.sources.get_view(panel) else { return }
+    let .Some(plan) = state.plan else { return }
+    if state.kind == "cinema" && !c.cinema_access(state.commands) { return }
+    let .Some(write) = state.write(p.snapshot) else { c.status = "Source changed. Inspect and preview again."; return }
+    write.idempotency_key = .Some(c.key())
+    write.digest = .Some(plan.digest.clone())
+    let stamp = SourceReview {
+        version: state.version, base: source_base(p.snapshot, state.source),
+        asset: plan.asset_id.clone(), digest: plan.source_digest.clone(),
+        focus: if plan.scope == "fork" && plan.placements.len() == 1 { .Some(plan.placements[0].clone()) } else { .None },
+    }
+    if stamp.focus.is_some() && state.source is .Some(info) {
+        stamp.origin = .Some(ForkOrigin { asset: info.asset_id.clone(), created: info.created_revision,
+            revision: info.source_revision, digest: info.source_digest.clone() })
+    }
+    let change = if state.summary.is_empty() { "Save ${state.name}" } else { state.summary.clone() }
+    let description = source_review_description(plan, change)
+    c.source_review(panel, "author.source.apply", ichor.rpc.success(write).data, description, move stamp)
+}
+
+fn Session.source_reverse(mut c: Session, panel: u64, redo: bool) {
+    let .Some(p) = c.projection else { return }
+    let .Some(state) = c.sources.get_view(panel) else { return }
+    let .Some(h) = state.history else { return }
+    if h.redo != redo || !p.stale.is_empty() || !state.can_reverse(h, p.snapshot) {
+        c.status = "Check the saved source and finish the current draft first."
+        return
+    }
+    let method = if redo { "author.source.redo" } else { "author.source.undo" }
+    let base = source_base(p.snapshot, .None)
+    let write = SourceWrite {
+        project_id: base.project.clone(), scene_id: h.scene.clone(), expected_revision: base.revision,
+        content_generation: base.content.clone(), catalog: base.catalog.clone(),
+        asset_id: h.asset.clone(), source_revision: h.revision, scope: h.scope.clone(),
+        idempotency_key: .Some(c.key()), transaction_id: .Some(h.transaction.clone()),
+    }
+    let stamp = SourceReview { version: state.version, asset: h.asset.clone(),
+        focus: h.focus.clone(), origin: h.origin.clone(), base }
+    let description = "${h.asset} · ${h.scope} · reverse transaction ${h.transaction} at project r${p.snapshot.revision}"
+    c.source_review(panel, method, ichor.rpc.success(write).data, description, move stamp)
+}
+
+fn Session.source_ready(mut c: Session, item: Review) -> bool {
+    if (item.method == "content.publish" || item.method == "project.stage") && c.source_dirty() > 0 {
+        c.status = "Finish open source drafts before staging or publishing."
+        return false
+    }
+    let .Some(stamp) = item.source else { return true }
+    let valid = c.allowed("author.source.inspect") && c.sources.get_view(item.owner) is .Some(state) &&
+        state.version == stamp.version && c.projection is .Some(p) && p.stale.is_empty() && stamp.base.current(p.snapshot) &&
+        ((item.method != "author.source.undo" && item.method != "author.source.redo") ||
+            (state.history is .Some(h) && h.redo == (item.method == "author.source.redo") &&
+                h.transaction == text_at(item.params, "transaction_id") && state.can_reverse(h, p.snapshot))) &&
+        (item.method != "author.source.apply" || (c.allowed("author.source.plan") &&
+            (state.kind != "cinema" || c.cinema_access(state.commands)) &&
+            state.plan is .Some(plan) && plan.digest == text_at(item.params, "digest") &&
+            plan.asset_id == stamp.asset && plan.source_digest == stamp.digest && !state.stale(p.snapshot)))
+    if !valid {
+        c.review = .None
+        c.status = if item.method == "author.source.undo" || item.method == "author.source.redo" {
+            "Source or project changed. Inspect the source and review the reversal again."
+        } else { "Source or project changed. Inspect and preview again." }
+    }
+    valid
+}

@@ -1,0 +1,142 @@
+namespace ichoreditor
+
+// The project service owns the projection. Keep each view's disclosure local
+// and independent of the project, camera and persistent layout.
+fn Editor.stage_details(mut e: Editor, source: Stamp, open: bool) {
+    let .Some(pos) = e.layout.locate(source.panel) else { return }
+    let root = e.layout.roots[pos.root]
+    let tabs = root.groups[pos.group]
+    let panel = tabs.panels[pos.tab].clone()
+    let .Some(p) = e.client.projection else { return }
+    if e.client.phase != .Live || !e.client.allowed("session.snapshot") || !e.visible(root, tabs) ||
+        tabs.active != source.panel || panel.kind != "Scene" || source != e.frame(root, panel, p) ||
+        e.grab.is_some() || e.client.review.is_some() { return }
+    let id = source.panel
+    e.panel_focus(id)
+    let _ = e.folded_scroll.remove(id)
+    if open { let _ = e.stage_open.insert(id) }
+    else { e.close_details(panel) }
+}
+
+fn Editor.close_details(mut e: Editor, panel: Panel) {
+    let id = panel.id
+    let _ = e.stage_open.remove(id)
+    let _ = e.folded_scroll.remove(id)
+    if panel.scroll != 0 { let _ = e.layout.commit(.Scroll { id, value: 0 }) }
+    let _ = e.pane_controls.remove(id)
+}
+
+fn Editor.stage_expanded(e: Editor, id: u64) -> bool {
+    if id == 0 { return false }
+    if e.stage_open.contains(id) || e.client.scenes.panel == id || e.replay.contains(id) { return true }
+    // Opening the wider scroller can clamp its visible offset to zero.
+    // Use the saved offset so the resulting layout is stable on remount.
+    let .Some(pos) = e.layout.locate(id) else { return false }
+    let saved = e.layout.roots[pos.root].groups[pos.group].panels[pos.tab].scroll
+    saved != 0 && e.folded_scroll.lookup(id) != .Some(saved)
+}
+
+priv fn stage_id(e: Editor, pane: u64) -> u64 {
+    for root in e.layout.roots {
+        for group in root.groups { if group.id == pane { return group.active } }
+    }
+    0
+}
+
+// Extend the work plane under the small disclosure and out to every edge.
+// Projection, input and Inspector placement share one uniformly scaled image.
+fn scene_plane(a: Appearance, pane: PaneRect) -> PaneRect {
+    let top = std.num.min(workspace_row(a), pane.height)
+    PaneRect { y: pane.y + top, height: pane.height - top, ..pane }
+}
+
+fn scene_card_bounds(e: Editor, pane: PaneRect) -> PaneRect {
+    let plane = scene_plane(e.appearance, pane)
+    let row = workspace_row(e.appearance)
+    let id = stage_id(e, pane.id)
+    let open = e.stage_expanded(id)
+    let top = std.num.min(plane.height, if open { std.num.min(row * 8, plane.height / 2) } else { row })
+    // Leave room for the target summary, two fields, hints and both actions
+    // together. Keep the compact scroller where extra rows would hide the pick.
+    if open && plane.height / 2 > top && e.client.allowed("point.grant") &&
+        e.point_reference(id) is .Some(target) && e.views.get_view(id) is .Some(view) {
+        let image = if view.stamp.published.is_some() { plane } else { scene_image_bounds(e, pane) }
+        if projected(view, target.object_id, image) is .Some(bounds) {
+            let room = bounds.y.saturating_sub(plane.y + e.appearance.gap().to_u64())
+            top = std.num.max(top, std.num.min(room, std.num.min(row * 10, plane.height / 2)))
+        }
+    }
+    PaneRect { y: plane.y + top, height: plane.height - top, ..plane }
+}
+
+fn scene_image_bounds(e: Editor, pane: PaneRect) -> PaneRect {
+    let plane = scene_plane(e.appearance, pane)
+    let row = std.num.min(workspace_row(e.appearance), plane.height)
+    let area = PaneRect { y: plane.y + row, height: plane.height - row, ..plane }
+    let width = std.num.min(area.width, area.height * FRAME_W / FRAME_H)
+    // Match Rune's centred column, including odd split remainders.
+    width = width.saturating_sub((area.width - width) % 2)
+    let height = width * FRAME_H / FRAME_W
+    PaneRect { id: pane.id, x: area.x + (area.width - width) / 2, y: area.y + (area.height - height) / 2, width, height }
+}
+
+priv fn stage_grid(mut c: ui.canvas.Ctx, w: f32, h: f32, center: f32, camera: f64, unit: f32, horizontal: bool) {
+    // Skip intermediate lines on very small splits, keeping the origin fixed.
+    let span = if horizontal { h } else { w }
+    if unit <= 0.0 { return }
+    let stride: i64 = 1
+    while unit * stride.to_f32() < std.num.max(10.0, span / 112.0) { stride *= 2 }
+    let whole = camera.round().to_i64()
+    let first = whole - whole % stride
+    let start = center - (camera - first.to_f64()).to_f32() * unit
+    let count = (span / (unit * stride.to_f32())).ceil().to_i64() + 2
+    for i in 0..=(count * 2).to_u64() {
+        let delta = (i.to_i64() - count) * stride
+        let k = first + delta
+        let p = start + delta.to_f32() * unit
+        if p < 0.0 || p >= span { continue }
+        let alpha: f32 = if k == 0 { 0.42 } else if k % (stride * 4) == 0 { 0.22 } else { 0.12 }
+        let line = ui.canvas.StrokeStyle { ink: ui.Color.from_rgb(0x467d72, alpha), width: if k == 0 { 1.35 } else { 0.85 } }
+        if horizontal { c.line(ui.canvas.Pt.new(0.0, p), ui.canvas.Pt.new(w, p), line) }
+        else { c.line(ui.canvas.Pt.new(p, 0.0), ui.canvas.Pt.new(p, h), line) }
+    }
+}
+
+fn stage_plane(mut v: ui.View<Action>, e: Editor, panel: Panel, pane: PaneRect) {
+    let plane = scene_plane(e.appearance, pane)
+    let image = scene_image_bounds(e, pane)
+    if image.width == 0 || image.height == 0 { return }
+    let width = plane.width.to_f32()
+    let height = plane.height.to_f32()
+    let x = (image.x - plane.x).to_f32() + image.width.to_f32() * 0.5
+    let y = (image.y - plane.y).to_f32() + image.height.to_f32() * 0.5
+    let offset = e.scene_offset(panel.id)
+    let step = panel.magnification.to_f32() * 0.016
+    v.col("plane-${panel.id}", place(plane)) { mut v =>
+        let style = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xdce9df, 1.0)), clip_children: true })
+        v.canvas_static_styled("paper", ui.Size { w: width, h: height }, style) { mut c =>
+            let tl = ui.canvas.Pt.new(0.0, 0.0)
+            let tr = ui.canvas.Pt.new(width, 0.0)
+            let bl = ui.canvas.Pt.new(0.0, height)
+            let br = ui.canvas.Pt.new(width, height)
+            let sun = ui.Color.from_rgb(0xfaf4e4, 1.0)
+            let sky = ui.Color.from_rgb(0xdfede5, 1.0)
+            let mist = ui.Color.from_rgb(0xc3ded6, 1.0)
+            c.tri(tl, tr, bl, sun, sky, sky, 0)
+            c.tri(bl, tr, br, sky, sky, mist, 0)
+            if !e.layout.quiet {
+                stage_grid(mut c, width, height, x, panel.x.to_f64() + offset.x, step * image.width.to_f32() / FRAME_W.to_f32(), false)
+                stage_grid(mut c, width, height, y, panel.y.to_f64() + offset.y, step * image.height.to_f32() / FRAME_H.to_f32(), true)
+            }
+        }
+        // Position review reuses the plane without installing a hit target.
+        if e.client.review.is_none() && e.views.get_view(panel.id) is .Some(view) && !view.image.is_none() {
+            let source = view.stamp.clone()
+            v.on_input { move input =>
+                if input.kind is .Down { .. } && input.x >= 0.0 && input.y >= 0.0 &&
+                    input.x < input.rect.w && input.y < input.rect.h { .Send(.StageMiss(source.clone())) }
+                else { .Pass }
+            }
+        }
+    }
+}

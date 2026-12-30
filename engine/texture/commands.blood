@@ -1,0 +1,159 @@
+namespace ichor.texture
+
+priv fn field(name: str, shape: ichor.catalog.Shape) -> ichor.catalog.Field {
+    ichor.catalog.field(name, shape)
+}
+
+priv fn option(name: str, shape: ichor.catalog.Shape) -> ichor.catalog.Field {
+    ichor.catalog.optional(name, shape)
+}
+
+priv fn command(op: str, fields: Vec<ichor.catalog.Field>) -> ichor.catalog.Shape {
+    let record: Vec<ichor.catalog.Field> = [field("op", .Choice(["texture.$op"]))]
+    record.append_cloned(fields)
+    .Record(move record)
+}
+
+/// Brush diameters and spacing are viewport pixels. Camera angles are
+/// radians, the center is in scene metres and the scale is pixels/metre.
+/// No client command accepts texels, masks, hits or caller-owned geometry.
+pub fn commands() -> Vec<ichor.catalog.Shape> {
+    let coord: ichor.catalog.Shape = .Record([field("x", .Number), field("y", .Number)])
+    let point: ichor.catalog.Shape = .Record([field("x", .Number), field("y", .Number), field("z", .Number)])
+    let camera = field("camera", .Record([field("width", .Range(1, 4096)), field("height", .Range(1, 4096)),
+        field("center", point), field("scale", .Number), option("yaw", .Number), option("pitch", .Number)]))
+    let brush = field("brush", .Record([field("diameter", .Number), field("hardness", .Number),
+        field("opacity", .Number), option("spacing", .Number), option("flow", .Number)]))
+    let ink = field("ink", .Record([option("rgb", .Range(0, 16777215)), option("occlusion", .Byte),
+        option("roughness", .Byte), option("metallic", .Byte), option("normal", point), option("mask", .Number)]))
+    let base = field("base", .Record([option("color", .Range(0, 4294967295)), option("packed", .Range(0, 4294967295)),
+        option("tint", .Range(0, 4294967295)), option("lit", .Bool)]))
+    let width = field("width", .Range(1, 2048))
+    let height = field("height", .Range(1, 2048))
+    let placement = field("object_id", .Text)
+    let layer = field("layer", .UInt)
+    let stroke = field("stroke", .UInt)
+    let index = field("index", .UInt)
+    let visible = field("visible", .Bool)
+    [
+        command("create", [placement.clone(), width.clone(), height.clone(), field("gutter", .Range(0, 16)), field("mip", .Bool), base]),
+        command("reproject", [placement.clone(), width, height, field("accept", .Bool)]),
+        command("paint", [placement, option("model_digest", .Text), layer.clone(), camera, brush, field("path", .BoundedList(coord, 1, PATH_LIMIT)),
+            ink.clone(), field("erase", .Bool)]),
+        command("layer_add", [field("name", .Text)]),
+        command("layer_set", [layer.clone(), visible.clone(), field("opacity", .Number), field("mask", .Number)]),
+        command("layer_move", [layer.clone(), index.clone()]),
+        command("layer_remove", [layer.clone()]),
+        command("recolor", [layer.clone(), stroke.clone(), ink]),
+        command("stroke_set", [layer.clone(), stroke.clone(), visible]),
+        command("stroke_move", [layer.clone(), stroke.clone(), index]),
+        command("stroke_remove", [layer, stroke]),
+    ]
+}
+
+pub fn errors() -> Vec<str> {
+    ["texture.brush", "texture.path", "texture.limit", "texture.channel", "texture.layer", "texture.stroke",
+        "texture.miss", "texture.surface", "texture.mip", "texture.source", "texture.mask", "texture.normal",
+        "texture.extent", "texture.stale_mesh", "texture.correspondence", "texture.accept", "texture.exists",
+        "texture.binding", "texture.occluder", "mesh.overlap", "mesh.uv", "mesh.atlas", "mesh.gutter"]
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Command {
+    op: str, object_id: str = "", model_digest: str = "", width: u64 = 0, height: u64 = 0, gutter: u64 = 0, mip: bool = false,
+    base: Base = Base {}, accept: bool = false, layer: u64 = 0, stroke: u64 = 0,
+    camera: Option<Camera> = .None, brush: Option<Brush> = .None, path: Vec<Sample> = [],
+    ink: Ink = Ink {}, erase: bool = false, name: str = "", visible: bool = true,
+    opacity: f64 = 1.0, mask: f64 = 1.0, index: u64 = 0,
+}
+
+priv fn Painting.update(mut p: Painting, c: Command) fails { Error } {
+    if c.op == "texture.layer_add" {
+        if p.next_id == std.u64.MAX || p.layers.len() >= 64 { fail problem("texture.limit") }
+        if c.name.trim().is_empty() || c.name.len() > 128 || c.name.contains("\0") { fail problem("texture.layer") }
+        p.layers.push(Layer { id: p.next_id, name: c.name.clone() })
+        p.next_id += 1
+        return
+    }
+    let i = p.layer(c.layer)?
+    match c.op {
+        "texture.layer_set" => {
+            if !fraction(c.opacity) || !fraction(c.mask) { fail problem("texture.layer") }
+            p.layers[i].visible = c.visible
+            p.layers[i].opacity = c.opacity
+            p.layers[i].mask = c.mask
+        },
+        "texture.layer_move" => {
+            if c.index >= p.layers.len() { fail problem("texture.layer") }
+            let item = p.layers.remove(i) ?? fail problem("texture.layer")
+            p.layers.insert(c.index, move item) ?? fail problem("texture.layer")
+        },
+        "texture.layer_remove" => {
+            if p.layers.len() <= 1 { fail problem("texture.layer") }
+            let _ = p.layers.remove(i) ?? fail problem("texture.layer")
+        },
+        _ => {
+            let j = p.layers[i].stroke(c.stroke)?
+            match c.op {
+                "texture.recolor" => {
+                    let ink = p.layers[i].strokes[j].ink
+                    if p.layers[i].strokes[j].erase || !c.ink.valid(false) || ink.mask.is_some() != c.ink.mask.is_some() {
+                        fail problem("texture.channel")
+                    }
+                    p.layers[i].strokes[j].ink = c.ink
+                },
+                "texture.stroke_set" => p.layers[i].strokes[j].visible = c.visible,
+                "texture.stroke_move" => {
+                    if c.index >= p.layers[i].strokes.len() { fail problem("texture.stroke") }
+                    let item = p.layers[i].strokes.remove(j) ?? fail problem("texture.stroke")
+                    p.layers[i].strokes.insert(c.index, move item) ?? fail problem("texture.stroke")
+                },
+                "texture.stroke_remove" => { let _ = p.layers[i].strokes.remove(j) ?? fail problem("texture.stroke") },
+                _ => fail problem("validation.failed"),
+            }
+        },
+    }
+}
+
+fn checked_command(operation: std.json.Value, model: Model) -> Command fails { Error } {
+    if !ichor.rpc.unique(operation) || !ichor.catalog.accepts(.Either(commands()), operation) {
+        fail problem("validation.failed")
+    }
+    let c = std.json.decode<Command>(operation.encode()) ?? fail problem("validation.failed")
+    if !c.object_id.is_empty() && c.object_id != model.object_id { fail problem("texture.binding") }
+    if !c.model_digest.is_empty() && c.model_digest != ichor.content.digest(std.json.encode(model)) {
+        fail problem("texture.stale_mesh")
+    }
+    c
+}
+
+fn Painting.bind(mut painting: Painting, model: Model) fails { Error } {
+    if model.asset_id != painting.model.asset_id || model.revision != painting.model.revision ||
+        model.digest != painting.model.digest || model.mesh != painting.model.mesh {
+        fail problem("texture.stale_mesh")
+    }
+    painting.model = model.clone()
+}
+
+/// The service resolves the model independently on Plan and Apply. The same
+/// pure edit also drives private Rune previews against their pinned snapshot.
+pub fn preview(source: std.json.Value, model: Model, operation: std.json.Value) -> Painting fails { Error } {
+    let c = checked_command(operation, model)?
+    if c.op == "texture.create" {
+        if !source.is_null() { fail problem("texture.exists") }
+        return create(model, c.width, c.height, c.gutter, c.mip, c.base)?
+    }
+    let painting = read(source)?
+    if c.op == "texture.reproject" {
+        if !c.accept { fail problem("texture.accept") }
+        return painting.reproject(model, c.width, c.height)?
+    }
+    painting.bind(model)?
+    if c.op == "texture.paint" {
+        let camera = c.camera ?? fail problem("texture.brush")
+        let brush = c.brush ?? fail problem("texture.brush")
+        painting.paint(c.layer, camera, brush, c.path, c.ink, c.erase)?
+    } else { painting.update(c)? }
+    painting
+}

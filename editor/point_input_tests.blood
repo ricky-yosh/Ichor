@@ -1,0 +1,363 @@
+namespace ichoreditor
+
+// Exercise Rune's hit testing, tab order and text-field commits. Only the
+// upload slot and microphone reply are synthetic. The pick buffer comes
+// from the same software capture as the editor's viewport.
+priv fn point_view(e: Editor, panel: u64) -> ui.Id {
+    let group = if e.layout.locate(panel) is .Some(pos) { pos.group } else { 0 }
+    ui.key("canvas").child("groups").child("group-$group").child("view-$panel")
+}
+
+priv fn point_draw(mut scene: ui.Scene<Action>, e: Editor) {
+    scene.invalidate()
+    render_memory(mut scene, e)
+}
+
+priv fn point_labels(mut scene: ui.Scene<Action>, required: Vec<str>) needs { std.test.Asserts } {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let gone: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = scene.a11y.pack_full(mut nodes, mut gone, mut bytes)
+    let text = std.text.from_utf8(bytes) ?? ""
+    for label in required {
+        if !text.contains(label) { std.test.fail_msg("Missing Point & Tell semantic label · $label") }
+    }
+    assert !text.contains("private-denied-audio")
+}
+
+priv fn point_tab(mut scene: ui.Scene<Action>, mut e: Editor, id: ui.Id) needs { std.test.Asserts } {
+    let .Some(node) = scene.slab.shown.find(id) else {
+        let panel = e.layout.roots[0].focus
+        let view = point_view(e, panel)
+        let visible = scene.slab.shown.find(view).is_some()
+        let stage = if e.client.review.is_some() { "review" } else { "panel" }
+        std.test.fail_msg("Point control missing · $stage $panel · visible $visible · request ${e.client.next} · ${id.bits}")
+        return
+    }
+    if e.client.phase == .Live && e.client.review.is_none() && e.client.unresolved.is_none() {
+        let panel = e.layout.roots[0].focus
+        let view = point_view(e, panel)
+        let .Some(area) = scene.slab.shown.find(view) else { assert false; return }
+        for _ in 0..64 {
+            if e.sync_pane_controls(1, mut scene) { point_draw(mut scene, e) }
+            let clip = scene.slab.shown.presented[area]
+            let rect = scene.slab.shown.presented[node]
+            let above = rect.y < clip.y
+            if !above && rect.y + rect.h <= clip.y + clip.h { break }
+            if point_editing(scene) {
+                scene.input_with(mut e, .Key { key: .Tab }, draw_main, route)
+                point_draw(mut scene, e)
+                continue
+            }
+            let previous = scene.scroll_of(view)
+            scene.input_with(mut e, .Key { key: if above { .PageUp } else { .PageDown } }, draw_main, route)
+            point_draw(mut scene, e)
+            if e.sync_pane_controls(1, mut scene) { point_draw(mut scene, e) }
+            if scene.scroll_of(view) == previous { break }
+        }
+    }
+    for _ in 0..128 {
+        if scene.focused() == id { return }
+        scene.input_with(mut e, .Key { key: .Tab }, draw_main, route)
+        render_memory(mut scene, e)
+    }
+    let rect = scene.slab.shown.presented[node]
+    let status = if e.client.review.is_some() { "review" } else { "panel" }
+    std.test.fail_msg("Point & Tell control unreachable by Tab in $status · row $node at ${rect.y} · ${e.layout.roots[0].focus}")
+}
+
+priv fn point_key(mut scene: ui.Scene<Action>, mut e: Editor, id: ui.Id) needs { std.test.Asserts } {
+    point_tab(mut scene, mut e, id)
+    scene.input_with(mut e, .Key { key: .Enter }, draw_main, route)
+    point_draw(mut scene, e)
+}
+
+priv fn point_type(mut scene: ui.Scene<Action>, mut e: Editor, id: ui.Id, message: str) needs { std.test.Asserts } {
+    point_tab(mut scene, mut e, id)
+    scene.input_with(mut e, .Key { key: .Home }, draw_main, route)
+    scene.input_with(mut e, .Key { key: .End, mods: ui.Mods { shift: true } }, draw_main, route)
+    scene.input_with(mut e, .Commit { text: message.clone() }, draw_main, route)
+    point_draw(mut scene, e)
+}
+
+priv fn point_pick(mut scene: ui.Scene<Action>, mut e: Editor, id: str) needs { std.test.Asserts } {
+    let frame = ui.key("canvas").child("groups").child("projection-0").child("frame")
+    let .Some(node) = scene.slab.shown.find(frame) else { assert false; return }
+    let rect = scene.slab.shown.presented[node]
+    let .Some(view) = e.views.get_view(2) else { assert false; return }
+    let .Some(box) = view.frame.bounds(id) else { assert false; return }
+    let x = rect.x + (box.x + box.width / 2).to_f32() * rect.w / FRAME_W.to_f32()
+    let y = rect.y + (box.y + box.height / 2).to_f32() * rect.h / FRAME_H.to_f32()
+    scene.input_with(mut e, .Down { x, y }, draw_main, route)
+    scene.input_with(mut e, .Up { x, y }, draw_main, route)
+    point_draw(mut scene, e)
+    assert e.selected.lookup(2) is .Some(selected) && selected.object_id == id
+    assert e.grab.is_none() && e.client.drafts.is_empty()
+}
+
+priv fn point_submit(mut scene: ui.Scene<Action>, mut e: Editor, id: ui.Id, method: str)
+    needs { std.test.Asserts } {
+    point_key(mut scene, mut e, id)
+    assert e.client.review is .Some(item) && item.method == method && e.client.pending.is_none()
+    let review = ui.key("canvas").child("review").child("actions")
+    assert scene.slab.shown.find(review.child("cancel")).is_some()
+    point_key(mut scene, mut e, review.child("submit"))
+    assert e.client.review.is_none() && e.client.pending is .Some(req) && req.work.method == method
+}
+
+priv fn point_message(mut scene: ui.Scene<Action>, mut e: Editor, panel: u64, message: str)
+    needs { std.test.Asserts } {
+    let view = point_view(e, panel)
+    point_type(mut scene, mut e, view.child("instruction"), message)
+    point_type(mut scene, mut e, view.child("writer"), "agent")
+    assert e.client.forms.lookup(panel) == .Some(message.clone()) && e.recipients.lookup(panel) == .Some("agent")
+    point_submit(mut scene, mut e, view.child("point").child("grant"), "point.grant")
+    assert e.client.bindings.get_view(panel).is_none()
+    point_labels(mut scene, ["Awaiting confirmation", "Planning access only", message.clone()])
+}
+
+priv fn point_inspect(dir: str, task: PointTask)
+    needs { std.sys.Process, std.sys.Env, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.json.Bad } {
+    let query = std.json.object()
+    query.push("task_id", string(task.task_id))
+    let params = query.finish()
+    assert peer(dir, "b", "point.inspect", params).code == "capability.denied"
+    let cli = std.sys.Env.var("ICHOR_EDITOR_CLI") ?? ""
+    let cmd = std.sys.command(cli)
+    cmd.args = ["--endpoint", "$dir/run/agent.grant", "--json", "point.inspect", params.encode()]
+    std.sys.timeout(mut cmd, 30_000_000_000)
+    let out = std.sys.run_bytes(cmd, 1_048_576)?
+    assert !out.timed_out && !out.truncated && out.status is .Code { code: 0 }
+    let reply = std.json.Value.parse_bytes(out.stdout) ?? .Null
+    let data = reply.get("result") ?? .Null
+    assert text_at(reply, "operation") == "point.inspect" && std.json.decode<PointTask>(data.encode())? == task
+    let second = peer(dir, "agent", "point.inspect", params)
+    assert second.code.is_empty() && second.data == data && !task.trial && !task.commit && !task.revoked
+}
+
+priv fn point_scope(dir: str, task: PointTask, object: str, expected: str)
+    needs { std.os.Libc, std.test.Asserts } fails { std.json.Bad } {
+    let body = scope_params(task.project_id, task.scene_id)
+    body.push("target", string("project"))
+    body.push("content_generation", string(task.content_generation))
+    body.push("expected_revision", std.json.Value.from_u64(task.expected_revision))
+    body.push("task_id", string(task.task_id))
+    body.push("binding_version", std.json.Value.from_u64(task.binding_version))
+    body.push("idempotency_key", string("delegated-lamp"))
+    let commands = r#"[{"op":"entity.create","parent":{"object_id":"surface"},"temp_id":"lamp","name":"Lamp"}]"#
+    body.push("commands", std.json.Value.parse(commands.replace("surface", object))?)
+    let params = body.finish()
+    let result = peer(dir, "agent", "author.batch.plan", params)
+    assert result.code == expected
+    if expected.is_empty() {
+        assert !text_at(result.data, "digest").is_empty()
+        assert peer(dir, "agent", "edit.apply", params).code == "capability.denied"
+        let approved = std.json.object()
+        let .Object { keys, values } = params else { assert false; return }
+        for i in 0..keys.len() { approved.push(keys[i], values[i]) }
+        approved.push("digest", string(text_at(result.data, "digest")))
+        let request = approved.finish()
+        for method in ["preview.start", "author.batch.apply"] {
+            assert peer(dir, "agent", method, request).code == "capability.denied"
+        }
+    }
+}
+
+// Simulate a reply lost between the worker and UI. Reconnect through
+// the same memory host and use Check outcome without replaying a mutation.
+priv fn point_reconnect(mut scene: ui.Scene<Action>, mut e: Editor, request: u64,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>) needs { std.test.Asserts } {
+    e.answer(Answer { id: request, reply: ichor.rpc.reject("transport.disconnected") }, 0)
+    assert e.client.phase == .Lost && e.client.unresolved.is_some()
+    let welcome = ui.key("canvas").child("welcome")
+    point_draw(mut scene, e)
+    point_key(mut scene, mut e, welcome.child("reconnect"))
+    while e.client.pending.is_some() { assert exchange(mut e, inbox, outbox) }
+    assert e.client.phase == .Confirm
+    point_draw(mut scene, e)
+    point_key(mut scene, mut e, welcome.child("confirm"))
+    assert drain(mut e, inbox, outbox)
+    point_draw(mut scene, e)
+    point_labels(mut scene, ["Correction unconfirmed", "Check outcome", "Last confirmed · v2"])
+    point_key(mut scene, mut e, ui.key("canvas").child("signals").child("uncertain").child("check"))
+    assert e.client.pending is .Some(check) && check.work.method == "point.inspect" && check.work.params.len() == 1
+    assert exchange(mut e, inbox, outbox)
+    assert e.client.unresolved.is_none() && e.client.pending.is_none() && e.client.status.contains("Nothing retried")
+}
+
+priv fn point_correct(mut scene: ui.Scene<Action>, mut e: Editor, panel: u64, dir: str,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.json.Bad } {
+    let .Some(before) = e.client.point_task(panel) else { assert false; return }
+    let .Some(chosen) = e.point_reference(panel) else { assert false; return }
+    assert chosen != before.reference
+    let controls = point_view(e, panel).child("point")
+    point_submit(mut scene, mut e, controls.child("resolve"), "point.resolve")
+    assert drain(mut e, inbox, outbox)
+    point_draw(mut scene, e)
+    point_labels(mut scene, ["Reference checked", "Last confirmed · v${before.binding_version}"])
+    point_key(mut scene, mut e, controls.child("correct"))
+    let .Some(review) = e.client.review else { assert false; return }
+    assert review.method == "point.correct" && !review.params.encode().contains(before.instruction)
+    point_labels(mut scene, ["Keep the instruction for agent", before.instruction.clone(), "Planning access only"])
+    point_key(mut scene, mut e, ui.key("canvas").child("review").child("actions").child("submit"))
+    let .Some(sent) = e.client.pending.clone() else { assert false; return }
+    assert sent.work.method == "point.correct" && e.client.point_task(panel) == .Some(before.clone())
+    point_labels(mut scene, ["Correction pending", "Last confirmed · v${before.binding_version}"])
+    point_inspect(dir, before)?
+    // The recipient can inspect the change even before the UI catches up.
+    assert inbox.try_send(sent.work.clone()).is_ok()
+    let .Ok(answer) = try outbox.recv() else { assert false; return }
+    assert answer.id == sent.work.id && answer.reply.code.is_empty()
+    let corrected = before.clone()
+    corrected.reference = chosen
+    corrected.binding_version += 1
+    point_inspect(dir, corrected)?
+    assert e.client.point_task(panel) == .Some(before.clone())
+    if before.binding_version == 2 {
+        point_reconnect(mut scene, mut e, sent.work.id, inbox, outbox)
+    } else {
+        e.answer(answer, 0)
+        assert drain(mut e, inbox, outbox)
+    }
+    point_draw(mut scene, e)
+    assert e.client.point_task(panel) == .Some(corrected.clone())
+    point_labels(mut scene, ["Sent to agent", "Last confirmed · v${corrected.binding_version}", "No edits applied"])
+    point_inspect(dir, corrected)?
+}
+
+priv fn point_replay(mut scene: ui.Scene<Action>, mut e: Editor, dir: str,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.json.Bad } {
+    e.choose(1, matches(e.client, "game.run")[0])
+    let .Some(panel) = e.layout.canonical("rpc/game.run") else { assert false; return }
+    let view = point_view(e, panel)
+    point_draw(mut scene, e)
+    let run = r#"{"project_id":"p-demo","expected_revision":1,"content_generation":"cg-1","genre":"roguelike","seed":101,"ticks":60,"inputs":[{"tick":1,"action":"right","pressed":true},{"tick":60,"action":"interact","pressed":true}]}"#
+    point_type(mut scene, mut e, view.child("params"), run)
+    point_submit(mut scene, mut e, view.child("review"), "game.run")
+    assert drain(mut e, inbox, outbox)
+    point_draw(mut scene, e)
+    point_submit(mut scene, mut e, view.child("verify"), "game.replay")
+    assert drain(mut e, inbox, outbox) && e.client.status.starts_with("game.replay")
+    point_draw(mut scene, e)
+    point_key(mut scene, mut e, view.child("events"))
+    let .Some(events) = e.layout.canonical("Recorded events") else { assert false; return }
+    let .Some(tape) = e.client.tape.clone() else { assert false; return }
+    let n = tape.events.len()
+    assert n >= 2 && tape.events[n - 2].tick == 60 && tape.events[n - 1].tick == 60
+    assert tape.events[n - 2].name == "footstep" && tape.events[n - 1].emitter == "door"
+    let list = point_view(e, events)
+    for _ in 0..((n - 1) / EVENT_PAGE) { point_key(mut scene, mut e, list.child("pages").child("next")) }
+    point_key(mut scene, mut e, list.child("event-${n - 1}"))
+    point_message(mut scene, mut e, events, "Shorten this ring")
+    assert drain(mut e, inbox, outbox)
+    let .Some(door) = e.client.point_task(events) else { assert false; return }
+    assert door.reference.attachment == "event" && door.reference.reach == "take"
+    point_draw(mut scene, e)
+    if (n - 2) / EVENT_PAGE < (n - 1) / EVENT_PAGE {
+        point_key(mut scene, mut e, list.child("pages").child("previous"))
+    }
+    point_key(mut scene, mut e, list.child("event-${n - 2}"))
+    point_correct(mut scene, mut e, events, dir, inbox, outbox)?
+    let .Some(bound) = e.client.point_task(events) else { assert false; return }
+    let .Some(occurrence) = bound.reference.occurrence else { assert false; return }
+    assert occurrence.emitter == "player" && occurrence.phase == "after_simulation" && occurrence.domain == "gameplay"
+    assert occurrence.tick == 60 && occurrence.ordinal == tape.events[n - 2].sequence && occurrence.run_id == tape.run_id
+    assert bound.instruction == "Shorten this ring" && bound.binding_version == 2
+    point_scope(dir, bound, "root", "capability.denied")?
+}
+
+fn point_host(mut e: Editor, dir: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, ichor.render.Error } {
+    e.change(.Open { window: 1, kind: "Scene" })
+    let .Some(p) = e.client.projection.clone() else { assert false; return }
+    assert p.snapshot.revision == 1 && p.snapshot.objects.len() == 7 && e.layout.canonical("Scene") == .Some(2)
+    let east = ""
+    for item in p.snapshot.objects {
+        if item.name == "Balcony" && item.position[0] == 5.0 { east = item.object_id.clone() }
+    }
+    let floor = ""
+    let rail = ""
+    let other = ""
+    for item in p.snapshot.objects {
+        if item.parent_id == east && item.name == "Balcony floor" { floor = item.object_id.clone() }
+        if item.name == "Balcony railing" {
+            if item.parent_id == east { rail = item.object_id.clone() } else { other = item.object_id.clone() }
+        }
+    }
+    assert !east.is_empty() && !floor.is_empty() && !rail.is_empty() && !other.is_empty()
+    let scene = ui.Scene.open<Action>(8192, 1280.0, 1024.0)
+    scene.prefer(.Instant)
+    memory_upload(mut e, 2, 1)?
+    point_draw(mut scene, e)
+    point_pick(mut scene, mut e, floor)
+    e.dictate(2, .Start)
+    assert e.speech.phase == .Start
+    e.speech.finish(.Code { code: 2 }, "!private-denied-audio")
+    point_draw(mut scene, e)
+    assert e.speech.phase == .Denied && e.speech.transcript.is_empty()
+    point_labels(mut scene, ["Balcony floor", "Surface", "This instance", "Permission denied", "Type your instruction"])
+    point_message(mut scene, mut e, 2, "Put the lamp here")
+    assert drain(mut e, inbox, outbox)
+    let .Some(first) = e.client.point_task(2) else { assert false; return }
+    assert first.reference.object_id == floor && first.reference.placement_id == east && first.binding_version == 1
+    point_inspect(dir, first)?
+    point_scope(dir, first, floor, "")?
+    point_draw(mut scene, e)
+    let panel = point_view(e, 2)
+    point_key(mut scene, mut e, panel.child("camera").child("right"))
+    memory_upload(mut e, 2, 1)?
+    point_draw(mut scene, e)
+    point_labels(mut scene, ["The view changed", "Pick again"])
+    assert scene.slab.shown.find(panel.child("point").child("correct")).is_none() && e.client.pending.is_none()
+    point_key(mut scene, mut e, panel.child("object-$rail"))
+    point_correct(mut scene, mut e, 2, dir, inbox, outbox)?
+    let .Some(fixed) = e.client.point_task(2) else { assert false; return }
+    assert fixed.reference.object_id == rail && fixed.reference.placement_id == east && fixed.binding_version == 2
+    assert fixed.reference.frame is .Some(frame) && frame.camera_x == 2.0 && frame.revision == 1
+    point_scope(dir, first, floor, "conflict.stale_binding")?
+    point_scope(dir, fixed, floor, "capability.denied")?
+    point_scope(dir, fixed, other, "capability.denied")?
+    point_scope(dir, fixed, rail, "")?
+    // Repeat via the image even after the camera moved. Returning to the
+    // floor must not revive a previous binding or overwrite typed input.
+    let .Some(visible) = e.views.get_view(2) else { assert false; return }
+    let old = visible.stamp.clone()
+    let .Some(target) = visible.frame.bounds(rail) else { assert false; return }
+    let x = target.x + target.width / 2
+    let y = target.y + target.height / 2
+    assert visible.frame.pick_object(x, y) == .Some(rail.clone())
+    for id in [floor.clone(), rail.clone()] {
+        point_pick(mut scene, mut e, id)
+        point_correct(mut scene, mut e, 2, dir, inbox, outbox)?
+        if id != floor { continue }
+        // The lost reply forced a reconnect. The old pick stays invalid
+        // even when the uploader returns to this camera on the same slot.
+        let image = ui.key("canvas").child("groups").child("projection-0").child("frame")
+        assert e.client.preview_epoch > old.epoch && scene.slab.shown.find(image).is_none()
+        let next = e.client.next
+        let cmds = ui.Cmds.new<Action>()
+        for ready in [false, true] {
+            if ready {
+                memory_upload(mut e, 2, 1)?
+                point_draw(mut scene, e)
+                let .Some(fresh) = e.views.get_view(2) else { assert false; return }
+                assert fresh.stamp.epoch == e.client.preview_epoch && fresh.stamp.lease != old.lease
+                assert scene.slab.shown.find(image).is_some() && fresh.frame.pick_object(x, y) == .Some(rail.clone())
+            }
+            update(mut e, .Pick { source: old.clone(), x, y }, mut cmds)
+            assert e.client.status.starts_with("frame.stale") && e.grab.is_none() && e.point_reference(2).is_none()
+            assert e.client.next == next && e.client.pending.is_none()
+        }
+    }
+    assert e.client.point_task(2) is .Some(done) && done.reference.object_id == rail &&
+        done.binding_version == 4 && done.instruction == "Put the lamp here"
+    assert e.client.forms.lookup(2) == .Some("Put the lamp here")
+    point_replay(mut scene, mut e, dir, inbox, outbox)?
+    assert e.client.projection is .Some(final) && final.snapshot == p.snapshot && final.history.is_empty()
+}

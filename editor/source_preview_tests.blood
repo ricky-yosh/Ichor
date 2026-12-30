@@ -1,0 +1,150 @@
+namespace ichoreditor
+
+test "TEXTURE-003 a pointer release during polling requests one read for the released stroke" {
+    let catalog = ichor.catalog.State.new()
+    let scene = ichor.scene.State.new()
+    let e = connected(mut catalog, mut scene)
+    e.layout = Layout { profile: e.layout.profile.clone(), next: 7 }
+    assert e.layout.commit(.Open { window: 1, kind: "Texture" })
+    let .Some(p) = e.client.projection.clone() else { fail NotFound {} }
+    let s = p.snapshot
+    let mesh = ichor.mesh.preview(.Null, std.json.Value.parse(r#"{"op":"mesh.create",
+        "positions":[[0,0,0],[0,4,0],[8,4,0],[8,0,0]],
+        "polygons":[[{"vertex":1,"u":0.125,"v":0.25},{"vertex":2,"u":0.125,"v":0.75},
+        {"vertex":3,"u":0.875,"v":0.75},{"vertex":4,"u":0.875,"v":0.25}]]}"#)?)?
+    let model = ichor.texture.Model { object_id: "root", generation: 1, asset_id: "hull", revision: 1,
+        digest: ichor.content.digest(std.json.encode(mesh)), mesh, slot_id: "slot", slot_generation: 1 }
+    let data = ichor.rpc.success(ichor.texture.create(model, 32, 8, 1, false, ichor.texture.Base {})?).data
+    let info = SourceInfo { project_id: s.project_id.clone(), revision: s.revision, content_generation: s.content_generation.clone(),
+        catalog: s.catalog.clone(), asset_id: "coat", source_revision: 1, created_revision: 1,
+        source_digest: ichor.content.digest(data.encode()), kind: "texture", schema: 1, name: "Coat", license: "CC0",
+        notice: "Hull", issue: "", bytes: data.encode().len(), blocks: [], dependencies: [], data: .Some(move data),
+        placements: [SourcePlacement { scene_id: s.scene_id.clone(), object_id: "slot", generation: 1 }] }
+    let state = SourcePanel { kind: "texture", asset: "coat", name: "Coat", source: .Some(move info) }
+    state.open_paint()
+    assert state.paint.bind(move model)
+    let serial = state.paint.serial
+    e.client.sources.insert(7, move state)
+    e.client.prepare_paint(7)
+    let event = ui.DragEvent { kind: .Start, x: 128.0, y: 128.0, start_x: 128.0, start_y: 128.0,
+        dx: 0.0, dy: 0.0, rect: ui.Rect.new(0.0, 0.0, 512.0, 320.0) }
+    e.paint_action(7, .Drag { serial, event })
+    e.client.poll()
+    let .Some(blocker) = e.client.pending.clone() else { fail NotFound {} }
+    assert !e.client.previewing(7, e.client.sources.get(7)?)
+    event.kind = .End
+    event.x = 384.0
+    e.paint_action(7, .Drag { serial, event })
+    let draft = e.client.sources.get(7)?
+    assert draft.commands.len() == 1 && e.client.previewing(7, draft)
+    e.source_action(7, .Preview)
+    assert e.client.pending is .Some(req) && req.work.id == blocker.work.id
+    let answer = blocker.work.answer(ichor.rpc.success(Transactions { cursor: s.cursor.clone(), events: [] }))
+    e.answer(answer, 3)
+    e.answer(answer, 4)
+    e.source_action(7, .Preview)
+    let .Some(plan) = e.client.pending.clone() else { fail NotFound {} }
+    assert plan.work.id == blocker.work.id + 1 && plan.work.method == "author.source.plan"
+    assert plan.work.params.get("commands")? == ichor.rpc.success(draft.commands).data
+    assert plan.work.params.get_view("idempotency_key").is_none() && e.client.review.is_none()
+    e.answer(plan.work.answer(ichor.rpc.reject("conflict.stale_revision")), 5)
+    assert !e.client.previewing(7, draft) && e.client.sources.get(7)?.issue.contains("Inspect")
+    assert e.client.sources.get(7)?.commands == draft.commands && e.client.review.is_none()
+}
+
+test "MESH-003 AUTHOR-001 held preview expires with the draft, visibility, grant or blocking read" {
+    let e = mesh_editor()?
+    let .Some(cat) = std.mem.replace(mut e.client.catalog, .None) else { fail NotFound {} }
+    cat.tools.retain { tool => tool.name != "author.source.plan" }
+    cat.tools.push(Tool { name: "author.source.plan", target: "project", read: true, effect: "Read" })
+    e.client.catalog = .Some(move cat)
+    e.mesh_action(e.layout.canonical("Inspector") ?? 0, .Open)
+    assert reply_mesh(mut e, "rail")
+    let id = e.layout.canonical("Mesh") ?? 0
+    e.mesh_action(id, .Input("0.08"))
+    e.client.poll()
+    e.mesh_action(id, .Review)
+    let .Some(req) = e.client.pending.clone() else { fail NotFound {} }
+    assert req.preview.is_some()
+    let .Some(p) = e.client.projection.clone() else { fail NotFound {} }
+    let answer = req.work.answer(ichor.rpc.success(Transactions { cursor: p.snapshot.cursor.clone(), events: [] }))
+    for cause in ["new", "discard", "hide", "scope", "revoke", "failure", "changed", "ok"] {
+        let other = e.clone()
+        match cause {
+            "new" => other.client.source_stage(id, [std.json.Value.parse(r#"{"op":"mesh.extrude","distance":2}"#)?], "New"),
+            "discard" => other.source_action(id, .Discard),
+            "hide" => {
+                other.change(.SwitchWorkspace(1))
+                other.change(.SwitchWorkspace(e.layout.roots[0].workspace))
+            },
+            "scope" => other.client.authorization_epoch += 1,
+            "revoke" => other.client.revoke(),
+            "failure" => other.answer(req.work.answer(ichor.rpc.reject("transport.disconnected")), 2),
+            "changed" => {
+                let .Some(form) = other.client.sources.remove(id) else { fail NotFound {} }
+                form.name = "Different"
+                other.client.sources.insert(id, move form)
+            },
+            _ => (),
+        }
+        other.answer(answer, 3)
+        assert (other.client.pending is .Some(next) && next.work.method == "author.source.plan") == (cause == "ok")
+        assert other.client.review.is_none()
+        if cause == "hide" || cause == "changed" {
+            assert other.client.sources.get(id)?.issue.contains("Preview changes")
+        }
+    }
+}
+
+test "TERRAIN-003 AUTHOR-001 a delayed plan stops for explicit review and never submits on poll completion" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("preview-rune")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let .Some(blocks) = ichor.author.Blocks.open(std.path.join(dir.path(), "source.db"), "p-demo") else {
+            fail NotFound {}
+        }
+        let service = SourceService { blocks }
+        let catalog = ichor.catalog.State.new()
+        let e = connected(mut catalog, mut service.scene)
+        e.layout = Layout { profile: e.layout.profile.clone(), next: 5 }
+        assert e.layout.commit(.Open { window: 1, kind: "Terrain" })
+        e.client.sources.insert(5, SourcePanel { kind: "terrain", asset: "ridge", name: "Ridge",
+            license: "CC0", notice: "Sculptor", placement: "root" })
+        e.terrain_action(5, .Create)
+        e.client.poll()
+        e.source_action(5, .Preview)
+        let stale = e.clone()
+        let concurrent = ichor.scene.State.new()
+        assert move_x(mut concurrent, "agent", 5)?.code.is_empty()
+        assert serve(mut stale, mut catalog, mut concurrent, 1)
+        assert stale.client.projection is .Some(p) && p.snapshot.revision == 1
+        assert stale.client.pending.is_none() && stale.client.review.is_none()
+        assert stale.client.sources.get(5)?.commands == e.client.sources.get(5)?.commands
+        assert stale.client.sources.get(5)?.issue.contains("Preview changes")
+
+        let .Some(poll) = e.client.pending.clone() else { fail NotFound {} }
+        e.answer(poll.work.answer(ichor.rpc.reject("transport.disconnected")), 1)
+        assert e.client.phase == .Lost && e.client.sources.get(5)?.issue.contains("Preview changes")
+        reconnect_project(mut e, mut catalog, mut service.scene)
+        assert e.client.phase == .Live && e.client.pending.is_none() && e.client.review.is_none()
+        e.client.polls = 31
+        e.client.poll()
+        assert e.client.pending is .Some(refresh) && refresh.reason is .RefreshCatalog && refresh.preview.is_none()
+        e.source_action(5, .Preview)
+        while e.client.pending is .Some(page) && page.reason is .RefreshCatalog {
+            assert page.preview.is_some()
+            assert serve(mut e, mut catalog, mut service.scene, 2)
+        }
+        assert service.step(mut e) == "author.source.plan"
+        assert e.client.pending.is_none() && e.client.review.is_none() && e.client.sources.get(5)?.plan.is_some()
+        e.client.poll()
+        e.source_action(5, .Apply)
+        assert e.client.review is .Some(r) && r.method == "author.source.apply"
+        assert serve(mut e, mut catalog, mut service.scene, 2)
+        assert e.client.pending.is_none() && e.client.review.is_some() && service.scene.revision == 0
+        e.client.submit()
+        assert e.client.pending is .Some(req) && req.work.method == "author.source.apply"
+        e.client.source_plan(5)
+        assert e.client.pending is .Some(write) && write.preview.is_none() && write.work.method == "author.source.apply"
+    }
+}

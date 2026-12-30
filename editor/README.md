@@ -1,6 +1,6 @@
 # Ichor editor
 
-The desktop adapter uses Rune, Blood’s native UI. Blood 0.0.23 exposes
+The desktop adapter uses Rune, Blood’s native UI. Blood 0.0.26 exposes
 the toolkit as `ui` and `ui.app` in `pkg/ui`. It connects to an existing
 local Ichor service over the same protected JSON-RPC transport as the CLI.
 The editor never reads a project database directly.
@@ -68,8 +68,12 @@ running. The welcome prompt copies text only.
   field controls to change one value later. [Try the Treasure game](../docs/examples/components.md)
   to read these fields from a Blood system.
 - Select an object in the inspector, edit its name or position and review
-  the request. A position uses three numbers such as `[8,0,0]`. Submit the
-  reviewed change or choose a private trial. **Review doorway trial**
+  the request. For a Position conflict, compare the saved axis with your
+  input. **Use saved** withdraws the draft. **Apply mine** asks for a
+  new review. Inspect the three values and **Show exact request** before
+  applying if you need the payload. While Ichor checks the saved state,
+  you can cancel the pending approval. A competing edit needs a fresh
+  review. You can also choose a private trial. **Review doorway trial**
   tests movement through scene geometry. **Check game build** reads the
   active build for a trusted project owner with edit and build access.
   Activate an unmodified Empty 2D, Empty 3D, 2D dungeon or 3D arena template
@@ -138,7 +142,12 @@ running. The welcome prompt copies text only.
 - **Build and play** uses a source directory trusted by the local service.
   Use `ichor open DIRECTORY --trust-code` only for code you trust. Read
   source status, compare changes on disk, review adoption if needed,
-  build a candidate and review restarting with it. Choose a scene object
+  build a candidate and review restarting with it. For a module that
+  declares a terrain collision importer, use **Inspect collision inputs**
+  before building. Compare the source, component and terrain pins.
+  **Review restart with candidate** activates the code and collision
+  product together. If the source changes, refresh and review again.
+  Check an uncertain result before retrying. Choose a scene object
   and review a private run. **Step and focus controls** advances one tick
   with the game's idle action. If the game has no idle action, **Focus
   controls** only sets focus. The default bindings use arrows or WASD to
@@ -219,9 +228,17 @@ running. The welcome prompt copies text only.
   See the [Player guide](../player/README.md) for details.
 - Closing the editor leaves the project service running. For unfinished
   work, review what the editor would discard and what stays on the
-  service. **Keep editing** returns to your work. Unsaved Inspector input
-  lives in memory. The [private crash recovery plan](../docs/architecture/tooling/draft-recovery.md)
-  is pending. Reconcile a lost Apply reply before closing.
+  service. **Keep editing** returns to your work. When protection is
+  available, **Keep drafts privately and close** saves eligible local
+  input. Reconnect with the same account and project to review it.
+  Choose **Resume** for the indicated editor or **Later**. For Music,
+  open the original saved cue first. A checkpoint can keep changed
+  notes, tempo and numeric settings on existing layers. Finish any take
+  review or structural layer edits before closing. Resume never applies
+  changes. Check the original receipt for an uncertain Apply.
+  [Recovery and host checks](../docs/architecture/tooling/draft-recovery.md)
+  include storage failure and access loss. Desktop protection still
+  requires qualification.
 - The service owner can choose **End session**. Finish any review,
   wait for pending submissions and resolve unknown outcomes first. Check
   the summary of locally visible drafts, trials, runs and jobs. Other
@@ -235,6 +252,11 @@ running. The welcome prompt copies text only.
   events**. Select an emitter and sequence, enter an instruction and
   recipient, and review the task. Select a different event and choose
   **Correct target** to keep the instruction and replace only the binding.
+  A changed target or camera invalidates an open review. If the reply to
+  a correction is lost, **Check outcome** reads the current binding
+  without resending the correction. Use Page Up and Page Down in the
+  focused pane to reach controls below the fold. Tab out of an active
+  text field before paging.
   Typing needs no microphone access. **Dictate on this Mac** starts an
   optional on-device take. Stop, review and choose whether to add the
   transcript to the instruction. Escape discards it. See the
@@ -244,7 +266,8 @@ running. The welcome prompt copies text only.
 - Search for **Agent Activity** and type to filter by writer. If that panel
   is in another window, switch to the indicated window. Rune can direct
   keyboard focus within it but cannot bring a desktop window to the front.
-  Select a transaction for a temporary detail strip. Review Undo or Redo
+  Select a transaction for a temporary detail strip over the workspace.
+  Scroll the changes without moving the actions. Review Undo or Redo
   against the original writer, transaction and changed paths. The service
   checks permissions and later edits before applying a reversal.
   Escape, focus moving outside the strip, disconnect, closing the view or
@@ -254,9 +277,10 @@ running. The welcome prompt copies text only.
   the focused panel, access, recent repair and subscription health. The
   report uses a hashed profile identifier. **Copy sanitized report** copies
   that report without project data, credentials, queries or panel payloads.
-- Pin views to restore them. **Zoom Panel** or Command-Shift-Option-Z
-  expands the focused panel in its window. **Restore Layout** returns to
-  the same arrangement without saving zoom.
+- Search **Maximize** to expand the focused pane. The default
+  [shortcut](shortcuts.blood) is Command-Shift-Option-Z on macOS
+  and Control-Shift-Enter elsewhere. Use it again or choose
+  **Restore Layout**. See [workspace layouts](#workspace-layouts).
 - **Live world** watches the entered world ID, initially `play`. World ticks, safe points,
   and retained events use a separate cursor. The panel marks a world
   pinned to older project inputs and waits for a compatible snapshot.
@@ -270,15 +294,82 @@ running. The welcome prompt copies text only.
   and camera moves render with the current saved choice. A named preview
   applies to one frame. Saving a preset requires a separate review.
 
-## Current layout limits
+## Work on an editable source
 
-The [schema 1 reducer](layout.blood) supports at most two equal tab groups
-per window. A preset replaces the arrangement. It cannot retain independent
-workspaces. Pin saves panel placement, without binding an Inspector to an
-object. Detach creates a secondary root. Its Close places tabs in the main
-window's first group. Zoom filters visible groups. There is no nested tree,
-stationary overlay or return-to-origin record. See the [migration risks](../docs/design/audit/workspace.md)
-and the [accepted target](../docs/decisions-made/editor-workspaces.md) before extending this shell.
+Search **Mesh**, **Terrain**, **Sprite**, **Texture** or **Cinematics**.
+Use **Browse** or enter the source ID and **Inspect**. Check the project
+revision, placements and rights. For a shared edit choose **Shared**
+or **Fork one** with a new source ID and the intended placement.
+
+- **[Mesh](../docs/architecture/tooling/authoring/mesh.md)**. Choose a
+  vertex, edge or face on the model, then inspect the operation's preview.
+  Return to Scene and back to continue an unfinished drag result. Undo
+  on a fork shows the original mesh on that placement. Redo returns to
+  the fork. If a different placement or generation is current, inspect
+  again before reviewing another change.
+- **[Terrain](../docs/architecture/tooling/authoring/terrain.md)**. Choose
+  a placement. Drag to preview a stroke. **Review stroke** stages it.
+- **[Sprite](../docs/architecture/tooling/authoring/sprite.md)**. Select
+  the frame and layer before drawing. Preview the loop. After publication
+  bind the atlas and animation as a pair.
+- **[Texture](../docs/architecture/tooling/authoring/texture.md)**. Choose
+  the mesh placement, write channel, color, size and opacity. Compare
+  the model with its UV image and check the mask before applying.
+- **[Cinematics](../docs/architecture/tooling/authoring/cinematics.md)**.
+  Inspect a shot or cue. Keep picture ticks and sound samples distinct.
+  Check the cut by scrubbing before submitting.
+
+Previewing leaves the source unchanged. Review the plan and choose
+**Review Apply**, then submit the reviewed request. For an uncertain
+outcome use **Check receipt**. Inspect again on conflict and compare
+before retrying. Saving source, cooking products and publishing them
+are separate operations. Check **Read publication** before changing
+what future runs load. For fixtures and native capture gaps follow
+[the run ledger](../PROGRESS/work.md#linux-dev-continuation).
+
+## Workspace layouts
+
+The [schema 2 model](layout.blood) keeps local workspaces, recursive
+[splits and divider ratios](layout_geometry.blood) and pane-local tabs.
+The current limits are 16 workspaces, 32 roots, 32 panes per root and
+32 tabs per pane. The workspace header is the default. Use the
+[workspace menu](workspace_menu.blood) to change placement, show or
+retract navigation and move a workspace to its own window.
+[Switching](layout_workspace.blood) suspends the outgoing tree. A detached
+pane remains in its own host. Its editor keeps its identity and local
+draft while the project stays with the service.
+
+Pane titles stay visible. A passive pane’s **…** button reveals **Pane**
+on hover or keyboard entry, without shifting the tabs. If labels cannot
+fit, **Tabs** keeps the other editors reachable. Opening a passive menu
+does not make it the toolbar’s active pane. Escape returns to its button.
+
+**Maximize** (also **Zoom Panel** in search) uses the pane’s window area
+without changing the stored split tree. **Restore Layout** reveals the
+underlying bounds. Focus mode and native fullscreen are separate.
+[One centered toolbar](workspace_toolbar.blood) follows each window’s
+active editor. **More** opens the remaining actions. Changing target,
+editor or permissions invalidates the old actions.
+[Close](actions.blood) on a detached host tries its saved return slots
+as one operation. A missing or replaced origin keeps the host open.
+Use **Dock all in workspace** to select a new destination. Closing a
+separate workspace host suspends the workspace.
+
+[Migration](layout_migration.blood) reads a valid same-profile schema 1
+layout with up to two equal groups, preserves editor IDs and assigns
+new pane, divider and tab IDs. Legacy secondary hosts have no return
+anchors. Choose a destination for those explicitly. [Session restore](profile.blood),
+[named layouts](profile_named.blood), [reviewed template exchange](profile_template.blood)
+and [protected drafts](draft_checkpoint.blood) have separate lifetimes.
+Pinning a view controls session restore. An Inspector object pin binds
+its inspection target. Neither makes a tab follow workspace changes.
+
+The [tree](layout_tree_tests.blood), [migration](layout_migration_tests.blood),
+[display](layout_display_tests.blood) and [Rune geometry](workspace_view_tests.blood)
+tests exercise the model or a memory frontend. Run the
+[window witnesses](../docs/architecture/tooling/workspace-witnesses.md)
+on the [native host](canvas.blood) with physical input and displays
+before crediting the desktop behavior.
 
 The personal layout directory defaults to `~/.ichor/profiles`.
 `--profiles-dir DIR` changes it and `--profile NAME` selects a device
@@ -294,6 +385,34 @@ grants, drafts, command results, selection, history and comparison frames.
 A failed read tries the previous saved layout. A failed write leaves a
 visible warning. A lost edit reply offers a receipt check without an
 automatic resubmission. Inspect an unresolved operation before dismissing it.
+
+## UI foundation
+
+Use **High contrast** and **Larger text** to change the shared controls
+while editing. Larger text scales type, spacing and control height to
+125%. The settings belong to the editor. They leave display scale,
+viewport zoom, authored swatches and game output alone.
+
+[Sea Glass controls](theme.blood) use stable Rune keys for identity.
+Blood 0.0.26 accepts Light or Dark on the window. Ichor starts with
+Light and resolves semantic roles into Rune's per-frame style palette.
+Edit [local tokens](palette.blood) once for the shared controls.
+The [sprite overlay and cinematic timeline](authoring_colors_tests.blood)
+also use these roles. Selection edges, clip height and the playhead keyline
+distinguish state without changing swatches, sprite pixels or timing.
+The toolbar uses a compact spacing and radius override. A field
+keeps a light fill and a dark caret. Rune draws keyboard focus. A thicker
+outline marks hover. Pressing a button reverses its text and background.
+A checkmark identifies the selection. Text identifies unavailable or
+pending actions.
+
+Reproduce the [focused checks](theme_tests.blood) with
+`BLOOD_NO_VERDICT_CACHE=1 blood test editor/theme_tests.blood --engine native`.
+They exercise the in-memory controls with synthetic input and measure
+the submitted colors and logical bounds. For [GUI-FOUND-001](../PROGRESS/matrix.md#gui-found-001),
+also check the [running editor](../PROGRESS/evidence.md#ui-acceptance)
+with the platform reader, live composition, compact overflow and motion
+settings on the target display. Record desktop results separately.
 
 ## Verification
 

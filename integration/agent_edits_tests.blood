@@ -1,0 +1,221 @@
+namespace ichorchecks
+
+priv fn planned_family(h: App, rev: u64) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, std.os.Errno } {
+    let input = family_request(rev)
+    let plan = both_reads(h, "author.batch.plan", input)?
+    let steps = field(plan, "commands")
+    assert steps.len() == 5 && !steps.encode().contains("obj-") && plan.get_view("allocated").is_none()
+    assert text(steps, "0.temp_id") == "parent" && text(steps, "1.temp_id") == "child"
+    assert text(steps, "2.op") == "component.add"
+    assert equivalent(field(steps, "3.value"), json("[1,2,3]")) && equivalent(field(steps, "4.value"), json("[4,5,6]"))
+    keyed(merge(input, pick(plan, ["commands", "digest"])), "family-$rev")
+}
+
+test "AG-EDIT-001 AG-EDIT-002 AG-EDIT-005 plan, stale writer, replan, injected rollback and exact family mapping" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let child = h.start("run", [], true)?
+        defer std.sys.IoChild.abort(move child)
+        let op = "author.batch.apply"
+        let snap = "session.snapshot"
+        let before = h.call(snap, scope_params(), "b")?
+        let stale = planned_family(h, 0)?
+        assert equivalent(before, h.by_socket(snap, scope_params(), "b")?)
+        assert number(h.by_socket("edit.apply", rename_child("root", 0), "b")?, "revision") == 1
+        let checkpoint = both_reads(h, snap, scope_params())?
+        let _ = both_reads(h, op, stale, "a", "conflict.stale_revision")?
+        let application = planned_family(h, number(checkpoint, "revision"))?
+        assert text(application, "digest") != text(stale, "digest")
+        let _ = both_reads(h, op, put(application, "digest", field(stale, "digest")), "a", "conflict.plan_digest")?
+        let _ = both_reads(h, op, application, "viewer", "capability.denied")?
+        for selector in [r#"{"temp_id":"absent"}"#, r#"{"name":"Child-0","object_id":"root"}"#, r#"{"name":"absent"}"#] {
+            let rename = put(json(r#"{"op":"entity.rename","name":"Refused"}"#), "object", json(selector))
+            let invalid = put(family_request(1), "commands", array([rename]))
+            let _ = both_reads(h, "author.batch.plan", invalid, "a", "validation.failed")?
+            let _ = both_reads(h, "edit.apply", keyed(invalid, "declined"), "a", "validation.failed")?
+        }
+        assert equivalent(checkpoint, both_reads(h, snap, scope_params())?)
+        let arm = h.fault_for(op, text(application, "idempotency_key"))?
+        assert flag(h.debug("debug.fault.arm", arm)?, "armed")
+        let failure = h.call(op, application, "a", "fault.precommit", 1)?
+        assert failure.get_view("allocated").is_none() && !failure.encode().contains("obj-")
+        assert flag(h.debug("debug.fault.inspect", json("{}"))?, "consumed")
+        let query = merge(scope_params(), pick(application, ["idempotency_key"]))
+        let _ = both_reads(h, "transaction.get", query, "a", "outcome.unknown")?
+        assert equivalent(checkpoint, both_reads(h, snap, scope_params())?)
+        assert equivalent(application, planned_family(h, 1)?)
+        let done = h.call(op, application, "a")?
+        assert equivalent(done, h.by_socket(op, application, "a")?)
+        let names = field(done, "allocated")
+        assert exact_keys(names, ["parent", "child"]) && text(names, "parent") != text(names, "child")
+        let result = both_reads(h, snap, scope_params(), "b")?
+        assert number(result, "revision") == 2 && field(result, "objects").len() == 3
+        assert text(result, "objects.1.object_id") == text(names, "parent")
+        assert text(result, "objects.2.object_id") == text(names, "child")
+        assert text(result, "objects.2.parent_id") == text(names, "parent")
+        assert equivalent(field(result, "objects.2.position"), json("[4,5,6]"))
+        h.stop(mut child)?
+    }
+}
+
+// Resolve each receipt in its own project. Allocation formats, process
+// generations and cursor IDs are deliberately outside the comparison.
+priv fn symbolic_scene(snapshot: std.json.Value, receipt: std.json.Value, alias: str)
+    -> std.json.Value needs { std.test.Asserts } {
+    let objects = items(field(snapshot, "objects"))
+    let mapped = field(receipt, "allocated")
+    let found = false
+    let rows: Vec<std.json.Value> = []
+    for object in objects {
+        let id = text(object, "object_id")
+        let parent = text(object, "parent_id")
+        let parent_name = ""
+        for candidate in objects {
+            if text(candidate, "object_id") == parent { parent_name = text(candidate, "name") }
+        }
+        assert parent.is_empty() || !parent_name.is_empty()
+        if !alias.is_empty() && text(mapped, alias) == id {
+            assert !found && text(object, "name") == alias
+            found = true
+        }
+        let symbolic = put(object, "parent_id", str_value(parent_name))
+        rows.push(put(symbolic, "object_id", field(object, "name")))
+    }
+    assert found == !alias.is_empty() && mapped.len() == (if found { 1 } else { 0 })
+    array(rows)
+}
+
+test "AG-EDIT-003 isolated CLI convenience and canonical socket CRUD agree by logical identity" {
+    provide { std.sys.Host, std.os.Libc } {
+        let first = temporary()?
+        defer Workspace.close(move first)
+        let second = temporary()?
+        defer Workspace.close(move second)
+        let left = App.new(first.path())
+        let right = App.new(second.path())
+        let a = left.start()?
+        defer std.sys.IoChild.abort(move a)
+        let b = right.start()?
+        defer std.sys.IoChild.abort(move b)
+        let scope = put(scope_params(), "scene_id", str_value("gallery"))
+        let examples = items(json(r#"[
+            {"op":"scene.create","name":"Lobby"},
+            {"op":"entity.create","parent":{"name":"Lobby"},"temp_id":"A","name":"A"},
+            {"op":"component.add","object":{"name":"A"},"type":"Transform","value":{"position":[1,2,3]}},
+            {"op":"entity.duplicate","object":{"path":"Lobby/A"},"temp_id":"B","parent":{"name":"Lobby"},"name":"B"},
+            {"op":"entity.move","object":{"name":"B"},"parent":{"name":"A"}},
+            {"op":"entity.rename","object":{"path":"Lobby/A/B"},"name":"C"},
+            {"op":"component.set","object":{"name":"C"},"type":"Transform","field":"position","value":[7,8,9]},
+            {"op":"component.remove","object":{"name":"C"},"type":"Transform"},
+            {"op":"entity.delete","object":{"name":"C"}}
+        ]"#))
+        for i in 0..examples.len() {
+            let row = examples[i].clone()
+            let alias = if i == 1 || i == 3 { text(row, "temp_id") } else { "" }
+            let base = keyed(revision(merge(scene_target(), scope), i), "edit-$i")
+            let request = put(base, "commands", array([row.clone()]))
+            let op = text(row, "op")
+            let direct = left.call("author.$op", request, "a")?
+            let applied = right.by_socket("edit.apply", request, "a")?
+            let cli_scene = left.by_socket("session.snapshot", scope, "b")?
+            let rpc_scene = right.call("author.scene.open", scope, "b")?
+            assert number(direct, "revision") == i + 1 && number(applied, "revision") == i + 1
+            assert number(cli_scene, "revision") == i + 1 && number(rpc_scene, "revision") == i + 1
+            assert text(cli_scene, "scene_id") == "gallery" && text(rpc_scene, "scene_id") == "gallery"
+            if i == 0 {
+                for directory in [left.call("scene.list", project_params())?, right.by_socket("scene.list", project_params())?] {
+                    let scenes = items(field(directory, "scenes"))
+                    assert scenes.len() == 2
+                    let found = false
+                    for s in scenes {
+                        if text(s, "scene_id") == "gallery" {
+                            assert text(s, "name") == "Lobby" && number(s, "object_count") == 1
+                            found = true
+                        }
+                    }
+                    assert found
+                }
+            }
+            let rows = symbolic_scene(cli_scene, direct, alias)
+            assert equivalent(rows, symbolic_scene(rpc_scene, applied, alias))
+            if i == 3 { assert equivalent(field(rows, "2.position"), json("[1,2,3]")) }
+            if i == 4 { assert text(rows, "2.parent_id") == "A" }
+            if i == 5 { assert text(rows, "2.name") == "C" }
+            if i == 6 { assert equivalent(field(rows, "2.position"), json("[7,8,9]")) }
+            if i == 7 { assert field(rows, "2.position").len() == 0 }
+            if i == 8 { assert rows.len() == 2 && text(rows, "1.name") == "A" }
+        }
+        left.stop(mut a)?
+        right.stop(mut b)?
+    }
+}
+
+test "AG-EDIT-004 AG-EDIT-005 product references consume the pinned published generation without implicit imports" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let child = h.start()?
+        defer std.sys.IoChild.abort(move child)
+        let op = "author.asset.reference"
+        let commands = json(r#"[{"op":"asset.reference","object":{"object_id":"root"},"type":"texture","asset_id":"paint"}]"#)
+        let query = put(revision(scene_target(), 0), "commands", commands)
+        let edit = keyed(query, "place")
+        let scope = scope_params()
+        let project = project_params()
+        let empty = both_reads(h, "session.snapshot", scope)?
+        let jobs = both_reads(h, "job.changes", json("{}"), "owner")?
+        assert field(jobs, "entries").len() == 0
+        let generation = h.call("content.pin", project)?
+        let _ = both_reads(h, op, edit, "a", "validation.failed")?
+        assert equivalent(jobs, both_reads(h, "job.changes", json("{}"), "owner")?)
+        assert equivalent(generation, h.call("content.pin", project)?)
+        let _ = h.call("asset.import", texture(0, "add"))?
+        let staged = h.call("content.pin", project)?
+        assert number(staged, "revision") == 1 && number(generation, "revision") == 0
+        assert text(staged, "content_generation") == text(generation, "content_generation")
+        assert equivalent(field(staged, "products"), field(generation, "products"))
+        let inspect = put(project, "asset_id", str_value("paint"))
+        let draft = h.call("asset.inspect", inspect)?
+        let _ = both_reads(h, op, edit, "a", "validation.failed")?
+        assert equivalent(jobs, both_reads(h, "job.changes", json("{}"), "owner")?)
+        assert equivalent(empty, both_reads(h, "session.snapshot", scope)?)
+        assert equivalent(staged, h.call("content.pin", project)?)
+        assert equivalent(draft, h.call("asset.inspect", inspect)?)
+        let pin = publish_content(h, 1)?
+        let source = h.call("asset.inspect", inspect)?
+        let request = merge(query, pick(pin, ["content_generation"]))
+        let plan = both_reads(h, "author.batch.plan", request)?
+        let stale = keyed(merge(request, pick(plan, ["commands", "digest"])), "batch")
+        let _ = h.call("asset.import", texture(1, "replace", "new"))?
+        let current = publish_content(h, 2)?
+        assert text(pin, "content_generation") != text(current, "content_generation")
+        let updated = h.call("asset.inspect", inspect)?
+        assert number(source, "revision") == 1 && number(updated, "revision") == 2
+        let before = both_reads(h, "session.snapshot", scope)?
+        assert number(before, "revision") == 0
+        let _ = both_reads(h, op, keyed(request, "place"), "a", "conflict.stale_generation")?
+        let _ = both_reads(h, "author.batch.apply", stale, "a", "conflict.stale_generation")?
+        let fresh = merge(query, pick(current, ["content_generation"]))
+        let wrong = put(fresh, "commands", json(commands.encode().replace("texture", "material")))
+        let _ = both_reads(h, op, keyed(wrong, "wrong"), "a", "validation.failed")?
+        assert equivalent(before, both_reads(h, "session.snapshot", scope)?)
+        assert equivalent(current, h.call("content.pin", project)?)
+        let approved = both_reads(h, "author.batch.plan", fresh)?
+        assert text(approved, "digest") != text(plan, "digest")
+        let placement = keyed(put(fresh, "commands", field(approved, "commands")), "place")
+        let done = h.call(op, placement, "a")?
+        assert equivalent(done, h.by_socket(op, placement, "a")?)
+        let after = both_reads(h, "session.snapshot", scope, "b")?
+        assert number(after, "revision") == 1 && text(after, "objects.0.asset_id") == "paint"
+        assert text(after, "objects.0.asset_kind") == "texture"
+        assert field(after, "content_generation") == field(current, "content_generation")
+        assert equivalent(updated, h.call("asset.inspect", inspect)?)
+        assert equivalent(current, h.call("content.pin", project)?)
+        assert equivalent(jobs, both_reads(h, "job.changes", json("{}"), "owner")?)
+        h.stop(mut child)?
+    }
+}

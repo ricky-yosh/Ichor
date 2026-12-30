@@ -1,0 +1,282 @@
+namespace ichor.terrain
+
+priv fn seam_owners() -> Vec<Tile> {
+    [Tile { x: -1, z: -1 }, Tile { x: 0, z: -1 }, Tile { x: -1, z: 0 }, Tile { x: 0, z: 0 }]
+}
+
+priv fn held_samples(r: Residency) -> u64 {
+    let count: u64 = 0
+    for k in r.pages.blocks.keys_view() {
+        if r.pages.blocks.get_view(k) is .Some(block) { count += block.len() }
+    }
+    count
+}
+
+// Derive transitions from the actual resident pages, the edit's merged
+// changes and the reader's live lease. Do not retain a trace in the game.
+priv fn trace_tiles(label: str, before: Vec<Tile>, r: Residency, pinned: Vec<Tile>, dirty: Vec<Tile> = []) needs { std.sys.Stdio } {
+    let after = r.resident()
+    let loaded = [t for t in after if !before.contains(t)]
+    let evicted = [t for t in before if !after.contains(t)]
+    let activity = "loaded=${std.json.encode(loaded)} dirty=${std.json.encode(dirty)}"
+    let holders = "pinned=${std.json.encode(pinned)} evicted=${std.json.encode(evicted)}"
+    std.sys.Stdio.eprintln("$label samples=${held_samples(r)} $activity $holders")
+}
+
+test "TERRAIN-001 terrain-seam-v1 one cold owner and incomplete source refuse atomically before a bounded fetch" {
+    let create = ichor.rpc.success(Create { tiles: 256, span: 64 }).data
+    let source = edit(.Null, create)
+    let flat = read(source.data)?
+    let tiles = seam_owners()
+    let warm = tiles.slice(0, 3)
+    let r = flat.residency()?
+    r.load(flat, warm, 3)?
+    assert r.resident() == warm && r.height(-1, -1) == .Some(0) && r.height(0, 0).is_none()
+    assert (try r.sculpt(flat, ridge(), 0)).err() is .Some(Error { code: "asset.limit" })
+    assert r.resident() == warm && flat.blocks.is_empty() && held_samples(r) == 0
+    let raised = r.sculpt(flat, ridge(), 1)?
+    assert r.resident() == tiles && raised.impact.read == tiles && raised.impact.written == tiles
+    assert raised.impact.changed == 45 && raised.impact.sum_delta_mm == 10834
+    provide { std.sys.Host } { trace_tiles("raise", warm, r, raised.impact.read, raised.impact.written) }
+    assert r.height(0, 0) == .Some(0) && r.sculpt(flat, ridge(), 0)?.grid == raised.grid
+    let command = ichor.rpc.success(ridge()).data
+    let previewed = preview(source.data, command)?
+    assert previewed.grid == raised.grid && previewed.impact == raised.impact
+    assert read(edit(source.data, command).data)? == raised.grid
+    assert (try r.sculpt(raised.grid, ridge())).err() is .Some(Error { code: "terrain.block" })
+
+    let next = raised.grid.residency()?
+    next.load(raised.grid, warm, 3)?
+    let smooth = Stroke { brush: "smooth", path: [point(-1000, -1000)], radius_mm: 1, strength_bp: 10000 }
+    let missing = raised.grid.clone()
+    let _ = missing.blocks.remove(3)?
+    missing.validate()?
+    assert (try next.sculpt(missing, smooth)).err() is .Some(Error { code: "terrain.block" })
+    assert (try next.sculpt(raised.grid, smooth, 0)).err() is .Some(Error { code: "asset.limit" })
+    assert next.resident() == warm && next.height(-1, -1) == .Some(350) && next.height(0, 0).is_none()
+    let smoothed = next.sculpt(raised.grid, smooth, 1)?
+    assert smoothed.impact.read == tiles && smoothed.impact.written == [tiles[0]]
+    assert smoothed.grid.height(-1, -1) == .Some(298) && next.height(-1, -1) == .Some(350)
+    provide { std.sys.Host } { trace_tiles("smooth", warm, next, smoothed.impact.read, smoothed.impact.written) }
+    let flatten = Stroke { brush: "flatten", path: [point(-500, -500), point(-1000, -2000)],
+        radius_mm: 1, strength_bp: 10000 }
+    let leveled = next.sculpt(raised.grid, flatten, 0)?
+    assert leveled.impact.read == tiles && leveled.impact.written == [tiles[0]]
+    assert leveled.grid.height(-1, -2) == .Some(350)
+    let click = Stroke { path: [point(-1000, -1000)], radius_mm: 1000 }
+    let one = next.sculpt(raised.grid, click, 0)?
+    assert one.impact.read == [tiles[0]] && next.resident() == [tiles[0]]
+    assert one.impact.rebuild == tiles && one.impact.changed == 1
+    let damaged = raised.grid.clone()
+    damaged.blocks[3].samples[0].y_mm += 1
+    assert (try next.patch(damaged, 0.0, 0.0)).err() is .Some(Error { code: "terrain.block" })
+    assert next.resident() == [tiles[0]] && next.height(-1, -1) == .Some(350)
+}
+
+priv fn publish_field(mut state: ichor.content.State) -> str fails { ichor.content.Error } {
+    let revision = state.revision
+    let ticket = ichor.content.prepare(mut state, revision, "artist", false)?
+    ichor.content.publish(mut state, "artist", ticket.attempt, true)?
+}
+
+test "TERRAIN-002 terrain-seam-v1 G4 reader survives eviction while G5 crosses the stream in both directions" {
+    let flat = Grid { tiles: 256, span: 64 }
+    let content = ichor.content.State.new()
+    let source = ichor.content.Source { asset_id: "ridge", path: "terrain/ridge.trn", kind: "terrain",
+        bytes: encode(flat)?, origin: .{ license: "CC0", notice: "Terrain", distribute: true } }
+    let _ = ichor.content.adopt(mut content, 0, "artist", source)?
+    let _ = publish_field(mut content)?
+    let _ = publish_field(mut content)?
+    let g4 = publish_field(mut content)?
+    assert g4.starts_with("cg-4-")
+    let world = ichor.content.World { pin: g4.clone(), bindings: [.{ asset_id: "ridge", kind: "terrain" }] }
+    let previous = ichor.content.read_terrain(ichor.content.resolve(content, world.pin, "ridge", "terrain")?)?
+    let stream = previous.residency()?
+    let delayed = stream.patch(previous, 0.0, 0.0, 16)?
+    let center = stream.resident()
+    assert center.len() == 16 && delayed.pinned() == center
+    assert delayed.height(0, 0) == .Some(0) && delayed.surface(2500.0, 500.0) == .Some(0.0)
+    source.bytes = encode(sculpt(flat, ridge())?.grid)?
+    let _ = ichor.content.adopt(mut content, 1, "artist", source)?
+    let g5 = publish_field(mut content)?
+    assert g5.starts_with("cg-5-") && world.pin == g4
+    let package = ichor.content.published_bundle(content, g5, ["ridge"])?
+    let restored = std.json.decode<ichor.content.Bundle>(std.json.encode(package))?
+    ichor.content.cold_load(restored, ichor.content.TARGET)?
+    let current = ichor.content.read_terrain(restored.products[0])?
+    assert (try stream.patch(current, 0.0, 0.0)).err() is .Some(Error { code: "terrain.block" })
+    assert stream.height(0, 0) == .Some(0) && stream.resident() == center
+    ichor.content.adopt_world(mut world, content, 0, g4, g5, true, .Preserve)?
+    assert ichor.content.read_terrain(ichor.content.resolve(content, world.pin, "ridge", "terrain")?)? == current
+    stream.load(previous, [], 0)?
+    assert stream.resident().is_empty() && stream.height(0, 0).is_none()
+    provide { std.sys.Host } { trace_tiles("G4-retire", center, stream, delayed.pinned()) }
+    stream = current.residency()?
+    let local = sculpt(Grid {}, ridge())?.grid
+    let profile = ichor.physics.profile(.D3, 60)
+    profile.content_generation = world.pin.clone()
+    let physics = ichor.physics.World.new(1, profile)?
+    let budget = ichor.physics.TerrainBudget {}
+    let down = ichor.physics.v(0.0, -3.0, 0.0)
+    let zero = ichor.physics.v(0.0, 0.0, 0.0)
+    for reverse in [false, true] {
+        let sign = if reverse { -1.0 } else { 1.0 }
+        let origin = if reverse { ichor.physics.v(1048576.01, -2.5, -13.0) } else { zero }
+        let previous_tiles = stream.resident()
+        let patch = stream.patch(current, -2000.0 * sign, -2000.0 * sign, 9)?
+        assert stream.resident().len() == 9 && patch.pinned() == stream.resident() && held_samples(stream) == 45
+        provide { std.sys.Host } { trace_tiles("G5-start", previous_tiles, stream, patch.pinned()) }
+        let prior: f64 = 194.0
+        for step in 0..=160 {
+            let mm = (step.to_f64() - 80.0) * 25.0 * sign
+            if step == 80 || step == 160 {
+                let before = stream.resident()
+                let fetches: u64 = if step == 80 { 7 } else { 0 }
+                patch = stream.patch(current, mm, mm, fetches)?
+                assert patch.pinned() == stream.resident() && held_samples(stream) == 45
+                assert patch.pinned().len() == (if step == 80 { 16 } else { 9 })
+                provide { std.sys.Host } { trace_tiles("G5-step-$step", before, stream, patch.pinned()) }
+            }
+            let .Some(y) = patch.surface(mm, mm) else { assert false; return }
+            assert local.surface(mm, mm) == .Some(y) && (prior - y).abs() < 5.0
+            prior = y
+            let at = origin.add(ichor.physics.v(mm / 1000.0, 0.0, mm / 1000.0))
+            let .Some(hit) = physics.terrain_ray(current, origin, at.add(ichor.physics.v(0.0, 2.0, 0.0)),
+                down, mut budget)? else { assert false; return }
+            let .Some(support) = physics.terrain_support(current, origin, at, zero, mut budget)? else { assert false; return }
+            assert ((support - origin.y) * 1000.0 - y).abs() < 0.001
+            assert (hit.position.y - support).abs() < 0.000001
+        }
+        for row in 0..17 {
+            for column in 0..17 {
+                let x = column.to_i64() - 8
+                let z = row.to_i64() - 8
+                assert patch.height(x, z) == local.height(x, z) && stream.height(x, z) == local.height(x, z)
+                assert delayed.height(x, z) == .Some(0)
+            }
+        }
+        assert patch.surface(0.0, 0.0) == .Some(350.0) && patch.surface(2500.0, 500.0) == .Some(329.0)
+        let near = stream.resident()
+        assert (try stream.patch(current, 4000000.0, 4000000.0, 8)).err() is .Some(Error { code: "asset.limit" })
+        assert stream.resident() == near && stream.height(0, 0) == .Some(350)
+        let away = stream.patch(current, 4000000.0, 4000000.0, 9)?
+        assert stream.resident().len() == 9 && held_samples(stream) == 0
+        assert stream.height(0, 0).is_none() && away.height(0, 0).is_none()
+        provide { std.sys.Host } { trace_tiles("G5-evict", near, stream, patch.pinned()) }
+        assert patch.surface(2500.0, 500.0) == .Some(329.0) && delayed.surface(2500.0, 500.0) == .Some(0.0)
+        patch.release()
+        assert patch.pinned().is_empty() && patch.surface(2500.0, 500.0).is_none()
+    }
+    let back = stream.patch(current, 0.0, 0.0, 16)?
+    assert stream.resident() == center && back.height(0, 0) == .Some(350)
+    assert delayed.pinned() == center && delayed.height(0, 0) == .Some(0)
+    delayed.release()
+    assert delayed.pinned().is_empty() && delayed.height(0, 0).is_none() && delayed.vertex(0, 0).is_none()
+    assert back.height(0, 0) == .Some(350) && back.vertex(0, 2) == current.patch(0.0, 0.0)?.vertex(0, 2)
+    let waiting = ichor.content.World { pin: g4.clone(), bindings: [.{ asset_id: "ridge", kind: "terrain" }] }
+    ichor.content.revoke(mut content, 2, "artist", "ridge")?
+    assert (try ichor.content.published_bundle(content, g5, ["ridge"])).err() is
+        .Some(ichor.content.Error { code: "asset.rights", .. })
+    assert (try ichor.content.adopt_world(mut waiting, content, 0, g4, g5, true, .Preserve)).is_err()
+    assert waiting.pin == g4 && waiting.observation == 0
+}
+
+test "TERRAIN-002 a remote payload is checked on demand and never replaced by flat ground" {
+    let flat = Grid { tiles: 256, span: 64, base_mm: -47 }
+    let edge = flat.radius_mm()
+    let corner = Stroke { path: [point(edge, edge)], radius_mm: 1, strength_bp: 10 }
+    let source = sculpt(flat, corner)?.grid
+    let r = source.residency()?
+    let corrupt = source.clone()
+    corrupt.blocks[0].samples[0].y_mm += 1
+    assert (try corrupt.residency()).is_err() && (try encode(corrupt)).is_err()
+    assert (try sculpt(corrupt, ridge())).is_err() && (try read(ichor.rpc.success(corrupt).data)).is_err()
+    let center = r.patch(corrupt, 0.0, 0.0)?
+    assert center.height(0, 0) == .Some(-47) && center.height(-65, 0) == .Some(-47)
+    assert center.surface(-65000.0, 0.0).is_none() && center.surface(std.f64.NAN, 0.0).is_none()
+    let mm = edge.to_f64()
+    assert (try r.patch(corrupt, mm, mm)).err() is .Some(Error { code: "terrain.block" })
+    let other = sculpt(source, corner)?.grid
+    assert other.blocks.len() == source.blocks.len() && other.blocks[0].digest != source.blocks[0].digest
+    assert (try r.patch(other, mm, mm)).err() is .Some(Error { code: "terrain.block" })
+    assert (try r.load(source, [Tile { x: 128, z: 0 }], 1)).is_err()
+    assert (try r.load(source, [center.first, center.first], 0)).is_err()
+    assert r.resident() == center.pinned() && r.height(0, 0) == .Some(-47)
+    let outer = r.patch(source, mm, mm)?
+    assert outer.surface(mm, mm) == .Some(-46.0) && outer.surface(mm + 1.0, mm).is_none()
+    assert r.height(8192, 8192) == .Some(-46) && r.height(0, 0).is_none()
+    let owners = r.resident()
+    assert (try r.patch(corrupt, mm, mm, 0)).err() is .Some(Error { code: "terrain.block" })
+    assert (try r.load(corrupt, owners, 0)).err() is .Some(Error { code: "terrain.block" })
+    assert r.resident() == owners && r.height(8192, 8192) == .Some(-46)
+    assert r.patch(source, mm, mm, 0)?.surface(mm, mm) == outer.surface(mm, mm)
+    assert center.height(0, 0) == .Some(-47)
+}
+
+// A few populated blocks of a 256×256 grid let the game host tests
+// approach the aggregate byte budget without allocating the full field.
+pub fn terrain_budget_fixture(blocks: u64, count: u64) -> Grid {
+    let grid = Grid { tiles: 256, span: 64 }
+    let left = count
+    for i in 0..blocks {
+        let tile = Tile { x: i.to_i64(), z: 0 }
+        let n = left / (blocks - i)
+        let samples = Vec.with_capacity<Sample>(n)
+        for j in 0..n {
+            let x = tile.x * grid.span + j.to_i64() % grid.span
+            let z = j.to_i64() / grid.span
+            samples.push(Sample { index: grid.index(tile, x, z), y_mm: 1 })
+        }
+        let digest = checksum(tile, samples)
+        grid.blocks.push(Block { tile, samples: move samples, digest })
+        left -= n
+    }
+    grid
+}
+
+test "TERRAIN-002 terrain-seam-v1 a swept box retries each crossing with exactly three cold owners" {
+    let grid = decode(encode(sculpt(Grid { tiles: 256, span: 64 }, ridge())?.grid)?)?
+    let stream = grid.residency()?
+    let world = ichor.physics.World.new(1, ichor.physics.profile(.D3, 60))?
+    let origin = ichor.physics.v(1048576.01, -2.5, -13.0)
+    let half = ichor.physics.v(0.5, 0.5, 0.5)
+    let start = origin.add(ichor.physics.v(-2.0, 0.772, -2.0))
+    let budget = ichor.physics.TerrainBudget { remaining: 4, fetches: 1 }
+    let body = ichor.physics.Body { position: start, shape: .Box(half), motion: .Kinematic }
+    let .Some(first) = world.resident_contact(grid, mut stream, origin, body, mut budget)? else { assert false; return }
+    assert (first.y - start.y).abs() < 1.0e-9 && budget.remaining == 0 && budget.fetches == 0
+    for x in [2.0f64, -2.0] {
+        let prior = stream.resident()
+        assert prior.len() == 1 && held_samples(stream) > 0
+        let end = origin.add(ichor.physics.v(x, 0.772, x))
+        // The six swept rows cover 3, 4, 4, 4, 3 and 2 cells.
+        // Reserve four more cells for each endpoint contact.
+        budget = ichor.physics.TerrainBudget { remaining: 28, fetches: 2 }
+        let denied_ns = std.perf.now_ns()
+        let denied = try world.reserve_ground(grid, mut stream, origin, start, end, half, mut budget)
+        let refusal_ns = std.perf.now_ns() - denied_ns
+        assert denied.err() is .Some(ichor.physics.Error { code: "query.limit", .. })
+        assert stream.resident() == prior && budget.fetches == 2 && budget.remaining == 28
+        // A refused sweep must still support the previous pose without I/O.
+        budget.fetches = 0
+        assert world.resident_contact(grid, mut stream, origin, body, mut budget)? == .Some(first)
+        budget.fetches = 3
+        let before = budget.remaining
+        let begin_ns = std.perf.now_ns()
+        world.reserve_ground(grid, mut stream, origin, start, end, half, mut budget)?
+        let sweep_ns = std.perf.now_ns() - begin_ns
+        let cells = before - budget.remaining
+        let owners = stream.resident()
+        assert cells == 20 && budget.fetches == 0 && owners == seam_owners() && held_samples(stream) == 45
+        assert stream.height(0, 0) == .Some(350)
+        body.position = end
+        let .Some(hit) = world.resident_contact(grid, mut stream, origin, body, mut budget)? else { assert false; return }
+        assert (hit.y - end.y).abs() < 1.0e-9 && budget.remaining == 0
+        assert stream.resident() == [grid.owner(x.to_i64(), x.to_i64())]
+        provide { std.sys.Host } {
+            std.sys.Stdio.eprintln("TERRAIN-002 x=$x refusal_ns=$refusal_ns sweep_ns=$sweep_ns cells=$cells fetches=3")
+            trace_tiles("arrival", owners, stream, stream.resident())
+        }
+        start = end
+    }
+}

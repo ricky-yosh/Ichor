@@ -1,0 +1,177 @@
+namespace ichor.content
+
+/// Ordered links per level. Color is straight-alpha sRGB, the spare ORM
+/// byte is conserved, and normals are linear tangent-space XYZ.
+pub const PAINT_RECIPE: str = "ichor.paint/1:srgb-rgba,linear-orm-spare,tangent-xyz"
+
+pub fn paint_links(id: str, mip: bool) -> Vec<Link> {
+    let links: Vec<Link> = []
+    for level in 0..(if mip { 2u64 } else { 1u64 }) {
+        let suffix = if level == 0 { "" } else { ".mip" }
+        for channel in ["color", "orm", "normal"] {
+            links.push(Link { asset_id: "$id.$channel$suffix", kind: "texture" })
+        }
+    }
+    links
+}
+
+priv fn valid_material_links(surface: Object) -> bool {
+    for link in surface.assets {
+        if link.kind != "texture" || !identifier(link.asset_id) { return false }
+    }
+    let paint = false
+    for field in surface.fields {
+        if field.id == 7 && field.name == "paint_recipe" && field.required {
+            if field.value.as_str() != .Some(PAINT_RECIPE) { return false }
+            paint = true
+        }
+    }
+    if !paint { return surface.assets.len() <= 1 }
+    surface.assets == paint_links(surface.object_id, surface.assets.len() == 6)
+}
+
+priv fn paint_staged(stamps: Vec<SceneStamp>, source: ichor.author.Source) -> bool {
+    let mip = (source.data.get("mip") ?? .Null).as_bool() ?? return false
+    let ids: Set<str> = Set.new()
+    for stamp in stamps {
+        if stamp.source_id == source.asset_id && stamp.asset_id != source.asset_id {
+            if !ids.insert(stamp.asset_id.clone()) { return false }
+        }
+    }
+    let links = paint_links(source.asset_id, mip)
+    if ids.len() != links.len() { return false }
+    for link in links { if !ids.contains(link.asset_id) { return false } }
+    true
+}
+
+priv fn texture_extent(width: u64, height: u64, paint: bool) -> bool {
+    if paint { return width > 0 && height > 0 && width <= 2048 && height <= 2048 }
+    valid_extent(width, height)
+}
+
+priv fn paint_pin(source: Source) -> str {
+    if source.origin.generator != "ichor.author.texture" || source.origin.inputs.len() != 1 { return "" }
+    source.origin.inputs[0].clone()
+}
+
+priv fn paint_owner(item: Product) -> str fails { Error } {
+    let label = item.recipe.paint_source
+    let invalid = problem("content.dependency", item.asset_id, "paint source")
+    if !label.starts_with("source:") || !item.recipe.sprite_source.is_empty() || item.recipe.flip_y ||
+        !domain_format(item.recipe.environment) { fail invalid }
+    let pin = std.text.split_once(label[7..label.len()], "@") ?? fail invalid
+    if !identifier(pin.before) || pin.after.len() != 64 || !std.enc.is_lower_hex(pin.after) { fail invalid }
+    pin.before.clone()
+}
+
+// Check the complete declared set, including the optional second level.
+// A material from one authoring snapshot cannot borrow a map from another.
+priv fn check_paint(products: Vec<Product>, item: Product) fails { Error } {
+    let invalid = problem("content.dependency", item.asset_id, "paint bindings")
+    if item.recipe.paint_source.is_empty() {
+        if item.kind == "material" && item.recipe.dependencies.len() > 1 { fail invalid }
+        return
+    }
+    let owner = paint_owner(item)?
+    if item.kind == "texture" {
+        let parent = product(products, owner)?
+        if parent.kind != "material" || parent.recipe.paint_source != item.recipe.paint_source { fail invalid }
+        for dep in parent.recipe.dependencies { if dep.asset_id == item.asset_id && dep.key == item.key { return } }
+        fail invalid
+    }
+    if item.kind != "material" || item.asset_id != owner { fail invalid }
+    let doc = read_document(item)?
+    let surface = doc.objects[0]
+    if surface.object_id != owner || surface.assets.len() < 3 || !valid_material_links(surface) { fail invalid }
+    let width: u64 = 0
+    let height: u64 = 0
+    for i in 0..surface.assets.len() {
+        let channel = product(products, surface.assets[i].asset_id)?
+        if channel.recipe.paint_source != item.recipe.paint_source || channel.license != item.license ||
+            channel.notice != item.notice { fail invalid }
+        let (w, h) = dimensions(channel)?
+        if i == 0 { width = w; height = h }
+        let scale: u64 = if i < 3 { 1 } else { 2 }
+        if w * scale != width || h * scale != height { fail invalid }
+    }
+}
+
+@derive(Copy, Eq)
+pub struct PaintSample {
+    pub color: u32, pub packed: u32, pub normal: u32, pub tint: u32,
+}
+
+/// Reads a validated, generation-pinned material from a loaded bundle.
+/// Coordinates are zero-based texels in the requested mip level.
+pub fn paint_sample(bundle: Bundle, id: str, level: u64, x: u64, y: u64) -> PaintSample fails { Error } {
+    let material = product(bundle.products, id)?
+    if material.kind != "material" || material.recipe.paint_source.is_empty() || level > 1 {
+        fail problem("content.material", id, "paint recipe")
+    }
+    check_paint(bundle.products, material)?
+    let surface = read_document(material)?.objects[0]
+    if surface.assets.len() < (level + 1) * 3 { fail problem("content.texture", id, "mip") }
+    let values: Vec<u32> = []
+    for i in level * 3..level * 3 + 3 {
+        let channel = product(bundle.products, surface.assets[i].asset_id)?
+        let (width, height) = dimensions(channel)?
+        if x >= width || y >= height { fail problem("content.texture", id, "texel") }
+        values.push(std.bytes.load_u32_be(channel.data, 8 + 4 * (y * width + x)))
+    }
+    PaintSample { color: values[0], packed: values[1], normal: values[2], tint: read_material(material)?.rgba }
+}
+
+// A later scene edit may have moved the slot or rebound a mesh without
+// touching its paint source. Recheck this at staging, before issuing stamps.
+priv fn paint_bindings(project: ichor.scene.State, sources: Vec<ichor.author.Source>) -> bool {
+    let slots: Map<str, str> = Map.new()
+    let maps: Set<str> = Set.new()
+    for source in sources {
+        if source.kind != "texture" { continue }
+        let mip = (source.data.get("mip") ?? .Null).as_bool() ?? return false
+        let mesh = if source.dependencies.len() == 1 { source.dependencies[0].asset_id.clone() } else { "" }
+        slots.insert(source.asset_id.clone(), mesh)
+        for link in paint_links(source.asset_id, mip) { let _ = maps.insert(link.asset_id.clone()) }
+    }
+    if slots.is_empty() { return true }
+    for scene in project.scenes {
+        let used: Set<str> = Set.new()
+        for object in scene.objects {
+            if maps.contains(object.asset_id) { return false }
+            if object.asset_kind != "mesh" || object.reference_id.is_empty() { continue }
+            let .Some(j) = scene.object_index(object.reference_id) else { continue }
+            let slot = scene.objects[j]
+            let .Some(expected) = slots.get_view(slot.asset_id) else { continue }
+            if expected.is_empty() || expected != object.asset_id || !used.insert(slot.object_id.clone()) { return false }
+        }
+        for object in scene.objects {
+            if slots.contains(object.asset_id) && (object.asset_kind != "material" || !used.contains(object.object_id)) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// Asset IDs stay paired by level. Every channel is resolved from the same
+/// checked publication, and the legacy texture slot remains its base color.
+pub struct PaintLevel { pub color: str, pub packed: str, pub normal: str }
+pub struct PaintChannels { pub first: PaintLevel, pub mip: Option<PaintLevel> }
+
+priv fn channels(surface: Object, start: u64) -> PaintLevel {
+    PaintLevel { color: surface.assets[start].asset_id.clone(), packed: surface.assets[start + 1].asset_id.clone(),
+        normal: surface.assets[start + 2].asset_id.clone() }
+}
+
+/// IEC 61966-2-1 transfer functions shared by painting, mips and shading.
+/// Scalar ORM values and the normal map never pass through this conversion.
+pub fn paint_linear(value: u32) -> f64 {
+    let s = value.to_f64() / 255.0
+    if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).pow(2.4) }
+}
+
+pub fn paint_srgb(value: f64) -> u32 {
+    let x = value.clamp(0.0, 1.0)
+    let s = if x <= 0.0031308 { x * 12.92 } else { 1.055 * x.pow(1.0 / 2.4) - 0.055 }
+    (s * 255.0).round().to_u32()
+}

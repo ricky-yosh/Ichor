@@ -1,0 +1,151 @@
+namespace ichoreditor
+
+// Split ratios use basis points. The second child takes the rounding
+// remainder, so boundaries agree at every supported integer display scale.
+const DIVIDER_WIDTH: u64 = 6
+const MAX_PANES: u64 = 32
+
+@derive(std.Json, Eq, Copy)
+@std.Json(deny_unknown_fields)
+struct PaneSplit {
+    id: u64,
+    divider: u64,
+    first: u64,
+    second: u64,
+    vertical: bool,
+    ratio: u64 = 5000,
+}
+
+@derive(Copy, Eq)
+struct PaneRect {
+    id: u64,
+    x: u64 = 0,
+    y: u64 = 0,
+    width: u64,
+    height: u64,
+}
+
+@derive(Eq)
+struct PaneGeometry {
+    panes: Vec<PaneRect> = [],
+    dividers: Vec<PaneRect> = [],
+    branches: Vec<PaneRect> = [],
+}
+
+fn PaneGeometry.rect(boxes: PaneGeometry, id: u64) -> Option<PaneRect> {
+    for rect in boxes.panes { if rect.id == id { return .Some(rect) } }
+    for rect in boxes.dividers { if rect.id == id { return .Some(rect) } }
+    for rect in boxes.branches { if rect.id == id { return .Some(rect) } }
+    .None
+}
+
+// Maximize changes only the visible hit and draw rectangles. The measured
+// tree, including the obscured dividers, survives unchanged.
+fn PaneGeometry.visible_rect(boxes: PaneGeometry, pane: u64, maximized: u64) -> Option<PaneRect> {
+    if maximized == 0 { return boxes.rect(pane) }
+    if pane != maximized || boxes.rect(pane).is_none() { return .None }
+    if boxes.branches.is_empty() { return boxes.rect(pane) }
+    .Some(PaneRect { id: pane, ..boxes.branches[0] })
+}
+
+fn Root.pane(root: Root, id: u64) -> Option<u64> {
+    for g in 0..root.groups.len() { if root.groups[g].id == id { return .Some(g) } }
+    .None
+}
+
+fn Root.active_pane(root: Root) -> u64 {
+    for group in root.groups { if group.active == root.focus { return group.id } }
+    0
+}
+
+fn Root.parent(root: Root, id: u64) -> Option<u64> {
+    for i in 0..root.splits.len() {
+        let split = root.splits[i]
+        if split.first == id || split.second == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Root.branch(root: Root, id: u64) -> Option<PaneSplit> {
+    for split in root.splits { if split.id == id { return .Some(split) } }
+    .None
+}
+
+@derive(Copy)
+priv struct PaneMinimum { width: u64, height: u64 }
+
+// Include every tab so changing tabs cannot invalidate a split.
+priv fn Tabs.minimum(group: Tabs) -> PaneMinimum {
+    let size = PaneMinimum { width: 200, height: 144 }
+    for panel in group.panels {
+        if panel.kind == "Scene" || panel.kind == "Mesh" { size.height = 180 }
+        if panel.kind == "Inspector" { size.width = 240 }
+    }
+    size
+}
+
+// Mark before descending. A second visit means either a cycle or two
+// parents. The final count catches unreachable branches and orphan panes.
+priv fn Root.measure(root: Root, id: u64, mut sizes: Map<u64, PaneMinimum>) -> Option<PaneMinimum> {
+    if id == 0 || sizes.contains(id) { return .None }
+    sizes.insert(id, PaneMinimum { width: 0, height: 0 })
+    let size = if root.pane(id) is .Some(index) { root.groups[index].minimum() } else {
+        let split = root.branch(id)?
+        if split.ratio == 0 || split.ratio >= 10000 { return .None }
+        let a = root.measure(split.first, mut sizes)?
+        let b = root.measure(split.second, mut sizes)?
+        if split.vertical {
+            PaneMinimum { width: std.num.max(a.width, b.width), height: a.height + DIVIDER_WIDTH + b.height }
+        } else {
+            PaneMinimum { width: a.width + DIVIDER_WIDTH + b.width, height: std.num.max(a.height, b.height) }
+        }
+    }
+    sizes.insert(id, size)
+    .Some(size)
+}
+
+priv fn Root.resolve(root: Root, rect: PaneRect, sizes: Map<u64, PaneMinimum>, mut boxes: PaneGeometry) -> bool {
+    let .Some(split) = root.branch(rect.id) else { boxes.panes.push(rect); return true }
+    let .Some(a) = sizes.lookup(split.first) else { return false }
+    let .Some(b) = sizes.lookup(split.second) else { return false }
+    let usable = (if split.vertical { rect.height } else { rect.width }) - DIVIDER_WIDTH
+    let lower = if split.vertical { a.height } else { a.width }
+    let upper = usable - (if split.vertical { b.height } else { b.width })
+    let first = std.num.clamp((usable * split.ratio + 5000) / 10000, lower, upper)
+    let left = PaneRect { id: split.first, ..rect }
+    let right = PaneRect { id: split.second, ..rect }
+    let rule = PaneRect { id: split.divider, ..rect }
+    if split.vertical {
+        left.height = first
+        rule.y += first
+        rule.height = DIVIDER_WIDTH
+        right.y = rule.y + DIVIDER_WIDTH
+        right.height = usable - first
+    } else {
+        left.width = first
+        rule.x += first
+        rule.width = DIVIDER_WIDTH
+        right.x = rule.x + DIVIDER_WIDTH
+        right.width = usable - first
+    }
+    boxes.branches.push(rect)
+    boxes.dividers.push(rule)
+    root.resolve(left, sizes, mut boxes) && root.resolve(right, sizes, mut boxes)
+}
+
+// Call with the usable work area after subtracting host chrome. A compact
+// host can show recovery controls on None without modifying the saved tree.
+fn Root.geometry(root: Root, width: u64, height: u64) -> Option<PaneGeometry> {
+    if width == 0 || height == 0 || width > 65536 || height > 65536 || root.groups.len() > MAX_PANES { return .None }
+    let boxes = PaneGeometry {}
+    if root.groups.is_empty() {
+        if root.tree == 0 && root.splits.is_empty() { return .Some(boxes) }
+        return .None
+    }
+    if root.splits.len() + 1 != root.groups.len() { return .None }
+    let sizes = Map.new<u64, PaneMinimum>()
+    let size = root.measure(root.tree, mut sizes)?
+    if sizes.len() != root.groups.len() + root.splits.len() || width < size.width || height < size.height { return .None }
+    if !root.resolve(PaneRect { id: root.tree, width, height }, sizes, mut boxes) { return .None }
+    .Some(boxes)
+}

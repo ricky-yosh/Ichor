@@ -1,0 +1,363 @@
+namespace ichoreditor
+
+struct PaintImage {
+    window: u64, surface: u64, serial: u64, version: u64, asset: str,
+    model: ui.ImageId, uv: ui.ImageId, width: u64, height: u64,
+}
+
+// Prepare only when the visible canvas needs its paired CPU images.
+// A surface read, source change, camera change or channel change drops
+// the old projection. Changing the brush does not invalidate the images.
+fn Session.prepare_paint(mut c: Session, id: u64) {
+    let .Some(s) = c.sources.get_view(id) else { return }
+    if s.paint.drag != 0 || s.paint.model.is_none() { return }
+    if s.source is .Some(info) && s.paint.current(info, s.version) && s.paint.display.is_some() { return }
+    let .Some(state) = c.sources.remove(id) else { return }
+    defer c.sources.insert(id, move state)
+    state.paint.clear_display()
+    if c.phase != .Live || !c.source_readable() || !c.allowed("author.source.surface") ||
+        state.kind != "texture" || !state.commands.is_empty() { return }
+    let .Some(p) = c.projection else { return }
+    if !p.stale.is_empty() || state.stale(p.snapshot) { return }
+    let .Some(info) = state.source else { return }
+    let .Some(data) = info.data else { return }
+    let .Some(model) = state.paint.model else { return }
+    let .Some(camera) = state.paint.camera else { return }
+    let ready = ichor.texture.prepare_drag(data, model, camera, state.paint.settings.channel(), 216) ?? return
+    state.paint.pin = .Some(paint_pin(info, state.version))
+    state.paint.display = .Some(.Ready(move ready))
+}
+
+priv fn SourcePanel.paint_changed(state: SourcePanel) -> bool {
+    state.paint.pin.is_some() && !(state.source is .Some(info) && state.paint.current(info, state.version))
+}
+
+// A hit consumes the pair synchronously, within the lifetime of its cache entry.
+// The result describes availability, independently of either image upload.
+fn SourcePanel.visit_paint_frames(state: SourcePanel, visit: |ichor.texture.Views| -> ()) -> bool {
+    if state.paint_changed() { return false }
+    if state.paint.live is .Some(drag) {
+        visit(drag.frames())
+        return true
+    }
+    if state.source is .Some(info) && state.paint.current(info, state.version) && state.paint.display is .Some(display) {
+        match display {
+            .Ready(ready) if state.commands.is_empty() => visit(ready.frames()),
+            .Released { frames, .. } if state.commands.len() == 1 => visit(frames),
+            _ => return false,
+        }
+        return true
+    }
+    false
+}
+
+priv fn SourcePanel.render_paint_frames(state: SourcePanel) -> Option<ichor.texture.Views> {
+    if state.paint_changed() { return .None }
+    let camera = state.paint.camera?
+    let painting = state.paint_preview()?
+    (try painting.views(camera, state.paint.settings.channel(), 216)).ok()
+}
+
+fn SourcePanel.paint_frames(state: SourcePanel) -> Option<ichor.texture.Views> {
+    let copy: Option<ichor.texture.Views> = .None
+    let cached = state.visit_paint_frames { pair => copy = .Some(pair.clone()) }
+    if cached { return move copy }
+    state.render_paint_frames()
+}
+
+// Both uploads finish while the panel or the fallback render owns the pixels.
+priv fn upload_paint(mut runner: ui.app.Runner<u64, Action>, window: u64, s: SourcePanel,
+    frames: ichor.texture.Views) -> Option<PaintImage> needs { ui.WindowHost } {
+    let model = ui.ImageId.none()
+    let uv = ui.ImageId.none()
+    let _ = runner.with_window(window) { mut host =>
+        model = host.upload_image(frames.model.pixels, frames.model.width, frames.model.height)
+        uv = host.upload_image(frames.uv.pixels, frames.uv.width, frames.uv.height)
+    }
+    let surface = runner.window_handle(window)
+    if model.is_none() || uv.is_none() {
+        release(mut runner, window, surface, model)
+        release(mut runner, window, surface, uv)
+        return .None
+    }
+    .Some(PaintImage { window, surface, serial: s.paint.serial, version: s.version,
+        asset: s.asset.clone(), model, uv, width: frames.uv.width, height: frames.uv.height })
+}
+
+// A hidden or detached surface loses only its GPU images and in-progress
+// pointer capture. The completed gesture remains in its private source tab.
+fn synchronize_paint(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) needs { ui.WindowHost } {
+    let wanted: Map<u64, u64> = Map.new()
+    if e.client.phase == .Live && e.client.source_readable() && e.client.allowed("author.source.surface") &&
+        e.client.projection is .Some(p) && p.stale.is_empty() {
+        for root in e.layout.roots {
+            if root.suspended || !runner.is_open(root.id) { continue }
+            for group in root.groups {
+                if !e.visible(root, group) { continue }
+                if e.client.sources.get_view(group.active) is .Some(s) && s.kind == "texture" &&
+                    s.paint.model.is_some() && !s.stale(p.snapshot) {
+                    wanted.insert(group.active, root.id)
+                }
+            }
+        }
+    }
+    for id in e.client.sources.keys_view().to_vec() {
+        let .Some(state) = e.client.sources.get_view(id) else { continue }
+        if state.paint.drag == 0 && state.paint.display.is_none() { continue }
+        if wanted.contains(id) && !state.paint_changed() { continue }
+        if e.client.sources.remove(id) is .Some(held) {
+            held.paint.cancel()
+            e.client.sources.insert(id, move held)
+        }
+    }
+    for id in e.paint_images.keys_view().to_vec() {
+        if e.paint_images.get_view(id) is .Some(pic) && wanted.lookup(id) == .Some(pic.window) &&
+            e.client.sources.get_view(id) is .Some(s) && s.paint.serial == pic.serial &&
+            s.version == pic.version && s.asset == pic.asset && pic.surface == runner.window_handle(pic.window) { continue }
+        if e.paint_images.remove(id) is .Some(old) {
+            release(mut runner, old.window, old.surface, old.model)
+            release(mut runner, old.window, old.surface, old.uv)
+        }
+    }
+    for id in wanted.keys_view() {
+        if e.paint_images.contains(id) { continue }
+        e.client.prepare_paint(id)
+        let .Some(s) = e.client.sources.get_view(id) else { continue }
+        let .Some(window) = wanted.lookup(id) else { continue }
+        let uploaded: Option<PaintImage> = .None
+        let cached = s.visit_paint_frames { pair => uploaded = upload_paint(mut runner, window, s, pair) }
+        if !cached {
+            let .Some(rendered) = s.render_paint_frames() else { continue }
+            uploaded = upload_paint(mut runner, window, s, rendered)
+        }
+        let .Some(image) = uploaded else { continue }
+        e.paint_images.insert(id, move image)
+        runner.invalidate(window)
+        runner.wake_now()
+    }
+}
+
+// The model and atlas must describe one upload pair in the active window.
+// While dragging, Rune can redraw before the host uploads the next pair.
+fn PaintImage.visible(pic: PaintImage, e: Editor, panel: u64, state: SourcePanel) -> bool {
+    !pic.model.is_none() && !pic.uv.is_none() && pic.width != 0 && pic.height != 0 &&
+        pic.asset == state.asset && pic.version == state.version &&
+        (state.paint.drag != 0 || pic.serial == state.paint.serial) &&
+        e.layout.locate(panel) is .Some(pos) && e.layout.roots[pos.root].id == pic.window
+}
+
+priv fn paint_canvas(mut v: ui.View<Action>, e: Editor, panel: u64, state: SourcePanel, stage: PaintStage,
+    interactive: bool) {
+    let a = e.appearance
+    let held = state.paint.drag != 0
+    if e.paint_images.get_view(panel) is .Some(pic) && pic.visible(e, panel, state) &&
+        state.paint.camera is .Some(camera) {
+        let serial = if held { state.paint.drag } else { pic.serial }
+        let w = stage.model.w
+        let h = stage.model.h
+        let scale = w / camera.width.to_f32()
+        let clip = v.style(ui.Style { clip_children: true })
+        v.stack("paint-canvas", ui.Box { w: .Fixed(w), h: .Fixed(h), style: clip }) { mut v =>
+            v.image("model", ui.Size { w, h }, pic.model)
+            // The pointer ring is a local decoration. Moving it must not
+            // compose, upload or release either of the two paint previews.
+            if interactive && state.paint.cursor is .Some(point) && state.paint.settings.brush() is .Some(brush) &&
+                brush.diameter > 0.0 && brush.diameter <= 8192.0 {
+                let palette = a.palette()
+                let size = brush.diameter.to_f32() * scale
+                let weight = if a.contrast { 2.0f32 } else { 1.25f32 }
+                v.stack("ring", ui.Box.fill()) { mut v =>
+                    for (d, color) in [(size + 2.0 * weight, palette.text), (size, palette.paper)] {
+                        let r = d / 2.0
+                        let at = ui.Rect.new(point.x.to_f32() * scale - r, point.y.to_f32() * scale - r, d, d)
+                        let _ = v.paint_rect(ui.PaintRect { at, radius: r, fill: ui.Color.clear(),
+                            border_w: weight, border_color: ui.Color.from_rgb(color, 1.0) })
+                    }
+                }
+            }
+        }
+        if interactive {
+            v.on_input { move input =>
+                match input.kind {
+                    .Move if !held && input.rect.w > 0.0 && input.rect.h > 0.0 => {
+                        let x = input.x.to_f64() * camera.width.to_f64() / input.rect.w.to_f64()
+                        let y = input.y.to_f64() * camera.height.to_f64() / input.rect.h.to_f64()
+                        .Send(.Paint { panel, action: .Hover { serial, x, y } })
+                    },
+                    .Leave if !held => .Send(.Paint { panel, action: .Hover { serial, x: -1.0, y: -1.0 } }),
+                    _ => .Pass,
+                }
+            }
+            v.on_drag { event =>
+                // Rune carries the original press rectangle on every sample.
+                // A resize must never redirect a captured stroke.
+                if (event.rect.w - w).abs() > 0.5 || (event.rect.h - h).abs() > 0.5 {
+                    return .Some(.Paint { panel, action: .Cancel })
+                }
+                .Some(.Paint { panel, action: .Drag { serial, event } })
+            }
+        }
+    } else {
+        v.col("preparing", ui.Box { w: .Fixed(stage.model.w), h: .Fixed(stage.model.h),
+            align: .Center, justify: .Center, style: a.style(mut v, .Canvas) }) { mut v =>
+            a.label(mut v, "Waiting for a valid model and UV preview.")
+        }
+    }
+    if !e.client.source_busy(panel) { paint_view_controls(mut v, a, panel, state, stage.scene) }
+}
+
+priv fn paint_layers(mut v: ui.View<Action>, e: Editor, id: u64, state: SourcePanel, info: SourceInfo, width: f32) {
+    if state.paint_changed() { return }
+    if state.paint.live is .Some(drag) {
+        // Reuse the decoded layers without listing the in-flight stroke.
+        paint_stack(mut v, e.appearance, id, state, width, drag.press(), drag.press().next_id - 1)
+        return
+    }
+    if state.paint.current(info, state.version) && state.paint.display is .Some(display) {
+        match display {
+            .Ready(ready) => paint_stack(mut v, e.appearance, id, state, width, ready.press(), 0),
+            .Released { painting, .. } => paint_stack(mut v, e.appearance, id, state, width, painting, 0),
+        }
+        return
+    }
+    let .Some(data) = info.data else { return }
+    let painting = ichor.texture.read(data) ?? return
+    paint_stack(mut v, e.appearance, id, state, width, painting, 0)
+}
+
+priv fn paint_stack(mut v: ui.View<Action>, a: Appearance, id: u64, state: SourcePanel, width: f32,
+    painting: ichor.texture.Painting, pending: u64) {
+    let title = "Layers · ${painting.width} × ${painting.height}"
+    a.command_group(mut v, "layers-heading", width, [title.clone(), "Add layer"]) { mut v =>
+        a.heading(mut v, title)
+        a.nav_symbol(mut v, "paint-Add layer", "Add layer", .Plus, .Primary, .Hug, .Paint { panel: id, action: .AddLayer })
+    }
+    for i in 0..painting.layers.len() {
+        let layer = painting.layers[painting.layers.len() - i - 1]
+        let key = layer.id
+        let selected = key == state.paint.layer
+        let name = "${layer.name} · $key"
+        a.command_group(mut v, "layer-$key", width, [name.clone(), "Show", "Move down", "Delete layer"]) { mut v =>
+            a.tab(mut v, "paint-$name", name, if selected { .Selected } else { .Normal }, .Hug,
+                .Paint { panel: id, action: .Layer(key) })
+            paint_button(mut v, a, id, if layer.visible { "Hide" } else { "Show" }, .Hide(key))
+            if i + 1 < painting.layers.len() { paint_button(mut v, a, id, "Move down", .Below(key)) }
+            if painting.layers.len() > 1 { paint_button(mut v, a, id, "Delete layer", .Remove(key)) }
+        }
+        if !selected { continue }
+        let values = "Opacity ${(layer.opacity * 100.0).round().to_u64()}% · Mask ${(layer.mask * 255.0).round().to_u64()}"
+        a.command_group(mut v, "blend-$key", width, [values.clone(), "Use brush opacity", "Use mask value"]) { mut v =>
+            v.label_styled(values, a.style(mut v, .Muted))
+            paint_button(mut v, a, id, "Use brush opacity", .SetOpacity(key))
+            if state.paint.settings.ink == "Mask" { paint_button(mut v, a, id, "Use mask value", .SetMask(key)) }
+        }
+        for j in 0..layer.strokes.len() {
+            let stroke = layer.strokes[j]
+            if stroke.id == pending { continue }
+            let caption = "Stroke ${stroke.id} · ${stroke.coverage.texels} texels"
+            let labels: Vec<str> = [caption.clone(), "Show", "Earlier", "Recolor", "Remove"]
+            a.command_group(mut v, "stroke-${stroke.id}", width, labels) { mut v =>
+                a.label(mut v, caption)
+                paint_button(mut v, a, id, if stroke.visible { "Hide" } else { "Show" }, .HideStroke(stroke.id))
+                if j > 0 { paint_button(mut v, a, id, "Earlier", .Earlier(stroke.id)) }
+                if !stroke.erase { paint_button(mut v, a, id, "Recolor", .Recolor(stroke.id)) }
+                paint_button(mut v, a, id, "Remove", .RemoveStroke(stroke.id))
+            }
+        }
+    }
+}
+
+priv fn paint_placements(mut v: ui.View<Action>, e: Editor, id: u64, scene: Snapshot, info: Option<SourceInfo>) {
+    let a = e.appearance
+    let found = false
+    for mesh in scene.objects {
+        if mesh.asset_kind != "mesh" || mesh.reference_id.is_empty() { continue }
+        let .Some(i) = scene.index(mesh.reference_id) else { continue }
+        let slot = scene.objects[i]
+        let description = "${mesh.name} · ${mesh.object_id} → ${slot.object_id}"
+        if info is .Some(source) {
+            if slot.asset_id != source.asset_id || slot.asset_kind != "material" { continue }
+            let selected = e.client.sources.get_view(id) is .Some(s) && s.paint.target == mesh.object_id
+            paint_button(mut v, a, id, "View $description", .Select(mesh.object_id.clone()), selected)
+        } else {
+            if !slot.asset_id.is_empty() { continue }
+            paint_button(mut v, a, id, "Create on $description", .Create(mesh.object_id.clone()))
+        }
+        found = true
+    }
+    if !found { paragraph(mut v, "Choose a mesh with a reference to its material slot in this scene.", a) }
+}
+
+priv fn paint_body(mut v: ui.View<Action>, e: Editor, id: u64, state: SourcePanel, info: SourceInfo, stage: PaintStage,
+    editable: bool, source: PaintSource) {
+    let a = e.appearance
+    v.col("paint-scene", ui.Box { w: .Fixed(stage.scene), align: .Center, gap: a.gap() }) { mut v =>
+        let interactive = editable && info.issue.is_empty() && state.commands.is_empty() && !e.client.source_busy(id)
+        paint_canvas(mut v, e, id, state, stage, interactive)
+    }
+    let card = a.style(mut v, .Menu)
+    v.col("paint-palette", ui.Box { w: .Fixed(stage.card), gap: a.gap(), style: card,
+        pad: ui.Insets.all(stage.pad), align: .Center }) { mut v =>
+        paint_palette(mut v, e, id, state, info, stage, editable, source)
+    }
+}
+
+fn texture_panel(mut v: ui.View<Action>, e: Editor, panel: Panel, p: Projection) {
+    let id = panel.id
+    let a = e.appearance
+    if e.client.phase != .Live || !e.client.source_readable() || !e.client.allowed("author.source.surface") {
+        a.label(mut v, "Refresh source access to load the painting.")
+        return
+    }
+    let editable = e.client.allowed("author.source.plan") && e.client.allowed("author.source.apply")
+    if e.client.sources.get_view(id) is .Some(state) && state.kind == "texture" && state.source is .Some(info) {
+        if !p.stale.is_empty() || state.stale(p.snapshot) {
+            a.label(mut v, "Inspect this source again to refresh the surface.")
+        } else if state.paint.model is .Some(model) && state.paint.camera is .Some(camera) {
+            let stage = paint_stage(a, pane_content_size(e, id, v.width(), v.height()), camera)
+            let source = paint_source_visibility(e.client, id, state, info, stage)
+            // Surface has transparent margins. Other channels retain the
+            // exact opaque frame matte and its continuation outside the image.
+            let background = if state.paint.settings.channel() is .Surface { a.color(.Canvas) }
+                else { ui.Color.from_rgb(0x30393e, 1.0) }
+            let matte = v.style(ui.Style { bg: .Some(background),
+                radius: a.metrics.card.to_f32() * a.scale() })
+            let body = ui.Box { w: .Fixed(stage.width), gap: stage.inset, pad: ui.Insets.all(stage.inset), style: matte }
+            if stage.side {
+                v.row("paint-body", body) { mut v =>
+                    paint_body(mut v, e, id, state, info, stage, editable, source)
+                }
+            } else {
+                v.col("paint-body", ui.Box { align: .Center, ..body }) { mut v =>
+                    paint_body(mut v, e, id, state, info, stage, editable, source)
+                }
+            }
+            if editable && info.issue.is_empty() && state.commands.is_empty() && (state.paint.layers_open ?? stage.roomy) {
+                paint_layers(mut v, e, id, state, info, stage.width)
+            }
+            if source == .Hidden { return }
+            a.heading(mut v, "Source and publication")
+            if state.plan is .Some(plan) && !plan.diagnostics.is_empty() &&
+                (try std.json.decode<ichor.texture.Impact>(plan.diagnostics[0].encode())) is .Ok(detail) &&
+                !detail.mask_digest.is_empty() {
+                paragraph(mut v, "Mask · ${detail.mask_digest}", a)
+            }
+            a.label(mut v, "${model.object_id} · ${model.asset_id} r${model.revision} · ${model.slot_id}")
+            if state.commands.is_empty() { paint_placements(mut v, e, id, p.snapshot, state.source) }
+            if info.issue == "texture.stale_mesh" && state.commands.is_empty() && editable {
+                paragraph(mut v, "View the updated mesh, then review which texels will move before saving.", a)
+                if !info.dependencies.is_empty() && model.revision != info.dependencies[0].source_revision {
+                    paint_button(mut v, a, id, "Review reprojection", .Reproject)
+                }
+            }
+        } else {
+            if !state.paint.issue.is_empty() { v.label_styled(state.paint.issue, a.style(mut v, .Error)) }
+            if state.commands.is_empty() { paint_placements(mut v, e, id, p.snapshot, state.source) }
+        }
+    } else {
+        a.heading(mut v, "Paint a model")
+        a.label(mut v, "Open an editable texture below or create one on a mesh with an empty slot.")
+        if editable { paint_placements(mut v, e, id, p.snapshot, .None) }
+    }
+    source_controls(mut v, e, panel)
+}

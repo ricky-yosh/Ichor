@@ -1,0 +1,263 @@
+namespace ichoreditor
+
+fn CinemaPanel.value(c: CinemaPanel, key: str) -> str {
+    if c.input.lookup(key) is .Some(value) { return value }
+    match key {
+        "duration" => "600", "trigger" => "arrival", "camera" => "root",
+        "shot" => "A", "key-channel" => "position", "key-value" => "[0,0,0]",
+        "actor" | "joint" => "root", "channel" => "position",
+        "new-track" | "new-clip" | "media" | "replacement" | "right" => "",
+        "seek" => "${c.tick}", "span" => "${ichor.cinema.AUDITION_TICKS}",
+        "interpolation" => "linear", "end" => "600", "timecode" => c.timecode.clone(),
+        "links" => "[]", "key" => "k1", "delta" => "12",
+        _ => "0",
+    }
+}
+
+fn CinemaPanel.number(c: CinemaPanel, key: str) -> Option<u64> {
+    (try std.num.parse_u64(c.value(key))).ok()
+}
+
+priv fn CinemaPanel.integer(c: CinemaPanel, key: str) -> Option<i64> {
+    (try std.num.parse_i64(c.value(key))).ok()
+}
+
+fn CinemaPanel.choose_track(mut c: CinemaPanel, track: ichor.cinema.Track) {
+    if c.track != track.id {
+        c.media = .None
+        c.clip = ""
+        for key in ["media", "new-clip", "from", "to", "length", "source-in"] {
+            let _ = c.input.remove(key)
+        }
+    }
+    c.track = track.id.clone()
+    if track.ticks() {
+        c.input.insert("actor", track.actor.clone())
+        c.input.insert("joint", track.joint.clone())
+        c.input.insert("channel", track.channel.clone())
+    }
+    c.input.insert("from", "${c.tick * track.units()}")
+}
+
+fn CinemaPanel.clip_fields(mut c: CinemaPanel, clip: ichor.cinema.Clip) {
+    c.clip = clip.id.clone()
+    c.input.insert("start", "${clip.start}")
+    c.input.insert("end", "${clip.end}")
+    c.input.insert("gain", "${clip.gain_db}")
+    c.input.insert("fade-in", "${clip.fade_in}")
+    c.input.insert("fade-out", "${clip.fade_out}")
+    c.input.insert("split-at", "${clip.start + (clip.end - clip.start) / 2}")
+}
+
+fn CinemaPanel.select(mut c: CinemaPanel, id: str) {
+    let .Some(s) = c.sequence else { return }
+    for shot in s.shots {
+        if shot.id == id {
+            c.shot = id.clone()
+            c.section = "Shots"
+            c.input.insert("camera", shot.camera.clone())
+            c.input.insert("cut", "${shot.end}")
+            c.seek(shot.start)
+            return
+        }
+        for key in shot.keys {
+            if key.id != id { continue }
+            c.shot = shot.id.clone()
+            c.section = "Keys"
+            c.input.insert("key", key.id.clone())
+            c.input.insert("key-channel", key.channel.clone())
+            c.input.insert("key-value", std.json.encode(key.value))
+            c.input.insert("interpolation", key.interpolation.clone())
+            c.seek(key.tick)
+            return
+        }
+    }
+    for track in s.tracks {
+        if track.id == id {
+            c.choose_track(track)
+            c.section = "Tracks"
+            return
+        }
+        for clip in track.clips {
+            if clip.id != id { continue }
+            c.choose_track(track)
+            c.clip_fields(clip)
+            c.section = "Clips"
+            c.seek(clip.start / track.units())
+            return
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct CinemaFirstShot { id: str, camera: str, start: u64 = 0, end: u64 }
+
+fn CinemaPanel.command(c: CinemaPanel, op: str) -> Option<std.json.Value> {
+    let record = std.json.object()
+    record.push("op", string("cinema.$op"))
+    if op.starts_with("shot.") || op.starts_with("key.") {
+        record.push("shot", string(c.shot))
+    }
+    if op.starts_with("clip.") || op == "track.remove" || op == "track.bind" {
+        if c.track.is_empty() { return .None }
+        record.push("track", string(c.track))
+    }
+    if op.starts_with("clip.") && op != "clip.add" {
+        if c.clip.is_empty() { return .None }
+        record.push("id", string(c.clip))
+    }
+    match op {
+        "create" => {
+            let duration = c.number("duration")?
+            let shots: Vec<CinemaFirstShot> = [CinemaFirstShot {
+                id: c.value("shot"), camera: c.value("camera"), end: duration,
+            }]
+            record.push("shots", ichor.rpc.success(shots).data)
+            record.push("trigger", string(c.value("trigger")))
+            record.push("duration", std.json.Value.from_u64(duration))
+        },
+        "trigger" => record.push("trigger", string(c.value("trigger"))),
+        "shot.remove" => record.push("replacement", string(c.value("replacement"))),
+        "shot.roll" => record.push("tick", std.json.Value.from_u64(c.number("cut")?)),
+        "shot.ripple" => {
+            let links = (try std.json.decode<Vec<str>>(c.value("links"))).ok()?
+            record.push("linked", ichor.rpc.success(links).data)
+            record.push("delta", ichor.rpc.success(c.integer("delta")?).data)
+        },
+        "shot.bind" => record.push("camera", string(c.value("camera"))),
+        "shot.split" => {
+            record.push("tick", std.json.Value.from_u64(c.tick))
+            record.push("id", string(c.value("shot")))
+            record.push("camera", string(c.value("camera")))
+        },
+        "key.add" | "key.replace" => {
+            let key = ichor.cinema.Key { id: c.value("key"), tick: c.tick, channel: c.value("key-channel"),
+                interpolation: c.value("interpolation"), value: (try std.json.decode<Vec<f64>>(c.value("key-value"))).ok()? }
+            record.push("key", ichor.rpc.success(key).data)
+        },
+        "key.retime" | "key.remove" => {
+            record.push("id", string(c.value("key")))
+            if op == "key.retime" { record.push("tick", std.json.Value.from_u64(c.tick)) }
+        },
+        "track.add" | "track.bind" => {
+            if op == "track.add" {
+                record.push("id", string(c.value("new-track")))
+                record.push("kind", string(c.kind))
+            }
+            if op == "track.bind" || c.kind == "animation" {
+                for key in ["actor", "joint", "channel"] { record.push(key, string(c.value(key))) }
+            }
+        },
+        "clip.add" => {
+            let clip = ichor.cinema.Clip { id: c.value("new-clip"), asset_id: c.value("media"),
+                start: c.number("from")?, end: c.number("to")?, source_in: c.number("source-in")?,
+                length: c.number("length")? }
+            record.push("clip", ichor.rpc.success(clip).data)
+        },
+        "clip.split" => {
+            record.push("at", std.json.Value.from_u64(c.number("split-at")?))
+            record.push("right", string(c.value("right")))
+        },
+        "clip.remove" | "track.remove" => (),
+        "clip.move" | "clip.trim" => {
+            record.push("start", std.json.Value.from_u64(c.number("start")?))
+            if op == "clip.trim" { record.push("end", std.json.Value.from_u64(c.number("end")?)) }
+        },
+        "clip.mix" => {
+            record.push("gain_db", ichor.rpc.success(c.integer("gain")?).data)
+            record.push("fade_in", std.json.Value.from_u64(c.number("fade-in")?))
+            record.push("fade_out", std.json.Value.from_u64(c.number("fade-out")?))
+        },
+        _ => return .None,
+    }
+    .Some(record.finish())
+}
+
+// In an empty interval only the preceding and following cues can be
+// nearest. Prefer a real placement under the pointer to either cap.
+priv fn cinema_hit(track: ichor.cinema.Track, at: u64, from: u64, span: u64, rail: u64, width: u64, x: f64) -> Option<u64> {
+    let i = track.first(at)
+    if i < track.clips.len() && track.clips[i].start <= at && at < from + span { return .Some(i) }
+    if track.ticks() { return .None }
+    let pixel = (x * rail.to_f64()).to_u64()
+    let hit: Option<u64> = .None
+    let distance = span
+    for j in i.saturating_sub(1)..std.num.min(i + 1, track.clips.len()) {
+        let clip = track.clips[j]
+        let cap = cinema_cue_cap(rail, width, clip.start, clip.end, from, span) ?? continue
+        if pixel < cap || pixel >= cap + width { continue }
+        let gap = if at > clip.start { at - clip.start } else { clip.start - at }
+        if gap <= distance { distance = gap; hit = .Some(j) }
+    }
+    hit
+}
+
+// Release emits at most one typed command. Pointer moves change the private
+// cursor alone. Fractional audio offsets remain available in the exact field.
+fn CinemaPanel.pointer(mut c: CinemaPanel, version: u64, target: str, event: ui.DragEvent) -> Option<str> {
+    if event.kind == .Cancel {
+        if c.version != .Some(version) { return .None }
+        if std.mem.replace(mut c.drag, .None) is .Some(drag) { c.seek(drag.before) }
+        return .None
+    }
+    let .Some(s) = c.sequence else { return .None }
+    if c.version != .Some(version) || !event.x.is_finite() || !event.rect.w.is_finite() || event.rect.w <= 0.0 {
+        return .None
+    }
+    let ratio = event.ratio_x().to_f64()
+    if !ratio.is_finite() { return .None }
+    let x = ratio.clamp(0.0, 1.0)
+    let (first, length) = c.viewport(s.duration)
+    let tick = first + (x * length.to_f64()).round().to_u64()
+    if event.kind == .Start {
+        if c.drag.is_some() { return .None }
+        let id = if target == "roll" { c.shot.clone() } else { c.clip.clone() }
+        c.drag = .Some(CinemaDrag { version, before: c.tick, target: target.clone(), id })
+    }
+    let drag = c.drag.clone()?
+    if drag.version != version || drag.target != target { return .None }
+    c.seek(tick)
+    if event.kind != .End { return .None }
+    c.drag = .None
+    if event.x == event.start_x {
+        // A press without horizontal motion chooses the item under the
+        // pointer. A placement change always needs a separate drag.
+        if target == "roll" || target == "shots" {
+            if s.shot_at(c.tick) is .Some(i) { c.select(s.shots[i].id) }
+        } else if target != "seek" {
+            let lane = if target.starts_with("track/") { target[6..].clone() } else { c.track.clone() }
+            for track in s.tracks {
+                if track.id != lane { continue }
+                let at = first * track.units() + (x * (length * track.units()).to_f64()).round().to_u64()
+                let rail = event.rect.w.min(CINEMA_MAX_WIDTH.to_f32()).round().to_u64()
+                let height = if event.rect.h.is_finite() { event.rect.h.clamp(0.0, 64.0).to_u64() } else { 0 }
+                let width = cinema_cap_width(height)
+                if cinema_hit(track, at, first * track.units(), length * track.units(), rail, width, x) is .Some(i) {
+                    let clip = track.clips[i]
+                    c.select(clip.id)
+                    // A cap press lands on the cue. Inside a placement keep
+                    // the tick containing the selected sample, even at zoom.
+                    if clip.start <= at && at < clip.end { c.seek(at / track.units()) }
+                    return .None
+                }
+                c.select(track.id)
+            }
+        }
+        c.seek(tick)
+        return .None
+    }
+    if target == "roll" && drag.id == c.shot {
+        c.input.insert("cut", "$tick")
+        return .Some("shot.roll")
+    }
+    if (target == "trim" || target == "move") && drag.id == c.clip {
+        for track in s.tracks {
+            if track.id != c.track { continue }
+            let at = first * track.units() + (x * (length * track.units()).to_f64()).round().to_u64()
+            if !track.ticks() { c.seek(at / track.units()) }
+            c.input.insert("start", "$at")
+            return .Some(if target == "trim" { "clip.trim" } else { "clip.move" })
+        }
+    }
+    .None
+}

@@ -1,0 +1,109 @@
+namespace ichorchecks
+
+// Block the real installer's final selection while allowing all staging
+// writes. A SIGKILL on this side of the lock cannot land after activation.
+// Use an independent store, so the interrupted child's private stage survives
+// across the next install and cannot be mistaken for a selected release.
+priv fn interrupt_update(d: Delivery, b: str, edge: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno } {
+    let home = d.home
+    let source = manifest_path(d.packages, b)
+    let root = "$home/releases"
+    let selector = std.sys.Fs.read("$home/installed.json")?
+    for entry in std.sys.Fs.list(root)? { assert !entry.name.starts_with(".stage-") }
+    std.sys.Fs.with_lock("$home/install.lock", .Exclusive) {
+        let cmd = command("ichor-install", ["install", home.clone(), source.clone(), b.clone(), edge.clone()])
+        let opts = std.sys.SpawnOptions.piped()
+        opts.stdin = .Null
+        let child = std.sys.spawn_io(cmd, opts)?
+        defer std.sys.IoChild.abort(move child)
+        let stage = ""
+        let limit = std.perf.now_ns() + 10 * SECOND
+        // Reserve the last second of the same deadline to observe
+        // SIGSTOP while the child PID is still owned by this process.
+        let stage_limit = limit - SECOND
+        while std.perf.now_ns() < stage_limit && stage.is_empty() && child.try_wait()?.is_none() {
+            for entry in std.sys.Fs.list(root)? {
+                if entry.name.starts_with(".stage-") && std.sys.Fs.exists("$root/${entry.name}/manifest.json")? {
+                    stage = "$root/${entry.name}"
+                }
+            }
+        }
+        assert !stage.is_empty() && child.try_wait()?.is_none()
+        let pid = child.pid()
+        std.sys.Process.kill(pid.to_u64(), std.os.SIGSTOP)?
+        assert stopped_child(pid, limit)?
+        package_entries(stage)?
+        for entry in std.sys.Fs.list(source)? {
+            assert std.sys.Fs.read("$stage/${entry.name}")? == std.sys.Fs.read("$source/${entry.name}")?
+        }
+        assert !std.sys.Fs.exists("$root/$b")?
+        std.sys.Process.kill(pid.to_u64(), std.sys.SIGKILL)?
+        d.app.reap(mut child, true)?
+    }?
+    assert std.sys.Fs.read("$home/installed.json")? == selector
+}
+
+fn Delivery.interrupted_upgrade(source: Delivery, a: str, b: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno } {
+    let d = delivery(source.app)?
+    d.home = "${d.base}/interrupt-install"
+    let initial = d.load(a)?
+    let checkpoint = "${d.base}/interrupt-save.json"
+    let baseline = merge(field(initial, "save"), json(r#"{"progress":7,
+        "unlocks":[{"reference":{"id":"key","asset_id":"scene-main"},"used":false}]}"#))
+    std.sys.write_text(checkpoint, baseline.encode())?
+    let prior = d.player("checkpoint", [a.clone(), text(initial, "save_hash"), checkpoint])?
+    let path = manifest_path("${d.home}/saves", text(prior, "save_hash"))
+    let original = std.sys.Fs.read(path)?
+    assert sha(original) == text(prior, "save_hash")
+
+    let target = put(key_reference(), "id", str_value("vault-key"))
+    let rule = json(migration(target))
+    let mapping = field(rule, "mappings.0")
+    let edge = "${d.base}/interrupt-mapping.json"
+    std.sys.write_text(edge, put(rule, "mappings", array([mapping.clone(), mapping])).encode())?
+    let failure = d.load(b, edge, "save.ambiguous")?
+    assert text(failure, "input") == "key" && !text(failure, "recovery").is_empty()
+    assert equivalent(d.player("status")?, prior) && std.sys.Fs.read(path)? == original
+
+    overwrite(edge, migration(target))?
+    interrupt_update(d, b, edge)?
+    assert equivalent(d.player("status")?, prior) && std.sys.Fs.read(path)? == original
+    // This attempt completes with no response channel. Observe it from a
+    // new process before retry, so a retry cannot repair a lost update.
+    let cmd = command("ichor-install", ["install", d.home.clone(), manifest_path(d.packages, b), b.clone(), edge.clone()])
+    let before = std.sys.Fs.read("${d.home}/installed.json")?
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdin = .Null
+    opts.stdout = .Null
+    let child = std.sys.spawn_io(cmd, opts)?
+    defer std.sys.IoChild.abort(move child)
+    // Only use external state to recover. Even the test harness waits
+    // until after recovery to inspect the installer's exit code.
+    let deadline = std.perf.now_ns() + 30 * SECOND
+    while std.sys.Fs.read("${d.home}/installed.json")? == before {
+        assert std.perf.now_ns() < deadline
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    let success = d.player("status")?
+    let unlock = obj([("reference", target.clone()), ("used", value(false))])
+    let expected = put(put(baseline, "version", value(2u64)), "unlocks", array([unlock]))
+    assert text(success, "package_hash") == b && equivalent(field(success, "save"), expected)
+    let selected = std.sys.Fs.read("${d.home}/installed.json")?
+    let receipt = text(success, "save_hash")
+    assert sha(std.sys.Fs.read(manifest_path("${d.home}/saves", receipt))?) == receipt
+    assert std.sys.Fs.read(path)? == original
+    let remaining = deadline.saturating_sub(std.perf.now_ns())
+    assert remaining > 0 && child.wait_within(remaining)? is .Some(.Code { code: 0 })
+    assert equivalent(d.load(b, edge)?, success)
+    assert std.sys.Fs.read("${d.home}/installed.json")? == selected
+    let flags: Vec<str> = [b.clone(), text(success, "save_hash"), "vault-key"]
+    let spent = d.player("use", flags)?
+    assert equivalent(field(spent, "save"), spent_save(baseline, 8, target))
+    let _ = d.player("use", flags, "install.stale")?
+    assert equivalent(d.player("rollback", [b.clone()])?, prior)
+    assert equivalent(d.load(b)?, spent) && std.sys.Fs.read(path)? == original
+}

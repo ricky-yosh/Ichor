@@ -1,0 +1,158 @@
+namespace ichoreditor
+
+// Opt in via the existing editor worker test against a disposable service.
+// The second pass uses a new editor and a restarted service, never a cached
+// projection. Native presentation and speaker output are separate checks.
+priv fn cinema_saved(dir: str) -> SourceInfo
+    needs { std.sys.Process, std.sys.Env, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let request = std.json.Value.parse(r#"{"project_id":"p-demo","asset_id":"dawn"}"#)?
+    let result = editor_cli(dir, "author.source.inspect", request)?
+    std.json.decode<SourceInfo>(result.encode())?
+}
+
+priv fn cinema_submit(mut e: Editor, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>,
+    action: SourceAction) needs { std.test.Asserts } {
+    let button = match action {
+        .Apply => "Review Apply", .Undo => "Review Undo", .Redo => "Review Redo",
+        .Stage => "Review staging all scenes", .Prepare => "Review cook", .Publish => "Review publication",
+        _ => { assert false; return },
+    }
+    let scene = ui.Scene.open<Action>(8192, 1280.0, 1400.0)
+    scene.prefer(.Instant)
+    cinema_render(mut scene, mut e)
+    cinema_press(mut scene, mut e, cinema_view(2).child("source-$button"))
+    assert e.client.review is .Some(r) && r.owner == 2 && e.client.pending.is_none()
+    let review = ui.key("canvas").child("review")
+    assert scene.slab.shown.find(review.child("actions").child("cancel")).is_some()
+    cinema_press(mut scene, mut e, review.child("actions").child("submit"))
+    assert e.client.review.is_none() && e.client.pending.is_some()
+    assert drain(mut e, inbox, outbox)
+    let _ = e.cinema_tick()
+}
+
+priv fn cinema_competitor(mut e: Editor, dir: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let scene = ui.Scene.open<Action>(8192, 1280.0, 1024.0)
+    scene.prefer(.Instant)
+    e.cinema_action(2, .Select("A"))
+    cinema_render(mut scene, mut e)
+    let lane = cinema_view(2).child("row-1").child("lane-1")
+    let box = cinema_bounds(scene, lane)
+    cinema_drag(mut scene, mut e, lane, 180, 192, 600, "hold")
+    let before = cinema_saved(dir)?
+    let op = std.json.Value.parse(r#"{"op":"cinema.shot.roll","shot":"A","tick":186}"#)?
+    let write = SourceWrite { project_id: before.project_id.clone(), scene_id: "scene-main",
+        content_generation: before.content_generation.clone(), catalog: before.catalog.clone(), schema: 1,
+        expected_revision: before.revision, source_revision: before.source_revision, scope: "shared",
+        asset_id: "dawn", idempotency_key: .Some("competing-roll"), commands: .Some([op]) }
+    let receipt = editor_cli(dir, "author.source.apply", ichor.rpc.success(write).data)?
+    assert (receipt.get("revision") ?? .Null).as_u64() == .Some(before.revision + 1)
+    e.client.poll()
+    assert drain(mut e, inbox, outbox)
+    cinema_render(mut scene, mut e)
+    scene.input_with(mut e, .Up { x: box.x + box.w * 192.0 / 600.0, y: box.y + box.h / 2.0 }, draw_main, route)
+    cinema_render(mut scene, mut e)
+    let .Some(state) = e.client.sources.get_view(2) else { assert false; return }
+    assert state.base is .Some(base) && base.revision == before.revision && state.commands.len() == 1
+    assert state.cinema.sequence is .Some(draft) && draft.shots[0].end == 192 && e.layout.roots[0].focus == 2
+    e.source_action(2, .Preview)
+    assert e.client.pending.is_none() && e.client.review.is_none()
+    e.source_action(2, .Inspect("dawn"))
+    assert drain(mut e, inbox, outbox)
+    cinema_render(mut scene, mut e)
+    cinema_press(mut scene, mut e, cinema_view(2).child("cinema-Replay on inspected source and preview"))
+    assert drain(mut e, inbox, outbox)
+    assert e.client.sources.get_view(2) is .Some(ready) && ready.plan is .Some(plan) &&
+        plan.revision == before.revision + 1 && plan.diagnostics.len() == 2
+}
+
+fn cinema_host(mut e: Editor, dir: str, scenario: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Env, std.sys.Process, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.json.Bad, ichor.audio.Error, ichor.cinema.Error } {
+    e.choose(1, matches(e.client, "shots")[0])
+    assert e.layout.canonical("Cinematics") == .Some(2)
+    if scenario == "cinema" {
+        let rev: u64 = 0
+        for source in cinema_inputs()? {
+            let request = std.json.object()
+            request.push("project_id", string("p-demo"))
+            request.push("expected_revision", std.json.Value.from_u64(rev))
+            request.push("idempotency_key", string("cinema-${source.asset_id}"))
+            request.push("source", ichor.rpc.success(source).data)
+            let reply = peer(dir, "owner", "asset.import", request.finish())
+            assert reply.code.is_empty()
+            rev += 1
+        }
+        let .Some(p) = e.client.projection else { assert false; return }
+        let actor: Map<str, str> = []
+        for item in p.snapshot.objects { actor.insert(item.name.clone(), item.object_id.clone()) }
+        cinema_create(mut e, actor.lookup("Boat") ?? "", actor.lookup("Lantern") ?? "")
+        cinema_add_track(mut e, "animation", "Oar", actor.lookup("Oar") ?? "", "row")
+        assert drain(mut e, inbox, outbox)
+        cinema_add_clip(mut e, "swing", "180", "300", "12", "133")
+        cinema_add_track(mut e, "music", "Music", "", "tone")
+        assert drain(mut e, inbox, outbox)
+        cinema_add_clip(mut e, "theme", "0", "480000", "0", "480000")
+        cinema_add_track(mut e, "foley", "Foley", "", "hit")
+        assert drain(mut e, inbox, outbox)
+        cinema_add_clip(mut e, "splash", "192000", "192320", "0", "320")
+        e.source_action(2, .Preview)
+        assert drain(mut e, inbox, outbox)
+        cinema_submit(mut e, inbox, outbox, .Apply)
+        cinema_check(ichor.cinema.read(cinema_saved(dir)?.data ?? .Null)?, false)
+        cinema_competitor(mut e, dir, inbox, outbox)?
+        for (id, value, op) in [("swing", "186", "clip.trim"), ("splash", "192137", "clip.move")] {
+            e.cinema_action(2, .Select(id.clone()))
+            e.cinema_action(2, .Field { name: "start", text: value.clone() })
+            e.cinema_action(2, .Command(op.clone()))
+        }
+        e.source_action(2, .Preview)
+        assert drain(mut e, inbox, outbox)
+        cinema_submit(mut e, inbox, outbox, .Apply)
+        cinema_check(ichor.cinema.read(cinema_saved(dir)?.data ?? .Null)?, true)
+        cinema_submit(mut e, inbox, outbox, .Undo)
+        assert ichor.cinema.read(cinema_saved(dir)?.data ?? .Null)?.shots[0].end == 186
+        cinema_submit(mut e, inbox, outbox, .Redo)
+        cinema_check(ichor.cinema.read(cinema_saved(dir)?.data ?? .Null)?, true)
+        return
+    }
+    let saved = cinema_saved(dir)?
+    assert saved.revision == 6 && saved.dependencies.len() == 3
+    e.source_action(2, .Inspect("dawn"))
+    assert drain(mut e, inbox, outbox)
+    let _ = e.cinema_tick()
+    let .Some(loaded) = e.client.sources.get_view(2) else { assert false; return }
+    assert loaded.cinema_data() == (saved.data ?? .Null) && !loaded.dirty()
+    cinema_check(ichor.cinema.read(loaded.cinema_data())?, true)
+    e.source_action(2, .Pin)
+    assert drain(mut e, inbox, outbox)
+    e.source_action(2, .Field { key: "scene-license", value: "CC0" })
+    e.source_action(2, .Field { key: "scene-notice", value: "Dawn arrival" })
+    cinema_submit(mut e, inbox, outbox, .Stage)
+    cinema_submit(mut e, inbox, outbox, .Prepare)
+    cinema_submit(mut e, inbox, outbox, .Publish)
+    e.source_action(2, .Inspect("dawn"))
+    assert drain(mut e, inbox, outbox)
+    let _ = e.cinema_tick()
+    e.cinema_action(2, .Select("B"))
+    for (tick, shot) in [(191u64, "A"), (192u64, "B"), (437u64, "B"), (438u64, "C"), (240u64, "B")] {
+        e.cinema_action(2, .Seek(tick))
+        e.cinema_action(2, .Sample)
+        assert drain(mut e, inbox, outbox)
+        assert e.client.sources.get_view(2) is .Some(state) && state.cinema.preview.visible() is .Some(sample) &&
+            sample.frame.shot == shot && sample.frame.cut && sample.frame.tick == tick &&
+            sample.image.is_some() && sample.audio.is_none()
+    }
+    let .Some(current) = e.client.sources.get_view(2) else { assert false; return }
+    let .Some(result) = current.cinema.preview.visible() else { assert false; return }
+    assert result.frame.poses[0].source_tick == 72 && result.frame.poses[0].value[0] == 9.0
+    e.cinema_action(2, .Field { name: "span", text: "1" })
+    e.cinema_action(2, .Listen)
+    assert e.cinema_audio_request(2) && drain(mut e, inbox, outbox)
+    let .Some(voice) = e.client.sources.get_view(2) else { assert false; return }
+    let .Some(wave) = voice.cinema.voice.wave else { assert false; return }
+    let dry = ichor.audio.decode_wav(wave.bytes)?
+    assert dry.len() == 800 && dry[137] == 4368
+    e.cinema_action(2, .Stop)
+    assert e.cinema_listener().is_none() && cinema_saved(dir)?.revision == 6
+}

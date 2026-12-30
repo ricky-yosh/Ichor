@@ -104,11 +104,16 @@ priv fn music_reply(mut e: Editor, mut audio: ichor.audio.State, mut jobs: ichor
 
 priv fn music_grant(mut e: Editor, mut catalog: ichor.catalog.State, access: ichor.rpc.Access) needs { std.test.Asserts } {
     e.client.queue("control.discover", discovery_params(.None), .RefreshCatalog)
-    while e.client.pending is .Some(req) {
-        let reply = ichor.catalog.handle(mut catalog, access, req.work.method, req.work.params)
-        let id = req.work.id
+    let scene = ichor.scene.State.new()
+    while e.client.pending.clone() is .Some(req) {
+        let reply = if req.work.method == "control.discover" {
+            ichor.catalog.handle(mut catalog, access, req.work.method, req.work.params)
+        } else {
+            assert req.work.method == "session.snapshot" || req.work.method == "session.subscribe"
+            ichor.scene.handle(mut scene, access, req.work.method, req.work.params)
+        }
         assert reply.code.is_empty()
-        e.answer(Answer { id, reply }, 14)
+        e.answer(req.work.answer(move reply), 14)
     }
 }
 
@@ -157,11 +162,90 @@ priv fn listen_at_victory(mut e: Editor, mut catalog: ichor.catalog.State, scene
     assert !another.audible(epoch, kind) && another.music.fork.info.is_none() && another.music.score.source.id.is_empty()
 }
 
+test "GUI-UX-011 a busy Music review gets time to retry without approving the edit" {
+    let catalog = ichor.catalog.State.new()
+    let scene = ichor.scene.State.new()
+    let e = connected(mut catalog, mut scene)
+    music_grant(mut e, mut catalog, ichor.rpc.Access { writer: "human", edit: true, build: true, cursor_key: "test-only" })
+    e.change(.Open { window: 1, kind: "Music" })
+    let .Some(panel) = e.layout.canonical("Music") else { assert false; return }
+    let source = e.music.score.source.clone()
+    source.id = "credits"
+    let cue = OpenCue { source, head_revision: 1, generation: 0, published_revision: 0, product_hash: "" }
+    e.music.install(cue)
+    e.music_action(panel, .Key(7))
+    e.music_action(panel, .Command("audio.edit"))
+    let .Some(review) = e.client.review.clone() else { assert false; return }
+    let layout = e.layout.clone()
+    e.rotation = 0
+    e.poll()
+    let .Some(read) = e.client.pending.clone() else { assert false; return }
+    assert read.work.method == "audio.read"
+    e.client.submit()
+    assert e.client.review is .Some(waiting) && waiting.music_retry is .Waiting(stamp) && stamp == read.work.delivery
+    for code in ["capability.denied", "transport.disconnected"] {
+        let failed = e.clone()
+        failed.answer(read.work.answer(ichor.rpc.reject(code)), 100)
+        failed.answer(read.work.answer(ichor.rpc.success(cue)), 110)
+        failed.client.submit()
+        assert failed.client.phase == .Lost && failed.client.review.is_none() && failed.client.pending.is_none()
+    }
+    let changed = e.clone()
+    e.answer(read.work.answer(ichor.rpc.success(cue)), 100)
+    e.now = 1100
+    e.poll()
+    assert e.layout == layout && e.client.pending.is_none() && e.music.score.dirty
+    assert e.client.review is .Some(ready) && ready.owner == panel && ready.params.encode() == review.params.encode()
+    // Replacing a review on either side of the reply yields immediately.
+    for before in [true, false] {
+        let reset = if before { changed.clone() } else { e.clone() }
+        reset.music_action(panel, .Command("audio.edit"))
+        if before { reset.answer(read.work.answer(ichor.rpc.success(cue)), 100) }
+        assert reset.client.review is .Some(fresh) && fresh.music_retry is .Idle
+        reset.poll()
+        assert reset.client.pending is .Some(check) && check.reason is .Poll
+
+        let closed = if before { changed.clone() } else { e.clone() }
+        closed.music_action(panel, .Change("Undo"))
+        closed.change(.Close(panel))
+        if before { closed.answer(read.work.answer(ichor.rpc.success(cue)), 100) }
+        assert closed.layout.any_editor("Music").is_none() && closed.client.review.is_none()
+        closed.poll()
+        assert closed.client.pending is .Some(check) && check.reason is .Poll
+    }
+    let revoked = e.clone()
+    revoked.client.revoke()
+    revoked.client.submit()
+    assert revoked.client.review.is_none() && revoked.client.pending.is_none()
+    let expired = e.clone()
+    expired.now = 3100
+    expired.poll()
+    assert expired.client.current_subscription()
+    expired.client.submit()
+    assert expired.client.review is .Some(busy) && busy.music_retry is .Waiting(_)
+    assert serve(mut expired, mut catalog, mut scene, 3200)
+    expired.now = 3300
+    expired.poll()
+    assert expired.client.review is .Some(again) && again.music_retry is .Ready(6200)
+    assert expired.client.pending.is_none()
+    e.client.submit()
+    assert e.client.review.is_none() && e.client.pending is .Some(sent) && sent.work.method == "audio.edit" &&
+        sent.work.params.encode() == review.params.encode()
+
+    cue.source.revision = 2
+    cue.head_revision = 2
+    changed.answer(read.work.answer(ichor.rpc.success(cue)), 100)
+    changed.client.submit()
+    assert changed.client.pending.is_none() && changed.client.review.is_none()
+    assert changed.music.incoming.is_some() && changed.music.score.dirty
+}
+
 test "SOUND-005 the Music panel retains a private gain through an external edit and rejects late playback" {
     let catalog = ichor.catalog.State.new()
     let scene = ichor.scene.State.new()
     let e = connected(mut catalog, mut scene)
-    let access = ichor.rpc.Access { writer: "human", edit: true, build: true }
+    // Trusted writers paginate the expanded command catalog.
+    let access = ichor.rpc.Access { writer: "human", edit: true, build: true, cursor_key: "test-only" }
     music_grant(mut e, mut catalog, access)
     e.change(.Open { window: 1, kind: "Music" })
     let .Some(panel) = e.layout.canonical("Music") else { assert false; return }
@@ -247,4 +331,131 @@ test "SOUND-005 the Music panel retains a private gain through an external edit 
     }
     assert !e.music.ready() && e.music.head == 2 && e.music.score.source.notes.len() == 1
     assert ichor.audio.status(audio, "finish").source_hash == score_hash(saved.source)
+}
+
+test "GUI-UX-005 GUI-UX-006 Music roll keeps keys and note editing reachable in split and full panes" {
+    for (split, enlarged) in [(true, false), (false, false), (true, true), (false, true)] {
+        let catalog = ichor.catalog.State.new()
+        let state = ichor.scene.State.new()
+        let e = connected(mut catalog, mut state)
+        music_grant(mut e, mut catalog, ichor.rpc.Access { writer: "human", edit: true, build: true, cursor_key: "test-only" })
+        if split { e.change(.Open { window: 1, kind: "Scene" }) }
+        e.change(.Open { window: 1, kind: "Music" })
+        let .Some(panel) = e.layout.canonical("Music") else { assert false; return }
+        if split { e.change(.Split(panel)) }
+        let .Some(pos) = e.layout.locate(panel) else { assert false; return }
+        e.appearance = Appearance { enlarged, contrast: enlarged }
+        // An eighth can fall below the minimum inline target in a narrow
+        // enlarged roll. Use a quarter for that pointer interaction.
+        if split && enlarged { e.music_action(panel, .Length(96)) }
+        let view = mesh_view(panel, pos.group)
+        let score = view.child("score")
+        let roll = score.child("roll")
+        let controls = score.child("controls")
+        let scene = ui.Scene.open<Action>(8192, if split { 1120.0 } else { 1672.0 }, if split { 780.0 } else { 941.0 })
+        scene.prefer(.Instant)
+        cinema_render(mut scene, mut e)
+        let pane = cinema_bounds(scene, view)
+        let grid = cinema_bounds(scene, roll)
+        let card = cinema_bounds(scene, controls)
+        assert grid.x >= pane.x && grid.x + grid.w <= pane.x + pane.w + 1.0
+        assert card.x >= pane.x && card.x + card.w <= pane.x + pane.w + 1.0
+        if split { assert grid.w > 420.0 && card.y >= grid.y + grid.h - 1.0 }
+        else { assert grid.w > 1000.0 && card.x >= grid.x + grid.w - 1.0 }
+        for step in 0..12 {
+            let pitch = roll.child("pitch-$step").child(note_name(60 + step))
+            let bounds = cinema_bounds(scene, pitch)
+            assert bounds.x >= grid.x && bounds.x + bounds.w <= grid.x + grid.w + 1.0
+            assert bounds.y >= grid.y && bounds.y + bounds.h <= grid.y + grid.h + 1.0
+            assert bounds.w >= e.appearance.target() && bounds.h >= e.appearance.target()
+        }
+        let key = roll.child("pitch-7").child("G4")
+        assert click(mut scene, mut e, key)
+        assert e.music.score.source.notes.len() == 1 && e.music.score.source.notes[0].pitch == 67
+        let note = roll.child("block-0").child("note")
+        let block = cinema_bounds(scene, note)
+        assert block.x >= grid.x && block.x + block.w <= grid.x + grid.w + 1.0
+        assert block.y == cinema_bounds(scene, key).y && block.w > e.appearance.target()
+        assert click(mut scene, mut e, note)
+        assert e.music.score.selected == .Some(0)
+        scene.input_with(mut e, .Focus { id: key }, draw_main, route)
+        assert scene.focused() == key
+        scene.input_with(mut e, .Key { key: .Enter }, draw_main, route)
+        assert e.music.score.source.notes.len() == 1 && e.client.review.is_none()
+        if !split {
+            cinema_press(mut scene, mut e, controls.child("length").child("1/4"))
+            assert e.music.score.source.notes[0].length == 96
+            assert cinema_bounds(scene, note).w >= 2.0 * block.w
+            cinema_press(mut scene, mut e, controls.child("dynamics").child("Undo"))
+            assert e.music.score.source.notes[0].length == 48 && e.music.score.dirty
+        }
+    }
+}
+
+test "GUI-UX-011 selected roll duration commits on release and cancels without touching the draft" {
+    for split in [false, true] {
+        let catalog = ichor.catalog.State.new()
+        let state = ichor.scene.State.new()
+        let e = connected(mut catalog, mut state)
+        music_grant(mut e, mut catalog, ichor.rpc.Access { writer: "human", edit: true, build: true, cursor_key: "test-only" })
+        if split { e.change(.Open { window: 1, kind: "Scene" }) }
+        e.change(.Open { window: 1, kind: "Music" })
+        let .Some(panel) = e.layout.canonical("Music") else { assert false; return }
+        if split { e.change(.Split(panel)) }
+        let .Some(pos) = e.layout.locate(panel) else { assert false; return }
+        e.appearance = Appearance { enlarged: split, contrast: split }
+        e.music_action(panel, .Length(96))
+        e.music_action(panel, .Key(7))
+        e.music_action(panel, .Select(0))
+        let score = mesh_view(panel, pos.group).child("score")
+        let roll = score.child("roll")
+        let note = roll.child("block-0").child("note")
+        let scene = ui.Scene.open<Action>(8192, if split { 1120.0 } else { 1672.0 }, 941.0)
+        scene.prefer(.Instant)
+        cinema_render(mut scene, mut e)
+        let grid = music_roll(e.appearance, e.music.score, cinema_bounds(scene, roll).w)
+        assert grid.resize(96, -10000.0) == 1 && grid.resize(96, 1000000.0) == 28800
+        assert grid.resize(96, 1.0) == 96
+        let before = e.music.score.source.clone()
+        let epoch = e.music.epoch
+        let block = cinema_bounds(scene, note)
+        let x = block.x + block.w - 6.0
+        let y = block.y + block.h * 0.5
+        let dx = grid.x(48) - grid.x(0)
+        for cancel in [true, false] {
+            scene.input_with(mut e, .Down { x, y }, draw_main, route)
+            assert scene.is_dragging()
+            for delta in [dx * 0.5, dx] {
+                scene.input_with(mut e, .Move { x: x + delta, y }, draw_main, route)
+                assert e.music.score.source == before && e.music.epoch == epoch
+            }
+            if cancel { scene.input_with(mut e, .Cancel, draw_main, route) }
+            scene.input_with(mut e, .Up { x: x + dx, y }, draw_main, route)
+            cinema_render(mut scene, mut e)
+            if cancel { assert e.music.score.source == before && e.music.epoch == epoch }
+        }
+        assert e.music.score.selected == .Some(0) && e.music.score.cursor == 0
+        assert e.music.score.length == 144 && e.music.score.source.notes[0].length == 144
+        assert cinema_bounds(scene, note).w > block.w && e.client.pending.is_none()
+        e.music_action(panel, .Change("Undo"))
+        assert e.music.score.source == before && e.music.score.length == 96
+        cinema_render(mut scene, mut e)
+        scene.input_with(mut e, .Focus { id: note }, draw_main, route)
+        scene.input_with(mut e, .Key { key: .Left }, draw_main, route)
+        assert e.music.score.source.notes[0].length == 95
+        cinema_render(mut scene, mut e)
+        assert scene.focused() == note
+        scene.input_with(mut e, .Key { key: .Right }, draw_main, route)
+        assert e.music.score.source == before
+        if !split {
+            e.music_action(panel, .Length(1))
+            cinema_render(mut scene, mut e)
+            assert scene.slab.shown.find(note).is_none()
+            let fine = score.child("controls").child("fine-length")
+            cinema_press(mut scene, mut e, fine.child("longer"))
+            assert e.music.score.source.notes[0].length == 2
+            cinema_press(mut scene, mut e, fine.child("shorter"))
+            assert e.music.score.source.notes[0].length == 1
+        }
+    }
 }

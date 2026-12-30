@@ -1,0 +1,124 @@
+namespace ichor.mesh
+
+// A single bounded patch, one reviewed lift and one generation transition.
+// Writer races and history are exercised against the service separately.
+@derive(Copy, Eq, Hash)
+priv struct Boat {
+    preview: bool = false,
+    saved: bool = false,
+    published: bool = false,
+    adopted: bool = false,
+}
+
+@derive(Copy, Eq, std.Json)
+priv enum Step { Plan, Discard, Apply, Refuse, Reopen, Publish, Adopt }
+
+@derive(Copy)
+priv struct Journey {}
+
+impl verify.Named<Step> for Journey {
+    fn action_name(_m: Self, a: Step) -> str { std.json.encode(a) }
+}
+
+impl verify.Model<Boat, Step> for Journey {
+    fn init(_m: Self, mut out: Vec<Boat>) { out.push(Boat {}) }
+
+    fn actions(_m: Self, s: Boat, mut out: Vec<Step>) {
+        if !s.saved { out.push(.Plan) }
+        if s.preview { out.push(.Discard); out.push(.Apply) }
+        out.push(.Refuse)
+        out.push(.Reopen)
+        if s.saved && !s.published { out.push(.Publish) }
+        if s.published && !s.adopted { out.push(.Adopt) }
+    }
+
+    fn step(_m: Self, s: Boat, a: Step) -> Option<Boat> {
+        let next = s
+        match a {
+            .Plan => next.preview = true,
+            .Discard | .Reopen => next.preview = false,
+            .Apply => { next.saved = true; next.preview = false },
+            .Refuse => (),
+            .Publish => next.published = true,
+            .Adopt => next.adopted = true,
+        }
+        .Some(next)
+    }
+
+    fn check(_m: Self, s: Boat, mut failures: Vec<verify.FailureId>) {
+        if (s.published && !s.saved) || (s.adopted && !s.published) || (s.preview && s.saved) {
+            failures.push(verify.FailureId.invariant("rail", .Custom("impossible adoption order")))
+        }
+    }
+}
+
+priv fn replay_rail(actions: Vec<Step>, follow_publication: bool) -> bool {
+    let content = ichor.content.State.new()
+    let source = edit(.Null, operation(BOX)).data
+    let initial = read(source) ?? return false
+    save_mesh(mut content, "rail", initial) ?? return false
+    let pin = publish(mut content) ?? return false
+    let draft: Option<std.json.Value> = .None
+    let state = Boat {}
+    for action in actions {
+        match action {
+            .Plan => {
+                let plan = edit(source, operation(LIFT))
+                if !plan.code.is_empty() { return false }
+                draft = .Some(plan.data.clone())
+            },
+            .Discard => draft = .None,
+            .Apply => {
+                source = std.mem.replace(mut draft, .None) ?? return false
+                let mesh = read(source) ?? return false
+                save_mesh(mut content, "rail", mesh) ?? return false
+            },
+            .Refuse => {
+                let reply = edit(source, operation(r#"{"op":"mesh.extrude","faces":[6,7],"distance_m":0}"#))
+                if reply.code != "mesh.distance" { return false }
+            },
+            .Reopen => {
+                source = std.json.Value.parse(source.encode()) ?? return false
+                content = std.json.decode<ichor.content.State>(std.json.encode(content)) ?? return false
+                draft = .None
+            },
+            .Publish => {
+                let current = publish(mut content) ?? return false
+                if follow_publication { pin = current }
+            },
+            .Adopt => pin = ichor.content.generation(content),
+        }
+        state = verify.Model.step(Journey {}, state, action) ?? return false
+        let saved = read(source) ?? return false
+        if saved.triangles() != (if state.saved { 20 } else { 12 }) || state.preview != draft.is_some() { return false }
+        if draft is .Some(plan) && (read(plan) ?? return false).triangles() != 20 { return false }
+        for active in [false, true] {
+            let generation = if active { pin.clone() } else { ichor.content.generation(content) }
+            let product = ichor.content.resolve(content, generation, "rail", "mesh") ?? return false
+            let mesh = ichor.content.read_mesh(product) ?? return false
+            let changed = if active { state.adopted } else { state.published }
+            if mesh.vertices.len() != (if changed { 60 } else { 36 }) { return false }
+        }
+    }
+    true
+}
+
+test "MESH-001 MESH-002 replay every finite single-lift edge and detect premature adoption" {
+    let graph = verify.spec<Journey, Boat, Step>(Journey {}).try_explore(.{ name: "ichor.mesh.rail", deadlock: true })
+    graph.verdict.assert_proved()
+    assert graph.space.is_exhausted() && graph.space.states_len() == 5
+    let edges: u64 = 0
+    for i in 0..graph.space.states_len() {
+        let .Some(s) = graph.space.get_cloned(i) else { break }
+        let actions: Vec<Step> = []
+        verify.Model.actions(Journey {}, s, mut actions)
+        for a in actions {
+            let trace = graph.space.trace(std.arena.Ordinal.of(i))
+            trace.push(a)
+            if !replay_rail(trace, false) { std.test.fail_msg("rail trace ${std.json.encode(trace)}") }
+            edges += 1
+        }
+    }
+    assert edges == 16 && edges == graph.space.generated_edges()
+    assert !replay_rail([.Plan, .Apply, .Publish], true)
+}

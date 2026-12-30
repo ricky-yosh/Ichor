@@ -1,0 +1,190 @@
+namespace ichor.texture
+
+@derive(Copy)
+pub enum Channel { Composite, Roughness, Occlusion, Metallic, Normal, Surface }
+
+pub struct Frame {
+    pub width: u64, pub height: u64, pub pixels: Vec<u8>,
+}
+
+priv fn frame(w: u64, h: u64) -> Frame fails { Error } {
+    if w == 0 || h == 0 || w > 4096 || h > 4096 || w * h > 4_194_304 { fail problem("texture.extent") }
+    Frame { width: w, height: h, pixels: Vec.filled<u8>(4 * w * h, 0) }
+}
+
+fn Frame.set(mut f: Frame, i: u64, rgba: u32) {
+    std.bytes.store_u32_be(mut f.pixels.items, i * 4, rgba)
+}
+
+fn display(image: Maps, i: u64, channel: Channel, tint: u32) -> u32 {
+    let v = match channel {
+        .Composite | .Surface => {
+            let pixel = image.color[i]
+            let result: u32 = 0
+            for shift in [0u32, 8u32, 16u32, 24u32] {
+                let a = (pixel >> shift) & 255
+                let b = (tint >> shift) & 255
+                result |= ((a * b + 127) / 255) << shift
+            }
+            return result
+        },
+        .Roughness => (image.packed[i] >> 16) & 255,
+        .Occlusion => image.packed[i] >> 24,
+        .Metallic => (image.packed[i] >> 8) & 255,
+        .Normal => return image.normal[i],
+    }
+    (v * 0x01010100) | 255
+}
+
+/// Center the chosen placement. The fitted lens never changes while a
+/// stroke is in progress, even when the pointer crosses a nearby occluder.
+pub fn fit(model: Model, w: u64, h: u64) -> Camera fails { Error } {
+    let first = model.mesh.vertices.get(0) ?? fail problem("texture.surface")
+    let lo = model.transform.world(first.position)
+    let hi = lo
+    for vertex in model.mesh.vertices {
+        let p = model.transform.world(vertex.position)
+        lo = ichor.mesh.xyz(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z))
+        hi = ichor.mesh.xyz(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z))
+    }
+    let extent = hi.sub(lo)
+    let scale = (w.to_f64() / extent.x.max(EPS)).min(h.to_f64() / extent.y.max(EPS))
+    let camera = Camera { width: w, height: h, center: lo.add(hi).scale(0.5), scale: (scale * 0.90).min(65536.0) }
+    if !camera.valid() { fail problem("texture.surface") }
+    camera
+}
+
+// Match cook.blood's square dilation for a single unowned model sample.
+// The lowest atlas index breaks distance ties (top row, then left column).
+// Walk outward on both axes so a close seed bounds the remaining search.
+fn preview_seed(a: Atlas, gutter: u64, i: u64) -> u64 {
+    let x = i % a.width
+    let y = i / a.width
+    let source = i
+    let best = 2 * gutter * gutter + 1
+    for dy in 0..=gutter {
+        if dy * dy > best { break }
+        for side in 0..2 {
+            let below = side == 1
+            if below && (dy == 0 || y + dy >= a.height) { continue }
+            if !below && dy > y { continue }
+            let row = if below { y + dy } else { y - dy }
+            for dx in 0..=gutter {
+                let distance = dx * dx + dy * dy
+                if distance > best { break }
+                let at = row * a.width + x
+                let seed = if dx <= x && a.owners[at - dx] != 0 { at - dx }
+                    else if dx > 0 && x + dx < a.width && a.owners[at + dx] != 0 { at + dx }
+                    else { continue }
+                if distance < best || seed < source { source = seed; best = distance }
+                break
+            }
+        }
+    }
+    source
+}
+
+priv fn draw_surface(p: Painting, camera: Camera, layout: Atlas, maps: Maps, channel: Channel,
+    mut targets: Vec<u32>) -> Frame fails { Error } {
+    let out = frame(camera.width, camera.height)?
+    let depth = Vec.filled<f64>(out.width * out.height, std.f64.MAX)
+    let lit = channel is .Surface
+    let studio = Studio {}
+    if !lit {
+        for i in 0..depth.len() { out.set(i, 0x30393eff) }
+    }
+    let screen = projection(layout, p.model, camera)
+    let last_gutter = std.u64.MAX
+    let last_seed = 0u64
+    let work: u64 = 0
+    for i in 0..screen.surfaces.len() {
+        let t = screen.surfaces[i]
+        let x0 = t.a.x.min(t.b.x).min(t.c.x).floor().clamp(0.0, camera.width.to_f64()).to_u64()
+        let x1 = t.a.x.max(t.b.x).max(t.c.x).ceil().clamp(0.0, camera.width.to_f64()).to_u64()
+        let y0 = t.a.y.min(t.b.y).min(t.c.y).floor().clamp(0.0, camera.height.to_f64()).to_u64()
+        let y1 = t.a.y.max(t.b.y).max(t.c.y).ceil().clamp(0.0, camera.height.to_f64()).to_u64()
+        work += (x1 - x0) * (y1 - y0)
+        if work > 67_108_864 { fail problem("texture.limit") }
+        let front = t.area() < -EPS
+        let gain = if lit && front && i < screen.target_count { studio_gain(t, camera.scale) } else { 0 }
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let pixel = y * camera.width + x
+                let bary = t.weights(center(pixel, camera.width)) ?? continue
+                let z = t.at(bary).z
+                if z >= depth[pixel] - EPS { continue }
+                depth[pixel] = z
+                if !targets.is_empty() { targets[pixel] = 0 }
+                if i >= screen.target_count {
+                    out.set(pixel, p.model.blockers[i - screen.target_count].rgba)
+                    continue
+                }
+                if !front {
+                    out.set(pixel, 0x71787cff)
+                    continue
+                }
+                let uv = layout.patches[i].uv.at(bary)
+                let col = uv.x.floor().clamp(0.0, (p.width - 1).to_f64()).to_u64()
+                let row = uv.y.floor().clamp(0.0, (p.height - 1).to_f64()).to_u64()
+                let texel = row * p.width + col
+                // Fractional UV edges can round into an unowned cell.
+                // Resolve both the displayed color and the live drag target
+                // to its cooked source without changing editable UV coverage.
+                if layout.owners[texel] == 0 && p.gutter > 0 {
+                    if texel != last_gutter {
+                        last_gutter = texel
+                        last_seed = preview_seed(layout, p.gutter, texel)
+                    }
+                    texel = last_seed
+                }
+                let color = display(maps, texel, channel, p.base.tint)
+                // The 2048² atlas leaves the high byte free. Keep the
+                // visible face's gain even at a UV ownership boundary.
+                if !targets.is_empty() { targets[pixel] = (gain << 24) | (texel + 1).to_u32() }
+                out.set(pixel, if lit { studio.shade(color, gain) } else { color })
+            }
+        }
+    }
+    out
+}
+
+pub fn Frame.cursor(mut f: Frame, position: Sample, diameter: f64) {
+    let radius = diameter * 0.5
+    for i in 0..f.width * f.height {
+        let distance = squared(center(i, f.width), position).sqrt()
+        if (distance - radius).abs() <= 1.3 {
+            f.set(i, if distance < radius { 0xffffffff } else { 0x15241dff })
+        }
+    }
+}
+
+pub struct Views { pub model: Frame, pub uv: Frame }
+
+/// Both views sample a single unpadded composite. Channel inspection never
+/// rewrites ink. Keep the UV sheet proportional and mark unused gutters.
+pub fn Painting.views(p: Painting, camera: Camera, channel: Channel, side: u64) -> Views fails { Error } {
+    if !camera.valid() || side == 0 || side > 1024 { fail problem("texture.extent") }
+    let targets: Vec<u32> = []
+    let cache = LayerCache {}
+    p.render_views(camera, channel, side, p.layout()?, mut targets, mut cache)?
+}
+
+// A drag also needs the source texel under each displayed pixel. Zero marks
+// the background, occluders, back faces and UV gutters.
+fn Painting.render_views(p: Painting, camera: Camera, channel: Channel, side: u64, layout: Atlas,
+    mut targets: Vec<u32>, mut cache: LayerCache) -> Views fails { Error } {
+    let maps = compose_layers(p, layout, mut cache)?
+    let model = draw_surface(p, camera, layout, maps, channel, mut targets)?
+    let extent = std.num.max(p.width, p.height)
+    let uv = frame(std.num.max(1, side * p.width / extent), std.num.max(1, side * p.height / extent))?
+    for y in 0..uv.height {
+        for x in 0..uv.width {
+            let i = (y * p.height / uv.height) * p.width + x * p.width / uv.width
+            let bg = if (x / 8 + y / 8) % 2 == 0 { 0x4c545aff } else { 0x41474bff }
+            let color = if layout.owners[i] == 0 { bg } else { display(maps, i, channel, 0xffffffff) }
+            if !targets.is_empty() { targets.push(if layout.owners[i] == 0 { 0 } else { (i + 1).to_u32() }) }
+            uv.set(y * uv.width + x, color)
+        }
+    }
+    Views { model: move model, uv: move uv }
+}

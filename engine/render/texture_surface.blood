@@ -1,0 +1,116 @@
+namespace ichor.render
+
+@derive(Copy, Eq)
+pub struct PaintMaps { pub color: u64, pub packed: u64, pub normal: u64 }
+
+@derive(Eq)
+pub struct PaintSurface {
+    pub first: PaintMaps, pub mip: Option<PaintMaps>,
+    pub tangents: CornerNormals, pub handedness: f64,
+}
+
+priv fn paint_maps(assets: Assets, level: ichor.content.PaintLevel) -> PaintMaps fails { Error } {
+    PaintMaps {
+        color: assets.textures.get(level.color) ?? fail missing(level.color),
+        packed: assets.textures.get(level.packed) ?? fail missing(level.packed),
+        normal: assets.textures.get(level.normal) ?? fail missing(level.normal),
+    }
+}
+
+priv fn paint_unit(v: Point) -> Point fails { Error } {
+    let length = dot(v, v).sqrt()
+    if !(length > 1.0e-12 && length.is_finite()) { fail Error { code: "invalid-normal" } }
+    along(Point {}, v, 1.0 / length)
+}
+
+// Tangents are directions. The corner normal already used the inverse
+// transpose. A reflection reverses the orientation of the tangent frame.
+priv fn camera_tangent(v: ichor.content.Vertex, world: Transform, rotation: Transform) -> Point fails { Error } {
+    let direction = vector(world, Point { x: v.tx, y: v.ty, z: v.tz })
+    paint_unit(vector(rotation, direction))?
+}
+
+priv fn paint_surface(assets: Assets, levels: ichor.content.PaintChannels, world: Transform, rotation: Transform,
+    a: ichor.content.Vertex, b: ichor.content.Vertex, c: ichor.content.Vertex) -> PaintSurface fails { Error } {
+    if a.face == 0 || a.handedness.abs() != 1.0 || b.handedness != a.handedness || c.handedness != a.handedness {
+        fail Error { code: "invalid-normal" }
+    }
+    let sign = if dot(world.x, cross(world.y, world.z)) < 0.0 { -a.handedness } else { a.handedness }
+    let mip: Option<PaintMaps> = .None
+    if levels.mip is .Some(level) { mip = .Some(paint_maps(assets, level)?) }
+    PaintSurface { first: paint_maps(assets, levels.first)?, mip, handedness: sign, tangents: CornerNormals {
+        a: camera_tangent(a, world, rotation)?, b: camera_tangent(b, world, rotation)?,
+        c: camera_tangent(c, world, rotation)?,
+    } }
+}
+
+priv fn paint_indices(scene: Scene, maps: PaintMaps) -> PaintMaps {
+    PaintMaps { color: texture_index(scene, maps.color), packed: texture_index(scene, maps.packed),
+        normal: texture_index(scene, maps.normal) }
+}
+
+priv fn check_level(scene: Scene, maps: PaintMaps, w: u64, h: u64) -> bool {
+    let indices = paint_indices(scene, maps)
+    if indices.color == indices.packed || indices.packed == indices.normal || indices.normal == indices.color { return false }
+    for i in [indices.color, indices.packed, indices.normal] {
+        if i >= scene.textures.len() || scene.textures[i].width != w || scene.textures[i].height != h { return false }
+    }
+    true
+}
+
+priv fn valid_paint(scene: Scene, t: Triangle, paint: PaintSurface) -> bool {
+    let index = texture_index(scene, t.texture)
+    let .Some(n) = t.normals else { return false }
+    if index >= scene.textures.len() || t.texture != paint.first.color || paint.handedness.abs() != 1.0 { return false }
+    let width = scene.textures[index].width
+    let height = scene.textures[index].height
+    if !check_level(scene, paint.first, width, height) { return false }
+    if paint.mip is .Some(next) && (width % 2 != 0 || height % 2 != 0 ||
+        !check_level(scene, next, width / 2, height / 2)) { return false }
+    let axes = paint.tangents
+    let normals: Vec<Point> = [n.a, n.b, n.c]
+    let tangents: Vec<Point> = [axes.a, axes.b, axes.c]
+    for i in 0..3 {
+        if !finite(tangents[i]) || (dot(tangents[i], tangents[i]) - 1.0).abs() > 1.0e-5 ||
+            dot(tangents[i], normals[i]).abs() > 1.0e-5 { return false }
+    }
+    true
+}
+
+// Gradients on the triangle plane. Differentiating the ray intersection
+// gives a perspective-correct footprint, including oblique views and faces
+// crossing the near plane. All three maps pick the same nearest mip level.
+priv struct PaintFilter {
+    first: PaintMaps, mip: Option<PaintMaps>,
+    du: Point = Point {}, dv: Point = Point {}, plane: Point = Point {},
+}
+
+priv fn paint_filter(scene: Scene, t: Triangle, paint: PaintSurface) -> PaintFilter {
+    let filter = PaintFilter { first: paint_indices(scene, paint.first), mip: .None }
+    let .Some(level) = paint.mip else { return filter }
+    filter.mip = .Some(paint_indices(scene, level))
+    let image = scene.textures[filter.first.color]
+    let b = sub(t.b, t.a)
+    let c = sub(t.c, t.a)
+    let n = cross(b, c)
+    let n2 = dot(n, n)
+    if n2 == 0.0 { return filter }
+    let db = along(Point {}, cross(c, n), 1.0 / n2)
+    let dc = along(Point {}, cross(n, b), 1.0 / n2)
+    let width = image.width.to_f64()
+    let height = image.height.to_f64()
+    filter.du = along(along(Point {}, db, width * (t.uv_b.u - t.uv_a.u)), dc, width * (t.uv_c.u - t.uv_a.u))
+    filter.dv = along(along(Point {}, db, height * (t.uv_b.v - t.uv_a.v)), dc, height * (t.uv_c.v - t.uv_a.v))
+    filter.plane = n
+    filter
+}
+
+priv fn paint_level(f: PaintFilter, direction: Point, step: f64) -> PaintMaps {
+    let .Some(mip) = f.mip else { return f.first }
+    let denominator = dot(f.plane, direction)
+    if denominator == 0.0 { return mip }
+    let u = along(f.du, f.plane, -dot(f.du, direction) / denominator)
+    let v = along(f.dv, f.plane, -dot(f.dv, direction) / denominator)
+    let size = (u.x * u.x + v.x * v.x).max(u.y * u.y + v.y * v.y)
+    if size * step * step >= 2.0 { mip } else { f.first }
+}

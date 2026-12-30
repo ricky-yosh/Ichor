@@ -2,7 +2,10 @@
 
 Interactive 3D mesh editing and returning to an unfinished edit from
 Scene are approved. The operations, limits and checks below are proposed.
-See the [shared edit and publication rules](README.md).
+See the [shared edit and publication rules](README.md). The
+[mesh guide](../../../../engine/mesh/README.md) describes the implemented
+command shapes, element identity and publication path. The acceptance
+checks below still require evidence on each target.
 
 [Tools](#source-and-tools) · [UVs and normals](#uvs-and-normals) · [Workspace](#scene-to-mesh-and-back) ·
 [Checks](#acceptance) · [Fixture](#mesh-rowboat-v1) · [UI evidence](#running-editor)
@@ -250,4 +253,8 @@ the declared profile limit. For a 16,384-triangle limit, try 1,365
 disjoint boxes in one source. The connected edit exceeds the limit by
 four triangles. Refuse it before allocation and keep Cancel responsive.
 Repeat with 1,364 boxes for success. Record thresholds before testing.
-Fixture assets, process runs, screenshots and performance results are pending.
+See the [large source route](../../../../engine/mesh/README.md#large-source-input)
+and [process and timing witnesses](../../../../integration/README.md#mesh-at-the-source-limit).
+[Linux measurements](../../../../PROGRESS/work.md#linux-dev-continuation)
+cover selected CPU and owner paths. Native screenshots, display latency
+and target qualification remain open.

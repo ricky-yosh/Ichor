@@ -51,6 +51,9 @@ Existing backups stay unchanged.
 - **M6.** [GUI-UX-009](../docs/architecture/tooling/canvas-experience.md#measurement-plan-and-proposed-contract-checks)
   has checks for [verified events and removal](../editor/run_recordings_tests.blood)
   and [speech](../editor/speech_tests.blood), including denial and cancellation.
+  [The process fixture](../integration/point_input_tests.blood) uses memory
+  input against an ordinary CLI peer. Keep the [headless observations](work.md#linux-dev-continuation)
+  separate from the native interaction checks below.
 
 ### Deferred manual acceptance
 
@@ -109,9 +112,13 @@ authored change enters history. Authorized CLI writes can proceed directly.
   has [two-client cases](../integration/preview_tests.blood) for discard, revocation,
   interruption and a lost reply.
 - **M6.** [GUI-UX-010](../docs/architecture/tooling/canvas-experience.md#measurement-plan-and-proposed-contract-checks)
-  has [editor checks](../editor/trial_tests.blood) for paired input, edit
-  acceptance and a late frame after access loss. These use fixture build
-  metadata. The [process case](../integration/draft_tests.blood) builds the template.
+  has [model checks](../editor/trial_tests.blood) for paired input and a
+  late frame after access loss. The [live doorway](../integration/trial_editor_tests.blood)
+  compares private saves and the visible project with a CLI peer. The
+  [2D build](../integration/game_trial_editor_tests.blood) plays the paired
+  interaction before accepting Lamp placement. The doorway case also
+  reviews the accepted edit in Activity, cancels, then completes Undo
+  and Redo. Both use Rune memory.
 
 ### Deferred manual acceptance
 
@@ -172,6 +179,9 @@ with edit and build access.
   [published replay case](../integration/audio_music_tests.blood).
 - **M6.** [GUI-UX-011](../docs/architecture/tooling/canvas-experience.md#measurement-plan-and-proposed-contract-checks)
   covers [the selected scene victory and recording access](../editor/music_trial_tests.blood).
+  [Live composition](../integration/music_editor_tests.blood) checks
+  the Rune controls against CLI reads, two published endings, resumed
+  audio and replay across restarts. It compares offline samples.
   The optional [editor music scenario](../editor/smoke.py) compares private
   and service WAV bytes. [SOUND-005](../editor/music_tests.blood) covers
   conflicting gain edits and late renders.

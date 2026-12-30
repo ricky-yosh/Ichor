@@ -1,0 +1,190 @@
+namespace ichor.author
+
+priv fn mesh_input(state: State, id: str, content: ichor.content.State, blocks: Blocks) -> view Source
+    needs { std.os.Libc } fails { Invalid } {
+    let i = source_index(state, id) ?? fail Invalid { code: "texture.surface" }
+    let source = state.sources[i]
+    if source.kind != "mesh" { fail Invalid { code: "texture.surface" } }
+    let reason = issue(state, source, blocks, content)
+    if !reason.is_empty() { fail Invalid { code: reason } }
+    state.sources[i]
+}
+
+// Some product kinds check revocation while resolving their companion set.
+// Keep the refusal distinct without exposing the asset or its provenance.
+priv fn occluder(content: ichor.content.State, generation: str, id: str, kind: str)
+    -> ichor.content.Product fails { Invalid } {
+    let item = ichor.content.resolve(content, generation, id, kind) catch {
+        ichor.content.Error { code, .. } => {
+            if code == "asset.rights" { fail Invalid { code: "asset.rights" } }
+            fail Invalid { code: "texture.occluder" }
+        }
+    }
+    if ichor.content.revoked(content, item.recipe.source_hash) { fail Invalid { code: "asset.rights" } }
+    item
+}
+
+priv fn opaque_color(state: State, scene: ichor.scene.Scene, content: ichor.content.State, blocks: Blocks,
+    item: ichor.scene.Object, generation: str, selected: str) -> Option<u32> needs { std.os.Libc } fails { Invalid } {
+    if item.reference_id.is_empty() { return .Some(0xffffffff) }
+    let error = Invalid { code: "texture.occluder" }
+    let j = scene.object_index(item.reference_id) ?? fail error
+    let slot = scene.objects[j]
+    if slot.asset_id.is_empty() { return .Some(0xffffffff) }
+    if slot.asset_kind != "material" { fail error }
+    let color: u32 = 0xffffffff
+    if source_index(state, slot.asset_id) is .Some(i) {
+        let source = state.sources[i]
+        let problem = issue(state, source, blocks, content)
+        if !problem.is_empty() && !(problem == "texture.stale_mesh" && source.asset_id == selected) {
+            fail Invalid { code: problem }
+        }
+        if source.kind == "texture" {
+            let painting = ichor.texture.read(source.data) ?? fail error
+            if (painting.base.color & 255) < 255 { return .None }
+            color = painting.base.tint
+        } else {
+            let doc = std.json.decode<ichor.content.Document>(source.data.encode()) ?? fail error
+            if doc.objects.len() != 1 || !doc.objects[0].assets.is_empty() { fail error }
+            for field in doc.objects[0].fields {
+                if field.id == 3 && field.value.as_bool() == .Some(false) { return .None }
+                if field.id == 4 {
+                    let rgba = field.value.as_u64() ?? fail error
+                    if rgba > 0xffffffff { fail error }
+                    color = rgba.to_u32()
+                }
+            }
+        }
+    } else {
+        let material = occluder(content, generation, slot.asset_id, "material")?
+        let value = ichor.content.read_material(material) ?? fail error
+        if !value.visible { return .None }
+        if !value.texture.is_empty() { fail error }
+        color = value.rgba
+    }
+    if (color & 255) == 255 { .Some(color) } else { .None }
+}
+
+priv fn block_mesh(mut model: ichor.texture.Model, mesh: ichor.mesh.Mesh, transform: ichor.texture.Placement,
+    rgba: u32) fails { Invalid } {
+    if mesh.triangles() > 16384 - model.blockers.len() { fail Invalid { code: "texture.limit" } }
+    let points = mesh.positions()
+    let error = Invalid { code: "texture.occluder" }
+    for face in mesh.faces {
+        for j in 1..face.corners.len() - 1 {
+            let triangle = ichor.texture.Triangle {
+                a: points.lookup(face.corners[0].vertex) ?? fail error,
+                b: points.lookup(face.corners[j].vertex) ?? fail error,
+                c: points.lookup(face.corners[j + 1].vertex) ?? fail error,
+            }
+            model.blockers.push(ichor.texture.Blocker { triangle: transform.triangle(triangle), rgba })
+        }
+    }
+}
+
+priv fn block_product(mut model: ichor.texture.Model, content: ichor.content.State, id: str, generation: str,
+    transform: ichor.texture.Placement, rgba: u32) fails { Invalid } {
+    let error = Invalid { code: "texture.occluder" }
+    let item = occluder(content, generation, id, "mesh")?
+    let mesh = ichor.content.read_mesh(item) ?? fail error
+    if mesh.vertices.len() / 3 > 16384 - model.blockers.len() { fail Invalid { code: "texture.limit" } }
+    for i in 0..mesh.vertices.len() / 3 {
+        let a = mesh.vertices[i * 3]
+        let b = mesh.vertices[i * 3 + 1]
+        let c = mesh.vertices[i * 3 + 2]
+        let triangle = ichor.texture.Triangle {
+            a: ichor.mesh.xyz(a.x, a.y, a.z), b: ichor.mesh.xyz(b.x, b.y, b.z), c: ichor.mesh.xyz(c.x, c.y, c.z),
+        }
+        model.blockers.push(ichor.texture.Blocker { triangle: transform.triangle(triangle), rgba })
+    }
+}
+
+// Resolve whole-scene opaque coverage under the same authorized snapshot as
+// the gesture. Refuse unsupported nested worlds or animated poses instead of
+// painting through geometry for which the static projection is insufficient.
+priv fn texture_model(state: State, scene: ichor.scene.Scene, content: ichor.content.State, blocks: Blocks,
+    generation: str, object_id: str) -> ichor.texture.Model needs { std.os.Libc } fails { Invalid } {
+    let invalid = Invalid { code: "texture.binding" }
+    let target = scene.object_index(object_id) ?? fail invalid
+    let placement = scene.objects[target]
+    if placement.asset_kind != "mesh" || placement.reference_id.is_empty() { fail invalid }
+    let slot = scene.object_index(placement.reference_id) ?? fail invalid
+    let source = mesh_input(state, placement.asset_id, content, blocks)?
+    let mesh = ichor.mesh.read(source.data) ?? fail Invalid { code: "texture.surface" }
+    let transforms = ichor.render.paint_transforms(scene.objects) ?? fail invalid
+    let result = ichor.texture.Model {
+        scene_id: scene.scene_id.clone(), object_id: placement.object_id.clone(), generation: placement.generation,
+        slot_id: placement.reference_id.clone(), slot_generation: scene.objects[slot].generation,
+        transform: transforms[target].clone(), asset_id: placement.asset_id.clone(), revision: source.revision,
+        incarnation: source.created_revision, digest: source.digest(), mesh: move mesh,
+    }
+    let linked: Set<str> = []
+    for item in scene.objects {
+        if item.asset_kind == "mesh" && !item.reference_id.is_empty() { let _ = linked.insert(item.reference_id.clone()) }
+    }
+    if !ichor.content.terrain_bindings(scene) { fail Invalid { code: "texture.occluder" } }
+    for i in 0..scene.objects.len() {
+        if target == i { continue }
+        let other = scene.objects[i]
+        if other.asset_kind == "terrain" {
+            let grid = paint_grid(state, content, blocks, other.asset_id, generation)?
+            block_grid(mut result, transforms[i], grid)?
+            continue
+        }
+        // Unlike a linked slot, a standalone surface draws a screen-space
+        // quad. Refuse an incomplete projection until we can sample it.
+        let surface = other.asset_kind == "material" || other.asset_kind == "texture"
+        if other.asset_kind == "scene" || other.asset_kind == "animation" ||
+            (surface && !linked.contains(other.object_id)) {
+            fail Invalid { code: "texture.occluder" }
+        }
+        if other.asset_kind != "mesh" { continue }
+        let .Some(rgba) = opaque_color(state, scene, content, blocks, other, generation, scene.objects[slot].asset_id)? else { continue }
+        if source_index(state, other.asset_id).is_some() {
+            let blocker = mesh_input(state, other.asset_id, content, blocks)?
+            let data = ichor.mesh.read(blocker.data) ?? fail Invalid { code: "texture.occluder" }
+            block_mesh(mut result, data, transforms[i], rgba)?
+        } else { block_product(mut result, content, other.asset_id, generation, transforms[i], rgba)? }
+    }
+    result
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct SurfaceQuery {
+    project_id: str, scene_id: str, expected_revision: u64, content_generation: str,
+    catalog: str, asset_id: str, source_revision: u64, object_id: str, offset: u64, length: u64,
+}
+
+/// A pinned, separately paged view. Never replace the bytes returned by
+/// source.inspect or source.read with a projection of a different placement.
+priv fn texture_surface(state: State, project: ichor.scene.State, content: ichor.content.State,
+    blocks: Blocks, params: std.json.Value) -> ichor.rpc.Reply needs { std.os.Libc } {
+    let q = std.json.decode<SurfaceQuery>(params.encode()) ?? return ichor.rpc.reject("validation.failed")
+    if q.project_id != project.project_id { return ichor.rpc.reject("scope.invalid") }
+    if q.expected_revision != project.revision { return ichor.rpc.reject("conflict.stale_revision") }
+    if q.content_generation != project.content_generation { return ichor.rpc.reject("conflict.stale_generation") }
+    if q.catalog != project.catalog { return ichor.rpc.reject("conflict.stale_catalog") }
+    let .Some(i) = source_index(state, q.asset_id) else { return ichor.rpc.reject("asset.missing") }
+    let source = state.sources[i]
+    if q.source_revision != source.revision { return ichor.rpc.reject("conflict.stale_source") }
+    if source.kind != "texture" { return ichor.rpc.reject("asset.invalid") }
+    let reason = issue(state, source, blocks, content)
+    if !reason.is_empty() && reason != "texture.stale_mesh" { return ichor.rpc.reject(reason) }
+    let .Some(j) = project.scene_index(q.scene_id) else { return ichor.rpc.reject("scene.missing") }
+    let scene = project.scenes[j]
+    let .Some(k) = scene.object_index(q.object_id) else { return ichor.rpc.reject("texture.binding") }
+    let object = scene.objects[k]
+    let .Some(slot) = scene.object_index(object.reference_id) else { return ichor.rpc.reject("texture.binding") }
+    if scene.objects[slot].asset_id != q.asset_id || scene.objects[slot].asset_kind != "material" ||
+        slot_mesh(scene, object.reference_id) != .Some(k) ||
+        source.dependencies.len() != 1 || object.asset_id != source.dependencies[0].asset_id {
+        return ichor.rpc.reject("texture.binding")
+    }
+    let model = texture_model(state, scene, content, blocks, project.content_generation, q.object_id) catch {
+        Invalid { code } => return ichor.rpc.reject(code)
+    }
+    let bytes = std.json.encode(model)
+    if bytes.len() > 4_194_304 { return ichor.rpc.reject("asset.limit") }
+    page(bytes, q.offset, q.length)
+}

@@ -1,0 +1,108 @@
+namespace ichor.texture
+
+test "TEXTURE-003 fractional island edges show one continuous visible stroke and preserve true occlusion" {
+    // Two adjacent quads (four triangles), a rear sheet and a red post.
+    // Like the skiff, the facing edges end partway into gutter cells:
+    // x=40 maps to 11.4 on the left and 20.6 on the right.
+    let m = hull_model()?
+    for corner in mut m.mesh.faces[0].corners {
+        if corner.vertex == 3 || corner.vertex == 4 { corner.u = 11.4 / 64.0 }
+    }
+    for corner in mut m.mesh.faces[1].corners {
+        if corner.vertex == 3 || corner.vertex == 4 { corner.u = 20.6 / 64.0 }
+    }
+    m.digest = ichor.content.digest(std.json.encode(m.mesh))
+    let p = create(m, 64, 16, 1, false, Base {})?
+    let source = ichor.rpc.success(p).data
+    let raw = r#"{"op":"texture.paint","object_id":"boat","layer":1,
+        "camera":{"width":80,"height":40,"scale":1,"center":{"x":40,"y":20,"z":0}},
+        "brush":{"diameter":8,"hardness":1,"opacity":1},"path":PATH,"ink":{"rgb":65535},"erase":false}"#
+    let path: Vec<Sample> = [on_row(5.0), on_row(75.0)]
+    let press: Vec<Sample> = [path[0]]
+    let first = std.json.Value.parse(raw.replace("PATH", std.json.encode(press))) ?? .Null
+    let release = std.json.Value.parse(raw.replace("PATH", std.json.encode(path))) ?? .Null
+    assert ichor.catalog.accepts(.Either(commands()), first)
+    assert ichor.catalog.accepts(.Either(commands()), release)
+    let .Ok(drag) = try drag_preview(source, m, first, .Composite, 64) else { assert false; return }
+    drag.extend(path[1])?
+    // Both samples adjacent to x=40 floor to unowned texels. A real
+    // blocker at [50,60) must remain visible even during the drag.
+    for x in 5..48 {
+        assert std.bytes.load_u32_be(drag.frames().model.pixels, (15 * 80 + x) * 4) == 0x00ffffff
+    }
+    // These visible pixels sample column 22, whose center is behind
+    // the post. This legitimate gap must not be filled by the seam fix.
+    for x in 48..50 {
+        assert std.bytes.load_u32_be(drag.frames().model.pixels, (15 * 80 + x) * 4) == 0x000000ff
+    }
+    for x in 50..60 {
+        assert std.bytes.load_u32_be(drag.frames().model.pixels, (15 * 80 + x) * 4) == 0xff0000ff
+    }
+    let .Ok((painted, frames)) = try DragPreview.finish(move drag, release) else { assert false; return }
+    let .Ok(expected) = try preview(source, m, release) else { assert false; return }
+    assert painted == expected
+    assert read(source)? == p
+    assert painted.layers[0].strokes.len() == 1
+    let stroke = painted.layers[0].strokes[0]
+    assert stroke.path == path
+    // Center rows project to y=12.5 and 17.5. Columns 22 and 23
+    // project behind the post. Neither gutter nor rear sheet is ink.
+    for i in 0..1024 {
+        let x = i % 64
+        let y = i / 64
+        let visible = (x >= 4 && x <= 10) || (x >= 21 && x <= 27 && x != 22 && x != 23)
+        assert stroke.coverage.weight(i) == (if visible && (y == 6 || y == 7) { 1.0 } else { 0.0 })
+    }
+    let rebuilt = painted.views(hull_camera(), .Composite, 64)?
+    assert frames.model.pixels == rebuilt.model.pixels && frames.uv.pixels == rebuilt.uv.pixels
+    let cooked = painted.cook()?
+    for x in [39u64, 40u64] {
+        let col = if x == 39 { 11u64 } else { 20u64 }
+        assert cooked[0].color[7 * 64 + col] == 0x00ffffff
+        assert std.bytes.load_u32_be(rebuilt.model.pixels, (15 * 80 + x) * 4) == cooked[0].color[7 * 64 + col]
+    }
+}
+
+test "TEXTURE-002 model gutter ties match cooked edges without expanding the silhouette" {
+    // Place the rear island exactly two texels beyond the left one.
+    // Their boundary centers both seed the intervening column. Only
+    // the front one is painted. Transpose to check the row tie too.
+    for transpose in [false, true] {
+        let m = hull_model()?
+        for corner in mut m.mesh.faces[0].corners {
+            if corner.u == 0.1875 { corner.u = 5.5 / 32.0 }
+        }
+        for corner in mut m.mesh.faces[1].corners { corner.u += 8.0 / 32.0 }
+        for corner in mut m.mesh.faces[2].corners { corner.u -= 10.5 / 32.0 }
+        if transpose {
+            for face in mut m.mesh.faces {
+                for corner in mut face.corners {
+                    let u = corner.u
+                    corner.u = corner.v
+                    corner.v = u
+                }
+            }
+        }
+        m.digest = ichor.content.digest(std.json.encode(m.mesh))
+        let width = if transpose { 8u64 } else { 32u64 }
+        let p = create(m, width, 256 / width, 1, false, Base {})?
+        let brush = Brush { diameter: 12.0, hardness: 1.0, opacity: 1.0 }
+        p.paint(1, hull_camera(), brush, [on_row(39.0)], Ink { rgb: .Some(65535) }, false)?
+        let a = p.layout()?
+        let raw = p.preview()?
+        let cooked = p.cook()?
+        let gap = if transpose { 6 * width + 3 } else { 3 * width + 6 }
+        let step = if transpose { width } else { 1u64 }
+        assert raw.color[gap - step] == 0x00ffffff && raw.color[gap + step] == 0x000000ff
+        assert a.owners[gap] == 0 && cooked[0].color[gap] == 0x00ffffff
+        for i in 0..256 {
+            if a.owners[i] == 0 { assert raw.color[preview_seed(a, 1, i)] == cooked[0].color[i] }
+        }
+        let camera = hull_camera()
+        camera.width = 84
+        let frame = p.views(camera, .Composite, 32)?
+        for x in [0u64, 1u64, 82u64, 83u64] {
+            assert std.bytes.load_u32_be(frame.model.pixels, (15 * 84 + x) * 4) == 0x30393eff
+        }
+    }
+}

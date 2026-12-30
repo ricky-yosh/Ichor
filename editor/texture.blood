@@ -1,0 +1,331 @@
+namespace ichoreditor
+
+const PAINT_WIDTH: u64 = 512
+const PAINT_HEIGHT: u64 = 320
+
+enum PaintAction {
+    Create(str), Select(str), Cancel, Fit, Zoom(f64), Orbit(f64, f64),
+    Display(bool), Channels(bool), Colors(bool), Options(bool), Layers(bool), Source(bool),
+    Brush(str, str), Swatch(u32), Write(str), Channel(str), Erase, Layer(u64),
+    AddLayer, Hide(u64), Below(u64), Remove(u64), SetOpacity(u64), SetMask(u64),
+    Recolor(u64), RemoveStroke(u64), HideStroke(u64), Earlier(u64), Reproject,
+    Hover { serial: u64, x: f64, y: f64 }, Drag { serial: u64, event: ui.DragEvent },
+}
+
+struct PaintSettings {
+    color: u32 = 0x206c66,
+    diameter: str = "42", opacity: str = "86", hardness: str = "100",
+    flow: str = "100", spacing: str = "0", scalar: str = "128",
+    ink: str = "Base color", display: str = "Composite", erase: bool = false,
+    display_chosen: bool = false,
+    nx: str = "0", ny: str = "0", nz: str = "1",
+}
+
+// A single pair of images moves from the idle canvas to live capture and
+// finally to the validated draft. The draft has no spatial index.
+enum PaintDisplay {
+    Ready(ichor.texture.DragPreview),
+    Released { painting: ichor.texture.Painting, frames: ichor.texture.Views },
+}
+
+struct PaintPin {
+    version: u64, project: str, revision: u64, generation: str, catalog: str,
+    asset: str, source_revision: u64, created_revision: u64, digest: str,
+}
+
+fn paint_pin(info: SourceInfo, version: u64) -> PaintPin {
+    PaintPin { version, project: info.project_id.clone(), revision: info.revision,
+        generation: info.content_generation.clone(), catalog: info.catalog.clone(), asset: info.asset_id.clone(),
+        source_revision: info.source_revision, created_revision: info.created_revision, digest: info.source_digest.clone() }
+}
+
+// A panel may keep its framing through a new texture revision. The surface
+// itself (including blockers) must always come from the new authorized read.
+@derive(Eq)
+struct PaintSurface {
+    project: str, texture: str, created: u64,
+    scene: str, object: str, generation: u64, slot: str, slot_generation: u64,
+    transform: ichor.texture.Placement,
+    mesh: str, incarnation: u64, revision: u64, digest: str,
+}
+
+fn PaintSurface.matches(surface: PaintSurface, info: SourceInfo) -> bool {
+    surface.project == info.project_id && surface.texture == info.asset_id && surface.created == info.created_revision
+}
+
+struct PaintTool {
+    settings: PaintSettings = PaintSettings {},
+    display_open: bool = false,
+    channels_open: Option<bool> = .None, colors_open: Option<bool> = .None, options_open: Option<bool> = .None,
+    layers_open: Option<bool> = .None, source_open: Option<bool> = .None,
+    layer: u64 = 1, serial: u64 = 1, drag: u64 = 0, target: str = "",
+    model: Option<ichor.texture.Model> = .None, camera: Option<ichor.texture.Camera> = .None,
+    surface: Option<PaintSurface> = .None, return_camera: Option<ichor.texture.Camera> = .None,
+    path: Vec<ichor.texture.Sample> = [], cursor: Option<ichor.texture.Sample> = .None,
+    loading: Vec<u8> = [], total: u64 = 0, issue: str = "",
+    display: Option<PaintDisplay> = .None, pin: Option<PaintPin> = .None,
+    live: Option<ichor.texture.DragPreview> = .None,
+}
+
+fn PaintTool.current(tool: PaintTool, info: SourceInfo, version: u64) -> bool {
+    let .Some(pin) = tool.pin else { return false }
+    pin.version == version && pin.project == info.project_id && pin.revision == info.revision &&
+        pin.generation == info.content_generation && pin.catalog == info.catalog && pin.asset == info.asset_id &&
+        pin.source_revision == info.source_revision && pin.created_revision == info.created_revision && pin.digest == info.source_digest
+}
+
+fn PaintTool.clear_display(mut tool: PaintTool) {
+    tool.display = .None
+    tool.pin = .None
+}
+
+fn PaintTool.cancel(mut tool: PaintTool) {
+    if tool.drag != 0 || tool.cursor.is_some() || tool.display.is_some() { tool.serial += 1 }
+    tool.drag = 0
+    tool.cursor = .None
+    tool.live = .None
+    tool.clear_display()
+    tool.path = []
+}
+
+fn PaintTool.bind(mut tool: PaintTool, move model: ichor.texture.Model) -> bool {
+    let camera = ichor.texture.fit(model, PAINT_WIDTH, PAINT_HEIGHT) ?? return false
+    let solid = paint_has_depth(model)
+    if solid { camera = paint_studio_view(model, camera) }
+    if !tool.settings.display_chosen { tool.settings.display = if solid { "Surface" } else { "Composite" } }
+    tool.cancel()
+    tool.serial += 1
+    tool.target = model.object_id.clone()
+    tool.model = .Some(move model)
+    tool.camera = .Some(camera)
+    tool.issue = ""
+    true
+}
+
+fn PaintTool.receipt(tool: PaintTool) -> PaintTool {
+    PaintTool { settings: tool.settings.clone(), serial: tool.serial + 1, surface: tool.surface.clone(),
+        return_camera: if tool.camera.is_some() { tool.camera } else { tool.return_camera } }
+}
+
+fn SourcePanel.open_paint(mut state: SourcePanel) {
+    if state.kind != "texture" { return }
+    state.paint = state.paint.receipt()
+    let .Some(info) = state.source else { return }
+    if !state.commands.is_empty() || !(state.paint.surface is .Some(surface) && surface.matches(info)) {
+        state.paint.surface = .None
+        state.paint.return_camera = .None
+    }
+    let .Some(data) = info.data else { return }
+    let .Ok(p) = try ichor.texture.read(data) else { state.paint.issue = "This texture needs repair."; return }
+    state.paint.layer = p.layers[p.layers.len() - 1].id
+    // A model serialized in the document describes the prior edit. The
+    // visible placement, transform and occlusion are a separate current read.
+    state.paint.target = if state.paint.surface is .Some(surface) { surface.object.clone() }
+        else { p.model.object_id.clone() }
+    if !state.commands.is_empty() {
+        let cmd = state.commands[0]
+        let target = text_at(cmd, "object_id")
+        if !target.is_empty() { state.paint.target = target.clone() }
+        state.paint.layer = (cmd.get("layer") ?? .Null).as_u64() ?? state.paint.layer
+    }
+}
+
+fn PaintSettings.channel(s: PaintSettings) -> ichor.texture.Channel {
+    match s.display {
+        "Surface" => .Surface,
+        "Roughness" => .Roughness,
+        "Occlusion" => .Occlusion,
+        "Metallic" => .Metallic,
+        "Normal" => .Normal,
+        _ => .Composite,
+    }
+}
+
+fn PaintSettings.brush(s: PaintSettings) -> Option<ichor.texture.Brush> {
+    .Some(ichor.texture.Brush {
+        diameter: (try std.num.parse_f64(s.diameter)).ok()?,
+        opacity: (try std.num.parse_f64(s.opacity)).ok()? / 100.0,
+        hardness: (try std.num.parse_f64(s.hardness)).ok()? / 100.0,
+        spacing: (try std.num.parse_f64(s.spacing)).ok()?,
+        flow: if s.spacing == "0" { 1.0 } else { (try std.num.parse_f64(s.flow)).ok()? / 100.0 },
+    })
+}
+
+fn PaintSettings.pigment(s: PaintSettings) -> Option<ichor.texture.Ink> {
+    let ink = ichor.texture.Ink {}
+    if s.ink == "Base color" || s.ink == "Color + roughness" { ink.rgb = .Some(s.color) }
+    if s.ink == "Normal" {
+        let x = (try std.num.parse_f64(s.nx)).ok()?
+        let y = (try std.num.parse_f64(s.ny)).ok()?
+        let z = (try std.num.parse_f64(s.nz)).ok()?
+        if !(x.is_finite() && y.is_finite() && z.is_finite()) { return .None }
+        ink.normal = .Some(ichor.mesh.xyz(x, y, z))
+    } else if s.ink != "Base color" {
+        let value = (try std.num.parse_u64(s.scalar)).ok()?
+        if value > 255 { return .None }
+        match s.ink {
+            "Mask" => ink.mask = .Some(value.to_f64() / 255.0),
+            "Color + roughness" | "Roughness" => ink.roughness = .Some(value.to_u8()),
+            "Metallic" => ink.metallic = .Some(value.to_u8()),
+            "Occlusion" => ink.occlusion = .Some(value.to_u8()),
+            _ => return .None,
+        }
+    }
+    .Some(ink)
+}
+
+fn PaintSettings.value(s: PaintSettings) -> Option<std.json.Value> {
+    let pigment = s.pigment()?
+    let ink = std.json.object()
+    if pigment.rgb is .Some(rgb) { ink.push("rgb", std.json.Value.from_u64(rgb.to_u64())) }
+    if pigment.normal is .Some(n) { ink.push("normal", ichor.rpc.success(n).data) }
+    if pigment.mask is .Some(m) { ink.push("mask", ichor.rpc.success(m).data) }
+    if pigment.roughness is .Some(r) { ink.push("roughness", std.json.Value.from_u64(r.to_u64())) }
+    if pigment.metallic is .Some(m) { ink.push("metallic", std.json.Value.from_u64(m.to_u64())) }
+    if pigment.occlusion is .Some(o) { ink.push("occlusion", std.json.Value.from_u64(o.to_u64())) }
+    .Some(ink.finish())
+}
+
+fn PaintTool.stroke(tool: PaintTool) -> Option<std.json.Value> {
+    let model = tool.model?
+    let camera = tool.camera?
+    let command = std.json.object()
+    command.push("op", string("texture.paint"))
+    command.push("object_id", string(model.object_id))
+    command.push("model_digest", string(ichor.content.digest(std.json.encode(model))))
+    command.push("layer", std.json.Value.from_u64(tool.layer))
+    command.push("camera", ichor.rpc.success(camera).data)
+    command.push("brush", ichor.rpc.success(tool.settings.brush()?).data)
+    command.push("path", ichor.rpc.success(tool.path).data)
+    command.push("ink", tool.settings.value()?)
+    command.push("erase", .Bool(tool.settings.erase))
+    .Some(command.finish())
+}
+
+fn PaintTool.pointer(mut tool: PaintTool, serial: u64, event: ui.DragEvent) -> Option<std.json.Value> {
+    if serial != tool.serial && serial != tool.drag { return .None }
+    if event.kind == .Cancel { tool.cancel(); return .None }
+    let camera = tool.camera?
+    if !(event.x.is_finite() && event.y.is_finite() && event.rect.w > 0.0 && event.rect.h > 0.0) {
+        tool.cancel()
+        return .None
+    }
+    if event.kind == .Start {
+        if tool.drag != 0 || serial != tool.serial { return .None }
+        tool.issue = ""
+        tool.drag = serial
+        tool.path = []
+    } else if tool.drag == 0 { return .None }
+    // A fixed quarter-pixel grid keeps the exact path compact enough for
+    // the same protected checkpoint on every host and backing scale.
+    let x = event.ratio_x().to_f64() * camera.width.to_f64()
+    let y = event.ratio_y().to_f64() * camera.height.to_f64()
+    let point = ichor.texture.Sample {
+        x: ((4.0 * x).round() * 0.25).clamp(0.0, camera.width.to_f64() - 0.25),
+        y: ((4.0 * y).round() * 0.25).clamp(0.0, camera.height.to_f64() - 0.25),
+    }
+    if tool.path.is_empty() || tool.path[tool.path.len() - 1] != point {
+        if tool.path.len() == ichor.texture.PATH_LIMIT {
+            tool.cancel()
+            tool.issue = "Stroke exceeds 256 points. Nothing was applied."
+            return .None
+        }
+        tool.path.push(point)
+        tool.cursor = .Some(point)
+        tool.serial += 1
+    }
+    if event.kind != .End { return .None }
+    let command = tool.stroke()
+    tool.cancel()
+    if command.is_none() { tool.issue = "Check brush settings and channel value." }
+    command
+}
+
+// Preserve the capture on stale events and hand it back for full path
+// validation only on a successful release. A miss, spaced brush or tiny
+// dab can still use the ordinary projection.
+fn PaintTool.capture(mut tool: PaintTool, info: SourceInfo, version: u64, serial: u64, event: ui.DragEvent)
+    -> (Option<std.json.Value>, Option<ichor.texture.DragPreview>) {
+    if tool.pin.is_some() && !tool.current(info, version) {
+        tool.cancel()
+        tool.issue = "Source changed. Inspect the current painting."
+        return (.None, .None)
+    }
+    let length = tool.path.len()
+    let active = tool.live.take()
+    let command = tool.pointer(serial, event)
+    if tool.drag == 0 { return (move command, move active) }
+    tool.live = move active
+    if tool.path.len() == length { return (.None, .None) }
+    if length == 0 {
+        if tool.pin.is_none() { tool.pin = .Some(paint_pin(info, version)) }
+        let display = tool.display.take()
+        if tool.settings.brush() is .Some(brush) && brush.spacing == 0.0 &&
+            tool.model is .Some(model) && info.data is .Some(data) {
+            if display is .Some(.Ready(ready)) && tool.camera is .Some(camera) && tool.settings.pigment() is .Some(ink) {
+                tool.live = (try ichor.texture.DragPreview.dab(move ready, model, camera, tool.layer, tool.path[0],
+                    brush, ink, tool.settings.erase)).ok()
+            } else if tool.stroke() is .Some(press) {
+                tool.live = (try ichor.texture.drag_preview(data, model, press, tool.settings.channel(), 216)).ok()
+            }
+        }
+    } else if tool.live.take() is .Some(preview) {
+        if (try preview.extend(tool.path[length])).is_ok() { tool.live = .Some(move preview) }
+    }
+    (.None, .None)
+}
+
+fn PaintTool.validate(tool: PaintTool, info: SourceInfo, command: std.json.Value,
+    move released: Option<ichor.texture.DragPreview>) -> Option<PaintDisplay> fails { ichor.texture.Error } {
+    if released is .Some(drag) {
+        let (painting, frames) = ichor.texture.DragPreview.finish(move drag, command)?
+        return .Some(.Released { painting: move painting, frames: move frames })
+    }
+    let .Some(data) = info.data else { fail ichor.texture.Error { code: "texture.source" } }
+    let .Some(model) = tool.model else { fail ichor.texture.Error { code: "texture.binding" } }
+    let _ = ichor.texture.preview(data, model, command)?
+    .None
+}
+
+fn SourcePanel.paint_preview(state: SourcePanel) -> Option<ichor.texture.Painting> {
+    let info = state.source?
+    let data = info.data?
+    let model = state.paint.model?
+    if state.paint.drag != 0 {
+        if state.paint.stroke() is .Some(drag) && (try ichor.texture.preview(data, model, drag)) is .Ok(p) {
+            return .Some(move p)
+        }
+    } else if state.commands.len() == 1 {
+        return (try ichor.texture.preview(data, model, state.commands[0])).ok()
+    }
+    let p = (try ichor.texture.read(data)).ok()?
+    if p.model.digest == model.digest { p.model = model.clone() }
+    .Some(move p)
+}
+
+// Layer edits do not carry an object ID. On a fork the service resolves
+// them against the chosen slot, so it must be the one in the model view.
+fn SourcePanel.paint_scope(state: SourcePanel) -> bool {
+    let .Some(info) = state.source else { return false }
+    let .Some(model) = state.paint.model else { return false }
+    if !state.fork { return state.scope_chosen || info.placements.len() == 1 }
+    state.placement == model.slot_id && !state.fork_id.trim().is_empty() && state.fork_id != state.asset
+}
+
+fn SourcePanel.paint_matches(state: SourcePanel, plan: SourcePlan) -> bool {
+    if state.kind != "texture" || state.commands.len() != 1 { return true }
+    // The source form can change scope again after a gesture was staged.
+    if state.fork && !state.paint_scope() { return false }
+    if text_at(state.commands[0], "op") != "texture.paint" { return true }
+    let .Some(p) = state.paint_preview() else { return false }
+    if plan.diagnostics.len() != 1 { return false }
+    let report = std.json.decode<ichor.texture.Impact>(plan.diagnostics[0].encode()) ?? return false
+    if report.model_digest != ichor.content.digest(std.json.encode(p.model)) || report.stroke != p.next_id - 1 { return false }
+    for layer in p.layers {
+        if layer.id != report.layer || layer.strokes.is_empty() { continue }
+        let stroke = layer.strokes[layer.strokes.len() - 1]
+        return report.stroke == stroke.id && stroke.coverage.digest() == report.mask_digest &&
+            report.covered_texels == stroke.coverage.texels
+    }
+    false
+}

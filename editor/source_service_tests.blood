@@ -1,0 +1,225 @@
+namespace ichoreditor
+
+// The real typed queue and response parser cross the same service boundary
+// as the CLI. This test owns disposable engine state, never a running project.
+struct SourceService {
+    scene: ichor.scene.State = ichor.scene.State.new(),
+    authored: ichor.author.State = ichor.author.State.new(),
+    content: ichor.content.State = ichor.content.State.new(),
+    blocks: ichor.author.Blocks,
+    stamps: Vec<ichor.content.SceneStamp> = [],
+}
+
+fn SourceService.step(mut service: SourceService, mut e: Editor, lose: bool = false) -> str
+    needs { std.sys.Clock, std.os.Libc } {
+    let .Some(pending) = e.client.pending.clone() else { return "no request" }
+    let q = ichor.rpc.parse(pending.work.line()) ?? return "bad request"
+    let access = ichor.rpc.Access { writer: "human", edit: true, build: true }
+    let reply = match q.method {
+        "asset.inspect" => ichor.content.handle(mut service.content, access, q.method, q.params),
+        "cinema.sample" => ichor.cinema.handle(service.scene, service.content, access, q.method, q.params),
+        "author.source.inspect" | "author.source.list" | "author.source.read" | "author.source.surface" => {
+            ichor.author.read(service.authored, service.scene, service.content, service.blocks, access, q.method, q.params)
+        },
+        "author.source.plan" | "author.source.apply" | "author.source.undo" | "author.source.redo" => {
+            let result = ichor.author.prepare(service.authored, service.scene, service.content, service.blocks, access, q.method, q.params)
+            if result.next is .Some(next) && result.scene is .Some(scene) {
+                service.authored = move next
+                service.scene = move scene
+            }
+            result.reply
+        },
+        "project.stage" => ichor.content.stage_sources(mut service.content, mut service.stamps, service.scene,
+            ichor.audio.State.new(), service.authored, access, q.params),
+        "content.pin" | "content.prepare" | "content.cancel" | "content.publish" | "content.receipt" =>
+            ichor.content.handle(mut service.content, access, q.method, q.params),
+        _ => ichor.scene.handle(mut service.scene, access, q.method, q.params),
+    }
+    let answer = if lose { ichor.rpc.reject("transport.disconnected") }
+        else { decode_reply(pending.work.id, ichor.rpc.respond(q.id, reply)) }
+    e.client.answer(Answer { id: pending.work.id, reply: move answer }, 1, false)
+    if reply.code.is_empty() { q.method.clone() } else { reply.code.clone() }
+}
+
+test "AUTHOR-001 Rune service round trip creates an editable mesh, resolves lost Apply and reopens its exact source" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("rune-author")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let .Some(blocks) = ichor.author.Blocks.open(std.path.join(dir.path(), "source.db"), "p-demo") else {
+            assert false
+            return
+        }
+        let service = SourceService { blocks }
+        let catalog = ichor.catalog.State.new()
+        let e = connected(mut catalog, mut service.scene)
+        assert e.client.allowed("author.source.plan") && e.client.allowed("author.source.apply")
+        e.client.sources.insert(5, SourcePanel {
+            kind: "mesh", asset: "rail", name: "Rail", license: "CC0", notice: "Artist", placement: "root",
+        })
+        let box = std.json.Value.parse(r#"{"op":"mesh.box","min":[-1,0,-0.5],"max":[1,1,0.5]}"#)?
+        e.client.source_stage(5, [box], "Create rail")
+        e.client.source_plan(5)
+        assert service.step(mut e) == "author.source.plan"
+        assert service.scene.revision == 0 && service.authored.sources.is_empty()
+        assert e.client.sources.get_view(5) is .Some(state) && state.plan is .Some(plan) && plan.placements.len() == 1
+        e.client.source_apply(5)
+        e.client.submit()
+        assert service.step(mut e, true) == "author.source.apply"
+        assert e.client.unresolved.is_some() && service.scene.revision == 1
+        e.client.discover()
+        while e.client.pending.is_some() { assert serve(mut e, mut catalog, mut service.scene, 2) }
+        assert e.client.phase == .Confirm
+        e.client.refresh()
+        while e.client.pending.is_some() { assert serve(mut e, mut catalog, mut service.scene, 3) }
+        assert e.client.phase == .Live && e.client.unresolved.is_some()
+        e.client.recover()
+        assert service.step(mut e) == "transaction.get"
+        assert e.client.unresolved.is_none() && service.scene.revision == 1
+        assert service.step(mut e) == "session.subscribe"
+        assert service.step(mut e) == "author.source.inspect"
+        assert e.client.sources.get_view(5) is .Some(loaded) && loaded.source is .Some(info) &&
+            info.asset_id == "rail" && info.created_revision == 1 && info.source_digest == service.authored.sources[0].digest() &&
+            info.source_revision == 1 && info.data == .Some(service.authored.sources[0].data.clone()) && !loaded.dirty()
+        e.client.source_list(5, 0)
+        assert service.step(mut e) == "author.source.list"
+        assert e.client.sources.get_view(5) is .Some(state) && state.directory is .Some(page) &&
+            page.items.len() == 1 && page.items[0].kind == "mesh" && page.items[0].asset_id == "rail"
+        e.client.source_reverse(5, false)
+        e.client.submit()
+        assert service.step(mut e) == "author.source.undo"
+        assert service.step(mut e) == "session.subscribe"
+        assert service.authored.sources.is_empty() && service.scene.revision == 2
+        e.client.source_reverse(5, true)
+        e.client.submit()
+        assert service.step(mut e) == "author.source.redo"
+        assert service.step(mut e) == "session.subscribe"
+        assert service.step(mut e) == "author.source.inspect"
+        assert service.authored.sources.len() == 1 && service.scene.revision == 3
+        assert e.client.sources.get_view(5) is .Some(state) && state.source is .Some(info) &&
+            info.source_revision == 3 && info.source_digest == service.authored.sources[0].digest()
+
+        // Publication is a second, independently reviewed operation. A
+        // cancelled cook leaves both the saved mesh and initial pin intact.
+        let .Some(cat) = std.mem.replace(mut e.client.catalog, .None) else { assert false; return }
+        for name in ["content.pin", "project.stage", "content.prepare", "content.cancel", "content.publish"] {
+            if cat.lookup(name).is_none() { cat.tools.push(Tool { name: name.clone(), effect: "project", read: name == "content.pin" }) }
+        }
+        e.client.catalog = .Some(move cat)
+        let prior = ichor.content.generation(service.content)
+        e.client.source_pin(5)
+        assert service.step(mut e) == "content.pin"
+        let .Some(ready) = e.client.sources.remove(5) else { assert false; return }
+        ready.delivery.license = "CC0"
+        ready.delivery.notice = "Scene author"
+        e.client.sources.insert(5, move ready)
+        e.client.source_publish(5, .Stage)
+        e.client.submit()
+        assert service.step(mut e) == "project.stage"
+        e.client.source_publish(5, .Prepare)
+        e.client.submit()
+        assert service.step(mut e) == "content.prepare"
+        e.client.source_publish(5, .Cancel)
+        e.client.submit()
+        assert service.step(mut e) == "content.cancel"
+        assert ichor.content.generation(service.content) == prior && service.scene.revision == 3
+        e.client.source_publish(5, .Prepare)
+        e.client.submit()
+        assert service.step(mut e) == "content.prepare"
+        e.client.source_publish(5, .Publish)
+        e.client.submit()
+        assert service.step(mut e) == "content.publish"
+        let published = ichor.content.generation(service.content)
+        assert published != prior && e.client.sources.get_view(5) is .Some(current) &&
+            current.delivery.published is .Some(pin) && pin.content_generation == published
+    }
+}
+
+priv fn SourceService.mesh_step(mut service: SourceService, mut e: Editor, expected: str)
+    needs { std.sys.Clock, std.os.Libc, std.test.Asserts } {
+    let actual = service.step(mut e)
+    if actual != expected { std.test.fail_msg("Expected $expected, got $actual") }
+    e.guard_mesh()
+}
+
+test "MESH-WORKSPACE-001 changing the fork placement after preview follows only the reviewed boat through Redo" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("mesh-placement")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let .Some(blocks) = ichor.author.Blocks.open(std.path.join(dir.path(), "source.db"), "p-demo") else {
+            assert false
+            return
+        }
+        let service = SourceService { blocks }
+        let access = ichor.rpc.Access { writer: "human", edit: true, build: true }
+        let boat = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","target":"project",
+            "content_generation":"cg-1","expected_revision":0,"idempotency_key":"boat","commands":[
+            {"op":"entity.create","parent":{"object_id":"root"},"name":"Second","temp_id":"boat"},
+            {"op":"component.add","object":{"temp_id":"boat"},"type":"Transform","value":{"position":[4,0,0]}}]}"#)?
+        let placed = ichor.scene.handle(mut service.scene, access, "edit.apply", boat)
+        let other = text_at(placed.data.get("allocated") ?? .Null, "boat")
+        assert placed.code.is_empty() && !other.is_empty() && other != "root"
+        let create = std.json.Value.parse(r#"{"op":"source.create","kind":"mesh","name":"Rail","license":"CC0",
+            "notice":"Ichor fixture","placements":["root","OTHER"]}"#.replace("OTHER", other))?
+        let box = std.json.Value.parse(r#"{"op":"mesh.box","min":[-1,0,-0.5],"max":[1,1,0.5]}"#)?
+        let request = SourceWrite { project_id: "p-demo", scene_id: "scene-main", expected_revision: 1,
+            content_generation: "cg-1", catalog: "cat-1", asset_id: "rail", source_revision: 0, scope: "shared",
+            commands: .Some([create, box]), idempotency_key: .Some("two-rails") }
+        let result = ichor.author.prepare(service.authored, service.scene, service.content, service.blocks,
+            access, "author.source.apply", ichor.rpc.success(request).data)
+        assert result.reply.code.is_empty()
+        service.authored = result.next ?? { assert false; return }
+        service.scene = result.scene ?? { assert false; return }
+        let catalog = ichor.catalog.State.new()
+        let e = connected(mut catalog, mut service.scene)
+        e.change(.Preset("Split Lens"))
+        let .Some(p) = e.client.projection.clone() else { assert false; return }
+        e.select(2, "root", p.snapshot.objects[0].generation)
+        e.mesh_action(2, .Open)
+        service.mesh_step(mut e, "author.source.inspect")
+        let panel = e.layout.canonical("Mesh") ?? 0
+        assert panel != 0
+        e.mesh_action(panel, .Orbit(0.2, 0.1))
+        let camera = e.mesh.views.get(panel)?.input
+        e.source_action(panel, .Fork)
+        e.source_action(panel, .Field { key: "fork", value: "port" })
+        e.mesh_action(panel, .Review)
+        service.mesh_step(mut e, "author.source.plan")
+        assert e.client.sources.get_view(panel) is .Some(s) && s.plan is .Some(first) && first.placements[0].object_id == "root"
+        e.source_action(panel, .Placement(other.clone()))
+        e.source_action(panel, .Preview)
+        service.mesh_step(mut e, "author.source.plan")
+        assert e.client.sources.get_view(panel) is .Some(form) && form.plan is .Some(last) && last.placements[0].object_id == other
+        assert e.mesh.views.get(panel)?.target.object_id == "root" && service.scene.revision == 2
+        for method in ["author.source.apply", "author.source.undo", "author.source.redo"] {
+            if method == "author.source.apply" { e.source_action(panel, .Apply) }
+            else { e.client.source_reverse(panel, method == "author.source.redo") }
+            e.client.submit()
+            service.mesh_step(mut e, method)
+            service.mesh_step(mut e, "session.subscribe")
+            let .Some(now) = e.client.projection.clone() else { assert false; return }
+            assert now.snapshot.objects[0].asset_id == "rail"
+            let i = now.snapshot.index(other) ?? { assert false; return }
+            assert e.client.sources.get_view(panel) is .Some(saved) && saved.history is .Some(h) &&
+                h.focus is .Some(at) && at.scene_id == now.snapshot.scene_id && at.object_id == other &&
+                at.generation == now.snapshot.objects[i].generation
+            if method == "author.source.undo" {
+                assert now.snapshot.objects[i].asset_id == "rail" && e.mesh.views.get(panel)?.awaiting_source
+                service.mesh_step(mut e, "author.source.inspect")
+                let restored = e.mesh.views.get(panel)?
+                assert restored.target.asset == "rail" && restored.target.object_id == other &&
+                    restored.target.generation == now.snapshot.objects[i].generation && restored.target.valid(now.snapshot)
+                assert !restored.awaiting_source && !restored.offline && !restored.stale && !restored.input.dirty
+                assert restored.input.yaw == camera.yaw && restored.input.pitch == camera.pitch
+                assert e.client.sources.get_view(panel) is .Some(s) && s.asset == "rail" &&
+                    s.history is .Some(h) && h.asset == "port" && h.redo && h.revision == 0
+            } else {
+                service.mesh_step(mut e, "author.source.inspect")
+                let live = e.mesh.views.get(panel)?
+                assert !live.awaiting_source && !live.stale && live.target.asset == "port" && live.target.object_id == other &&
+                    live.target.generation == now.snapshot.objects[i].generation && live.target.valid(now.snapshot)
+                assert live.input.yaw == camera.yaw && live.input.pitch == camera.pitch && rail_cap(live.source(), 1.08)
+            }
+        }
+        assert service.scene.revision == 5 && e.client.pending.is_none()
+    }
+}

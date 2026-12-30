@@ -1,20 +1,26 @@
 namespace ichoreditor
 
+priv const REQUEST_IN_PROGRESS: str = "Request in progress. Try again when it finishes."
+
 struct Target {
     endpoint: str = "",
     project: str = "p-demo",
     scene: str = "scene-main",
+    explicit_project: bool = false,
     explicit_scene: bool = false,
     device: str = "desktop",
     profiles: str = "",
 }
 
-@derive(Eq)
+@derive(std.Json, Eq)
 struct Tool {
     name: str,
     alias: str = "",
     effect: str,
+    disclosure: str = "",
     schema: str = "",
+    target: str = "",
+    contract: str = "",
     local: bool = false,
     read: bool = false,
 }
@@ -24,6 +30,7 @@ struct Catalog {
     workspace_scope: str = "",
     session: str,
     version: str,
+    revision: u64 = 0,
     tools: Vec<Tool>,
 }
 
@@ -37,6 +44,9 @@ fn Catalog.lookup(catalog: Catalog, method: str) -> Option<Tool> {
 @derive(Copy, Eq)
 enum Phase { Welcome, Choose, Confirm, Live, Lost }
 
+// Request idle time for one review after one read. Neither state is approval.
+enum MusicRetry { Idle, Waiting(str), Ready(u64) }
+
 struct Review {
     owner: u64,
     method: str,
@@ -45,13 +55,23 @@ struct Review {
     catalog: str,
     session: str,
     draft: Option<Draft> = .None,
+    position_plan: str = "",
+    // Presentation only. Never use a trial as a Position approval.
+    trial_position_stamp: str = "",
+    approval_poll: str = "",
+    music_retry: MusicRetry = .Idle,
     page: u64 = 0,
+    exact_open: bool = false,
     game: Option<TrialGame> = .None,
+    source: Option<SourceReview> = .None,
+    point: Option<PointReview> = .None,
+    collision: Option<BuildInputs> = .None,
 }
 
 fn Review.project_edit(item: Review) -> bool {
     if text_at(item.params, "target") == "world" { return false }
     match item.method {
+        "author.source.apply" | "author.source.undo" | "author.source.redo" |
         "author.batch.apply" | "author.scene.create" | "edit.apply" | "preview.accept" | "edit.undo" | "edit.redo" => true,
         _ => false,
     }
@@ -59,7 +79,7 @@ fn Review.project_edit(item: Review) -> bool {
 
 fn Review.content_edit(item: Review) -> bool {
     match item.method {
-        "asset.import" | "asset.remove" | "asset.revoke" | "content.prepare" | "content.publish" | "content.cancel" => true,
+        "project.stage" | "asset.import" | "asset.remove" | "asset.revoke" | "content.prepare" | "content.publish" | "content.cancel" => true,
         _ => false,
     }
 }
@@ -69,6 +89,10 @@ fn Review.build_write(item: Review) -> bool {
 }
 
 fn Review.recoverable(item: Review) -> bool {
+    if item.correction() { return true }
+    if item.method == "audio.edit" && !text_at(item.params, "request_digest").is_empty() {
+        return !text_at(item.params, "idempotency_key").is_empty()
+    }
     (item.project_edit() || item.content_edit() || item.build_write()) && !text_at(item.params, "idempotency_key").is_empty()
 }
 
@@ -76,6 +100,8 @@ enum Reason {
     Discover,
     Snapshot,
     Scenes(SceneRead),
+    Source(SourceRequest),
+    Published(PublishedRead),
     Poll,
     Watch(Watch),
     Game(GameRequest),
@@ -84,6 +110,7 @@ enum Reason {
     RefreshCatalog,
     Plan { owner: u64, draft: Draft },
     TrialBuild(str),
+    BuildProbe(BuildProbe),
     Submit(Review),
     Recover(Review),
 }
@@ -91,16 +118,24 @@ enum Reason {
 struct Pending {
     work: Work,
     reason: Reason,
+    grant: Option<Tool>,
     sent: bool = false,
+    position: Option<PositionPlan> = .None,
+    position_followup: bool = false,
+    preview: Option<HeldPreview> = .None,
 }
 
 struct Session {
     target: Target,
     phase: Phase = .Welcome,
+    lifecycle: Lifecycle = Lifecycle {},
+    authorization_epoch: u64 = 0,
     catalog: Option<Catalog> = .None,
     loading: Option<Catalog> = .None,
+    described: str = "",
     projection: Option<Projection> = .None,
     scenes: SceneBrowser = SceneBrowser {},
+    sources: Map<u64, SourcePanel> = Map.new(),
     recovery: Option<Recovery> = .None,
     next: u64 = 1,
     nonce: str,
@@ -109,6 +144,7 @@ struct Session {
     unresolved: Option<Review> = .None,
     drafts: Map<u64, Draft> = Map.new(),
     forms: Map<u64, str> = Map.new(),
+    held_forms: Map<u64, HeldForm> = Map.new(),
     results: Map<u64, std.json.Value> = Map.new(),
     bindings: Map<u64, std.json.Value> = Map.new(),
     tape: Option<Tape> = .None,
@@ -119,11 +155,14 @@ struct Session {
     status: str = "",
     polls: u64 = 0,
     preview_epoch: u64 = 0,
+    graphics_issue: Option<(PreviewScope, str)> = .None,
 }
 
 fn Session.allowed(c: Session, method: str) -> bool {
     if c.phase != .Live { return false }
     let .Some(cat) = c.catalog else { return false }
+    if method == "session.snapshot" || method == "session.subscribe" { return cat.scene_access() }
+    if method == "job.get" || method == "job.changes" { return cat.reads(method, "job") }
     cat.lookup(method).is_some()
 }
 
@@ -135,31 +174,48 @@ priv fn Session.blocked(c: Session, method: str) -> bool {
 }
 
 fn Session.queue(mut c: Session, method: str, params: std.json.Value, move reason: Reason, confirmed_end: bool = false) {
+    c.cancel_poll_approval()
     if method == "server.stop" && !confirmed_end { c.status = "Review End session first."; return }
-    if c.pending.is_some() { c.status = "Request in progress. Try again when it finishes."; return }
+    if c.pending.is_some() { c.status = REQUEST_IN_PROGRESS; return }
     if c.target.endpoint.trim().is_empty() || c.target.project.is_empty() || c.target.scene.is_empty() {
         c.status = "Choose an existing grant, project and scene."
         return
     }
+    let grant: Option<Tool> = .None
     if method != "control.discover" {
         let .Some(cat) = c.catalog else { c.status = "catalog.missing • Reconnect"; return }
-        if cat.lookup(method).is_none() { c.status = "method.unavailable • Refresh tools"; return }
+        grant = cat.lookup(method)
+        if grant.is_none() { c.status = "method.unavailable • Refresh tools"; return }
+        if reason is .Watch(topic) && !cat.can_monitor(topic) { c.status = "method.unavailable • Refresh tools"; return }
+        if (reason is .Poll || reason is .Snapshot) && !cat.scene_access() {
+            c.status = "Scene access unavailable for this grant."
+            return
+        }
     }
     let work = Work {
+        delivery: c.delivery_stamp(method, c.next),
         id: c.next, endpoint: c.target.endpoint.clone(), method: method.clone(), params: params.clone(),
     }
     c.next += 1
-    c.pending = .Some(Pending { work, reason: move reason })
+    c.pending = .Some(Pending { work, grant, reason: move reason })
 }
 
 fn Session.discover(mut c: Session) {
+    c.described = ""
     c.queue("control.discover", discovery_params(.None), .Discover)
 }
 
 fn Session.refresh(mut c: Session) {
+    c.cancel_poll_approval()
     if c.pending.is_some() { return }
-    if c.phase == .Confirm && c.projection.is_some() { c.barrier(false) }
-    else { c.read_snapshot() }
+    if c.phase == .Confirm {
+        let .Some(cat) = c.catalog else { return }
+        if !cat.scene_access() { c.status = "Scene access unavailable for this grant."; return }
+        c.described = ""
+    }
+    if c.phase == .Confirm && c.projection.is_some() {
+        c.barrier(c.lifecycle.retired.is_some() || !c.lifecycle.issue.is_empty())
+    } else { c.read_snapshot() }
 }
 
 fn Session.poll(mut c: Session) {
@@ -174,7 +230,10 @@ fn Session.poll(mut c: Session) {
 
 fn Session.key(c: Session) -> str { "gui-${c.nonce}-${c.next}" }
 
-fn Session.prepare(mut c: Session, owner: u64, method: str, params: std.json.Value, description: str) {
+fn Session.prepare(mut c: Session, owner: u64, method: str, params: std.json.Value, description: str,
+    point: Option<PointReview> = .None, collision: Option<BuildInputs> = .None, position_plan: str = "",
+    trial_position_stamp: str = "") {
+    c.cancel_position_plan()
     if method == "server.stop" { c.status = "Review End session first."; return }
     if !c.allowed(method) { c.status = "method.unavailable • Refresh tools"; return }
     if c.blocked(method) { c.status = "outcome.unknown • Check the previous request first"; return }
@@ -182,7 +241,8 @@ fn Session.prepare(mut c: Session, owner: u64, method: str, params: std.json.Val
     if !params.is_object() || !ichor.rpc.unique(params) { c.status = "validation.failed • Check named parameters"; return }
     c.review = .Some(Review {
         owner, method: method.clone(), params: params.clone(), description: description.clone(),
-        catalog: cat.version.clone(), session: cat.session.clone(), draft: c.drafts.lookup(owner),
+        catalog: cat.version.clone(), session: cat.session.clone(), draft: c.drafts.lookup(owner), point: point.clone(),
+        collision: collision.clone(), position_plan: position_plan.clone(), trial_position_stamp: trial_position_stamp.clone(),
     })
     c.status = "Review the request before submitting."
 }
@@ -191,6 +251,8 @@ fn Session.plan(mut c: Session, owner: u64) {
     if !c.allowed("author.batch.apply") { c.status = "method.unavailable • Refresh tools"; return }
     let .Some(p) = c.projection else { return }
     let .Some(draft) = c.drafts.lookup(owner) else { return }
+    let issue = c.inspector_issue(owner, draft)
+    if !issue.is_empty() { c.status = issue; return }
     if draft.axis.starts_with("Data ") && !c.data_ready(draft.axis) {
         c.status = "Component editing unavailable • Check permissions and open reviews."
         return
@@ -199,13 +261,27 @@ fn Session.plan(mut c: Session, owner: u64) {
         c.status = draft.data_error(p.snapshot) ?? "validation.failed • Check the selection and value"
         return
     }
+    if draft.axis == "Position" && c.pending.is_some() && !c.admit_position_plan(owner, draft, draft, false) { return }
     c.queue("author.batch.plan", params, .Plan { owner, draft })
 }
 
 fn Session.submit(mut c: Session) {
-    let .Some(item) = c.review else { return }
+    let .Some(item) = c.review.clone() else { return }
     let .Some(cat) = c.catalog else { return }
-    if c.pending.is_some() { c.status = "Wait for the current read to finish, then submit."; return }
+    if item.waiting_for_poll() { return }
+    if c.pending.is_some() && !c.own_position_poll(item) {
+        if item.method == "audio.edit" && c.pending is .Some(read) && c.recovery.is_none() &&
+            read.grant is .Some(tool) && tool.read && (c.current_subscription() ||
+                (read.work.method == "audio.read" && read.reason is .MusicRead { panel, listen } &&
+                    panel == item.owner && listen.is_none() && text_at(read.work.params, "id") == text_at(item.params, "id"))) {
+            item.music_retry = .Waiting(read.work.delivery.clone())
+            c.review = .Some(move item)
+            c.status = REQUEST_IN_PROGRESS
+            return
+        }
+        c.status = "Wait for the current read to finish, then submit."
+        return
+    }
     if c.blocked(item.method) { c.status = "outcome.unknown • Check the previous request first"; return }
     if !c.allowed(item.method) || item.catalog != cat.version || item.session != cat.session {
         c.review = .None
@@ -219,7 +295,29 @@ fn Session.submit(mut c: Session) {
         c.status = "Component or permissions changed • Review again."
         return
     }
+    if item.method == "author.batch.apply" && item.draft is .Some(d) {
+        if !item.position_plan.is_empty() && item.position_plan != c.position_stamp(item.owner, d, item.params) {
+            c.review = .None
+            c.status = "Position or access changed • Review again."
+            return
+        }
+        let issue = c.inspector_issue(item.owner, d)
+        if !issue.is_empty() { c.review = .None; c.status = issue; return }
+    }
+    if !c.source_ready(item) { return }
+    if !c.build_ready(item) { return }
     if item.method == "content.publish" && !c.drafts.is_empty() { c.status = "Finish open drafts before publishing."; return }
+    if c.pending is .Some(poll) {
+        if poll.sent {
+            item.approval_poll = poll.work.delivery.clone()
+            c.review = .Some(move item)
+            c.status = "Checking for scene changes before applying…"
+            return
+        }
+        // Only an undispatched scene read can yield its slot. The next
+        // poll still starts at the same cursor, including after rejection.
+        c.pending = .None
+    }
     c.queue(item.method, item.params, .Submit(item.clone()))
     c.review = .None
     c.status = "Submitted • Awaiting acknowledgement"
@@ -228,8 +326,18 @@ fn Session.submit(mut c: Session) {
 fn Session.recover(mut c: Session) {
     let .Some(item) = c.unresolved else { return }
     if !item.recoverable() { c.status = "outcome.unknown • Inspect the affected service"; return }
+    if item.correction() { c.check_point(item); return }
+    if item.method == "audio.edit" {
+        if !c.allowed("audio.read") { c.status = "outcome.unknown • Reconnect to check"; return }
+        c.queue("audio.read", item.params, .Recover(item.clone()))
+        return
+    }
     if item.build_write() {
         let method = "${item.method}.receipt"
+        if item.collision.is_some() && !c.can_check_pair(item) {
+            c.status = "outcome.unknown • Reconnect to the original authorized session."
+            return
+        }
         if !c.allowed(method) { c.status = "outcome.unknown • Reconnect to check"; return }
         c.queue(method, item.params, .Recover(item.clone()))
         return
@@ -245,13 +353,45 @@ fn Session.recover(mut c: Session) {
     if !c.allowed("transaction.get") { c.status = "outcome.unknown • Reconnect to check"; return }
     let params = scope_params(c.target.project, item.receipt_scene(c.target.scene))
     params.push("idempotency_key", string(text_at(item.params, "idempotency_key")))
+    if item.source.is_some() {
+        params.push("request_digest", string(ichor.scene.request_digest(item.method, item.params)))
+    }
     c.queue("transaction.get", params.finish(), .Recover(item.clone()))
 }
 
-fn Session.revoke(mut c: Session) {
+// A paginated refresh can authenticate a changed grant before its full
+// read set is known. Suspend the old view immediately. Keep personal input
+// sealed until the final page authorizes it or requires a purge.
+priv fn Session.recheck_access(mut c: Session) {
+    if c.lifecycle.retired == .Some(.PermissionsChanged) { return }
+    c.lifecycle.retire(.PermissionsChanged)
+    c.graphics_issue = .None
+    c.preview_epoch += 1
+    c.scenes = SceneBrowser {}
+    c.review = .None
+    c.forms = Map.new()
+    c.results = Map.new()
+    c.bindings = Map.new()
+    c.tape = .None
+    c.world = WorldWatch {}
+    c.job = JobWatch {}
+    c.game = .None
+    c.recovery = .None
+    if std.mem.replace(mut c.projection, .None) is .Some(p) {
+        c.projection = .Some(Projection { snapshot: move p.snapshot, stale: "permission.changed" })
+        c.phase = .Lost
+    }
+    c.status = "catalog.changed • Review available tools"
+}
+
+fn Session.revoke(mut c: Session, reason: Retirement = .Denied) {
+    c.lifecycle.retire(reason)
+    c.held_forms = Map.new()
     c.forget_scenes()
+    c.sources = Map.new()
     c.loading = .None
     c.catalog = .None
+    c.described = ""
     c.projection = .None
     c.recovery = .None
     c.pending = .None
@@ -265,29 +405,49 @@ fn Session.revoke(mut c: Session) {
     c.world = WorldWatch {}
     c.job = JobWatch {}
     c.game = .None
+    c.graphics_issue = .None
     c.preview_epoch += 1
     c.phase = .Lost
     c.status = "capability.denied • Reconnect with an authorized profile"
 }
 
-fn Session.lost(mut c: Session, code: str) {
+// A correlated synchronous reply also proves dispatch, even though only
+// worker submissions set Pending.sent. Local interruptions prove no such thing.
+fn Session.lost(mut c: Session, code: str, answered: bool = false) {
+    c.held_forms = Map.new()
     if code == "capability.denied" { c.revoke(); return }
+    if std.mem.replace(mut c.pending, .None) is .Some(pending) && (pending.sent || answered) &&
+        pending.reason is .Submit(item) && pending.grant is .Some(tool) && !tool.read { c.unresolved = .Some(item) }
+    if code.starts_with("transport.") { c.record(.Disconnected) }
+    else if code == "permission.changed" { c.record(.PermissionCheck) }
+    else { c.record(.Interrupted) }
     c.scenes.directory = .None
     c.scenes.candidate = .None
     c.loading = .None
     c.recovery = .None
+    c.graphics_issue = .None
     c.preview_epoch += 1
     c.phase = .Lost
     c.review = .None
-    c.status = "$code • Reconnect and check the current state"
+    c.world.image = .None
+    c.job.capture = .None
+    let safe = match code {
+        "catalog.invalid" | "catalog.changed" | "snapshot.invalid" | "snapshot.identity" | "snapshot.stale" |
+        "snapshot.mismatch" | "permission.changed" | "transport.bad_response" | "world.gap" |
+        "world.identity" | "job.invalid" | "event.identity" | "event.duplicate_mismatch" => code.clone(),
+        _ => issue_code(code),
+    }
+    c.status = "$safe • Reconnect and check the current state"
     if std.mem.replace(mut c.projection, .None) is .Some(p) {
-        p.stale = code.clone()
+        p.stale = safe.clone()
         p.cue = .None
         c.projection = .Some(p)
     }
 }
 
 priv fn Session.planned(mut c: Session, data: std.json.Value, owner: u64, draft: Draft) {
+    let issue = c.inspector_issue(owner, draft)
+    if !issue.is_empty() { c.status = issue; return }
     let .Some(p) = c.projection else { return }
     let .Some(active) = c.drafts.lookup(owner) else { return }
     if draft.axis.starts_with("Data ") && !c.data_ready(draft.axis) { return }
@@ -300,11 +460,19 @@ priv fn Session.planned(mut c: Session, data: std.json.Value, owner: u64, draft:
         return
     }
     let .Some(params) = draft.params(p.snapshot, c.key(), digest) else { return }
+    let stamp = if draft.axis == "Position" { c.position_stamp(owner, draft, params) } else { "" }
     c.prepare(owner, "author.batch.apply", params,
-        "${draft.object_id} · ${draft.axis} · revision ${draft.revision} · ${draft.old} → ${draft.review_value()}")
+        "${draft.object_id} · ${draft.axis} · revision ${draft.revision} · ${draft.old} → ${draft.review_value()}",
+        .None, .None, stamp)
 }
 
 priv fn Session.accepted(mut c: Session, item: Review, data: std.json.Value) {
+    if item.collision.is_some() {
+        // The Build panel reads the new snapshot and verification catalog.
+        // Keep the ordinary poll and generic result viewer out of this chain.
+        c.status = "Check Build and play."
+        return
+    }
     // Run WAVs never belong in general RPC results.
     if item.method == "run.audio" { c.status = "Use Build and play to listen to this private run."; return }
     if item.method == "server.stop" {
@@ -313,10 +481,11 @@ priv fn Session.accepted(mut c: Session, item: Review, data: std.json.Value) {
             c.lost("transport.bad_response")
             return
         }
-        c.revoke()
+        c.revoke(.Ended)
         c.status = "Session ended."
         return
     }
+    if item.source.is_some() { c.source_accepted(item, data); return }
     let tx = text_at(data, "transaction_id")
     let revision = (data.get("revision") ?? .Null).as_u64()
     if item.project_edit() {
@@ -334,18 +503,15 @@ priv fn Session.accepted(mut c: Session, item: Review, data: std.json.Value) {
     if (item.method == "job.execute" || item.method == "job.cancel") && text_at(item.params, "job_id") == c.job.id {
         c.watched(.Job, "", data)
     }
-    if item.method == "artifact.get" && c.job.current is .Some(job) && job.artifact is .Some(a) &&
-        text_at(item.params, "artifact_id") == a.id && item.params.get_view("offset").is_none() {
-        if text_at(data, "job_id") != job.job_id || a.verified(data).is_none() {
-            c.job.verified = ""
-            c.status = "artifact.hash_mismatch • Refresh the job"
-            return
-        }
-        c.job.verified = a.hash.clone()
+    if item.method == "artifact.get" && !c.job.accept_artifact(item.params, data) {
+        c.status = "artifact.hash_mismatch • Refresh the job"
+        return
     }
+    if !c.point_reply(item, data) { return }
     if item.method == "point.grant" || item.method == "point.correct" {
         c.bindings.insert(item.owner, data.clone())
     } else if item.method == "point.revoke" { let _ = c.bindings.remove(item.owner) }
+    if c.graphics_issue is .Some((scope, _)) && scope.panel == item.owner { c.graphics_issue = .None }
     c.results.insert(item.owner, data.clone())
     c.status = if revision is .Some(rev) { "${item.method} · revision $rev · $tx" } else { "${item.method} · See result" }
     // The writer may have continued typing while a request was in flight.
@@ -370,13 +536,41 @@ priv fn Session.accepted(mut c: Session, item: Review, data: std.json.Value) {
 }
 
 fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
+    if !c.accepts(reply) {
+        if c.correlated(reply) { c.cancel_poll_approval() }
+        return
+    }
+    let position = c.take_position_plan()
+    let approved = c.take_poll_approval()
     let .Some(pending) = std.mem.replace(mut c.pending, .None) else { return }
-    if pending.work.id != reply.id { c.pending = .Some(pending); return }
-    c.pending = .None
+    if c.status == REQUEST_IN_PROGRESS { c.status = "" }
     let code = reply.reply.code
+    if c.review is .Some(item) && item.music_retry is .Waiting(delivery) {
+        let ready = delivery == pending.work.delivery && code.is_empty()
+        let .Some(retry) = std.mem.replace(mut c.review, .None) else { return }
+        if ready {
+            retry.music_retry = .Ready(now.saturating_add(3000))
+            c.review = .Some(move retry)
+        }
+    }
     let data = reply.reply.data
     if !code.is_empty() {
         if code == "capability.denied" { c.revoke(); return }
+        if pending.work.method == "presentation.preview" && pending.reason is .Submit(item) {
+            c.reject_graphics(item, reply.reply)
+            if !code.starts_with("transport.") && code != "outcome.unknown" { return }
+        }
+        if pending.work.method == "artifact.get" {
+            let expired = c.job.reject_artifact(pending.work.params, code)
+            if expired && pending.reason is .Submit(request) {
+                if c.results.get_view(request.owner) is .Some(previous) && text_at(previous, "job_id") == c.job.id {
+                    let _ = c.results.remove(request.owner)
+                }
+                c.status = "artifact.expired • Job record retained"
+                return
+            }
+        }
+        c.source_error(pending, code)
         if code == "preview.closed" && pending.reason is .Submit(item) && c.closed_trial(item, data) {
             c.poll()
             return
@@ -392,6 +586,11 @@ fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
             return
         }
         if code == "build.failed" && pending.reason is .Recover(item) && item.method == "code.build" {
+            if item.collision.is_some() && (!c.can_check_pair(item) || !c.allowed(pending.work.method) ||
+                item.build_failure(reply.reply).is_none()) {
+                c.status = "outcome.unknown • Mismatched failure receipt"
+                return
+            }
             c.unresolved = .None
             c.status = "build.failed • Original compile failed. Read source and build status."
             return
@@ -401,27 +600,40 @@ fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
             return
         }
         if code.starts_with("transport.") || code == "outcome.unknown" {
-            if pending.reason is .Submit(item) && c.catalog is .Some(cat) &&
-                cat.lookup(item.method) is .Some(tool) && !tool.read { c.unresolved = .Some(item) }
+            if pending.reason is .Submit(item) && pending.grant is .Some(tool) && !tool.read { c.unresolved = .Some(item) }
             c.lost(code)
         } else if pending.reason is .Poll && (code == "cursor.expired" || code == "cursor.invalid") {
-            c.barrier(true)
+            c.barrier(true, .Expired)
         } else if pending.reason is .Discover || pending.reason is .Poll || pending.reason is .Snapshot ||
             pending.reason is .RefreshCatalog {
             c.lost(code)
         } else {
-            c.status = if pending.work.method.starts_with("preview.") { trial_issue(code) }
+            c.status = if build_requirement(pending.work.method, reply.reply) is .Some(hint) { hint }
+                else if pending.work.method.starts_with("preview.") { trial_issue(code) }
                 else { "$code • Refresh and review again" }
             if code.starts_with("conflict.") { c.poll() }
         }
         return
     }
+    if pending.work.method == "session.snapshot" && marked_private(data) { c.revoke(.Redacted); return }
     match pending.reason {
         .Discover | .RefreshCatalog => {
             let .Some((page, next)) = decode_catalog(data) else { c.lost("catalog.invalid"); return }
+            // A complete new catalog may take several pages. Once a
+            // verified page identifies a different principal or service,
+            // do not expose the old projection while fetching the rest.
+            if c.catalog is .Some(old) {
+                if old.writer != page.writer || old.workspace_scope != page.workspace_scope { c.revoke(); return }
+                if old.session != page.session {
+                    c.revoke(.SessionChanged)
+                    c.status = "session.changed • Confirm the new session"
+                    return
+                }
+                if old.version != page.version { c.recheck_access() }
+            }
             let cat = if std.mem.replace(mut c.loading, .None) is .Some(prior) {
                 if prior.writer != page.writer || prior.workspace_scope != page.workspace_scope ||
-                    prior.session != page.session || prior.version != page.version ||
+                    prior.session != page.session || prior.version != page.version || prior.revision != page.revision ||
                     page.tools.is_empty() || prior.tools.len() + page.tools.len() > 4096 {
                     c.lost("catalog.changed")
                     return
@@ -432,48 +644,60 @@ fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
                 }
                 prior
             } else { page }
-            if next.is_some() {
+            if next is .Some(cursor) {
+                // Continuations are bound to the entire original query,
+                // including any page or byte limits.
+                let .Object { keys, values } = pending.work.params else { c.lost("catalog.invalid"); return }
+                let query = std.json.object()
+                for i in 0..keys.len() {
+                    if keys[i] != "cursor" { query.push(keys[i], values[i].clone()) }
+                }
+                query.push("cursor", cursor)
                 c.loading = .Some(cat)
-                c.queue("control.discover", discovery_params(next), pending.reason.clone())
+                c.queue("control.discover", query.finish(), pending.reason.clone())
                 return
             }
             c.loading = .None
+            let changed = false
             if c.catalog is .Some(old) {
-                if old.writer != cat.writer || old.workspace_scope != cat.workspace_scope { c.revoke(); return }
-                if old.session != cat.session {
-                    c.revoke()
-                    c.status = "session.changed • Confirm the new session"
-                    return
-                }
-                if cat.lookup("session.snapshot").is_none() || cat.lookup("session.subscribe").is_none() {
+                if old.scene_access() && !cat.scene_access() {
                     c.revoke()
                     return
                 }
-                if old.version != cat.version || old.tools != cat.tools {
-                    c.scenes = SceneBrowser {}
-                    c.review = .None
-                    c.results = Map.new()
-                    c.bindings = Map.new()
-                    c.tape = .None
-                    c.world = WorldWatch {}
-                    c.job = JobWatch {}
-                    c.game = .None
-                    c.status = "catalog.changed • Review available tools"
+                if old.version != cat.version || old.tools != cat.tools || c.lifecycle.retired == .Some(.PermissionsChanged) {
+                    changed = c.projection.is_some()
+                    c.recheck_access()
+                    c.source_permissions(cat)
+                    if !cat.source_access() { c.sources = Map.new() }
+                    if c.unresolved is .Some(item) && ((item.method.starts_with("author.source.") && !cat.source_access()) ||
+                        (item.method == "audio.edit" && !cat.reads("audio.read", "project"))) { c.unresolved = .None }
                 }
             }
             c.catalog = .Some(cat)
             if pending.reason is .Discover {
                 c.phase = .Confirm
                 c.status = ""
-            }
+            } else if changed { c.barrier(true) }
         },
         .Snapshot => {
             let .Ok(snapshot) = try std.json.decode<Snapshot>(data.encode()) else { c.lost("snapshot.invalid"); return }
             c.snapshot_received(move snapshot)
+            c.source_follow()
         },
-        .Scenes(read) => c.scene_reply(read, data),
-        .Poll => c.transactions(data, now, follow),
-        .MusicRead { .. } | .RunSound(_) => (),
+        .Scenes(read) => c.scene_reply(read, data, pending.work.id),
+        .Source(request) => c.source_reply(request, data),
+        .Poll => {
+            c.transactions(data, now, follow)
+            c.source_follow()
+            if position is .Some(choice) { c.finish_position_plan(choice) }
+            // Leave an invalidated review for sync_inspectors to return
+            // focus to the draft. Its one-shot approval is already gone.
+            if approved && c.review is .Some(item) {
+                if c.pending.is_none() && c.disclose_request(item) { c.submit() }
+                else { c.status = "Apply cancelled • Review the draft again." }
+            }
+        },
+        .MusicRead { .. } | .RunSound(_) | .BuildProbe(_) | .Published(_) => (),
         .Game(request) => {
             if request.generation != c.game_generation { return }
             let .Some(frame) = game_result(request, data) else { c.status = "game.invalid_frame"; return }
@@ -482,13 +706,21 @@ fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
             c.status = "Private game · ${request.pin.genre}"
         },
         .Watch(topic) => c.watched(topic, code, data),
-        .Plan { owner, draft } => c.planned(data, owner, draft),
+        .Plan { owner, draft } => {
+            if pending.position_followup && c.review.is_some() { return }
+            c.planned(data, owner, draft)
+        },
         .TrialBuild(key) => c.checked_trial(key, data),
         .Submit(item) => c.accepted(item, data),
         .Recover(item) => {
+            if item.correction() { c.checked_point(item, data); return }
             if item.build_write() {
                 // Historical receipts must never become today's candidate or active build.
-                if !item.matches_build(data) { c.status = "outcome.unknown • Mismatched receipt"; return }
+                if (item.collision.is_some() && (!c.can_check_pair(item) || !c.allowed(pending.work.method))) ||
+                    !item.matches_build(data) {
+                    c.status = "outcome.unknown • Mismatched receipt"
+                    return
+                }
                 c.unresolved = .None
                 c.status = "${item.method} confirmed • Read source and build status for the current build."
             } else if item.content_edit() {

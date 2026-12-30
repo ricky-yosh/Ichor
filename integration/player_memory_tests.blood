@@ -1,0 +1,128 @@
+namespace ichorchecks
+
+priv struct PlayerRelease { package: str, build: str }
+
+// Only the exports cross this boundary. The builder, grants, project,
+// authored source and compiler outputs are gone before the first install.
+priv fn player_releases(target: str, template: str) -> (PlayerRelease, PlayerRelease)
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let dir = temporary()?
+    defer Workspace.close(move dir)
+    let d = delivery(App.new(dir.path()))?
+    let server = d.app.media("builder")?
+    defer std.sys.IoChild.abort(move server)
+    let project = d.rpc("project.create", create_game(if template == "starter" { "" } else { template.clone() }))?
+    d.import_asset(0, paint_fixture())?
+    let inputs = d.build(project, "key", "first")?
+    if template == "starter" {
+        let scene = revision(merge(project_scene(), pick(inputs, ["content_generation"])), number(inputs, "revision"))
+        let edit = json(r#"{"idempotency_key":"paint","commands":[
+            {"op":"asset.reference","object":{"object_id":"root"},"type":"texture","asset_id":"paint"}]}"#)
+        let changed = d.rpc("edit.apply", merge(scene, edit))?
+        inputs = put(inputs, "revision", field(changed, "revision"))
+    }
+    let first = PlayerRelease { package: d.release(inputs)?, build: text(inputs, "build_digest") }
+    let next = first.clone()
+    if template != "starter" {
+        // A descriptor version alone can leave the executable unchanged.
+        // Mark the HUD so the first new turn proves which code ran.
+        let file = "${d.source}/src/game.blood"
+        let source = std.sys.Fs.read_text(file)?
+        let title = if template == "roguelike" { "LANTERN VAULT" } else { "SIGNAL RIDGE" }
+        assert source.contains(title)
+        overwrite(file, source.replace(title, "$title v2"))?
+        let updated = d.build(d.upgrade(project)?, "key", "second")?
+        next = PlayerRelease { package: d.release(updated)?, build: text(updated, "build_digest") }
+        assert first.package != next.package && first.build != next.build
+    }
+    d.shutdown(mut server)?
+    std.sys.Fs.rename(d.packages, target)?
+    (first, next)
+}
+
+priv fn player_turns(d: Delivery, template: str, release: PlayerRelease, resume: bool) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let before = d.player("status")?
+    let path = manifest_path("${d.home}/releases", release.package)
+    assert text(before, "package_hash") == release.package && text(before, "path") == path
+    package_entries(path)?
+    assert sha(std.sys.Fs.read("$path/manifest.json")?) == release.package
+    assert sha(std.sys.Fs.read("$path/game")?) == release.build
+    let notice = std.sys.Fs.read_text("$path/NOTICE.txt")?
+    assert notice.contains("Blood 0.0.26\nMIT License") && notice.contains("CC0 — Fixture key") && notice.contains("CC0 — Swatch")
+    let phase = if resume { "resume" } else { "start" }
+    let env: Vec<str> = ["ICHOR_PLAYER_MEMORY=$phase", "ICHOR_PLAYER_TEMPLATE=$template", "ICHOR_PLAYER_SMOKE=${d.home}",
+        "ICHOR_PLAYER_HASH=${release.package}", "ICHOR_PLAYER_BUILD=${release.build}"]
+    let output = host_smoke(d.base, "player", env, "Installed $template $phase memory player passed", 240)?
+    assert !output.contains(d.home) && !output.contains(text(before, "save_hash"))
+    let after = d.player("status")?
+    assert !output.contains(text(after, "save_hash"))
+    assert text(after, "package_hash") == release.package && text(after, "save_hash") != text(before, "save_hash")
+    assert items(field(after, "save.runs")).len() == 1 && text(after, "save.runs.0.scene_id") == "scene-main"
+    assert text(after, "save.runs.0.player_id") == "root"
+    after
+}
+
+priv fn installed_inputs(template: str)
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let dir = temporary()?
+    defer Workspace.close(move dir)
+    let d = delivery(App.new(dir.path()))?
+    let (a, b) = player_releases(d.packages, template)?
+    let _ = d.load(a.package)?
+    let saved = player_turns(d, template, a, false)?
+    let first = field(saved, "save.runs.0")
+    if template == "starter" {
+        assert equivalent(field(first, "frame"), json(r#"{"tick":1,"x":1,"y":0,"action":1}"#))
+        let finish = player_turns(d, template, a, true)?
+        assert equivalent(field(finish, "save.runs.0.frame"), json(r#"{"tick":8,"x":6,"y":-2,"action":1}"#))
+        return
+    }
+    if template == "roguelike" {
+        assert number(first, "game.tick") == 3 && number(json(text(first, "game.data")), "keys") == 1
+        assert !flag(by_id(field(first, "game.actors"), "game-key"), "visible")
+        assert column(field(first, "game.events"), "name").contains("pickup")
+    } else {
+        assert number(first, "game.tick") == 9 && number(json(text(first, "game.data")), "rounds") == 3
+        assert text(by_id(field(first, "game.hits"), "shot"), "actor") == "game-target"
+        assert equivalent(field(by_id(field(first, "game.actors"), "root"), "position"), json("[2,-2.4,3]"))
+    }
+
+    let _ = d.load(b.package, "", "save.migration")?
+    assert equivalent(d.player("status")?, saved)
+    let mapping = dir.join("mapping.json")?
+    std.sys.write_text(mapping, r#"{"from_version":1,"to_version":2,"mappings":[]}"#)?
+    let migrated = d.load(b.package, mapping)?
+    assert equivalent(field(migrated, "save"), put(field(saved, "save"), "version", value(2u64)))
+    let updated = player_turns(d, template, b, true)?
+    let world = field(updated, "save.runs.0.game")
+    assert number(world, "tick") == 10
+    if template == "roguelike" {
+        assert number(json(text(world, "data")), "floor") == 2 && number(json(text(world, "data")), "keys") == 1
+        assert column(field(world, "events"), "name").contains("enter")
+    } else {
+        assert column(field(world, "events"), "name") == ["hit", "damage", "victory"]
+        assert number(by_id(field(world, "actors"), "game-target"), "health") == 0
+    }
+    assert equivalent(d.player("rollback", [b.package.clone()])?, saved)
+    let _ = d.play(b.package, "[0]", "install.stale")?
+    assert equivalent(d.player("status")?, saved)
+    assert equivalent(d.load(b.package)?, updated)
+}
+
+@tag("graphics")
+test "QUAL-04 installed starter takes Rune keys and resumes at the wall" {
+    provide { std.sys.Host, std.os.Libc } { installed_inputs("starter")? }
+}
+
+@tag("graphics")
+test "E2E-PROD-001 Lantern Vault keeps the collected key across a Rune player update" {
+    provide { std.sys.Host, std.os.Libc } { installed_inputs("roguelike")? }
+}
+
+@tag("graphics")
+test "E2E-PROD-001 Signal Ridge resolves the saved second shot after a Rune player update" {
+    provide { std.sys.Host, std.os.Libc } { installed_inputs("shooter")? }
+}

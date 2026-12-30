@@ -1,0 +1,131 @@
+namespace ichoreditor
+
+// The owner CLI and editor writer a share a preference. Writer b has a
+// different profile. Every observation uses an independent CLI process.
+priv fn graphics_cli(dir: str) -> std.json.Value needs { std.sys.Env, std.sys.Process, std.test.Asserts }
+    fails { std.sys.IoError } {
+    let scope = std.json.object()
+    scope.push("workspace_id", string("p-demo"))
+    editor_cli(dir, "presentation.inspect", scope.finish(), true)?
+}
+
+priv fn switch_graphics_layout(mut e: Editor, dir: str, saved: std.json.Value)
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+    assert e.reload && !e.profile_path.is_empty()
+    e.saves()
+    e.change(.Preset("Split Lens"))
+    e.saves()
+    e.layout_action(.Open(1))
+    assert e.layout_files()
+    e.layout_action(.Go(.Save))
+    e.layout_action(.Name("Working"))
+    e.layout_action(.Confirm(e.layouts.token))
+    assert e.layout_files() && e.layouts.book.entries.len() == 1
+    e.layout_action(.Close)
+    let named = std.sys.Fs.read("${e.profile_path}.layouts")?
+    for name in ["Quiet Canvas", "Orbit / Timeline"] {
+        e.change(.Preset(name.clone()))
+        e.saves()
+        assert e.layout.canonical("Inspector").is_none()
+        assert e.layout.canonical("Agent Activity").is_some() == (name == "Orbit / Timeline")
+        assert graphics_cli(dir)? == saved
+    }
+    e.layout_action(.Open(1))
+    assert e.layout_files()
+    e.layout_action(.Select { id: 1, revision: 1 })
+    e.layout_action(.Confirm(e.layouts.token))
+    assert e.layout_files() && e.layouts.window == 0
+    assert e.layout.canonical("Scene").is_some() && e.layout.canonical("Inspector").is_some()
+    assert e.layout.canonical("Agent Activity").is_none() && e.layout.roots[0].groups.len() == 2
+    assert std.sys.Fs.read("${e.profile_path}.layouts")? == named && graphics_cli(dir)? == saved
+}
+
+priv fn search_balanced(mut scene: ui.Scene<Action>, mut e: Editor, keyboard: bool,
+    inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>, revision: u64) needs { std.test.Asserts } {
+    if keyboard {
+        let mods = ui.Mods { cmd: true }
+        scene.input_with(mut e, ui.Input.Key { key: .Char { ch: 107 }, mods }, draw_main, route)
+        render_memory(mut scene, e)
+    } else { assert click(mut scene, mut e, command_input()) }
+    assert scene.focused() == command_input()
+    scene.input_with(mut e, ui.Input.Commit { text: "Balanced" }, draw_main, route)
+    let labels = memory_labels(mut scene, e)
+    assert e.search.text == "Balanced" && labels.contains("Balanced") && labels.contains("Review workspace graphics")
+    if keyboard {
+        scene.input_with(mut e, ui.Input.Key { key: .Enter }, draw_main, route)
+        render_memory(mut scene, e)
+    } else { assert click(mut scene, mut e, ui.key("canvas").child("results").child("result-0")) }
+    assert e.search.window == 0 && e.client.review.is_none()
+    assert e.client.pending is .Some(read) && read.work.method == "presentation.inspect" &&
+        read.work.params.len() == 1 && text_at(read.work.params, "workspace_id") == "p-demo"
+    assert drain(mut e, inbox, outbox)
+    assert e.client.pending.is_none() && e.client.review is .Some(item) &&
+        item.method == "presentation.workspace.set" && text_at(item.params, "preset") == "balanced" &&
+        text_at(item.params, "workspace_id") == "p-demo" && item.params.get_view("target_id").is_none() &&
+        (item.params.get("expected_revision") ?? .Null).as_u64() == .Some(revision)
+    let review = memory_labels(mut scene, e)
+    assert review.contains("Saved Fast Preview") && review.contains("Save Balanced") &&
+        review.contains("Submit presentation.workspace.set") && review.contains("Cancel")
+}
+
+fn graphics_preset_host(mut e: Editor, dir: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.test.Asserts } fails { std.sys.IoError, std.json.Bad } {
+    let saved = graphics_cli(dir)?
+    assert text_at(saved.get("saved") ?? .Null, "preset") == "fast_preview"
+    assert (saved.get("preference_revision") ?? .Null).as_u64() == .Some(1)
+    switch_graphics_layout(mut e, dir, saved)?
+    let .Some(id) = e.layout.canonical("Inspector") else { assert false; return }
+    let .Some(pos) = e.layout.locate(id) else { assert false; return }
+    let scene = ui.Scene.open<Action>(2048, 1120.0, 780.0)
+    scene.prefer(.Instant)
+    render_memory(mut scene, e)
+    let canvas = ui.key("canvas")
+    let inspector = canvas.child("groups").child("group-${pos.group}").child("view-$id")
+    assert click(mut scene, mut e, inspector.child("object-root"))
+    assert click(mut scene, mut e, inspector.child("edit").child("move"))
+    let field = inspector.child("X").child("value")
+    assert click(mut scene, mut e, field)
+    scene.input_with(mut e, ui.Input.Commit { text: "4" }, draw_main, route)
+    render_memory(mut scene, e)
+    assert scene.focused() == field && e.client.drafts.contains(id)
+    let draft = e.client.drafts.lookup(id)
+    e.saves()
+    let layout = e.layout.clone()
+    let bytes = std.sys.Fs.read(e.profile_path)?
+    let named = std.sys.Fs.read("${e.profile_path}.layouts")?
+    let controls = canvas.child("review").child("actions")
+    for phase in ["stale", "cancel", "save"] {
+        let revision: u64 = if phase == "stale" { 1 } else { 2 }
+        search_balanced(mut scene, mut e, phase != "cancel", inbox, outbox, revision)
+        if phase == "stale" {
+            let request = std.json.Value.parse(r#"{"workspace_id":"p-demo","preset":"fast_preview","expected_revision":1,"idempotency_key":"other-cli"}"#)?
+            saved = editor_cli(dir, "presentation.workspace.set", request, true)?
+            assert (saved.get("preference_revision") ?? .Null).as_u64() == .Some(2)
+        }
+        assert graphics_cli(dir)? == saved
+        if phase == "cancel" {
+            assert click(mut scene, mut e, controls.child("cancel"))
+            assert e.client.review.is_none() && e.client.pending.is_none()
+            assert graphics_cli(dir)? == saved
+        } else {
+            assert click(mut scene, mut e, controls.child("submit"))
+            assert e.client.pending is .Some(write) && write.work.method == "presentation.workspace.set"
+            assert e.client.review.is_none() && drain(mut e, inbox, outbox)
+            let current = graphics_cli(dir)?
+            if phase == "stale" {
+                assert e.client.status.starts_with("conflict.stale_revision") && current == saved
+            } else {
+                assert (current.get("preference_revision") ?? .Null).as_u64() == .Some(3)
+                assert text_at(current.get("saved") ?? .Null, "preset") == "balanced"
+                let labels = memory_labels(mut scene, e)
+                assert labels.contains("Saved Balanced") && labels.contains("Preference revision 3")
+            }
+        }
+        e.saves()
+        assert scene.focused() == field && e.client.drafts.lookup(id) == draft && e.layout == layout
+        assert e.selected.lookup(id) is .Some(selection) && selection.object_id == "root"
+        assert std.sys.Fs.read(e.profile_path)? == bytes && std.sys.Fs.read("${e.profile_path}.layouts")? == named
+        assert e.client.projection is .Some(p) && p.history.is_empty() && p.snapshot.revision == 0
+        assert e.layout.canonical("Workspace graphics").is_none() && e.client.results.is_empty()
+    }
+}

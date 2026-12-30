@@ -1,0 +1,175 @@
+namespace ichor.sprite
+
+@derive(std.Json, Eq, Copy)
+@std.Json(deny_unknown_fields)
+pub struct Rect {
+    pub x: u64, pub y: u64, pub width: u64, pub height: u64, pub subtract: bool,
+}
+
+pub fn Sprite.mask(s: Sprite, regions: Option<Vec<Rect>>) -> Vec<bool> fails { Error } {
+    let count = s.width * s.height
+    let .Some(rects) = regions else { return Vec.filled(count, true) }
+    let result: Vec<bool> = Vec.filled(count, false)
+    let work: u64 = 0
+    for rect in rects {
+        if rect.x >= s.width || rect.y >= s.height || rect.width == 0 || rect.height == 0 ||
+            rect.width > s.width - rect.x || rect.height > s.height - rect.y { fail error("sprite.bounds") }
+        work += rect.width * rect.height
+        if work > 4 * MAX_PIXELS { fail error("sprite.limit") }
+        for y in rect.y..rect.y + rect.height {
+            for x in rect.x..rect.x + rect.width { result[y * s.width + x] = !rect.subtract }
+        }
+    }
+    result
+}
+
+fn writable(l: Layer) fails { Error } {
+    if !l.visible || l.locked { fail error("sprite.locked") }
+}
+
+priv fn distance(a: u64, b: u64) -> u64 { std.num.max(a, b) - std.num.min(a, b) }
+
+// All coordinates are nonnegative. Round the weighted numerator only once
+// so reversing the gesture leaves exactly the same set of pixels.
+priv fn stroke(mut pixels: Vec<u32>, width: u64, mask: Vec<bool>, samples: Vec<Vec<u64>>, value: u32) fails { Error } {
+    let work: u64 = 0
+    let last = samples[0].clone()
+    for p in samples {
+        if p[0] >= width || p[1] >= pixels.len() / width { fail error("sprite.bounds") }
+        let steps = std.num.max(distance(p[0], last[0]), distance(p[1], last[1]))
+        work += steps + 1
+        if work > MAX_PIXELS { fail error("sprite.limit") }
+        if steps == 0 {
+            let index = p[1] * width + p[0]
+            if mask[index] { pixels[index] = value }
+        } else {
+            for i in 1..=steps {
+                let x = (last[0] * (steps - i) + p[0] * i + steps / 2) / steps
+                let y = (last[1] * (steps - i) + p[1] * i + steps / 2) / steps
+                let index = y * width + x
+                if mask[index] { pixels[index] = value }
+            }
+        }
+        last = p.clone()
+    }
+}
+
+priv fn enqueue(mut pixels: Vec<u32>, mask: Vec<bool>, mut queue: Vec<u64>, i: u64, seed: u32, value: u32) {
+    if mask[i] && pixels[i] == seed {
+        pixels[i] = value
+        queue.push(i)
+    }
+}
+
+priv fn fill(mut pixels: Vec<u32>, width: u64, mask: Vec<bool>, start: u64, value: u32) {
+    let seed = pixels[start]
+    if !mask[start] || seed == value { return }
+    let queue: Vec<u64> = []
+    enqueue(mut pixels, mask, mut queue, start, seed, value)
+    while !queue.is_empty() {
+        let i = queue.pop() ?? return
+        if i >= width { enqueue(mut pixels, mask, mut queue, i - width, seed, value) }
+        if i + width < pixels.len() { enqueue(mut pixels, mask, mut queue, i + width, seed, value) }
+        if i % width > 0 { enqueue(mut pixels, mask, mut queue, i - 1, seed, value) }
+        if i % width + 1 < width { enqueue(mut pixels, mask, mut queue, i + 1, seed, value) }
+    }
+}
+
+pub fn bounds(mask: Vec<bool>, width: u64) -> Option<Rect> {
+    let left = width
+    let top = mask.len() / width
+    let right: u64 = 0
+    let bottom: u64 = 0
+    for i in 0..mask.len() {
+        if !mask[i] { continue }
+        left = std.num.min(left, i % width)
+        top = std.num.min(top, i / width)
+        right = std.num.max(right, i % width + 1)
+        bottom = std.num.max(bottom, i / width + 1)
+    }
+    if right == 0 { return .None }
+    .Some(Rect { x: left, y: top, width: right - left, height: bottom - top, subtract: false })
+}
+
+priv fn transform(mut pixels: Vec<u32>, width: u64, mask: Vec<bool>, c: Command) fails { Error } {
+    let box = bounds(mask, width) ?? fail error("sprite.selection")
+    let w = if c.turns % 2 == 0 { box.width } else { box.height }
+    let h = if c.turns % 2 == 0 { box.height } else { box.width }
+    let height = pixels.len() / width
+    if c.x >= width || c.y >= height || w > width - c.x || h > height - c.y { fail error("sprite.bounds") }
+    let source = pixels.clone()
+    if c.tool == "move" {
+        for i in 0..pixels.len() { if mask[i] { pixels[i] = 0 } }
+    }
+    for i in 0..source.len() {
+        if !mask[i] { continue }
+        let x = i % width - box.x
+        let y = i / width - box.y
+        if c.flip_x { x = box.width - 1 - x }
+        if c.flip_y { y = box.height - 1 - y }
+        let (u, v) = match c.turns {
+            0 => (x, y),
+            1 => (box.height - 1 - y, x),
+            2 => (box.width - 1 - x, box.height - 1 - y),
+            _ => (y, box.width - 1 - x),
+        }
+        pixels[(c.y + v) * width + c.x + u] = source[i]
+    }
+}
+
+fn paint(mut s: Sprite, c: Command) fails { Error } {
+    let j = s.layer_index(c.layer)?
+    let i = s.frame_index(c.frame)?
+    writable(s.layers[j])?
+    let mask = s.mask(c.mask)?
+    let pixels = s.cel(i, j)?
+    let indexed = s.mode == "indexed"
+    if indexed && c.value.to_u64() >= s.palette.len() { fail error("sprite.palette") }
+    match c.op {
+        "sprite.transform" => transform(mut pixels, s.width, mask, c)?,
+        "sprite.fill" => {
+            if c.x >= s.width || c.y >= s.height { fail error("sprite.bounds") }
+            fill(mut pixels, s.width, mask, c.y * s.width + c.x, c.value)
+        },
+        _ => stroke(mut pixels, s.width, mask, c.samples, c.value)?,
+    }
+    s.frames[i].cels[j] = pack(pixels, indexed)
+}
+
+@derive(std.Json)
+priv struct Impact {
+    code: str = "sprite.pixels", frame: u64, layer: u64, changed: u64,
+    x: u64, y: u64, width: u64, height: u64,
+}
+
+// Diff raw values and palette effects by identity, never by stack position.
+pub fn impact(before: std.json.Value, after: std.json.Value) -> Vec<std.json.Value> {
+    let old = read(before) ?? return []
+    let next = read(after) ?? return []
+    let result: Vec<std.json.Value> = []
+    for i in 0..next.frames.len() {
+        let frame = next.frames[i].id
+        let oi = old.frame_index(frame) ?? continue
+        for j in 0..next.layers.len() {
+            let layer = next.layers[j].id
+            let oj = old.layer_index(layer) ?? continue
+            if old.frames[oi].cels[oj] == next.frames[i].cels[j] &&
+                old.palette == next.palette && old.mode == next.mode { continue }
+            let a = old.cel(oi, oj) ?? continue
+            let b = next.cel(i, j) ?? continue
+            if a.len() != b.len() { continue }
+            let mask: Vec<bool> = Vec.with_capacity(a.len())
+            let changed: u64 = 0
+            for p in 0..a.len() {
+                let diff = a[p] != b[p] || old.color(a[p]) != next.color(b[p])
+                mask.push(diff)
+                if diff { changed += 1 }
+            }
+            if bounds(mask, next.width) is .Some(r) {
+                result.push(ichor.rpc.success(Impact { frame, layer, changed,
+                    x: r.x, y: r.y, width: r.width, height: r.height }).data.clone())
+            }
+        }
+    }
+    result
+}

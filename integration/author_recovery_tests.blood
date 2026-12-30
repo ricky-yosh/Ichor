@@ -1,0 +1,165 @@
+namespace ichorchecks
+
+fn block_command(index: u64, token: str) -> std.json.Value needs { std.test.Asserts } {
+    obj([("op", str_value("source.block")), ("index", value(index)), ("token", str_value(token))])
+}
+
+priv fn verify_bytes(h: App, revision: u64, index: u64, bytes: Vec<u8>)
+    needs { std.os.Libc, std.test.Asserts } fails { std.os.Errno } {
+    let found: Vec<u8> = []
+    let count: u64 = 131072
+    while found.len() < bytes.len() {
+        let params = merge(source_id(), obj([("source_revision", value(revision)), ("index", value(index)),
+            ("offset", value(found.len())), ("length", value(count))]))
+        let page = h.by_socket("author.source.read", params)?
+        assert number(page, "offset") == found.len() && number(page, "bytes") == bytes.len()
+        let chunk = std.enc.hex_decode_vec(text(page, "hex")) ?? []
+        assert chunk.len() == count
+        found.append_cloned(chunk)
+    }
+    assert found == bytes
+}
+
+test "AUTHOR-002 source-recovery-v1 replace one block, lose reply, reopen, reverse and repair" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let first = h.start("blocks")?
+        defer std.sys.IoChild.abort(move first)
+        let zero = Vec.filled<u8>(655360, 0)
+        let one = Vec.filled<u8>(655360, 1)
+        let two = Vec.filled<u8>(655360, 2)
+        let left = stage_block(h, zero)?
+        let right = stage_block(h, one)?
+        let swatch = json(r#"{"op":"material.sample","index":1,"offset":655356}"#)
+        let commands = array([create_source(["root"]), block_command(0, left), block_command(1, right), swatch.clone()])
+        let initial = keyed(put(source_args(0, 0), "commands", commands), "both")
+        let _ = h.checked(SOURCE_APPLY, initial, "a", "block.token")?
+        let saved = h.checked(SOURCE_APPLY, initial)?
+        assert number(saved, "revision") == 1
+        let installed = stage_block(h, two)?
+        h.kill(mut first)?
+        let writing = h.start("installed")?
+        defer std.sys.IoChild.abort(move writing)
+        verify_bytes(h, 1, 0, zero)?
+        verify_bytes(h, 1, 1, one)?
+        let stale = put(source_args(1, 1), "commands", array([block_command(1, installed)]))
+        let _ = h.checked(SOURCE_PLAN, stale, "owner", "block.token")?
+        let replace = stage_block(h, two)?
+        let edit = put(source_args(1, 1), "commands", array([block_command(1, replace), swatch]))
+        let plan = h.checked(SOURCE_PLAN, edit)?
+        assert !plan.encode().contains(replace) && text(plan, "commands.0.block.digest") == sha(two)
+        let apply = keyed(put(edit, "digest", field(plan, "digest")), "replace")
+        let _ = h.by_socket(SOURCE_APPLY, apply, "owner", true)?
+        let current = h.by_socket(SOURCE_INSPECT, source_id())?
+        assert number(current, "revision") == 2 && number(current, "data.objects.0.fields.0.value") == 0x02020202
+        h.kill(mut writing)?
+        let stored = std.sys.Fs.read(h.project)?
+        for token in [left, right, installed, replace] { assert !has_bytes(stored, token) }
+        let second = h.start("restore")?
+        defer std.sys.IoChild.abort(move second)
+        let outcome = h.by_socket("transaction.get", keyed(scope_params(), "replace"))?
+        assert number(outcome, "revision") == 2
+        assert equivalent(h.checked(SOURCE_APPLY, apply)?, outcome)
+        verify_bytes(h, 2, 0, zero)?
+        verify_bytes(h, 2, 1, two)?
+        let undo = keyed(put(source_args(2, 2), "transaction_id", str_value("tx-2")), "undo")
+        let redo = keyed(put(source_args(3, 3), "transaction_id", str_value("tx-2")), "redo")
+        std.sys.Fs.remove("${h.project}.blocks/${sha(one)}")?
+        let _ = h.checked("author.source.undo", undo, "owner", "block.repair")?
+        let repair = merge(source_id(), json(r#"{"source_revision":1,"index":1}"#))
+        assert h.by_socket("author.source.repair", repair)? == .Bool(true)
+        assert number(h.checked("author.source.undo", undo)?, "revision") == 3
+        verify_bytes(h, 3, 1, one)?
+        assert number(h.checked(SOURCE_INSPECT, source_id())?, "data.objects.0.fields.0.value") == 0x01010101
+        assert number(h.checked("author.source.redo", redo)?, "revision") == 4
+        h.kill(mut second)?
+        std.sys.Fs.remove("${h.project}.blocks/${sha(two)}")?
+        let third = h.start("repair")?
+        defer std.sys.IoChild.abort(move third)
+        let incomplete = h.checked(SOURCE_INSPECT, source_id())?
+        assert text(incomplete, "issue") == "block.repair" && number(incomplete, "source_revision") == 4
+        let refresh = put(repair, "source_revision", value<u64>(4))
+        let _ = h.checked("author.source.repair", refresh, "a", "capability.denied")?
+        let _ = h.checked("content.prepare", json(r#"{"project_id":"p-demo","expected_revision":0}"#), "owner", "block.repair")?
+        assert h.checked("author.source.repair", refresh)? == .Bool(true)
+        verify_bytes(h, 4, 0, zero)?
+        verify_bytes(h, 4, 1, two)?
+        assert number(h.checked(SOURCE_INSPECT, source_id())?, "data.objects.0.fields.0.value") == 0x02020202
+        assert number(h.checked(SOURCE_INSPECT, source_id())?, "revision") == 4
+        h.stop(mut third)?
+    }
+}
+
+test "AUTHOR-002 a closed project copy restores both 640 KiB blocks, history and the exact receipt" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let original = h.start("original")?
+        defer std.sys.IoChild.abort(move original)
+        let zero = Vec.filled<u8>(655360, 0)
+        let one = Vec.filled<u8>(655360, 1)
+        let two = Vec.filled<u8>(655360, 2)
+        let left = stage_block(h, zero)?
+        let right = stage_block(h, one)?
+        let initial = array([create_source(["root"]), block_command(0, left), block_command(1, right)])
+        let _ = h.checked(SOURCE_APPLY, keyed(put(source_args(0, 0), "commands", initial), "blocks"))?
+        let token = stage_block(h, two)?
+        let edit = keyed(put(source_args(1, 1), "commands", array([block_command(1, token)])), "replace-right")
+        let saved = h.checked(SOURCE_APPLY, edit)?
+        assert number(saved, "revision") == 2
+        h.stop(mut original)?
+
+        // Copy just the closed root and its private block directory. Reopen
+        // at a new path with no session, grants, caches or live staging area.
+        let copy = App.new(dir.path())
+        copy.project = dir.join("restore.db")?
+        for suffix in ["", ".blocks"] {
+            let cmd = std.sys.command("/bin/cp")
+            cmd.args = ["-pR", "${h.project}$suffix", "${copy.project}$suffix"]
+            std.sys.timeout(mut cmd, 30 * SECOND)
+            let _ = execute(cmd)?
+        }
+        for digest in [sha(zero), sha(one), sha(two)] {
+            for suffix in ["", ".backup"] {
+                let leaf = "$digest$suffix"
+                let live = "${h.project}.blocks/$leaf"
+                let cold = "${copy.project}.blocks/$leaf"
+                assert std.sys.Fs.stat(cold)?.file_id() != std.sys.Fs.stat(live)?.file_id()
+                assert std.sys.stat_mode(std.os.lstat_bytes(cold)?) == 0o100600
+            }
+        }
+        // No absolute lookup into the original project can satisfy a
+        // reopened read or silently repair the copy.
+        let hidden = dir.join("offline-original")?
+        for suffix in ["", ".blocks"] {
+            std.sys.Fs.rename("${h.project}$suffix", "$hidden$suffix")?
+        }
+        let restored = copy.start("restored")?
+        defer std.sys.IoChild.abort(move restored)
+        verify_bytes(copy, 2, 0, zero)?
+        verify_bytes(copy, 2, 1, two)?
+        assert equivalent(copy.by_socket("transaction.get", keyed(scope_params(), "replace-right"))?, saved)
+        assert equivalent(copy.checked(SOURCE_APPLY, edit)?, saved)
+        let undo = keyed(put(source_args(2, 2), "transaction_id", str_value("tx-2")), "undo-copy")
+        let redo = keyed(put(source_args(3, 3), "transaction_id", str_value("tx-2")), "redo-copy")
+        assert number(copy.checked("author.source.undo", undo)?, "revision") == 3
+        verify_bytes(copy, 3, 0, zero)?
+        verify_bytes(copy, 3, 1, one)?
+        assert number(copy.checked("author.source.redo", redo)?, "revision") == 4
+        verify_bytes(copy, 4, 0, zero)?
+        verify_bytes(copy, 4, 1, two)?
+        copy.stop(mut restored)?
+        for suffix in ["", ".blocks"] {
+            assert !std.sys.Fs.exists("${h.project}$suffix")?
+            std.sys.Fs.rename("$hidden$suffix", "${h.project}$suffix")?
+        }
+        let unchanged = h.start("unchanged")?
+        defer std.sys.IoChild.abort(move unchanged)
+        assert number(h.checked(SOURCE_INSPECT, source_id())?, "revision") == 2
+        verify_bytes(h, 2, 1, two)?
+        h.stop(mut unchanged)?
+    }
+}

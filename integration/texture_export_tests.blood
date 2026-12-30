@@ -1,0 +1,391 @@
+namespace ichorchecks
+
+// The 3D template follows this actor from (40,13.6,-40) at pitch 0.16.
+// With focal length 187.5 px the five texel centers project to row 96.
+// Keep the observer separate so walking never moves the painted scene.
+priv fn hull_observer(h: App, rev: u64) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let edit = merge(scene_target(), json(r#"{"idempotency_key":"observer","commands":[
+        {"op":"entity.create","parent":{"object_id":"root"},"name":"Observer","temp_id":"eye"},
+        {"op":"component.add","object":{"temp_id":"eye"},"type":"Transform","value":{"position":[39.15,15,-36.75]}},
+        {"op":"entity.create","parent":{"object_id":"root"},"name":"Distant","temp_id":"distant"},
+        {"op":"component.add","object":{"temp_id":"distant"},"type":"Transform","value":{"position":[39.15,-459.53,-2996.75]}}
+    ]}"#))
+    field(h.checked("edit.apply", revision(edit, rev))?, "allocated")
+}
+
+priv fn hull_stage(h: App, rev: u64, previous: u64) -> u64
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let terms = merge(project_params(), json(r#"{"license":"CC0","notice":"Paint scene"}"#))
+    let params = put(revision(terms, rev), "expected_content_revision", value(previous))
+    number(h.checked("project.stage", keyed(params, "stage-$rev"))?, "content_revision")
+}
+
+priv fn hull_run(h: App, build: std.json.Value, player: str, key: str) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let project = h.call("session.snapshot", project_scene())?
+    let world = h.call("session.snapshot", play_world())?
+    let start = put(authored_start(build, project, world, "open-$key"), "object_id", str_value(player))
+    let run = h.call("run.start_authored", start)?
+    h.call("run.play", action(run, "wait-$key", json(r#"{"actions":[0]}"#)))?
+}
+
+priv fn hull_pixel(ppm: [u8], x: u64, y: u64, rgb: u32) needs { std.test.Asserts } {
+    let header = "P6\n400 240\n255\n"
+    assert std.bytes.starts_with(ppm, header) && ppm.len == header.len() + 400 * 240 * 3
+    let at = header.len() + (y * 400 + x) * 3
+    let pixel = std.bytes.load_u32_be(ppm, at) >> 8
+    if pixel != rgb { std.test.fail_msg("Hull ($x,$y) expected $rgb, got $pixel") }
+}
+
+priv fn hull_view(run: std.json.Value, x: u64) -> std.json.Value needs { std.test.Asserts } {
+    let camera = put(at_snapshot(run), "view", json(r#"{"width":400,"height":240}"#))
+    put(camera, "pick", obj([("x", value(x)), ("y", json("96"))]))
+}
+
+priv fn hull_frame(h: App, run: std.json.Value, ids: std.json.Value, rgb: u32, background: u32 = 0) -> str
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let hash = ""
+    for x in [82u64, 129u64, 176u64, 223u64, 272u64, 318u64] {
+        let image = h.call("run.render", hull_view(run, x))?
+        let name = if x == 272 { "post" } else { "boat" }
+        let source = text(ids, name)
+        assert text(image, "pick.source_id") == source
+        assert text(image, "pick.object_id") == text(by_id(field(run, "objects"), source, "source_id"), "object_id")
+        assert text(image, "origin.publication.content_generation") == text(run, "content_generation")
+        let ppm = base64(image, "ppm_base64")
+        if hash.is_empty() { hash = sha(ppm) }
+        assert sha(ppm) == hash && text(image, "sha256") == hash
+        hull_pixel(ppm, x, 96, if x == 272 { 0xff0000 } else { rgb })
+        hull_pixel(ppm, 82, 55, background)
+        hull_pixel(ppm, 199, 96, rgb)
+        hull_pixel(ppm, 200, 96, rgb)
+    }
+    hash
+}
+
+priv fn hull_export(build: std.json.Value, pin: std.json.Value, rev: u64, key: str) -> std.json.Value
+    needs { std.test.Asserts } {
+    let scope = merge(project_params(), json(r#"{"roots":["scene-main"],"current_only":true}"#))
+    let input = merge(merge(scope, build), pick(pin, ["content_generation", "project_snapshot"]))
+    keyed(put(input, "revision", value(rev)), key)
+}
+
+priv fn hull_resolve(pin: std.json.Value, id: str, kind: str) -> std.json.Value needs { std.test.Asserts } {
+    let request = merge(project_params(), pick(pin, ["content_generation"]))
+    merge(request, obj([("asset_id", str_value(id)), ("kind", str_value(kind))]))
+}
+
+priv fn hull_package(d: Delivery, hash: str, pin: std.json.Value, ids: Vec<str>) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let path = manifest_path(d.packages, hash)
+    let raw = std.sys.Fs.read_text("$path/content.json")?
+    let bundle = json(raw)
+    assert text(bundle, "content_generation") == text(pin, "content_generation")
+    assert text(bundle, "project_snapshot") == text(pin, "project_snapshot")
+    let notices = std.sys.Fs.read_text("$path/NOTICE.txt")?
+    for credit in ["CC0 — Painter", "CC0 — Hull artist", "CC0 — Paint scene"] {
+        assert notices.contains(credit) && items(field(bundle, "notices")).contains(str_value(credit))
+    }
+    let private = ["layers", "strokes", "coverage", "texture.paint", "mask_digest"]
+    let scenes = std.sys.Fs.read_text("$path/scenes.json")?
+    for token in private { assert !raw.contains(token) && !scenes.contains(token) }
+    let products = field(bundle, "products")
+    let scene = raw_array(by_id(products, "scene-main", "asset_id"), "data")
+    for token in private { assert !has_bytes(scene, token) }
+    assert products.len() == ids.len() + 4
+    for id in ["scene-main", "post", "hull", "red"] { let _ = by_id(products, id, "asset_id") }
+    for id in ids {
+        let product = by_id(products, id, "asset_id")
+        let owner = id.split(".")[0]
+        let kind = if id == owner { "material" } else { "texture" }
+        let from_service = d.rpc("content.resolve", hull_resolve(pin, id, kind))?
+        assert equivalent(product, from_service)
+        let bytes = raw_array(product, "data")
+        assert sha(bytes) == text(product, "product_hash")
+        assert text(product, "notice") == "Painter" && text(product, "license") == "CC0"
+        let material = by_id(products, owner, "asset_id")
+        assert text(product, "recipe.paint_source") == text(material, "recipe.paint_source")
+        let record = d.rpc("asset.inspect", put(project_params(), "asset_id", str_value(id)))?
+        assert text(product, "provenance") == sha(field(record, "source.origin").encode())
+        assert text(product, "recipe.source_hash") == text(record, "source_hash")
+        if id == owner {
+            let source = d.rpc(SOURCE_INSPECT, put(project_params(), "asset_id", str_value(id)))?
+            assert text(product, "recipe.paint_source") == "source:$id@${text(source, "source_digest")}"
+            assert has_bytes(bytes, "ichor.paint/1:srgb-rgba,linear-orm-spare,tangent-xyz")
+            for token in private { assert !has_bytes(bytes, token) }
+        }
+    }
+    products
+}
+
+priv fn hull_texel(products: std.json.Value, id: str, x: u64, y: u64) -> u32 needs { std.test.Asserts } {
+    let bytes = raw_array(by_id(products, id, "asset_id"), "data")
+    let width: u64 = if id.ends_with(".mip") { 16 } else { 32 }
+    assert std.bytes.load_u32_le(bytes, 0).to_u64() == width && std.bytes.load_u32_le(bytes, 4).to_u64() == width / 4
+    assert bytes.len() == 8 + width * width && x < width && y < width / 4
+    std.bytes.load_u32_be(bytes, 8 + (y * width + x) * 4)
+}
+
+// Run in the install directory without inherited project, cache or tool paths.
+priv fn cold_hull(d: Delivery, hash: str, eye: str, actions: str = "[0]") -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let cmd = command("ichor-install", ["play", d.home.clone(), hash.clone(), "--player", eye.clone(), "--actions", actions.clone()])
+    cmd.program = std.sys.Fs.resolve(cmd.program)?
+    std.sys.in_dir(mut cmd, d.home)
+    cmd.env = .Some([])
+    let out = execute(cmd)?
+    assert out.stderr.is_empty()
+    let played = json(out.stdout.to_str() ?? fail std.sys.io(.Invalid, "installer output"))
+    exclude_fields(played, ["history", "wav_base64", "audio_error"])
+    assert text(played, "package_hash") == hash && text(played, "player_id") == eye
+    played
+}
+
+priv fn hull_play(d: Delivery, hash: str, eye: str, run: std.json.Value, image: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let played = cold_hull(d, hash, eye)?
+    assert equivalent(field(played, "game"), field(run, "authored.game"))
+    assert equivalent(field(played, "frame"), field(run, "authored.frame"))
+    assert sha(base64(played, "ppm_base64")) == image
+}
+
+test "TEXTURE-002 hull-paint-v1 failed cyan cook retains black until explicit publication and installed update" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let d = delivery(App.new(dir.path()))?
+        let worker = dir.join("worker")?
+        let marker = dir.join("fail-cyan")?
+        let real = quoted(std.sys.Fs.resolve(tool("ichord"))?)
+        let fault = r#"test "$1" = --content-worker || exit 1
+if test -f "$marker"; then /bin/cat >/dev/null; printf '{}'; exit 0; fi"#
+        script(worker, "marker=${quoted(marker)}\n$fault\nexec $real \"$@\"")?
+        let roots: Vec<str> = ["--trusted-source", d.source.clone(), "--export-root", d.packages.clone()]
+        let server = content_server(mut d.app, "hull", roots, worker)?
+        defer std.sys.IoChild.abort(move server)
+        d.app.timeout = 180
+        let project = d.rpc("project.create", create_game("3d"))?
+        let ids = paint_scene(d.app)?
+        let eye = text(hull_observer(d.app, 5)?, "eye")
+        let staged = hull_stage(d.app, 6, 0)?
+        let black = publish_content(d.app, staged)?
+        let first = d.compile(project, black, "black")?
+        let old = hull_run(d.app, first, eye, "black")?
+        let before = hull_frame(d.app, old, ids, 0)?
+        let maps: Vec<str> = ["finish", "finish.color", "finish.orm", "finish.normal"]
+        let original = d.release(hull_export(first, black, 6, "black"))?
+        let control = hull_package(d, original, black, maps)?
+
+        let brush = revision(hull_stroke(ids, false), 6)
+        let gesture = put(brush, "content_generation", field(black, "content_generation"))
+        let white = hull_review(d.app, gesture, "white")?
+        assert number(d.app.checked(SOURCE_APPLY, white, "a")?, "revision") == 7
+        let recolor = put(mesh_scope(7, 7, "finish", false), "commands", json(HULL_CYAN))
+        let cyan = put(recolor, "content_generation", field(black, "content_generation"))
+        let plan = d.app.checked(SOURCE_PLAN, cyan, "a")?
+        let save = keyed(put(cyan, "digest", field(plan, "digest")), "cyan")
+        assert number(d.app.by_socket(SOURCE_APPLY, save, "a")?, "revision") == 8
+        let latest = hull_stage(d.app, 8, staged)?
+        std.sys.write_text(marker, "fail")?
+        let _ = d.app.call("content.prepare", revision(project_params(), latest), "owner", "worker.malformed")?
+        std.sys.Fs.remove(marker)?
+        assert text(d.rpc("content.pin", project_params())?, "content_generation") == text(black, "content_generation")
+        let _ = d.app.call("export.prepare", hull_export(first, black, 8, "stale"), "owner", "stale_preview")?
+        assert hull_frame(d.app, old, ids, 0)? == before
+
+        let fresh = publish_content(d.app, latest, true)?
+        assert text(fresh, "content_generation") != text(black, "content_generation")
+        let wrong = put(hull_view(old, 176), "content_generation", field(fresh, "content_generation"))
+        let _ = d.app.call("run.render", wrong, "owner", "conflict.content_generation")?
+        assert hull_frame(d.app, old, ids, 0)? == before
+        let second = d.compile(project, fresh, "cyan")?
+        let run = hull_run(d.app, second, eye, "cyan")?
+        assert equivalent(field(old, "authored.game"), field(run, "authored.game"))
+        let after = hull_frame(d.app, run, ids, 0x00bcbc)?
+        assert after != before
+        let updated = d.release(hull_export(second, fresh, 8, "cyan"))?
+        let products = hull_package(d, updated, fresh, maps)?
+        for id in ["post", "red", "hull"] {
+            assert equivalent(by_id(control, id, "asset_id"), by_id(products, id, "asset_id"))
+        }
+        for x in [3u64, 4u64, 5u64, 6u64, 9u64, 10u64, 12u64] {
+            assert hull_texel(control, "finish.color", x, 3) == 255
+            assert hull_texel(products, "finish.color", x, 3) == 0x00bcbcff
+        }
+        assert hull_texel(products, "finish.color", 11, 3) == 255
+        let held = d.rpc("content.resolve", hull_resolve(black, "finish.color", "texture"))?
+        assert equivalent(held, by_id(control, "finish.color", "asset_id"))
+        let next = d.rpc("run.play", action(run, "move", json(r#"{"actions":[1,-1]}"#)))?
+        d.shutdown(mut server)?
+        std.sys.Fs.rename(d.source, dir.join("source-offline")?)?
+        std.sys.Fs.rename(d.app.project, dir.join("project-offline")?)?
+        let _ = d.load(original)?
+        std.sys.Fs.rename(manifest_path(d.packages, original), dir.join("black-offline")?)?
+        hull_play(d, original, eye, old, before)?
+        let installed = d.load(updated)?
+        assert equivalent(field(installed, "save.runs.0.game"), field(old, "authored.game"))
+        std.sys.Fs.rename(d.packages, dir.join("packages-offline")?)?
+        let resumed = cold_hull(d, updated, eye, "[1,-1]")?
+        assert equivalent(field(resumed, "game"), field(next, "authored.game"))
+        assert number(resumed, "frame.tick") == 3 && sha(base64(resumed, "ppm_base64")) == after
+        let rolled = d.player("rollback", [updated])?
+        assert text(rolled, "package_hash") == original
+        assert equivalent(field(rolled, "save.runs.0.game"), field(old, "authored.game"))
+        let again = cold_hull(d, original, eye)?
+        assert number(again, "frame.tick") == 2 && sha(base64(again, "ppm_base64")) == before
+    }
+}
+
+priv fn hull_fork(ids: std.json.Value, mirrored: bool) -> std.json.Value needs { std.test.Asserts } {
+    let fork = hull_stroke(ids, true)
+    let brush = merge(field(fork, "commands.1"), json(r#"{"brush":{"diameter":12,"hardness":1,"opacity":1}}"#))
+    let commands: Vec<std.json.Value> = [field(fork, "commands.0")]
+    if mirrored {
+        let ink = json(r#"{"normal":{"x":-0.48,"y":-0.36,"z":0.8},"occlusion":255,"roughness":224,"metallic":32}"#)
+        commands.push(put(brush, "ink", ink))
+    } else {
+        commands.push(put(brush, "ink", json(r#"{"rgb":16711680,"roughness":224}"#)))
+        commands.push(json(r#"{"op":"texture.layer_add","name":"Upper"}"#))
+        commands.push(merge(brush, json(r#"{"layer":3,"ink":{"rgb":255,"roughness":64}}"#)))
+        commands.push(json(r#"{"op":"texture.layer_set","layer":3,"visible":true,"opacity":1,"mask":0.5}"#))
+    }
+    put(fork, "commands", array(commands))
+}
+
+priv fn hull_finish(products: std.json.Value, mirrored: bool) needs { std.test.Asserts } {
+    if mirrored {
+        for x in [5u64, 13u64] {
+            let tangent: u32 = if x == 5 { 0x4252e6ff } else { 0xbd52e6ff }
+            assert hull_texel(products, "port.normal", x, 3) == tangent
+            assert hull_texel(products, "port.orm", x, 3) == 0xffe020d3
+            assert hull_texel(products, "port.color", x, 3) == 0x808080ff
+            assert hull_texel(products, "finish.normal", x, 3) == 0x8080ffff
+        }
+        assert hull_texel(products, "port.normal.mip", 2, 1) == 0x5f68f9ff
+        assert hull_texel(products, "port.orm.mip", 2, 1) == 0x888040d3
+        assert hull_texel(products, "port.normal.mip", 6, 1) == 0x9074fdff
+        assert hull_texel(products, "port.orm.mip", 6, 1) == 0x4d5050d3
+    } else {
+        for x in [3u64, 4u64, 5u64, 10u64, 12u64] {
+            assert hull_texel(products, "port.color", x, 3) == 0xbc00bcff
+            assert hull_texel(products, "port.orm", x, 3) == 0x119060d3
+            assert hull_texel(products, "finish.color", x, 3) == 255
+            assert hull_texel(products, "finish.orm", x, 3) == 0x112060d3
+        }
+        for x in 3..5 {
+            assert hull_texel(products, "port.color.mip", x, 1) == 0x890089ff
+            assert hull_texel(products, "port.orm.mip", x, 1) == 0x115860d3
+        }
+    }
+}
+
+priv fn hull_ship(mirrored: bool)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let dir = temporary()?
+    defer Workspace.close(move dir)
+    let d = delivery(App.new(dir.path()))?
+    let server = d.app.media("ship-finish")?
+    defer std.sys.IoChild.abort(move server)
+    let project = d.rpc("project.create", create_game("3d"))?
+    let ids = paint_scene(d.app, true, mirrored)?
+    let fork = hull_fork(ids, mirrored)
+    let plan = d.app.checked(SOURCE_PLAN, fork, "a")?
+    assert equivalent(plan, d.app.by_socket(SOURCE_PLAN, fork, "a")?)
+    let apply = keyed(put(fork, "digest", field(plan, "digest")), "finish")
+    assert number(d.app.checked(SOURCE_APPLY, apply, "a")?, "revision") == 6
+    let observers = hull_observer(d.app, 6)?
+    let eye = text(observers, "eye")
+    let staged = hull_stage(d.app, 7, 0)?
+    let pin = publish_content(d.app, staged)?
+    let build = d.compile(project, pin, "finish")?
+    let run = hull_run(d.app, build, eye, "finish")?
+    // For neutral gray with normal (-.48,-.36,.8) and ORM (255,224,32),
+    // the daylight GGX response rounds to 118 on both sides of the seam.
+    // The untouched neutral normal and original packed bytes give 70.
+    let frame = if mirrored { hull_frame(d.app, run, ids, 0x767676, 0x464646)? }
+        else { hull_frame(d.app, run, ids, 0xbc00bc)? }
+    let hash = d.release(hull_export(build, pin, 7, "finish"))?
+    let maps: Vec<str> = []
+    for id in ["port", "finish"] {
+        maps.push(id.clone())
+        for channel in ["color", "normal", "orm"] {
+            maps.push("$id.$channel")
+            maps.push("$id.$channel.mip")
+        }
+    }
+    let products = hull_package(d, hash, pin, maps)?
+    hull_finish(products, mirrored)
+    d.shutdown(mut server)?
+    std.sys.Fs.rename(d.source, dir.join("source-offline")?)?
+    std.sys.Fs.rename(d.app.project, dir.join("project-offline")?)?
+    let loaded = d.load(hash)?
+    std.sys.Fs.rename(d.packages, dir.join("export-offline")?)?
+    hull_play(d, hash, eye, run, frame)?
+    let far = text(observers, "distant")
+    let reduced = cold_hull(d, hash, far)?
+    let picture = base64(reduced, "ppm_base64")
+    // The distant observer sees >1.4 texels/pixel. Mip 1 at (2,1)
+    // includes two painted texels and the right sample includes only one.
+    hull_pixel(picture, 199, 119, if mirrored { 0x6d6d6d } else { 0x890089 })
+    hull_pixel(picture, 200, 119, if mirrored { 0x555555 } else { 0x630063 })
+    let save = d.player("status")?
+    let content = "${text(loaded, "path")}/content.json"
+    let intact = std.sys.Fs.read_text(content)?
+    let damaged = intact.replace("port.orm.mip", "port.orm.bad")
+    assert damaged != intact
+    overwrite(content, damaged)?
+    let _ = d.play(hash, "[0]", "export.hash")?
+    overwrite(content, intact)?
+    assert equivalent(save, d.player("status")?)
+}
+
+test "TEXTURE-002 hull-coat-v1 cold fork keeps packed channels and samples filtered color in installed play" {
+    provide { std.sys.Host, std.os.Libc } { hull_ship(false)? }
+}
+
+test "TEXTURE-002 installed mirrored UVs preserve a lit normal and packed response across the seam and mip" {
+    provide { std.sys.Host, std.os.Libc } { hull_ship(true)? }
+}
+
+test "TEXTURE-002 revoked ORM mip denies its entire published material and a retained render" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = h.media("paint-rights")?
+        defer std.sys.IoChild.abort(move server)
+        let ids = paint_scene(h, true)?
+        let rev = hull_stage(h, 5, 0)?
+        let pin = publish_content(h, rev)?
+        let session = h.call("session.info", json("{}"))?
+        let scope = merge(scope_params(), pick(session, ["session_incarnation"]))
+        let start = merge(revision(scope, 5), pick(pin, ["content_generation"]))
+        let run = h.checked("run.start", keyed(put(start, "target", str_value("run")), "open"))?
+        let args = json(r#"{"view":{"width":80,"height":40,"x":40,"y":20,"z":-20},"pick":{"x":15,"y":15}}"#)
+        let view = merge(at_snapshot(run), args)
+        let picture = h.call("run.render", view)?
+        assert text(picture, "pick.source_id") == text(ids, "boat")
+        let queries: Vec<std.json.Value> = []
+        for id in ["finish", "finish.color", "finish.orm", "finish.normal", "finish.color.mip", "finish.orm.mip", "finish.normal.mip"] {
+            let kind = if id == "finish" { "material" } else { "texture" }
+            let query = hull_resolve(pin, id, kind)
+            assert text(h.call("content.resolve", query)?, "asset_id") == id
+            queries.push(query)
+        }
+        let control = hull_resolve(pin, "hull", "mesh")
+        let mesh = h.call("content.resolve", control)?
+        let input = put(revision(project_params(), rev), "asset_id", str_value("finish.orm.mip"))
+        let _ = h.checked("asset.revoke", keyed(input, "withdraw"))?
+        for query in queries { let _ = h.call("content.resolve", query, "owner", "asset.rights")? }
+        let _ = h.call("run.render", view, "owner", "asset.rights")?
+        let _ = h.call("content.prepare", revision(project_params(), rev + 1), "owner", "asset.rights")?
+        let stroke = put(hull_stroke(ids, false), "content_generation", field(pin, "content_generation"))
+        let _ = h.call(SOURCE_APPLY, keyed(stroke, "denied"), "a", "asset.rights")?
+        assert number(h.checked("session.snapshot", project_scene())?, "revision") == 5
+        assert text(h.call("content.pin", project_params())?, "content_generation") == text(pin, "content_generation")
+        assert equivalent(mesh, h.call("content.resolve", control)?)
+        h.stop(mut server)?
+    }
+}

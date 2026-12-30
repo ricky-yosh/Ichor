@@ -20,7 +20,7 @@ priv fn motion_actors(state: PlayState, dimension: u64, driven: Set<str>) -> Res
     let hierarchy = false
     for actor in state.actors {
         if !actor.parent_id.is_empty() { hierarchy = true }
-        if driven.contains(actor.id) && (!actor.solid || !actor.parent_id.is_empty()) {
+        if driven.contains(actor.id) && (!actor.solid || actor.shape == "terrain" || !actor.parent_id.is_empty()) {
             return .Err("game.motion_invalid")
         }
         parents.insert(actor.id.clone(), actor.parent_id.clone())
@@ -28,7 +28,7 @@ priv fn motion_actors(state: PlayState, dimension: u64, driven: Set<str>) -> Res
     if !hierarchy { return .Ok(state.actors.clone()) }
     let .Ok(placed) = try ichor.render.game_world_actors(state, dimension) else { return .Err("game.motion_invalid") }
     for actor in placed {
-        if !actor.solid { continue }
+        if !actor.solid || actor.shape == "terrain" { continue }
         let parent = actor.parent_id.clone()
         while !parent.is_empty() {
             if driven.contains(parent) { return .Err("game.motion_invalid") }
@@ -97,7 +97,7 @@ priv fn motion_publish(tick: u64, pose: ichor.physics.Pose) -> Result<Vec<f64>, 
 // order and appends new actors, so old and new pairs share one sorted index
 // even when a retired endpoint must publish its last End.
 priv fn motion_contacts(before: PlayState, next: PlayState, solids: Vec<u64>, driven: Set<str>,
-    events: Vec<ichor.physics.Event>) -> Result<Vec<Contact>, str> {
+    pairs: Vec<ichor.physics.Pair>, terrain: Vec<ichor.physics.Pair>) -> Result<Vec<Contact>, str> {
     let names: Vec<str> = []
     let index: Map<str, u64> = []
     for actor in before.actors {
@@ -120,13 +120,21 @@ priv fn motion_contacts(before: PlayState, next: PlayState, solids: Vec<u64>, dr
         }
     }
     let current: Vec<ichor.physics.Pair> = []
-    for event in events {
-        let first = next.actors[solids[event.a.serial - 1]].id
-        let second = next.actors[solids[event.b.serial - 1]].id
+    for pair in pairs {
+        let first = next.actors[solids[pair.a - 1]].id
+        let second = next.actors[solids[pair.b - 1]].id
         if !driven.contains(first) && !driven.contains(second) { continue }
         let a = index.get(first) ?? return .Err("game.motion_invalid")
         let b = index.get(second) ?? return .Err("game.motion_invalid")
         current.push(.{ a, b, sensor: false })
+    }
+    if !terrain.is_empty() {
+        for pair in terrain {
+            let a = index.get(next.actors[pair.a].id) ?? return .Err("game.motion_invalid")
+            let b = index.get(next.actors[pair.b].id) ?? return .Err("game.motion_invalid")
+            current.push(.{ a, b, sensor: false })
+        }
+        current.sort_by { a, b => a.a.cmp(b.a).then(a.b.cmp(b.b)) }
     }
     let contacts: Vec<Contact> = []
     for (pair, kind) in ichor.physics.contact_changes(previous, current) {
@@ -139,7 +147,9 @@ priv fn motion_contacts(before: PlayState, next: PlayState, solids: Vec<u64>, dr
 
 /// Restore the last committed bodies in a detached solver. The reducer
 /// validates the old state before this function and commits only on success.
-priv fn simulate_motion(spec: GameSpec, before: PlayState, mut next: PlayState, commands: Vec<Motion>) -> Result<(), str> {
+priv fn simulate_motion(spec: GameSpec, before: PlayState, mut next: PlayState, commands: Vec<Motion>,
+    terrain: TerrainSources, mut cache: TerrainPages,
+    grounds: Vec<Ground>, mut budget: ichor.physics.TerrainBudget) -> Result<(), str> {
     if commands.len() > 256 || next.actors.len() > 256 { return .Err("game.limit") }
     if before.tick == std.u64.MAX || next.tick != before.tick + 1 { return .Err("game.motion_invalid") }
     if before.dynamics.is_none() && commands.is_empty() { return .Ok(()) }
@@ -185,7 +195,7 @@ priv fn simulate_motion(spec: GameSpec, before: PlayState, mut next: PlayState, 
     let solids: Vec<u64> = []
     for i in 0..actors.len() {
         let actor = actors[i]
-        if !actor.solid { continue }
+        if !actor.solid || actor.shape == "terrain" { continue }
         let body = motion_collider(actor, spec.dimension)?
         if driven.contains(actor.id) {
             body.motion = .Kinematic
@@ -207,7 +217,7 @@ priv fn simulate_motion(spec: GameSpec, before: PlayState, mut next: PlayState, 
     if resting && before.dynamics is .Some(history) {
         let old = motion_actors(before, spec.dimension, [])?
         for actor in old {
-            if !actor.solid { continue }
+            if !actor.solid || actor.shape == "terrain" { continue }
             if game_actor_at(actors, actor.id) is .Some(i) && actors[i].solid &&
                 motion_collider(actor, spec.dimension)? == motion_collider(actors[i], spec.dimension)? { continue }
             let _ = changed.insert(actor.id.clone())
@@ -238,7 +248,6 @@ priv fn simulate_motion(spec: GameSpec, before: PlayState, mut next: PlayState, 
         }
     }
     if (try simulation.step(batch)).is_err() { return .Err("game.motion_invalid") }
-    let contacts = motion_contacts(before, next, solids, driven, simulation.events())?
     let .Ok(saved) = try simulation.snapshot(.Pinned) else { return .Err("game.motion_invalid") }
     let bodies: Vec<BodyState> = []
     for j in 0..solids.len() {
@@ -260,6 +269,19 @@ priv fn simulate_motion(spec: GameSpec, before: PlayState, mut next: PlayState, 
             sweep: if saved.rows[j].body.continuous { "static" } else { "" } })
         next.actors[i].position = move position
     }
+    let support = terrain_motion(spec, terrain, mut cache, grounds, prior, actors, requests, mut next, mut bodies, mut budget)?
+    // Projected dynamic bodies can gain or lose primitive neighbours.
+    // Rebuild those pairs from their final positions before publishing.
+    if !support.is_empty() {
+        let resolved = motion_actors(next, spec.dimension, driven)?
+        let layout = motion_world(spec, next.tick)?
+        for i in solids {
+            let body = motion_collider(resolved[i], spec.dimension)?
+            if (try layout.spawn(body)).is_err() { return .Err("game.motion_invalid") }
+        }
+        saved.pairs = layout.touching()
+    }
+    let contacts = motion_contacts(before, next, solids, driven, saved.pairs, support)?
     next.dynamics = if bodies.is_empty() && contacts.is_empty() { .None } else { .Some(Dynamics { bodies, contacts }) }
     .Ok(())
 }

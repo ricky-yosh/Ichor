@@ -1,0 +1,143 @@
+namespace ichor.content
+
+priv fn collision_fixture(offset: i64) -> Collision {
+    Collision { importer: .{ asset_id: "ridge", bootstrap: "source:ridge", scene_id: "scene-main",
+        object_id: "root", component: "Ground@2", field: "lift_mm" },
+        schema_digest: digest("fixture"), offset_mm: offset }
+}
+
+test "CONTENT-019 E2E-CODE-002 collision translation preserves sparse seams and authenticates the raw source" {
+    let grid = ichor.terrain.sculpt(ichor.terrain.Grid {}, .{ path: [.{ x_mm: -2000, z_mm: 0 }, .{ x_mm: 2000, z_mm: 0 }] })?.grid
+    let source = terrain_source_fixture("ridge", grid)?
+    let state = State.new()
+    let _ = adopt(mut state, 0, "artist", source)?
+    let before = commit_generation(mut state)?
+    let original = resolve(state, before, "ridge", "terrain")?
+    let first = collision_fixture(250)
+    state.collision = .Some(first.clone())
+    let ticket = prepare(mut state, 1, "builder", false)?
+    assert ticket.reused.is_empty()
+    let published = publish(mut state, "builder", ticket.attempt, true)?
+    let item = resolve(state, published, "ridge", "terrain")?
+    assert item.recipe.source_hash == original.product_hash && item.product_hash != original.product_hash
+    assert item.recipe.collision == .Some(first.clone()) && original.recipe.collision.is_none()
+    assert translated(item.data, first, true)? == source.bytes
+    let raised = read_terrain(item)?
+    for i in 0..17 {
+        let x = i.to_i64() - 8
+        for j in 0..17 {
+            let z = j.to_i64() - 8
+            assert (raised.height(x, z) ?? -1) == (grid.height(x, z) ?? -1) + 250
+        }
+    }
+    let forged = item.clone()
+    forged.recipe.collision = .Some(collision_fixture(251))
+    forged.key = hash(forged.recipe)
+    assert (try read_terrain(forged)).err() is .Some(Error { code: "content.terrain", .. })
+    assert resolve(state, before, "ridge", "terrain")? == original
+    let repeat = prepare(mut state, 1, "builder", false)?
+    assert repeat.reused == ["ridge"]
+    state.collision = .Some(collision_fixture(-500))
+    assert (try publish(mut state, "builder", repeat.attempt, true)).err() is .Some(Error { code: "content.incompatible", .. })
+    assert generation(state) == published
+    let down = prepare(mut state, 1, "builder", false)?
+    assert down.reused.is_empty()
+    let lowered = publish(mut state, "builder", down.attempt, true)?
+    let shifted = resolve(state, lowered, "ridge", "terrain")?
+    assert read_terrain(shifted)?.base_mm == -500 && shifted.key != item.key
+}
+
+test "E2E-CODE-002 an invalid collision recipe or height overflow cannot publish a replacement" {
+    let state = State.new()
+    let _ = adopt(mut state, 0, "artist", terrain_source_fixture("ridge", .{ base_mm: 2147483647 })?)?
+    let original = commit_generation(mut state)?
+    let policy = collision_fixture(1)
+    state.collision = .Some(policy.clone())
+    assert (try prepare(mut state, 1, "builder", true)).err() is .Some(Error { code: "content.terrain", .. })
+    assert generation(state) == original && state.candidate.is_none()
+    for invalid in ["product:ridge", "source:other", "file:outside", ""] {
+        policy.importer.bootstrap = invalid.clone()
+        assert !policy.importer.valid()
+        state.collision = .Some(policy.clone())
+        assert (try prepare(mut state, 1, "builder", true)).err() is .Some(Error { code: "content.terrain", .. })
+        assert generation(state) == original && state.candidate.is_none()
+    }
+    assert read_terrain(resolve(state, original, "ridge", "terrain")?)?.base_mm == 2147483647
+}
+
+test "CONTENT-019 unmodified terrain from the previous sparse importer stays readable but cannot be republished" {
+    let state = State.new()
+    let _ = adopt(mut state, 0, "artist", terrain_source_fixture("ridge", .{ base_mm: 35 })?)?
+    let reused: Vec<str> = []
+    let products = cook(state.records, [], Environment { implementation: SPARSE_IMPORTER }, mut reused)?
+    let stamp = snapshot(state)
+    let id = generation_id(2, stamp, products)
+    state.generations.push(Generation { id: id.clone(), snapshot: stamp, products: products.clone() })
+    assert read_terrain(resolve(state, id, "ridge", "terrain")?)?.base_mm == 35
+    assert (try validate_candidate(state, products)).err() is .Some(Error { code: "content.incompatible", .. })
+    let next = prepare(mut state, 1, "builder", false)?
+    assert next.reused.is_empty()
+    let current = publish(mut state, "builder", next.attempt, true)?
+    assert resolve(state, current, "ridge", "terrain")?.key != products[0].key
+}
+
+test "E2E-CODE-002 compatible content-only reload keeps the installed importer and waits for a safe point" {
+    let state = State.new()
+    let _ = adopt(mut state, 0, "artist", terrain_source_fixture("ridge", .{ base_mm: 25 })?)?
+    let policy = collision_fixture(250)
+    state.collision = .Some(policy.clone())
+    let original = commit_generation(mut state)?
+    let world = World { pin: original.clone(), bindings: [.{ asset_id: "ridge", kind: "terrain" }] }
+    let _ = adopt(mut state, 1, "artist", terrain_source_fixture("ridge", .{ base_mm: 125 })?)?
+    let next = commit_generation(mut state)?
+    assert (try adopt_world(mut world, state, 0, original, next, false, .Preserve)).err() is
+        .Some(Error { code: "content.barrier", .. })
+    assert world.pin == original && read_terrain(resolve(state, world.pin, "ridge", "terrain")?)?.base_mm == 275
+    adopt_world(mut world, state, 0, original, next, true, .Preserve)?
+    let current = resolve(state, world.pin, "ridge", "terrain")?
+    assert world.pin == next && current.recipe.collision == .Some(policy.clone())
+    assert read_terrain(current)?.base_mm == 375
+    assert read_terrain(resolve(state, original, "ridge", "terrain")?)?.base_mm == 275
+}
+
+test "CONTENT-019 E2E-CODE-002 published collision pins survive paint upgrades without admitting a stale cook" {
+    for version in [
+        "630de71f3c8a2438ef53b6eff85375455b75b17b5199654efa9b61545805f78a",
+        "ba7c239c5d14aaf592598b1350f60f40235f7867cb2b4087de5456c88e67b489",
+        "11f6aa08828f30419fc704710f6ca8b8cd8fb92e208ba435087e1fff94e62dc7",
+    ] {
+        let state = State.new()
+        let _ = adopt(mut state, 0, "artist", terrain_source_fixture("ridge", .{ base_mm: 40 })?)?
+        state.collision = .Some(collision_fixture(210))
+        let reused: Vec<str> = []
+        let products = cook(state.records, [], Environment { implementation: version.clone() }, mut reused, state.collision)?
+        let stamp = snapshot(state)
+        let id = generation_id(2, stamp, products)
+        state.generations.push(Generation { id: id.clone(), snapshot: stamp.clone(), products: products.clone() })
+        let original = resolve(state, id, "ridge", "terrain")?
+        assert read_terrain(original)?.base_mm == 250
+        let policy = collision_fixture(210)
+        assert original.collision_implementation() == .Some(digest("$version/${hash(policy.importer)}"))
+        assert original.collision_implementation() != .Some(policy.implementation())
+        let pack = bundle(state, id, stamp, ["ridge"], true)?
+        cold_load(pack, TARGET)?
+        assert (try validate_candidate(state, products)).err() is .Some(Error { code: "content.incompatible", .. })
+        for wrong in [Environment { implementation: SPARSE_IMPORTER },
+            Environment { implementation: digest("unknown") },
+            Environment { implementation: version.clone(), importer_version: 2 }] {
+            let forged = pack.clone()
+            forged.products[0].recipe.environment = wrong.clone()
+            forged.products[0].key = hash(forged.products[0].recipe)
+            assert (try cold_load(forged, TARGET)).is_err()
+            assert (try read_terrain(forged.products[0])).is_err()
+            assert forged.products[0].collision_implementation().is_none()
+        }
+        let next = prepare(mut state, 1, "builder", false)?
+        assert next.reused.is_empty()
+        let current = publish(mut state, "builder", next.attempt, true)?
+        let replacement = resolve(state, current, "ridge", "terrain")?
+        assert replacement.key != original.key && replacement.product_hash == original.product_hash
+        assert replacement.collision_implementation() == .Some(policy.implementation())
+        assert resolve(state, id, "ridge", "terrain")? == original
+    }
+}

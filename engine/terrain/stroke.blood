@@ -1,0 +1,293 @@
+namespace ichor.terrain
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Stroke {
+    pub op: str = "terrain.stroke",
+    pub version: i64 = 1,
+    pub brush: str = "raise",
+    pub radius_mm: i64 = 3000,
+    pub strength_bp: i64 = 3500,
+    pub falloff_bp: i64 = 6000,
+    pub path: Vec<Point> = [],
+}
+
+@derive(std.Json, Eq)
+pub struct Impact {
+    pub changed: u64 = 0,
+    pub sum_delta_mm: i64 = 0,
+    pub min_mm: Point = Point { x_mm: 0, z_mm: 0 },
+    pub max_mm: Point = Point { x_mm: 0, z_mm: 0 },
+    pub written: Vec<Tile> = [],
+    pub read: Vec<Tile> = [],
+    pub rebuild: Vec<Tile> = [],
+}
+
+pub struct Edit { pub grid: Grid, pub impact: Impact = Impact {} }
+
+/// Round the final height, including its original parity. The largest
+/// numerator is 9 * (2^32 - 1) * 10000 * 16384, which fits signed i64.
+priv fn rounded(base: i64, numerator: i64, denominator: i64) -> i64 {
+    let y = base + numerator / denominator
+    let rest = numerator % denominator
+    let twice = if rest < 0 { -2 * rest } else { 2 * rest }
+    if twice > denominator || (twice == denominator && y % 2 != 0) {
+        return if rest < 0 { y - 1 } else { y + 1 }
+    }
+    y
+}
+
+pub fn nearest(mm: f64) -> i64 {
+    let floor = mm.floor().to_i64()
+    let fraction = mm - floor.to_f64()
+    if fraction > 0.5 || (fraction == 0.5 && floor % 2 != 0) { floor + 1 } else { floor }
+}
+
+priv fn distance(p: Point, a: Point, b: Point) -> f64 {
+    let x = p.x_mm - a.x_mm
+    let z = p.z_mm - a.z_mm
+    let u = b.x_mm - a.x_mm
+    let v = b.z_mm - a.z_mm
+    let projection = x * u + z * v
+    let length = u * u + v * v
+    if projection <= 0 { return (x * x + z * z).to_f64().sqrt() }
+    if projection >= length {
+        return ((x - u) * (x - u) + (z - v) * (z - v)).to_f64().sqrt()
+    }
+    (x * v - z * u).to_f64().abs() / length.to_f64().sqrt()
+}
+
+priv fn Stroke.distance(s: Stroke, p: Point) -> i64 {
+    let d = s.radius_mm.to_f64()
+    let prior = s.path[0]
+    for point in s.path {
+        d = d.min(distance(p, prior, point))
+        prior = point
+    }
+    nearest(d)
+}
+
+priv fn Stroke.bounds(s: Stroke, g: Grid) -> (Point, Point) fails { Error } {
+    if s.op != "terrain.stroke" || s.version != 1 || s.radius_mm < 1 || s.radius_mm > 16384 ||
+        s.strength_bp < 0 || s.strength_bp > 10000 || s.falloff_bp < 0 || s.falloff_bp > 10000 ||
+        s.path.is_empty() || s.path.len() > 256 ||
+        (s.brush != "raise" && s.brush != "lower" && s.brush != "flatten" && s.brush != "smooth") {
+        fail issue("validation.failed")
+    }
+    let lo = s.path[0]
+    let hi = lo
+    let r = g.radius_mm()
+    for p in s.path {
+        if p.x_mm < -r || p.x_mm > r || p.z_mm < -r || p.z_mm > r { fail issue("terrain.hit") }
+        lo.x_mm = std.num.min(lo.x_mm, p.x_mm)
+        lo.z_mm = std.num.min(lo.z_mm, p.z_mm)
+        hi.x_mm = std.num.max(hi.x_mm, p.x_mm)
+        hi.z_mm = std.num.max(hi.z_mm, p.z_mm)
+    }
+    let step = g.spacing_mm
+    let h = g.extent()
+    lo.x_mm = (std.num.max(0, r + lo.x_mm - s.radius_mm) + step - 1) / step - h
+    lo.z_mm = (std.num.max(0, r + lo.z_mm - s.radius_mm) + step - 1) / step - h
+    hi.x_mm = std.num.min(2 * r, r + hi.x_mm + s.radius_mm) / step - h
+    hi.z_mm = std.num.min(2 * r, r + hi.z_mm + s.radius_mm) / step - h
+    if (hi.x_mm - lo.x_mm + 1) * (hi.z_mm - lo.z_mm + 1) > 16384 { fail issue("asset.limit") }
+    (lo, hi)
+}
+
+priv fn Stroke.height(s: Stroke, r: Pages, x: i64, z: i64, d: i64, target: i64, y: i64) -> i64 fails { Error } {
+    let delta: i64 = 1000
+    let scale: i64 = 1
+    if s.brush == "lower" { delta = -1000 }
+    if s.brush == "flatten" { delta = target - y }
+    if s.brush == "smooth" {
+        delta = 0
+        scale = 0
+        for j in 0..3 {
+            for i in 0..3 {
+                let u = x + i.to_i64() - 1
+                let v = z + j.to_i64() - 1
+                if !r.layout.contains(u, v) { continue }
+                let h = page_height(r, u, v) ?? fail issue("terrain.block")
+                delta += h - y
+                scale += 1
+            }
+        }
+    }
+    let band = s.radius_mm * s.falloff_bp
+    let remaining = s.radius_mm - d
+    let next = if remaining * 10000 >= band {
+        rounded(y, delta * s.strength_bp, scale * 10000)
+    } else { rounded(y, delta * s.strength_bp * remaining, scale * band) }
+    if next < LOW || next > HIGH { fail issue("terrain.overflow") }
+    next
+}
+
+fn Impact.mark(mut impact: Impact, p: Point, tile: Tile, delta: i64) {
+    if impact.changed == 0 {
+        impact.min_mm = p
+        impact.max_mm = p
+    }
+    impact.min_mm.x_mm = std.num.min(impact.min_mm.x_mm, p.x_mm)
+    impact.min_mm.z_mm = std.num.min(impact.min_mm.z_mm, p.z_mm)
+    impact.max_mm.x_mm = std.num.max(impact.max_mm.x_mm, p.x_mm)
+    impact.max_mm.z_mm = std.num.max(impact.max_mm.z_mm, p.z_mm)
+    if impact.written.is_empty() || impact.written[impact.written.len() - 1] != tile { impact.written.push(tile) }
+    impact.sum_delta_mm += delta
+    impact.changed += 1
+}
+
+// Merge ordered changes with the original block. A return to the base
+// height drops that sample, including its block when it was the last one.
+priv fn Grid.merge(mut g: Grid, t: Tile, changes: Vec<Sample>) fails { Error } {
+    let i = g.find(t)
+    let previous: Vec<Sample> = []
+    if i < g.blocks.len() && g.blocks[i].tile == t {
+        let old = g.blocks.remove(i) ?? fail issue("terrain.block")
+        previous = move old.samples
+    }
+    let samples: Vec<Sample> = []
+    let at: u64 = 0
+    for change in changes {
+        while at < previous.len() && previous[at].index < change.index {
+            samples.push(previous[at])
+            at += 1
+        }
+        if at < previous.len() && previous[at].index == change.index { at += 1 }
+        if change.y_mm != g.base_mm { samples.push(change) }
+    }
+    while at < previous.len() {
+        samples.push(previous[at])
+        at += 1
+    }
+    if samples.is_empty() { return }
+    let digest = checksum(t, samples)
+    g.blocks.insert(i, Block { tile: t, samples: move samples, digest }) catch {
+        NotFound { .. } => fail issue("terrain.block")
+    }
+}
+
+pub fn sculpt(g: Grid, s: Stroke) -> Edit fails { Error } {
+    g.validate()?
+    sculpt_verified(g, s)?
+}
+
+priv fn first_cell(g: Grid, point: Point) -> (i64, i64) {
+    let step = g.spacing_mm
+    let i = std.num.min((point.x_mm + g.radius_mm()) / step - g.extent(), g.extent() - 1)
+    let j = std.num.min((point.z_mm + g.radius_mm()) / step - g.extent(), g.extent() - 1)
+    (i, j)
+}
+
+// Use exact integer remainders for the first hit. In particular a tie at
+// a non-binary fraction of a cell must still round to the even millimetre.
+priv fn flatten_target(r: Pages, point: Point) -> i64 fails { Error } {
+    let (i, j) = first_cell(r.layout, point)
+    let step = r.layout.spacing_mm
+    let u = point.x_mm - i * step
+    let v = point.z_mm - j * step
+    let cell = Cell {
+        a: page_height(r, i, j) ?? fail issue("terrain.block"),
+        b: page_height(r, i + 1, j) ?? fail issue("terrain.block"),
+        c: page_height(r, i, j + 1) ?? fail issue("terrain.block"),
+        d: page_height(r, i + 1, j + 1) ?? fail issue("terrain.block"),
+    }
+    let numerator = if u >= v { (cell.b - cell.a) * u + (cell.d - cell.b) * v }
+        else { (cell.d - cell.c) * u + (cell.c - cell.a) * v }
+    rounded(cell.a, numerator, step)
+}
+
+@derive(Copy)
+priv struct Hit { x: i64, z: i64, distance: i64 }
+
+// Keep the original block/sample order for the sparse merge, but fetch
+// only vertices strictly inside the sweep and actual brush dependencies.
+priv fn footprint(g: Grid, s: Stroke) -> (Vec<Hit>, Vec<Tile>) fails { Error } {
+    let (lo, hi) = s.bounds(g)?
+    let hits: Vec<Hit> = []
+    let reads: Set<i64> = []
+    if lo.x_mm > hi.x_mm || lo.z_mm > hi.z_mm { return ([], []) }
+    let h = g.extent()
+    let start = g.owner(lo.x_mm, lo.z_mm)
+    let end = g.owner(hi.x_mm, hi.z_mm)
+    if (end.x - start.x + 1) * (end.z - start.z + 1) > 64 { fail issue("asset.limit") }
+    for row in 0..=(end.z - start.z).to_u64() {
+        for column in 0..=(end.x - start.x).to_u64() {
+            let t = Tile { x: start.x + column.to_i64(), z: start.z + row.to_i64() }
+            let x0 = t.x * g.span
+            let z0 = t.z * g.span
+            let x1 = if x0 + g.span == h { h } else { x0 + g.span - 1 }
+            let z1 = if z0 + g.span == h { h } else { z0 + g.span - 1 }
+            let z = std.num.max(z0, lo.z_mm)
+            while z <= std.num.min(z1, hi.z_mm) {
+                let x = std.num.max(x0, lo.x_mm)
+                while x <= std.num.min(x1, hi.x_mm) {
+                    let p = Point { x_mm: x * g.spacing_mm, z_mm: z * g.spacing_mm }
+                    let d = s.distance(p)
+                    if d < s.radius_mm {
+                        hits.push(Hit { x, z, distance: d })
+                        let _ = reads.insert(tile_id(g, t))
+                        if s.brush == "smooth" {
+                            for v in [z - 1, z, z + 1] {
+                                for u in [x - 1, x, x + 1] {
+                                    if g.contains(u, v) { let _ = reads.insert(tile_id(g, g.owner(u, v))) }
+                                }
+                            }
+                        }
+                    }
+                    x += 1
+                }
+                z += 1
+            }
+        }
+    }
+    if s.brush == "flatten" && !hits.is_empty() {
+        let (x, z) = first_cell(g, s.path[0])
+        for v in [z, z + 1] {
+            for u in [x, x + 1] { let _ = reads.insert(tile_id(g, g.owner(u, v))) }
+        }
+    }
+    if reads.len() > 64 { fail issue("asset.limit") }
+    (hits, g.ordered(reads))
+}
+
+fn sculpt_verified(g: Grid, s: Stroke) -> Edit fails { Error } {
+    let pages = empty_pages(g)
+    sculpt_pages(mut pages, g, s, 64)?
+}
+
+pub fn Residency.sculpt(mut r: Residency, g: Grid, s: Stroke, fetches: u64 = 64) -> Edit fails { Error } {
+    g.validate()?
+    check_source(r, g)?
+    sculpt_pages(mut r.pages, g, s, fetches)?
+}
+
+priv fn sculpt_pages(mut r: Pages, g: Grid, s: Stroke, fetches: u64) -> Edit fails { Error } {
+    let (hits, reads) = footprint(g, s)?
+    load_pages(mut r, g, reads, fetches)?
+    let result = Edit { grid: g.clone(), impact: Impact { read: move reads } }
+    if hits.is_empty() { return result }
+    let target: i64 = if s.brush == "flatten" { flatten_target(r, s.path[0])? } else { 0 }
+    let rebuild: Set<i64> = []
+    let at: u64 = 0
+    while at < hits.len() {
+        let t = g.owner(hits[at].x, hits[at].z)
+        let changes: Vec<Sample> = []
+        while at < hits.len() {
+            let hit = hits[at]
+            if g.owner(hit.x, hit.z) != t { break }
+            let old = page_height(r, hit.x, hit.z) ?? fail issue("terrain.block")
+            let y = s.height(r, hit.x, hit.z, hit.distance, target, old)?
+            if y != old {
+                let p = Point { x_mm: hit.x * g.spacing_mm, z_mm: hit.z * g.spacing_mm }
+                changes.push(Sample { index: g.index(t, hit.x, hit.z), y_mm: y })
+                result.impact.mark(p, t, y - old)
+                g.dependants(hit.x, hit.z, mut rebuild)
+            }
+            at += 1
+        }
+        if !changes.is_empty() { result.grid.merge(t, changes)? }
+    }
+    result.grid.validate()?
+    result.impact.rebuild = g.ordered(rebuild)
+    result
+}

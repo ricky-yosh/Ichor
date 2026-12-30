@@ -1,0 +1,211 @@
+namespace ichoreditor
+
+priv fn search_operation(mut scene: ui.Scene<Action>, mut e: Editor, method: str) needs { std.test.Asserts } {
+    let _ = memory_labels(mut scene, e)
+    assert click(mut scene, mut e, command_input())
+    scene.input_with(mut e, ui.Input.Commit { text: method.clone() }, draw_main, route)
+    let labels = memory_labels(mut scene, e)
+    assert e.search.text == method && labels.contains(method)
+    assert click(mut scene, mut e, ui.key("canvas").child("results").child("result-0"))
+    assert e.client.pending.is_none() && e.client.review.is_none() && e.search.window == 0
+}
+
+priv fn discover_profile(mut e: Editor, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.test.Asserts } {
+    e.client.discover()
+    while e.client.pending.is_some() { assert exchange(mut e, inbox, outbox) }
+    assert e.client.phase == .Confirm && e.client.projection.is_none()
+}
+
+fn discovery_host(mut writer: Editor, dir: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.os.Libc, std.sys.Fs, std.sys.Clock, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, std.json.Bad } {
+    let card = ui.key("canvas").child("welcome")
+    let view = ui.Scene.open<Action>(4096, 1280.0, 960.0)
+    view.prefer(.Instant)
+    let viewer = Editor.new(Target { endpoint: "$dir/run/viewer.grant" }, "discovery-viewer")
+    discover_profile(mut viewer, inbox, outbox)
+    let .Some(limited) = viewer.client.catalog.clone() else { assert false; return }
+    assert limited.writer == "viewer" && !limited.scene_access()
+    for hidden in ["session.snapshot", "state.get", "edit.apply", "server.stop", "debug."] {
+        assert matches(viewer.client, hidden).is_empty()
+    }
+    let welcome = memory_labels(mut view, viewer)
+    assert welcome.contains("Scene access unavailable") && !welcome.contains("Open this scene")
+    assert !welcome.contains("Child-0") && !welcome.contains(".grant")
+    assert view.slab.shown.find(card.child("confirm")).is_none()
+    search_operation(mut view, mut viewer, "state.inspect")
+    let fields = memory_labels(mut view, viewer)
+    assert fields.contains("schema:state.inspect.errors") && fields.contains("Parameter schema")
+    assert !fields.contains("world_id") && !fields.contains("Child-0") && !viewer.client.allowed("state.inspect")
+    assert click(mut view, mut viewer, card.child("refresh-tools"))
+    assert exchange(mut viewer, inbox, outbox)
+    assert viewer.client.phase == .Confirm && viewer.client.described.is_empty()
+    let owner = Editor.new(Target { endpoint: "$dir/run/owner.grant" }, "discovery-owner")
+    discover_profile(mut owner, inbox, outbox)
+    let .Some(all) = owner.client.catalog.clone() else { assert false; return }
+    assert all.writer == "owner" && all.scene_access() && all.session == limited.session && all.version != limited.version
+    assert all.lookup("server.stop").is_some() && matches(owner.client, "debug.").is_empty()
+    let scene = ui.Scene.open<Action>(4096, 1280.0, 960.0)
+    scene.prefer(.Instant)
+    search_operation(mut scene, mut owner, "edit.apply")
+    let details = memory_labels(mut scene, owner)
+    assert details.contains("world_edit") && details.contains("schema:edit.apply.errors") && details.contains("Retry")
+    let .Some(world) = all.lookup("edit.apply") else { assert false; return }
+    assert world.schema.len() > 4096 && world.schema.contains("expected_observation")
+    assert world.disclosure.contains("may require ") && world.disclosure.contains("by target")
+    assert world.disclosure.contains("world_edit") && (world.disclosure.contains("require edit") || world.disclosure.contains(", edit"))
+    assert details.contains(world.disclosure)
+    let scroll = card.child("schema-edit.apply")
+    let .Some(bounds) = scene.rect_of(scroll) else { assert false; return }
+    scene.input_with(mut owner, .Wheel { x: bounds.x + 8.0, y: bounds.y + 8.0, dy: 65536.0 }, draw_main, route)
+    render_memory(mut scene, owner)
+    assert rendered_schema(scene, scroll) == world.schema
+    assert scene.scroll_of(scroll) > 0.0
+    assert owner.client.projection.is_none() && owner.layout.roots[0].groups.is_empty()
+    assert click(mut scene, mut owner, card.child("confirm"))
+    assert drain(mut owner, inbox, outbox)
+    let .Some(prior) = owner.client.projection.clone() else { assert false; return }
+    assert prior.snapshot.revision == 1 && prior.snapshot.objects[0].name == "Child-0"
+    command_latency(owner, dir)?
+    let .Some(active) = writer.client.catalog.clone() else { assert false; return }
+    assert active.writer == "a" && active.version != all.version && active.lookup("server.stop").is_none()
+    let .Some(edit) = active.lookup("edit.apply") else { assert false; return }
+    assert edit.target == "project" && !edit.schema.contains("world_id")
+    assert edit.disclosure.contains("may require edit") && !edit.disclosure.contains("world_edit")
+    writer.change(.Preset("Split Lens"))
+    writer.select(3, "root", 0)
+    let .Some(draft) = draft_for(prior.snapshot, "root", "Name") else { assert false; return }
+    draft.value = "Private draft"
+    writer.client.drafts.insert(3, draft)
+    writer.client.plan(3)
+    assert exchange(mut writer, inbox, outbox)
+    assert writer.client.review.is_some()
+    let request = std.json.Value.parse(r#"{"target":"project","project_id":"p-demo","scene_id":"scene-main",
+        "content_generation":"cg-1","idempotency_key":"other-position","expected_revision":1,
+        "commands":[{"op":"component.set","object":{"object_id":"root"},"type":"Transform","field":"position","value":[9,0,0]}]}"#)?
+    let saved = editor_cli(dir, "edit.apply", request)?
+    assert (saved.get("revision") ?? .Null).as_u64() == .Some(2)
+    owner.client.poll()
+    assert drain(mut owner, inbox, outbox)
+    let .Some(current) = owner.client.projection.clone() else { assert false; return }
+    let snapshot = std.json.decode<Snapshot>(editor_cli(dir, "session.snapshot", scope_params("p-demo", "scene-main").finish())?.encode())?
+    assert current.snapshot == snapshot && snapshot.revision == 2 && snapshot.cursor.sequence == 2
+    assert snapshot.objects[0].name_revision == 1 && snapshot.objects[0].position_revision == 2
+    let .Some(review) = writer.client.review.clone() else { assert false; return }
+    assert peer(dir, "viewer", review.method, review.params).code == "capability.denied"
+    let submit = ui.key("canvas").child("review").child("actions").child("submit")
+    let desk = ui.Scene.open<Action>(4096, 1280.0, 960.0)
+    desk.prefer(.Instant)
+    assert memory_labels(mut desk, writer).contains("Private draft")
+    std.os.unlink("$dir/run/a.grant")?
+    assert click(mut desk, mut writer, submit)
+    assert writer.client.pending is .Some(work) && work.work.method == "author.batch.apply"
+    assert exchange(mut writer, inbox, outbox)
+    assert writer.client.phase == .Lost && writer.client.catalog.is_none() && writer.client.projection.is_none()
+    assert writer.client.review.is_none() && writer.client.drafts.is_empty() && writer.selected.is_empty()
+    let lost = memory_labels(mut desk, writer)
+    assert lost.contains("Choose another session") && !lost.contains("Child-0") && !lost.contains("Private draft") && !lost.contains("edit.apply")
+    assert click(mut desk, mut writer, card.child("choose"))
+    let cmds = ui.Cmds.new<Action>()
+    update(mut writer, .Endpoint("$dir/run/b.grant"), mut cmds)
+    discover_profile(mut writer, inbox, outbox)
+    assert !memory_labels(mut desk, writer).contains("Child-0")
+    assert click(mut desk, mut writer, card.child("confirm"))
+    assert drain(mut writer, inbox, outbox)
+    assert writer.client.projection is .Some(p) && p.snapshot == snapshot && p.history.is_empty() && p.cue.is_none()
+    let .Some(fresh) = writer.client.catalog else { assert false; return }
+    assert fresh.writer == "b" && fresh.version != active.version && fresh.session == all.session
+    let projected = std.json.Value.parse(r#"{"ids":["edit.apply","state.get"],"projection":["summary","params"]}"#)?
+    let exported = editor_cli(dir, "control.discover", projected)?
+    let .Some((cli, next)) = decode_catalog(exported) else { assert false; return }
+    assert next.is_none() && cli.tools.len() == 2 && cli.version == fresh.version && cli.revision == fresh.revision
+    for tool in cli.tools { assert fresh.lookup(tool.name) == .Some(tool.clone()) }
+
+    search_operation(mut desk, mut writer, "state.get")
+    let .Some(panel) = writer.layout.canonical("rpc/state.get") else { assert false; return }
+    let params = std.json.Value.parse(r#"{"project_id":"p-demo","scene_id":"scene-main","object_id":"root"}"#)?
+    let .Some(source) = writer.form_origin(1, panel, "state.get") else { assert false; return }
+    update(mut writer, .Form { source: source.clone(), input: .Fill(params.encode()) }, mut cmds)
+    update(mut writer, .Form { source, input: .Prepare }, mut cmds)
+    assert memory_labels(mut desk, writer).contains("Submit state.get")
+    assert click(mut desk, mut writer, submit)
+    assert drain(mut writer, inbox, outbox)
+    let .Some(result) = writer.client.results.lookup(panel) else { assert false; return }
+    let object = std.json.decode<ichor.scene.Object>(result.encode())?
+    assert object == snapshot.objects[0] && object.position_revision == 2 && object.name_revision == 1
+    let visible = memory_labels(mut desk, writer)
+    assert visible.contains("Child-0") && visible.contains("position_revision") && !visible.contains("Private draft")
+}
+
+// Preregistered GUI-UX-004 memory fixture, 30 fresh views per alias
+// and input profile. The clock runs from the first character after
+// focus through presentation of the last character's result. No
+// think time, catalog fetch, command invocation or native IME latency.
+priv fn alias_sample(source: Editor, alias: str, method: str, effect: str, grant: str, compact: bool) -> u64
+    needs { std.sys.Clock, std.test.Asserts } {
+    let e = source.clone()
+    let width: u64 = if compact { 960 } else { 1440 }
+    let height: u64 = if compact { 560 } else { 900 }
+    e.change(.Resize { window: 1, width, height, scale: 1 })
+    e.appearance.enlarged = compact
+    e.focused_window = 1
+    let scene = ui.Scene.open<Action>(4096, width.to_f32(), height.to_f32())
+    scene.prefer(.Instant)
+    render_memory(mut scene, e)
+    if compact {
+        let mods = ui.Mods { cmd: true }
+        scene.input_with(mut e, .Key { key: .Char { ch: 107 }, mods }, draw_main, route)
+        render_memory(mut scene, e)
+    } else { assert click(mut scene, mut e, command_input()) }
+    assert scene.focused() == command_input() && e.search.text.is_empty()
+    let layout = e.layout.clone()
+    assert alias.len() <= 4 && !alias.is_empty()
+    let start = std.sys.Clock.now()
+    for offset in 0..alias.len() {
+        scene.input_with(mut e, .Commit { text: alias[offset..offset + 1].clone() }, draw_main, route)
+        render_memory(mut scene, e)
+    }
+    let elapsed = std.sys.Clock.now() - start
+    assert scene.focused() == command_input() && e.search.window == 1 && e.search.text == alias
+    assert e.search.offset == 0 && e.client.pending.is_none() && e.client.review.is_none() && e.layout == layout
+    let first = ui.key("canvas").child("results").child("result-0")
+    let .Some(rect) = scene.rect_of(first) else { assert false; return 0 }
+    assert rect.x > 0.0 && rect.y > 0.0 && rect.x + rect.w <= width.to_f32() && rect.y + rect.h <= height.to_f32()
+    assert rect.h >= e.appearance.target()
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let gone: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = scene.a11y.pack_full(mut nodes, mut gone, mut bytes)
+    for node in nodes {
+        if node.id != first.bits { continue }
+        let index = node.label_at.to_u64()
+        let label = std.text.from_utf8_slice(bytes.view_of()[index..index + node.label_len.to_u64()]) ?? ""
+        assert node.flags & ui.SELECTED != 0 && label.contains(method) && label.contains(effect) && label.contains(grant)
+        let found = matches(e.client, alias)
+        assert found.len() > 0 && found[0].name == method && !found[0].local && found[0].alias == alias
+        return elapsed
+    }
+    assert false
+    0
+}
+
+priv fn command_latency(owner: Editor, dir: str)
+    needs { std.sys.Fs, std.sys.Clock, std.test.Asserts } fails { std.sys.IoError } {
+    let report = ""
+    for compact in [false, true] {
+        let profile = if compact { "960x560-enlarged-keyboard" } else { "1440x900-pointer" }
+        for (alias, method, effect, grant) in [
+            ("get", "state.get", "read ·", "session access"),
+            ("edit", "author.batch.apply", "mutate · project", "may require edit"),
+            ("send", "job.submit", "mutate · job", "may require build"),
+        ] {
+            let samples: Vec<u64> = []
+            for _ in 0..30 { samples.push(alias_sample(owner, alias, method, effect, grant, compact)) }
+            samples.sort()
+            report.push("$profile $alias n=30 keys=${alias.len()} p95_ns=${samples[28]} max_ns=${samples[29]}\n")
+            assert samples[28] <= 2_000_000_000
+        }
+    }
+    std.sys.write_text("$dir/alias-times.txt", report)?
+}

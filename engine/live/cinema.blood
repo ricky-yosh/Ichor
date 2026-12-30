@@ -1,0 +1,77 @@
+namespace ichor.live
+
+/// A cinema-only adoption never changes the executable, physics, scene or
+/// gameplay sound bank. An empty override retains the launch publication.
+priv fn adopted_generation(program: Program) -> str {
+    let n = program.cinema_adoptions.len()
+    if n == 0 { return "" }
+    program.cinema_adoptions[n - 1].generation.clone()
+}
+
+priv fn run_screen(program: Program, scene: ichor.scene.Scene, content: ichor.content.State, playing: bool = false)
+    -> ichor.cinema.Screen fails { ichor.cinema.Error } {
+    let generation = adopted_generation(program)
+    if generation.is_empty() {
+        return ichor.cinema.Screen.live(scene, content, program.build, program.cursor, program.frame.tick)?
+    }
+    ichor.cinema.Screen.adopted(scene, content, program.build, generation, program.cursor, program.frame.tick, playing)?
+}
+
+priv fn adopt_cinema(mut run: State, project: ichor.scene.State, content: ichor.content.State,
+    source: ichor.gamecode.State, access: ichor.rpc.Access, request: Preconditions, generation: str)
+    -> ichor.rpc.Reply needs { std.sys.Fs } {
+    let .Some(scene) = run.scene else { return ichor.rpc.reject("run.mode") }
+    let .Some(program) = run.current.program else { return ichor.rpc.reject("run.mode") }
+    if program.game.is_none() || !ichor.cinema.has_film(scene) { return ichor.rpc.reject("run.mode") }
+    let method = "run.adopt_cinema"
+    let change = Change { path: "authored.cinema_generation", input: ichor.rpc.success(generation).data }
+    let binding = match begin_attempt(run, access, method, request, change) {
+        .Ok(value) => value,
+        .Err(reply) => {
+            // The receipt survives a later switch, but the original
+            // cast and both publications must still be authorized.
+            if !reply.code.is_empty() { return reply }
+            if ichor.gamecode.active_build(source) != .Some(program.build.clone()) { return ichor.rpc.reject("build.stale") }
+            let saved = std.json.decode<Snapshot>(reply.data.encode()) ?? return ichor.rpc.reject("outcome.unknown")
+            let .Some(frame) = saved.authored else { return ichor.rpc.reject("outcome.unknown") }
+            let _ = ichor.cinema.Screen.adopted(scene, content, program.build, generation, frame.cinema_lease, saved.tick) catch {
+                ichor.cinema.Error { code, .. } => return ichor.rpc.reject(code)
+            }
+            return reply
+        },
+    }
+    if ichor.gamecode.active_build(source) != .Some(program.build.clone()) { return ichor.rpc.reject("build.stale") }
+    if project.project_id != run.current.scope.project_id || content.project_id != project.project_id {
+        return ichor.rpc.reject("scope.invalid")
+    }
+    if project.content_generation != generation { return ichor.rpc.reject("conflict.stale_generation") }
+    let .Some(i) = project.scene_index(scene.scene_id) else { return ichor.rpc.reject("scene.missing") }
+    if project.scenes[i] != scene { return ichor.rpc.reject("content.reload") }
+    let staged = run.current.clone()
+    let code = switch_cinema(mut staged, scene, content, generation)
+    finish_attempt(mut run, access, method, request, change, move binding, move staged, code)
+}
+
+priv fn switch_cinema(mut t: Timeline, scene: ichor.scene.Scene, content: ichor.content.State, generation: str) -> str {
+    let .Some(program) = std.mem.replace(mut t.program, .None) else { return "run.mode" }
+    let prior = adopted_generation(program)
+    let from = if prior.is_empty() { program.build.content_generation.clone() } else { prior }
+    if generation == from { return "content.stale" }
+    let world = ichor.content.World { pin: from.clone(), observation: t.sequence, bindings: [] }
+    for object in scene.objects {
+        if object.asset_kind == "cinema" { world.bindings.push(.{ asset_id: object.asset_id.clone(), kind: "cinema" }) }
+    }
+    ichor.content.adopt_world(mut world, content, t.sequence, from, generation, t.clock.paused, .Preserve) catch {
+        ichor.content.Error { code, .. } => return code
+    }
+    // Multiple switches at one barrier have no intervening acquisition.
+    // Beyond the replay horizon retain only the active choice.
+    if t.clock.tick > MAX_REPLAY { program.cinema_adoptions.clear() }
+    program.cinema_adoptions.retain { item => item.after_tick != t.clock.tick }
+    program.cinema_adoptions.push(.{ after_tick: t.clock.tick, generation: world.pin.clone() })
+    let _ = run_screen(program, scene, content) catch { ichor.cinema.Error { code, .. } => return code }
+    t.program = .Some(move program)
+    // Advance the observation, never the game clock. This invalidates a
+    // stale play request even when no actor or ECS revision has changed.
+    t.sync()
+}

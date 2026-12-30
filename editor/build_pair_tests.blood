@@ -1,0 +1,421 @@
+namespace ichoreditor
+
+priv fn collision_candidate() -> ichor.gamecode.Build {
+    let spec = ichor.gamecode.shooter_template().spec
+    let descriptor = ichor.gamecode.Descriptor.scene(spec)
+    descriptor.collision = .Some(ichor.content.CollisionImporter {
+        asset_id: "ridge", bootstrap: "source:ridge", scene_id: "scene-main",
+        object_id: "root", component: "Ground@2", field: "lift_mm",
+    })
+    let pin = ichor.gamecode.Pair {
+        base_generation: "cg-1", scene_revision: 0, project_snapshot: ichor.gamecode.hash("content"),
+        schema_digest: ichor.gamecode.hash("fields"), importer_digest: ichor.gamecode.hash("importer"),
+        product_hash: ichor.gamecode.hash("terrain"), product_key: ichor.gamecode.hash("recipe"),
+    }
+    ichor.gamecode.Build {
+        project_id: "p-demo", source_digest: ichor.gamecode.hash("game"), build_digest: ichor.gamecode.hash("built"),
+        profile: "release", catalog_digest: ichor.gamecode.hash(std.json.encode(descriptor)), descriptor,
+        content_generation: "cg-2-${ichor.gamecode.hash("next")}", pair: .Some(pin),
+        target: "linux-x86_64-dev", toolchain: "blood 0.0.26", toolchain_digest: ichor.gamecode.hash("blood"), symbol_digest: "",
+    }
+}
+
+priv fn collision_editor() -> Editor needs { std.test.Asserts } {
+    let catalog = ichor.catalog.State.new()
+    let state = ichor.scene.State.new()
+    let e = connected(mut catalog, mut state)
+    let .Some(cat) = e.client.catalog.clone() else { assert false; return e }
+    for method in ["code.status", "code.build", "code.restart", "content.pin", "run.start_authored", "run.play",
+        "code.build.receipt", "code.restart.receipt"] {
+        let read = method.ends_with("receipt") || method == "content.pin" || method == "code.status"
+        if cat.lookup(method).is_none() { cat.tools.push(Tool { name: method.clone(), effect: "build", read }) }
+    }
+    e.client.catalog = .Some(cat)
+    e.change(.Open { window: 1, kind: "Build and play" })
+    e.studio.builds = .Some(BuildState { project_id: "p-demo", project_revision: 3,
+        source_digest: ichor.gamecode.hash("game"), active: .None, candidate: .None })
+    e
+}
+
+priv fn answer_build(mut e: Editor, method: str, reply: ichor.rpc.Reply) needs { std.test.Asserts } {
+    let .Some(req) = e.client.pending.clone() else { std.test.fail_msg("Missing $method"); return }
+    assert req.work.method == method
+    e.answer(Answer { id: req.work.id, reply: reply.clone() }, 0)
+}
+
+priv fn inspect_pair(mut e: Editor, snapshot: str = "content") needs { std.test.Asserts } {
+    e.build_project(2, "content.pin", "")
+    assert e.client.review.is_none()
+    answer_build(mut e, "content.pin", ichor.rpc.success(ichor.content.Status {
+        revision: 7, content_generation: "cg-1", project_snapshot: ichor.gamecode.hash(snapshot), products: [],
+    }))
+    assert e.studio.inputs_for_build.is_some() && e.client.review.is_none() && e.client.pending.is_none()
+}
+
+priv fn stage_pair(mut e: Editor) needs { std.test.Asserts } {
+    inspect_pair(mut e)
+    e.build_project(2, "code.build", "release")
+    let .Some(review) = e.client.review.clone() else { assert false; return }
+    assert review.collision.is_some() && text_at(review.params, "content_generation") == "cg-1"
+    let .Some(base) = review.params.get_view("bootstrap") else { assert false; return }
+    assert text_at(base, "project_snapshot") == ichor.gamecode.hash("content")
+    assert (base.get("scene_revision") ?? .Null).as_u64() == .Some(0)
+    e.client.submit()
+    answer_build(mut e, "code.build", ichor.rpc.success(collision_candidate()))
+    assert e.studio.builds is .Some(state) && state.active.is_none() && state.candidate.is_some()
+    assert e.client.projection is .Some(p) && p.snapshot.content_generation == "cg-1"
+    let .Some(p) = e.client.projection else { assert false; return }
+    let response = std.json.object()
+    response.push("cursor", ichor.rpc.success(p.snapshot.cursor).data)
+    response.push("events", ichor.rpc.success(Vec.new<str>()).data)
+    answer_build(mut e, "session.subscribe", ichor.rpc.success(response.finish()))
+}
+
+test "E2E-CODE-002 collision inspection is scoped and ordinary builds keep the original generation" {
+    let e = collision_editor()
+    e.build_project(2, "code.build", "release")
+    let .Some(ordinary) = e.client.review.clone() else { assert false; return }
+    assert ordinary.params.get_view("bootstrap").is_none() && ordinary.collision.is_none()
+    assert !ordinary.matches_build(ichor.rpc.success(collision_candidate()).data)
+    e.client.review = .None
+    e.build_project(2, "content.pin", "")
+    let .Some(request) = e.client.pending.clone() else { assert false; return }
+    let result = ichor.rpc.success(ichor.content.Status {
+        revision: 7, content_generation: "cg-1", project_snapshot: ichor.gamecode.hash("content"), products: [],
+    })
+    e.answer(Answer { id: request.work.id + 1, reply: result.clone() }, 0)
+    assert e.studio.inputs_for_build.is_none() && e.client.pending.is_some()
+    for case in ["generation", "session", "catalog", "project", "source", "revision", "denied"] {
+        let late = e.clone()
+        let .Some(scene) = late.client.projection.clone() else { assert false; return }
+        let .Some(status) = late.studio.builds.clone() else { assert false; return }
+        let .Some(cat) = late.client.catalog.clone() else { assert false; return }
+        if case == "session" { cat.session = "other" }
+        if case == "catalog" { cat.version = "other" }
+        if case == "project" { late.client.target.project = "other" }
+        if case == "generation" { scene.snapshot.content_generation = "cg-other" }
+        if case == "source" { status.source_digest = ichor.gamecode.hash("changed") }
+        if case == "revision" { scene.snapshot.revision += 1 }
+        if case == "denied" { cat.tools.retain { t => t.name != "content.pin" } }
+        late.studio.builds = .Some(status)
+        late.client.projection = .Some(scene)
+        late.client.catalog = .Some(cat)
+        answer_build(mut late, "content.pin", result)
+        assert late.studio.inputs_for_build.is_none() && late.client.review.is_none()
+    }
+    answer_build(mut e, "content.pin", result)
+    e.build_project(2, "code.build", "release")
+    assert e.client.review is .Some(paired) && paired.collision.is_some()
+    let .Some(scene) = e.client.projection.clone() else { assert false; return }
+    scene.snapshot.revision += 1
+    e.client.projection = .Some(scene)
+    e.client.submit()
+    assert e.client.review.is_none() && e.client.pending.is_none()
+}
+
+test "E2E-CODE-002 a paired candidate cannot cross inputs and a restart must match every reviewed pin" {
+    let e = collision_editor()
+    stage_pair(mut e)
+    let candidate = collision_candidate()
+    let changed = e.clone()
+    inspect_pair(mut changed, "reimport")
+    changed.build_project(2, "code.restart", "")
+    assert changed.client.review.is_none() && changed.client.pending.is_none()
+    e.build_project(2, "code.restart", "")
+    let .Some(review) = e.client.review.clone() else { assert false; return }
+    assert review.matches_build(ichor.rpc.success(candidate).data)
+    assert text_at(review.params, "catalog_digest") == candidate.catalog_digest
+    assert text_at(review.params, "content_generation") == candidate.content_generation
+    let tampered = e.clone()
+    let changed_review = review.clone()
+    changed_review.params = std.json.Value.parse(review.params.encode().replace(candidate.catalog_digest, ichor.gamecode.hash("wrong")))?
+    tampered.client.review = .Some(changed_review)
+    tampered.client.submit()
+    assert tampered.client.review.is_none() && tampered.client.pending.is_none()
+    for case in ["catalog", "source", "generation", "product", "descriptor", "pair"] {
+        let invalid = candidate.clone()
+        let .Some(pin) = invalid.pair.clone() else { assert false; return }
+        if case == "catalog" { invalid.catalog_digest = ichor.gamecode.hash("wrong") }
+        if case == "source" { invalid.source_digest = ichor.gamecode.hash("wrong") }
+        if case == "generation" { invalid.content_generation = "cg-1" }
+        if case == "product" { pin.product_hash = ichor.gamecode.hash("wrong"); invalid.pair = .Some(pin) }
+        if case == "descriptor" { invalid.descriptor.version += 1 }
+        if case == "pair" { invalid.pair = .None }
+        assert !review.matches_build(ichor.rpc.success(invalid).data)
+        let lost = e.clone()
+        lost.client.submit()
+        answer_build(mut lost, "code.restart", ichor.rpc.success(invalid))
+        assert lost.client.unresolved.is_some() && lost.client.phase == .Lost
+        assert lost.studio.builds is .Some(untouched) && untouched.active.is_none() && untouched.candidate.is_some()
+    }
+    let .Some(p) = e.client.projection else { assert false; return }
+    let .Some(draft) = draft_for(p.snapshot, "root", "Name") else { assert false; return }
+    e.client.drafts.insert(4, draft)
+    e.client.submit()
+    assert e.client.pending.is_none() && e.client.drafts.contains(4)
+}
+
+priv fn pair_page(e: Editor, active: ichor.gamecode.Build) -> std.json.Value needs { std.test.Asserts } {
+    let .Some(cat) = e.client.catalog else { assert false; return .Null }
+    let pins = ichor.catalog.VerificationPins {
+        project_id: active.project_id.clone(), project_revision: 0, content_generation: active.content_generation.clone(),
+        engine_revision: "engine", backend_revision: "backend", build_revision: active.build_digest.clone(),
+        source_digest: active.source_digest.clone(),
+        catalog_digest: active.catalog_digest.clone(),
+    }
+    let page = std.json.object()
+    page.push("catalog", string("verification"))
+    page.push("catalog_id", string("verification"))
+    page.push("catalog_version", string("1.0"))
+    page.push("writer", string(cat.writer))
+    page.push("session_incarnation", string(cat.session))
+    page.push("digest", string("sha256:${ichor.gamecode.hash("verification page")}"))
+    page.push("revision", std.json.Value.from_u64(cat.revision))
+    page.push("projection", ichor.rpc.success<Vec<str>>(["pins"]).data)
+    let entries: Vec<std.json.Value> = []
+    for name in ["run.start_authored", "run.play"] {
+        let row = std.json.object()
+        row.push("kind", string("operation"))
+        row.push("id", string(name))
+        row.push("pins", ichor.rpc.success(pins).data)
+        entries.push(row.finish())
+    }
+    page.push("entries", ichor.rpc.success(entries).data)
+    page.push("next", .Null)
+    page.finish()
+}
+
+priv fn paired_status(build: ichor.gamecode.Build) -> ichor.rpc.Reply {
+    let status = std.json.object()
+    status.push("project_id", string(build.project_id))
+    status.push("project_revision", std.json.Value.from_u64(3))
+    status.push("source_digest", string(build.source_digest))
+    status.push("active", ichor.rpc.success(build).data)
+    status.push("candidate", .Null)
+    ichor.rpc.success(status.finish())
+}
+
+test "E2E-CODE-002 a paired restart reads the new snapshot and rejects mixed or stale launch catalogs" {
+    let e = collision_editor()
+    stage_pair(mut e)
+    let build = collision_candidate()
+    e.build_project(2, "code.restart", "")
+    e.client.submit()
+    answer_build(mut e, "code.restart", ichor.rpc.success(build))
+    assert e.studio.builds.is_none() && e.studio.verified_build.is_none()
+    let .Some(p) = e.client.projection.clone() else { assert false; return }
+    assert p.snapshot.content_generation == "cg-1"
+    p.snapshot.content_generation = build.content_generation.clone()
+    answer_build(mut e, "session.snapshot", ichor.rpc.success(p.snapshot))
+    answer_build(mut e, "code.status", paired_status(build))
+    assert e.studio.active(p.snapshot).is_none() && e.studio.playable(p.snapshot).is_none()
+    let data = pair_page(e, build)
+    let raw = data.encode()
+    for broken in [raw.replace("run.play", "run.start_authored"), raw.replace("session-a", "other"),
+        raw.replace(ichor.gamecode.hash("verification page"), "bad"), raw.replace("backend", ""),
+        raw.replace(build.build_digest, ichor.gamecode.hash("stale")), raw.replace(build.catalog_digest, ichor.gamecode.hash("other")),
+        raw.replace(build.source_digest, ichor.gamecode.hash("prior")), raw.replace(build.content_generation, "cg-1")] {
+        let denied = e.clone()
+        answer_build(mut denied, "control.discover", ichor.rpc.success(std.json.Value.parse(broken)?))
+        assert denied.studio.playable(p.snapshot).is_none() && denied.studio.status.contains("catalog mismatch")
+    }
+    answer_build(mut e, "control.discover", ichor.rpc.success(data))
+    assert e.studio.active(p.snapshot) is .Some(active) && active.build_digest == build.build_digest
+    assert e.client.projection is .Some(after) && after.snapshot.content_generation == build.content_generation
+    e.select(2, "root", 0)
+    e.run_action(2, "run.start_authored")
+    assert e.client.review is .Some(play) && text_at(play.params, "build_digest") == build.build_digest
+    let stale = e.clone()
+    stale.client.submit()
+    answer_build(mut stale, "run.start_authored", ichor.rpc.reject("build.stale"))
+    assert stale.launch_build(p.snapshot).is_none() && stale.studio.status.contains("verify the active build")
+    let .Some(cat) = e.client.catalog.clone() else { assert false; return }
+    cat.tools.retain { t => t.name != "run.play" }
+    e.client.catalog = .Some(cat)
+    e.guard_build()
+    assert e.studio.playable(p.snapshot).is_none() && e.client.review.is_none()
+}
+
+test "E2E-CODE-002 stale and unauthorized replies do not stage or confirm the original paired build" {
+    let e = collision_editor()
+    inspect_pair(mut e)
+    e.build_project(2, "code.build", "release")
+    let .Some(item) = e.client.review.clone() else { assert false; return }
+    let build = collision_candidate()
+    let source = ichor.rpc.success(build).data.encode()
+    for invalid in [source.replace(ichor.gamecode.hash("content"), ichor.gamecode.hash("other")),
+        source.replace("cg-1", "cg-old"), source.replace("source:ridge", "product:ridge"),
+        source.replace(build.catalog_digest, ichor.gamecode.hash("other")), source.replace(build.content_generation, "cg-1")] {
+        assert !item.matches_build(std.json.Value.parse(invalid)?)
+    }
+    e.client.submit()
+    let late = e.clone()
+    let .Some(scope) = late.client.catalog.clone() else { assert false; return }
+    scope.tools.retain { t => t.name != "code.build" }
+    late.client.catalog = .Some(scope)
+    let .Some(req) = late.client.pending.clone() else { assert false; return }
+    assert !req.sent
+    late.answer(Answer { id: req.work.id, delivery: "retired", reply: ichor.rpc.success(build) }, 0)
+    assert late.client.pending.is_some() && late.client.unresolved.is_none() && late.client.phase == .Live
+    let interrupted = late.clone()
+    interrupted.client.lost("permission.changed")
+    assert interrupted.client.pending.is_none() && interrupted.client.unresolved.is_none()
+    answer_build(mut late, "code.build", ichor.rpc.success(build))
+    assert late.client.unresolved is .Some(original) && original.params == item.params
+    assert late.client.pending.is_none() && late.client.private_scope().is_none()
+    assert late.studio.builds is .Some(unmodified) && unmodified.candidate.is_none()
+    assert late.client.unresolved.is_some() && late.client.phase == .Lost
+    answer_build(mut e, "code.build", ichor.rpc.reject("permission.denied"))
+    assert e.studio.inputs_for_build.is_none() && e.studio.status.contains("trusted build access")
+    assert e.studio.builds is .Some(untouched) && untouched.candidate.is_none()
+    e.client.unresolved = .Some(item)
+    e.client.recover()
+    answer_build(mut e, "code.build.receipt", ichor.rpc.reject("build.failed"))
+    assert e.client.unresolved.is_some()
+    e.client.recover()
+    let recovered = e.clone()
+    let stale = e.clone()
+    let failure = r#"{"source_digest":"SOURCE","toolchain_digest":"COMPILER","diagnostics":[
+        {"severity":"error","code":"blood.compile","message":"private","location":{"uri":"src/game.blood","line":8,"column":18}}]}"#
+        .replace("SOURCE", build.source_digest).replace("COMPILER", build.toolchain_digest)
+    let report = ichor.rpc.Reply { code: "build.failed", data: std.json.Value.parse(failure)? }
+    answer_build(mut recovered, "code.build.receipt", report)
+    assert recovered.client.unresolved.is_none() && recovered.studio.status.contains("src/game.blood:8:18") &&
+        !recovered.studio.status.contains("private")
+    let .Some(newer) = stale.studio.builds.clone() else { assert false; return }
+    newer.source_digest = ichor.gamecode.hash("newer")
+    stale.studio.builds = .Some(newer)
+    answer_build(mut stale, "code.build.receipt", report)
+    assert stale.client.unresolved.is_none() && !stale.studio.status.contains("src/game.blood")
+    let .Some(cat) = e.client.catalog.clone() else { assert false; return }
+    cat.tools.retain { t => t.name != "code.build.receipt" }
+    e.client.catalog = .Some(cat)
+    answer_build(mut e, "code.build.receipt", ichor.rpc.success(build))
+    assert e.client.unresolved.is_some() && e.studio.builds is .Some(original) && original.candidate.is_none()
+}
+
+test "E2E-CODE-002 an external activation refreshes the unchanged scene cursor once and preserves open drafts" {
+    let e = collision_editor()
+    let build = collision_candidate()
+    e.build_project(2, "code.status", "")
+    answer_build(mut e, "code.status", paired_status(build))
+    let .Some(p) = e.client.projection.clone() else { assert false; return }
+    assert p.snapshot.content_generation == "cg-1" && e.launch_build(p.snapshot).is_none()
+    let missing = e.clone()
+    answer_build(mut missing, "session.snapshot", ichor.rpc.success(p.snapshot))
+    assert missing.client.pending.is_none() && missing.launch_build(p.snapshot).is_none()
+    let protected = e.clone()
+    let .Some(draft) = draft_for(p.snapshot, "root", "Name") else { assert false; return }
+    protected.client.drafts.insert(3, draft)
+    p.snapshot.content_generation = build.content_generation.clone()
+    answer_build(mut protected, "session.snapshot", ichor.rpc.success(p.snapshot))
+    assert protected.client.drafts.contains(3) && protected.client.pending.is_none()
+    assert protected.client.projection is .Some(prior) && prior.snapshot.content_generation == "cg-1"
+    answer_build(mut e, "session.snapshot", ichor.rpc.success(p.snapshot))
+    let page = pair_page(e, build)
+    answer_build(mut e, "control.discover", ichor.rpc.success(page))
+    assert e.launch_build(p.snapshot) is .Some(ready) && ready.build_digest == build.build_digest
+    let .Some(cat) = e.client.catalog.clone() else { assert false; return }
+    cat.writer = "different"
+    e.client.catalog = .Some(cat)
+    assert e.launch_build(p.snapshot).is_none()
+}
+
+test "E2E-CODE-002 Package project rechecks a paired release and never packages the previous source" {
+    let e = collision_editor()
+    let build = collision_candidate()
+    let .Some(pair) = build.pair else { assert false; return }
+    let .Some(p) = e.client.projection.clone() else { assert false; return }
+    p.snapshot.content_generation = build.content_generation.clone()
+    e.client.projection = .Some(p.clone())
+    let .Some(cat) = e.client.catalog.clone() else { assert false; return }
+    cat.tools.push(Tool { name: "export.prepare", effect: "execute" })
+    e.client.catalog = .Some(cat)
+    e.change(.Open { window: 1, kind: "Package project" })
+    let .Some(id) = e.layout.canonical("Package project") else { assert false; return }
+    e.delivery = Delivery {
+        revision: .Some(7), prepared: pair.project_snapshot.clone(),
+        staged: .Some(StagedScenes { project_id: "p-demo", revision: 0, content_revision: 7, roots: ["scene-main"] }),
+        published: .Some(ContentPin { revision: 7, project_snapshot: pair.project_snapshot.clone(),
+            content_generation: build.content_generation.clone() }),
+    }
+    e.build_project(id, "code.status", "")
+    answer_build(mut e, "code.status", paired_status(build))
+    assert e.studio.active(p.snapshot).is_none()
+    let page = pair_page(e, build)
+    answer_build(mut e, "control.discover", ichor.rpc.success(page))
+    assert e.studio.active(p.snapshot) is .Some(current) && current.build_digest == build.build_digest
+    e.package_action(id, "export.prepare")
+    assert e.client.review is .Some(review) && text_at(review.params, "build_digest") == build.build_digest &&
+        text_at(review.params, "content_generation") == build.content_generation
+    e.client.review = .None
+    let .Some(status) = e.studio.builds.clone() else { assert false; return }
+    status.source_digest = ichor.gamecode.hash("pending")
+    e.studio.builds = .Some(status)
+    e.package_action(id, "export.prepare")
+    assert e.studio.active(p.snapshot).is_none() && e.client.review.is_none() && e.client.pending.is_none()
+}
+
+priv fn connect_build_owner(mut e: Editor, mut catalog: ichor.catalog.State, mut scene: ichor.scene.State)
+    needs { std.test.Asserts } {
+    let owner = ichor.rpc.Access { writer: "human", profile: "desk", edit: true, build: true, cursor_key: "build-owner" }
+    e.client.discover()
+    while e.client.pending.clone() is .Some(request) {
+        assert request.work.method == "control.discover"
+        let page = ichor.catalog.handle(mut catalog, owner, request.work.method, request.work.params)
+        assert page.code.is_empty()
+        e.answer(request.work.answer(move page), 0)
+    }
+    assert e.client.phase == .Confirm
+    e.client.refresh()
+    while e.client.pending.clone() is .Some(request) {
+        assert request.work.method == "session.snapshot" || request.work.method == "session.subscribe"
+        let reply = ichor.scene.handle(mut scene, owner, request.work.method, request.work.params)
+        assert reply.code.is_empty()
+        e.answer(request.work.answer(move reply), 0)
+    }
+    assert e.client.phase == .Live
+}
+
+test "E2E-CODE-002 a retired paired compile recovers only through its original receipt after discovery" {
+    let catalog = ichor.catalog.State.new()
+    catalog.trusted_source = true
+    catalog.owner_writer = "human"
+    catalog.owner_profile = "desk"
+    catalog.session_incarnation = "session-a"
+    let scene = ichor.scene.State.new()
+    let e = Editor.new(Target { endpoint: "test/owner.grant" }, "fixture")
+    connect_build_owner(mut e, mut catalog, mut scene)
+    e.change(.Open { window: 1, kind: "Build and play" })
+    let build = collision_candidate()
+    e.studio.builds = .Some(BuildState { project_id: "p-demo", project_revision: 3,
+        source_digest: build.source_digest.clone(), active: .None, candidate: .None })
+    inspect_pair(mut e)
+    e.build_project(2, "code.build", "release")
+    e.client.submit()
+    let .Some(write) = e.client.pending.clone() else { assert false; return }
+    let key = text_at(write.work.params, "idempotency_key")
+    assert write.work.method == "code.build" && !key.is_empty() && write.work.params.get_view("bootstrap").is_some()
+    let .Some(scope) = e.client.catalog.clone() else { assert false; return }
+    scope.tools.retain { t => t.name != "code.build" }
+    e.client.catalog = .Some(scope)
+    let failure = r#"{"source_digest":"SOURCE","toolchain_digest":"COMPILER","diagnostics":[
+        {"severity":"error","code":"blood.compile","message":"private","location":{"uri":"src/game.blood","line":8,"column":18}}]}"#
+        .replace("SOURCE", build.source_digest).replace("COMPILER", build.toolchain_digest)
+    let report = ichor.rpc.Reply { code: "build.failed", data: std.json.Value.parse(failure)? }
+    e.answer(write.work.answer(report.clone()), 0)
+    assert e.client.phase == .Lost && e.client.unresolved is .Some(original) && original.params == write.work.params
+    assert !e.studio.status.contains("src/game.blood") && !e.studio.status.contains("private")
+    e.client.recover()
+    assert e.client.pending.is_none() && e.client.private_scope().is_none()
+    connect_build_owner(mut e, mut catalog, mut scene)
+    e.client.recover()
+    let .Some(read) = e.client.pending.clone() else { assert false; return }
+    assert read.work.method == "code.build.receipt" && read.work.params == write.work.params &&
+        text_at(read.work.params, "idempotency_key") == key && read.grant is .Some(tool) && tool.read
+    e.answer(read.work.answer(move report), 0)
+    assert e.client.unresolved.is_none() && e.client.pending.is_none() && e.client.review.is_none()
+    assert e.studio.status.contains("src/game.blood:8:18") && !e.studio.status.contains("private") &&
+        !e.client.status.contains("private")
+    assert e.studio.builds is .Some(state) && state.active.is_none() && state.candidate.is_none()
+}

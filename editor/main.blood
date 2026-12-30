@@ -7,18 +7,51 @@ fn release(mut runner: ui.app.Runner<u64, Action>, window: u64, surface: u64, im
 }
 
 fn synchronize(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) needs { ui.WindowHost } {
+    // Restoring a profile can replace a root without resizing its live
+    // window. Even a previously matching host can now differ from the
+    // saved size. Refresh before stamping views and dispatching input.
+    e.measured.clear()
+    for i in 0..e.layout.roots.len() {
+        if e.layout.roots[i].suspended { continue }
+        let id = e.layout.roots[i].id
+        e.observe_extent(id, runner.window(id))
+    }
     synchronize_play(mut e, mut runner)
+    synchronize_world(mut e, mut runner)
+    synchronize_capture(mut e, mut runner)
     synchronize_trials(mut e, mut runner)
+    synchronize_mesh(mut e, mut runner)
+    synchronize_cinema(mut e, mut runner)
+    synchronize_terrain(mut e, mut runner)
+    synchronize_paint(mut e, mut runner)
+    // Covered siblings stay hidden. A fitted active picture also keeps
+    // its upload, but its visible pane still requests a new frame.
+    let covered: Vec<u64> = []
+    for id in e.views.keys_view().to_vec() {
+        let .Some(old) = e.views.get_view(id) else { continue }
+        let window = old.stamp.window
+        let held = !old.covered.is_none()
+        let uploaded_on = old.surface
+        if !runner.is_open(window) { continue }
+        let surface = runner.window_handle(window)
+        if e.hold_pane(id, window, surface) { covered.push(id) }
+        else if e.hold_active(id, surface) {
+            covered.push(id)
+            if !held { runner.invalidate(window); runner.wake_now() }
+        } else if held || uploaded_on != surface { runner.invalidate(window); runner.wake_now() }
+    }
     let wanted: Vec<Stamp> = []
+    let serial = e.frame_serial
     let preview: Option<Picture> = .None
     if e.client.phase == .Live && e.client.projection is .Some(p) {
+        let scenes = e.client.allowed("session.snapshot")
         for root in e.layout.roots {
             if !runner.is_open(root.id) { continue }
             for tabs in root.groups {
                 if !e.visible(root, tabs) { continue }
                 for panel in tabs.panels {
-                    if panel.id == tabs.active && panel.kind == "Scene" {
-                        wanted.push(e.frame(root, panel, p))
+                    if panel.id == tabs.active && panel.kind == "Scene" && scenes {
+                        wanted.push(e.scene_upload(root, panel, p, runner.window_handle(root.id), mut serial))
                     } else if panel.id == tabs.active && panel.kind == "Build and play" && e.studio.run is .Some(run) {
                         wanted.push(run.run_stamp(root, panel))
                     } else if panel.id == tabs.active && panel.kind == "Workspace graphics" &&
@@ -33,28 +66,50 @@ fn synchronize(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) needs { ui
             }
         }
     }
+    e.frame_serial = serial
+    if e.grab is .Some(active) && !wanted.contains(active.source) { e.grab = .None }
     synchronize_preview(mut e, mut runner, preview)
     let previous = e.views.keys_view().to_vec()
     for id in previous {
-        if e.views.get_view(id) is .Some(view) && wanted.contains(view.stamp) && view.quiet == e.layout.quiet &&
-            view.focus == e.focus_id(id) && !view.image.is_none() && view.surface == runner.window_handle(view.stamp.window) { continue }
-        if e.views.remove(id) is .Some(old) { release(mut runner, old.stamp.window, old.surface, old.image) }
+        if covered.contains(id) { continue }
+        if e.views.get_view(id) is .Some(view) && view.reusable(wanted, runner.window_handle(view.stamp.window),
+            if e.layout.canonical("Build and play") == .Some(id) { .Baked } else { .Vector },
+            e.focus_id(id), e.layout.quiet) { continue }
+        if e.views.remove(id) is .Some(old) {
+            release(mut runner, old.stamp.window, old.surface, if old.covered.is_none() { old.image } else { old.covered })
+        }
     }
+    if e.picture_read(wanted) { runner.wake_now() }
     for source in wanted {
         if e.views.contains(source.panel) { continue }
-        let .Some(p) = e.client.projection else { return }
-        let view = e.extract_view(p.snapshot, source) catch {
-            ichor.render.Error { code, .. } => { e.notice = "Viewport unavailable · $code"; continue },
+        let view = if source.published.is_some() {
+            let .Some(shot) = e.take_picture(source) else { continue }
+            move shot
+        } else {
+            let .Some(live) = e.client.projection else { return }
+            e.extract_view(live.snapshot, source) catch {
+                ichor.render.Error { code, .. } => { e.notice = "Viewport unavailable · $code"; continue },
+            }
         }
+        let .Some(p) = e.client.projection else { return }
         view.surface = runner.window_handle(source.window)
+        if source.published.is_some() {
+            view.pane = e.split_rect(source.panel)
+            view.maximized = e.zoom.contains(source.window)
+        }
         view.focus = e.focus_id(source.panel)
         view.quiet = e.layout.quiet
-        let pixels = if e.layout.canonical("Build and play") == .Some(source.panel) &&
-            e.studio.run is .Some(active) && active.image is .Some(image) { image.pixels.clone() }
-            else { view.guides() }
+        let playing = e.layout.canonical("Build and play") == .Some(source.panel)
+        let pixels = if playing && e.studio.run is .Some(active) && active.image is .Some(image) { image.pixels.clone() }
+            else if playing { view.guides() }
+            else if source.published.is_some() { view.frame.rgba.clone() }
+            else { view.stage_pixels(p.snapshot) }
+        let scale: u64 = if playing || source.published.is_some() { 1 } else { STAGE_SCALE }
         let _ = runner.with_window(source.window) { mut host =>
-            view.image = host.upload_image(pixels, FRAME_W, FRAME_H)
+            view.image = host.upload_image(pixels, source.image_width() * scale, source.image_height() * scale)
         }
+        // Only the uploaded surface and its pick buffer survive this draw.
+        view.art = []
         // A failed upload stays pending until the next host tick, without
         // forcing a busy redraw on a temporarily unavailable surface.
         let uploaded = !view.image.is_none()
@@ -67,8 +122,9 @@ fn synchronize(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) needs { ui
 
 priv fn run(mut e: Editor, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>,
     requests: std.sync.Channel<Listen>, replies: std.sync.Channel<Wave>) -> u8
-    needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc } {
+    needs { ui.WindowHost, ui.desktop.Host, DraftStore, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc } {
     let runner = ui.app.Runner.open<u64, Action>()
+    let observed = Map.new<u64, ObservedDisplay>()
     defer runner.close()
     let launching: Option<Starting> = .None
     defer end_start(move launching)
@@ -78,6 +134,8 @@ priv fn run(mut e: Editor, inbox: std.sync.Channel<Work>, outbox: std.sync.Chann
     defer stop_sound(move game_sound)
     let run_sound: Option<Output> = .None
     defer stop_sound(move run_sound)
+    let cinema_sound: Option<CinemaOutput> = .None
+    defer stop_cinema_sound(move cinema_sound)
     let microphone: Option<Microphone> = .None
     defer cancel_speech(move microphone)
     while runner.next(mut e, shell, draw, update) {
@@ -117,7 +175,12 @@ priv fn run(mut e: Editor, inbox: std.sync.Channel<Work>, outbox: std.sync.Chann
         e.drive_tick(runner.now_ns())
         if ticking && !e.studio.pacer.running() { runner.invalidate_all(); runner.wake_now() }
         e.preview_tick()
+        e.refresh_stage()
+        if e.cinema_tick() { runner.invalidate_all() }
+        cinema_sound = cinema_audio_tick(move cinema_sound, mut e)
         e.play_tick()
+        if e.private_tick() { runner.invalidate_all(); runner.wake_now() }
+        if e.drafts_private.quit { runner.request_quit() }
         if std.mem.replace(mut e.client.pending, .None) is .Some(pending) {
             if !pending.sent && inbox.try_send(pending.work.clone()).is_ok() { pending.sent = true }
             e.client.pending = .Some(move pending)
@@ -145,19 +208,19 @@ priv fn run(mut e: Editor, inbox: std.sync.Channel<Work>, outbox: std.sync.Chann
             }
             runner.invalidate(release.window)
             runner.wake_now()
-        } else if e.clipboard is .Some(window) {
+        } else if e.take_canvas_copy() is .Some((window, value, report)) {
             let copied = false
-            let value = if e.copy_report { e.layout_report() } else { PROMPT }
             let _ = runner.with_window(window) { mut host => copied = host.clipboard_write(value) }
             e.client.status = if !copied { "Clipboard unavailable • Copy the displayed text manually" }
-                else if e.copy_report { "Sanitized layout report copied" } else { "Prompt copied" }
-            e.copy_report = false
-            e.clipboard = .None
+                else if report { "Sanitized layout report copied" } else { "Prompt copied" }
             runner.invalidate(window)
             runner.wake_now()
         }
+        sync_displays(mut e, mut runner, mut observed)
         let loading = e.reload
         e.saves()
+        if e.layout_files() { runner.invalidate_all(); runner.wake_now() }
+        if e.key_files() { runner.invalidate_all(); runner.wake_now() }
         if e.music.take.browser.list || e.music.take.browser.submit {
             e.take_files()
             runner.invalidate_all()
@@ -169,8 +232,10 @@ priv fn run(mut e: Editor, inbox: std.sync.Channel<Work>, outbox: std.sync.Chann
             runner.wake_now()
         }
         if loading { runner.invalidate_all(); runner.wake_now() }
+        sync_keyboard(mut e, mut runner)
         deliver_focus(mut e, mut runner)
         synchronize(mut e, mut runner)
+        if e.refresh_locate_mark() is .Some(window) { runner.invalidate(window); runner.wake_now() }
     }
     if runner.has_open_error(1) { return 2 }
     0
@@ -183,7 +248,7 @@ fn arguments(args: Vec<str>, profiles: str) -> Option<Target> {
         if i + 1 >= args.len() || args[i + 1].is_empty() { return .None }
         match args[i] {
             "--endpoint" => target.endpoint = args[i + 1].clone(),
-            "--project" => target.project = args[i + 1].clone(),
+            "--project" => { target.project = args[i + 1].clone(); target.explicit_project = true },
             "--scene" => { target.scene = args[i + 1].clone(); target.explicit_scene = true },
             "--profile" => target.device = args[i + 1].clone(),
             "--profiles-dir" => target.profiles = args[i + 1].clone(),
@@ -195,7 +260,8 @@ fn arguments(args: Vec<str>, profiles: str) -> Option<Target> {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live,
+        DraftKeychain, DraftStore.Live, std.tasks.PoolTasks } {
         let args = std.os.args()
         let profiles = if std.sys.Env.var("HOME") is .Some(home) { std.path.join(home, ".ichor/profiles") } else { "" }
         let .Some(target) = arguments(args, profiles) else {

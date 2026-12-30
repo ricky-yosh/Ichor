@@ -1,0 +1,191 @@
+namespace ichor.cinema
+
+priv fn shift(time: u64, delta: i64, id: str) -> u64 fails { Error } {
+    // Inputs come from a validated sequence and a bounded tick delta.
+    let result = time.to_i64() + delta
+    if result < 0 || result > MAX_TIME.to_i64() { fail error("cinema.range", id) }
+    result.to_u64()
+}
+
+priv fn ripple(mut s: Sequence, index: u64, c: Command) fails { Error } {
+    if c.delta == 0 || c.delta < -LIMIT.to_i64() || c.delta > LIMIT.to_i64() { fail error("cinema.range", c.shot) }
+    let links: Set<str> = []
+    for id in c.linked {
+        if !links.insert(id.clone()) { fail error("cinema.link", id) }
+    }
+    s.duration = shift(s.duration, c.delta, c.shot)?
+    for i in 0..s.shots.len() {
+        let shot = s.shots[i].clone()
+        if i > index { shot.start = shift(shot.start, c.delta, shot.id)? }
+        if i >= index { shot.end = shift(shot.end, c.delta, shot.id)? }
+        for key in mut shot.keys {
+            if links.remove(key.id) { key.tick = shift(key.tick, c.delta, key.id)? }
+        }
+        sort_keys(mut shot)
+        s.shots[i] = move shot
+    }
+    for track in mut s.tracks {
+        let offset = c.delta * track.units().to_i64()
+        for clip in mut track.clips {
+            if !links.remove(clip.id) { continue }
+            clip.start = shift(clip.start, offset, clip.id)?
+            clip.end = shift(clip.end, offset, clip.id)?
+        }
+        sort_clips(mut track)
+    }
+    if links.len() > 0 { fail error("cinema.link", links.items_view()[0]) }
+}
+
+priv fn sort_keys(mut shot: Shot) {
+    shot.keys.sort_by { (a: Key, b: Key) -> std.Ordering =>
+        if a.tick == b.tick { a.channel.cmp(b.channel) } else { a.tick.cmp(b.tick) }
+    }
+}
+
+priv fn edit_key(mut shot: Shot, mut retired: Vec<str>, c: Command) fails { Error } {
+    if c.op == "cinema.key.add" {
+        shot.keys.push(c.key.clone() ?? fail error("cinema.key", c.shot))
+        sort_keys(mut shot)
+        return
+    }
+    let id = if c.key is .Some(key) { key.id.clone() } else { c.id.clone() }
+    for i in 0..shot.keys.len() {
+        if shot.keys[i].id != id { continue }
+        match c.op {
+            "cinema.key.remove" => {
+                shot.keys.retain { key => key.id != id }
+                retired.push(id.clone())
+            },
+            "cinema.key.retime" => shot.keys[i].tick = c.tick,
+            "cinema.key.replace" => shot.keys[i] = c.key.clone() ?? fail error("cinema.key", id),
+            _ => fail error("validation.failed", id),
+        }
+        sort_keys(mut shot)
+        return
+    }
+    fail error("cinema.missing", id)
+}
+
+fn edit_shot(mut s: Sequence, c: Command) fails { Error } {
+    for i in 0..s.shots.len() {
+        if s.shots[i].id != c.shot { continue }
+        let start = s.shots[i].start
+        let end = s.shots[i].end
+        match c.op {
+            "cinema.shot.bind" => s.shots[i].camera = c.camera.clone(),
+            "cinema.shot.split" => {
+                if c.tick <= start || c.tick >= end { fail error("cinema.range", c.shot) }
+                let shot = Shot { id: c.id.clone(), camera: c.camera.clone(), start: c.tick, end }
+                for key in s.shots[i].keys { if key.tick >= c.tick { shot.keys.push(key.clone()) } }
+                s.shots[i].keys.retain { key => key.tick < c.tick }
+                s.shots[i].end = c.tick
+                s.shots.push(move shot)
+                s.shots.sort_by { (a: Shot, b: Shot) -> std.Ordering => a.start.cmp(b.start) }
+            },
+            "cinema.shot.roll" => {
+                if i + 1 >= s.shots.len() || c.tick <= start || c.tick >= s.shots[i + 1].end {
+                    fail error("cinema.range", c.shot)
+                }
+                s.shots[i].end = c.tick
+                s.shots[i + 1].start = c.tick
+            },
+            "cinema.shot.ripple" => ripple(mut s, i, c)?,
+            "cinema.shot.remove" => {
+                if i > 0 && s.shots[i - 1].id == c.replacement { s.shots[i - 1].end = end }
+                else if i + 1 < s.shots.len() && s.shots[i + 1].id == c.replacement { s.shots[i + 1].start = start }
+                else { fail error("cinema.gap", c.shot) }
+                for key in s.shots[i].keys { s.retired.push(key.id.clone()) }
+                s.retired.push(c.shot.clone())
+                s.shots.retain { shot => shot.id != c.shot }
+            },
+            _ => edit_key(mut s.shots[i], mut s.retired, c)?,
+        }
+        return
+    }
+    fail error("cinema.missing", c.shot)
+}
+
+priv fn sort_clips(mut track: Track) {
+    track.clips.sort_by { (a: Clip, b: Clip) -> std.Ordering => a.start.cmp(b.start) }
+}
+
+priv fn edit_clip(mut track: Track, mut retired: Vec<str>, c: Command) fails { Error } {
+    if c.op == "cinema.clip.add" {
+        track.clips.push(c.clip.clone() ?? fail error("cinema.range", c.track))
+        sort_clips(mut track)
+        return
+    }
+    for i in 0..track.clips.len() {
+        if track.clips[i].id != c.id { continue }
+        let old = track.clips[i].clone()
+        let invalid = error("cinema.range", c.id)
+        match c.op {
+            "cinema.clip.remove" => {
+                track.clips.retain { clip => clip.id != c.id }
+                retired.push(c.id.clone())
+            },
+            "cinema.clip.move" => {
+                if c.start > MAX_TIME { fail invalid }
+                track.clips[i].start = c.start
+                track.clips[i].end = c.start + (old.end - old.start)
+            },
+            "cinema.clip.trim" => {
+                if c.start > MAX_TIME || c.start + old.source_in < old.start { fail invalid }
+                track.clips[i].source_in = c.start + old.source_in - old.start
+                track.clips[i].start = c.start
+                track.clips[i].end = c.end
+            },
+            "cinema.clip.split" => {
+                if c.at <= old.start || c.at >= old.end { fail invalid }
+                // Never silently shorten a fade or apply it a second time.
+                if c.at < old.start + old.fade_in || c.at > old.end - old.fade_out {
+                    fail error("cinema.mix", c.id)
+                }
+                track.clips[i].end = c.at
+                track.clips[i].fade_out = 0
+                let right = old.clone()
+                right.id = c.right.clone()
+                right.start = c.at
+                right.source_in += c.at - old.start
+                right.fade_in = 0
+                track.clips.push(move right)
+            },
+            "cinema.clip.mix" => {
+                if track.ticks() { fail error("cinema.mix", c.id) }
+                track.clips[i].gain_db = c.gain_db
+                track.clips[i].fade_in = c.fade_in
+                track.clips[i].fade_out = c.fade_out
+            },
+            _ => fail error("validation.failed", c.id),
+        }
+        sort_clips(mut track)
+        return
+    }
+    fail error("cinema.missing", c.id)
+}
+
+fn edit_track(mut s: Sequence, c: Command) fails { Error } {
+    if c.op == "cinema.track.add" {
+        s.tracks.push(Track { id: c.id.clone(), kind: c.kind.clone(), actor: c.actor.clone(),
+            joint: c.joint.clone(), channel: c.channel.clone() })
+        return
+    }
+    for i in 0..s.tracks.len() {
+        if s.tracks[i].id != c.track { continue }
+        match c.op {
+            "cinema.track.bind" => {
+                s.tracks[i].actor = c.actor.clone()
+                s.tracks[i].joint = c.joint.clone()
+                s.tracks[i].channel = c.channel.clone()
+            },
+            "cinema.track.remove" => {
+                for clip in s.tracks[i].clips { s.retired.push(clip.id.clone()) }
+                s.retired.push(c.track.clone())
+                s.tracks.retain { track => track.id != c.track }
+            },
+            _ => edit_clip(mut s.tracks[i], mut s.retired, c)?,
+        }
+        return
+    }
+    fail error("cinema.missing", c.track)
+}

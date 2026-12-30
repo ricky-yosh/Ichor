@@ -9,6 +9,8 @@ pub struct ReplayMoment {
     pub build_digest: str
     pub tick: u64
     pub events: Vec<ichor.gamecode.GameEvent>
+    @std.Json(omit_empty: true) pub cinema: Option<ichor.cinema.Presentation> = .None
+    @std.Json(omit_empty: true) pub cinema_lease: Option<ichor.cinema.Cursor> = .None
 }
 
 @derive(std.Json, Eq)
@@ -38,6 +40,7 @@ priv fn difference(tick: u64, expected: ReplayTick, actual: ReplayTick) -> Optio
     if expected.code != actual.code { changed.push("input") }
     if expected.state_digest != actual.state_digest { changed.push("state") }
     if expected.events_digest != actual.events_digest { changed.push("events") }
+    if expected.cinema_digest != actual.cinema_digest { changed.push("cinema") }
     if changed.is_empty() { changed.push("digest") }
     .Some(Divergence {
         tick, expected_digest: expected.digest.clone(), actual_digest: actual.digest.clone(), changed,
@@ -76,15 +79,26 @@ priv fn verify_recording_at(record: Recording, scene: ichor.scene.Scene, build: 
         })
     }
     let moment: Option<ReplayMoment> = .None
-    let roots = match motion_roots(build, scene, content) {
+    let bindings = match scene_bindings(build, scene, content) {
         .Ok(value) => value,
         .Err(code) => return ichor.rpc.reject(code),
     }
+    let screen = ichor.cinema.Screen.live(scene, content, build, .None, 0) catch {
+        ichor.cinema.Error { code, .. } => return ichor.rpc.reject(code)
+    }
     let silent: Result<ichor.audio.SceneBank, ichor.audio.Error> = .Ok(ichor.audio.SceneBank.empty())
     let deadline = play_deadline()
+    let adoption: u64 = 0
     for i in 0..record.ticks.len() {
+        if adoption < record.cinema_adoptions.len() && record.cinema_adoptions[adoption].after_tick == i {
+            let generation = record.cinema_adoptions[adoption].generation
+            screen = ichor.cinema.Screen.adopted(scene, content, build, generation, screen.cursor(), i) catch {
+                ichor.cinema.Error { code, .. } => return ichor.rpc.reject(code)
+            }
+            adoption += 1
+        }
         let expected = record.ticks[i]
-        let code = play_frames(mut fresh.current, source, [expected.code], deadline, roots, silent)
+        let code = play_frames(mut fresh.current, source, [expected.code], deadline, mut bindings, mut screen, silent)
         if !code.is_empty() { return ichor.rpc.problem(code, ReplayFailure { tick: i + 1 }) }
         let .Some(program) = fresh.current.program else { return ichor.rpc.reject("run.mode") }
         let actual = program.ticks[i]
@@ -98,6 +112,7 @@ priv fn verify_recording_at(record: Recording, scene: ichor.scene.Scene, build: 
                 project_id: record.project_id.clone(), scene_id: record.scene_id.clone(),
                 project_revision: record.project_revision, content_generation: record.content_generation.clone(),
                 build_digest: record.build_digest.clone(), tick: event_tick, events: game.events.clone(),
+                cinema: program.cinema.clone(), cinema_lease: program.cursor.clone(),
             })
         }
         final_digest = actual.digest.clone()
@@ -153,6 +168,12 @@ priv fn replay_run(mut run: State, content: ichor.content.State, source: ichor.g
             ichor.render.validate_pinned(project, content, scene.scene_id) catch {
                 ichor.render.Error { code, .. } => return ichor.rpc.reject(code)
             }
+            for prior in run.receipts {
+                if prior.key != request.idempotency_key || prior.instance != request.expected_observation.world_incarnation ||
+                    !owns(prior.owner, access) { continue }
+                let denied = adopted_rights(prior.cinema_adoptions, scene, program.build, content)
+                if !denied.is_empty() { return ichor.rpc.reject(denied) }
+            }
             return reply
         },
     }
@@ -163,7 +184,7 @@ priv fn replay_run(mut run: State, content: ichor.content.State, source: ichor.g
     if record.sha256 != q.sha256 { return ichor.rpc.reject("replay.stale") }
     let result = verify_recording_at(record, scene, program.build, content, source, q.event_tick)
     // Record the result, without committing a gameplay event or advancing a cursor.
-    remember(mut run, access, request, move binding, move result)
+    remember(mut run, access, request, move binding, move result, record.cinema_adoptions)
 }
 
 pub fn replay(mut state: State, content: ichor.content.State, source: ichor.gamecode.State,

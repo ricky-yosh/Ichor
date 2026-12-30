@@ -1,0 +1,226 @@
+namespace ichoreditor
+
+fn SourcePanel.sprite_create(mut state: SourcePanel, scene: Snapshot) {
+    if state.source.is_some() || state.history.is_some() || !state.commands.is_empty() { return }
+    let i = state.sprite.input
+    let w = std.num.parse_u64(i.width) ?? 0
+    let h = std.num.parse_u64(i.height) ?? 0
+    let slots = std.num.parse_u64(i.colors) ?? 0
+    let palette = sprite_palette()
+    if slots == 0 || slots > palette.len() {
+        state.sprite.issue = "Start with 1–16 slots including transparency. Add colors in the palette."
+        return
+    }
+    palette.truncate(slots)
+    let command = std.json.object()
+    command.push("op", string("sprite.create"))
+    command.push("width", std.json.Value.from_u64(w))
+    command.push("height", std.json.Value.from_u64(h))
+    command.push("mode", string(i.mode))
+    command.push("name", string("Body"))
+    command.push("ticks", std.json.Value.from_u64(1))
+    command.push("palette", ichor.rpc.success(palette).data)
+    let _ = state.sprite_stage(scene, command.finish(), "Create $w × $h · ${i.mode} · transparent Body")
+}
+
+fn SpriteInput.paint(i: SpriteInput, samples: Vec<Vec<u64>>) -> Option<std.json.Value> {
+    let cmd = std.json.object()
+    cmd.push("frame", std.json.Value.from_u64(i.frame))
+    cmd.push("layer", std.json.Value.from_u64(i.layer))
+    if i.mask is .Some(rects) { cmd.push("mask", ichor.rpc.success(rects).data) }
+    if i.tool == "Pencil" || i.tool == "Fill" { cmd.push("value", std.json.Value.from_u64(i.ink.to_u64())) }
+    if i.tool == "Pencil" || i.tool == "Eraser" {
+        cmd.push("op", string(if i.tool == "Eraser" { "sprite.erase" } else { "sprite.pencil" }))
+        cmd.push("samples", ichor.rpc.success(samples).data)
+    } else if i.tool == "Fill" || i.transform() {
+        cmd.push("x", std.json.Value.from_u64(i.x))
+        cmd.push("y", std.json.Value.from_u64(i.y))
+        if i.tool == "Fill" { cmd.push("op", string("sprite.fill")) }
+        else {
+            if i.mask.is_none() { return .None }
+            cmd.push("op", string("sprite.transform"))
+            cmd.push("tool", string(std.text.lower(i.tool)))
+            cmd.push("turns", std.json.Value.from_u64(i.turns))
+            cmd.push("flip_x", .Bool(i.flip_x))
+            cmd.push("flip_y", .Bool(i.flip_y))
+        }
+    } else { return .None }
+    .Some(cmd.finish())
+}
+
+fn SpriteEditor.value(ed: SpriteEditor, field: str) -> Option<str> {
+    let s = ed.model?
+    let frame = (try s.frame_index(ed.input.frame)).ok()?
+    let layer = (try s.layer_index(ed.input.layer)).ok()?
+    match field {
+        "Layer name" => .Some(s.layers[layer].name.clone()),
+        "New layer" => .Some("Layer ${s.layers.len() + 1}"),
+        "Opacity" => .Some("${s.layers[layer].opacity}"),
+        "Ticks" => .Some("${s.frames[frame].ticks}"),
+        "New color" => .Some(sprite_hex(if s.mode == "indexed" { 0xff6244ff } else { ed.input.ink })),
+        "RGBA" if ed.input.slot > 0 && ed.input.slot < s.palette.len() => .Some(sprite_hex(s.palette[ed.input.slot])),
+        _ => .None,
+    }
+}
+
+fn SpriteEditor.edit_command(ed: SpriteEditor, label: str) -> Option<std.json.Value> {
+    let i = ed.input
+    let s = ed.model?
+    let f = (try s.frame_index(i.frame)).ok()?
+    let j = (try s.layer_index(i.layer)).ok()?
+    let command = std.json.object()
+    let op = match label {
+        "Convert copy" => {
+            command.push("mode", string(if s.mode == "indexed" { "rgba" } else { "indexed" }))
+            command.push("palette", ichor.rpc.success(s.palette).data)
+            "convert"
+        },
+        "Layer name" => { command.push("name", string(i.text)); "rename" },
+        "New layer" => {
+            command.push("index", std.json.Value.from_u64(s.layers.len()))
+            command.push("name", string(i.text))
+            "add_layer"
+        },
+        "Opacity" => {
+            command.push("opacity", std.json.Value.from_u64((try std.num.parse_u64(i.text)).ok()?))
+            "opacity"
+        },
+        "Hide" | "Show" => {
+            if (label == "Hide") != s.layers[j].visible { return .None }
+            command.push("visible", .Bool(label == "Show"))
+            "visibility"
+        },
+        "Lock" | "Unlock" => {
+            if (label == "Unlock") != s.layers[j].locked { return .None }
+            command.push("locked", .Bool(label == "Lock"))
+            "lock"
+        },
+        "Raise" | "Lower" => {
+            if (label == "Lower" && j == 0) || (label == "Raise" && j + 1 == s.layers.len()) { return .None }
+            command.push("index", std.json.Value.from_u64(if label == "Lower" { j - 1 } else { j + 1 }))
+            "move_layer"
+        },
+        "Delete layer" => "remove_layer",
+        "Insert" => {
+            command.push("ticks", std.json.Value.from_u64(1))
+            command.push("index", std.json.Value.from_u64(f))
+            "insert"
+        },
+        "Duplicate" => {
+            command.push("index", std.json.Value.from_u64(f + 1))
+            "duplicate"
+        },
+        "Earlier" | "Later" => {
+            if (label == "Earlier" && f == 0) || (label == "Later" && f + 1 == s.frames.len()) { return .None }
+            command.push("index", std.json.Value.from_u64(if label == "Earlier" { f - 1 } else { f + 1 }))
+            "move_frame"
+        },
+        "Ticks" => {
+            command.push("ticks", std.json.Value.from_u64((try std.num.parse_u64(i.text)).ok()?))
+            "retime"
+        },
+        "Delete frame" => "remove_frame",
+        "New color" | "RGBA" => {
+            let slot = if label == "New color" { s.palette.len() } else { i.slot }
+            if slot == 0 || slot > 255 || i.text.len() != 8 { return .None }
+            let bytes = (try std.enc.hex_decode_vec(i.text)).ok()?
+            if bytes.len() != 4 { return .None }
+            command.push("slot", std.json.Value.from_u64(slot))
+            command.push("value", std.json.Value.from_u64(std.bytes.load_u32_be(bytes, 0).to_u64()))
+            "swatch"
+        },
+        _ => return .None,
+    }
+    match op {
+        "duplicate" | "move_frame" | "remove_frame" | "retime" => command.push("frame", std.json.Value.from_u64(i.frame)),
+        "insert" | "add_layer" | "swatch" | "convert" => (),
+        _ => command.push("layer", std.json.Value.from_u64(i.layer)),
+    }
+    command.push("op", string("sprite.$op"))
+    .Some(command.finish())
+}
+
+fn SourcePanel.sprite_edit(mut state: SourcePanel, scene: Snapshot, label: str) {
+    if !state.commands.is_empty() || state.source.is_none() { return }
+    if label == "Convert copy" && (!state.fork || state.fork_id.is_empty() || state.placement.is_empty()) { return }
+    if state.sprite.input.editing() && state.sprite.input.field != label { return }
+    if !state.sprite.input.editing() && state.sprite.value(label).is_some() { return }
+    let .Some(cmd) = state.sprite.edit_command(label) else {
+        state.sprite.issue = "Check the value and the layer or frame position."
+        return
+    }
+    let .Some(s) = state.sprite.model else { return }
+    let i = state.sprite.input
+    let layer = if label == "New layer" { s.next_layer } else { i.layer }
+    let frame = if label == "Insert" || label == "Duplicate" { s.next_frame } else { i.frame }
+    let description = "$label · layer #${i.layer} · frame #${i.frame}"
+    let slot = if label == "New color" { s.palette.len() } else { i.slot }
+    if !state.sprite_stage(scene, move cmd, description) { return }
+    state.sprite.input.field = ""
+    state.sprite.input.text = ""
+    state.sprite.input.focus = match label {
+        "New color" | "RGBA" => "slot",
+        "Duplicate" | "Insert" | "Delete frame" | "Earlier" | "Later" | "Ticks" => "frame",
+        _ => "layer",
+    }
+    state.sprite.input.layer = layer
+    state.sprite.input.frame = frame
+    state.sprite.input.slot = slot
+    state.sprite.align(false)
+}
+
+fn SpriteEditor.pick(mut ed: SpriteEditor) {
+    let .Some(s) = ed.model else { return }
+    let f = s.frame_index(ed.input.frame) ?? return
+    let j = s.layer_index(ed.input.layer) ?? return
+    let cel = s.cel(f, j) ?? return
+    let raw = cel[ed.input.y * s.width + ed.input.x]
+    ed.input.ink = raw
+    ed.input.slot = 256
+    if s.mode == "indexed" { ed.input.slot = raw.to_u64() }
+    else {
+        for n in 0..s.palette.len() {
+            if s.palette[n] == raw { ed.input.slot = n; break }
+        }
+    }
+    if ed.input.slot < 256 { ed.palette_page = ed.input.slot / 16 }
+    ed.input.tool = "Pencil"
+}
+
+fn SpriteEditor.select_box(mut ed: SpriteEditor, from: SpritePoint) {
+    let .Some(s) = ed.model else { return }
+    let i = ed.input
+    let left = std.num.min(from.x, i.x)
+    let top = std.num.min(from.y, i.y)
+    let rect = ichor.sprite.Rect { x: left, y: top, width: std.num.max(from.x, i.x) - left + 1,
+        height: std.num.max(from.y, i.y) - top + 1, subtract: i.combine == "Subtract" }
+    let regions: Vec<ichor.sprite.Rect> = if i.combine == "Replace" { [] } else { i.mask.clone() ?? [] }
+    if regions.len() == 128 { ed.issue = "Selection limit · Deselect or replace it."; return }
+    regions.push(rect)
+    let mask = Option.Some(move regions)
+    if (try s.mask(mask)).is_err() { ed.issue = "Selection outside canvas or work limit."; return }
+    ed.input.mask = move mask
+    ed.anchor = .None
+}
+
+fn SpriteEditor.choose_tool(mut ed: SpriteEditor, tool: str) {
+    let .Some(s) = ed.model else { return }
+    match tool {
+        "Pencil" | "Eraser" | "Pick" | "Fill" | "Select" | "Hand" => (),
+        "Move" | "Copy" => {
+            if ed.input.mask.is_none() { ed.issue = "Select pixels first."; return }
+            let mask = s.mask(ed.input.mask) ?? return
+            let .Some(rect) = ichor.sprite.bounds(mask, s.width) else { ed.issue = "The selection is empty."; return }
+            ed.input.x = rect.x
+            ed.input.y = rect.y
+        },
+        _ => return,
+    }
+    ed.anchor = .None
+    ed.input.tool = tool.clone()
+    ed.input.focus = "canvas"
+    ed.input.turns = 0
+    ed.input.flip_x = false
+    ed.input.flip_y = false
+    ed.issue = ""
+}

@@ -111,7 +111,10 @@ a running world only on explicit adoption.
 
 ## sprite-shore-crab-v1
 
-Proposed fixture, unregistered and unrun. Start with cleared original art,
+[Source and rights cases](../../../../integration/sprite_tests.blood) and
+[installed playback](../../../../integration/sprite_export_tests.blood) have
+[Linux observations](../../../../PROGRESS/work.md#linux-dev-continuation).
+Keep the running editor comparison separate. Start with cleared original art,
 8 × 8 clear RGBA pixels, one frame and Body, Claws, Shell from bottom up.
 All layers are visible and unlocked. Use hex RGBA in the following steps.
 

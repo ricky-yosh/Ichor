@@ -1,0 +1,191 @@
+namespace ichoreditor
+
+fn SourcePanel.cinema_replan(mut state: SourcePanel, scene: Snapshot) -> bool {
+    let .Some(latest) = state.incoming else { return false }
+    let .Some(old) = state.source else { return false }
+    let .Some(base) = state.base else { return false }
+    if state.commands.is_empty() || base.project != scene.project_id || base.scene != scene.scene_id ||
+        base.content != scene.content_generation || base.catalog != scene.catalog || latest.catalog != scene.catalog ||
+        latest.revision != scene.revision ||
+        latest.project_id != scene.project_id || latest.content_generation != scene.content_generation ||
+        latest.kind != "cinema" || latest.asset_id != state.asset || latest.created_revision != base.created_revision ||
+        !latest.issue.is_empty() || old.placements != latest.placements || state.name != old.name ||
+        std.json.encode(old.dependencies) != std.json.encode(latest.dependencies) { return false }
+    let .Some(data) = latest.data else { return false }
+    let result = replay_cinema(data.clone(), state.commands) ?? return false
+    state.name = latest.name.clone()
+    state.base = .Some(source_base(scene, state.incoming))
+    state.source = std.mem.replace(mut state.incoming, .None)
+    state.bump()
+    state.cinema.tick = std.num.min(state.cinema.tick, result.duration - 1)
+    state.cinema.sequence = .Some(move result)
+    state.cinema.version = .Some(state.version)
+    state.cinema.preview.clear()
+    state.cinema.silence("")
+    state.cinema.clock = .None
+    state.cinema.drag = .None
+    state.cinema.issue = ""
+    state.cinema.media = .None
+    state.cinema.reconcile()
+    true
+}
+
+fn Session.cinema_sample(mut client: Session, panel: u64) {
+    if client.pending.is_some() || !client.source_readable() || !client.allowed("cinema.sample") { return }
+    let .Some(p) = client.projection else { return }
+    let .Some(state) = client.sources.remove(panel) else { return }
+    defer client.sources.insert(panel, move state)
+    if !p.stale.is_empty() || state.source.is_none() || state.stale(p.snapshot) { return }
+    // Only a recheck of this measured destination may keep its waveform.
+    let measured = client.allowed("audio.read") && state.cinema.version == .Some(state.version) &&
+        state.cinema.voice.owner.is_none() && state.cinema.mix is .Some(mix) &&
+        mix.frame is .Some(frame) && frame.tick == state.cinema.tick
+    if !measured { state.cinema.silence("") }
+    state.cinema.sample_due = false
+    let query = state.cinema.preview.seek(cinema_pin(p.snapshot), p.snapshot.scene_id, state.asset,
+        state.cinema.tick, true) ?? return
+    let request = SourceRequest { panel, version: state.version, asset: state.asset.clone(),
+        base: source_base(p.snapshot, .None), read: .Cinema(query.clone()) }
+    client.queue("cinema.sample", ichor.rpc.success(query).data, .Source(move request))
+}
+
+priv fn CinemaPanel.action(mut c: CinemaPanel, action: CinemaAction, now: u64) -> Option<str> {
+    if !(action is .Focus(_)) { c.issue = "" }
+    match action {
+        .Field { name, text } => if text.len() <= 4096 {
+            if name == "media" && c.value(name) != text { c.media = .None }
+            c.input.insert(name.clone(), text.clone())
+            c.focus = name.clone()
+        },
+        .Focus(key) => c.focus = key.clone(),
+        .Kind(kind) => { c.kind = kind.clone(); c.focus = "" },
+        .Zoom(ticks) => if ticks == 0 || ticks == 120 || ticks == 1 { c.zoom = ticks },
+        .Section(section) => { c.section = section.clone(); c.focus = "" },
+        .Follow => {
+            c.follow = !c.follow
+            c.sample_due = c.follow
+            if !c.follow { c.preview.clear() }
+        },
+        .SeekField => {
+            if c.number("seek") is .Some(tick) && c.sequence is .Some(s) && tick < s.duration { c.seek(tick) }
+            else { c.issue = "Enter a tick within the sequence." }
+        },
+        .Timecode => match try ichor.cinema.boundary(c.value("timecode"), c.rate) {
+            .Ok(b) if c.sequence is .Some(s) && b.tick < s.duration => c.seek(b.tick),
+            _ => c.issue = "Enter a timecode within this sequence.",
+        },
+        .Rate => c.rate = if c.rate == "24" { "24000/1001" } else { "24" },
+        .Seek(tick) => c.seek(tick),
+        .Step(delta) => {
+            if delta == -1 && c.tick > 0 { c.seek(c.tick - 1) }
+            if delta == 1 { c.seek(c.tick + 1) }
+        },
+        .Select(id) => { c.select(id); c.focus = "" },
+        .Play => {
+            if c.voice.owner.is_some() { c.silence("Published audition stopped."); return .None }
+            let .Some(s) = c.sequence else { return .None }
+            if c.clock.is_some() { c.clock = .None }
+            else {
+                if c.tick + 1 == s.duration { c.tick = 0 }
+                c.mix = .None
+                c.origin = c.tick
+                c.clock = .Some(now)
+                // Even an immediate pause needs a fresh published frame.
+                // cinema_tick defers this request while the clock runs.
+                c.sample_due = c.follow
+                c.preview.clear()
+            }
+        },
+        .Stop => c.seek(0),
+        .Repeat => c.repeat = !c.repeat,
+        .Drag { version, target, event } => return c.pointer(version, target, event),
+        .Command(op) => return .Some(op.clone()),
+        .Cancel => {
+            c.silence("")
+            if std.mem.replace(mut c.drag, .None) is .Some(active) { c.seek(active.before) }
+            c.clock = .None
+        },
+        _ => return .None,
+    }
+    .None
+}
+
+fn Editor.cinema_action(mut e: Editor, panel: u64, action: CinemaAction) {
+    if !e.cinema_visible(panel) || e.client.source_busy(panel) { return }
+    e.panel_focus(panel)
+    if !e.client.sources.contains(panel) { e.client.sources.insert(panel, SourcePanel { kind: "cinema" }) }
+    if !(e.client.sources.get_view(panel) is .Some(candidate) && candidate.kind == "cinema") { return }
+    if action is .Listen || action is .Measure { e.cinema_listen(panel, action is .Measure); return }
+    if action is .Media { e.client.cinema_media(panel); return }
+    if action is .Sample { e.client.cinema_sample(panel); return }
+    let .Some(p) = e.client.projection else { return }
+    let .Some(state) = e.client.sources.remove(panel) else { return }
+    state.refresh_cinema()
+    let edit = e.client.allowed("author.source.plan") && e.client.allowed("author.source.apply")
+    if state.cinema.drag.is_some() && !(action is .Drag { .. } || action is .Cancel || action is .Focus(_)) {
+        e.client.sources.insert(panel, move state)
+        return
+    }
+    if action is .Replan {
+        if !edit || !p.stale.is_empty() || !state.cinema_replan(p.snapshot) {
+            state.issue = "Cannot replay this edit. Compare the source, bindings and dependencies."
+            e.client.sources.insert(panel, move state)
+            return
+        }
+        e.client.sources.insert(panel, move state)
+        if e.client.review is .Some(item) && item.owner == panel { e.client.review = .None }
+        e.client.source_plan(panel)
+        return
+    }
+    if action is .Cancel && state.cinema.clock.is_none() && state.cinema.voice.owner.is_none() && state.cinema.drag.is_none() {
+        e.client.sources.insert(panel, move state)
+        e.discard_tool(panel)
+        return
+    }
+    let .Some(op) = state.cinema.action(action, e.now) else {
+        e.client.sources.insert(panel, move state)
+        return
+    }
+    if !edit || state.commands.len() >= 62 ||
+        (op == "clip.add" && !e.client.allowed("asset.inspect")) {
+        state.cinema.issue = "Save the current draft or check edit access."
+        e.client.sources.insert(panel, move state)
+        return
+    }
+    let .Some(command) = state.cinema.command(op) else {
+        state.cinema.issue = "Finish the numeric fields and check the selected IDs."
+        e.client.sources.insert(panel, move state)
+        return
+    }
+    let source = if state.cinema.sequence is .Some(sequence) { ichor.rpc.success(sequence).data.clone() }
+        else { state.cinema_data() }
+    let next = match try ichor.cinema.preview(source, command) {
+        .Ok(next) => next,
+        .Err(problem) => {
+            state.cinema.issue = "${problem.code} · ${problem.id}"
+            e.client.sources.insert(panel, move state)
+            return
+        },
+    }
+    let .Some(commands) = state.cinema_commands(next, move command) else {
+        state.cinema.issue = "Inspect the media and check its revision before adding this clip."
+        e.client.sources.insert(panel, move state)
+        return
+    }
+    state.cinema.changed(op, next)
+    let summary = "${commands.len()} edits · $op · ${next.duration} ticks"
+    // A change arriving while a pointer is down may not erase the draft or
+    // let a release submit against a revision the user has never reviewed.
+    if state.stale(p.snapshot) || !p.stale.is_empty() {
+        if state.base.is_none() { state.base = .Some(source_base(p.snapshot, state.source)) }
+        state.bump()
+        state.commands = move commands
+        state.summary = summary.clone()
+        state.issue = "The project changed. Inspect the new source to compare this draft."
+        if e.client.review is .Some(item) && item.owner == panel { e.client.review = .None }
+        e.client.sources.insert(panel, move state)
+    } else {
+        e.client.sources.insert(panel, move state)
+        e.client.source_stage(panel, move commands, summary)
+    }
+}

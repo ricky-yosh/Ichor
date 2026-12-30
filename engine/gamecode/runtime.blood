@@ -10,6 +10,7 @@ priv fn game_token(id: str, schema: bool) -> bool {
 }
 
 priv fn game_id(id: str) -> bool { game_token(id, false) }
+pub fn event_name(name: str) -> bool { game_id(name) }
 
 priv fn game_line(text: str) -> bool {
     if text.len() > 256 { return false }
@@ -28,10 +29,13 @@ priv fn game_position(v: Vec<f64>, dimension: u64) -> bool {
 }
 
 priv fn game_actor(actor: Actor, dimension: u64) -> bool {
+    let terrain = actor.shape == "terrain" && dimension == 3 && actor.solid &&
+        !actor.id.starts_with("game-") && actor.prototype == actor.id &&
+        ichor.content.terrain_transform(actor.position, actor.rotation, actor.scale)
     if !game_id(actor.id) || actor.id == "game-" || !game_line(actor.name) ||
         !game_position(actor.position, dimension) ||
         (actor.solid && actor.layer == 0) ||
-        !(actor.shape.is_empty() || actor.shape == "box" || actor.shape == "ball") ||
+        !(actor.shape.is_empty() || actor.shape == "box" || actor.shape == "ball" || terrain) ||
         !(actor.rotation.is_empty() || actor.rotation.len() == 3) ||
         !(actor.scale.is_empty() || actor.scale.len() == 3) { return false }
     for n in actor.rotation {
@@ -126,7 +130,7 @@ priv fn game_prototype(actors: Vec<Actor>, id: str) -> bool {
     if id.is_empty() { return true }
     if id.starts_with("game-") { return false }
     let .Some(i) = game_actor_at(actors, id) else { return false }
-    actors[i].prototype == id
+    actors[i].prototype == id && actors[i].shape != "terrain"
 }
 
 priv fn game_event_id(actors: Vec<Actor>, id: str) -> bool {
@@ -196,7 +200,7 @@ priv fn game_state(spec: GameSpec, world: PlayState) -> bool {
 }
 
 priv fn event_valid(event: GameEvent) -> bool {
-    game_id(event.name) && event.surface.len() <= 128 && game_line(event.surface)
+    event_name(event.name) && event.surface.len() <= 128 && game_line(event.surface)
 }
 
 pub fn prepare(spec: GameSpec, world: PlayState, code: i64) -> Result<GameInput, str> {
@@ -213,7 +217,7 @@ pub fn prepare(spec: GameSpec, world: PlayState, code: i64) -> Result<GameInput,
 
 priv fn game_visual(object: ichor.scene.Object) -> bool {
     !object.asset_id.is_empty() && (object.asset_kind == "texture" || object.asset_kind == "material" ||
-        object.asset_kind == "mesh" || object.asset_kind == "scene")
+        object.asset_kind == "mesh" || object.asset_kind == "scene" || object.asset_kind == "terrain")
 }
 
 /// Only transform-bearing objects enter game code. A group without a
@@ -222,6 +226,8 @@ pub fn begin(spec: GameSpec, scene: ichor.scene.Scene, player: str) -> Result<Pl
     if !spec_ok(spec) { return .Err("game.invalid_spec") }
     // Match the source scene import limit, including transform-less groups.
     if scene.objects.len() > 4096 { return .Err("game.limit") }
+    if has_terrain(scene) && spec.dimension != 3 { return .Err("game.physics_unavailable") }
+    if !ichor.content.terrain_bindings(scene) { return .Err("asset.binding") }
     if !ichor.scene.validate_components(scene).is_empty() { return .Err("game.invalid_actor") }
     let include_components = reads_components(spec)
     let components: Vec<SourceComponent> = []
@@ -261,6 +267,12 @@ pub fn begin(spec: GameSpec, scene: ichor.scene.Scene, player: str) -> Result<Pl
             actor.value = settings.value
             actor.visible = settings.visible
         }
+        // This shape comes only from a validated scene binding. It is
+        // queryable as ground and never projected into a unit box.
+        if object.asset_kind == "terrain" {
+            actor.shape = "terrain"
+            actor.solid = true
+        } else if actor.shape == "terrain" { return .Err("game.invalid_actor") }
         if include_components {
             for item in object.components {
                 components.push(.{
@@ -282,7 +294,17 @@ pub fn begin(spec: GameSpec, scene: ichor.scene.Scene, player: str) -> Result<Pl
 /// can change. New actors cannot introduce external assets or hierarchy.
 /// The save owner checks the expected player and build pins first. Any
 /// authored actor with a transform can be selected when starting a run.
-pub fn valid_save(spec: GameSpec, scene: ichor.scene.Scene, state: PlayState) -> bool {
+pub fn valid_save(spec: GameSpec, scene: ichor.scene.Scene, state: PlayState, terrain: TerrainSet = TerrainSet {}) -> bool {
+    let cache = terrain.cache.clone()
+    valid_save_with(spec, scene, state, terrain.sources, mut cache)
+}
+
+pub fn TerrainSet.valid_save(mut t: TerrainSet, spec: GameSpec, scene: ichor.scene.Scene, state: PlayState) -> bool {
+    valid_save_with(spec, scene, state, t.sources, mut t.cache)
+}
+
+priv fn valid_save_with(spec: GameSpec, scene: ichor.scene.Scene, state: PlayState, terrain: TerrainSources,
+    mut cache: TerrainPages) -> bool {
     if state.scene_id != scene.scene_id || !game_state(spec, state) { return false }
     let .Ok(initial) = begin(spec, scene, state.player_id) else { return false }
     if state.tick == 0 { return state == initial }
@@ -291,10 +313,12 @@ pub fn valid_save(spec: GameSpec, scene: ichor.scene.Scene, state: PlayState) ->
         let actor = state.actors[i]
         if i < initial.actors.len() {
             let source = initial.actors[i]
-            if actor.id != source.id || actor.parent_id != source.parent_id || actor.prototype != source.prototype { return false }
+            if actor.id != source.id || actor.parent_id != source.parent_id || actor.prototype != source.prototype ||
+                (actor.shape == "terrain") != (source.shape == "terrain") { return false }
         } else if !actor.id.starts_with("game-") { return false }
     }
-    true
+    !has_terrain(scene) || (ichor.content.terrain_bindings(ichor.render.game_projection(scene, state)) &&
+        terrain_history(spec, state, terrain, mut cache))
 }
 
 priv fn writes_allowed(system: GameSystem, changes: Changes) -> bool {
@@ -326,7 +350,8 @@ priv fn apply_actors(mut actors: Vec<Actor>, dimension: u64, changes: Changes, m
             return .Err("game.invalid_actor")
         }
         if game_actor_at(actors, actor.id) is .Some(i) {
-            if !spawned && (actor.prototype != actors[i].prototype || actor.parent_id != actors[i].parent_id) {
+            if !spawned && (actor.prototype != actors[i].prototype || actor.parent_id != actors[i].parent_id ||
+                (actor.shape == "terrain") != (actors[i].shape == "terrain")) {
                 return .Err("game.invalid_actor")
             }
             if !driven.is_empty() && driven.contains(actor.id) && (actor.position != actors[i].position ||
@@ -349,10 +374,24 @@ pub fn reduce(spec: GameSpec, input: GameInput, output: GameOutput) -> Result<Pl
     reduce_bound(spec, input, output, [])
 }
 
-pub fn reduce_bound(spec: GameSpec, input: GameInput, output: GameOutput, roots: Vec<RootBinding>)
-    -> Result<PlayState, str> {
+pub fn reduce_bound(spec: GameSpec, input: GameInput, output: GameOutput, roots: Vec<RootBinding>,
+    terrain: TerrainSet = TerrainSet {}) -> Result<PlayState, str> {
+    let cache = terrain.cache.clone()
+    reduce_with(spec, input, output, roots, terrain.sources, mut cache)
+}
+
+/// Keep the host working set across ticks without copying the sparse
+/// source or allowing the game to alter the resident owners.
+pub fn TerrainSet.reduce(mut t: TerrainSet, spec: GameSpec, input: GameInput, output: GameOutput,
+    roots: Vec<RootBinding>) -> Result<PlayState, str> {
+    reduce_with(spec, input, output, roots, t.sources, mut t.cache)
+}
+
+priv fn reduce_with(spec: GameSpec, input: GameInput, output: GameOutput, roots: Vec<RootBinding>,
+    terrain: TerrainSources, mut cache: TerrainPages) -> Result<PlayState, str> {
     let expected = prepare(spec, input.world, input.code)?
     if input != expected { return .Err("game.invalid_input") }
+    if !terrain.prototypes.is_empty() && !terrain_history(spec, input.world, terrain, mut cache) { return .Err("game.invalid_state") }
     if output.changes.len() != spec.systems.len() { return .Err("game.system_order") }
     // Collect writers first. An earlier direct edit followed by a restore must
     // not hide a second pose writer from a command in a later system.
@@ -403,12 +442,15 @@ pub fn reduce_bound(spec: GameSpec, input: GameInput, output: GameOutput, roots:
             next.hud = lines.clone()
         }
     }
+    let grounds = placements(terrain, cache, next, driven)?
+    let budget = ichor.physics.TerrainBudget {}
     let simulate = !commands.is_empty() || input.world.dynamics.is_some()
     if simulate {
         resolve_motion(spec, input.world, mut next, mut commands, roots)?
-        simulate_motion(spec, input.world, mut next, commands)?
+        follow_ground(spec, next, terrain, mut cache, grounds, mut commands, mut budget)?
+        simulate_motion(spec, input.world, mut next, commands, terrain, mut cache, grounds, mut budget)?
     } else if probes.is_empty() && !game_layout(next, spec.dimension) { return .Err("game.invalid_actor") }
-    next.hits = query(spec, next, probes)?
+    next.hits = query_placed(spec, next, probes, terrain, mut cache, grounds, mut budget)?
     if simulate && !game_state(spec, next) { return .Err("game.invalid_state") }
     .Ok(next)
 }

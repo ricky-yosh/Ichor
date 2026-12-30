@@ -1,0 +1,233 @@
+namespace ichorchecks
+
+// The authored callback stays pure. A bounded pause on the activation frame
+// lets the observer stop the service while it holds the journal lock.
+// No fault hooks or extra game capabilities are required.
+priv const CYCLE_SOURCE: str = """
+namespace game
+
+pub fn advance(mut frame: Frame) {
+    if frame.tick == 0 && frame.action == 0 {
+        let end = std.perf.now_ns() + 1_000_000_000
+        while std.perf.now_ns() < end {}
+    }
+    frame.x += 3 * frame.action
+}
+
+pub fn register() -> System {
+    System { fixed_update: advance }
+}
+"""
+
+priv fn journal_busy(h: App) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.with_lock("${h.source()}/.ichor-game/lock", .SharedNonBlocking) { false } catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => true,
+        _ => ?
+    }
+}
+
+priv fn activating(h: App, restart: std.json.Value) -> std.sys.IoChild
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+    assert !journal_busy(h)?
+    let client = h.waiting(request("code.restart", restart))?
+    errdefer std.sys.IoChild.abort(move client)
+    client.close_stdin()
+    let end = std.perf.now_ns() + 5 * SECOND
+    while std.perf.now_ns() < end && client.wait_within(5_000_000)?.is_none() {
+        if !journal_busy(h)? { continue }
+        // A completed request or a released lock cannot witness a
+        // mid-activation fault. Require both observations across the wait.
+        assert client.wait_within(100_000_000)?.is_none() && journal_busy(h)?
+        return client
+    }
+    fail std.sys.io(.TimedOut, "activation lock not observed")
+}
+
+priv fn restart_only(h: App, restart: std.json.Value)
+    needs { std.sys.Env, std.sys.Process, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, std.os.Errno } {
+    let ids = json(r#"{"ids":["code.restart","code.restart.receipt","code.reload"]}"#)
+    let available = h.call("control.discover", ids)?
+    assert equivalent(available, h.by_socket("control.discover", ids)?)
+    assert column(field(available, "entries"), "id") == ["code.restart", "code.restart.receipt"]
+    let swap = put(restart, "preserve_state", value(true))
+    for (method, error) in [("code.reload", "method.unknown"), ("code.restart", "validation.failed")] {
+        let _ = h.call(method, swap, "owner", error)?
+        rejected_rpc(h, "owner", method, swap, error)?
+    }
+}
+
+test "E2E-CODE-003 restart survives interrupted validation and a lost activation reply" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = h.game("initial")?
+        defer std.sys.IoChild.abort(move server)
+        let scope = project_params()
+        let project = h.call("project.create", create_game())?
+        let old = h.build_game(project, "original")?
+        active_game(h, old, 1)?
+        let source = h.source()
+        let module = "$source/module.json"
+        overwrite(module, put(json(std.sys.Fs.read_text(module)?), "version", json("2")).encode())?
+        overwrite("$source/src/game.blood", CYCLE_SOURCE)?
+        let adopted = h.reconcile("revised")?
+        let args = h.build_args(adopted, "compile")?
+        let next = h.compile(args)?
+        let restart = restart_args(args, next)
+        for key in ["source_digest", "build_digest", "catalog_digest", "symbol_digest"] {
+            assert lower_hex(text(next, key), 64) && text(next, key) != text(old, key)
+        }
+        for key in ["profile", "toolchain_digest", "target", "content_generation"] {
+            assert text(next, key) == text(old, key)
+        }
+        let pending = h.call("code.status", scope)?
+        assert equivalent(field(pending, "active"), old) && equivalent(field(pending, "candidate"), next)
+        let journal = "$source/.ichor-game/project.json"
+        let before = std.sys.Fs.read(journal)?
+        restart_only(h, restart)?
+        let _ = h.call("code.restart", revision(restart, 1), "owner", "conflict.stale_revision")?
+        let _ = h.call("code.run", play_args(next), "owner", "build.stale")?
+        assert std.sys.Fs.read(journal)? == before
+
+        // Kill the writer inside activation, while the original journal still holds.
+        let pending_cli = activating(h, restart)?
+        defer std.sys.IoChild.abort(move pending_cli)
+        assert std.sys.Fs.read(journal)? == before && journal_busy(h)?
+        h.kill(mut server)?
+        let lost = collected(mut pending_cli, std.perf.now_ns() + 10 * SECOND)?
+        assert lost.status is .Code { code } && code != 0
+        h.private_output(lost.stdout)
+        h.private_output(lost.stderr)
+        let resumed = h.game("reopened")?
+        defer std.sys.IoChild.abort(move resumed)
+        assert std.sys.Fs.read(journal)? == before
+        assert equivalent(h.call("code.status", scope)?, pending)
+        let _ = h.call("code.restart.receipt", restart, "owner", "outcome.unknown")?
+        active_game(h, old, 1)?
+
+        // Remove a candidate during admission, after the writer took the
+        // lock. An already executing child may still exit successfully.
+        let binary = "$source/.ichor-game/builds/${text(next, "build_digest")}/game"
+        let displaced = "$binary-away"
+        let changed = activating(h, restart)?
+        defer std.sys.IoChild.abort(move changed)
+        std.sys.Fs.rename(binary, displaced)?
+        assert journal_busy(h)?
+        let rejected = collected(mut changed, std.perf.now_ns() + 10 * SECOND)?
+        let _ = h.document(rejected, "code.restart", 0, "build.stale")
+        assert std.sys.Fs.read(journal)? == before
+        let _ = h.call("code.restart.receipt", restart, "owner", "outcome.unknown")?
+        active_game(h, old, 1)?
+        std.sys.Fs.rename(displaced, binary)?
+
+        // The lock, executable and catalog can all still be present while
+        // the trusted source directory itself has been replaced.
+        let original = dir.join("original")?
+        let swapped = activating(h, restart)?
+        defer std.sys.IoChild.abort(move swapped)
+        std.sys.Fs.rename(source, original)?
+        std.sys.Fs.create_dir(source)?
+        std.sys.Fs.rename("$original/.ichor-game", "$source/.ichor-game")?
+        assert journal_busy(h)?
+        let untrusted = collected(mut swapped, std.perf.now_ns() + 10 * SECOND)?
+        let _ = h.document(untrusted, "code.restart", 0, "source.untrusted")
+        assert std.sys.Fs.read(journal)? == before
+        std.sys.Fs.rename("$source/.ichor-game", "$original/.ichor-game")?
+        std.sys.Fs.rename(source, dir.join("replacement")?)?
+        std.sys.Fs.rename(original, source)?
+        let _ = h.call("code.restart.receipt", restart, "owner", "outcome.unknown")?
+        active_game(h, old, 1)?
+
+        // Read just the response frame header. Do not observe an outcome or
+        // issue a retry before killing and reopening the authority.
+        let _ = h.by_socket("code.restart", restart, "owner", true)?
+        h.kill(mut resumed)?
+        let final_server = h.game("confirmed")?
+        defer std.sys.IoChild.abort(move final_server)
+        let receipt = h.call("code.restart.receipt", restart)?
+        assert equivalent(receipt, next) && equivalent(h.by_socket("code.restart.receipt", restart)?, next)
+        let expected = put(put(pending, "candidate", .Null), "active", next)
+        assert equivalent(h.call("code.status", scope)?, expected)
+        let committed = std.sys.Fs.read(journal)?
+        let _ = h.call("code.restart.receipt", revision(restart, 1), "owner", "idempotency.conflict")?
+        assert equivalent(h.call("code.restart", restart)?, next)
+        let _ = h.call("code.run", play_args(old), "owner", "build.stale")?
+        active_game(h, next, -3)?
+        assert std.sys.Fs.read(journal)? == committed
+        h.stop(mut final_server)?
+
+        // A development server has its own disposable database. This
+        // profile also lacks the qualification for state transfer.
+        let dev = App.new(dir.path())
+        dev.project = dir.join("disposable.db")?
+        let development = dev.start("development", ["--trusted-source", source], true)?
+        defer std.sys.IoChild.abort(move development)
+        restart_only(dev, restart)?
+        assert std.sys.Fs.read(journal)? == committed
+        dev.stop(mut development)?
+    }
+}
+
+test "E2E-CODE-003 Scene 2 rejects mismatched registration and restarts the repaired game at tick zero" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = h.game("scene")?
+        defer std.sys.IoChild.abort(move server)
+        let scope = project_params()
+        let old = h.build_game(h.call("project.create", create_game("2d"))?)?
+        let scene = h.call("session.snapshot", project_scene())?
+        let world = h.call("session.snapshot", play_world())?
+        let start = h.call("run.start_authored", authored_start(old, scene, world, "start"))?
+        let right = json(r#"{"actions":[1]}"#)
+        let first = h.call("run.play", action(start, "first", right))?
+        assert equivalent(field(first, "player.position"), json("[0.25,0,0]"))
+
+        // Compile an otherwise valid game that registers a different system.
+        let source = h.source()
+        let path = "$source/src/game.blood"
+        let edited = std.sys.Fs.read_text(path)?.replace("0.25", "0.75").replace(r#""movement""#, r#""stride""#)
+        overwrite(path, edited)?
+        let changed = h.reconcile("edit")?
+        let args = h.build_args(changed, "mismatch")?
+        let invalid = h.compile(args)?
+        let attempt = restart_args(args, invalid)
+        let pending = h.call("code.status", scope)?
+        assert equivalent(field(pending, "active"), old) && equivalent(field(pending, "candidate"), invalid)
+        let journal = "$source/.ichor-game/project.json"
+        let before = std.sys.Fs.read(journal)?
+        let _ = h.call("code.restart", attempt, "owner", "build.incompatible")?
+        let _ = h.call("code.restart.receipt", attempt, "owner", "outcome.unknown")?
+        assert equivalent(h.by_socket("code.status", scope)?, pending) && std.sys.Fs.read(journal)? == before
+        let second = h.call("run.play", action(first, "second", right))?
+        assert number(second, "tick") == 2 && equivalent(field(second, "player.position"), json("[0.5,0,0]"))
+
+        let read = snapshot_target(second)
+        let saved = h.by_socket("run.snapshot", read)?
+        assert equivalent(field(saved, "authored"), field(second, "authored"))
+        assert text(saved, "authored.build_digest") == text(old, "build_digest")
+        let descriptor = "$source/module.json"
+        overwrite(descriptor, std.sys.Fs.read_text(descriptor)?.replace(r#""movement""#, r#""stride""#))?
+        let repaired = h.reconcile("repair")?
+        let next = h.build_game(repaired, "repaired")?
+        assert text(next, "descriptor.game.systems.0.id") == "stride"
+        assert text(next, "catalog_digest") != text(old, "catalog_digest")
+        assert text(next, "build_digest") != text(old, "build_digest")
+        let failure = h.call("run.play", action(second, "stale", right), "owner", "build.stale")?
+        assert number(failure, "details.attempted_tick") == 3
+        assert equivalent(field(failure, "details.confirmed"), field(saved, "observation"))
+        assert equivalent(h.call("run.snapshot", read)?, saved)
+        let fresh = h.call("run.start_authored", authored_start(next, scene, world, "fresh"))?
+        assert number(fresh, "tick") == 0 && text(fresh, "world_id") != text(second, "world_id")
+        assert text(fresh, "authored.build_digest") == text(next, "build_digest")
+        let step = h.by_socket("run.play", action(fresh, "new-step", right))?
+        assert number(step, "tick") == 1 && equivalent(field(step, "player.position"), json("[0.75,0,0]"))
+        assert equivalent(h.call("session.snapshot", project_scene())?, scene)
+        assert equivalent(h.call("session.snapshot", play_world())?, world)
+        let _ = h.call("run.close", action(step, "close-new"))?
+        let _ = h.call("run.close", action(second, "close-old"))?
+        h.stop(mut server)?
+    }
+}

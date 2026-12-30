@@ -1,0 +1,326 @@
+namespace ichor.gamecode
+
+test "TERRAIN-002 ground motion and game probes use the same translated published field after save and reload" {
+    let state = ichor.content.State.new()
+    let grid = ichor.terrain.sculpt(.{}, .{ path: [.{ x_mm: -2000, z_mm: 0 }, .{ x_mm: 2000, z_mm: 0 }] })?.grid
+    let source = ichor.content.Source { asset_id: "ridge", path: "ground.trn", kind: "terrain",
+        bytes: ichor.terrain.encode(grid)?, origin: .{ license: "CC0", notice: "Land", distribute: true } }
+    let _ = ichor.content.adopt(mut state, 0, "artist", source)?
+    let ticket = ichor.content.prepare(mut state, 1, "artist", true)?
+    let pin = ichor.content.publish(mut state, "artist", ticket.attempt, true)?
+    let pack = ichor.content.bundle(state, pin, ichor.content.snapshot(state), ["ridge"], true)?
+    let scene = ichor.scene.State.new().scenes[0].clone()
+    scene.objects[0].position = [0.0, -2.0, 0.0]
+    scene.objects[0].actor = .Some(ichor.scene.Actor { solid: true, shape: "box", layer: 1 })
+    scene.objects.push(.{ object_id: "ground", name: "Ground", asset_id: "ridge", asset_kind: "terrain",
+        parent_id: "land", position: [-1.0, 0.0, 0.0], actor: .Some(ichor.scene.Actor { layer: 2 }) })
+    scene.objects.push(.{ object_id: "land", name: "Land", position: [1.0, -1.0, 0.0] })
+    let spec = GameSpec { dimension: 3, state_schema: "Seam@1", systems: [
+        .{ id: "move", writes: ["actors", "motion", "queries"] }] }
+    let .Ok(start) = begin(spec, scene, "root") else { assert false; return }
+    let .Ok(fields) = terrain_set(spec, scene, pack) else { assert false; return }
+    let .Ok(cold) = terrain_set(spec, scene, std.json.decode<ichor.content.Bundle>(std.json.encode(pack))?) else {
+        assert false
+        return
+    }
+    let output = GameOutput { changes: [.{ system: "move", motion: [
+        .{ actor: "root", op: "ground", vector: [0.0, 0.0, 0.0] }], queries: [
+        .{ id: "center", kind: "ray", start: [0.0, -3.0, 0.0], delta: [0.0, 3.0, 0.0], ignore: "root", mask: 3 },
+        .{ id: "seam", kind: "ray", start: [2.5, -3.0, 0.5], delta: [0.0, 3.0, 0.0], mask: 2 },
+        .{ id: "nearest", kind: "ray", start: [0.0, -3.0, 0.0], delta: [0.0, 3.0, 0.0], mask: 3 },
+        .{ id: "overlap", kind: "overlap", start: [0.0, -1.85, 0.0], delta: [0.1, 0.5, 0.1], mask: 2 },
+        .{ id: "outside", kind: "ray", start: [9.0, -3.0, 0.0], delta: [0.0, 3.0, 0.0], mask: 2 },
+    ] }] }
+    let .Ok(input) = prepare(spec, start, 0) else { assert false; return }
+    let .Ok(walk) = reduce_bound(spec, input, output, [], fields) else { assert false; return }
+    assert valid_save(spec, scene, walk, fields) && valid_save(spec, scene, walk, cold)
+    assert !valid_save(spec, scene, walk)
+    let .Some(impact) = walk.dynamics else { assert false; return }
+    assert impact.contacts == [Contact { a: "root", b: "ground", kind: "begin" }]
+    let forged_state = walk.clone()
+    let no_contact = impact.clone()
+    no_contact.contacts.clear()
+    forged_state.dynamics = .Some(no_contact)
+    assert !valid_save(spec, scene, forged_state, fields)
+    assert walk.actors[0].position == [0.0, -1.85, 0.0]
+    assert walk.hits.len() == 5
+    assert walk.hits[0].actor == "ground" && (walk.hits[0].distance - 1.65).abs() < 1.0e-8
+    assert walk.hits[1].actor == "ground" && (walk.hits[1].distance - 1.671).abs() < 1.0e-8
+    assert walk.hits[2].actor == "root" && walk.hits[3].actor == "ground" && walk.hits[4].actor.is_empty()
+    assert reduce_bound(spec, input, output, [], cold) == .Ok(walk.clone())
+    assert reduce(spec, input, output) == .Err("game.physics_unavailable")
+    let .Ok(next) = prepare(spec, walk, 0) else { assert false; return }
+    let .Ok(stay) = reduce_bound(spec, next, output, [], cold) else { assert false; return }
+    let .Some(held) = stay.dynamics else { assert false; return }
+    assert held.contacts == [Contact { a: "root", b: "ground", kind: "stay" }]
+    let request = output.clone()
+    request.changes[0].motion[0].vector = [0.0, 0.1, 2.5]
+    let .Ok(slope) = reduce_bound(spec, next, request, [], cold) else { assert false; return }
+    assert (slope.actors[0].position[1] + 1.794).abs() < 1.0e-8
+    assert valid_save(spec, scene, slope, cold)
+    let .Some(lifted) = slope.dynamics else { assert false; return }
+    assert lifted.contacts == [Contact { a: "root", b: "ground", kind: "end" }]
+    request.changes[0].motion[0].vector[2] = 7.51
+    assert reduce_bound(spec, next, request, [], fields) == .Err("game.motion_invalid")
+    request.changes[0].motion[0].vector[2] = 9.0
+    assert reduce_bound(spec, next, request, [], fields) == .Err("game.motion_invalid")
+    assert next.world == walk
+    let invalid = output.clone()
+    let forged = walk.actors[1].clone()
+    forged.shape = "box"
+    invalid.changes[0].put.push(forged)
+    assert reduce_bound(spec, next, invalid, [], fields) == .Err("game.invalid_actor")
+    let rotated = walk.actors[2].clone()
+    rotated.rotation = [0.0, 90.0, 0.0]
+    invalid.changes[0].put = [rotated]
+    assert reduce_bound(spec, next, invalid, [], fields) == .Err("game.invalid_actor")
+    let changed = pack.clone()
+    changed.products[0].data[0] = 0
+    assert terrain_set(spec, scene, changed).is_err()
+    changed.products.clear()
+    assert terrain_set(spec, scene, changed).is_err()
+    spec.dimension = 2
+    assert begin(spec, scene, "root") == .Err("game.physics_unavailable")
+}
+
+test "TERRAIN-002 dynamic boxes and balls land, sleep, wake and refuse unsupported horizontal terrain sweeps" {
+    let scene = ichor.scene.State.new().scenes[0].clone()
+    scene.objects.push(.{ object_id: "floor", name: "Ground", asset_id: "ridge", asset_kind: "terrain",
+        position: [0.0, 0.0, 0.0] })
+    let fields = TerrainSet {}
+    fields.sources.prototypes.insert("floor", 0)
+    let ridge = ichor.terrain.sculpt(.{}, .{ path: [.{ x_mm: 0, z_mm: 0 }] })?.grid
+    fields.cache.pages.push(ridge.residency()?)
+    fields.sources.grids.push(move ridge)
+    let output = GameOutput { changes: [.{ system: "move", motion: [
+        .{ actor: "root", op: "simulate", vector: [0.0, 0.0, 0.0] }] }] }
+    let idle = GameOutput { changes: [.{ system: "move" }] }
+    for adapter in ["ichor.reference", "ichor.xpbd"] {
+        let spec = GameSpec { dimension: 3, state_schema: "Fall@1", systems: [.{ id: "move", writes: ["motion"] }],
+            fixed_hz: 4, physics: adapter.clone() }
+        for shape in ["box", "ball"] {
+            scene.objects[0].actor = .Some(ichor.scene.Actor { solid: true, shape: shape.clone() })
+            scene.objects[0].position = [0.0, -1.0, 0.0]
+            let .Ok(start) = begin(spec, scene, "root") else { assert false; return }
+            let .Ok(input) = prepare(spec, start, 0) else { assert false; return }
+            let .Ok(fall) = reduce_bound(spec, input, output, [], fields) else { assert false; return }
+            let .Some(hit) = fall.dynamics else { assert false; return }
+            assert (fall.actors[0].position[1] + 0.85).abs() < 1.0e-9
+            assert hit.contacts == [Contact { a: "root", b: "floor", kind: "begin" }] && hit.bodies[0].quiet == 1
+            assert valid_save(spec, scene, fall, fields)
+            let world = std.json.decode<PlayState>(std.json.encode(fall))?
+            for _ in 0..3 {
+                let .Ok(prior) = prepare(spec, world, 0) else { assert false; return }
+                let .Ok(held) = reduce_bound(spec, prior, idle, [], fields) else { assert false; return }
+                assert valid_save(spec, scene, held, fields)
+                world = move held
+            }
+            let .Some(rest) = world.dynamics else { assert false; return }
+            assert rest.bodies[0].sleeping && rest.contacts == [Contact { a: "root", b: "floor", kind: "stay" }]
+            let .Ok(asleep) = prepare(spec, world, 0) else { assert false; return }
+            let jump = GameOutput { changes: [.{ system: "move", motion: [
+                .{ actor: "root", op: "velocity", vector: [0.0, -5.0, 0.0] }] }] }
+            let .Ok(air) = reduce_bound(spec, asleep, jump, [], fields) else { assert false; return }
+            let .Some(wake) = air.dynamics else { assert false; return }
+            assert !wake.bodies[0].sleeping && wake.contacts == [Contact { a: "root", b: "floor", kind: "end" }]
+            assert valid_save(spec, scene, air, fields)
+            let request = output.clone()
+            request.changes[0].motion[0].sweep = "static"
+            request.changes[0].motion[0].vector[0] = 1.0
+            assert reduce_bound(spec, input, request, [], fields) == .Err("game.sweep_unsupported")
+            if adapter == "ichor.reference" {
+                scene.objects[0].position = [11.0, -1.0, 0.0]
+                let .Ok(away) = begin(spec, scene, "root") else { assert false; return }
+                let .Ok(far) = prepare(spec, away, 0) else { assert false; return }
+                assert reduce_bound(spec, far, request, [], fields).is_ok()
+            }
+        }
+    }
+}
+
+test "TERRAIN-002 shared ground and probes reuse only the authenticated generation through cold save continuation" {
+    let content = ichor.content.State.new()
+    let flat = ichor.terrain.Grid { tiles: 256, span: 64 }
+    let source = ichor.content.Source { asset_id: "ridge", path: "terrain/ridge.trn", kind: "terrain",
+        bytes: ichor.terrain.encode(flat)?, origin: .{ license: "CC0", notice: "Terrain", distribute: true } }
+    let _ = ichor.content.adopt(mut content, 0, "artist", source)?
+    let pin = ""
+    for _ in 0..3 {
+        let ticket = ichor.content.prepare(mut content, 1, "artist", false)?
+        pin = ichor.content.publish(mut content, "artist", ticket.attempt, true)?
+    }
+    assert pin.starts_with("cg-4-")
+    let first = ichor.content.published_bundle(content, pin, ["ridge"])?
+    let spec = GameSpec { dimension: 3, state_schema: "Seam@1", systems: [
+        .{ id: "move", writes: ["motion", "queries"] }] }
+    let scene = ichor.scene.State.new().scenes[0].clone()
+    scene.objects[0].position = [-2.0, -2.0, -2.0]
+    scene.objects[0].actor = .Some(ichor.scene.Actor { solid: true, shape: "box", layer: 1 })
+    scene.objects.push(.{ object_id: "ground", name: "Ground", asset_id: "ridge", asset_kind: "terrain",
+        position: [0.0, 0.0, 0.0], actor: .Some(ichor.scene.Actor { layer: 2 }) })
+    scene.objects.push(.{ object_id: "elsewhere", name: "Elsewhere", asset_id: "ridge", asset_kind: "terrain",
+        position: [20000.0, 0.0, 0.0], actor: .Some(ichor.scene.Actor { layer: 2 }) })
+    let .Ok(start) = begin(spec, scene, "root") else { assert false; return }
+    let .Ok(input) = prepare(spec, start, 0) else { assert false; return }
+    let .Ok(previous) = terrain_set(spec, scene, first) else { assert false; return }
+    assert previous.sources.grids.len() == 1 && previous.cache.pages.len() == 1
+    let output = GameOutput { changes: [.{ system: "move", motion: [
+        .{ actor: "root", op: "ground", vector: [0.0, 0.0, 0.0] }], queries: [
+        .{ id: "down", kind: "ray", start: [0.0, -3.0, 0.0], delta: [0.0, 4.0, 0.0], mask: 2 },
+        .{ id: "box", kind: "overlap", start: [0.0, -0.5, 0.0], delta: [0.5, 0.5, 0.5], mask: 2 },
+    ] }] }
+    let .Ok(level) = previous.reduce(spec, input, output, []) else { assert false; return }
+    assert level.actors[0].position[1] == -0.5 && level.hits[0].distance == 3.0
+    let prior = previous.take_pages()
+    let .Ok(same) = terrain_set(spec, scene, first) else { assert false; return }
+    same.resume(mut prior)
+    assert same.cache.resident("ridge").len() == 4 && prior.resident("ridge").is_empty()
+    let raised = ichor.terrain.sculpt(flat, .{ path: [.{ x_mm: -2000, z_mm: 0 }, .{ x_mm: 2000, z_mm: 0 }] })?.grid
+    source.bytes = ichor.terrain.encode(raised)?
+    let _ = ichor.content.adopt(mut content, 1, "artist", source)?
+    let ticket = ichor.content.prepare(mut content, 2, "artist", false)?
+    let current = ichor.content.publish(mut content, "artist", ticket.attempt, true)?
+    assert current.starts_with("cg-5-")
+    let bundle = ichor.content.published_bundle(content, current, ["ridge"])?
+    let .Ok(fields) = terrain_set(spec, scene, bundle) else { assert false; return }
+    prior = same.take_pages()
+    fields.resume(mut prior)
+    assert fields.cache.resident("ridge").is_empty() && prior.resident("ridge").is_empty()
+    let world = start.clone()
+    // Match the installed walk, including every half-metre step. Time
+    // only the host reducer, excluding save validation and test oracles.
+    let worst_ns: u64 = 0
+    let peak_pages: u64 = 0
+    for step in 0..17 {
+        let x = 2.0 - (step.to_f64() - 8.0).abs() * 0.5
+        output.changes[0].motion[0].vector = [x, 0.0, x]
+        output.changes[0].queries[0].start = [x, -3.0, x]
+        output.changes[0].queries[1].start = [x, -0.5, x]
+        let .Ok(tick) = prepare(spec, world, 0) else { assert false; return }
+        let start_ns = std.perf.now_ns()
+        let .Ok(next) = fields.reduce(spec, tick, output, []) else { assert false; return }
+        let elapsed_ns = std.perf.now_ns() - start_ns
+        worst_ns = std.num.max(worst_ns, elapsed_ns)
+        let .Some(moved) = next.dynamics else { assert false; return }
+        let kind = if step == 0 { "begin" } else { "stay" }
+        assert moved.contacts == [Contact { a: "root", b: "ground", kind }]
+        assert next.hits[0].actor == "ground" && next.hits[1].actor == "ground"
+        let height = if x.abs() == 2.0 { 0.194 } else if x.abs() == 1.5 { 0.272 } else { 0.350 }
+        let support = if x.abs() == 2.0 { 0.272 } else { 0.350 }
+        assert next.actors[0].position[0] == x && next.actors[0].position[2] == x
+        assert (next.actors[0].position[1] + 0.5 + support).abs() < 1.0e-9
+        assert (next.hits[0].distance + height - 3.0).abs() < 1.0e-9
+        let owners = fields.cache.resident("ridge")
+        // A quad ending at zero needs the positive vertex owner too.
+        if x >= -1.5 && x < 0.5 {
+            assert owners == [raised.owner(-1, -1), raised.owner(0, -1), raised.owner(-1, 0), raised.owner(0, 0)]
+        } else {
+            assert owners == [raised.owner(x.to_i64(), x.to_i64())]
+        }
+        peak_pages = std.num.max(peak_pages, owners.len())
+        provide { std.sys.Host } {
+            std.sys.Stdio.eprintln("TERRAIN-002 G5 step=$step reduce_ns=$elapsed_ns end_owners=${std.json.encode(owners)}")
+        }
+        let .Ok(cold) = terrain_set(spec, scene, std.json.decode<ichor.content.Bundle>(std.json.encode(bundle))?) else {
+            assert false
+            return
+        }
+        assert cold.cache.resident("ridge").is_empty()
+        let restored = std.json.decode<PlayState>(std.json.encode(world))?
+        assert cold.valid_save(spec, scene, restored)
+        let .Ok(replay) = prepare(spec, restored, 0) else { assert false; return }
+        assert cold.reduce(spec, replay, output, []) == .Ok(next.clone())
+        assert cold.cache.resident("ridge") == owners
+        world = move next
+    }
+    assert peak_pages == 4
+    provide { std.sys.Host } {
+        std.sys.Stdio.eprintln("TERRAIN-002 G5 ticks=17 peak_end_pages=$peak_pages worst_reduce_ns=$worst_ns")
+    }
+    // The destination and current footprint are sound, but the move
+    // cannot skip a corrupt, currently cold page between those endpoints.
+    let .Ok(cross) = prepare(spec, world, 0) else { assert false; return }
+    output.changes[0].motion[0].vector = [129.0, 0.0, 129.0]
+    output.changes[0].queries.clear()
+    let held = fields.cache.resident("ridge")
+    assert fields.sources.grids[0].blocks[3].tile == raised.owner(0, 0)
+    fields.sources.grids[0].blocks[3].samples[0].y_mm += 1
+    assert fields.reduce(spec, cross, output, []) == .Err("game.motion_invalid")
+    assert fields.cache.resident("ridge") == held && cross.world == world
+    fields.sources.grids[0].blocks[3].samples[0].y_mm -= 1
+    assert fields.reduce(spec, cross, output, []).is_ok()
+}
+
+test "TERRAIN-002 the placement limit counts instances while shared terrain consumes one source and one working set" {
+    let content = ichor.content.State.new()
+    let source = ichor.content.Source { asset_id: "ridge", path: "terrain/ridge.trn", kind: "terrain",
+        bytes: ichor.terrain.encode(.{})?, origin: .{ license: "CC0", notice: "Terrain", distribute: true } }
+    let _ = ichor.content.adopt(mut content, 0, "artist", source)?
+    let ticket = ichor.content.prepare(mut content, 1, "artist", false)?
+    let pin = ichor.content.publish(mut content, "artist", ticket.attempt, true)?
+    let pack = ichor.content.published_bundle(content, pin, ["ridge"])?
+    let spec = GameSpec { dimension: 3, state_schema: "Ground@1", systems: [.{ id: "move", writes: ["motion"] }] }
+    let scene = ichor.scene.State.new().scenes[0].clone()
+    scene.objects.clear()
+    for i in 0..256 {
+        scene.objects.push(.{ object_id: "ground-$i", name: "Field", asset_id: "ridge", asset_kind: "terrain",
+            position: [i.to_f64() * 16.0, 0.0, 0.0] })
+    }
+    let .Ok(allowed) = terrain_set(spec, scene, pack) else { assert false; return }
+    assert allowed.sources.prototypes.len() == 256 && allowed.sources.grids.len() == 1 && allowed.cache.pages.len() == 1
+    scene.objects.push(.{ object_id: "ground-256", name: "Field", asset_id: "ridge", asset_kind: "terrain",
+        position: [4096.0, 0.0, 0.0] })
+    assert terrain_set(spec, scene, pack) is .Err("game.limit")
+}
+
+test "TERRAIN-002 authenticated unique terrain products admit exactly four MiB and refuse the next encodable size" {
+    let content = ichor.content.State.new()
+    let scene = ichor.scene.State.new().scenes[0].clone()
+    scene.objects.clear()
+    let roots: Vec<str> = []
+    // TRN1 stores a 16-byte header, four bytes per block and six per
+    // sample. Distinct base heights give each large product its own key.
+    let grid = ichor.terrain.terrain_budget_fixture(16, 65536)
+    let total: u64 = 0
+    for i in 0..12 {
+        let id = "terrain-$i"
+        if i == 10 { grid = ichor.terrain.terrain_budget_fixture(13, 43546) }
+        if i == 11 { grid = ichor.terrain.terrain_budget_fixture(12, 43547) }
+        grid.base_mm = -i.to_i64()
+        let bytes = ichor.terrain.encode(grid)?
+        if i < 11 {
+            total += bytes.len()
+            roots.push(id.clone())
+            scene.objects.push(.{ object_id: "ground-$i", name: "Field", asset_id: id.clone(), asset_kind: "terrain",
+                position: [i.to_f64() * 20000.0, 0.0, 0.0] })
+        }
+        let source = ichor.content.Source { asset_id: id.clone(), path: "terrain/$id.trn", kind: "terrain",
+            bytes: move bytes, origin: .{ license: "CC0", notice: "Terrain", distribute: true } }
+        let _ = ichor.content.adopt(mut content, i, "artist", source)?
+    }
+    assert total == 4194304
+    let ticket = ichor.content.prepare(mut content, 12, "artist", false)?
+    let pin = ichor.content.publish(mut content, "artist", ticket.attempt, true)?
+    let spec = GameSpec { dimension: 3, state_schema: "Ground@1", systems: [.{ id: "move", writes: ["motion"] }] }
+    for over in [false, true] {
+        if over {
+            roots[10] = "terrain-11"
+            scene.objects[10].asset_id = "terrain-11"
+        }
+        let pack = ichor.content.published_bundle(content, pin, roots)?
+        let size: u64 = 0
+        let keys: Set<str> = []
+        for item in pack.products {
+            size += item.data.len()
+            assert keys.insert(item.key.clone())
+        }
+        assert keys.len() == 11 && size == (if over { 4194306 } else { 4194304 })
+        let result = terrain_set(spec, scene, pack)
+        if over { assert result is .Err("game.limit") }
+        else {
+            let .Ok(fields) = result else { assert false; return }
+            assert fields.sources.grids.len() == 11 && fields.cache.pages.len() == 11
+            for pages in fields.cache.pages { assert pages.resident().is_empty() }
+        }
+    }
+}

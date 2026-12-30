@@ -1,0 +1,194 @@
+namespace ichor.terrain
+
+@derive(std.Json, Eq)
+pub struct Error { pub code: str }
+
+fn issue(code: str) -> Error { Error { code: code.clone() } }
+
+priv const LOW: i64 = -2147483648
+priv const HIGH: i64 = 2147483647
+
+/// Half the maximum tile count, times quads per tile and sample spacing.
+pub const MAX_RADIUS_MM: i64 = 128 * 64 * 8192
+
+@derive(std.Json, Copy, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Point { pub x_mm: i64, pub z_mm: i64 }
+
+@derive(std.Json, Copy, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Tile { pub x: i64, pub z: i64 }
+
+@derive(std.Json, Copy, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Sample { pub index: i64, pub y_mm: i64 }
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Block {
+    pub tile: Tile,
+    pub samples: Vec<Sample>,
+    pub digest: str,
+}
+
+/// An omitted block is uniformly flat. Only the last row and column of
+/// tiles own their positive outer edge. The stride is always span + 1.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Grid {
+    pub version: i64 = 1,
+    pub tiles: i64 = 2,
+    pub span: i64 = 8,
+    pub spacing_mm: i64 = 1000,
+    pub base_mm: i64 = 0,
+    pub blocks: Vec<Block> = [],
+}
+
+pub fn Grid.extent(g: Grid) -> i64 { g.span * (g.tiles / 2) }
+pub fn Grid.radius_mm(g: Grid) -> i64 { g.extent() * g.spacing_mm }
+
+pub fn Grid.contains(g: Grid, x: i64, z: i64) -> bool {
+    let h = g.extent()
+    x >= -h && x <= h && z >= -h && z <= h
+}
+
+pub fn Grid.owner(g: Grid, x: i64, z: i64) -> Tile {
+    let n = g.tiles / 2
+    let h = g.extent()
+    Tile {
+        x: std.num.min((x + h) / g.span, g.tiles - 1) - n,
+        z: std.num.min((z + h) / g.span, g.tiles - 1) - n,
+    }
+}
+
+fn Grid.index(g: Grid, tile: Tile, x: i64, z: i64) -> i64 {
+    (z - tile.z * g.span) * (g.span + 1) + x - tile.x * g.span
+}
+
+fn Grid.key(g: Grid, t: Tile) -> i64 { t.z * g.tiles + t.x }
+
+fn Grid.find(g: Grid, tile: Tile) -> u64 {
+    let lo: u64 = 0
+    let hi = g.blocks.len()
+    while lo < hi {
+        let m = (lo + hi) / 2
+        if g.key(g.blocks[m].tile) < g.key(tile) { lo = m + 1 } else { hi = m }
+    }
+    lo
+}
+
+pub fn Grid.height(g: Grid, x: i64, z: i64) -> Option<i64> {
+    if !g.contains(x, z) { return .None }
+    let tile = g.owner(x, z)
+    let i = g.find(tile)
+    if i == g.blocks.len() || g.blocks[i].tile != tile { return .Some(g.base_mm) }
+    .Some(sample_height(g.blocks[i].samples, g.index(tile, x, z), g.base_mm))
+}
+
+priv fn sample_height(samples: [Sample], index: i64, base: i64) -> i64 {
+    let lo: u64 = 0
+    let hi = samples.len()
+    while lo < hi {
+        let m = (lo + hi) / 2
+        let s = samples[m]
+        if s.index == index { return s.y_mm }
+        if s.index < index { lo = m + 1 } else { hi = m }
+    }
+    base
+}
+
+fn checksum(tile: Tile, samples: Vec<Sample>) -> str {
+    ichor.content.digest("${tile.x}:${tile.z}:${std.json.encode(samples)}")
+}
+
+pub fn Grid.valid_layout(g: Grid) -> bool {
+    g.version == 1 && g.tiles >= 2 && g.tiles <= 256 && g.tiles % 2 == 0 &&
+        g.span >= 1 && g.span <= 64 && g.spacing_mm >= 1 && g.spacing_mm <= 8192 &&
+        g.base_mm >= LOW && g.base_mm <= HIGH
+}
+
+// The index can be checked without paging in every sparse payload.
+// Read, decode and edit validate the entire source at the trust boundary.
+priv fn validate_index(g: Grid) fails { Error } {
+    if !g.valid_layout() { fail issue("terrain.grid") }
+    if g.blocks.len() > 4096 { fail issue("asset.limit") }
+    let n = g.tiles / 2
+    let prior: i64 = -65536
+    let total: u64 = 0
+    for block in g.blocks {
+        let t = block.tile
+        if t.x < -n || t.x >= n || t.z < -n || t.z >= n || g.key(t) <= prior || block.samples.is_empty() {
+            fail issue("terrain.block")
+        }
+        prior = g.key(t)
+        total += block.samples.len()
+        if total > 65536 { fail issue("asset.limit") }
+        if block.digest.len() != 64 { fail issue("terrain.block") }
+    }
+}
+
+priv fn validate_block(g: Grid, block: Block) fails { Error } {
+    let t = block.tile
+    let last: i64 = -1
+    for s in block.samples {
+        if s.index <= last || s.index >= (g.span + 1) * (g.span + 1) ||
+            s.y_mm == g.base_mm || s.y_mm < LOW || s.y_mm > HIGH { fail issue("terrain.block") }
+        let x = t.x * g.span + s.index % (g.span + 1)
+        let z = t.z * g.span + s.index / (g.span + 1)
+        if g.owner(x, z) != t { fail issue("terrain.block") }
+        last = s.index
+    }
+    if block.digest != checksum(t, block.samples) { fail issue("terrain.block") }
+}
+
+pub fn Grid.validate(g: Grid) fails { Error } {
+    validate_index(g)?
+    for block in g.blocks { validate_block(g, block)? }
+}
+
+pub fn read(source: std.json.Value) -> Grid fails { Error } {
+    if !ichor.rpc.unique(source) { fail issue("terrain.grid") }
+    let g = std.json.decode<Grid>(source.encode()) ?? fail issue("terrain.grid")
+    g.validate()?
+    g
+}
+
+/// Corners in increasing X, then increasing Z. Both consumers use the
+/// A-D diagonal, including when a corner is owned by another tile.
+@derive(Copy, Eq)
+pub struct Cell {
+    pub a: i64,
+    pub b: i64,
+    pub c: i64,
+    pub d: i64,
+}
+
+pub fn Grid.cell(g: Grid, i: i64, j: i64) -> Option<Cell> {
+    if !g.contains(i, j) || i == g.extent() || j == g.extent() { return .None }
+    .Some(Cell { a: g.height(i, j)?, b: g.height(i + 1, j)?,
+        c: g.height(i, j + 1)?, d: g.height(i + 1, j + 1)? })
+}
+
+/// Local coordinates in [0,1]. Subtract the integer base before
+/// interpolation so centimetre-scale slopes survive large signed heights.
+pub fn Cell.surface(cell: Cell, u: f64, v: f64) -> f64 {
+    let (dx, dz) = cell.gradient(u >= v)
+    cell.a.to_f64() + dx * u + dz * v
+}
+
+pub fn Cell.gradient(cell: Cell, lower: bool) -> (f64, f64) {
+    if lower { ((cell.b - cell.a).to_f64(), (cell.d - cell.b).to_f64()) }
+    else { ((cell.d - cell.c).to_f64(), (cell.c - cell.a).to_f64()) }
+}
+
+/// Millimetres in the asset's local XZ frame. The lower diagonal endpoint
+/// and the upper endpoint belong to both triangles and interpolate equally.
+pub fn Grid.surface(g: Grid, x_mm: f64, z_mm: f64) -> Option<f64> {
+    let r = g.radius_mm().to_f64()
+    if !(x_mm.abs() <= r && z_mm.abs() <= r) { return .None }
+    let x = x_mm / g.spacing_mm.to_f64()
+    let z = z_mm / g.spacing_mm.to_f64()
+    let i = std.num.min(x.floor().to_i64(), g.extent() - 1)
+    let j = std.num.min(z.floor().to_i64(), g.extent() - 1)
+    .Some(g.cell(i, j)?.surface(x - i.to_f64(), z - j.to_f64()))
+}

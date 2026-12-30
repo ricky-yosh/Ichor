@@ -6,8 +6,1655 @@ was exercised, what failed and what remains. For editor work include the
 [UI comparison](evidence.md#ui-acceptance). Use [implementation.md](implementation.md)
 for code and test declarations even when no run is recorded.
 
-[Sea Glass](#sea-glass-reconciliation) · [Editor audit](#editor-audit) · [Blood 0.0.23](#blood-0023-migration) · [Continuous builds](#continuous-builds) · [Beta handoff](#coverage-at-the-beta-handoff) ·
+[Blood 0.0.26 on Linux](#blood-0026-on-linux) · [Sea Glass](#sea-glass-reconciliation) · [Editor audit](#editor-audit) · [Blood 0.0.23](#blood-0023-migration) · [Continuous builds](#continuous-builds) · [Beta handoff](#coverage-at-the-beta-handoff) ·
 [Scene edit pilot](#scene-edit-pilot) · [Open qualification](#open-qualification)
+
+## Blood 0.0.26 on Linux
+
+29 December 2026 • Debian 13 x86-64, Clang/LLD 19.1.7,
+[official 0.0.26](../docs/research/blood-setup.md) at `5e39bf1d`,
+binary SHA-256 prefix `f6f1c44da629d35f`, native report `e4c47676`,
+lock `3fd56d4a1a7c7774`. All Blood test selections below used
+`BLOOD_NO_VERDICT_CACHE=1`. Private run names in this section refer to
+the local archive `continuation-20261229/runs/` (commands, stderr and
+outcomes). Paths starting with `screens/` are in the sibling capture
+archive `continuation-20261229/screens/`. Neither is a repository path.
+[Development probes](blood-runs.md#blood-0026-on-linux) remain local.
+
+- **Migration, CONTENT-019, SES-DEBUG-015, SES-CATALOG-013.**
+  Starting from `f3f8312e`, updated dependencies first. The 0.0.26 CLI
+  rejected a 0.0.24 target below its minimum pin. Previewed and applied the
+  combined 0.0.23→0.0.26 rules once. Fifteen dependencies verified.
+  The first [headless selection](../tools/ci/check.py) passed 696/698.
+  Recomputed the importer digest from the ordered sources and image pin,
+  and encoded the same clock and CLI replay draws using canonical zero runs.
+  On `ea91aec8` the native rerun passed 698/698 (733 cases, no cache,
+  skips or refusals, `up26/current-headless` digest `858561d5ef16bab6`).
+  Workspace lint and all 37 native tooling checks passed.
+- **E2E-CODE-004, SES-RETRY-006, SES-CONFLICT-005.** On the pre-digest
+  migration tree `e43985a9`, `sh tools/build.sh dev` built five tools.
+  With `ICHOR_REQUIRE_SOURCE_DEBUG=1`, LLDB 19.1.7 passed
+  `python3 -B tests/source_debug/check.py -v` and the seven native
+  [controls](../dev/source_debug/control_tests.blood),
+  [project](../engine/gamecode/project_tests.blood) and
+  [child checks](../integration/source_debug_tests.blood). IPC plus
+  Point & Tell passed 12/12 including the two-client race. VM transaction
+  checks passed 6/6. This does not establish hosted or Mac parity.
+- **GUI-LAYOUT-010, GUI-EVENT-008, SES-PREVIEW-023.** On 0.0.23,
+  `blood test editor/ --engine native --timeout 900` passed 330/333.
+  The pre-digest migration's editor and player run passed 339/342.
+  Both failed Copy release, template import and obsolete preview replies.
+  `53cad492` keeps the exact submitted grant and exercises repair after
+  removing the Assets read separately from revoking the session stream.
+- **RENDER-SNAP-002, SES-REDACT-022.** On the combined sources at
+  `3b866d23`, `authB/editor-blood` passed 49/49 native cases across
+  lifecycle, profiles, release, preferences, session, catalog and project
+  rendering. Rebuilt all five tools. `blood test integration/project_scene_tests.blood
+  integration/ipc_tests.blood integration/point_tests.blood --engine native
+  --timeout 600 --json` passed 13/13 (`authB/wire`, digest `3be6d18d1ddc3e01`).
+  Two authorized profiles agreed at the same revision. Restricted profiles
+  saw indistinguishable denials. A revoked grant could no longer read.
+  1600×900 passed, 1600×901 was refused. This is a preview, with no
+  VER-VIS-001 credit. The default CLI replay passed. VM ran the strict
+  tape case and refused two host-effectful model cases. The matching
+  [three native cases](../verification/README.md) passed.
+
+### Clean headless run
+
+**SES-ATOMIC-019, E2E-CODE-004, SES-CATALOG-013, AG-UX-004.**
+On `3b866d23`, a fresh checkout and output directory ran
+`python3 -B tools/ci/check.py --full --out "$OUT"` with a writable
+private mirror after a read-only cache prevented initial setup.
+The [CI recipe](../tools/ci/README.md) completed in 1,381 s with all five
+dev-build binaries. The native selections passed 707 headless, 37 tools,
+163 process, one strict LLDB and one agent smoke test. The Python child
+debugger check passed. These 909 uncached Blood selections include the
+two-client Point & Tell race. The [CLI pilot](../verification/README.md)
+compared the release server, detected the planted mismatch in
+`author.batch.apply` and replayed both witnesses (four checked actions
+reduced to one). See `fullhost/verify2` including `pilot.log`, test JSON,
+discovery lists and `ichor-qualify.RcTqeBPb`. This run excludes desktop
+and tagged device lanes. Hosted parity is open.
+
+**QUAL-08, CONTENT-022, PERF-04, QUAL-07.** On the same checkout the
+[Linux release fixture](../tools/platform/README.md#linux-release-reproducibility)
+produced identical packages twice (`a5989d1c295888fe`), distinct reduced
+and updated packages, and passed installation, rollback, recheck and
+17 Python controls. The [quiet regression](../tools/platform/README.md#linux-headless-regression)
+ran both release bench games through 90 interruption transitions each.
+Peak unloaded bytes were 2,785,280 for the room and 2,719,744 for the arena,
+below fixture limits 4,882,432 and 4,808,704. Six checker tests passed.
+Private summaries in `fullhost/{repro,steady}` record local observations.
+No device or publication qualification.
+
+### Linux window probes
+
+**GUI-FOUND-001, GUI-LAYOUT-006/014, MESH-WORKSPACE-001, TERRAIN-003,
+TEXTURE-003.** The first 0.0.26 editor capture used integration snapshot
+`3b940f86` and `blood build --release ichoreditor.main` (binary
+`e97e3bc2a30dd4ca`) with the above release service and CLI. Linux Xorg,
+96 DPI, xfwm4, Mesa lavapipe Vulkan, XTest input, disposable owner.
+See private `screens/sea-e/{skiff,headland}`, with window PNGs, silent
+interaction clips, action timestamps and independent CLI snapshot hashes.
+
+- **18 / S05, UI-060.** At 1672×941 the floating Inspector cleared the
+  skiff. Extruding face 49 by 0.08 m previewed 212 → 220 triangles.
+  Pointer Maximize and Restore showed the split again. The name draft
+  survived, but typing needed another click and one repeat open stayed
+  in Scene. Super triggered the advertised Ctrl chords. The saved scene
+  and source stayed at revision 1. Retest after the
+  [primary modifier fix](../editor/shortcuts_tests.blood), including
+  held keys, field selection, delayed reads and exact divider positions.
+- **11 / 20.** A ridge drag proposed 160 samples across four tiles.
+  The Texture view showed the sunset-panel model, UV image, channels
+  and local stroke, including at 960×660. Browse took retries, the
+  proposal stayed waiting and split controls overlapped the toolbar.
+  The project remained at revision 5. Repeat with authorized plan
+  completion, a hull seam, explicit Apply, Undo and restart. These
+  captures do not establish the 3D hull or Mac appearance.
+
+**MESH-003.** On `de809f67`, `blood test editor/mesh_limit_tests.blood
+--release --engine native --timeout 600 --show-output --json` passed 2/2
+on a quiet host. For 20 drags on 1,364 boxes, p95 pick, CPU preview
+and cancel were 0.004, 42.51 and 0.85 ms. Peak RSS was 264,081,408 bytes.
+The 1,365-box case refused without consuming IDs. See `perf26/limit-native`.
+These provisional controls exclude upload and presentation.
+
+**TEXTURE-003.** On the same quiet machine at `de809f67`,
+`ICHOR_TEXTURE_LOAD=1 blood test editor/texture_load_tests.blood
+--release --engine native --timeout 2100 --show-output --json`
+failed the 16.67 ms press limit at 22.23 ms p95. Motion alone was
+0.46 ms p95. Release with views, queue and preparation took 41.98,
+40.48 and 658.21 ms p95 respectively. See `perf26/hull-load`.
+The combined p95 of 0.48 ms hid the press failure. Keep the same
+fixture and separate thresholds for the rerun.
+
+### Linux input and authoring
+
+Same [Linux graphics host](#linux-window-probes), 1672×941 at 96 DPI
+unless noted. Release editor snapshots with the `3b866d23` service and
+CLI (SHA-256 prefixes `20b8805ef36b`, `1f222caa612f`). Capture folders
+include PNGs, clips, timestamped actions and ordinary CLI reads on
+disposable projects. Repeat on the final tree and macOS.
+
+- **GUI-LAYOUT-005/008/014, MESH-WORKSPACE-001.** `7e323477`, editor
+  `c00008701b7f`, `screens/sea-o/s05`. The displayed extrusion in
+  `proposal.png` is face 49 (0.08 m, 212 → 220 triangles). The fixture
+  also dry-runs other faces. `scene-to-mesh.mp4`, `s05-caret.mp4` and
+  `s05-resume.png` show both drafts. End then A and End then T appended
+  on successive returns without a caret click. Ctrl+K opened search,
+  Super+K did not. On the asymmetric split, Ctrl+Shift+Return twice
+  gave identical before and restored PNGs (`d7c8e40db57e`).
+  `detach-native.mp4`, `native-switch.mp4` and `native-return.mp4` show
+  a separate 1120×780 window, reclaimed space, workspace switching and
+  Alt+F4 returning the draft. Snapshot `8dd7a25060fa` and skiff
+  `2f4c7c67fd6f` stayed at r1. The harness terminated the dirty main
+  window. No crash or protected-storage credit. Retest the navigation
+  hint, split view and 960×640 large-text reachability.
+- **TEXTURE-003, TERRAIN-003, VER-RUN-001.** `2e782b72`, editor
+  `eb3d5107fe89`, `screens/sea-r/tide`. On a flat sunset panel Discard
+  kept r5, Apply produced r6, Undo and Redo reached r7 and r8. Reopening
+  the editor on the running service showed the paint. Undo and inspection
+  needed retries. Windward ridge proposals at 35% and 63% crossed four
+  tiles. Only explicit approvals reached r9 and r10. The review displaced
+  the canvas. Repeat after the [brush card change](../editor/terrain_panel.blood).
+  Playing the 2D room and 3D arena and returning via command search left
+  r10 unchanged (`e2461f03180f`). Play showed two Wait buttons and dungeon
+  labels in the arena. Reference 49 remains proposed.
+- **TEXTURE-003.** `57d9a344`, editor `c3c3af1ad062`,
+  `screens/sea-w/hull`. On a separate skiff with 117 UV islands,
+  the rotated brush crossed 965 texels. Review kept the r3 source
+  `5143f0a28f`. Explicit Apply advanced once. After cleanly closing the
+  editor and service, reopening the project and reselecting the source
+  gave the same r4 snapshot `1491b43a384f` and source `eecd02b99d07`.
+  The stroke reappeared on repeating the orbit. Apply had reset the
+  camera, and the flat silhouette obscured depth. Inspect apparent gaps
+  against per-texel visibility and seams on the specified hull before
+  claiming design 20.
+
+**CINEMA-003, SPRITE-003, SES-PREVIEW-023.** The editor, player and
+focused engine selection on `d366724b` passed 421/423. The wide Cinema
+shot and short Sprite timeline failed. After corrections,
+`stage26/w/target` on `57d9a344` passed 435/435 uncached with no skips
+or refusals. Run `blood test editor/ player/ engine/mesh/viewport_wide_tests.blood
+engine/render/terrain_surface_tests.blood engine/texture/dab_tests.blood
+engine/texture/drag_tests.blood --engine native --timeout 900 --json`.
+These include the [preview refusal](../editor/graphics_feedback_tests.blood)
+that drops stale pixels. The separate `wire26/graphics` preset process
+selection passed 2/2 on `d366724b`. Memory Rune and real IPC do not
+establish native window fidelity.
+
+**TEXTURE-003 performance.** Repeating the earlier load command on
+`66832e00` after the typed dab change still missed the first-press
+limit (20.99 ms p95, `perf26/b/hull-load`). Movement was 0.41 ms.
+Retain the limit and check host scheduling separately from paint work.
+
+**GUI-EVENT-001, GUI-EVENT-004, VER-RUN-001.** The first five
+`wire26/rune` process checks passed the shared Scene and Music paths.
+Creator trials, capture and monitoring failed. After correcting focused
+commands and visible pane expectations, `wire26/three2` passed Creator,
+capture and two reporting guards on `230ae2a1`. Monitoring still failed.
+On `fc84de54`, `stage26/watch` passed the monitor and both guards.
+Changing pane focus advances the local revision. Maximize hides a sibling
+without altering that layout. The monitor still checks job identity,
+staleness, world pixels and tick. These runs used a memory editor, real
+worker, service and CLI. Private `commands.tsv` files identify selections.
+
+**MESH-WORKSPACE-001, GUI-FOUND-001, GUI-UX-005/006, TERRAIN-003,
+TEXTURE-003, SPRITE-003, CINEMA-003.** On `230ae2a1`, run `blood test`
+on [appearance](../integration/appearance_tests.blood), Mesh
+[editor](../integration/mesh_editor_tests.blood) and
+[reopen](../integration/mesh_reopen_tests.blood), plus each of
+`integration/{terrain,texture,sprite,cinema}_editor_tests.blood` with
+`--engine native --timeout 2100 --show-output --json`.
+`wire26/sources` took 872 s. Four of ten passed, covering hull paint,
+both Sprite cases and Cinema. The three Mesh paths, two Terrain paths
+and live appearance check failed in the editor child. Its sanitized
+summary did not identify the failing lines. With reporting change
+`dd9b5afe`, the `wire26/sites` rerun passed three privacy guards and
+located the appearance, shared Mesh and terrain-seam failures at
+`mesh_input_tests.blood:38` (keyboard focus). See the
+[service follow-up](#linux-service-and-window-follow-up).
+
+### Linux service and window follow-up
+
+Use the [same Xorg host](#linux-window-probes) and
+[CLI pair](#linux-input-and-authoring) for captures. The integration
+suites use a memory frontend and real processes with the dev tools
+from `wire26/build`. Keep [native qualification](native-parity.md#pairs-still-required)
+separate.
+
+- **GUI-FOUND-001, GUI-UX-005/006, MESH-WORKSPACE-001, MESH-003,
+  TERRAIN-003, TEXTURE-003, SPRITE-003, CINEMA-003.** Repeat the ten
+  cases above. After revealing clipped controls, `wire26/ready` still
+  failed appearance. The enlarged Mesh row lost reachable controls.
+  The [composition regression](../editor/theme_tests.blood) failed in
+  `wire26/combined-body` (76/77), then passed with related cases in
+  `wire26/combined-body3` (79/79). On `787b4bc5`, `wire26/body787`
+  passed **10/10** in 727 s including both draft owners, token changes,
+  picking and play output. All six failed memory-host cases passed
+  in this rerun. Repeat in physical windows.
+- **E2E-UI-004, GUI-UX-002, GUI-CMD-002, GUI-EVENT-006/009.** Select
+  `integration/{inspector_editor,review_editor,surface_editor}_tests.blood`
+  in Bash with the same native flags. `wire26/lens-check` and
+  `stage26/reach-lens` each passed only the surface case. The other two
+  reached a clipped item, then failed on pending text and an unavailable
+  control. Restore a displaced draft explicitly, pump keyboard frames
+  before reading selection and finish private cleanup. On editor snapshot
+  `104beb92` (same editor as `1d88dc60`), `stage26/lens-all` passed
+  117/117 and `stage26/lens-104b` passed **3/3** in 448 s. Includes
+  lost reply, 30 competing edits and layout round trip. No skips,
+  refusals or cached results.
+- **GUI-LAYOUT-013, GUI-UX-011, TERRAIN-003, TEXTURE-003, SPRITE-003, CINEMA-003.**
+  At `1d88dc60`, select the five `integration/*_checkpoint_tests.blood`
+  fixtures for Terrain, Music, Cut, Texture and Sprite with the same
+  flags. `wire26/restore108` passed 5/5 in 552 s with unchanged Linux
+  OOM-kill count. These deliberately kill the editor and exercise the
+  private fixture store and authorized reopen. No macOS Keychain claim.
+- **GUI-EVENT-001/004, VER-RUN-001, SVC-INPUT-001.** At `f80be9d8`,
+  `blood test integration/ --tag rune --engine native --timeout 2100
+  --show-output --json` passed 12/12 in 957 s (`wire26/rune104`).
+  Five template projects, five editor scenarios and two installed
+  players are separate from the graphics tag. `gui26/new-caption`
+  passed ten player tests and `python3 -B tests/player/smoke.py`
+  for both `starter` and `shooter`. In `screens/player26/games-caption`,
+  release player `4089527603fa` showed the initial action and a changed
+  binding. Compare `lantern-button.mp4` and `ridge-binding.mp4`.
+  Two fresh projects in `gui26/both-clean` differed in lineage.
+  That comparison failed and cannot establish reproducibility for
+  the same project.
+
+#### Inspector and Activity in Linux windows
+
+**GUI-UX-002, GUI-LAYOUT-006/008/013, GUI-EVENT-006/011, GUI-CMD-002.**
+In `p-demo`, select Root with the skiff in `scene-main`. Keep Position X
+draft 14 against 12. Have CLI writer b save 16. Require explicit
+resolution and preserve unfinished input across windows.
+
+- **UI-105, UX-073/091.** Editor `ca348e92` (`f196a30cc07e`),
+  `screens/sea-next/axes`. Compare `actual-sixteen.png`, a further
+  edit in `superseded-edit.mp4` and `retain-saved.mp4`. It took three
+  final Apply attempts to go from r7 to r8. Undo and Redo produced r9
+  and r10. Taking saved on the pin retained r12, snapshot prefix
+  `e31a5675dac7`. On `6a058560` (`ee42d5036758`),
+  `screens/sea-apply/single/one-approval.mp4` shows one final Apply
+  committing r3 → r4. Opening that review still needed a second
+  **Apply mine** request during polling. The full review obscured the
+  Scene. Repeat both transitions, cancellation and revocation.
+- **S01, UI-065/067, UX-046/065.** In the first run, filter the pinned
+  properties, clear, dock, hide and reveal. Type 32.5 in Rotation Y.
+  Detach to a distinct 1120×780 window. Switch to Coast, remove the 5,
+  press Alt+F4, then choose Scene. The field retained `32.`. A second
+  detach and explicit **Dock** placed the tab on the left.
+  See `switch-focus-with-draft.mp4`, `return-to-hidden-origin.mp4`,
+  `scene-again.png` and `dock-by-command.mp4`. All kept r15 and
+  `6e6b055ee930`. The obsolete hidden message remained after return.
+  The owner-scoped correction in `28263061` passed 55/55 on
+  `5398b481` (`wire26/show-hint`). Repeat the rendered check and
+  [missing-display cases](../docs/architecture/tooling/workspace-witnesses.md).
+- **47, S07, UI-092, UX-071/074.** In the first run, explicitly enable
+  Follow for b, pause, resume and stop. Compare `paused-edited.png`
+  with `after-follow.png`. Inspecting a row replaced the whole canvas.
+  In the second run, `open-event.mp4`, `no-pass-through.mp4`,
+  `detail-enlarged.mp4` and `review-only.mp4` show the working view,
+  keyboard focus, enlarged controls and Escape back to the event.
+  A click on the shielded workspace and cancelling Undo retained r4,
+  `a11b63c9e6`. Independent visual review found the actions legible.
+  Recheck simultaneous cameras and native assistive input.
+
+#### Large source measurements
+
+**MESH-003, TEXTURE-002/003.** CPU wall times without a concurrent
+build. Run `blood test` on [mesh limits](../editor/mesh_limit_tests.blood)
+or [hull load](../editor/texture_load_tests.blood) with
+`--release --engine native --show-output --json`. Set
+`ICHOR_TEXTURE_LOAD=1` for the latter.
+
+- `787b4bc5`, `perf26/quiet787/limit-native`, 2/2. On 20 samples with
+  1,364 boxes the p95 values were 0.005 ms pick, 63.44 ms proposal
+  and 1.55 ms Cancel. Separate this from
+  [service persistence](../integration/mesh_limit_tests.blood) and
+  real input-to-display delay.
+- `perf26/quiet787/hull-load` and `perf26/quietborrow/hull-load`, 2/2
+  each on `787b4bc5` and `31bd4154`. The second editor change landed
+  in `56ddf9c3`. On the same 100 strokes (25,500 moves), both passed
+  the provisional 16.67 ms p95 press and move thresholds. The new
+  borrowing probe reads two pixels without uploading. The timed
+  input path still takes an owned copy. These runs cannot attribute
+  a speedup to the borrow or qualify GPU uploads.
+
+| ms | Prepare p95 | Press p95 | Move p95 | Queue p95 | Release views p95 | Worst press |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | 716.43 | 15.91 | 0.57 | 76.83 | 89.92 | 378.83 |
+| Second | 1,474.94 | 11.40 | 0.77 | 23.02 | 23.12 | 116.63 |
+
+Check stalls separately from stroke feedback. In the earlier
+`screens/sea-surface/hull` window run (`84a9c9ca`, `55d43c71e9ad`),
+`keep-angle.mp4` and `reopen-painted.mp4` show the shaded view,
+Apply and re-open. The r4 project hash prefix remained `1491b43a384f`.
+Repeat with the current upload path.
+
+## Linux dev continuation
+
+26–27 December 2026 · Debian 13 x86-64, Blood 0.0.23 (`304e45c1`, source
+`f3fc22cb`), Clang and LLD 19.1.7. All Blood tests below used
+`BLOOD_NO_VERDICT_CACHE=1`. Private test receipts and command logs stay
+outside Git. The [checkpoint commands](#26-december-local-checkpoint)
+use the native test engine. An editor suite on this host exercises
+model and memory paths. It cannot qualify Mac windows, Keychain, audible
+output or assistive technology.
+
+- **Incoming `6f03759d`**. On a clean copy, the [qualification probes](../tools/ci/README.md#reproduce-locally)
+  passed setup and B-01 through B-08. The full wrapper passed lock,
+  SDK, template and Blood checks, then stopped on 22 lint findings.
+  Separately, the five authoring directories passed 40/40. Cinema had
+  no matching tests. Neither result covers service or installed play.
+- **GUI-EVENT-010, GUI-EVENT-011, SES-CONVERGE-012, GUI-LAYOUT-014**.
+  The checkpoint editor run passed 169/172. On change `wmmlznmkozpt`,
+  `blood test editor/ --engine native --timeout 900` passed 172/172
+  twice, isolated and integrated. [Activity](../editor/activity_tests.blood)
+  now checks the maximized pane ID and the active and focused editor
+  through 100 commits, 1,000 previews and five outcomes. [Search](../editor/main_tests.blood)
+  exercises the native-platform shortcut and verifies no text leaks to the
+  filter. [Scene audio](../editor/run_sound_tests.blood) uses a cursor key
+  for authenticated catalog pagination. These were fixture corrections.
+  Native input, placement, focus and sound observations remain open.
+- **MESH-001, AUTHOR-001**. On `6f03759d` only 25/26 combined process
+  cases passed. The authorized second author received a scoped conflict,
+  while the rowboat test expected null details. On `lstmtzrp` with the
+  same service and CLI, 27/27 passed. [The mesh checks](../integration/mesh_tests.blood)
+  compare all changed paths and both revisions on stdin and socket,
+  require no details for the delegated caller, race shared against forked
+  extrusion with two live clients and force each order separately. One
+  event, one owner receipt, no loser receipt and an unchanged revision
+  after retry. The original shared and fork tests include a lost reply,
+  restart and reversal. These binaries came from the five build steps
+  in the [development wrapper](../tools/build.sh) after restarting the
+  Debug pair in fresh compiler storage on a disk-full error.
+  S05 visual, pointer, cold game and platform checks remain separate.
+- **CONTENT-019, MESH-002, TEXTURE-001**. Change `orpsvtkr` on `b65a2e8b`
+  passed 92/92 native tests in `engine/{mesh,render,texture,content}/`
+  (`--timeout 600`). The updated importer accepts prior MSH2 data and
+  still rejects it under an OBJ-only pin. A round trip preserves hull color
+  and tangent normals at a UV seam. The brush and topology test files also
+  passed 4/4 with `--engine vm`. These checks exclude live painting,
+  installed gameplay and native display comparisons.
+- **SES-CATALOG-013, E2E-CODE-004**. The clean `6f03759d` Linux full
+  headless targets passed 591/591 native tests including catalog and
+  template checks. The dev wrapper built all five tools. The strict
+  `ICHOR_REQUIRE_SOURCE_DEBUG=1 python3 -B tests/source_debug/check.py -v`
+  failed with `debug.unavailable` (missing `/usr/bin/lldb`). No
+  breakpoint or hosted parity credit. The separate tooling run passed
+  28/37 with copy and I/O failures, then 37/37 on repeat. Cause open.
+- **GUI-LAYOUT-002, GUI-LAYOUT-013, GUI-EVENT-006**. On change
+  `uxyqwszl` over `1bcd2b54`, `blood test editor/ --engine native --timeout 900`
+  passed 174/174. [Score cases](../editor/draft_music_tests.blood)
+  keep a private take and score with their editor across suspension,
+  workspace moves and secondary Close. Only the owning editor can
+  reconcile an in-flight edit when an old layout also has a Music tab.
+  These are model receipts. Test real audio, Keychain recovery, service
+  interruption and native detach separately.
+- **GUI-LAYOUT-006, GUI-EVENT-006, GUI-FOUND-001**. After the editor
+  ownership and receipt lint fixes (`ysvnpslx` over `4fa62b41`), the same
+  editor suite passed 174/174. `blood check` and `blood lint --json`
+  over all [CI scopes](../tools/ci/check.py) passed with zero findings.
+  This clears the 22 checkpoint lint findings on this tree. Run the
+  complete wrapper again after merging authoring changes.
+- **GUI-LAYOUT-001–009, GUI-LAYOUT-013/014, GUI-CMD-001–003**.
+  Repeating the layout, profile, workspace view, shortcut, draft and Zoom
+  test files on `33df62b9` passed 61/61 with the same native flags as above.
+  These cases include [four-pane restore and input](../editor/workspace_view_tests.blood),
+  [two-group migration](../editor/layout_migration_tests.blood),
+  [session and named layouts](../editor/profile_tests.blood),
+  [private checkpoint guards](../editor/draft_tests.blood) and
+  [shortcut editing](../editor/shortcuts_tests.blood). Follow the
+  [schema 2 guide](../editor/README.md#workspace-layouts) instead of
+  assuming the old two-group limit. Physical monitor changes,
+  platform delivery and crash recovery remain open.
+- **SES-PREVIEW-024, SES-RETRY-006**. The clean `6f03759d` process lane
+  passed 100/103. One obsolete mesh assertion and two preview tests
+  assumed the old error or replay behavior. On change `lpkulyww` over
+  `5a6e9506`, `blood test integration/preview_tests.blood engine/preview/
+  --engine native --timeout 600` passed 30/30 against the clean dev binaries.
+  [Accept vs revoke](../integration/preview_tests.blood) now requires
+  one attributed commit and a redacted refusal on both transports after
+  withdrawal, before and after restart. With no withdrawal the exact
+  receipt survives restart, while a changed payload is rejected.
+- **Scene edit pilot**. On clean `6f03759d` the production-server
+  [qualification run](../verification/qualify.sh) passed 7/7 with the
+  pinned test-only package, including 1,781 states and 23,148 edges
+  through depth six. The original and minimized injected-failure
+  replays each reproduced the same witness. Private pilot log, executable
+  checksums and replay files retained. This run predates the importer
+  and authoring changes.
+- **AG-EDIT-006, SES-RETRY-006**. On `rrpltkoo` over `e345586f`,
+  against the clean `6f03759d` development binaries, the Point, preview
+  and IPC files passed 24/24. The [checkpoint author, mesh, point and
+  IPC command](#26-december-local-checkpoint) passed 27/27. Repeating
+  `ichorchecks.point test_two_clients_race_at_the_same_revision` five
+  times passed 5/5. Each run started two waiting clients, checked the
+  correction or edit winner and loser, sole binding and event count,
+  and stopped the owner. The reported 11/12 failure did not recur here.
+  The [real-time expiry test](../integration/README.md#grant-expiry-across-restart)
+  ran independently on snapshot `7edb1b48` over `6f03759d` against its
+  local dev service and CLI. Passed 1/1 after a full hour. New work
+  expired, restart removed the live grant and exact retries still
+  recovered the one prior edit. No clock or deadline changes to the
+  ordinary process suite. Inspect the private expiry JSON and binary
+  hashes separately from the integrated process receipts.
+- **SPRITE-001/002**. Change `suwzqlvm` on `a8ddaa98` passed 11/11
+  native tests in `engine/sprite/ engine/delivery/export_tests.blood`.
+  The [service](../integration/sprite_tests.blood) and [installed game](../integration/sprite_export_tests.blood)
+  files passed 6/6 (`--engine native --timeout 600`) against the five
+  dev tools built on combined authoring snapshot `dc062e3c`.
+  `sprite-shore-crab-v1` kept two identical swatches separately editable
+  through PNG and restart. Invalid imports, unauthorized reads, stale
+  recolor and precommit loss gave no partial edit. Undo, Redo, G1/G2
+  and revocation of either peer were checked separately. The installed
+  player matched the expected claw and shell blocks on ticks 1–9 with
+  source, project and export offline. At 400 × 240 the game camera fits
+  40 pixels per metre, giving 5 × 5 blocks. The first test assumed 16.
+  The [assembly witness](../engine/delivery/export_tests.blood) also
+  removed the clip after resolution and verified that the prior release
+  still launched. Opaque PPM checks cannot qualify native transparency,
+  motion or input. Repeat on the integrated release build.
+  Local evidence keys are `sprite-I` (engine and export, then package
+  cache refusal), `sprite-I2` (process retry and lint), `combined-dev1-shas`
+  and `run-index.jsonl`. Both offline package checks passed after restoring
+  the pinned tree. These are development observations. Reproduce with
+  `BLOOD_NO_VERDICT_CACHE=1` on the [Linux setup](#linux-dev-continuation).
+
+  ```sh
+  sh tools/build.sh dev
+  export ICHOR_BIN_DIR="$PWD/build"
+  blood test engine/sprite/ engine/delivery/export_tests.blood --engine native --timeout 600
+  blood test integration/sprite_tests.blood integration/sprite_export_tests.blood --engine native --timeout 600
+  ```
+- **E2E-CODE-004**. The base `6f03759d` failed both strict launch checks
+  with `debug.launch_denied` in an isolated Linux container. LLDB 19.1.7
+  from Debian tried to disable address randomization, even for a trivial
+  child. Keeping it enabled let that child exit normally. On change
+  `unknkqok` the [strict Python comparison](../tests/source_debug/README.md)
+  and 7/7 native cases passed. Both suites kept line 4 of `game.advance`
+  after rejecting the line 5 comment. Two separate children agreed on
+  breakpoint, inspect, step and exit stacks. The native command was
+  `blood test dev/source_debug/control_tests.blood engine/gamecode/project_tests.blood integration/source_debug_tests.blood --engine native --timeout 600`.
+  The development server used this change. The other four tools were
+  from `6f03759d`. Host CI, LLDB 18 fallback and Mac parity remain open.
+- **PERF-04, QUAL-07**. The [Linux headless regression](../tools/platform/README.md#linux-headless-regression)
+  on `mkksxlpv` over `1096a9d2` passed all four native bench tests, the
+  release collector and six Python checks. The [plan](../tools/platform/steady.json)
+  was fixed before measurement (SHA-256 prefix `91104fa431a6`).
+  Two warmups and 16 measured load/loss/rebuild/unload cycles per
+  game yielded 180 OS-confirmed stop/continue pairs. Live RSS after
+  the second warmup and maximum measured unload were 2,801,664 and
+  2,801,664 bytes in the room, 2,666,496 and 2,707,456 in the arena.
+  Every unload returned bodies, pinned voices and fences to zero.
+  The [negative checks](../tests/platform/test_steady.py) also passed on
+  two earlier runs of the same release binary (`dfdd3bde3647`). They
+  perturb each measured cycle and both games. Registration, hashes,
+  traces and summaries retained privately. The 2 MiB allowance is a
+  local regression limit. No device or platform qualification changed.
+- **TERRAIN-001/002, TEXTURE-001/002, CINEMA-001/002, MESH-001/002**.
+  On `b66b1ef9` with dev tools built from the combined authoring tree
+  `523379b9`, the four process files below passed 13/13. The first
+  terrain run incorrectly required an authorized conflict to omit
+  details. Its correction compares the entire error through stdin and
+  the socket. Denied writers still get no private detail.
+  [Terrain](../integration/terrain_tests.blood) checked P10/G4 through
+  P13/G5, restart, adoption, replay and an installed 3D traversal.
+  [Hull paint](../integration/texture_tests.blood) compared a five-texel
+  mask across Undo, Redo and reopen, fork recovery and filtered maps.
+  [Dawn](../integration/cinema_tests.blood) covered two clients, lost
+  redo, rights, cancel, publication and sampling. These runs predate
+  terrain occlusion in the painter.
+- **TEXTURE-001, TERRAIN-001**. Change `tvyrprpz` on `4968995c`
+  initially missed a translated terrain blocker. The [service fixture](../integration/texture_terrain_tests.blood)
+  failed at the hidden plan on the former server (`44e5a5ed`).
+  Offline at `d27f1a01` all 241 checks in the second command passed.
+  A ridge now blocks the first sample and moving it behind restores
+  the five-texel mask. The [published grid](../engine/author/texture_terrain_tests.blood)
+  test first miscounted hull triangles, then exposed a revocation
+  mapped to `texture.occluder`. Pinned and editable projections agree,
+  a revoked grid reports `asset.rights`, and exceeding the blocker cap
+  refuses the edit. Local receipts are `domains12b`, `tex-regression-d4`,
+  `coreproof2`, `paintVis3`, `coreproof3` and `run-index.jsonl`.
+  No editor, display, device or release qualification from these tests.
+
+  ```sh
+  # After sh tools/build.sh dev with ICHOR_BIN_DIR set to that build
+  blood test integration/{mesh,terrain,texture,cinema}_tests.blood --engine native --timeout 600
+  blood test engine/author/ engine/catalog/ engine/content/ engine/cinema/ engine/terrain/ engine/texture/ engine/physics/ engine/render/ engine/delivery/terrain_tests.blood engine/gamecode/terrain*_tests.blood engine/sprite/ engine/mesh/ engine/live/terrain_tests.blood editor/music_tests.blood editor/music_layers_tests.blood --engine native --timeout 600
+  ```
+- **TEXTURE-001, TERRAIN-001**. At `f4bc5847` the fourteen process
+  cases above including `integration/texture_terrain_tests.blood` passed.
+  A competing writer made the reviewed plan stale. A fresh plan and
+  direct apply through the ridge both failed. Apply still failed after
+  a hard restart. Moving it behind restored five texels at revision nine.
+  The first run lacked dev tools, so the two injected interruptions
+  errored at launch (12/14). For `domains-E2` the server was built
+  from `16084a24`, the other four tools from `523379b9`. This mixed
+  run checks the ridge interaction. The offline rights case above uses
+  the later error mapping. Repeat with one clean dev build.
+- **AUTHOR-001/002**. With the same mixed tools, 43/43 process checks
+  passed on `985adfa4` across author, mesh, Point, IPC, sprite, terrain,
+  texture and cinema. At `d4c7967c` the [closed copy](../integration/author_recovery_tests.blood)
+  restored two 640 KiB blocks, an older inverse, transaction lookup and
+  exact retry with the original database and blocks moved offline. Undo
+  and Redo read the expected bytes. The original kept revision two.
+  [Corruption after preparation](../integration/author_export_tests.blood)
+  blocked both a fresh export and pending publication. A viewer could
+  not repair it. The authorized repair recovered the package hash.
+  The [quota case](../engine/author/blocks_tests.blood) held one digest
+  twice, checked retention after one cancel and reclamation after both.
+  Seven of seven passed in `copy-3` with the private process fixtures.
+  With all five tools built cleanly from `f4bc5847`, the same 43 cases
+  passed again including the strengthened restore (`core-U-proc`,
+  tests at `61c6ba8e`). This excludes later runtime adoption checks.
+  Reproduce with a dev build and `ICHOR_BIN_DIR` as above.
+
+  ```sh
+  blood test engine/author/blocks_tests.blood integration/author_export_tests.blood integration/author_recovery_tests.blood --engine native --timeout 600
+  ```
+- **AUTHOR-001/002 · TERRAIN, SPRITE, TEXTURE, CINEMA-001/002**.
+  The [typed editing model](../engine/author/domain_model_tests.blood)
+  drove two writers through inspect, draft, plan, cancel, competing writes,
+  retry, Undo/Redo, grant loss, publication and adoption. Test-only
+  `pkg/verify` exhausted 54 states and 263 outgoing transitions per
+  domain (depth 8). One shortest prefix per state and an 18-action
+  continuation cover the specified inputs. Compare the retained request,
+  receipts, event sequence, catalog, scene, source and [consumer values](../engine/author/domain_values_model_tests.blood).
+  Negative controls alter draft revision, adopt early or demand the
+  wrong product. The original material model stayed at 46 states and
+  219 transitions. On `9192b68c` the following run passed 38/38
+  (`domain-U2`). The restart action serializes and reopens state in
+  process. Check physical recovery and native controls separately.
+
+  ```sh
+  blood test engine/author/ engine/terrain/ engine/content/terrain_tests.blood --engine native --show-output
+  ```
+- **CINEMA-001/002, E2E-RUN-005, VER-REPLAY-001, TEXTURE-002**.
+  At `61c6ba8e`, 181/181 native cases passed across live runs, cinema,
+  audio, catalog, delivery, game code and player (`film-U1`). At
+  `9192b68c`, `film-P1` passed 23/23 process cases against the
+  [mixed dev tools](#linux-dev-continuation) used for `domains-E2`.
+  [Adopt at 240](../integration/cinema_adoption_tests.blood) changed
+  the next B/C cut to 450, kept the active cut at 438 and replayed
+  891 ticks. A second run, no-op retry, changed request and rights
+  withdrawal checked isolation. [Installed play](../integration/cinema_runtime_tests.blood)
+  compared game, camera, pixels and dry audio after taking sources
+  and export offline. [Hull checks](../integration/texture_export_tests.blood)
+  include failed cyan cook, cold fork, mirrored normals, mip and
+  revoked companion. Repeat with the matched tools and on device.
+  No native window, speaker, GPU or editor comparison here.
+
+  ```sh
+  blood test engine/live/ engine/cinema/ engine/audio/ engine/catalog/ engine/delivery/ engine/gamecode/ player/ --engine native --timeout 900
+  blood test integration/cinema*_tests.blood integration/texture*_tests.blood integration/terrain_tests.blood integration/sprite*_tests.blood --engine native --timeout 600
+  ```
+- **TERRAIN-001/002, CONTENT-019**. On `94ebd77c`, 66/66 native
+  cases passed for the terrain and content directories and adjacent
+  consumers (`pin-native1`). The [read set](../engine/terrain/residency_tests.blood)
+  on a 256 × 256 tile grid held 9 → 16 → 9 pages across a seam.
+  A distant request with only eight fetches kept the previous pages.
+  Nine admitted the change. The old reader retained its heights until
+  release. [An earlier product](../engine/content/terrain_tests.blood)
+  under `6c0d606d` loaded but could not become a new publication.
+  `CONTENT-019` binds the current 30 implementation files and image
+  package pin. Review exposed a false warm hit on corrupted bytes
+  retaining the original digest. At `9192b68c`, both warm load and
+  patch refused those bytes without changing ownership or samples
+  (`domain-U2`, 38/38 above). These bounds concern decoded pages over
+  a sparse source. Full game, installed-player and render residency,
+  I/O stalls and device cost require separate observations.
+
+  ```sh
+  blood test engine/terrain/ engine/content/ engine/render/terrain_surface_tests.blood engine/physics/terrain_query_tests.blood engine/live/terrain_tests.blood engine/gamecode/terrain*_tests.blood engine/delivery/terrain_tests.blood engine/author/texture_terrain_tests.blood --engine native --timeout 600
+  ```
+- **TERRAIN-003, SPRITE-003, TEXTURE-003, CINEMA-003**. At `93cae53c`
+  the native editor subset (terrain, sprite including load, texture,
+  cinema, authoring, mesh, source, run sound, inspector, workspace view)
+  passed 55/55. [Terrain](../editor/terrain_tests.blood) compared the
+  35% and 63% passes with service plans, undo and redo. [Sprite](../editor/sprite_tests.blood)
+  exercised indexed layers, timing, selection, pointer cancellation,
+  conflict and protected resume. [Texture](../editor/texture_tests.blood)
+  checked paint events against the mask and recovered a dropped reply.
+  [Cinema](../editor/cinema_tests.blood) retained a competing roll draft.
+  These use local test dispatch and memory Rune. Direct drag actions
+  cannot establish pointer capture over a repaint. Native comparisons
+  against 11, 18/S05, 19, 20 and 29 remain open.
+- **SES-RETRY-006, AG-EDIT-006**. The timed fixture on `d27f1a01`
+  passed 1/1 with the Linux dev tools (server built from `44e5a5ed`).
+  Waiting on the live owner for a full hour now catches early exit.
+  [Expiry and restart](../integration/README.md#grant-expiry-across-restart)
+  still produced one edit and returned the original receipt.
+- **SUPPORT-001, SES-ATOMIC-019**. Five tools built from `94ebd77c`
+  passed the release boundary scan. The uncached process group in
+  `tools/ci/check.py` passed **127/129**. The [store](../integration/storage_tests.blood)
+  probe could not lock offline in a read-only package cache. The same
+  probe passed with a private writable copy. In [terminal write interruption](../integration/support_tests.blood)
+  a separate trace showed the final rename racing the kill after the
+  second file check. On `24cae614` the test confirms a stopped child
+  before inspecting staging. Twelve consecutive real kills passed, then
+  the store and support files passed 5/5 on the same tools (native,
+  600 s). A full replacement run remains separate.
+- **Tooling reproduction**. At `6f03759d`, Linux syscall traces showed
+  ENOSPC on the marker write with a 4 KiB scratch mount and during the
+  [queue fixture's tree copy](../integration/docs_driver_tests.blood)
+  with 64 MiB. With a 1 GiB mount and one job the same native tooling
+  group passed 37/37. This demonstrates a resource failure signature.
+  The prior macOS I/O errors lack matching syscall evidence.
+- **E2E-CODE-003/004/005, SES-CATALOG-013**. An optimized server at
+  `f4bc5847` could activate after the candidate executable disappeared
+  while its child was running. [Restart controls](../integration/code_cycle_tests.blood)
+  now interrupt the owner under the writer lock, displace the executable
+  or trusted directory, and lose the activation reply. Expect no new
+  receipt on refusal, one recoverable success after commit and a conflict
+  on changed retry. In Scene 2 a mismatched registration left the old
+  module running at tick 2. After repair a stale tick 3 failed without
+  advancement. A fresh world started at 0 and moved 0.75 on tick 1.
+  At `abf3bb7f` the engine/catalog subset passed 19/19. At `80b8f5cd`
+  the four integration files below passed 9/9 with the rebuilt release
+  server (`584f8bbb5bba` SHA-256), remaining tools from `94ebd77c` and
+  strict LLDB 19.1.7. The [hosted failures](#merged-main-debugging-and-catalog-checks)
+  were independently confirmed in both raw test reports. Linux
+  `d27f1a01` passed 19/19 catalog, template, restart and debugger tests.
+  This covers restart and refusal of state transfer. Mac and hosted
+  parity remain open.
+
+  ```sh
+  ICHOR_REQUIRE_SOURCE_DEBUG=1 blood test integration/code_cycle_tests.blood integration/gamecode_tests.blood integration/source_debug_tests.blood integration/workflow_trust_tests.blood --engine native --timeout 600 --json
+  ```
+- **GUI-FOUND-001, GUI-UX-005/006, GUI-LAYOUT-005, CINEMA-003**.
+  On `eb0be8d9` the full native editor suite passed 211/211.
+  [Role checks](../editor/theme_tests.blood) changed tokens on Assets
+  and Mesh, measured the local strip override and preserved a live draft.
+  [Toolbar checks](../editor/workspace_toolbar_tests.blood) exercised
+  overflow, stale context, scaled caret restoration and two Scene copies.
+  On `f4de8440` the [Dawn process](../integration/cinema_editor_tests.blood)
+  and [CLI](../integration/cinema_tests.blood) coverage passed 3/3
+  with release tools from `94ebd77c`. After another writer moved the
+  first cut, explicit replan, Apply, Undo and Redo left Dawn at r6.
+  A second service and fresh editor reopened and published the same
+  source. The CLI independently read the cut at 192, animation in-point
+  18 and Foley start 192137. Sampled 384 × 216 service images changed
+  across 191/192 and 437/438. Both reads at 240 matched with no scene
+  mutation. These frames do not depict the editor. Compare running
+  windows with 29 and listen on a device before native acceptance.
+
+  ```sh
+  blood test editor/ --engine native --timeout 900 --json
+  blood test integration/cinema_editor_tests.blood integration/cinema_tests.blood --engine native --timeout 2100 --json
+  ```
+- **TERRAIN-001/002/003**. At `f7e9e122`, `tilesIntegrated` passed
+  35/35 native checks in `engine/terrain/`, the terrain tests under
+  content, delivery, gamecode, live, physics and render, and
+  [Rune terrain](../editor/terrain_tests.blood). The memory pointer
+  witness first lost capture on redraw at `932ed1ac`. A stroke now
+  survives its own preview and refuses a stale release. Ground probes,
+  translated placement, seam traversal and rendering reuse authenticated
+  page leases, including after eviction. The placement cap admits
+  256 instances of one product and rejects 257. The unique product
+  cap admits 4 MiB and rejects the next encodable size. Installed
+  process runs have a separate gate. Measure stalls, peak memory and
+  visual continuity against 11 on target hardware.
+- **GUI-UX-001/004–007, GUI-FOUND-001, TEXTURE-003**. On
+  `977f7636`, `headerIntegrated` passed 47/47 native-engine tests.
+  After removing a test-loop clone, `headFixSuite` repeated 47/47
+  on `bd88984c`.
+  [Welcome and header](../editor/welcome_tests.blood) exercised a
+  three-activation connection, busy launch rejection, a single Copy
+  delivery, refusal after context changed, and disjoint project, workspace
+  and command controls at widths 448, 640, 960 and 1440. The paint
+  surface lost pointer capture at `62640dda`. The [paint
+  test](../editor/texture_tests.blood) now follows the same stroke through
+  redraws, including a cancelled stroke. Stills 01–03 and 20 inform
+  hierarchy only. Compare real pointer and keyboard use, text entry,
+  clipboard, legibility, task timing and assistive technology on device.
+- **GUI-UX-008, Linux graphics probe**. At `7055f8c4`,
+  `python3 editor/smoke.py <ichord> <ichor> --screenshot <out>` with
+  the `94ebd77c` tools reached writer b's initial edit. The nested
+  editor test was refused before execution. Locked Rune's
+  `linux/shell_linux.c` uses `UI_LINUX_DEP_LIB` from `ui_linux.h` for
+  ELF link records. Blood disables that assembly for external packages.
+  Stock upstream C and Blood smokes rendered with the pinned wgpu-native
+  and isolated software Vulkan. Neither exercised Ichor. Retain external
+  package protections and rerun on a compatible approved pin. No editor
+  image or final revision comparison. Private logs in `linux-rune`.
+- **TERRAIN-001/002, TEXTURE-001**. Clean `sh tools/build.sh dev`
+  at `f7e9e122` produced all five tools. `release_files` accepted
+  the three production binaries and both positive Debug controls.
+  `terrainRelease` ran [terrain](../integration/terrain_tests.blood)
+  and [occlusion](../integration/texture_terrain_tests.blood) with
+  those tools, 5/5 native. The installed 256 × 256 fixture crossed
+  both sides after cold continuation. The smaller fixture exercised
+  reversal, interruptions and replay. The server recomputed visibility
+  after a hill changed and after reopen. No target frame budget credit.
+- **MESH-WORKSPACE-001, MESH-003, AUTHOR-001, TERRAIN-003**.
+  At `b7739390`, 58/58 native checks across mesh, authoring, terrain,
+  source history, navigation and toolbar. [Memory Rune and CLI](../integration/mesh_editor_tests.blood)
+  with `integration/mesh_tests.blood` passed 6/6 using the clean `f7e9e122`
+  tools. On mesh-rowboat-v1, switch Scene → Mesh → Scene → Mesh with
+  Inspector “Rowbo” and the rail intact. Pick by depth, cancel, drag
+  0.04 to 0.08 m, reject an intervening rename and explicitly replan.
+  Lose Apply and then the post-receipt inspection. Reconnect, inspect,
+  reverse, restart and publish both shared and forked cases. Compare
+  the saved source and query all four events since setup.
+  Earlier [placement checks](../editor/source_service_tests.blood)
+  caught a missing reload after Undo. [Terrain](../editor/terrain_tests.blood)
+  stayed on the old asset after a second lost read. History now follows
+  the exact placement on both sides and targets the original transaction.
+  A changed object, generation, kind or binding blocks reversal before
+  review and at submit. Independent source and fixture review complete.
+  Native S05, 11 and 18 comparison and platform recovery remain open.
+- **AG-DISC-001–004, AG-READ-001–003, AG-EDIT-001–005, SES-CATALOG-013,
+  SES-DISC-001, SES-READ-003, SES-REDACT-022, SES-CONFLICT-005,
+  SES-UNDO-REF-018, SES-CURSOR-021, SES-EVENT-004, SES-RESUME-007,
+  SES-CONVERGE-012**. Snapshot `93edb5bd`, 7/7 process checks with
+  `f7e9e122` tools. Run `blood test integration/agent_wire_tests.blood
+  integration/agent_edits_tests.blood integration/agent_stream_tests.blood
+  --engine native --timeout 600 --json`. Ordinary CLI and framed reads
+  agreed on discovery and pinned pages. Reusing a cursor under another
+  writer or projection failed. Stale plans, a rollback fault and a wrong
+  generation produced no unintended edits or import jobs. Compared
+  logical IDs for scene CRUD. Fast and delayed reads agreed on all three
+  edit, Undo and Redo events through restart. Restricted events carried
+  occurrence information only. A new reference prevented reversal.
+  Independent review distinguished these from a changed live catalog,
+  trusted partial-history grants, duplicate application in a GUI and
+  a simultaneous world, jobs and project reconnect. Those still need
+  separate qualification.
+- **MESH-WORKSPACE-001, AUTHOR-001**. Snapshot `14c9f12a` with
+  `f7e9e122` tools, 3/3 native process cases including
+  [two interruptions](../integration/mesh_reopen_tests.blood) and
+  [shared and forked editing](../integration/mesh_editor_tests.blood).
+  Run both files with `blood test` and `--engine native --timeout 4200`.
+  The first child checkpointed both local drafts and terminated itself.
+  Required exactly one signal 9 crash. After owner restart a fresh
+  editor offered recovery without applying anything. Resume Mesh,
+  inspect the authorized rail, keep Inspector pending. Snapshot, source
+  and event tail were unchanged. Separately, writer B forked the root
+  to Bow rail during a Redo review. No stale Redo, extra event or lost
+  Inspector draft. Independent review checked the two process boundaries.
+  The [private record](../editor/mesh_reopen_tests.blood) crossed the
+  restart as synthetic bytes in a disposable fixture. Repeat with native
+  protected storage, interrupted saves and grant changes on macOS.
+- **GUI-UX-009, AG-EDIT-006, SPRITE-003**. At `e7128686`, 45/45 native
+  checks passed in Point, navigation, speech, recording, client and sprite
+  suites. With the `f7e9e122` tool set, 8/8 process tests passed in
+  `integration/{point_input,sprite_editor,point}_tests.blood`
+  (`--engine native --timeout 2100 --show-output`). Memory Rune used
+  the live worker and a separate CLI. [Correction](../integration/point_input_tests.blood)
+  checked floor → rail, camera change, same-tick identity and reconciliation
+  with a lost response. Project and edit history stayed unchanged.
+  [Crab](../integration/sprite_editor_tests.blood) covered competing edits,
+  paired publication, cold reads and a separate 16-frame 64×64 load.
+  Over 100 reviewed strokes, p95 was 86.9 ms through plan and 106.2 ms
+  through commit and reopen. Counted 106,797 serialized request bytes,
+  786,432 decoded cel bytes and 28,581,888 B peak editor host RSS. One
+  busy Linux host, no device budget verdict. Native 19, dictation, consent,
+  accessible input and device playback remain open.
+- **AG-DEBUG-001, AG-DIAG-002, SES-OBS-017, SES-DEBUG-011/015,
+  SES-ATOMIC-019**. Reproduced accidental rearming at `36480d13`.
+  At `fd9c059d`, 35/35 passed in dev server/catalog plus native
+  `integration/{authority,live,ipc,diagnostics,agent_edits,author,terrain,texture,sprite}_tests.blood`.
+  The development server came from `7e0e3df9` (identical dev code), the
+  other four tools from `f7e9e122`. [The process fixture](../integration/authority_tests.blood)
+  checks consumption, retry, cancellation, target replacement, same-revision
+  stale versus current writes and direct production refusals with controls.
+  Expiry and the record limit used [controlled clocks](../dev/server/faults_tests.blood).
+  On those binaries `blood test verification/ --engine native --timeout 600
+  --show-output` passed 7/7, including both deliberate evidence omissions,
+  fixed and four generated CLI histories, paired [bound fault](../docs/getting-started.md#bind-a-precommit-fault)
+  and unarmed trials. Finite model 1,781 states, 23,148 edges to depth 6.
+  Separately sampled seed 41, 256 accepted histories up to 64 steps.
+  This run excludes the planted server and installed-release qualification.
+
+### Live authoring checks
+
+- **TERRAIN-003, TEXTURE-003, GUI-UX-011, SOUND-002/003**. On
+  `54d54d36`, native `blood test` of `integration/{terrain,texture,music}_editor_tests.blood`
+  plus `integration/{terrain,texture}_tests.blood` passed 11/11 (2,100 s
+  per case, memory Rune, real socket owner and CLI from `f7e9e122`).
+  The [ridge](../integration/terrain_editor_tests.blood) retained both
+  passes across a competing sample and reversal. At 35%, 45 samples
+  changed by 10,834 mm in total. The 63% pass took the center to
+  980 mm. The [hull](../integration/texture_editor_tests.blood)
+  refused a stale Apply, preserved its placement and checked coverage
+  spans through publication, installation and play. The [score](../integration/music_editor_tests.blood)
+  retained take attribution, refused a late edit and changed only the
+  chosen ending. Both offline auditions matched all 36,000 samples
+  at tick 60 and replay. Resuming the older voice at tick 61 returned
+  35,200 samples before republication and a stale-generation refusal
+  afterward. No native 11/20, device listening or assistive technology
+  observations.
+- **MESH-WORKSPACE-001, MESH-003, SPRITE-003, CINEMA-003,
+  GUI-UX-009**. The same build and host dispatch passed 7/7 native
+  checks in the following files under `integration/`. These include
+  both rail scopes, interrupted drafts with fixture protection, refork,
+  lost replies, publication, 100 strokes and a Point correction. This
+  verifies memory controls and IPC. Compare S05, 19 and 29 in native
+  windows and repeat private recovery against Keychain separately.
+  Editor and integration `blood check` and `blood lint` were clean.
+
+  ```sh
+  blood test integration/mesh_editor_tests.blood integration/mesh_reopen_tests.blood integration/sprite_editor_tests.blood integration/cinema_editor_tests.blood integration/point_input_tests.blood --engine native --timeout 2100
+  ```
+
+### Clean Linux build and fault checks
+
+- **SES-CATALOG-013, E2E-CODE-004, SUPPORT-001, SES-ATOMIC-019**.
+  A clean `python3 -B tools/ci/check.py --full` on `cadd7814` with a
+  private writable package cache passed 668/668 native and 37/37
+  tooling cases. The process group stopped at **138/139** on
+  [terminal interruption](../integration/support_tests.blood). With
+  one CPU (`taskset -c 1`) on tmpfs the observer missed every staged
+  write. This recurred with 1,024 unrelated files. At 4,096 entries
+  the backend's existing second profile scan kept staging observable.
+  At `7f30a60a` the same test passed 36 times on one CPU
+  and 24 across the pool. The 10-attempt bound, timeouts, stopped
+  child, unknown record, SIGKILL, restart and cleanup checks stand.
+  This still depends on scheduling. On `1f00bd2f` the integrated
+  rerun passed 5/5 against the tools built at `0997e822`.
+
+  ```sh
+  blood test integration/storage_tests.blood integration/support_tests.blood --engine native --timeout 600
+  ```
+- **E2E-CODE-004, SES-CONFLICT-005, ECS-MUT-002**. Ran the remaining
+  [full lane](../tools/ci/check.py) steps separately on the same clean
+  `cadd7814` build. Strict source debug control, LLDB case and agent
+  smoke each passed 1/1. The production-manifest pilot passed 7/7
+  (1,781 states, 23,148 edges, depth 6) and replayed the original
+  and minimized failure. The release scan and lock still matched.
+  This does not turn the earlier process failure into a full pass.
+- **E2E-PROD-001, EXPORT-002, E2E-CODE-005**. Clean `--package` on `0997e822`
+  and [distribution build and verify](../tools/ci/README.md#reproduce-locally)
+  passed for the unsigned local Linux CLI. Archive SHA-256
+  `bebe6c040114af6d78b8852de2321e4c5d049deb44ea737af4a8cedd5baa6566`.
+  Service new/reopen, roguelike, shooter and starter tick 8, package,
+  verify, install, play and resume passed outside the checkout.
+  The native advisory scan refused Debian. Repeat in Ubuntu 24.04
+  x86-64. No hosted, desktop, signing or release credit.
+- **E2E-RUN-001, EXE-TIME-001/002, VER-REPLAY-001**.
+  [Pacing](../integration/pacing_tests.blood) on `7c5d300d` with the
+  `0997e822` Linux tools passed 11/11 native checks in the command
+  below. Both authored games matched every tick and event across
+  nine single turns, bounded catch-up and owner replay. The 3D
+  fixture binds 0 to fire and 37 to idle. Four excess intervals
+  dropped no commands. Tied presses survived a failed Step and a
+  late input changed no state. Separate VM [frame checks](../engine/input/frame_tests.blood)
+  on `f54fd109` passed 5/5 plus 64 generated device and focus
+  histories (`--seeds 20261226:64` on SVC-INPUT-001). The VM rejects
+  a suite-wide timeout with seeds. The exact named case ran with its
+  own budget. No physical input, display pacing or device timing credit.
+
+  ```sh
+  blood test integration/pacing_tests.blood engine/input/pacing_tests.blood engine/schedule/clock_tests.blood engine/live/replay_tests.blood --engine native --timeout 2100 --json
+  ```
+- **GUI-EVENT-014, SES-CONVERGE-012, GUI-FOUND-001, GUI-UX-005/006**.
+  On `e13e087f`, `blood test integration/world_editor_tests.blood integration/appearance_tests.blood --engine native --timeout 2100 --json`
+  passed 2/2 with the `0997e822` tools. At tick 90, the second editor
+  could read and pick the door but could not move it. The owner moved it
+  once from x=2 to 8. An older render failed closed, reconnect restored
+  matching pixels and one event, and a restricted read cleared the pose.
+  Physics and queued input changed only at Step 91. Compare the
+  [paused read](matrix.md#design-51) and [separate running inputs](matrix.md#design-ux-075).
+  In Scene and Mesh, shared paper and type changes, a local toolbar
+  radius, contrast, scale, Focus and reduced motion preserved both
+  drafts, IME, mesh picks, authorized plan and play bytes. This checks
+  memory geometry, semantic labels and real IPC. The first full editor
+  run stopped under memory pressure. The next passed 228/229. In
+  **GUI-EVENT-003** a recovered cursor alone issued an unwanted image
+  read. On `56832944`, `blood test editor/ --engine native --timeout 900 --json`
+  passed 229/229. Rerunning the world fixture alone passed 1/1, including
+  a mismatched cursor generation that elicited `cursor.expired` and
+  fresh pixels after catch-up. Actual eviction after 257 writes is a
+  separate [world test](../engine/live/world_tests.blood). After a lint
+  correction to the image reuse guard, `6891565a` repeated 229/229 and
+  passed `blood check` and `blood lint` on editor and integration. Native
+  presentation, image retirement, spoken feedback and visual comparison
+  remain open.
+- **SES-VERIFY-016, CONTENT-001, VER-REPLAY-003, VER-OBS-002, VER-ART-001,
+  VER-VIS-001**. On `ac0a4d81` with `0997e822` development tools,
+  [launcher](../integration/launcher_tests.blood) and [installed scene](../integration/export_scene_tests.blood)
+  ran with [control](../integration/authority_tests.blood) and [capture](../integration/jobs_tests.blood).
+  `blood test integration/authority_tests.blood integration/jobs_tests.blood integration/launcher_tests.blood integration/export_scene_tests.blood --engine native --timeout 600 --json`
+  passed 11/11. On untrusted reopen, discovery excluded authored runs. A trusted
+  owner saw the correct contract and build pins. The package manifest,
+  content file, recipe and pixel hash identified `paint` and excluded the
+  unselected `alternate` with identical source bytes. Launcher and installed
+  scene also passed 2/2 on `090e5f9f` with the `de886b5a` tools.
+  The production service rejected pause, override, queued input and Step
+  without changing the world or project.
+  On the disposable service a failed Step retained its private attempt,
+  committed no event, and delivered the input once on a fresh Step.
+  Observation 33 expired the 32-item page, the event cursor still
+  resumed, and the next read after resnapshot returned one change.
+  Component hashes, JSONL, exact camera and history metadata, PPM and
+  WAV matched the retained run. The test leaves device playback and
+  comparison across different presentation profiles open.
+- **GUI-CMD-002, GUI-UX-002, GUI-EVENT-006/009, SES-DISC-001,
+  SES-READ-003, SES-CATALOG-013, SES-REDACT-022, EXPORT-001–006**.
+  On `09f166eb`, `blood test editor/inspector_tests.blood editor/package_project_tests.blood editor/discovery_tests.blood editor/rpc_tests.blood editor/client_tests.blood editor/shortcuts_tests.blood editor/navigation_tests.blood --engine native --timeout 900 --json`
+  passed 37/37. With the `0997e822` development tools,
+  `blood test integration/inspector_editor_tests.blood integration/export_editor_tests.blood integration/discovery_editor_tests.blood --engine native --timeout 2100 --json`
+  passed 3/3. The [Inspector](../integration/inspector_editor_tests.blood)
+  kept both competing values. The observer saw one Apply, its Undo and
+  Redo, and 13 attributed events from r1 to r14 including peer changes.
+  A withheld reply, expired choices and Use saved added no retries.
+  [Discovery](../integration/discovery_editor_tests.blood) exposed the
+  scoped schema before confirmation. Removing the grant at submit
+  cleared private fields. Reconnecting with another grant showed the
+  same r2 snapshot as the CLI. The [export](../integration/export_editor_tests.blood)
+  compared staged and published bytes after dependency removal. An edit
+  between prepare and publish left the r1 package intact and disabled
+  hash transfer for the failed job. CLI repetitions changed presentation
+  settings without changing package bytes or modes. A later rights denial
+  produced no third package. Rune memory scenes and real processes only.
+  Check the native clipboard, file manager, visual and keyboard routes
+  and filesystem crash boundaries separately.
+- **PHYS-CAP-001, VER-RUN-003, E2E-UI-003**. At `56c0f9ee` with
+  `de886b5a` development tools, the following native run passed 17/17.
+  [2D and 3D builds](../integration/physics_capability_tests.blood)
+  rejected an unknown adapter with the same fields over the CLI and
+  direct RPC. The build panel distinguished a bad adapter from a zero
+  fixed rate. The human command withheld a private path and built after
+  correction. The play service refused rollback at tick zero in both
+  example games. The supported control reached tick 16.
+  [Capture](../integration/capture_editor_tests.blood) matched the
+  original room-v1 camera, r0 and tick 16 PPM after a CLI edit to r1.
+  An unauthorized read and an expired artifact both failed. After
+  removing two unused effects and two copies, `4472261f` repeated the
+  capture and monitor subset (4/4). This compares memory controls,
+  service observations and verified image bytes. Native upload and
+  visual comparison remain open.
+
+  ```sh
+  blood test editor/job_capture_tests.blood editor/monitor_tests.blood integration/capture_editor_tests.blood editor/physics_issue_tests.blood engine/gamecode/queries_tests.blood engine/gamecode/dynamics_tests.blood cmd/launcher/build_tests.blood integration/physics_editor_tests.blood integration/physics_capability_tests.blood --engine native --timeout 2100 --json
+  ```
+- **SOUND-005, SES-PREVIEW-023, GUI-UX-008**. On `6a9d4c12` with
+  `de886b5a` dev binaries, the combined native run passed 13/13.
+  [Wood B](../editor/sound_host_tests.blood) kept a private −54 dB
+  drag beside the saved −2 dB with Follow off and on. Stale submission
+  failed. A held r12 artifact response did not start playback after
+  r13. Stop cancelled listening during the final verification read.
+  The CLI read the resolved trim at r14. The recook yielded 240 samples
+  at 7943. Reopening matched the same source and product hash. The
+  service rendered synchronously before the delivery delay. Check
+  subscription expiry, device sound and native focus separately.
+  [Graphics](../integration/graphics_tests.blood) checked keyboard and
+  pointer search, stale preference r1, cancellation at r2 and explicit
+  Balanced at r3. The CLI saw the change on the same profile only.
+  The draft, layout bytes, project, history and shipping recipe stayed
+  fixed. A separate session covered Fast Preview, restart, a one-off
+  CPU Final and return to the saved settings. These Rune memory cases
+  do not measure device rendering or gameplay tier parity.
+
+  ```sh
+  blood test editor/graphics_command_tests.blood editor/creator_tests.blood editor/music_layers_tests.blood editor/music_tests.blood engine/presets/model_tests.blood integration/graphics_tests.blood integration/sound_editor_tests.blood --engine native --timeout 2100 --json
+  ```
+- **QUAL-04/09, RENDER-HEADLESS-001, E2E-RUN-001, E2E-PROD-001,
+  EXPORT-004**. On `693a3b2f` with `de886b5a` dev binaries, 15/15 passed.
+  [Installed inputs](../integration/player_memory_tests.blood) delete
+  the builder before installing. Rune memory keys and the real worker
+  reached the starter wall and finish, carried the Vault key to floor
+  two and resolved the saved Ridge shot as hit, damage and victory.
+  Both games resumed with a changed executable and v2 HUD. Stale saves
+  lost no progress. This covers software pixels and ticks. Physical
+  input, presentation, Finder and signed distribution remain open.
+  On `e37608b8`, 3/3 install and update checks passed again. After
+  [stopping the child](../integration/install_interrupt_tests.blood)
+  with B staged under the activation lock, killing it left A and its
+  save intact. In a separate attempt with stdout disconnected, a new
+  process observed B and the migrated save before reading exit status
+  or retrying. Retry preserved selector bytes. Rollback restored A
+  and reinstall recovered B's spent key. Repeat per filesystem.
+
+  ```sh
+  blood test player/ integration/player_memory_tests.blood integration/export_release_tests.blood engine/delivery/install_tests.blood engine/delivery/update_tests.blood --engine native --timeout 2100 --json
+  blood test engine/delivery/install_tests.blood engine/delivery/update_tests.blood integration/export_release_tests.blood --engine native --timeout 900 --json
+  ```
+- **E2E-CODE-001/002, GUI-UX-010, VER-RUN-004, E2E-RUN-006**.
+  On `2733c52a` with `de886b5a` binaries, 11/11 passed. The
+  [build panel](../integration/build_editor_tests.blood) originally
+  lost the compiler diagnostic. It now shows `blood.unbound_name`
+  at line four without echoing the source. The old game and catalog
+  survived the failed build. A repaired build changed movement only
+  after reviewed restart. A coupled code and content change needs its
+  own activation evidence.
+  [Doorway](../integration/trial_editor_tests.blood) checked admission
+  with four busy pairs and eight shared inputs including pickup, save
+  and load. Discard left no transaction. Acceptance committed only the
+  transform. [Template](../integration/game_trial_editor_tests.blood)
+  exercised interaction and Lamp placement. An earlier 1,440-wide
+  trial exceeded its bounds. Both sizes now fit the checked commands.
+  [Vault and Ridge](../integration/recording_editor_tests.blood) matched
+  software pixels after rewind and reproduced the recorded events at
+  ticks 3 and 2 after reopening. Another writer could not read them.
+  This exercises Rune memory with a live service and ordinary CLI.
+  Native focus and presentation remain open.
+
+  ```sh
+  blood test editor/build_issue_tests.blood editor/trial_tests.blood integration/build_editor_tests.blood integration/recording_editor_tests.blood integration/recordings_tests.blood integration/trial_editor_tests.blood integration/game_trial_editor_tests.blood --engine native --timeout 2100 --json
+  ```
+- **E2E-RUN-006, GUI-UX-010**. After review, the paired trial and
+  recording cases passed 5/5 on `82d19766` with the same tools.
+  The [Activity case](../integration/trial_editor_tests.blood) cancelled
+  each review before reversing and redoing the accepted doorway edit.
+  Both reopened recordings now check the new owner's live world before
+  and after CLI and Rune replay. [Owner loss](../integration/replay_reconnect_tests.blood)
+  passed 1/1 on `4628f718`. The open editor required confirmation and
+  a fresh snapshot. Removing its grant cleared replay access. After
+  another restart the authorized CLI recovered the same archive.
+  These checks do not exercise the native focus ring or OS recovery.
+
+  ```sh
+  blood test integration/game_trial_editor_tests.blood integration/recording_editor_tests.blood integration/trial_editor_tests.blood --engine native --timeout 2100 --json
+  blood test integration/replay_reconnect_tests.blood --engine native --timeout 2100 --json
+  ```
+- **GUI-UX-005/006, GUI-LAYOUT-013/014, E2E-UI-004**.
+  Review found that completing a newer job hid another job's progress
+  in Focus. [The failing case](../editor/activity_tests.blood) on
+  `b728770f` now checks each job's latest status before and after that
+  older job finishes. On `899dccae` against `de886b5a`, 91/91 passed.
+  [Thirty keyboard runs](../integration/navigation_editor_tests.blood)
+  alternated position and name drafts, reviewed and cancelled. The
+  project and queued job stayed unchanged. [Sixteen combinations](../editor/quiet_host_tests.blood)
+  retained pending, error, progress and focus semantics before the editor
+  received a queued reply. In [two memory windows](../integration/surface_editor_tests.blood)
+  a peer moved Mira from X 50 to 54. The draft selection, both pane
+  geometries and saved profile bytes survived. Obsolete pointer events
+  could not consume another pane's drag.
+  Repeat on native screens for Close, monitor loss, IME, VoiceOver,
+  fullscreen and presentation.
+
+  ```sh
+  blood test editor/activity_tests.blood editor/graphics_command_tests.blood editor/trial_tests.blood editor/build_issue_tests.blood editor/run_recordings_tests.blood editor/surface_tests.blood editor/viewport_tests.blood editor/point_tests.blood editor/zoom_tests.blood editor/layout_display_tests.blood editor/layout_tree_tests.blood editor/workspace_view_tests.blood editor/inspector_tests.blood editor/shortcuts_tests.blood editor/main_tests.blood editor/navigation_tests.blood editor/workspace_toolbar_tests.blood editor/welcome_tests.blood integration/navigation_editor_tests.blood integration/surface_editor_tests.blood --engine native --timeout 2100 --json
+  ```
+
+- **GUI-UX-001/003/004/007, E2E-UI-001, SES-DISC-001**. On `6119dc2d`,
+  identical editor, service and integration sources to `16af2574`,
+  the following passed 36/36, 2/2 and 2/2 with the `de886b5a` dev pair.
+  [Welcome](../editor/connect_host_tests.blood) reached Harbor Lab / quay
+  in three activations for 30/30 fresh Rune profiles with one live owner.
+  [Status trials](../editor/status_witness_tests.blood) showed a legal
+  next action in 30/30 runs each for stale draft, lost receipt reply,
+  denied capture read and expired history. Those injections use memory
+  state. The separate [service check](../integration/capture_editor_tests.blood)
+  retained the original stale recording after a real CLI edit.
+  [Search](../editor/discovery_host_tests.blood) selected the right tool
+  and exposed effect and access before invocation. All six groups
+  (`get`, `edit`, `send` × 1440×900 pointer or 960×560 enlarged keyboard,
+  30 runs each) met p95 ≤2s for three or four scripted characters after
+  focus. This excludes platform IME, human typing and native presentation.
+  [Brief delivery](../editor/brief_host_tests.blood) consumed the reviewed
+  payload once. A peer change prevented copying the obsolete selection
+  and reset opt-ins. Native picker, clipboard and accessibility remain open.
+
+  ```sh
+  blood test editor/activity_tests.blood editor/brief_tests.blood editor/welcome_tests.blood editor/job_capture_tests.blood editor/status_witness_tests.blood editor/main_tests.blood editor/navigation_tests.blood editor/client_tests.blood --engine native --timeout 600 --json
+  blood test integration/brief_editor_tests.blood integration/discovery_editor_tests.blood --engine native --timeout 2100 --json
+  blood test integration/capture_editor_tests.blood integration/connect_editor_tests.blood --engine native --timeout 2100 --json
+  ```
+
+- **GUI-UX-002, GUI-EVENT-010, SES-CONFLICT-005**. On `f1cabb8a`
+  the two groups below passed 57/57 and 2/2 against the `de886b5a`
+  dev tools. A hidden or clipped Inspector used to suppress Activity
+  even when the comparison was absent. At 960×560 with enlarged text
+  the first resized Rune frame now uses the current bounds. The
+  [30 mixed-input rounds](../editor/review_host_tests.blood) used fresh
+  memory clients on one disposable owner. CLI and direct RPC supplied
+  15 visible peer changes each. All 30 offscreen resets came from the CLI.
+  A stale plan never committed. Each explicit rebase showed the target,
+  revision and X 8 → 5 diff and the resulting revision. Recovery before
+  these rounds also refused stale Apply. Reviewed Undo and Redo returned
+  X 8 → 2 → 8. An independent writer checked all 93 post-setup events
+  through r94, including writer and reversal targets. The adjacent
+  [Inspector case](../integration/inspector_editor_tests.blood) covered
+  uncertain Apply. Verify native focus, actual overlap, screen readers,
+  Keychain restart and visual differences separately.
+
+  ```sh
+  blood test editor/activity_tests.blood editor/status_witness_tests.blood editor/main_tests.blood editor/inspector_tests.blood editor/navigation_tests.blood editor/client_tests.blood editor/recovery_tests.blood editor/projection_tests.blood editor/viewport_tests.blood --engine native --timeout 900 --json
+  blood test integration/review_editor_tests.blood integration/inspector_editor_tests.blood --engine native --timeout 2100 --json
+  ```
+
+- **CINEMA-002/003**. `2bead486` passed 42/42 on the group below.
+  Two players with identical public pins reject one another's frames
+  and cancellations. A rejected tick no longer consumes a pending
+  withdrawal. The service owns first product identity. The private
+  panel cross-checks subsequent image, Listen and Measure replies
+  for that publication and ignores a canceled renewal. Wrong nonempty
+  hashes failed twice on `c0478c03`, late renewal once on `95bb78c2`.
+  [120 Dawn placements](../engine/cinema/seek_tests.blood) compare
+  100 alternating seeks at ticks 191 and 71,640 with linear frames and
+  all 800 dry samples per destination. The provisional warm seek p95
+  was 76,593 ns against 1 ms, max 336,898 ns, peak index 182,000 B
+  and peak queue 2. On `a8db837b` seek 61 took 20,647,890 ns, missing
+  the zero-over-1/60 s target once. Cause unresolved. These measure
+  software seek after binding. Recheck scheduling, service, rendering,
+  device sync and hardware separately.
+
+  ```sh
+  blood test engine/cinema/ engine/delivery/cinema_tests.blood engine/render/cinema_tests.blood editor/cinema_tests.blood editor/cinema_service_tests.blood editor/cinema_input_tests.blood --engine native --timeout 2100 --json --show-output
+  ```
+
+- **E2E-CODE-001/002, SES-CATALOG-013, CONTENT-019, EXPORT-003**.
+  At `97e839e8` 53/53 native cases passed. On `9159b15f` with
+  `sh tools/build.sh release` from `44ddf077` the six process cases and
+  two extra precommit interruptions passed. CLI and socket clients
+  [reconciled a lost source adoption](../integration/activation_parity_tests.blood)
+  across another disk edit. [Signal Ridge](../integration/paired_activation_tests.blood)
+  rejected circular, stale, failed-cook and mixed collision pairs.
+  `4eb77db4` had allowed a fresh launch after a collision field changed.
+  Both transports now refuse that launch and retain the pinned run.
+  Killing the owner during registration left the prior database and
+  journal intact with the candidate pending. After database publication
+  recovery requires the matching journal, root and database.
+  In one closed project lineage the empty and populated cache exports
+  matched byte for byte (package SHA-256
+  `684df10eb643f0e98a6ead066d564b72a8f83b9d5be1765ae1e36f92ac2b4bd3`).
+  Both installed copies reached tick 2. Warm preparation reused ridge
+  and scene-main. Compiler objects were present, internal hits unknown.
+  Recheck integrated pins, native editor and target installations.
+
+  ```sh
+  blood test engine/content/collision_tests.blood engine/content/catalog_tests.blood engine/content/terrain_tests.blood engine/live/terrain_tests.blood engine/delivery/terrain_tests.blood engine/gamecode/project_tests.blood engine/gamecode/module_tests.blood engine/gamecode/terrain_binding_tests.blood engine/catalog/verification_tests.blood engine/catalog/protocol_tests.blood engine/jobs/dispatch_tests.blood --engine native --timeout 2100 --json
+  blood test integration/activation_parity_tests.blood integration/paired_activation_tests.blood --engine native --timeout 2100 --show-output --json
+  ```
+
+- **MESH-001/003, AUTHOR-001**. The [split rails](../integration/README.md#mesh-at-the-source-limit)
+  exceed 4 MiB with explicit defaults. `497a4a59` passed 72/72 including
+  obstruction, 1,365-box refusal and 1,364-box success at 816×528.
+  No limit increased. On `88bd8347` both release cases passed.
+  For 20 fitting drags, nearest-rank p95 pick, CPU preview and Cancel
+  were 0.005, 77.32 and 1.04 ms against provisional 16, 150 and 16 ms.
+  Peak RSS was 262,369,280 B against 1 GiB. Retain misses too. Earlier
+  release `6a4d81de` measured 241 ms preview, integrated dev 608 ms.
+  With `a5b27b54` tools the two near-limit and five mesh process cases
+  passed including a real reopen, receipt replay, Undo and Redo.
+  On 20 copies planning missed 2 s p95 twice (2.51 s with `61488c78`
+  tools, 3.68 s with `a5b27b54`). Apply met 5 s p95 at 2.15 and 4.42 s,
+  with a 5.18 s maximum in the latter. Shared CPU load varied.
+  Recheck on a quiet host. No display or native pointer result.
+
+  ```sh
+  blood test engine/author/blocks_tests.blood engine/catalog/ engine/mesh/ editor/mesh_limit_tests.blood editor/mesh_tests.blood --engine native --timeout 600 --show-output --json
+  blood test integration/mesh_tests.blood --engine native --timeout 2100 --json
+  ```
+
+- **GUI-FOUND-001, SPRITE-003, CINEMA-003**. Reviewed [19 and 29](../docs/design/README.md)
+  against the [in-memory submissions](../editor/authoring_colors_tests.blood).
+  Dense lanes now reach the 100th clip and cut. Check 239/240/241, narrow
+  cues, zoom, the playhead keyline, clipped sprite edges, refused moves,
+  high contrast, selection and palette limits without recoloring source
+  pixels. Two theme cases at `227f1092` still used a removed mesh field.
+  With accessor calls at `a7e8a146`, 25/25, check and lint passed.
+  Inspect timing bars versus thumbnails, track waveforms, focus and
+  legibility on the actual native surfaces before crediting visual parity.
+
+  ```sh
+  blood test editor/authoring_colors_tests.blood editor/theme_tests.blood editor/sprite_tests.blood editor/cinema_input_tests.blood --engine native --timeout 600 --json
+  ```
+
+- **TEXTURE-001–003, CONTENT-019**. On `7cb78fe7`, one
+  [Rune load case](../editor/texture_load_tests.blood) passed. Memory input,
+  fake image slots and both CPU previews used a 2048² hull and 100 strokes
+  of 256 points. Point 257 rejected the entire stroke. For 25,600 samples
+  p95 was 7.82 ms against provisional 16.67 ms. This hides a 3.90 s worst
+  sample. Press, release to queue and release through both views cost
+  2.10, 1.34 and 2.81 s p95. Keep this responsiveness defect open.
+  Span capacity was 2,460,800 B against 4 MiB. Estimated peak mask work
+  including reserve was 36,015,232 B against 64 MiB. Process peak RSS was
+  214,818,816 B painting and 526,512,128 B including publication. CPU cook
+  took 1.70 s, encoding 2.97 s. Separately, staging took 3.88 s and clean
+  preparation 0.30 s. Corruption blocked staging. Retry reproduced six
+  independently pinned map digests. The combined `bd2fcb4f` run after
+  brush lint and importer repinning passed 39/39. Repeat through 100
+  service commits and real display capture before claiming latency there.
+
+  ```sh
+  ICHOR_TEXTURE_LOAD=1 blood test editor/texture_load_tests.blood --engine native --timeout 2100 --show-output
+  blood test engine/texture/ engine/author/texture_tests.blood engine/author/texture_terrain_tests.blood engine/author/domain_model_tests.blood editor/texture_tests.blood editor/texture_load_tests.blood engine/content/catalog_tests.blood --engine native --timeout 2100 --json --show-output
+  ```
+
+- **AUTHOR-001/002, MESH-003, MESH-WORKSPACE-001**. With
+  [one encoding per proposed source](../engine/author/transaction.blood),
+  `897ebae7` passed 101/101 authoring checks including matching
+  [plan, receipt and product](../engine/author/plan_identity_tests.blood)
+  and rejection of another profile. A clean dev build passed.
+  On `449b1559` with those tools both near-limit mesh cases passed.
+  Over 20 fresh copies, planning took 1.917 s p95 (3.148 s maximum)
+  and Apply 1.912 s (2.412 s maximum). Both provisional p95 limits
+  held on this run. CPU contention varied across runs. The real
+  process group passed 33/33 including same-revision writers.
+  The first full editor suite passed 273 with three refusals.
+  Two theme checks and the fork Redo case read the removed mesh field.
+  After switching only these callers to the accessor at `14dd131f`,
+  editor passed 276/276 and player 9/9. No Mac or GUI qualification.
+
+  ```sh
+  blood test engine/author/ engine/mesh/ engine/sprite/ engine/terrain/ engine/texture/ engine/cinema/ --engine native --timeout 600 --json
+  sh tools/build.sh dev
+  blood test integration/mesh_limit_tests.blood --engine native --timeout 600 --show-output
+  blood test integration/author*.blood integration/mesh_tests.blood integration/point_tests.blood integration/ipc_tests.blood --engine native --timeout 600 --json
+  blood test editor/ --engine native --timeout 900 --json
+  blood test player/ --engine native --timeout 900 --json
+  ```
+
+- **GUI-UX-008, E2E-UI-003**. At `d910d946` with `a5b27b54` tools the
+  [IPC case](../integration/capture_editor_tests.blood) passed 1/1.
+  The [memory editor](../editor/job_capture_tests.blood) uses command
+  search at 1600×1280 to switch through Quiet Canvas, Split Lens and
+  Orbit / Timeline. It checks the same toolbar bounds and exact
+  accessible heading by node ID as focus changes, then reopens the job
+  monitor each time. No freshness action or historical image is
+  offered before catch-up. The CLI and editor agree on the stale r0
+  job, its bytes, r1 scene and transaction, and unchanged graphics.
+  The replaced panel's upload never appears in the new panel. Check
+  real uploads and [S03](matrix.md#design-s03) on native windows.
+
+  ```sh
+  blood test integration/capture_editor_tests.blood --engine native --timeout 2100 --json
+  ```
+
+- **RENDER-AA-001, RENDER-COORD-001, RENDER-GRAPH-001**. Two of three
+  [moving-view cases](../engine/render/temporal_change_tests.blood)
+  failed on `1954e81a`. One reused temporal input from a replaced
+  shadow pass, another crossed a camera coordinate change. At
+  `0d9171ce`, `blood test engine/render/ --engine native --timeout 600 --json`
+  passed 49/49. The first image after a producer swap matches a cold
+  frame. A refused reversed-depth graph leaves no pending fence.
+  Sprite and post replacements preserve history. Check capture pins
+  against jitter, coordinates, depth, motion and explicit breaks while
+  a second view continues uninterrupted. These are CPU results only.
+
+- **E2E-ASSET-002, CONTENT-018, MESH-002, SVC-ANIM-001**.
+  Two shared and forked rail launches using `897ebae7` tools exposed
+  a stale read. Rendering refused revoked content but `content.resolve`
+  still returned the mesh. Checking the requested source alone left
+  both [dependency cases](../engine/content/resolve_rights_tests.blood)
+  failing at `3060f28c`. After checking the pinned dependency set,
+  `ce61de4d` passed 50/50 content tests plus check and lint. At
+  `0f6b9b32` 115/115 passed together. Fresh reads and refreshes
+  fail with `asset.rights` across old and current pins. Verify
+  [eviction](../engine/content/catalog_tests.blood), unchanged held
+  values and sibling reads separately. Retest the installed rails with
+  rebuilt binaries. An independent offline package has no live callback.
+
+  ```sh
+  blood test engine/content/ engine/mesh/ engine/render/ --engine native --timeout 600 --json
+  ```
+
+- **GUI-LAYOUT-005, GUI-UX-005**. Compare [UI-095 and UX-062](../docs/design/catalog-panes.md)
+  against the [header case](../editor/pane_reveal_tests.blood). Keep
+  editor names visible as directed by the [owner](../docs/architecture/tooling/canvas-experience.md).
+  The secondary caption recedes. UI-096 has no distinct reference.
+  The passive affordance failed at `b284811f`. At `49c1ab7c` the
+  memory driver omitted the runner’s focus invalidation. With that
+  step and a direct click without prior hover, `111a9124` passed
+  15/15 plus check and lint. At 1440×720 and enlarged 448×720,
+  pointer and keyboard reached the same button without changing bounds,
+  active pane or project. Escape restored focus. Require real display
+  and VoiceOver checks before crediting desktop behavior.
+
+  ```sh
+  blood test editor/pane_reveal_tests.blood editor/workspace_view_tests.blood editor/workspace_toolbar_tests.blood editor/zoom_tests.blood editor/appearance_host_tests.blood --engine native --timeout 600 --json
+  ```
+- **MESH-001/002/003, CONTENT-018**. The [two rail launches](../integration/mesh_runtime_tests.blood)
+  that exposed the stale read above now pass. At `de722642`, check
+  and lint passed and the [cold mesh decoder](../engine/mesh/publication_tests.blood)
+  passed 3/3 including tangent axes and handedness. With rebuilt
+  `14cfa4f9` tools, 9/9 process cases passed. Compare the two live
+  placements, retained run and installed save through failure, update,
+  withdrawal and restart. A shared edit raises both rails. A fork raises
+  one. CLI and socket checks include the denied dependent read. The
+  independent installed launches compare CPU pixels and game state.
+  On 20 new near-limit copies plan and Apply p95 were 1.981 and
+  1.818 s, maxima 2.322 and 3.468 s. Keep the previous timing misses
+  and repeat on the declared host. No native viewport or pointer claim.
+
+  ```sh
+  sh tools/build.sh dev
+  export ICHOR_BIN_DIR="$PWD/build"
+  blood test engine/mesh/publication_tests.blood --engine native --timeout 600 --json
+  blood test integration/mesh_runtime_tests.blood integration/mesh_tests.blood integration/mesh_limit_tests.blood --engine native --timeout 2100 --json --show-output
+  ```
+- **ECS-SCHED-002, EXE-SCHED-004, EXE-PLUGIN-003**. At `cc3e57cc`
+  25/25 native scheduler tests passed, including [disjoint writers
+  and a rejected initializer](../engine/schedule/ownership_tests.blood).
+  Check the opaque exclusion edges, pool rendezvous and serial result,
+  then reverse cleanup, dispatch and reuse in the static trusted host.
+  VM planning passed 3/3. At `a1509663` both scheduler
+  counts repeated and check and lint passed. On seeds 20261227:64, animation graph,
+  ECS history, audio replay and input frames each ran 64 cases on
+  both engines. Playback's independent movement count ran 64 natively.
+  The VM refused playback for host effects and ran zero cases.
+  These are fixture checks, with no cross-host timing or device claim.
+
+  ```sh
+  blood test engine/schedule/ --engine native --timeout 600 --json
+  blood test engine/schedule/plan_tests.blood --engine vm --json
+  for engine in native vm
+  do
+    blood test engine/animation/graph_tests.blood -k "catch-up matches analytic" --engine "$engine" --seeds 20261227:64 --json
+    blood test engine/ecs/history_tests.blood -k "seeded live histories" --engine "$engine" --seeds 20261227:64 --json
+    blood test engine/audio/replay_tests.blood -k "varied callback sizes" --engine "$engine" --seeds 20261227:64 --json
+    blood test engine/input/frame_tests.blood -k "generated device and focus histories" --engine "$engine" --seeds 20261227:64 --json
+    blood test engine/playback/game_tests.blood -k "independent movement count" --engine "$engine" --seeds 20261227:64 --json
+  done
+  ```
+- **GUI-LAYOUT-012/013, GUI-EVENT-006/008, GUI-UX-011, SOUND-005**.
+  [Score checkpoints](../editor/draft_music_tests.blood) now reconstruct
+  notes and numeric mix changes over a matching authorized cue with
+  existing recordings. The checkpoint excludes recordings, rights,
+  take reviews and structural changes. The original dirty-score fixture
+  on `6a41fb22` lost the edit. The extended tests passed 35/35 on
+  `b46f216c`. Separately, removing read access before [queued actions](../editor/draft_revoke_tests.blood)
+  left a version available after Resume (`034f8068`), left both drafts
+  after Keep (`9159c449`) and switched to the lobby despite losing read
+  access to a parked cue (`3101ea8b`). On `a977f9ed` all 38 native
+  cases passed, plus check and lint. A fresh authorized model sees
+  only the Inspector draft after Keep or switch cancellation. No pending
+  submission. This uses the fixture store. Require process loss, real
+  Keychain, device output and window checks separately.
+
+  ```sh
+  blood test editor/draft_revoke_tests.blood editor/draft_music_tests.blood editor/draft_tests.blood editor/exit_tests.blood editor/music_tests.blood editor/music_layers_tests.blood editor/music_take_tests.blood --engine native --timeout 2100 --json
+  ```
+- **E2E-CODE-001/002, MESH-WORKSPACE-001, MESH-003, E2E-UI-003**.
+  Linux x86-64, Blood 0.0.23, verdict cache off. Use dev tools built
+  at `14cfa4f9` with the ordinary service and CLI. At `18513534`
+  [paired candidate checks](../editor/build_pair_tests.blood) and
+  neighbors passed 27/27. Both [ordinary](../integration/build_editor_tests.blood)
+  and [Signal Ridge](../integration/paired_editor_tests.blood)
+  restart cases passed (2/2) in the memory frontend. After reimport
+  and lost build and restart replies, Rune, CLI and socket agreed on
+  one new revision, active collision product, catalog and movement.
+  Retain the executable and generation together on refusal.
+  Earlier runs with these tools passed 3/3 for [two drafts, process
+  loss and competing refork](../integration/mesh_reopen_tests.blood)
+  at `de722642`, 1/1 for [a stale recording](../integration/capture_editor_tests.blood)
+  at `47c1d626` and 6/6 activation cases at `90a18f9f`.
+  Check gestures and screenshots in a real window separately.
+
+  ```sh
+  blood test editor/build_pair_tests.blood editor/build_issue_tests.blood editor/client_tests.blood editor/authored_tests.blood editor/authored_clock_tests.blood editor/run_sound_tests.blood editor/run_recordings_tests.blood editor/package_project_tests.blood editor/physics_issue_tests.blood --engine native --timeout 2100 --json
+  blood test integration/paired_editor_tests.blood integration/build_editor_tests.blood --engine native --timeout 2100 --show-output --json
+  blood test integration/mesh_editor_tests.blood integration/mesh_reopen_tests.blood --engine native --timeout 2100 --json
+  blood test integration/capture_editor_tests.blood --engine native --timeout 2100 --json
+  blood test integration/activation_parity_tests.blood integration/paired_activation_tests.blood --engine native --timeout 2100 --show-output --json
+  ```
+- **CONTENT-019, E2E-CODE-002, EXPORT-003**. At `31f1d148` the
+  [older collision pair](../engine/content/collision_tests.blood) failed
+  (4/5). Read an issued pair against its own recognized recipe. Reject
+  an unknown importer, mismatched key and old implementation on a new
+  publication. On `772b68ae` 56/56 content and binding checks and
+  7/7 activation cases passed with `8f3791dc` dev tools.
+  [Earlier producer](../integration/README.md#reopen-an-earlier-paired-publication):
+  at `4a54c118`, the same-tool control and a separate `14cfa4f9` producer
+  (`ba7c239c` pin) with `8f3791dc` reader (`11f6aa08` pin) each
+  passed 1/1. The reader reopened the original project, verified the
+  catalog and ground hit, then matched two ticks of installed play
+  with project and source offline. This checks one upgrade path on Linux.
+
+  ```sh
+  blood test engine/content/ engine/gamecode/terrain_binding_tests.blood --engine native --timeout 600 --json
+  blood test integration/activation_parity_tests.blood integration/paired_activation_tests.blood --engine native --timeout 2100 --show-output --json
+  ```
+- **TEXTURE-001–003, CONTENT-019**. The [same hull](../editor/texture_load_tests.blood)
+  at `4f7bb552` matched command replay, both CPU images and all six
+  map digests. The earlier [drag](../engine/texture/drag.blood) prepared
+  a full projection at press. Preparation ahead of input reduced press
+  p95 from 2,099.62 to 8.95 ms. Move p95 was 2.33 ms. Over 25,600
+  samples p95 was 2.39 ms and the maximum was 373.83 ms. Estimated mask
+  work with reserve was 51,359,648 B. Release to queue and through both
+  previews (25.91 and 26.24 ms p95) still missed 16.67 ms. Preparation
+  itself cost 1,731.60 ms p95. These are Linux CPU measurements on the
+  worker revision with the earlier importer. Keep the long tail, setup,
+  commit, real pointer and GPU checks open.
+  With importer `1526e8a8` at `9e0c74b9`, 54/54 native checks, check,
+  lint, the five-target dev build and [upgrade](../integration/README.md#reopen-an-earlier-paired-publication)
+  from `8f3791dc` passed. The first four-file process run passed
+  8/9. The Rune child exited during the shared/forked test.
+  [Restricted child diagnostics](../integration/host_driver_tests.blood)
+  at `2b5e4ab0` located the failure at the first press, before choosing
+  Shared or Fork. Keep the image when declining an idle press. Cancel
+  an active gesture on scope loss. At `34c0c3d1` all 10 process-suite
+  cases passed, including the diagnostic control and the original nine.
+
+  ```sh
+  ICHOR_TEXTURE_LOAD=1 blood test editor/texture_load_tests.blood --engine native --timeout 2100 --show-output
+  blood test engine/texture/ engine/author/texture_tests.blood engine/author/texture_terrain_tests.blood engine/author/domain_model_tests.blood editor/texture_tests.blood editor/texture_load_tests.blood engine/content/catalog_tests.blood engine/content/collision_tests.blood engine/gamecode/terrain_binding_tests.blood --engine native --timeout 2100 --json --show-output
+  blood test integration/host_driver_tests.blood integration/texture_tests.blood integration/texture_terrain_tests.blood integration/texture_export_tests.blood integration/texture_editor_tests.blood --engine native --timeout 2100 --json
+  ```
+- **GUI-EVENT-001–004, GUI-EVENT-008**. At `c4184117`, all 35
+  selected checks passed with the `9e0c74b9` dev binaries on Linux.
+  [World reduction](../editor/streams.blood) checks the entire retained
+  page before advancing. An operation may repeat the tick without
+  advancing the transaction revision. Running simulation can advance
+  observation without any operation. [Expiry tests](../editor/recovery_tests.blood)
+  interleave catch-up, authorization loss and replacement under the
+  same name in memory. [Owner and peer](../integration/world_editor_tests.blood)
+  checked three distinct safe points at tick 90, exact edit and
+  Resume/Pause identity, denied observation and the subsequent Step.
+  Repeat expiry races across processes and test lifecycle separately.
+
+  ```sh
+  blood test editor/monitor_tests.blood editor/world_view_tests.blood editor/recovery_tests.blood editor/activity_tests.blood integration/authority_tests.blood integration/world_editor_tests.blood --engine native --timeout 2100 --json --show-output
+  ```
+- **GUI-CMD-001–003, GUI-UX-004/009, SES-CATALOG-013**. At
+  `93058001`, 59 native editor checks and three process checks
+  passed (Linux, `14cfa4f9` dev binaries). On the `p-demo` owner
+  catalog `cat-1` v1.0 revision 1, [compare all pages](../editor/command_form_host_tests.blood)
+  with ordinary CLI discovery. Pointer and Enter each opened all
+  132 operations and nine aliases without submission (282 openings).
+  [Peer and owner](../integration/command_form_tests.blood) checked
+  selected submissions, stale edits, authorization and receipt scope.
+  [Refresh and focus](../editor/command_form_tests.blood) guard against
+  a delayed action, reused panel, changed grant or cancelled review.
+  Grant changes on the owner and simulated catalog removal are
+  separate cases. Native menus, microphone, plugin unload and physical
+  interaction still need observations.
+  On the combined editor `c617f4e1` and `9e0c74b9` dev binaries,
+  67/67 native and 5/5 process-suite checks passed. The latter
+  includes the child diagnostic control, catalog forms, discovery,
+  Point & Tell and [Signal Ridge](../integration/paired_editor_tests.blood)
+  after a change of collision inputs and lost build and restart replies.
+
+  ```sh
+  blood test editor/command_form_tests.blood editor/host_tests.blood editor/exit_tests.blood editor/client_tests.blood editor/shortcuts_tests.blood editor/discovery_tests.blood editor/navigation_tests.blood editor/point_tests.blood editor/trial_tests.blood editor/connect_host_tests.blood editor/creator_tests.blood editor/speech_tests.blood editor/surface_tests.blood editor/build_pair_tests.blood editor/build_issue_tests.blood --engine native --timeout 2100 --json --show-output
+  blood test integration/host_driver_tests.blood integration/command_form_tests.blood integration/discovery_editor_tests.blood integration/point_input_tests.blood integration/paired_editor_tests.blood --engine native --timeout 2100 --json --show-output
+  ```
+- **GUI-LAYOUT-013, MESH-WORKSPACE-001, TERRAIN-003, SPRITE-003,
+  TEXTURE-003, CINEMA-003, SOUND-005, GUI-UX-011**. With `9e0c74b9` dev binaries,
+  [six checkpoint scenarios](../integration/README.md#reopen-private-authoring-work)
+  and a peer fork checked Reopen, Later and explicit Resume against a
+  restarted service. At `e958b095` the texture child failed at
+  `checked_bytes` (6/7). A concurrent Linux OOM kill left the cause
+  ambiguous. The repeat at `3af4c085` passed 7/7. Neither run had a
+  reliable signal witness. At `67460988`, 9/9 passed including two
+  harness checks. Each of the six killed children wrote the intended
+  marker immediately before signal 9 and the kernel kill count stayed
+  unchanged. The owner never received an automatic draft submission.
+  On the merged host `863e98a2`, 54/54 native checks passed and
+  the two harness controls and interrupted texture process passed again.
+  Fixtures simulate protected storage. A device kill, credentials,
+  revocation in the real store and window restoration still need hardware.
+
+  ```sh
+  blood test editor/terrain_tests.blood editor/host_tests.blood editor/draft_tests.blood editor/draft_music_tests.blood editor/texture_tests.blood editor/sprite_tests.blood editor/cinema_tests.blood --engine native --timeout 900 --json
+  blood test integration/host_driver_tests.blood integration/texture_checkpoint_tests.blood --engine native --timeout 2100 --json --show-output
+  ```
+- **CONTENT-006**. At `2cc1c5dd` with the `9e0c74b9` tools,
+  [fresh owners](../integration/content_clean_tests.blood) and separate
+  stores reproduced the same P6, material and scene publication with
+  file creation reversed. Compared source records, recipes, resolved
+  bytes, dependency pins, environment and the missing-input diagnostic.
+  Changing one pixel changed all three keys. One native process test
+  passed. This fixes the locale and checks one importer family.
+- **QUAL-08, CONTENT-022**. The first [collector](../tools/platform/repro.py)
+  run passed its byte controls but registered the jj parent `2df6baae`
+  while exercising `a8874ad4` procedures. Excluded from exact revision
+  credit. Collection now refuses unmatched procedure files and checks Git objects with replacement refs disabled. A missing
+  test module failed the preflight as intended.
+  On a clean procedure checkout at `de4b0119` (same engine and
+  release tool sources as `9e0c74b9`), the [Linux release fixture](../tools/platform/README.md#linux-release-reproducibility)
+  passed fresh 1/1, offline recheck and 17 evidence controls.
+  The A stages matched before publication in all five files, modes
+  and bytes. Removing paint removed the texture, notice and capability
+  without changing the game executable. Changing source and content
+  changed the package. Nine installed ticks covered A, B and rollback
+  with source offline. The ordinary run without a collector passed
+  2/2 including the clean import. No release, platform qualification
+  or build provenance inferred.
+
+  ```sh
+  blood test integration/content_clean_tests.blood integration/export_release_tests.blood --engine native --timeout 2100 --json --show-output
+  ```
+
+- **GUI-EVENT-001–004, GUI-EVENT-008, GUI-EVENT-011, GUI-CMD-003**.
+  At `4edba9ee` on Linux x86-64 (Blood 0.0.23, verdict cache off),
+  [stream recovery](../editor/lifecycle_tests.blood), [delayed messages](../editor/epoch_host_tests.blood),
+  command forms and recovery passed 38/38 native. A catalog change
+  first retired too much state. Pending parameters now return only
+  after the same authorized descriptor and a fresh snapshot and poll.
+  Revocation retires the affected access. No review or result is restored.
+  The earlier nested build refusal in the export witness needed an
+  owned job ID. Editor check and lint passed.
+  The broader editor and integration run passed **161/166** with
+  the `9e0c74b9` service binaries. Five [window-host cases](../integration/editor_tests.blood)
+  reported native window host unavailable (shared edit, creator, monitor,
+  capture, music and texture). This host's header-free Rune path refuses
+  window creation even for that offscreen runner. Recheck all five on
+  a supported desktop. No visual, Keychain or platform credit.
+
+  ```sh
+  export BLOOD_NO_VERDICT_CACHE=1
+  blood test editor/command_form_tests.blood editor/epoch_host_tests.blood editor/lifecycle_tests.blood editor/recovery_tests.blood --engine native --timeout 2100 --json --show-output
+  ```
+
+## Merged-main debugging and catalog checks
+
+26 December 2026 · Local Mac arm64, macOS 27.3.1, Blood 0.0.23
+(`d1b78d0b`), source `f3fc22cb`. Disabled the verdict cache.
+The [merged-main run](https://github.com/ricky-yosh/Ichor/actions/runs/51911158994)
+on `f02bddec` reported 542/544 native cases on Linux and 625/628 on Mac.
+Both hosts returned `debug.unbound` in the two **E2E-CODE-004** cases.
+The additional Mac failure at `engine/gamecode/project_tests.blood:128`
+checked LLDB output for `game.advance` at line 4. The earlier stale
+request deliberately used the wrong generation.
+
+- **Backend**. The [full lane](../tools/ci/README.md) on a clean local
+  checkout of `f02bddec` passed 628/628 native cases, including the
+  **SES-CATALOG-013** declarations. Reversing the source debug and
+  gamecode test targets passed 5/5. The separate tooling suite returned
+  35/37 with I/O errors in the archive marker and read-only queue tests.
+  The lane stopped there. The process and release checks did not run.
+- **Debugger**. On the same Mac, LLDB 18.1.8 resolved the exact source
+  location but returned an invalid function at that address. Apple LLDB
+  21 returned a typed function. Both found the game code symbol. The
+  [binding change](../dev/source_debug/debugger.blood) uses the pinned
+  compiler's symbol format only for a code symbol when the function is
+  unavailable. An isolated comparison passed six bindings across Mach-O,
+  ELF and the starter dSYM with the two debuggers. All six refused the
+  adjusted location for a comment on line 5. This comparison exercises
+  symbol resolution only. Keep hosted runner parity and child execution
+  separate.
+- **E2E-CODE-004**, local change `xnqxwpyupxqy` on `ed5011b0`.
+  `blood test dev/source_debug/control_tests.blood engine/gamecode/project_tests.blood --engine native --timeout 600 --show-output --json`
+  passed 5/5 with no skipped, refused or cached cases. Both the isolated
+  scene and the protected build launched, stopped and exited. The
+  [negative case](../dev/source_debug/control_tests.blood) retained the
+  exact breakpoint after a request on a comment. The reverse-order run
+  above used the unmodified code.
+- **CLI and GUI**. No new ordinary CLI or native window credit from those
+  backend and binding checks.
+
+## 26 December local checkpoint
+
+Starting at PR #25 merge `f02bddec`, local development only. Blood 0.0.23,
+macOS arm64, uncached verification. No hosted workflow or Linux rerun.
+The Mac baseline passed 628 native cases. Two of 37 tooling tests reported
+I/O errors. Both passed in isolation and the reused suite passed 37/37.
+The failures have no established cause. At `50de360c` the eight Mac Blood
+probes passed with `python3 -B tools/qualification/run.py` and the matched
+official source. This does not cover device or release acceptance.
+
+**SES-RETRY-006, SES-CATALOG-013, SES-PREVIEW-024, AG-EDIT-006.**
+The private project fixture binds transaction recovery to the submitted
+digest. A corrected or expired task can still recover its exact committed
+result. Explicit revocation withdraws access, including after restart.
+Independent code review found no remaining issue in this path. Focused
+native checks passed 94/94, and six pure scene VM cases passed. Other VM
+runs refused native effects or exceeded the memory limit. No credit for
+those refusals. After `sh tools/build.sh dev`, the following process run
+passed 11/12 including the new digest and revoke/restart cases.
+
+```sh
+BLOOD_NO_VERDICT_CACHE=1 blood test integration/point_tests.blood integration/ipc_tests.blood --engine native --timeout 600
+```
+
+`point test_two_clients_race_at_the_same_revision` returned an I/O error.
+An earlier run with incomplete development binaries also had a correction
+case I/O error. Reproduce with both development binaries and isolate process
+startup, the race and shutdown. Process-level expiry followed by restart
+and protected draft recovery remain open.
+
+### Workspace and source checkpoint
+
+Local `dev` after `8039aaea`, 26 December 2026. Work in progress.
+The integrated sources were type-checked on macOS arm64 with Blood 0.0.23.
+The counts below are independent development runs on earlier subsets.
+None establishes acceptance of the integrated build.
+
+- **E2E-CODE-004, SES-CATALOG-013.** The Mac clean full lane on
+  `50de360c` passed 627 of 628 native cases. Both debugger cases and the
+  catalog case passed. The isolated template tick comparison against
+  compiled Scene 2 games failed. The lane stopped before later steps.
+- **AUTHOR-001, AUTHOR-002.** The service branch passed 67 native checks
+  including a 46-state, 219-transition model, and 10 CLI/RPC process
+  checks including the existing authored live cases. The four block tests
+  and two transport tests preceded the retention change. Recheck orphan
+  reclamation, live leases, history, corrupt blocks at export and closed
+  backup restoration. No physical interruption claim.
+- **GUI-FOUND-001, GUI-UX-005, GUI-UX-006, GUI-LAYOUT-013.** The personal
+  layout run passed 19 tests including simulated write interruption.
+  The integrated editor run before the final fixes passed 165 of 168.
+  Recheck the Activity draft under 100 edits (GUI-EVENT-010/011 and
+  SES-CONVERGE-012), the floating Inspector during first draft creation
+  (GUI-LAYOUT-006 and GUI-EVENT-006), and Scene run sound discovery.
+  The Inspector placement change followed that run. Live Keychain,
+  detachment, crash recovery and the final score receipt changes need
+  integrated verification.
+- **MESH-WORKSPACE-001, MESH-001, MESH-002, MESH-003.** The typed
+  Scene to Mesh return test passed before the final viewport changes.
+  Earlier mesh tests passed 38/38. The ordinary client and service
+  exercised shared and forked rails, reversal, repair and publication.
+  Repeat picking, the rowboat drag and S05 on a running device.
+- **TERRAIN-001, TERRAIN-002, SPRITE-001, TEXTURE-001, CINEMA-001.**
+  Four terrain stroke cases and three sprite source cases passed in
+  isolation. Terrain, texture and cinematic algorithms are partial and
+  lack end-to-end wiring. Recheck the integrated sprite importer pin,
+  paired products and service. No GUI or package acceptance for these.
+
+Resume from the [queue](queue.md) and [implementation ledger](implementation.md).
+Start with the failures above, then rerun the [development checks](../docs/development.md)
+and full [evidence procedure](evidence.md). Use a fresh output directory
+for the full lane. Never commit fixture grants or raw process output.
+
+```sh
+export BLOOD_NO_VERDICT_CACHE=1
+blood test editor/ --engine native --timeout 900
+blood test engine/author/ engine/mesh/ engine/sprite/ engine/terrain/ engine/texture/ --engine native --timeout 600
+sh tools/build.sh dev
+blood test integration/author*.blood integration/mesh_tests.blood integration/point_tests.blood integration/ipc_tests.blood --engine native --timeout 600
+```
+
+Luna reviewed subsets. The combined checkpoint still needs independent
+code, acceptance and UX review. No native screenshot comparison, motion
+capture, VoiceOver session, Linux qualification, device or release signoff
+is claimed. Earlier matrix gaps and unapproved candidates remain separate.
 
 ## Sea Glass reconciliation
 
@@ -640,11 +2287,13 @@ This run covers documentation and routing only.
 ## Open qualification
 
 The [approved authoring workflows](../docs/decisions-made/asset-authoring.md)
-have no run evidence yet. Track [AUTHOR-001](matrix.md#author-001),
-[AUTHOR-002](matrix.md#author-002) and each tool through the
-[queue](queue.md#cross-stage-journeys). [GUI-FOUND-001](matrix.md#gui-found-001)
-and the [S05 round trip](matrix.md#mesh-workspace-001) still need
-running-app evidence. Related beta tests do not cover those checks.
+have [Linux source and service observations](#linux-dev-continuation) and
+[editor memory checks](#live-authoring-checks). Track
+[AUTHOR-001](matrix.md#author-001), [AUTHOR-002](matrix.md#author-002)
+and each tool through the [queue](queue.md#cross-stage-journeys). [GUI-FOUND-001](matrix.md#gui-found-001)
+and the [S05 round trip](matrix.md#mesh-workspace-001) have partial
+[Linux window observations](#linux-input-and-authoring). Complete the
+matched native comparisons, failure paths and device checks separately.
 
 macOS arm64 is a development host. No shipping profile, performance
 budget or release approval has been granted. LLDB launch and stepping

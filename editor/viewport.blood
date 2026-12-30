@@ -8,8 +8,14 @@ struct Stamp {
     window: u64,
     panel: u64,
     scale: u64,
+    extent: WindowExtent,
+    session: str = "",
+    epoch: u64 = 0,
+    lease: u64 = 0,
+    offset: ichor.render.Point = ichor.render.Point {},
     camera_x: i64,
     camera_y: i64,
+    magnification: u64,
     project: str,
     scene: str,
     generation: str,
@@ -17,15 +23,68 @@ struct Stamp {
     revision: u64,
     emphasis: Option<Comparison>,
     historical: bool,
+    studies: Vec<StageSource> = [],
+    published: Option<ichor.render.View> = .None,
+}
+
+// A live host can be smaller than the minimum for its saved tree. Keep
+// its observed bounds and fractional scale out of the personal profile.
+@derive(Copy, Eq)
+struct WindowExtent { width: u64, height: u64, scale_milli: u64 }
+
+fn Root.window_extent(root: Root) -> WindowExtent {
+    WindowExtent { width: root.width, height: root.height,
+        scale_milli: if root.placement is .Some(p) { p.scale_milli } else { root.scale * 1000 } }
+}
+
+fn measured_extent(info: ui.WindowInfo) -> Option<WindowExtent> {
+    if !(info.w >= 1.0 && info.w <= 65536.0 && info.h >= 1.0 && info.h <= 65536.0 &&
+        info.scale >= 0.25 && info.scale <= 8.0) { return .None }
+    .Some(WindowExtent { width: info.w.to_u64(), height: info.h.to_u64(), scale_milli: (info.scale * 1000.0).to_u64() })
+}
+
+fn Editor.presented_extent(e: Editor, root: Root) -> WindowExtent {
+    e.measured.lookup(root.id) ?? root.window_extent()
+}
+
+fn Editor.observe_extent(mut e: Editor, id: u64, move info: Option<ui.WindowInfo>) {
+    let _ = e.measured.remove(id)
+    let .Some(i) = e.layout.window(id) else { return }
+    let .Some(value) = info else { return }
+    if measured_extent(value) is .Some(size) && e.layout.roots[i].window_extent() != size {
+        e.measured.insert(id, size)
+    }
 }
 
 fn stamp(root: Root, panel: Panel, s: Snapshot, emphasis: Option<Comparison>, historical: bool) -> Stamp {
     Stamp {
-        window: root.id, panel: panel.id, scale: root.scale,
-        camera_x: panel.x, camera_y: panel.y, project: s.project_id.clone(), scene: s.scene_id.clone(),
+        window: root.id, panel: panel.id, scale: root.scale, extent: root.window_extent(),
+        camera_x: panel.x, camera_y: panel.y, magnification: panel.magnification,
+        project: s.project_id.clone(), scene: s.scene_id.clone(),
         generation: s.cursor.generation.clone(), content: s.content_generation.clone(), revision: s.revision,
         emphasis: emphasis.clone(), historical,
     }
+}
+
+// A comparison marker changes only the upload copy, never the pick buffer.
+fn Stamp.same_pick(a: Stamp, b: Stamp) -> bool {
+    if a.emphasis == b.emphasis { return a == b }
+    let other = b.clone()
+    other.emphasis = a.emphasis.clone()
+    a == other
+}
+
+// Preserve a valid drag through cosmetic updates on a live surface. A
+// remount, a missing upload or a changed binding starts a fresh lease,
+// even if the host recycles its image ID or the camera returns exactly.
+fn Editor.scene_upload(e: Editor, root: Root, panel: Panel, p: Projection, surface: u64, mut serial: u64) -> Stamp {
+    let source = e.frame(root, panel, p)
+    if e.views.get_view(panel.id) is .Some(old) {
+        if old.surface == surface && !old.image.is_none() && source.same_pick(old.stamp) { return source }
+    }
+    serial += 1
+    source.lease = serial
+    source
 }
 
 struct Viewport {
@@ -33,15 +92,34 @@ struct Viewport {
     frame: ichor.render.Capture,
     image: ui.ImageId = ui.ImageId.none(),
     surface: u64 = 0,
+    pane: Option<PaneRect> = .None,
+    covered: ui.ImageId = ui.ImageId.none(),
+    maximized: bool = false,
+    fitting: bool = false,
     focus: str = "",
     quiet: bool = false,
     origin: Option<ichor.render.Bounds> = .None,
     destination: Option<ichor.render.Bounds> = .None,
+    handles: Map<u64, ichor.render.Sprite> = Map.new(),
+    art: Vec<ichor.render.Texture> = [],
 }
 
-priv fn Stamp.camera(source: Stamp) -> ichor.render.View {
+@derive(Copy, Eq)
+enum GuideLayer { Vector, Baked }
+
+// Scene guides are Rune vectors. Reusing the content texture on focus and
+// quiet changes preserves the active drag. Build and play still bakes its
+// own guides into the image and must re-upload them when either changes.
+fn Viewport.reusable(view: Viewport, wanted: Vec<Stamp>, surface: u64, guides: GuideLayer, focus: str, quiet: bool) -> bool {
+    !view.image.is_none() && surface == view.surface && wanted.contains(view.stamp) &&
+        (guides == .Vector || (view.quiet == quiet && view.focus == focus))
+}
+
+fn Stamp.camera(source: Stamp) -> ichor.render.View {
     ichor.render.View {
-        width: FRAME_W, height: FRAME_H, x: source.camera_x.to_f64(), y: source.camera_y.to_f64(),
+        width: FRAME_W, height: FRAME_H,
+        x: source.camera_x.to_f64() + source.offset.x, y: source.camera_y.to_f64() + source.offset.y,
+        zoom: source.magnification.to_f64() * 16.0 / 1000.0,
     }
 }
 
@@ -55,8 +133,14 @@ priv fn marker_bounds(origin: ichor.render.Point, camera: ichor.render.View) -> 
 fn extract(s: Snapshot, source: Stamp) -> Viewport fails { ichor.render.Error } {
     let camera = source.camera()
     let scene = ichor.render.from_objects(s.objects, s.revision, 0, camera)?
+    capture_stage(s, source, scene)?
+}
+
+fn capture_stage(s: Snapshot, source: Stamp, scene: ichor.render.Scene) -> Viewport fails { ichor.render.Error } {
+    let camera = source.camera()
     let frame = ichor.render.capture(scene, FRAME_W, FRAME_H)?
     let view = Viewport { stamp: source.clone(), frame: move frame }
+    for mark in scene.sprites { view.handles.insert(mark.id, mark.clone()) }
     if source.emphasis is .Some(change) && s.index(change.after.object_id) is .Some(i) {
         let current = s.objects[i]
         if current.generation == change.after.generation && current.parent_id == change.after.parent_id &&
@@ -95,12 +179,16 @@ fn Viewport.pixels(view: Viewport) -> Vec<u8> {
 // The editor grid and selection outline share the camera of the rendered
 // handles. Only the disposable presentation copy carries these guides.
 priv fn Viewport.grid(view: Viewport, mut pixels: Vec<u8>) {
-    let x0 = FRAME_W.to_i64() / 2 - view.stamp.camera_x * 16
-    let y0 = FRAME_H.to_i64() / 2 - view.stamp.camera_y * 16
+    let step = view.stamp.magnification.to_i64() * 16
+    if step < 4000 { return }
+    let x0 = FRAME_W.to_i64() * 500 - (view.stamp.camera().x * step.to_f64()).round().to_i64()
+    let y0 = FRAME_H.to_i64() * 500 - (view.stamp.camera().y * step.to_f64()).round().to_i64()
     for y in 0..FRAME_H {
         for x in 0..FRAME_W {
-            let axis = x.to_i64() == x0 || y.to_i64() == y0
-            if !axis && (x.to_i64() - x0) % 16 != 0 && (y.to_i64() - y0) % 16 != 0 { continue }
+            let dx = (x.to_i64() * 1000 - x0).abs()
+            let dy = (y.to_i64() * 1000 - y0).abs()
+            let axis = dx <= 500 || dy <= 500
+            if !axis && (dx + 500) % step >= 1000 && (dy + 500) % step >= 1000 { continue }
             if view.frame.pick(x, y).is_some() { continue }
             let at = (y * FRAME_W + x) * 4
             let light: u8 = if axis { 40 } else { 9 }
@@ -135,7 +223,7 @@ fn Editor.focus_id(e: Editor, id: u64) -> str {
 
 // A drag proposes a draft. A transaction still requires the independent
 // review and explicit submit used by the inspector.
-fn Editor.position(mut e: Editor, panel: u64, dx: f64, dy: f64) {
+fn Editor.position(mut e: Editor, panel: u64, dx: f64, dy: f64, quick: bool = false) {
     let .Some(view) = e.views.get_view(panel) else { return }
     let .Some(p) = e.client.projection else { return }
     let .Some(pos) = e.layout.locate(panel) else { return }
@@ -150,39 +238,62 @@ fn Editor.position(mut e: Editor, panel: u64, dx: f64, dy: f64) {
     let .Some(draft) = draft_for(p.snapshot, item.object_id, "Position") else { return }
     let target = item.position.clone()
     if dx != 0.0 || dy != 0.0 {
-        let .Ok(delta) = try ichor.render.flat_local_delta(p.snapshot.objects, item.parent_id, dx, dy) else {
+        let proposal = if view.stamp.published is .Some(camera) {
+            try ichor.render.project_local_drag(p.snapshot.objects, item.object_id, camera, dx, dy)
+        } else { try ichor.render.flat_local_delta(p.snapshot.objects, item.parent_id, dx, dy) }
+        let .Ok(delta) = proposal else {
             e.client.status = "Cannot resolve the parent transform. Check its scale."
             return
         }
         target[0] += delta.x
         target[1] += delta.y
-        if !ichor.scene.valid_transform_value("position", target[0]) || !ichor.scene.valid_transform_value("position", target[1]) {
+        if delta.z != 0.0 {
+            if target.len() != 3 { e.client.status = "The selected object has no depth."; return }
+            target[2] += delta.z
+        }
+        if !ichor.scene.valid_transform_value("position", target[0]) || !ichor.scene.valid_transform_value("position", target[1]) ||
+            (target.len() == 3 && !ichor.scene.valid_transform_value("position", target[2])) {
             e.client.status = "The proposed local position is outside the supported range."
             return
         }
     }
     draft.value = std.json.encode(target)
     let window = root.id
-    if e.layout.canonical("Inspector") is .Some(old) && e.client.drafts.contains(old) {
-        e.client.status = "Finish the current inspector draft before moving a different object."
-        return
+    // A first quick look belongs beside the object. Reuse an existing
+    // Inspector in its chosen presentation. Opening the full pane from
+    // Scene details and proposing a drag keep their explicit editor path.
+    let first = quick && !root.detached && e.layout.editor_in(root.workspace, "Inspector").is_none()
+    let .Some(id) = e.inspector_for_pick(window, pick) else { return }
+    if !e.object_pinned(id) { e.select(id, pick.object_id, pick.generation) }
+    if first {
+        let state = e.inspectors.lookup(id) ?? Inspector {}
+        state.host = panel
+        e.inspectors.insert(id, move state)
+        e.inspector_action(id, .Float)
     }
-    e.change(.Open { window, kind: "Inspector" })
-    let .Some(id) = e.layout.canonical("Inspector") else { return }
-    e.select(id, pick.object_id, pick.generation)
     if (dx != 0.0 || dy != 0.0) && e.client.allowed("author.batch.apply") {
         e.client.drafts.insert(id, move draft)
+        e.hold_card(id)
         e.client.status = "Proposed position • Review in Inspector"
     }
 }
 
 fn Editor.drop(mut e: Editor, source: Stamp, x: u64, y: u64) {
+    if e.grab is .Some(active) && active.source != source { return }
     let .Some(initial) = std.mem.replace(mut e.grab, .None) else { return }
-    if initial.source != source || x >= FRAME_W || y >= FRAME_H { return }
+    if x >= source.image_width() || y >= source.image_height() { return }
     let dx = x.to_f64() - initial.x.to_f64()
     let dy = y.to_f64() - initial.y.to_f64()
     if dx * dx + dy * dy >= 16.0 {
-        let zoom = source.camera().zoom
-        e.position(source.panel, dx / zoom, dy / zoom)
+        let .Some(view) = e.views.get_view(source.panel) else { return }
+        if view.stamp != source || view.frame.pick_object(initial.x, initial.y) != .Some(e.focus_id(source.panel)) {
+            e.client.status = "frame.stale • Select the object again"
+            return
+        }
+        if source.published.is_some() { e.position(source.panel, dx, dy) }
+        else {
+            let zoom = source.camera().zoom
+            e.position(source.panel, dx / zoom, dy / zoom)
+        }
     }
 }

@@ -1,0 +1,217 @@
+namespace ichoreditor
+
+// A published picture is a read of the project, never a run, a publication
+// request or a local replacement scene. Retain one reply only until the
+// host takes its pick plane. The previous lease cannot pick through a load.
+struct PublishedRead {
+    source: Stamp, cursor: ichor.scene.Cursor, catalog: str,
+}
+
+struct PublishedFrame {
+    source: Stamp,
+    issue: str = "",
+    capture: Option<ichor.render.Capture> = .None,
+}
+
+fn Stamp.image_width(source: Stamp) -> u64 {
+    if source.published is .Some(view) { view.width } else { FRAME_W }
+}
+
+fn Stamp.image_height(source: Stamp) -> u64 {
+    if source.published is .Some(view) { view.height } else { FRAME_H }
+}
+
+fn Editor.has_publication(e: Editor, p: Projection) -> bool {
+    let s = p.snapshot
+    if e.client.phase != .Live || !p.stale.is_empty() || s.projection != "full" ||
+        !e.client.allowed("session.snapshot") || !e.client.allowed("scene.render") ||
+        s.project_id != e.client.target.project || s.scene_id != e.client.target.scene ||
+        s.content_generation == ichor.content.generation(ichor.content.State.new()) { return false }
+    for item in s.objects {
+        if !item.asset_id.is_empty() && (item.asset_kind == "mesh" || item.asset_kind == "terrain" ||
+            item.asset_kind == "scene" || item.asset_kind == "texture" || item.asset_kind == "material") { return true }
+    }
+    false
+}
+
+priv fn spatial_assets(s: Snapshot) -> bool {
+    for item in s.objects {
+        if !item.asset_id.is_empty() && (item.asset_kind == "mesh" || item.asset_kind == "terrain") { return true }
+    }
+    false
+}
+
+fn Editor.spatial_camera(e: Editor, id: u64) -> bool {
+    let .Some(pos) = e.layout.locate(id) else { return false }
+    let root = e.layout.roots[pos.root]
+    let tabs = root.groups[pos.group]
+    let panel = tabs.panels[pos.tab]
+    let .Some(p) = e.client.projection else { return false }
+    panel.kind == "Scene" && !root.suspended && !e.stage_handles.contains(id) && !e.replay.contains(id) &&
+        e.has_publication(p) && spatial_assets(p.snapshot)
+}
+
+// Keep the Front eye distance and point at the pane's center before applying its depth offset.
+// World +Y points down, +Z forward. Right looks along -X, Top along +Y.
+priv fn orient_picture(mut camera: ichor.render.View, angle: str) {
+    let distance = -camera.z
+    match angle {
+        "Right" => {
+            camera.yaw = -std.f64.PI * 0.5
+            camera.x += distance
+            camera.z = 0.0
+        },
+        "Top" => {
+            camera.pitch = std.f64.PI * 0.5
+            camera.y -= distance
+            camera.z = 0.0
+        },
+        "Perspective" => {
+            camera.yaw = -std.f64.PI * 0.25
+            camera.pitch = std.f64.PI / 6.0
+            let horizontal = distance * camera.pitch.cos()
+            camera.x -= horizontal * camera.yaw.sin()
+            camera.y -= distance * camera.pitch.sin()
+            camera.z = -horizontal * camera.yaw.cos()
+        },
+        _ => {},
+    }
+}
+
+// Measure this pane in host points, separately from any other Scene tab.
+// Cap transport and keep the same frustum for a smaller raster.
+fn Editor.picture_camera(e: Editor, window: Root, source: Stamp, s: Snapshot, angle: str) -> Option<ichor.render.View> {
+    e.picture_at(window, source, s, angle, e.zoom.lookup(window.id) ?? 0)
+}
+
+fn Editor.picture_at(e: Editor, window: Root, source: Stamp, s: Snapshot, angle: str, maximized: u64) -> Option<ichor.render.View> {
+    let pos = e.layout.locate(source.panel)?
+    let pane = window.groups[pos.group].id
+    let area = workspace_area(e, window.id, source.extent.width, source.extent.height)
+    let wide = area
+    if window.geometry(area.width, area.height) is .Some(boxes) {
+        wide = boxes.visible_rect(pane, maximized)?
+    } else {
+        wide.height = wide.height.saturating_sub(workspace_row(e.appearance))
+    }
+    let plane = scene_plane(e.appearance, wide)
+    if plane.width < 2 || plane.height < 2 { return .None }
+    let scale = (1440.0 / plane.width.to_f64()).min(900.0 / plane.height.to_f64()).min(1.0)
+    let camera = source.camera()
+    camera.width = std.num.max(1u64, (plane.width.to_f64() * scale).round().to_u64())
+    camera.height = std.num.max(1u64, (plane.height.to_f64() * scale).round().to_u64())
+    // A spatial view has a vertical field of view. A purely flat game's
+    // zoom is in pixels per world unit and follows the reference plane.
+    if spatial_assets(s) {
+        orient_picture(mut camera, angle)
+        camera.z += source.offset.z
+    }
+    else { camera.zoom *= camera.height.to_f64() / FRAME_H.to_f64() }
+    .Some(move camera)
+}
+
+priv fn PublishedRead.query(read: PublishedRead) -> ichor.render.SceneView {
+    let source = read.source
+    ichor.render.SceneView {
+        project_id: source.project.clone(), scene_id: source.scene.clone(),
+        expected_revision: source.revision, content_generation: source.content.clone(),
+        view: source.published.clone() ?? source.camera(),
+    }
+}
+
+fn Stamp.same_picture(a: Stamp, b: Stamp) -> bool {
+    if a.published.is_none() || b.published.is_none() { return false }
+    let adjusted = a.clone()
+    adjusted.lease = b.lease
+    adjusted.same_pick(b)
+}
+
+fn Editor.picture_controls(e: Editor, mut v: ui.View<Action>, expected: Stamp, p: Projection) {
+    if !e.has_publication(p) || expected.historical { return }
+    let id = expected.panel
+    if expected.published.is_some() {
+        if e.pictures.get_view(id) is .Some(result) && result.source.same_picture(expected) && !result.issue.is_empty() {
+            paragraph(mut v, "Published view unavailable · ${result.issue}", e.appearance)
+            e.appearance.button(mut v, "retry-view", "Retry published view", .Normal,
+                .PublishedView { source: expected.clone(), enabled: true })
+        }
+        e.appearance.button(mut v, "handles", "Show editing handles", .Normal,
+            .PublishedView { source: expected.clone(), enabled: false })
+    } else {
+        e.appearance.button(mut v, "published", "Show published scene", .Normal,
+            .PublishedView { source: expected.clone(), enabled: true })
+    }
+}
+
+fn Editor.choose_picture(mut e: Editor, source: Stamp, enabled: bool) {
+    let id = source.panel
+    let .Some(pos) = e.layout.locate(id) else { return }
+    let .Some(p) = e.client.projection else { return }
+    let root = e.layout.roots[pos.root]
+    let tabs = root.groups[pos.group]
+    let panel = tabs.panels[pos.tab].clone()
+    if source.historical || panel.kind != "Scene" || !e.has_publication(p) || e.grab.is_some() ||
+        e.client.review.is_some() || !e.visible(root, tabs) || tabs.active != id || source != e.frame(root, panel, p) { return }
+    if enabled { let _ = e.stage_handles.remove(id) }
+    else { let _ = e.stage_handles.insert(id) }
+    let _ = e.pictures.remove(id)
+    e.close_details(panel)
+}
+
+// Start a read only for a visible viewport that has no compatible image.
+// A failed read stays visible for explicit retry. It cannot starve edits.
+fn Editor.picture_read(mut e: Editor, wanted: Vec<Stamp>) -> bool {
+    for id in e.pictures.keys_view().to_vec() {
+        let .Some(result) = e.pictures.get_view(id) else { continue }
+        let live = for source in wanted {
+            if id == source.panel && source.same_picture(result.source) { break true }
+        } else { false }
+        if !live { let _ = e.pictures.remove(id) }
+    }
+    if e.closing || e.client.pending.is_some() || e.client.review.is_some() || e.client.unresolved.is_some() ||
+        e.grab.is_some() { return false }
+    let .Some(p) = e.client.projection else { return false }
+    if !e.has_publication(p) { return false }
+    for source in wanted {
+        if source.published.is_none() || e.pictures.contains(source.panel) { continue }
+        if e.views.get_view(source.panel) is .Some(old) && source.same_picture(old.stamp) { continue }
+        let read = PublishedRead { source: source.clone(), cursor: p.snapshot.cursor.clone(), catalog: p.snapshot.catalog.clone() }
+        let body = ichor.rpc.success(read.query()).data
+        e.client.queue("scene.render", body, .Published(move read))
+        return e.client.pending.is_some()
+    }
+    false
+}
+
+fn Editor.picture_reply(mut e: Editor, answer: Answer) {
+    if !e.client.accepts(answer) { return }
+    let .Some(work) = e.client.pending else { return }
+    let .Published(read) = work.reason else { return }
+    let .Some(p) = e.client.projection else { return }
+    let id = read.source.panel
+    let .Some(pos) = e.layout.locate(id) else { return }
+    let root = e.layout.roots[pos.root]
+    let tabs = root.groups[pos.group]
+    let panel = tabs.panels[pos.tab]
+    if panel.kind != "Scene" || !e.visible(root, tabs) || tabs.active != id || !e.has_publication(p) ||
+        !read.source.same_picture(e.frame(root, panel, p)) || read.cursor != p.snapshot.cursor ||
+        read.catalog != p.snapshot.catalog { return }
+    let result = PublishedFrame { source: read.source.clone() }
+    if !answer.reply.code.is_empty() { result.issue = answer.reply.code.clone() }
+    else {
+        match try ichor.render.decode_scene_frame(answer.reply.data, read.query(), read.cursor, read.catalog, p.snapshot.objects) {
+            .Ok(frame) => result.capture = .Some(move frame),
+            .Err(_) => result.issue = "render.invalid",
+        }
+    }
+    e.pictures.insert(id, move result)
+}
+
+fn Editor.take_picture(mut e: Editor, source: Stamp) -> Option<Viewport> {
+    let id = source.panel
+    let result = e.pictures.get_view(id)?
+    if result.capture.is_none() || !result.source.same_picture(source) { return .None }
+    let owned = e.pictures.remove(id)?
+    let frame = owned.capture?
+    .Some(Viewport { stamp: source.clone(), frame: move frame })
+}
