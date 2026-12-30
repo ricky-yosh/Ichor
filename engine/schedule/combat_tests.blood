@@ -1,0 +1,161 @@
+namespace ichor.schedule
+
+// Same native test binary and machine, built-in ECS, exact integer health.
+// Compare admission order and batch/ID/local event order, excluding timings.
+priv struct Combat {
+    hazard_first: bool
+    gate: std.sync.Channel<bool>
+    arrivals: std.sync.Channel<str>
+}
+
+priv fn combat_value(mut c: Context, key: str) -> i64 {
+    if c.read(key) is .Some(.Integer(n)) { return n }
+    c.reject("missing integer $key")
+    0
+}
+
+impl Program for Combat {
+    fn invoke(game: Self, id: str, mut c: Context) -> bool {
+        if id == "hud" {
+            let hp = combat_value(mut c, "hp")
+            c.emit(.Integer(hp))
+            return true
+        }
+        if id == "damage" {
+            let hp = combat_value(mut c, "hp")
+            let hit = combat_value(mut c, "hit")
+            c.write("hp", .Integer(hp - hit))
+            c.emit(.Text("damage ${hp - hit}"))
+            return true
+        }
+        let first = (id == "hazard") == game.hazard_first
+        if !first { assert game.gate.recv_timeout(5_000_000_000) is .Ok(true) }
+        if id == "hazard" {
+            let hit = ((c.seed + c.tick) % 3 + 1).to_i64()
+            c.write("hit", .Integer(hit))
+            c.emit(.Text("hit $hit"))
+        } else if id == "heal" {
+            let hp = combat_value(mut c, "hp")
+            let bonus = combat_value(mut c, "heal")
+            c.write("hp", .Integer(hp + bonus))
+            c.emit(.Text("heal ${hp + bonus}"))
+        } else { return false }
+        assert game.arrivals.try_send(id.clone()) is .Ok(_)
+        if first { assert game.gate.try_send(true) is .Ok(_) }
+        true
+    }
+}
+
+priv fn health(hp: i64) -> ichor.ecs.Command {
+    .Resource(ichor.ecs.Component { kind: "Hero", fields: [.{ id: "hp", value: .Integer(hp) }] })
+}
+
+priv fn health_edit(w: ichor.ecs.World, hp: i64) -> ichor.ecs.Edit {
+    ichor.ecs.Edit { target: w.target(), revision: w.revision(), observation: w.observe(), commands: [health(hp)] }
+}
+
+@derive(Eq)
+priv struct CombatTick {
+    input: ichor.input.Frame
+    receipts: Vec<Receipt>
+    fixed: Vec<ichor.ecs.Value>
+    hud: Vec<ichor.ecs.Value>
+    events: Vec<ichor.ecs.Event>
+    state: ichor.ecs.Snapshot
+}
+
+priv fn combat_log(plan: Plan, executor: Executor, hazard_first: bool, reverse: bool) -> Vec<CombatTick>
+    needs { std.sys.Clock, std.tasks.Tasks, std.test.Asserts }
+    fails { BarrierError, ichor.ecs.Error, ichor.input.Invalid } {
+    let w = ichor.ecs.World.new("arena", 1, "fixed")
+    w.register(.{ id: "Hero", resource: true, fields: [.{ id: "hp", constraint: .Integer { min: 0, max: 10 } }] })?
+    let initial = health_edit(w, 8)
+    let _ = w.apply("fixed", initial)?
+    let barrier = Barrier.new(w, "fixed")
+    let pad = ichor.input.State.new()
+    pad.device("pad", "hero", .Gamepad)?
+    pad.bind(.{ device: "pad", control: "a", action: "heal" })?
+    // Deliver the final release before the press at the same timestamp.
+    pad.queue(.{ device: "pad", control: "a", time: 2, sequence: 4 })?
+    pad.queue(.{ device: "pad", control: "a", time: 2, sequence: 3, value: 1000 })?
+    pad.queue(.{ device: "pad", control: "a", time: 1, sequence: 2 })?
+    pad.queue(.{ device: "pad", control: "a", time: 0, sequence: 1, value: 1000 })?
+    let log: Vec<CombatTick> = []
+    for tick in 1..=3 {
+        w.advance(tick, "before-fixed", "fixed")?
+        let input = pad.advance(tick)?
+        if tick == 2 {
+            // Same revision and target. Only the first admitted edit can win.
+            let commands: Vec<i64> = if reverse { [10, 6] } else { [6, 10] }
+            for hp in commands {
+                let _ = barrier.submit(Operation {
+                    catalog: CATALOG, writer: "tool", key: "set-$hp", method: "set-health", edit: health_edit(w, hp)
+                })?
+            }
+        }
+        let receipts = barrier.flush(mut w)?
+        let values: Map<str, ichor.ecs.Value> = []
+        values.insert("hp", w.resource("Hero", "hp")?)
+        values.insert("heal", .Integer(if input.poll("hero", "heal") > 0 { 2 } else { 0 }))
+        let game = Combat {
+            hazard_first, gate: std.sync.Channel.new<bool>(1), arrivals: std.sync.Channel.new<str>(2)
+        }
+        let fixed = try plan.run(game, mut values, .Fixed, tick, 5, executor)
+        let hud = try plan.run(game, mut values, .Extract, tick, 5, executor)
+        std.sync.Channel.release(move game.gate)
+        let arrivals = std.sync.Channel.into_vec(move game.arrivals)
+        if hazard_first { assert arrivals == ["hazard", "heal"] }
+        else { assert arrivals == ["heal", "hazard"] }
+        let .Ok(output) = fixed else { assert false; return log }
+        let .Ok(viewed) = hud else { assert false; return log }
+        assert output.trace.calls[2].batch == 1 && output.trace.calls[2].id == "damage"
+        let .Some(.Integer(hp)) = values.lookup("hp") else { assert false; return log }
+        assert viewed.events == [ichor.ecs.Value.Integer(hp)]
+        let edit = health_edit(w, hp)
+        let events = w.apply("fixed", edit)?
+        log.push(CombatTick {
+            input, receipts, fixed: output.events, hud: viewed.events, events, state: w.snapshot()
+        })
+    }
+    log
+}
+
+priv fn combat_difference(a: Vec<CombatTick>, b: Vec<CombatTick>) -> Option<u64> {
+    for i in 0..a.len() {
+        if i >= b.len() || a[i] != b[i] { return .Some(i + 1) }
+    }
+    if a.len() != b.len() { return .Some(a.len() + 1) }
+    .None
+}
+
+test "ECS-SCHED-001 EXE-CONCUR-001 EXE-DET-001 ordered combat commands and extraction under both worker orders" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // At width one par_for_chunks_mut runs inline in ID order. Both
+        // arrival orders require width >= 2 (e.g. BLOOD_THREADS=2).
+        assert std.tasks.Tasks.width() >= 2
+        let plan = Plan.compile([
+            .{ id: "damage", phase: .Fixed, group: "game", after: ["heal", "hazard"], reads: ["hit"], writes: ["hp"] },
+            .{ id: "heal", phase: .Fixed, group: "game", reads: ["heal"], writes: ["hp"] },
+            .{ id: "hazard", phase: .Fixed, group: "game", writes: ["hit"] },
+            .{ id: "hud", phase: .Extract, group: "ui", reads: ["hp"] },
+        ])?
+        assert plan.dump().exclusions.contains(Edge { a: "damage", b: "heal", reason: .WriteConflict("hp") })
+        let serial = combat_log(plan, .Serial, true, false)?
+        assert serial[0].fixed == [ichor.ecs.Value.Text("hit 1"), .Text("heal 10"), .Text("damage 9")]
+        assert serial[1].fixed == [ichor.ecs.Value.Text("hit 2"), .Text("heal 6"), .Text("damage 4")]
+        assert serial[2].fixed == [ichor.ecs.Value.Text("hit 3"), .Text("heal 4"), .Text("damage 1")]
+        assert serial[2].input.actions[0].edge == .Press && serial[2].input.actions[1].edge == .Release
+        assert serial[1].receipts[0].outcome is .Ok(events) && events[0].operation == "resource"
+        assert serial[1].receipts[1].outcome is .Err(ichor.ecs.Error { code: "conflict.stale_revision", .. })
+        assert serial[2].events[0].sequence == 5
+        for first in [true, false] {
+            let pool = combat_log(plan, .Pool, first, false)?
+            let difference = combat_difference(serial, pool)
+            if difference is .Some(tick) { dbg(tick) }
+            assert difference.is_none()
+        }
+        let changed = combat_log(plan, .Pool, false, true)?
+        assert combat_difference(serial, changed) == .Some(2)
+        assert changed[1].hud == [ichor.ecs.Value.Integer(8)] && changed[1].state != serial[1].state
+    }
+}
