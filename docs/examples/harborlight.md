@@ -33,9 +33,13 @@ project private. To regenerate it, choose another folder.
    The shot labels show camera IDs. Look for the sail in B and the lighthouse in C.
    Return to 144 and look for the same sail position in shot B. The CLI
    checks the repeated frame hash and the click at sample 115337, 137 samples
-   into that tick. **Play silently** advances the timeline without audio.
-   Pause with Follow enabled to inspect the exact frame.
-3. With another pane visible, focus **Cinematics**, search **Maximize**,
+   into that tick.
+3. With the saved source loaded and **Follow scrubbing** on, choose
+   **Play silently**. The camera shows occasional published stills with
+   their capture ticks. Watch the moving ruler for the current playhead.
+   A cut or slow reply can leave a gap. Pause for an exact frame.
+   Making a private edit stops those automatic stills.
+4. With another pane visible, focus **Cinematics**, search **Maximize**,
    then **Restore layout**. Check that the playhead and pane arrangement
    survive. In **Scene**, select the boat and check the **Point & Tell**
    target against **Sail** without sending a task.

@@ -318,7 +318,10 @@ or **Fork one** with a new source ID and the intended placement.
 - **[Cinematics](../docs/architecture/tooling/authoring/cinematics.md)**.
   Inspect a shot or cue. Keep picture ticks and sound samples distinct.
   With **Follow scrubbing** enabled, drag and release on the **Time**
-  ruler to sample a published frame. Dragging **Shots** can roll the cut
+  ruler to sample a published frame. During silent playback on a clean
+  source, Follow can show a labeled still from the same shot and loop.
+  A shared request limit leaves room for other work. Pause for the
+  exact frame. Dragging **Shots** can roll the cut
   after the selected shot in your draft. Use **Discard draft** only if you
   want to discard every unsaved edit in that draft. Try the
   [Harborlight walkthrough](../docs/examples/harborlight.md).

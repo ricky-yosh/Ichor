@@ -6,7 +6,8 @@ was exercised, what failed and what remains. For editor work include the
 [UI comparison](evidence.md#ui-acceptance). Use [implementation.md](implementation.md)
 for code and test declarations even when no run is recorded.
 
-[Linux integration](#linux-integration-after-the-native-ci-change) · [Blood 0.0.26 on Linux](#blood-0026-on-linux) · [Sea Glass](#sea-glass-reconciliation) · [Editor audit](#editor-audit) · [Blood 0.0.23](#blood-0023-migration) · [Continuous builds](#continuous-builds) · [Beta handoff](#coverage-at-the-beta-handoff) ·
+[Linux integration](#linux-integration-after-the-native-ci-change) · [Harborlight](#harborlight-in-the-editor) · [Inspector](#compact-inspector-and-native-return) · [Return, score and retry](#native-return-score-and-retry) ·
+[Blood 0.0.26 on Linux](#blood-0026-on-linux) · [Sea Glass](#sea-glass-reconciliation) · [Editor audit](#editor-audit) · [Blood 0.0.23](#blood-0023-migration) · [Continuous builds](#continuous-builds) · [Beta handoff](#coverage-at-the-beta-handoff) ·
 [Scene edit pilot](#scene-edit-pilot) · [Open qualification](#open-qualification)
 
 ## Linux integration after the native CI change
@@ -16,7 +17,8 @@ Clang/LLD 19.1.7. Base `fb64ed65`. Private run set `next-20261230`
 contains commands, timings and verdicts under `runs/` and X11 action
 sequences, original frames, clips and CLI hashes under `screens/`.
 Use [the native workflow](../tools/ci/README.md#reproduce-locally).
-These are separate observations on the revisions below.
+These are separate observations. Short hashes for intermediate trials
+refer to retained local trees. Use the integrated revisions for reruns.
 
 - **QUAL-01**. At the base, B-01 through B-08 passed locally (193 recorded
   hashes) and all 105 standalone native tests passed with verdict caching
@@ -29,6 +31,32 @@ These are separate observations on the revisions below.
   cases at `d7bb1e2c` include combat replay across worker orders
   (`BLOOD_THREADS=2`, `bulk/orders-touch`). This compares event and
   state order, without a speed claim.
+
+### Combined Linux run
+
+At `f9b2bd9c` on a clean tree with no build output, run
+`sh tools/ci/check.sh --full --out "$OUT/workspace"` with
+`BLOOD_NO_VERDICT_CACHE=1`, `ICHOR_REQUIRE_SOURCE_DEBUG=1` and two
+Blood threads. Check and lint passed. The package lock was unchanged.
+The separate `blood test editor/ player/ --engine native --timeout 600 --json`
+passed 573/573 (`north/desktop-combined`). That suite alone provides
+no desktop observation.
+
+- **SES-CATALOG-013, AG-EDIT-006, E2E-CODE-004, AG-UX-003.**
+  `sails/combined-pass` passed 723 headless, 37 tooling, 176 process,
+  1 LLDB and 2 benchmark smoke cases. The process list includes
+  `point test_two_clients_race_at_the_same_revision` and debug grant
+  separation. See [source binding](../integration/source_debug_tests.blood).
+- **ECS-MUT-002, SES-CONFLICT-005.** The matched verification pilot
+  passed seven cases, including 1,781 states and 23,148 edges to depth 6
+  and 256 accepted samples at seed 41. The deliberate batch fault
+  reproduced in four checked actions, then one after shrinking.
+- **QUAL-09, E2E-PROD-001.** The delivery tool built the CLI archive
+  (`71cc73f83e80` SHA-256 prefix). Local verification reported service
+  reopen, roguelike and shooter, and starter build through install,
+  play and resume. No desktop payload. The separate hosted scan policy
+  refused Debian 13 on the earlier archive (`sails/first-verify`).
+  Repeat on Ubuntu 24.04 x86-64 and qualify the Mac package on device.
 
 ### Project and runtime boundaries
 
@@ -60,6 +88,12 @@ disposable projects. Retained production binaries matched the new
   passed 1/1 with the memory editor, CLI and owner, including reopen,
   undo and redo. Run that graphics case with `--engine native --timeout 2100 --show-output --json`
   and the dev commands. Suite time of 178 s includes compilation.
+- **ECS-ID-001, ECS-ID-003, ECS-OWN-001, ECS-REL-001**. At `0ec6dbf5`,
+  45/45 native ECS and live checks passed (`ready/links-full`). The
+  first process run lacked the dev service for one fixture (3/4).
+  After building it, 4/4 passed (`cedar/links-all`). [Authored links](../integration/live_reference_tests.blood)
+  resolved to fresh live rows through the owner after restart. This
+  leaves nested placement and override discovery under ECS-ID-002 open.
 
 ### Follow and restore on Linux
 
@@ -95,6 +129,175 @@ disposable projects. Retained production binaries matched the new
   4. The next key missed the field and Tab went to Search
   (`pierfront30/compact-turn`). Reopen native focus recovery despite
   the passing memory cases.
+
+### Harborlight in the editor
+
+**GUI-LAYOUT-014, GUI-UX-009, CINEMA-001, CINEMA-002, CINEMA-003.** Follow the
+[Harborlight guide](../docs/examples/harborlight.md) on a disposable project.
+At `f57e3361`, normal and optimized Python runs of the
+[builder](../tools/desktop/harborlight.py) produced identical logs for
+eight frame reads and the Foley check. Existing directories, including
+empty ones, and a symlink parent were refused. Reopen and Close passed.
+A simulated lost reply after real creation kept the error and closed
+the service (`crab/harbor-guard`, `crab/harbor-interrupt`). This is a
+launcher failure test, not a power-loss experiment.
+
+With the tree of `f9b2bd9c`, run `build/ichor open` on that fixture.
+Linux X11, 1672 × 941, 1×, 96 DPI, Mesa software Vulkan. Dev hashes
+(editor, CLI, ordinary service) start `b51ae49898dc`, `2c908937fcf4`,
+`9f6509b18170`. All 21 observations through exit matched project and
+source revision 2, hashes `103d2a72e12c` and `7e8778f01d06`.
+See `sundown30/lighthouse` in the private screen records.
+
+- **Scene.** Split across. Maximize the right view and restore it. The
+  [Restore](matrix.md#design-ui-066) action was labeled. Before and after
+  PNGs matched (`80b098708ce8`). The fitted frame is passive while the new
+  view loads. [Hold, hit and focus tests](../editor/pane_hold_tests.blood)
+  passed with six related files (23/23, `ready/sundown-ui`).
+- **Point & Tell.** The first enlarged height case exceeded the card by
+  about one logical pixel (19/20, `bay/point-cover`). With the corrected
+  spacing, select Sail and open details. Both actions fit. Clicking the
+  heading no longer picked Coast through the card. `actions.png` and
+  `protected.png` matched. A reframe required a fresh pick. Locate moved
+  the requested companion view. [41](matrix.md#design-41) covers the
+  targeting direction. No agent task was sent.
+- **Camera.** Compare ticks 95/96 and 239/240. The running camera changed
+  on each cut. The RGB camera region at tick 144 matched after seeking
+  away and back (`4f05487f87e` prefix). The measured peak was 4096 at
+  sample 115337. [29](matrix.md#design-29) guided the monitor and tracks.
+  This six-second example uses animation and Foley. It leaves the
+  [Dawn fixture](../docs/architecture/tooling/authoring/cinematics.md#acceptance-checks)
+  with music and real device output open.
+- **Draft.** Dragging Shots rolled B/C from 240 to 263. The private cut
+  survived a Scene tab round trip. Discard restored 240. On the Time
+  ruler, seeking 144 → 263 → 144 left the cut at 240. The distinction is
+  now labeled where space allows (`506df382`, 24/24 focused native tests
+  in `ready/time-cue`). The recording predates those labels. On this
+  build silent playback advanced the clock with a blank monitor until
+  it stopped.
+
+### Compact Inspector and native return
+
+**GUI-LAYOUT-005/006/008/013, GUI-EVENT-009, GUI-FOUND-001, GUI-UX-005.**
+Same `f9b2bd9c` editor, X11, `sundown30/compact-live`. Open Split Lens on
+a four-object scene. Pin Rowboat and Lighthouse, select Pier, then move
+Pier and delete and recreate Rowboat from a second writer. The old pin
+released and Lighthouse stayed pinned. Resize to 960 × 606. All 28 owner
+observations from revision 4 through draft discard matched `d32e5c9e47b5`.
+
+- The earlier 567/568 editor and player run at `9107ac5f` exposed the
+  missing scroll cue. The follow-up at `18df47b2` still failed one of
+  32 cases. Restore the cue and defer keyboard delivery until the draft
+  remounts. The focused rerun passed 7/7 (`north/center-compact`).
+- Float Pier, filter Rotation, enter 45 in Y and Tab to Review. Escape
+  restored the caret. Typing 6 produced 456. After cancelling again by
+  pointer, 7 produced 4567. See `continue-after-escape.mp4` and
+  `continue-after-pointer.mp4`. The [compact study](matrix.md#design-ui-108)
+  has one simple row. The actual card scrolls to reach the axes and
+  review actions.
+- Detach the draft into a distinct X11 window. Switch to Shore, then use
+  Alt+F4 in the detached window. Scene stayed inactive. On returning,
+  Pier still held 4567. Repeat with `14.` and Mesh open in Shore.
+  The partial decimal and the scrolled card survived (`restore-decimal.mp4`).
+  The [native return witness](../docs/architecture/tooling/workspace-witnesses.md#detach-and-recover)
+  still requires independent display, missing-origin and permission cases.
+- High contrast preserved Y and returned identical pixels. Switching to
+  larger controls hid Y, and typing after switching back missed the field
+  (`lost-focus.mp4`). The draft stayed in memory. No protected recovery,
+  physical input, IME, VoiceOver or performance credit from this session.
+
+### Camera and Inspector follow-up
+
+**CINEMA-003, GUI-FOUND-001, GUI-UX-005, GUI-LAYOUT-013.** Local
+integration tree `d3cf2f5f` combined the silent camera change
+(`da72b87b`) with the first field-resize correction. Same X11 setup,
+editor hash prefix `502b82389ced`. With the cache off, the native
+editor/player suite passed 581/581 (`north/desktop-glass`).
+
+- **Harborlight.** The five focused cinema files passed 32/32 on the
+  camera change. In `tideglass30/harbor-glass` the running monitor
+  showed labeled samples on the silent clock, cleared between shots
+  and settled on Beacon. Pause at 198 and seek back to 144. The full
+  1672 × 941 screenshots at 144 matched (`1617ac73b6ae`). No source or
+  snapshot change. This is sampled playback. It leaves gaps during
+  reads and provides no continuous video or speaker evidence.
+- **Warning recovery.** A mistyped ID left a stale missing-asset
+  warning after successful inspection. Eight focused tests including
+  [retry ownership](../editor/source_inspect_tests.blood) passed on
+  `1bd34971` (`ready/inspect-recovery`).
+- **Compact Inspector.** In `tideglass30/scale-check`, type `14` in
+  Rotation Y, enlarge, type the decimal point, restore and type `8`.
+  The field showed `14.8`, still on revision 4. Enlarging again and
+  pressing Tab skipped from Y's plus button to the toolbar. Returning a
+  detached draft with the caret before the decimal into inactive Scene
+  restored `14.` but lost the next keystroke on workspace return.
+  Keep `wide-steps.mp4` and `caret-return.mp4` as failure witnesses.
+
+At `f60ae8f5` the [Inspector tests](../editor/inspector_travel_tests.blood)
+passed 4/4 (`ready/axes-routing`). Replay the same 960 × 606 case on
+the built editor (`7cf2529f2c3c`, `scalecomplete30/axes-roundtrip`).
+Y kept input on both size changes. Tab reached Z, Review and Discard,
+then Shift+Tab returned to Y. With `14.` the unavailable Y steppers
+were omitted. Tab to Z and Shift+Tab back produced identical screenshots.
+The heading scrolled away, the active fields stayed readable, and an
+edge of the next row remained visible. The owner snapshot stayed at
+`d32e5c9e47b5` through discard. Compare [UX-061](matrix.md#design-ux-061)
+and [UX-064](matrix.md#design-ux-064). This tests focus traversal, not
+stepper activation.
+
+### Native return, score and retry
+
+At `5d7768ba` (tree `73aa7dbd`), the same editor/player command as the
+[combined run](#combined-linux-run) with verdict caching off passed
+587/587, zero refusals, skips or cached cases (`north/winter-uncached`).
+Check and lint passed on the eight final Inspector and Music files.
+The two focused test files passed 8/8 (`north/return-preflight`).
+These runs and the captures used separate workspaces with identical
+trees. Dev editor `1e1098f38ec2`, same CLI and service as Harborlight.
+Linux X11 at 1× with synthetic keyboard and pointer events.
+
+- **GUI-LAYOUT-008, GUI-LAYOUT-013.** Repeat the Pier case with Y set
+  to `14.` and the caret immediately before the point. Close the
+  detached Inspector while Shore shows Mesh. Mesh stayed active.
+  Select Scene and type 9 without clicking the field. The card showed
+  `149.` with the caret after 9. The companion pin still named
+  Lighthouse. The owner hash remained `d32e5c9e47b5` at revision 4
+  through discard (`calm30/origin-field/caret-return.mp4`).
+  [Stale return and newer focus](../editor/inspector_return_tests.blood)
+  are memory cases. Keep monitor loss and Mac input open.
+- **GUI-UX-005, GUI-UX-006, GUI-UX-011.** Split Scene across, search
+  Music and open `credits` in the three-note test project. The old
+  roll lacked most guides. In `calm30/score-checked` use only the
+  successful split (`split-and-search`, then `fresh-*`). An earlier
+  click missed the menu and left Scene open. At 1672 × 941 the
+  [roll](../editor/music_roll.blood) displayed all twelve pitch rows,
+  pulses, playhead and velocity stems. Select E4, press Right and Left
+  (48 → 49 → 48 pulses). Maximize and restore. Before and after PNGs
+  matched (`a367a1557a68`). Drag the selected block in the maximized
+  pane to 73. At 960 × 606 scroll down to C4 and velocity
+  (`scroll-grid.mp4`). Maximize again and use Undo to return to 48
+  (`note-reverse.mp4`). Project revision stayed 0, hash `4dafd008a322`.
+  The action area changes height for a draft. Locate controls again
+  after editing. Compare [34](matrix.md#design-34) for the interaction.
+  This fixture shows one octave over four beats, with no audible output
+  or claim of full arrangement coverage.
+- **CINEMA-003.** In the [Harborlight project](../docs/examples/harborlight.md)
+  inspect `no-light`, then enter `harborlight` and press Inspect again.
+  The global warning was still present at the end of `retry.mp4`.
+  In `calm30/camera-check/correct-source.mp4` the click on Inspect
+  opened the sequence and cleared the header warning. The creation
+  form was no longer mounted. Silent Follow showed labeled stills
+  with gaps, including three placeholder captures. Pause at tick
+  209, seek back to 144 and compare the full PNG (`4a74e3256be0`
+  both times). The camera RGB crop matched the earlier run, including
+  after measuring the mix and returning from split. The peak again
+  read 4096 at sample 115337. Looping from C at tick 337 returned
+  to A at 31. This verifies those samples, not continuous video,
+  audio output or clock precision.
+  A roll past B with A selected reported `cinema.range` and kept
+  the source. Select B, then move its end from 240 to 263. The private
+  cut dropped automatic stills. Discard restored the 240 boundary.
+  Project and source stayed at revision 2 throughout.
 
 ## Native CI on Apple Silicon
 
