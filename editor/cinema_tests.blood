@@ -657,3 +657,210 @@ test "CINEMA-003 Measure keeps Follow and pairs only the same published frame wi
     assert c.mix.is_some() && c.preview.visible() is .Some(result) && result.query == next
     assert e.client.pending.is_none() && e.cinema_listener().is_none() && c.clock.is_none()
 }
+
+priv fn cinema_timed_fixture(tick: u64 = 438) -> Editor needs { std.test.Asserts } {
+    let e = cinema_fixture()
+    let .Some(tools) = e.client.catalog.clone() else { assert false; return e }
+    for method in ["cinema.sample", "audio.read"] {
+        if tools.lookup(method).is_none() { tools.tools.push(Tool { name: method.clone(), effect: "read", read: true }) }
+    }
+    e.client.catalog = .Some(move tools)
+    e.now = 100
+    e.cinema_action(5, .Seek(tick))
+    e.cinema_action(5, .Follow)
+    e.cinema_action(5, .Play)
+    let _ = e.cinema_tick()
+    assert e.client.pending.is_none()
+    e.now = 200
+    assert e.cinema_tick() && e.client.pending.is_some()
+    e
+}
+
+test "CINEMA-003 silent Follow labels a same-shot still and reserves the exact paused destination" {
+    let e = cinema_timed_fixture()
+    let before = e.client.sources.get(5)?
+    let .Some(first) = e.client.pending else { assert false; return }
+    let q = std.json.decode<ichor.cinema.Query>(first.work.params.encode())?
+    assert q.tick == 444 && q.capture == .Some(true) && q.audio_ticks.is_none()
+    e.now = 400
+    assert e.cinema_tick() && e.client.sources.get(5)?.cinema.tick == 456
+    let result = cinema_test_sample(q, "published")?
+    let .Some(capture) = result.image else { assert false; return }
+    let .Some(slot) = ui.ExternalSlot.new(1) else { assert false; return }
+    e.cinema_images.insert(5, CinemaImage { window: 1, surface: 1, image: ui.ImageId.external(slot),
+        query: q.clone(), hash: capture.image_hash.clone(), version: 1, timed: true, product: "published" })
+    source_answer(mut e, ichor.rpc.success(result))
+    let _ = e.cinema_tick()
+    let state = e.client.sources.get(5)?
+    assert state.cinema.preview.visible() is .Some(still) && still.query == q
+    assert cinema_labels(e).contains("Captured tick 444")
+    let .Some(p) = e.client.projection else { assert false; return }
+    assert cinema_strip(e, 5, state, p, true).stills.is_empty()
+    assert !state.dirty() && state.version == before.version && std.json.encode(state.source) == std.json.encode(before.source)
+    assert state.cinema.origin == 438 && state.cinema.clock == .Some(100) && state.cinema.shot == before.cinema.shot
+    let paused = e.clone()
+    paused.cinema_action(5, .Play)
+    assert paused.client.sources.get(5)?.cinema.preview.visible().is_none() && !cinema_labels(paused).contains("Captured tick")
+    assert paused.cinema_tick()
+    let .Some(exact) = paused.client.pending else { assert false; return }
+    let destination = std.json.decode<ichor.cinema.Query>(exact.work.params.encode())?
+    assert destination.tick == 456 && destination.request_id == q.request_id + 1
+    e.now = 699
+    assert e.cinema_tick() && e.client.pending.is_none() && cinema_labels(e).contains("Captured tick 444")
+    e.now = 700
+    assert e.cinema_tick() && !cinema_labels(e).contains("Captured tick")
+    let .Some(next) = e.client.pending else { assert false; return }
+    let newer = std.json.decode<ichor.cinema.Query>(next.work.params.encode())?
+    assert newer.tick == 474 && newer.request_id == q.request_id + 1
+    source_answer(mut e, ichor.rpc.success(cinema_test_sample(newer, "changed")?))
+    e.now += 600
+    let _ = e.cinema_tick()
+    assert e.client.pending.is_none() && e.client.sources.get(5)?.cinema.preview.visible().is_none()
+}
+
+test "CINEMA-003 silent Follow withdraws in-flight reads across cuts, seeks, pause, audio and access changes" {
+    let e = cinema_timed_fixture(431)
+    let .Some(first) = e.client.pending else { assert false; return }
+    let q = std.json.decode<ichor.cinema.Query>(first.work.params.encode())?
+    assert q.tick == 437
+    let result = cinema_test_sample(q, "published")?
+    result.frame.shot = "B"
+    result.frame.camera = "boat"
+    for reason in ["cut", "seek", "pause", "stop", "off", "listen", "hidden", "revoked", "stale", "dirty"] {
+        let attempt = e.clone()
+        match reason {
+            "cut" => attempt.now += 17,
+            "seek" => attempt.cinema_action(5, .Seek(437)),
+            "pause" => attempt.cinema_action(5, .Play),
+            "stop" => attempt.cinema_action(5, .Stop),
+            "off" => attempt.cinema_action(5, .Follow),
+            "listen" => attempt.cinema_action(5, .Listen),
+            "hidden" => attempt.layout.roots[0].suspended = true,
+            "revoked" => {
+                let .Some(tools) = attempt.client.catalog.clone() else { assert false; return }
+                tools.tools.retain { tool => tool.name != "cinema.sample" }
+                attempt.client.catalog = .Some(move tools)
+            },
+            "stale" => {
+                let .Some(p) = attempt.client.projection.clone() else { assert false; return }
+                p.snapshot.revision += 1
+                attempt.client.projection = .Some(move p)
+            },
+            _ => {
+                let .Some(state) = attempt.client.sources.remove(5) else { assert false; return }
+                state.name = "Unsaved name"
+                attempt.client.sources.insert(5, move state)
+            },
+        }
+        let _ = attempt.cinema_tick()
+        assert attempt.client.pending is .Some(held) && held.work.id == first.work.id
+        source_answer(mut attempt, ichor.rpc.success(result))
+        let state = attempt.client.sources.get(5)?
+        assert state.cinema.timed.is_none() && state.cinema.preview.visible().is_none()
+        if reason == "cut" { assert state.cinema.tick == 438 && state.cinema.clock == .Some(100) }
+        if reason == "listen" { assert attempt.cinema_listener() == .Some(5) && attempt.cinema_audio_request(5) }
+        if reason == "off" || reason == "dirty" {
+            attempt.now += 700
+            let _ = attempt.cinema_tick()
+            assert attempt.client.pending.is_none() && attempt.cinema_running()
+        }
+        if reason == "pause" || reason == "stop" || reason == "seek" {
+            assert attempt.cinema_tick()
+            let .Some(next) = attempt.client.pending else { assert false; return }
+            let exact = std.json.decode<ichor.cinema.Query>(next.work.params.encode())?
+            assert exact.tick == state.cinema.tick && exact.request_id > q.request_id
+        }
+    }
+}
+
+test "CINEMA-003 silent Follow coalesces slow reads and expires a stale same-shot capture" {
+    let e = cinema_timed_fixture()
+    let .Some(first) = e.client.pending else { assert false; return }
+    let q = std.json.decode<ichor.cinema.Query>(first.work.params.encode())?
+    let first_id = first.work.id
+    for now in [700u64, 1000, 1200] {
+        e.now = now
+        assert e.cinema_tick() && e.client.pending is .Some(held) && held.work.id == first_id
+    }
+    source_answer(mut e, ichor.rpc.success(cinema_test_sample(q, "published")?))
+    let _ = e.cinema_tick()
+    assert e.client.pending.is_none() && e.client.sources.get(5)?.cinema.preview.visible().is_none()
+    e.now = 1500
+    assert e.cinema_tick()
+    let .Some(next) = e.client.pending else { assert false; return }
+    let latest = std.json.decode<ichor.cinema.Query>(next.work.params.encode())?
+    assert latest.tick == 522 && latest.request_id == q.request_id + 1
+    source_answer(mut e, ichor.rpc.success(cinema_test_sample(q, "published")?))
+    assert e.client.sources.get(5)?.cinema.preview.visible().is_none()
+}
+
+test "CINEMA-003 silent Follow rejects a complete short loop back to the same shot and tick" {
+    let e = cinema_timed_fixture(0)
+    let .Some(first) = e.client.pending else { assert false; return }
+    let q = std.json.decode<ichor.cinema.Query>(first.work.params.encode())?
+    let .Some(state) = e.client.sources.remove(5) else { assert false; return }
+    state.cinema.sequence = .Some(ichor.cinema.Sequence { trigger: "arrival", duration: 12,
+        shots: [ichor.cinema.Shot { id: "A", camera: "root", start: 0, end: 12 }] })
+    e.client.sources.insert(5, move state)
+    e.cinema_action(5, .Repeat)
+    e.now += 200
+    assert e.cinema_tick() && e.client.sources.get(5)?.cinema.tick == q.tick
+    let result = cinema_test_sample(q, "published")?
+    result.frame.shot = "A"
+    result.frame.camera = "root"
+    source_answer(mut e, ichor.rpc.success(result))
+    assert e.client.sources.get(5)?.cinema.preview.visible().is_none() && e.cinema_running()
+}
+
+test "CINEMA-003 silent Follow retires a slow still once and retains exact thumbnails in the live window" {
+    provide { ui.WindowHost } {
+        let e = cinema_measure_fixture()
+        let runner = ui.app.Runner.open_headless<u64, Action>(.Scale1x)
+        defer runner.close()
+        assert runner.next(mut e, shell, draw, update)
+        e.now = 100
+        e.cinema_action(5, .Seek(438))
+        e.cinema_action(5, .Sample)
+        let .Some(first) = e.client.pending else { assert false; return }
+        let exact = std.json.decode<ichor.cinema.Query>(first.work.params.encode())?
+        source_answer(mut e, ichor.rpc.success(cinema_test_sample(exact, "published")?))
+        synchronize_cinema(mut e, mut runner)
+        let thumbnail = e.cinema_images.get(5)?.image
+        assert !thumbnail.is_none()
+        e.cinema_action(5, .Follow)
+        e.cinema_action(5, .Play)
+        e.now = 200
+        assert e.cinema_tick()
+        let .Some(second) = e.client.pending else { assert false; return }
+        let q = std.json.decode<ichor.cinema.Query>(second.work.params.encode())?
+        // No intermediate repaint while the read takes longer than 500 ms.
+        e.now = 800
+        source_answer(mut e, ichor.rpc.success(cinema_test_sample(q, "published")?))
+        assert e.cinema_tick() && e.client.pending.is_none()
+        synchronize_cinema(mut e, mut runner)
+        let active = e.cinema_images.get(5)?
+        assert active.timed && !active.image.is_none() && active.image != thumbnail
+        assert active.previous.len() == 1 && active.previous[0].image == thumbnail
+        e.now = 1080
+        assert e.cinema_tick() && e.client.pending.is_none()
+        synchronize_cinema(mut e, mut runner)
+        assert e.cinema_images.get(5)?.image == active.image
+        e.cinema_action(5, .Follow)
+        for _ in 0..2 {
+            synchronize_cinema(mut e, mut runner)
+            let retired = e.cinema_images.get(5)?
+            assert retired.image.is_none() && retired.previous.len() == 1 && retired.previous[0].image == thumbnail
+        }
+        e.cinema_action(5, .Play)
+        e.cinema_action(5, .Sample)
+        let .Some(last) = e.client.pending else { assert false; return }
+        let current = std.json.decode<ichor.cinema.Query>(last.work.params.encode())?
+        source_answer(mut e, ichor.rpc.success(cinema_test_sample(current, "published")?))
+        synchronize_cinema(mut e, mut runner)
+        let restored = e.cinema_images.get(5)?
+        assert !restored.timed && restored.previous.is_empty() && !restored.image.is_none()
+        e.layout.roots[0].suspended = true
+        synchronize_cinema(mut e, mut runner)
+        assert !e.cinema_images.contains(5)
+    }
+}

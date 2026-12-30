@@ -6,7 +6,7 @@ struct CinemaImage {
     window: u64, surface: u64, image: ui.ImageId,
     query: ichor.cinema.Query, hash: str,
     version: u64 = 0, product: str = "", shot: str = "", camera: str = "",
-    previous: Vec<CinemaStill> = [],
+    previous: Vec<CinemaStill> = [], timed: bool = false,
 }
 
 struct CinemaStill {
@@ -36,7 +36,7 @@ fn cinema_strip(e: Editor, id: u64, state: SourcePanel, p: Projection, sample: b
     if e.cinema_images.get_view(id) is .Some(entry) && entry.current(state, p.snapshot) &&
         e.layout.locate(id) is .Some(pos) && e.layout.roots[pos.root].id == entry.window {
         strip.stills = entry.previous.clone()
-        strip.stills.push(entry.still())
+        if !entry.timed { strip.stills.push(entry.still()) }
     }
     strip
 }
@@ -46,7 +46,9 @@ fn cinema_strip(e: Editor, id: u64, state: SourcePanel, p: Projection, sample: b
 priv fn cinema_frame_hint(client: Session, panel: u64, c: CinemaPanel) -> str {
     if c.voice.owner.is_some() { return "Published audio only." }
     if c.clock.is_some() {
-        if c.follow { return "Timeline only · Pause for a frame." }
+        if c.follow && client.sources.get_view(panel) is .Some(state) && state.can_follow_clock() {
+            return "Follow on · Published stills when available."
+        }
         return "Playing the timeline without video."
     }
     if c.follow && c.drag.is_some() { return "Release to see the published frame." }
@@ -69,6 +71,18 @@ fn cinema_picture_width(c: CinemaPanel, a: Appearance, space: CinemaSpace) -> f3
         else { space.preview.to_f32() }
 }
 
+// Upload and draw obey the same eligibility test. Never use an old
+// texture as a fallback while a new sample is pending or has failed.
+priv fn SourcePanel.monitor_frame(state: SourcePanel, now: u64) -> Option<ichor.cinema.Observation> {
+    let c = state.cinema
+    let result = c.preview.visible()?
+    if c.timed is .Some(still) {
+        if !state.can_follow_clock() || !c.same_shot(now) || result.query.request_id != still.request ||
+            result.query.tick != still.tick { return .None }
+    } else if result.query.tick != c.tick { return .None }
+    .Some(move result)
+}
+
 // A seek clears the old sample immediately. Reserve the same space while
 // the next capture is in flight so the ruler cannot jump under a drag.
 fn cinema_image(mut v: ui.View<Action>, e: Editor, panel: u64, c: CinemaPanel, space: CinemaSpace) {
@@ -77,10 +91,20 @@ fn cinema_image(mut v: ui.View<Action>, e: Editor, panel: u64, c: CinemaPanel, s
     let height = width * 9.0 / 16.0
     v.col("camera-well", ui.Box { w: .Fixed(space.width.to_f32()), h: .Fixed(height),
         style: a.style(mut v, .Canvas), align: .Center, justify: .Center }) { mut v =>
-        if e.cinema_images.get_view(panel) is .Some(entry) && c.preview.visible() is .Some(result) &&
-            result.query.tick == c.tick && result.query == entry.query && result.image is .Some(image) &&
-            image.image_hash == entry.hash && !entry.image.is_none() {
-            v.image("cinema-preview", ui.Size { w: width, h: height }, entry.image)
+        if e.cinema_images.get_view(panel) is .Some(entry) && e.client.sources.get_view(panel) is .Some(state) &&
+            state.monitor_frame(e.now) is .Some(result) && result.query == entry.query &&
+            result.product_hash == entry.product && result.image is .Some(image) && image.image_hash == entry.hash &&
+            e.client.projection is .Some(p) && entry.current(state, p.snapshot) &&
+            e.layout.locate(panel) is .Some(pos) && e.layout.roots[pos.root].id == entry.window &&
+            !entry.image.is_none() && entry.timed == c.timed.is_some() &&
+            (!entry.timed || (height >= 2.0 * a.target() && space.width.to_f32() >= 200.0 * a.scale())) {
+            if entry.timed {
+                let h = height - a.target()
+                v.image("cinema-preview", ui.Size { w: h * 16.0 / 9.0, h }, entry.image)
+                v.label_styled("Still · Captured tick ${result.query.tick}", a.caption_style(mut v, .Body))
+            } else {
+                v.image("cinema-preview", ui.Size { w: width, h: height }, entry.image)
+            }
         } else {
             v.label_styled("Published camera · Tick ${c.tick}", a.caption_style(mut v, .Muted))
             if height >= 2.0 * a.target() && space.width.to_f32() >= 320.0 * a.scale() {
@@ -118,29 +142,45 @@ fn synchronize_cinema(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) nee
     for id in wanted.keys_view() {
         let .Some(window) = wanted.lookup(id) else { continue }
         let .Some(state) = e.client.sources.get_view(id) else { continue }
-        let .Some(result) = state.cinema.preview.visible() else { continue }
+        let frame = state.monitor_frame(e.now)
+        // A timed texture is private to one request. Keep only the exact
+        // strip if that request retires before its successor uploads.
+        if e.cinema_images.get_view(id) is .Some(entry) && entry.timed && !entry.image.is_none() &&
+            !(frame is .Some(active) && active.query == entry.query && state.cinema.timed.is_some()) {
+            if e.cinema_images.remove(id) is .Some(old) {
+                release(mut runner, old.window, old.surface, old.image)
+                if !old.previous.is_empty() {
+                    old.image = ui.ImageId.none()
+                    e.cinema_images.insert(id, move old)
+                }
+            }
+        }
+        let .Some(result) = frame else { continue }
         let .Some(capture) = result.image else { continue }
         let .Some(p) = e.client.projection else { continue }
         let q = result.query
-        if q.asset_id != state.asset || q.tick != state.cinema.tick || q.expected_revision != p.snapshot.revision ||
+        if q.asset_id != state.asset || q.expected_revision != p.snapshot.revision ||
             q.scene_id != p.snapshot.scene_id || q.project_id != p.snapshot.project_id ||
             q.content_generation != p.snapshot.content_generation { continue }
-        if e.cinema_images.get_view(id) is .Some(entry) && result.query == entry.query &&
-            capture.image_hash == entry.hash { continue }
+        if e.cinema_images.get_view(id) is .Some(entry) && !entry.image.is_none() && result.query == entry.query &&
+            capture.image_hash == entry.hash && entry.product == result.product_hash &&
+            entry.timed == state.cinema.timed.is_some() { continue }
         let pixels = capture.pixels() ?? continue
         let image = ui.ImageId.none()
         let _ = runner.with_window(window) { mut host => image = host.upload_image(pixels, capture.width, capture.height) }
         if image.is_none() { continue }
         let next = CinemaImage { window, surface: runner.window_handle(window), image,
-            query: result.query.clone(), hash: capture.image_hash.clone(), version: state.version,
+            timed: state.cinema.timed.is_some(), query: result.query.clone(), hash: capture.image_hash.clone(), version: state.version,
             product: result.product_hash.clone(), shot: result.frame.shot.clone(), camera: result.frame.camera.clone() }
-        // At most three recent distinct shots per visible panel. Reuse
-        // uploaded textures without decoding or requesting another frame.
+        // Timed stills never enter or displace the three exact shot
+        // thumbnails. Retire each transient texture on replacement.
         if e.cinema_images.remove(id) is .Some(old) {
-            let visited: Vec<CinemaStill> = [old.still()]
+            let visited: Vec<CinemaStill> = []
+            if old.timed { release(mut runner, old.window, old.surface, old.image) }
+            else { visited.push(old.still()) }
             for still in old.previous { visited.push(still.clone()) }
             for still in visited {
-                if old.product == next.product && still.shot != next.shot && next.previous.len() < 2 {
+                if old.product == next.product && (next.timed || (still.shot != next.shot && next.previous.len() < 2)) {
                     next.previous.push(still.clone())
                 } else {
                     release(mut runner, old.window, old.surface, still.image)

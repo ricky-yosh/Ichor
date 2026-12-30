@@ -20,6 +20,7 @@ fn SourcePanel.cinema_replan(mut state: SourcePanel, scene: Snapshot) -> bool {
     state.cinema.tick = std.num.min(state.cinema.tick, result.duration - 1)
     state.cinema.sequence = .Some(move result)
     state.cinema.version = .Some(state.version)
+    state.cinema.timed = .None
     state.cinema.preview.clear()
     state.cinema.silence("")
     state.cinema.clock = .None
@@ -30,7 +31,7 @@ fn SourcePanel.cinema_replan(mut state: SourcePanel, scene: Snapshot) -> bool {
     true
 }
 
-fn Session.cinema_sample(mut client: Session, panel: u64) {
+fn Session.cinema_sample(mut client: Session, panel: u64, timed: Option<u64> = .None) {
     if client.pending.is_some() || !client.source_readable() || !client.allowed("cinema.sample") { return }
     let .Some(p) = client.projection else { return }
     let .Some(state) = client.sources.remove(panel) else { return }
@@ -40,10 +41,19 @@ fn Session.cinema_sample(mut client: Session, panel: u64) {
     let measured = client.allowed("audio.read") && state.cinema.version == .Some(state.version) &&
         state.cinema.voice.owner.is_none() && state.cinema.mix is .Some(mix) &&
         mix.frame is .Some(frame) && frame.tick == state.cinema.tick
-    if !measured { state.cinema.silence("") }
-    state.cinema.sample_due = false
+    if timed.is_none() {
+        if !measured { state.cinema.silence("") }
+        state.cinema.sample_due = false
+    } else if !state.can_follow_clock() { return }
     let query = state.cinema.preview.seek(cinema_pin(p.snapshot), p.snapshot.scene_id, state.asset,
         state.cinema.tick, true) ?? return
+    state.cinema.timed = .None
+    if timed is .Some(now) && state.cinema.clock is .Some(start) && state.cinema.sequence is .Some(s) {
+        state.cinema.timed = .Some(TimedCapture { at: now, pass: state.cinema.position(now - start) / s.duration,
+            tick: query.tick, request: query.request_id })
+        state.cinema.next_still = now.saturating_add(500)
+        state.cinema.still_pending = true
+    }
     let request = SourceRequest { panel, version: state.version, asset: state.asset.clone(),
         base: source_base(p.snapshot, .None), read: .Cinema(query.clone()) }
     client.queue("cinema.sample", ichor.rpc.success(query).data, .Source(move request))
@@ -64,7 +74,7 @@ priv fn CinemaPanel.action(mut c: CinemaPanel, action: CinemaAction, now: u64) -
         .Follow => {
             c.follow = !c.follow
             c.sample_due = c.follow
-            if !c.follow { c.preview.clear() }
+            if !c.follow { c.timed = .None; c.preview.clear() }
         },
         .SeekField => {
             if c.number("seek") is .Some(tick) && c.sequence is .Some(s) && tick < s.duration { c.seek(tick) }
@@ -84,14 +94,15 @@ priv fn CinemaPanel.action(mut c: CinemaPanel, action: CinemaAction, now: u64) -
         .Play => {
             if c.voice.owner.is_some() { c.silence("Published audition stopped."); return .None }
             let .Some(s) = c.sequence else { return .None }
-            if c.clock.is_some() { c.clock = .None }
+            if c.clock.is_some() { c.withdraw_still(); c.clock = .None }
             else {
                 if c.tick + 1 == s.duration { c.tick = 0 }
                 c.mix = .None
                 c.origin = c.tick
                 c.clock = .Some(now)
                 // Even an immediate pause needs a fresh published frame.
-                // cinema_tick defers this request while the clock runs.
+                // Timed stills never consume this exact destination.
+                c.timed = .None
                 c.sample_due = c.follow
                 c.preview.clear()
             }
@@ -101,6 +112,7 @@ priv fn CinemaPanel.action(mut c: CinemaPanel, action: CinemaAction, now: u64) -
         .Drag { version, target, event } => return c.pointer(version, target, event),
         .Command(op) => return .Some(op.clone()),
         .Cancel => {
+            c.withdraw_still()
             c.silence("")
             if std.mem.replace(mut c.drag, .None) is .Some(active) { c.seek(active.before) }
             c.clock = .None
