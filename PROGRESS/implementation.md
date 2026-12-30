@@ -96,7 +96,7 @@ those links identify a related test file without claiming the named test
 exercises that path. Use the [matrix](matrix.md)
 to see unmapped surfaces and [work log](work.md) to find scoped observations.
 
-`python3 PROGRESS/tools/implementation.py` checks paths and declarations.
+The [implementation checker](README.md#reproduce-the-inventory-and-matrix) validates paths and declarations.
 The [process drivers](../integration/README.md) check real tools. Run the
 [host-specific pairs](native-parity.md#pairs-still-required) separately.
 A declaration alone cannot qualify a target.

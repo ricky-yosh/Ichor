@@ -1,0 +1,194 @@
+namespace progress
+
+priv fn route_design(mut links: Map<str, Vec<str>>, key: str, target: str) {
+    let refs = links.lookup(key) ?? []
+    if !refs.contains(target) {
+        refs.push(target.clone())
+        links.insert(key.clone(), move refs)
+    }
+}
+
+priv fn studio_id(prefix: str, number: str) -> str fails { Invalid } {
+    let n = std.num.parse_u64(number) catch { _ => fail Invalid { message: "invalid v3 number $number" } }
+    if n < 10 { "$prefix-00$n" } else if n < 100 { "$prefix-0$n" } else { "$prefix-$n" }
+}
+
+// Join by the explicit source clip. The v3 atlas and motion reels have independent numbering.
+fn studio_links(ledger: str, items: Map<str, Study>) -> Map<str, Vec<str>> fails { Invalid } {
+    let motion = Set.new<str>()
+    let atlas = Map.new<str, str>()
+    for line in ledger.lines() {
+        let cells = line.split(" | ")
+        if cells.len() < 3 || !cells[1].starts_with("UX-") || !design_digits(cells[1][3..]) { continue }
+        let clip = studio_id("UX", cells[1][3..])?
+        if design_digits(cells[0]) {
+            let still = studio_id("UI", cells[0])?
+            require(!atlas.contains(still), "duplicate v3 still $still")?
+            atlas.insert(move still, move clip)
+        } else {
+            let stamp = cells[0].split(":")
+            if stamp.len() == 2 && design_digits(stamp[0]) && stamp[1].len() == 2 && design_digits(stamp[1]) {
+                require(motion.insert(clip.clone()), "duplicate v3 clip $clip")?
+            }
+        }
+    }
+    let clips: u64 = 0
+    let stills: u64 = 0
+    for key in items.keys_view() {
+        let item = items.get(key) catch { _ => fail Invalid { message: "missing study $key" } }
+        if item.paths.is_empty() { continue }
+        if item.paths[0].ends_with("-v3.mp4") {
+            require(motion.contains(key), "missing v3 clip $key")?
+            clips += 1
+        }
+        if item.paths[0].ends_with("-v3.jpg") {
+            require(atlas.contains(key), "missing v3 still $key")?
+            stills += 1
+        }
+    }
+    require(clips > 0 && clips == motion.len() && stills > 0 && stills == atlas.len(),
+            "v3 ledger and catalog disagree")?
+    let links = Map.new<str, Vec<str>>()
+    for key in atlas.keys_view() {
+        let clip = atlas.get(key) catch { _ => fail Invalid { message: "missing v3 source" } }
+        require(motion.contains(clip), "unknown v3 source for $key: $clip")?
+        route_design(mut links, key, clip)
+        route_design(mut links, clip, key)
+    }
+    links
+}
+
+priv struct DesignScope {
+    checks: Set<str> = Set.new(),
+    candidates: Set<str> = Set.new(),
+    decisions: Map<str, str> = Map.new(),
+}
+
+priv fn design_scope(data: Registry, gates: Gates) -> DesignScope {
+    let scope = DesignScope {}
+    for row in data.capabilities {
+        for key in row.contract_ids { scope.checks.insert(key.clone()) }
+        if row.kind == "uncontracted" { scope.candidates.insert(row.id.clone()) }
+    }
+    for d in gates.accepted_decisions {
+        if d.status == "accepted-direction" { scope.decisions.insert(d.id.clone(), d.source.clone()) }
+    }
+    scope
+}
+
+priv fn describe_design(scope: DesignScope, key: str, basis: str, related: Vec<str>, note: str) -> str fails { Invalid } {
+    require(!note.trim().is_empty() && !note.contains("|") && !note.contains("\r") && !note.contains("\n"),
+            "invalid design routing: $key")?
+    let names: Vec<str> = []
+    let seen = Set.new<str>()
+    let has_contract = false
+    for id in related {
+        let check = scope.checks.contains(id)
+        require(seen.insert(id.clone()) && (check || scope.candidates.contains(id)), "invalid design routing: $key $id")?
+        has_contract = has_contract || check
+        names.push("[$id](#${std.text.ascii_lower_str(id)})")
+    }
+    let gap = key.is_empty()
+    let label = if scope.decisions.lookup(basis) is .Some(source) {
+        "[$basis](../$source)"
+    } else {
+        let allowed: Vec<str> = ["Explore", "Review", "Conflict", "Evidence pending", "Superseded"]
+        require(basis == "Proposed" || (!gap && allowed.contains(basis)), "unknown design basis: $basis")?
+        basis.clone()
+    }
+    require(gap || retired(key) == (basis == "Superseded"), "invalid retirement: $key")?
+    let optional: Vec<str> = ["Explore", "Superseded", "Conflict", "Evidence pending"]
+    require(has_contract || optional.contains(basis), "missing contract for $key")?
+    let owners = if names.is_empty() { "No contract" } else { std.text.join(names, " · ") }
+    "$label | $owners | $note |"
+}
+
+priv fn design_anchor(key: str) -> str { "[$key](#design-${std.text.ascii_lower_str(key)})" }
+
+priv fn shortcuts(keys: Vec<str>) -> str {
+    if keys.is_empty() { return "none" }
+    std.text.join(keys.map { key => design_anchor(key) }, " ")
+}
+
+priv fn design_files(key: str, item: Study, studio: Map<str, Vec<str>>) -> str {
+    if item.paths.is_empty() { return "Retired" }
+    let labels: Vec<str> = []
+    for path in item.paths {
+        let parts = path.split(".")
+        let kind = std.text.ascii_upper_str(parts[parts.len() - 1])
+        let prefix = if path.contains("/alternatives/") { "alternative " } else if alias(key) != key { "shared " } else { "" }
+        labels.push("[$prefix$kind](../docs/design/$path)")
+    }
+    if studio.lookup(key) is .Some(others) {
+        let prefix = if key.starts_with("UI-") { "from" } else { "stills" }
+        labels.push("$prefix ${shortcuts(others)}")
+    }
+    std.text.join(labels, " · ")
+}
+
+priv fn design_counts(items: Map<str, Study>) -> str fails { Invalid } {
+    let seen = Set.new<str>()
+    let png: u64 = 0
+    let jpg: u64 = 0
+    let mp4: u64 = 0
+    for key in items.keys_view() {
+        let item = items.get(key) catch { _ => fail Invalid { message: "missing study $key" } }
+        for path in item.paths {
+            if !seen.insert(path.clone()) { continue }
+            if path.ends_with(".png") { png += 1 }
+            else if path.ends_with(".mp4") { mp4 += 1 }
+            else { jpg += 1 }
+        }
+    }
+    "${items.len()} IDs, $png PNGs, $jpg JPEGs and $mp4 MP4s"
+}
+
+fn design_index(root: str, data: Registry, gates: Gates) -> (Map<str, Vec<str>>, Vec<str>) needs { std.sys.Fs } fails { Invalid } {
+    let items = catalog(root)?
+    let studio = studio_links(read(root, "docs/design/sea-glass-v3.md")?, items)?
+    let scope = design_scope(data, gates)
+    let records = Map.new<str, Design>()
+    let review: Vec<str> = []
+    let unmatched: Vec<str> = []
+    for r in data.design_references {
+        require(items.contains(r.id) && !records.contains(r.id), "duplicate or mismatched design IDs: ${r.id}")?
+        records.insert(r.id.clone(), r.clone())
+        if r.basis == "Review" || r.basis == "Conflict" || r.basis == "Evidence pending" { review.push(r.id.clone()) }
+        if r.related.is_empty() && !retired(r.id) { unmatched.push(r.id.clone()) }
+    }
+    require(records.len() == items.len(), "mismatched design IDs")?
+    let counts = design_counts(items)?
+    let lines: Vec<str> = [
+        "## Design references", "",
+        "[Catalog](../docs/design/README.md) · $counts. Each clip is counted once, including shared transitions. Use the catalog for timings. In Design IDs, **none** calls out an editor check without a reference. The [missing states](#design-gaps) can also affect partially illustrated workflows.", "",
+        "The [v3 ledger](../docs/design/sea-glass-v3.md#atlas-replacements) links stills to source clips in both directions. These links trace intent, including variants. Check [visual limits](../docs/design/revisions.md#revision-rulings) before comparison.", "",
+        "**D-…** links the approved behavior only. **Proposed** points to a planned check. **Explore** has no approved requirement for the depicted tool or interaction. **Review** flags a scope or authority question. Related IDs can cover just the underlying operation. **GAP-…** remains an uncontracted candidate. **Conflict** or **Evidence pending** limits the comparison. **Superseded** points to a replacement. Alternatives document differences and carry no additional approval. No image or clip grants approval or [proves behavior](evidence.md#ui-acceptance).", "",
+        "- **Scope questions** · ${shortcuts(review)}",
+        "- **No related contract or candidate** · ${shortcuts(unmatched)}", "",
+        "| State or interaction | Media | Basis | Related IDs | Scope and limits |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    let links = Map.new<str, Vec<str>>()
+    for key in items.keys_view() {
+        let item = items.get(key) catch { _ => fail Invalid { message: "missing study $key" } }
+        let r = records.get(key) catch { _ => fail Invalid { message: "missing design $key" } }
+        let files = design_files(key, item, studio)
+        let description = describe_design(scope, key, r.basis, r.related, r.boundary)?
+        lines.push("| <a name=\"design-${std.text.ascii_lower_str(key)}\"></a>**$key** ${item.title} | $files | $description")
+        for owner in r.related { route_design(mut links, owner, design_anchor(key)) }
+    }
+    lines.push("")
+    lines.push("## Design gaps")
+    lines.push("")
+    lines.push("These states lack a dedicated comparison even when another part of the workflow has a clip. Keep the owner check. Use [the decision queue](../docs/architecture/decision-queue.md) for open choices.")
+    lines.push("")
+    lines.push("| Basis | Related IDs | Missing state or transition |")
+    lines.push("| --- | --- | --- |")
+    for row in data.unillustrated {
+        let description = describe_design(scope, "", row.basis, row.related, row.boundary)?
+        lines.push("| $description")
+        for owner in row.related { route_design(mut links, owner, "[missing states](#design-gaps)") }
+    }
+    lines.push("")
+    (move links, move lines)
+}

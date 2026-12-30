@@ -46,7 +46,7 @@ command and versions. Distinguish sampling from proof.
 ## Records and generated files
 
 Update guides and owner assertions when behavior changes. Maintain both ledgers by exact ID.
-For docs alone, run the [Python progress checks](PROGRESS/README.md#reproduce-the-inventory-and-matrix).
+For docs alone, run the [Blood progress checks](PROGRESS/README.md#reproduce-the-inventory-and-matrix).
 Regenerate the matrix before the queue. Follow the [dependency and SDK rules](docs/development.md#generated-code-and-dependencies).
 Never hand-edit generated files or restore Projections.
 

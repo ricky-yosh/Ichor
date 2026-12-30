@@ -7,7 +7,7 @@ their stated scope. For editor work, follow [UI acceptance](#ui-acceptance).
 
 A `recorded` mapping points to a test of part or all of an assertion.
 A `pending` mapping gives the closest related example and identifies the
-missing check. These labels describe references. The [ledger checker](tools/implementation.py)
+missing check. These labels describe references. The [ledger checker](native/implementation.blood)
 validates paths and test names without executing a test or assessing its
 oracle. Review the source revision and the exact behavior separately.
 Never infer implementation of the whole contract, a run outcome or a gate
