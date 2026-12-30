@@ -1,0 +1,188 @@
+namespace progress
+
+@derive(std.Json)
+struct Mapping {
+    state: str,
+    code: str,
+    name: str,
+    path: str,
+    primary: Vec<str>,
+    related: Map<str, str>,
+}
+
+priv fn valid_ledger_path(path: str, suffix: str) -> bool {
+    if path.starts_with("/") || !path.ends_with(suffix) || path.len() <= suffix.len() { return false }
+    for c in path[0..path.len() - suffix.len()].chars() {
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '/' || c == '-') {
+            return false
+        }
+    }
+    true
+}
+
+priv fn ledger_reference(cell: str) -> (str, str) fails { Invalid } {
+    let parts = cell.split("](../")
+    require(parts.len() == 2 && cell.starts_with("[") && parts[0].len() > 1 &&
+        !parts[0].contains("]") && cell.ends_with(")"), "invalid repository reference $cell")?
+    let path = parts[1][0..parts[1].len() - 1].clone()
+    require(valid_ledger_path(path, ".blood") || valid_ledger_path(path, ".py"), "invalid repository reference $cell")?
+    (parts[0][1..parts[0].len()].clone(), path)
+}
+
+priv fn ordered_surfaces(scope: Vec<str>, subset: Vec<str>) -> bool {
+    let expected: Vec<str> = []
+    for lane in scope {
+        if subset.contains(lane) { expected.push(lane.clone()) }
+    }
+    expected == subset
+}
+
+// Only explicitly labelled test links in the gap cell route another surface.
+priv fn supplemental(gap: str) -> Map<str, str> fails { Invalid } {
+    let paths: Map<str, str> = Map.new()
+    let cursor: u64 = 0
+    while cursor < gap.len() {
+        let open = gap.find_from("[", cursor) ?? gap.len()
+        if open == gap.len() { break }
+        cursor = open + 1
+        let end = gap.find_from("]", cursor) ?? gap.len()
+        if !gap[end..gap.len()].starts_with("](../") { continue }
+        let separator = gap.find_from(" · ", cursor) ?? end
+        if separator == cursor || separator + " · ".len() >= end { continue }
+        let labels = gap[cursor..separator].clone()
+        if labels.contains("[") { continue }
+        let start = end + "](../".len()
+        let close = gap.find_from(")", start) ?? gap.len()
+        if close == gap.len() || close == start { continue }
+        cursor = close + 1
+        let lanes = labels.split(", ")
+        let path = gap[start..close].clone()
+        require(ordered_surfaces(["backend", "CLI", "GUI"], lanes) && valid_ledger_path(path, "_tests.blood"),
+            "invalid supplemental test $labels $path")?
+        for lane in lanes {
+            require(!paths.contains(lane), "duplicate supplemental test for $lane")?
+            paths.insert(lane.clone(), path.clone())
+        }
+    }
+    paths
+}
+
+priv fn ledger_entry(group: str, cells: Vec<str>) -> Mapping fails { Invalid } {
+    let ids = cells[0]
+    let mapping = cells[1]
+    let gap = cells[4]
+    require(!gap.replace("—", "").replace("-", "").replace(" ", "").is_empty(), "missing gap for $ids")?
+    let primary: Vec<str> = []
+    if mapping.starts_with("recorded (") && mapping.ends_with(")") {
+        let labels = mapping[10..mapping.len() - 1].clone()
+        require(!labels.is_empty() && !labels.contains("(") && !labels.contains(")"), "invalid mapping for $ids")?
+        primary = labels.split(", ")
+    } else {
+        require(mapping == "pending" || mapping == "recorded", "invalid mapping for $ids")?
+    }
+    let (label, code) = ledger_reference(cells[2])?
+    let (name, path) = ledger_reference(cells[3])?
+    let dev_tool = group == "CAP-AGENT-UX" && code.starts_with("tools/agent-bench/") && code.ends_with(".py")
+    require(label == code && (code.ends_with(".blood") || dev_tool) &&
+        !code.ends_with("_tests.blood") && !code.ends_with("package.blood"), "invalid implementation path $code")?
+    require(path.ends_with("_tests.blood") || (path.ends_with(".py") && name.starts_with("test_")), "invalid test path $path")?
+    Mapping {
+        state: if mapping == "pending" { "pending" } else { "recorded" },
+        code: code, name: name, path: path, primary: primary, related: supplemental(gap)?,
+    }
+}
+
+fn mappings(document: str, data: Registry) -> Map<str, Mapping> fails { Invalid } {
+    let groups: Map<str, str> = Map.new()
+    let known: Set<str> = Set.new()
+    for row in data.capabilities {
+        if row.kind == "contracted" {
+            for key in row.contract_ids {
+                groups.insert(key.clone(), row.group.clone())
+                let _ = known.insert(row.group.clone())
+            }
+        }
+    }
+    let sections: Set<str> = Set.new()
+    let group = ""
+    let entries: Map<str, Mapping> = Map.new()
+    for line in document.lines() {
+        if line.starts_with("## ") {
+            group = line[3..line.len()].clone()
+            require(known.contains(group) && sections.insert(group.clone()), "invalid implementation group $group")?
+        }
+        if !line.starts_with("|") || line == "| Contract IDs | Mapping | Code | Test declaration | Remaining work |" ||
+            line == "| --- | --- | --- | --- | --- |" { continue }
+        let end = if line.len() > 1 && line.ends_with("|") { line.len() - 1 } else { line.len() }
+        let cells = line[1..end].clone().split("|").map { cell => cell.trim() }
+        require(cells.len() == 5, "invalid ledger row $line")?
+        let entry = ledger_entry(group, cells)?
+        for key in cells[0].split(", ") {
+            require(!entries.contains(key) && groups.lookup(key) == .Some(group.clone()), "duplicate or misrouted contract $key in $group")?
+            entries.insert(key.clone(), entry.clone())
+        }
+    }
+    for key in groups.keys_view() {
+        require(entries.contains(key), "missing implementation entry $key")?
+    }
+    entries
+}
+
+fn surface_routes(data: Registry, entries: Map<str, Mapping>) -> Map<str, Map<str, bool>> fails { Invalid } {
+    let surfaces: Vec<str> = ["backend", "CLI", "GUI"]
+    let groups: Map<str, Vec<str>> = Map.new()
+    for group in data.groups {
+        require(ordered_surfaces(surfaces, group.surfaces), "invalid surface scope for ${group.id}")?
+        groups.insert(group.id.clone(), group.surfaces.clone())
+    }
+    let routes: Map<str, Map<str, bool>> = Map.new()
+    for row in data.capabilities {
+        if row.kind != "contracted" {
+            require(row.surfaces.is_empty(), "uncontracted candidate has surface assignments: ${row.id}")?
+            continue
+        }
+        require(row.contract_ids.len() == 1, "expected one contract for ${row.id}")?
+        let key = row.contract_ids[0]
+        let .Some(defaults) = groups.lookup(row.group) else { fail Invalid { message: "unknown group ${row.group}" } }
+        let scope = surface_scope(row, defaults)?
+        require(ordered_surfaces(surfaces, scope), "invalid surface scope for $key")?
+        let .Some(entry) = entries.get_view(key) else { fail Invalid { message: "missing implementation entry $key" } }
+        require(ordered_surfaces(scope, entry.primary), "invalid test surfaces for $key")?
+        let recorded = entry.state == "recorded"
+        require(!recorded || scope.len() <= 1 || !entry.primary.is_empty(), "name the tested surfaces for $key")?
+        let route: Map<str, bool> = Map.new()
+        for lane in scope {
+            route.insert(lane.clone(), entry.primary.contains(lane) || (recorded && entry.primary.is_empty()))
+        }
+        for lane in entry.related.keys_view() {
+            require(route.lookup(lane) == .Some(false), "invalid supplemental surfaces for $key")?
+        }
+        routes.insert(key.clone(), move route)
+    }
+    routes
+}
+
+fn check_files(root: str, entries: Map<str, Mapping>) needs { std.sys.Fs } fails { Invalid } {
+    let sources: Map<str, Vec<str>> = Map.new()
+    for key in entries.keys_view() {
+        let .Some(entry) = entries.get_view(key) else { fail Invalid { message: "missing implementation entry $key" } }
+        let files: Vec<str> = [entry.code.clone(), entry.path.clone()]
+        for lane in entry.related.keys_view() {
+            if entry.related.lookup(lane) is .Some(path) { files.push(move path) }
+        }
+        for path in files {
+            require(regular(root, path), "$key missing local file $path")?
+        }
+        let path = entry.path
+        let name = entry.name
+        let expected = if path.ends_with(".blood") { "test \"$name\" {" } else { "    def ${name}(self):" }
+        if !sources.contains(path) { sources.insert(path.clone(), read(root, path)?.lines()) }
+        let count: u64 = 0
+        if sources.get_view(path) is .Some(lines) {
+            for line in lines {
+                if line.starts_with(expected) { count += 1 }
+            }
+        }
+        require(count == 1, "$key missing or ambiguous test $name in $path")?
+    }
+}

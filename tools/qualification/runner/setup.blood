@@ -1,0 +1,80 @@
+namespace probes
+
+fn archive_digest(plan: Plan, blood: str, target: str) -> str
+    needs { std.sys.Fs } fails { Problem, std.sys.IoError, std.Malformed } {
+    let parent = std.path.parent(blood) ?? fail Problem { message: "missing compiler directory" }
+    let marker = "$parent/.archive-sha256"
+    require(std.sys.Fs.exists(marker)? && std.sys.Fs.stat(marker)?.kind == .File,
+        "missing installer checksum marker $marker")?
+    let archive = std.sys.Fs.read_text(marker)?.trim()
+    require(plan.archives.lookup(target) == .Some(archive.clone()), "wrong release archive")?
+    archive
+}
+
+fn new_run(out: str, source: str, scratch: str, plan: Plan) -> Run
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.ProcSys, std.os.Libc }
+    fails { Problem, std.sys.IoError } {
+    let mac = std.os.target() is .MacOs
+    let dirs: Vec<str> = []
+    for tool in ["blood", "clang", "git", "ld.lld"] {
+        if mac && tool == "ld.lld" { continue }
+        if std.sys.which(tool, .BinaryOnly) is .Some(file) {
+            let dir = std.path.parent(file) ?? ""
+            if dir.starts_with("/") { dirs.push(dir) }
+        }
+    }
+    for dir in ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] { dirs.push(dir.clone()) }
+    let run = Run { out: out.clone(), source: source.clone(), scratch: scratch.clone(),
+        plan: plan.clone(), path: std.text.join(dirs, ":"), mac }
+    std.sys.Fs.create_dir("$out/logs")?
+    run.env.insert("LC_ALL", "C")
+    run.env.insert("TZ", "UTC")
+    run.env.insert("BLOOD_NO_VERDICT_CACHE", "1")
+    run.env.insert("PATH", run.path.clone())
+    reset(mut run, "setup", "")?
+    run
+}
+
+priv fn optional_command(mut run: Run, args: Vec<str>) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.ProcSys, std.os.Libc }
+    fails { Problem, std.sys.IoError } {
+    let result = invoke(mut run, args, .{ code: .None })?
+    "${result.stdout}${result.stderr}"
+}
+
+fn setup(mut run: Run)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.ProcSys, std.os.Libc }
+    fails { Problem, std.sys.IoError, std.Malformed } {
+    let root = std.sys.Fs.resolve("tools/qualification")?
+    let target = cmd(mut run, ["uname", "-sm"])?.trim()
+    require(run.plan.targets.contains(target), "unknown target $target")?
+    let version = cmd(mut run, ["blood", "--version"])?.trim()
+    let parts = std.text.split_whitespace(version)
+    require(parts.len() >= 2 && parts[0] == "blood" && parts[1] == run.plan.compiler, "wrong Blood version")?
+    let exe = locate(run.path, "blood") ?? fail Problem { message: "missing Blood executable" }
+    let blood = std.sys.Fs.resolve(exe)?
+    let source = run.source.clone()
+    let revision = cmd(mut run, ["git", "-C", source.clone(), "rev-parse", "HEAD"])?.trim()
+    require(revision == run.plan.source, "wrong pkg/verify")?
+    let _ = cmd(mut run, ["git", "-C", source, "diff", "--quiet", "HEAD", "--", "pkg/verify"])?
+    let metadata: Map<str, str> = []
+    metadata.insert("target", target.clone())
+    metadata.insert("os", cmd(mut run, ["uname", "-srm"])?.trim())
+    metadata.insert("blood", version)
+    metadata.insert("binary", digest(blood)?)
+    metadata.insert("clang", cmd(mut run, ["clang", "--version"])?)
+    metadata.insert("revision", cmd(mut run, ["git", "-C", root.clone(), "rev-parse", "HEAD"])?.trim())
+    metadata.insert("changes", cmd(mut run, ["git", "-C", root, "status", "--porcelain", "--", "."])?)
+    metadata.insert("archive", archive_digest(run.plan, blood, target)?)
+    if run.mac {
+        metadata.insert("linker", optional_command(mut run, ["ld", "-v"])?)
+        let cpu = optional_command(mut run, ["sysctl", "-n", "machdep.cpu.brand_string"])?.trim()
+        metadata.insert("cpu", if cpu.starts_with("sysctl:") { "unavailable" } else { cpu })
+        metadata.insert("sdk", cmd(mut run, ["xcrun", "--sdk", "macosx", "--show-sdk-path"])?.trim())
+        metadata.insert("macos", cmd(mut run, ["sw_vers", "-productVersion"])?.trim())
+    } else {
+        metadata.insert("linker", cmd(mut run, ["ld.lld", "--version"])?)
+        metadata.insert("cpu", cmd(mut run, ["lscpu"])?)
+    }
+    save("${run.out}/environment.json", metadata)?
+}

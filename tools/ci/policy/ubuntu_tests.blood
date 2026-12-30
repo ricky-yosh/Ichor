@@ -1,0 +1,56 @@
+namespace policy
+
+test "merged usr source package lookup preserves Ubuntu multiarch name, fails on missing owner" {
+    let missing = Fixture { command: "dpkg-query -S /usr/lib/libc.so.6", output: "", code: 1 }
+    let rows: Vec<Fixture> = [
+        missing.clone(),
+        Fixture { command: "dpkg-query -S /lib/libc.so.6", output: "libc6:amd64: /lib/libc.so.6\n" },
+        Fixture { command: r#"dpkg-query -W --showformat=${source:Package} ${source:Version} libc6:amd64"#, output: "glibc 2.39-0ubuntu8.9" },
+        missing,
+        Fixture { command: "dpkg-query -S /lib/libc.so.6", output: "", code: 1 },
+    ]
+    provide { std.sys.Process.Test, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/usr/lib")?
+        std.sys.write_text("/usr/lib/libc.so.6", "")?
+        provide { Offline(rows) } {
+            assert source_package("/usr/lib/libc.so.6")? == ("glibc", "2.39-0ubuntu8.9")
+            let .Err(error) = try source_package("/usr/lib/libc.so.6") else { assert false; return }
+            assert error.path.contains("no Ubuntu package")
+        }
+    }
+}
+
+test "host loader covers all three binaries, deduplicates paths and queries exact source versions once" {
+    let listing = "linux-vdso.so.1 (0x0001)\n  libc.so.6 => /lib/libc.so.6 (0x0002)\n  /lib64/ld-linux-x86-64.so.2 (0x0003)\n"
+    let rows: Vec<Fixture> = [Fixture { command: "uname -sm", output: "Linux x86_64\n" }]
+    provide { std.sys.Process.Test, std.sys.MemFs, std.sys.Env.Empty, std.sys.SystemStdio } {
+        for dir in ["/etc", "/bin", "/lib", "/lib64"] { std.sys.Fs.make_dir_all(dir)? }
+        std.sys.write_text("/etc/os-release", "ID=ubuntu\nVERSION_ID=\"24.04\"\n")?
+        for binary in ["ichor", "ichord", "ichor-install"] {
+            std.sys.write_text("/bin/$binary", "")?
+            rows.push(Fixture { command: "/lib64/ld-linux-x86-64.so.2 --list /bin/$binary", output: listing.clone() })
+        }
+        for path in ["/lib/libc.so.6", "/lib64/ld-linux-x86-64.so.2"] {
+            std.sys.write_text(path, "")?
+            rows.push(Fixture { command: "dpkg-query -S $path", output: "libc6:amd64: $path\n" })
+            rows.push(Fixture { command: "dpkg-query -W", output: "glibc 2.39-0ubuntu8.9" })
+        }
+        rows.push(page(r#"{"package":{"ecosystem":"Ubuntu:24.04:LTS","name":"glibc"},"version":"2.39-0ubuntu8.9"}"#,
+            r#"{"vulns":[{"id":"USN"}]}"#))
+        provide { Offline(rows) } {
+            let results: Vec<Finding> = []
+            libraries("/bin", mut results)?
+            assert results.len() == 1 && results[0].summary.contains("USN")
+            std.sys.write_text("/etc/os-release", "ID=ubuntu\nVERSION_ID=22.04\n")?
+            let .Err(error) = try libraries("/bin", mut results) else { assert false; return }
+            assert error.path.contains("requires Ubuntu")
+        }
+    }
+}
+
+test "unresolved, empty and malformed native library listings are rejected" {
+    let paths: Vec<str> = []
+    for bad in ["libc.so.6 => not found", "linux-vdso.so.1 (0x0001)", "/lib/x (0x)", "/lib/x (0x1q)", ""] {
+        assert (try closure("ichor", bad, mut paths)).is_err()
+    }
+}

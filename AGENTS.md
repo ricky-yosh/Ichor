@@ -31,8 +31,21 @@ Read the [README](README.md) and run `git status --short --branch`. Preserve loc
   launch separately. Exclude Debug handlers, test dependencies, verification adapters, faults and
   traces from shipped binaries and games.
 
-For code changes, read the [development guide](docs/development.md) for Blood setup, subsystem rules,
-builds and tests. Run focused regressions and affected process and smoke checks.
+## Default development loop
+
+Read the [development guide](docs/development.md) for setup and subsystem rules.
+
+1. Edit one change. Run `blood check engine/scene` and `blood lint engine/scene`, substituting the affected scope.
+2. Keep verdict caching enabled (`BLOOD_NO_VERDICT_CACHE` unset). Run focused dev tests, e.g.
+   `blood test engine/scene/transaction_tests.blood --dev --engine native`. Narrow with `-k TEXT`.
+3. Fix failures and repeat affected checks. Rebuild only changed targets and their dependents.
+   Run relevant model, process and smoke checks when their contracts are affected.
+4. Get independent review before committing. Share the diff, scope and results so reviewers can
+   target gaps. Commit only when authorized. See [Delivery and review](#delivery-and-review).
+
+Assign each shared check to one agent per revision. At integrated milestones, run the full suite
+uncached and perform [release verification](tools/ci/README.md#reproduce-locally) on the combined changes.
+Preserve all CI and qualification gates. Cached results never count as fresh qualification evidence.
 
 ## Model-based testing
 
@@ -46,7 +59,7 @@ command and versions. Distinguish sampling from proof.
 ## Records and generated files
 
 Update guides and owner assertions when behavior changes. Maintain both ledgers by exact ID.
-For docs alone, run the [Python progress checks](PROGRESS/README.md#reproduce-the-inventory-and-matrix).
+For docs alone, run the [Blood progress checks](PROGRESS/README.md#reproduce-the-inventory-and-matrix).
 Regenerate the matrix before the queue. Follow the [dependency and SDK rules](docs/development.md#generated-code-and-dependencies).
 Never hand-edit generated files or restore Projections.
 

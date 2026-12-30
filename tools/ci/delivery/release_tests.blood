@@ -1,0 +1,154 @@
+namespace delivery
+
+priv fn release_fixture(root: str) -> Job needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$root/tools/speech")?
+    std.sys.Fs.make_dir_all("$root/tools/qualification")?
+    std.sys.Fs.make_dir_all("$root/engine/support")?
+    std.sys.Fs.make_dir_all("$root/downloads")?
+    std.sys.write_text("$root/engine/support/records.blood",
+        "pub struct Build { pub major: u16 = 0, pub minor: u16 = 1, pub patch: u16 = 0, }")?
+    std.sys.write_text("$root/tools/speech/Info.plist", "<key>CFBundleShortVersionString</key><string>0.1.0</string>")?
+    std.sys.write_text("$root/package.lock", "pinned")?
+    let archives: Map<str, str> = []
+    archives.insert("Darwin arm64", sha256("$root/package.lock")?)
+    archives.insert("Linux x86_64", sha256("$root/tools/speech/Info.plist")?)
+    let plan = Plan { compiler: "0.0.26", source: "abcdef0123456789abcdef0123456789abcdef01", archives }
+    std.sys.write_text("$root/tools/qualification/manifest.json", std.json.encode(plan))?
+    Job { commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", tag: "v0.1.0-beta.1", suite: "full" }
+}
+
+priv fn download(root: str, mac: bool, job: Job) -> (Release, str, Manifest)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let r = release(root, mac, job.commit, job.tag, job.suite)?
+    let folder = "$root/downloads/verified-Ichor-${r.suffix}"
+    std.sys.Fs.create_dir(folder)?
+    for name in r.products.keys_view() { std.sys.write_text("$folder/$name", name)? }
+    let manifest = r.identity.clone()
+    manifest.compiler = "blood 0.0.26 (pinned)"
+    manifest.signing = if mac { "ad-hoc" } else { "unsigned" }
+    manifest.packages = hashes(r, folder)?
+    write_manifest(r, folder, manifest)?
+    if read_manifest(r, folder, false)? != manifest { fail invalid("candidate mismatch") }
+    manifest.status = "verified"
+    manifest.verification = .Some(Verification {
+        sha256: manifest.packages.clone(), libraries: ["libc"],
+        smoke: receipt(mac, if mac { "not run (no-console)" } else { "not run" })?,
+    })
+    write_manifest(r, folder, manifest)?
+    (r, folder, manifest)
+}
+
+test "release version requires the backend, bundle and full-suite tag to agree" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let root = temp.path()
+        let job = release_fixture(root)?
+        let core = core_version(root)?
+        assert core == "0.1.0"
+        assert release_version(core, "v0.1.0")? == core
+        assert release_version(core, job.tag)? == "0.1.0-beta.1"
+        assert release_version(core, "v0.1.0-0.01a.1")? == "0.1.0-0.01a.1"
+        for tag in ["v99.99.99", "v1", "v0.1.0-rc.01", "v0.1.0-", "v0.1.0-rc..2", "v0.1.0/x",
+                    "v0.1.0\n", r"v0.1.0-$(date)", "v0.1.0-rc/1", "v0.1.0-rc.", "v0.1.0-ß"] {
+            assert (try release_version(core, tag)).is_err()
+        }
+        assert (try release(root, true, job.commit, job.tag, "package")).is_err()
+        assert (try release(root, true, "deadbeef", "", "full")).is_err()
+        std.sys.write_text("$root/tools/speech/Info.plist", "<key>CFBundleShortVersionString</key><string>0.1.1</string>")?
+        assert (try core_version(root)).is_err()
+    }
+}
+
+test "collection requires exact verified downloads for both targets, preserving every byte" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let root = temp.path()
+        let job = release_fixture(root)?
+        let downloads = "$root/downloads"
+        let out = "$root/release"
+        let (mac, folder, manifest) = download(root, true, job)?
+        assert read_manifest(mac, folder, true)? == manifest
+        assert (try collect(root, downloads, out, job)).is_err()
+        assert !std.sys.Fs.exists(out)?
+        let (linux, _, _) = download(root, false, job)?
+        assert mac.products.len() == 3 && linux.products.len() == 1
+        assert collect(root, downloads, out, job)? == "ad-hoc"
+        assert std.sys.Fs.list(out)?.len() == 8
+        for dir in std.sys.Fs.list(downloads)? {
+            let path = "$downloads/${dir.name}"
+            for file in std.sys.Fs.list(path)? {
+                assert sha256("$out/${file.name}")? == sha256("$path/${file.name}")?
+            }
+        }
+        assert (try collect(root, downloads, out, job)).is_err()
+    }
+}
+
+test "stale or incomplete verification cannot promote" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let root = temp.path()
+        let (r, folder, manifest) = download(root, true, release_fixture(root)?)?
+        let .Some(proof) = manifest.verification else { fail invalid("fixture") }
+        assert read_manifest(r, folder, true)? == manifest
+        for i in 0..7 {
+            let stale = proof.clone()
+            if i == 0 { stale.libraries = [] }
+            if i == 1 { stale.smoke.starter = "failed" }
+            if i == 2 { stale.smoke.examples = ["shooter"] }
+            if i == 3 { stale.smoke.manual_qa = "passed" }
+            if i == 4 { stale.sha256 = [] }
+            if i == 5 { stale.smoke.windows = "not run" }
+            if i == 6 { stale.libraries = [""] }
+            let changed = manifest.clone()
+            changed.verification = .Some(stale)
+            write_manifest(r, folder, changed)?
+            assert (try read_manifest(r, folder, true)).is_err()
+        }
+        assert (try receipt(false, "editor and installed player windows observed")).is_err()
+    }
+}
+
+test "promotion rejects mismatched identity, signing, checksums, extra files and symlinks" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move temp)
+        let root = temp.path()
+        let (r, folder, manifest) = download(root, false, release_fixture(root)?)?
+        assert read_manifest(r, folder, true)? == manifest
+        for i in 0..9 {
+            let changed = manifest.clone()
+            if i == 0 { changed.status = "candidate" }
+            if i == 1 { changed.commit = "aaaaaaaabbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
+            if i == 2 { changed.suite = "package" }
+            if i == 3 { changed.signing = "notarized" }
+            if i == 4 { changed.target = "macos-arm64" }
+            if i == 5 { changed.compiler = "blood unpinned" }
+            if i == 6 { changed.verification = .None }
+            if i == 7 { changed.lock_sha256 = "changed" }
+            if i == 8 { changed.archive_sha256 = "changed" }
+            write_manifest(r, folder, changed)?
+            assert (try read_manifest(r, folder, true)).is_err()
+        }
+        write_manifest(r, folder, manifest)?
+        std.sys.write_text("$folder/${r.sums}", "")?
+        assert (try read_manifest(r, folder, true)).is_err()
+        write_manifest(r, folder, manifest)?
+        let name = r.products.keys_view()[0]
+        let path = "$folder/$name"
+        std.sys.write_text(path, "modified")?
+        assert (try read_manifest(r, folder, true)).is_err()
+        std.sys.write_text(path, name)?
+        assert read_manifest(r, folder, true)? == manifest
+        std.sys.Fs.rename(path, "$root/backup")?
+        std.sys.Fs.symlink("$root/backup", path)?
+        assert (try read_manifest(r, folder, true)).is_err()
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.rename("$root/backup", path)?
+        std.sys.write_text("$folder/debug", "")?
+        assert (try read_manifest(r, folder, true)).is_err()
+    }
+}

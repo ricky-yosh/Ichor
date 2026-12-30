@@ -1,0 +1,74 @@
+namespace probes
+
+// Reopen the write end for stdout while a reader still exists (required by
+// Linux). Neither original descriptor survives exec. Both close before the
+// caller sends the first request byte, including on the spawn error path.
+priv fn disconnected(command: std.sys.Command) -> std.sys.IoChild
+    needs { std.sys.ProcSys, std.os.Libc, std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let pair = std.sys.PipePair { read: -1, write: -1 }
+    try {
+        let _ = std.sys.ProcSys.pipe(mut pair)?
+        defer std.sys.Fs.close_quiet(std.os.from_raw(pair.read))
+        defer std.sys.Fs.close_quiet(std.os.from_raw(pair.write))
+        for fd in [pair.read, pair.write] {
+            let _ = std.os.Libc.fcntl(fd, std.os.F_SETFD, std.os.FD_CLOEXEC)?
+        }
+        let options = std.sys.SpawnOptions.piped()
+        options.stdout = .File { path: "/dev/fd/${pair.write}", append: true }
+        std.sys.spawn_io(command, options)?
+    } catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, command.program),
+        _ => ?,
+    }
+}
+
+// IoChild.close loses both streams when the command budget expires.
+// Use the caller's deadline with wait_within so buffered bytes remain readable.
+priv fn exchange(mut child: std.sys.IoChild, input: str, deadline: u64) -> bool
+    needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let bytes = std.bytes.of_str(input)
+    let offset: u64 = 0
+    while offset < bytes.len() {
+        let now = std.sys.Clock.now()
+        if now >= deadline { return false }
+        let count = child.write_some(bytes.view_of()[offset..bytes.len()]) catch {
+            std.sys.IoError { kind: .BrokenPipe, .. } => break,
+            std.sys.IoError { kind: .WouldBlock, .. } => 0,
+            _ => ?,
+        }
+        if count == 0 && child.wait_within(std.num.min(1_000_000, deadline - now))?.is_some() { return true }
+        offset += count
+    }
+    child.close_stdin()
+    let now = std.sys.Clock.now()
+    now < deadline && child.wait_within(deadline - now)?.is_some()
+}
+
+fn execute(command: std.sys.Command, input: str, disconnect: bool) -> std.sys.Output
+    needs { std.sys.ProcSys, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock }
+    fails { std.sys.IoError } {
+    if !disconnect && input.is_empty() {
+        return std.sys.run_batch([command.clone()], 1)?[0].clone()
+    }
+    let started = std.sys.Clock.now()
+    let deadline = if command.timeout_ns == 0 { std.u64.MAX } else { started + command.timeout_ns }
+    let launch = command.clone()
+    launch.timeout_ns = 0
+    let child = if disconnect { disconnected(launch)? } else { std.sys.spawn_io(launch, std.sys.SpawnOptions.piped())? }
+    let done = exchange(mut child, input, deadline) catch {
+        std.sys.IoError { kind, path } => {
+            child.abort()
+            fail std.sys.io(kind, path)
+        }
+    }
+    if done { return child.close()? }
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let _ = child.read_stdout_within(mut out, 0) ?? 0
+    let _ = child.read_stderr_within(mut err, 0) ?? 0
+    child.abort()
+    std.sys.Output {
+        status: .Unknown, timed_out: true, elapsed_ms: (std.sys.Clock.now() - started) / 1_000_000,
+        stdout: std.text.from_utf8_lossy(out.view_of()), stderr: std.text.from_utf8_lossy(err.view_of()),
+    }
+}

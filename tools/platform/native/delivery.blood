@@ -1,0 +1,284 @@
+namespace ichorplatform
+
+priv fn delivery_list(values: Vec<std.json.Value>) -> std.json.Value {
+    let entries = std.buf.new<std.json.Value>()
+    for value in values { entries.push(value.clone()) }
+    .List { items: entries }
+}
+
+priv fn named(v: std.json.Value, path: str) -> str {
+    field(v, path).as_str() ?? ""
+}
+
+fn package_snapshot(directory: str, plan: std.json.Value) -> std.json.Value
+    needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let files = items(field(plan, "package_files"))
+    let entries = std.sys.Fs.list(directory)?
+    for file in files {
+        let found = false
+        for entry in entries { if string(entry.name) == file { found = true } }
+        if !found { fail invalid("incomplete retained package tree") }
+    }
+    if entries.len() != files.len() { fail invalid("package must contain exactly the five declared regular files") }
+    let hashes = obj([])
+    for entry in entries {
+        let path = "$directory/${entry.name}"
+        let st = std.os.lstat_bytes(path) catch { std.os.Errno { .. } => fail invalid("package stat") }
+        let mode = std.sys.stat_mode(st).to_u64()
+        if (mode & 0o170000) != 0o100000 { fail invalid("package must contain exactly the five declared regular files") }
+        let hash = digest(path)?.split(":")[1]
+        let size = std.sys.stat_size(st).to_u64()
+        hashes = put(hashes, entry.name, delivery_list([string(hash), num(size), num(mode & 0o7777)]))
+    }
+    let manifest = read_json("$directory/manifest.json")?
+    let build = field(manifest, "build")
+    if named(manifest, "format") != "ichor.mac.local.1" ||
+        field(build, "target") != field(plan, "package_target") || field(build, "profile") != field(plan, "build") ||
+        field(build, "symbol_digest") != string("") || field(build, "content_generation").is_null() ||
+        field(build, "content_generation") != field(manifest, "content_generation") {
+        fail invalid("wrong package or build profile")
+    }
+    let declared = items(field(manifest, "entries"))
+    let seen: Vec<str> = []
+    for row in declared {
+        let name = named(row, "name")
+        let actual = hashes.get(name) ?? fail invalid("undeclared package file")
+        if name == "manifest.json" || seen.contains(name) || field(row, "hash") != field(actual, "0") ||
+            field(row, "bytes") != field(actual, "1") { fail invalid("payload hashes or lengths disagree") }
+        seen.push(name)
+    }
+    if seen.len() + 1 != entries.len() || field(hashes, "game.0") != field(build, "build_digest") ||
+        ((field(hashes, "game.2").as_u64() ?? 0) & 0o100) == 0 { fail invalid("payload or game mode disagrees") }
+    delivery_list([manifest, hashes])
+}
+
+fn package_comparison(first: std.json.Value, second: std.json.Value) -> str {
+    for key in ["engine_revision", "revision", "project_snapshot", "content_generation", "roots",
+        "build.project_id", "build.source_digest", "build.toolchain", "build.toolchain_digest",
+        "build.target", "build.profile", "build.catalog_digest"] {
+        let left = field(first, "0.$key")
+        if left.is_null() || !equivalent(left, field(second, "0.$key")) { return "incomplete" }
+    }
+    let a = items(field(first, "0.products"))
+    let b = items(field(second, "0.products"))
+    if !field(first, "0.products").is_array() || !field(second, "0.products").is_array() || a.len() != b.len() {
+        return "incomplete"
+    }
+    for i in 0..a.len() {
+        if field(a[i], "recipe").is_null() || !equivalent(field(a[i], "recipe"), field(b[i], "recipe")) {
+            return "incomplete"
+        }
+    }
+    if equivalent(first, second) { "pass" } else { "fail" }
+}
+
+fn staged_builds(log: Vec<std.json.Value>) -> Vec<std.json.Value> fails { std.sys.IoError } {
+    let builds: Vec<std.json.Value> = []
+    let keys: Vec<str> = []
+    for row in log {
+        if named(row, "method") == "code.build" && field(row, "result").len() > 0 {
+            keys.push(named(row, "params.idempotency_key"))
+            builds.push(row.clone())
+        }
+    }
+    // Exclude the independent installed-scene journey.
+    let offset: u64 = if keys.len() >= 2 && keys[0] == "build-vault-build" && keys[1] == "build-vault-upgrade" { 2 } else { 0 }
+    let stages: Vec<std.json.Value> = []
+    if keys.len() != offset + 3 { fail invalid("three fresh compiler invocations required") }
+    for key in ["build-a", "build-repeat", "build-b"] {
+        let index = offset + stages.len()
+        if keys[index] != key { fail invalid("three fresh compiler invocations required") }
+        stages.push(builds[index].clone())
+    }
+    stages
+}
+
+priv fn tick_state(step: u64, x: u64, y: u64, action: i64) -> std.json.Value {
+    obj([("tick", num(step)), ("x", num(x)), ("y", num(y)), ("action", std.json.Value.from_i64(action))])
+}
+
+priv fn installed_ticks(log: Vec<std.json.Value>, a: str, b: str) -> bool fails { std.sys.IoError } {
+    let index: u64 = 0
+    let valid = true
+    for row in log {
+        if named(row, "event") != "tick" { continue }
+        let upgrade = index >= 3 && index < 6
+        let package_hash = named(row, "package")
+        if (upgrade && package_hash != b) || (!upgrade && package_hash != a) { fail invalid("missing installed fixed-tick run") }
+        let stride: u64 = if upgrade { 2 } else { 1 }
+        let step = index % 3
+        let action: i64 = if step == 0 { 1 } else if step == 1 { -1 } else { 3 }
+        let before = tick_state(step, if step == 1 { stride } else { 0 }, 0, action)
+        let after = tick_state(step + 1, if step == 0 { stride } else { 0 }, if step == 2 { 1 } else { 0 }, action)
+        if !equivalent(field(row, "before"), before) || !equivalent(field(row, "after"), after) { valid = false }
+        index += 1
+    }
+    if index != 9 { fail invalid("missing installed fixed-tick run") }
+    valid
+}
+
+fn installation_history(log: Vec<std.json.Value>, a: str, b: str) -> bool {
+    let rows: Vec<std.json.Value> = []
+    for row in log { if named(row, "event") == "installer" { rows.push(row.clone()) } }
+    if rows.is_empty() || a == b { return false }
+    let last = rows[rows.len() - 1]
+    let home = named(last, "args.1")
+    let expected = obj([("installed", .Bool { value: false }), ("saves", string("retained"))])
+    if home.is_empty() || items(field(last, "args")) != [string("uninstall"), string(home), string(b)] ||
+        last.get_view("error").is_some() || !equivalent(field(last, "result"), expected) { return false }
+
+    let steps: Vec<std.json.Value> = []
+    for i in 0..(rows.len() - 1) {
+        let verb = named(rows[i], "args.0")
+        if named(rows[i], "args.1") == home && (verb == "install" || verb == "use" || verb == "rollback" || verb == "uninstall") {
+            steps.push(rows[i].clone())
+        }
+    }
+    if steps.len() != 9 { return false }
+    let verbs = ["install", "install", "install", "install", "install", "use", "use", "rollback", "install"]
+    let counts: Vec<u64> = [4, 4, 4, 5, 5, 5, 5, 3, 4]
+    let errors = ["", "export.hash", "save.migration", "save.reference", "", "", "install.stale", "", ""]
+    for i in 0..steps.len() {
+        let row = steps[i]
+        let receipt = field(row, "result")
+        let requested = if verbs[i] == "install" { named(row, "args.3") } else { named(row, "args.2") }
+        let code: std.json.Value = if errors[i].is_empty() { .Null } else { string(errors[i]) }
+        let hash: std.json.Value = if !code.is_null() { .Null } else if i == 0 || i == 7 { string(a) } else { string(b) }
+        if !receipt.is_object() || named(row, "args.0") != verbs[i] || items(field(row, "args")).len() != counts[i] ||
+            (i == 0 && requested != a) || (i != 0 && requested != b) || field(row, "error") != code ||
+            field(receipt, "code") != code || field(receipt, "package_hash") != hash { return false }
+    }
+    let mapped = items(field(steps[4], "args"))
+    let reopened = items(field(steps[8], "args"))
+    let saved = field(steps[4], "result.save_hash")
+    let spent = field(steps[5], "result.save_hash")
+    reopened == items(field(steps[2], "args")) && reopened == [mapped[0].clone(), mapped[1].clone(), mapped[2].clone(), mapped[3].clone()] &&
+        items(field(steps[3], "args")) == mapped && !named(steps[4], "args.4").is_empty() &&
+        field(steps[5], "args") == field(steps[6], "args") && field(steps[5], "args.3") == saved &&
+        !saved.is_null() && !spent.is_null() && saved != spent && equivalent(field(steps[8], "result"), field(steps[5], "result"))
+}
+
+priv fn explicit_null(row: std.json.Value, key: str) -> bool {
+    row.get_view(key).is_some() && field(row, key).is_null()
+}
+
+priv fn refusal(item: std.json.Value, failed: std.json.Value, status: std.json.Value) -> bool {
+    let result = field(status, "result")
+    let params = field(failed, "params")
+    named(failed, "event") == "rpc" && named(status, "event") == "rpc" &&
+        named(failed, "method") == "code.build" && field(failed, "error") == field(item, "error") &&
+        field(failed, "status") == num(1) && explicit_null(failed, "result") &&
+        named(status, "method") == "code.status" && explicit_null(result, "active") && explicit_null(result, "candidate") &&
+        field(item, "published") == delivery_list([]) && !field(params, "project_id").is_null() &&
+        field(result, "project_id") == field(params, "project_id") && !field(params, "expected_revision").is_null() &&
+        field(result, "project_revision") == field(params, "expected_revision") && !field(params, "source_digest").is_null() &&
+        field(result, "source_digest") == field(params, "source_digest")
+}
+
+priv fn delivery_events(log: Vec<std.json.Value>, mut results: std.json.Value) fails { std.sys.IoError } {
+    for i in 0..log.len() {
+        let row = log[i]
+        let event = named(row, "event")
+        let key = event.clone()
+        let ok = false
+        if event == "unwind" {
+            ok = field(row, "exit") == num(4) && field(row, "removed").as_bool() == .Some(true) &&
+                field(row, "reopened").as_bool() == .Some(true)
+        } else if event == "server-stop" && i > 0 {
+            let stop = log[i - 1]
+            ok = field(row, "exit") == num(0) && field(row, "removed").as_bool() == .Some(true) &&
+                named(stop, "event") == "rpc" && named(stop, "method") == "server.stop" && field(stop, "result").as_bool() == .Some(true)
+        } else if event == "build-refused" && i >= 2 {
+            key = match named(row, "error") {
+                "build.toolchain" => "missing-toolchain",
+                "build.incompatible" => "unsupported-module",
+                _ => fail invalid("unexpected build refusal"),
+            }
+            ok = refusal(row, log[i - 2], log[i - 1])
+        } else if event == "no-publication" && i > 0 {
+            let rejected = log[i - 1]
+            ok = field(row, "published") == delivery_list([]) && named(rejected, "event") == "rpc" &&
+                named(rejected, "method") == "export.prepare" && named(rejected, "error") == "export.build" &&
+                field(rejected, "status") == num(1) && explicit_null(rejected, "result")
+        } else { continue }
+        results = put(results, key, string(if ok { "pass" } else { "fail" }))
+    }
+}
+
+priv fn clean_release(out: str, key: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let links = items(read_json("$out/links-$key.json")?)
+    if links.len() != 1 { return false }
+    let words = std.text.split_whitespace(links[0].as_str() ?? "")
+    if words.is_empty() || words[0] != "/usr/lib/libSystem.B.dylib" { return false }
+    let binary = std.sys.Fs.read("$out/packages/$key/game")?
+    for marker in ["ichordev", "ichorbench", "pkg/verify", "debug.enable", "fault.arm", "test.trace", "bt1_"] {
+        if std.bytes.rfind(binary, marker).is_some() { return false }
+    }
+    true
+}
+
+fn delivery(out: str, plan: std.json.Value, env: std.json.Value, mut results: std.json.Value, mut metrics: std.json.Value)
+    needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let folder = "$out/packages"
+    let text = std.sys.Fs.read("$folder/delivery.jsonl")?.to_str() ?? fail invalid("delivery log encoding")
+    let log: Vec<std.json.Value> = []
+    for line in text.lines() {
+        let row = std.json.Value.parse(line) ?? fail invalid("delivery log JSON")
+        if named(row, "event").is_empty() { fail invalid("missing delivery event") }
+        log.push(row)
+    }
+    delivery_events(log, mut results)?
+    let snapshots: Vec<std.json.Value> = []
+    let keys = ["a", "repeat", "b"]
+    for key in keys {
+        let snapshot = package_snapshot("$folder/$key", plan) catch {
+            std.sys.IoError { kind, path } => {
+                if kind == .Invalid && path != "incomplete retained package tree" {
+                    results = put(results, "release-closure", string("fail"))
+                }
+                fail std.sys.io(kind, path)
+            }
+        }
+        snapshots.push(snapshot)
+    }
+    let builds = staged_builds(log)?
+    for i in 0..keys.len() {
+        let key = keys[i]
+        let build = field(snapshots[i], "0.build")
+        let compiler = named(build, "toolchain_digest")
+        if !equivalent(field(builds[i], "result"), build) || field(env, "compiler") != field(build, "toolchain") ||
+            named(env, "compiler_digest") != "sha256:$compiler" { fail invalid("$key stage does not belong to this compiler run") }
+        let hashes = field(snapshots[i], "1")
+        let manifest = hashes.get("manifest.json") ?? fail invalid("missing manifest")
+        let total: u64 = 0
+        for file in items(field(plan, "package_files")) {
+            let hash = hashes.get(file.as_str() ?? "") ?? fail invalid("missing package file")
+            total += field(hash, "1").as_u64() ?? fail invalid("package file size")
+        }
+        metrics = put(metrics, key, obj([("package_hash", field(manifest, "0")), ("bytes", num(total))]))
+    }
+    let comparison = package_comparison(snapshots[0], snapshots[1])
+    results = put(results, "same-inputs", string(if comparison == "incomplete" { "incomplete" } else { "pass" }))
+    results = put(results, "same-manifest-and-files", string(comparison))
+    let a = named(metrics, "a.package_hash")
+    let b = named(metrics, "b.package_hash")
+    if !installed_ticks(log, a, b)? {
+        results = put(results, "headless-installed-ticks", string("fail"))
+        fail invalid("installed fixed-tick result diverged")
+    }
+    results = put(results, "headless-installed-ticks", string("pass"))
+    if installation_history(log, a, b) && !std.sys.Fs.exists("$out/delivery.error.json")? {
+        results = put(results, "update-rollback-uninstall", string("pass"))
+    }
+    for key in ["a", "b"] {
+        if !clean_release(out, key)? {
+            results = put(results, "release-closure", string("fail"))
+            fail invalid("$key unexpected dynamic dependency or development marker")
+        }
+    }
+    let rejected: Vec<str> = []
+    for row in log {
+        if named(row, "event") == "rejected-debug" && field(row, "exit") == num(2) { rejected.push(named(row, "package")) }
+    }
+    if rejected == [a.clone(), b, a] { results = put(results, "release-closure", string("pass")) }
+}

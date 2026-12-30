@@ -1,0 +1,163 @@
+namespace progress
+
+test "queue regenerates exactly from current definitions" {
+    provide { std.sys.Host } {
+        let root = "../.."
+        let generated = queue(root, load_registry(root)?, load_gates(root)?, inventory(root)?)?
+        let expected = read(root, "PROGRESS/queue.md")?
+        let lines = expected.lines()
+        let actual = generated.lines()
+        for i in 0..std.num.min(lines.len(), actual.len()) {
+            if lines[i] != actual[i] {
+                std.test.fail_msg("queue line ${i + 1}: expected ${lines[i]}, got ${actual[i]}")
+            }
+        }
+        assert generated == expected
+    }
+}
+
+test "queue and matrix link each leaf to its own anchor once" {
+    provide { std.sys.Host } {
+        let root = "../.."
+        let data = load_registry(root)?
+        for (file, marker, close) in [("matrix.md", "name=\"", "\""), ("queue.md", "[matrix](matrix.md#", ")")] {
+            let expected: Map<str, str> = []
+            for row in data.capabilities {
+                let owner = row.contract_ids.get_cloned(0) ?? row.id.clone()
+                expected.insert(row.id.clone(), owner.lower())
+            }
+            for line in read(root, "PROGRESS/$file")?.lines() {
+                if !(line.starts_with("| CAP-") || line.starts_with("| GAP-")) || !line.contains(marker) { continue }
+                let cells = line.split(" | ")
+                let leaf = if file == "queue.md" && line.starts_with("| CAP-") { cells[1].clone() } else { cells[0][2..].clone() }
+                let anchor = line.split(marker)[1].split(close)[0]
+                assert expected.remove(leaf) == .Some(anchor.clone())
+            }
+            assert expected.len() == 0
+        }
+    }
+}
+
+test "queue checks workspace references against the primary milestone" {
+    provide { std.sys.Host } {
+        let root = "../.."
+        let data = load_registry(root)?
+        let stages = Set.new<str>()
+        for gate in load_gates(root)?.milestones { stages.insert(gate.id.clone()) }
+        for (id, route) in [("AG-JOB-001", "Follow and job results"), ("SUPPORT-002", "Private draft recovery")] {
+            let owners: Map<str, str> = []
+            for row in data.capabilities {
+                for key in row.contract_ids { owners.insert(key.clone(), row.primary_milestone.clone()) }
+            }
+            owners.insert(id.clone(), "M6")
+            let result = try queue_journeys(root, owners, stages)
+            let .Err(error) = result else { std.test.fail_msg("accepted wrong stage for $id"); return }
+            assert error.message.starts_with("$route assigns $id")
+        }
+    }
+}
+
+test "queue expands ranges with padding and rejects invalid or unknown references" {
+    let known = Set.new<str>()
+    for key in ["E2E-UI-001", "E2E-UI-002", "E2E-UI-004"] { known.insert(key.clone()) }
+    let refs = queue_references("E2E-UI-001–002/004", known)?
+    assert refs.len() == 3
+    for bad in ["002–001", "001–02", "001–004", "003", "001/999", "001–002–003"] {
+        let result = try queue_references("E2E-UI-$bad", known)
+        assert result.is_err()
+    }
+}
+
+priv fn journey_row(routes: str, label: str) -> str needs { std.test.Asserts } {
+    let result = ""
+    for line in routes.lines() {
+        if line.contains(label) {
+            assert result.is_empty()
+            result = line.clone()
+        }
+    }
+    assert !result.is_empty()
+    result
+}
+
+priv fn ordered_journey(row: str, checks: Vec<str>) needs { std.test.Asserts } {
+    let pos: u64 = 0
+    for check in checks {
+        let found = row.find_from(check, pos) ?? row.len()
+        assert found < row.len()
+        pos = found + check.len()
+    }
+}
+
+test "queue preserves workspace handoffs and authoring order" {
+    provide { std.sys.Host } {
+        let document = read("../..", "PROGRESS/queue.md")?
+        let routes = document.split("## Cross-stage journeys")[1].split("## Contracted work")[0]
+        let row = journey_row(routes, "[Personal workspaces and native windows]")
+        assert row.contains("(../docs/architecture/tooling/workspace-witnesses.md)")
+        ordered_journey(row, ["M3 SES-CONFLICT-005", "M6 GUI-LAYOUT-001–014", "E2E-UI-004", "M7"])
+        assert row.contains("GUI-UX-002/005/006/008") && row.contains("GUI-EVENT-006/008–011") && row.contains("GUI-CMD-001")
+        for (route, first, second) in [
+            ("personal-layouts.md#compare-two-profiles", "SES-REDACT-022", "GUI-LAYOUT-007/009/010/012"),
+            ("canvas-contract-map.md#job-results-without-interruption", "AG-JOB-001/002", "GUI-EVENT-010/011"),
+            ("draft-recovery.md#kill-and-reopen", "SES-RETRY-006", "GUI-LAYOUT-009/011–013"),
+        ] {
+            let entry = journey_row(routes, "tooling/$route)")
+            assert entry.contains(first) && entry.contains(second)
+        }
+        for family in ["TERRAIN", "MESH", "SPRITE", "TEXTURE", "CINEMA"] {
+            let entry = journey_row(routes, "$family-001")
+            ordered_journey(entry, ["$family-001", "$family-002", "$family-003"])
+        }
+        ordered_journey(journey_row(routes, "MESH-002"), ["MESH-002", "MESH-WORKSPACE-001 (S05)", "MESH-003"])
+    }
+}
+
+priv fn check_workspace_graph(move key: str, edges: Map<str, Vec<str>>, mut visiting: Set<str>, mut done: Set<str>)
+    needs { std.test.Asserts } {
+    if done.contains(key) { return }
+    if !visiting.insert(key.clone()) {
+        std.test.fail_msg("workspace reuse cycle through $key")
+        return
+    }
+    if edges.get_view(key) is .Some(deps) {
+        for dep in deps { check_workspace_graph(dep.clone(), edges, mut visiting, mut done) }
+    }
+    visiting.remove(key)
+    assert done.insert(move key)
+}
+
+test "workspace observations have independent acyclic reuse paths" {
+    provide { std.sys.Host } {
+        let edges: Map<str, Vec<str>> = []
+        for edge in load_gates("../..")?.integration_relations {
+            edges.insert(edge.consumer.clone(), edge.consumes.clone())
+        }
+        let cases: Vec<(str, Vec<str>)> = [
+            ("GUI-LAYOUT-014", ["GUI-LAYOUT-001", "GUI-LAYOUT-003", "GUI-LAYOUT-005"]),
+            ("GUI-LAYOUT-010", ["GUI-LAYOUT-007", "GUI-LAYOUT-009", "GUI-LAYOUT-012"]),
+            ("GUI-LAYOUT-012", ["GUI-EVENT-008", "SES-REDACT-022"]),
+            ("GUI-LAYOUT-013", ["GUI-LAYOUT-009", "GUI-LAYOUT-011", "GUI-LAYOUT-012",
+                                   "GUI-EVENT-006", "GUI-EVENT-008", "SUPPORT-002"]),
+            ("GUI-UX-002", ["GUI-LAYOUT-013", "GUI-EVENT-006"]),
+            ("GUI-UX-005", ["GUI-CMD-001", "GUI-LAYOUT-005"]),
+            ("GUI-UX-008", ["GUI-EVENT-010", "GUI-EVENT-011", "GUI-EVENT-013", "E2E-RUN-005"]),
+            ("GUI-EVENT-010", ["GUI-LAYOUT-005", "GUI-EVENT-011", "SES-CONVERGE-012"]),
+            ("GUI-EVENT-011", ["AG-JOB-001", "AG-JOB-002", "GUI-EVENT-001", "GUI-EVENT-008"]),
+            ("GUI-EVENT-013", ["SES-SCOPE-008", "SES-RETRY-006"]),
+            ("E2E-UI-004", ["GUI-LAYOUT-002", "GUI-LAYOUT-008", "GUI-LAYOUT-013", "RENDER-LIFETIME-001"]),
+            ("GUI-FOUND-001", ["GUI-UX-005", "GUI-UX-006", "GUI-LAYOUT-009"]),
+            ("GUI-EVENT-006", ["SES-CONFLICT-005", "SES-RETRY-006", "SES-REDACT-022"]),
+        ]
+        for id in ["TERRAIN-003", "MESH-WORKSPACE-001", "SPRITE-003", "TEXTURE-003", "CINEMA-003"] {
+            cases.push((id.clone(), ["GUI-LAYOUT-002", "GUI-LAYOUT-003", "GUI-LAYOUT-013", "GUI-EVENT-006"]))
+        }
+        let visiting = Set.new<str>()
+        let done = Set.new<str>()
+        for (owner, checks) in cases {
+            let deps = edges.lookup(owner) ?? []
+            for check in checks { assert deps.contains(check) }
+            check_workspace_graph(owner.clone(), edges, mut visiting, mut done)
+        }
+    }
+}

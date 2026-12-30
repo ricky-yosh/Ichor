@@ -1,0 +1,164 @@
+namespace ichorci
+
+priv fn debugger_ready(installed: bool, required: bool) -> bool fails { std.sys.IoError } {
+    if !installed && required { fail std.sys.io(.Invalid, "required LLDB is missing") }
+    installed
+}
+
+priv fn metal_available(probe: str) -> bool fails { std.sys.IoError } {
+    let lines = probe.trim().lines()
+    if !lines.is_empty() {
+        let last = lines[lines.len() - 1]
+        if last == "available" { return true }
+        if last == "absent" { return false }
+    }
+    fail std.sys.io(.Invalid, "unknown Metal probe verdict")
+}
+
+priv fn offscreen(out: str, root: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let probe = command(out, "metal.log", ["xcrun", "swift", "-module-cache-path", "$root/modules", "-e",
+        "import Metal; print(MTLCreateSystemDefaultDevice() == nil ? \"absent\" : \"available\")"])?
+    if !metal_available(probe)? {
+        let reason = "No Metal device. Editor and player offscreen checks were not run."
+        std.sys.write_text("$out/offscreen.log", "$reason\n")?
+        std.sys.Stdio.write_out("::warning::$reason\n")?
+        return
+    }
+    // Every scenario starts a nested compiler and a real service. Bound both
+    // levels so a large host does not schedule all twelve toolchains at once.
+    drivers(out, "rune", ["integration/", "--tag", "rune"], ["rune"], [("BLOOD_JOBS", "2")])?
+}
+
+priv fn software_only(summary: std.json.Value) -> bool {
+    let .Some(.Object { keys, .. }) = summary.get_view("errors") else { return false }
+    keys.len() == 0 && summary.get_view("publication_allowed") is .Some(.Bool { value: false })
+        && summary.get_view("qualification") is .Some(.Str { value: "incomplete" })
+}
+
+priv fn desktop_checks(out: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let dir = std.test.TempDir.with_prefix("ichor-platform")?
+    let result = try {
+        platform_delivery(out, dir.path())?
+        offscreen(out, dir.path())?
+    }
+    std.test.TempDir.close(move dir)?
+    result?
+}
+
+priv fn platform_delivery(out: str, root: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let build = "$root/build"
+    std.sys.Fs.create_dir_mode(build, 0o700)?
+    for name in headless() { let _ = std.sys.Fs.copy_file("build/$name", "$build/$name")? }
+    let _ = command(out, "bench-build.log", ["blood", "build", "--release", "ichorbench.main", "-o", "$build/ichor-bench"])?
+    let data = "$root/observations"
+    let collector = std.sys.Env.var_non_empty("ICHOR_PLATFORM_CHECK") ?? fail std.sys.io(.Invalid, "missing platform checker")
+    let _ = command(out, "platform.log", [collector, "collect", "--build", build, "--out", data.clone()])?
+    drivers(out, "platform", ["integration/", "--tag", "platform"], ["platform"],
+        [("ICHOR_PLATFORM_EVIDENCE", data.clone())])?
+    if !software_only(read_json("$data/summary.json")?) {
+        fail std.sys.io(.Invalid, "unexpected software observation scope or errors")
+    }
+    std.sys.Stdio.write_out("Mac software observations rechecked. Hardware and shipping qualification remain incomplete.\n")?
+}
+
+fn integrations(out: str, editor: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let targets: Vec<str> = ["integration/"]
+    for tag in separate() {
+        targets.push("--skip-tag")
+        targets.push(tag.clone())
+    }
+    drivers(out, "process", targets, ["smoke", "full"])?
+    // The portable control already ran in process. An installed debugger must pass live.
+    let required = std.sys.Env.var("ICHOR_REQUIRE_SOURCE_DEBUG") == .Some("1")
+    if debugger_ready(std.sys.Fs.exists("/usr/bin/lldb")?, required)? {
+        drivers(out, "lldb", ["integration/", "--tag", "lldb"], ["lldb"])?
+    } else {
+        let reason = "LLDB session skipped. /usr/bin/lldb is missing. Live native parity unverified."
+        std.sys.write_text("$out/source-debug.log", "$reason\n")?
+        std.sys.Stdio.write_out("::warning::$reason\n")?
+    }
+    drivers(out, "agent-smoke", ["integration/agent_bench_tests.blood"], ["bench"])?
+    if editor { desktop_checks(out)? }
+}
+
+priv fn copy_evidence(source: str, target: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.create_dir_mode(target, 0o700)?
+    for item in std.sys.Fs.list(source)? {
+        let path = "$source/${item.name}"
+        let dest = "$target/${item.name}"
+        if item.kind == .Dir { copy_evidence(path, dest)? }
+        else { let _ = std.sys.Fs.copy_file(path, dest)? }
+    }
+}
+
+priv fn run_records(path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let records: Vec<str> = []
+    if std.sys.Fs.exists(path)? {
+        for item in std.sys.Fs.list(path)? {
+            if item.name.starts_with("run-") && item.name.ends_with(".json") { records.push(item.name.clone()) }
+        }
+    }
+    records
+}
+
+priv fn collect_pilot(scratch: str, out: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for folder in std.sys.Fs.list(scratch)? {
+        if !folder.name.starts_with("ichor-qualify.") { continue }
+        let source = "$scratch/${folder.name}"
+        let target = "$out/${folder.name}"
+        std.sys.Fs.create_dir_mode(target, 0o700)?
+        for name in ["bin", "evidence"] {
+            if std.sys.Fs.exists("$source/$name")? { copy_evidence("$source/$name", "$target/$name")? }
+        }
+        for db in std.sys.Fs.list(source)? {
+            if !db.name.starts_with("db-") { continue }
+            let runs = "${db.name}/test-runs"
+            for record in run_records("$source/$runs")? {
+                std.sys.Fs.make_dir_all("$target/$runs")?
+                let _ = std.sys.Fs.copy_file("$source/$runs/$record", "$target/$runs/$record")?
+            }
+        }
+    }
+}
+
+priv fn validate_pilot(out: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folders: Vec<str> = []
+    for folder in std.sys.Fs.list(out)? {
+        if folder.name.starts_with("ichor-qualify.") { folders.push("$out/${folder.name}") }
+    }
+    if folders.len() != 1 { fail std.sys.io(.Invalid, "missing or ambiguous pilot run") }
+    let root = folders[0]
+    let hash = std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("$root/bin/ichord")?))
+    let release = read_json("$out/release.json")?
+    if release.get_view("ichord") != .Some(.Str { value: hash }) {
+        fail std.sys.io(.Invalid, "pilot used a different production server")
+    }
+    for phase in ["tests", "original", "minimized"] {
+        let path = "$root/db-$phase/test-runs"
+        let records = run_records(path)?
+        if records.len() != 1 { fail std.sys.io(.Invalid, "missing or ambiguous pilot verdict for $phase") }
+        let result = read_json("$path/${records[0]}")?
+        if !(result.get_view("engine") is .Some(.Str { value: "native" })) {
+            fail std.sys.io(.Invalid, "pilot $phase did not run natively")
+        }
+        if !fresh(result, if phase == "tests" { 7 } else { 1 }) {
+            fail std.sys.io(.Invalid, "expected fresh pilot execution for $phase")
+        }
+    }
+}
+
+fn pilot(out: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    // Replay scripts use absolute paths. Retain their working copies even on failure.
+    let dir = std.test.TempDir.with_prefix("ichor-pilot")?
+    let scratch = std.test.TempDir.keep(move dir)
+    let run = try command(out, "pilot.log", ["sh", "verification/qualify.sh", "--ci-server", "$out/production.sha256"],
+        "", [("TMPDIR", scratch.clone())])
+    collect_pilot(scratch, out)?
+    let _ = run?
+    validate_pilot(out)?
+}

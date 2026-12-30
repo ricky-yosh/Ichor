@@ -1,0 +1,179 @@
+namespace ichorplatform
+
+// On Darwin std.perf.now_ns uses CLOCK_UPTIME_RAW. Query its resolution,
+// independent of the durations actually observed by the fixture.
+extern service Resolution {
+    priv fn clock_getres(clock: i32, mut out: std.os.Timespec) -> i32 = "clock_getres"
+}
+
+priv fn resolution() -> u64 needs { Resolution } fails { std.sys.IoError } {
+    let time = std.os.Timespec { sec: 0, nsec: 0 }
+    let code = Resolution.clock_getres(std.os.CLOCK_UPTIME_RAW, mut time)
+    if code != 0 || time.sec != 0 || time.nsec <= 0 { fail invalid("CLOCK_UPTIME_RAW resolution") }
+    time.nsec.to_u64()
+}
+
+priv fn binaries(build: str) -> Map<str, str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let hashes: Map<str, str> = []
+    for name in binary_names() { hashes.insert(name.clone(), digest("$build/$name")?) }
+    hashes
+}
+
+priv fn procedures() -> Map<str, str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let hashes: Map<str, str> = []
+    for path in ["workspace.blood", "package.lock", "tools/ci/check.sh", "tools/ci/build-tools.sh",
+                 "integration/cleanup.sh", "tools/platform/manifest.json"] {
+        hashes.insert(path.clone(), digest(path)?)
+    }
+    for dir in ["tools/ci/native", "tools/platform/native", "tools/platform/bench", "integration"] {
+        for entry in std.sys.Fs.list(dir)? {
+            if !entry.name.ends_with(".blood") { continue }
+            let path = "$dir/${entry.name}"
+            hashes.insert(path.clone(), digest(path)?)
+        }
+    }
+    hashes
+}
+
+priv fn probe_receipt(path: str, plan: std.json.Value, compiler: str) -> std.json.Value
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = std.sys.Fs.resolve(path)?
+    let summary = read_json("$folder/summary.json")?
+    let files = artifacts(folder)?
+    let manifest = digest("tools/qualification/manifest.json")?
+    let env = read_json("$folder/environment.json")?
+    let recorded = std.json.decode<Map<str, str>>(field(summary, "artifacts").encode()) ?? fail invalid("probe artifacts")
+    if field(summary, "schema") != string("ichor.blood-probes/v1") || recorded != files
+        || field(summary, "manifest") != string(manifest) || files.lookup("inputs/manifest.json") != .Some(manifest.clone())
+        || files.lookup("environment.json") != field(summary, "environment").as_str()
+        || field(env, "target") != field(plan, "target") || field(env, "binary") != string(compiler) {
+        fail invalid("missing or stale probe inputs or artifacts")
+    }
+    for key in ["setup", "B-01", "B-02", "B-03", "B-04", "B-05", "B-06", "B-07", "B-08"] {
+        let item = read_json("$folder/$key.json")?
+        if field(item, "probe") != string(key) || field(item, "manifest") != string(manifest)
+            || !field(item, "outcome").is_str() || field(item, "outcome") != field(summary, "outcomes.$key") {
+            fail invalid("inconsistent $key probe")
+        }
+    }
+    obj([("source", string(folder)), ("summary", string(digest("$folder/summary.json")?)),
+        ("verified_files", num(files.len())), ("local_only", field(summary, "outcomes")),
+        ("target_qualification", string("incomplete"))])
+}
+
+priv fn observe(mut run: Run, name: str, input: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let out = run.out.clone()
+    let bench = "${run.build}/ichor-bench"
+    let result = try invoke(mut run, name, [bench, input.clone()])
+    if result is .Ok(data) && (try std.json.Value.parse(data)) is .Ok(rows) {
+        save("$out/$name.json", rows)?
+    } else { save("$out/$name.error.json", obj([("error", string("$name command or JSON failed"))]))? }
+}
+
+@derive(std.Json)
+priv struct Registration {
+    profile: std.json.Value, owners: std.json.Value, env: std.json.Value, binaries: Map<str, str>,
+    collector_revision: str, procedures: Map<str, str>, command: Vec<str>, started_ns: i64,
+}
+
+priv fn collect(mut run: Run, plan: std.json.Value, probes: str, args: Vec<str>)
+    needs { Resolution, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let out = run.out.clone()
+    let compiler = std.sys.which("blood", .BinaryOnly) ?? fail invalid("blood")
+    let hash = digest(std.sys.Fs.resolve(compiler)?)?
+    let target = invoke(mut run, "setup", ["/usr/bin/uname", "-sm"])?.trim()
+    if string(target) != field(plan, "target") { fail invalid("local fixture requires Darwin arm64") }
+    let version = invoke(mut run, "setup", ["blood", "--version"])?.trim()
+    let words = std.text.split_whitespace(version)
+    if words.len() < 2 || words[0] != "blood" || string(words[1]) != field(plan, "compiler") {
+        fail invalid("wrong Blood compiler")
+    }
+    let cpu = invoke(mut run, "setup", ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"], 300, "", [], true)?.trim()
+    let chip = if cpu.starts_with("Apple ") { string(cpu) } else { std.json.Value.Null }
+    let platform = invoke(mut run, "setup", ["/usr/bin/sw_vers", "-productVersion"])?.trim()
+    let ns = num(resolution()?)
+    let lane = put(put(field(plan, "clock"), "device", chip), "resolution_ns", ns)
+    let lanes = std.json.object()
+    for name in timings() { lanes.push(name, lane) }
+    let env = obj([("target", string(target)), ("os", string("macOS-$platform-arm64")), ("device", chip),
+        ("driver", string("CPU software only")), ("compiler", string(version)), ("compiler_digest", string(hash)),
+        ("locale", string("C")), ("timezone", string("UTC")), ("resolution_ns", ns), ("timing_lanes", lanes.finish())])
+    let revision = invoke(mut run, "setup", ["git", "-C", std.sys.Fs.resolve(".")?, "rev-parse", "HEAD"])?.trim()
+    let registration = Registration { profile: plan.clone(), owners: owners(plan)?, env,
+        binaries: binaries(run.build)?, collector_revision: revision, procedures: procedures()?,
+        command: args.clone(), started_ns: std.sys.Clock.wall().ns }
+    save("$out/registration.json", registration)?
+    if !probes.is_empty() {
+        let receipt = probe_receipt(probes, plan, hash) catch {
+            std.sys.IoError { path, .. } => obj([("error", string(path))])
+        }
+        save("$out/probes.json", receipt)?
+    }
+    observe(mut run, "lifecycle", "lifecycle")?
+    for fixture in items(field(plan, "fixtures")) {
+        let id = field(fixture, "id").as_str() ?? fail invalid("fixture")
+        for mode in items(field(plan, "sampling.modes")) {
+            let name = mode.as_str() ?? fail invalid("mode")
+            let request = obj([("request", field(fixture, "request")), ("mode", mode.clone()),
+                ("warmup", field(plan, "sampling.warmup")), ("repeats", field(plan, "sampling.repeats"))])
+            observe(mut run, "$id-$name", request.encode())?
+        }
+    }
+    if (try collect_delivery(mut run)) is .Err(error) {
+        save("$out/delivery.error.json", obj([("error", string(error.path))]))?
+    }
+    if registration.binaries != binaries(run.build)? || hash != digest(std.sys.Fs.resolve(compiler)?)? {
+        fail invalid("build changed during collection")
+    }
+    let current = invoke(mut run, "revision", ["git", "-C", std.sys.Fs.resolve(".")?, "rev-parse", "HEAD"])?.trim()
+    if current != registration.collector_revision || procedures()? != registration.procedures {
+        fail invalid("collector revision or procedures changed during collection")
+    }
+    for name in ["a", "b"] {
+        let game = "$out/packages/$name/game"
+        if !std.sys.Fs.exists(game)? || std.sys.Fs.lstat(game)?.kind != .File { continue }
+        let output = invoke(mut run, "links-$name", ["/usr/bin/otool", "-L", game])?
+        let lines = output.lines()
+        if lines.is_empty() { fail invalid("otool") }
+        save("$out/links-$name.json", lines.slice(1, lines.len()))?
+    }
+}
+
+fn collect_command(args: Vec<str>, plan: std.json.Value) -> u8
+    needs { Resolution, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    let build = "build"
+    let out = ""
+    let probes = ""
+    let i: u64 = 1
+    while i < args.len() {
+        if i + 1 == args.len() { fail invalid("missing directory") }
+        match args[i] {
+            "--build" => { build = args[i + 1].clone() },
+            "--out" => { out = args[i + 1].clone() },
+            "--probes" => { probes = args[i + 1].clone() },
+            _ => fail invalid("unexpected option"),
+        }
+        i += 2
+    }
+    if out.is_empty() { fail invalid("use --out DIRECTORY") }
+    let parent = std.path.parent(out) ?? "."
+    if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
+    std.sys.Fs.create_dir_mode(out, 0o700)?
+    out = std.sys.Fs.resolve(out)?
+    std.sys.Fs.create_dir_mode("$out/logs", 0o700)?
+    let scratch = std.test.TempDir.with_prefix("ichor-platform")?
+    defer std.test.TempDir.close_quiet(move scratch)
+    let attempt = try {
+        let run = Run { out: out.clone(), scratch: scratch.path(), build: std.sys.Fs.resolve(build)?,
+            env: run_environment(scratch.path())? }
+        collect(mut run, plan, probes, args)?
+    }
+    if attempt is .Err(error) {
+        save("$out/setup.error.json", obj([("error", string(error.path))]))?
+    }
+    let report = make_report(out, plan)?
+    save("$out/summary.json", report)?
+    std.sys.Stdio.write_out("${std.json.encode(report.outcomes)}\nTarget qualification: ${report.qualification}\n")?
+    if report.qualification == "failed" || !report.errors.is_empty() || report.prerequisites.get_view("error").is_some() { 1 } else { 0 }
+}

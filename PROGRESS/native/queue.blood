@@ -1,0 +1,178 @@
+namespace progress
+
+fn queue_join(items: Vec<str>) -> str {
+    let joined = std.text.join(items, ", ")
+    if joined.is_empty() { "—" } else { joined }
+}
+
+priv fn queue_name_table(body: str, letter: u8) -> Map<str, str> fails { Invalid } {
+    let names: Map<str, str> = []
+    for line in body.lines() {
+        if !line.starts_with("| ") || line.len() < 4 || line.byte(2) != letter { continue }
+        let end = queue_digits(line, 3)
+        if end == 3 { continue }
+        let divider = if letter == 'M' { " | " } else { " " }
+        if !line[end..].starts_with(divider) { continue }
+        let cells = line[end + divider.len()..].clone().split("|")
+        if cells.len() < 2 || cells[0].len() < 2 || !cells[0].ends_with(" ") { continue }
+        let key = line[2..end].clone()
+        require(!names.contains(key), "duplicate table entry $key")?
+        names.insert(key, cells[0][0..cells[0].len() - 1].clone())
+    }
+    names
+}
+
+fn queue_stage_row(gate: Milestone, name: str) -> str fails { Invalid } {
+    let mid = gate.id
+    let error = "ambiguous prerequisites for $mid"
+    let deps = Set.new<str>()
+    for key in gate.r#requires { require(deps.insert(key.clone()), error)? }
+    let conditions: Vec<str> = []
+    for item in gate.conditional_requires {
+        require(deps.insert(item.id.clone()) && !item.when.trim().is_empty(), error)?
+        conditions.push("${item.id} when ${item.when}")
+    }
+    let probes = Set.new<str>()
+    for key in gate.required_probes { require(probes.insert(key.clone()), error)? }
+    for key in gate.claim_specific_probes { require(probes.insert(key.clone()), error)? }
+    "| [$mid](#${mid.lower()}) | $name | ${queue_join(gate.r#requires)} | ${queue_join(conditions)} | ${queue_join(gate.required_probes)} | ${queue_join(gate.claim_specific_probes)} | ${queue_join(gate.qualification_refs)} | ${gate.candidate_contracts.len()} |"
+}
+
+priv fn queue_qualifications(root: str, gates: Gates, mut lines: Vec<str>) needs { std.sys.Fs } fails { Invalid } {
+    require(!gates.qualification.is_empty(), "missing qualification ladder")?
+    let claims = queue_name_table(read(root, gates.qualification[0].source)?, 'Q')?
+    for probe in gates.blood {
+        lines.push("| [${probe.id}](../${probe.source}) | ${probe.claim} | ${queue_join(probe.r#requires)} | — | ${probe.status} |")
+    }
+    for gate in gates.qualification {
+        let .Some(claim) = claims.lookup(gate.id) else { fail Invalid { message: "missing claim ${gate.id}" } }
+        let deps = gate.r#requires.clone()
+        for key in gate.required_probes { deps.push(key.clone()) }
+        lines.push("| [${gate.id}](../${gate.source}) | $claim | ${queue_join(deps)} | ${queue_join(gate.claim_specific_probes)} | ${gate.status} |")
+    }
+}
+
+fn queue(root: str, data: Registry, gates: Gates, definitions: Map<str, Definition>) -> str
+    needs { std.sys.Fs } fails { Invalid } {
+    let owners: Map<str, str> = []
+    let rows: Map<str, Capability> = []
+    let gaps: Map<str, Capability> = []
+    let leaves = Set.new<str>()
+    let known = Set.new<str>()
+    for row in data.capabilities {
+        leaves.insert(row.id.clone())
+        if row.kind == "contracted" {
+            require(!row.contract_ids.is_empty(), "missing contract for ${row.id}")?
+            let key = row.contract_ids[0]
+            known.insert(key.clone())
+            owners.insert(key.clone(), row.primary_milestone.clone())
+            rows.insert(key.clone(), row.clone())
+        } else if row.kind == "uncontracted" {
+            require(row.gap_type == "scope-review" || row.gap_type == "profile-evidence", "unknown candidate type")?
+            gaps.insert(row.id.clone(), row.clone())
+        }
+    }
+    for probe in gates.blood { known.insert(probe.id.clone()) }
+    let names = queue_name_table(read(root, "PROGRESS/milestones.md")?, 'M')?
+    let stages = Set.new<str>()
+    let order: Vec<str> = []
+    let decisions = gates.accepted_decisions.clone()
+    for decision in gates.decisions { decisions.push(decision.clone()) }
+    for decision in gates.parallel_decisions { decisions.push(decision.clone()) }
+    let routed = Set.new<str>()
+    for gate in gates.milestones {
+        require(stages.insert(gate.id.clone()) && names.contains(gate.id), "milestone table differs from gate registry")?
+        order.push(gate.id.clone())
+        for key in gate.decision_refs { routed.insert(key.clone()) }
+    }
+    require(names.len() == stages.len(), "milestone table differs from gate registry")?
+    order.sort()
+    let expected = Set.new<str>()
+    let statuses: Vec<str> = []
+    for decision in decisions {
+        require(routed.contains(decision.id), "unrouted decision")?
+        expected.insert(decision.id.clone())
+        if !statuses.contains(decision.status) { statuses.push(decision.status.clone()) }
+    }
+    require(expected.len() == routed.len(), "unrouted decision")?
+    let reuse: Map<str, Vec<str>> = []
+    for edge in gates.integration_relations {
+        let keys = reuse.lookup(edge.consumer) ?? []
+        for key in edge.consumes {
+            require(edge.consumer != key && !keys.contains(key), "invalid reuse ${edge.consumer} → $key")?
+            keys.push(key.clone())
+        }
+        keys.sort()
+        reuse.insert(edge.consumer.clone(), move keys)
+    }
+    let digest = ""
+    for line in read(root, "PROGRESS/matrix.md")?.lines() {
+        if line.starts_with("Contract definition digest") { digest = line.clone(); break }
+    }
+    require(!digest.is_empty(), "missing definition digest")?
+    let interfaces = gates.subsystem_dependencies
+    let lines: Vec<str> = [
+        "# Implementation queue", "",
+        r#"Generated by `"$tools/progress" queue`. Use `--check` for a read-only comparison."#,
+        "Choose a workflow or stage. Use **Coverage** on the contract row to open its exact [matrix](matrix.md) entry, including separate backend, CLI and GUI references. Record runs by ID in [work.md](work.md) with [evidence](evidence.md) for the build, profile and fixture.",
+        "For UI work compare [current editor paths](../docs/design/audit/README.md) with the linked [reference scope](matrix.md#design-references).",
+        "The [accepted directions](decisions.md#approved-decisions) define the product. The proposed acceptance checks below record no approvals or test results.", "", digest, "",
+        "[${owners.len()} checks](matrix.md) · [${data.groups.len()} groups](capabilities.json) · [${gaps.len()} uncontracted candidates](#uncontracted-candidates) · [${interfaces.relations.len()} subsystem interfaces](../${interfaces.source})", "",
+        "## Evidence order", "",
+        "The [gate registry](gates.json) orders [milestone exits](milestones.md#dependency-dag). Implementation and independent probes can overlap. M6 consumes the applicable M5 simulation evidence. Choose required, optional and excluded fixtures per profile in a manifest.", "",
+        "| Stage | Work | Requires | Conditional | Probes | Claim-specific probes | Qualification refs | Checks |",
+        "| --- | --- | --- | --- | --- | --- | --- | ---: |",
+    ]
+    for mid in order {
+        for gate in gates.milestones {
+            if gate.id == mid { lines.push(queue_stage_row(gate, names.get(mid) ?? "")?) }
+        }
+    }
+    for line in ["", "### Blood and target qualification", "",
+                  "| Gate | Claim | Requires | Claim-specific probes | Registry status |",
+                  "| --- | --- | --- | --- | --- |"] { lines.push(line.clone()) }
+    queue_qualifications(root, gates, mut lines)?
+    for line in ["", "## Cross-stage journeys", "",
+                  "These curated summaries trace selected [cross-stage checks](milestones.md#cross-stage-checks). The linked plans define the observations. The generator checks ID references and game fixture names. Use the [handoff tests](../integration/queue_tests.blood) to compare key handoffs with their sources.", "",
+                  "Keep headless, editor, offline and device evidence separate. At M7 distinguish authoring targets from game packages. The [release trace](../docs/architecture/delivery/release-trace.md) separates installation from M8 recovery.", "",
+                  "| Fixture or workflow | Selected handoffs |", "| --- | --- |"] { lines.push(line.clone()) }
+    for line in queue_journeys(root, owners, stages)? { lines.push(line.clone()) }
+    for line in ["",
+                  "Use the [design traces](../docs/architecture/decision-queue.md#end-to-end-acceptance-fixtures) for the animated door, crowded room, animated environment and extension failure. Measure [agent benchmarks](../docs/architecture/tooling/agent-ux.md#benchmark-fixture-workflows) at M7.", "",
+                  "## Contracted work", "",
+                  "Each [registry](capabilities.json) leaf appears at its primary assessment. Reuse comes from the gate registry. Other references come from the owner assertion. Both can point to later stages without changing the prerequisite graph. See the [decision guide](decisions.md) for the scope of each review."] { lines.push(line.clone()) }
+    for mid in order {
+        for gate in gates.milestones {
+            if gate.id != mid { continue }
+            lines.push("\n### $mid\n")
+            for status in statuses {
+                let refs: Vec<str> = []
+                for d in decisions {
+                    if d.status == status && gate.decision_refs.contains(d.id) {
+                        refs.push("[${d.id}](../${d.source})")
+                    }
+                }
+                if !refs.is_empty() { lines.push("- $status · ${queue_join(refs)}") }
+            }
+            for artifact in gate.required_approval_artifacts { lines.push("- Required artifact · $artifact") }
+            if !gate.candidate_contracts.is_empty() {
+                lines.push("\n| Group | Leaf | Owner | Registry reuse | Other references | Coverage |")
+                lines.push("| --- | --- | --- | --- | --- | --- |")
+            }
+            for key in gate.candidate_contracts {
+                let .Some(row) = rows.get_view(key) else { fail Invalid { message: "unknown owner $key" } }
+                let .Some(definition) = definitions.get_view(key) else { fail Invalid { message: "missing definition $key" } }
+                let reused = reuse.lookup(key) ?? []
+                let refs: Vec<str> = []
+                let mentioned = queue_references(definition.body, known)?
+                for ref in mentioned.items_view() {
+                    if ref != key && !reused.contains(ref) { refs.push(ref.clone()) }
+                }
+                refs.sort()
+                lines.push("| ${row.group} | ${row.id} | [$key](../${row.contract_source}) | ${queue_join(reused)} | ${queue_join(refs)} | [matrix](matrix.md#${key.lower()}) |")
+            }
+        }
+    }
+    queue_candidates(root, gaps, leaves, stages, mut lines)?
+    std.text.join(lines, "\n")
+}

@@ -1,0 +1,182 @@
+namespace delivery
+
+priv fn mock_environment(root: str) -> Smoke needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.create_dir_mode("$root/work", 448)?
+    std.sys.Fs.create_dir_mode("$root/home", 448)?
+    Smoke { base: root.clone(), path: "/bin:/usr/bin", probe_tool: "$root/probe" }
+}
+
+priv fn smoke_script(path: str, script: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.AtomicFile.create(path, 448)?
+    if (try file.write_all("#!/bin/sh\n$script\n")).is_err() {
+        file.abort()
+        fail invalid("fixture write failed")
+    }
+    file.commit()?
+}
+
+test "smoke isolates child commands and never forwards private failure output" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let s = mock_environment(root)?
+        let out = s.run("isolation", "/bin/sh", ["-c", r#"pwd; echo "$HOME"; echo "$ICHOR_BIN_DIR""#])?
+        assert out == "$root/work\n$root/home\n\n"
+        let err = try s.run("rpc", "/bin/sh", ["-c", r#"echo "$0"; echo "$0" >&2; exit 1"#, "private.grant"])
+        assert err is .Err(e) && e.path.contains("failed") && !e.path.contains("private.grant")
+        let late = try s.run("rpc", "/bin/sh", ["-c", "sleep 30", "private.grant"], 1)
+        assert late is .Err(timeout) && timeout.path == "rpc timed out"
+    }
+}
+
+test "smoke closes a mismatched session even when the launcher loses its locator" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let s = mock_environment(root)?
+        let tool = "$root/ichor"
+        smoke_script(tool, """
+case "$1" in
+  new) touch "$$TMPDIR/grant"; printf '{"endpoint":"%s/grant"}' "$$TMPDIR";;
+  status) echo '{}';;
+  close) touch "$$TMPDIR/closed"; test ! -e "$$TMPDIR/lost" && rm "$$TMPDIR/grant";;
+  --endpoint) test "$2" = "$$TMPDIR/grant" && test "$3" = --json && test "$4" = server.stop && test "$5" = '{}' && rm "$2";;
+  *) exit 2;;
+esac
+""")?
+        let bad = try s.session(tool, "Maze Studio", "new")
+        assert bad is .Err(e) && e.path.contains("status disagree")
+        assert std.sys.Fs.exists("$root/closed")? && !std.sys.Fs.exists("$root/grant")?
+        std.sys.Fs.rename("$root/closed", "$root/lost")?
+        let lost = try s.session(tool, "Maze Studio", "new")
+        assert lost is .Err(close_error) && close_error.path.contains("close failed")
+        assert std.sys.Fs.exists("$root/closed")? && !std.sys.Fs.exists("$root/grant")?
+    }
+}
+
+test "smoke refuses incomplete desktop and distinguishes skips from failed probes" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let s = mock_environment(root)?
+        std.sys.Fs.make_dir_all("$root/Ichor.app")?
+        let missing = try smoke(root, true)
+        assert missing is .Err(e) && e.path.contains("both desktop")
+        smoke_script("$root/ichor-editor", "echo ichor-editor")?
+        smoke_script("$root/ichor-player", "echo ichor-player")?
+        smoke_script("$root/ichor-speech", "exit 1")?
+        for reason in ["no-console", "no-metal"] {
+            smoke_script(s.probe_tool, "echo $reason")?
+            assert s.desktop(root, root, "")? == "not run ($reason)"
+        }
+        smoke_script(s.probe_tool, "echo unknown")?
+        let unknown = try s.desktop(root, root, "")
+        assert unknown is .Err(bad) && bad.path.contains("invalid window")
+    }
+}
+
+test "smoke terminates and reaps the app on a failed window probe" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let s = mock_environment(root)?
+        smoke_script("$root/app", """
+trap 'touch "$$TMPDIR/terminated"; exit 0' TERM
+touch "$$TMPDIR/started"
+while :; do sleep 1; done
+""")?
+        smoke_script(s.probe_tool, """
+for i in 1 2 3 4 5; do
+    if test -e "$$TMPDIR/started"; then echo no-console; exit 0; fi
+    sleep 1
+done
+exit 1
+""")?
+        let failure = try s.window("$root/app", [])
+        assert failure is .Err(e) && e.path.contains("did not open")
+        assert std.sys.Fs.exists("$root/terminated")?
+    }
+}
+
+test "smoke follows both examples and resumes the installed starter offline" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let cli = "$root/Ichor-CLI"
+        std.sys.Fs.make_dir_all(cli)?
+        let manifest = r#"{"build":{"profile":"release","project_id":"Maze Studio"}}"#
+        let digest = std.enc.hex_32(std.crypto.sha256(manifest))
+        smoke_script("$cli/ichor", """
+set -eu
+case "$1" in
+  new|open)
+    mkdir -p "$2"
+    trusted=true
+    if test "$1" = open; then trusted=false; test "$$PATH" = /bin:/usr/bin; fi
+    case "$2" in
+      */roguelike) echo '{"game":{"dimension":2}}' > "$2/module.json";;
+      */shooter) echo '{"game":{"dimension":3}}' > "$2/module.json";;
+    esac
+    printf '{"endpoint":"%s/%s","project_id":"%s","scene_id":"scene-main","trusted_source":%s}'  "$2" "$1" "$$(basename "$2")" "$$trusted" > "$$TMPDIR/connection"
+    touch "$2/$1"
+    cat "$$TMPDIR/connection";;
+  status) cat "$$TMPDIR/connection";;
+  --endpoint)
+    test -f "$2"
+    printf '{"operation":"session.info","jsonrpc":"2.0","id":1,"result":%s}' "$$(cat "$$TMPDIR/connection")";;
+  close) rm -f "$2/new" "$2/open";;
+  build) touch "$2/built";;
+  play)
+    test -f "$2/built"
+    case "$4" in
+      dddddddde.) echo 'Tick 10 Floor 2/3';;
+      f.wwwddtf.) echo 'Tick 10 Ridge secured!';;
+      ddwwdddd) echo 'Tick 8 Player 1 Position [6.0,-2.0,0.0]'; echo 'Exit reached!';;
+      *) exit 2;;
+    esac;;
+  package)
+    mkdir -p "$2/.ichor/exports/$digest"
+    printf '%s' '$manifest' > "$2/.ichor/exports/$digest/manifest.json"
+    echo 'Package $digest'
+    echo 'Active release build';;
+  *) exit 2;;
+esac
+""")?
+        smoke_script("$cli/ichor-install", """
+set -eu
+test "$$PATH" = /bin:/usr/bin
+test ! -e "$$TMPDIR/Maze Studio"
+case "$1" in
+  verify) test "$3" = '$digest'; cat "$2/manifest.json";;
+  install) test "$4" = '$digest'; mkdir "$2";;
+  play)
+    test ! -e "$$TMPDIR/package"
+    test "$3" = '$digest'
+    if test "$5" = '[1,1,1]'; then
+      touch "$2/saved"
+      echo '{"frame":{"tick":3},"position":[2,0,0]}'
+    else
+      test -f "$2/saved"
+      test "$5" = '[-3]'
+      echo '{"frame":{"tick":4},"position":[2,-1,0]}'
+    fi;;
+  *) exit 2;;
+esac
+""")?
+        assert smoke(root, false)? == "not run"
+    }
+}
+
+test "starter position compares the three numeric coordinates" {
+    let expected: Vec<f64> = [6.0, -2.0, 0.0]
+    assert at_position("[6, -2, 0]", expected)
+    assert at_position("[6.0,-2.0,0.0]", expected)
+    assert !at_position("[6.0,2.0,0.0]", expected)
+    assert !at_position("[6.0,-2.0]", expected)
+    assert !at_position("[6.0,-2.0,false]", expected)
+}

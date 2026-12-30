@@ -67,10 +67,11 @@ rg -F GUI-UX-009 PROGRESS/{queue,matrix,implementation,work}.md docs/architectur
   For reference changes follow the [edition and alias rules](../docs/design/revisions.md).
   The [v3 ledger](../docs/design/sea-glass-v3.md) is an immutable input.
   Its two tables supply the atlas-to-clip links. Keep the
-  [source map](../docs/design/provenance.tsv) complete. Run
-  `python3 PROGRESS/tools/media.py` to compare routes, hashes and sizes.
-  Add `--decode` with ffprobe and ffmpeg for a full decode of stills and
-  clips. These checks validate the library only.
+  [source map](../docs/design/provenance.tsv) complete.
+  [Build the checker](#reproduce-the-inventory-and-matrix) and run
+  `"$tools/progress" media` to compare routes, hashes and sizes. Add
+  `--decode` with ffprobe, ffmpeg and xmllint to decode stills and clips
+  and parse SVG roots. These checks validate the library only.
 - [Milestones](milestones.md) and [gates](gates.json) route checks,
   [Blood prerequisites](decisions.md#blood-qualification-gates) and
   [profile approval](decisions.md#pending-decisions). Reuse IDs across
@@ -90,30 +91,42 @@ Update [implementation.md](implementation.md) when a check gains a direct
 test, a test moves or its remaining work changes. List each contracted ID
 once in its registry group. Share a row only when the code, test and gap
 apply to every listed ID. Keep uncontracted candidates in [scope review](scope-review.md).
-Regenerate the matrix and queue from the repository root.
+Build the standalone checker from the repository root with
+[Blood 0.0.26](../docs/research/blood-setup.md). Keep the binary outside
+the product build directory.
 
 ```sh
-python3 PROGRESS/tools/render.py
-python3 PROGRESS/tools/queue.py
+tools=$(mktemp -d)
+sh tools/ci/build-tools.sh "$tools" progress
+```
+
+After changing the inputs, regenerate the matrix before the queue.
+The queue checks the matrix before writing anything.
+
+```sh
+"$tools/progress" render
+"$tools/progress" queue
 ```
 
 For a read-only review, run the following checks. The implementation
 checker resolves source paths and exact test names in this checkout.
 The matrix renderer also checks the ID and group mapping in documentation
-copies without engine files. The three validators need only Python.
+copies without engine files. The commands use the current directory
+as the checkout root. The tests run from the standalone package.
 
 ```sh
-python3 PROGRESS/tools/implementation.py
-python3 PROGRESS/tools/render.py --check
-python3 PROGRESS/tools/queue.py --check
-python3 -m unittest discover -s PROGRESS/tools -p 'test_*.py'
+"$tools/progress" implementation
+"$tools/progress" render --check
+"$tools/progress" queue --check
+"$tools/progress" media
+(cd PROGRESS/native && BLOOD_NO_VERDICT_CACHE=1 blood test --engine native)
 ```
 
 With the [Blood workspace](../integration/README.md) ready, run the
 regression cases against disposable copies.
 
 ```sh
-BLOOD_NO_VERDICT_CACHE=1 blood test integration/ --tag progress --engine native --timeout 600
+ICHOR_PROGRESS_BIN="$tools/progress" BLOOD_NO_VERDICT_CACHE=1 blood test integration/ --tag progress --engine native --timeout 600
 ```
 
 The renderer also compares the dependency rows in `gates.json`
@@ -124,7 +137,7 @@ runs them without publishing contract text or posting PR comments.
 
 ## Inspect canonical contract changes
 
-The [parser](tools/contract_definitions.py) reads Markdown under
+The [parser](native/definitions.blood) reads Markdown under
 `docs/architecture/` recursively. It recognizes ID-leading table rows and
 bullets (including indented continuations), plus the service table's
 second-column IDs. The six listed indexes and `B-*` probes are excluded.

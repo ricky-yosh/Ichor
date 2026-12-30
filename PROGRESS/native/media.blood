@@ -1,0 +1,174 @@
+namespace progress
+
+priv const MOCKUPS: str = "docs/architecture/tooling/mockups/"
+priv const MEDIA_COLUMNS: str = "original\tbytes\tsha256\tedition\troutes\tcanonical\tdisposition\treason"
+
+priv struct MediaRoutes {
+    priv files: Set<str> = Set.new(),
+    priv pairs: Set<str> = Set.new(),
+}
+
+priv fn media_routes(root: str) -> MediaRoutes needs { std.sys.Fs } fails { Invalid } {
+    let result = MediaRoutes {}
+    let studies = catalog(root)?
+    for key in studies.keys_view() {
+        let study = studies.get(key) catch { NotFound {} => fail Invalid { message: "missing study $key" } }
+        for path in study.paths {
+            result.files.insert("docs/design/$path")
+            result.pairs.insert("docs/design/$path\t$key")
+        }
+    }
+    let entries = std.sys.Fs.list("$root/$MOCKUPS") catch {
+        std.sys.IoError { .. } => fail Invalid { message: "cannot list $MOCKUPS" }
+    }
+    for entry in entries {
+        if entry.name.ends_with(".svg") {
+            result.files.insert("$MOCKUPS${entry.name}")
+            result.pairs.insert("$MOCKUPS${entry.name}\tdiagram")
+        }
+    }
+    result
+}
+
+// Source names and notes may contain quoted tabs, line breaks and doubled quotes.
+priv fn parse_provenance(body: str) -> Vec<Vec<str>> fails { Invalid } {
+    let text = body.replace("\r\n", "\n").replace("\r", "\n")
+    let rows: Vec<Vec<str>> = []
+    let header = false
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == '\n' && header { i += 1; continue }
+        let fields: Vec<str> = []
+        while true {
+            let field = ""
+            if i < text.len() && text.byte(i) == '"' {
+                i += 1
+                while true {
+                    let end = text.find_from("\"", i) ?? text.len()
+                    require(end < text.len(), "unterminated provenance field")?
+                    field.push(text[i..end])
+                    i = end + 1
+                    if i == text.len() || text.byte(i) != '"' { break }
+                    field.push("\"")
+                    i += 1
+                }
+                require(i == text.len() || text.byte(i) == '\n' || text.byte(i) == '\t', "invalid provenance quoting")?
+            } else {
+                let start = i
+                while i < text.len() && text.byte(i) != '\t' && text.byte(i) != '\n' { i += 1 }
+                field = text[start..i].clone()
+            }
+            require(!field.is_empty(), "empty provenance field")?
+            fields.push(move field)
+            if i == text.len() { break }
+            i += 1
+            if text.byte(i - 1) == '\n' { break }
+        }
+        if !header {
+            require(fields == MEDIA_COLUMNS.split("\t"), "invalid provenance columns")?
+            header = true
+        } else {
+            require(fields.len() == 8, "incomplete provenance row")?
+            rows.push(move fields)
+        }
+    }
+    require(header, "missing provenance columns")?
+    rows
+}
+
+priv fn media_rows(root: str) -> Vec<Vec<str>> needs { std.sys.Fs } fails { Invalid } {
+    parse_provenance(read(root, "docs/design/provenance.tsv")?)?
+}
+
+priv fn media_source(path: str, hash: str) -> bool {
+    if !(path.starts_with("docs/design/") || path.starts_with(MOCKUPS)) || path.contains("\\") ||
+        hash.len() != 64 { return false }
+    for part in path.split("/") {
+        if part.is_empty() || part == "." || part == ".." { return false }
+    }
+    for i in 0..hash.len() {
+        let c = hash.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    true
+}
+
+priv fn media_fingerprint(root: str, name: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    require(regular(root, name), "unsafe media: $name")?
+    let bytes = std.sys.Fs.read("$root/$name") catch {
+        std.sys.IoError { .. } => fail Invalid { message: "cannot read $name" }
+    }
+    "${bytes.len()}:${std.enc.hex_32(std.crypto.sha256(bytes))}"
+}
+
+priv fn validate_media(root: str, rows: Vec<Vec<str>>, routes: MediaRoutes) -> Vec<str>
+    needs { std.sys.Fs } fails { Invalid } {
+    let seen = Set.new<str>()
+    let retirements = Set.new<str>()
+    let retained = Set.new<str>()
+    let declared = Set.new<str>()
+    let hashes = Map.new<str, str>()
+    let unique = Set.new<str>()
+    for row in rows {
+        let original = row[0]
+        let name = row[5]
+        let role = row[6]
+        let size = std.num.parse_u64(row[1]) ?? 0
+        require(size > 0 && media_source(original, row[2]) && seen.insert(original.clone()),
+            "invalid or duplicate source: $original")?
+        let keys = Set.new<str>()
+        for key in row[4].split(",") { keys.insert(key.clone()) }
+        if role == "superseded" {
+            require(name == "-" && keys.len() == 1 && retired(row[4]) &&
+                retirements.insert(row[4].clone()), "invalid retirement: $original")?
+            continue
+        }
+        for key in keys.items_view() {
+            let pair = "$name\t$key"
+            require(routes.pairs.contains(pair), "unrouted media: $original")?
+            require(role == "duplicate" || declared.insert(pair.clone()), "duplicate route: $original")?
+        }
+        if !hashes.contains(name) { hashes.insert(name.clone(), media_fingerprint(root, name)?) }
+        let fingerprint = "$size:${row[2]}"
+        require((hashes.get(name) ?? "") == fingerprint, "size or hash mismatch: $original")?
+        if role == "duplicate" { continue }
+        if role == "alias" {
+            let owner = alias(row[4])
+            require(keys.len() == 1 && owner != row[4] && routes.pairs.contains("$name\t$owner"),
+                "unapproved alias: $original")?
+            continue
+        }
+        let expected = if keys.len() > 1 { "shared" } else if keys.contains("diagram") { "historical" }
+            else if name.contains("/alternatives/") { "alternative" } else { "primary" }
+        require(role == expected && retained.insert(name.clone()), "wrong disposition: $original")?
+        require(unique.insert(fingerprint.clone()), "duplicate physical media: $original")?
+    }
+    require(declared.len() == routes.pairs.len() && retirements.len() == retired_keys().len() &&
+        retained.len() == routes.files.len(), "incomplete media coverage")?
+    let files: Vec<str> = []
+    for file in retained.items_view() { files.push(file.clone()) }
+    files.sort()
+    files
+}
+
+fn media(root: str, decode: bool) -> str needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    let rows = media_rows(root)?
+    let files = validate_media(root, rows, media_routes(root)?)?
+    let counts = Map.new<str, u64>()
+    let frames: u64 = 0
+    for file in files {
+        let parts = file.split(".")
+        let suffix = parts[parts.len() - 1]
+        let count = counts.get(suffix) ?? 0
+        counts.insert(suffix.clone(), count + 1)
+        if decode { frames += decode_media("$root/$file")? }
+    }
+    let result = "${rows.len()} sources, ${files.len()} distinct files, {"
+    for suffix in counts.keys_view() {
+        if !result.ends_with("{") { result.push(", ") }
+        result.push("'.$suffix': ${counts.get(suffix) ?? 0}")
+    }
+    result.push("}")
+    if decode { result.push("\n$frames video frames. Stills decoded and SVG roots parsed.") }
+    result
+}

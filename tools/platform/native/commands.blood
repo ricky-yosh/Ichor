@@ -1,0 +1,139 @@
+namespace ichorplatform
+
+struct Run {
+    out: str, scratch: str, build: str, env: Map<str, str>, index: u64 = 0,
+}
+
+fn run_environment(scratch: str) -> Map<str, str>
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let env: Map<str, str> = []
+    for name in ["HOME", "TMPDIR"] {
+        std.sys.Fs.create_dir_mode("$scratch/$name", 0o700)?
+        env.insert(name.clone(), "$scratch/$name")
+    }
+    let path: Vec<str> = []
+    for tool in ["blood", "clang", "git"] {
+        let program = std.sys.which(tool, .BinaryOnly) ?? fail invalid("missing $tool")
+        path.push(std.path.parent(std.sys.Fs.resolve(program)?) ?? fail invalid(tool))
+    }
+    path.push("/usr/bin:/bin:/usr/sbin:/sbin")
+    env.insert("PATH", std.text.join(path, ":"))
+    env.insert("BLOOD_NO_VERDICT_CACHE", "1")
+    env.insert("LC_ALL", "C")
+    env.insert("TZ", "UTC")
+    env
+}
+
+@derive(std.Json)
+priv struct CommandLog {
+    argv: Vec<str>, cwd: str, env: Map<str, str>, stdin: str = "", expected_exit: Option<u8>,
+    started_ns: i64, ended_ns: i64 = 0, exit: Option<i64> = .None,
+    stdout: str = "", stderr: str = "", timed_out: bool = false, timeout_seconds: u64,
+    launch_error: Option<str> = .None,
+}
+
+fn invoke(mut run: Run, label: str, argv: Vec<str>, seconds: u64 = 420,
+          cwd: str = "", env: Map<str, str> = [], optional: bool = false) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    run.index += 1
+    let prefix = if run.index < 10 { "00" } else { "0" }
+    let file = "${run.out}/logs/$prefix${run.index}-$label.json"
+    let cmd = std.sys.argv_command(argv)
+    cmd.stdout = .Capture
+    cmd.cwd = if cwd.is_empty() { run.scratch.clone() } else { cwd.clone() }
+    let settings = if env.is_empty() { run.env.clone() } else { env.clone() }
+    let entries: Vec<str> = []
+    for key in settings.keys_view() {
+        if settings.lookup(key) is .Some(value) { entries.push("$key=$value") }
+    }
+    cmd.env = .Some(entries)
+    std.sys.timeout(mut cmd, seconds * 1_000_000_000)
+    let record = CommandLog { argv: argv.clone(), cwd: cmd.cwd.clone(), env: settings, timeout_seconds: seconds,
+        started_ns: std.sys.Clock.wall().ns, expected_exit: if optional { .None } else { .Some(0) } }
+    save(file, record)?
+    let result = std.sys.run_bytes(cmd, 16_777_216) catch {
+        std.sys.IoError { kind, path } => {
+            record.launch_error = .Some("$kind $path")
+            record.ended_ns = std.sys.Clock.wall().ns
+            save(file, record)?
+            fail invalid("$label launch failed")
+        }
+    }
+    record.ended_ns = std.sys.Clock.wall().ns
+    record.timed_out = result.timed_out
+    record.exit = match result.status {
+        .Code { code } => .Some(code.to_i64()),
+        .Signal { number } => .Some(-number.to_i64()),
+        .Unknown => .None,
+    }
+    record.stdout = std.text.from_utf8_lossy(result.stdout)
+    record.stderr = std.text.from_utf8_lossy(result.stderr)
+    save(file, record)?
+    if result.timed_out || result.truncated || (!optional && record.exit != .Some(0)) {
+        fail invalid("$label command failed, inspect retained command log")
+    }
+    result.stdout.to_str() ?? fail invalid("$label invalid UTF-8")
+}
+
+priv fn delivery_environment(run: Run, folder: str) -> Map<str, str>
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let env = run.env.clone()
+    let base = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+    if !base.starts_with("/") { base = "${std.sys.Env.var("HOME") ?? ""}/.cache" }
+    let cache = std.sys.Env.var_non_empty("BLOOD_CACHE_DIR") ?? "$base/blood"
+    let packages = std.sys.Env.var_non_empty("BLOOD_PKG_CACHE") ?? "$cache/v1/pkgs"
+    env.insert("BLOOD_PKG_CACHE", std.sys.Fs.resolve(packages)?)
+    env.insert("GIT_ALLOW_PROTOCOL", "file")
+    if std.sys.Env.var_non_empty("BLOOD_PKG_OFFICIAL_REPO") is .Some(mirror) {
+        if !mirror.starts_with("/") { fail invalid("absolute Blood mirror required") }
+        env.insert("BLOOD_PKG_OFFICIAL_REPO", mirror)
+    }
+    env.insert("ICHOR_BIN_DIR", run.build.clone())
+    env.insert("ICHOR_DELIVERY_OUT", folder.clone())
+    env
+}
+
+fn fresh_cases(report: std.json.Value, cases: Vec<str>) -> bool {
+    if field(report, "ok").as_bool() != .Some(true) || cases.is_empty() { return false }
+    for key in ["exit_code", "failed", "skipped", "cached", "refused", "omitted"] {
+        if field(report, key) != num(0) { return false }
+    }
+    for key in ["picked", "executed", "passed"] {
+        if field(report, key) != num(cases.len()) { return false }
+    }
+    let choices = items(field(report, "choices"))
+    if choices.len() != cases.len() { return false }
+    let seen: Set<str> = []
+    for choice in choices {
+        let name = field(choice, "name").as_str() ?? return false
+        if !cases.contains(name) || !seen.insert(name.clone()) || field(choice, "cases") != num(1)
+            || field(choice, "cached").as_bool() != .Some(false) || field(choice, "observation.ran") != num(1)
+            || field(choice, "observation.engine") != string("native") || field(choice, "observation.stop") != string("Complete")
+            || field(choice, "observation.budget_reached").as_bool() != .Some(false) { return false }
+    }
+    true
+}
+
+fn collect_delivery(mut run: Run) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
+    fails { std.sys.IoError } {
+    let folder = "${run.out}/packages"
+    std.sys.Fs.create_dir_mode(folder, 0o700)?
+    let env = delivery_environment(run, folder)?
+    let cases: Vec<str> = ["ichorchecks.export test_installed_scene_and_saved_query", "ichorchecks.platform test_missing_requirements",
+                 "ichorchecks.export test_release_update_and_rollback"]
+    let argv: Vec<str> = ["blood", "test", cases[0].clone(), cases[1].clone(), cases[2].clone(),
+                "--engine", "native", "--timeout", "420", "--json"]
+    let output = invoke(mut run, "delivery", argv, 900, std.sys.Fs.resolve(".")?, env)?
+    if !fresh_cases(std.json.Value.parse(output) ?? fail invalid("native JSON"), cases) {
+        fail invalid("expected three fresh native delivery tests")
+    }
+    let merged = std.bytes.Bytes.new()
+    for lane in ["scene", "missing", "release"] {
+        merged.push_bytes(std.sys.Fs.read("$folder/$lane/delivery.jsonl")?)
+    }
+    let fd = std.sys.Fs.open("$folder/delivery.jsonl", .CreateNew)?
+    let written = try std.sys.Fs.write_all(fd, merged)
+    std.sys.Fs.close(move fd)?
+    let _ = written?
+    for stage in ["a", "repeat", "b"] { std.sys.Fs.rename("$folder/release/$stage", "$folder/$stage")? }
+}

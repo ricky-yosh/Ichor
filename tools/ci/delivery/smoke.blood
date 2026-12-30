@@ -1,0 +1,204 @@
+namespace delivery
+
+struct Smoke {
+    base: str,
+    path: str,
+    probe_tool: str = "/usr/bin/xcrun",
+}
+
+fn Smoke.command(s: Smoke, tool: str, args: Vec<str>, seconds: u64) -> std.sys.Command needs { std.sys.Env } {
+    let env: Vec<str> = ["HOME=${s.base}/home", "TMPDIR=${s.base}", "PATH=${s.path}"]
+    if std.sys.Env.var("RUNNER_TRACKING_ID") is .Some(id) { env.push("RUNNER_TRACKING_ID=$id") }
+    let cmd = std.sys.command(tool)
+    cmd.args = args.clone()
+    cmd.cwd = "${s.base}/work"
+    cmd.env = .Some(env)
+    cmd.timeout_ns = seconds * 1000000000
+    cmd
+}
+
+// Never propagate arguments, grant paths or child diagnostics.
+fn Smoke.run(s: Smoke, step: str, tool: str, args: Vec<str>, seconds: u64 = 30, status: u8 = 0) -> str
+    needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let out = std.sys.Process.run_status(s.command(tool, args, seconds)) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail invalid("$step timed out"),
+        _ => fail invalid("$step could not start"),
+    }
+    if out.timed_out { fail invalid("$step timed out") }
+    if out.status != (.Code { code: status }) { fail invalid("$step failed (exit ${out.status})") }
+    if out.stdout.is_empty() { out.stderr } else { out.stdout }
+}
+
+fn smoke_json(text: str) -> std.json.Value fails { std.sys.IoError } {
+    std.json.Value.parse(text) ?? fail invalid("invalid smoke response")
+}
+
+fn field_of(value: std.json.Value, name: str) -> std.json.Value fails { std.sys.IoError } {
+    value.get(name) ?? fail invalid("missing smoke field $name")
+}
+
+priv fn grant_exists(endpoint: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.exists(endpoint) ?? fail invalid("could not check grant revocation")
+}
+
+fn Smoke.close(s: Smoke, tool: str, project: str, endpoint: str)
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if endpoint.is_empty() && !std.sys.Fs.exists("$project/.ichor/local-session")? { return }
+    if (try s.run("close", tool, ["close", project.clone()], 15)) is .Err(error) {
+        if !endpoint.is_empty() && grant_exists(endpoint)? {
+            let _ = s.run("server.stop", tool, ["--endpoint", endpoint.clone(), "--json", "server.stop", "{}"], 10)?
+        }
+        fail error
+    }
+    if endpoint.is_empty() { return }
+    for _ in 0..100 {
+        if !grant_exists(endpoint)? { return }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    if grant_exists(endpoint)? { fail invalid("service did not revoke its grant") }
+}
+
+fn Smoke.session(s: Smoke, tool: str, name: str, verb: str) -> (str, str) needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let project = "${s.base}/$name"
+    let endpoint = ""
+    let outcome = try s.exercise(tool, name, verb, mut endpoint)
+    s.close(tool, project, endpoint)?
+    match outcome {
+        .Ok(digest) => (endpoint, digest),
+        .Err(error) => fail error,
+    }
+}
+
+fn Smoke.exercise(s: Smoke, tool: str, name: str, verb: str, mut endpoint: str) -> str
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let project = "${s.base}/$name"
+    let args: Vec<str> = [verb.clone(), project.clone(), "--headless", "--json"]
+    if name != "Maze Studio" {
+        args.push("--template")
+        args.push(name.clone())
+    }
+    let connection = smoke_json(s.run(verb, tool, args)?)?
+    endpoint = field_of(connection, "endpoint")?.as_str() ?? fail invalid("invalid endpoint")
+    if endpoint.is_empty() { fail invalid("empty endpoint") }
+    let status = s.run("status", tool, ["status", project.clone(), "--json"])?
+    if connection != smoke_json(status)? { fail invalid("launcher and service status disagree") }
+    let reply = smoke_json(s.run("session.info", tool, ["--endpoint", endpoint.clone(), "--json", "session.info", "{}"])?)?
+    if field_of(reply, "operation")?.as_str() != .Some("session.info") ||
+       field_of(reply, "jsonrpc")?.as_str() != .Some("2.0") || field_of(reply, "id")?.as_u64() != .Some(1) ||
+       reply.get_view("error").is_some() { fail invalid("invalid session.info response") }
+    for identity in [connection, field_of(reply, "result")?] {
+        if field_of(identity, "project_id")?.as_str() != .Some(name.clone()) ||
+           field_of(identity, "scene_id")?.as_str() != .Some("scene-main") ||
+           field_of(identity, "trusted_source")?.as_bool() != .Some(verb == "new") {
+            fail invalid("wrong project or code access")
+        }
+    }
+    if verb == "open" { return "" }
+    let rogue = name == "roguelike"
+    let starter = name == "Maze Studio"
+    if !starter {
+        let descriptor = smoke_json(std.sys.Fs.read_text("$project/module.json") ?? fail invalid("invalid smoke file"))?
+        let dimension: u64 = if rogue { 2 } else { 3 }
+        if field_of(field_of(descriptor, "game")?, "dimension")?.as_u64() != .Some(dimension) {
+            fail invalid("wrong $name dimension")
+        }
+    }
+    let _ = s.run("build $name", tool, ["build", project.clone()], 180)?
+    let keys = if starter { "ddwwdddd" } else if rogue { "dddddddde." } else { "f.wwwddtf." }
+    let output = s.run("play $name", tool, ["play", project.clone(), "--actions", keys])?
+    if !starter {
+        let expected = if rogue { "Floor 2/3" } else { "Ridge secured!" }
+        if !output.contains("Tick 10 ") || !output.contains(expected) { fail invalid("unexpected $name outcome") }
+        return ""
+    }
+    let reached = false
+    for line in output.lines() {
+        if !line.starts_with("Tick 8 ") { continue }
+        let parts = std.text.split_once(line, "Position ") ?? continue
+        reached = at_position(parts.after, [6.0, -2.0, 0.0])
+        break
+    }
+    if !reached || !output.contains("Exit reached!") { fail invalid("starter missed the exit") }
+    let report = s.run("package", tool, ["package", project.clone(), "--license", "Apache-2.0",
+        "--notice", "Ichor disposable starter"], 180)?
+    for line in report.lines() {
+        let digest = std.text.strip_prefix(line, "Package ") ?? continue
+        if digest.len() == 64 && report.contains("Active release build") {
+            for i in 0..digest.len() {
+                let c = digest.byte(i)
+                if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { fail invalid("invalid release digest") }
+            }
+            return digest
+        }
+    }
+    fail invalid("invalid release receipt")
+}
+
+fn Smoke.install(s: Smoke, cli: str, digest: str)
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let project = "${s.base}/Maze Studio"
+    let package_root = "${s.base}/package"
+    std.sys.Fs.rename("$project/.ichor/exports/$digest", package_root)?
+    std.sys.Fs.rename(project, "${s.base}/offline")?
+    let path = "$package_root/manifest.json"
+    if sha256(path)? != digest { fail invalid("manifest hash mismatch") }
+    let manifest = smoke_json(std.sys.Fs.read_text(path) ?? fail invalid("invalid smoke file"))?
+    let installer = "$cli/ichor-install"
+    let verified = smoke_json(s.run("verify", installer, ["verify", package_root.clone(), digest.clone()])?)?
+    let build = field_of(verified, "build")?
+    if verified != manifest || field_of(build, "profile")?.as_str() != .Some("release") ||
+       field_of(build, "project_id")?.as_str() != .Some("Maze Studio") { fail invalid("wrong release manifest") }
+    let root = "${s.base}/installed"
+    let _ = s.run("install", installer, ["install", root.clone(), package_root.clone(), digest.clone()])?
+    std.sys.Fs.rename(package_root, "${s.base}/offline-export")?
+    let plays: Vec<(str, u64, Vec<f64>)> = [("[1,1,1]", 3, [2.0, 0.0, 0.0]), ("[-3]", 4, [2.0, -1.0, 0.0])]
+    for (actions, tick, position) in plays {
+        let state = smoke_json(s.run("installed play", installer,
+            ["play", root.clone(), digest.clone(), "--actions", actions.clone()])?)?
+        if field_of(field_of(state, "frame")?, "tick")?.as_u64() != .Some(tick) ||
+           !at_position(field_of(state, "position")?.encode(), position) { fail invalid("installed starter play or save resume failed") }
+    }
+}
+
+fn smoke_extract(base: str, stage: str, mac: bool) -> str needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.create_dir_mode("$base/home", 448)?
+    std.sys.Fs.create_dir_mode("$base/work", 448)?
+    let cli = "$stage/Ichor-CLI"
+    let editor = "$stage/Ichor.app/Contents/MacOS"
+    let player = "$stage/Ichor Player.app/Contents/MacOS"
+    let s = Smoke { base: base.clone(), path: std.sys.Env.var("PATH") ?? fail invalid("missing PATH") }
+    for name in ["roguelike", "shooter"] { let _ = s.session("$cli/ichor", name, "new")? }
+    let (first, digest) = s.session("$cli/ichor", "Maze Studio", "new")?
+    s.path = "/bin:/usr/bin"
+    let reopen = if mac { "$editor/ichor" } else { "$cli/ichor" }
+    let (second, _) = s.session(reopen, "Maze Studio", "open")?
+    if first == second { fail invalid("reopen reused a grant") }
+    s.install(cli, digest)?
+    if mac { s.desktop(editor, player, digest)? } else { "not run" }
+}
+
+fn smoke(stage: str, mac: bool) -> str needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if !stage.starts_with("/") { fail invalid("expected absolute extraction paths") }
+    if mac && (!std.sys.Fs.exists("$stage/Ichor.app")? || !std.sys.Fs.exists("$stage/Ichor Player.app")?) {
+        fail invalid("both desktop applications are required")
+    }
+    let (pid, nonce) = std.sys.Fs.temp_seed("smoke")
+    let base = "${std.sys.Fs.resolve("/tmp")?}/ichor-smoke-$pid-$nonce"
+    std.sys.Fs.create_dir_mode(base, 448)?
+    let result = try smoke_extract(base, stage, mac)
+    std.sys.Fs.remove_tree(base) ?? fail invalid("smoke cleanup failed")
+    match result {
+        .Ok(windows) => windows,
+        .Err(error) => {
+            if error.kind == .Invalid { fail error }
+            fail invalid("invalid smoke input or response")
+        },
+    }
+}
+
+// Both launchers serialize floating-point coordinates. Compare numeric values,
+// including all three axes, independently of JSON whitespace and decimal notation.
+priv fn at_position(raw: str, expected: Vec<f64>) -> bool {
+    let coords = std.json.decode<Vec<f64>>(raw) ?? return false
+    coords == expected
+}

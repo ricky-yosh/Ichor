@@ -1,0 +1,202 @@
+namespace probes
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct GameReply { status: str, points: u64, version: u64 }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct GameResponse { jsonrpc: str, id: u64, result: GameReply }
+
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+priv struct LegacySave { version: u64, score: u64 }
+
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+priv struct MigratedSave { version: u64, points: u64 }
+
+@derive(std.Json)
+priv struct ModuleBuild { source: str, binary: str }
+
+priv fn request(method: str, points: u64) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":{\"points\":$points}}\n"
+}
+
+priv fn legacy(raw: str, score: u64, message: str) fails { Problem, std.json.Bad } {
+    let data = std.json.decode<LegacySave>(raw)?
+    require(data.version == 1 && data.score == score, message)?
+}
+
+priv fn call_game(mut run: Run, folder: str, version: u64, method: str, amount: u64, status: str, module: str)
+    needs { std.sys.ProcSys, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock }
+    fails { Problem, std.sys.IoError, std.json.Bad } {
+    let exe = "${run.out}/v$version"
+    let input = request(method, if method == "store" { amount } else { 0 })
+    let wire = invoke(mut run, [exe, module.clone()], .{ cwd: folder.clone(), stdin: input })?
+    let reply = std.json.decode<GameResponse>(wire.stdout)?
+    let points = if status == "ok" { amount } else { 0 }
+    require(reply.jsonrpc == "2.0" && reply.id == 1 && reply.result.status == status &&
+        reply.result.points == points && reply.result.version == version, "wrong RPC result")?
+    require(!std.sys.Fs.exists("$folder/session.lock")?, "leaked lock")?
+}
+
+fn modules(mut run: Run)
+    needs { std.sys.ProcSys, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock }
+    fails { Problem, std.sys.IoError, std.Malformed, std.json.Bad } {
+    reset(mut run, "modules", "host")?
+    let folder = "${run.out}/restart"
+    std.sys.Fs.create_dir_mode(folder, 0o700)?
+    let path = "$folder/save.json"
+    let game = "${run.cwd}/host/game.blood"
+    let source = std.sys.Fs.read_text(game)?
+    for version in 1..=3 {
+        std.sys.write_text(game, source.replace("VERSION: u64 = 1", "VERSION: u64 = $version"))?
+        finish(mut run, ["host/"])?
+        let binary = build(mut run, "host.main", "v$version", ["--release"])?
+        metric(mut run, "$version", ModuleBuild { source: digest(game)?, binary: digest(binary)? })?
+        if version == 1 {
+            call_game(mut run, folder, 1, "store", 99, "denied", "external")?
+            call_game(mut run, folder, 1, "store", 99, "missing-storage", "without-storage")?
+            require(!std.sys.Fs.exists(path)?, "unauthorized creation")?
+            call_game(mut run, folder, 1, "store", 41, "ok", "game")?
+            legacy(std.sys.Fs.read_text(path)?, 41, "wrong legacy save")?
+            let _ = std.sys.Fs.copy_file(path, "${run.out}/v1-save.json")?
+        } else if version == 2 {
+            call_game(mut run, folder, 2, "inspect", 41, "ok", "game")?
+            call_game(mut run, folder, 2, "migrate", 41, "ok", "game")?
+            let data = std.json.decode<MigratedSave>(std.sys.Fs.read_text(path)?)?
+            require(data.version == 2 && data.points == 41, "migration failed")?
+            call_game(mut run, folder, 2, "store", 42, "ok", "game")?
+            let _ = std.sys.Fs.copy_file(path, "${run.out}/v2-save.json")?
+        } else {
+            call_game(mut run, folder, 3, "store", 99, "incompatible", "game")?
+            require(digest(path)? == digest("${run.out}/v2-save.json")?, "bad candidate changed state")?
+            call_game(mut run, folder, 2, "inspect", 42, "ok", "game")?
+        }
+    }
+}
+
+fn transport(mut run: Run)
+    needs { std.sys.ProcSys, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock }
+    fails { Problem, std.sys.IoError, std.Malformed, std.json.Bad } {
+    reset(mut run, "transport", "host")?
+    let _ = tests(mut run, ["host.virtual clock"], ["-k", "virtual clock"], "vm", 1, false)?
+    finish(mut run, [])?
+    let exe = build(mut run, "host.main", "v1-transport", ["--release"])?
+    let folder = "${run.out}/transport"
+    std.sys.Fs.create_dir_mode(folder, 0o700)?
+    let path = "$folder/save.json"
+    let _ = invoke(mut run, [exe.clone()], .{ cwd: folder.clone(), stdin: "{", code: .Some(2) })?
+    require(!std.sys.Fs.exists(path)?, "malformed input persisted")?
+    let _ = invoke(mut run, [exe.clone()], .{ cwd: folder.clone(), stdin: request("store", 123), code: .None, disconnect: true })?
+    let lost = std.sys.Fs.read_text(path)?
+    legacy(lost, 123, "lost response did not persist")?
+    require(!std.sys.Fs.exists("$folder/session.lock")?, "lost response leaked lock")?
+    let inspect = request("inspect", 0)
+    let observed = invoke(mut run, [exe.clone()], .{ cwd: folder.clone(), stdin: inspect.clone() })?
+    require(std.json.decode<GameResponse>(observed.stdout)?.result.points == 123, "restart lost state")?
+    {
+        let old = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        defer std.sys.close_quiet(move old)
+        let _ = invoke(mut run, [exe.clone()], .{ cwd: folder.clone(), stdin: request("store", 8) })?
+        let contents = std.bytes.Bytes.new()
+        while std.sys.Fs.read_some(old, mut contents)? > 0 {}
+        require(contents.to_str()? == lost, "write did not replace old inode")?
+        legacy(std.sys.Fs.read_text(path)?, 8, "wrong replacement save")?
+    }
+    {
+        let current = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        defer std.sys.close_quiet(move current)
+        std.sys.set_file_mode(current, 0)?
+        errdefer { std.sys.set_file_mode(current, 0o600) ?? () }
+        let _ = invoke(mut run, [exe.clone()], .{ cwd: folder.clone(), stdin: request("store", 9), code: .Some(1) })?
+        std.sys.set_file_mode(current, 0o600)?
+    }
+    legacy(std.sys.Fs.read_text(path)?, 8, "permission denial changed save")?
+    require(std.sys.Fs.list(folder)?.len() == 1, "permission denial left a resource")?
+    let recovered = invoke(mut run, [exe.clone()], .{ cwd: folder.clone(), stdin: inspect.clone() })?
+    require(std.json.decode<GameResponse>(recovered.stdout)?.result.points == 8, "failed recovery")?
+}
+
+// LP64 Linux and Darwin use the same 144-byte rusage layout as std.perf.
+// Sample waited children only. The runner owns no concurrent child processes.
+@repr(C)
+priv struct ChildUsage { words: [i64; 18] }
+
+extern service Usage {
+    priv fn getrusage(who: i32, mut out: ChildUsage) -> i32 = "getrusage"
+}
+
+priv fn child_cpu_us() -> i64 needs { Usage } fails { Problem } {
+    let usage = ChildUsage { words: [0i64; 18] }
+    let result = Usage.getrusage(-1, mut usage)
+    require(result == 0, "getrusage(RUSAGE_CHILDREN) failed")?
+    // Darwin has 32-bit microseconds plus padding. Both hosts are little-endian.
+    (usage.words[0] + usage.words[2]) * 1_000_000 +
+        (usage.words[1] & 0xffff_ffff) + (usage.words[3] & 0xffff_ffff)
+}
+
+@derive(std.Json)
+priv struct Track { samples: Vec<u64>, allocations: u64, bytes: u64, span_ns: u64 }
+
+@derive(std.Json)
+priv struct Trace { a: Track, b: Track, order: Vec<u64>, elapsed_ns: u64 }
+
+@derive(std.Json, Copy)
+priv struct TrackMetrics { allocations: u64, bytes: u64, span_ns: u64 }
+
+@derive(std.Json)
+priv struct NumericMetrics {
+    a: TrackMetrics, b: TrackMetrics, order: Vec<u64>, elapsed_ns: u64, cpu_seconds: f64,
+    @std.Json(omit_empty: true) elapsed_delta_ns: Option<i64>,
+}
+
+priv fn verify_track(track: Track, key: str, seed: u64, measured: bool) -> TrackMetrics fails { Problem } {
+    require(track.samples.len() == 64, "trace length")?
+    for tick in 0..64 {
+        // Independent modular exponentiation instead of the fixture's repeated stepping.
+        let exponent = (tick + 1) * 1024
+        let factor: u64 = 48271
+        let value = seed
+        while exponent > 0 {
+            if exponent % 2 == 1 { value = value * factor % 2147483647 }
+            factor = factor * factor % 2147483647
+            exponent /= 2
+        }
+        let expected = value + tick
+        let actual = track.samples[tick]
+        require(actual == expected, "$key tick $tick: $actual != $expected")?
+    }
+    require((track.span_ns > 0) == measured, "instrumentation mode")?
+    .{ allocations: track.allocations, bytes: track.bytes, span_ns: track.span_ns }
+}
+
+fn numeric(mut run: Run)
+    needs { Usage, std.sys.ProcSys, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock }
+    fails { Problem, std.sys.IoError, std.json.Bad } {
+    reset(mut run, "numeric", "host")?
+    finish(mut run, [])?
+    for variant in ["dev", "release"] {
+        let exe = build(mut run, "host.numeric.main", "numeric-$variant", ["--$variant"])?
+        for order in ["forward", "reverse"] {
+            let first: u64 = if order == "forward" { 0 } else { 1 }
+            let plain: i64 = 0
+            for mode in ["plain", "measured"] {
+                let key = "$variant-$order-$mode"
+                let before = child_cpu_us()?
+                let trace = std.json.decode<Trace>(cmd(mut run, [exe.clone(), order.clone(), mode.clone()])?)?
+                let cpu = child_cpu_us()? - before
+                require(trace.order == [first, 1 - first], "publication order")?
+                let measured = mode == "measured"
+                let a = verify_track(trace.a, "$key a", 7, measured)?
+                let b = verify_track(trace.b, "$key b", 8, measured)?
+                require(trace.elapsed_ns > 0 && cpu > 0, "missing host timings")?
+                if !measured { plain = trace.elapsed_ns.to_i64() }
+                metric(mut run, key, NumericMetrics { a, b, order: trace.order, elapsed_ns: trace.elapsed_ns,
+                    cpu_seconds: cpu.to_f64() / 1_000_000.0,
+                    elapsed_delta_ns: if measured { .Some(trace.elapsed_ns.to_i64() - plain) } else { .None } })?
+            }
+        }
+    }
+}

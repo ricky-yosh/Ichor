@@ -1,0 +1,65 @@
+namespace ichorci
+
+priv fn pin(plan: std.json.Value, key: str) -> str fails { std.sys.IoError } {
+    let .Some(.Str { value }) = plan.get_view(key) else { fail std.sys.io(.Invalid, key) }
+    if value.is_empty() { fail std.sys.io(.Invalid, key) }
+    value.clone()
+}
+
+priv fn absolute_env(name: str) -> str needs { std.sys.Env } fails { std.sys.IoError } {
+    let .Some(path) = std.sys.Env.var_non_empty(name) else { fail std.sys.io(.NotFound, name) }
+    if !path.starts_with("/") { fail std.sys.io(.Invalid, "$name must be absolute") }
+    path
+}
+
+fn dependencies(out: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let _ = absolute_env("BLOOD_PKG_CACHE")?
+    let source = absolute_env("BLOOD_PKG_OFFICIAL_REPO")?
+    let manifest = "tools/qualification/manifest.json"
+    let raw = read_text(manifest)?
+    let plan = std.json.Value.parse(raw) catch {
+        std.json.Bad { .. } => fail std.sys.io(.Invalid, manifest)
+    }
+    let version = pin(plan, "compiler")?
+    let revision = pin(plan, "source")?
+    let lock = read_text("package.lock")?
+    if !workspace_pin(read_text("workspace.blood")?, version) {
+        fail std.sys.io(.Invalid, "unpinned workspace")
+    }
+    let actual = std.text.split_whitespace(command(out, "version.log", ["blood", "--version"])?)
+    if actual.len() < 2 || actual[0] != "blood" || actual[1] != version {
+        fail std.sys.io(.Invalid, "wrong compiler version")
+    }
+    let .Some(exe) = std.sys.which("blood", .BinaryOnly) else { fail std.sys.io(.NotFound, "blood") }
+    let bin = std.path.parent(std.sys.Fs.resolve(exe)?) ?? fail std.sys.io(.NotFound, "compiler directory")
+    let host = command(out, "host.log", ["uname", "-sm"])?.trim()
+    let .Some(archives) = plan.get_view("archives") else { fail std.sys.io(.Invalid, manifest) }
+    if read_text("$bin/.archive-sha256")?.trim() != pin(archives, host)? {
+        fail std.sys.io(.Invalid, "wrong release archive")
+    }
+    if command(out, "revision.log", ["git", "-C", source.clone(), "rev-parse", "HEAD"])?.trim() != revision {
+        fail std.sys.io(.Invalid, "unexpected Blood source checkout")
+    }
+    if !command(out, "status.log", ["git", "-C", source, "status", "--porcelain", "--", "pkg"])?.is_empty() {
+        fail std.sys.io(.Invalid, "modified Blood package checkout")
+    }
+
+    // Resolve manifests alone so a stale lock cannot supply its own hashes or grants.
+    let temp = std.test.TempDir.with_prefix("ichor-resolve")?
+    defer std.test.TempDir.close_quiet(move temp)
+    let root = temp.path()
+    let _ = std.sys.Fs.copy_file("workspace.blood", "$root/workspace.blood")?
+    for scope in scopes() {
+        std.sys.Fs.make_dir_all("$root/$scope")?
+        let file = "${scope}package.blood"
+        let _ = std.sys.Fs.copy_file(file, "$root/$file")?
+    }
+    let _ = command(out, "resolve.log", ["blood", "pkg", "lock"], root)?
+    let canonical = read_text("$root/package.lock")?
+    std.sys.write_text("$out/package.lock", canonical)?
+    if lock != canonical { fail std.sys.io(.Invalid, "package.lock differs from pinned resolution") }
+    if !valid_lock(canonical, revision, version) { fail std.sys.io(.Invalid, "invalid package.lock") }
+    let _ = command(out, "fetch.log", ["blood", "pkg", "fetch", "--offline"])?
+}

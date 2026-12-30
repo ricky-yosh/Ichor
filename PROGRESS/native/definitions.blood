@@ -1,0 +1,137 @@
+namespace progress
+
+// Tables and bullets own IDs. Audit indexes and B-* probes only refer to checks.
+priv fn definition_key(line: str, service: bool) -> str {
+    if !line.starts_with("|") && !line.starts_with("-") { return "" }
+    let rest = std.text.trim_start(line[1..])
+    if line.starts_with("-") && rest.len() == line.len() - 1 { return "" }
+    let start: u64 = if rest.starts_with("`") { 1 } else { 0 }
+    let prefix = queue_prefix(rest, start)
+    let end = queue_digits(rest, prefix)
+    if prefix > start && end > prefix {
+        let boundary = true
+        for c in rest[end..].chars() {
+            boundary = !std.text.is_alphanumeric(c) && c != '_'
+            break
+        }
+        if boundary { return rest[start..end].clone() }
+    }
+    if service && line.starts_with("|") {
+        let cells = line.split("|")
+        if cells.len() >= 3 && !cells[1].is_empty() {
+            let id = std.text.trim_start(cells[2])
+            if id.starts_with("`SVC-") {
+                let sep: u64 = 5
+                while sep < id.len() && queue_upper(id.byte(sep)) { sep += 1 }
+                if sep > 5 && id[sep..].starts_with("-") {
+                    let stop = queue_digits(id, sep + 1)
+                    if stop > sep + 1 && id[stop..].starts_with("`:") { return id[1..stop].clone() }
+                }
+            }
+        }
+    }
+    ""
+}
+
+priv fn collect_definitions(path: str, text: str, mut result: Map<str, Definition>) fails { Invalid } {
+    let lines = text.replace("\r\n", "\n").replace("\r", "\n").lines()
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let key = definition_key(line, path == "docs/architecture/service-contracts.md")
+        if key.is_empty() || key.starts_with("B-") { continue }
+        require(!result.contains(key), "duplicate canonical contract: $key")?
+        let body = line.clone()
+        if line.starts_with("-") {
+            let at = i + 1
+            while at < lines.len() {
+                let next = at
+                if !lines[at].starts_with("  ") && !lines[at].starts_with("\t") {
+                    while next < lines.len() && lines[next].trim().is_empty() { next += 1 }
+                    if next == lines.len() || !(lines[next].starts_with("  ") || lines[next].starts_with("\t")) { break }
+                }
+                for j in at..=next { body.push("\n"); body.push(lines[j]) }
+                at = next + 1
+            }
+        }
+        result.insert(move key, Definition { source: path.clone(), body: move body })
+    }
+}
+
+fn inventory(root: str) -> Map<str, Definition> needs { std.sys.Fs } fails { Invalid } {
+    let indexes: Vec<str> = ["contract-audit.md", "audit-verdict.md", "decision-queue.md",
+        "tooling/agent-contract-map.md", "tooling/canvas-contract-map.md", "end-to-end-audit.md"]
+    let result = Map.new<str, Definition>()
+    let dirs: Vec<str> = ["docs/architecture"]
+    let base = "$root/docs/architecture"
+    for dir in ["$root/docs", base] {
+        let info = std.sys.Fs.lstat(dir) catch { std.sys.IoError { .. } => fail Invalid { message: "missing architecture directory" } }
+        require(info.kind == .Dir, "architecture directory must not be a symlink")?
+    }
+    while !dirs.is_empty() {
+        let dir = dirs.pop() ?? ""
+        let entries = std.sys.Fs.list("$root/$dir") catch { std.sys.IoError { .. } => fail Invalid { message: "cannot list $dir" } }
+        for entry in entries {
+            let path = "$dir/${entry.name}"
+            if entry.kind == .Dir { dirs.push(move path); continue }
+            if !path.ends_with(".md") || indexes.contains(path["docs/architecture/".len()..]) { continue }
+            require(entry.kind == .File && regular(root, path), "architecture source must be a regular file, not a symlink")?
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/$path", 1048576) catch {
+                std.sys.IoError { .. } => fail Invalid { message: "$path unreadable or exceeds 1 MiB" },
+            }
+            let source = bytes.to_str() catch { std.Malformed { .. } => fail Invalid { message: "invalid UTF-8 in $path" } }
+            collect_definitions(path, source, mut result)?
+        }
+    }
+    require(!result.is_empty(), "no canonical definitions found")?
+    result
+}
+
+// Keep the original sorted, ASCII-only JSON wire format so the digest survives
+// switching renderers. Supplementary characters require two UTF-16 escapes.
+priv fn push_escape(mut out: str, unit: u32) {
+    out.push("\\u")
+    let digits = "0123456789abcdef"
+    for i in 0..4 {
+        let index = ((unit.to_u64() >> ((3 - i) * 4)) & 15)
+        out.push(digits[index..index + 1])
+    }
+}
+
+fn canonical_text(text: str) -> str {
+    let out = "\""
+    for c in text.chars() {
+        match c {
+            '"' => out.push("\\\""),
+            '\\' => out.push("\\\\"),
+            '\n' => out.push("\\n"),
+            '\r' => out.push("\\r"),
+            '\t' => out.push("\\t"),
+            8 => out.push("\\b"),
+            12 => out.push("\\f"),
+            _ => {
+                if c >= 32 && c < 127 { std.text.push_char(mut out, c) }
+                else if c < 65536 { push_escape(mut out, c) }
+                else {
+                    push_escape(mut out, 0xd800 + ((c - 65536) >> 10))
+                    push_escape(mut out, 0xdc00 + ((c - 65536) & 1023))
+                }
+            },
+        }
+    }
+    out.push("\"")
+    out
+}
+
+fn digest(definitions: Map<str, Definition>) -> str fails { Invalid } {
+    let keys: Vec<str> = []
+    for key in definitions.keys_view() { keys.push(key.clone()) }
+    keys.sort()
+    let data = "{"
+    for key in keys {
+        let .Some(entry) = definitions.get_view(key) else { fail Invalid { message: "missing definition $key" } }
+        if data.len() > 1 { data.push(", ") }
+        data.push("${canonical_text(key)}: [[${canonical_text(entry.source)}, ${canonical_text(entry.body)}]]")
+    }
+    data.push("}")
+    std.enc.hex_32(std.crypto.sha256(data))
+}

@@ -9,6 +9,49 @@ for code and test declarations even when no run is recorded.
 [Blood 0.0.26 on Linux](#blood-0026-on-linux) · [Sea Glass](#sea-glass-reconciliation) · [Editor audit](#editor-audit) · [Blood 0.0.23](#blood-0023-migration) · [Continuous builds](#continuous-builds) · [Beta handoff](#coverage-at-the-beta-handoff) ·
 [Scene edit pilot](#scene-edit-pilot) · [Open qualification](#open-qualification)
 
+## Native CI on Apple Silicon
+
+29 December 2026 • macOS 27.3.1 arm64, Blood 0.0.26, Apple clang 21.
+Local cleanup over `549b3b4`, through `8d64a93`. Verdict cache disabled.
+Private evidence under `ichor-cleanup-evidence/`. These are separate runs.
+
+- **QUAL-01, B-01 through B-08**. Cold resolution and offline fetch verified
+  15 locked dependencies. The native probe runner passed all eight gates.
+  Checked 210 artifact hashes and compared 108 probe invocations and exits
+  with the previous runner. See `native-probes-final/summary.json`.
+- **CI controls**. 105 standalone Blood tests passed across runner (24),
+  policy (10), delivery (23), probes (8), platform (5) and progress (35).
+  Live GitHub and OSV queries returned no matching advisories for the
+  pinned actions and compiler. Actionlint passed. The focused wrapper passed
+  23 workspace, 37 tooling and 3 service smoke cases (`current-focused/`).
+  Matrix and queue checks passed. Media validation decoded 24,921 frames
+  across 257 files.
+- **GUI-UX-005, GUI-UX-006, GUI-UX-009**. At `4dae3f7` lint was clean.
+  Full workspace tests passed 1,272/1,274. The wrapper stopped on Music
+  split panes and Point Check width (429.846 against 400). Both failed
+  on untouched `549b3b4` too (`baseline-ui.json`). Keep both failures open.
+- **SES-ATOMIC-019, E2E-CODE-004**. Against the `e5d7cd7` release build,
+  seven pilot cases and both original and minimized witness replays passed
+  (`pilot.log`). Source LLDB and the agent benchmark each passed 1/1.
+  Rune offscreen scenarios passed 12/12. The separate process selection
+  passed 164/166 (`process.json`). Storage restart inherited a conflicting
+  workspace-specific BLOOD_DB. Game-code restart hit a child-process
+  assertion under load. Both passed with BLOOD_DB unset and BLOOD_JOBS=2
+  (`process-recheck.json`). The second cause remains unconfirmed.
+- **Distribution**. The sparse native verifier built independently and
+  checked all three ad hoc arm64 archives outside the checkout. Signatures,
+  dependencies, hashes, create/reopen, both examples, starter tick 8 and
+  install/play/resume after moving the project passed. Editor and installed
+  player windows appeared (`mac-verify.log`). Platform collection recorded
+  eight passes and seven incomplete outcomes. Interactive QA, hardware,
+  Developer ID signing and notarization remain open.
+- **Linux**. On the base revision the [Rune build](https://github.com/ricky-yosh/Ichor/actions/runs/52661181611)
+  linked both apps and exercised help. The [archive job](https://github.com/ricky-yosh/Ichor/actions/runs/52661360332)
+  built packages but sparse verification lacked `qualification.run`.
+  The replacement uses the standalone Blood delivery package. Hosted Linux
+  builds, Ubuntu package policy and extracted Linux verification are pending
+  for this branch.
+
 ## Blood 0.0.26 on Linux
 
 29 December 2026 • Debian 13 x86-64, Clang/LLD 19.1.7,
@@ -25,7 +68,7 @@ archive `continuation-20261229/screens/`. Neither is a repository path.
   Starting from `f3f8312e`, updated dependencies first. The 0.0.26 CLI
   rejected a 0.0.24 target below its minimum pin. Previewed and applied the
   combined 0.0.23→0.0.26 rules once. Fifteen dependencies verified.
-  The first [headless selection](../tools/ci/check.py) passed 696/698.
+  The first [headless selection](../tools/ci/native/main.blood) passed 696/698.
   Recomputed the importer digest from the ordered sources and image pin,
   and encoded the same clock and CLI replay draws using canonical zero runs.
   On `ea91aec8` the native rerun passed 698/698 (733 cases, no cache,
@@ -397,7 +440,7 @@ output or assistive technology.
 - **GUI-LAYOUT-006, GUI-EVENT-006, GUI-FOUND-001**. After the editor
   ownership and receipt lint fixes (`ysvnpslx` over `4fa62b41`), the same
   editor suite passed 174/174. `blood check` and `blood lint --json`
-  over all [CI scopes](../tools/ci/check.py) passed with zero findings.
+  over all [CI scopes](../tools/ci/native/main.blood) passed with zero findings.
   This clears the 22 checkpoint lint findings on this tree. Run the
   complete wrapper again after merging authoring changes.
 - **GUI-LAYOUT-001–009, GUI-LAYOUT-013/014, GUI-CMD-001–003**.
@@ -861,7 +904,7 @@ output or assistive technology.
   blood test integration/storage_tests.blood integration/support_tests.blood --engine native --timeout 600
   ```
 - **E2E-CODE-004, SES-CONFLICT-005, ECS-MUT-002**. Ran the remaining
-  [full lane](../tools/ci/check.py) steps separately on the same clean
+  [full lane](../tools/ci/native/main.blood) steps separately on the same clean
   `cadd7814` build. Strict source debug control, LLDB case and agent
   smoke each passed 1/1. The production-manifest pilot passed 7/7
   (1,781 states, 23,148 edges, depth 6) and replayed the original
@@ -2197,9 +2240,8 @@ references. The latter have the following dependencies.
 For the other 237 IDs, see each entry’s remaining work in the
 [implementation ledger](implementation.md). Direct coverage ranges from
 a single assertion to an integrated journey. It does not mean 237
-acceptance checks passed. Run `python3 PROGRESS/tools/implementation.py`,
-`python3 PROGRESS/tools/render.py --check` and
-`python3 PROGRESS/tools/queue.py --check` to check mapping, ownership
+acceptance checks passed. Run the [progress checks](README.md#reproduce-the-inventory-and-matrix)
+to check mapping, ownership
 and generated files. The five [ledger tests](../integration/implementation_tests.blood)
 exercise the validator.
 

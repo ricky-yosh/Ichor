@@ -1,0 +1,124 @@
+namespace ichorplatform
+
+fn owners(plan: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError } {
+    let ids = field(plan, "assertions")
+    let out = obj([])
+    for name in ["delivery/qualification-design", "performance-design"] {
+        let path = "docs/architecture/$name.md"
+        let source = std.sys.Fs.read_text(path) ?? fail invalid(path)
+        for row in source.lines() {
+            if !row.starts_with("|") { continue }
+            let columns = row.split("|")
+            if columns.len() < 2 { continue }
+            let id = columns[1].trim().replace("`", "")
+            if !id.starts_with("QUAL-") && !id.starts_with("PERF-") { continue }
+            if out.get_view(id).is_some() || ids.get_view(id).is_none() {
+                fail invalid("duplicate or unexpected platform owner $id")
+            }
+            let hash = std.enc.hex_32(std.crypto.sha256(row))
+            out = put(out, id, obj([("owner_source", string(path)), ("definition_digest", string("sha256:$hash"))]))
+        }
+    }
+    if out.len() != ids.len() || ids.len() == 0 { fail invalid("fixture and QUAL/PERF owners disagree") }
+    out
+}
+
+priv fn inventory(folder: str, prefix: str, mut hashes: Map<str, str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(folder)? {
+        let path = "$folder/${entry.name}"
+        let key = "$prefix${entry.name}"
+        if entry.kind == .Dir { inventory(path, "$key/", mut hashes)? }
+        else if entry.kind == .File { hashes.insert(key, digest(path)?) }
+        else { fail invalid("evidence must contain only directories and regular files") }
+    }
+}
+
+fn artifacts(out: str) -> Map<str, str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let hashes: Map<str, str> = []
+    inventory(out, "", mut hashes)?
+    let _ = hashes.remove("summary.json")
+    hashes
+}
+
+fn binary_names() -> Vec<str> { ["ichor", "ichord", "ichor-install", "ichor-bench"] }
+
+// Offline rechecks may happen on a later checkout. The summary binds the
+// exact registration bytes. Validate the recorded identities independently
+// without pretending the current HEAD establishes their provenance.
+fn registered_inputs(registration: std.json.Value) -> bool {
+    let revision = field(registration, "collector_revision").as_str() ?? return false
+    if (revision.len() != 40 && revision.len() != 64) || !std.enc.is_lower_hex(revision) { return false }
+    let inputs = field(registration, "procedures")
+    let .Object { keys, values } = inputs else { return false }
+    for name in ["workspace.blood", "package.lock", "integration/cleanup.sh"] {
+        if inputs.get_view(name).is_none() { return false }
+    }
+    let seen: Set<str> = []
+    for i in 0..keys.len() {
+        if !seen.insert(keys[i].clone()) || !valid_hash(values[i]) { return false }
+    }
+    true
+}
+
+@derive(std.Json)
+struct Report {
+    schema: str = "ichor.platform-observations/v1",
+    scope: std.json.Value, artifacts: Map<str, str>, outcomes: Map<str, str> = [],
+    assertions: std.json.Value, errors: Map<str, str> = [], metrics: std.json.Value,
+    excluded: Map<str, str> = [], prerequisites: std.json.Value = .Null, blockers: Vec<str>,
+    qualification: str = "incomplete", retention_verified: bool = false, publication_allowed: bool = false,
+}
+
+fn make_report(out: str, plan: std.json.Value) -> Report
+    needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let report = Report { scope: field(plan, "scope"), artifacts: artifacts(out)?, assertions: obj([]), metrics: obj([]),
+        blockers: ["profile and release approval", "thresholds, baseline and variance pending",
+            "one adapter, no portability comparison", "driver and OS matrix", "retention and CI",
+            "independent build provenance", "physical device absence", "packaged runtime negotiation",
+            "packaged backend debug rejection", "isolated game tick timing"] }
+    let .Object { keys, values } = field(plan, "assertions") else { fail invalid("missing assertions") }
+    let results = obj([])
+    for i in 0..keys.len() {
+        for key in items(values[i]) {
+            results = put(results, key.as_str() ?? fail invalid("assertion name"), string("incomplete"))
+        }
+    }
+    for lane in items(field(plan, "excluded")) {
+        report.excluded.insert(lane.as_str() ?? fail invalid("excluded lane"), "unsupported")
+    }
+    for key in report.artifacts.keys_view() {
+        if key.ends_with(".error.json") && !key.contains("/") {
+            report.errors.insert(key.clone(), field(read_json("$out/$key")?, "error").as_str() ?? fail invalid(key))
+        }
+    }
+    if report.artifacts.contains("probes.json") { report.prerequisites = read_json("$out/probes.json")? }
+    if report.artifacts.contains("registration.json") && !report.artifacts.contains("setup.error.json") {
+        let registration = read_json("$out/registration.json")?
+        if !registered_inputs(registration) || !equivalent(field(registration, "profile"), plan)
+            || !equivalent(field(registration, "owners"), owners(plan)?) {
+            fail invalid("registration or owner definitions changed")
+        }
+        for name in binary_names() {
+            if !valid_hash(field(registration, "binaries.$name")) { fail invalid("missing executable identity") }
+        }
+        let env = field(registration, "env")
+        if (try performance(out, plan, env, mut results, mut report.metrics)) is .Err(error) {
+            report.errors.insert("performance", error.path.clone())
+        }
+        if (try delivery(out, plan, env, mut results, mut report.metrics)) is .Err(error) {
+            report.errors.insert("delivery", error.path.clone())
+        }
+        if (try lifecycle(out, mut results)) is .Err(error) { report.errors.insert("lifecycle", error.path.clone()) }
+    }
+    for i in 0..keys.len() {
+        let verdict = "pass"
+        for name in items(values[i]) {
+            let item = field(results, name.as_str() ?? fail invalid("assertion name"))
+            if item == string("fail") { verdict = "fail"; report.qualification = "failed"; break }
+            if item != string("pass") { verdict = "incomplete" }
+        }
+        report.outcomes.insert(keys[i].clone(), verdict)
+    }
+    report.assertions = results
+    report
+}

@@ -1,0 +1,109 @@
+namespace delivery
+
+// Keep archive bytes out of UTF-8 conversion. Restrict host tool options, locale
+// and macOS metadata so that only the explicit file list reaches the package.
+priv fn archive_bytes(tool: str, args: Vec<str>, cwd: str, limit: u64) -> Vec<u8>
+    needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let cmd = delivery_command(tool)
+    cmd.env = .Some(["PATH=/usr/bin:/bin", "LC_ALL=C", "COPYFILE_DISABLE=1"])
+    cmd.args = args.clone()
+    cmd.cwd = cwd.clone()
+    let result = std.sys.run_bytes(cmd, limit)?
+    if result.truncated || result.timed_out || !(result.status is .Code { code: 0 }) || !result.stderr.is_empty() {
+        fail invalid("release archive command failed: $tool")
+    }
+    result.stdout
+}
+
+priv fn archive_file(path: str, contents: [u8], mode: i64)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .CreateNew)?
+    let written = try write_archive_data(fd, contents, mode)
+    if written is .Err(e) {
+        std.sys.Fs.close_quiet(move fd)
+        fail e
+    }
+    std.sys.Fs.close(move fd)?
+}
+
+// Layout names are literal operands, never option names or extraction globs.
+priv fn archive_name(name: str) fails { std.sys.IoError } {
+    if name.starts_with("-") { fail invalid("invalid release member") }
+    for part in name.split("/") {
+        if part.is_empty() || part == "." || part == ".." || part.trim() != part {
+            fail invalid("invalid release path")
+        }
+        for c in part.chars() {
+            if !(('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9') ||
+                c == '-' || c == '_' || c == '.' || c == ' ') { fail invalid("invalid release name") }
+        }
+    }
+}
+
+fn archive(stage: str, path: str, files: Map<str, i64>)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let zip = path.ends_with(".zip")
+    let args: Vec<str> = if zip { ["-Xq", "-"] } else { ["-czf", "-", "--"] }
+    for name in files.keys_view() {
+        archive_name(name)?
+        let info = std.sys.Fs.stat("$stage/$name")?
+        if !(info.kind is .File) || files.lookup(name) != .Some(info.mode.to_i64() & 4095) {
+            fail invalid("invalid staged release file: $name")
+        }
+        args.push(name.clone())
+    }
+    let data = archive_bytes(if zip { "zip" } else { "tar" }, args, stage, 1073741824)?
+    archive_file(path, data, 420)?
+}
+
+priv fn archive_listing(tool: str, args: Vec<str>) -> Vec<str>
+    needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let data = archive_bytes(tool, args, "", 1048576)?
+    let listing = data.to_str() ?? fail invalid("invalid release listing")
+    listing.lines()
+}
+
+fn extract(stage: str, path: str, files: Map<str, i64>)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let zip = path.ends_with(".zip")
+    let tool = if zip { "zipinfo" } else { "tar" }
+    let names = archive_listing(tool, [if zip { "-1" } else { "-tzf" }, path.clone()])?
+    // Info-ZIP -l-h-t suppresses both heading and totals. Both formats
+    // begin each detailed row with the POSIX type and all permission bits.
+    let rows = archive_listing(tool, [if zip { "-l-h-t" } else { "-tvzf" }, path.clone()])?
+    if names.len() != files.len() || rows.len() != files.len() {
+        fail invalid("incomplete release or extra members")
+    }
+    let remaining = files.clone()
+    for i in 0..names.len() {
+        let name = names[i]
+        archive_name(name)?
+        let mode = remaining.remove(name) ?? fail invalid("unexpected or duplicate release member")
+        let permissions = match mode {
+            493 => "-rwxr-xr-x ",
+            420 => "-rw-r--r-- ",
+            _ => fail invalid("invalid release mode"),
+        }
+        if !rows[i].starts_with(permissions) || !rows[i].ends_with(" $name") {
+            fail invalid("invalid release member or mode: $name")
+        }
+    }
+    // Never let an archive choose a filesystem destination. Ask only for
+    // stdout, using trusted layout keys after validating the whole listing.
+    for name in files.keys_view() {
+        let data = if zip {
+            archive_bytes("unzip", ["-p", path.clone(), name.clone()], "", 1073741824)?
+        } else {
+            archive_bytes("tar", ["-xzOf", path.clone(), "--", name.clone()], "", 1073741824)?
+        }
+        let destination = "$stage/$name"
+        std.sys.Fs.make_dir_all(std.path.parent(destination) ?? fail invalid("missing parent"))?
+        archive_file(destination, data, files.lookup(name) ?? fail invalid("missing mode"))?
+    }
+}
+
+priv fn write_archive_data(fd: std.os.Fd, contents: [u8], mode: i64)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_all(fd, contents)?
+    std.sys.set_file_mode(fd, mode.to_u32())?
+}

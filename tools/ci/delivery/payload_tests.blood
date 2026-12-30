@@ -1,0 +1,99 @@
+namespace delivery
+
+test "release layout limits executable and notarization paths" {
+    let cli = layout("Ichor-CLI", "unsigned")
+    assert cli.len() == 7
+    assert cli.lookup("Ichor-CLI/ichor-install") == .Some(493)
+    assert cli.lookup("Ichor-CLI/Blood/LICENSE") == .Some(420)
+    let editor = layout("Ichor.app", "ad-hoc")
+    assert editor.len() == 10
+    assert editor.lookup("Ichor.app/Contents/MacOS/ichor-speech") == .Some(493)
+    assert !editor.contains("Ichor.app/Contents/CodeResources")
+    let player = layout("Ichor Player.app", "notarized")
+    assert player.len() == 8
+    assert player.lookup("Ichor Player.app/Contents/CodeResources") == .Some(420)
+}
+
+test "dependency checks require system frameworks or resolved Linux libc and ELF64 x86-64" {
+    let paths = dependency_names("app:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1)\n", true)?
+    assert paths == ["/usr/lib/libSystem.B.dylib"]
+    assert (try dependency_names("app:\n", true)).is_err()
+    assert (try dependency_names("app:\n\t@rpath/lib.dylib", true)).is_err()
+    let linux = dependency_names(" libc.so.6 => /lib/libc.so.6\n\t/lib64/ld-linux.so (0x123)", false)?
+    assert linux == ["libc.so.6", "ld-linux.so"]
+    assert (try dependency_names("libc.so.6 => not found", false)).is_err()
+    assert (try dependency_names("libother.so", false)).is_err()
+    assert !linux_header(b"ELF")
+    let header: Vec<u8> = [127,69,76,70,2,1,0,0,0,0,0,0,0,0,0,0,0,0,62,0]
+    assert linux_header(header)
+    header[18] = 183
+    assert !linux_header(header)
+}
+
+test "staging binds scan and notices and rejects extra paths, mode drift and private paths" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ichor-payload")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let stage = "$root/stage"
+        std.sys.Fs.make_dir_all(stage)?
+        std.sys.Fs.make_dir_all("$root/build")?
+        std.sys.Fs.make_dir_all("$root/tools/ci")?
+        let policy = "tools/ci/production-markers.txt"
+        let source = if std.sys.Fs.exists(policy)? { policy.clone() } else { "../production-markers.txt" }
+        std.sys.Fs.write("$root/$policy", std.sys.Fs.read(source)?)?
+        std.sys.Fs.write("$root/LICENSE", b"notice")?
+        let scan: Map<str, str> = []
+        for name in payload_bins("Ichor-CLI") {
+            let path = "$root/build/$name"
+            std.sys.Fs.write(path, b"clean")?
+            let _ = payload_tool("chmod", ["755", path.clone()])?
+            scan.insert(name.clone(), sha256(path)?)
+        }
+        let stale = scan.clone()
+        stale.insert("ichor", "changed")
+        assert (try copy_payload(root, stage, false, stale)).is_err()
+        copy_payload(root, stage, false, scan)?
+        validate_tree(root, stage, false, "1", "unsigned")?
+        let file = "$stage/Ichor-CLI/LICENSE"
+        std.sys.Fs.write(file, b"wrong")?
+        assert (try validate_tree(root, stage, false, "1", "unsigned")).is_err()
+        std.sys.Fs.write(file, b"notice")?
+        let _ = payload_tool("chmod", ["600", file.clone()])?
+        assert (try validate_tree(root, stage, false, "1", "unsigned")).is_err()
+        let _ = payload_tool("chmod", ["644", file.clone()])?
+        std.sys.Fs.write("$stage/Ichor-CLI/ichor", b"/Users/runner/private")?
+        assert (try validate_tree(root, stage, false, "1", "unsigned")).is_err()
+        std.sys.Fs.write("$stage/Ichor-CLI/ichor", b"clean")?
+        validate_tree(root, stage, false, "1", "unsigned")?
+        std.sys.Fs.make_dir_all("$stage/extra")?
+        assert (try validate_tree(root, stage, false, "1", "unsigned")).is_err()
+        std.sys.Fs.remove_tree("$stage/extra")?
+        let _ = payload_tool("ln", ["-s", file, "$stage/link"])?
+        assert (try validate_tree(root, stage, false, "1", "unsigned")).is_err()
+    }
+}
+
+test "macOS metadata and dependencies use the host plist and Mach-O tools" {
+    provide { std.sys.Host } {
+        if payload_tool("uname", ["-s"])?.trim() == "Darwin" {
+            let tmp = std.r#test.TempDir.with_prefix("ichor-mac-payload")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let stage = tmp.path()
+            let dir = "$stage/Ichor Player.app/Contents"
+            std.sys.Fs.make_dir_all("$dir/MacOS")?
+            let info = "$dir/Info.plist"
+            let _ = payload_tool("plutil", ["-create", "xml1", info.clone()])?
+            for (key, value) in [("CFBundleIdentifier", "org.ichor.player"),
+                ("CFBundleExecutable", "ichor-player"), ("CFBundleShortVersionString", "1.2.3")] {
+                let _ = payload_tool("plutil", ["-insert", key.clone(), "-string", value.clone(), info.clone()])?
+            }
+            validate_info(stage, "Ichor Player.app", "1.2.3-beta.1")?
+            assert (try validate_info(stage, "Ichor Player.app", "1.2.4")).is_err()
+            let .Some(exe) = std.sys.which("blood", .BinaryOnly) else { fail invalid("missing Blood installation") }
+            let compiler = std.sys.Fs.resolve(exe)?
+            let _ = std.sys.Fs.copy_file_with(compiler, "$dir/MacOS/ichor-player", std.sys.CopyOptions {})?
+            assert native_dependencies(stage, true)?.contains("/usr/lib/libSystem.B.dylib")
+        }
+    }
+}
