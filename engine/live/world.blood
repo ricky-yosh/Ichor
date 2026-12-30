@@ -70,7 +70,8 @@ pub struct Error {
     pub code: str
 }
 
-pub fn State.load(scope: Scope, entries: Vec<ichor.ecs.Entry>, tick: u64) -> State fails { Error } {
+pub fn State.load(scope: Scope, entries: Vec<ichor.ecs.Entry>, tick: u64,
+    relations: Vec<ichor.ecs.Relation> = []) -> State fails { Error } {
     if scope.session_incarnation.is_empty() || scope.world_id.is_empty() ||
         scope.project_id.is_empty() || scope.scene_id.is_empty() ||
         scope.content_generation.is_empty() || scope.catalog.is_empty() ||
@@ -82,7 +83,7 @@ pub fn State.load(scope: Scope, entries: Vec<ichor.ecs.Entry>, tick: u64) -> Sta
     let world = ichor.ecs.World.new(id, 1, "maintenance")
     let clock = ichor.schedule.Clock.new(tick)
     clock.resume()
-    world.seed(entries, tick, "sp-$tick", clock.phase) catch {
+    world.seed(entries, tick, "sp-$tick", clock.phase, relations) catch {
         ichor.ecs.Error { code, .. } => fail Error { code }
     }
     let ids: Vec<str> = []
@@ -272,16 +273,56 @@ pub fn State.from_scene(session_incarnation: str, world_id: str, project: ichor.
     load_scene(session_incarnation, world_id, project, scene_id, controlled, 0)?
 }
 
+// Check the full authored graph before projecting the Transform-only world.
+// As in render.transforms, index parents first so forward links and deep
+// hierarchies need no recursion or repeated searches through the scene.
+priv fn live_members(objects: [ichor.scene.Object]) -> Set<str> fails { Error } {
+    let index: Map<str, u64> = []
+    let positioned: Set<str> = []
+    let visited: Vec<u64> = []
+    for i in 0..objects.len() {
+        let id = objects[i].object_id
+        if id.is_empty() { fail Error { code: "identity.invalid" } }
+        if index.contains(id) { fail Error { code: "identity.duplicate" } }
+        index.insert(id.clone(), i)
+        if !objects[i].position.is_empty() { let _ = positioned.insert(id.clone()) }
+        visited.push(objects.len())
+    }
+    for i in 0..objects.len() {
+        let reference = objects[i].reference_id
+        if !reference.is_empty() && !index.contains(reference) { fail Error { code: "reference.dangling" } }
+        // The start index identifies this walk. Earlier walks reached a root.
+        let at = i
+        while visited[at] == objects.len() {
+            visited[at] = i
+            let parent = objects[at].parent_id
+            if parent.is_empty() { break }
+            at = index.get(parent) ?? fail Error { code: "reference.dangling" }
+            if visited[at] == i { fail Error { code: "relationship.cycle" } }
+        }
+    }
+    positioned
+}
+
+// Keep authoring-only endpoints in the scene without inventing a live ancestor.
+priv fn scene_link(mut links: Vec<ichor.ecs.Link>, positioned: Set<str>, kind: str, id: str) {
+    if positioned.contains(id) { links.push(.{ kind: kind.clone(), target: ichor.ecs.Key { source: id.clone() } }) }
+}
+
 priv fn load_scene(session_incarnation: str, world_id: str, project: ichor.scene.State,
     scene_id: str, controlled: str, instance: u64) -> State fails { Error } {
     let .Some(i) = project.scene_index(scene_id) else { fail Error { code: "scene.missing" } }
     let issue = ichor.scene.validate_components(project.scenes[i])
     if !issue.is_empty() { fail Error { code: issue } }
+    let positioned = live_members(project.scenes[i].objects)?
     let entries: Vec<ichor.ecs.Entry> = []
     for object in project.scenes[i].objects {
         if !object.position.is_empty() {
+            let links: Vec<ichor.ecs.Link> = []
+            scene_link(mut links, positioned, "parent", object.parent_id)
+            scene_link(mut links, positioned, "reference", object.reference_id)
             entries.push(.{
-                id: object.object_id.clone(), position: object.position.clone(), components: object.components.clone(),
+                id: object.object_id.clone(), position: object.position.clone(), components: object.components.clone(), links,
             })
         }
     }
@@ -290,7 +331,12 @@ priv fn load_scene(session_incarnation: str, world_id: str, project: ichor.scene
         project_id: project.project_id.clone(), scene_id: scene_id.clone(),
         project_revision: project.revision, content_generation: project.content_generation.clone(),
         catalog: project.catalog.clone(), build: "ichor-1", schema: "live-1", controlled: controlled.clone(),
-    }, entries, 0)?
+    }, entries, 0, [
+        // A runtime removal ends links to that incarnation only. Scene edits
+        // still follow the authored hierarchy and reference validation rules.
+        .{ id: "parent", deletion: .Detach },
+        .{ id: "reference", deletion: .Detach, allow_cycles: true },
+    ])?
     state.scene = .Some(project.scenes[i].clone())
     state
 }
