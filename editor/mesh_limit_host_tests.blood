@@ -1,0 +1,162 @@
+namespace ichoreditor
+
+// A full rail source takes more pages than the ordinary short request chain.
+// Bound the page exchanges by the exact byte count seen by the CLI peer.
+priv fn rail_pages(mut e: Editor, info: SourceInfo, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.test.Asserts } {
+    assert info.data.is_none() && info.bytes > SOURCE_PAGE && info.bytes <= SOURCE_LIMIT
+    for _ in 0..16 {
+        if e.client.pending is .Some(next) && next.work.method == "author.source.read" { break }
+        assert exchange(mut e, inbox, outbox)
+    }
+    let offset = 0u64
+    while offset < info.bytes {
+        let .Some(page) = e.client.pending else { assert false; return }
+        let length = std.num.min(SOURCE_PAGE, info.bytes - offset)
+        assert page.work.method == "author.source.read" && text_at(page.work.params, "asset_id") == "rails"
+        assert (page.work.params.get("source_revision") ?? .Null).as_u64() == .Some(info.source_revision)
+        assert (page.work.params.get("offset") ?? .Null).as_u64() == .Some(offset)
+        assert (page.work.params.get("length") ?? .Null).as_u64() == .Some(length)
+        assert exchange(mut e, inbox, outbox)
+        offset += length
+    }
+    assert e.client.pending.is_none() && e.client.phase == .Live
+}
+
+priv fn first_rail_pixel(e: Editor, panel: u64, rect: ui.Rect) -> (f32, f32) needs { std.test.Asserts } {
+    let .Some(doc) = e.mesh.views.get_view(panel) else { assert false; return (0.0, 0.0) }
+    let .Some(image) = e.mesh.images.get_view(panel) else { assert false; return (0.0, 0.0) }
+    assert doc.input.mode == "face" && image.serial == doc.serial
+    let columns = image.frame.columns()
+    for row in 1..ichor.mesh.HEIGHT - 1 {
+        let y = row.to_f32() + 0.5
+        let v = y.to_f64()
+        let column = 1u64
+        while column + 1 < columns {
+            let x = column.to_f32() + 0.5
+            let u = x.to_f64()
+            // A miss on the right also rules out the next two centers,
+            // which need that same pixel as their center or left neighbor.
+            if image.frame.pick(doc.source(), "face", u + 1.0, v) != .Some(6) {
+                column += 3
+                continue
+            }
+            // Stay inside the visible triangle even after Rune rounds the pointer.
+            if image.frame.pick(doc.source(), "face", u, v) == .Some(6) &&
+                image.frame.pick(doc.source(), "face", u, v - 1.0) == .Some(6) &&
+                image.frame.pick(doc.source(), "face", u, v + 1.0) == .Some(6) &&
+                image.frame.pick(doc.source(), "face", u - 1.0, v) == .Some(6) {
+                return (rect.x + x * rect.w / columns.to_f32(), rect.y + y * rect.h / ichor.mesh.HEIGHT.to_f32())
+            }
+            column += 1
+        }
+    }
+    assert false
+    (0.0, 0.0)
+}
+
+priv fn rail_phase(start: Option<u64>, phase: str) needs { std.sys.Stdio } {
+    if start is .Some(at) {
+        std.sys.Stdio.eprintln("MESH-003 mesh-limit $phase elapsed_ns=${std.perf.now_ns() - at}")
+    }
+}
+
+priv fn lift_first_rail(mut scene: ui.Scene<Action>, mut e: Editor, panel: u64, start: Option<u64>)
+    needs { std.test.Asserts, std.sys.Stdio } {
+    let (x, y) = first_rail_pixel(e, panel, rail_surface(scene, panel))
+    rail_phase(start, "picked")
+    scene.input_with(mut e, .Move { x, y }, draw_main, route)
+    assert e.mesh.views.get_view(panel) is .Some(hover) && hover.hover == .Some(6)
+    scene.input_with(mut e, .Down { x, y }, draw_main, route)
+    scene.input_with(mut e, .Up { x, y }, draw_main, route)
+    mesh_render(mut scene, mut e)
+    assert e.mesh.views.get_view(panel) is .Some(hit) && hit.input.ids == [6]
+    rail_phase(start, "clicked")
+    // Imported triangles have a sharp diagonal. Extend explicitly to face 7.
+    let canvas = mesh_canvas(panel)
+    let selection = canvas.child("utilities").child("selection")
+    let keys = canvas.child("keyboard-selection")
+    mesh_press(mut scene, mut e, selection)
+    mesh_press(mut scene, mut e, keys.child("selection"))
+    mesh_press(mut scene, mut e, canvas.child("selection-operation").child("mesh-Add"))
+    assert e.mesh.views.get_view(panel) is .Some(add) && add.input.combination == "Add"
+    mesh_press(mut scene, mut e, keys.child("mesh-Next"))
+    mesh_press(mut scene, mut e, selection)
+    rail_phase(start, "selected")
+    assert e.mesh.views.get_view(panel) is .Some(top) && top.input.ids == [6, 7] && top.input.value == "0.08"
+    scene.input_with(mut e, .Down { x, y }, draw_main, route)
+    assert scene.is_dragging()
+    scene.input_with(mut e, .Move { x, y: y - 40.0 }, draw_main, route)
+    mesh_render(mut scene, mut e)
+    rail_phase(start, "dragged")
+    assert e.mesh.views.get_view(panel) is .Some(drag) && drag.drag.is_some() && drag.input.value == "0.12" &&
+        drag.preview is .Some(lift) && lift.triangles() == 16376 && lift.change.retired_faces == [6, 7]
+    scene.input_with(mut e, .Up { x, y: y - 40.0 }, draw_main, route)
+    mesh_render(mut scene, mut e)
+    assert !scene.is_dragging() && e.client.pending.is_none() && e.client.review.is_none()
+}
+
+fn mesh_limit_host(mut e: Editor, dir: str, inbox: std.sync.Channel<Work>, outbox: std.sync.Channel<Answer>)
+    needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.test.Asserts } {
+    let start: Option<u64> = if std.sys.Env.var("ICHOR_MESH_PROFILE") == .Some("1") { .Some(std.perf.now_ns()) } else { .None }
+    let initial_info: Option<SourceInfo> = try saved_rail(dir, "rails")
+    let .Some(initial) = initial_info else { assert false; return }
+    assert initial.revision == 1 && initial.source_revision == 1 && initial.placements.len() == 1
+    rail_phase(start, "inspected")
+    let scene = ui.Scene.open<Action>(8192, 1440.0, 1800.0)
+    scene.prefer(.Instant)
+    e.change(.Preset("Split Lens"))
+    mesh_render(mut scene, mut e)
+    split_select_root(mut scene, mut e, true)
+    assert e.can_open_mesh(2)
+    mesh_press(mut scene, mut e, mesh_view(2).child("model"))
+    assert e.client.pending is .Some(read) && read.work.method == "author.source.inspect"
+    rail_phase(start, "opened")
+    rail_pages(mut e, initial, inbox, outbox)
+    rail_phase(start, "initial-pages")
+    mesh_render(mut scene, mut e)
+    rail_phase(start, "rendered")
+    let .Some(panel) = e.layout.canonical("Mesh") else { assert false; return }
+    assert e.mesh.views.get_view(panel) is .Some(doc) && doc.digest == initial.source_digest &&
+        doc.target.asset == "rails" && doc.target.object_id == "root" && doc.source().triangles() == 16368
+    lift_first_rail(mut scene, mut e, panel, start)
+    rail_phase(start, "released")
+    let .Some(draft) = e.mesh.views.get_view(panel) else { assert false; return }
+    assert draft.drag.is_none() && draft.input.dirty && draft.input.ids == [6, 7]
+    let .Some(preview) = draft.preview.clone() else { assert false; return }
+    assert preview.change.selected.ids == [9549, 9550] && preview.next_face == 9555
+    assert preview.vertices.len() == 10916
+    for i in 10912..10916 { assert preview.vertices[i].position.y == 1.12 }
+    mesh_press(mut scene, mut e, mesh_card(panel).child("mesh-review"))
+    assert e.client.pending is .Some(q) && q.work.method == "author.source.plan"
+    assert drain(mut e, inbox, outbox)
+    mesh_render(mut scene, mut e)
+    rail_phase(start, "planned")
+    let .Some(form) = e.client.sources.get_view(panel) else { assert false; return }
+    let .Some(plan) = form.plan.clone() else { assert false; return }
+    let .Ok(expected) = try std.json.Value.parse(r#"{"op":"mesh.extrude","faces":[6,7],"distance_m":0.12}"#) else {
+        assert false
+        return
+    }
+    assert plan.revision == 1 && plan.source_revision == 1 && plan.scope == "shared" && plan.asset_id == "rails"
+    assert plan.commands.len() == 1 && ichor.scene.canonical(plan.commands[0]) == ichor.scene.canonical(expected)
+    let unchanged_info: Option<SourceInfo> = try saved_rail(dir, "rails")
+    let .Some(unchanged) = unchanged_info else { assert false; return }
+    assert unchanged.revision == 1 && unchanged.source_digest == initial.source_digest
+    rail_phase(start, "verified-unchanged")
+    rail_submit(mut scene, mut e, panel, "Apply", "author.source.apply")
+    assert e.client.pending is .Some(save) && text_at(save.work.params, "digest") == plan.digest &&
+        !text_at(save.work.params, "idempotency_key").is_empty()
+    assert exchange(mut e, inbox, outbox)
+    rail_phase(start, "applied")
+    let saved_info: Option<SourceInfo> = try saved_rail(dir, "rails")
+    let .Some(saved) = saved_info else { assert false; return }
+    assert saved.revision == 2 && saved.source_revision == 2 && saved.source_digest == plan.source_digest
+    rail_phase(start, "verified-save")
+    rail_pages(mut e, saved, inbox, outbox)
+    rail_phase(start, "saved-pages")
+    mesh_render(mut scene, mut e)
+    assert e.mesh.views.get_view(panel) is .Some(live) && !live.stale && !live.offline && !live.awaiting_source &&
+        !live.input.dirty && live.source() == preview && live.digest == saved.source_digest && live.input.ids == [9549, 9550]
+    rail_phase(start, "verified-refresh")
+}
