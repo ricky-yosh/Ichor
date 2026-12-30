@@ -317,7 +317,11 @@ or **Fork one** with a new source ID and the intended placement.
   the model with its UV image and check the mask before applying.
 - **[Cinematics](../docs/architecture/tooling/authoring/cinematics.md)**.
   Inspect a shot or cue. Keep picture ticks and sound samples distinct.
-  Check the cut by scrubbing before submitting.
+  With **Follow scrubbing** enabled, drag and release on the **Time**
+  ruler to sample a published frame. Dragging **Shots** can roll the cut
+  after the selected shot in your draft. Use **Discard draft** only if you
+  want to discard every unsaved edit in that draft. Try the
+  [Harborlight walkthrough](../docs/examples/harborlight.md).
 
 Previewing leaves the source unchanged. Review the plan and choose
 **Review Apply**, then submit the reviewed request. For an uncertain

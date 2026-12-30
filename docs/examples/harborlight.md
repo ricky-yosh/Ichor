@@ -20,15 +20,21 @@ the headless CLI, publishes it locally, checks the frames and audio, then
 closes the service. It refuses existing folders, even empty ones. Keep the
 project private. To regenerate it, choose another folder.
 
-1. Choose **Check this session**. Press Command-K or Control-K and search
-   for **Cinematics**. Enter `harborlight` in **Source ID** and choose
+1. Choose **Check this session**. Confirm the project and choose **Open this
+   scene**. To keep the original view beside the camera, choose **Split
+   across** from the Scene pane menu. Press Command-K or Control-K and
+   search for **Cinematics**. Enter `harborlight` in **Source ID** and choose
    **Inspect**, then **Sample published**.
-2. Enable **Follow scrubbing** and drag across the shots. For exact cuts,
-   open **Timing**, enter a value in **Go to tick** and choose **Set playhead**.
+2. Enable **Follow scrubbing**. Drag the **Time** ruler above **Shots** and
+   release to see the published camera. Dragging **Shots** can move the
+   selected cut and create a private draft. For exact cuts, open **Timing**,
+   enter a value in **Go to tick** and choose **Set playhead**.
    Compare 95 with 96 (A to B, Deck) and 239 with 240 (B to C, Beacon).
+   The shot labels show camera IDs. Look for the sail in B and the lighthouse in C.
    Return to 144 and look for the same sail position in shot B. The CLI
    checks the repeated frame hash and the click at sample 115337, 137 samples
-   into that tick. **Play silently** only advances the picture.
+   into that tick. **Play silently** advances the timeline without audio.
+   Pause with Follow enabled to inspect the exact frame.
 3. With another pane visible, focus **Cinematics**, search **Maximize**,
    then **Restore layout**. Check that the playhead and pane arrangement
    survive. In **Scene**, select the boat and check the **Point & Tell**

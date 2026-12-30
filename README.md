@@ -11,6 +11,11 @@ It stores projects locally with [Blood's bsqlite](docs/decisions-made/native-sto
 Mac editor, player and CLI or the Linux headless tools. Development Mac builds
 are ad-hoc signed. Check the receipt and installation notes before opening them.
 
+Testing an open pull request? PR checks do not package the app. In a fresh
+clone, check out the reviewed head before building. For example, with
+GitHub CLI, replace `NUMBER` with the PR number, run `gh pr checkout NUMBER`
+and compare `git rev-parse HEAD` with the commit on the PR.
+
 Install [Blood 0.0.26](docs/research/blood-setup.md) and Xcode Command
 Line Tools to build game code. To build Ichor itself from this checkout, run
 
