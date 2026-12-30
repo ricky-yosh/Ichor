@@ -1,0 +1,144 @@
+namespace delivery
+
+priv fn required(name: str) -> str needs { std.sys.Env } fails { std.sys.IoError } {
+    std.sys.Env.var_non_empty(name) ?? fail invalid("missing $name")
+}
+
+priv fn publish_output(value: str, mandatory: bool = false)
+    needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(path) = std.sys.Env.var_non_empty("GITHUB_OUTPUT") else {
+        if mandatory { fail invalid("missing GITHUB_OUTPUT") }
+        return
+    }
+    let fd = std.sys.Fs.open(path, .Append)?
+    let result = try std.sys.Fs.write_all(fd, value)
+    std.sys.Fs.close(move fd)?
+    result?
+}
+
+priv fn tool_output(file: str, args: Vec<str>) -> str
+    needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let cmd = delivery_command(file)
+    cmd.args = args.clone()
+    cmd.timeout_ns = 15_000_000_000
+    let result = std.sys.Process.run_status(cmd)?
+    if result.timed_out || !(result.status is .Code { code: 0 }) { fail invalid("$file failed") }
+    result.stdout.trim()
+}
+
+priv fn plan_tag() -> str needs { std.sys.Env } fails { std.sys.IoError } {
+    let ref = required("GITHUB_REF")?
+    if required("GITHUB_EVENT_NAME")? == "push" && ref.starts_with("refs/tags/") {
+        if ref.len() == 10 { fail invalid("empty release tag") }
+        return ref[10..].clone()
+    }
+    ""
+}
+
+priv fn plan_release(root: str, commit: str, tag: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let version = release_version(core_version(root)?, tag)?
+    if !tag.is_empty() {
+        // A well-formed tag alone cannot authorize access to release credentials.
+        let _ = tool_output("git", ["-C", root.clone(), "merge-base", "--is-ancestor",
+                                    commit.clone(), "refs/remotes/origin/main"])?
+    }
+    publish_output("version=$version\nprerelease=${version.contains("-")}\n", true)?
+}
+
+priv fn build_candidate(root: str, r: Release, folder: str, scan: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let compiler = tool_output("blood", ["--version"])?
+    let scanned = std.json.decode<Map<str, str>>(read_text(scan)?) ?? fail invalid("invalid release scan")
+    std.sys.Fs.create_dir_mode(folder, 448)?
+    let temp = std.test.TempDir.with_prefix("ichor-stage")?
+    defer std.test.TempDir.close_quiet(move temp)
+    let stage = std.sys.Fs.resolve(temp.path())?
+    std.sys.Stdio.eprintln("Checking release scan and staging payload.")
+    copy_payload(root, stage, r.mac, scanned)?
+    if r.mac { std.sys.Stdio.eprintln("Signing macOS payload.") }
+    let status = if r.mac { sign(stage)? } else { "unsigned" }
+    std.sys.Stdio.eprintln("Validating staged files and creating archives.")
+    validate_tree(root, stage, r.mac, r.identity.version, status)?
+    for name in r.products.keys_view() {
+        let product = r.products.get(name) ?? fail invalid("unknown release product")
+        archive(stage, "$folder/$name", layout(product, status))?
+    }
+    let manifest = r.identity.clone()
+    manifest.compiler = compiler
+    manifest.signing = status
+    manifest.packages = hashes(r, folder)?
+    write_manifest(r, folder, manifest)?
+    let _ = read_manifest(r, folder, false)?
+}
+
+priv fn verify_candidate(root: str, r: Release, folder: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    std.sys.Stdio.eprintln("Checking candidate identity, checksums and compiler.")
+    let manifest = read_manifest(r, folder, false)?
+    if tool_output("blood", ["--version"])? != manifest.compiler {
+        fail invalid("verification toolchain differs from builder")
+    }
+    let temp = std.test.TempDir.with_prefix("ichor-extract")?
+    defer std.test.TempDir.close_quiet(move temp)
+    let stage = std.sys.Fs.resolve(temp.path())?
+    std.sys.Stdio.eprintln("Checking archive members and extracting into private staging.")
+    for name in r.products.keys_view() {
+        let product = r.products.get(name) ?? fail invalid("unknown release product")
+        extract(stage, "$folder/$name", layout(product, manifest.signing))?
+    }
+    std.sys.Stdio.eprintln("Checking extracted files, native dependencies and signatures.")
+    validate_tree(root, stage, r.mac, manifest.version, manifest.signing)?
+    let libraries = native_dependencies(stage, r.mac)?
+    if r.mac { verify_signatures(stage, manifest.signing)? }
+    std.sys.Stdio.eprintln("Testing extracted tools in a disposable workspace.")
+    let windows = smoke(stage, r.mac)?
+    let results = receipt(r.mac, windows)?
+    std.sys.Stdio.eprintln("Rechecking archives and recording verification results.")
+    if read_manifest(r, folder, false)? != manifest { fail invalid("package changed during smoke") }
+    manifest.status = "verified"
+    manifest.verification = .Some(Verification { sha256: manifest.packages.clone(), smoke: results.clone(), libraries })
+    write_manifest(r, folder, manifest)?
+    let _ = read_manifest(r, folder, true)?
+    std.sys.Stdio.write_out("${std.json.encode(results)}\n${checksums(manifest.packages)}")?
+    publish_output("name=verified-Ichor-${r.suffix}\nsigning=${manifest.signing}\nwindows=$windows\n")?
+}
+
+priv fn dispatch(args: Vec<str>)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let root = std.sys.Fs.resolve(std.sys.Env.var_non_empty("GITHUB_WORKSPACE") ?? ".")?
+    let commit = required("GITHUB_SHA")?
+    if !lowercase_hex(commit, 40) { fail invalid("expected a full Git commit") }
+    if args == ["plan"] { return plan_release(root, commit, plan_tag()?)? }
+    if args.len() == 3 && args[0] == "collect" {
+        let job = Job { commit, tag: plan_tag()?, suite: required("SUITE")? }
+        let signing = collect(root, args[1], args[2], job)?
+        return publish_output("mac_signing=$signing\n")?
+    }
+    let build = args.len() == 4 && args[0] == "build" && args[2] == "--scan"
+    if !build && !(args.len() == 2 && args[0] == "verify") {
+        fail invalid("expected plan, collect DOWNLOADS OUT, build FOLDER --scan FILE or verify FOLDER")
+    }
+    let mac = match tool_output("uname", ["-sm"])? {
+        "Darwin arm64" => true,
+        "Linux x86_64" => false,
+        _ => fail invalid("unsupported host"),
+    }
+    let r = release(root, mac, commit, std.sys.Env.var("RELEASE_TAG") ?? "", required("SUITE")?)?
+    if build { build_candidate(root, r, args[1], args[3])? }
+    else { verify_candidate(root, r, std.sys.Fs.resolve(args[1])?)? }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        if (try dispatch(std.os.args())).is_err() {
+            // Process diagnostics, paths and signing arguments can contain private data.
+            std.sys.Stdio.eprintln("Delivery check failed. No release authorized.")
+            return 1
+        }
+        0
+    }
+}

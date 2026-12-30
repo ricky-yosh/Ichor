@@ -1,0 +1,163 @@
+namespace delivery
+
+priv const TEST_ID: str = "  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA \"Developer ID Application: Test (TEAM012345)\""
+
+priv layer AppleMock(log: str, scenario: str): std.sys.Process needs { std.sys.Fs, std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let env = cmd.env ?? fail invalid("Inherited environment")
+        for entry in env {
+            if entry.starts_with("MACOS_") { fail invalid("Credential leak") }
+        }
+        let args = cmd.args
+        let action = args[0]
+        let last = args[args.len() - 1]
+        let fd = std.sys.Fs.open(log, .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        // Record policy decisions only, never credential arguments.
+        let record = if action == "--force" || action == "--verify" || action == "stapler" {
+            std.text.join(args, "|")
+        } else if action == "delete-keychain" { "$action|$last" } else { action.clone() }
+        std.sys.Fs.write_all(fd, "$record\n")?
+        let out = std.sys.Output { status: .Code { code: 0 }, stdout: "", stderr: "" }
+        if action == "import" && scenario == "import" {
+            out.status = .Code { code: 1 }
+            out.stderr = "sensitive output"
+        }
+        if action == "find-identity" {
+            out.stdout = match scenario { "missing" => "", "duplicate" => "$TEST_ID\n$TEST_ID", _ => TEST_ID.clone() }
+        }
+        if action == "notarytool" {
+            if cmd.timeout_ns != 1_320_000_000_000 { fail invalid("Notary timeout") }
+            out.stdout = if scenario == "reject" { r#"{"status":"Invalid"}"# } else { r#"{"status":"Accepted","id":"test"}"# }
+        }
+        if action == "--display" {
+            let team = if scenario == "mixed" && last.ends_with("/ichor-install") { "OTHER12345" } else { "TEAM012345" }
+            out.stderr = "flags=0x10000(runtime)\nTimestamp=test\nTeamIdentifier=$team\n"
+            if scenario == "adhoc" { out.stderr.push("Signature=adhoc\n") }
+            if scenario != "rights" && (last.ends_with("/Ichor.app") || last.ends_with("/ichor-speech")) {
+                out.stdout = "<plist version=\"1.0\">$AUDIO</plist>"
+            }
+        }
+        out
+    }
+    ..
+}
+
+priv fn mock_sign(log: str, scenario: str, credentials: [str; 5]) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
+    let map = std.sys.EnvMap.from([
+        ("MACOS_CERTIFICATE_BASE64", credentials[0].clone()), ("MACOS_CERTIFICATE_PASSWORD", credentials[1].clone()),
+        ("MACOS_NOTARY_KEY_BASE64", credentials[2].clone()), ("MACOS_NOTARY_KEY_ID", credentials[3].clone()), ("MACOS_NOTARY_ISSUER_ID", credentials[4].clone()),
+        ("TMPDIR", std.path.parent(log) ?? fail invalid("Missing test directory"))
+    ]) ?? fail invalid("Mock environment")
+    provide { std.sys.Env.Fixed(move map), AppleMock(log, scenario) } { sign("stage")? }
+}
+
+test "signing rejects partial or malformed credentials before launching tools" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let log = dir.join("calls")?
+        for values in [
+            ["Y2VydA==", "", "", "", ""], ["", "dummy", "", "", ""], ["", "", "a2V5", "id", "issuer"],
+            ["Y2VydA==", "dummy", "a2V5", "id", ""], ["Y2VydA==", "dummy", "", "id", "issuer"],
+            ["bad!", "dummy", "", "", ""], ["Y2VydA==", "dummy", "bad!", "id", "issuer"]
+        ] {
+            let result = try mock_sign(log, "", values)
+            assert result.is_err()
+        }
+        assert !std.sys.Fs.exists(log)?
+    }
+}
+
+test "failed import redacts output and deletes the keychain and private directory" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let log = dir.join("calls")?
+        let result = try mock_sign(log, "import", ["Y2VydA==", "dummy", "", "", ""])
+        if result is .Err(error) { assert error.path == "security import failed" } else { assert false }
+        let lines = std.sys.Fs.read_text(log)?.lines()
+        assert lines.len() == 4 && lines[2] == "import" && lines[3].starts_with("delete-keychain|")
+        let chain = lines[3].split("|")[1]
+        assert !std.sys.Fs.exists(std.path.parent(chain)?)?
+    }
+}
+
+test "ambiguous or absent identity and notary rejection never staple" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        for scenario in ["missing", "duplicate", "reject"] {
+            let log = dir.join(scenario)?
+            let result = try mock_sign(log, scenario, ["Y2VydA==", "dummy", "a2V5", "id", "issuer"])
+            if result is .Err(error) {
+                let reason = if scenario == "reject" { "did not accept" } else { "identity" }
+                assert error.path.contains(reason)
+            } else { assert false }
+            let calls = std.sys.Fs.read_text(log)?
+            assert calls.contains("delete-keychain") && !calls.contains("stapler")
+        }
+    }
+}
+
+test "all signing modes sign inside out with runtime identifiers and narrowly scoped audio" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        for mode in ["ad-hoc", "developer-id", "notarized"] {
+            let log = dir.join(mode)?
+            let credentials = match mode {
+                "ad-hoc" => ["", "", "", "", ""],
+                "developer-id" => ["Y2VydA==", "dummy", "", "", ""],
+                _ => ["Y2VydA==", "dummy", "a2V5", "id", "issuer"]
+            }
+            assert mock_sign(log, "", credentials)? == mode
+            let names = ["ichor", "ichord", "ichor-speech", "ichor", "ichord", "ichor-install", "Ichor.app", "Ichor Player.app"]
+            let signed: u64 = 0
+            let stapled: u64 = 0
+            for line in std.sys.Fs.read_text(log)?.lines() {
+                if line.starts_with("--force|") {
+                    let name = names[signed]
+                    assert line.ends_with("/$name") && line.contains("|runtime|")
+                    assert line.contains("|--timestamp|") == (mode != "ad-hoc")
+                    assert line.contains("|--entitlements|") == (signed == 2 || signed == 6)
+                    assert line.contains("|--identifier|org.ichor.$name|") == (signed < 6 && signed != 2)
+                    signed += 1
+                }
+                if line.starts_with("stapler|") {
+                    assert line == "stapler|staple|stage/${APPS[stapled]}"
+                    stapled += 1
+                }
+            }
+            assert signed == 8 && stapled == (if mode == "notarized" { 2 } else { 0 })
+        }
+    }
+}
+
+test "verification checks all Developer IDs independent CLI tickets both staples team and audio" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let log = dir.join("calls")?
+        provide { AppleMock(log, "") } { verify_signatures("stage", "notarized")? }
+        let calls = std.sys.Fs.read_text(log)?
+        assert calls.split(DEVELOPER_ID).len() == 9
+        assert calls.split("--check-notarization").len() == 4
+        for name in ["ichor", "ichord", "ichor-install"] { assert calls.contains("--check-notarization|stage/Ichor-CLI/$name\n") }
+        for app in APPS { assert calls.contains("stapler|validate|stage/$app\n") }
+        for (scenario, mode, reason) in [("mixed", "developer-id", "signing team"), ("", "ad-hoc", "ad-hoc"), ("rights", "developer-id", "entitlements"), ("", "unknown", "Unknown")] {
+            let result = provide { AppleMock(log, scenario) } { try verify_signatures("stage", mode) }
+            if result is .Err(error) { assert error.path.contains(reason) } else { assert false }
+        }
+        provide { AppleMock(log, "adhoc") } { verify_signatures("stage", "ad-hoc")? }
+    }
+}
+
+test "signature parser accepts canonical plist formatting and rejects extra rights and spurious flags" {
+    assert rights_match(r#"<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>com.apple.security.device.audio-input</key><true/></dict></plist>"#, true)
+    assert rights_match("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>com.apple.security.device.audio-input</key>\n\t<true/>\n</dict>\n</plist>\n", true)
+    assert !rights_match("<plist version=\"1.0\"><dict><key>extra</key><true/></dict></plist>", false)
+    assert !hardened("flags=0x10000(no-runtime)") && hardened("flags=0x10002(adhoc,runtime)")
+    assert (try signing_team("TeamIdentifier=TEAM012345\n")).is_err()
+}

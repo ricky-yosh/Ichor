@@ -1,0 +1,213 @@
+namespace delivery
+
+@derive(std.Json)
+struct Plan {
+    compiler: str,
+    source: str,
+    archives: Map<str, str>,
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct SmokeReceipt {
+    service: str,
+    examples: Vec<str>,
+    starter: str,
+    desktop: str,
+    windows: str,
+    manual_qa: str,
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct Verification {
+    sha256: Map<str, str>,
+    smoke: SmokeReceipt,
+    libraries: Vec<str>,
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+struct Manifest {
+    schema: str,
+    version: str,
+    commit: str,
+    target: str,
+    architecture: str,
+    configuration: str,
+    scope: str,
+    suite: str,
+    blood_source: str,
+    archive_sha256: str,
+    lock_sha256: str,
+    compiler: str,
+    signing: str,
+    status: str,
+    packages: Map<str, str>,
+    @std.Json(omit_empty: true) verification: Option<Verification> = .None,
+}
+
+struct Release {
+    mac: bool,
+    suffix: str,
+    manifest: str,
+    sums: str,
+    products: Map<str, str>,
+    compiler: str,
+    identity: Manifest,
+}
+
+fn release(root: str, mac: bool, commit: str, tag: str, suite: str) -> Release
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !lowercase_hex(commit, 40) { fail invalid("expected a full Git commit") }
+    if suite != "full" && suite != "package" { fail invalid("unknown suite") }
+    if !tag.is_empty() && suite != "full" { fail invalid("a release requires full verification") }
+    let raw = read_text("$root/tools/qualification/manifest.json")?
+    let plan = std.json.decode<Plan>(raw) ?? fail invalid("invalid compiler manifest")
+    let host = if mac { "Darwin arm64" } else { "Linux x86_64" }
+    let archive = plan.archives.get(host) ?? fail invalid("unknown compiler archive")
+    if !lowercase_hex(archive, 64) || !lowercase_hex(plan.source, 40) || plan.compiler.is_empty() {
+        fail invalid("incomplete compiler pin")
+    }
+    let version = release_version(core_version(root)?, tag)?
+    let target = if mac { "macos-arm64" } else { "linux-x86_64" }
+    let suffix = "$version-$target-${commit[0..8]}"
+    let products: Map<str, str> = []
+    products.insert("Ichor-CLI-$suffix.tar.gz", "Ichor-CLI")
+    if mac {
+        products.insert("Ichor-$suffix.zip", "Ichor.app")
+        products.insert("Ichor-Player-$suffix.zip", "Ichor Player.app")
+    }
+    let identity = Manifest {
+        schema: "ichor.application/v1", version, commit: commit.clone(), target,
+        architecture: if mac { "arm64" } else { "x86_64" }, configuration: "release",
+        scope: if mac { "desktop and CLI" } else { "headless CLI and terminal runtime" },
+        suite: suite.clone(), blood_source: plan.source, archive_sha256: archive,
+        lock_sha256: sha256("$root/package.lock")?, compiler: "", signing: "", status: "candidate",
+        packages: [],
+    }
+    Release { mac, manifest: "Ichor-$suffix.json", sums: "Ichor-$suffix.sha256", suffix,
+              products, compiler: plan.compiler, identity }
+}
+
+fn receipt(mac: bool, windows: str) -> SmokeReceipt fails { std.sys.IoError } {
+    if mac {
+        if windows != "editor and installed player windows observed"
+            && windows != "not run (no-console)" && windows != "not run (no-metal)" {
+            fail invalid("unexpected desktop result")
+        }
+    } else if windows != "not run" { fail invalid("unexpected Linux window claim") }
+    SmokeReceipt {
+        service: "new, session.info, close, reopen", examples: ["roguelike", "shooter"],
+        starter: "build, exit tick 8, package, verify, install, play, resume",
+        desktop: if mac { "bundled CLI and service, editor and player help, speech argument check" }
+                 else { "not packaged" },
+        windows: windows.clone(), manual_qa: "not run",
+    }
+}
+
+fn hashes(r: Release, folder: str) -> Map<str, str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let result: Map<str, str> = []
+    for name in r.products.keys_view() { result.insert(name.clone(), sha256("$folder/$name")?) }
+    result
+}
+
+fn checksums(packages: Map<str, str>) -> str {
+    let names: Vec<str> = []
+    for name in packages.keys_view() { names.push(name.clone()) }
+    names.sort()
+    let result = ""
+    for name in names {
+        if packages.lookup(name) is .Some(digest) { result.push("$digest  $name\n") }
+    }
+    result
+}
+
+fn write_manifest(r: Release, folder: str, manifest: Manifest)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let json = std.json.format_pretty(std.json.encode(manifest)) ?? fail invalid("cannot encode receipt")
+    std.sys.write_text("$folder/${r.manifest}", "$json\n")?
+    std.sys.write_text("$folder/${r.sums}", checksums(manifest.packages))?
+}
+
+fn read_manifest(r: Release, folder: str, verified: bool) -> Manifest
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !(std.sys.Fs.stat(folder)?.kind is .Dir) { fail invalid("expected artifact directory") }
+    let entries = std.sys.Fs.list(folder)?
+    if entries.len() != r.products.len() + 2 { fail invalid("unexpected artifact contents") }
+    for entry in entries {
+        if !(entry.kind is .File)
+            || (entry.name != r.sums && entry.name != r.manifest && !r.products.contains(entry.name)) {
+            fail invalid("unexpected artifact contents")
+        }
+    }
+    let raw = read_text("$folder/${r.manifest}")?
+    let actual = std.json.decode<Manifest>(raw) ?? fail invalid("invalid application manifest")
+    let compiler = std.text.split_whitespace(actual.compiler)
+    if compiler.len() < 2 || compiler[0] != "blood" || compiler[1] != r.compiler {
+        fail invalid("compiler mismatch")
+    }
+    if r.mac {
+        if actual.signing != "ad-hoc" && actual.signing != "developer-id" && actual.signing != "notarized" {
+            fail invalid("invalid macOS signing status")
+        }
+    } else if actual.signing != "unsigned" { fail invalid("invalid Linux signing status") }
+
+    let expected = r.identity.clone()
+    expected.compiler = actual.compiler.clone()
+    expected.signing = actual.signing.clone()
+    expected.packages = hashes(r, folder)?
+    if actual.packages != expected.packages || read_text("$folder/${r.sums}")? != checksums(expected.packages) {
+        fail invalid("archive checksum mismatch")
+    }
+    if verified {
+        let .Some(evidence) = actual.verification else { fail invalid("missing verification") }
+        if evidence.libraries.is_empty() || evidence.libraries.contains("") {
+            fail invalid("missing native dependencies")
+        }
+        expected.status = "verified"
+        expected.verification = .Some(Verification {
+            sha256: expected.packages.clone(), smoke: receipt(r.mac, evidence.smoke.windows)?,
+            libraries: evidence.libraries.clone(),
+        })
+    }
+    if actual != expected { fail invalid("build identity, status or verification mismatch") }
+    actual
+}
+
+// Inspect both downloads before creating the publication directory. Never
+// execute downloaded code on the collector. Check copied archives again.
+fn collect(root: str, downloads: str, out: str, job: Job) -> str
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if std.sys.Fs.list(downloads)?.len() != 2 { fail invalid("expected one download per target") }
+    let releases = [release(root, true, job.commit, job.tag, job.suite)?,
+                    release(root, false, job.commit, job.tag, job.suite)?]
+    let manifests: Vec<Manifest> = []
+    for r in releases { manifests.push(read_manifest(r, "$downloads/verified-Ichor-${r.suffix}", true)?) }
+    std.sys.Fs.create_dir_mode(out, 448)?
+    for i in 0..releases.len() {
+        let r = releases[i]
+        let folder = "$downloads/verified-Ichor-${r.suffix}"
+        let manifest = manifests[i]
+        for name in r.products.keys_view() {
+            let _ = std.sys.Fs.copy_file("$folder/$name", "$out/$name")?
+        }
+        if hashes(r, out)? != manifest.packages { fail invalid("archive changed during collection") }
+        for name in [r.manifest.clone(), r.sums.clone()] {
+            let _ = std.sys.Fs.copy_file("$folder/$name", "$out/$name")?
+        }
+        let copy = read_text("$out/${r.manifest}")?
+        if (std.json.decode<Manifest>(copy) ?? fail invalid("invalid copied manifest")) != manifest
+            || read_text("$out/${r.sums}")? != checksums(manifest.packages) {
+            fail invalid("receipt changed during collection")
+        }
+        std.sys.Stdio.write_out("${manifest.target}\n${manifest.signing}\n${checksums(manifest.packages)}")?
+    }
+    manifests[0].signing.clone()
+}
+
+struct Job {
+    commit: str,
+    tag: str,
+    suite: str,
+}

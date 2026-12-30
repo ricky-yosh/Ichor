@@ -1,0 +1,236 @@
+namespace delivery
+
+priv fn payload_products(mac: bool) -> Vec<str> {
+    if mac { ["Ichor-CLI", "Ichor.app", "Ichor Player.app"] } else { ["Ichor-CLI"] }
+}
+
+priv fn payload_bins(product: str) -> Vec<str> {
+    match product {
+        "Ichor-CLI" => ["ichor", "ichord", "ichor-install"],
+        "Ichor.app" => ["ichor-editor", "ichor", "ichord", "ichor-speech"],
+        "Ichor Player.app" => ["ichor-player"],
+        _ => [],
+    }
+}
+
+priv fn notice_paths() -> Vec<str> {
+    ["LICENSE", "Blood/LICENSE", "Blood/THIRD-PARTY-NOTICES.md", "Blood/UNICODE-LICENSE.txt"]
+}
+
+priv fn resource_dir(product: str) -> str {
+    if product == "Ichor-CLI" { product.clone() } else { "$product/Contents/Resources" }
+}
+
+fn layout(product: str, status: str) -> Map<str, i64> {
+    let files: Map<str, i64> = []
+    let bins = payload_bins(product)
+    if bins.is_empty() { return files }
+    let dir = product.clone()
+    if product != "Ichor-CLI" {
+        dir = "$product/Contents/MacOS"
+        files.insert("$product/Contents/Info.plist", 420)
+        files.insert("$product/Contents/_CodeSignature/CodeResources", 420)
+        if status == "notarized" { files.insert("$product/Contents/CodeResources", 420) }
+    }
+    for name in bins { files.insert("$dir/$name", 493) }
+    for name in notice_paths() { files.insert("${resource_dir(product)}/$name", 420) }
+    files
+}
+
+priv fn payload_tool(file: str, args: Vec<str>) -> str
+    needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = delivery_command(file)
+    cmd.args = args.clone()
+    let result = std.sys.Process.run_status(cmd)?
+    if !(result.status is .Code { code: 0 }) { fail invalid("payload check failed: $file") }
+    result.stdout
+}
+
+priv fn notices(root: str) -> Map<str, str>
+    needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(blood) = std.sys.which("blood", .BinaryOnly) else { fail invalid("missing Blood installation") }
+    let resolved = std.sys.Fs.resolve(blood)?
+    let compiler = std.path.parent(resolved) ?? fail invalid("missing Blood installation")
+    let paths: Map<str, str> = []
+    for name in notice_paths() {
+        let source = if name == "LICENSE" { "$root/LICENSE" } else { "$compiler/${name[6..name.len()]}" }
+        paths.insert(name.clone(), source)
+    }
+    paths
+}
+
+priv fn payload_entries(dir: str) -> Vec<std.fs_ops.WalkEntry>
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !(std.sys.Fs.stat(dir)?.kind is .Dir) { fail invalid("expected release directory") }
+    let report = std.fs_ops.walk_dir_report(dir)?
+    if !report.skipped.is_empty() { fail invalid("unreadable release directory") }
+    for entry in report.entries {
+        let kind = std.sys.Fs.stat(entry.path)?.kind
+        if !(kind is .Dir) && !(kind is .File) { fail invalid("invalid release member") }
+    }
+    report.entries
+}
+
+fn copy_payload(root: str, stage: str, mac: bool, scanned: Map<str, str>)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let build = "$root/build"
+    let binaries = payload_bins("Ichor-CLI")
+    if mac {
+        binaries.push("ichor-editor")
+        binaries.push("ichor-player")
+    }
+    if scanned.len() != binaries.len() { fail invalid("unexpected release scan") }
+    for name in binaries {
+        if scanned.lookup(name) != .Some(sha256("$build/$name")?) {
+            fail invalid("build changed since release scan")
+        }
+    }
+    let sources = notices(root)?
+    for product in payload_products(mac) {
+        let dest = "$stage/$product"
+        std.sys.Fs.create_dir_mode(dest, 493)?
+        let bin = dest.clone()
+        if product == "Ichor-CLI" {
+            for name in payload_bins(product) {
+                let _ = std.sys.Fs.copy_file_with("$build/$name", "$dest/$name", std.sys.CopyOptions {})?
+            }
+        } else {
+            let source = "$build/$product"
+            for entry in payload_entries(source)? {
+                let path = "$dest${entry.path[source.len()..entry.path.len()]}"
+                if entry.is_dir { std.sys.Fs.make_dir_all(path)? }
+                else { let _ = std.sys.Fs.copy_file_with(entry.path, path, std.sys.CopyOptions {})? }
+            }
+            bin = "$dest/Contents/MacOS"
+        }
+        for name in payload_bins(product) {
+            if scanned.lookup(name) is .Some(digest) {
+                if digest != sha256("$bin/$name")? { fail invalid("unexpected executable $name") }
+            }
+        }
+        let resources = "$stage/${resource_dir(product)}"
+        std.sys.Fs.make_dir_all("$resources/Blood")?
+        for name in sources.keys_view() {
+            let path = "$resources/$name"
+            let source = sources.lookup(name) ?? fail invalid("missing notice")
+            let _ = std.sys.Fs.copy_file_with(source, path, std.sys.CopyOptions {})?
+            let _ = payload_tool("chmod", ["644", path])?
+        }
+    }
+}
+
+priv fn validate_info(stage: str, product: str, version: str)
+    needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let role = if product == "Ichor.app" { "editor" } else { "player" }
+    let file = "$stage/$product/Contents/Info.plist"
+    let fields: Vec<(str, str)> = [
+        ("CFBundleIdentifier", "org.ichor.$role"),
+        ("CFBundleExecutable", payload_bins(product)[0].clone()),
+        ("CFBundleShortVersionString", version.split("-")[0].clone()),
+    ]
+    for (key, value) in fields {
+        if payload_tool("plutil", ["-extract", key.clone(), "raw", "-expect", "string", "-n", file.clone()])? != value {
+            fail invalid("wrong bundle metadata for $product")
+        }
+    }
+}
+
+fn validate_tree(root: str, stage: str, mac: bool, version: str, status: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let expected: Map<str, i64> = []
+    let dirs: Set<str> = []
+    for product in payload_products(mac) {
+        let files = layout(product, status)
+        for name in files.keys_view() {
+            expected.insert(name.clone(), files.lookup(name) ?? fail invalid("missing mode"))
+            let path = name.clone()
+            while path.contains("/") {
+                let parent = std.path.parent(path) ?? fail invalid("missing parent")
+                if parent.is_empty() { break }
+                let _ = dirs.insert(parent.clone())
+                path = parent
+            }
+        }
+    }
+    let private_paths = [std.sys.Fs.resolve(root)?, std.sys.Env.var("HOME") ?? "",
+        std.sys.Env.var("RUNNER_TEMP") ?? "", "/Users/runner/", "/home/runner/"]
+    for entry in payload_entries(stage)? {
+        let name = entry.path[stage.len() + 1..entry.path.len()]
+        if entry.is_dir {
+            if !dirs.contains(name) { fail invalid("unexpected release directory") }
+            continue
+        }
+        let mode = expected.remove(name) ?? fail invalid("unexpected release member")
+        let stat = std.sys.Fs.stat(entry.path)?
+        if stat.len == 0 || (stat.mode.to_i64() & 4095) != mode { fail invalid("invalid release member $name") }
+        if mode == 493 { let _ = production_hash(root, entry.path)? }
+        let data = std.sys.Fs.read(entry.path)?
+        for marker in private_paths {
+            if marker != "" && marker != "/" && std.bytes.find(data, 0, data.len(), marker) < data.len() {
+                fail invalid("private path in $name")
+            }
+        }
+    }
+    if !expected.is_empty() { fail invalid("missing release members") }
+    let sources = notices(root)?
+    for product in payload_products(mac) {
+        for name in sources.keys_view() {
+            let source = sources.lookup(name) ?? fail invalid("missing notice")
+            if sha256("$stage/${resource_dir(product)}/$name")? != sha256(source)? {
+                fail invalid("wrong notice $name")
+            }
+        }
+        if product != "Ichor-CLI" { validate_info(stage, product, version)? }
+    }
+}
+
+priv fn linux_header(data: [u8]) -> bool {
+    data.len >= 20 && data[0] == 127 && data[1] == 69 && data[2] == 76 && data[3] == 70 &&
+        data[4] == 2 && data[5] == 1 && data[18] == 62 && data[19] == 0
+}
+
+priv fn dependency_names(output: str, mac: bool) -> Vec<str> fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    if !mac && (output.contains("not found") || !output.contains("libc.so")) {
+        fail invalid("missing Linux library")
+    }
+    let lines = output.lines()
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if mac {
+            if i == 0 { continue }
+            let name = line.split(" (")[0].clone()
+            if !name.starts_with("/usr/lib/") && !name.starts_with("/System/Library/") {
+                fail invalid("unexpected framework dependency")
+            }
+            names.push(name)
+        } else if !line.is_empty() {
+            let path = line.replace("\t", " ").split(" ")[0].clone()
+            names.push(std.path.file_name(path) ?? fail invalid("invalid Linux library"))
+        }
+    }
+    if names.is_empty() { fail invalid("missing native libraries") }
+    names
+}
+
+fn native_dependencies(stage: str, mac: bool) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let libraries: Vec<str> = []
+    for entry in payload_entries(stage)? {
+        if entry.is_dir || (std.sys.Fs.stat(entry.path)?.mode & 73) == 0 { continue }
+        let output = if mac {
+            if payload_tool("lipo", ["-archs", entry.path.clone()])?.trim() != "arm64" {
+                fail invalid("wrong Mach-O architecture")
+            }
+            payload_tool("otool", ["-L", entry.path.clone()])?
+        } else {
+            if !linux_header(std.sys.Fs.read(entry.path)?) { fail invalid("wrong ELF architecture") }
+            payload_tool("/lib64/ld-linux-x86-64.so.2", ["--list", entry.path.clone()])?
+        }
+        for name in dependency_names(output, mac)? {
+            if !libraries.contains(name) { libraries.push(name.clone()) }
+        }
+    }
+    libraries.sort()
+    libraries
+}

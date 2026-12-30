@@ -1,0 +1,199 @@
+namespace delivery
+
+// TN3127 Developer ID CA and Developer ID Application extensions.
+priv const DEVELOPER_ID: str = "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+priv const AUDIO: str = "<dict><key>com.apple.security.device.audio-input</key><true/></dict>"
+priv const APPS: [str; 2] = ["Ichor.app", "Ichor Player.app"]
+
+// Arguments and both output streams may contain secrets. Never use the evidence logger.
+priv fn apple(tool: str, action: str, args: Vec<str>, seconds: u64 = 120) -> std.sys.Output
+    needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/$tool")
+    std.sys.arg(mut cmd, action)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    let env: Vec<str> = ["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"]
+    for name in ["HOME", "TMPDIR", "DEVELOPER_DIR"] {
+        if std.sys.Env.var(name) is .Some(value) { env.push("$name=$value") }
+    }
+    cmd.env = .Some(env)
+    std.sys.timeout(mut cmd, seconds * 1_000_000_000)
+    let result = std.sys.Process.run_status(cmd) ?? fail invalid("$tool $action failed")
+    if result.timed_out || !(result.status is .Code { code: 0 }) { fail invalid("$tool $action failed") }
+    result
+}
+
+priv fn signed_paths(stage: str) -> Vec<str> {
+    let paths: Vec<str> = []
+    for name in ["ichor", "ichord", "ichor-speech"] { paths.push("$stage/Ichor.app/Contents/MacOS/$name") }
+    for name in ["ichor", "ichord", "ichor-install"] { paths.push("$stage/Ichor-CLI/$name") }
+    for app in APPS { paths.push("$stage/$app") }
+    paths
+}
+
+priv fn dictation(name: str) -> bool { name == "Ichor.app" || name == "ichor-speech" }
+
+priv fn developer_identity(listing: str) -> str fails { std.sys.IoError } {
+    let found: Vec<str> = []
+    let parts = listing.split(" \"Developer ID Application: ")
+    for i in 1..parts.len() {
+        let part = parts[i - 1]
+        let start = std.text.rskip_bytes(part, part.len(), |b| std.text.is_ascii_hexdigit(b))
+        if part.len() - start == 40 && (start == 0 || (!std.text.is_ascii_alnum(part.byte(start - 1)) && part.byte(start - 1) != 95)) {
+            found.push(part[start..].clone())
+        }
+    }
+    if found.len() != 1 { fail invalid("Expected one valid Developer ID Application identity") }
+    found[0].clone()
+}
+
+priv struct Keychain { password: str, unlock: str }
+
+priv fn sign_payload(stage: str, root: str, keys: Keychain)
+    needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let chain = "$root/signing.keychain-db"
+    let signer: Vec<str> = ["--sign"]
+    if keys.password.is_empty() { signer.push("-") } else {
+        let _ = apple("security", "unlock-keychain", ["-p", keys.unlock.clone(), chain.clone()])?
+        let _ = apple("security", "import", ["$root/signing.p12", "-k", chain.clone(), "-f", "pkcs12", "-P", keys.password.clone(), "-x", "-T", "/usr/bin/codesign"])?
+        let _ = apple("security", "set-key-partition-list", ["-S", "apple-tool:,apple:", "-s", "-k", keys.unlock.clone(), chain.clone()])?
+        let listing = apple("security", "find-identity", ["-v", "-p", "codesigning", chain.clone()])?
+        signer.push(developer_identity(listing.stdout)?)
+        signer.push("--keychain")
+        signer.push(chain.clone())
+        signer.push("--timestamp")
+    }
+    for path in signed_paths(stage) {
+        let name = std.path.file_name(path) ?? fail invalid("Missing signing target")
+        let args = signer.clone()
+        args.push("--options")
+        args.push("runtime")
+        if dictation(name) {
+            args.push("--entitlements")
+            args.push("$root/audio.plist")
+        } else if !name.ends_with(".app") {
+            args.push("--identifier")
+            args.push("org.ichor.$name")
+        }
+        args.push(path.clone())
+        let _ = apple("codesign", "--force", args)?
+    }
+}
+
+priv fn sign_in(stage: str, root: str, certificate: Vec<u8>, password: str, key: Vec<u8>, key_id: str, issuer: str) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random } fails { std.sys.IoError } {
+    std.sys.write_text("$root/audio.plist", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\">$AUDIO</plist>")?
+    if certificate.is_empty() {
+        sign_payload(stage, root, Keychain { password: "", unlock: "" })?
+        return "ad-hoc"
+    }
+    std.sys.Fs.write("$root/signing.p12", certificate)?
+    let chain = "$root/signing.keychain-db"
+    let unlock = std.text.to_hex(std.sys.Random.bytes(32) ?? fail invalid("Keychain randomness unavailable"))
+    let _ = apple("security", "create-keychain", ["-p", unlock.clone(), chain.clone()])?
+    let signed = try sign_payload(stage, root, Keychain { password: password.clone(), unlock })
+    let _ = apple("security", "delete-keychain", [chain.clone()])?
+    if signed is .Err(error) { fail error }
+    if key.is_empty() { return "developer-id" }
+
+    std.sys.Fs.write("$root/AuthKey.p8", key)?
+    let archive = "$root/submission.zip"
+    let _ = apple("ditto", "-c", ["-k", "--norsrc", stage.clone(), archive.clone()])?
+    let result = apple("xcrun", "notarytool", ["submit", archive.clone(), "--key", "$root/AuthKey.p8", "--key-id", key_id.clone(),
+        "--issuer", issuer.clone(), "--output-format", "json", "--wait", "--timeout", "20m"], 1320)?
+    let response = std.json.Value.parse(result.stdout) ?? fail invalid("Invalid notarization response")
+    let status = response.get("status") ?? fail invalid("Missing notarization status")
+    if status.as_str() != .Some("Accepted") { fail invalid("Apple did not accept the notarization submission") }
+    for app in APPS { let _ = apple("xcrun", "stapler", ["staple", "$stage/$app"])? }
+    "notarized"
+}
+
+fn sign(stage: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random } fails { std.sys.IoError } {
+    let cert = std.sys.Env.var("MACOS_CERTIFICATE_BASE64") ?? ""
+    let password = std.sys.Env.var("MACOS_CERTIFICATE_PASSWORD") ?? ""
+    let key = std.sys.Env.var("MACOS_NOTARY_KEY_BASE64") ?? ""
+    let key_id = std.sys.Env.var("MACOS_NOTARY_KEY_ID") ?? ""
+    let issuer = std.sys.Env.var("MACOS_NOTARY_ISSUER_ID") ?? ""
+    let any_notary = !key.is_empty() || !key_id.is_empty() || !issuer.is_empty()
+    if cert.is_empty() != password.is_empty() || (any_notary && (cert.is_empty() || key.is_empty() || key_id.is_empty() || issuer.is_empty())) {
+        fail invalid("Incomplete macOS signing or notarization credentials")
+    }
+    let p12 = std.enc.base64_decode_vec(cert, .Standard) ?? fail invalid("Invalid signing certificate")
+    let p8 = std.enc.base64_decode_vec(key, .Standard) ?? fail invalid("Invalid notarization key")
+    let nonce = std.text.to_hex(std.sys.Random.bytes(24) ?? fail invalid("Signing directory randomness unavailable"))
+    let root = std.path.join(std.sys.temp_dir(), "ichor-sign.$nonce")
+    std.sys.Fs.create_dir_mode(root, 448u32)? // Exclusive mkdir with mode 0700.
+    let result = try sign_in(stage, root, p12, password, p8, key_id, issuer)
+    std.sys.Fs.remove_tree(root)?
+    match result { .Ok(value) => value, .Err(error) => fail error }
+}
+
+priv fn hardened(info: str) -> bool {
+    let parts = info.split("flags=0x")
+    for i in 1..parts.len() {
+        let flags = parts[i]
+        let end = std.text.skip_bytes(flags, 0, |b| std.text.is_ascii_hexdigit(b))
+        if end == 0 || end == flags.len() || flags.byte(end) != 40 { continue }
+        let group = std.text.split_once(flags[end + 1..], ")") ?? continue
+        for flag in group.before.split(",") { if flag.trim() == "runtime" { return true } }
+    }
+    false
+}
+
+// codesign --xml emits canonical XML. Accept only the expected dictionary and
+// ignore indentation between tags, preserving all text inside entitlement keys.
+priv fn rights_match(xml: str, audio: bool) -> bool {
+    if xml.is_empty() { return !audio }
+    let compact = ""
+    for line in xml.lines() {
+        let tag = line.trim()
+        if tag.is_empty() { continue }
+        if !tag.starts_with("<") || !tag.ends_with(">") { return false }
+        compact.push(tag)
+    }
+    let head = std.text.split_once(compact, "<plist version=\"1.0\">") ?? return false
+    let header = r#"<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">"#
+    if !head.before.is_empty() && head.before != header && head.before != header.replace("https://", "http://") {
+        return false
+    }
+    if audio { head.after == "$AUDIO</plist>" }
+    else { head.after == "<dict/></plist>" || head.after == "<dict></dict></plist>" }
+}
+
+priv fn signing_team(info: str) -> str fails { std.sys.IoError } {
+    for line in info.lines() {
+        if !line.starts_with("TeamIdentifier=") { continue }
+        let team = line[15..]
+        if team.len() != 10 { break }
+        let end = std.text.skip_bytes(team, 0, |b| std.text.is_ascii_upper(b) || std.text.is_ascii_digit(b))
+        if end == 10 && info.contains("\nTimestamp=") { return team.clone() }
+    }
+    fail invalid("Unexpected signing team or missing timestamp")
+}
+
+fn verify_signatures(stage: str, status: str) needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    if status != "ad-hoc" && status != "developer-id" && status != "notarized" { fail invalid("Unknown macOS signing status") }
+    let team = ""
+    for path in signed_paths(stage) {
+        let name = std.path.file_name(path) ?? fail invalid("Missing signing target")
+        let args: Vec<str> = ["--strict"]
+        if status != "ad-hoc" {
+            args.push("-R")
+            args.push(DEVELOPER_ID.clone())
+        }
+        if status == "notarized" && path.starts_with("$stage/Ichor-CLI/") { args.push("--check-notarization") }
+        args.push(path.clone())
+        let _ = apple("codesign", "--verify", args)?
+        let display = apple("codesign", "--display", ["--verbose=4", "--entitlements", "-", "--xml", path.clone()])?
+        if !rights_match(display.stdout, dictation(name)) || !hardened(display.stderr) {
+            fail invalid("Unexpected entitlements or runtime for $name")
+        }
+        if status == "ad-hoc" {
+            if !display.stderr.lines().contains("Signature=adhoc") { fail invalid("Expected an ad-hoc signature on $name") }
+        } else {
+            let current = signing_team(display.stderr)?
+            if !team.is_empty() && team != current { fail invalid("Unexpected signing team on $name") }
+            team = current
+        }
+        if status == "notarized" && name.ends_with(".app") { let _ = apple("xcrun", "stapler", ["validate", path.clone()])? }
+    }
+}
